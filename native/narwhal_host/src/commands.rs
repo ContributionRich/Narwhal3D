@@ -26,7 +26,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 29] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 32] = [
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -56,6 +56,9 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 29] = [
     CommandId::BooleanUnion,
     CommandId::BooleanDifference,
     CommandId::BooleanIntersection,
+    CommandId::ExtrudeCrv,
+    CommandId::Revolve,
+    CommandId::Pipe,
 ];
 
 /// A regular polygon's closed vertex loop. MEASURED (bridge.make_polygon and the
@@ -138,6 +141,10 @@ pub enum Effect {
     Cylinder([f64; 3], f64, f64, [[f64; 3]; 2]),
     Divide(narwhal_command_core::divide::DivideRequest),
     Extend(narwhal_command_core::extend::ExtendRequest),
+    /// Exact OCCT solids/surfaces from curves (recipes replayed by geometry_core).
+    ExtrudeCrv(narwhal_command_core::extrude::ExtrudeRequest),
+    Revolve(narwhal_command_core::revolve::RevolveRequest),
+    Pipe(narwhal_command_core::pipe::PipeRequest),
     Move(Vec<String>, [f64; 3]),
     Copy(Vec<String>, Vec<[f64; 3]>),
     /// `op` (UNION, DIFFERENCE, INTERSECTION), operands (Difference: targets then
@@ -394,6 +401,9 @@ impl Runner {
                     Payload::CreateCylinder(c, r, h, xy) => Some(Effect::Cylinder(c, r, h, xy)),
                     Payload::CreateDivide(r) => Some(Effect::Divide(r)),
                     Payload::CreateExtend(r) => Some(Effect::Extend(r)),
+                    Payload::ExtrudeCrv(r) => Some(Effect::ExtrudeCrv(r)),
+                    Payload::CreateRevolve(r) => Some(Effect::Revolve(r)),
+                    Payload::CreatePipe(r) => Some(Effect::Pipe(r)),
                     Payload::TranslateObjects(n, v) => Some(Effect::Move(n, v)),
                     Payload::CopyObjects(n, v) => Some(Effect::Copy(n, v)),
                     Payload::BooleanUnion {

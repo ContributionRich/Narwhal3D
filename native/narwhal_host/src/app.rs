@@ -114,6 +114,46 @@ struct GumDrag {
     copy: bool,
 }
 
+/// The named curve as a geometry_core recipe profile (`{"ctype": "nurbs", ...}`):
+/// its exact NURBS form (openNURBS knots, Euclidean poles, weights).
+fn profile_of(doc: &crate::document::Document, name: &str) -> Result<serde_json::Value, String> {
+    let o = doc
+        .objects
+        .iter()
+        .find(|o| o.id_string() == name)
+        .ok_or_else(|| format!("{name}: no longer in the document"))?;
+    let Geometry::Curve(c) = &o.geometry else {
+        return Err(format!("{name}: not a curve"));
+    };
+    Ok(curve_profile(c))
+}
+
+pub(crate) fn curve_profile(c: &crate::document::NurbsCurve) -> serde_json::Value {
+    let (poles, weights): (Vec<P3>, Vec<f64>) = c
+        .cvs
+        .chunks_exact(4)
+        .map(|h| ([h[0] / h[3], h[1] / h[3], h[2] / h[3]], h[3]))
+        .unzip();
+    serde_json::json!({"ctype": "nurbs", "degree": c.order - 1, "poles": poles,
+        "weights": weights, "knots": c.knots})
+}
+
+/// An exact OCCT solid from a recipe, replayed now: a refusal (or an empty result)
+/// changes nothing. Needs the exact build.
+fn exact_solid(what: &str, recipe: serde_json::Value) -> Result<Geometry, String> {
+    if !cfg!(feature = "exact") {
+        return Err(format!(
+            "{what}: needs the exact (OCCT) build of the native host"
+        ));
+    }
+    let s = crate::exact::Source::Recipe(recipe.to_string());
+    let d = crate::exact::tessellate(what, &s, 1.0)?;
+    if d.faces.is_empty() {
+        return Err(format!("{what}: the result is empty"));
+    }
+    Ok(Geometry::Solid(s))
+}
+
 /// See [`App::thumbnail`].
 pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
 
@@ -1346,6 +1386,100 @@ impl App {
                     })
                     .collect();
                 Ok((lines.join("\n"), true))
+            }
+            Effect::ExtrudeCrv(r) => {
+                use narwhal_command_core::extrude as ex;
+                if r.to_boundary() {
+                    return Err(
+                        "ExtrudeCrv: BoundaryObject is not implemented in the native \
+                                host yet"
+                            .into(),
+                    );
+                }
+                let both = r.flags & ex::EXTRUDE_BOTH_SIDES != 0;
+                let solid = r.flags & ex::EXTRUDE_SOLID != 0;
+                let dir = r.direction.map(|v| v * r.distance);
+                let made: Vec<Geometry> = r
+                    .names
+                    .iter()
+                    .map(|n| {
+                        let profile = profile_of(doc, n)?;
+                        exact_solid(
+                            "extrusion",
+                            serde_json::json!({"kind": "extrusion", "profile": profile,
+                                "dir": dir, "both": both, "solid": solid}),
+                        )
+                    })
+                    .collect::<Result<_, String>>()?;
+                let remove = if r.flags & ex::EXTRUDE_DELETE_INPUT != 0 {
+                    r.names.clone()
+                } else {
+                    Vec::new()
+                };
+                let names = h.replace(doc, &remove, made, crate::edit::DEFAULT_COLOR)?;
+                Ok((names.join(", "), true))
+            }
+            Effect::Revolve(r) => {
+                let a = &r.angles;
+                // OURS: a start angle other than 0 is not carried by the recipe yet.
+                if a.start_deg.abs() > 1e-12 {
+                    return Err("Revolve: a non-zero start angle is not implemented in the \
+                                native host yet"
+                        .into());
+                }
+                let axis = [0, 1, 2].map(|i| r.axis[1][i] - r.axis[0][i]);
+                let profile = profile_of(doc, &r.name)?;
+                let made = exact_solid(
+                    "revolve",
+                    serde_json::json!({"kind": "revolve", "profile": profile,
+                        "origin": r.axis[0], "axis": axis, "angle": a.revolution_deg}),
+                )?;
+                let remove = if r.delete_input {
+                    vec![r.name.clone()]
+                } else {
+                    Vec::new()
+                };
+                let names = h.replace(doc, &remove, vec![made], crate::edit::DEFAULT_COLOR)?;
+                Ok((names.join(", "), true))
+            }
+            Effect::Pipe(r) => {
+                use narwhal_pure_core::pipe_options::{PipeBlendMode, PipeCapMode};
+                let p = &r.plan;
+                let cap = match p.cap {
+                    PipeCapMode::None => "None",
+                    PipeCapMode::Flat => "Flat",
+                    PipeCapMode::Round => "Round",
+                };
+                let blend = match p.blend {
+                    PipeBlendMode::Local => "Local",
+                    PipeBlendMode::Global => "Global",
+                };
+                let made: Vec<Geometry> = r
+                    .names
+                    .iter()
+                    .map(|n| {
+                        let rail = profile_of(doc, n)?;
+                        let mut j = serde_json::json!({"kind": "pipe", "rail": rail,
+                            "radius": p.outer_start, "cap": cap, "blend": blend});
+                        if p.tapered {
+                            j["end_radius"] = p.outer_end.into();
+                        }
+                        if p.thick {
+                            j["inner_radius"] = p.inner_start.into();
+                            j["inner_end_radius"] = p.inner_end.into();
+                        }
+                        if !r.stations.is_empty() {
+                            j["stations"] = serde_json::json!(r
+                                .stations
+                                .iter()
+                                .map(|(t, rad)| [*t, *rad])
+                                .collect::<Vec<_>>());
+                        }
+                        exact_solid("pipe", j)
+                    })
+                    .collect::<Result<_, String>>()?;
+                let names = h.replace(doc, &[], made, crate::edit::DEFAULT_COLOR)?;
+                Ok((names.join(", "), true))
             }
             Effect::Cylinder(c, r, height, [x, y]) => {
                 if !cfg!(feature = "exact") {
@@ -4532,5 +4666,75 @@ mod structures {
             .last()
             .unwrap()
             .contains("not implemented"));
+    }
+}
+
+#[cfg(all(test, feature = "exact"))]
+mod exact_solids {
+    use super::tests::{app, typed};
+    use super::*;
+
+    /// The last object's recipe and its exact OCCT face count.
+    fn solid(a: &App) -> (serde_json::Value, usize) {
+        let o = a.scene.doc.objects.last().expect("an object");
+        let Geometry::Solid(s @ crate::exact::Source::Recipe(j)) = &o.geometry else {
+            panic!("{:?} {:?}", o.geometry, a.hud.cmd.transcript())
+        };
+        let d = crate::exact::tessellate("t", s, 0.1).unwrap();
+        (serde_json::from_str(j).unwrap(), d.faces.len())
+    }
+
+    /// ExtrudeCrv of a circle with Solid=Yes: an exact extrusion recipe of the circle's
+    /// NURBS form, 3 faces (cylinder + 2 planar caps), never facets.
+    #[test]
+    fn extrudecrv_is_an_exact_extrusion() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "ExtrudeCrv\nSolid=Yes\n5\n");
+        let (v, faces) = solid(&a);
+        assert_eq!(v["kind"], "extrusion");
+        assert_eq!(v["profile"]["ctype"], "nurbs");
+        assert_eq!(v["profile"]["degree"], 2);
+        // Exact rational circle: Euclidean poles, weights 1/sqrt(2) at the corners.
+        let p: Vec<f64> = (0..3)
+            .map(|i| v["profile"]["poles"][1][i].as_f64().unwrap())
+            .collect();
+        assert!(
+            (p[0] - 2.0).abs() < 1e-12 && (p[1] - 2.0).abs() < 1e-12,
+            "{p:?}"
+        );
+        let w = v["profile"]["weights"][1].as_f64().unwrap();
+        assert!((w - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12, "{w}");
+        assert_eq!(v["dir"], serde_json::json!([0.0, 0.0, 5.0]));
+        assert_eq!(faces, 3);
+    }
+
+    /// Revolve a line about a vertical axis through (1, 0, 0) a full turn: one exact surface of revolution.
+    #[test]
+    fn revolve_is_an_exact_revolution() {
+        let mut a = app();
+        typed(&mut a, "Line\n3,0,0\n3,0,4\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "Revolve\n1,0,0\n1,0,2\n\n\n");
+        let (v, faces) = solid(&a);
+        assert_eq!(v["kind"], "revolve");
+        assert_eq!(v["origin"], serde_json::json!([1.0, 0.0, 0.0]));
+        assert_eq!(v["axis"], serde_json::json!([0.0, 0.0, 2.0]));
+        assert_eq!(v["angle"], 360.0);
+        assert_eq!(faces, 1);
+    }
+
+    /// Pipe along a line, radius 1, flat caps: 3 exact faces.
+    #[test]
+    fn pipe_is_an_exact_pipe() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n0,0,6\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "Pipe\n1\n1\n\n");
+        let (v, faces) = solid(&a);
+        assert_eq!(v["kind"], "pipe");
+        assert_eq!(v["radius"], 1.0);
+        assert_eq!(faces, 3);
     }
 }
