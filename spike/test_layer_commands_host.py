@@ -142,5 +142,15 @@ check(done and layer_of(ctx, "Cyl") == 1 and len(ctx.undo._undo) == depth + 1,
       f"the selected object takes the picked object's layer in one Undo step ({msg!r})")
 abandoned("matchlayer", ["Cyl", "", "Pt"])
 
+print("SelLayerNumber")
+ctx = fresh()
+depth = len(ctx.undo._undo)
+msg, done = run(ctx, "sellayernumber", ["1"])
+check(done and ctx.selected == ["Pt"] and len(ctx.undo._undo) == depth,
+      f"layer number 1 selects Pt and records no Undo ({msg!r})")
+ctx.selected.clear()
+msg, done = run(ctx, "sellayernumber", ["7"])
+check(done and ctx.selected == [] and "no layer number 7" in msg, f"out of range is reported ({msg!r})")
+
 print(f"\n{len(failures)} failure(s)")
 sys.exit(1 if failures else 0)

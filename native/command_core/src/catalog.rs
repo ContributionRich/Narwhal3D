@@ -152,6 +152,7 @@ pub const LATE: &[(Provider, &[&str])] = &[
             "SetLayerToObject",
             "OneLayerOff",
             "MatchLayer",
+            "SelLayerNumber",
         ],
     ),
 ];

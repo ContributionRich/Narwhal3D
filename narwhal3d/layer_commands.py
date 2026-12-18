@@ -306,8 +306,18 @@ class MatchLayerCmd(_NativeLayerCmd):
         return {"chosen": self.args[0], "picked": self.args[1]}
 
 
+class SelLayerNumberCmd(_NativeLayerCmd):
+    name, op = "SelLayerNumber", 8
+    description = "Select the objects on a layer by its layer table number (the first is 0)."
+    steps = [("Layer number:", TEXT)]
+    preselect_names, records_undo = 0, False     # selection is not a document change
+
+    def inputs(self):
+        return {"answers": [self.args[0]]}
+
+
 PROVIDED = (LayerCmd, ChangeLayerCmd, ChangeToCurrentLayerCmd, SetLayerToObjectCmd, OneLayerOffCmd,
-            MatchLayerCmd)
+            MatchLayerCmd, SelLayerNumberCmd)
 for _cls in PROVIDED:
     _inst = _cls()
     commands.COMMANDS[_inst.name.lower()] = _inst

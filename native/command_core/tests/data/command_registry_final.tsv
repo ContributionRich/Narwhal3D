@@ -218,3 +218,4 @@ changetocurrentlayer	ChangeToCurrentLayer	ChangeToCurrentLayerCmd	layer_commands
 setlayertoobject	SetLayerToObject	SetLayerToObjectCmd	layer_commands
 onelayeroff	OneLayerOff	OneLayerOffCmd	layer_commands
 matchlayer	MatchLayer	MatchLayerCmd	layer_commands
+sellayernumber	SelLayerNumber	SelLayerNumberCmd	layer_commands

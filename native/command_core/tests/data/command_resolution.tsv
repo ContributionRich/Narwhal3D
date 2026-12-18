@@ -8,6 +8,7 @@
 # 2026-12-17: aj, bj, ej, lb, lj, sj, tj, yc, yj re-derived with SetLayerToObject registered (its name joins the prefix/fuzzy candidates).
 # 2026-12-17: on, yf re-derived with OneLayerOff registered (its name joins the prefix/fuzzy candidates).
 # 2026-12-17: mh, my re-derived with MatchLayer registered (its name joins the prefix/fuzzy candidates).
+# 2026-12-17: nb, sllayer, slru, yu re-derived with SelLayerNumber registered (its name joins the prefix/fuzzy candidates).
 a	addtogroup
 b	blendcrv
 c	-
@@ -373,7 +374,7 @@ mx	-
 my	matchlayer
 mz	-
 na	namedcplane
-nb	boundingbox
+nb	-
 nc	-
 nd	-
 ne	new
@@ -678,7 +679,7 @@ yq	-
 yr	-
 ys	-
 yt	-
-yu	selkeyvalue
+yu	-
 yv	selkeyvalue
 yw	-
 yx	-
@@ -963,7 +964,7 @@ selkeyvalu	selkeyvalue
 slkeyvalue	selkeyvalue
 slevle	selkeyvalue
 sellaye	sellayer
-sllayer	sellayer
+sllayer	-
 sellas	sellast
 sllast	sellast
 slat	-

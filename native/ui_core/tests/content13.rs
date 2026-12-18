@@ -366,6 +366,7 @@ fn registered_layer_commands_join_tools_layers_only_when_registered() {
         ("setlayertoobject", "Set Current Layer to Object"),
         ("onelayeroff", "Turn Off Layer of Object"),
         ("matchlayer", "Match Object Layer"),
+        ("sellayernumber", "Select Objects by Layer Number"),
     ];
     let mut all = base.to_vec();
     all.extend(added.iter().map(|(key, _)| *key));
