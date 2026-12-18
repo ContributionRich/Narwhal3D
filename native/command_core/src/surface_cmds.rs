@@ -422,6 +422,12 @@ pub fn applied_message(r: &SurfaceRequest, text: &str) -> Option<String> {
             "Created {text} (offset +/-{})",
             crate::text::format_num(r.distance.abs())
         ),
+        // ThroughPoint: the host computes the distance and APPLIES "<names>\n<distance>".
+        CommandId::OffsetSrf if r.flag(SURFACE_THROUGH_POINT) => {
+            let (names, d) = text.split_once('\n')?;
+            let d: f64 = d.parse().ok().filter(|d: &f64| d.is_finite())?;
+            format!("Created {names} (offset {})", crate::text::format_num(d))
+        }
         CommandId::OffsetSrf => {
             format!(
                 "Created {text} (offset {})",

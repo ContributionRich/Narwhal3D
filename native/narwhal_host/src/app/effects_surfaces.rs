@@ -251,6 +251,7 @@ impl App {
         let mut remove: Vec<String> = Vec::new();
         let mut self_remove: Vec<String> = Vec::new();
         let mut extra: Option<String> = None;
+        let mut through: Option<f64> = None;
         let made: Vec<Geometry> = match r.command {
             CommandId::PlanarSrf => {
                 let rows: Vec<u8> = r
@@ -439,6 +440,7 @@ impl App {
                             ));
                         }
                         distance = through_distance(&bytes, p)?;
+                        through = Some(distance);
                     }
                     if !single {
                         if r.flag(sc::SURFACE_BOTH_SIDES) {
@@ -555,7 +557,12 @@ impl App {
         if let Some(m) = extra {
             self.hud.cmd.message(m);
         }
-        Ok((names.join(", "), true))
+        let text = names.join(", ");
+        Ok(match through {
+            // command_core's OffsetSrf ThroughPoint message reads the computed distance.
+            Some(d) => (format!("{text}\n{d}"), true),
+            None => (text, true),
+        })
     }
 }
 
