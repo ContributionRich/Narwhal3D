@@ -27,6 +27,7 @@ pub mod protocol;
 pub mod rectangle;
 pub mod revolve;
 pub mod selection;
+pub mod split;
 pub mod text;
 
 pub use catalog_abi::*;
@@ -1174,6 +1175,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             }
             engine::Payload::CreateDivide(request) => request.rows()[0],
             engine::Payload::CreateExtend(request) => request.rows()[0],
+            engine::Payload::CreateSplit(request) => request.rows()[0],
             engine::Payload::CreateArray(request) => {
                 request.offsets.first().copied().unwrap_or([0.0; 3])
             }

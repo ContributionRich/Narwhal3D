@@ -68,6 +68,7 @@ extern "C" {
 #define NC_COMMAND_ARRAY_POLAR 31u /* #705: centre, count, fill angle about the active CPlane normal */
 #define NC_COMMAND_DIVIDE 32u /* curves, count/Length/EqualChordLength, Split/DeleteRemainder/MarkEnds/GroupOutput/SubCrv */
 #define NC_COMMAND_EXTEND 33u /* boundaries or a length, curves near an end; or dynamic; Type/Join */
+#define NC_COMMAND_SPLIT 34u /* objects, cutting curves or Point / Isocurve picks; Shrink, Direction */
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
 
 #define NC_INPUT_ENTER 1u
@@ -89,6 +90,7 @@ extern "C" {
 #define NC_CURVE_KIND_ARC 32u   /* hint: the host reads an arc */
 #define NC_CURVE_SEGMENT_START 64u /* the first segment of the polycurve fed next, same name */
 #define NC_CURVE_SEGMENT_END 128u  /* the last segment of the polycurve fed next, same name */
+#define NC_CURVE_SINGLE_SURFACE 256u /* with NC_CURVE_NOT_A_CURVE: one single surface (Split) */
 #define NC_CURVE_MAX_DEGREE 31u
 #define NC_CURVE_MAX_CVS 65536u
 
@@ -283,6 +285,28 @@ extern "C" {
 #define NC_EFFECT_CREATE_EXTEND 35u
 #define NC_EXTEND_ROLE_ANSWER 0u
 #define NC_EXTEND_ROLE_CURVES 2u
+/* Split: NcDivideState role NC_SPLIT_ROLE_CURVES asks for names[curve_count] (the objects to
+ * split once chosen -- a surface as NC_CURVE_NOT_A_CURVE, | NC_CURVE_SINGLE_SURFACE when it is
+ * one -- then the cutting objects); ROLE_POINTS / ROLE_ISOCURVE collect picks (on the curves /
+ * on surface names[0]). The effect: names = the split objects, then (when a surface is cut)
+ * the cutting curves; points = [items, mode, flags], per object [kind, rows, 0] and its rows
+ * (NC_SPLIT_ITEM_CURVE: cut parameters [t, 0, 0] on the fed NURBS, split with the closed-curve
+ * seam rule; NC_SPLIT_ITEM_ISOCURVE: the picked points). APPLIED (something split) or FAILED
+ * (nothing published) text = one line per object: the pieces made (0 = unchanged) or '!' and a
+ * refusal. When nothing can split there is no effect. */
+#define NC_EFFECT_CREATE_SPLIT 36u
+#define NC_SPLIT_ROLE_SELECT 0u
+#define NC_SPLIT_ROLE_POINTS 1u
+#define NC_SPLIT_ROLE_CURVES 2u
+#define NC_SPLIT_ROLE_ISOCURVE 3u
+#define NC_SPLIT_POINT 1u
+#define NC_SPLIT_ISOCURVE 2u
+#define NC_SPLIT_SHRINK 4u
+#define NC_SPLIT_DIRECTION_V 8u
+#define NC_SPLIT_DIRECTION_BOTH 16u
+#define NC_SPLIT_ITEM_CURVE 0u
+#define NC_SPLIT_ITEM_SURFACE 1u
+#define NC_SPLIT_ITEM_ISOCURVE 2u
 #define NC_DIVIDE_ROLE_SELECT 0u
 #define NC_DIVIDE_ROLE_VALUE 1u
 #define NC_DIVIDE_ROLE_CURVES 2u

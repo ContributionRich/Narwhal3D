@@ -27,6 +27,9 @@ pub const CURVE_KIND_ARC: u32 = 32;
 /// polycurve fed next under the same name (Extend: the end segment decides Natural).
 pub const CURVE_SEGMENT_START: u32 = 64;
 pub const CURVE_SEGMENT_END: u32 = 128;
+/// `NC_CURVE_SINGLE_SURFACE`: with `NC_CURVE_NOT_A_CURVE`, the object is one single surface
+/// (Split's Isocurve mode splits only those; polysurfaces and solids are refused by name).
+pub const CURVE_SINGLE_SURFACE: u32 = 256;
 const KNOWN_FLAGS: u32 = CURVE_CLOSED
     | CURVE_NOT_A_CURVE
     | CURVE_NO_NURBS
@@ -34,7 +37,8 @@ const KNOWN_FLAGS: u32 = CURVE_CLOSED
     | CURVE_KIND_POLYLINE
     | CURVE_KIND_ARC
     | CURVE_SEGMENT_START
-    | CURVE_SEGMENT_END;
+    | CURVE_SEGMENT_END
+    | CURVE_SINGLE_SURFACE;
 
 /// Highest accepted degree (openNURBS order 32).
 pub const MAX_DEGREE: u32 = 31;

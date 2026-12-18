@@ -31,6 +31,7 @@ use crate::protocol::{
 };
 use crate::rectangle::{self, RectangleState};
 use crate::revolve;
+use crate::split;
 use crate::text;
 use narwhal_pure_core::bevel_options;
 use std::sync::{Arc, OnceLock};
@@ -79,6 +80,7 @@ pub enum CommandId {
     Divide = 32,
     /// Curves lengthened to boundaries, by a length or dynamically, exactly.
     Extend = 33,
+    Split = 34,
 }
 
 impl CommandId {
@@ -117,6 +119,7 @@ impl CommandId {
             31 => Some(Self::ArrayPolar),
             32 => Some(Self::Divide),
             33 => Some(Self::Extend),
+            34 => Some(Self::Split),
             _ => None,
         }
     }
@@ -636,6 +639,8 @@ impl CommandId {
             Self::Divide => divide::descriptor(),
             // MEASURED: commands.py ExtendCmd; `extend::ExtendState` owns the phases.
             Self::Extend => extend::descriptor(),
+            // MEASURED: commands.py SplitCmd; `split::SplitState` owns the steps.
+            Self::Split => split::descriptor(),
             // MEASURED: commands.py RectangleCmd (#320). Dynamic steps/modes are owned by
             // `rectangle::RectangleState`; the descriptor supplies the canonical option list
             // and initial steps.
@@ -1014,6 +1019,12 @@ pub enum EffectKind {
     /// curves (group = index of the extended curve). APPLIED text = the added objects' display
     /// names, one line per extended curve.
     CreateExtend = 35,
+    /// Split: `nc_session_effect_names` gives the split objects (then, when a surface is cut,
+    /// the cutting curves); `nc_session_effect_points` gives `[items, mode, flags]`, then per
+    /// object `[kind, rows, 0]` and its rows (cut parameters `[t, 0, 0]` on the fed curve, or
+    /// isocurve points). APPLIED/FAILED text = one line per object: its piece count, or `!`
+    /// and a refusal.
+    CreateSplit = 36,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1191,6 +1202,8 @@ pub enum Payload {
     CreateDivide(divide::DivideRequest),
     /// The exact output curves of one Extend run.
     CreateExtend(extend::ExtendRequest),
+    /// The exact cut parameters of one Split run.
+    CreateSplit(split::SplitRequest),
     Execute(Vec<Arg>),
 }
 
@@ -1243,6 +1256,7 @@ impl Effect {
             Payload::CreateArrayPolar(_) => EffectKind::CreateArrayPolar,
             Payload::CreateDivide(_) => EffectKind::CreateDivide,
             Payload::CreateExtend(_) => EffectKind::CreateExtend,
+            Payload::CreateSplit(_) => EffectKind::CreateSplit,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -1484,6 +1498,8 @@ pub struct Session {
     divide: divide::DivideState,
     /// `Extend` phase, boundaries, curves and fed data.
     extend: extend::ExtendState,
+    /// `Split` mode, chosen objects and fed curves.
+    split: split::SplitState,
 }
 
 fn cylinder_descriptor(diameter: bool) -> Arc<Descriptor> {
@@ -1628,6 +1644,7 @@ impl Session {
             array_polar: array_polar::ArrayPolarState,
             divide: divide::DivideState::default(),
             extend: extend::ExtendState::default(),
+            split: split::SplitState::default(),
         };
         if command == Some(CommandId::Array) {
             session.array.sync(&mut session.protocol);
@@ -1751,6 +1768,15 @@ impl Session {
                 ..self.clone()
             };
             let step = next.extend.feed_curve(&mut next.protocol, curve)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Split) {
+            let mut next = Self {
+                last_request: request,
+                revision,
+                ..self.clone()
+            };
+            let step = next.split.feed_curve(&next.protocol, curve)?;
             return Ok(next.after(request, step));
         }
         if self.command != Some(CommandId::Divide) {
@@ -1895,6 +1921,11 @@ impl Session {
                 p
             } else if let Some(p) = (self.command == Some(CommandId::Extend))
                 .then(|| self.extend.prompt(&self.protocol))
+                .flatten()
+            {
+                p
+            } else if let Some(p) = (self.command == Some(CommandId::Split))
+                .then(|| self.split.prompt(&self.protocol))
                 .flatten()
             {
                 p
@@ -2121,6 +2152,19 @@ impl Session {
                         }
                     },
                     Some(CommandId::Extend) => match self.extend.payload() {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(CommandId::Split) => match self.split.payload(&self.protocol) {
                         Ok(payload) => payload,
                         Err(reason) => {
                             self.state = State::Finished;
@@ -3357,6 +3401,9 @@ impl Session {
                 names: self.extend.names(),
             });
         }
+        if self.command == Some(CommandId::Split) {
+            return Ok(self.split.snapshot(&self.protocol));
+        }
         if self.command != Some(CommandId::Divide) {
             return Err(Error::Unsupported);
         }
@@ -4325,6 +4372,10 @@ impl Session {
             let step = next.extend.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::Split) {
+            let step = next.split.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::ArrayPolar) {
             let step = next.array_polar.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
@@ -5066,6 +5117,7 @@ impl Session {
             Payload::CreateArrayPolar(request) => &request.names,
             Payload::CreateDivide(request) => &request.names,
             Payload::CreateExtend(request) => &request.names,
+            Payload::CreateSplit(request) => &request.names,
             _ => &[],
         })
     }
@@ -5184,6 +5236,7 @@ impl Session {
             Payload::CreateArrayPolar(ref request) => request.rows(),
             Payload::CreateDivide(ref request) => request.rows(),
             Payload::CreateExtend(ref request) => request.rows(),
+            Payload::CreateSplit(ref request) => request.rows(),
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
                 if let Some(r) = radius {
@@ -5433,6 +5486,27 @@ impl Session {
                 let message = extend::applied_message(request, text).ok_or(Error::Malformed)?;
                 next.revision = revision;
                 (Transition::Done, message)
+            }
+            (_, Outcome::Applied { revision, text })
+                if pending.kind() == EffectKind::CreateSplit =>
+            {
+                let Payload::CreateSplit(request) = &pending.payload else {
+                    return Err(Error::Malformed);
+                };
+                if revision <= pending.base_revision || !split::changed(request, text) {
+                    return Err(Error::Malformed);
+                }
+                let message = split::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                (Transition::Done, message)
+            }
+            (Payload::CreateSplit(request), Outcome::Failed { revision, reason }) => {
+                // Nothing split: the host reports every object's outcome, nothing published.
+                if revision != pending.base_revision || split::changed(request, reason) {
+                    return Err(Error::Malformed);
+                }
+                let message = split::applied_message(request, reason).ok_or(Error::Malformed)?;
+                (Transition::Failed, message)
             }
             (_, Outcome::Applied { revision, text })
                 if pending.kind() == EffectKind::CreateDivide =>
