@@ -26,7 +26,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 32] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 35] = [
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -59,6 +59,9 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 32] = [
     CommandId::ExtrudeCrv,
     CommandId::Revolve,
     CommandId::Pipe,
+    CommandId::Loft,
+    CommandId::FilletEdge,
+    CommandId::ChamferEdge,
 ];
 
 /// A regular polygon's closed vertex loop. MEASURED (bridge.make_polygon and the
@@ -145,6 +148,18 @@ pub enum Effect {
     ExtrudeCrv(narwhal_command_core::extrude::ExtrudeRequest),
     Revolve(narwhal_command_core::revolve::RevolveRequest),
     Pipe(narwhal_command_core::pipe::PipeRequest),
+    Loft {
+        names: Vec<String>,
+        style: &'static str,
+        closed: bool,
+        start_point: Option<[f64; 3]>,
+        end_point: Option<[f64; 3]>,
+    },
+    /// FilletEdge (`chamfer` false) / ChamferEdge on an exact solid's edges.
+    Bevel {
+        chamfer: bool,
+        bevel: narwhal_command_core::engine::BevelEffect,
+    },
     Move(Vec<String>, [f64; 3]),
     Copy(Vec<String>, Vec<[f64; 3]>),
     /// `op` (UNION, DIFFERENCE, INTERSECTION), operands (Difference: targets then
@@ -404,6 +419,27 @@ impl Runner {
                     Payload::ExtrudeCrv(r) => Some(Effect::ExtrudeCrv(r)),
                     Payload::CreateRevolve(r) => Some(Effect::Revolve(r)),
                     Payload::CreatePipe(r) => Some(Effect::Pipe(r)),
+                    Payload::CreateLoft {
+                        names,
+                        style,
+                        closed,
+                        start_point,
+                        end_point,
+                    } => Some(Effect::Loft {
+                        names,
+                        style: style.as_str(),
+                        closed,
+                        start_point,
+                        end_point,
+                    }),
+                    Payload::FilletEdges(bevel) => Some(Effect::Bevel {
+                        chamfer: false,
+                        bevel,
+                    }),
+                    Payload::ChamferEdges(bevel) => Some(Effect::Bevel {
+                        chamfer: true,
+                        bevel,
+                    }),
                     Payload::TranslateObjects(n, v) => Some(Effect::Move(n, v)),
                     Payload::CopyObjects(n, v) => Some(Effect::Copy(n, v)),
                     Payload::BooleanUnion {

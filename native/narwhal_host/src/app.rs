@@ -151,6 +151,39 @@ pub(crate) fn curve_profile(c: &crate::document::NurbsCurve) -> serde_json::Valu
         "weights": weights, "knots": c.knots})
 }
 
+/// Loft sections oriented consistently (MEASURED bridge.align_loft_sections, the
+/// "Automatic" alignment): each curve is reversed when it runs against the one before
+/// it (pure_core `should_reverse` on samples of the exact curves). Only orientation
+/// changes, exactly. Not done yet: moving a closed curve's seam to the knot nearest the
+/// previous seam.
+pub(crate) fn align_loft_sections(
+    curves: &[crate::document::NurbsCurve],
+) -> Vec<crate::document::NurbsCurve> {
+    let mut out: Vec<crate::document::NurbsCurve> = Vec::new();
+    for c in curves {
+        let mut copy = c.clone();
+        if let Some(prev) = out.last() {
+            let closed = |c: &crate::document::NurbsCurve| {
+                let p = crate::tess::sample_curve(c, 0.0);
+                p.len() > 2 && {
+                    let (a, b) = (p[0], p[p.len() - 1]);
+                    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt() <= 1e-9
+                }
+            };
+            let (pc, cc) = (closed(prev), closed(&copy));
+            if pc == cc {
+                let a = crate::tess::sample_curve(prev, 0.0);
+                let b = crate::tess::sample_curve(&copy, 0.0);
+                if narwhal_pure_core::surface::should_reverse(&a, &b, pc) {
+                    copy = crate::authority::reversed(&copy);
+                }
+            }
+        }
+        out.push(copy);
+    }
+    out
+}
+
 /// An exact OCCT solid from a recipe, replayed now: a refusal (or an empty result)
 /// changes nothing. Needs the exact build.
 fn exact_solid(what: &str, recipe: serde_json::Value) -> Result<Geometry, String> {
@@ -1568,6 +1601,72 @@ impl App {
                 let names = h.replace(doc, &[], made, crate::edit::DEFAULT_COLOR)?;
                 Ok((names.join(", "), true))
             }
+            Effect::Loft {
+                names,
+                style,
+                closed,
+                start_point,
+                end_point,
+            } => {
+                let curves: Vec<crate::document::NurbsCurve> = names
+                    .iter()
+                    .map(|n| match doc.objects.iter().find(|o| &o.id_string() == n) {
+                        Some(o) => match &o.geometry {
+                            Geometry::Curve(c) => Ok(c.clone()),
+                            _ => Err(format!("{n}: not a curve")),
+                        },
+                        None => Err(format!("{n}: no longer in the document")),
+                    })
+                    .collect::<Result<_, String>>()?;
+                let curves: Vec<serde_json::Value> = align_loft_sections(&curves)
+                    .iter()
+                    .map(curve_profile)
+                    .collect();
+                let made = exact_solid(
+                    "loft",
+                    serde_json::json!({"kind": "loft", "curves": curves, "style": style,
+                        "closed": closed, "start_point": start_point, "end_point": end_point}),
+                )?;
+                let names = h.replace(doc, &[], vec![made], crate::edit::DEFAULT_COLOR)?;
+                Ok((names.join(", "), true))
+            }
+            Effect::Bevel { chamfer, bevel } => {
+                let kind = if chamfer { "chamfer" } else { "fillet" };
+                let owner = doc
+                    .objects
+                    .iter()
+                    .find(|o| o.id_string() == bevel.owner_name)
+                    .ok_or("the solid is no longer in the document")?;
+                let Geometry::Solid(crate::exact::Source::Recipe(j)) = &owner.geometry else {
+                    return Err(format!(
+                        "{kind}: only exact solids with a recipe can be bevelled in the native \
+                         host yet"
+                    ));
+                };
+                let a: serde_json::Value = serde_json::from_str(j).map_err(|e| e.to_string())?;
+                let edges: Vec<u64> = bevel.edges.iter().map(|e| e.0).collect();
+                // A variable law needs edge_endpoints, which the effect does not carry yet:
+                // only one constant radius shared by every edge is published, as `size`.
+                let size = bevel.edges.first().map_or(bevel.default_size, |e| e.1);
+                if bevel.edges.iter().any(|e| e.1 != size || e.2 != size) {
+                    return Err(format!(
+                        "{kind}: variable or per-edge radii are not implemented in the native \
+                         host yet"
+                    ));
+                }
+                let made = exact_solid(
+                    kind,
+                    serde_json::json!({"kind": kind, "a": a, "size": size,
+                        "edges": edges, "trim_and_join": bevel.trim_and_join}),
+                )?;
+                let remove = if bevel.replace_input {
+                    vec![bevel.owner_name.clone()]
+                } else {
+                    Vec::new()
+                };
+                let names = h.replace(doc, &remove, vec![made], owner.color)?;
+                Ok((names.join(", "), true))
+            }
             Effect::Cylinder(c, r, height, [x, y]) => {
                 if !cfg!(feature = "exact") {
                     return Err("Cylinder: needs the exact (OCCT) build of the native host".into());
@@ -1853,6 +1952,55 @@ impl App {
             ));
         }
         Ok(done.join("; "))
+    }
+
+    /// FilletEdge / ChamferEdge waiting for edges.
+    fn picking_edges(&self) -> bool {
+        matches!(
+            self.runner.active_name(),
+            Some("FilletEdge" | "ChamferEdge")
+        ) && self
+            .runner
+            .prompt()
+            .is_some_and(|p| p.starts_with("Select edges to"))
+    }
+
+    /// The exact solid edge under the cursor (within the 10 px sub-object aperture):
+    /// the solid's name and the edge's 1-based id. MEASURED (geometry_core
+    /// display_edge_ids_v1): the display edge order is the topology index, id = index + 1.
+    fn edge_at(&self, x: f64, y: f64) -> Option<(String, usize)> {
+        let cam = self.view_camera(x, y)?;
+        let mut best: Option<(f64, String, usize)> = None;
+        for o in &self.scene.doc.objects {
+            if !matches!(o.geometry, Geometry::Solid(_)) {
+                continue;
+            }
+            let Some(d) = self.scene.exact.get(&o.id) else {
+                continue;
+            };
+            for (k, line) in d.edges.iter().enumerate() {
+                for w in line.windows(2) {
+                    let (Some(a), Some(b)) = (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                    else {
+                        continue;
+                    };
+                    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                    let l2 = dx * dx + dy * dy;
+                    let t = if l2 > 0.0 {
+                        (((x - a.0) * dx + (y - a.1) * dy) / l2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let d = (a.0 + t * dx - x).hypot(a.1 + t * dy - y);
+                    if d <= narwhal_host_select::SUBOBJECT_PICK_PX
+                        && best.as_ref().is_none_or(|b| d < b.0)
+                    {
+                        best = Some((d, o.id_string(), k + 1));
+                    }
+                }
+            }
+        }
+        best.map(|(_, n, e)| (n, e))
     }
 
     /// Status toggles (DisableOsnap, Ortho, Snap, Gumball), visibility swaps
@@ -2661,6 +2809,17 @@ impl App {
                     None => Changed::default(),
                 }
             }
+            Click::Viewport if self.picking_edges() => match self.edge_at(x, y) {
+                Some((name, edge)) => {
+                    // command_core's bevel edge pick: [edge id, BEVEL_OP_ADD, 0] with the
+                    // owner as the selection.
+                    self.runner.selection = vec![name];
+                    let op = narwhal_command_core::engine::BEVEL_OP_ADD as f64;
+                    let step = self.runner.feed(Input::Point([edge as f64, op, 0.0]));
+                    self.log(step)
+                }
+                None => Changed::default(),
+            },
             Click::Viewport if self.runner.active_name().is_some() => match self.snapped(x, y) {
                 Some(s) => {
                     let step = self.runner.feed(Input::Point(s.point));
@@ -5473,6 +5632,73 @@ mod exact_solids {
         assert_eq!(a.scene.doc.objects.len(), 1);
     }
 
+    /// Loft through two circles: an exact loft recipe of their NURBS forms, one face.
+    #[test]
+    fn loft_is_an_exact_loft() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        typed(&mut a, "Circle\n0,0,4\n1\n");
+        a.scene.selected = vec![0, 1];
+        typed(&mut a, "Loft\n\n\n");
+        let (v, faces) = solid(&a);
+        assert_eq!(v["kind"], "loft", "{:?}", a.hud.cmd.transcript());
+        assert_eq!(v["curves"].as_array().unwrap().len(), 2);
+        assert_eq!(v["style"], "Normal");
+        assert_eq!(faces, 1);
+    }
+
+    /// Runs `cmd` on the top circle of a cylinder, picked in the Front view; returns the
+    /// recipe and face count, after checking the picked edge id reached the recipe.
+    fn bevel_top_edge(cmd: &str) -> (serde_json::Value, usize) {
+        let mut a = super::tests::four_views();
+        a.scene.active = 0; // made in Top (axis +Z), picked in Front
+        typed(&mut a, "Cylinder\n0,0,0\n2\n5\n");
+        a.scene.rebuild();
+        let cam = a.scene.views[2].camera;
+        let (x, y) = snap::project(&cam, [0.5, 0.0, 5.0]).unwrap();
+        typed(&mut a, cmd);
+        let (name, edge) = a.edge_at(x, y).expect("an edge under the cursor");
+        assert_eq!(name, a.scene.doc.objects[0].id_string());
+        a.click(x, y);
+        typed(&mut a, "\n\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let (v, faces) = solid(&a);
+        assert_eq!(v["a"]["kind"], "cylinder", "{:?}", a.hud.cmd.transcript());
+        assert_eq!(v["edges"], serde_json::json!([edge]));
+        // The TOP rim was bevelled, not some other edge: no edge left at z = 5 reaches r = 2.
+        a.scene.rebuild();
+        let d = a
+            .scene
+            .exact
+            .get(&a.scene.doc.objects[0].id)
+            .expect("exact display");
+        let top_r = d
+            .edges
+            .iter()
+            .flatten()
+            .filter(|p| (p[2] - 5.0).abs() < 1e-6)
+            .map(|p| p[0].hypot(p[1]))
+            .fold(0.0_f64, f64::max);
+        assert!(top_r > 0.5 && top_r < 2.0 - 1e-3, "top rim radius {top_r}");
+        (v, faces)
+    }
+
+    /// FilletEdge on the top rim: cylinder + torus blend + two planes = 4 exact faces.
+    #[test]
+    fn filletedge_picks_an_exact_edge() {
+        let (v, faces) = bevel_top_edge("FilletEdge\n");
+        assert_eq!(v["kind"], "fillet");
+        assert_eq!(faces, 4);
+    }
+
+    /// ChamferEdge on the top rim: cylinder + cone + two planes = 4 exact faces.
+    #[test]
+    fn chamferedge_picks_an_exact_edge() {
+        let (v, faces) = bevel_top_edge("ChamferEdge\n");
+        assert_eq!(v["kind"], "chamfer");
+        assert_eq!(faces, 4);
+    }
+
     /// Pipe along a line, radius 1, flat caps: 3 exact faces.
     #[test]
     fn pipe_is_an_exact_pipe() {
@@ -5595,6 +5821,25 @@ mod control_points {
         a.click(x, y);
         assert!(a.sel_points.is_empty(), "points off");
         assert_eq!(a.scene.selected, vec![0], "object on");
+    }
+
+    /// Loft alignment: a section running against the previous one is reversed.
+    #[test]
+    fn loft_sections_are_aligned() {
+        let l = |p: P3, q: P3| match Geometry::Curve(line_curve(p, q)) {
+            Geometry::Curve(c) => c,
+            _ => unreachable!(),
+        };
+        let out = align_loft_sections(&[
+            l([0.0; 3], [1.0, 0.0, 0.0]),
+            l([1.0, 0.0, 1.0], [0.0, 0.0, 1.0]),
+        ]);
+        assert_eq!(out[1].cvs[..3], [0.0, 0.0, 1.0]);
+        let kept = align_loft_sections(&[
+            l([0.0; 3], [1.0, 0.0, 0.0]),
+            l([0.0, 0.0, 1.0], [1.0, 0.0, 1.0]),
+        ]);
+        assert_eq!(kept[1].cvs[..3], [0.0, 0.0, 1.0]);
     }
 
     /// A rational curve's control point moves in Euclidean space, its weight kept.
