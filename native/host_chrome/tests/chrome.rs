@@ -1,0 +1,418 @@
+//! Headless layout and event tests: golden boxes, clicks -> actions, menu open/close.
+//! Text is measured with a fixed advance so boxes are deterministic.
+
+use narwhal_host_chrome::content::MenuRow;
+use narwhal_host_chrome::*;
+use narwhal_ui_core::draw_list::DrawList;
+use narwhal_ui_paint_wgpu::{decode_v4, PaintOp};
+use std::collections::BTreeSet;
+
+const W: u32 = 1600;
+const H: u32 = 900;
+
+fn measure(text: &str, px: f64) -> f64 {
+    text.chars().count() as f64 * px * 0.5
+}
+
+fn registry() -> BTreeSet<String> {
+    [
+        "new", "open", "save", "import", "undo", "redo", "line", "circle",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+fn layers() -> Vec<LayerRow> {
+    vec![
+        LayerRow {
+            id: 3,
+            name: "Default".into(),
+            color: [0, 0, 0],
+            visible: true,
+            locked: false,
+        },
+        LayerRow {
+            id: 7,
+            name: "Layer 01".into(),
+            color: [200, 30, 30],
+            visible: false,
+            locked: true,
+        },
+        LayerRow {
+            id: 9,
+            name: "Layer 02".into(),
+            color: [30, 160, 40],
+            visible: true,
+            locked: false,
+        },
+    ]
+}
+
+fn state() -> ChromeState {
+    ChromeState {
+        layers: layers(),
+        current_layer: Some(3),
+        ..Default::default()
+    }
+}
+
+fn lay(c: &mut Chrome, s: &ChromeState) -> Vec<PaintOp> {
+    let mut l = DrawList::new(W, H, 1).unwrap();
+    c.layout(W, H, s, &mut measure, &mut l).unwrap();
+    decode_v4(&l.finish().unwrap()).unwrap().ops
+}
+
+/// Window (y-down) point at the centre of a list-coordinate rect.
+fn centre(r: Rect) -> (f64, f64) {
+    ((r[0] + r[2]) / 2.0, H as f64 - (r[1] + r[3]) / 2.0)
+}
+
+fn click(c: &mut Chrome, r: Rect, button: PointerButton) -> Vec<Action> {
+    let (x, y) = centre(r);
+    c.event(Input::PointerDown { x, y, button })
+}
+
+fn texts(ops: &[PaintOp]) -> Vec<String> {
+    ops.iter()
+        .filter_map(|o| match o {
+            PaintOp::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn regions_match_the_app_metrics() {
+    let r = Chrome::regions(W, H, 1.0);
+    assert_eq!(r.menubar, [0.0, 874.0, 1600.0, 900.0]);
+    assert_eq!(r.category, [0.0, 796.0, 1600.0, 874.0]);
+    assert_eq!(r.console, [0.0, 721.0, 1600.0, 796.0]);
+    assert_eq!(r.status, [0.0, 0.0, 1600.0, 37.0]);
+    assert_eq!(r.left, [0.0, 37.0, 126.0, 721.0]);
+    assert_eq!(r.right, [1320.0, 37.0, 1600.0, 721.0]);
+    assert_eq!(r.viewport, [126.0, 37.0, 1320.0, 721.0]);
+    let r2 = Chrome::regions(W * 2, H * 2, 2.0);
+    assert_eq!(r2.menubar, [0.0, 1748.0, 3200.0, 1800.0]);
+    assert_eq!(r2.right, [2640.0, 74.0, 3200.0, 1442.0]);
+    // A window narrower than both docks never inverts the viewport.
+    let tiny = Chrome::regions(300, 400, 1.0);
+    assert!(tiny.viewport[2] >= tiny.viewport[0]);
+}
+
+#[test]
+fn menus_come_from_ui_core_content() {
+    let c = Chrome::new(&registry()).unwrap();
+    let titles: Vec<&str> = c.menus().iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "File",
+            "Edit",
+            "View",
+            "Curve",
+            "Surface",
+            "SubD",
+            "Solid",
+            "Mesh",
+            "Drafting",
+            "Transform",
+            "Analyze",
+            "Render",
+            "Tools",
+            "Window",
+            "Help"
+        ]
+    );
+    let file = &c.menus()[0].1;
+    assert_eq!(
+        file[0],
+        MenuRow::Item {
+            label: "New...".into(),
+            command: Some("new".into()),
+            enabled: true
+        }
+    );
+    match &file[2] {
+        MenuRow::Item {
+            command, enabled, ..
+        } => {
+            assert_eq!(command.as_deref(), Some("revert"));
+            assert!(!enabled, "an unregistered command is disabled");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(c.toolbar_tabs().len(), 15);
+    assert_eq!(c.toolbar_tabs()[0].0, "Standard");
+}
+
+#[test]
+fn golden_boxes() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    lay(&mut c, &state());
+    let f = c.frame();
+    // Menubar titles: 4 px start, 9 px pad either side, measured text.
+    assert_eq!(
+        f.rect_of(&Target::MenuTitle(0)),
+        Some([4.0, 875.0, 46.0, 900.0])
+    );
+    assert_eq!(
+        f.rect_of(&Target::MenuTitle(1)),
+        Some([46.0, 875.0, 88.0, 900.0])
+    );
+    // Category strip: 7 px pad, 80 px buttons, 3 px gaps.
+    assert_eq!(
+        f.rect_of(&Target::Category("Standard".into())),
+        Some([7.0, 803.0, 87.0, 867.0])
+    );
+    assert_eq!(
+        f.rect_of(&Target::Category("CPlanes".into())),
+        Some([90.0, 803.0, 170.0, 867.0])
+    );
+    // Tool grid: 30 px header, 4 px pad, 35 px cells, 3 px gaps, 3 columns.
+    assert_eq!(f.rect_of(&Target::Tool(0)), Some([4.0, 652.0, 39.0, 687.0]));
+    assert_eq!(
+        f.rect_of(&Target::Tool(1)),
+        Some([42.0, 652.0, 77.0, 687.0])
+    );
+    assert_eq!(f.rect_of(&Target::Tool(3)), Some([4.0, 614.0, 39.0, 649.0]));
+    // Dock rail: 72 px wide, 63 px pitch from the band top.
+    assert_eq!(
+        f.rect_of(&Target::DockTab(DockTab::Layers)),
+        Some([1320.0, 658.0, 1392.0, 721.0])
+    );
+    assert_eq!(
+        f.rect_of(&Target::DockTab(DockTab::Properties)),
+        Some([1320.0, 595.0, 1392.0, 658.0])
+    );
+    // Layers: below the 34 px title, a 24 px header, 26 px rows; columns from ui_core.
+    let name = f.rect_of(&Target::LayerCell { id: 3, column: 0 }).unwrap();
+    assert_eq!(name, [1392.0, 637.0, 1500.0, 663.0]);
+    let eye = f.rect_of(&Target::LayerCell { id: 7, column: 3 }).unwrap();
+    assert_eq!(eye, [1540.0, 611.0, 1560.0, 637.0]);
+    let menu = f.rect_of(&Target::LayerCell { id: 9, column: 5 }).unwrap();
+    assert_eq!(menu, [1580.0, 585.0, 1600.0, 611.0]);
+}
+
+#[test]
+fn clicks_become_actions() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let s = state();
+    lay(&mut c, &s);
+    let f = c.frame().clone();
+    let r = |t: Target| f.rect_of(&t).unwrap();
+    assert_eq!(
+        click(
+            &mut c,
+            r(Target::Category("Set View".into())),
+            PointerButton::Left
+        ),
+        [Action::SetToolbarTab("Set View".into()), Action::Redraw]
+    );
+    // Standard: New (left), Open (right = import), and an unregistered command.
+    assert_eq!(
+        click(&mut c, r(Target::Tool(0)), PointerButton::Left),
+        [Action::RunCommand("new".into())]
+    );
+    assert_eq!(
+        click(&mut c, r(Target::Tool(1)), PointerButton::Right),
+        [Action::RunCommand("import".into())]
+    );
+    assert_eq!(
+        click(&mut c, r(Target::Tool(3)), PointerButton::Left),
+        [Action::NotImplemented("print".into())]
+    );
+    assert_eq!(
+        click(
+            &mut c,
+            r(Target::DockTab(DockTab::Properties)),
+            PointerButton::Left
+        ),
+        [Action::SetDockTab(DockTab::Properties), Action::Redraw]
+    );
+    let cell = |id, column| r(Target::LayerCell { id, column });
+    assert_eq!(
+        click(&mut c, cell(7, 0), PointerButton::Left),
+        [Action::SetCurrentLayer(7)]
+    );
+    assert_eq!(
+        click(&mut c, cell(7, 1), PointerButton::Left),
+        [Action::SetCurrentLayer(7)]
+    );
+    assert_eq!(
+        click(&mut c, cell(7, 2), PointerButton::Left),
+        [Action::PickLayerColor(7)]
+    );
+    assert_eq!(
+        click(&mut c, cell(7, 3), PointerButton::Left),
+        [Action::ToggleLayerVisible(7)]
+    );
+    assert_eq!(
+        click(&mut c, cell(9, 4), PointerButton::Left),
+        [Action::ToggleLayerLocked(9)]
+    );
+    assert_eq!(
+        click(&mut c, cell(9, 5), PointerButton::Left),
+        [Action::OpenLayerMenu(9)]
+    );
+    assert_eq!(
+        click(&mut c, cell(3, 0), PointerButton::Right),
+        [Action::OpenLayerMenu(3)]
+    );
+    // The viewport is not chrome; panel background is.
+    assert!(click(&mut c, f.regions.viewport, PointerButton::Left).is_empty());
+    assert_eq!(
+        click(&mut c, [1400.0, 40.0, 1401.0, 41.0], PointerButton::Left),
+        [Action::Consumed]
+    );
+}
+
+#[test]
+fn menu_open_navigate_and_close() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let s = state();
+    lay(&mut c, &s);
+    let file = c.frame().rect_of(&Target::MenuTitle(0)).unwrap();
+    assert_eq!(
+        click(&mut c, file, PointerButton::Left),
+        [Action::MenuOpened("File".into()), Action::Redraw]
+    );
+    assert_eq!(c.open_menu(), Some(&[0usize][..]));
+    let ops = lay(&mut c, &s);
+    assert!(texts(&ops).contains(&"Save As...".to_string()));
+    let new_row = c.frame().rect_of(&Target::MenuRow(vec![0, 0])).unwrap();
+    // The dropdown hangs below the title, left-aligned with it.
+    assert_eq!(new_row[0], file[0] + 1.0);
+    assert_eq!(new_row[3], file[1] - metrics::MENU_PAD_Y);
+    // Disabled row: says not implemented, closes.
+    let revert = c.frame().rect_of(&Target::MenuRow(vec![0, 2])).unwrap();
+    assert_eq!(
+        click(&mut c, revert, PointerButton::Left),
+        [
+            Action::NotImplemented("revert".into()),
+            Action::MenuClosed,
+            Action::Redraw
+        ]
+    );
+    assert_eq!(c.open_menu(), None);
+    // Reopen; hovering another title switches menus.
+    lay(&mut c, &s);
+    click(&mut c, file, PointerButton::Left);
+    lay(&mut c, &s);
+    let edit = c.frame().rect_of(&Target::MenuTitle(1)).unwrap();
+    let (x, y) = centre(edit);
+    assert_eq!(
+        c.event(Input::PointerMove { x, y }),
+        [Action::MenuOpened("Edit".into()), Action::Redraw]
+    );
+    lay(&mut c, &s);
+    // Edit > History is a submenu: hovering opens it, its Undo runs.
+    let history = c.frame().rect_of(&Target::MenuRow(vec![1, 0])).unwrap();
+    let (x, y) = centre(history);
+    assert!(c
+        .event(Input::PointerMove { x, y })
+        .contains(&Action::Redraw));
+    assert_eq!(c.open_menu(), Some(&[1usize, 0][..]));
+    lay(&mut c, &s);
+    let undo = c.frame().rect_of(&Target::MenuRow(vec![1, 0, 0])).unwrap();
+    assert!(
+        undo[0] >= history[2] - 1.0,
+        "submenu opens to the right of its row"
+    );
+    assert_eq!(
+        undo[3], history[3],
+        "submenu's first row lines up with its parent row"
+    );
+    // Escape pops the submenu, then the menu.
+    assert_eq!(c.event(Input::Escape), [Action::Redraw]);
+    assert_eq!(c.open_menu(), Some(&[1usize][..]));
+    assert_eq!(c.event(Input::Escape), [Action::MenuClosed, Action::Redraw]);
+    assert_eq!(c.event(Input::Escape), []);
+    // Reopen to History > Undo and click it.
+    lay(&mut c, &s);
+    click(&mut c, edit, PointerButton::Left);
+    lay(&mut c, &s);
+    click(&mut c, history, PointerButton::Left);
+    lay(&mut c, &s);
+    let undo = c.frame().rect_of(&Target::MenuRow(vec![1, 0, 0])).unwrap();
+    assert_eq!(
+        click(&mut c, undo, PointerButton::Left),
+        [
+            Action::RunCommand("undo".into()),
+            Action::MenuClosed,
+            Action::Redraw
+        ]
+    );
+    // A click outside an open menu closes it and is consumed (never reaches the viewport).
+    lay(&mut c, &s);
+    click(&mut c, file, PointerButton::Left);
+    lay(&mut c, &s);
+    let vp = c.frame().regions.viewport;
+    assert_eq!(
+        click(&mut c, vp, PointerButton::Left),
+        [Action::MenuClosed, Action::Redraw]
+    );
+    lay(&mut c, &s);
+    assert!(c
+        .frame()
+        .hits
+        .iter()
+        .all(|(_, t)| !matches!(t, Target::MenuRow(_))));
+}
+
+#[test]
+fn properties_and_unbuilt_panels() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let mut s = state();
+    s.dock_tab = DockTab::Properties;
+    assert!(texts(&lay(&mut c, &s)).contains(&"No selected object".to_string()));
+    s.selection = vec![SelectedObject {
+        name: "Box".into(),
+        layer: "Layer 01".into(),
+        color: [200, 30, 30],
+    }];
+    let t = texts(&lay(&mut c, &s));
+    for want in ["Box", "Layer 01", "#C81E1E"] {
+        assert!(t.contains(&want.to_string()), "{want} in {t:?}");
+    }
+    s.selection.push(SelectedObject {
+        name: "Cyl".into(),
+        layer: "Layer 01".into(),
+        color: [0, 0, 0],
+    });
+    let t = texts(&lay(&mut c, &s));
+    assert!(t.contains(&"2 objects".to_string()));
+    assert_eq!(t.iter().filter(|x| *x == "(varies)").count(), 2, "{t:?}");
+    assert!(
+        t.contains(&"Layer 01".to_string()),
+        "a shared value is shown"
+    );
+    s.dock_tab = DockTab::Display;
+    assert!(texts(&lay(&mut c, &s))
+        .contains(&"Display: not implemented in the native host yet".to_string()));
+}
+
+#[test]
+fn icons_are_drawn_only_once_registered() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let images = |ops: &[PaintOp]| {
+        ops.iter()
+            .filter(|o| matches!(o, PaintOp::Image { .. }))
+            .count()
+    };
+    assert_eq!(images(&lay(&mut c, &state())), 0);
+    assert!(c.icon_ids().contains_key("narwhal-new.png"));
+    assert!(c.icon_ids().contains_key("generated-panel-layers.png"));
+    c.mark_icon_ready("narwhal-new.png");
+    let ops = lay(&mut c, &state());
+    let id = c.icon_ids()["narwhal-new.png"];
+    let drawn: Vec<_> = ops
+        .iter()
+        .filter_map(|o| match o {
+            PaintOp::Image { image, rect, .. } => Some((*image, *rect)),
+            _ => None,
+        })
+        .collect();
+    // 24 px icon centred in the 35 px New cell ([4, 652, 39, 687]): pad 5.5 -> rounded.
+    assert_eq!(drawn, [(id, [10.0, 658.0, 34.0, 682.0])]);
+}
