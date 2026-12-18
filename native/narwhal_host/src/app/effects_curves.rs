@@ -657,9 +657,58 @@ impl App {
                         closed,
                     },
                 );
+            } else if let Some(t) = self.surface_curvature_target(&name) {
+                self.runner.set_curvature_target(t);
             }
         }
         steps
+    }
+
+    /// Curvature's exact target for a single surface: its own NURBS surface (the
+    /// untrimmed surface; trims do not change curvature). Polysurfaces have no target here.
+    fn surface_curvature_target(
+        &self,
+        name: &str,
+    ) -> Option<narwhal_command_core::curvature::CurvatureTarget> {
+        let o = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == name)?;
+        let Geometry::Brep { faces, .. } = &o.geometry else {
+            return None;
+        };
+        let [f] = faces.as_slice() else {
+            return None;
+        };
+        let s = &f.surface;
+        let cvs: Vec<f64> = if s.rational {
+            s.cvs.clone()
+        } else {
+            s.cvs
+                .chunks_exact(4)
+                .flat_map(|h| [h[0], h[1], h[2]])
+                .collect()
+        };
+        let [nu, nv] = s.count;
+        let at = |i: usize, j: usize| {
+            let h = &s.cvs[(i * nv + j) * 4..][..4];
+            [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+        };
+        let same = |p: [f64; 3], q: [f64; 3]| (0..3).all(|k| (p[k] - q[k]).abs() <= 1e-12);
+        let closed_u = (0..nv).all(|j| same(at(0, j), at(nu - 1, j)));
+        let closed_v = (0..nu).all(|i| same(at(i, 0), at(i, nv - 1)));
+        narwhal_command_core::curvature::CurvatureTarget::nurbs_surface(
+            s.order,
+            s.knots[0].clone(),
+            s.knots[1].clone(),
+            cvs,
+            s.rational,
+            closed_u,
+            closed_v,
+        )
+        .ok()
     }
 
     /// A surface or polysurface (as displayed) whose extents hold `p` (the smallest one),
@@ -1342,5 +1391,46 @@ mod tests {
         let t = a.hud.cmd.transcript().join("\n");
         assert!(t.contains("Shrink=Yes is not implemented"), "{t}");
         assert_eq!(names(&a), n);
+    }
+
+    #[test]
+    fn curvature_on_a_surface_marks_its_exact_principal_circle() {
+        let mut a = app();
+        typed(&mut a, "Plane\n0,0,0\n10,10,0\n");
+        // Its face becomes an exact quarter cylinder of radius 5 about the z axis.
+        let Geometry::Brep { faces, .. } = &mut a.scene.doc.objects[0].geometry else {
+            panic!()
+        };
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let mut cvs = Vec::new();
+        for (p, wt) in [([5.0, 0.0], 1.0), ([5.0, 5.0], w), ([0.0, 5.0], 1.0)] {
+            for z in [0.0, 10.0] {
+                cvs.extend([p[0] * wt, p[1] * wt, z * wt, wt]);
+            }
+        }
+        faces[0].surface = crate::document::NurbsSurface {
+            order: [3, 2],
+            count: [3, 2],
+            knots: [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 1.0]],
+            cvs,
+            rational: true,
+        };
+        faces[0].planar = false;
+        let s = names(&a)[0].clone();
+        typed(
+            &mut a,
+            &format!("Curvature\nMarkCurvature=Yes\n{s}\n5,0,5\n"),
+        );
+        let t = a.hud.cmd.transcript().join("\n");
+        let circles: Vec<_> = (1..a.scene.doc.objects.len())
+            .filter(|&k| matches!(a.scene.doc.objects[k].geometry, Geometry::Curve(_)))
+            .map(|k| curve(&a, k).0)
+            .collect();
+        assert!(
+            circles.iter().any(|c| c.iter().step_by(2).all(|p| {
+                ((p[0] * p[0] + p[1] * p[1]).sqrt() - 5.0).abs() < 1e-9 && (p[2] - 5.0).abs() < 1e-9
+            })),
+            "{t}"
+        );
     }
 }
