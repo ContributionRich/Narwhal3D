@@ -134,6 +134,8 @@ class _Snapshot(list):
 
     settings = None
     layers = None
+    #: the current layer's id (None in a snapshot that predates it): part of Undo
+    current_layer = None
     groups = None
     materials = None
     material_layers = None
@@ -1820,7 +1822,7 @@ class NarwhalModel:
             return None
         snap = held[0]
         fresh = self._snapshot_document({}, {})
-        for field in ('settings', 'strings', 'layers', 'groups', 'materials',
+        for field in ('settings', 'strings', 'layers', 'current_layer', 'groups', 'materials',
                       'material_layers', 'linetypes', 'linetype_layers'):
             setattr(snap, field, getattr(fresh, field))
         return snap
@@ -1892,6 +1894,8 @@ class NarwhalModel:
         # The same document undo record still groups metadata and geometry changes.
         out.strings = self._document_metadata.snapshot()
         out.layers = self.layer_records()           # layer edits participate in undo
+        out.current_layer = (str(self.file.Layers[self.current_layer_index].Id)
+                             if 0 <= self.current_layer_index < len(self.file.Layers) else None)
         out.groups = self.group_records()           # preserve table and memberships together
         out.materials = self.material_records()
         out.material_layers = tuple((str(layer.Id), layer.RenderMaterialIndex)
@@ -2037,6 +2041,11 @@ class NarwhalModel:
             self.current_layer_index = next(
                 (i for i, r_ in enumerate(layers) if r_["Id"] == current_id), 0)
             whole = True                   # a new File3dm: nothing is shared any more
+        current = getattr(snap, "current_layer", None)
+        if current is not None:
+            self.current_layer_index = next(
+                (i for i in range(len(self.file.Layers)) if str(self.file.Layers[i].Id) == current),
+                self.current_layer_index)
         if groups is not None and groups != self.group_records():
             self._replace_group_table(groups)
             # Group indices are positional. Re-add every object from the target so

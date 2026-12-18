@@ -121,8 +121,16 @@ print("SetLayerToObject")
 ctx = fresh()
 depth = len(ctx.undo._undo)
 msg, done = run(ctx, "setlayertoobject", [PT])
-check(done and ctx.model.current_layer_index == 1 and len(ctx.undo._undo) == depth,
-      f"the picked object's layer is current; session state, so no Undo step ({msg!r})")
+check(done and ctx.model.current_layer_index == 1 and len(ctx.undo._undo) == depth + 1,
+      f"the picked object's layer is current, one Undo step ({msg!r})")
+ctx.undo_last()
+check(ctx.model.current_layer_index == 0, "Undo restores the current layer")
+ctx.redo_last()
+check(ctx.model.current_layer_index == 1, "Redo makes it current again")
+depth = len(ctx.undo._undo)
+msg, done = run(ctx, "setlayertoobject", [PT])
+check(done and "already current" in msg and len(ctx.undo._undo) == depth,
+      f"an already current layer records no Undo ({msg!r})")
 abandoned("setlayertoobject", [PT])
 
 print("OneLayerOff")
@@ -157,6 +165,21 @@ ctx.selected.clear()
 msg, done = run(ctx, "sellayernumber", ["7"])
 check(done and ctx.selected == [] and "no layer number 7" in msg, f"out of range is reported ({msg!r})")
 
+print("Layer Current")
+from narwhal3d.state import app_state  # noqa: E402  (Layer acts on the app's document)
+app_state.set_model(fresh().model)
+app_state._rebuild_layers()
+ctx = app_state.ctx
+ctx.rebuild_display = lambda: None
+depth = len(ctx.undo._undo)
+cmd = type(commands.COMMANDS["layer"])()
+cmd.begin(ctx)
+msg, _ = cmd.feed("Current=B", ctx)
+check(ctx.model.current_layer_index == 2 and len(ctx.undo._undo) == depth + 1,
+      f"Layer Current makes B current in one Undo step ({msg!r})")
+ctx.undo_last()
+check(ctx.model.current_layer_index == 0, "Undo restores the previous current layer")
+
 print("OneLayerOn")
 ctx = fresh()
 depth = len(ctx.undo._undo)
@@ -167,7 +190,8 @@ check(done and [layers[i].Visible for i in range(3)] == [False, False, True]
       f"only B is on and current, one Undo step ({msg!r})")
 ctx.undo_last()
 layers = ctx.model.file.Layers
-check([layers[i].Visible for i in range(3)] == [True, True, True], "Undo turns every layer back on")
+check([layers[i].Visible for i in range(3)] == [True, True, True]
+      and ctx.model.current_layer_index == 0, "Undo turns every layer back on and restores the current layer")
 msg, done = run(ctx, "onelayeron", [f"Select={PT}", ""])
 check(done and ctx.model.current_layer_index == 1 and not ctx.model.file.Layers[0].Visible,
       f"Select names the layer by an object ({msg!r})")

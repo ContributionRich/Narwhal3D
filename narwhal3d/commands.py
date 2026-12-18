@@ -1563,7 +1563,12 @@ class NarwhalContext:
             selected = [ob.name for ob in self.selected_objects()]
         except Exception:  # noqa: BLE001
             selected = []            # headless: no selection to preserve
+        current = self.model.current_layer_index
         self.model.restore(snap, rollback)
+        if self.model.current_layer_index != current:
+            from .state import app_state   # the Layers tree mirrors the current layer
+            if app_state.ctx is self:
+                app_state._rebuild_layers()
         # only the objects the restore changed (bridge.refresh_display_objects)
         if not bridge.refresh_display_objects(
                 self, getattr(self.model, "last_restore", None)):
