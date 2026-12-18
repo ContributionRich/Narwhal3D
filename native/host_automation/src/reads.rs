@@ -1,0 +1,461 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The metadata reads (MEASURED: `narwhal3d/automation_tools.py` `ApplicationReader`), with
+//! the same argument rules, bounds, pagination and result keys, against `host_document`.
+
+use crate::{HostAutomation, HostFacts, ascii_json};
+use narwhal_host_document::{ANALYTIC_MASTER, Document, Id, Object, REPRESENTATION_KEY};
+use serde_json::{Map, Value, json};
+
+pub const MAX_SCAN: u64 = 10_000;
+pub const MAX_PAGE: u64 = 32;
+pub const MAX_SELECTION: usize = 64;
+pub const MAX_CONTEXT_BYTES: usize = 48 * 1024;
+pub const MAX_NAME: usize = 256;
+
+pub(crate) fn is_uuid(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 36
+        && b.iter().enumerate().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                *c == b'-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
+}
+
+/// MEASURED: `validate_arguments`.
+#[allow(clippy::collapsible_match)]
+pub(crate) fn validate_arguments(
+    tool: &str,
+    args: &Map<String, Value>,
+) -> Result<(), &'static str> {
+    if !crate::READ_TOOLS.contains(&tool) {
+        return Err("tool_not_allowed");
+    }
+    let int = |v: &Value| v.as_u64().filter(|_| v.is_u64());
+    match tool {
+        "narwhal.capabilities" => {
+            if args.keys().any(|k| k != "expected_version") {
+                return Err("invalid_arguments");
+            }
+            if let Some(v) = args.get("expected_version")
+                && int(v).is_none_or(|n| n < 1)
+            {
+                return Err("invalid_arguments");
+            }
+        }
+        "narwhal.object_summary" => {
+            if args.len() != 1
+                || !args
+                    .get("object_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_uuid)
+            {
+                return Err("invalid_arguments");
+            }
+        }
+        "narwhal.objects" | "narwhal.layers" | "narwhal.groups" => {
+            let ok = args.len() == 2
+                && args
+                    .get("offset")
+                    .and_then(int)
+                    .is_some_and(|n| n <= MAX_SCAN)
+                && args
+                    .get("limit")
+                    .and_then(int)
+                    .is_some_and(|n| (1..=MAX_PAGE).contains(&n));
+            if !ok {
+                return Err("invalid_arguments");
+            }
+        }
+        _ if !args.is_empty() => return Err("invalid_arguments"),
+        _ => {}
+    }
+    Ok(())
+}
+
+/// DERIVED: openNURBS `ON::LengthUnitSystem` values (opennurbs_defines.h, rhino3dm 8.35)
+/// named as rhino3dm's `UnitSystem` enum, which is what `model.unit_system()` reports.
+pub fn unit_name(units: u32) -> &'static str {
+    match units {
+        0 => "None",
+        1 => "Microns",
+        2 => "Millimeters",
+        3 => "Centimeters",
+        4 => "Meters",
+        5 => "Kilometers",
+        6 => "Microinches",
+        7 => "Mils",
+        8 => "Inches",
+        9 => "Feet",
+        10 => "Miles",
+        11 => "CustomUnits",
+        12 => "Angstroms",
+        13 => "Nanometers",
+        14 => "Decimeters",
+        15 => "Dekameters",
+        16 => "Hectometers",
+        17 => "Megameters",
+        18 => "Gigameters",
+        19 => "Yards",
+        20 => "PrintersPoints",
+        21 => "PrintersPicas",
+        22 => "NauticalMiles",
+        23 => "AstronomicalUnits",
+        24 => "LightYears",
+        25 => "Parsecs",
+        _ => "Unset",
+    }
+}
+
+fn text(s: &str) -> String {
+    s.chars().take(MAX_NAME).collect()
+}
+
+fn provenance(source: &str) -> Value {
+    json!({"source":source,"consistency":"live_not_snapshot","geometry_measured":false})
+}
+
+fn unavailable(reason: &str) -> Value {
+    json!({"available":false,"reason":reason})
+}
+
+fn size(v: &Value) -> usize {
+    ascii_json(v).map_or(usize::MAX, |b| b.len())
+}
+
+pub(crate) fn layer_index(doc: &Document, layer: Id) -> i64 {
+    doc.layers()
+        .iter()
+        .position(|l| l.id == layer)
+        .map_or(-1, |i| i as i64)
+}
+
+/// openNURBS class -> the rhino3dm wrapper name Python reports (`type(geom).__name__`).
+/// DERIVED: rhino3dm names its wrappers after the ON_ class without the prefix.
+pub(crate) fn storage_type(class: &str) -> String {
+    text(class.strip_prefix("ON_").unwrap_or(class))
+}
+
+/// MEASURED: `ApplicationReader._object`.
+pub(crate) fn object_row(doc: &Document, o: &Object) -> Value {
+    let declared = o
+        .geometry
+        .user_string(REPRESENTATION_KEY)
+        .unwrap_or("unknown");
+    let master_present = o.master.is_some();
+    let missing = declared == ANALYTIC_MASTER && !master_present;
+    json!({
+        "object_id": o.id.to_uuid_string(),
+        "name": text(&o.attributes.name),
+        "layer_index": layer_index(doc, o.attributes.layer),
+        "storage_type": storage_type(&o.geometry.class),
+        "representation_declared": declared,
+        "master_present": master_present,
+        "geometry_source": if missing { Value::Null } else if master_present { json!("occt_master") } else { json!("document_geometry") },
+        "integrity": if missing { "missing_master" } else { "not_audited" },
+    })
+}
+
+fn layer_row(doc: &Document, i: usize) -> Value {
+    let l = &doc.layers()[i];
+    json!({"layer_id":l.id.to_uuid_string(),"index":i,"name":text(&l.name),
+        "parent_layer_id":l.parent.to_uuid_string(),"visible_local":l.visible,"locked_local":l.locked,
+        "effective_flags":unavailable("inherited_flags_not_resolved")})
+}
+
+/// MEASURED: `ApplicationReader._page` (offset/limit, 48 KiB shell-reserved byte bound,
+/// next_offset/truncated/truncation_reason).
+fn page(
+    key: &str,
+    source: &str,
+    total: usize,
+    args: &Map<String, Value>,
+    row: &dyn Fn(usize) -> Value,
+) -> Value {
+    let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+    let limit = args["limit"].as_u64().unwrap_or(1) as usize;
+    let mut prov = provenance(source);
+    prov["access"] = json!("indexed");
+    let mut result = json!({key: [], "offset": offset, "limit": limit, "total_count": total,
+        "next_offset": MAX_SCAN, "truncated": false, "truncation_reason": "offset_limit",
+        "provenance": prov});
+    let mut used = size(&result);
+    let mut rows = Vec::new();
+    let mut byte_limited = false;
+    for index in offset..total.min(offset + limit) {
+        let entry = row(index);
+        let cost = size(&entry) + usize::from(!rows.is_empty());
+        if used + cost > MAX_CONTEXT_BYTES {
+            byte_limited = true;
+            break;
+        }
+        rows.push(entry);
+        used += cost;
+    }
+    let end = offset + rows.len();
+    let more = end < total;
+    result[key] = Value::Array(rows);
+    result["truncated"] = json!(more);
+    result["next_offset"] = if more && end as u64 <= MAX_SCAN {
+        json!(end)
+    } else {
+        Value::Null
+    };
+    result["truncation_reason"] = if more && end as u64 > MAX_SCAN {
+        json!("offset_limit")
+    } else if byte_limited {
+        json!("byte_limit")
+    } else if more {
+        json!("page_limit")
+    } else {
+        Value::Null
+    };
+    result
+}
+
+/// Inherited flags per layer via `automation_core::workspace::layer_flags`.
+fn layer_flags(doc: &Document, targets: &[Id]) -> Result<Vec<Value>, &'static str> {
+    use narwhal_automation::workspace::LayerRow;
+    let rows = doc
+        .layers()
+        .iter()
+        .map(|l| LayerRow {
+            id: l.id.to_uuid_string(),
+            parent_id: (l.parent != Id::NIL).then(|| l.parent.to_uuid_string()),
+            visible: l.visible,
+            locked: l.locked,
+        })
+        .collect();
+    let keys: Vec<String> = targets.iter().map(|t| t.to_uuid_string()).collect();
+    let mut map = match narwhal_automation::workspace::layer_flags(rows, keys.clone()) {
+        Ok(Value::Object(m)) => m,
+        _ => {
+            return Ok(keys
+                .iter()
+                .map(|_| unavailable("native_layer_flags_unavailable"))
+                .collect());
+        }
+    };
+    Ok(keys
+        .iter()
+        .map(|k| {
+            map.remove(k)
+                .unwrap_or_else(|| unavailable("native_layer_flags_unavailable"))
+        })
+        .collect())
+}
+
+fn frame_value(f: &crate::Frame) -> Value {
+    json!({"origin":f.origin,"xaxis":f.xaxis,"yaxis":f.yaxis,"zaxis":f.zaxis})
+}
+
+fn snapshot_value(v: Option<Value>) -> Value {
+    match v {
+        None => unavailable("workspace_snapshot_unavailable"),
+        Some(value) => json!({"available":true,"value":value,
+            "provenance":{"source":"workspace_snapshot","consistency":"live_not_snapshot","geometry_measured":false}}),
+    }
+}
+
+pub(crate) fn read(
+    auto: &mut HostAutomation,
+    doc: &Document,
+    facts: &HostFacts,
+    tool: &str,
+    args: &Map<String, Value>,
+) -> Result<Value, &'static str> {
+    let (units, tolerance) = doc.units();
+    if !tolerance.is_finite() {
+        return Err("read_failed");
+    }
+    let current_layer_index = facts.current_layer.map_or(-1, |l| layer_index(doc, l));
+    match tool {
+        "narwhal.capabilities" => {
+            // MEASURED: the metadata reader projects the metadata_only manifest; the
+            // modeling reader reports the modeling scope with the hooks it observed.
+            use narwhal_automation::capability_manifest::{
+                HostHooks, ManifestRequest, ReaderScope, manifest,
+            };
+            let modeling = auto.modeling_enabled();
+            let request = ManifestRequest {
+                scope: if modeling {
+                    ReaderScope::Modeling
+                } else {
+                    ReaderScope::MetadataOnly
+                },
+                hooks: if modeling {
+                    // OBSERVED by this host: the approval card exists; export, capture and
+                    // frame are not served here yet, so they stay unavailable (named blockers).
+                    HostHooks {
+                        modeling_review: true,
+                        export_destination: false,
+                        viewport_capture: false,
+                        frame_view: false,
+                    }
+                } else {
+                    HostHooks::metadata_only()
+                },
+                local_review_required: modeling,
+                expected_version: args
+                    .get("expected_version")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as u32),
+            };
+            manifest(&request).map_err(|code| {
+                if code == "capability_manifest_unsupported_version" {
+                    code
+                } else {
+                    "read_failed"
+                }
+            })
+        }
+        "narwhal.application_info" => Ok(json!({
+            "application_version": auto.version(),
+            // MEASURED key; the native host has no Blender: `_text(None)` is "".
+            "blender_version": "",
+            "permissions": {"read_only": true, "mutations": false},
+        })),
+        "narwhal.document_summary" => Ok(json!({
+            "object_count": doc.object_ids().len(),
+            "layer_count": doc.layers().len(),
+            "unit_system": unit_name(units),
+            "tolerance": tolerance,
+            "current_layer_index": current_layer_index,
+            "title": text(&facts.title),
+            "modified": doc.is_modified(),
+            "revision": Value::Null,
+        })),
+        "narwhal.objects" => {
+            let ids = doc.object_ids();
+            Ok(page(
+                "objects",
+                "NarwhalModel.file.Objects",
+                ids.len(),
+                args,
+                &|i| object_row(doc, doc.object(ids[i]).expect("ordered ids resolve")),
+            ))
+        }
+        "narwhal.layers" => {
+            let mut result = page(
+                "layers",
+                "NarwhalModel.file.Layers",
+                doc.layers().len(),
+                args,
+                &|i| layer_row(doc, i),
+            );
+            // MEASURED: effective (inherited) flags from automation_core's parent-chain rule.
+            let ids: Vec<Id> = result["layers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|r| r["layer_id"].as_str().and_then(Id::parse_uuid))
+                .collect();
+            if !ids.is_empty() {
+                let flags = layer_flags(doc, &ids)?;
+                for (row, f) in result["layers"]
+                    .as_array_mut()
+                    .into_iter()
+                    .flatten()
+                    .zip(flags)
+                {
+                    row["effective_flags"] = f;
+                }
+            }
+            while result["layers"].as_array().is_some_and(|a| !a.is_empty())
+                && size(&result) > MAX_CONTEXT_BYTES
+            {
+                result["layers"].as_array_mut().expect("array").pop();
+                let end = result["offset"].as_u64().unwrap_or(0)
+                    + result["layers"].as_array().map_or(0, |a| a.len() as u64);
+                result["next_offset"] = if end <= MAX_SCAN {
+                    json!(end)
+                } else {
+                    Value::Null
+                };
+                result["truncated"] = json!(true);
+                result["truncation_reason"] = json!("byte_limit");
+            }
+            Ok(result)
+        }
+        // OURS: host_document does not model the group table yet; refusing beats
+        // reporting an empty table for a file that has groups.
+        "narwhal.groups" => Err("read_failed"),
+        "narwhal.workspace" => {
+            let mut result = json!({
+                "unit_system": unit_name(units), "tolerance": tolerance,
+                "current_layer_index": current_layer_index,
+                "active_command": {"busy": facts.active_command.is_some(),
+                    "name": facts.active_command.as_deref().map(text),
+                    "phase": snapshot_value(facts.command_phase.as_deref().map(|p| json!(p.chars().take(64).collect::<String>())))},
+                "cplane": snapshot_value(facts.cplane.as_ref().map(frame_value)),
+                "view": snapshot_value(facts.view.as_ref().map(|v| json!({"name": text(&v.name), "projection": v.projection}))),
+                "provenance": provenance("NarwhalModel/AppState.active_command"),
+            });
+            result["current_layer_effective"] =
+                match facts.current_layer.filter(|l| doc.layer(*l).is_some()) {
+                    Some(layer) => layer_flags(doc, &[layer])?.remove(0),
+                    None => unavailable("current_layer_missing"),
+                };
+            Ok(result)
+        }
+        "narwhal.components" => {
+            // MEASURED: no component snapshot connected.
+            let mut v = unavailable("component_snapshot_not_connected");
+            v["provenance"] = provenance("component_snapshot");
+            Ok(v)
+        }
+        "narwhal.selection_summary" => {
+            if doc.object_ids().len() as u64 > MAX_SCAN {
+                return Err("scan_limit");
+            }
+            let selected: Vec<Id> = doc
+                .object_ids()
+                .iter()
+                .copied()
+                .filter(|id| doc.selection().contains(id))
+                .collect();
+            let mut truncated = selected.len() > MAX_SELECTION;
+            let mut result = json!({"scope":"whole_objects","objects":[],"truncated":false});
+            let mut used = size(&result);
+            let mut rows = Vec::new();
+            for id in selected.iter().take(MAX_SELECTION) {
+                let o = doc.object(*id).ok_or("selection_unavailable")?;
+                let entry = json!({"object_id":id.to_uuid_string(),"name":text(&o.attributes.name),
+                    "layer_index":layer_index(doc, o.attributes.layer)});
+                let cost = size(&entry) + usize::from(!rows.is_empty());
+                if used + cost > MAX_CONTEXT_BYTES {
+                    truncated = true;
+                    break;
+                }
+                rows.push(entry);
+                used += cost;
+            }
+            result["objects"] = Value::Array(rows);
+            result["truncated"] = json!(truncated);
+            Ok(result)
+        }
+        "narwhal.object_summary" => {
+            if doc.object_ids().len() as u64 > MAX_SCAN {
+                return Err("scan_limit");
+            }
+            let wanted = args["object_id"]
+                .as_str()
+                .and_then(Id::parse_uuid)
+                .ok_or("invalid_arguments")?;
+            let o = doc.object(wanted).ok_or("object_not_found")?;
+            let mut row = object_row(doc, o);
+            // MEASURED: None when no registry witness exists (the native host has none yet).
+            row["revision_token"] = Value::Null;
+            Ok(row)
+        }
+        _ => Err("tool_not_allowed"),
+    }
+}
+
+impl HostAutomation {
+    pub(crate) fn modeling_enabled(&self) -> bool {
+        self.tools().iter().any(|t| t == "narwhal.model")
+    }
+}

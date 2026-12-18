@@ -498,6 +498,10 @@ run "Rust native host document model (objects, layers, one Undo history, .3dm/.n
     env NARWHAL_HOSTDOC_REQUIRE_OPENNURBS=1 NARWHAL_OPENNURBS_TREE="$OBSERVER_WORK/rhino3dm-8.35.0" \
     NARWHAL_OPENNURBS_BUILD="$OBSERVER_WORK/on-observe-pic" cargo +1.95.0 test \
     --manifest-path native/host_document/Cargo.toml --locked --offline --jobs 2
+run "Rust native host AI/MCP service (MCP tool calls end to end on a headless document, refusals)" \
+    env NARWHAL_HOSTDOC_REQUIRE_OPENNURBS=1 NARWHAL_OPENNURBS_TREE="$OBSERVER_WORK/rhino3dm-8.35.0" \
+    NARWHAL_OPENNURBS_BUILD="$OBSERVER_WORK/on-observe-pic" cargo +1.95.0 test \
+    --manifest-path native/host_automation/Cargo.toml --locked --offline --jobs 2
 
 # These Blender callers can construct editors and document history during import.
 SELECTION_CORE="$ROOT/artifacts/selection-core/linux-x86_64/libnarwhal_selection_core.so"
