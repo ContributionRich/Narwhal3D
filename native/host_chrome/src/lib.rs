@@ -23,6 +23,7 @@
 pub mod content;
 pub mod glyph;
 pub mod metrics;
+pub mod panels;
 
 use content::{Button, MenuRow};
 use glyph::Glyph;
@@ -32,6 +33,7 @@ use narwhal_ui_core::layers_panel::{self, LayersMetrics};
 use narwhal_ui_core::object_properties::{aggregate_values, AggregateState};
 use narwhal_ui_core::theme::{token_rgb, ThemeId};
 use narwhal_ui_core::{toolbar, ui_right_dock};
+pub use panels::display::DisplayPanel;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -81,7 +83,10 @@ impl DockTab {
     }
     /// Whether the native chrome builds this panel's body yet.
     pub fn built(self) -> bool {
-        matches!(self, DockTab::Layers | DockTab::Properties)
+        matches!(
+            self,
+            DockTab::Layers | DockTab::Properties | DockTab::Display
+        )
     }
 }
 
@@ -137,6 +142,7 @@ pub struct ChromeState {
     pub layers: Vec<LayerRow>,
     pub current_layer: Option<u64>,
     pub selection: Vec<SelectedObject>,
+    pub display: DisplayPanel,
 }
 
 impl Default for ChromeState {
@@ -149,6 +155,7 @@ impl Default for ChromeState {
             layers: Vec::new(),
             current_layer: None,
             selection: Vec::new(),
+            display: DisplayPanel::default(),
         }
     }
 }
@@ -186,6 +193,12 @@ pub enum Target {
     },
     /// A Properties row (click to edit).
     Property(PropField),
+    /// Display panel: "Apply to" Active (false) / All (true).
+    DisplayScope(bool),
+    /// Display panel: a display-mode button, by mode name.
+    DisplayMode(String),
+    /// Display panel: a viewport row, by pane index.
+    DisplayViewport(usize),
     /// Any other chrome surface (panel backgrounds, headers): consumes clicks.
     Surface,
 }
@@ -230,6 +243,12 @@ pub enum Action {
     OpenLayerMenu(u64),
     /// Edit a Properties field of the selection (the host asks or opens a picker).
     EditProperty(PropField),
+    /// Display panel: apply modes to every viewport (true) or the active one.
+    SetDisplayScope(bool),
+    /// Display panel: set this display mode on the viewports "Apply to" names.
+    SetDisplayMode(String),
+    /// Display panel: make this pane (index) the active viewport.
+    ActivateViewport(usize),
     /// Chrome-only state changed (hover, open submenu): repaint.
     Redraw,
     /// The chrome took the input and nothing else happens.
@@ -805,6 +824,7 @@ impl Chrome {
         match state.dock_tab {
             DockTab::Layers => self.draw_layers(l, content, state, hits)?,
             DockTab::Properties => self.draw_properties(l, content, state, hits)?,
+            DockTab::Display => self.draw_display(l, content, state, hits)?,
             other => {
                 let msg = format!("{}: not implemented in the native host yet", other.name());
                 l.clip_push(
@@ -1420,6 +1440,11 @@ impl Chrome {
             }
             Target::Property(field) if button == PointerButton::Left => {
                 vec![Action::EditProperty(field)]
+            }
+            t @ (Target::DisplayScope(_) | Target::DisplayMode(_) | Target::DisplayViewport(_))
+                if button == PointerButton::Left =>
+            {
+                Self::display_click(t)
             }
             _ => vec![Action::Consumed],
         }

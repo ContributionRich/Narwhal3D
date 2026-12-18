@@ -326,4 +326,48 @@ mod tests {
         assert_eq!(attrs(&a).name, old);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// The Display panel's controls change the panes: a mode button sets the active
+    /// pane only, or every pane with "Apply to: All"; a viewport row activates it.
+    #[test]
+    fn the_display_panel_changes_the_panes() {
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.hud.chrome_state.dock_tab = DockTab::Display;
+        a.sync();
+        let n = a.scene.views.len();
+        assert!(n >= 2);
+        let press = |a: &mut App, t: Target| {
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let q = a
+                .hud
+                .chrome
+                .as_ref()
+                .unwrap()
+                .frame()
+                .rect_of(&t)
+                .unwrap_or_else(|| panic!("{t:?} drawn"));
+            a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+        };
+        let modes = |a: &App| a.scene.views.iter().map(|v| v.mode).collect::<Vec<_>>();
+        let start = modes(&a);
+        press(&mut a, Target::DisplayViewport(0));
+        assert_eq!(a.scene.active, 0);
+        assert_eq!(a.hud.chrome_state.display.active, 0);
+        press(&mut a, Target::DisplayMode("Wireframe".into()));
+        let mut want = start.clone();
+        want[0] = Mode::Wireframe;
+        assert_eq!(modes(&a), want, "only the active pane");
+        assert_eq!(a.hud.chrome_state.display.viewports[0].1, "Wireframe");
+        press(&mut a, Target::DisplayScope(true));
+        assert!(a.hud.chrome_state.display.all);
+        press(&mut a, Target::DisplayMode("Wireframe".into()));
+        assert_eq!(modes(&a), vec![Mode::Wireframe; n], "every pane");
+        press(&mut a, Target::DisplayViewport(n - 1));
+        assert_eq!(a.scene.active, n - 1);
+        assert_eq!(a.mode, Mode::Wireframe);
+    }
 }

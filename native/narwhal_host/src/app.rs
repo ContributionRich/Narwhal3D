@@ -731,6 +731,18 @@ impl App {
                     Changed::default()
                 }
                 ChromeAction::EditProperty(field) => self.edit_property(field, pointer),
+                ChromeAction::SetDisplayScope(all) => {
+                    self.hud.chrome_state.display.all = all;
+                    Changed::default()
+                }
+                ChromeAction::SetDisplayMode(name) => self.display_panel_mode(&name),
+                ChromeAction::ActivateViewport(k) => {
+                    if k < self.scene.views.len() {
+                        self.scene.active = k;
+                        self.sync_cplane();
+                    }
+                    Changed::default()
+                }
                 ChromeAction::MenuOpened(_)
                 | ChromeAction::MenuClosed
                 | ChromeAction::Redraw
@@ -1366,6 +1378,47 @@ impl App {
     }
 
     /// Recompute everything the UI shows from the current state.
+    /// The Display panel's mode button: sets `name` on the active pane, or on every
+    /// pane when "Apply to" is All (MEASURED Blender host behaviour, `display_panel_click`).
+    fn display_panel_mode(&mut self, name: &str) -> Changed {
+        let mode = match name {
+            "Wireframe" => Mode::Wireframe,
+            "Shaded" => Mode::Shaded,
+            other => {
+                self.hud
+                    .cmd
+                    .message(format!("{other}: not implemented in the native host yet"));
+                return Changed::default();
+            }
+        };
+        if self.hud.chrome_state.display.all {
+            for v in &mut self.scene.views {
+                v.mode = mode;
+            }
+            self.mode = mode;
+        } else {
+            self.set_mode(mode);
+        }
+        Changed::default()
+    }
+
+    /// The Display panel's rows: implemented modes and each pane's mode.
+    fn sync_display_panel(&mut self) {
+        let name = |m: Mode| match m {
+            Mode::Wireframe => "Wireframe",
+            Mode::Shaded => "Shaded",
+        };
+        let d = &mut self.hud.chrome_state.display;
+        d.modes = vec!["Wireframe".into(), "Shaded".into()];
+        d.viewports = self
+            .scene
+            .views
+            .iter()
+            .map(|v| (v.name.clone(), name(v.mode).to_string()))
+            .collect();
+        d.active = self.scene.active;
+    }
+
     /// SetDisplayMode: the active pane's display mode (Rhino keeps one per viewport).
     pub fn set_mode(&mut self, mode: Mode) {
         let k = self.scene.active;
@@ -1430,6 +1483,7 @@ impl App {
         self.mode = self.scene.views[self.scene.active].mode;
         self.sync_layers();
         self.sync_properties();
+        self.sync_display_panel();
         let now = self.selection_names();
         if now != self.seen_selection {
             if !self.seen_selection.is_empty() {

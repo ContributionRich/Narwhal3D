@@ -428,9 +428,83 @@ fn properties_and_unbuilt_panels() {
         t.contains(&"Layer 01".to_string()),
         "a shared value is shown"
     );
-    s.dock_tab = DockTab::Display;
+    s.dock_tab = DockTab::BugReport;
     assert!(texts(&lay(&mut c, &s))
-        .contains(&"Display: not implemented in the native host yet".to_string()));
+        .contains(&"Bug Report: not implemented in the native host yet".to_string()));
+}
+
+/// The Display panel marks the active viewport's mode (or with All the shared one),
+/// and each control returns the action that changes the host's panes.
+#[test]
+fn display_panel_controls_return_actions() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let mut s = state();
+    s.dock_tab = DockTab::Display;
+    s.display = DisplayPanel {
+        all: false,
+        modes: vec!["Wireframe".into(), "Shaded".into()],
+        viewports: vec![
+            ("Top".into(), "Wireframe".into()),
+            ("Perspective".into(), "Shaded".into()),
+        ],
+        active: 1,
+    };
+    assert_eq!(s.display.current_mode(), Some("Shaded"));
+    let t = texts(&lay(&mut c, &s));
+    for want in [
+        "Apply to",
+        "Display mode",
+        "Viewports",
+        "Active",
+        "All",
+        "Wireframe",
+        "Shaded",
+        "Top \u{2014} Wireframe",
+        "Perspective \u{2014} Shaded",
+    ] {
+        assert!(t.contains(&want.to_string()), "{want} in {t:?}");
+    }
+    let f = c.frame().clone();
+    let r = |t: Target| f.rect_of(&t).expect("drawn");
+    // Boxes stack top-down: scope above modes above viewports.
+    let scope = r(Target::DisplayScope(false));
+    let wire = r(Target::DisplayMode("Wireframe".into()));
+    let top = r(Target::DisplayViewport(0));
+    assert!(
+        scope[1] > wire[3] && wire[1] > top[3],
+        "{scope:?} {wire:?} {top:?}"
+    );
+    assert_eq!(
+        r(Target::DisplayScope(true))[1],
+        scope[1],
+        "Active | All share a row"
+    );
+    assert_eq!(
+        click(&mut c, scope, PointerButton::Left),
+        [Action::SetDisplayScope(false), Action::Redraw]
+    );
+    assert_eq!(
+        click(&mut c, r(Target::DisplayScope(true)), PointerButton::Left),
+        [Action::SetDisplayScope(true), Action::Redraw]
+    );
+    assert_eq!(
+        click(&mut c, wire, PointerButton::Left),
+        [Action::SetDisplayMode("Wireframe".into()), Action::Redraw]
+    );
+    assert_eq!(
+        click(&mut c, top, PointerButton::Left),
+        [Action::ActivateViewport(0), Action::Redraw]
+    );
+    assert_eq!(
+        click(&mut c, top, PointerButton::Right),
+        [Action::Consumed],
+        "only a left click acts"
+    );
+    // All: a shared mode is marked; differing modes mark none.
+    s.display.all = true;
+    assert_eq!(s.display.current_mode(), None);
+    s.display.viewports[0].1 = "Shaded".into();
+    assert_eq!(s.display.current_mode(), Some("Shaded"));
 }
 
 #[test]
