@@ -9,6 +9,7 @@ pub mod authority;
 pub mod automation;
 pub mod buttons;
 pub mod camera;
+pub mod clip;
 pub mod cmdline;
 pub mod commands;
 pub mod document;

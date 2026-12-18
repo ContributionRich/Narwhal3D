@@ -50,10 +50,13 @@ impl App {
     /// line's): the caller then routes it to [`App::key`].
     pub fn shortcut(&mut self, key: &str, mods: u32) -> Option<Changed> {
         let command = shortcut_command(key, mods)?;
+        let idle_line = self.hud.cmd.text().is_empty() && self.busy().is_none();
+        if let Some(c) = self.clipboard_shortcut(command, idle_line) {
+            return Some(c);
+        }
         if LINE_OWNED.contains(&command) {
             return None;
         }
-        let idle_line = self.hud.cmd.text().is_empty() && self.busy().is_none();
         if command == "Delete" && (!idle_line || self.scene.selected.is_empty()) {
             return None;
         }

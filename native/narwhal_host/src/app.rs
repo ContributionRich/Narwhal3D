@@ -21,6 +21,7 @@ use narwhal_ui_core::routing::Key;
 use std::collections::BTreeSet;
 
 mod annot;
+mod clipboard;
 mod docstate;
 mod input;
 mod insert;
@@ -2199,6 +2200,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.structure_command(word) {
+            return c;
+        }
+        if let Some(c) = self.clipboard_command(word) {
             return c;
         }
         if word.eq_ignore_ascii_case("DeleteFace") {
