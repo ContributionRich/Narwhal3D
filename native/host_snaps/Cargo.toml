@@ -1,0 +1,14 @@
+[package]
+name = "narwhal-host-snaps"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "narwhal_host_snaps"
+
+[workspace]
+
+[dependencies]
+narwhal-pure-core = { path = "../pure_core", default-features = false }
