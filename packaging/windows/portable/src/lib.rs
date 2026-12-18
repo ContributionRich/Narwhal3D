@@ -13,6 +13,9 @@ use std::fmt;
 pub mod cache;
 #[cfg(windows)]
 pub mod install;
+#[cfg(windows)]
+pub mod install_dialog;
+pub mod location;
 pub mod pack;
 pub mod payload;
 #[cfg(test)]
