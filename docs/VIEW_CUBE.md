@@ -46,16 +46,25 @@ native host wiring is deliberately split out rather than guessed:
 
 ## Mutation evidence
 
-`scripts/mutate_view_cube_cell.py` changes the classifier's `u` divisor from
-`3.0` to `2.0`, requires
+`native/ui_core/tests/view_cube_cell_mutations.rs` is an opt-in Rust test that
+copies the crate to a disposable temp directory, changes the classifier's `u`
+divisor from `3.0` to `2.0` in that copy, requires
 `view_cube_tests::cell_classification_splits_each_face_into_a_three_by_three_grid`
-to fail, then restores the source and requires it to pass again. Observed:
+to fail with a real assertion, then restores the copy and requires green again.
+The working tree is never touched. Run:
 
 ```text
-MUTANT: cell_u divisor 3.0 -> 2.0
+cargo +1.95.0 test --manifest-path native/ui_core/Cargo.toml \
+    --test view_cube_cell_mutations -- --ignored --nocapture
+```
+
+Observed:
+
+```text
+control-before: GREEN
+cell-u-divisor-broken: RED (assertion failure, not compile failure)
   left: (1, 0)   right: (2, 0)          cell 2,0
-test result: FAILED. 0 passed; 1 failed
-RESTORED
-test result: ok. 1 passed; 0 failed
+  test result: FAILED. 0 passed; 1 failed
+control-restored: GREEN
 RED then GREEN observed; cell classification is covered
 ```

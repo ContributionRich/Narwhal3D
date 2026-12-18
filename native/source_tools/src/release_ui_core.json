@@ -325,6 +325,7 @@
     "tests/content13.rs",
     "tests/content13_host.rs",
     "tests/content13_mutations.rs",
+    "tests/view_cube_cell_mutations.rs",
     "tests/data/content13_golden.json",
     "tests/data/content13_provenance.json",
     "tests/theme_parity.rs",
