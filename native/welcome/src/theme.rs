@@ -1,5 +1,6 @@
 //! Welcome-only v4.4 palette and control metrics; no application state or resources needed.
 use eframe::egui::{self, Color32, Stroke};
+use narwhal_platform_host::Os;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -26,12 +27,15 @@ fn settings_path(os: &str, env: &impl Fn(&str) -> Option<OsString>) -> Option<Pa
     if let Some(explicit) = path("NARWHAL3D_SETTINGS_FILE") {
         return Some(explicit);
     }
-    match os {
-        "windows" => path("APPDATA").map(|p| p.join("Narwhal3D/preferences.json")),
-        _ => path("XDG_CONFIG_HOME")
-            .or_else(|| path("HOME").map(|p| p.join(".config")))
-            .map(|p| p.join("narwhal3d/preferences.json")),
-    }
+    let (os, folder) = match os {
+        "windows" => (Os::Windows, "Narwhal3D"),
+        "linux" => (Os::Linux, "narwhal3d"),
+        // No settings location is defined elsewhere; the default theme applies.
+        _ => return None,
+    };
+    let text = |key: &str| env(key).and_then(|value| value.into_string().ok());
+    let base = os.config_base(text).ok()?;
+    Some(base.join(folder).join("preferences.json"))
 }
 
 fn load_from(
@@ -261,6 +265,29 @@ mod tests {
             Some(PathBuf::from(
                 "/home/test/.config/narwhal3d/preferences.json"
             ))
+        );
+    }
+
+    #[test]
+    fn relative_xdg_is_ignored_and_windows_falls_back_to_the_profile() {
+        assert_eq!(
+            settings_path(
+                "linux",
+                &env(&[("HOME", "/home/test"), ("XDG_CONFIG_HOME", "rel")])
+            ),
+            Some(PathBuf::from(
+                "/home/test/.config/narwhal3d/preferences.json"
+            ))
+        );
+        assert_eq!(
+            settings_path("windows", &env(&[("USERPROFILE", "/profile")])),
+            Some(
+                PathBuf::from("/profile")
+                    .join("AppData")
+                    .join("Roaming")
+                    .join("Narwhal3D")
+                    .join("preferences.json")
+            )
         );
     }
 
