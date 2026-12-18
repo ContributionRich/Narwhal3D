@@ -1673,6 +1673,20 @@ impl Session {
         })
     }
 
+    /// The host's exact curve data for one named object (`nc_session_feed_curve`). Only a
+    /// family that measures curves accepts it, and only at the step that asks for curves;
+    /// everywhere else it is `Unsupported`, so no session silently ignores geometry.
+    pub fn feed_curve(
+        &self,
+        request: u64,
+        revision: u64,
+        curve: crate::curve_input::CurveData,
+    ) -> Result<(Self, Reply), Error> {
+        self.admit(request, revision)?;
+        let _ = curve;
+        Err(Error::Unsupported)
+    }
+
     /// The host's answer that typed operand names are not in the document (BH-0003): they are
     /// refused by name, the typed set is dropped and the prompt stays open. Only Loft's curve
     /// step asks for it; every name must be one the session holds.

@@ -11,6 +11,7 @@ pub mod catalog;
 pub mod catalog_abi;
 pub mod controller;
 pub mod controller_abi;
+pub mod curve_input;
 pub mod ellipse;
 pub mod engine;
 pub mod extrude;
@@ -54,6 +55,8 @@ pub const INPUT_TEXT_CURSOR: u32 = 6;
 pub const INPUT_CURVE_POINT: u32 = 7;
 /// Typed operand names the host did not find: the context's selection (#230).
 pub const INPUT_UNKNOWN_NAMES: u32 = 8;
+/// `NcCurveInput.kind`: exact NURBS curve data (`nc_session_feed_curve`).
+pub const INPUT_NURBS_CURVE: u32 = 9;
 pub const LOFT_CLOSED: u32 = 1;
 pub const LOFT_POINT: u32 = 2;
 pub const LOFT_START: u32 = 4;
@@ -127,6 +130,30 @@ pub struct InputRecord {
     pub point: [f64; 3],
     pub text: *const u8,
     pub text_len: usize,
+    pub context: *const ContextRecord,
+}
+
+/// `NcCurveInput` in include/command_core.h: one named curve's exact NURBS data.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CurveInputRecord {
+    pub version: u32,
+    pub size: u32,
+    pub request: u64,
+    pub document_revision: u64,
+    /// `NC_INPUT_NURBS_CURVE`.
+    pub kind: u32,
+    /// `NC_CURVE_*`.
+    pub flags: u32,
+    pub degree: u32,
+    pub rational: u32,
+    pub name: *const u8,
+    pub name_len: usize,
+    pub knots: *const f64,
+    pub knot_count: usize,
+    /// Four doubles per control point: `x*w, y*w, z*w, w`.
+    pub cvs: *const f64,
+    pub cv_count: usize,
     pub context: *const ContextRecord,
 }
 
@@ -868,6 +895,91 @@ pub unsafe extern "C" fn nc_session_feed(
                 Some(parsed) => s.feed(request, revision, parsed, &ctx.view()),
                 None => s.refuse_names(request, revision, ctx.view().selection),
             }
+        })
+    })
+}
+
+/// Feed one named curve's exact NURBS data (`NC_INPUT_NURBS_CURVE`).
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_feed_curve(
+    session: SessionHandle,
+    input: *const CurveInputRecord,
+    out: *mut ReplyRecord,
+) -> i32 {
+    let Some(input) = input.as_ref().copied() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        input.version,
+        input.size,
+        std::mem::size_of::<CurveInputRecord>(),
+    ) {
+        return status;
+    }
+    if input.kind != INPUT_NURBS_CURVE || input.name_len > MAX_TEXT {
+        return MALFORMED;
+    }
+    let name = match borrowed_text(input.name, input.name_len) {
+        Ok(name) => name,
+        Err(status) => return status,
+    };
+    let bounded = |ptr: *const f64, len: usize, limit: usize| -> Result<&[f64], i32> {
+        if len == 0 {
+            return Ok(&[]);
+        }
+        if ptr.is_null() || len > limit {
+            return Err(MALFORMED);
+        }
+        // SAFETY: the caller guarantees `len` readable doubles; `len` is bounded above.
+        Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
+    };
+    let cv_limit = curve_input::MAX_CURVE_CVS;
+    let (knots, cvs) = match (
+        bounded(input.knots, input.knot_count, cv_limit + 64),
+        input
+            .cv_count
+            .checked_mul(4)
+            .ok_or(MALFORMED)
+            .and_then(|n| bounded(input.cvs, n, (cv_limit + 1) * 4)),
+    ) {
+        (Ok(k), Ok(c)) => (k, c),
+        _ => return MALFORMED,
+    };
+    let out = match reply_out(out) {
+        Ok(out) => out,
+        Err(status) => return status,
+    };
+    let curve = match curve_input::CurveData::new(
+        name,
+        input.flags,
+        input.degree,
+        input.rational,
+        knots,
+        cvs,
+    ) {
+        Ok(curve) => curve,
+        Err(refusal) => {
+            // Refused by name: the reason goes to `message` when it fits.
+            let reason = format!("curve {name}: {}", refusal.message());
+            out.message_len = reason.len();
+            if !out.message.is_null() && reason.len() <= out.message_capacity {
+                // SAFETY: the caller guarantees `message_capacity` writable bytes.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(reason.as_ptr(), out.message, reason.len())
+                };
+            }
+            return MALFORMED;
+        }
+    };
+    if let Err(status) = context(input.context) {
+        return status;
+    }
+    guarded(FAILED, |registry| {
+        registry.transition(session, out, |s| {
+            s.feed_curve(input.request, input.document_revision, curve)
         })
     })
 }

@@ -32,6 +32,7 @@ _Static_assert(sizeof(NcPipeState) == 88, "pipe state");
 _Static_assert(sizeof(NcRevolveState) == 112, "revolve state");
 _Static_assert(sizeof(NcArrayState) == 112, "array state");
 _Static_assert(sizeof(NcArrayPolarState) == 88, "array polar state");
+_Static_assert(sizeof(NcCurveInput) == 96, "curve input");
 _Static_assert(sizeof(NcModePlanRequest) == 88, "mode plan request");
 
 static char prompt[256], message[128]; /* Circle's prompt is 167 bytes */
@@ -69,6 +70,28 @@ int main(void) {
     CHECK(r.transition == NC_TRANSITION_PROMPT);
     CHECK(r.prompt_len == strlen("Location of point object:"));
     CHECK(memcmp(prompt, "Location of point object:", r.prompt_len) == 0);
+
+    /* Exact curve input: a malformed record is refused by name; a valid one is refused by a
+     * session that does not ask for curves; neither changes the session. */
+    {
+        const double knots[] = {0.0, 1.0}, cvs[] = {0.0, 0.0, 0.0, 1.0, 3.0, 4.0, 0.0, 1.0};
+        const char *curve_name = "Line 1";
+        NcCurveInput c;
+        memset(&c, 0, sizeof c);
+        c.version = NC_ABI_VERSION; c.size = sizeof c; c.request = 1; c.document_revision = 41;
+        c.kind = NC_INPUT_NURBS_CURVE; c.degree = 1;
+        c.name = (const uint8_t *)curve_name; c.name_len = strlen(curve_name);
+        c.knots = knots; c.knot_count = 1; c.cvs = cvs; c.cv_count = 2;
+        r = reply();
+        CHECK(nc_session_feed_curve(created.session, &c, &r) == NC_MALFORMED);
+        const char *why = "curve Line 1: knot count is not control points + degree - 1";
+        CHECK(r.message_len == strlen(why) && memcmp(message, why, r.message_len) == 0);
+        c.knot_count = 2;
+        r = reply();
+        CHECK(nc_session_feed_curve(created.session, &c, &r) == NC_UNSUPPORTED);
+        c.kind = NC_INPUT_TEXT;
+        CHECK(nc_session_feed_curve(created.session, &c, &r) == NC_MALFORMED);
+    }
 
     NcInput input;
     memset(&input, 0, sizeof input);

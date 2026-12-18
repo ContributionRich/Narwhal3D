@@ -78,6 +78,12 @@ extern "C" {
 #define NC_INPUT_UNKNOWN_NAMES 8u /* the context's selection lists typed operand names that are not in the
                                   * document: refused by name, the typed set dropped, still prompting.
                                   * Only at Loft's curve step and only names nc_session_loft_state gave. */
+#define NC_INPUT_NURBS_CURVE 9u /* NcCurveInput.kind, fed through nc_session_feed_curve only */
+#define NC_CURVE_CLOSED 1u      /* the curve's start meets its end */
+#define NC_CURVE_NOT_A_CURVE 2u /* the named object is not a curve: degree, rational and arrays zero */
+#define NC_CURVE_NO_NURBS 4u    /* a curve with no NURBS form: degree, rational and arrays zero */
+#define NC_CURVE_MAX_DEGREE 31u
+#define NC_CURVE_MAX_CVS 65536u
 
 #define NC_TRANSITION_PROMPT 1u
 #define NC_TRANSITION_EFFECT 2u
@@ -444,6 +450,24 @@ typedef struct {
     const NcContext *context;
 } NcInput;
 
+/* One named curve's exact NURBS data (#curve-input). degree 1..NC_CURVE_MAX_DEGREE, rational 0/1,
+ * knot_count = cv_count + degree - 1 (openNURBS form, non-decreasing, finite, increasing domain),
+ * cvs = 4 doubles per control point (x*w, y*w, z*w, w; w > 0, exactly 1 when non-rational),
+ * cv_count <= NC_CURVE_MAX_CVS. A malformed record returns NC_MALFORMED and, when it fits, its
+ * refusal by name in out->message ("curve <name>: <reason>", message_len set either way).
+ * Accepted only by a session whose state asks for curves; elsewhere NC_UNSUPPORTED. */
+typedef struct {
+    uint32_t version, size;
+    uint64_t request, document_revision;
+    uint32_t kind;            /* NC_INPUT_NURBS_CURVE */
+    uint32_t flags;           /* NC_CURVE_* */
+    uint32_t degree, rational;
+    const uint8_t *name; size_t name_len; /* the document object, UTF-8, non-empty */
+    const double *knots; size_t knot_count;
+    const double *cvs; size_t cv_count;
+    const NcContext *context;
+} NcCurveInput;
+
 /* Reports the outcome of the pending effect named by {request, effect}. */
 typedef struct {
     uint32_t version, size;
@@ -570,6 +594,7 @@ NcSessionResult nc_session_create(const NcSessionConfig *config, NcReply *out);
  * more input (feeds, including Cancel, return NC_BUSY meanwhile). The host must
  * not publish anything for a session it destroys with an effect pending. */
 int32_t nc_session_feed(NcSession session, const NcInput *input, NcReply *out);
+int32_t nc_session_feed_curve(NcSession session, const NcCurveInput *input, NcReply *out);
 int32_t nc_session_resolve(NcSession session, const NcEffectResult *result, NcReply *out);
 /* Claim the pending effect BEFORE touching the document, so a repeated or stale
  * delivery is refused before publication. NC_DUPLICATE if already claimed or

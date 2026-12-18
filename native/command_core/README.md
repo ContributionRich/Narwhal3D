@@ -40,6 +40,14 @@ snapshots are still Python-owned.
   parsed natively), or a host-resolved WORLD point (exactly what a viewport pick
   feeds). An optional `NcContext` supplies the active CPlane, model unit and current
   selection; it is copied before the call returns.
+- **Exact curve input.** `nc_session_feed_curve` feeds one named document curve as its
+  NURBS form (`NcCurveInput`, kind `NC_INPUT_NURBS_CURVE`): degree 1..31, rational flag,
+  openNURBS knots and homogeneous control points, at most 65,536 of them. The record is
+  validated in full before any session sees it; a malformed one returns `NC_MALFORMED`
+  with its refusal by name in the reply message. A non-curve or a curve with no NURBS
+  form is reported by flag with no arrays. Only a session whose state asks for curves
+  accepts it; anywhere else it is `NC_UNSUPPORTED`. Measurement then happens on the exact
+  curve in Rust, never on host samples.
 - **Request and revision binding.** Request IDs are nonzero and strictly increasing per
   session: a repeat is `NC_DUPLICATE` and a lower ID is `NC_OUT_OF_ORDER`. An input
   older than a document revision the session has already seen is `NC_STALE`; a newer
