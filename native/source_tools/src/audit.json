@@ -142,6 +142,8 @@
       "native/command_core/tests/other_commands_attribute_usertext.rs",
       "native/command_core/src/extract_curve_controls_v1.rs",
       "native/command_core/tests/extract_curve_controls_v1.rs",
+      "native/command_core/src/other_commands/units_session.rs",
+      "native/command_core/tests/other_commands_units_session.rs",
       "native/command_core/src/rectangle.rs",
       "native/command_core/src/extract_control_polygon_v1.rs",
       "native/command_core/tests/extract_control_polygon_v1.rs",
