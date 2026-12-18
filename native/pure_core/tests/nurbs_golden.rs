@@ -1,5 +1,7 @@
 //! Independent frozen CPython 3.13/openNURBS answers; no Python numeric engine in this test.
 //! Display bits are qualified ONLY on Linux/glibc. See fixtures/nurbs_provenance.txt.
+mod portable;
+
 use narwhal_pure_core::{
     display::narwhal_pure_core_curve_display_samples as display,
     nearest::{
@@ -223,14 +225,20 @@ fn independent_opennurbs_uniform_samples() {
     assert_eq!(cs.iter().filter(|c| max_interior_mult(c) >= 3).count(), 101);
 }
 #[test]
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn display_all_original_tolerances_exact_bitstream() {
     let cs = curves();
-    let rows = fixture(
-        include_str!("fixtures/nurbs_display.txt"),
-        2141,
-        0x5a956895cd58d814,
-    );
+    let original = include_str!("fixtures/nurbs_display.txt");
+    fixture(original, 2141, 0x5a956895cd58d814);
+    // The original capture plus the portable-math overrides (fixtures/PORTABLE_MATH.md).
+    let rows: Vec<Vec<&str>> = portable::apply_keyed(
+        original,
+        include_str!("fixtures/nurbs_display.portable"),
+        ' ',
+        2,
+    )
+    .into_iter()
+    .map(|s| s.split_whitespace().collect())
+    .collect();
     let mut vertices = 0;
     for (i, r) in rows.iter().enumerate() {
         assert_eq!(r.len(), 4);

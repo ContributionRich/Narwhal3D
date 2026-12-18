@@ -4,6 +4,7 @@
 //! closed form written by hand (trigonometry, unit factors, degree/minute/second
 //! sums), not a native capture. The original-Python golden corpora stay in
 //! `calc_golden.rs`, `bearing_golden.rs` and `coords_golden.rs`.
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::{
     bearing_owned::{narwhal_pure_core_bearing_v2, Reply as BearingReply},
     calc_owned::{narwhal_pure_core_calc_v2, Reply as CalcReply},
@@ -245,10 +246,10 @@ fn coordinates_cartesian_polar_spherical_and_units() {
     }
     coord_ok("25.4mm,1", "Inches", [1.0, 1.0, 0.0], 0);
     let a = 45.0_f64.to_radians();
-    coord_ok("17<45", mm, [17.0 * a.cos(), 17.0 * a.sin(), 0.0], 0);
-    coord_ok("17<45,8", mm, [17.0 * a.cos(), 17.0 * a.sin(), 8.0], 0);
+    coord_ok("17<45", mm, [17.0 * a.dcos(), 17.0 * a.dsin(), 0.0], 0);
+    coord_ok("17<45,8", mm, [17.0 * a.dcos(), 17.0 * a.dsin(), 8.0], 0);
     let e = 15.0_f64.to_radians();
-    coord_ok("5,6<15", mm, [5.0, 6.0, 61.0_f64.sqrt() * e.tan()], 0);
+    coord_ok("5,6<15", mm, [5.0, 6.0, 61.0_f64.sqrt() * e.dtan()], 0);
     let spherical = coords("5<30<45", mm);
     assert_eq!(spherical.code, 0, "{spherical:?}");
     let v = spherical.values;
@@ -261,7 +262,7 @@ fn coordinates_cartesian_polar_spherical_and_units() {
     coord_ok(
         "11<N30d22'54.43\"W",
         mm,
-        [11.0 * w.cos(), 11.0 * w.sin(), 0.0],
+        [11.0 * w.dcos(), 11.0 * w.dsin(), 0.0],
         0,
     );
 }

@@ -1,6 +1,7 @@
 //! Contract tests through the exported C ABI. Expectations are written from the
 //! measured Python `Point` protocol and the header, not from the engine source.
 use narwhal_command_core::*;
+use narwhal_pure_core::detmath::DetMath;
 use std::mem::size_of;
 use std::ptr;
 
@@ -2480,7 +2481,7 @@ fn hex(s: &str) -> f64 {
         v += c.to_digit(16).unwrap() as f64 * scale;
         scale /= 16.0;
     }
-    let v = v * 2f64.powi(exp.parse::<i32>().unwrap());
+    let v = v * 2f64.dpowi(exp.parse::<i32>().unwrap());
     if neg {
         -v
     } else {
@@ -7075,7 +7076,7 @@ fn rectangle_edge_midpoint_world_rotated_rounded_and_refusals() {
     }
 
     // 30-degree rotated CPlane: corners are the CPlane-local rectangle mapped to world.
-    let (sn, cs) = std::f64::consts::FRAC_PI_6.sin_cos();
+    let (sn, cs) = std::f64::consts::FRAC_PI_6.dsin_cos();
     let rot = ContextRecord {
         origin: [0.0; 3],
         xaxis: [cs, sn, 0.0],

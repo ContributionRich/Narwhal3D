@@ -11,6 +11,8 @@
 //! and the same records with `m_bTransposed` flipped. Captured twice, and again under the
 //! gate's libm preload, byte-identical. Every row must be placed by Rust with those bits.
 
+mod portable;
+
 use narwhal_pure_core::surface_display::narwhal_pure_core_surface_display_params;
 use narwhal_pure_core::surface_offset::narwhal_pure_core_surface_grid;
 
@@ -171,10 +173,14 @@ fn frozen_python_route_answers_match_bit_for_bit() {
 /// One fixture of `fixtures/surface_records_more_linux.txt` rows (label, knots flag, record,
 /// tolerance, then count and SHA-256 per direction): the rows that differ, and the row count per
 /// label.
-fn more_rows(text: &str) -> (Vec<String>, Vec<(String, usize)>) {
+fn more_rows(lines: Vec<&str>) -> (Vec<String>, Vec<(String, usize)>) {
     let mut kinds = std::collections::BTreeMap::new();
     let mut wrong = Vec::new();
-    for (row, line) in text.lines().filter(|l| !l.starts_with('#')).enumerate() {
+    for (row, line) in lines
+        .into_iter()
+        .filter(|l| !l.starts_with('#'))
+        .enumerate()
+    {
         let f: Vec<&str> = line.split('\t').collect();
         assert_eq!(f.len(), 8, "{line}");
         let knots: u8 = f[1].parse().unwrap();
@@ -204,7 +210,12 @@ fn more_rows(text: &str) -> (Vec<String>, Vec<(String, usize)>) {
 /// polycurve profile, and bare extrusions: placed by Rust with the Python route's bits.
 #[test]
 fn more_frozen_python_route_answers_match_bit_for_bit() {
-    let (wrong, kinds) = more_rows(include_str!("fixtures/surface_records_more_linux.txt"));
+    let (wrong, kinds) = more_rows(portable::apply_keyed(
+        include_str!("fixtures/surface_records_more_linux.txt"),
+        include_str!("fixtures/surface_records_more_linux.portable"),
+        '\t',
+        4,
+    ));
     assert!(wrong.is_empty(), "rows differ: {wrong:?}");
     let kinds: Vec<(&str, usize)> = kinds.iter().map(|(k, n)| (k.as_str(), *n)).collect();
     assert_eq!(
@@ -274,7 +285,12 @@ fn more_frozen_python_route_answers_match_bit_for_bit() {
 /// byte-identical). Rust is now the only route: every row must be placed with those bits.
 #[test]
 fn retired_suite_and_producer_answers_match_bit_for_bit() {
-    let (wrong, kinds) = more_rows(include_str!("fixtures/surface_display_random_linux.txt"));
+    let (wrong, kinds) = more_rows(portable::apply_keyed(
+        include_str!("fixtures/surface_display_random_linux.txt"),
+        include_str!("fixtures/surface_display_random_linux.portable"),
+        '\t',
+        4,
+    ));
     assert!(wrong.is_empty(), "rows differ: {wrong:?}");
     let total: usize = kinds.iter().map(|(_, n)| n).sum();
     let app: usize = kinds
@@ -347,11 +363,17 @@ fn grid_record(source: &str, inline: &str) -> Vec<u8> {
 /// span end, so the singular-point branch runs from each side. Rust is the only route.
 #[test]
 fn surface_grid_matches_the_python_route_bit_for_bit() {
-    let text = include_str!("fixtures/surface_grid_frozen_linux.txt");
+    // The original capture plus the portable-math overrides (fixtures/PORTABLE_MATH.md).
+    let text = portable::apply_keyed(
+        include_str!("fixtures/surface_grid_frozen_linux.txt"),
+        include_str!("fixtures/surface_grid_frozen_linux.portable"),
+        '\t',
+        5,
+    );
     let mut wrong = Vec::new();
     let mut sources = std::collections::BTreeMap::new();
     let mut nodes = 0;
-    for (row, line) in text.lines().filter(|l| !l.starts_with('#')).enumerate() {
+    for (row, line) in text.into_iter().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = line.split('\t').collect();
         assert_eq!(f.len(), 7, "{line}");
         let record = grid_record(f[1], f[2]);

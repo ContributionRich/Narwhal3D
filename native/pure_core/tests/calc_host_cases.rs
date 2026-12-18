@@ -9,6 +9,7 @@ use narwhal_pure_core::calc_owned::{
     narwhal_pure_core_calc_abi2, narwhal_pure_core_calc_v2, Reply as CalcReply,
 };
 use narwhal_pure_core::coords_owned::{narwhal_pure_core_coords_owned_v1, Reply as CoordsReply};
+use narwhal_pure_core::detmath::DetMath;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 use std::mem::size_of;
@@ -118,7 +119,7 @@ fn documented_examples_arithmetic_functions_angles_and_units() {
         (
             "(10*sin(pi/4)+63.00)/1.234e12+-56.3",
             "Millimeters",
-            (10.0 * (PI / 4.0).sin() + 63.00) / 1.234e12 + -56.3,
+            (10.0 * (PI / 4.0).dsin() + 63.00) / 1.234e12 + -56.3,
             1e-6,
         ),
         // Arithmetic, precedence, unary, fractions, constants
@@ -158,7 +159,7 @@ fn documented_examples_arithmetic_functions_angles_and_units() {
         (
             "sin(30grade)",
             "Millimeters",
-            27.0f64.to_radians().sin(),
+            27.0f64.to_radians().dsin(),
             1e-9,
         ),
         ("cos(90d)", "Millimeters", 0.0, 1e-12),

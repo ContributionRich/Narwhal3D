@@ -53,6 +53,7 @@
 //! `sorted` is stable. So every hit is bit-identical to the Python's. The parameters
 //! and points are intersection results on existing curves; this never creates or
 //! changes document geometry.
+use crate::detmath::DetMath;
 
 use crate::nearest::{search_monotone, Nurbs};
 
@@ -124,7 +125,7 @@ fn py_sum3(values: [f64; 3]) -> f64 {
 
 fn double_length_mul(x: f64, y: f64) -> (f64, f64) {
     let product = x * y;
-    (product, x.mul_add(y, -product))
+    (product, x.dmul_add(y, -product))
 }
 
 fn double_length_fast_sum(a: f64, b: f64) -> (f64, f64) {
@@ -1029,7 +1030,7 @@ fn arc_is_circle(a: &Arc) -> bool {
 /// `ON_Arc::PointAt(angle)` (`ON_Circle::PointAt`): `plane.PointAt(cos(t)*r, sin(t)*r)`,
 /// `origin + s*xaxis + t*yaxis`.
 fn arc_point_at_angle(a: &Arc, t: f64) -> P3 {
-    let (s, u) = (t.cos() * a.radius, t.sin() * a.radius);
+    let (s, u) = (t.dcos() * a.radius, t.dsin() * a.radius);
     std::array::from_fn(|k| a.origin[k] + s * a.xaxis[k] + u * a.yaxis[k])
 }
 
@@ -1088,7 +1089,7 @@ fn arc_nurb_cvs(a: &Arc) -> Option<Vec<[f64; 4]>> {
         4 => angle *= 0.25,
         _ => {}
     }
-    let wa = (0.5 * angle).cos();
+    let wa = (0.5 * angle).dcos();
     let b = wa - 1.0;
     let spans = 2 * span_count;
     let mut j = 1;
@@ -3348,9 +3349,16 @@ mod arc_parts_frozen {
 
     #[test]
     fn arc_bbox_and_split_match_the_sdk_bit_for_bit() {
-        let text = include_str!("../tests/fixtures/curvex_arc_parts_linux.tsv");
+        // The original capture plus the portable-math overrides
+        // (tests/fixtures/PORTABLE_MATH.md).
+        let text = crate::portable_fixtures::apply_cols(
+            include_str!("../tests/fixtures/curvex_arc_parts_linux.tsv"),
+            include_str!("../tests/fixtures/curvex_arc_parts_linux.portable"),
+            '\t',
+            &[0, 2, 3, 4],
+        );
         let (mut rows, mut splits, mut refusals) = (0, 0, 0);
-        for (n, line) in text.lines().filter(|l| !l.starts_with('#')).enumerate() {
+        for (n, line) in text.into_iter().filter(|l| !l.starts_with('#')).enumerate() {
             let f: Vec<&str> = line.split('\t').collect();
             assert_eq!(f.len(), 5, "row {n}");
             let arc = read_arc(&unhex(f[0])).expect("arc record");

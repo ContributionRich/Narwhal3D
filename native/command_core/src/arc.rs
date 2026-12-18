@@ -29,6 +29,7 @@ use crate::engine::Error;
 use crate::protocol::{
     Arg, Descriptor, Next, OptionKind, OptionSpec, Protocol, Step, StepKind, Value,
 };
+use narwhal_pure_core::detmath::DetMath;
 use std::f64::consts::PI;
 use std::sync::{Arc, OnceLock};
 
@@ -305,8 +306,8 @@ fn center_arc(args: &[Arg], z: [f64; 3], clockwise: bool) -> Result<[[f64; 3]; 3
             let de = sub(*end_pt, *center);
             let du = dot(de, u);
             let dv = dot(de, v);
-            let angle = dv.atan2(du).rem_euclid(2.0 * PI);
-            if angle <= 1e-12 || du.hypot(dv) <= 1e-12 {
+            let angle = dv.datan2(du).rem_euclid(2.0 * PI);
+            if angle <= 1e-12 || du.dhypot(dv) <= 1e-12 {
                 return Err("Arc: the end point gives no angle from the start".into());
             }
             angle
@@ -365,7 +366,7 @@ fn direction_arc(args: &[Arg]) -> Result<[[f64; 3]; 3], String> {
         start[2] + r * n[2],
     ];
     let u = [-n[0], -n[1], -n[2]];
-    let theta = cn.atan2(ct);
+    let theta = cn.datan2(ct);
     Ok([
         *start,
         sweep(center, u, t, r, theta),
@@ -426,7 +427,7 @@ fn midpoint_arc(args: &[Arg]) -> Result<[[f64; 3]; 3], String> {
 }
 
 fn sweep(center: [f64; 3], u: [f64; 3], v: [f64; 3], r: f64, phi: f64) -> [f64; 3] {
-    let (c, s) = (phi.cos(), phi.sin());
+    let (c, s) = (phi.dcos(), phi.dsin());
     [
         center[0] + r * (c * u[0] + s * v[0]),
         center[1] + r * (c * u[1] + s * v[1]),

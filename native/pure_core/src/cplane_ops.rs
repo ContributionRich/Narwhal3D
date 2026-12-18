@@ -25,6 +25,7 @@
 //! * `Rotate`: rigid right-handed rotation of `(origin, xaxis, yaxis)` around the
 //!   line through `axis_start` toward `axis_end` by `angle_deg` (or the signed angle
 //!   between `ref1` and `ref2` projected perpendicular to the axis).
+use crate::detmath::DetMath;
 
 use std::collections::{HashMap, VecDeque};
 use std::ptr;
@@ -166,7 +167,7 @@ fn validate_frame(frame: &[f64; 9]) -> Result<CPlaneFrame, i32> {
 }
 
 fn rotate_vec_rodrigues(v: [f64; 3], unit_axis: [f64; 3], angle_rad: f64) -> [f64; 3] {
-    let (s, c) = angle_rad.sin_cos();
+    let (s, c) = angle_rad.dsin_cos();
     let kxv = cross(unit_axis, v);
     let kdv = dot(unit_axis, v);
     [
@@ -242,7 +243,7 @@ pub fn cplane_rotate_axis_ref(
     let w = sub(v2, scale(unit_axis, dot(v2, unit_axis)));
     let u_hat = normalize(u).ok_or(ERR_DEGENERATE)?;
     let w_hat = normalize(w).ok_or(ERR_DEGENERATE)?;
-    let angle_rad = dot(cross(u_hat, w_hat), unit_axis).atan2(dot(u_hat, w_hat));
+    let angle_rad = dot(cross(u_hat, w_hat), unit_axis).datan2(dot(u_hat, w_hat));
     if !angle_rad.is_finite() {
         return Err(ERR_DEGENERATE);
     }

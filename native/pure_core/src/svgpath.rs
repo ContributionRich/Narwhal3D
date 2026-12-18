@@ -10,6 +10,7 @@
 //! The owned UTF-32 ABI below transports all typed errors without replay.
 //! Its 64 MiB output budget includes coordinates, offsets and closed flags.
 //! The earlier JSON and packed transports had no consumers and were removed.
+use crate::detmath::DetMath;
 
 /// A path longer than this (in input bytes) is refused by the native route
 /// with a typed safety error, not truncated. Real SVG paths are a few KB at most.
@@ -478,8 +479,8 @@ fn arc_cubic(
     }
 
     let phi = rot_deg.to_radians();
-    let cp = phi.cos();
-    let sp = phi.sin();
+    let cp = phi.dcos();
+    let sp = phi.dsin();
 
     // --- F.6: endpoint-to-centre conversion ------------------------------
     // half chord in the rotated frame
@@ -520,8 +521,8 @@ fn arc_cubic(
     let uy = -(sp * (x1 - cx) - cp * (y1 - cy)) / ry;
     let vx = (cp * (x2 - cx) + sp * (y2 - cy)) / rx;
     let vy = -(sp * (x2 - cx) - cp * (y2 - cy)) / ry;
-    let mut a = uy.atan2(ux);
-    let mut dtheta = vy.atan2(vx) - a;
+    let mut a = uy.datan2(ux);
+    let mut dtheta = vy.datan2(vx) - a;
     // the large flag is already encoded in the sign of `co`; only the sweep
     // direction needs adjusting here (F.6 step 4).
     if !sweep && dtheta > 0.0 {
@@ -551,17 +552,17 @@ fn arc_cubic(
         };
         let a_s = a;
         let a_e = a + step;
-        let k = (4.0 / 3.0) * (step.abs() / 4.0).tan();
+        let k = (4.0 / 3.0) * (step.abs() / 4.0).dtan();
         // points on the ellipse (rotated frame)
-        let sx = rx * a_s.cos();
-        let sy = ry * a_s.sin();
-        let ex = rx * a_e.cos();
-        let ey = ry * a_e.sin();
+        let sx = rx * a_s.dcos();
+        let sy = ry * a_s.dsin();
+        let ex = rx * a_e.dcos();
+        let ey = ry * a_e.dsin();
         // tangent directions (rotated frame)
-        let tx0 = -rx * a_s.sin();
-        let ty0 = ry * a_s.cos();
-        let tx1 = -rx * a_e.sin();
-        let ty1 = ry * a_e.cos();
+        let tx0 = -rx * a_s.dsin();
+        let ty0 = ry * a_s.dcos();
+        let tx1 = -rx * a_e.dsin();
+        let ty1 = ry * a_e.dcos();
         // control points (rotated frame); handle length k, signed by the sweep
         // direction so a clockwise arc mirrors a counter-clockwise one
         let sgn = if step > 0.0 { 1.0 } else { -1.0 };

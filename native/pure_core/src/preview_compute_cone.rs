@@ -6,6 +6,7 @@
 //! Authority: DISPLAY ONLY. Never document or manufacturing geometry.
 //! Height uses the source-compatible Euclidean cursor distance from the base
 //! center (`OURS:` preserves `narwhal3d/preview.py::preview_cone` behavior).
+use crate::detmath::DetMath;
 
 use std::mem::size_of;
 use std::ptr;
@@ -46,7 +47,7 @@ fn euclidean_distance(a: Point, b: Point) -> f64 {
     let dx = a[0] - b[0];
     let dy = a[1] - b[1];
     let dz = a[2] - b[2];
-    (dx * dx + dy * dy + dz * dz).powf(0.5)
+    (dx * dx + dy * dy + dz * dz).dpowf(0.5)
 }
 
 /// Computes display-only `Cone` preview polylines.

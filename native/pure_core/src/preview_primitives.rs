@@ -1,5 +1,6 @@
 //! Display-only fixed-count preview sampling. Never document/manufacturing geometry.
 //! Arithmetic order follows independently captured CPython 3.13 originals.
+use crate::detmath::DetMath;
 use std::f64::consts::PI;
 const MAX_SEGMENTS: usize = 100_000;
 #[repr(C)]
@@ -20,7 +21,7 @@ fn dot(a: Point, b: Point) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 fn length(a: Point) -> f64 {
-    dot(a, a).powf(0.5)
+    dot(a, a).dpowf(0.5)
 }
 // CPython 3.12+ sum(generator) starts at integer zero, then compensates floats.
 fn py_sum(values: Point) -> f64 {
@@ -52,7 +53,7 @@ fn ellipse(
     (0..=n)
         .map(|i| {
             let a = 2.0 * PI * i as f64 / n as f64;
-            let (c, s) = (a.cos(), a.sin());
+            let (c, s) = (a.dcos(), a.dsin());
             std::array::from_fn(|k| match group {
                 0 => center[k] + u[k] * (c * ru) + v[k] * (s * rv),
                 1 => center[k] + ru * (c * u[k] + s * v[k]),
@@ -76,7 +77,7 @@ fn py_mod(x: f64, y: f64) -> f64 {
 // CPython `(x) ** 0.5` calls libm pow. A literal 0.5 lets LLVM lower powf to
 // sqrt, which rounds differently, so the exponent is opaque to the optimiser.
 fn py_length(a: Point) -> f64 {
-    dot(a, a).powf(std::hint::black_box(0.5))
+    dot(a, a).dpowf(std::hint::black_box(0.5))
 }
 fn cross(a: Point, b: Point) -> Point {
     [
@@ -116,7 +117,7 @@ fn arc_through(start: Point, end: Point, through: Point, n: usize) -> Vec<Vec<Po
     }
     let angle = |p: Point| {
         let d = sub(p, o);
-        dot(d, v).atan2(dot(d, u))
+        dot(d, v).datan2(dot(d, u))
     };
     let (a0, a1, at) = (angle(start), angle(end), angle(through));
     let inside = py_mod(at - a0, tau) <= py_mod(a1 - a0, tau) + 1e-9;
@@ -128,7 +129,7 @@ fn arc_through(start: Point, end: Point, through: Point, n: usize) -> Vec<Vec<Po
     vec![(0..=n)
         .map(|i| {
             let a = a0 + step * (i as f64 / n as f64 * sweep);
-            let (c, s) = (a.cos() * r, a.sin() * r);
+            let (c, s) = (a.dcos() * r, a.dsin() * r);
             std::array::from_fn(|k| o[k] + u[k] * c + v[k] * s)
         })
         .collect()]
@@ -149,7 +150,7 @@ fn arc_about(center: Point, start: Point, cursor: Point, z: Point, n: usize) -> 
     let u = d0.map(|c| c / r);
     let v = cross(z, u);
     let de = sub(cursor, center);
-    let phi = py_mod(dot(de, v).atan2(dot(de, u)), tau);
+    let phi = py_mod(dot(de, v).datan2(dot(de, u)), tau);
     if phi <= 1e-9 {
         return vec![vec![center, start]];
     }
@@ -157,7 +158,7 @@ fn arc_about(center: Point, start: Point, cursor: Point, z: Point, n: usize) -> 
     vec![(0..=spans)
         .map(|j| {
             let a = phi * j as f64 / spans as f64;
-            let (c, s) = (a.cos(), a.sin());
+            let (c, s) = (a.dcos(), a.dsin());
             std::array::from_fn(|i| center[i] + r * (c * u[i] + s * v[i]))
         })
         .collect()]
@@ -238,7 +239,7 @@ fn conic(start: Point, apex: Point, end: Point, q: Point, n: usize) -> Vec<Vec<P
     let (r0, r2) = (l0.sqrt(), l2.sqrt());
     let tt = r2 / (r0 + r2);
     let base = 2.0 * tt * (1.0 - tt);
-    let full = (1.0 - tt).powf(std::hint::black_box(2.0)) / l0;
+    let full = (1.0 - tt).dpowf(std::hint::black_box(2.0)) / l0;
     let w = l1 * full / base;
     let curve = (0..=n)
         .map(|i| {
@@ -294,8 +295,8 @@ fn star_local(d: &[f64], n: usize, stage: u32) -> Vec<Vec<Point>> {
     if r1 <= 1e-12 {
         return vec![];
     }
-    let a0 = (d[3] - cv).atan2(d[2] - cu);
-    let vertex = |r: f64, a: f64| [cu + r * a.cos(), cv + r * a.sin(), 0.0];
+    let a0 = (d[3] - cv).datan2(d[2] - cu);
+    let vertex = |r: f64, a: f64| [cu + r * a.dcos(), cv + r * a.dsin(), 0.0];
     if stage == 1 {
         return vec![(0..=n)
             .map(|k| vertex(r1, a0 + 2.0 * PI * k as f64 / n as f64))
@@ -323,10 +324,10 @@ fn polygon_edge_frame(d: &[f64], n: usize) -> Vec<Vec<Point>> {
     if length <= 1e-12 {
         return vec![];
     }
-    let offset = direction / (2.0 * (PI / n as f64).tan());
+    let offset = direction / (2.0 * (PI / n as f64).dtan());
     let (cu, cv) = ((au + bu) / 2.0 - dv * offset, (av + bv) / 2.0 + du * offset);
-    let radius = length / (2.0 * (PI / n as f64).sin());
-    vec![vec![[cu, cv, aw], [radius, (av - cv).atan2(au - cu), 0.0]]]
+    let radius = length / (2.0 * (PI / n as f64).dsin());
+    vec![vec![[cu, cv, aw], [radius, (av - cv).datan2(au - cu), 0.0]]]
 }
 /// Operations: 1 circle, 2 ring, 3 polygon, 4 picked ellipse, 5 ellipsoid,
 /// 6 rectangle in host callback coordinates, 7 three-point arc, 8 centre arc,
@@ -377,13 +378,13 @@ pub fn sample(op: u32, d: &[f64], n: usize, flags: u32) -> Result<Vec<Vec<Point>
                 let radius = if flags == 1 {
                     r
                 } else {
-                    r / (PI / n as f64).cos()
+                    r / (PI / n as f64).dcos()
                 };
                 let start = d[10] + if flags == 1 { 0.0 } else { PI / n as f64 };
                 (0..=n)
                     .map(|i| {
                         let a = start + d[11] * 2.0 * PI * i as f64 / n as f64;
-                        let (co, si) = (a.cos() * radius, a.sin() * radius);
+                        let (co, si) = (a.dcos() * radius, a.dsin() * radius);
                         std::array::from_fn(|k| c[k] + u[k] * co + v[k] * si)
                     })
                     .collect()

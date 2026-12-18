@@ -16,6 +16,7 @@
 //! end branch and marks an outside length OUTSIDE for the host to refuse by name. The
 //! parameters are positions along an existing curve; this never creates or changes
 //! document geometry.
+use crate::detmath::DetMath;
 
 use std::mem::size_of;
 use std::sync::OnceLock;
@@ -671,7 +672,7 @@ fn gauss_legendre_24() -> &'static ([f64; GL_ORDER], [f64; GL_ORDER]) {
         let mut weights = [0.0; GL_ORDER];
         let nf = GL_ORDER as f64;
         for i in 0..GL_ORDER {
-            let mut x = (std::f64::consts::PI * (i as f64 + 0.75) / (nf + 0.5)).cos();
+            let mut x = (std::f64::consts::PI * (i as f64 + 0.75) / (nf + 0.5)).dcos();
             let mut dp = 0.0;
             for _ in 0..100 {
                 let (mut p0, mut p1) = (1.0, 0.0);

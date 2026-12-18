@@ -10,6 +10,8 @@
 //! read back from a .3dm and carrying a user string, the app's own joined curve and its
 //! exploded segments; and NURBS curves through the record. Captured twice, byte-identical.
 
+mod portable;
+
 use narwhal_pure_core::display::narwhal_pure_core_curve_display_samples_record;
 
 fn decode_hex(s: &str) -> Vec<u8> {
@@ -120,10 +122,16 @@ fn samples(record: &[u8], tol: f64) -> (i32, Vec<f64>, Vec<f64>) {
 
 #[test]
 fn retired_route_answers_match_bit_for_bit() {
-    let text = include_str!("fixtures/display_record_frozen_linux.txt");
+    // The original capture plus the portable-math overrides (fixtures/PORTABLE_MATH.md).
+    let text = portable::apply_keyed(
+        include_str!("fixtures/display_record_frozen_linux.txt"),
+        include_str!("fixtures/display_record_frozen_linux.portable"),
+        '\t',
+        1,
+    );
     let mut classes = std::collections::BTreeMap::new();
     let mut wrong = Vec::new();
-    for line in text.lines().filter(|l| !l.starts_with('#')) {
+    for line in text.into_iter().filter(|l| !l.starts_with('#')) {
         let f: Vec<&str> = line.split('\t').collect();
         assert_eq!(f.len(), 7, "{line}");
         let record = decode_hex(f[3]);

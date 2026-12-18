@@ -1,4 +1,5 @@
 //! Adaptive cubic NURBS planning for axis-based Helix and Spiral curves.
+use crate::detmath::DetMath;
 
 use std::f64::consts::TAU;
 
@@ -111,7 +112,7 @@ impl Coil {
         let fraction = theta / self.theta_total;
         let radius = self.radius0 + (self.radius1 - self.radius0) * fraction;
         let dr = (self.radius1 - self.radius0) / self.theta_total;
-        let (sin, cos) = theta.sin_cos();
+        let (sin, cos) = theta.dsin_cos();
         let radial = self.x.scale(cos).add(self.y.scale(sin));
         let tangent = self.x.scale(-sin).add(self.y.scale(cos));
         let point = self
@@ -136,10 +137,10 @@ struct Plan {
 fn bezier_point(control: [V3; 4], t: f64) -> V3 {
     let s = 1.0 - t;
     V3(std::array::from_fn(|i| {
-        control[0].0[i] * s.powf(3.0)
+        control[0].0[i] * s.dpowf(3.0)
             + control[1].0[i] * 3.0 * s * s * t
             + control[2].0[i] * 3.0 * s * t * t
-            + control[3].0[i] * t.powf(3.0)
+            + control[3].0[i] * t.dpowf(3.0)
     }))
 }
 
@@ -164,10 +165,10 @@ fn controls_and_error(coil: &Coil, spans: usize) -> (Vec<V3>, f64) {
             // pre-multiplied Bernstein weights (which round differently).
             let s = 1.0 - t;
             let actual = V3(std::array::from_fn(|i| {
-                control[0].0[i] * s.powf(3.0)
+                control[0].0[i] * s.dpowf(3.0)
                     + control[1].0[i] * 3.0 * s * s * t
                     + control[2].0[i] * 3.0 * s * t * t
-                    + control[3].0[i] * t.powf(3.0)
+                    + control[3].0[i] * t.dpowf(3.0)
             }));
             let expected = coil.point_derivative(theta0 + h * t).0;
             maximum = maximum.max(coil_norm(actual.sub(expected)));
@@ -294,7 +295,7 @@ pub(crate) fn catenary_value(a: f64, half: f64) -> f64 {
     if z > 700.0 {
         f64::INFINITY
     } else {
-        a * (z.cosh() - 1.0)
+        a * (z.dcosh() - 1.0)
     }
 }
 
@@ -386,8 +387,8 @@ fn catenary_plan(
     let analytic = |x: f64| {
         let point = middle
             .add(horizontal.scale(x))
-            .add(gravity.scale(a * ((half / a).cosh() - (x / a).cosh())));
-        let derivative = horizontal.sub(gravity.scale((x / a).sinh()));
+            .add(gravity.scale(a * ((half / a).dcosh() - (x / a).dcosh())));
+        let derivative = horizontal.sub(gravity.scale((x / a).dsinh()));
         (point, derivative)
     };
     let mut spans = 8usize;
@@ -999,7 +1000,7 @@ impl<'a> AroundCurveCoil<'a> {
         let (_t, spine_p, _tangent, r, s) = self.eval_exact_spine_and_frame(u)?;
         let u_clamped = u.clamp(0.0, 1.0);
         let theta = self.theta_total * u_clamped;
-        let (sin_t, cos_t) = theta.sin_cos();
+        let (sin_t, cos_t) = theta.dsin_cos();
         let radius = self.radius0 + (self.radius1 - self.radius0) * u_clamped;
         let e_rad = r.scale(cos_t).add(s.scale(sin_t));
         let q = spine_p.add(e_rad.scale(radius));
@@ -1029,7 +1030,7 @@ impl<'a> AroundCurveCoil<'a> {
 
         let u_clamped = u.clamp(0.0, 1.0);
         let theta = self.theta_total * u_clamped;
-        let (sin_t, cos_t) = theta.sin_cos();
+        let (sin_t, cos_t) = theta.dsin_cos();
         let radius = self.radius0 + (self.radius1 - self.radius0) * u_clamped;
         let dr = self.radius1 - self.radius0;
         let e_rad = r.scale(cos_t).add(s.scale(sin_t));
@@ -1913,8 +1914,8 @@ mod tests {
         for s in 0..spans {
             let p0_phi = h * s as f64;
             let p1_phi = h * (s + 1) as f64;
-            let (s0, c0) = p0_phi.sin_cos();
-            let (s1, c1) = p1_phi.sin_cos();
+            let (s0, c0) = p0_phi.dsin_cos();
+            let (s1, c1) = p1_phi.dsin_cos();
             let q0 = V3([a * c0, a * s0, b * p0_phi]);
             let d0 = V3([-a * s0, a * c0, b]);
             let q1 = V3([a * c1, a * s1, b * p1_phi]);
@@ -2082,7 +2083,7 @@ mod tests {
         for s in 0..=result.plan.spans {
             let p = result.plan.poles[3 * s];
             let rho = (p.0[0] * p.0[0] + p.0[1] * p.0[1]).sqrt();
-            let dist_to_circle = ((rho - major_r).powi(2) + p.0[2].powi(2)).sqrt();
+            let dist_to_circle = ((rho - major_r).dpowi(2) + p.0[2].dpowi(2)).sqrt();
             assert!(
                 (dist_to_circle - minor_r).abs() < 1.0e-4,
                 "span {s}: dist_to_circle={dist_to_circle} != {minor_r}"
@@ -2138,13 +2139,13 @@ mod tests {
         let phi_max = TAU;
         let steps = 64usize;
 
-        let helix_pt = |phi: f64| V3([a * phi.cos(), a * phi.sin(), b * phi]);
-        let helix_tan = |phi: f64| V3([-a * phi.sin() / c, a * phi.cos() / c, b / c]);
+        let helix_pt = |phi: f64| V3([a * phi.dcos(), a * phi.dsin(), b * phi]);
+        let helix_tan = |phi: f64| V3([-a * phi.dsin() / c, a * phi.dcos() / c, b / c]);
         let exact_rmf = |phi: f64| {
-            let n = V3([-phi.cos(), -phi.sin(), 0.0]);
-            let bn = V3([b * phi.sin() / c, -b * phi.cos() / c, a / c]);
+            let n = V3([-phi.dcos(), -phi.dsin(), 0.0]);
+            let bn = V3([b * phi.dsin() / c, -b * phi.dcos() / c, a / c]);
             let alpha = (b / c) * phi;
-            let (sa, ca) = alpha.sin_cos();
+            let (sa, ca) = alpha.dsin_cos();
             let r = n.scale(-ca).add(bn.scale(sa));
             let s = n.scale(-sa).add(bn.scale(-ca));
             (r, s)

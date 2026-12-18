@@ -5,6 +5,7 @@
 //! Reuses `coil::solve_symmetric_catenary_parameter` for the symmetric sag solver
 //! and preserves explicit guide outcomes for degenerate gravity, unequal-height
 //! endpoints, off-midspan cursors, and non-positive sag.
+use crate::detmath::DetMath;
 
 use std::mem::size_of;
 use std::ptr;
@@ -145,7 +146,7 @@ pub fn preview_catenary_rows(points: &[Point], cursor: Point) -> Result<Vec<Vec<
             let Some(a) = solve_symmetric_catenary_parameter(half, sag) else {
                 return Err(ERR_INPUT);
             };
-            let cosh_half = (half / a).cosh();
+            let cosh_half = (half / a).dcosh();
             if !cosh_half.is_finite() {
                 return Err(ERR_INPUT);
             }
@@ -153,7 +154,7 @@ pub fn preview_catenary_rows(points: &[Point], cursor: Point) -> Result<Vec<Vec<
             for index in 0..CATENARY_PREVIEW_SAMPLES {
                 let x =
                     -half + span_length * (index as f64) / ((CATENARY_PREVIEW_SAMPLES - 1) as f64);
-                let displacement = a * (cosh_half - (x / a).cosh());
+                let displacement = a * (cosh_half - (x / a).dcosh());
                 let sample = [
                     middle[0] + x * horizontal[0] + displacement * gravity[0],
                     middle[1] + x * horizontal[1] + displacement * gravity[1],

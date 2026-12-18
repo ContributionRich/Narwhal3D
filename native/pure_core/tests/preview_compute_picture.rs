@@ -2,6 +2,7 @@
 //!
 //! Independent literal controls, refusal cases, and transactional C ABI tests
 //! for the Picture defining-corner preview packet (`preview_compute_picture.rs`).
+use narwhal_pure_core::detmath::DetMath;
 
 use narwhal_pure_core::preview_compute_picture::{
     self as picture, Frame, PacketMetadata, Point3, MAX_INPUT_POINTS, MAX_OUTPUT_CAPACITY,
@@ -115,7 +116,7 @@ fn empty_stage_returns_zero_rows_without_error() {
 #[test]
 fn rotated_frame_preserves_first_corner_elevation_within_1e12() {
     let angle = std::f64::consts::FRAC_PI_6; // 30 deg
-    let (s, c) = angle.sin_cos();
+    let (s, c) = angle.dsin_cos();
     let frame = Frame {
         origin: [5.0, -3.0, 2.0],
         xaxis: [c, s, 0.0],

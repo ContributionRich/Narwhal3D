@@ -18,6 +18,8 @@
 //!   (`PAGE_TOL_MM` = 0.001 mm on paper).
 //! - Parallel projection is affine, so projecting Bezier control points adds
 //!   zero geometric error.
+#[cfg(test)]
+use crate::detmath::DetMath;
 
 use crate::{checked_slice, raw_span_is_valid};
 use std::mem::size_of;
@@ -1293,8 +1295,8 @@ mod tests {
         let mut worst_radial_err = 0.0_f64;
         for c in &cubics {
             // 1. Endpoints lie on the exact circle (radius r).
-            let r0 = c[0][0].hypot(c[0][1]);
-            let r3 = c[3][0].hypot(c[3][1]);
+            let r0 = c[0][0].dhypot(c[0][1]);
+            let r3 = c[3][0].dhypot(c[3][1]);
             assert!((r0 - r).abs() < 1e-12, "start point off circle: {r0}");
             assert!((r3 - r).abs() < 1e-12, "end point off circle: {r3}");
 
@@ -1309,7 +1311,7 @@ mod tests {
             // 3. Dense independent check across 100 samples per cubic.
             for k in 0..=100 {
                 let p = cubic3_at(c, f64::from(k) / 100.0);
-                let err = (p[0].hypot(p[1]) - r).abs();
+                let err = (p[0].dhypot(p[1]) - r).abs();
                 if err > worst_radial_err {
                     worst_radial_err = err;
                 }
@@ -2029,9 +2031,9 @@ mod tests {
                 s * s * 0.0 + 2.0 * s * t * 6.0 + t * t * 3.0,
             ];
             let eval_c = test_14_bernstein_cubic3(&c, t);
-            let d = ((eval_c[0] - exact_q[0]).powi(2)
-                + (eval_c[1] - exact_q[1]).powi(2)
-                + (eval_c[2] - exact_q[2]).powi(2))
+            let d = ((eval_c[0] - exact_q[0]).dpowi(2)
+                + (eval_c[1] - exact_q[1]).dpowi(2)
+                + (eval_c[2] - exact_q[2]).dpowi(2))
             .sqrt();
             assert!(
                 d < 1e-13,
@@ -2066,8 +2068,8 @@ mod tests {
         let mut worst_radial_err = 0.0_f64;
         for (idx, c) in cubics.iter().enumerate() {
             // Exact-radius endpoints on z=0 plane.
-            let r0 = c[0][0].hypot(c[0][1]);
-            let r3 = c[3][0].hypot(c[3][1]);
+            let r0 = c[0][0].dhypot(c[0][1]);
+            let r3 = c[3][0].dhypot(c[3][1]);
             assert!(
                 (r0 - r).abs() <= 1e-12 && c[0][2].abs() <= 1e-12,
                 "piece {idx} start endpoint off circle: r0={r0}, z={}",
@@ -2096,7 +2098,7 @@ mod tests {
             // 101 independent Bernstein samples per piece (k = 0..=100), NOT calling `cubic3_at`.
             for k in 0..=100 {
                 let p = test_14_bernstein_cubic3(c, f64::from(k) / 100.0);
-                let err = (p[0].hypot(p[1]) - r).abs();
+                let err = (p[0].dhypot(p[1]) - r).abs();
                 if err > worst_radial_err {
                     worst_radial_err = err;
                 }

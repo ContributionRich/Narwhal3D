@@ -3,6 +3,7 @@
 //! phases, control-polygon draw-run splitting, and bulk GPU buffer packing.
 //!
 //! Display-only computation: never owns or mutates document geometry.
+use crate::detmath::DetMath;
 
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
@@ -96,7 +97,7 @@ fn circle_ring(x: f64, y: f64, h: f64, segments: usize) -> Vec<[f64; 2]> {
     let mut pts = Vec::with_capacity(segments);
     for i in 0..segments {
         let a = 2.0 * PI * (i as f64) / (segments as f64);
-        pts.push([x + a.cos() * h, y + a.sin() * h]);
+        pts.push([x + a.dcos() * h, y + a.dsin() * h]);
     }
     pts
 }
@@ -245,7 +246,7 @@ pub fn dashed_polyline(
             let b = pair[1];
             let dx = b[0] - a[0];
             let dy = b[1] - a[1];
-            let seg = dx.hypot(dy);
+            let seg = dx.dhypot(dy);
             if !seg.is_finite() {
                 return Err(ERR_INPUT);
             }
@@ -313,7 +314,7 @@ pub fn dash_phases(xy: &[f64], valid: &[u8], first: &[u8], period: f64) -> Resul
             if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
                 return Err(ERR_INPUT);
             }
-            let d = (x1 - x0).hypot(y1 - y0);
+            let d = (x1 - x0).dhypot(y1 - y0);
             if !d.is_finite() {
                 return Err(ERR_INPUT);
             }

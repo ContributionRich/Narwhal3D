@@ -13,6 +13,8 @@
 //! sign, and the back substitution's `sum()` is CPython's compensated sum. So the
 //! control points are bit-identical to the Python's. Python builds the `NurbsCurve`
 //! from them; this module never touches document geometry.
+#[cfg(test)]
+use crate::detmath::DetMath;
 
 const ERR_NULL: i32 = -1;
 const ERR_INPUT: i32 = -2;
@@ -1157,7 +1159,7 @@ mod tests {
             .iter()
             .flat_map(|&u| {
                 let a = u * std::f64::consts::TAU;
-                [a.cos(), a.sin(), 0.0]
+                [a.dcos(), a.dsin(), 0.0]
             })
             .collect();
         let mut ctrl = vec![0.0; (n + p) * 3];
@@ -1407,7 +1409,7 @@ mod tests {
             for j in 0..=50 {
                 let v = dv.0 + (dv.1 - dv.0) * (j as f64 / 50.0);
                 let pt = crate::surface_offset::point_at(&rebuilt, u, v).unwrap();
-                let radial_err = (pt[0].hypot(pt[1]) - radius).abs();
+                let radial_err = (pt[0].dhypot(pt[1]) - radius).abs();
                 let z_err = if pt[2] < 0.0 {
                     -pt[2]
                 } else if pt[2] > height {
@@ -1415,7 +1417,7 @@ mod tests {
                 } else {
                     0.0
                 };
-                indep = indep.max(radial_err.hypot(z_err));
+                indep = indep.max(radial_err.dhypot(z_err));
             }
         }
         let rel = (dev - indep).abs() / indep.max(1e-15);
@@ -1454,7 +1456,7 @@ mod tests {
             for j in 0..=50 {
                 let v = dv.0 + (dv.1 - dv.0) * (j as f64 / 50.0);
                 let pt = crate::surface_offset::point_at(&rebuilt, u, v).unwrap();
-                indep = indep.max((pt[0].hypot(pt[1]) - radius).abs());
+                indep = indep.max((pt[0].dhypot(pt[1]) - radius).abs());
             }
         }
         let rel = (dev - indep).abs() / indep.max(1e-15);

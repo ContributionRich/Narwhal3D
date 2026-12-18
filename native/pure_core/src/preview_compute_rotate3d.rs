@@ -2,6 +2,7 @@
 //!
 //! Display-only Rotate3D axis-perpendicular reference preview packet.
 //! Never document/manufacturing geometry.
+use crate::detmath::DetMath;
 
 use crate::preview_primitives;
 
@@ -44,7 +45,7 @@ fn dot(a: Point, b: Point) -> f64 {
 }
 
 fn length(v: Point) -> f64 {
-    dot(v, v).powf(0.5)
+    dot(v, v).dpowf(0.5)
 }
 
 fn cross3(a: Point, b: Point) -> Point {

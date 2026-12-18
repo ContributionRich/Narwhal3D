@@ -6,6 +6,7 @@
 //! answers (t, x, y, z, distance) and the SDK's `PointAt` at the old and the new parameter.
 //! Every other row of those fixtures is byte-identical to before, and their own goldens
 //! (`nearest25_golden`, `nurbs_golden`, `nearest_record_golden`) still hold them bit for bit.
+use narwhal_pure_core::detmath::DetMath;
 
 const TOL: f64 = 1e-9;
 
@@ -16,7 +17,7 @@ fn floats(s: &str) -> Vec<f64> {
 }
 
 fn dist(a: &[f64], b: &[f64]) -> f64 {
-    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    ((a[0] - b[0]).dpowi(2) + (a[1] - b[1]).dpowi(2) + (a[2] - b[2]).dpowi(2)).sqrt()
 }
 
 #[test]

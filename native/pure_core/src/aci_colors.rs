@@ -24,6 +24,7 @@
 //! `Rgb::Items`. Subclasses of `int`, `tuple` or `list` are the caller's decision.
 
 /// A Python value, reduced to what the reference's checks can tell apart.
+use crate::detmath::DetMath;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Value<'a> {
     /// `int` inside i128.
@@ -255,7 +256,7 @@ pub fn rgb_to_aci(rgb: Rgb) -> Result<(u8, bool), RgbError> {
 /// keeps LLVM from folding it to `x * x`, which differs from `pow` in the last bit for some
 /// inputs. Exposed so the differential driver can check it bit for bit.
 pub fn sq_diff(x: f64) -> f64 {
-    x.powf(std::hint::black_box(2.0))
+    x.dpowf(std::hint::black_box(2.0))
 }
 
 fn component(value: Value) -> Result<f64, RgbError> {

@@ -5,6 +5,7 @@
 //! Authority: DISPLAY ONLY. Output polylines are viewport samples/guides and
 //! must never be saved, measured, or exported as authoritative document
 //! geometry.
+use crate::detmath::DetMath;
 
 use std::mem::size_of;
 use std::ptr;
@@ -69,7 +70,7 @@ fn plane_angle(
         return Err(STATUS_INVALID_INPUT);
     }
     let angle = if du != 0.0 || dv != 0.0 {
-        dv.atan2(du)
+        dv.datan2(du)
     } else {
         0.0
     };
@@ -128,7 +129,7 @@ pub fn compute_pyramid_preview(
                 }
                 scalar_radius
             } else {
-                let r = du.hypot(dv);
+                let r = du.dhypot(dv);
                 if !r.is_finite() {
                     return Err(STATUS_INVALID_INPUT);
                 }

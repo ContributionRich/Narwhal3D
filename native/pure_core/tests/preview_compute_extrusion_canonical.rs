@@ -4,6 +4,7 @@
 //! control-frame derivation, rational profile signature, Python round-to-12 ties,
 //! world<->canonical vertex relocation, mirror/non-uniform non-reuse, and C ABI
 //! capacity/alignment/aliasing/transactional refusal guarantees.
+use narwhal_pure_core::detmath::DetMath;
 
 use std::mem::MaybeUninit;
 
@@ -179,8 +180,8 @@ fn rigid_rotation_and_translation_reuse_key_while_mirror_and_nonuniform_do_not()
     // Apply a proper 3D rigid rotation (Rz(37 deg) * Rx(23 deg)) + translation (12, -5, 8).
     let a = 37.0_f64.to_radians();
     let b = 23.0_f64.to_radians();
-    let (ca, sa) = (a.cos(), a.sin());
-    let (cb, sb) = (b.cos(), b.sin());
+    let (ca, sa) = (a.dcos(), a.dsin());
+    let (cb, sb) = (b.dcos(), b.dsin());
     let rot = |p: [f64; 3]| -> [f64; 3] {
         // First Rx(b)
         let x1 = p[0];

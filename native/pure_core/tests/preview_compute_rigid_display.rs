@@ -2,6 +2,7 @@
 //!
 //! Independent literal-control, tolerance, composition, and FFI transaction tests for
 //! `preview_compute_rigid_display` (master display reuse).
+use narwhal_pure_core::detmath::DetMath;
 
 use std::mem::MaybeUninit;
 use std::ptr;
@@ -205,7 +206,7 @@ fn composition_order_and_trig_rotation_accuracy() {
 
     // Trig rotation (30 deg about Z) + translation within <= 1e-12.
     let theta = std::f64::consts::FRAC_PI_6;
-    let (c, s) = (theta.cos(), theta.sin());
+    let (c, s) = (theta.dcos(), theta.dsin());
     let rot30 = [
         c, -s, 0.0, 1.5, //
         s, c, 0.0, -2.5, //

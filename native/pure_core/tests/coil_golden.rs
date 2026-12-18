@@ -1,5 +1,8 @@
 //! Independent frozen CPython 3.13 original answers; exact IEEE754, not geometric tolerance.
+mod portable;
+
 use narwhal_pure_core::coil::{narwhal_pure_core_coil_plan, narwhal_pure_core_coil_preview};
+use narwhal_pure_core::detmath::DetMath;
 
 // Actual original CPython/MSVC capture; admission runs on every platform.
 fn capture_fingerprint(text: &str) -> u64 {
@@ -51,21 +54,13 @@ fn platform_coil_rows() -> Vec<&'static str> {
         );
     }
     assert_eq!(overrides.len(), 19);
-    let windows_msvc = cfg!(all(
-        target_os = "windows",
-        target_env = "msvc",
-        target_arch = "x86_64"
-    ));
-    let selected: Vec<_> = rows(linux)
-        .map(|row| {
-            let id = row.split('|').next().unwrap();
-            if windows_msvc {
-                overrides.get(id).copied().unwrap_or(row)
-            } else {
-                row
-            }
-        })
-        .collect();
+    // The original captures above stay as recorded; every platform now checks
+    // the one portable answer (the Linux capture plus portable-math overrides).
+    let selected: Vec<_> =
+        portable::apply(linux, include_str!("fixtures/coil_numeric.portable"), '|')
+            .into_iter()
+            .filter(|row| !row.is_empty() && !row.starts_with('#'))
+            .collect();
     assert_eq!(selected.len(), 33);
     assert!(selected
         .iter()
@@ -174,7 +169,7 @@ fn coil_preview_analytic_helix_spiral_reverse_and_abi_refusals() {
     for i in 0..count {
         let u = (i as f64) / ((count - 1) as f64);
         let theta = std::f64::consts::TAU * 20.0 * u;
-        let want = [3.0 * theta.cos(), 3.0 * theta.sin(), 20.0 * u];
+        let want = [3.0 * theta.dcos(), 3.0 * theta.dsin(), 20.0 * u];
         for k in 0..3 {
             max_err = max_err.max((out[3 * i + k] - want[k]).abs());
         }
@@ -251,7 +246,7 @@ fn coil_preview_analytic_helix_spiral_reverse_and_abi_refusals() {
     );
     for i in 0..33 {
         let u = (i as f64) / 32.0;
-        let r = (flat_out[3 * i].hypot(flat_out[3 * i + 1]) - (1.0 + 4.0 * u)).abs();
+        let r = (flat_out[3 * i].dhypot(flat_out[3 * i + 1]) - (1.0 + 4.0 * u)).abs();
         assert!(r < 1e-12, "flat spiral radius err at {i}: {r}");
         assert_eq!(flat_out[3 * i + 2], 0.0, "flat spiral z at {i}");
     }

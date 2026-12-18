@@ -35,6 +35,7 @@ use crate::revolve;
 use crate::split;
 use crate::text;
 use narwhal_pure_core::bevel_options;
+use narwhal_pure_core::detmath::DetMath;
 use std::sync::{Arc, OnceLock};
 
 /// Typed, stable command identifiers. Values are part of the C ABI.
@@ -2549,7 +2550,7 @@ impl Session {
                         if dot(u, u) <= 1e-24 || dot(w, w) <= 1e-24 {
                             return Err("a reference point lies on the rotation axis".into());
                         }
-                        dot(cross(u, w), z).atan2(dot(u, w))
+                        dot(cross(u, w), z).datan2(dot(u, w))
                     }
                     _ => unreachable!("Rotate's angle is a number or two points"),
                 };
@@ -2594,7 +2595,7 @@ impl Session {
                 };
                 let length =
                     (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2])
-                        .powf(0.5);
+                        .dpowf(0.5);
                 if length < 1e-9 {
                     return Err("those points do not define a mirror plane".into());
                 }
@@ -2837,7 +2838,7 @@ impl Session {
                 };
                 let n = self.normal;
                 let t = *deg * (std::f64::consts::PI / 180.0);
-                let (c, s) = (t.cos(), t.sin());
+                let (c, s) = (t.dcos(), t.dsin());
                 let k = dot(n, base);
                 let cr = cross(n, base);
                 let d = [
@@ -5984,7 +5985,7 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 /// `commands._rotation_m3` (Rodrigues), same evaluation order.
 fn rotation(axis: [f64; 3], angle: f64) -> [[f64; 3]; 3] {
     let [x, y, z] = axis;
-    let (c, s) = (angle.cos(), angle.sin());
+    let (c, s) = (angle.dcos(), angle.dsin());
     let k = 1.0 - c;
     [
         [c + x * x * k, x * y * k - z * s, x * z * k + y * s],
@@ -6057,7 +6058,7 @@ fn normalize3(v: [f64; 3]) -> Option<[f64; 3]> {
 
 /// `cplane.normalize`: unit vector, or `None` when length < 1e-9 (or non-finite).
 fn normalize_cplane(v: [f64; 3]) -> Option<[f64; 3]> {
-    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).powf(0.5);
+    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).dpowf(0.5);
     if !length.is_finite() || length < 1e-9 {
         return None;
     }

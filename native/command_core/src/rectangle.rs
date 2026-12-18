@@ -26,6 +26,7 @@
 use crate::engine::{Input, Payload};
 use crate::protocol::{strip, Arg, CPlane, Context, Next, Protocol, Step, StepKind};
 use crate::text;
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::picture_frame::perpendicular_curve_basis;
 use narwhal_pure_core::primitive_modes::{
     solve_rect_edge_midpoint, ERR_DEGENERATE, ERR_DEGENERATE_SIDE,
@@ -1025,7 +1026,7 @@ fn three_point_corners(
     let [bx, by, _] = cplane.from_world(b);
     let [cx, cy, _] = cplane.from_world(side);
     let (ex, ey) = (bx - ax, by - ay);
-    let edge = ex.hypot(ey);
+    let edge = ex.dhypot(ey);
     if edge < AREA_TOL {
         return Err(format!(
             "3Point rectangle: the two adjacent corners must differ (they are {} apart)",
@@ -1069,7 +1070,7 @@ fn format_3g(v: f64) -> String {
         }
         return s;
     }
-    let digits = (abs.log10().floor() as i32) + 1;
+    let digits = (abs.dlog10().floor() as i32) + 1;
     let frac = (3 - digits).max(0) as usize;
     let s = format!("{v:.frac$}");
     if s.contains('.') {

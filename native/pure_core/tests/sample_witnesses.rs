@@ -18,6 +18,7 @@
 //! decides it; each after a `brep` row holding its Brep's record) were captured
 //! the same way when the PointAt sampling twin was retired (rhino3dm 8.35.0 Linux x86_64,
 //! captured twice, byte-identical).
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::line_samples::{
     narwhal_pure_core_brep_edge_samples, narwhal_pure_core_line_samples,
     narwhal_pure_core_polycurve_samples, narwhal_pure_core_polyline_samples,
@@ -177,9 +178,9 @@ fn a_fused_multiply_add_misses_the_line_witnesses() {
             let u = if t == t1 { 1.0 } else { (t - t0) / (t1 - t0) };
             for k in 0..3 {
                 fused.push(if u < 0.5 {
-                    u.mul_add(e[3 + k] - e[k], e[k])
+                    u.dmul_add(e[3 + k] - e[k], e[k])
                 } else {
-                    (1.0 - u).mul_add(e[k] - e[3 + k], e[3 + k])
+                    (1.0 - u).dmul_add(e[k] - e[3 + k], e[3 + k])
                 });
             }
         }

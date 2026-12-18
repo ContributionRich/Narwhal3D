@@ -2,6 +2,7 @@
 //!
 //! Independent literal controls, refusal/malformed cases, and transactional
 //! C ABI checks for `preview_compute_affine_coordination`.
+use narwhal_pure_core::detmath::DetMath;
 
 use narwhal_pure_core::pointdisplay::apply_ride;
 use narwhal_pure_core::preview_compute_affine_coordination::{
@@ -116,7 +117,7 @@ fn similarity_classification_controls() {
 
     // Rotation around Z by 37 degrees with uniform scale 2.5 and translation: similarity.
     let theta = 37.0_f64.to_radians();
-    let (s, c) = (theta.sin(), theta.cos());
+    let (s, c) = (theta.dsin(), theta.dcos());
     let rot_scaled: [f64; 16] = [
         2.5 * c,
         -2.5 * s,
@@ -207,12 +208,12 @@ fn replay_delta_composition_and_non_commutativity() {
     // Mirrors bridge.subobject_parts_moved: delta = new_x @ invert(old_x).
     let a = 30.0_f64.to_radians();
     let old_x: [f64; 16] = [
-        a.cos(),
-        -a.sin(),
+        a.dcos(),
+        -a.dsin(),
         0.0,
         10.0,
-        a.sin(),
-        a.cos(),
+        a.dsin(),
+        a.dcos(),
         0.0,
         -4.0,
         0.0,
@@ -226,12 +227,12 @@ fn replay_delta_composition_and_non_commutativity() {
     ];
     let b = 75.0_f64.to_radians();
     let new_x: [f64; 16] = [
-        2.0 * b.cos(),
-        -2.0 * b.sin(),
+        2.0 * b.dcos(),
+        -2.0 * b.dsin(),
         0.0,
         -3.0,
-        2.0 * b.sin(),
-        2.0 * b.cos(),
+        2.0 * b.dsin(),
+        2.0 * b.dcos(),
         0.0,
         12.0,
         0.0,

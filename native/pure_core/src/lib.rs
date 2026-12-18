@@ -43,6 +43,7 @@ pub mod curve_extend;
 pub mod curve_fillet;
 pub mod curvex;
 pub mod curvex_cut_policy;
+pub mod detmath;
 pub mod direction_arrows;
 pub mod display;
 pub mod display_modes;
@@ -100,6 +101,10 @@ pub mod plane_fit;
 pub mod pointdisplay;
 pub mod polycurve_breaks;
 pub mod polyline_helpers;
+/// Portable-math overrides for the frozen captures, shared with `tests/`.
+#[cfg(test)]
+#[path = "../tests/portable/mod.rs"]
+mod portable_fixtures;
 pub mod preview_compute_affine_coordination;
 pub mod preview_compute_angle;
 pub mod preview_compute_array;

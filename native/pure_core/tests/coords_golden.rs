@@ -1,5 +1,7 @@
 //! Original coordinate grammar answers. Dependencies and passive stage-mapped
 //! metadata provenance are explicit in coords_provenance.txt. No second parser.
+mod portable;
+
 use narwhal_pure_core::coords_owned::{
     narwhal_pure_core_coords_owned_abi1, narwhal_pure_core_coords_owned_v1 as owned,
     narwhal_pure_core_coords_split_v1 as split, Reply,
@@ -60,22 +62,9 @@ fn platform_golden_rows() -> Vec<&'static str> {
         );
     }
     assert_eq!(overrides.len(), 308);
-    let windows_msvc = cfg!(all(
-        target_os = "windows",
-        target_env = "msvc",
-        target_arch = "x86_64"
-    ));
-    let selected: Vec<_> = linux
-        .lines()
-        .map(|row| {
-            let id = row.split('|').next().unwrap();
-            if windows_msvc {
-                overrides.get(id).copied().unwrap_or(row)
-            } else {
-                row
-            }
-        })
-        .collect();
+    // The original captures above stay as recorded; every platform now checks
+    // the one portable answer (the Linux capture plus portable-math overrides).
+    let selected = portable::apply(linux, include_str!("fixtures/coords_golden.portable"), '|');
     assert_eq!(selected.len(), 20402);
     assert!(
         selected

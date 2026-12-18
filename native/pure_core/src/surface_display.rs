@@ -35,6 +35,7 @@
 //! (`native_nearest.surface_display_params`) reports as a named refusal, and the display draws
 //! no grid for that surface. The output is display parameters only; no geometry is created or
 //! changed.
+use crate::detmath::DetMath;
 
 use crate::curvex::ON_ZERO_TOLERANCE;
 use crate::display::{
@@ -389,7 +390,7 @@ fn curve_segments_for(length: f64, tolerance: f64) -> Result<usize, Declined> {
         CURVE_MINIMUM
     } else {
         // CPython's `math.acos` is libm `acos`, as Rust's.
-        let theta = 2.0 * ratio.acos();
+        let theta = 2.0 * ratio.dacos();
         if theta <= 0.0 {
             CURVE_MAXIMUM
         } else {
@@ -790,7 +791,7 @@ mod tests {
                 (0..n)
                     .map(|j| {
                         let (x, y) = (i as f64, j as f64);
-                        [x, y, (x * 1.3).sin() * (y * 0.9).cos() * 2.0]
+                        [x, y, (x * 1.3).dsin() * (y * 0.9).dcos() * 2.0]
                     })
                     .collect()
             })

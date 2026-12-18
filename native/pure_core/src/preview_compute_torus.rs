@@ -4,6 +4,7 @@
 //!
 //! Authority: DISPLAY ONLY. Returned polylines are viewport guides/samples,
 //! never authoritative curves, surfaces, solids, or manufacturing recipes.
+use crate::detmath::DetMath;
 
 use std::f64::consts::PI;
 
@@ -40,7 +41,7 @@ fn dot(a: Point, b: Point) -> f64 {
 }
 
 fn length(a: Point) -> f64 {
-    dot(a, a).powf(0.5)
+    dot(a, a).dpowf(0.5)
 }
 
 fn along(point: Point, direction: Point, dist: f64) -> Point {
@@ -171,7 +172,7 @@ pub fn compute_torus_rows(
     let minor = if stage >= 3 {
         minor_arg
     } else {
-        (rho - major).hypot(h)
+        (rho - major).dhypot(h)
     };
     if !minor.is_finite() {
         return Err(STATUS_INVALID_INPUT);
@@ -205,7 +206,7 @@ pub fn compute_torus_rows(
 
     for a in 0..4 {
         let ang = (a as f64) * PI / 2.0;
-        let (ca, sa) = (ang.cos(), ang.sin());
+        let (ca, sa) = (ang.dcos(), ang.dsin());
         let radial: Point = [
             ca * xaxis[0] + sa * yaxis[0],
             ca * xaxis[1] + sa * yaxis[1],

@@ -3,6 +3,9 @@
 //! retired CPython 3.13 `preview._variant_preview` star branch and
 //! `preview.preview_polygon` edge branch (Linux glibc libm; 380,000 randomized
 //! cases on random CPlanes matched end to end before the Python was deleted).
+mod portable;
+
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::preview_primitives::{
     narwhal_pure_core_preview_sample_v1 as sample, Metadata,
 };
@@ -34,10 +37,15 @@ fn run(op: u32, d: &[f64], n: usize, flags: u32, cap: usize) -> (i32, Metadata, 
 }
 
 #[test]
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn polygons_match_retired_python_bits_through_c_abi() {
     let mut seen = [0usize; 2];
-    for line in include_str!("data/preview_polygon_frozen.tsv").lines() {
+    // The original capture plus the portable-math overrides (fixtures/PORTABLE_MATH.md).
+    for line in portable::apply_keyed(
+        include_str!("data/preview_polygon_frozen.tsv"),
+        include_str!("data/preview_polygon_frozen.portable"),
+        '\t',
+        4,
+    ) {
         if line.starts_with('#') {
             continue;
         }
@@ -72,14 +80,14 @@ fn star_and_edge_polygon_shapes_and_refusals() {
     let (code, meta, out) = run(12, &d, 5, 1, 18);
     assert_eq!((code, meta.rows, meta.lengths[0]), (0, 1, 6));
     for p in out.chunks_exact(3) {
-        assert!((p[0].hypot(p[1]) - 2.0).abs() < 1e-12 && p[2] == 0.0);
+        assert!((p[0].dhypot(p[1]) - 2.0).abs() < 1e-12 && p[2] == 0.0);
     }
     // Stage 2: 11 vertices alternating radius 2 and the cursor's radius sqrt(2).
     let (code, meta, out) = run(12, &d, 5, 2, 33);
     assert_eq!((code, meta.lengths[0]), (0, 11));
     for (k, p) in out.chunks_exact(3).enumerate() {
         let r = if k % 2 == 0 { 2.0 } else { 2f64.sqrt() };
-        assert!((p[0].hypot(p[1]) - r).abs() < 1e-12);
+        assert!((p[0].dhypot(p[1]) - r).abs() < 1e-12);
     }
     // A vanishing outer radius draws nothing.
     let (code, meta, _) = run(12, &[1., 1., 1., 1., 0., 0.], 5, 2, 33);

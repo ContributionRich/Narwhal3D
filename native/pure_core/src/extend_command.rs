@@ -5,6 +5,7 @@
 //!
 //! The host reads facts (is this text a number, a point, an object; the curve's end) and applies
 //! the returned action. It decides nothing. No document geometry is owned here.
+use crate::detmath::DetMath;
 
 use crate::curve_extend::{
     project_arc_extension_length, project_line_extension_length, END_END, END_START,
@@ -143,7 +144,11 @@ pub struct ExtendReply {
 
 /// The end nearest the pick; `END_END` on a tie.
 pub fn nearest_end(start: [f64; 3], end: [f64; 3], pick: [f64; 3]) -> u8 {
-    let far = |p: [f64; 3]| (p[0] - pick[0]).hypot(p[1] - pick[1]).hypot(p[2] - pick[2]);
+    let far = |p: [f64; 3]| {
+        (p[0] - pick[0])
+            .dhypot(p[1] - pick[1])
+            .dhypot(p[2] - pick[2])
+    };
     if far(start) < far(end) {
         END_START
     } else {

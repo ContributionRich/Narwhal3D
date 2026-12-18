@@ -17,6 +17,7 @@
 //! input/output byte-range disjointness (`separate`) strictly before any reads
 //! or writes; outputs are written via `ptr::copy_nonoverlapping` without forming
 //! `&mut [f64]` over uninitialized buffers.
+use crate::detmath::DetMath;
 
 use crate::curve_fillet::{
     build_nurbs_from_checked, common_plane, cross3, decode_primitive, dist2, dist3, dot3,
@@ -336,7 +337,7 @@ pub fn tangent_circle_three_lines(
         let b = proj_pt(*p1, pl.origin, pl.x_axis, pl.y_axis);
         let dx = b[0] - a[0];
         let dy = b[1] - a[1];
-        let len = dx.hypot(dy);
+        let len = dx.dhypot(dy);
         if len < 1e-15 {
             return Err(ERR_DEGENERATE_LINE);
         }

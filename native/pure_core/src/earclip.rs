@@ -5,6 +5,8 @@
 //! the inclusive point-in-triangle test, the stall guard and the partial result on
 //! a non-simple loop. Callers own the interpretation of these planar indices;
 //! this module never approximates a curved surface or changes a bridge route.
+#[cfg(test)]
+use crate::detmath::DetMath;
 
 const ERR_NULL: i32 = -1;
 const ERR_INPUT: i32 = -2;
@@ -216,7 +218,7 @@ mod tests {
             .map(|i| {
                 let r = if i % 2 == 1 { 1.0 } else { 0.45 };
                 let t = std::f64::consts::TAU * i as f64 / n as f64;
-                [r * t.cos(), r * t.sin()]
+                [r * t.dcos(), r * t.dsin()]
             })
             .collect()
     }

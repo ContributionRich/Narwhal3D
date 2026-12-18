@@ -1,5 +1,6 @@
 //! Host/contract test cases retired from `spike/test_aci_colors.py` and
 //! `spike/portfolio_review/test_metadata.py` into `pure_core` Rust tests.
+use narwhal_pure_core::detmath::DetMath;
 
 use narwhal_pure_core::aci_colors::{aci_to_rgb, rgb_to_aci, AciError, Rgb, RgbError, Value};
 
@@ -244,7 +245,7 @@ fn rgb_to_aci_deterministic_differential_5000_samples() {
         let mut best_idx = 1u8;
         let mut best_dist = f64::INFINITY;
         for (idx, [tr, tg, tb]) in STANDARD {
-            let sq = |x: f64| x.powf(std::hint::black_box(2.0));
+            let sq = |x: f64| x.dpowf(std::hint::black_box(2.0));
             let d = sq(r - f64::from(tr)) + sq(g - f64::from(tg)) + sq(b - f64::from(tb));
             if d < best_dist {
                 best_dist = d;

@@ -7,6 +7,7 @@
 //! bound stack use independently of token count. No AST, foreign callbacks,
 //! dependencies, or Python error replay. Intermediate IEEE infinities/NaNs are
 //! retained to preserve Python math-function error precedence.
+use crate::detmath::DetMath;
 use crate::numparse_owned::{normalized, owned_literal, LIMIT};
 use std::f64::consts::PI;
 
@@ -268,31 +269,31 @@ fn apply(name: &str, a: f64, b: f64, token: Token) -> ResultV {
     let fail = |code| Err(token.error(code));
     let v = match name {
         "sin" | "cos" | "tan" if a.is_infinite() => return fail(DOMAIN),
-        "sin" => a.sin(),
-        "cos" => a.cos(),
-        "tan" => a.tan(),
+        "sin" => a.dsin(),
+        "cos" => a.dcos(),
+        "tan" => a.dtan(),
         "asin" | "acos" if a.abs() > 1.0 => return fail(DOMAIN),
-        "asin" => a.asin(),
-        "acos" => a.acos(),
-        "atan" => a.atan(),
-        "atan2" => a.atan2(b),
+        "asin" => a.dasin(),
+        "acos" => a.dacos(),
+        "atan" => a.datan(),
+        "atan2" => a.datan2(b),
         "ln" | "log10" if a <= 0.0 => return fail(DOMAIN),
-        "ln" => a.ln(),
-        "log10" => a.log10(),
+        "ln" => a.dln(),
+        "log10" => a.dlog10(),
         "sqrt" if a < 0.0 => return fail(DOMAIN),
         "sqrt" => a.sqrt(),
         "exp" | "sinh" | "cosh" => {
             let r = match name {
-                "exp" => a.exp(),
-                "sinh" => a.sinh(),
-                _ => a.cosh(),
+                "exp" => a.dexp(),
+                "sinh" => a.dsinh(),
+                _ => a.dcosh(),
             };
             if r.is_infinite() && a.is_finite() {
                 return fail(MATH_RANGE);
             }
             r
         }
-        "tanh" => a.tanh(),
+        "tanh" => a.dtanh(),
         "pow" => {
             // CPython float_pow order matters: zero/one before NaN; infinite
             // exponent/base before the negative finite base complex branch.
@@ -325,12 +326,12 @@ fn apply(name: &str, a: f64, b: f64, token: Token) -> ResultV {
                     0.0
                 }
             } else if a < 0.0 && b.fract() != 0.0 {
-                if (-a).powf(b).is_infinite() {
+                if (-a).dpowf(b).is_infinite() {
                     return fail(COMPLEX_RANGE);
                 }
                 return fail(COMPLEX);
             } else {
-                let r = a.powf(b);
+                let r = a.dpowf(b);
                 if r.is_infinite() {
                     return fail(POWER_RANGE);
                 }

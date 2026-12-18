@@ -19,6 +19,7 @@
 //! platforms (no Python fallback): `native_nearest` checks `IsClosed` and `IsPlanar` with
 //! rhino3dm and delegates planar area/centroid, Newell plane fit, shoelace fallback, centroid
 //! combination, and angle calculation directly to these exports.
+use crate::detmath::DetMath;
 
 use crate::curvex::{polyline_from_record, Polyline};
 use crate::line_samples::{polycurve_from_record, PolyEval};
@@ -93,7 +94,7 @@ pub(crate) fn gauss_legendre(n: usize) -> (Vec<f64>, Vec<f64>) {
     let nf = n as f64;
     for i in 0..n {
         // CPython's `math.cos` is libm `cos`, as Rust's.
-        let mut x = (std::f64::consts::PI * (i as f64 + 0.75) / (nf + 0.5)).cos();
+        let mut x = (std::f64::consts::PI * (i as f64 + 0.75) / (nf + 0.5)).dcos();
         let mut dp = 0.0;
         for _ in 0..100 {
             let (mut p0, mut p1) = (1.0, 0.0);
@@ -287,7 +288,7 @@ fn angle_between_vecs(u: P3, v: P3) -> Option<f64> {
     if norm(u) <= 1e-300 || norm(v) <= 1e-300 {
         return None;
     }
-    let deg = norm(cross(u, v)).atan2(dot(u, v)).to_degrees();
+    let deg = norm(cross(u, v)).datan2(dot(u, v)).to_degrees();
     deg.is_finite().then_some(deg)
 }
 
@@ -692,7 +693,7 @@ mod tests {
             assert!((w.iter().sum::<f64>() - 2.0).abs() < 1e-14);
             // ∫ x^(2n-2) over [-1, 1] = 2 / (2n - 1)
             let p = (2 * n - 2) as i32;
-            let got: f64 = x.iter().zip(&w).map(|(x, w)| w * x.powi(p)).sum();
+            let got: f64 = x.iter().zip(&w).map(|(x, w)| w * x.dpowi(p)).sum();
             assert!((got - 2.0 / (2 * n - 1) as f64).abs() < 1e-13, "{n}: {got}");
         }
     }
@@ -929,7 +930,7 @@ mod tests {
     fn closed_curve_area_v1_tilted_polygon_and_refusals() {
         // Tilted 3x4 rectangle rotated 40 degrees around X has exact area 12.
         let ang = 40.0_f64.to_radians();
-        let (c, s) = (ang.cos(), ang.sin());
+        let (c, s) = (ang.dcos(), ang.dsin());
         let rot = |x: f64, y: f64| [x, y * c, y * s];
         let pts = [rot(0.0, 0.0), rot(3.0, 0.0), rot(3.0, 4.0), rot(0.0, 4.0)];
         let flat: Vec<f64> = pts.iter().flat_map(|p| *p).collect();
@@ -991,7 +992,7 @@ mod tests {
             unsafe { narwhal_pure_core_angle_between_v1(u.as_ptr(), v.as_ptr(), deg.as_mut_ptr()) };
         assert_eq!(code, 0);
         let got = unsafe { deg.assume_init() };
-        let want = (1e-9_f64).atan().to_degrees();
+        let want = (1e-9_f64).datan().to_degrees();
         assert!((got - want).abs() / want < 1e-12, "{got} vs {want}");
 
         // Same pointer for u and v is allowed (0 degrees).

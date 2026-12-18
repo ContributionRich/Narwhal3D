@@ -2,6 +2,7 @@
 //!
 //! Display-only untapered multi-profile preview packet for `ExtrudeCrv`.
 //! Never authoritative document/manufacturing geometry, faces, or recipes.
+use crate::detmath::DetMath;
 
 use std::mem::size_of;
 use std::ptr;
@@ -48,7 +49,7 @@ type Point = [f64; 3];
 
 fn py_length(v: Point) -> f64 {
     // CPython `(...) ** 0.5` is libm pow; an opaque exponent stops LLVM lowering it to sqrt.
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).powf(std::hint::black_box(0.5))
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).dpowf(std::hint::black_box(0.5))
 }
 
 /// APPROXIMATE (display only): the top profile of a tapered extrusion. Each sample
@@ -62,7 +63,7 @@ pub fn taper_profile_approx(
     draft_deg: f64,
     flip: bool,
 ) -> Vec<Point> {
-    let mut inset = height.abs() * (draft_deg * (std::f64::consts::PI / 180.0)).tan();
+    let mut inset = height.abs() * (draft_deg * (std::f64::consts::PI / 180.0)).dtan();
     if flip {
         inset = -inset;
     }

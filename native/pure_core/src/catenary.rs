@@ -18,6 +18,7 @@
 //!   for cancellation-free accuracy across both small and large `a`.
 //! - Every mode returns the analytic vertex `apex`, solved parameter `a`, and
 //!   analytic arc length `L` alongside the tolerance-qualified cubic NURBS plan.
+use crate::detmath::DetMath;
 
 use std::mem::size_of;
 use std::ptr;
@@ -122,9 +123,9 @@ fn acosh_1p(u: f64) -> f64 {
     if u <= 0.0 {
         0.0
     } else if u > 1.0e100 {
-        u.ln() + std::f64::consts::LN_2
+        u.dln() + std::f64::consts::LN_2
     } else {
-        (u + (u * (u + 2.0)).sqrt()).ln_1p()
+        (u + (u * (u + 2.0)).sqrt()).dln_1p()
     }
 }
 
@@ -139,7 +140,7 @@ fn sinh_over_z_minus_1(z: f64) -> f64 {
     } else if z > MAX_HYPERBOLIC_ARG {
         f64::INFINITY
     } else {
-        z.sinh() / z - 1.0
+        z.dsinh() / z - 1.0
     }
 }
 
@@ -214,11 +215,11 @@ fn solve_from_parameter(frame: &Frame, a: f64) -> Result<SolvedParams, CatenaryM
     if !z.is_finite() || z <= 0.0 || z > MAX_HYPERBOLIC_ARG {
         return Err(CatenaryModeReason::Arithmetic);
     }
-    let s_factor = 2.0 * a * z.sinh();
+    let s_factor = 2.0 * a * z.dsinh();
     if !s_factor.is_finite() || s_factor <= 0.0 {
         return Err(CatenaryModeReason::Arithmetic);
     }
-    let q = (frame.dy / s_factor).asinh();
+    let q = (frame.dy / s_factor).dasinh();
     let u0 = q - z;
     let u1 = q + z;
     if !q.is_finite()
@@ -230,7 +231,7 @@ fn solve_from_parameter(frame: &Frame, a: f64) -> Result<SolvedParams, CatenaryM
         return Err(CatenaryModeReason::Arithmetic);
     }
     let x_apex = 0.5 * frame.span - a * q;
-    let arc_length = s_factor * q.cosh();
+    let arc_length = s_factor * q.dcosh();
     if !x_apex.is_finite() || !arc_length.is_finite() {
         return Err(CatenaryModeReason::Arithmetic);
     }
@@ -281,7 +282,7 @@ fn solve_length_mode(
     let mut high = if r_minus_1 < 1.0 {
         (6.0 * r_minus_1).sqrt().max(1.0e-12)
     } else {
-        (2.0 * (r_minus_1 + 1.0)).ln().max(1.0)
+        (2.0 * (r_minus_1 + 1.0)).dln().max(1.0)
     };
     while sinh_over_z_minus_1(high) < r_minus_1 {
         low = high;
@@ -375,7 +376,7 @@ fn solve_apex_mode(
     // Verify the resulting apex depth matches h0 within tolerance.
     let u0 = solved.q - solved.z;
     let half_u0 = 0.5 * u0;
-    let sh = half_u0.sinh();
+    let sh = half_u0.dsinh();
     let solved_h0 = 2.0 * a * sh * sh;
     if !solved_h0.is_finite() {
         return Err(CatenaryModeReason::Arithmetic);
@@ -431,7 +432,7 @@ pub fn plan_catenary_mode(
     // Analytic vertex (lowest point of the full catenary where y'(x_apex) = 0):
     // y_apex = -2 * a * sinh(u0 / 2)^2, so depth along +gravity is 2 * a * sinh(u0 / 2)^2.
     let half_u0 = 0.5 * u0;
-    let sh0 = half_u0.sinh();
+    let sh0 = half_u0.dsinh();
     let apex_depth = 2.0 * a * sh0 * sh0;
     let apex = frame
         .start
@@ -448,13 +449,13 @@ pub fn plan_catenary_mode(
     let analytic = |x: f64| -> (V3, V3) {
         let half_step = x / (2.0 * a);
         let avg_u = u0 + half_step;
-        let y = 2.0 * a * avg_u.sinh() * half_step.sinh();
+        let y = 2.0 * a * avg_u.dsinh() * half_step.dsinh();
         let point = frame
             .start
             .add(frame.horizontal.scale(x))
             .sub(frame.gravity.scale(y));
         let u = u0 + x / a;
-        let derivative = frame.horizontal.sub(frame.gravity.scale(u.sinh()));
+        let derivative = frame.horizontal.sub(frame.gravity.scale(u.dsinh()));
         (point, derivative)
     };
 
@@ -766,8 +767,8 @@ mod tests {
         // Symmetric: span = 10, a = 3.0
         let a = 3.0_f64;
         let half = 5.0_f64;
-        let expected_sag = a * ((half / a).cosh() - 1.0);
-        let expected_len = 2.0 * a * (half / a).sinh();
+        let expected_sag = a * ((half / a).dcosh() - 1.0);
+        let expected_len = 2.0 * a * (half / a).dsinh();
         let sym = plan_catenary_mode(
             CATENARY_MODE_PARAMETER,
             [-5.0, 0.0, 0.0],

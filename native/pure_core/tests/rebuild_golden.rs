@@ -30,6 +30,7 @@
 //!     checksum, so a truncated/edited fixture fails loudly.
 //!   * NO FALLBACK  -- every row is asserted against the ABI; a mismatch is a
 //!     test failure, never a silent replay.
+use narwhal_pure_core::detmath::DetMath;
 
 use std::env;
 use std::path::Path;
@@ -347,8 +348,8 @@ fn direct_abi_closed_degree_bounds_and_allocation_limit() {
         let mut points = Vec::with_capacity(3 * samples);
         for &u in &params {
             let angle = std::f64::consts::TAU * u;
-            points.push(angle.cos());
-            points.push(angle.sin());
+            points.push(angle.dcos());
+            points.push(angle.dsin());
             points.push(0.0);
         }
         let dummy_end = [0.0f64; 1];

@@ -12,6 +12,7 @@
 //! `narwhal_pure_core_array_polar_compute_steps_v1`) expose `step_angle_deg` and
 //! `compute_polar_steps` for `ArrayPolarCmd` partial-fill activation (#465). Unproven options
 //! (`StepAngle`, `ZOffset`, `Rotate=No`) remain unactivated in `narwhal3d/commands.py`.
+use crate::detmath::DetMath;
 
 use crate::{checked_slice, raw_span_is_valid};
 use std::mem::size_of;
@@ -202,7 +203,7 @@ pub fn step_angle_deg(count: usize, fill_deg: f64) -> Result<f64, ArrayPolarErro
 
 fn rodrigues_3x3(unit_axis: [f64; 3], angle_rad: f64) -> [[f64; 3]; 3] {
     let [kx, ky, kz] = unit_axis;
-    let (s, c) = angle_rad.sin_cos();
+    let (s, c) = angle_rad.dsin_cos();
     let t = 1.0 - c;
     [
         [t * kx * kx + c, t * kx * ky - s * kz, t * kx * kz + s * ky],

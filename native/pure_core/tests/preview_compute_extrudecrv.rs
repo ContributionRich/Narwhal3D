@@ -2,6 +2,9 @@
 //!
 //! Independent literal controls, refusal cases, and transactional C ABI tests
 //! for `preview_compute_extrudecrv` (Issue #750).
+mod portable;
+
+use narwhal_pure_core::detmath::DetMath;
 
 use narwhal_pure_core::preview_compute_extrudecrv::{
     compute_extrudecrv_packet, narwhal_pure_core_preview_extrudecrv_v1, ExtrudeCrvMetadata,
@@ -810,10 +813,15 @@ fn taper_hex(field: &str) -> Vec<f64> {
 /// `preview._taper_profile` route (closed circle, open triangle, zigzag and 30 seeded random profiles; draft
 /// +/-; BothSides; FlipAngle). 40,000 randomized cases matched before deletion.
 #[test]
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn tapered_top_matches_retired_python_bits() {
     let mut seen = 0;
-    for line in include_str!("data/extrudecrv_taper_frozen.tsv").lines() {
+    // The original capture plus the portable-math overrides (fixtures/PORTABLE_MATH.md).
+    for line in portable::apply_keyed(
+        include_str!("data/extrudecrv_taper_frozen.tsv"),
+        include_str!("data/extrudecrv_taper_frozen.portable"),
+        '\t',
+        3,
+    ) {
         if line.starts_with('#') {
             continue;
         }
@@ -853,7 +861,7 @@ fn tapered_top_insets_a_circle_and_refuses_bad_draft() {
     let circle: Vec<f64> = (0..=16)
         .flat_map(|i| {
             let a = std::f64::consts::TAU * (i % 16) as f64 / 16.0;
-            [2.0 * a.cos(), 2.0 * a.sin(), 0.0]
+            [2.0 * a.dcos(), 2.0 * a.dsin(), 0.0]
         })
         .collect();
     let offs = [0, 17];
@@ -862,7 +870,7 @@ fn tapered_top_insets_a_circle_and_refuses_bad_draft() {
         let p = [2.0, 0.0, 0.0, 0.0, 0.0, 1.0, 9.0, 9.0, 1.0, 45.0];
         let rows = packet(&circle, &offs, &p, flags).unwrap();
         for q in &rows[1] {
-            assert!((q[0].hypot(q[1]) - radius).abs() < 1e-12 && (q[2] - 1.0).abs() < 1e-12);
+            assert!((q[0].dhypot(q[1]) - radius).abs() < 1e-12 && (q[2] - 1.0).abs() < 1e-12);
         }
     }
     let p = [2.0, 0.0, 0.0, 0.0, 0.0, 1.0, 9.0, 9.0, 1.0];

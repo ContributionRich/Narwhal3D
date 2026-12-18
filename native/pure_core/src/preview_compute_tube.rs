@@ -2,6 +2,7 @@
 //!
 //! Display-only concentric-wall and signed-height Tube preview builder.
 //! Never document or manufacturing geometry; reuses `preview_primitives::sample` op 1.
+use crate::detmath::DetMath;
 
 use crate::preview_primitives;
 
@@ -34,7 +35,7 @@ fn dot(a: Point, b: Point) -> f64 {
 }
 
 fn length(a: Point) -> f64 {
-    dot(a, a).powf(0.5)
+    dot(a, a).dpowf(0.5)
 }
 
 fn along(point: Point, direction: Point, dist: f64) -> Point {

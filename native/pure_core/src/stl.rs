@@ -16,6 +16,7 @@
 //!
 //! The output is a caller-owned buffer sized by the two-pass `..._size` export;
 //! no Rust-owned pointer ever crosses the call.
+use crate::detmath::DetMath;
 
 use std::collections::HashMap;
 
@@ -136,7 +137,7 @@ fn facet_normal(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 3] {
     let nx = uy * vz - uz * vy;
     let ny = uz * vx - ux * vz;
     let nz = ux * vy - uy * vx;
-    let m = (nx * nx + ny * ny + nz * nz).powf(0.5);
+    let m = (nx * nx + ny * ny + nz * nz).dpowf(0.5);
     if m == 0.0 {
         [0.0, 0.0, 0.0]
     } else {

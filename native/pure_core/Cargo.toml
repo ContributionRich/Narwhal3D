@@ -15,6 +15,8 @@ c-abi = []
 [dependencies]
 # Flate for PDF content/object streams (pure Rust, MIT/Apache-2.0; same pin as application_core).
 flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"] }
+# Platform-independent transcendental math (pure Rust port of musl libm, MIT); see src/detmath.rs.
+libm = "=0.2.16"
 
 [lib]
 name = "narwhal_pure_core"

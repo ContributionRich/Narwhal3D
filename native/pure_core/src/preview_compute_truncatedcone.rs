@@ -5,6 +5,7 @@
 //! authoritative curves, faces, solids, or recipes.
 //!
 //! Reuses `preview_primitives::sample` circle op (op 1) for ring sampling.
+use crate::detmath::DetMath;
 
 use crate::preview_primitives;
 
@@ -35,7 +36,7 @@ fn dot(a: Point, b: Point) -> f64 {
 }
 
 fn length(a: Point) -> f64 {
-    dot(a, a).powf(0.5)
+    dot(a, a).dpowf(0.5)
 }
 
 // Neumaier compensated sum matching CPython 3.12+ sum(generator).

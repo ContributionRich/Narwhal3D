@@ -3,6 +3,7 @@
 //! All expected values are derived analytically (closed-form line equations,
 //! circle arc/chord trigonometry, square perimeter geometry, and explicit
 //! refusal contracts) rather than captured from the producer.
+use narwhal_pure_core::detmath::DetMath;
 
 use narwhal_pure_core::divide::{
     divide_by_chord, divide_by_count, divide_by_length, narwhal_pure_core_divide_abi_version,
@@ -119,8 +120,8 @@ fn quarter_circle_chord_and_length_differ_by_hand_computed_amount() {
     let mut arc = Vec::with_capacity((samples + 1) * 3);
     for i in 0..=samples {
         let theta = (std::f64::consts::FRAC_PI_2) * (i as f64) / (samples as f64);
-        arc.push(r * theta.cos());
-        arc.push(r * theta.sin());
+        arc.push(r * theta.dcos());
+        arc.push(r * theta.dsin());
         arc.push(0.0);
     }
 
@@ -136,27 +137,27 @@ fn quarter_circle_chord_and_length_differ_by_hand_computed_amount() {
     assert_eq!(by_chd.len(), 4 * 3);
 
     let dtheta_arc = step / r;
-    let dtheta_chord = 2.0 * (step / (2.0 * r)).asin();
+    let dtheta_chord = 2.0 * (step / (2.0 * r)).dasin();
 
     for k in 0..4 {
         let theta_l = (k as f64) * dtheta_arc;
-        let expected_l = [r * theta_l.cos(), r * theta_l.sin(), 0.0];
+        let expected_l = [r * theta_l.dcos(), r * theta_l.dsin(), 0.0];
         assert_points_close(&by_len[k * 3..(k + 1) * 3], &expected_l, 1e-4);
 
         let theta_c = (k as f64) * dtheta_chord;
-        let expected_c = [r * theta_c.cos(), r * theta_c.sin(), 0.0];
+        let expected_c = [r * theta_c.dcos(), r * theta_c.dsin(), 0.0];
         assert_points_close(&by_chd[k * 3..(k + 1) * 3], &expected_c, 1e-4);
     }
 
     // Verify the exact hand-computed separation at k = 1 and k = 3.
-    let expected_sep_1 = 2.0 * r * ((dtheta_chord - dtheta_arc) / 2.0).sin();
+    let expected_sep_1 = 2.0 * r * ((dtheta_chord - dtheta_arc) / 2.0).dsin();
     let actual_sep_1 = dist3(&by_len[3..6], &by_chd[3..6]);
     assert!(
         (actual_sep_1 - expected_sep_1).abs() < 1e-4 && actual_sep_1 > 0.05,
         "k=1 arc-vs-chord separation: actual={actual_sep_1}, expected={expected_sep_1}"
     );
 
-    let expected_sep_3 = 2.0 * r * ((3.0 * (dtheta_chord - dtheta_arc)) / 2.0).sin();
+    let expected_sep_3 = 2.0 * r * ((3.0 * (dtheta_chord - dtheta_arc)) / 2.0).dsin();
     let actual_sep_3 = dist3(&by_len[9..12], &by_chd[9..12]);
     assert!(
         (actual_sep_3 - expected_sep_3).abs() < 2e-4 && actual_sep_3 > 0.15,
@@ -290,7 +291,7 @@ fn every_refusal_case_is_reported_explicitly() {
     let mut circle = Vec::new();
     for i in 0..=64 {
         let a = std::f64::consts::TAU * (i as f64) / 64.0;
-        circle.extend_from_slice(&[a.cos(), a.sin(), 0.0]);
+        circle.extend_from_slice(&[a.dcos(), a.dsin(), 0.0]);
     }
     assert_eq!(
         call_ffi(&circle, 3, DIVIDE_MODE_CHORD, 0, 3.0),

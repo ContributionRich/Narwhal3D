@@ -16,6 +16,7 @@ use crate::protocol::{
     Step, StepKind, Value,
 };
 use crate::text;
+use narwhal_pure_core::detmath::DetMath;
 use std::f64::consts::PI;
 use std::sync::{Arc, OnceLock};
 
@@ -478,7 +479,7 @@ impl PolygonState {
         if self.num_sides >= 5 {
             let n = self.num_sides as f64;
             let r1 = text::dist(center, corner);
-            let r2 = r1 * (2.0 * PI / n).cos() / (PI / n).cos();
+            let r2 = r1 * (2.0 * PI / n).dcos() / (PI / n).dcos();
             self.star_inner = Some(r2);
             self.awaiting_star_inner = false;
             Step::execute()
@@ -505,7 +506,7 @@ impl PolygonState {
                 let [cu, cv, _] = cplane.from_world(*p0);
                 let [pu, pv, _] = cplane.from_world(*p1);
                 let (du, dv) = (pu - cu, pv - cv);
-                let radius = du.hypot(dv);
+                let radius = du.dhypot(dv);
                 if !radius.is_finite() || radius <= 0.0 {
                     return Err("Polygon: radius must be positive in the construction plane".into());
                 }
@@ -527,11 +528,11 @@ impl PolygonState {
             Variant::Edge => {
                 let [au, av, aw] = cplane.from_world(*p0);
                 let [bu, bv, _] = cplane.from_world(*p1);
-                let s = (bu - au).hypot(bv - av);
+                let s = (bu - au).dhypot(bv - av);
                 if !s.is_finite() || s <= 1e-12 {
                     return Err("Polygon: the two ends of the edge are the same point".into());
                 }
-                let ang = (bv - av).atan2(bu - au);
+                let ang = (bv - av).datan2(bu - au);
                 let flip = matches!(protocol.option_value("Flip"), Some(Value::Bool(true)));
                 let turn = (2.0 * PI / n as f64) * if flip { -1.0 } else { 1.0 };
                 let mut pts = Vec::with_capacity(n as usize + 1);
@@ -543,8 +544,8 @@ impl PolygonState {
                     }
                     pts.push(pt);
                     let theta = ang + (k as f64) * turn;
-                    cu += s * theta.cos();
-                    cv += s * theta.sin();
+                    cu += s * theta.dcos();
+                    cv += s * theta.dsin();
                 }
                 if let Some(&first) = pts.first() {
                     pts.push(first);
@@ -558,20 +559,20 @@ impl PolygonState {
             Variant::Star => {
                 let [cu, cv, _] = cplane.from_world(*p0);
                 let [pu, pv, _] = cplane.from_world(*p1);
-                let r1 = (pu - cu).hypot(pv - cv);
+                let r1 = (pu - cu).dhypot(pv - cv);
                 let r2 = self.star_inner.unwrap_or(0.0).abs();
                 if !r1.is_finite() || !r2.is_finite() || r1 <= 0.0 || r2 <= 0.0 {
                     return Err(
                         "Polygon: a star needs 3 or more sides and two non-zero radii".into(),
                     );
                 }
-                let a0 = (pv - cv).atan2(pu - cu);
+                let a0 = (pv - cv).datan2(pu - cu);
                 let count = 2 * n as usize;
                 let mut pts = Vec::with_capacity(count + 1);
                 for k in 0..count {
                     let r = if k % 2 == 0 { r1 } else { r2 };
                     let a = a0 + PI * (k as f64) / (n as f64);
-                    let pt = cplane.to_world(cu + r * a.cos(), cv + r * a.sin(), 0.0);
+                    let pt = cplane.to_world(cu + r * a.dcos(), cv + r * a.dsin(), 0.0);
                     if !finite3(&pt) {
                         return Err("Polygon: the polygon is not finite".into());
                     }

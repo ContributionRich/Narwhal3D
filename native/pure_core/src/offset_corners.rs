@@ -8,6 +8,7 @@
 //! specified by start/mid/end on the exact circle, and degree-3 tangent cubic
 //! Bezier spans) — never faceted polylines. Python owns only `rhino3dm` object
 //! construction and command orchestration.
+use crate::detmath::DetMath;
 
 use crate::{checked_slice, raw_span_is_valid};
 use std::mem::size_of;
@@ -406,14 +407,14 @@ fn arc_from_three_points(
     let r1 = end.sub(center).unit()?;
     let rm = mid.sub(center).unit()?;
     let e2 = if ccw { n.cross(r0) } else { r0.cross(n) };
-    let mut sweep = r1.dot(e2).atan2(r1.dot(r0));
+    let mut sweep = r1.dot(e2).datan2(r1.dot(r0));
     if sweep <= 0.0 {
         sweep += std::f64::consts::TAU;
     }
     if !sweep.is_finite() || sweep <= 1e-9 || sweep >= std::f64::consts::TAU - 1e-9 {
         return None;
     }
-    let mut ang_m = rm.dot(e2).atan2(rm.dot(r0));
+    let mut ang_m = rm.dot(e2).datan2(rm.dot(r0));
     if ang_m <= 0.0 {
         ang_m += std::f64::consts::TAU;
     }
@@ -526,7 +527,7 @@ impl WorkingSeg {
                 let r0 = start.sub(center).unit()?;
                 let e2 = if ccw { n.cross(r0) } else { r0.cross(n) };
                 let half = 0.5 * sweep;
-                let rmid = r0.scale(half.cos()).add(e2.scale(half.sin()));
+                let rmid = r0.scale(half.dcos()).add(e2.scale(half.dsin()));
                 let mid = center.add(rmid.scale(radius));
                 if !mid.is_finite() {
                     return None;
@@ -541,7 +542,7 @@ fn arc_angle_from_start(center: Vec3, start: Vec3, p: Vec3, n: Vec3, ccw: bool) 
     let r0 = start.sub(center).unit()?;
     let rp = p.sub(center).unit()?;
     let e2 = if ccw { n.cross(r0) } else { r0.cross(n) };
-    let mut ang = rp.dot(e2).atan2(rp.dot(r0));
+    let mut ang = rp.dot(e2).datan2(rp.dot(r0));
     if ang < -1e-9 {
         ang += std::f64::consts::TAU;
     }
@@ -1887,9 +1888,9 @@ mod tests {
         let mut periodic_tans = Vec::with_capacity(17);
         for i in 0..14 {
             let ang = std::f64::consts::TAU * (i as f64) / 14.0;
-            let r = 3.0 + 0.4 * (3.0 * ang).cos();
-            periodic.push(Vec3(r * ang.cos(), r * ang.sin(), 0.0));
-            periodic_tans.push(Vec3(-ang.sin(), ang.cos(), 0.0));
+            let r = 3.0 + 0.4 * (3.0 * ang).dcos();
+            periodic.push(Vec3(r * ang.dcos(), r * ang.dsin(), 0.0));
+            periodic_tans.push(Vec3(-ang.dsin(), ang.dcos(), 0.0));
         }
         for i in 0..3 {
             periodic.push(periodic[i]);
@@ -2133,7 +2134,7 @@ mod tests {
                         arc_from_three_points(start, mid, end, Z).expect("valid planar arc in XY");
                     let chord_tri = 0.5 * (start.0 * end.1 - start.1 * end.0);
                     let signed_sweep = if ccw { sweep } else { -sweep };
-                    let cap = 0.5 * radius * radius * (signed_sweep - signed_sweep.sin());
+                    let cap = 0.5 * radius * radius * (signed_sweep - signed_sweep.dsin());
                     area += chord_tri + cap;
                 }
                 OffsetSegment::SmoothBezier(_) => panic!("unexpected bezier in area helper"),
@@ -2176,8 +2177,8 @@ mod tests {
                 let l1_tan = l1e.sub(*l1s).unit().unwrap();
                 let arc_t0 = Z.cross(start.sub(center).unit().unwrap());
                 let arc_t1 = Z.cross(end.sub(center).unit().unwrap());
-                let ang0 = l0_tan.cross(arc_t0).norm().atan2(l0_tan.dot(arc_t0));
-                let ang1 = l1_tan.cross(arc_t1).norm().atan2(l1_tan.dot(arc_t1));
+                let ang0 = l0_tan.cross(arc_t0).norm().datan2(l0_tan.dot(arc_t0));
+                let ang1 = l1_tan.cross(arc_t1).norm().datan2(l1_tan.dot(arc_t1));
                 assert!(ang0 < 1e-9);
                 assert!(ang1 < 1e-9);
             }
@@ -2268,11 +2269,11 @@ mod tests {
                 let t_c_start = Z.cross(cs.sub(cc).unit().unwrap());
                 let t_c_end = Z.cross(ce.sub(cc).unit().unwrap());
                 let t_a_start = Z.cross(as0.sub(ac).unit().unwrap());
-                let ang_start = t_line.cross(t_c_start).norm().atan2(t_line.dot(t_c_start));
+                let ang_start = t_line.cross(t_c_start).norm().datan2(t_line.dot(t_c_start));
                 let ang_end = t_c_end
                     .cross(t_a_start)
                     .norm()
-                    .atan2(t_c_end.dot(t_a_start));
+                    .datan2(t_c_end.dot(t_a_start));
                 assert!(ang_start < 1e-9);
                 assert!(ang_end < 1e-9);
             }
@@ -2434,7 +2435,7 @@ mod tests {
             },
             PolycurveSegment::Arc {
                 start: Vec3(0.0, 0.0, 0.0),
-                mid: Vec3(r_small * ang45.sin(), r_small * (1.0 - ang45.cos()), 0.0),
+                mid: Vec3(r_small * ang45.dsin(), r_small * (1.0 - ang45.dcos()), 0.0),
                 end: Vec3(r_small, r_small, 0.0),
             },
         ];

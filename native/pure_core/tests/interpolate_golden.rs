@@ -1,5 +1,7 @@
 //! Fixed independent CPython-3.13 answers, NOT another interpolation implementation.
 //! Format/provenance/performance qualification: fixtures/interpolate_provenance.txt.
+mod portable;
+
 use narwhal_pure_core::interpolate::{
     narwhal_pure_core_interpolate as open, narwhal_pure_core_interpolate_periodic as periodic,
     narwhal_pure_core_skin_control_net as skin,
@@ -69,21 +71,16 @@ fn platform_golden_rows() -> Vec<&'static str> {
         );
     }
     assert_eq!(overrides.len(), 4);
-    let windows_msvc = cfg!(all(
-        target_os = "windows",
-        target_env = "msvc",
-        target_arch = "x86_64"
-    ));
-    let selected: Vec<_> = rows(linux)
-        .map(|row| {
-            let id = row.split('|').next().unwrap();
-            if windows_msvc {
-                overrides.get(id).copied().unwrap_or(row)
-            } else {
-                row
-            }
-        })
-        .collect();
+    // The original captures above stay as recorded; every platform now checks
+    // the one portable answer (the Linux capture plus portable-math overrides).
+    let selected: Vec<_> = portable::apply(
+        linux,
+        include_str!("fixtures/interpolate_math.portable"),
+        '|',
+    )
+    .into_iter()
+    .filter(|row| !row.is_empty() && !row.starts_with('#'))
+    .collect();
     assert_eq!(selected.len(), 2025);
     assert!(
         selected

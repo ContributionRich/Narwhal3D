@@ -7,6 +7,7 @@
 //! coverage remain in OCCT/Python; this module performs deterministic
 //! unit-normal validation, projection, and ray-plane boundary displacement
 //! across a stateless C ABI over caller-owned buffers.
+use crate::detmath::DetMath;
 
 use crate::{checked_slice, raw_span_is_valid};
 use std::mem::size_of;
@@ -71,7 +72,7 @@ fn scale(v: Vec3, s: f64) -> Vec3 {
 }
 
 fn norm(v: Vec3) -> f64 {
-    v[0].hypot(v[1]).hypot(v[2])
+    v[0].dhypot(v[1]).dhypot(v[2])
 }
 
 fn normalize(v: Vec3, eps: f64) -> Option<Vec3> {
@@ -608,7 +609,7 @@ mod tests {
     fn move_face_to_boundary_refuses_tilted_non_planar_parallel_and_zero() {
         // 30-degree tilted plane through (2, 2, 6): refused explicitly as tilted.
         let tilt_rad = 30.0_f64.to_radians();
-        let tilted_normal = [0.0, -tilt_rad.sin(), tilt_rad.cos()];
+        let tilted_normal = [0.0, -tilt_rad.dsin(), tilt_rad.dcos()];
         assert_eq!(
             move_face_to_boundary(
                 [2.0, 2.0, 3.0],

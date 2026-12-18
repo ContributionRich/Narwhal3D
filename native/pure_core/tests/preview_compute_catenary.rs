@@ -2,6 +2,7 @@
 //!
 //! Independent literal controls, guide-outcome preservation, refusal cases, and
 //! transactional C ABI contract tests for `preview_compute_catenary`.
+use narwhal_pure_core::detmath::DetMath;
 
 use narwhal_pure_core::preview_compute_catenary::{
     narwhal_pure_core_preview_catenary_v1, preview_catenary_rows, PreviewCatenaryMeta,
@@ -55,7 +56,7 @@ fn literal_control_a_equals_one_endpoints_midpoint_and_samples() {
     );
 
     // Independent analytic checks at x = -0.5 (index 16) and x = +0.5 (index 48).
-    let expected_quarter_y = -(1.0_f64.cosh() - 0.5_f64.cosh());
+    let expected_quarter_y = -(1.0_f64.dcosh() - 0.5_f64.dcosh());
     assert_point_close(
         curve[16],
         [-0.5, expected_quarter_y, 0.0],

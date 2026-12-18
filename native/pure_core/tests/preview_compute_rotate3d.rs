@@ -2,6 +2,7 @@
 //!
 //! Independent literal controls, degenerate/refusal cases, and transactional C ABI tests
 //! for `preview_compute_rotate3d` (Issue #746).
+use narwhal_pure_core::detmath::DetMath;
 
 use narwhal_pure_core::preview_compute_rotate3d::{
     compute_rotate3d, narwhal_pure_core_preview_rotate3d_v1, Rotate3dMetadata, MAX_PICKS,
@@ -63,7 +64,7 @@ fn literal_control_two_picks_axis_perpendicular_ring_and_guide() {
             "ring point {idx} must lie in y=0 plane, got y={}",
             pt[1]
         );
-        let r = pt[0].hypot(pt[2]);
+        let r = pt[0].dhypot(pt[2]);
         assert!(
             (r - 5.0).abs() <= TRIG_TOL,
             "ring point {idx} must have radius 5.0, got {r}"
@@ -100,7 +101,7 @@ fn source_compatible_x_axis_and_offset_z_axis() {
     assert_eq!(rows[0], vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0]]);
     for pt in &rows[1] {
         assert!(pt[0].abs() <= TRIG_TOL);
-        assert!((pt[1].hypot(pt[2]) - 5.0).abs() <= TRIG_TOL);
+        assert!((pt[1].dhypot(pt[2]) - 5.0).abs() <= TRIG_TOL);
     }
     assert_eq!(rows[2], vec![[0.0, 0.0, 0.0], [0.0, 5.0, 0.0]]);
 

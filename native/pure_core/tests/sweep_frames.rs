@@ -1,6 +1,7 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //!
 //! Independent mathematical and FFI soundness tests for `pure_core::sweep_frames`.
+use narwhal_pure_core::detmath::DetMath;
 
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2};
 use std::mem::MaybeUninit;
@@ -119,10 +120,10 @@ fn quarter_circle_freeform_matches_analytic_arclength_and_zero_twist() {
     for (i, fr) in frames.iter().enumerate() {
         assert_orthonormal(fr.x, fr.y, fr.z, 1.0, 1e-12);
         let theta = FRAC_PI_2 * (i as f64) / ((n - 1) as f64);
-        let expected_p = [r * theta.cos(), r * theta.sin(), 0.0];
-        let expected_z = [-theta.sin(), theta.cos(), 0.0];
+        let expected_p = [r * theta.dcos(), r * theta.dsin(), 0.0];
+        let expected_z = [-theta.dsin(), theta.dcos(), 0.0];
         let expected_x = [0.0, 0.0, -1.0];
-        let expected_y = [-theta.cos(), -theta.sin(), 0.0];
+        let expected_y = [-theta.dcos(), -theta.dsin(), 0.0];
         assert!(
             dist(fr.origin, expected_p) < 1e-9,
             "station {i}: origin {:?} != {:?}",
@@ -207,7 +208,7 @@ fn helical_rail_freeform_is_rotation_minimising_and_differs_from_frenet() {
         let n = [n_raw[0] / n_len, n_raw[1] / n_len, n_raw[2] / n_len];
         let c = dot(frames[idx].x, n);
         let s = dot(frames[idx].y, n);
-        s.atan2(c)
+        s.datan2(c)
     };
     let a0 = frenet_angle(0);
     let a_end = frenet_angle(frames.len() - 1);
@@ -300,7 +301,7 @@ fn sweep2_scales_and_corresponds_by_normalised_arclength() {
     for i in 0..n {
         let f = (i as f64) / ((n - 1) as f64);
         let theta = FRAC_PI_2 * f;
-        let expected_a = [10.0 * theta.cos(), 10.0 * theta.sin(), 0.0];
+        let expected_a = [10.0 * theta.dcos(), 10.0 * theta.dsin(), 0.0];
         let expected_b = [12.0 * (1.0 - f), 16.0 * f, 0.0];
         let expected_len = dist(expected_a, expected_b);
         let expected_scale = expected_len / 2.0;

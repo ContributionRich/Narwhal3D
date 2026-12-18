@@ -32,6 +32,8 @@
 //!   coincident picks on the same curve.
 //!
 //! On every error, caller-owned output buffers are left untouched.
+#[cfg(test)]
+use crate::detmath::DetMath;
 
 use std::mem::size_of;
 use std::ptr;
@@ -566,7 +568,7 @@ mod tests {
     fn curvature(d1: [f64; 3], d2: [f64; 3]) -> [f64; 3] {
         let s = norm3(d1);
         let c = cross(cross(d1, d2), d1);
-        let denom = s.powi(4);
+        let denom = s.dpowi(4);
         [c[0] / denom, c[1] / denom, c[2] / denom]
     }
 

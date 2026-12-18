@@ -7,6 +7,7 @@
 //! integration + bisection-guarded Newton) and `nearest::Nurbs` evaluation.
 //! Pure math only: never owns document geometry; callers orient cross-section
 //! curves with `bridge.transform_geometry` and skin them with the existing loft.
+use crate::detmath::DetMath;
 
 use std::mem::{align_of, size_of};
 use std::ptr;
@@ -219,7 +220,7 @@ pub fn default_stations(curve: &Nurbs<'_>, is_linear: bool) -> usize {
         };
         if let Some(p) = prev {
             let c = dot(p, z).clamp(-1.0, 1.0);
-            turning += c.acos().to_degrees();
+            turning += c.dacos().to_degrees();
         }
         prev = Some(z);
     }
