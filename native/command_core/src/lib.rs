@@ -20,6 +20,7 @@ pub mod ellipse;
 pub mod engine;
 pub mod extend;
 pub mod extract_control_polygon_v1;
+pub mod extract_curve_controls_v1;
 pub mod extrude;
 pub mod layer_commands;
 pub mod other_commands;
