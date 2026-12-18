@@ -2258,8 +2258,6 @@ fn repo_launcher_exports_native_boundaries_and_confines_occt() {
         // launcher must hand the whole launch to it.
         "exec \"$WELCOME\" --launch --root \"$ROOT\"",
         "--entry \"$WELCOME\" -- \"$@\"",
-        "NARWHAL3D_LAUNCHER_TEST:-",
-        "native-paths",
         "narwhal-welcome",
         "runtime/${runtime_platform}-${runtime_arch}/bin",
     ] {

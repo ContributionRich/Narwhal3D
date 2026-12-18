@@ -271,6 +271,12 @@ class DesktopNativeStartup(unittest.TestCase):
                             welcome.write_bytes(welcome_bytes)
                             welcome.chmod(0o755)
                         result = self.run_launcher()
+                        if direct:
+                            # Without the entry the launcher refuses with one message.
+                            self.assertEqual(result.returncode,2,result.stdout+result.stderr)
+                            self.assertIn('native startup entry not found',result.stderr)
+                            self.assertFalse(self.started.exists())
+                            continue
                         self.assert_no_graphical_start(result)
                         self.assertIn('required '+owner,result.stderr)
                 self.pure_library().write_bytes(original)
@@ -508,7 +514,6 @@ class DesktopNativeStartup(unittest.TestCase):
         (self.root/'artifacts/welcome/linux-x86_64/narwhal-welcome').unlink()
         result = self.run_launcher()
         self.assertEqual(result.returncode,2,result.stdout+result.stderr)
-        self.assertIn('required native startup checks passed',result.stdout)
         self.assertIn('native startup entry not found',result.stderr)
         self.assertFalse(self.started.exists())
 
@@ -621,23 +626,13 @@ class DesktopNativeStartup(unittest.TestCase):
         item.write_bytes(b'qualified source')
         self.assertTrue(verify(self.root,library))
 
-    def test_bypass_mutation_is_detected(self):
+    def test_preflight_has_one_owner_the_welcome_entry(self):
+        # The check runs only inside `narwhal-welcome --launch` (launch.rs; its skip
+        # mutation is red in the welcome comparison harness), never as a launcher copy.
+        source=(self.root/'narwhal3d.sh').read_text()
+        self.assertNotIn('check_native.py',source)
         (self.root/'narwhal3d/native/libnarwhal_ui_core.so').unlink()
-        launcher=self.root/'narwhal3d.sh'
-        source=launcher.read_text()
-        marker='! "$native_python" -I -B "$ROOT/launch/check_native.py"'
-        self.assertEqual(source.count(marker),1)
-        launcher.write_text(source.replace(marker,'false'))
-        result=self.run_launcher()
-        self.assertEqual(result.returncode,0,result.stderr)
-        self.assertTrue(self.started.exists(),'mutant must demonstrate the forbidden launch')
-        with self.assertRaises(AssertionError):
-            self.assertEqual(result.returncode,2,'startup admission regression')
-        launcher.write_text(source)
-        self.started.unlink()
-        result=self.run_launcher()
-        self.assertEqual(result.returncode,2,result.stderr)
-        self.assertFalse(self.started.exists())
+        self.assert_no_graphical_start(self.run_launcher())
 
 
 if __name__=='__main__':unittest.main(verbosity=2)
