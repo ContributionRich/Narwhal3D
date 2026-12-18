@@ -516,4 +516,33 @@ mod tests {
             assert_eq!(close(centre, [14.0, 5.0, 0.0]), snappy, "{centre:?}");
         }
     }
+
+    /// MEASURED: right-clicking the status bar's Gumball pane shows the Gumball menu
+    /// (a left click still toggles the Gumball).
+    #[test]
+    fn the_status_pane_opens_the_menu_on_a_right_click() {
+        let mut a = selected_line();
+        // A frame wide enough for the whole status bar (App::new sets only the height).
+        a.width = 2000;
+        let (w, h) = (a.width, a.height);
+        let y = h as f64 - 3.0;
+        let x = (0..w)
+            .map(|x| x as f64)
+            .find(|&x| a.hud.status_pane_at(x, y, w, h).as_deref() == Some("gumball"))
+            .expect("a Gumball pane");
+        a.cursor(x, y);
+        a.right_click();
+        let rows = a.hud.choose_popup.clone().expect("the Gumball menu").1;
+        assert_eq!(rows.len(), ENTRIES.len());
+        a.hud.choose_popup = None;
+        a.popup_actions = None;
+        // Elsewhere on the status bar a right click is still Enter (no menu).
+        let other = (0..w)
+            .map(|x| x as f64)
+            .find(|&x| matches!(a.hud.status_pane_at(x, y, w, h).as_deref(), Some(p) if p != "gumball"))
+            .unwrap();
+        a.cursor(other, y);
+        a.right_click();
+        assert!(a.hud.choose_popup.is_none());
+    }
 }

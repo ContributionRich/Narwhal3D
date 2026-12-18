@@ -297,6 +297,21 @@ impl HostUi {
         }
     }
 
+    /// The id of the status-bar pane at frame pixel (x, y) ("gumball", "osnap", ...).
+    pub fn status_pane_at(&self, x: f64, y: f64, width: u32, height: u32) -> Option<String> {
+        let ly = height as f64 - y;
+        if !(0.0..self.bands(width, height).status_h).contains(&ly) {
+            return None;
+        }
+        let cells = self.cells();
+        let spans = golden::statusbar_spans(&cells);
+        cells
+            .iter()
+            .zip(spans)
+            .find(|(_, (a, b))| (*a..*b).contains(&x))
+            .and_then(|(c, _)| c["id"].as_str().map(str::to_string))
+    }
+
     pub fn flag(&self, key: &str) -> bool {
         match self.state.get(key) {
             Some(Value::Bool(b)) => *b,
@@ -480,17 +495,7 @@ impl HostUi {
             }
             return Click::Band;
         }
-        if ly >= b.status_h {
-            return Click::Band;
-        }
-        let cells = self.cells();
-        let spans = golden::statusbar_spans(&cells);
-        let Some(id) = cells
-            .iter()
-            .zip(spans)
-            .find(|(_, (a, b))| (*a..*b).contains(&x))
-            .and_then(|(c, _)| c["id"].as_str().map(str::to_string))
-        else {
+        let Some(id) = self.status_pane_at(x, y, width, height) else {
             return Click::Band;
         };
         // The host always has a viewport session and no separate Osnap panel, so the
