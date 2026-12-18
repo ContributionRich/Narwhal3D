@@ -11,6 +11,8 @@ fn main() {
     geometry_core();
     println!("cargo:rerun-if-changed=cpp/hostdoc.cpp");
     println!("cargo:rerun-if-changed=cpp/display.inc");
+    println!("cargo:rerun-if-changed=cpp/exact_form.cpp");
+    println!("cargo:rerun-if-changed=../brep_writer/main.cpp");
     println!("cargo:rerun-if-env-changed=NARWHAL_OPENNURBS_TREE");
     println!("cargo:rerun-if-env-changed=NARWHAL_OPENNURBS_BUILD");
     println!("cargo:rustc-check-cfg=cfg(has_opennurbs)");
@@ -23,23 +25,28 @@ fn main() {
     let tree = PathBuf::from(tree);
     let build = PathBuf::from(build);
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-    let object = out.join("hostdoc.o");
     let compiler = env::var("CXX").unwrap_or_else(|_| "c++".into());
-    let status = Command::new(&compiler)
-        .args(["-std=c++17", "-O2", "-fPIC", "-c", "-w"])
-        .arg(format!("-I{}", tree.join("src/lib/opennurbs").display()))
-        .arg("cpp/hostdoc.cpp")
-        .arg("-o")
-        .arg(&object)
-        .status()
-        .expect("run the C++ compiler");
-    assert!(status.success(), "doc3dm.cpp failed to compile");
+    let mut objects = Vec::new();
+    // hostdoc.cpp (+ display.inc); exact_form.cpp (native/brep_writer's parser, in-process)
+    for (source, name) in [("cpp/hostdoc.cpp", "hostdoc.o"), ("cpp/exact_form.cpp", "exact_form.o")] {
+        let object = out.join(name);
+        let status = Command::new(&compiler)
+            .args(["-std=c++17", "-O2", "-fPIC", "-c", "-w"])
+            .arg(format!("-I{}", tree.join("src/lib/opennurbs").display()))
+            .arg(source)
+            .arg("-o")
+            .arg(&object)
+            .status()
+            .expect("run the C++ compiler");
+        assert!(status.success(), "{source} failed to compile");
+        objects.push(object);
+    }
     let archive = out.join("libnhdoc.a");
     let _ = std::fs::remove_file(&archive);
     let status = Command::new("ar")
         .arg("crs")
         .arg(&archive)
-        .arg(&object)
+        .args(&objects)
         .status()
         .expect("run ar");
     assert!(status.success(), "ar failed");

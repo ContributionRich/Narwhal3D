@@ -81,4 +81,11 @@ mutant trimmed-not-routed-to-occt src/lib.rs 's/if !untrimmed\.message\(\)\.cont
 mutant proxy-not-tagged-analytic src/lib.rs 's/        bytes = ffi::set_user_string\(&bytes, REPRESENTATION_KEY, Some\(ANALYTIC_MASTER\)\)\?\.into\(\);\n//'
 mutant proxy-reversed-faces-not-flipped ../geometry_core/cpp/document_master.inc 's/if \(flipped\) std::swap\(a, c\);//'
 mutant proxy-trimmed-triangles cpp/display.inc 's/b\(ON_BrepFromMesh\(mesh\.Topology\(\), false\)\)/b(ON_BrepFromMesh(mesh.Topology(), true))/'
+mutant exact-form-never-tried src/lib.rs 's/let attempt = if exact \{/let attempt = if false {/'
+mutant exact-form-mislabelled src/lib.rs 's/DOCUMENT_FORM_KEY, Some\("exact"\)/DOCUMENT_FORM_KEY, Some("triangulated")/'
+mutant description-face-orientation-dropped ../geometry_core/cpp/document_master.inc 's/const int rev = face\.Orientation\(\) == TopAbs_REVERSED \? 1 : 0;/const int rev = 0;/'
+mutant description-pcurve-not-reversed ../geometry_core/cpp/document_master.inc 's/if \(reversed\) b2->Reverse\(\);//'
+mutant description-low-precision ../geometry_core/cpp/document_master.inc 's/"%\.17g"/"%.6g"/'
+mutant exact-form-unvalidated cpp/exact_form.cpp 's/if \(!brep\.IsValid\(&validation_log\)\) \{/if (false) {/'
+mutant exact-form-reason-differs cpp/exact_form.cpp 's/the brep is NOT valid:\\n/the brep is not valid:\\n/'
 exit $fail

@@ -24,6 +24,13 @@ extern "C" {
         capacity: usize,
         required: *mut usize,
     ) -> i32;
+    fn narwhal_occt_adapter_brep_description(
+        input: *const u8,
+        length: usize,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_faces_from_nurbs(
         input: *const u8,
         length: usize,
@@ -246,6 +253,47 @@ pub unsafe extern "C" fn narwhal_geometry_core_document_proxy_mesh_v1(
                 capacity,
                 &mut required,
             )
+        };
+        if status == ADAPTER_OK || (status == ADAPTER_BUFFER_TOO_SMALL && capacity == 0) {
+            if required > MAX_BUFFER_BYTES {
+                ERROR_LIMIT_EXCEEDED
+            } else {
+                required as i64
+            }
+        } else if status == ADAPTER_BUFFER_TOO_SMALL {
+            ERROR_BUFFER_TOO_SMALL
+        } else {
+            adapter_error(status)
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// The master as brep_writer's "ONBREP 1" text (occt_backend.brep_description, after the
+/// seam-safe exact NURBS conversion): the input of the EXACT openNURBS document form.
+/// Two-pass buffer contract as `cap_exact_v1`; a shape it cannot describe is -4.
+/// # Safety
+/// `input` readable for `length`; `output` writable for `capacity`.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_brep_description_v1(
+    input: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(input, length)
+        || (capacity != 0 && !span_metadata_is_valid(output, capacity))
+        || spans_overlap(input, length, output, capacity)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut required = 0;
+        let status = unsafe {
+            narwhal_occt_adapter_brep_description(input, length, output, capacity, &mut required)
         };
         if status == ADAPTER_OK || (status == ADAPTER_BUFFER_TOO_SMALL && capacity == 0) {
             if required > MAX_BUFFER_BYTES {
@@ -592,6 +640,35 @@ mod tests {
                 )
             },
             ERROR_INVALID_ARGUMENT
+        );
+    }
+
+    #[test]
+    fn brep_description_of_a_box() {
+        let b = make_box();
+        let n = unsafe {
+            narwhal_geometry_core_brep_description_v1(b.as_ptr(), b.len(), std::ptr::null_mut(), 0)
+        };
+        assert!(n > 0, "{n}");
+        let mut out = vec![0u8; n as usize];
+        assert_eq!(
+            unsafe {
+                narwhal_geometry_core_brep_description_v1(
+                    b.as_ptr(),
+                    b.len(),
+                    out.as_mut_ptr(),
+                    out.len(),
+                )
+            },
+            n
+        );
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.starts_with("ONBREP 1\ntol "), "{text}");
+        assert!(
+            text.contains("\nvertices 8\n")
+                && text.contains("\nedges 12\n")
+                && text.contains("\nfaces 6\n"),
+            "{text}"
         );
     }
 }
