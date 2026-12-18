@@ -177,8 +177,29 @@ impl App {
             transport,
             Box::new(crate::automation::HostSolids),
         )?;
+        let mut a = a;
+        a.set_export_picker(Box::new(ask_export_destination));
         self.assistant = Some(a);
         Ok(())
+    }
+
+    /// Whether an allowed AI viewport image waits to be rendered.
+    pub fn ai_wants_capture(&self) -> bool {
+        self.assistant
+            .as_ref()
+            .is_some_and(Assistant::wants_capture)
+    }
+
+    /// Hands the rendered active view (Err: none could be rendered) to the assistant,
+    /// which shares it once (the person allowed it on the card) and continues the turn.
+    pub fn ai_deliver_capture(&mut self, image: Result<Value, String>) -> Changed {
+        let facts = self.host_facts();
+        let (Some(ai), Some(auth)) = (self.assistant.as_mut(), self.history.authority.as_mut())
+        else {
+            return Changed::default();
+        };
+        let step = ai.deliver_capture(&mut auth.doc, &facts, image);
+        self.after_ai_step(step)
     }
 
     /// The person's decision on the proposed change.
@@ -244,6 +265,38 @@ impl App {
             }
         }
     }
+}
+
+/// The native Save dialog for an AI export's NEW destination (MEASURED ai_modeling.py:
+/// "AI export -- choose a NEW destination"). Cancel declines the export.
+#[cfg(feature = "dialogs")]
+fn ask_export_destination(ext: &str) -> crate::ai::Pick {
+    match rfd::FileDialog::new()
+        .set_title("AI export -- choose a NEW destination")
+        .set_file_name(format!("AI-export.{ext}"))
+        .add_filter("STEP exact geometry", &[ext])
+        .save_file()
+    {
+        Some(p) => crate::ai::Pick::Path(p),
+        None => crate::ai::Pick::Cancelled,
+    }
+}
+
+#[cfg(not(feature = "dialogs"))]
+fn ask_export_destination(_: &str) -> crate::ai::Pick {
+    crate::ai::Pick::Unavailable
+}
+
+/// Renders the active viewport offscreen for an allowed AI viewport image.
+pub fn service_ai_capture(app: &mut App, gpu: &crate::render::Gpu) -> Option<Changed> {
+    if !app.ai_wants_capture() {
+        return None;
+    }
+    let image = app
+        .scene
+        .capture(gpu, app.scene.active)
+        .and_then(|(w, h, rgba)| crate::ai::viewport_image(w, h, &rgba));
+    Some(app.ai_deliver_capture(image))
 }
 
 #[cfg(test)]
@@ -358,5 +411,52 @@ mod tests {
             p.lines
         );
         assert_eq!(fake.1.lock().unwrap().len(), 2);
+    }
+
+    /// A viewport image request shows its consent card in the panel; Allow hands the
+    /// rendering to the App, which delivers it and the turn continues.
+    #[test]
+    fn the_panel_asks_before_sharing_the_view() {
+        let mut a = app();
+        a.hud.chrome_state.dock_tab = DockTab::AiAssistant;
+        a.ai_config.model = "fixture".into();
+        a.ai_config.include_selection = true;
+        let fake = Arc::new(Fake(
+            Mutex::new(vec![
+                wire("Looks fine.", &[]),
+                wire("", &[("cap", "narwhal_capture_view", json!({}))]),
+            ]),
+            Mutex::new(Vec::new()),
+        ));
+        a.ai_transport = Some(fake.clone());
+        a.hud.chrome_state.ai.message = "look".into();
+        a.ai_send();
+        settle(&mut a);
+        let card = a.hud.chrome_state.ai.review.clone();
+        assert!(
+            card.as_deref()
+                .is_some_and(|c| c.contains("Share active viewport image")),
+            "{card:?}"
+        );
+        assert!(!a.ai_wants_capture(), "nothing rendered before Allow");
+        a.ai_action(&ChromeAction::AiDecide(true)).unwrap();
+        assert!(a.ai_wants_capture());
+        assert!(a.hud.chrome_state.ai.review.is_none());
+        let rgba = vec![128u8; 64 * 48 * 4];
+        a.ai_deliver_capture(crate::ai::viewport_image(64, 48, &rgba));
+        assert!(!a.ai_wants_capture());
+        settle(&mut a);
+        assert!(
+            a.hud
+                .chrome_state
+                .ai
+                .lines
+                .contains(&("assistant".into(), "Looks fine.".into())),
+            "{:?}",
+            a.hud.chrome_state.ai.lines
+        );
+        assert!(fake.1.lock().unwrap()[1]
+            .to_string()
+            .contains("data:image/jpeg;base64,"));
     }
 }
