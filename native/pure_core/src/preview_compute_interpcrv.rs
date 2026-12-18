@@ -11,6 +11,7 @@
 use std::mem::size_of;
 use std::ptr;
 
+use crate::detmath::DetMath;
 use crate::interpolate;
 use crate::nearest::Nurbs;
 
@@ -118,7 +119,7 @@ fn point_distance(a: Point, b: Point) -> f64 {
     let dx = b[0] - a[0];
     let dy = b[1] - a[1];
     let dz = b[2] - a[2];
-    dx.hypot(dy).hypot(dz)
+    dx.dhypot(dy).dhypot(dz)
 }
 
 fn parse_point(slice: &[f64]) -> Option<Point> {

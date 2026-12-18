@@ -806,7 +806,7 @@ mod tests {
                         } else {
                             eval_bezier(&bezier_deriv(&pts, j), t)
                         };
-                        let s = lam.powi(j as i32);
+                        let s = lam.dpowi(j as i32);
                         for c in 0..3 {
                             let want = full[j * 3 + c] * s;
                             assert!(
@@ -820,7 +820,7 @@ mod tests {
                 if k0 < 4 {
                     let j = k0 + 1;
                     let d = eval_bezier(&bezier_deriv(&pts, j), 0.0);
-                    let s = lam0.powi(j as i32);
+                    let s = lam0.dpowi(j as i32);
                     let off: f64 = (0..3).map(|c| (d[c] - a_full[j * 3 + c] * s).abs()).sum();
                     assert!(off > 1e-6, "pair ({k0},{k1}) over-constrained start");
                 }

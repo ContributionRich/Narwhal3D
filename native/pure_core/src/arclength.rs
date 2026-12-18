@@ -1089,7 +1089,7 @@ mod tests {
             let angle = std::f64::consts::FRAC_PI_2 * f64::from(k) / 6.0;
             let t = table.param_at(&curve, 3.0 * angle, 1e-12).unwrap();
             let p = curve.point(t);
-            assert!((p[1].atan2(p[0]) - angle).abs() < 1e-12, "k={k}");
+            assert!((p[1].datan2(p[0]) - angle).abs() < 1e-12, "k={k}");
         }
         assert!(table
             .param_at(&curve, table.total() + 1e-6, 1e-12)
