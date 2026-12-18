@@ -189,6 +189,8 @@ pub struct PrimState {
     /// Sticky `(radius, height)` supplied by the host (the values last USED), else the
     /// first-use defaults.
     sticky: Option<[f64; 2]>,
+    /// The active construction mode, if any.
+    pub mode: Option<Mode>,
 }
 
 impl Default for PrimState {
@@ -200,6 +202,7 @@ impl Default for PrimState {
             locked_radius: None,
             corner: None,
             sticky: None,
+            mode: None,
         }
     }
 }
@@ -219,13 +222,47 @@ fn name_of(cmd: CommandId) -> &'static str {
     }
 }
 
-/// Which step (if any) takes the base-circle size in `SizeMode`.
-fn size_step(cmd: CommandId) -> Option<usize> {
-    matches!(
-        cmd,
-        CommandId::Sphere | CommandId::Cone | CommandId::TruncatedCone
-    )
-    .then_some(1)
+/// Commands with `SizeStepMixin` (MEASURED: TruncatedCone declares Diameter unbuilt).
+fn sized(cmd: CommandId) -> bool {
+    matches!(cmd, CommandId::Sphere | CommandId::Cone)
+}
+
+/// `_PrimitiveModesMixin` construction modes (MEASURED `_primitive_modes`; AroundCurve and
+/// FitPoints need document queries the native host does not make yet).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    TwoPoint,
+    ThreePoint,
+    Vertical,
+    Orientation,
+}
+
+fn mode_named(cmd: CommandId, name: &str) -> Option<Mode> {
+    match (cmd, name) {
+        (CommandId::Sphere | CommandId::Cone, "2Point") => Some(Mode::TwoPoint),
+        (CommandId::Sphere | CommandId::Cone, "3Point") => Some(Mode::ThreePoint),
+        (CommandId::Cone, "Vertical") => Some(Mode::Vertical),
+        (CommandId::Sphere, "Orientation") => Some(Mode::Orientation),
+        _ => None,
+    }
+}
+
+fn mode_label(m: Mode) -> &'static str {
+    match m {
+        Mode::TwoPoint => "2Point",
+        Mode::ThreePoint => "3Point",
+        Mode::Vertical => "Vertical",
+        Mode::Orientation => "Orientation",
+    }
+}
+
+/// `native_primitive_modes._decode_frame`'s messages.
+fn frame_error(rc: i32, degenerate: &str) -> String {
+    if rc == narwhal_pure_core::primitive_modes::ERR_DEGENERATE {
+        degenerate.to_owned()
+    } else {
+        format!("primitive modes native solver returned error code {rc}")
+    }
 }
 
 /// MEASURED first-use `(radius, height)` `<default>`s (`_sticky_defaults`): Sphere `{1: 1.0}`,
@@ -464,13 +501,101 @@ impl PrimState {
     /// size/height step, not while a size mode replaces the radius label.
     fn enter_default(&self, cmd: CommandId, step: usize) -> Option<f64> {
         let values = self.sticky.or(first_sticky(cmd))?;
-        match (cmd, step) {
-            (CommandId::Sphere | CommandId::Cone, 1) if self.size == SizeMode::Radius => {
-                Some(values[0])
-            }
-            (CommandId::Cone, 2) => Some(values[1]),
-            _ => None,
+        if Some(step) == self.height_step(cmd) {
+            return Some(values[1]);
         }
+        // MEASURED `_sticky_key`: the size step shows its default only as a DISTANCE step
+        // still labelled "Radius" (Vertical's radius is a POINT step).
+        (Some(step) == self.size_step(cmd)
+            && self.size == SizeMode::Radius
+            && self.mode != Some(Mode::Vertical))
+        .then_some(values[0])
+    }
+
+    /// The step that takes the base size (MEASURED `_size_step_index`), if any.
+    fn size_step(&self, cmd: CommandId) -> Option<usize> {
+        if !sized(cmd) {
+            return None;
+        }
+        match self.mode {
+            None | Some(Mode::Vertical) => Some(1),
+            Some(Mode::Orientation) => Some(2),
+            Some(Mode::TwoPoint | Mode::ThreePoint) => None,
+        }
+    }
+
+    /// Cone's height step (MEASURED `_height_step_index`).
+    fn height_step(&self, cmd: CommandId) -> Option<usize> {
+        if cmd != CommandId::Cone {
+            return None;
+        }
+        Some(match self.mode {
+            Some(Mode::ThreePoint) => 3,
+            _ => 2,
+        })
+    }
+
+    /// The solved base frame of a construction mode (needs all its base points).
+    fn mode_frame(
+        &self,
+        cmd: CommandId,
+        a: &[Arg],
+        cplane: &CPlane,
+    ) -> Option<Result<narwhal_pure_core::primitive_modes::PrimitiveFrame, String>> {
+        use narwhal_pure_core::primitive_modes as pm;
+        let pt = |i: usize| match a.get(i) {
+            Some(Arg::Point(p)) => Some(*p),
+            _ => None,
+        };
+        let num = |i: usize| match a.get(i) {
+            Some(Arg::Number(v)) => Some(*v),
+            Some(Arg::Point(p)) => pt(0).map(|c| text::dist(c, *p)),
+            _ => None,
+        };
+        Some(match self.mode? {
+            Mode::TwoPoint => pm::solve_2point(pt(0)?, pt(1)?, cplane.x, cplane.y)
+                .map_err(|rc| frame_error(rc, "the two ends of the diameter are the same point")),
+            Mode::ThreePoint => pm::solve_3point(pt(0)?, pt(1)?, pt(2)?).map_err(|rc| {
+                frame_error(
+                    rc,
+                    "the three points are in a line, so no circle passes through them",
+                )
+            }),
+            Mode::Vertical => {
+                // MEASURED `_vertical_axis_frame`: the locked radius, else the pick's
+                // distance (under the size mode when one is set).
+                let (c, p) = (pt(0)?, pt(1)?);
+                let r = match self.locked_radius {
+                    Some(v) => self.size.radius_from(v),
+                    None if self.size != SizeMode::Radius => {
+                        self.size.radius_from(text::dist(c, p))
+                    }
+                    None => text::dist(c, p),
+                };
+                if !(r.is_finite() && r > 1e-12) {
+                    return Some(Err(format!(
+                        "{}: pick away from the centre to set the radius",
+                        name_of(cmd)
+                    )));
+                }
+                Ok(pm::PrimitiveFrame {
+                    center: c,
+                    radius: r,
+                    xaxis: cplane.x,
+                    yaxis: cplane.y,
+                    zaxis: cplane.z,
+                })
+            }
+            Mode::Orientation => {
+                let typed = num(2)?;
+                if typed <= 0.0 {
+                    return Some(Err("Radius must be positive".into()));
+                }
+                let r = self.size.radius_from(typed);
+                pm::solve_orientation(pt(0)?, pt(1)?, r, cplane.x, cplane.y)
+                    .map_err(|rc| frame_error(rc, "axis direction and radius must be non-zero"))
+            }
+        })
     }
 
     /// The prompt for the current step, with the size mode and Enter default applied.
@@ -478,7 +603,7 @@ impl PrimState {
         let i = protocol.step_index;
         let (label, _) = protocol.steps().get(i)?;
         let mut label = label.clone();
-        if size_step(cmd) == Some(i) && self.size != SizeMode::Radius {
+        if self.size_step(cmd) == Some(i) && self.size != SizeMode::Radius {
             label = format!("{}:", self.size.label());
         }
         if is_pyramid(cmd) && i == 0 {
@@ -557,6 +682,22 @@ impl PrimState {
                 }
             }
         }
+        // Cone Vertical's radius prompt: a number LOCKS the radius (MEASURED `_feed`);
+        // Enter stays; the next pick sets the base.
+        if self.mode == Some(Mode::Vertical) && step == 1 {
+            if let Some(t) = text {
+                if t.is_empty() {
+                    return Ok(Step::stay(None));
+                }
+                if let Ok(v) = text::parse_number(t, ctx.model_unit) {
+                    if !(v.is_finite() && v > 0.0) {
+                        return Ok(Step::stay(Some("Radius must be positive".into())));
+                    }
+                    self.locked_radius = Some(v);
+                    return Ok(Step::stay(None));
+                }
+            }
+        }
         // 3. Pyramid corner prompt: a typed number LOCKS the radius (MEASURED P02).
         if is_pyramid(cmd) && step == 1 {
             match (input, text) {
@@ -595,16 +736,42 @@ impl PrimState {
             (_, Some(t)) => protocol.feed_text(t, ctx),
             _ => return Err(Error::Unsupported),
         };
+        // MEASURED `_cache_base_frame_if_ready`: a degenerate base ends the command as
+        // soon as the height step is reached.
+        if self.mode.is_some()
+            && protocol.step_index != step
+            && Some(protocol.step_index) == self.height_step(cmd)
+        {
+            if let Some(Err(e)) = self.mode_frame(cmd, &protocol.args, &ctx.cplane) {
+                return Ok(Step::finish(Some(format!("{name}: {e}"))));
+            }
+        }
         Ok(s)
     }
 
-    fn apply_mode(&mut self, cmd: CommandId, protocol: &Protocol, mode: &str) -> Option<Step> {
+    fn apply_mode(&mut self, cmd: CommandId, protocol: &mut Protocol, mode: &str) -> Option<Step> {
         let name = name_of(cmd);
-        if SIZE_MODES.contains(&mode) && size_step(cmd).is_some() {
-            if protocol.step_index > 1 {
-                return Some(Step::stay(Some(format!(
-                    "{name}: {mode} applies to the base circle's size"
-                ))));
+        if SIZE_MODES.contains(&mode) && sized(cmd) {
+            // MEASURED `_PrimitiveModesMixin.on_mode` before `SizeStepMixin.on_mode`.
+            let kind = if cmd == CommandId::Sphere {
+                "sphere"
+            } else {
+                "cone"
+            };
+            match self.mode {
+                Some(m @ (Mode::TwoPoint | Mode::ThreePoint)) => {
+                    return Some(Step::stay(Some(format!(
+                        "{name}: {mode} sets the size of a centre-and-radius {kind}; in {} \
+                         mode the points fix the size",
+                        mode_label(m)
+                    ))));
+                }
+                Some(Mode::Vertical) if protocol.step_index > 1 => {
+                    return Some(Step::stay(Some(format!(
+                        "{name}: {mode} is chosen before the radius is committed"
+                    ))));
+                }
+                _ => {}
             }
             self.size = match mode {
                 "Diameter" => SizeMode::Diameter,
@@ -616,6 +783,36 @@ impl PrimState {
             return Some(Step::stay(Some(format!(
                 "{name}: size mode is now {m} -- type a {m} value at the next prompt."
             ))));
+        }
+        if let Some(m) = mode_named(cmd, mode) {
+            if !protocol.args.is_empty() || self.mode.is_some() {
+                return Some(Step::stay(Some(format!(
+                    "{name}: {mode} is chosen before the first point"
+                ))));
+            }
+            self.mode = Some(m);
+            self.locked_radius = None;
+            let p = StepKind::Point;
+            let d = StepKind::DistanceOrPoint;
+            let mut steps: Vec<(&str, StepKind)> = match m {
+                Mode::TwoPoint => vec![("Start of diameter:", p), ("End of diameter:", p)],
+                Mode::ThreePoint => vec![
+                    ("First point:", p),
+                    ("Second point:", p),
+                    ("Third point:", p),
+                ],
+                Mode::Vertical => vec![("Base of cone:", p), ("Radius:", p)],
+                Mode::Orientation => vec![
+                    ("Center of sphere:", p),
+                    ("End of axis:", p),
+                    ("Radius:", d),
+                ],
+            };
+            if cmd == CommandId::Cone {
+                steps.push(("End of cone:", d));
+            }
+            protocol.set_steps(steps.into_iter().map(|(l, k)| (l.to_owned(), k)).collect());
+            return Some(Step::stay(Some(format!("{name}: {mode} mode"))));
         }
         if is_pyramid(cmd) && (mode == "Inscribed" || mode == "Circumscribed") {
             self.inscribed = mode == "Inscribed";
@@ -646,15 +843,8 @@ impl PrimState {
                 _ => Err(format!("{name}: missing a value")),
             }
         };
-        let typed = |i: usize| matches!(a.get(i), Some(Arg::Number(_)));
-        let size = |i: usize| -> Result<f64, String> {
-            let v = val(i, c)?;
-            Ok(if typed(i) {
-                self.size.radius_from(v)
-            } else {
-                v
-            })
-        };
+        // MEASURED `execute`: `radius_from(typed, size_mode)` -- a picked distance too.
+        let size = |i: usize| -> Result<f64, String> { Ok(self.size.radius_from(val(i, c)?)) };
         // MEASURED (Python DISTANCE step): a typed height is the number as typed (its sign
         // kept), a picked one the distance from the base point (never negative).
         let height = |i: usize| -> Result<f64, String> {
@@ -675,6 +865,45 @@ impl PrimState {
             shape,
             sticky: None,
         };
+        if self.mode.is_some() {
+            let f = match self.mode_frame(cmd, a, cplane) {
+                Some(Ok(f)) => f,
+                Some(Err(e)) if e.starts_with("Radius") => return Err(e),
+                Some(Err(e)) => return Err(format!("{name}: {e}")),
+                None => return Err(format!("{name}: missing a point")),
+            };
+            return Ok(if cmd == CommandId::Sphere {
+                // MEASURED `SphereCmd.execute`: Orientation and 3Point keep the solved frame;
+                // 2Point is placed by its centre alone.
+                let (fx, fy, fz) = if self.mode == Some(Mode::TwoPoint) {
+                    ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])
+                } else {
+                    (f.xaxis, f.yaxis, f.zaxis)
+                };
+                req(f.center, fx, fy, fz, Shape::Sphere { radius: f.radius })
+            } else {
+                let hi = self.height_step(cmd).unwrap_or(2);
+                let h = match a.get(hi) {
+                    Some(Arg::Number(v)) => *v,
+                    Some(Arg::Point(p)) => text::dist(f.center, *p),
+                    _ => return Err(format!("{name}: missing the height")),
+                };
+                if h <= 0.0 {
+                    return Err("Radius and height must be positive".into());
+                }
+                req(
+                    f.center,
+                    f.xaxis,
+                    f.yaxis,
+                    f.zaxis,
+                    Shape::Cone {
+                        radius: f.radius,
+                        height: h,
+                        solid,
+                    },
+                )
+            });
+        }
         let r = match cmd {
             CommandId::Sphere => {
                 let r = size(1)?;

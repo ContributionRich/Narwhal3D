@@ -6122,6 +6122,96 @@ mod command_breadth {
         assert_eq!(two, ci::CURVE_NOT_A_CURVE | ci::CURVE_HOST_SPLITS_EXACT);
     }
 
+    /// Sphere/Cone construction modes (MEASURED `_PrimitiveModesMixin`, pure_core solvers):
+    /// 2Point, 3Point, Orientation and Vertical, exact, with Python's messages.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn primitive_construction_modes_match_python() {
+        use std::f64::consts::PI;
+        let summary = |a: &App| {
+            let o = a.scene.doc.objects.last().expect("an object");
+            let d = a.history.authority.as_ref().unwrap();
+            let h = d
+                .doc
+                .object(narwhal_host_document::Id(o.id))
+                .unwrap()
+                .clone();
+            h.master.unwrap().summary.as_ref().clone()
+        };
+        for (script, volume, message, lo_x) in [
+            (
+                "Sphere\n2Point\n0,0,0\n4,0,0\n",
+                32.0 * PI / 3.0,
+                "Created Sphere (r=2)",
+                0.0,
+            ),
+            (
+                "Sphere\n3Point\n1,0,0\n0,1,0\n-1,0,0\n",
+                4.0 * PI / 3.0,
+                "Created Sphere (r=1)",
+                -1.0,
+            ),
+            (
+                "Sphere\nOrientation\n0,0,0\n0,0,5\n2\n",
+                32.0 * PI / 3.0,
+                "Created Sphere (r=2)",
+                -2.0,
+            ),
+            (
+                "Cone\n2Point\n0,0,0\n4,0,0\n6\n",
+                8.0 * PI,
+                "Created Cone",
+                0.0,
+            ),
+            (
+                "Cone\n2Point\n0,0,0\n4,0,0\n2,0,6\n",
+                8.0 * PI,
+                "Created Cone",
+                0.0,
+            ),
+            (
+                "Cone\n2Point\n0,0,0\n4,0,0\n\n",
+                40.0 * PI / 3.0,
+                "Created Cone",
+                0.0,
+            ),
+            (
+                "Cone\n3Point\n1,0,0\n0,1,0\n-1,0,0\n3\n",
+                PI,
+                "Created Cone",
+                -1.0,
+            ),
+            (
+                "Cone\nVertical\n0,0,0\n2\n5,0,0\n3\n",
+                4.0 * PI,
+                "Created Cone",
+                -2.0,
+            ),
+        ] {
+            let mut a = app();
+            typed(&mut a, script);
+            assert_eq!(last(&a), message, "{script}: {:?}", a.hud.cmd.transcript());
+            let m = summary(&a);
+            let v = m["volume"].as_f64().unwrap();
+            assert!(
+                (v - volume).abs() < 1e-6 * volume,
+                "{script}: {v} vs {volume}"
+            );
+            let b = m["bounds"][0].as_f64().unwrap();
+            assert!((b - lo_x).abs() < 1e-6, "{script}: {m:?}");
+            assert_eq!(m["airtight"], serde_json::Value::Bool(true));
+        }
+        let mut a = app();
+        typed(&mut a, "Cone\n2Point\n0,0,0\n0,0,0\n");
+        assert_eq!(
+            last(&a),
+            "Cone: the two ends of the diameter are the same point"
+        );
+        typed(&mut a, "Sphere\n0,0,0\n2Point\n");
+        assert_eq!(last(&a), "Sphere: 2Point is chosen before the first point");
+        assert!(a.scene.doc.objects.is_empty());
+    }
+
     /// Sticky `<default>`s (MEASURED `_StickySizeMixin`): Sphere, Cone and Cylinder remember
     /// the radius/height last used, Enter accepts them; heights follow Python's signs.
     #[cfg(feature = "exact")]
@@ -6314,8 +6404,8 @@ mod command_breadth {
         // Refused by name, nothing built; Esc builds nothing.
         for (script, needle) in [
             (
-                "Sphere\n2Point\n",
-                "Sphere: the 2Point option is not implemented yet",
+                "Sphere\nTangent\n",
+                "Sphere: the Tangent option is not implemented yet",
             ),
             (
                 "Tube\nWallThickness\n",
