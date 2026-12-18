@@ -339,13 +339,18 @@ pub const RUNTIME_MARKERS: [&[u8]; 5] = [
     b"Narwhal 3D quit",
 ];
 /// Every function the patched runtime exports by name (`blender_patches/apply_host_core.rs`).
-pub const REQUIRED_RUNTIME_EXPORTS: [&str; 18] = [
+pub const REQUIRED_RUNTIME_EXPORTS: [&str; 23] = [
+    "narwhal_host_core_clipboard_get",
+    "narwhal_host_core_clipboard_set",
     "narwhal_host_core_input_capture",
     "narwhal_host_core_input_register",
     "narwhal_host_core_input_release",
     "narwhal_host_core_input_unregister",
+    "narwhal_host_core_redraw_request",
     "narwhal_host_core_service_register",
     "narwhal_host_core_service_unregister",
+    "narwhal_host_core_timer_cancel",
+    "narwhal_host_core_timer_schedule",
     "nh_scene_app_collection",
     "nh_scene_append_material",
     "nh_scene_data_new",

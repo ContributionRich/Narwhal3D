@@ -2477,7 +2477,7 @@ mod tests {
             serde_json::from_value(ends[0].clone()).unwrap(),
             serde_json::from_value(ends[1].clone()).unwrap(),
         );
-        let len = (0..3).map(|k| (p[k] - q2[k]).powi(2)).sum::<f64>().sqrt();
+        let len = (0..3).map(|k| (p[k] - q2[k]).dpowi(2)).sum::<f64>().sqrt();
         assert!(
             (len - 10.0).abs() < 1e-9,
             "a box edge is 10 long: {p:?} {q2:?}"
