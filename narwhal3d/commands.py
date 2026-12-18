@@ -20194,8 +20194,27 @@ class SplitCmd(Command):
         geom = ctx.geom_by_name(name)
         try:
             if kind == native_command.SPLIT_ITEM_CURVE:
-                pieces = intersect.split_curve_at_params(
-                    *_native_split_target(*self._fed[name], [row[0] for row in rows]))
+                pieces = []
+                source, nurbs = self._fed[name]
+                for start, end, wrap in rows:
+                    # Rust owns intervals and seam policy; the SDK only cuts them.
+                    target, mapped = _native_split_target(source, nurbs, [start, end])
+                    a, b = mapped
+                    if start == nurbs.Domain.T0:
+                        a = target.Domain.T0
+                    if end == nurbs.Domain.T1:
+                        b = target.Domain.T1
+                    if wrap:
+                        parts = [target.Trim(a, target.Domain.T1),
+                                 target.Trim(target.Domain.T0, b)]
+                        if any(part is None for part in parts):
+                            raise ValueError("planned seam interval could not be cut")
+                        piece = intersect._join(parts)
+                    else:
+                        piece = target.Trim(a, b)
+                    if piece is None:
+                        raise ValueError("planned interval could not be cut")
+                    pieces.append(piece)
             elif kind == native_command.SPLIT_ITEM_SURFACE:
                 pieces, _how = bridge.split_surface(
                     geom, cutters, _cplane_z(self, ctx),

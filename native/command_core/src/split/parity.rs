@@ -35,25 +35,17 @@ fn fed(name: &str) -> CurveData {
     CurveData::new(name, flags, c.degree, u32::from(c.rational), c.knots, c.cvs).unwrap()
 }
 
-/// The pieces the host makes from `params` (`split_curve_at_params`): `(start, end)` points.
-fn pieces(curve: &CurveData, params: Option<Vec<f64>>) -> Vec<([f64; 3], [f64; 3])> {
+/// Endpoints of the final Rust intervals, without recomputing the seam policy.
+fn pieces(curve: &CurveData, params: Option<Vec<[f64; 3]>>) -> Vec<([f64; 3], [f64; 3])> {
     let n: Nurbs = curve.nurbs().unwrap();
     let (t0, t1) = n.domain();
     let Some(params) = params else {
         return vec![(n.point(t0), n.point(t1))];
     };
-    let plan = plan_splits(t0, t1, curve.closed(), true, &params).unwrap();
-    let mut bounds = vec![t0];
-    bounds.extend(&plan.interior_cuts);
-    bounds.push(t1);
-    let mut out: Vec<([f64; 3], [f64; 3])> = bounds
-        .windows(2)
-        .map(|w| (n.point(w[0]), n.point(w[1])))
+    let out = params
+        .iter()
+        .map(|r| (n.point(r[0]), n.point(r[1])))
         .collect();
-    if plan.rejoin_seam && out.len() >= 2 {
-        let last = out.pop().unwrap();
-        out[0] = (last.0, out[0].1);
-    }
     out
 }
 
