@@ -33,6 +33,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use codec::geometry_facts;
+
+/// Signed volume of an exact brep archive whose faces are all untrimmed surfaces
+/// (positive = outward faces). Trimmed faces are refused: not implemented.
+pub fn brep_signed_volume(bytes: &[u8]) -> Result<f64> {
+    let b = ffi::signed_volume(bytes)?;
+    let a: [u8; 8] = b.as_slice().try_into().map_err(|_| Error::new("malformed volume"))?;
+    Ok(f64::from_ne_bytes(a))
+}
 pub use history::{Record, Transaction};
 pub use narwhal::NarwhalContract;
 
@@ -389,6 +397,18 @@ impl Document {
     pub fn with_geometry_user_string(&self, id: Id, key: &str, value: Option<&str>) -> Result<Object> {
         let mut out = self.objects.get(&id).ok_or_else(|| Error::new("no such object"))?.clone();
         out.geometry = geometry_from(ffi::set_user_string(&self.geometry_archive(id)?, key, value)?.into())?;
+        Ok(out)
+    }
+
+    /// `object` (possibly not in the document) with a closed brep's faces pointing outward:
+    /// flipped when a reflection left them inward. Additive (host_automation mirror).
+    pub fn object_oriented_outward(&self, object: &Object) -> Result<Object> {
+        let bytes = match &object.geometry.payload {
+            Payload::Archive(b) => b.clone(),
+            Payload::Source => self.geometry_archive(object.id)?,
+        };
+        let mut out = object.clone();
+        out.geometry = geometry_from(ffi::orient_outward(&bytes)?.into())?;
         Ok(out)
     }
 

@@ -22,6 +22,10 @@ mod sys {
         pub fn nhd_geometry_info(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_geometry_set_user_string(bytes: *const u8, n: usize, key: *const c_char, value: *const c_char,
             size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_brep_orient_outward(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char)
+            -> *mut u8;
+        pub fn nhd_brep_signed_volume(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char)
+            -> *mut u8;
         pub fn nhd_geometry_transform(bytes: *const u8, n: usize, m16: *const f64, size: *mut usize,
             error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_nurbs_curve(dim: c_int, rational: c_int, order: c_int, count: c_int, cv: *const f64,
@@ -122,6 +126,12 @@ mod imp {
         let vp = v.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
         call!(nhd_geometry_set_user_string(bytes.as_ptr(), bytes.len(), k.as_ptr(), vp))
     }
+    pub fn orient_outward(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_brep_orient_outward(bytes.as_ptr(), bytes.len()))
+    }
+    pub fn signed_volume(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_brep_signed_volume(bytes.as_ptr(), bytes.len()))
+    }
     pub fn transform(bytes: &[u8], m: &[f64; 16]) -> Result<Vec<u8>, Error> {
         call!(nhd_geometry_transform(bytes.as_ptr(), bytes.len(), m.as_ptr()))
     }
@@ -169,6 +179,8 @@ mod imp {
     pub fn geometry_info(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn set_user_string(_: &[u8], _: &str, _: Option<&str>) -> Result<Vec<u8>, Error> { no() }
     pub fn transform(_: &[u8], _: &[f64; 16]) -> Result<Vec<u8>, Error> { no() }
+    pub fn orient_outward(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
+    pub fn signed_volume(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn nurbs_curve(_: i32, _: bool, _: i32, _: i32, _: &[f64], _: &[f64]) -> Result<Vec<u8>, Error> { no() }
     pub fn nurbs_surface(_: bool, _: [i32; 2], _: [i32; 2], _: &[f64], _: &[f64], _: &[f64])
         -> Result<Vec<u8>, Error> { no() }

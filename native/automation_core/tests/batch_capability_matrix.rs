@@ -521,7 +521,7 @@ fn every_current_batch_action_validates_and_stages_through_all_gates() {
 
 #[test]
 fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes() {
-    let expected_agent_tools: [&str; 35] = [
+    let expected_agent_tools: [&str; 39] = [
         "narwhal_application_info",
         "narwhal_context_pack",
         "narwhal_document_summary",
@@ -557,15 +557,20 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         "narwhal_surface_samples",
         "narwhal_section_curve_family",
         "narwhal_loft_input_report",
+        // #1050: complete in-app paths, draft-only or read-only; offered by subset
+        // negotiation (catalog::SUBSET_ONLY_TOOLS), not in the default envelope.
+        "narwhal_surface_net_variation",
+        "narwhal_rail_pipe_design",
+        "narwhal_draft",
+        "narwhal_reconcile_resume",
     ];
-    let draft_only_tools: [&str; 2] = ["narwhal_surface_net_variation", "narwhal_rail_pipe_design"];
-    let host_gated_tools: [&str; 1] = ["narwhal_draft"];
-    let legacy_compat_tools: [&str; 5] = [
+    let draft_only_tools: [&str; 0] = [];
+    let host_gated_tools: [&str; 0] = [];
+    let legacy_compat_tools: [&str; 4] = [
         "narwhal_propose_circle",
         "narwhal_create_box",
         "narwhal_plan",
         "narwhal_verify",
-        "narwhal_reconcile_resume",
     ];
     let disabled_or_internal_tools: [&str; 6] = [
         "narwhal_create_sphere",

@@ -186,6 +186,12 @@ pub const SUBSET_ONLY_TOOLS: &[&str] = &[
     // #881: the model schema already embeds the complete operation schemas.
     "narwhal_operations",
     "narwhal_commands",
+    // #1050: offered to the in-app provider by subset negotiation, never in the bounded
+    // default envelope (MAX_SUBSET_TOOLS is not raised).
+    "narwhal_draft",
+    "narwhal_rail_pipe_design",
+    "narwhal_reconcile_resume",
+    "narwhal_surface_net_variation",
 ];
 
 /// Current agent surface. Legacy Box/proposal/plan schemas remain available to
@@ -220,6 +226,15 @@ pub fn agent_definitions() -> Vec<ToolDefinition> {
                         | "narwhal_surface_samples"
                         | "narwhal_section_curve_family"
                         | "narwhal_loft_input_report"
+                        // #1050: each has a complete in-app path (conversation.rs tool
+                        // dispatch + ai_assistant plan kinds) and none mutates the document:
+                        // draft/surface_net_variation are session-owned drafts,
+                        // rail_pipe_design compiles an unexecuted packet, reconcile_resume
+                        // is a read-only report.
+                        | "narwhal_draft"
+                        | "narwhal_rail_pipe_design"
+                        | "narwhal_reconcile_resume"
+                        | "narwhal_surface_net_variation"
                 )
         })
         .collect()
@@ -236,7 +251,7 @@ pub fn agent_definition(name: &str) -> Option<ToolDefinition> {
 #[test]
 fn current_agent_uses_general_batches_not_legacy_planner_gates() {
     let tools = agent_definitions();
-    assert_eq!(tools.len(), 35);
+    assert_eq!(tools.len(), 39);
     assert!(tools.iter().any(|t| t.name == "narwhal_pinned_read"));
     assert!(tools.iter().any(|t| t.name == "narwhal_capabilities"));
     assert!(tools.iter().any(|t| t.name == "narwhal_groups"));

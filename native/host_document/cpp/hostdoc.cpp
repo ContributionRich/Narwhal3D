@@ -375,6 +375,69 @@ uint8_t* nhd_geometry_transform(const uint8_t* bytes, size_t n, const double* m1
     return r;
 }
 
+// Additive (host_automation): signed volume of a brep whose every face is its whole
+// untrimmed surface (ON_Brep::FaceIsSurface), by the divergence theorem,
+// V = 1/3 sum over faces of the integral of P . (Su x Sv) (negated for reversed faces),
+// Gauss-Legendre 8x8 per knot span. Exact for bilinear planar faces (boxes).
+// Positive = outward faces. Trimmed faces are refused (not implemented).
+static double signed_volume_of(const ON_Brep& b) {
+    static const double x[8] = {-0.9602898564975363, -0.7966664774136267, -0.5255324099163290,
+        -0.1834346424956498, 0.1834346424956498, 0.5255324099163290, 0.7966664774136267, 0.9602898564975363};
+    static const double w[8] = {0.1012285362903763, 0.2223810344533745, 0.3137066458778873,
+        0.3626837833783620, 0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763};
+    double volume = 0.0;
+    for (int fi = 0; fi < b.m_F.Count(); ++fi) {
+        if (!b.FaceIsSurface(fi)) throw std::runtime_error("a trimmed face: signed volume not implemented");
+        const ON_BrepFace& f = b.m_F[fi];
+        const ON_Surface* srf = f.SurfaceOf();
+        if (!srf) throw std::runtime_error("face without surface");
+        const int cu = srf->SpanCount(0), cv = srf->SpanCount(1);
+        std::vector<double> su(cu + 1), sv(cv + 1);
+        srf->GetSpanVector(0, su.data()); srf->GetSpanVector(1, sv.data());
+        double face = 0.0;
+        for (int i = 0; i < cu; ++i) for (int j = 0; j < cv; ++j) {
+            const double hu = 0.5 * (su[i + 1] - su[i]), hv = 0.5 * (sv[j + 1] - sv[j]);
+            for (int a = 0; a < 8; ++a) for (int c = 0; c < 8; ++c) {
+                ON_3dPoint p; ON_3dVector du, dv;
+                srf->Ev1Der(su[i] + hu * (x[a] + 1.0), sv[j] + hv * (x[c] + 1.0), p, du, dv);
+                face += w[a] * w[c] * hu * hv * (ON_3dVector(p) * ON_CrossProduct(du, dv));
+            }
+        }
+        volume += f.m_bRev ? -face : face;
+    }
+    return volume / 3.0;
+}
+
+// Additive (host_automation, mirror): a reflection reverses orientation. MEASURED: the
+// stand-alone ON_Brep::SolidOrientation cannot tell inward from outward (returns 2), so a
+// closed brep is measured by its signed volume and flipped when negative. A closed brep
+// whose orientation cannot be measured (trimmed faces) is refused, never left inverted.
+uint8_t* nhd_brep_orient_outward(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        if (ON_Brep* b = ON_Brep::Cast(g.get())) {
+            if (b->IsSolid() && signed_volume_of(*b) < 0.0) b->Flip();
+        }
+        r = give(archive_of(*g), size);
+    });
+    return r;
+}
+
+uint8_t* nhd_brep_signed_volume(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        const ON_Brep* b = ON_Brep::Cast(g.get());
+        if (!b) throw std::runtime_error("not a brep");
+        const double volume = signed_volume_of(*b);
+        Bytes out(sizeof(double));
+        std::memcpy(out.data(), &volume, sizeof(double));
+        r = give(out, size);
+    });
+    return r;
+}
+
 // ON_NurbsCurve from its exact data: cv = (dim or dim+1 if rational) * count doubles.
 uint8_t* nhd_nurbs_curve(int dim, int rational, int order, int count, const double* cv, const double* knots,
                          size_t* size, char** error) {

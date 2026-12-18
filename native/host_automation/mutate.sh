@@ -39,4 +39,7 @@ mutant no-ai-tags src/exec.rs 's/let mut object = tag\(tx\.document\(\), &object
 mutant unknown-named-view-accepted src/ui.rs 's/\.map\(\|n\| HostAction::NamedView\(n\.clone\(\)\)\)\n?\s*\.ok_or\("object_not_found"\)/.map(|n| HostAction::NamedView(n.clone())).or(Some(HostAction::NamedView(v.into()))).ok_or("object_not_found")/'
 mutant history-unbounded src/ui.rs 's/let start = facts\.history\.len\(\)\.saturating_sub\(MAX_HISTORY\);/let start = 0;/'
 mutant curve-edit-admitted src/extension.rs 's/Ext::Unavailable\(code\) => Some\(\*code\),/Ext::Unavailable(_) => None,/'
+mutant mirror-not-reoriented src/extension.rs 's/let mut copy = doc\.object_oriented_outward\(&copy\)\.map_err\(\|_\| "modeling_publication_failed"\)\?;/let mut copy = copy;/'
+mutant orient-wrong-sign ../host_document/cpp/hostdoc.cpp 's/signed_volume_of\(\*b\) < 0\.0\) b->Flip\(\)/signed_volume_of(*b) > 0.0) b->Flip()/'
+mutant volume-ignores-reversed ../host_document/cpp/hostdoc.cpp 's/volume \+= f\.m_bRev \? -face : face;/volume += face;/'
 exit $fail

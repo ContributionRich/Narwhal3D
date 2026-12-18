@@ -774,6 +774,18 @@ fn mirror_and_array_make_exact_closed_copies() {
     assert_eq!(res["is_error"], false, "{res}");
     let o = &res["output"]["objects"][0];
     assert_eq!(o["bounds"], json!([[-3.0, 0.0, 0.0], [-1.0, 3.0, 4.0]]));
+    // Outward faces: the mirrored box's signed volume equals the original's (+24).
+    let vol = |r: &Rig, id: &str| {
+        let bytes = r.doc.geometry_archive(Id::parse_uuid(id).unwrap()).unwrap();
+        narwhal_host_document::brep_signed_volume(&bytes).unwrap()
+    };
+    let original = vol(&r, &id);
+    let mirrored = vol(&r, o["object_id"].as_str().unwrap());
+    assert!((original - 24.0).abs() < 1e-9, "{original}");
+    assert!(
+        (mirrored - original).abs() < 1e-9,
+        "mirrored {mirrored} vs {original}"
+    );
     assert_eq!(
         (o["brep_faces"].as_u64(), o["solid"].as_bool()),
         (Some(6), Some(true))
@@ -790,7 +802,11 @@ fn mirror_and_array_make_exact_closed_copies() {
         ),
         true,
     );
-    assert_eq!(res["output"]["objects"][0]["bounds"], json!([[17.0, 0.0, 0.0], [19.0, 3.0, 4.0]]), "{res}");
+    assert_eq!(
+        res["output"]["objects"][0]["bounds"],
+        json!([[17.0, 0.0, 0.0], [19.0, 3.0, 4.0]]),
+        "{res}"
+    );
     let undo = r.doc.undo_count();
     let res = r.model(
         "a1",

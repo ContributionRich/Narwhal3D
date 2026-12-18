@@ -1221,6 +1221,10 @@ fn copies(
             .duplicate_object(source)
             .map_err(|_| "object_not_found")?;
         copy.geometry = moved.geometry;
+        // A reflection reverses orientation: a closed brep is flipped back to outward faces.
+        let mut copy = doc
+            .object_oriented_outward(&copy)
+            .map_err(|_| "modeling_publication_failed")?;
         copy.attributes.name = component.to_string();
         made.push(crate::exec::tag(doc, &copy, component, token)?);
     }
