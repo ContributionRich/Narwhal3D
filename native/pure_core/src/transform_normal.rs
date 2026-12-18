@@ -331,6 +331,8 @@ mod tests {
         assert!(approx_eq3(d, [0.0, -3.0, -4.0], 1e-12));
         assert!(normal_displacement_distance([0.0, 0.0, 0.0], 2.0).is_none());
         assert!(normal_displacement_distance([0.0, 0.0, 1.0], f64::NAN).is_none());
+        // Ported from spike/test_transform_normal_options.py: infinite distance.
+        assert!(normal_displacement_distance([0.0, 0.0, 1.0], f64::INFINITY).is_none());
     }
 
     #[test]
@@ -358,6 +360,13 @@ mod tests {
         assert!(normal_displacement_to_point(
             [0.0, 0.0, 0.0],
             [f64::INFINITY, 0.0, 0.0],
+            [0.0, 0.0, 1.0]
+        )
+        .is_none());
+        // Ported from spike/test_transform_normal_options.py: NaN target component.
+        assert!(normal_displacement_to_point(
+            [0.0, 0.0, 0.0],
+            [1.0, 2.0, f64::NAN],
             [0.0, 0.0, 1.0]
         )
         .is_none());

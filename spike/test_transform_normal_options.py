@@ -12,7 +12,6 @@ Works identically whether ``rhino3dm`` is installed (Linux CI ``PURE_SUITES``) o
 """
 from __future__ import annotations
 
-import ctypes
 import importlib.util
 import math
 import os
@@ -420,72 +419,26 @@ class TransformNormalNativeTests(unittest.TestCase):
     def setUp(self):
         native_transform_normal._reset_for_tests()
 
-    def test_surface_normal_axis_and_flip(self):
+    # Normalisation, flip, signed/projected displacement, degenerate and non-finite
+    # refusals, and the raw C ABI flag/overlap/alias/null contracts are Rust tests in
+    # native/pure_core/src/transform_normal.rs. Here: the adapter mapping.
+    def test_adapter_maps_axis_flip_displacements_and_refusals(self):
         before = native_transform_normal._native_calls
-        unit, end = native_transform_normal.surface_normal_axis((1, 2, 3), (0, 3, 4), flip=False)
+        unit, end = native_transform_normal.surface_normal_axis((1, 2, 3), (0, 3, 4), flip=True)
         self.assertEqual(native_transform_normal._native_calls, before + 1)
-        self.assertAlmostEqual(unit[0], 0.0, places=12)
-        self.assertAlmostEqual(unit[1], 0.6, places=12)
-        self.assertAlmostEqual(unit[2], 0.8, places=12)
-        self.assertAlmostEqual(end[0], 1.0, places=12)
-        self.assertAlmostEqual(end[1], 2.6, places=12)
-        self.assertAlmostEqual(end[2], 3.8, places=12)
-
-        unit_f, end_f = native_transform_normal.surface_normal_axis(
-            (1, 2, 3), (0, 3, 4), flip=True
-        )
-        self.assertAlmostEqual(unit_f[1], -0.6, places=12)
-        self.assertAlmostEqual(unit_f[2], -0.8, places=12)
-        self.assertAlmostEqual(end_f[1], 1.4, places=12)
-        self.assertAlmostEqual(end_f[2], 2.2, places=12)
-
-    def test_displacements_distance_and_point(self):
+        for got, want in ((unit, (0.0, -0.6, -0.8)), (end, (1.0, 1.4, 2.2))):
+            for i in range(3):
+                self.assertAlmostEqual(got[i], want[i], places=12)
         d = native_transform_normal.normal_displacement_distance((0, 3, 4), -5.0)
         self.assertEqual(tuple(round(v, 9) + 0.0 for v in d), (0.0, -3.0, -4.0))
-
         p = native_transform_normal.normal_displacement_to_point(
             (1, 2, 3), (11, 8, 11), (0, 3, 4)
         )
         self.assertEqual(tuple(round(v, 9) + 0.0 for v in p), (0.0, 6.0, 8.0))
-
-    def test_refuses_degenerate_and_non_finite_inputs(self):
         with self.assertRaises(ValueError):
             native_transform_normal.surface_normal_axis((0, 0, 0), (0, 0, 0))
         with self.assertRaises(ValueError):
-            native_transform_normal.surface_normal_axis((math.nan, 0, 0), (0, 0, 1))
-        with self.assertRaises(ValueError):
-            native_transform_normal.normal_displacement_distance((0, 0, 0), 3.0)
-        with self.assertRaises(ValueError):
             native_transform_normal.normal_displacement_distance((0, 0, 1), math.inf)
-        with self.assertRaises(ValueError):
-            native_transform_normal.normal_displacement_to_point(
-                (0, 0, 0), (1, 2, math.nan), (0, 0, 1)
-            )
-
-    def test_direct_c_abi_pointer_and_overlap_safety(self):
-        native_transform_normal._bindings()
-        lib = native_transform_normal._cache[2]
-        axis_fn = lib.narwhal_pure_core_surface_normal_axis_v1
-        dist_fn = lib.narwhal_pure_core_normal_displacement_distance_v1
-
-        origin = (ctypes.c_double * 3)(1.0, 2.0, 3.0)
-        raw = (ctypes.c_double * 3)(0.0, 0.0, 2.0)
-        out_u = (ctypes.c_double * 3)(7.0, 7.0, 7.0)
-        out_e = (ctypes.c_double * 3)(8.0, 8.0, 8.0)
-
-        # Invalid flip flag (>1) fails without writing outputs.
-        self.assertEqual(axis_fn(origin, raw, 2, out_u, out_e), -1)
-        self.assertEqual(list(out_u), [7.0, 7.0, 7.0])
-        self.assertEqual(list(out_e), [8.0, 8.0, 8.0])
-
-        # Overlapping out_u and out_e fails without writing outputs.
-        self.assertEqual(axis_fn(origin, raw, 0, out_u, out_u), -1)
-        self.assertEqual(list(out_u), [7.0, 7.0, 7.0])
-
-        # Aliasing input and output in displacement fails without writing.
-        alias = (ctypes.c_double * 3)(0.0, 2.0, 0.0)
-        self.assertEqual(dist_fn(alias, 5.0, alias), -1)
-        self.assertEqual(list(alias), [0.0, 2.0, 0.0])
 
     def test_fails_closed_when_native_library_missing_or_empty(self):
         with patch.dict(os.environ, {"NARWHAL_PURE_CORE": ""}):
