@@ -49,6 +49,12 @@ pub const FONT_PX: f64 = 12.0;
 pub const MAX_COMPLETIONS: usize = 8;
 /// OURS: point object marker half-size in pixels.
 pub const POINT_HALF_PX: f64 = 2.5;
+/// MEASURED narwhal3d/pointdisplay.py: DEFAULT_SIZE_PX, CONTROL_POLYGON_DASH_PX / _GAP_PX.
+pub const MARKER_SIZE_PX: f64 = 7.0;
+pub const POLYGON_DASH_PX: f64 = 4.0;
+pub const POLYGON_GAP_PX: f64 = 4.0;
+/// MEASURED narwhal3d/ui.py ACTIVE_CONTROL_POINT_COLOR (a selected control point).
+pub const ACTIVE_CONTROL_POINT: [f64; 4] = [1.0, 0.85, 0.1, 1.0];
 /// Baseline above a row's bottom edge.
 const BASELINE: f64 = 5.0;
 pub const THEME: ThemeId = ThemeId::Dark;
@@ -143,11 +149,19 @@ pub struct LayerPopup {
 /// Display-only marks over the viewport, in frame pixels (y down).
 /// A linear RGBA colour.
 pub type Rgba = [f64; 4];
+/// A control-polygon run in window pixels (None: a point behind the camera).
+pub type PolygonRun = Vec<Option<(f64, f64)>>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Marks {
-    /// Point objects: position, colour.
-    pub points: Vec<((f64, f64), [f64; 4])>,
+    /// Point markers (point objects, control points): position, colour and the
+    /// marker style (`narwhal_pure_core::pointdisplay::Style` as u32), drawn as the
+    /// Blender host draws them (`pointdisplay.marker`, [`MARKER_SIZE_PX`]).
+    pub points: Vec<((f64, f64), [f64; 4], u32)>,
+    /// Control polygons in window pixels (None breaks a run: behind the camera),
+    /// drawn dashed under the markers.
+    /// Each with its view's window rect `[x0, y0, width, height]` (it clips there).
+    pub polygon: Vec<([f64; 4], PolygonRun)>,
     /// Rubber-band segments of the running command.
     pub preview: Vec<[(f64, f64); 2]>,
     /// The Gumball: coloured segments and filled triangles (window pixels).
@@ -573,9 +587,53 @@ impl HostUi {
         }
 
         // Viewport marks.
-        for &((x, y), c) in &self.marks.points {
-            let s = POINT_HALF_PX;
-            l.rect(flip([x - s, y - s, x + s, y + s]), c)?;
+        // The control polygon first (dashed, MEASURED ui.py: CONTROL_POLYGON at alpha
+        // 0.9, dash 4 / gap 4 px carried across segments), then the markers on top.
+        use narwhal_pure_core::pointdisplay as pd;
+        for (rect, run) in &self.marks.polygon {
+            let mut dashes: Vec<f32> = Vec::new();
+            let valid: Vec<u8> = run.iter().map(|p| p.is_some() as u8).collect();
+            let xy: Vec<f64> = run
+                .iter()
+                .flat_map(|p| {
+                    let (x, y) = p.unwrap_or((0.0, 0.0));
+                    [x, h - y]
+                })
+                .collect();
+            if let Ok(segs) = pd::dashed_polyline(&xy, &valid, POLYGON_DASH_PX, POLYGON_GAP_PX) {
+                dashes.extend(segs.iter().flat_map(|p| [p[0] as f32, p[1] as f32]));
+            }
+            if !dashes.is_empty() {
+                let mut c = token("CONTROL_POLYGON");
+                c[3] = 0.9;
+                let [x0, y0, w, hh] = *rect;
+                l.clip_push(x0 as i32, (h - y0 - hh) as i32, w as i32, hh as i32)?;
+                l.blend(true)?;
+                l.lines(&dashes, c)?;
+                l.clip_pop()?;
+            }
+        }
+        for &((x, y), c, style) in &self.marks.points {
+            let Some(st) = pd::Style::from_u32(style) else {
+                continue;
+            };
+            let Ok((fill, outline)) = pd::marker(st, x, h - y, MARKER_SIZE_PX) else {
+                continue;
+            };
+            if !fill.is_empty() {
+                let f: Vec<f32> = fill
+                    .iter()
+                    .flat_map(|p| [p[0] as f32, p[1] as f32])
+                    .collect();
+                l.tris(&f, if st.fill_is_white() { [1.0; 4] } else { c })?;
+            }
+            if !outline.is_empty() {
+                let o: Vec<f32> = outline
+                    .iter()
+                    .flat_map(|p| [p[0] as f32, p[1] as f32])
+                    .collect();
+                l.lines(&o, c)?;
+            }
         }
         for seg in &self.marks.preview {
             let [(x0, y0), (x1, y1)] = *seg;

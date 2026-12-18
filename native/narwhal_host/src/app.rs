@@ -16,6 +16,7 @@ use narwhal_command_core::catalog::Executor;
 use narwhal_command_core::engine::Input;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_chrome::{Action as ChromeAction, Input as ChromeInput, PointerButton};
+use narwhal_pure_core::pointdisplay as pd;
 use narwhal_ui_core::grid_render::GridSettings;
 use narwhal_ui_core::routing::Key;
 use std::collections::BTreeSet;
@@ -1602,12 +1603,16 @@ impl App {
                         continue;
                     }
                     if let Some(s) = snap::project(cam, p).filter(|s| inside(cam, *s)) {
+                        // MEASURED ui.py: point objects draw RoundControlPoint in the
+                        // POINT colour. OURS: a selected one in the selection colour.
                         let c = if self.scene.selected.contains(&(k as u32)) {
                             crate::render::SELECTED.map(|v| v as f64)
                         } else {
-                            o.color.map(|v| v as f64 / 255.0)
+                            crate::ui::token("POINT")
                         };
-                        marks.points.push((s, c));
+                        marks
+                            .points
+                            .push((s, c, pd::Style::RoundControlPoint as u32));
                     }
                 }
             }
@@ -1617,25 +1622,30 @@ impl App {
         for cam in &cams {
             for id in &self.points_on {
                 let p = self.control_points(id);
-                for line in self.control_polygon(id) {
-                    for w in line.windows(2) {
-                        if let (Some(a), Some(b)) =
-                            (snap::project(cam, w[0]), snap::project(cam, w[1]))
-                        {
-                            if let Some(seg) = clip(cam, a, b) {
-                                marks.gumball.push(([0.5, 0.5, 0.5, 1.0], seg));
-                            }
-                        }
+                // MEASURED ui.py `_flat_polygon_spans`: a degree-1 curve's polygon lies
+                // on the curve and is not drawn.
+                let straight = self.scene.doc.objects.iter().any(|o| {
+                    &o.id == id && matches!(&o.geometry, Geometry::Curve(c) if c.order == 2)
+                });
+                if !straight {
+                    for line in self.control_polygon(id) {
+                        // The view clips the dashes; a point behind the eye breaks the run.
+                        marks.polygon.push((
+                            [cam.x0, cam.y0, cam.width, cam.height],
+                            line.iter().map(|w| snap::project(cam, *w)).collect(),
+                        ));
                     }
                 }
                 for (k, q) in p.iter().enumerate() {
                     if let Some(s) = snap::project(cam, *q).filter(|s| inside(cam, *s)) {
-                        let c = if self.sel_points.contains(&(*id, k)) {
-                            crate::render::SELECTED.map(|v| v as f64)
+                        // MEASURED ui.py: ControlPoint in CONTROL_POINT, a selected one
+                        // ActivePoint in ACTIVE_CONTROL_POINT_COLOR.
+                        let (c, st) = if self.sel_points.contains(&(*id, k)) {
+                            (crate::ui::ACTIVE_CONTROL_POINT, pd::Style::ActivePoint)
                         } else {
-                            [0.0, 0.0, 0.0, 1.0]
+                            (crate::ui::token("CONTROL_POINT"), pd::Style::ControlPoint)
                         };
-                        marks.points.push((s, c));
+                        marks.points.push((s, c, st as u32));
                     }
                 }
             }
@@ -4593,8 +4603,8 @@ mod tests {
     use crate::document::{Document, NurbsCurve};
     use narwhal_ui_core::routing::{CTRL, SHIFT};
 
-    const W: u32 = 640;
-    const H: u32 = 400;
+    pub(super) const W: u32 = 640;
+    pub(super) const H: u32 = 400;
 
     fn mono(t: &str, _: f64) -> f64 {
         t.chars().count() as f64 * 7.0
@@ -8045,7 +8055,7 @@ mod exact_solids {
 
 #[cfg(test)]
 mod control_points {
-    use super::tests::{four_views, typed};
+    use super::tests::{four_views, typed, H, W};
     use super::*;
 
     /// A trimmed single surface (a 9 x 9 plane face with a hole, master only): PointsOn
@@ -8153,6 +8163,108 @@ mod control_points {
         assert_eq!(a.sel_points, vec![(id, 0)]);
         typed(&mut a, "PointsOff\n");
         assert!(a.points_on.is_empty() && a.sel_points.is_empty());
+    }
+
+    /// Pixels of PointsOn as the Blender host draws them (MEASURED pointdisplay.py /
+    /// ui.py): a control point is a 7 px square with a white centre and a
+    /// CONTROL_POINT outline; the control polygon is dashed 4 on / 4 off; a degree-1
+    /// curve's polygon lies on the curve and is not drawn.
+    #[test]
+    fn control_points_and_polygon_draw_like_the_blender_host() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        let curve = Geometry::Curve(crate::document::NurbsCurve {
+            order: 3,
+            knots: vec![0.0, 0.0, 1.0, 1.0],
+            cvs: vec![0.0, 0.0, 0.0, 1.0, 8.0, 0.0, 0.0, 1.0, 8.0, 8.0, 0.0, 1.0],
+            rational: false,
+        });
+        a.history.add(&mut a.scene.doc, curve).unwrap();
+        a.scene.rebuild();
+        typed(&mut a, "Line\n0,-6,0\n8,-6,0\n");
+        a.scene.selected = vec![0, 1];
+        typed(&mut a, "PointsOn\n");
+        a.sync();
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let t = crate::render::Offscreen::new(&gpu, W, H);
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, W, H).unwrap();
+        let px = t.read(&gpu);
+        let get = |x: f64, y: f64| {
+            let k = ((y.round() as u32) * W + x.round() as u32) as usize * 4;
+            [px[k], px[k + 1], px[k + 2], px[k + 3]]
+        };
+        let near = |p: [u8; 4], c: [f64; 4]| {
+            (0..3).all(|i| (p[i] as f64 - c[i] * 255.0).abs() < 40.0) && p[3] > 0
+        };
+        let cp = crate::ui::token("CONTROL_POINT");
+        // The middle control point: white centre, CONTROL_POINT ring within 3.5 px.
+        let (x, y) = at(&a, [8.0, 0.0, 0.0]);
+        let c = get(x, y);
+        assert!(c[0] > 240 && c[1] > 240 && c[2] > 240, "white centre {c:?}");
+        let mut ring = 0;
+        for dy in -6i32..=6 {
+            for dx in -6i32..=6 {
+                if near(get(x + dx as f64, y + dy as f64), cp) {
+                    ring += 1;
+                    assert!(
+                        dx.abs() <= 4 && dy.abs() <= 4,
+                        "outline beyond 7 px at {dx},{dy}"
+                    );
+                }
+            }
+        }
+        assert!(ring >= 12, "a CONTROL_POINT outline: {ring}");
+        // The polygon from (0,0,0) to (8,0,0): dashed, period about 8 px.
+        let (x0, y0) = at(&a, [0.0, 0.0, 0.0]);
+        let mut runs = vec![];
+        let (mut on, mut len) = (None, 0);
+        for k in (x0 as i32 + 8)..(x as i32 - 8) {
+            let p = get(k as f64, y0);
+            let lit = p[3] > 0;
+            if Some(lit) == on {
+                len += 1;
+            } else {
+                if on.is_some() {
+                    runs.push(len);
+                }
+                on = Some(lit);
+                len = 1;
+            }
+        }
+        assert!(runs.len() >= 4, "dashes and gaps: {runs:?}");
+        assert!(
+            runs.iter().all(|r| (2..=6).contains(r)),
+            "4 px dashes and gaps: {runs:?}"
+        );
+        // The degree-1 line: its points are drawn, its polygon is not.
+        let (lx0, ly) = at(&a, [0.0, -6.0, 0.0]);
+        let (lx1, _) = at(&a, [8.0, -6.0, 0.0]);
+        assert!(near(get(lx1, ly), [1.0; 4]), "its end point's white centre");
+        let lit = ((lx0 as i32 + 8)..(lx1 as i32 - 8))
+            .filter(|k| get(*k as f64, ly)[3] > 0)
+            .count();
+        assert_eq!(lit, 0, "no polygon over a straight line");
+        // A point object: RoundControlPoint (white centre, POINT outline).
+        typed(&mut a, "PointsOff\nPoint\n-5,5,0\n");
+        a.scene.selected.clear();
+        a.sync();
+        let pt = crate::ui::token("POINT");
+        assert!(a
+            .hud
+            .marks
+            .points
+            .iter()
+            .any(|(_, c, st)| *c == pt && *st == pd::Style::RoundControlPoint as u32));
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, W, H).unwrap();
+        let px = t.read(&gpu);
+        let (x, y) = at(&a, [-5.0, 5.0, 0.0]);
+        let k = ((y.round() as u32) * W + x.round() as u32) as usize * 4;
+        assert!(
+            px[k] > 240 && px[k + 1] > 240,
+            "white centre {:?}",
+            &px[k..k + 4]
+        );
     }
 
     /// A surface object (a rational bicubic... here a 3x3 degree-2 patch with one
