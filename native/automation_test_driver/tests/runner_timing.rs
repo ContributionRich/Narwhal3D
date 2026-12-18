@@ -369,7 +369,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and issue #338 (document-observer build, qualification, staging, and contract tests to Rust).
 // and the plain-Python copy-set rollback suite (spike/test_copy_set_rollback.py, #493).
 const REVIEWED_DISPATCH_SHA: &str =
-    "b917b0f15db54ae8a7d01c5dc4f95826707df563b2232161c52a03b10e47b668";
+    "bb8474f6702b9e06bcf15d52c5fc6c9c53b5f1fe976a90657c94434df785a055";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -386,7 +386,7 @@ const REVIEWED_DISPATCH_SHA: &str =
 // #484: the custom-unit suite runs after the document core it needs is built.
 // #565: + OffsetSrf BothSides host suite (BLENDER_SUITES).
 // #617: + native Loft command host suite (BLENDER_SUITES).
-const REVIEWED_ADDITIONS: [&str; 153] = [
+const REVIEWED_ADDITIONS: [&str; 154] = [
     r#"    spike/test_changedegree.py
 "#,
     r#"    spike/test_changedegree_host.py
@@ -814,6 +814,13 @@ fi
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_layer_color_popup.py
 "#,
     r#"    spike/test_line_native.py
+"#,
+    // g36: platform_host crate suites (shared host folders, memory, library names).
+    r#"        run "Rust platform-host format" cargo +1.95.0 fmt --manifest-path native/platform_host/Cargo.toml --check
+        run "Rust platform-host Clippy" cargo +1.95.0 clippy \
+            --manifest-path native/platform_host/Cargo.toml --all-targets --locked --offline -- -D warnings
+        run "Rust platform-host tests" cargo +1.95.0 test \
+            --manifest-path native/platform_host/Cargo.toml --locked --offline
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
