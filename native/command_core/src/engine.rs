@@ -72,6 +72,7 @@ pub enum CommandId {
     Rectangle = 26,
     /// #713: the planar-surface twin of `Rectangle` (the same corner machine).
     Plane = 27,
+    Polyline = 39,
     /// #231: exact constant, tapered, thick or station-radius pipes along rail curves.
     Pipe = 28,
     /// #52: an exact surface of revolution of a profile curve about an axis.
@@ -136,6 +137,7 @@ impl CommandId {
             17 => Some(Self::Ellipse),
             26 => Some(Self::Rectangle),
             27 => Some(Self::Plane),
+            39 => Some(Self::Polyline),
             28 => Some(Self::Pipe),
             29 => Some(Self::Revolve),
             30 => Some(Self::Array),
@@ -717,6 +719,7 @@ impl CommandId {
                 })
                 .clone(),
             Self::Polygon => polygon::descriptor(),
+            Self::Polyline => crate::polyline::descriptor(),
             // MEASURED (research_all_13 #035, research_preview_14 P03): "Base of cylinder",
             // "Radius <r>", "End of cylinder <5.000>"; radius and height each take a picked
             // location or typed number; Diameter/Circumference/Area link to the circle-size
@@ -1109,6 +1112,10 @@ pub enum EffectKind {
     /// ordered world corners `{c0, c1, c2, c3}` of its rectangular boundary; the host caps
     /// that closed boundary into ONE planar face. The reply/claim `point` is `c0`.
     CreatePlanarSurface = 29,
+    /// One exact degree-1 polyline curve: `nc_session_effect_points` gives the ordered
+    /// world vertices (a closed polyline repeats its start as the last vertex); the
+    /// reply/claim `point` is the first vertex.
+    CreatePolyline = 38,
     /// Exact pipes along rail curves (#231): `nc_session_effect_names` gives the rails in
     /// order; `nc_session_effect_points` gives `[cap, blend, flags]`, `[outer_start,
     /// outer_end, inner_start]`, `[inner_end, station_count, 0]`, then `[t, radius, 0]` per
@@ -1256,6 +1263,8 @@ pub enum Payload {
     UnlockLocked,
     TranslateObjects(Vec<String>, [f64; 3]),
     CreateLine([f64; 3], [f64; 3]),
+    /// Ordered world vertices; closed when the last repeats the first.
+    CreatePolyline(Vec<[f64; 3]>),
     CopyObjects(Vec<String>, Vec<[f64; 3]>),
     /// Names, the affine matrix's columns, and the command's defining points.
     TransformObjects(Vec<String>, [[f64; 3]; 4], Vec<[f64; 3]>),
@@ -1369,6 +1378,7 @@ impl Effect {
             Payload::UnlockLocked => EffectKind::UnlockLocked,
             Payload::TranslateObjects(..) => EffectKind::TranslateObjects,
             Payload::CreateLine(..) => EffectKind::CreateLine,
+            Payload::CreatePolyline(_) => EffectKind::CreatePolyline,
             Payload::CopyObjects(..) => EffectKind::CopyObjects,
             Payload::TransformObjects(..) => EffectKind::TransformObjects,
             Payload::CopyTransformed(..) => EffectKind::CopyTransformed,
@@ -1627,6 +1637,8 @@ pub struct Session {
     rectangle: Option<RectangleState>,
     /// Line: active native mode (`Vertical`, `Angled`, `FourPoint`, `Bisector`), if any.
     line_mode: Option<LineMode>,
+    /// `Polyline` autoclose tolerance.
+    polyline: crate::polyline::PolylineState,
     /// `ExtrudeCrv` steps, axis and remembered distance (#229).
     extrude: extrude::ExtrudeState,
     /// `Pipe` options, steps and radius stations (#231).
@@ -1807,6 +1819,7 @@ impl Session {
                 _ => None,
             },
             line_mode: None,
+            polyline: crate::polyline::PolylineState::default(),
             extrude: extrude::ExtrudeState::new(extrude_distance),
             pipe: pipe::PipeState::default(),
             revolve: revolve::RevolveState::default(),
@@ -1845,6 +1858,23 @@ impl Session {
             cylinder_sticky: (radius, height),
             ..self.clone()
         })
+    }
+
+    /// Set the document's absolute tolerance, the distance at which picking the start
+    /// point again autocloses a `Polyline` (MEASURED `_document_tolerance`).
+    pub fn set_polyline_tolerance(&self, tolerance: f64) -> Result<Self, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if self.command != Some(CommandId::Polyline) {
+            return Err(Error::Unsupported);
+        }
+        if !tolerance.is_finite() || tolerance <= 0.0 {
+            return Err(Error::Malformed);
+        }
+        let mut next = self.clone();
+        next.polyline.tolerance = tolerance;
+        Ok(next)
     }
 
     /// The document's absolute tolerance for a session that measures with it (Extend).
@@ -2095,7 +2125,9 @@ impl Session {
             _ => None,
         };
         let prompt = if self.state == State::Active {
-            if self.command == Some(CommandId::Polygon) {
+            if self.command == Some(CommandId::Polyline) {
+                crate::polyline::prompt(&self.protocol)
+            } else if self.command == Some(CommandId::Polygon) {
                 self.protocol.prompt_with_base_and_options(
                     self.polygon.step_prompt(&self.protocol),
                     Some(&polygon::SHOWN_OPTIONS),
@@ -2169,6 +2201,9 @@ impl Session {
                         Some(Arg::Point(p)) => Payload::CreatePoint(*p),
                         _ => unreachable!("Point's only step is a point"),
                     },
+                    Some(CommandId::Polyline) => {
+                        Payload::CreatePolyline(crate::polyline::points(&self.protocol))
+                    }
                     Some(CommandId::Delete) => Payload::DeleteObjects(self.object_set()),
                     Some(CommandId::Hide) => Payload::HideObjects(self.object_set()),
                     Some(CommandId::Lock) => Payload::LockObjects(self.object_set()),
@@ -4869,6 +4904,10 @@ impl Session {
             let step = next.extrude.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::Polyline) {
+            let step = next.polyline.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::Pipe) {
             let step = next.pipe.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
@@ -5672,6 +5711,7 @@ impl Session {
         Ok(match pending.payload {
             Payload::CreatePoint(p) => vec![p],
             Payload::CreateLine(start, end) => vec![start, end],
+            Payload::CreatePolyline(ref points) => points.clone(),
             Payload::CopyObjects(_, ref vectors) => vectors.clone(),
             Payload::TransformObjects(_, m, ref defining)
             | Payload::CopyTransformed(_, m, ref defining) => {
@@ -6006,6 +6046,7 @@ impl Session {
                 | EffectKind::CreateCircle
                 | EffectKind::CreatePolygon
                 | EffectKind::CreatePolygonPolyline
+                | EffectKind::CreatePolyline
                 | EffectKind::CreateBox
                 | EffectKind::CreateCylinder
                 | EffectKind::CreateArc
@@ -6353,6 +6394,15 @@ impl Session {
                             "Created {text} ({sides} sides, r={})",
                             text::format_g(*radius)
                         )
+                    }
+                    Payload::CreatePolyline(points) => {
+                        // MEASURED `PolylineCmd.execute`: f"Created {name} ({n} pts{', closed'})".
+                        let closed = if crate::polyline::is_closed(points) {
+                            ", closed"
+                        } else {
+                            ""
+                        };
+                        format!("Created {text} ({} pts{closed})", points.len())
                     }
                     Payload::CreatePolygonPolyline {
                         sides, star: true, ..

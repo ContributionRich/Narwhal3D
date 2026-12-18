@@ -1,0 +1,910 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! End to end: MCP tool calls framed exactly as the MCP server sends them, through
+//! automation_core's `host_service::Service`, into `HostAutomation` and a headless
+//! `host_document::Document`. Needs the openNURBS glue (NARWHAL_OPENNURBS_TREE/BUILD).
+
+use narwhal_automation::host_service::{Channel, READY_PREFIX, Service};
+use narwhal_host_automation::{HostAutomation, HostFacts, Produced, Producer, ReviewKind, Solid};
+use narwhal_host_document::{Document, Id, MASTER_KEY, RECIPE_KEY, REPRESENTATION_KEY};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::time::Instant;
+
+const S: &str = "0123456789abcdef0123456789abcdef";
+
+fn require_opennurbs() -> bool {
+    if narwhal_host_document::opennurbs_available() {
+        return true;
+    }
+    assert!(
+        std::env::var_os("NARWHAL_HOSTDOC_REQUIRE_OPENNURBS").is_none(),
+        "openNURBS glue required but not built"
+    );
+    eprintln!("skipped: openNURBS glue not built");
+    false
+}
+
+#[derive(Default)]
+struct Pipe {
+    incoming: VecDeque<u8>,
+    sent: Vec<u8>,
+}
+#[derive(Clone, Default)]
+struct Fake(Rc<RefCell<Pipe>>);
+impl Channel for Fake {
+    fn recv(&mut self, buf: &mut [u8]) -> std::io::Result<Option<usize>> {
+        let mut p = self.0.borrow_mut();
+        if p.incoming.is_empty() {
+            return Ok(None);
+        }
+        let n = buf.len().min(p.incoming.len());
+        for slot in buf.iter_mut().take(n) {
+            *slot = p.incoming.pop_front().unwrap();
+        }
+        Ok(Some(n))
+    }
+    fn send(&mut self, buf: &[u8]) -> std::io::Result<Option<usize>> {
+        self.0.borrow_mut().sent.extend_from_slice(buf);
+        Ok(Some(buf.len()))
+    }
+    fn eof(&mut self) -> std::io::Result<bool> {
+        Ok(false)
+    }
+}
+
+/// TEST producer: an exact openNURBS box brep (ON_BrepBox, 6 planar faces) from
+/// host_document's fixture, scaled/moved exactly to the request. Real exact geometry,
+/// not a stand-in mesh; the host supplies its own kernel in production.
+struct FixtureBoxes {
+    doc: Document,
+    box_id: Id,
+    _dir: Scratch,
+}
+impl FixtureBoxes {
+    fn new() -> Self {
+        let dir = Scratch::new("boxes");
+        let path = dir.0.join("fixture.3dm");
+        narwhal_host_document::testing::write_fixture(&path).unwrap();
+        let mut doc = Document::open_3dm(&path).unwrap();
+        let box_id = doc
+            .objects()
+            .find(|o| o.attributes.name == "box")
+            .unwrap()
+            .id;
+        // Not an OCCT master here: drop the master/representation tags (honesty).
+        for key in [MASTER_KEY, REPRESENTATION_KEY, RECIPE_KEY] {
+            let o = doc.with_geometry_user_string(box_id, key, None).unwrap();
+            let mut tx = doc.begin("strip");
+            tx.replace_object(o).unwrap();
+            tx.commit();
+        }
+        FixtureBoxes {
+            doc,
+            box_id,
+            _dir: dir,
+        }
+    }
+}
+impl Producer for FixtureBoxes {
+    fn supports(&self, solid: &str) -> bool {
+        solid == "box"
+    }
+    fn solid(&mut self, _: &Document, solid: Solid, layer: Id) -> Result<Produced, &'static str> {
+        let Solid::Box { origin, size } = solid else {
+            return Err("native_solid_kernel_unavailable");
+        };
+        // The fixture box spans [0,10]^3.
+        let mut m = [0.0; 16];
+        for i in 0..3 {
+            m[i * 4 + i] = size[i] / 10.0;
+            m[i * 4 + 3] = origin[i];
+        }
+        m[15] = 1.0;
+        let moved = self
+            .doc
+            .transformed_object(self.box_id, &m)
+            .map_err(|_| "box_failed")?;
+        let mut o = self
+            .doc
+            .duplicate_object(self.box_id)
+            .map_err(|_| "box_failed")?;
+        o.geometry = moved.geometry;
+        o.attributes.layer = layer;
+        o.attributes.mode = 0;
+        o.attributes.visible = true;
+        Ok(Produced {
+            object: o,
+            volume: size[0] * size[1] * size[2],
+        })
+    }
+}
+
+struct Scratch(std::path::PathBuf);
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        let p = std::env::temp_dir().join(format!(
+            "nha-test-{tag}-{}-{}",
+            std::process::id(),
+            Id::new_random().to_uuid_string()
+        ));
+        std::fs::create_dir_all(&p).unwrap();
+        Scratch(p)
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Rig {
+    pipe: Fake,
+    service: Service<Fake>,
+    auto: HostAutomation,
+    doc: Document,
+    facts: HostFacts,
+    seq: u64,
+}
+
+impl Rig {
+    fn new(modeling: bool) -> Self {
+        let doc = Document::new().unwrap();
+        let mut auto = HostAutomation::new("0.37-test", S, modeling).unwrap();
+        auto.set_producer(Box::new(FixtureBoxes::new()));
+        let pipe = Fake::default();
+        let service = Service::new(pipe.clone(), S, auto.tools(), Instant::now()).unwrap();
+        let facts = HostFacts {
+            ui_ready: true,
+            title: "Untitled".into(),
+            current_layer: Some(doc.layers()[0].id),
+            ..Default::default()
+        };
+        let mut rig = Rig {
+            pipe,
+            service,
+            auto,
+            doc,
+            facts,
+            seq: 0,
+        };
+        rig.frame();
+        let ready = format!("{READY_PREFIX}{S}\n");
+        assert_eq!(
+            std::mem::take(&mut rig.pipe.0.borrow_mut().sent),
+            ready.as_bytes()
+        );
+        rig
+    }
+    fn frame(&mut self) {
+        self.auto.pump(
+            &mut self.service,
+            &mut self.doc,
+            &self.facts,
+            Instant::now(),
+        );
+    }
+    /// One MCP tool call as the server frames it; returns ("result"|"error", value).
+    fn call(&mut self, tool: &str, args: Value) -> (String, Value) {
+        self.seq += 1;
+        let line =
+            json!({"session":S,"seq":self.seq,"tool":tool,"arguments":args}).to_string() + "\n";
+        self.pipe.0.borrow_mut().incoming.extend(line.as_bytes());
+        for _ in 0..64 {
+            self.frame();
+            if self.pipe.0.borrow().sent.ends_with(b"\n") {
+                break;
+            }
+        }
+        let sent = std::mem::take(&mut self.pipe.0.borrow_mut().sent);
+        assert!(sent.is_ascii(), "replies are ASCII");
+        let reply: Value = serde_json::from_slice(&sent)
+            .unwrap_or_else(|_| panic!("one reply for {tool}: {sent:?}"));
+        assert_eq!(reply["session"], S);
+        assert_eq!(reply["seq"], self.seq);
+        if let Some(e) = reply.get("error") {
+            return ("error".into(), e.clone());
+        }
+        ("result".into(), reply["result"].clone())
+    }
+    fn ok(&mut self, tool: &str, args: Value) -> Value {
+        let (kind, v) = self.call(tool, args);
+        assert_eq!(kind, "result", "{tool} -> {v}");
+        v
+    }
+    fn err(&mut self, tool: &str, args: Value) -> String {
+        let (kind, v) = self.call(tool, args);
+        assert_eq!(kind, "error", "{tool} -> {v}");
+        v.as_str().unwrap().to_string()
+    }
+    /// Request -> local approval -> poll, as a person approving the card would.
+    fn model(&mut self, request_id: &str, batch: Value, approve: bool) -> Value {
+        let staged = self.ok(
+            "narwhal.model",
+            json!({"request_id":request_id,"batch":batch}),
+        );
+        assert_eq!(staged["status"], "awaiting_local_review", "{staged}");
+        assert_eq!(self.auto.pending_review().unwrap().request_id, request_id);
+        let pending = self.ok("narwhal.model_result", json!({"request_id":request_id}));
+        assert_eq!(pending["status"], "pending", "{pending}");
+        self.auto
+            .decide(&mut self.doc, &self.facts, approve)
+            .unwrap();
+        let done = self.ok("narwhal.model_result", json!({"request_id":request_id}));
+        assert_eq!(done["status"], "finished", "{done}");
+        done["result"].clone()
+    }
+    fn objects(&mut self) -> Vec<Value> {
+        self.ok("narwhal.objects", json!({"offset":0,"limit":32}))["objects"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+}
+
+fn step(id: &str, name: &str, publish: bool, replace: Value, action: Value) -> Value {
+    json!({"label":name,"steps":[{"id":id,"name":name,"publish":publish,"replace":replace,"action":action}]})
+}
+
+#[test]
+fn create_box_list_move_undo_delete_by_uuid() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    assert_eq!(
+        r.ok("narwhal.document_summary", json!({}))["object_count"],
+        0
+    );
+
+    // create box
+    let result = r.model(
+        "box1",
+        step(
+            "b",
+            "Box",
+            true,
+            Value::Null,
+            json!({"op":"box","origin":[1,2,3],"size":[4,5,6]}),
+        ),
+        true,
+    );
+    assert_eq!(result["is_error"], false, "{result}");
+    let fact = &result["output"]["objects"][0];
+    assert_eq!(fact["solid"], true);
+    assert_eq!(fact["airtight"], true);
+    assert_eq!(fact["volume"], 120.0);
+    assert_eq!(fact["type"], "Brep");
+    assert_eq!(fact["bounds"], json!([[1.0, 2.0, 3.0], [5.0, 7.0, 9.0]]));
+    let id = fact["object_id"].as_str().unwrap().to_string();
+    assert_eq!(r.doc.undo_count(), 1, "one Undo record per batch");
+
+    // list
+    let rows = r.objects();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["object_id"], id.as_str());
+    assert_eq!(rows[0]["name"], "Box");
+    assert_eq!(rows[0]["storage_type"], "Brep");
+    assert_eq!(rows[0]["geometry_source"], "document_geometry");
+    let summary = r.ok("narwhal.object_summary", json!({"object_id":id}));
+    assert_eq!(summary["layer_index"], 0);
+    assert_eq!(summary["revision_token"], Value::Null);
+
+    // move (replace = its UUID: edit in place)
+    let result = r.model("move1", step("m", "Moved box", true, json!(id),
+        json!({"op":"transform","source":id,"translation":[10,0,0],"scale":[1,1,1],"center":[0,0,0],
+               "rotation_degrees":0,"axis":[0,0,1]})), true);
+    assert_eq!(result["is_error"], false, "{result}");
+    assert_eq!(result["output"]["objects"][0]["object_id"], id.as_str());
+    assert_eq!(
+        result["output"]["objects"][0]["bounds"],
+        json!([[11.0, 2.0, 3.0], [15.0, 7.0, 9.0]])
+    );
+    assert_eq!(r.objects().len(), 1);
+    assert_eq!(r.doc.undo_count(), 2);
+
+    // undo (extension, #1038): only the latest record this session published
+    let result = r.model(
+        "undo1",
+        step("u", "Undo move", true, Value::Null, json!({"op":"undo"})),
+        true,
+    );
+    assert_eq!(result["is_error"], false, "{result}");
+    assert_eq!(result["output"]["undo_performed"], true);
+    let bytes = r
+        .doc
+        .geometry_archive(Id::parse_uuid(&id).unwrap())
+        .unwrap();
+    let (bbox, faces, solid) = narwhal_host_document::geometry_facts(&bytes).unwrap();
+    assert_eq!(
+        &bbox[..3],
+        &[1.0, 2.0, 3.0],
+        "undo restored the box exactly"
+    );
+    assert_eq!((faces, solid), (6, true));
+    // a second undo is not ours to take any more
+    let refused = r.ok("narwhal.model", json!({"request_id":"undo2","batch":step("u", "Undo", true, Value::Null, json!({"op":"undo"}))}));
+    assert_eq!(refused["status"], "refused");
+    assert_eq!(
+        refused["code"],
+        "undo_requires_explicit_request_and_latest_ai_record"
+    );
+
+    // redo then undo again: one step each, never past ours
+    let result = r.model(
+        "redo1",
+        step("r", "Redo move", true, Value::Null, json!({"op":"redo"})),
+        true,
+    );
+    assert_eq!(result["output"]["redo_performed"], true, "{result}");
+    let refused = r.ok("narwhal.model", json!({"request_id":"redo2","batch":step("r", "Redo", true, Value::Null, json!({"op":"redo"}))}));
+    assert_eq!(refused["code"], "redo_stack_empty");
+    let bytes = r
+        .doc
+        .geometry_archive(Id::parse_uuid(&id).unwrap())
+        .unwrap();
+    assert_eq!(
+        narwhal_host_document::geometry_facts(&bytes).unwrap().0[0],
+        11.0
+    );
+
+    // delete by UUID (extension, #1037): the card lists the object
+    let staged = r.ok(
+        "narwhal.model",
+        json!({"request_id":"del1","batch":step("d", "Delete box", false, Value::Null,
+        json!({"op":"delete","sources":[id]}))}),
+    );
+    assert_eq!(staged["status"], "awaiting_local_review", "{staged}");
+    let review = r.auto.pending_review().unwrap().clone();
+    assert_eq!(review.kind, ReviewKind::Extension);
+    assert_eq!(review.summary["objects"][0]["object_id"], id.as_str());
+    r.auto.decide(&mut r.doc, &r.facts, true).unwrap();
+    let done = r.ok("narwhal.model_result", json!({"request_id":"del1"}));
+    assert_eq!(done["result"]["output"]["deleted"], json!([id]), "{done}");
+    assert!(r.objects().is_empty());
+    assert_eq!(
+        r.ok("narwhal.document_summary", json!({}))["object_count"],
+        0
+    );
+    // ...and that delete is one Undo record
+    let before = r.doc.undo_count();
+    r.doc.undo().unwrap();
+    assert_eq!(r.objects().len(), 1);
+    assert_eq!(r.doc.undo_count(), before - 1);
+}
+
+#[test]
+fn refusals_for_unknown_ids_tools_and_commands() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    let unknown = "11111111-2222-4333-8444-555555555555";
+    // reads
+    assert_eq!(
+        r.err("narwhal.object_summary", json!({"object_id":unknown})),
+        "object_not_found"
+    );
+    assert_eq!(
+        r.err("narwhal.object_summary", json!({"object_id":"nope"})),
+        "invalid_arguments"
+    );
+    assert_eq!(
+        r.err("narwhal.objects", json!({"offset":0,"limit":33})),
+        "invalid_arguments"
+    );
+    assert_eq!(
+        r.err("narwhal.objects", json!({"offset":0})),
+        "invalid_arguments"
+    );
+    assert_eq!(
+        r.err("narwhal.document_summary", json!({"x":1})),
+        "invalid_arguments"
+    );
+    // delete of an unknown UUID: refused before review, nothing pending
+    let v = r.ok(
+        "narwhal.model",
+        json!({"request_id":"d1","batch":step("d", "Delete", false, Value::Null,
+        json!({"op":"delete","sources":[unknown]}))}),
+    );
+    assert_eq!(
+        (v["status"].as_str(), v["code"].as_str()),
+        (Some("refused"), Some("object_not_found"))
+    );
+    assert!(r.auto.pending_review().is_none());
+    // duplicates and nil are invalid
+    assert_eq!(
+        r.err(
+            "narwhal.model",
+            json!({"request_id":"d2","batch":step("d", "Delete", false, Value::Null,
+        json!({"op":"delete","sources":[unknown, unknown]}))})
+        ),
+        "invalid_arguments"
+    );
+    // transform of an unknown UUID: Blender-path validator admits the shape; execution
+    // fails by name and nothing is recorded
+    let result = r.model("t1", step("t", "Move", true, json!(unknown),
+        json!({"op":"transform","source":unknown,"translation":[1,0,0],"scale":[1,1,1],"center":[0,0,0],
+               "rotation_degrees":0,"axis":[0,0,1]})), true);
+    assert_eq!(result["is_error"], true, "{result}");
+    assert_eq!(result["output"]["reason"], "object_not_found");
+    assert_eq!(r.doc.undo_count(), 0);
+    // commands: not allowlisted / unknown
+    for name in ["Rotate", "NoSuchCommand", "Mirror"] {
+        assert_eq!(
+            r.err(
+                "narwhal.model",
+                json!({"request_id":"c1","batch":step("c", "Cmd", true, Value::Null,
+            json!({"op":"command","name":name,"options":{},"points":[],"objects":[]}))})
+            ),
+            "invalid_arguments",
+            "{name}"
+        );
+    }
+    // a modeling op this host cannot build exactly is refused by name before review
+    let v = r.ok(
+        "narwhal.model",
+        json!({"request_id":"s1","batch":step("s", "Sphere", true, Value::Null,
+        json!({"op":"sphere","center":[0,0,0],"radius":2}))}),
+    );
+    assert_eq!(v["code"], "native_solid_kernel_unavailable", "{v}");
+    // replay: a used request_id is refused
+    r.model(
+        "b1",
+        step(
+            "b",
+            "Box",
+            true,
+            Value::Null,
+            json!({"op":"box","origin":[0,0,0],"size":[1,1,1]}),
+        ),
+        false,
+    );
+    let v = r.ok(
+        "narwhal.model",
+        json!({"request_id":"b1","batch":step("b", "Box", true, Value::Null,
+        json!({"op":"box","origin":[0,0,0],"size":[1,1,1]}))}),
+    );
+    assert_eq!(v["status"], "refused", "{v}");
+    // declined batch: nothing applied
+    assert_eq!(r.doc.object_ids().len(), 0);
+    // unknown poll id
+    assert_eq!(
+        r.err("narwhal.model_result", json!({"request_id":"never"})),
+        "object_not_found"
+    );
+    // save: untitled document refused (no paths cross)
+    let v = r.ok("narwhal.save", json!({"request_id":"sv1"}));
+    assert_eq!(v["code"], "document_untitled");
+}
+
+#[test]
+fn metadata_only_session_refuses_modeling_and_unknown_tools_close() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(false);
+    assert!(!r.auto.tools().iter().any(|t| t == "narwhal.model"));
+    let info = r.ok("narwhal.application_info", json!({}));
+    assert_eq!(
+        info["permissions"],
+        json!({"read_only":true,"mutations":false})
+    );
+    let caps = r.ok("narwhal.capabilities", json!({}));
+    assert!(caps.is_object());
+    // A tool outside the allowlist is not admitted: the service closes without replying.
+    r.seq += 1;
+    let line =
+        json!({"session":S,"seq":r.seq,"tool":"narwhal.model","arguments":{}}).to_string() + "\n";
+    r.pipe.0.borrow_mut().incoming.extend(line.as_bytes());
+    r.frame();
+    assert!(r.service.closed());
+    assert!(r.pipe.0.borrow().sent.is_empty());
+}
+
+#[test]
+fn document_replacement_revokes_the_session() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    r.ok("narwhal.document_summary", json!({}));
+    r.facts.document_generation += 1;
+    r.seq += 1;
+    let line =
+        json!({"session":S,"seq":r.seq,"tool":"narwhal.layers","arguments":{"offset":0,"limit":1}})
+            .to_string()
+            + "\n";
+    r.pipe.0.borrow_mut().incoming.extend(line.as_bytes());
+    r.frame();
+    assert!(r.service.closed());
+}
+
+#[test]
+fn reads_layers_workspace_selection_with_host_facts() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    let layers = r.ok("narwhal.layers", json!({"offset":0,"limit":32}));
+    assert_eq!(layers["total_count"], r.doc.layers().len());
+    assert_eq!(layers["layers"][0]["effective_flags"]["available"], true);
+    let ws = r.ok("narwhal.workspace", json!({}));
+    assert_eq!(ws["cplane"]["available"], false);
+    r.facts.cplane = Some(narwhal_host_automation::Frame {
+        origin: [0.0; 3],
+        xaxis: [1.0, 0.0, 0.0],
+        yaxis: [0.0, 1.0, 0.0],
+        zaxis: [0.0, 0.0, 1.0],
+    });
+    r.facts.view = Some(narwhal_host_automation::ViewFact {
+        name: "Top".into(),
+        projection: "ORTHO",
+    });
+    let ws = r.ok("narwhal.workspace", json!({}));
+    assert_eq!(ws["cplane"]["value"]["zaxis"], json!([0.0, 0.0, 1.0]));
+    assert_eq!(
+        ws["view"]["value"],
+        json!({"name":"Top","projection":"ORTHO"})
+    );
+    assert_eq!(ws["current_layer_effective"]["available"], true);
+    let result = r.model(
+        "c",
+        step(
+            "c",
+            "Ring",
+            true,
+            Value::Null,
+            json!({"op":"circle","center":[0,0,0],"radius":5}),
+        ),
+        true,
+    );
+    assert_eq!(result["output"]["objects"][0]["closed"], true, "{result}");
+    assert_eq!(result["output"]["objects"][0]["type"], "NurbsCurve");
+    let id = Id::parse_uuid(
+        result["output"]["objects"][0]["object_id"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        r.ok("narwhal.selection_summary", json!({}))["objects"],
+        json!([])
+    );
+    r.doc.select(id, true);
+    let sel = r.ok("narwhal.selection_summary", json!({}));
+    assert_eq!(sel["objects"][0]["object_id"], id.to_uuid_string());
+    assert_eq!(sel["objects"][0]["name"], "Ring");
+    assert_eq!(
+        r.err("narwhal.groups", json!({"offset":0,"limit":1})),
+        "read_failed"
+    );
+}
+
+#[test]
+fn allowlisted_command_runs_the_command_core_session_in_one_undo_record() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    let result = r.model("cmd1", step("c", "Line", true, Value::Null,
+        json!({"op":"command","name":"Line","options":{},"points":[[0,0,0],[3,4,0]],"objects":[]})), true);
+    assert_eq!(result["is_error"], false, "{result}");
+    let line = result["output"]["objects"][0]["object_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(r.doc.undo_count(), 1);
+    let bytes = r
+        .doc
+        .geometry_archive(Id::parse_uuid(&line).unwrap())
+        .unwrap();
+    assert_eq!(
+        narwhal_host_document::geometry_facts(&bytes).unwrap().0,
+        [0.0, 0.0, 0.0, 3.0, 4.0, 0.0]
+    );
+    // Move the line by UUID through the Move command's own prompts.
+    let result = r.model("cmd2", step("c", "Move", true, Value::Null,
+        json!({"op":"command","name":"Move","options":{},"points":[[0,0,0],[1,1,0]],"objects":[line]})), true);
+    assert_eq!(result["output"]["moved"], 1, "{result}");
+    let bytes = r
+        .doc
+        .geometry_archive(Id::parse_uuid(&line).unwrap())
+        .unwrap();
+    assert_eq!(
+        narwhal_host_document::geometry_facts(&bytes).unwrap().0,
+        [1.0, 1.0, 0.0, 4.0, 5.0, 0.0]
+    );
+    // Box through the command and the host's solid producer.
+    let result = r.model("cmd3", step("c", "Box", true, Value::Null,
+        json!({"op":"command","name":"Box","options":{},"points":[[0,0,0],[2,3,0],[0,0,4]],"objects":[]})), true);
+    assert_eq!(result["is_error"], false, "{result}");
+    // Missing input aborts by name instead of waiting; nothing recorded.
+    let undo = r.doc.undo_count();
+    let result = r.model(
+        "cmd4",
+        step(
+            "c",
+            "Line",
+            true,
+            Value::Null,
+            json!({"op":"command","name":"Line","options":{},"points":[[0,0,0]],"objects":[]}),
+        ),
+        true,
+    );
+    assert_eq!(result["is_error"], true, "{result}");
+    assert_eq!(r.doc.undo_count(), undo);
+}
+
+#[test]
+fn typed_command_options_reach_the_session() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    // Line BothSides=Yes: the start point is the middle (MEASURED: command_core Line).
+    let result = r.model("opt1", step("c", "Line", true, Value::Null,
+        json!({"op":"command","name":"Line","options":{"BothSides":true},"points":[[0,0,0],[3,0,0]],"objects":[]})), true);
+    assert_eq!(result["is_error"], false, "{result}");
+    let id = result["output"]["objects"][0]["object_id"]
+        .as_str()
+        .unwrap();
+    let bytes = r.doc.geometry_archive(Id::parse_uuid(id).unwrap()).unwrap();
+    assert_eq!(
+        narwhal_host_document::geometry_facts(&bytes).unwrap().0,
+        [-3.0, 0.0, 0.0, 3.0, 0.0, 0.0]
+    );
+}
+
+fn new_box(r: &mut Rig, rid: &str, origin: [f64; 3]) -> String {
+    let result = r.model(
+        rid,
+        step(
+            "b",
+            "Box",
+            true,
+            Value::Null,
+            json!({"op":"box","origin":origin,"size":[2,3,4]}),
+        ),
+        true,
+    );
+    result["output"]["objects"][0]["object_id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn published_objects_carry_the_narwhal_ai_tags() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    let id = new_box(&mut r, "t1", [0.0; 3]);
+    let o = r.doc.object(Id::parse_uuid(&id).unwrap()).unwrap();
+    assert_eq!(o.geometry.user_string("NarwhalAI.Component"), Some("Box"));
+    let batch = o.geometry.user_string("NarwhalAI.Batch").unwrap();
+    assert!(batch.starts_with("1:"), "{batch}");
+}
+
+#[test]
+fn layer_edits_rename_color_lock_and_current() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    let made = r.model(
+        "l1",
+        json!({"label":"Layer","steps":[{"id":"l","name":"Layer","publish":true,"replace":null,
+        "action":{"op":"create_layer","name":"Parts","parent_id":null,"color":null}}]}),
+        true,
+    );
+    assert_eq!(made["is_error"], false, "{made}");
+    let lid = made["output"]["layer"]["layer_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let edit = |name: &str, action: Value| json!({"label":name,"steps":[{"id":"e","name":name,"publish":false,"replace":null,"action":action}]});
+    let res = r.model("l2", edit("Edit", json!({"op":"update_layer","layer_id":lid,"name":"Bolts","color":[255,0,0],"locked":true})), true);
+    assert_eq!(res["is_error"], false, "{res}");
+    let layers = r.ok("narwhal.layers", json!({"offset":0,"limit":32}));
+    let row = layers["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["layer_id"] == lid.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (row["name"].as_str(), row["locked_local"].as_bool()),
+        (Some("Bolts"), Some(true))
+    );
+    assert_eq!(
+        r.doc.layer(Id::parse_uuid(&lid).unwrap()).unwrap().color,
+        [255, 0, 0, 255]
+    );
+    // one Undo record; undo restores the name
+    r.doc.undo().unwrap();
+    assert_eq!(
+        r.doc.layer(Id::parse_uuid(&lid).unwrap()).unwrap().name,
+        "Parts"
+    );
+    // the current layer cannot be hidden
+    let cur = r.doc.layers()[0].id.to_uuid_string();
+    let v = r.ok("narwhal.model", json!({"request_id":"l3","batch":edit("Hide", json!({"op":"update_layer","layer_id":cur,"visible":false}))}));
+    assert_eq!(v["code"], "current_layer_cannot_be_hidden_or_locked", "{v}");
+    let v = r.ok("narwhal.model", json!({"request_id":"l4","batch":edit("X", json!({"op":"update_layer","layer_id":"11111111-2222-4333-8444-555555555555","name":"Q"}))}));
+    assert_eq!(v["code"], "layer_not_found");
+    // make_current is a host action (not document history)
+    r.model(
+        "l5",
+        edit(
+            "Current",
+            json!({"op":"update_layer","layer_id":lid,"make_current":true}),
+        ),
+        true,
+    );
+    assert_eq!(
+        r.auto.take_actions(),
+        vec![narwhal_host_automation::HostAction::SetCurrentLayer(
+            Id::parse_uuid(&lid).unwrap()
+        )]
+    );
+}
+
+#[test]
+fn mirror_and_array_make_exact_closed_copies() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    let id = new_box(&mut r, "b1", [1.0, 0.0, 0.0]);
+    let res = r.model(
+        "m1",
+        step(
+            "m",
+            "Mirror",
+            true,
+            Value::Null,
+            json!({"op":"mirror","source":id,"origin":[0,0,0],"normal":[1,0,0]}),
+        ),
+        true,
+    );
+    assert_eq!(res["is_error"], false, "{res}");
+    let o = &res["output"]["objects"][0];
+    assert_eq!(o["bounds"], json!([[-3.0, 0.0, 0.0], [-1.0, 3.0, 4.0]]));
+    assert_eq!(
+        (o["brep_faces"].as_u64(), o["solid"].as_bool()),
+        (Some(6), Some(true))
+    );
+    // a plane off the origin: x = 10
+    let res = r.model(
+        "m3",
+        step(
+            "m",
+            "Mirror far",
+            true,
+            Value::Null,
+            json!({"op":"mirror","source":id,"origin":[10,0,0],"normal":[1,0,0]}),
+        ),
+        true,
+    );
+    assert_eq!(res["output"]["objects"][0]["bounds"], json!([[17.0, 0.0, 0.0], [19.0, 3.0, 4.0]]), "{res}");
+    let undo = r.doc.undo_count();
+    let res = r.model(
+        "a1",
+        step(
+            "a",
+            "Row",
+            true,
+            Value::Null,
+            json!({"op":"array","source":id,"kind":"linear","count":3,"offset":[5,0,0]}),
+        ),
+        true,
+    );
+    let objs = res["output"]["objects"].as_array().unwrap();
+    assert_eq!(objs.len(), 2, "{res}");
+    assert_eq!(objs[1]["bounds"][0], json!([11.0, 0.0, 0.0]));
+    assert_eq!(
+        r.doc.undo_count(),
+        undo + 1,
+        "one Undo record for the whole array"
+    );
+    let res = r.model("a2", step("a", "Ring", true, Value::Null,
+        json!({"op":"array","source":id,"kind":"polar","count":2,"center":[0,0,0],"axis":[0,0,1],"angle_degrees":180})), true);
+    let b = &res["output"]["objects"][0]["bounds"];
+    assert!(
+        (b[0][0].as_f64().unwrap() + 3.0).abs() < 1e-9 && (b[1][1].as_f64().unwrap()).abs() < 1e-9,
+        "{b}"
+    );
+    assert_eq!(
+        r.err(
+            "narwhal.model",
+            json!({"request_id":"a3","batch":step("a", "Bad", true, Value::Null,
+        json!({"op":"array","source":id,"kind":"linear","count":65,"offset":[1,0,0]}))})
+        ),
+        "invalid_arguments"
+    );
+    assert_eq!(
+        r.err(
+            "narwhal.model",
+            json!({"request_id":"m2","batch":step("m", "Bad", true, Value::Null,
+        json!({"op":"mirror","source":id,"origin":[0,0,0],"normal":[0,0,0]}))})
+        ),
+        "invalid_arguments"
+    );
+    // curve edits are refused by name, not approximated
+    let v = r.ok(
+        "narwhal.model",
+        json!({"request_id":"o1","batch":step("o", "Offset", true, Value::Null,
+        json!({"op":"offset_curve","source":id,"distance":1}))}),
+    );
+    assert_eq!(v["code"], "native_curve_edit_unavailable");
+}
+
+#[test]
+fn view_actions_and_ui_state_go_through_the_host_queue() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    r.facts.named_views = vec!["Front detail".into()];
+    r.facts.display_modes = vec!["Wireframe".into(), "Shaded".into()];
+    r.facts.panels = vec![narwhal_host_automation::Panel {
+        id: "layers".into(),
+        open: false,
+        tabs: vec!["Layers".into()],
+        active_tab: None,
+    }];
+    r.facts.prompt = Some("Start of line".into());
+    r.facts.history = (0..20).map(|i| format!("cmd{i}")).collect();
+    let undo = r.doc.undo_count();
+    assert_eq!(
+        r.ok("narwhal.view", json!({"standard_view":"top"}))["status"],
+        "queued"
+    );
+    assert_eq!(
+        r.ok("narwhal.view", json!({"display_mode":"shaded"}))["value"],
+        "Shaded"
+    );
+    assert_eq!(
+        r.err("narwhal.view", json!({"named_view":"Nope"})),
+        "object_not_found"
+    );
+    assert_eq!(
+        r.err("narwhal.view", json!({"standard_view":"diagonal"})),
+        "invalid_arguments"
+    );
+    assert_eq!(
+        r.err(
+            "narwhal.view",
+            json!({"standard_view":"top","projection":"parallel"})
+        ),
+        "invalid_arguments"
+    );
+    assert_eq!(
+        r.err("narwhal.show_panel", json!({"panel":"nope"})),
+        "object_not_found"
+    );
+    r.ok("narwhal.show_panel", json!({"panel":"layers"}));
+    use narwhal_host_automation::HostAction as A;
+    assert_eq!(
+        r.auto.take_actions(),
+        vec![
+            A::StandardView("top".into()),
+            A::DisplayMode("Shaded".into()),
+            A::ShowPanel("layers".into())
+        ]
+    );
+    assert_eq!(r.doc.undo_count(), undo, "view actions never touch Undo");
+    let ui = r.ok("narwhal.ui_state", json!({}));
+    assert_eq!(ui["command_prompt"], "Start of line");
+    assert_eq!(ui["history"].as_array().unwrap().len(), 16);
+    assert_eq!(ui["history"][15], "cmd19");
+    assert_eq!(ui["panels"][0]["id"], "layers");
+    // metadata-only sessions read UI state but cannot act
+    let m = Rig::new(false);
+    assert!(m.auto.tools().iter().any(|t| t == "narwhal.ui_state"));
+    assert!(!m.auto.tools().iter().any(|t| t == "narwhal.view"));
+}

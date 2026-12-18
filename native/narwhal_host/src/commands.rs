@@ -1,0 +1,697 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Runs commands through `narwhal_command_core`: the catalog resolves typed names
+//! (exact, alias, prefix, then a single fuzzy match) and `engine::Session` runs the
+//! command's protocol (prompts, options, typed coordinates, Enter/Esc). The host only
+//! performs each effect and acknowledges it, exactly as the current runtime does.
+//!
+//! Implemented in this host: [`NATIVE_HOST_COMMANDS`]. Every other catalog command answers "<Name>: not implemented in the
+//! native host yet".
+
+use narwhal_command_core::catalog::{Catalog, Executor, HostFacts};
+use narwhal_command_core::engine::{
+    CommandId, Error, Input, Outcome, Payload, Reply, Session, Transition,
+};
+use narwhal_command_core::protocol::{CPlane, Context, StepKind};
+
+fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
+    Effect::Boolean {
+        op,
+        targets: names.len(),
+        delete: if delete_input {
+            names.clone()
+        } else {
+            Vec::new()
+        },
+        names,
+    }
+}
+
+pub const NATIVE_HOST_COMMANDS: [CommandId; 35] = [
+    CommandId::Point,
+    CommandId::Hide,
+    CommandId::Lock,
+    CommandId::Show,
+    CommandId::Unlock,
+    CommandId::Rotate,
+    CommandId::Scale,
+    CommandId::Mirror,
+    CommandId::Ellipse,
+    CommandId::Polygon,
+    CommandId::Plane,
+    CommandId::Array,
+    CommandId::ArrayPolar,
+    CommandId::ArrayLinear,
+    CommandId::Cylinder,
+    CommandId::Divide,
+    CommandId::Extend,
+    CommandId::Line,
+    CommandId::Polyline,
+    CommandId::Circle,
+    CommandId::Arc,
+    CommandId::Rectangle,
+    CommandId::Box,
+    CommandId::Delete,
+    CommandId::Move,
+    CommandId::Copy,
+    CommandId::BooleanUnion,
+    CommandId::BooleanDifference,
+    CommandId::BooleanIntersection,
+    CommandId::ExtrudeCrv,
+    CommandId::Revolve,
+    CommandId::Pipe,
+    CommandId::Loft,
+    CommandId::FilletEdge,
+    CommandId::ChamferEdge,
+];
+
+/// A regular polygon's closed vertex loop. MEASURED (bridge.make_polygon and the
+/// solid_commands note on rhino3dm's polygons): inscribed has a CORNER on the frame's
+/// +x at `radius`; circumscribed has a SIDE MIDPOINT on +x at `radius`, so its corners
+/// sit at `radius / cos(pi / n)`, turned by `pi / n`.
+pub fn polygon_vertices(
+    c: [f64; 3],
+    x: [f64; 3],
+    y: [f64; 3],
+    radius: f64,
+    sides: u32,
+    inscribed: bool,
+) -> Vec<[f64; 3]> {
+    let n = sides.max(3) as usize;
+    let half = std::f64::consts::PI / n as f64;
+    let (r, turn) = if inscribed {
+        (radius, 0.0)
+    } else {
+        (radius / half.cos(), half)
+    };
+    let mut out: Vec<[f64; 3]> = (0..n)
+        .map(|k| {
+            let t = turn + std::f64::consts::TAU * k as f64 / n as f64;
+            let (cs, sn) = (r * t.cos(), r * t.sin());
+            [
+                c[0] + x[0] * cs + y[0] * sn,
+                c[1] + x[1] * cs + y[1] * sn,
+                c[2] + x[2] * cs + y[2] * sn,
+            ]
+        })
+        .collect();
+    out.push(out[0]);
+    out
+}
+
+/// OURS: Rhino's default absolute tolerance (model units) until the document has one.
+pub const DOCUMENT_TOLERANCE: f64 = 0.001;
+
+/// A document change the host must make, then acknowledge with [`Runner::applied`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    Point([f64; 3]),
+    Line([f64; 3], [f64; 3]),
+    /// Ordered vertices; closed when the last repeats the first.
+    Polyline(Vec<[f64; 3]>),
+    /// Centre, radius, frame x and y.
+    Circle([f64; 3], f64, [[f64; 3]; 2]),
+    /// Start, a point on the arc, end.
+    Arc([f64; 3], [f64; 3], [f64; 3]),
+    /// Four corners and the Rounded radius (if any).
+    Rectangle([[f64; 3]; 4], Option<f64>),
+    /// Base corners, height and the CPlane the height was given in.
+    Box([f64; 3], [f64; 3], f64, CPlane),
+    Delete(Vec<String>),
+    /// Object mode for the named objects (1 hidden, 2 locked).
+    SetMode(Vec<String>, u8),
+    /// Every object in mode `.0` back to normal (Show: 1, Unlock: 2).
+    ClearMode(u8),
+    /// The named objects under the row-major affine `m`, in place or as copies.
+    Transform {
+        names: Vec<String>,
+        m: [f64; 16],
+        copy: bool,
+    },
+    /// Each object translated by the image of its bounding-box centre under `m`
+    /// (Scale's Rigid), in place or as copies.
+    Rigid {
+        names: Vec<String>,
+        m: [f64; 16],
+        copy: bool,
+    },
+    /// One copy of every named object per transform (arrays).
+    CopyEach(Vec<String>, Vec<[f64; 16]>),
+    /// Exact ellipse: centre, the two semi-axis vectors, and focus points to mark.
+    Ellipse([f64; 3], [f64; 3], [f64; 3], Vec<[f64; 3]>),
+    /// One planar surface on four corners.
+    PlanarSurface([[f64; 3]; 4]),
+    /// Centre, radius, height, frame x and y.
+    Cylinder([f64; 3], f64, f64, [[f64; 3]; 2]),
+    Divide(narwhal_command_core::divide::DivideRequest),
+    Extend(narwhal_command_core::extend::ExtendRequest),
+    /// Exact OCCT solids/surfaces from curves (recipes replayed by geometry_core).
+    ExtrudeCrv(narwhal_command_core::extrude::ExtrudeRequest),
+    Revolve(narwhal_command_core::revolve::RevolveRequest),
+    Pipe(narwhal_command_core::pipe::PipeRequest),
+    Loft {
+        names: Vec<String>,
+        style: &'static str,
+        closed: bool,
+        start_point: Option<[f64; 3]>,
+        end_point: Option<[f64; 3]>,
+    },
+    /// FilletEdge (`chamfer` false) / ChamferEdge on an exact solid's edges.
+    Bevel {
+        chamfer: bool,
+        bevel: narwhal_command_core::engine::BevelEffect,
+    },
+    Move(Vec<String>, [f64; 3]),
+    Copy(Vec<String>, Vec<[f64; 3]>),
+    /// `op` (UNION, DIFFERENCE, INTERSECTION), operands (Difference: targets then
+    /// cutters), the target count, and which operands to delete.
+    Boolean {
+        op: &'static str,
+        names: Vec<String>,
+        targets: usize,
+        delete: Vec<String>,
+    },
+}
+
+/// What happened, for the transcript and the caller.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub messages: Vec<String>,
+    pub effect: Option<Effect>,
+}
+
+struct Active {
+    name: String,
+    session: Session,
+    prompt: String,
+    effect: Option<(u64, u64)>,
+}
+
+pub struct Runner {
+    catalog: Catalog,
+    active: Option<Active>,
+    request: u64,
+    pub revision: u64,
+    /// The document selection (object names), offered to commands that preselect.
+    pub selection: Vec<String>,
+    /// The active view's construction plane (typed coordinates are CPlane coordinates).
+    pub cplane: CPlane,
+}
+
+impl Default for Runner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn error_text(e: Error, option: &str) -> String {
+    match e {
+        Error::Unsupported => format!("{option}: not implemented yet"),
+        other => format!("Error: {other:?}"),
+    }
+}
+
+impl Runner {
+    pub fn new() -> Self {
+        Self {
+            catalog: Catalog::build(&HostFacts {
+                document_adapter: true,
+                // This host performs CreatePolyline (`App::perform`).
+                native_polyline: true,
+                ..Default::default()
+            }),
+            active: None,
+            request: 0,
+            revision: 1,
+            selection: Vec::new(),
+            cplane: CPlane::WORLD_TOP,
+        }
+    }
+
+    pub fn catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+
+    pub fn active_name(&self) -> Option<&str> {
+        self.active.as_ref().map(|a| a.name.as_str())
+    }
+
+    /// The running command's prompt, or `None` when idle.
+    pub fn prompt(&self) -> Option<&str> {
+        self.active.as_ref().map(|a| a.prompt.as_str())
+    }
+
+    /// The kind of input the running command is prompting for.
+    pub fn step_kind(&self) -> Option<StepKind> {
+        self.active
+            .as_ref()
+            .and_then(|a| a.session.protocol().current_kind())
+    }
+
+    /// Points the running command has collected (rubber-band preview).
+    pub fn preview_points(&self) -> Vec<[f64; 3]> {
+        self.active
+            .as_ref()
+            .and_then(|a| a.session.preview_points().ok())
+            .unwrap_or_default()
+    }
+
+    /// Command names starting with `prefix` (case-insensitive), sorted: completion rows.
+    pub fn completions(&self, prefix: &str, limit: usize) -> Vec<String> {
+        let p = prefix.trim().to_lowercase();
+        if p.is_empty() {
+            return Vec::new();
+        }
+        let mut names: Vec<String> = self
+            .catalog
+            .entries()
+            .iter()
+            .filter(|e| e.key.starts_with(&p))
+            .map(|e| e.name.clone())
+            .collect();
+        names.sort_by_key(|n| (n.len(), n.to_lowercase()));
+        names.truncate(limit);
+        names
+    }
+
+    /// The command a typed name resolves to (Tab / Enter at an idle prompt).
+    pub fn resolve(&self, typed: &str) -> Option<String> {
+        self.catalog.resolve(typed).map(|e| e.name.clone())
+    }
+
+    /// Start a command by (typed) name. `None` when the name is not a command.
+    pub fn start(&mut self, typed: &str) -> Option<Step> {
+        let entry = self.catalog.resolve(typed)?.clone();
+        let mut step = Step {
+            messages: Vec::new(),
+            effect: None,
+        };
+        let id = match &entry.executor {
+            Executor::Native(id) if NATIVE_HOST_COMMANDS.contains(id) => *id,
+            Executor::Unavailable(reason) => {
+                step.messages.push(format!("{}: {reason}", entry.name));
+                return Some(step);
+            }
+            _ => {
+                step.messages.push(format!(
+                    "{}: not implemented in the native host yet",
+                    entry.name
+                ));
+                return Some(step);
+            }
+        };
+        let selection = self.selection.clone();
+        let ctx = Context {
+            selection: &selection,
+            cplane: self.cplane,
+            ..Default::default()
+        };
+        let (mut session, reply) = Session::new(id, self.revision, &ctx);
+        if id == CommandId::Extend {
+            // OURS until the document reports one: Rhino's default absolute tolerance.
+            if let Ok(s) = session.set_document_tolerance(DOCUMENT_TOLERANCE) {
+                session = s;
+            }
+        }
+        self.active = Some(Active {
+            name: entry.name.clone(),
+            session,
+            prompt: String::new(),
+            effect: None,
+        });
+        self.apply(reply, &mut step);
+        Some(step)
+    }
+
+    fn apply(&mut self, reply: Reply, step: &mut Step) {
+        if !reply.message.is_empty() {
+            step.messages.push(reply.message.clone());
+        }
+        let Some(a) = self.active.as_mut() else {
+            return;
+        };
+        match reply.transition {
+            Transition::Prompt => a.prompt = reply.prompt,
+            Transition::Effect => {
+                let e = reply
+                    .effect
+                    .expect("an effect transition carries its effect");
+                a.effect = Some((e.request, e.id));
+                step.effect = match e.payload {
+                    Payload::CreatePoint(p) => Some(Effect::Point(p)),
+                    Payload::CreateLine(a, b) => Some(Effect::Line(a, b)),
+                    Payload::CreatePolyline(p) => Some(Effect::Polyline(p)),
+                    Payload::CreateCircle(c, r, xy, _) => Some(Effect::Circle(c, r, xy)),
+                    Payload::CreateArc(s, m, e) => Some(Effect::Arc(s, m, e)),
+                    Payload::CreateRectangle(c, r) => Some(Effect::Rectangle(c, r)),
+                    Payload::CreateBox(a, b, h, p) => Some(Effect::Box(a, b, h, p)),
+                    Payload::DeleteObjects(n) => Some(Effect::Delete(n)),
+                    Payload::HideObjects(n) => Some(Effect::SetMode(n, 1)),
+                    Payload::LockObjects(n) => Some(Effect::SetMode(n, 2)),
+                    Payload::ShowHidden => Some(Effect::ClearMode(1)),
+                    Payload::UnlockLocked => Some(Effect::ClearMode(2)),
+                    Payload::TransformObjects(names, c, _) => Some(Effect::Transform {
+                        names,
+                        m: crate::geom::from_columns(c),
+                        copy: false,
+                    }),
+                    Payload::CopyTransformed(names, c, _) => Some(Effect::Transform {
+                        names,
+                        m: crate::geom::from_columns(c),
+                        copy: true,
+                    }),
+                    Payload::RigidTransformObjects(names, c) => Some(Effect::Rigid {
+                        names,
+                        m: crate::geom::from_columns(c),
+                        copy: false,
+                    }),
+                    Payload::CopyRigidTransformed(names, c) => Some(Effect::Rigid {
+                        names,
+                        m: crate::geom::from_columns(c),
+                        copy: true,
+                    }),
+                    Payload::CreateArray(r) => Some(Effect::CopyEach(
+                        r.names,
+                        r.offsets
+                            .iter()
+                            .map(|v| crate::geom::translation(*v))
+                            .collect(),
+                    )),
+                    Payload::CreateArrayLinear(r) => Some(Effect::CopyEach(
+                        r.names,
+                        r.offsets
+                            .iter()
+                            .map(|v| crate::geom::translation(*v))
+                            .collect(),
+                    )),
+                    Payload::CreateArrayPolar(r) => Some(Effect::CopyEach(
+                        r.names,
+                        r.transforms
+                            .iter()
+                            .map(|m| crate::geom::from_rows(*m))
+                            .collect(),
+                    )),
+                    Payload::CreateEllipse(g) => Some(Effect::Ellipse(
+                        g.center,
+                        g.axis1,
+                        g.axis2,
+                        g.foci.map(|f| f.to_vec()).unwrap_or_default(),
+                    )),
+                    Payload::CreatePolygon {
+                        center,
+                        x,
+                        y,
+                        radius,
+                        sides,
+                        inscribed,
+                    } => Some(Effect::Polyline(polygon_vertices(
+                        center, x, y, radius, sides, inscribed,
+                    ))),
+                    Payload::CreatePolygonPolyline { mut points, .. } => {
+                        if points.first() != points.last() {
+                            points.push(points[0]);
+                        }
+                        Some(Effect::Polyline(points))
+                    }
+                    Payload::CreatePlanarSurface(c) => Some(Effect::PlanarSurface(c)),
+                    Payload::CreateCylinder(c, r, h, xy) => Some(Effect::Cylinder(c, r, h, xy)),
+                    Payload::CreateDivide(r) => Some(Effect::Divide(r)),
+                    Payload::CreateExtend(r) => Some(Effect::Extend(r)),
+                    Payload::ExtrudeCrv(r) => Some(Effect::ExtrudeCrv(r)),
+                    Payload::CreateRevolve(r) => Some(Effect::Revolve(r)),
+                    Payload::CreatePipe(r) => Some(Effect::Pipe(r)),
+                    Payload::CreateLoft {
+                        names,
+                        style,
+                        closed,
+                        start_point,
+                        end_point,
+                    } => Some(Effect::Loft {
+                        names,
+                        style: style.as_str(),
+                        closed,
+                        start_point,
+                        end_point,
+                    }),
+                    Payload::FilletEdges(bevel) => Some(Effect::Bevel {
+                        chamfer: false,
+                        bevel,
+                    }),
+                    Payload::ChamferEdges(bevel) => Some(Effect::Bevel {
+                        chamfer: true,
+                        bevel,
+                    }),
+                    Payload::TranslateObjects(n, v) => Some(Effect::Move(n, v)),
+                    Payload::CopyObjects(n, v) => Some(Effect::Copy(n, v)),
+                    Payload::BooleanUnion {
+                        operands,
+                        delete_input,
+                    } => Some(boolean("UNION", operands, delete_input)),
+                    Payload::BooleanIntersection {
+                        operands,
+                        delete_input,
+                    } => Some(boolean("INTERSECTION", operands, delete_input)),
+                    Payload::BooleanDifference {
+                        names,
+                        target_count,
+                        delete_input,
+                        delete_cutters,
+                    } => {
+                        let delete = match (delete_input, delete_cutters) {
+                            (false, _) => Vec::new(),
+                            (true, false) => names[..target_count].to_vec(),
+                            (true, true) => names.clone(),
+                        };
+                        Some(Effect::Boolean {
+                            op: "DIFFERENCE",
+                            names,
+                            targets: target_count,
+                            delete,
+                        })
+                    }
+                    _ => None,
+                };
+                if step.effect.is_none() {
+                    // Unreachable for the commands started here; never publish it.
+                    self.ack(
+                        Outcome::Failed {
+                            revision: self.revision,
+                            reason: "not implemented in the native host yet",
+                        },
+                        step,
+                    );
+                }
+            }
+            Transition::Done | Transition::Cancelled | Transition::Failed => self.active = None,
+        }
+    }
+
+    fn ack(&mut self, outcome: Outcome, step: &mut Step) {
+        let Some(a) = self.active.as_ref() else {
+            return;
+        };
+        let Some((request, effect)) = a.effect else {
+            return;
+        };
+        match a.session.resolve(request, effect, outcome) {
+            Ok((session, reply)) => {
+                if let Some(a) = self.active.as_mut() {
+                    a.session = session;
+                    a.effect = None;
+                }
+                self.apply(reply, step);
+            }
+            Err(e) => {
+                step.messages.push(error_text(e, "resolve"));
+                self.active = None;
+            }
+        }
+    }
+
+    /// The host published the pending effect (`changed`: the document revision
+    /// advanced; a Delete that removed nothing does not). `text` is the effect's
+    /// APPLIED text: a label, a count (Delete/Move) or the copies' names (Copy).
+    pub fn applied(&mut self, text: &str, changed: bool) -> Step {
+        let mut step = Step {
+            messages: Vec::new(),
+            effect: None,
+        };
+        if changed {
+            self.revision += 1;
+        }
+        let revision = self.revision;
+        self.ack(Outcome::Applied { revision, text }, &mut step);
+        step
+    }
+
+    /// The host could not publish the pending effect; nothing changed.
+    pub fn failed(&mut self, reason: &str) -> Step {
+        let mut step = Step {
+            messages: Vec::new(),
+            effect: None,
+        };
+        let revision = self.revision;
+        self.ack(Outcome::Failed { revision, reason }, &mut step);
+        step
+    }
+
+    /// The curve the running command needs next as exact data (Divide and Extend ask
+    /// for the selected curves' NURBS forms), if any.
+    pub fn wanted_curve(&self) -> Option<String> {
+        let a = self.active.as_ref()?;
+        if a.effect.is_some() {
+            return None;
+        }
+        let st = a.session.divide_state().ok()?;
+        (st.role == narwhal_command_core::divide::ROLE_CURVES)
+            .then(|| st.names.get(st.curve_count).cloned())
+            .flatten()
+    }
+
+    /// Feeds the exact curve [`Runner::wanted_curve`] asked for.
+    pub fn feed_curve(&mut self, curve: narwhal_command_core::curve_input::CurveData) -> Step {
+        let mut step = Step {
+            messages: Vec::new(),
+            effect: None,
+        };
+        let Some(a) = self.active.as_ref() else {
+            return step;
+        };
+        self.request += 1;
+        match a.session.feed_curve(self.request, self.revision, curve) {
+            Ok((session, reply)) => {
+                if let Some(a) = self.active.as_mut() {
+                    a.session = session;
+                }
+                self.apply(reply, &mut step);
+            }
+            Err(e) => {
+                step.messages.push(error_text(e, "curve"));
+                self.active = None;
+            }
+        }
+        step
+    }
+
+    /// Feed one input to the running command.
+    pub fn feed(&mut self, input: Input) -> Step {
+        let mut step = Step {
+            messages: Vec::new(),
+            effect: None,
+        };
+        let Some(a) = self.active.as_ref() else {
+            return step;
+        };
+        self.request += 1;
+        match a.session.feed(
+            self.request,
+            self.revision,
+            input,
+            &Context {
+                selection: &self.selection,
+                cplane: self.cplane,
+                ..Default::default()
+            },
+        ) {
+            Ok((session, reply)) => {
+                if let Some(a) = self.active.as_mut() {
+                    a.session = session;
+                }
+                self.apply(reply, &mut step);
+            }
+            Err(e) => {
+                let what = match input {
+                    Input::Text(t) => t.trim().to_string(),
+                    _ => "input".into(),
+                };
+                step.messages.push(error_text(e, &what));
+            }
+        }
+        step
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_runs_its_protocol_and_ends_after_one_acknowledged_effect() {
+        let mut r = Runner::new();
+        let s = r.start("li").expect("prefix resolves");
+        assert!(s.messages.is_empty());
+        assert_eq!(r.active_name(), Some("Line"));
+        assert!(r
+            .prompt()
+            .unwrap()
+            .starts_with("Start of line ( BothSides=No  Normal"));
+        r.feed(Input::Point([0.0; 3]));
+        assert!(r.prompt().unwrap().starts_with("End of line"));
+        assert_eq!(r.preview_points(), vec![[0.0; 3]]);
+        let s = r.feed(Input::Text("3,4,0"));
+        assert_eq!(s.effect, Some(Effect::Line([0.0; 3], [3.0, 4.0, 0.0])));
+        let s = r.applied("line", true);
+        assert_eq!(s.messages, vec!["Created line".to_string()]);
+        assert_eq!((r.active_name(), r.revision), (None, 2));
+    }
+
+    #[test]
+    fn options_unimplemented_modes_escape_and_unknown_commands() {
+        let mut r = Runner::new();
+        r.start("Line");
+        let s = r.feed(Input::Text("Normal"));
+        assert_eq!(s.messages, vec!["Normal: not implemented yet".to_string()]);
+        r.feed(Input::Text("BothSides"));
+        assert!(r.prompt().unwrap().contains("BothSides=Yes"));
+        let s = r.feed(Input::Cancel);
+        assert_eq!(
+            (s.messages, r.active_name()),
+            (vec!["Line cancelled".into()], None)
+        );
+        let s = r.start("Lines").unwrap();
+        assert_eq!(
+            s.messages,
+            vec!["Lines: not implemented in the native host yet".to_string()]
+        );
+        assert!(r.start("Qqqqzz").is_none());
+        assert_eq!(r.completions("li", 3)[0], "Line");
+        assert_eq!(r.resolve("poi").as_deref(), Some("Point"));
+    }
+
+    /// Prints which catalog commands the native host runs (run with --nocapture).
+    #[test]
+    fn catalog_census() {
+        let r = Runner::new();
+        let (mut native, mut not, mut unavailable) = (Vec::new(), Vec::new(), Vec::new());
+        for e in r.catalog().entries() {
+            match &e.executor {
+                Executor::Native(id) if NATIVE_HOST_COMMANDS.contains(id) => {
+                    native.push(e.name.clone())
+                }
+                Executor::Unavailable(_) => unavailable.push(e.name.clone()),
+                // Run by the host itself (selection policy, file, history and views).
+                _ if crate::select::command(&e.name).is_some()
+                    || crate::app::HOST_RUN_COMMANDS.contains(&e.name.as_str())
+                    || crate::app::HOST_CHROME_KEYS.contains(&e.name.to_lowercase().as_str()) =>
+                {
+                    native.push(e.name.clone())
+                }
+                _ => not.push(format!(
+                    "{}{}",
+                    e.name,
+                    if matches!(e.executor, Executor::Native(_)) {
+                        "*"
+                    } else {
+                        ""
+                    }
+                )),
+            }
+        }
+        eprintln!(
+            "CENSUS native={} not={} unavailable={}",
+            native.len(),
+            not.len(),
+            unavailable.len()
+        );
+        eprintln!("NOT {}", not.join(" "));
+    }
+}

@@ -42,6 +42,7 @@ pub const NATIVE_KINDS: &[&str] = &[
     "infinite_plane",
     "join_exact",
     "local_move",
+    "loft",
     "native_master",
     "offset",
     "pipe",
@@ -301,6 +302,17 @@ pub(crate) const RECIPE_SCHEMAS: &[(&str, &[KeySpec])] = &[
             req("index", Number),
             req("vector", List),
             req("target", Dict),
+        ],
+    ),
+    (
+        "loft",
+        &[
+            req("curves", List),
+            opt("style", StrOrNull),
+            opt("closed", Flag),
+            opt("cap", Flag),
+            opt("start_point", ListOrNull),
+            opt("end_point", ListOrNull),
         ],
     ),
     (
@@ -1259,9 +1271,9 @@ mod tests {
 
     #[test]
     fn unknown_kind_is_refused_by_name() {
-        let r = refusal(r#"{"kind":"loft"}"#);
+        let r = refusal(r#"{"kind":"network_surface"}"#);
         assert_eq!(r.code, ERROR_RECIPE_REFUSED);
-        assert!(r.detail.contains("\"loft\""), "{}", r.detail);
+        assert!(r.detail.contains("\"network_surface\""), "{}", r.detail);
         assert!(r.detail.contains("truncated_cone"), "{}", r.detail);
     }
 

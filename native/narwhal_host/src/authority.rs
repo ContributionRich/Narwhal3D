@@ -1,0 +1,770 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The document AUTHORITY: `narwhal_host_document` holds the exact objects that Save
+//! writes, and its one Undo history. The host's own decoded [`crate::document::Document`]
+//! is the DISPLAY CACHE, keyed by the same object ids. Every edit record is applied to
+//! both, so Undo and Redo step both together.
+//!
+//! What host_document cannot build yet is refused by name, and the edit does not happen
+//! (rule 4: never approximate).
+//! * New curves and points are stored exactly through its builders.
+//! * Boxes are stored as exact `brep_box` breps: the command sets
+//!   [`Authority::pending_archive`].
+//! * Move of any object, including breps and meshes read from a file, uses
+//!   `transformed_object` on the authority's own archive.
+//! * New meshes and OCCT solids are refused while a document is authoritative.
+//! * The opened file is displayed from host_document's own decoder
+//!   ([`hd::Document::display`]), not from a second reader.
+
+use crate::document::{Face, Geometry, NurbsCurve, NurbsSurface, Object};
+use narwhal_host_document as hd;
+use std::path::Path;
+
+pub struct Authority {
+    pub doc: hd::Document,
+    /// A row-major affine transform applied by the next record to the objects it
+    /// MODIFIES (Move, Rotate, Scale, Mirror): breps and meshes from a file are
+    /// transformed exactly in the authority, not re-encoded.
+    pub pending_xform: Option<[f64; 16]>,
+    /// For the next edit's ADDED objects, in order: the authority object each one copies
+    /// and the row-major affine transform applied to it (Copy, arrays, copied
+    /// transforms), so a copy keeps the source's exact archive, trims included.
+    pub pending_copies: Vec<(hd::Id, [f64; 16])>,
+    /// The exact archive for the next NEW object (a Box's `brep_box`).
+    pub pending_archive: Option<std::sync::Arc<[u8]>>,
+    /// Where new objects go (Rhino's current layer; not an Undo step). `None` or a
+    /// deleted layer means the first layer.
+    pub current_layer: Option<hd::Id>,
+}
+
+fn err(e: hd::Error) -> String {
+    e.message().to_string()
+}
+
+/// A host curve as an exact openNURBS archive; anything else is refused by name.
+pub fn encode(g: &Geometry) -> Result<std::sync::Arc<[u8]>, String> {
+    match g {
+        Geometry::Curve(c) => {
+            let count = c.cvs.len() / 4;
+            let cv: Vec<f64> = if c.rational {
+                c.cvs.clone()
+            } else {
+                c.cvs.chunks(4).flat_map(|p| p[..3].to_vec()).collect()
+            };
+            hd::build::nurbs_curve(3, c.rational, c.order as i32, count as i32, &cv, &c.knots)
+                .map_err(err)
+        }
+        Geometry::Point(p) => hd::build::point(*p).map_err(err),
+        other => Err(format!(
+            "{}: the native document cannot store it yet (host_document builds curves, \
+             points and boxes only)",
+            match other {
+                Geometry::Point(_) => unreachable!(),
+                Geometry::Brep { .. } => "a brep",
+                Geometry::Mesh { .. } => "a mesh",
+                Geometry::Solid(_) => "an exact OCCT solid",
+                Geometry::Instance(_) => "a block instance (Insert is not wired yet)",
+                Geometry::Annotation { .. } => "an annotation (not created by the host yet)",
+                Geometry::Curve(_) => unreachable!(),
+            }
+        )),
+    }
+}
+
+impl Authority {
+    /// A new empty authoritative document (default layer).
+    pub fn new() -> Result<Self, String> {
+        Ok(Self {
+            doc: hd::Document::new().map_err(err)?,
+            pending_xform: None,
+            pending_copies: Vec::new(),
+            pending_archive: None,
+            current_layer: None,
+        })
+    }
+
+    /// Opens `path` as the authority, plus its display cache. Every displayed object
+    /// must be an authority object (same ids).
+    pub fn open(path: &Path) -> Result<(Self, crate::document::Document), String> {
+        let doc = if is_narwhal(path) {
+            hd::Document::open_narwhal(path)
+        } else {
+            hd::Document::open_3dm(path)
+        }
+        .map_err(err)?;
+        let shown = display_cache(&doc)?;
+        Ok((
+            Self {
+                doc,
+                pending_xform: None,
+                pending_copies: Vec::new(),
+                pending_archive: None,
+                current_layer: None,
+            },
+            shown,
+        ))
+    }
+
+    /// The current layer (where new objects go).
+    pub fn layer(&self) -> Result<hd::Id, String> {
+        self.current_layer
+            .filter(|id| self.doc.layer(*id).is_some())
+            .or_else(|| self.doc.layers().first().map(|l| l.id))
+            .ok_or_else(|| "the document has no layer".to_string())
+    }
+
+    /// Sets a layer's visible/locked flags as ONE Undo step (Rhino: layer changes undo).
+    pub fn set_layer_flags(
+        &mut self,
+        id: hd::Id,
+        visible: Option<bool>,
+        locked: Option<bool>,
+    ) -> Result<(), String> {
+        let mut layer = self.doc.layer(id).ok_or("no such layer")?.clone();
+        layer.visible = visible.unwrap_or(layer.visible);
+        layer.locked = locked.unwrap_or(layer.locked);
+        let mut t = self.doc.begin("Layer");
+        t.set_layer(layer).map_err(err)?;
+        t.commit();
+        Ok(())
+    }
+
+    /// Replaces a layer's record (colour, name) as ONE Undo step.
+    pub fn edit_layer(&mut self, layer: hd::Layer) -> Result<(), String> {
+        let mut t = self.doc.begin("Layer");
+        t.set_layer(layer).map_err(err)?;
+        t.commit();
+        Ok(())
+    }
+
+    /// Adds a layer named `Layer NN` (the first unused number, case-insensitive;
+    /// MEASURED from the Python app's `new_layer`) under `parent` (NIL = top level),
+    /// black, on and unlocked, as ONE Undo step.
+    pub fn new_layer(&mut self, parent: hd::Id) -> Result<hd::Id, String> {
+        let names: std::collections::BTreeSet<String> = self
+            .doc
+            .layers()
+            .iter()
+            .map(|l| l.name.to_lowercase())
+            .collect();
+        let k = (1..)
+            .find(|k| !names.contains(&format!("layer {k:02}")))
+            .unwrap();
+        let layer = hd::Layer {
+            id: hd::Id::new_random(),
+            name: format!("Layer {k:02}"),
+            parent,
+            color: [0, 0, 0, 255],
+            visible: true,
+            locked: false,
+        };
+        let mut t = self.doc.begin("Layer");
+        let id = t.add_layer(layer).map_err(err)?;
+        t.commit();
+        Ok(id)
+    }
+
+    /// Deletes an empty layer as ONE Undo step. host_document refuses a layer that holds
+    /// objects or sublayers, or the last layer; the host's current layer is refused too
+    /// (Rhino cannot delete the current layer).
+    pub fn delete_layer(&mut self, id: hd::Id) -> Result<String, String> {
+        let name = self.doc.layer(id).ok_or("no such layer")?.name.clone();
+        if self.layer().ok() == Some(id) {
+            return Err(format!("refused: layer \"{name}\" is the current layer"));
+        }
+        let mut t = self.doc.begin("Layer");
+        if let Err(e) = t.delete_layer(id) {
+            t.cancel();
+            return Err(e.message().to_string());
+        }
+        t.commit();
+        Ok(format!("Deleted layer {name:?}"))
+    }
+
+    /// Group: the objects `ids` join one new group ("GroupNN", OURS naming), as ONE
+    /// Undo step. Returns the group's name.
+    pub fn group(&mut self, ids: &[hd::Id]) -> Result<String, String> {
+        if ids.is_empty() {
+            return Err("nothing to group".into());
+        }
+        let taken: Vec<String> = self
+            .doc
+            .groups()
+            .iter()
+            .map(|g| g.name.to_lowercase())
+            .collect();
+        let name = (1..)
+            .map(|n| format!("Group{n:02}"))
+            .find(|n| !taken.contains(&n.to_lowercase()))
+            .expect("unbounded");
+        let objects: Vec<hd::Object> = ids
+            .iter()
+            .filter_map(|id| self.doc.object(*id).cloned())
+            .collect();
+        let mut t = self.doc.begin("Group");
+        let done = (|| {
+            let g = t.add_group(&name)?;
+            for mut o in objects {
+                o.attributes.groups.push(g);
+                t.replace_object(o)?;
+            }
+            Ok::<_, hd::Error>(())
+        })();
+        if let Err(e) = done {
+            t.cancel();
+            return Err(e.message().to_string());
+        }
+        t.commit();
+        Ok(name)
+    }
+
+    /// Ungroup: every group holding one of `ids` is dissolved (its members leave it and
+    /// the group is deleted), as ONE Undo step. Returns how many groups went.
+    pub fn ungroup(&mut self, ids: &[hd::Id]) -> Result<usize, String> {
+        let mut groups: Vec<hd::Id> = Vec::new();
+        for id in ids {
+            for g in self
+                .doc
+                .object(*id)
+                .map(|o| o.attributes.groups.clone())
+                .unwrap_or_default()
+            {
+                if !groups.contains(&g) {
+                    groups.push(g);
+                }
+            }
+        }
+        if groups.is_empty() {
+            return Ok(0);
+        }
+        let mut members: Vec<hd::Object> = Vec::new();
+        for g in &groups {
+            for m in self.doc.group_members(*g) {
+                if members.iter().all(|o| o.id != m) {
+                    members.extend(self.doc.object(m).cloned());
+                }
+            }
+        }
+        let mut t = self.doc.begin("Ungroup");
+        let done = (|| {
+            for mut o in members {
+                o.attributes.groups.retain(|g| !groups.contains(g));
+                t.replace_object(o)?;
+            }
+            for g in &groups {
+                t.delete_group(*g)?;
+            }
+            Ok::<_, hd::Error>(())
+        })();
+        if let Err(e) = done {
+            t.cancel();
+            return Err(e.message().to_string());
+        }
+        t.commit();
+        Ok(groups.len())
+    }
+
+    /// Explode (block instances, one level) as ONE Undo step: returns how many instances
+    /// were exploded and how many objects they became. Other objects are left alone.
+    pub fn explode(&mut self, ids: &[hd::Id]) -> Result<(usize, usize), String> {
+        let instances: Vec<hd::Id> = ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.doc
+                    .object(*id)
+                    .is_some_and(|o| o.geometry.instance.is_some())
+            })
+            .collect();
+        if instances.is_empty() {
+            return Ok((0, 0));
+        }
+        let mut t = self.doc.begin("Explode");
+        let mut made = 0;
+        for id in &instances {
+            match t.explode(*id) {
+                Ok(v) => made += v.len(),
+                Err(e) => {
+                    t.cancel();
+                    return Err(e.message().to_string());
+                }
+            }
+        }
+        t.commit();
+        Ok((instances.len(), made))
+    }
+
+    /// The object's most recently joined group (the outermost; selection acts on it).
+    pub fn last_group(&self, id: hd::Id) -> Option<hd::Id> {
+        self.doc.object(id)?.attributes.groups.last().copied()
+    }
+
+    /// Renames a layer as ONE Undo step; names are unique, case-insensitive.
+    pub fn rename_layer(&mut self, id: hd::Id, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("a layer name cannot be empty".into());
+        }
+        if self
+            .doc
+            .layers()
+            .iter()
+            .any(|l| l.id != id && l.name.to_lowercase() == name.to_lowercase())
+        {
+            return Err(format!(
+                "a layer named {name:?} already exists (names must be unique)"
+            ));
+        }
+        let mut layer = self.doc.layer(id).ok_or("no such layer")?.clone();
+        layer.name = name.to_string();
+        self.edit_layer(layer)
+    }
+
+    /// Sets the object mode (ON::object_mode: 0 normal, 1 hidden, 2 locked) of the
+    /// objects `ids` whose mode differs, as ONE Undo step; returns how many changed.
+    /// `only_from`: change only objects currently in that mode (Show, Unlock).
+    pub fn set_modes(
+        &mut self,
+        ids: &[hd::Id],
+        mode: u8,
+        only_from: Option<u8>,
+        name: &str,
+    ) -> Result<usize, String> {
+        let mut changed = Vec::new();
+        for id in ids {
+            let Some(o) = self.doc.object(*id) else {
+                continue;
+            };
+            if o.attributes.mode == mode || only_from.is_some_and(|m| o.attributes.mode != m) {
+                continue;
+            }
+            let mut o = o.clone();
+            o.attributes.mode = mode;
+            changed.push(o);
+        }
+        if changed.is_empty() {
+            return Ok(0);
+        }
+        let n = changed.len();
+        let mut t = self.doc.begin(name);
+        for o in changed {
+            t.replace_object(o).map_err(err)?;
+        }
+        t.commit();
+        Ok(n)
+    }
+
+    /// Sets each `(object, mode)` whose mode differs, as ONE Undo step named `name`;
+    /// returns how many changed.
+    pub fn set_mode_map(&mut self, modes: &[(hd::Id, u8)], name: &str) -> Result<usize, String> {
+        let changed: Vec<hd::Object> = modes
+            .iter()
+            .filter_map(|(id, m)| {
+                let o = self.doc.object(*id)?;
+                (o.attributes.mode != *m).then(|| {
+                    let mut o = o.clone();
+                    o.attributes.mode = *m;
+                    o
+                })
+            })
+            .collect();
+        if changed.is_empty() {
+            return Ok(0);
+        }
+        let n = changed.len();
+        let mut t = self.doc.begin(name);
+        for o in changed {
+            if let Err(e) = t.replace_object(o) {
+                t.cancel();
+                return Err(e.message().to_string());
+            }
+        }
+        t.commit();
+        Ok(n)
+    }
+
+    /// A new document object for an exact OCCT solid: the master is the replayed recipe
+    /// (or the given BinTools bytes), measured by OCCT; host_document builds the app's
+    /// triangulated proxy and tags it, and keeps the recipe so it replays and composes.
+    pub fn master_object(
+        &self,
+        source: &crate::exact::Source,
+        layer: hd::Id,
+    ) -> Result<hd::Object, String> {
+        let (bytes, recipe) = match source {
+            crate::exact::Source::Recipe(json) => {
+                (crate::exact::replay(json)?, Some(json.as_str()))
+            }
+            crate::exact::Source::Master(b) => (b.clone(), None),
+        };
+        let master = hd::Master::measure(bytes.into()).map_err(err)?;
+        self.doc
+            .object_from_master(master, layer, recipe)
+            .map_err(err)
+    }
+
+    /// Applies one edit record (objects out, objects in) as ONE authority transaction.
+    /// An object that is both removed and added (same id) is a modification. Nothing
+    /// changes on failure.
+    pub fn apply(&mut self, removed: &[Object], added: &[Object]) -> Result<(), String> {
+        let shift = self.pending_xform.take();
+        let mut copies = std::mem::take(&mut self.pending_copies).into_iter();
+        let mut archive = self.pending_archive.take();
+        let layer = self.layer()?;
+        let mut objects = Vec::new();
+        for o in added {
+            let id = hd::Id(o.id);
+            let mut object = match (self.doc.object(id), shift) {
+                // A recipe solid moves by its recipe: replayed under the composed
+                // transform into a fresh master and proxy (the old proxy is not
+                // transformed: host_document refuses the app's mesh proxy as invalid).
+                (Some(old), Some(_))
+                    if matches!(o.geometry, Geometry::Solid(crate::exact::Source::Recipe(_))) =>
+                {
+                    let Geometry::Solid(source) = &o.geometry else {
+                        unreachable!()
+                    };
+                    let attributes = old.attributes.clone();
+                    let mut new = self.master_object(source, attributes.layer)?;
+                    new.attributes = attributes;
+                    new
+                }
+                (Some(_), Some(m)) => self.doc.transformed_object(id, &m).map_err(err)?,
+                (None, _) if copies.len() > 0 => {
+                    let (from, m) = copies.next().expect("non-empty");
+                    // A copy keeps its source's attributes (layer included), as Rhino's.
+                    self.doc.transformed_object(from, &m).map_err(err)?
+                }
+                (None, _) if matches!(o.geometry, Geometry::Solid(_)) => {
+                    let Geometry::Solid(source) = &o.geometry else {
+                        unreachable!()
+                    };
+                    self.master_object(source, layer)?
+                }
+                _ => {
+                    let bytes = match archive.take() {
+                        Some(a) => a,
+                        None => encode(&o.geometry)?,
+                    };
+                    self.doc.new_object(bytes, layer).map_err(err)?
+                }
+            };
+            object.id = id;
+            objects.push(object);
+        }
+        let mut t = self.doc.begin("Edit");
+        for o in removed {
+            if !added.iter().any(|a| a.id == o.id) {
+                t.delete_object(hd::Id(o.id)).map_err(err)?;
+            }
+        }
+        for object in objects {
+            if t.document().object(object.id).is_some() {
+                t.replace_object(object).map_err(err)?;
+            } else {
+                t.add_object(object).map_err(err)?;
+            }
+        }
+        t.commit();
+        Ok(())
+    }
+
+    pub fn save(&mut self, path: &Path) -> Result<(), String> {
+        if is_narwhal(path) {
+            self.doc.save_narwhal(path)
+        } else {
+            self.doc.save_3dm(path)
+        }
+        .map_err(err)
+    }
+}
+
+/// `.narwhal` (the app's package: OCCT masters byte for byte) or else `.3dm` (masters
+/// travel as their recipe and the triangulated proxy, as the app writes them).
+fn is_narwhal(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("narwhal"))
+}
+
+fn curve(c: &hd::display::NurbsCurve) -> NurbsCurve {
+    NurbsCurve {
+        order: c.order,
+        knots: c.knots.clone(),
+        cvs: c.cvs.clone(),
+        rational: c.rational,
+    }
+}
+
+/// The same curve run backwards (exact: reversed CVs, mirrored knots).
+pub fn reversed(c: &NurbsCurve) -> NurbsCurve {
+    let (a, b) = (c.knots[0], c.knots[c.knots.len() - 1]);
+    let cvs = c.cvs.chunks(4).rev().flatten().copied().collect();
+    NurbsCurve {
+        order: c.order,
+        knots: c.knots.iter().rev().map(|k| a + b - k).collect(),
+        cvs,
+        rational: c.rational,
+    }
+}
+
+fn surface(s: &hd::display::NurbsSurface) -> NurbsSurface {
+    NurbsSurface {
+        order: s.order,
+        count: s.count,
+        knots: s.knots.clone(),
+        cvs: s.cvs.clone(),
+        rational: s.rational,
+    }
+}
+
+/// The display geometry of one authority object, from host_document's decoder. `None`
+/// for what the host does not draw (point clouds, unsupported classes).
+pub fn display_of(doc: &hd::Document, id: hd::Id) -> Result<Option<Geometry>, String> {
+    // An OCCT master is the geometry: draw it from the exact solid (its recipe when it
+    // has one, else the BinTools bytes), never from the triangulated proxy.
+    if let Some(o) = doc.object(id) {
+        if let Some(recipe) = o.geometry.recipe() {
+            return Ok(Some(Geometry::Solid(crate::exact::Source::Recipe(
+                recipe.to_string(),
+            ))));
+        }
+        if let Some(m) = &o.master {
+            return Ok(Some(Geometry::Solid(crate::exact::Source::Master(
+                m.bintools.to_vec(),
+            ))));
+        }
+    }
+    if doc
+        .object(id)
+        .is_some_and(|o| o.geometry.instance.is_some())
+    {
+        let mut parts = Vec::new();
+        for (m, d, color) in doc.instance_display(id).map_err(err)? {
+            if let Some(mut g) = from_display(d) {
+                crate::geom::transform(&mut g, &m)?;
+                parts.push((g, color));
+            }
+        }
+        return Ok(Some(Geometry::Instance(parts)));
+    }
+    Ok(from_display(doc.display(id).map_err(err)?))
+}
+
+/// OURS: dimension text precision (decimal places) until DimStyle precision is read.
+pub const DIMENSION_DECIMALS: usize = 2;
+
+/// An annotation's line work and text (host_document's decoded annotation):
+/// a leader is its polyline with the text at its last point; a linear dimension draws
+/// its two extension lines (definition point to arrow point) and the dimension line,
+/// its "<>" text replaced by the measurement at the text point; text and other
+/// dimensions are text at the plane origin / text point; a text dot at its centre.
+pub fn annotation(a: &hd::display::Annotation) -> Geometry {
+    use hd::display::AnnotationKind as K;
+    let p = &a.points;
+    let text = match a.measurement {
+        Some(m) if a.text.contains("<>") || a.text.is_empty() => {
+            let v = format!("{m:.DIMENSION_DECIMALS$}");
+            if a.text.is_empty() {
+                v
+            } else {
+                a.text.replace("<>", &v)
+            }
+        }
+        _ => a.text.clone(),
+    };
+    let (lines, at) = match a.kind {
+        K::Leader => (vec![p.clone()], p.last().copied()),
+        K::LinearDimension if p.len() >= 6 => (
+            vec![vec![p[0], p[2]], vec![p[1], p[3]], vec![p[2], p[3]]],
+            Some(p[5]),
+        ),
+        K::Text => (Vec::new(), Some(a.plane[0])),
+        K::LinearDimension | K::OtherDimension | K::TextDot => (Vec::new(), p.last().copied()),
+    };
+    Geometry::Annotation {
+        lines,
+        text: at.filter(|_| !text.is_empty()).map(|q| (q, text)),
+    }
+}
+
+/// host_document's display geometry as the host draws it (None: not drawn yet).
+fn from_display(d: hd::display::DisplayGeometry) -> Option<Geometry> {
+    use hd::display::{DisplayGeometry as D, LoopKind};
+    match d {
+        D::Curve(c) => Some(Geometry::Curve(curve(&c))),
+        D::Point(p) => Some(Geometry::Point(p)),
+        D::Mesh {
+            vertices,
+            triangles,
+        } => Some(Geometry::Mesh {
+            vertices,
+            triangles,
+        }),
+        D::Surface(s) => Some(Geometry::Brep {
+            faces: vec![Face {
+                surface: surface(&s),
+                planar: false,
+                outer_loop: Vec::new(),
+                inner_loops: Vec::new(),
+                uv_loops: Vec::new(),
+            }],
+            edges: Vec::new(),
+        }),
+        D::Brep { faces, edges } => {
+            let edges: Vec<NurbsCurve> = edges.iter().map(curve).collect();
+            // A face's loops of one kind, each as its 3-D edges in trim order.
+            let lp = |f: &hd::display::Face, kind: LoopKind| -> Vec<Vec<NurbsCurve>> {
+                f.loops
+                    .iter()
+                    .filter(|l| l.kind == kind)
+                    .map(|l| {
+                        l.trims
+                            .iter()
+                            .filter_map(|t| {
+                                let e = edges.get(t.edge?)?;
+                                Some(if t.edge_reversed {
+                                    reversed(e)
+                                } else {
+                                    e.clone()
+                                })
+                            })
+                            .collect()
+                    })
+                    .collect()
+            };
+            let faces = faces
+                .iter()
+                .map(|f| Face {
+                    surface: surface(&f.surface),
+                    planar: f.planar,
+                    outer_loop: lp(f, LoopKind::Outer).into_iter().flatten().collect(),
+                    inner_loops: lp(f, LoopKind::Inner),
+                    uv_loops: f
+                        .loops
+                        .iter()
+                        .filter(|l| l.kind == LoopKind::Outer)
+                        .chain(f.loops.iter().filter(|l| l.kind == LoopKind::Inner))
+                        .map(|l| l.trims.iter().map(|t| curve(&t.curve)).collect())
+                        .collect(),
+                })
+                .collect();
+            Some(Geometry::Brep { faces, edges })
+        }
+        // Annotations (text, dimensions, leaders) are not drawn by the host yet.
+        D::Annotation(a) => Some(annotation(&a)),
+        D::Points(_) | D::Unsupported(_) => None,
+    }
+}
+
+/// MEASURED (Rhino Layers help: turning a parent layer off turns off its sublayers):
+/// a layer shows only when it and every parent layer are on.
+pub fn layer_shown(doc: &hd::Document, mut id: hd::Id) -> bool {
+    for _ in 0..64 {
+        match doc.layer(id) {
+            None => return true,
+            Some(l) if !l.visible => return false,
+            Some(l) if l.parent == hd::Id::NIL => return true,
+            Some(l) => id = l.parent,
+        }
+    }
+    true
+}
+
+/// The display cache for a whole authority document, in document order.
+pub fn display_cache(doc: &hd::Document) -> Result<crate::document::Document, String> {
+    let mut out = crate::document::Document::default();
+    for &id in doc.object_ids() {
+        out.objects.extend(display_object(doc, id)?);
+    }
+    out.locked = locked_ids(doc, &out);
+    Ok(out)
+}
+
+/// MEASURED (Rhino Layers help: locking a parent layer locks its sublayers): a layer is
+/// locked when it or any parent layer is.
+pub fn layer_locked(doc: &hd::Document, mut id: hd::Id) -> bool {
+    for _ in 0..64 {
+        match doc.layer(id) {
+            None => return false,
+            Some(l) if l.locked => return true,
+            Some(l) if l.parent == hd::Id::NIL => return false,
+            Some(l) => id = l.parent,
+        }
+    }
+    false
+}
+
+/// The displayed objects that are locked: object mode locked (openNURBS
+/// `ON::locked_object` = 2) or on a locked layer.
+pub fn locked_ids(
+    doc: &hd::Document,
+    shown: &crate::document::Document,
+) -> std::collections::BTreeSet<[u8; 16]> {
+    shown
+        .objects
+        .iter()
+        .filter(|o| {
+            doc.object(hd::Id(o.id))
+                .is_some_and(|x| x.attributes.mode == 2 || layer_locked(doc, x.attributes.layer))
+        })
+        .map(|o| o.id)
+        .collect()
+}
+
+thread_local! {
+    /// Objects decoded for display on this thread (tests measure incremental refresh).
+    pub static DECODED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// One object as displayed: `None` when hidden (itself or its layers) or not drawable.
+pub fn display_object(doc: &hd::Document, id: hd::Id) -> Result<Option<Object>, String> {
+    let Some(o) = doc.object(id) else {
+        return Ok(None);
+    };
+    let a = &o.attributes;
+    // Hidden objects (ON::hidden_object mode or not visible) and objects on hidden
+    // layers are not displayed.
+    // Block definition members (ON::idef_object) draw only through their instances.
+    if !a.visible
+        || a.mode == hd::MODE_HIDDEN
+        || a.mode == hd::MODE_BLOCK_MEMBER
+        || !layer_shown(doc, a.layer)
+    {
+        return Ok(None);
+    }
+    DECODED.with(|n| n.set(n.get() + 1));
+    let Some(geometry) = display_of(doc, id)? else {
+        return Ok(None);
+    };
+    // By layer / object / material / parent (host_document `object_color`; "by
+    // parent" outside a block draws by layer).
+    let color = doc.object_color(id, None).map_err(err)?;
+    Ok(Some(Object {
+        id: id.0,
+        color,
+        geometry,
+    }))
+}
+
+/// Brings `shown` up to date by re-decoding only the objects the document reports
+/// changed (`take_changed`); everything else is reused, in document order. Solids the
+/// document does not hold (the history's overlay) are kept.
+pub fn refresh_changed(
+    doc: &mut hd::Document,
+    shown: &mut crate::document::Document,
+) -> Result<(), String> {
+    let changed: std::collections::HashSet<[u8; 16]> =
+        doc.take_changed().into_iter().map(|id| id.0).collect();
+    let mut by: std::collections::HashMap<[u8; 16], Object> =
+        shown.objects.drain(..).map(|o| (o.id, o)).collect();
+    let mut out = Vec::with_capacity(doc.object_ids().len());
+    for &id in doc.object_ids() {
+        match by.remove(&id.0) {
+            Some(o) if !changed.contains(&id.0) => out.push(o),
+            _ if !changed.contains(&id.0) => {}
+            _ => out.extend(display_object(doc, id)?),
+        }
+    }
+    shown.objects = out;
+    shown.locked = locked_ids(doc, shown);
+    Ok(())
+}

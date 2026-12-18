@@ -1,0 +1,490 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The byte formats crossing to cpp/hostdoc.cpp (little-endian, length-prefixed UTF-8).
+use crate::{Attributes, BlockDefinition, DimStyle, HatchPattern, Linetype, Document, Error, Geometry, Group, Id, Instance, Layer, Material, NamedCPlane, NamedView,
+    Object, Payload, Result};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+struct Reader<'a> {
+    b: &'a [u8],
+    at: usize,
+}
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+        if n > self.b.len() - self.at {
+            return Err(Error::new("truncated native document export"));
+        }
+        let s = &self.b[self.at..self.at + n];
+        self.at += n;
+        Ok(s)
+    }
+    fn u8(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+    fn u32(&mut self) -> Result<u32> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn i32(&mut self) -> Result<i32> {
+        Ok(self.u32()? as i32)
+    }
+    fn f64(&mut self) -> Result<f64> {
+        Ok(f64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+    fn id(&mut self) -> Result<Id> {
+        Ok(Id(self.take(16)?.try_into().unwrap()))
+    }
+    fn p3(&mut self) -> Result<[f64; 3]> {
+        Ok([self.f64()?, self.f64()?, self.f64()?])
+    }
+    fn cplane(&mut self) -> Result<NamedCPlane> {
+        Ok(NamedCPlane {
+            name: self.str()?,
+            origin: self.p3()?,
+            x_axis: self.p3()?,
+            y_axis: self.p3()?,
+            grid_spacing: self.f64()?,
+            snap_spacing: self.f64()?,
+            grid_line_count: self.i32()?,
+            thick_line_frequency: self.i32()?,
+            depth_buffered: self.u8()? != 0,
+        })
+    }
+    fn view(&mut self, source: usize) -> Result<NamedView> {
+        Ok(NamedView {
+            id: self.id()?,
+            name: self.str()?,
+            parallel: self.u8()? != 0,
+            location: self.p3()?,
+            direction: self.p3()?,
+            up: self.p3()?,
+            frustum: [self.f64()?, self.f64()?, self.f64()?, self.f64()?, self.f64()?, self.f64()?],
+            target: self.p3()?,
+            display_mode: self.id()?,
+            source: Some(source),
+        })
+    }
+    fn instance(&mut self) -> Result<Option<Instance>> {
+        if self.u8()? == 0 {
+            return Ok(None);
+        }
+        let definition = self.id()?;
+        let mut xform = [0.0; 16];
+        for v in &mut xform {
+            *v = self.f64()?;
+        }
+        Ok(Some(Instance { definition, xform }))
+    }
+    fn str(&mut self) -> Result<String> {
+        let n = self.u32()? as usize;
+        String::from_utf8(self.take(n)?.to_vec()).map_err(|_| Error::new("native text is not UTF-8"))
+    }
+    fn color(&mut self) -> Result<[u8; 4]> {
+        Ok(self.take(4)?.try_into().unwrap())
+    }
+    fn strings(&mut self) -> Result<Vec<(String, String)>> {
+        let n = self.u32()?;
+        (0..n).map(|_| Ok((self.str()?, self.str()?))).collect()
+    }
+}
+
+#[derive(Default)]
+struct Writer(Vec<u8>);
+impl Writer {
+    fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    fn u32(&mut self, v: u32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn f64(&mut self, v: f64) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn id(&mut self, v: Id) {
+        self.0.extend_from_slice(&v.0);
+    }
+    fn blob(&mut self, v: &[u8]) {
+        self.u32(v.len() as u32);
+        self.0.extend_from_slice(v);
+    }
+    fn i32(&mut self, v: i32) {
+        self.u32(v as u32);
+    }
+    fn p3(&mut self, p: &[f64; 3]) {
+        for v in p {
+            self.f64(*v);
+        }
+    }
+    fn str(&mut self, v: &str) {
+        self.blob(v.as_bytes());
+    }
+}
+
+pub(crate) struct Export {
+    pub units: u32,
+    pub tolerance: f64,
+    pub layers: Vec<Layer>,
+    pub objects: Vec<Object>,
+    pub current_layer: Id,
+    pub groups: Vec<Group>,
+    pub materials: Vec<Material>,
+    pub layer_materials: HashMap<Id, Id>,
+    pub blocks: Vec<BlockDefinition>,
+    pub document_text: Vec<(String, String)>,
+    pub cplanes: Vec<NamedCPlane>,
+    pub views: Vec<NamedView>,
+    pub linetypes: Vec<Linetype>,
+    pub layer_linetypes: HashMap<Id, Id>,
+    pub dim_styles: Vec<DimStyle>,
+    pub current_dim_style: Id,
+    pub hatch_patterns: Vec<HatchPattern>,
+}
+
+pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
+    let mut r = Reader { b: bytes, at: 0 };
+    if r.take(4)? != b"NHD1" {
+        return Err(Error::new("not a host document export"));
+    }
+    let units = r.u32()?;
+    let tolerance = r.f64()?;
+    let mut layers = Vec::new();
+    let mut by_index = HashMap::new();
+    for _ in 0..r.u32()? {
+        let id = r.id()?;
+        let index = r.i32()?;
+        let name = r.str()?;
+        let parent = r.id()?;
+        let color = r.color()?;
+        let visible = r.u8()? != 0;
+        let locked = r.u8()? != 0;
+        by_index.insert(index, id);
+        layers.push(Layer { id, name, parent, color, visible, locked });
+    }
+    let mut objects = Vec::new();
+    for _ in 0..r.u32()? {
+        let id = r.id()?;
+        let class = r.str()?;
+        let layer_index = r.i32()?;
+        let layer = *by_index.get(&layer_index).ok_or_else(|| {
+            Error::new(format!("object {id:?} names layer index {layer_index}, which the file does not hold"))
+        })?;
+        let attributes = Attributes {
+            layer,
+            name: r.str()?,
+            mode: r.u8()?,
+            visible: r.u8()? != 0,
+            color_source: r.u8()?,
+            color: r.color()?,
+            user_strings: r.strings()?,
+            groups: (0..r.u32()?).map(|_| r.id()).collect::<Result<_>>()?,
+            material_source: r.u8()?,
+            material: r.id()?,
+            linetype_source: r.u8()?,
+            linetype: r.id()?,
+            base: Payload::Source,
+        };
+        let user_strings = r.strings()?;
+        let instance = r.instance()?;
+        let geometry = Geometry { class, user_strings, payload: Payload::Source, instance };
+        objects.push(Object { id, attributes, geometry, master: None });
+    }
+    let current_layer = r.id()?;
+    let mut groups = Vec::new();
+    for _ in 0..r.u32()? {
+        groups.push(Group { id: r.id()?, name: r.str()? });
+    }
+    let mut materials = Vec::new();
+    for _ in 0..r.u32()? {
+        materials.push(Material { id: r.id()?, name: r.str()?, diffuse: r.color()? });
+    }
+    let mut layer_materials = HashMap::new();
+    for _ in 0..r.u32()? {
+        let layer = r.id()?;
+        layer_materials.insert(layer, r.id()?);
+    }
+    let mut blocks = Vec::new();
+    for _ in 0..r.u32()? {
+        let id = r.id()?;
+        let name = r.str()?;
+        let members = (0..r.u32()?).map(|_| r.id()).collect::<Result<_>>()?;
+        blocks.push(BlockDefinition { id, name, members });
+    }
+    let document_text = (0..r.u32()?).map(|_| Ok((r.str()?, r.str()?))).collect::<Result<Vec<_>>>()?;
+    let cplanes = (0..r.u32()?).map(|_| r.cplane()).collect::<Result<Vec<_>>>()?;
+    let views = (0..r.u32()? as usize).map(|i| r.view(i)).collect::<Result<Vec<_>>>()?;
+    let mut linetypes = Vec::new();
+    for _ in 0..r.u32()? {
+        let id = r.id()?;
+        let name = r.str()?;
+        let segments = (0..r.u32()?).map(|_| Ok((r.f64()?, r.u8()? == 1))).collect::<Result<Vec<_>>>()?;
+        linetypes.push(Linetype { id, name, segments });
+    }
+    let mut layer_linetypes = HashMap::new();
+    for _ in 0..r.u32()? {
+        let layer = r.id()?;
+        layer_linetypes.insert(layer, r.id()?);
+    }
+    let dim_styles = (0..r.u32()?)
+        .map(|_| Ok(DimStyle { id: r.id()?, name: r.str()?, text_height: r.f64()?, arrow_size: r.f64()? }))
+        .collect::<Result<Vec<_>>>()?;
+    let current_dim_style = r.id()?;
+    let hatch_patterns = (0..r.u32()?)
+        .map(|_| Ok(HatchPattern { id: r.id()?, name: r.str()?, solid: r.u8()? == 0, line_count: r.u32()? }))
+        .collect::<Result<Vec<_>>>()?;
+    if r.at != bytes.len() {
+        return Err(Error::new("native document export has trailing bytes"));
+    }
+    Ok(Export { units, tolerance, layers, objects, current_layer, groups, materials, layer_materials, blocks, document_text,
+        cplanes, views, linetypes, layer_linetypes, dim_styles, current_dim_style, hatch_patterns })
+}
+
+pub(crate) struct GeometryInfo {
+    pub class: String,
+    pub user_strings: Vec<(String, String)>,
+    #[allow(dead_code)]
+    pub bbox: [f64; 6],
+    #[allow(dead_code)]
+    pub brep_faces: u32,
+    #[allow(dead_code)]
+    pub brep_solid: bool,
+    pub instance: Option<Instance>,
+}
+
+pub(crate) fn parse_geometry_info(bytes: &[u8]) -> Result<GeometryInfo> {
+    let mut r = Reader { b: bytes, at: 0 };
+    let class = r.str()?;
+    let user_strings = r.strings()?;
+    let mut bbox = [0.0; 6];
+    for v in &mut bbox {
+        *v = r.f64()?;
+    }
+    let brep_faces = r.u32()?;
+    let brep_solid = r.u8()? != 0;
+    Ok(GeometryInfo { class, user_strings, bbox, brep_faces, brep_solid, instance: r.instance()? })
+}
+
+/// Exact facts about an archive (bounding box, brep face count, closed solid).
+pub fn geometry_facts(bytes: &[u8]) -> Result<([f64; 6], u32, bool)> {
+    let i = parse_geometry_info(&crate::ffi::geometry_info(bytes)?)?;
+    Ok((i.bbox, i.brep_faces, i.brep_solid))
+}
+
+/// The save plan for cpp/hostdoc.cpp `nhd_save`.
+pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.u32(doc.units);
+    w.f64(doc.tolerance);
+    w.u32(doc.layers.len() as u32);
+    for layer in &doc.layers {
+        w.id(layer.id);
+        match doc.base_layers.get(&layer.id) {
+            Some(base) if base == layer => {
+                w.u8(0);
+                continue;
+            }
+            Some(_) => w.u8(1),
+            None => w.u8(2),
+        }
+        w.str(&layer.name);
+        w.id(layer.parent);
+        w.0.extend_from_slice(&layer.color);
+        w.u8(layer.visible as u8);
+        w.u8(layer.locked as u8);
+    }
+    w.u32(doc.groups.len() as u32);
+    for group in &doc.groups {
+        w.id(group.id);
+        match doc.base_groups.get(&group.id) {
+            Some(base) if base == group => {
+                w.u8(0);
+                continue;
+            }
+            Some(_) => w.u8(1),
+            None => w.u8(2),
+        }
+        w.str(&group.name);
+    }
+    w.u32(doc.materials.len() as u32);
+    for m in &doc.materials {
+        w.id(m.id);
+        match doc.base_materials.get(&m.id) {
+            Some(base) if base == m => {
+                w.u8(0);
+                continue;
+            }
+            Some(_) => w.u8(1),
+            None => w.u8(2),
+        }
+        w.str(&m.name);
+        w.0.extend_from_slice(&m.diffuse);
+    }
+    // layer materials: flag 0 keep / 1 [layer id, material id] for every layer
+    if doc.layer_materials == doc.base.layer_materials {
+        w.u8(0);
+    } else {
+        w.u8(1);
+        w.u32(doc.layers.len() as u32);
+        for layer in &doc.layers {
+            w.id(layer.id);
+            w.id(doc.layer_materials.get(&layer.id).copied().unwrap_or(Id::NIL));
+        }
+    }
+    w.u32(doc.linetypes.len() as u32);
+    for lt in &doc.linetypes {
+        w.id(lt.id);
+        match doc.base_linetypes.get(&lt.id) {
+            Some(base) if base == lt => {
+                w.u8(0);
+                continue;
+            }
+            Some(_) => w.u8(1),
+            None => w.u8(2),
+        }
+        w.str(&lt.name);
+        if !doc.base_linetypes.contains_key(&lt.id) {
+            w.u32(lt.segments.len() as u32);
+            for (length, line) in &lt.segments {
+                w.f64(*length);
+                w.u8(if *line { 1 } else { 2 });
+            }
+        }
+    }
+    if doc.layer_linetypes == doc.base.layer_linetypes {
+        w.u8(0);
+    } else {
+        w.u8(1);
+        w.u32(doc.layers.len() as u32);
+        for layer in &doc.layers {
+            w.id(layer.id);
+            w.id(doc.layer_linetypes.get(&layer.id).copied().unwrap_or(Id::NIL));
+        }
+    }
+    w.u32(doc.dim_styles.len() as u32);
+    for ds in &doc.dim_styles {
+        w.id(ds.id);
+        if doc.base.dim_styles.iter().any(|b| b == ds) {
+            w.u8(0);
+        } else {
+            w.u8(1);
+            w.f64(ds.text_height);
+            w.f64(ds.arrow_size);
+        }
+    }
+    if doc.current_dim_style == doc.base.current_dim_style {
+        w.u8(0);
+    } else {
+        w.u8(1);
+        w.id(doc.current_dim_style);
+    }
+    // current layer: 0 keep / 1 set
+    if doc.current_layer == doc.base.current_layer || doc.current_layer == Id::NIL {
+        w.u8(0);
+    } else {
+        w.u8(1);
+        w.id(doc.current_layer);
+    }
+    // block definitions: [id, flag 0 keep / 2 new, name, member ids]
+    w.u32(doc.blocks.len() as u32);
+    for b in &doc.blocks {
+        w.id(b.id);
+        if doc.base_blocks.contains(&b.id) {
+            w.u8(0);
+            continue;
+        }
+        w.u8(2);
+        w.str(&b.name);
+        w.u32(b.members.len() as u32);
+        for m in &b.members {
+            w.id(*m);
+        }
+    }
+    w.u32(doc.order.len() as u32);
+    for id in &doc.order {
+        let o = &doc.objects[id];
+        w.id(*id);
+        let attr_kind = match (&o.attributes.base, doc.base_objects.get(id)) {
+            (Payload::Source, Some(base)) if *base == o.attributes => 0,
+            (Payload::Source, _) => 2,
+            (Payload::Archive(_), _) => 1,
+        };
+        w.u8(attr_kind);
+        if let Payload::Archive(bytes) = &o.attributes.base {
+            w.blob(bytes);
+        }
+        match (overrides.get(id), &o.geometry.payload) {
+            (Some(bytes), _) | (None, Payload::Archive(bytes)) => {
+                w.u8(1);
+                w.blob(bytes);
+            }
+            (None, Payload::Source) => w.u8(0),
+        }
+        if attr_kind != 0 {
+            let a = &o.attributes;
+            w.id(a.layer);
+            w.str(&a.name);
+            w.u8(a.mode);
+            w.u8(a.visible as u8);
+            w.u8(a.color_source);
+            w.0.extend_from_slice(&a.color);
+            w.u32(a.user_strings.len() as u32);
+            for (k, v) in &a.user_strings {
+                w.str(k);
+                w.str(v);
+            }
+            w.u32(a.groups.len() as u32);
+            for g in &a.groups {
+                w.id(*g);
+            }
+            w.u8(a.material_source);
+            w.id(a.material);
+            w.u8(a.linetype_source);
+            w.id(a.linetype);
+        }
+    }
+    if doc.document_text == doc.base.document_text {
+        w.u8(0);
+    } else {
+        w.u8(1);
+        w.u32(doc.document_text.len() as u32);
+        for (k, v) in &doc.document_text {
+            w.str(k);
+            w.str(v);
+        }
+    }
+    if doc.cplanes == doc.base.cplanes {
+        w.u8(0);
+    } else {
+        w.u8(1);
+        w.u32(doc.cplanes.len() as u32);
+        for c in &doc.cplanes {
+            w.str(&c.name);
+            w.p3(&c.origin);
+            w.p3(&c.x_axis);
+            w.p3(&c.y_axis);
+            w.f64(c.grid_spacing);
+            w.f64(c.snap_spacing);
+            w.i32(c.grid_line_count);
+            w.i32(c.thick_line_frequency);
+            w.u8(c.depth_buffered as u8);
+        }
+    }
+    if doc.views == doc.base.views {
+        w.u8(0);
+    } else {
+        w.u8(1);
+        w.u32(doc.views.len() as u32);
+        for v in &doc.views {
+            w.i32(v.source.map_or(-1, |i| i as i32));
+            w.id(v.id);
+            w.str(&v.name);
+            w.u8(v.parallel as u8);
+            w.p3(&v.location);
+            w.p3(&v.direction);
+            w.p3(&v.up);
+            for f in v.frustum {
+                w.f64(f);
+            }
+            w.p3(&v.target);
+        }
+    }
+    w.0
+}

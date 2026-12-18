@@ -584,6 +584,12 @@ impl Protocol {
             .unwrap_or_default()
     }
 
+    /// The kind of the step being prompted for (`None` past the last step). Hosts use
+    /// it to route a viewport click: a point, or an object for a selection step.
+    pub fn current_kind(&self) -> Option<StepKind> {
+        self.kind()
+    }
+
     fn kind(&self) -> Option<StepKind> {
         let steps = self.active_steps();
         let kind = steps.get(self.step_index).map(|s| s.1)?;

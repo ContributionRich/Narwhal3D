@@ -1,0 +1,172 @@
+//! Offscreen pixel tests: the chrome painted by the real wgpu painter, real fonts and
+//! the packaged icons, read back and sampled. No window. Set `NW_CHROME_PNG=<dir>` to
+//! keep the renders.
+
+use narwhal_host_chrome::*;
+use narwhal_ui_core::theme::{token_rgb, ThemeId};
+use narwhal_ui_paint_wgpu::{FontSet, OffscreenGpu, RgbaImage};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+const W: u32 = 1280;
+const H: u32 = 800;
+
+fn icons_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../narwhal3d/icons")
+}
+
+fn tok(name: &str) -> [u8; 3] {
+    token_rgb(ThemeId::Light, name).unwrap()
+}
+
+/// Pixel at a list-coordinate point (y up).
+fn at(img: &RgbaImage, x: f64, y: f64) -> [u8; 3] {
+    let p = img.at(x as u32, H - 1 - y as u32);
+    [p[0], p[1], p[2]]
+}
+
+fn close(a: [u8; 3], b: [u8; 3]) -> bool {
+    (0..3).all(|k| a[k].abs_diff(b[k]) <= 2)
+}
+
+fn save(img: &RgbaImage, name: &str) {
+    if let Some(dir) = std::env::var_os("NW_CHROME_PNG") {
+        img.save_png(&PathBuf::from(dir).join(name)).unwrap();
+    }
+}
+
+#[test]
+fn chrome_pixels() {
+    let gpu = OffscreenGpu::new().expect("offscreen adapter");
+    let mut painter = gpu.painter(FontSet::bundled().unwrap());
+    let registry: BTreeSet<String> = ["new", "open", "save"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let mut chrome = Chrome::new(&registry).unwrap();
+    let loaded = chrome.register_icons(&mut painter, &gpu.device, &gpu.queue, &icons_dir());
+    assert!(loaded > 300, "packaged icons loaded: {loaded}");
+    let state = ChromeState {
+        layers: vec![
+            LayerRow {
+                id: 1,
+                name: "Default".into(),
+                color: [0, 0, 0],
+                visible: true,
+                locked: false,
+            },
+            LayerRow {
+                id: 2,
+                name: "Red".into(),
+                color: [220, 20, 20],
+                visible: true,
+                locked: false,
+            },
+        ],
+        current_layer: Some(1),
+        ..Default::default()
+    };
+    let render = |chrome: &mut Chrome, painter: &mut narwhal_ui_paint_wgpu::Painter| {
+        let list = {
+            let mut m = |t: &str, px: f64| painter.measure(0, px as f32, t).unwrap_or(0.0) as f64;
+            chrome.paint_list(W, H, &state, &mut m).unwrap()
+        };
+        gpu.render(painter, &list, [1.0, 0.0, 1.0, 1.0]).unwrap().0
+    };
+    let img = render(&mut chrome, &mut painter);
+    save(&img, "chrome.png");
+    let f = chrome.frame().clone();
+    // Bands carry their theme colours.
+    assert!(close(at(&img, 1270.0, 790.0), tok("BAR_BG")), "menubar");
+    assert!(
+        close(at(&img, 1270.0, 750.0), tok("RIBBON_BG")),
+        "category strip"
+    );
+    // Active category ("Standard") is the accent chip.
+    let std_box = f.rect_of(&Target::Category("Standard".into())).unwrap();
+    assert!(close(
+        at(&img, std_box[0] + 2.0, std_box[1] + 8.0),
+        tok("ACCENT_DEEP")
+    ));
+    // Its icon is drawn: the 26 px icon box is not a flat chip colour.
+    let cx = (std_box[0] + std_box[2]) / 2.0;
+    let iy = std_box[3] - 5.0 - 10.0 - 13.0;
+    let differs = (-10..=10)
+        .flat_map(|dx| (-10..=10).map(move |dy| (dx, dy)))
+        .filter(|(dx, dy)| {
+            !close(
+                at(&img, cx + *dx as f64, iy + *dy as f64),
+                tok("ACCENT_DEEP"),
+            )
+        })
+        .count();
+    assert!(differs > 20, "category icon ink: {differs}");
+    // Current layer row is accent-soft; the red swatch shows the layer colour.
+    let name = f.rect_of(&Target::LayerCell { id: 1, column: 0 }).unwrap();
+    assert!(close(
+        at(&img, name[2] - 4.0, name[1] + 3.0),
+        tok("ACCENT_SOFT")
+    ));
+    let sw = f.rect_of(&Target::LayerCell { id: 2, column: 2 }).unwrap();
+    assert!(close(
+        at(&img, (sw[0] + sw[2]) / 2.0, (sw[1] + sw[3]) / 2.0),
+        [220, 20, 20]
+    ));
+    // Menu closed: the area under File is the category strip.
+    let file = f.rect_of(&Target::MenuTitle(0)).unwrap();
+    let probe = (file[0] + 40.0, file[1] - 30.0);
+    assert!(!close(at(&img, probe.0, probe.1), tok("MENU_BG")));
+
+    // Open File: a white dropdown appears below the title; the title turns accent.
+    let (x, y) = (
+        (file[0] + file[2]) / 2.0,
+        H as f64 - (file[1] + file[3]) / 2.0,
+    );
+    chrome.event(Input::PointerDown {
+        x,
+        y,
+        button: PointerButton::Left,
+    });
+    let _ = render(&mut chrome, &mut painter);
+    let row = chrome
+        .frame()
+        .rect_of(&Target::MenuRow(vec![0, 4]))
+        .unwrap();
+    let (hx, hy) = ((row[0] + row[2]) / 2.0, H as f64 - (row[1] + row[3]) / 2.0);
+    chrome.event(Input::PointerMove { x: hx, y: hy });
+    let img = render(&mut chrome, &mut painter);
+    save(&img, "chrome_menu.png");
+    assert!(
+        close(at(&img, probe.0, probe.1), tok("MENU_BG")),
+        "dropdown is open"
+    );
+    assert!(
+        close(at(&img, file[0] + 2.0, file[1] + 2.0), tok("ACCENT_DEEP")),
+        "open title"
+    );
+    // The hovered row ("Save", registered) is highlighted.
+    assert!(
+        close(at(&img, row[2] - 6.0, row[1] + 3.0), tok("ACCENT_SOFT")),
+        "hovered Save"
+    );
+    // A disabled row is never highlighted, even under the pointer.
+    let revert = chrome
+        .frame()
+        .rect_of(&Target::MenuRow(vec![0, 2]))
+        .unwrap();
+    let (rx, ry) = (
+        (revert[0] + revert[2]) / 2.0,
+        H as f64 - (revert[1] + revert[3]) / 2.0,
+    );
+    chrome.event(Input::PointerMove { x: rx, y: ry });
+    let img2 = render(&mut chrome, &mut painter);
+    assert!(
+        close(at(&img2, revert[2] - 6.0, revert[1] + 3.0), tok("MENU_BG")),
+        "disabled Revert"
+    );
+
+    // Escape closes it again.
+    chrome.event(Input::Escape);
+    let img = render(&mut chrome, &mut painter);
+    assert!(!close(at(&img, probe.0, probe.1), tok("MENU_BG")));
+}

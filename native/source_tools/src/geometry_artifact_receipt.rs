@@ -95,13 +95,14 @@ pub const EXPORTS: [&str; 56] = [
     "narwhal_geometry_core_bevel_sections_v1",
 ];
 
-pub const REQUIRED_SOURCE: [&str; 36] = [
+pub const REQUIRED_SOURCE: [&str; 38] = [
     ".gitignore",
     "Cargo.lock",
     "Cargo.toml",
     "README.md",
     "build.rs",
     "cpp/cap_adapter.inc",
+    "cpp/document_master.inc",
     "cpp/exact_budget.inc",
     "cpp/exact_conversion.inc",
     "cpp/freeform_adapter.inc",
@@ -117,6 +118,7 @@ pub const REQUIRED_SOURCE: [&str; 36] = [
     "cpp/sweep_adapter.inc",
     "include/narwhal_geometry_core.h",
     "src/cap.rs",
+    "src/document_master.rs",
     "src/exact_conversion.rs",
     "src/freeform.rs",
     "src/freeform_math.rs",

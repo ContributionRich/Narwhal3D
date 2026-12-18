@@ -226,6 +226,8 @@ pub unsafe extern "C" fn nc_catalog_configure(config: *const CatalogConfig) -> i
             .map(|(p, _)| (*p, format!("the {} module did not load", p.module())))
             .collect(),
         late_order: loaded,
+        // The C ABI host (Blender) still runs its compatibility PolylineCmd.
+        native_polyline: false,
     };
     with_catalog(|slot| {
         *slot = Some(Catalog::build(&facts));

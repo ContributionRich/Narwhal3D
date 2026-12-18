@@ -281,6 +281,9 @@ pub struct HostFacts {
     /// that imports `export_commands` before `state` registers Export first. Unlisted
     /// providers follow in [`LATE`] order.
     pub late_order: Vec<Provider>,
+    /// The host performs `EffectKind::CreatePolyline` (the native host does; the
+    /// Blender host still runs its compatibility `PolylineCmd`).
+    pub native_polyline: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -297,13 +300,31 @@ pub struct Catalog {
     aliases: Vec<Alias>,
     alias_index: HashMap<String, usize>,
     document_adapter: bool,
+    native_polyline: bool,
 }
 
 fn lower(s: &str) -> String {
     s.to_lowercase()
 }
 
-fn executor_for(provider: Provider, key: &str, document_adapter: bool) -> Executor {
+/// Commands `command_core` executes only for hosts that report they perform the effect.
+pub const HOST_GATED: &[(Provider, &str, CommandId)] =
+    &[(Provider::Commands, "polyline", CommandId::Polyline)];
+
+fn executor_for(
+    provider: Provider,
+    key: &str,
+    document_adapter: bool,
+    native_polyline: bool,
+) -> Executor {
+    if document_adapter && native_polyline {
+        if let Some((_, _, id)) = HOST_GATED
+            .iter()
+            .find(|(p, native, _)| *p == provider && *native == key)
+        {
+            return Executor::Native(*id);
+        }
+    }
     if document_adapter {
         if let Some((_, _, id)) = NATIVE
             .iter()
@@ -415,6 +436,7 @@ impl Catalog {
             aliases: Vec::new(),
             alias_index: HashMap::new(),
             document_adapter: facts.document_adapter,
+            native_polyline: facts.native_polyline,
         };
         for name in BASE {
             catalog.register(Provider::Commands, name);
@@ -451,7 +473,7 @@ impl Catalog {
     pub fn register(&mut self, provider: Provider, name: &str) {
         let key = lower(name);
         let entry = Entry {
-            executor: executor_for(provider, &key, self.document_adapter),
+            executor: executor_for(provider, &key, self.document_adapter, self.native_polyline),
             key: key.clone(),
             name: name.to_owned(),
             provider,

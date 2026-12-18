@@ -56,6 +56,7 @@ const REQUIRED_LIBRARIES: &[&str] = &[
     "TKHLR",
     "TKMesh",
     "TKBO",
+    "TKMesh",
     "TKShHealing",
     "TKGeomAlgo",
     "TKPrim",
@@ -969,6 +970,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/recipe_surfaces.inc");
     println!("cargo:rerun-if-changed=cpp/recipe_bevels.inc");
     println!("cargo:rerun-if-changed=cpp/display_mesh.inc");
+    println!("cargo:rerun-if-changed=cpp/document_master.inc");
     println!("cargo:rerun-if-changed=include/narwhal_geometry_core.h");
     println!("cargo:rerun-if-env-changed=NARWHAL_OCCT_SOURCE_DIR");
     println!("cargo:rerun-if-env-changed=NARWHAL_OCCT_LIB_DIR");

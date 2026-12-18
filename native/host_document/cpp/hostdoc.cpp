@@ -1,0 +1,1454 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// openNURBS glue for the native host's document model (native/host_document).
+//
+// Rust owns the document: objects, layers, selection and the one Undo history. This file
+// only reads and writes .3dm through the pinned openNURBS 8.35 and moves single objects
+// as EXACT openNURBS archives (nothing is tessellated, approximated or reconstructed).
+//
+// Save is "write what was read" (the qualified native save, g37-native-save-auto): the
+// opened file's bytes are read again into a fresh ONX_Model, objects the host did not
+// change stay exactly as read, the plan's edits are applied, and ONX_Model::Write
+// (version 8) writes the result -- the same openNURBS entry the native writer uses.
+#include "opennurbs.h"
+#include "opennurbs_extensions.h"
+#include <cmath>
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <memory>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+constexpr int archive_3dm_version = 80;   // as the document mirror
+constexpr size_t max_stream = 512u * 1024 * 1024;
+
+using Bytes = std::vector<uint8_t>;
+struct UuidLess { bool operator()(const ON_UUID& a, const ON_UUID& b) const { return ON_UuidCompare(&a, &b) < 0; } };
+using UuidSet = std::set<ON_UUID, UuidLess>;
+
+struct Out {
+    Bytes b;
+    void bytes(const void* p, size_t n) {
+        const uint8_t* c = static_cast<const uint8_t*>(p);
+        b.insert(b.end(), c, c + n);
+    }
+    void u8(uint8_t v) { bytes(&v, 1); }
+    void u32(uint32_t v) { bytes(&v, 4); }
+    void i32(int32_t v) { bytes(&v, 4); }
+    void f64(double v) { bytes(&v, 8); }
+    void id(const ON_UUID& u) { bytes(&u, 16); }
+    void blob(const Bytes& v) { u32(static_cast<uint32_t>(v.size())); bytes(v.data(), v.size()); }
+    void str(const ON_wString& s) {
+        ON_String utf8(s);
+        u32(static_cast<uint32_t>(utf8.Length()));
+        bytes(utf8.Array(), static_cast<size_t>(utf8.Length()));
+    }
+    void color(const ON_Color& c) { u8(c.Red()); u8(c.Green()); u8(c.Blue()); u8(255 - c.Alpha()); }
+};
+
+struct In {
+    const uint8_t* p;
+    size_t n;
+    size_t at = 0;
+    void need(size_t k) { if (k > n - at) throw std::runtime_error("truncated host plan"); }
+    uint8_t u8() { need(1); return p[at++]; }
+    uint32_t u32() { need(4); uint32_t v; std::memcpy(&v, p + at, 4); at += 4; return v; }
+    int32_t i32() { return static_cast<int32_t>(u32()); }
+    double f64() { need(8); double v; std::memcpy(&v, p + at, 8); at += 8; return v; }
+    ON_UUID id() { need(16); ON_UUID v; std::memcpy(&v, p + at, 16); at += 16; return v; }
+    Bytes blob() { const uint32_t k = u32(); need(k); Bytes v(p + at, p + at + k); at += k; return v; }
+    ON_wString str() {
+        const uint32_t k = u32(); need(k);
+        ON_String s(reinterpret_cast<const char*>(p + at), static_cast<int>(k)); at += k;
+        return ON_wString(s);
+    }
+    ON_Color color() { const int r = u8(), g = u8(), b = u8(), a = u8(); return ON_Color(r, g, b, 255 - a); }
+};
+
+struct Model {
+    Bytes source;   // the opened file (empty: a new document)
+    ONX_Model model;
+};
+
+std::string log_string(const ON_wString& text) { return std::string(ON_String(text).Array()); }
+
+uint8_t* give(const Bytes& v, size_t* size) {
+    *size = v.size();
+    uint8_t* r = static_cast<uint8_t*>(onmalloc(v.empty() ? 1 : v.size()));
+    if (!r) throw std::bad_alloc();
+    if (!v.empty()) std::memcpy(r, v.data(), v.size());
+    return r;
+}
+
+void fail(char** error, const std::string& message) {
+    if (!error) return;
+    *error = static_cast<char*>(onmalloc(message.size() + 1));
+    if (*error) std::memcpy(*error, message.c_str(), message.size() + 1);
+}
+
+template <class F> int guard(char** error, F&& f) {
+    try { f(); return 0; }
+    catch (const std::exception& e) { fail(error, e.what()); }
+    catch (...) { fail(error, "unknown native failure"); }
+    return 1;
+}
+
+// An object's complete archive: WriteObject of a private duplicate (userdata may
+// DeleteAfterWrite, so the document's own object is never written).
+Bytes archive_of(const ON_Object& object) {
+    if (const auto* a = dynamic_cast<const ON_Annotation*>(&object))
+        if (a->HasDimensionStyleOverrides())
+            throw std::runtime_error("not implemented yet: an annotation with dimension style overrides cannot be carried as one object");
+    std::unique_ptr<ON_Object> copy(object.Duplicate());
+    if (!copy) throw std::runtime_error("object duplication failed");
+    ON_Write3dmBufferArchive archive(0, max_stream, archive_3dm_version, ON::Version());
+    if (!archive.WriteObject(*copy)) throw std::runtime_error("object serialization failed");
+    const auto* d = static_cast<const uint8_t*>(archive.Buffer());
+    return Bytes(d, d + archive.SizeOfArchive());
+}
+
+std::unique_ptr<ON_Object> object_from(const Bytes& bytes) {
+    ON_Read3dmBufferArchive archive(bytes.size(), bytes.data(), false, archive_3dm_version, ON::Version());
+    archive.SetReferencedComponentIndexMapping(false);   // a standalone archive has no tables
+    ON_Object* raw = nullptr;
+    const int rc = archive.ReadObject(&raw);
+    std::unique_ptr<ON_Object> owned(raw);
+    if (rc != 1 || !owned) throw std::runtime_error("object archive read failed");
+    return owned;
+}
+
+template <class T> std::unique_ptr<T> typed_from(const Bytes& bytes, const char* what) {
+    auto o = object_from(bytes);
+    T* t = T::Cast(o.get());
+    if (!t) throw std::runtime_error(std::string("archive is not ") + what);
+    o.release();
+    return std::unique_ptr<T>(t);
+}
+
+void put_strings(Out& o, const ON_Object& object) {
+    ON_ClassArray<ON_UserString> strings;
+    object.GetUserStrings(strings);
+    o.u32(static_cast<uint32_t>(strings.Count()));
+    for (int i = 0; i < strings.Count(); ++i) { o.str(strings[i].m_key); o.str(strings[i].m_string_value); }
+}
+
+// Attribute fields the host edits; everything else in the attributes is kept as it was.
+// A block instance's definition and transform (u8 0 for any other geometry).
+void put_instance(Out& o, const ON_Geometry& geom) {
+    if (const ON_InstanceRef* iref = ON_InstanceRef::Cast(&geom)) {
+        o.u8(1);
+        o.id(iref->m_instance_definition_uuid);
+        for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) o.f64(iref->m_xform.m_xform[i][j]);
+    } else {
+        o.u8(0);
+    }
+}
+
+void put_p3(Out& o, const ON_3dPoint& p) { o.f64(p.x); o.f64(p.y); o.f64(p.z); }
+ON_3dPoint take_p3(In& in) { const double x = in.f64(), y = in.f64(); return ON_3dPoint(x, y, in.f64()); }
+
+// A named construction plane: name, origin, x axis, y axis, grid spacing, snap spacing,
+// grid line count, thick line frequency, depth buffered.
+void put_cplane(Out& o, const ON_3dmConstructionPlane& c) {
+    o.str(c.m_name);
+    put_p3(o, c.m_plane.origin); put_p3(o, ON_3dPoint(c.m_plane.xaxis)); put_p3(o, ON_3dPoint(c.m_plane.yaxis));
+    o.f64(c.m_grid_spacing); o.f64(c.m_snap_spacing);
+    o.i32(c.m_grid_line_count); o.i32(c.m_grid_thick_frequency); o.u8(c.m_bDepthBuffer ? 1 : 0);
+}
+void take_cplane(In& in, ON_3dmConstructionPlane& c) {
+    c.m_name = in.str();
+    const ON_3dPoint origin = take_p3(in), x = take_p3(in), y = take_p3(in);
+    ON_Plane plane(origin, ON_3dVector(x), ON_3dVector(y));
+    if (!plane.IsValid()) throw std::runtime_error("a named construction plane's axes do not make a plane");
+    c.m_plane = plane;
+    c.m_grid_spacing = in.f64(); c.m_snap_spacing = in.f64();
+    c.m_grid_line_count = in.i32(); c.m_grid_thick_frequency = in.i32(); c.m_bDepthBuffer = in.u8() != 0;
+}
+
+// A named view: viewport id, name, parallel projection, camera location, direction, up,
+// frustum (left, right, bottom, top, near, far), target point; exported only: the display
+// mode id (an edited view keeps its source's).
+void put_view(Out& o, const ON_3dmView& v) {
+    o.id(v.m_vp.ViewportId()); o.str(v.m_name); o.u8(v.m_vp.IsParallelProjection() ? 1 : 0);
+    put_p3(o, v.m_vp.CameraLocation()); put_p3(o, ON_3dPoint(v.m_vp.CameraDirection())); put_p3(o, ON_3dPoint(v.m_vp.CameraUp()));
+    double f[6] = {0, 0, 0, 0, 0, 0};
+    v.m_vp.GetFrustum(&f[0], &f[1], &f[2], &f[3], &f[4], &f[5]);
+    for (double x : f) o.f64(x);
+    put_p3(o, v.m_vp.TargetPoint());
+    o.id(v.m_display_mode_id);
+}
+void take_view(In& in, ON_3dmView& v) {
+    v.m_vp.SetViewportId(in.id());
+    v.m_name = in.str();
+    const bool parallel = in.u8() != 0;
+    const ON_3dPoint loc = take_p3(in), dir = take_p3(in), up = take_p3(in);
+    double f[6]; for (double& x : f) x = in.f64();
+    const ON_3dPoint target = take_p3(in);
+    v.m_vp.SetProjection(parallel ? ON::parallel_view : ON::perspective_view);
+    if (!v.m_vp.SetCameraLocation(loc) || !v.m_vp.SetCameraDirection(ON_3dVector(dir)) || !v.m_vp.SetCameraUp(ON_3dVector(up)))
+        throw std::runtime_error("a named view's camera is not valid");
+    if (!v.m_vp.SetFrustum(f[0], f[1], f[2], f[3], f[4], f[5])) throw std::runtime_error("a named view's frustum is not valid");
+    v.m_vp.SetTargetPoint(target);
+    v.m_named_view_id = v.m_vp.ViewportId();
+    int pl, pr, pb, pt, pn, pf;
+    if (!v.m_vp.GetScreenPort(&pl, &pr, &pb, &pt, &pn, &pf)) {
+        // a new view has no screen port: one with the frustum's aspect
+        const int h = static_cast<int>(std::lround(1000.0 * (f[3] - f[2]) / (f[1] - f[0])));
+        v.m_vp.SetScreenPort(0, 1000, std::max(h, 1), 0, 0, 0xff);
+    }
+    ON_wString why; ON_TextLog log(why);
+    if (!v.m_vp.IsValid(&log)) throw std::runtime_error("a named view's viewport is not valid: " + log_string(why));
+}
+
+ON_UUID component_id(const ONX_Model& m, ON_ModelComponent::Type type, int index) {
+    if (index < 0) return ON_nil_uuid;
+    const ON_ModelComponent* c = m.ComponentFromIndex(type, index).ModelComponent();
+    return c ? c->Id() : ON_nil_uuid;
+}
+
+void put_attributes(Out& o, const ON_3dmObjectAttributes& a, const ONX_Model& m) {
+    o.i32(a.m_layer_index);
+    o.str(a.m_name);
+    o.u8(static_cast<uint8_t>(a.Mode()));
+    o.u8(a.IsVisible() ? 1 : 0);
+    o.u8(static_cast<uint8_t>(a.ColorSource()));
+    o.color(a.m_color);
+    put_strings(o, a);
+    // groups (by id), material source and material (by id)
+    ON_SimpleArray<int> groups;
+    a.GetGroupList(groups);
+    o.u32(static_cast<uint32_t>(groups.Count()));
+    for (int i = 0; i < groups.Count(); ++i) o.id(component_id(m, ON_ModelComponent::Type::Group, groups[i]));
+    o.u8(static_cast<uint8_t>(a.MaterialSource()));
+    o.id(component_id(m, ON_ModelComponent::Type::RenderMaterial, a.m_material_index));
+    // linetype source and linetype (by id; nil: continuous)
+    o.u8(static_cast<uint8_t>(a.LinetypeSource()));
+    o.id(component_id(m, ON_ModelComponent::Type::LinePattern, a.m_linetype_index));
+}
+
+// A component's index by id (-1 for nil); a missing component is refused with `what`.
+int index_of(const ONX_Model& model, ON_ModelComponent::Type type, const ON_UUID& id, const char* what) {
+    if (id == ON_nil_uuid) return -1;
+    const ON_ModelComponent* c = model.ComponentFromId(type, id).ModelComponent();
+    if (!c) throw std::runtime_error(what);
+    return c->Index();
+}
+
+void take_attributes(In& in, ON_3dmObjectAttributes& a, const ONX_Model& model) {
+    const ON_UUID layer = in.id();
+    const ON_Layer* l = ON_Layer::Cast(model.LayerFromId(layer).ModelComponent());
+    if (!l) throw std::runtime_error("an object names a layer the document does not hold");
+    a.m_layer_index = l->Index();
+    a.m_name = in.str();
+    // openNURBS couples the two (SetMode sets visibility, SetVisible sets the mode): the
+    // visibility first, then the mode, so the mode the plan names is the one written.
+    const ON::object_mode mode = ON::ObjectMode(in.u8());
+    a.SetVisible(in.u8() != 0);
+    a.SetMode(mode);
+    a.SetColorSource(ON::ObjectColorSource(in.u8()));
+    a.m_color = in.color();
+    const uint32_t count = in.u32();
+    // Replace the user strings with the plan's (key order kept).
+    ON_ClassArray<ON_UserString> old;
+    a.GetUserStrings(old);
+    for (int i = 0; i < old.Count(); ++i) a.SetUserString(old[i].m_key, nullptr);
+    for (uint32_t i = 0; i < count; ++i) {
+        const ON_wString k = in.str(), v = in.str();
+        if (!a.SetUserString(k, v)) throw std::runtime_error("attribute user string refused");
+    }
+    a.RemoveFromAllGroups();
+    const uint32_t ng = in.u32();
+    for (uint32_t i = 0; i < ng; ++i) {
+        const ON_ModelComponent* g = model.ComponentFromId(ON_ModelComponent::Type::Group, in.id()).ModelComponent();
+        if (!g) throw std::runtime_error("an object names a group the document does not hold");
+        a.AddToGroup(g->Index());
+    }
+    a.SetMaterialSource(ON::ObjectMaterialSource(in.u8()));
+    const ON_UUID material = in.id();
+    if (material == ON_nil_uuid) {
+        a.m_material_index = -1;
+    } else {
+        const ON_ModelComponent* m = model.ComponentFromId(ON_ModelComponent::Type::RenderMaterial, material).ModelComponent();
+        if (!m) throw std::runtime_error("an object names a material the document does not hold");
+        a.m_material_index = m->Index();
+    }
+    a.SetLinetypeSource(ON::ObjectLinetypeSource(in.u8()));
+    a.m_linetype_index = index_of(model, ON_ModelComponent::Type::LinePattern, in.id(),
+                                  "an object names a linetype the document does not hold");
+}
+
+void put_layer(Out& o, const ON_Layer& l) {
+    o.id(l.Id());
+    o.i32(l.Index());
+    o.str(l.Name());
+    o.id(l.ParentLayerId());
+    o.color(l.Color());
+    o.u8(l.IsVisible() ? 1 : 0);
+    o.u8(l.IsLocked() ? 1 : 0);
+}
+
+void take_layer(In& in, ON_Layer& l) {
+    l.SetName(in.str());
+    l.SetParentLayerId(in.id());
+    l.SetColor(in.color());
+    l.SetVisible(in.u8() != 0);
+    l.SetLocked(in.u8() != 0);
+}
+
+const ON_ModelGeometryComponent* geometry_component(const ONX_Model& m, const ON_UUID& id) {
+    const ON_ModelGeometryComponent& c = m.ModelGeometryComponentFromId(id);
+    return c.IsEmpty() || c.Geometry(nullptr) == nullptr ? nullptr : &c;
+}
+
+// The document as the host sees it: NHD1 | units | layers | objects.
+Bytes export_model(const ONX_Model& m) {
+    Out o;
+    o.bytes("NHD1", 4);
+    o.u32(static_cast<uint32_t>(m.m_settings.m_ModelUnitsAndTolerances.m_unit_system.UnitSystem()));
+    o.f64(m.m_settings.m_ModelUnitsAndTolerances.m_absolute_tolerance);
+    Out layers; uint32_t nl = 0;
+    ONX_ModelComponentIterator li(m, ON_ModelComponent::Type::Layer);
+    for (const ON_ModelComponent* c = li.FirstComponent(); c; c = li.NextComponent())
+        if (const ON_Layer* l = ON_Layer::Cast(c)) { put_layer(layers, *l); ++nl; }
+    o.u32(nl); o.bytes(layers.b.data(), layers.b.size());
+    Out objects; uint32_t no = 0;
+    ONX_ModelComponentIterator gi(m, ON_ModelComponent::Type::ModelGeometry);
+    for (const ON_ModelComponent* c = gi.FirstComponent(); c; c = gi.NextComponent()) {
+        const auto* g = ON_ModelGeometryComponent::Cast(c);
+        const ON_Geometry* geom = g ? g->Geometry(nullptr) : nullptr;
+        const ON_3dmObjectAttributes* a = g ? g->Attributes(nullptr) : nullptr;
+        if (!geom || !a) continue;
+        objects.id(a->m_uuid);
+        objects.str(ON_wString(geom->ClassId()->ClassName()));
+        put_attributes(objects, *a, m);
+        put_strings(objects, *geom);
+        put_instance(objects, *geom);
+        ++no;
+    }
+    o.u32(no); o.bytes(objects.b.data(), objects.b.size());
+    // the file's current layer (nil when the file names none)
+    ON_UUID current = m.m_settings.CurrentLayerId();
+    if (current == ON_nil_uuid) {
+        const ON_Layer* l = ON_Layer::Cast(m.LayerFromIndex(m.m_settings.CurrentLayerIndex()).ModelComponent());
+        if (l && m.m_settings.CurrentLayerIndex() >= 0) current = l->Id();
+    }
+    o.id(current);
+    // groups: id, name
+    Out groups; uint32_t ng = 0;
+    ONX_ModelComponentIterator gri(m, ON_ModelComponent::Type::Group);
+    for (const ON_ModelComponent* c = gri.FirstComponent(); c; c = gri.NextComponent()) {
+        groups.id(c->Id()); groups.str(c->Name()); ++ng;
+    }
+    o.u32(ng); o.bytes(groups.b.data(), groups.b.size());
+    // render materials: id, name, diffuse colour
+    Out mats; uint32_t nm = 0;
+    ONX_ModelComponentIterator mi(m, ON_ModelComponent::Type::RenderMaterial);
+    for (const ON_ModelComponent* c = mi.FirstComponent(); c; c = mi.NextComponent())
+        if (const ON_Material* mat = ON_Material::Cast(c)) {
+            mats.id(mat->Id()); mats.str(mat->Name()); mats.color(mat->Diffuse()); ++nm;
+        }
+    o.u32(nm); o.bytes(mats.b.data(), mats.b.size());
+    // each layer's render material (nil for none)
+    Out lmats; uint32_t nlm = 0;
+    ONX_ModelComponentIterator lmi(m, ON_ModelComponent::Type::Layer);
+    for (const ON_ModelComponent* c = lmi.FirstComponent(); c; c = lmi.NextComponent())
+        if (const ON_Layer* l = ON_Layer::Cast(c)) {
+            lmats.id(l->Id()); lmats.id(component_id(m, ON_ModelComponent::Type::RenderMaterial, l->RenderMaterialIndex())); ++nlm;
+        }
+    o.u32(nlm); o.bytes(lmats.b.data(), lmats.b.size());
+    // block definitions: id, name, member object ids
+    Out defs; uint32_t nd = 0;
+    ONX_ModelComponentIterator di(m, ON_ModelComponent::Type::InstanceDefinition);
+    for (const ON_ModelComponent* c = di.FirstComponent(); c; c = di.NextComponent())
+        if (const ON_InstanceDefinition* d = ON_InstanceDefinition::Cast(c)) {
+            defs.id(d->Id()); defs.str(d->Name());
+            const ON_SimpleArray<ON_UUID>& members = d->InstanceGeometryIdList();
+            defs.u32(static_cast<uint32_t>(members.Count()));
+            for (int i = 0; i < members.Count(); ++i) defs.id(members[i]);
+            ++nd;
+        }
+    o.u32(nd); o.bytes(defs.b.data(), defs.b.size());
+    // document user text, named construction planes, named views
+    ON_ClassArray<ON_UserString> strings;
+    m.GetDocumentUserStrings(strings);
+    o.u32(static_cast<uint32_t>(strings.Count()));
+    for (int i = 0; i < strings.Count(); ++i) { o.str(strings[i].m_key); o.str(strings[i].m_string_value); }
+    o.u32(static_cast<uint32_t>(m.m_settings.m_named_cplanes.Count()));
+    for (int i = 0; i < m.m_settings.m_named_cplanes.Count(); ++i) put_cplane(o, m.m_settings.m_named_cplanes[i]);
+    o.u32(static_cast<uint32_t>(m.m_settings.m_named_views.Count()));
+    for (int i = 0; i < m.m_settings.m_named_views.Count(); ++i) put_view(o, m.m_settings.m_named_views[i]);
+    // linetypes: id, name, segments [length, 1 line / 2 space]
+    Out lts; uint32_t nlt = 0;
+    ONX_ModelComponentIterator lti(m, ON_ModelComponent::Type::LinePattern);
+    for (const ON_ModelComponent* c = lti.FirstComponent(); c; c = lti.NextComponent())
+        if (const ON_Linetype* lt = ON_Linetype::Cast(c)) {
+            lts.id(lt->Id()); lts.str(lt->Name());
+            lts.u32(static_cast<uint32_t>(lt->SegmentCount()));
+            for (int i = 0; i < lt->SegmentCount(); ++i) {
+                const ON_LinetypeSegment seg = lt->Segment(i);
+                lts.f64(seg.m_length); lts.u8(static_cast<uint8_t>(seg.m_seg_type));
+            }
+            ++nlt;
+        }
+    o.u32(nlt); o.bytes(lts.b.data(), lts.b.size());
+    // each layer's linetype (nil: continuous)
+    Out llts; uint32_t nllt = 0;
+    ONX_ModelComponentIterator llti(m, ON_ModelComponent::Type::Layer);
+    for (const ON_ModelComponent* c = llti.FirstComponent(); c; c = llti.NextComponent())
+        if (const ON_Layer* l = ON_Layer::Cast(c)) {
+            llts.id(l->Id()); llts.id(component_id(m, ON_ModelComponent::Type::LinePattern, l->LinetypeIndex())); ++nllt;
+        }
+    o.u32(nllt); o.bytes(llts.b.data(), llts.b.size());
+    // dimension styles: id, name, text height, arrow size; then the current style's id
+    Out dss; uint32_t nds = 0;
+    ONX_ModelComponentIterator dsi(m, ON_ModelComponent::Type::DimStyle);
+    for (const ON_ModelComponent* c = dsi.FirstComponent(); c; c = dsi.NextComponent())
+        if (const ON_DimStyle* ds = ON_DimStyle::Cast(c)) {
+            dss.id(ds->Id()); dss.str(ds->Name()); dss.f64(ds->TextHeight()); dss.f64(ds->ArrowSize()); ++nds;
+        }
+    o.u32(nds); o.bytes(dss.b.data(), dss.b.size());
+    o.id(m.m_settings.CurrentDimensionStyleId());
+    // hatch patterns: id, name, fill type (0 solid, 1 lines), line count
+    Out hps; uint32_t nhp = 0;
+    ONX_ModelComponentIterator hpi(m, ON_ModelComponent::Type::HatchPattern);
+    for (const ON_ModelComponent* c = hpi.FirstComponent(); c; c = hpi.NextComponent())
+        if (const ON_HatchPattern* hp = ON_HatchPattern::Cast(c)) {
+            hps.id(hp->Id()); hps.str(hp->Name()); hps.u8(static_cast<uint8_t>(hp->FillType()));
+            hps.u32(static_cast<uint32_t>(hp->HatchLineCount())); ++nhp;
+        }
+    o.u32(nhp); o.bytes(hps.b.data(), hps.b.size());
+    return o.b;
+}
+
+bool read_bytes(ONX_Model& model, const Bytes& bytes, std::string& why) {
+    ON_Read3dmBufferArchive archive(bytes.size(), bytes.data(), false, 0, ON::Version());
+    ON_wString text; ON_TextLog log(text);
+    if (model.Read(archive, &log)) return true;
+    why = log_string(text);
+    return false;
+}
+
+// Canonical archive for comparisons only: chunk CRC words and userdata copy counters are
+// bookkeeping (the document observer's rule); every payload byte remains.
+class Canonical : public ON_Write3dmBufferArchive {
+public:
+    Canonical() : ON_Write3dmBufferArchive(0, max_stream, archive_3dm_version, ON::Version()) {}
+    std::vector<std::pair<size_t, size_t>> skip;
+    Bytes take() {
+        const auto* d = static_cast<const uint8_t*>(Buffer());
+        Bytes out(d, d + SizeOfArchive());
+        for (auto& f : skip)
+            if (f.first <= out.size() && f.second <= out.size() - f.first)
+                std::fill(out.begin() + f.first, out.begin() + f.first + f.second, 0);
+        return out;
+    }
+protected:
+    size_t Internal_WriteOverride(size_t count, const void* data) override {
+        ON_3DM_BIG_CHUNK chunk;
+        const auto position = CurrentPosition();
+        if (count == 8 && GetCurrentChunk(chunk) > 0 && chunk.m_bLongChunk && position + count == chunk.m_start_offset) {
+            const auto crc = chunk.SizeofCRC();
+            if (crc && chunk.m_end_offset >= crc) skip.emplace_back(static_cast<size_t>(chunk.m_end_offset - crc), static_cast<size_t>(crc));
+            if (chunk.m_typecode == TCODE_OPENNURBS_CLASS_USERDATA_HEADER) skip.emplace_back(static_cast<size_t>(chunk.m_start_offset + 32), 4);
+        }
+        return ON_Write3dmBufferArchive::Internal_WriteOverride(count, data);
+    }
+};
+
+// A component a standalone archive cannot hold is compared by its XML (render content) or,
+// for anything else, by class name and openNURBS DataCRC -- weaker, and marked so.
+Bytes canonical(const ON_Object& object) {
+    std::unique_ptr<ON_Object> copy(object.Duplicate());
+    Canonical a;
+    if (copy && a.WriteObject(*copy)) return a.take();
+    Out o;
+    // RDK render content (materials, environments, textures) does not write standalone
+    // (MEASURED on the owner's corpus): compare its complete XML, children included.
+    if (const auto* rc = dynamic_cast<const ON_RenderContent*>(&object)) {
+        o.bytes("XML:", 4);
+        o.str(ON_wString(object.ClassId()->ClassName()));
+        o.str(rc->XML(true));
+        return o.b;
+    }
+    o.bytes("CRC:", 4);
+    o.str(ON_wString(object.ClassId()->ClassName()));
+    o.u32(object.DataCRC(0));
+    return o.b;
+}
+
+}  // namespace
+
+extern "C" {
+
+void nhd_free(void* p) { onfree(p); }
+
+void* nhd_new_model() {
+    auto* m = new Model();
+    m->model.AddDefaultLayer(L"Default", ON_Color::Black);
+    return m;
+}
+
+void* nhd_open(const char* path, char** error) {
+    Model* result = nullptr;
+    guard(error, [&] {
+        FILE* fp = ON::OpenFile(path, "rb");
+        if (!fp) throw std::runtime_error("the file cannot be opened");
+        auto m = std::make_unique<Model>();
+        char buf[1 << 16];
+        size_t k;
+        while ((k = fread(buf, 1, sizeof buf, fp)) > 0) m->source.insert(m->source.end(), buf, buf + k);
+        ON::CloseFile(fp);
+        std::string why;
+        if (!read_bytes(m->model, m->source, why)) throw std::runtime_error("openNURBS cannot read the file: " + why);
+        result = m.release();
+    });
+    return result;
+}
+
+void nhd_close(void* model) { delete static_cast<Model*>(model); }
+
+uint8_t* nhd_export(void* model, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] { r = give(export_model(static_cast<Model*>(model)->model), size); });
+    return r;
+}
+
+// The exact geometry and attribute archives of one opened object.
+uint8_t* nhd_object_archive(void* model, const uint8_t* id16, int attributes, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        ON_UUID id; std::memcpy(&id, id16, 16);
+        const auto* c = geometry_component(static_cast<Model*>(model)->model, id);
+        if (!c) throw std::runtime_error("no such object in the opened document");
+        r = give(attributes ? archive_of(*c->Attributes(nullptr)) : archive_of(*c->Geometry(nullptr)), size);
+    });
+    return r;
+}
+
+// Default attributes archive for a new object (layer, name and the rest come from the plan).
+uint8_t* nhd_default_attributes(size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] { ON_3dmObjectAttributes a; r = give(archive_of(a), size); });
+    return r;
+}
+
+// Geometry summary: class name + geometry user strings (recipe/master keys live there).
+uint8_t* nhd_geometry_info(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        Out o;
+        o.str(ON_wString(g->ClassId()->ClassName()));
+        put_strings(o, *g);
+        ON_BoundingBox box = g->BoundingBox();
+        for (int i = 0; i < 3; ++i) o.f64(box.m_min[i]);
+        for (int i = 0; i < 3; ++i) o.f64(box.m_max[i]);
+        if (const ON_Brep* brep = ON_Brep::Cast(g.get())) { o.u32(brep->m_F.Count()); o.u8(brep->IsSolid() ? 1 : 0); }
+        else { o.u32(0); o.u8(0); }
+        put_instance(o, *g);
+        r = give(o.b, size);
+    });
+    return r;
+}
+
+// Set (value != null) or delete one geometry user string; returns the new exact archive.
+uint8_t* nhd_geometry_set_user_string(const uint8_t* bytes, size_t n, const char* key, const char* value,
+                                       size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        const ON_wString k{ON_String(key)};
+        const bool ok = value ? g->SetUserString(k, ON_wString(ON_String(value))) : g->SetUserString(k, nullptr);
+        if (!ok && value) throw std::runtime_error("geometry refused the user string");
+        r = give(archive_of(*g), size);
+    });
+    return r;
+}
+
+// Exact transform (ON_Geometry::Transform on the NURBS/brep itself, never a mesh).
+// A non-uniform scale or shear moves analytic forms (arcs, revolutions, extrusions) off their
+// own definitions, so the geometry is first converted to its EXACT NURBS form (rational where
+// needed; nothing is faceted). A brep face whose NURBS parameterisation differs from the
+// original is accepted only when every trim is an iso line there, which maps exactly.
+static ON_Curve* exact_curve(const ON_Curve* c) {
+    ON_NurbsCurve* n = c->NurbsCurve();
+    if (!n) throw std::runtime_error("not implemented yet: an exact NURBS form of this curve");
+    n->SetDomain(c->Domain()[0], c->Domain()[1]);
+    return n;
+}
+
+static void exact_brep(ON_Brep& b) {
+    for (int si = 0; si < b.m_S.Count(); ++si) {
+        ON_Surface* s = b.m_S[si];
+        if (!s || ON_NurbsSurface::Cast(s)) continue;
+        ON_NurbsSurface* n = ON_NurbsSurface::New();
+        const int rc = s->GetNurbForm(*n);
+        if (rc <= 0) { delete n; throw std::runtime_error("not implemented yet: an exact NURBS form of this surface"); }
+        if (rc == 2) {
+            for (int fi = 0; fi < b.m_F.Count(); ++fi) {
+                if (b.m_F[fi].m_si != si) continue;
+                for (int lk = 0; lk < b.m_F[fi].m_li.Count(); ++lk) for (int tk = 0; tk < b.m_L[b.m_F[fi].m_li[lk]].m_ti.Count(); ++tk) {
+                    const int ti = b.m_L[b.m_F[fi].m_li[lk]].m_ti[tk];
+                    ON_BrepTrim& t = b.m_T[ti];
+                    const ON_Curve* c2 = t.TrimCurveOf();
+                    ON_3dPoint a = t.PointAtStart(), z = t.PointAtEnd();
+                    (void)c2;
+                    const bool iso = t.IsLinear() && (a.x == z.x || a.y == z.y);
+                    if (!iso) { delete n; throw std::runtime_error("not implemented yet: re-parameterising a non-iso trim for an exact NURBS face"); }
+                    double u0, v0, u1, v1;
+                    s->GetNurbFormParameterFromSurfaceParameter(a.x, a.y, &u0, &v0);
+                    s->GetNurbFormParameterFromSurfaceParameter(z.x, z.y, &u1, &v1);
+                    ON_LineCurve* line = new ON_LineCurve(ON_2dPoint(u0, v0), ON_2dPoint(u1, v1));
+                    line->SetDomain(t.ProxyCurveDomain()[0], t.ProxyCurveDomain()[1]);
+                    const int ci = b.AddTrimCurve(line);
+                    t.ChangeTrimCurve(ci);
+                }
+            }
+        }
+        delete s;
+        b.m_S[si] = n;
+    }
+    for (int ci = 0; ci < b.m_C3.Count(); ++ci) {
+        ON_Curve* c = b.m_C3[ci];
+        if (!c || ON_NurbsCurve::Cast(c)) continue;
+        b.m_C3[ci] = exact_curve(c);
+        delete c;
+    }
+    for (int ei = 0; ei < b.m_E.Count(); ++ei) b.m_E[ei].SetProxyCurve(b.m_C3[b.m_E[ei].m_c3i], b.m_E[ei].ProxyCurveDomain());
+    for (int fi = 0; fi < b.m_F.Count(); ++fi) b.m_F[fi].SetProxySurface(b.m_S[b.m_F[fi].m_si]);
+    b.SetTrimBoundingBoxes();
+    b.DestroyMesh(ON::any_mesh);
+}
+
+static std::unique_ptr<ON_Geometry> exact_nurbs_form(std::unique_ptr<ON_Geometry> g) {
+    if (auto e = ON_Extrusion::Cast(g.get())) {
+        std::unique_ptr<ON_Brep> b(e->BrepForm());
+        if (!b) throw std::runtime_error("not implemented yet: an exact brep form of this extrusion");
+        exact_brep(*b);
+        return b;
+    }
+    if (auto b = ON_Brep::Cast(g.get())) { exact_brep(*b); return g; }
+    if (auto c = ON_Curve::Cast(g.get())) {
+        if (ON_NurbsCurve::Cast(c)) return g;
+        return std::unique_ptr<ON_Geometry>(exact_curve(c));
+    }
+    if (auto s = ON_Surface::Cast(g.get())) {
+        if (ON_NurbsSurface::Cast(s)) return g;
+        ON_NurbsSurface* n = s->NurbsSurface();
+        if (!n) throw std::runtime_error("not implemented yet: an exact NURBS form of this surface");
+        return std::unique_ptr<ON_Geometry>(n);
+    }
+    return g;  // points, point clouds and meshes transform exactly as they are
+}
+
+uint8_t* nhd_geometry_transform(const uint8_t* bytes, size_t n, const double* m16, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        ON_Xform x;
+        for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) x.m_xform[i][j] = m16[4 * i + j];
+        if (x.IsSimilarity() == 0) g = exact_nurbs_form(std::move(g));
+        if (!g->Transform(x)) throw std::runtime_error("the geometry refused the transform");
+        if (!g->IsValid()) throw std::runtime_error("the transformed geometry is not valid");
+        r = give(archive_of(*g), size);
+    });
+    return r;
+}
+
+// Additive (host_automation): signed volume of a brep whose every face is its whole
+// untrimmed surface (ON_Brep::FaceIsSurface), by the divergence theorem,
+// V = 1/3 sum over faces of the integral of P . (Su x Sv) (negated for reversed faces),
+// Gauss-Legendre 8x8 per knot span. Exact for bilinear planar faces (boxes).
+// Positive = outward faces. Trimmed faces are refused (not implemented).
+static double signed_volume_of(const ON_Brep& b) {
+    static const double x[8] = {-0.9602898564975363, -0.7966664774136267, -0.5255324099163290,
+        -0.1834346424956498, 0.1834346424956498, 0.5255324099163290, 0.7966664774136267, 0.9602898564975363};
+    static const double w[8] = {0.1012285362903763, 0.2223810344533745, 0.3137066458778873,
+        0.3626837833783620, 0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763};
+    double volume = 0.0;
+    for (int fi = 0; fi < b.m_F.Count(); ++fi) {
+        if (!b.FaceIsSurface(fi)) throw std::runtime_error("a trimmed face: signed volume not implemented");
+        const ON_BrepFace& f = b.m_F[fi];
+        const ON_Surface* srf = f.SurfaceOf();
+        if (!srf) throw std::runtime_error("face without surface");
+        const int cu = srf->SpanCount(0), cv = srf->SpanCount(1);
+        std::vector<double> su(cu + 1), sv(cv + 1);
+        srf->GetSpanVector(0, su.data()); srf->GetSpanVector(1, sv.data());
+        double face = 0.0;
+        for (int i = 0; i < cu; ++i) for (int j = 0; j < cv; ++j) {
+            const double hu = 0.5 * (su[i + 1] - su[i]), hv = 0.5 * (sv[j + 1] - sv[j]);
+            for (int a = 0; a < 8; ++a) for (int c = 0; c < 8; ++c) {
+                ON_3dPoint p; ON_3dVector du, dv;
+                srf->Ev1Der(su[i] + hu * (x[a] + 1.0), sv[j] + hv * (x[c] + 1.0), p, du, dv);
+                face += w[a] * w[c] * hu * hv * (ON_3dVector(p) * ON_CrossProduct(du, dv));
+            }
+        }
+        volume += f.m_bRev ? -face : face;
+    }
+    return volume / 3.0;
+}
+
+// Additive (host_automation, mirror): a reflection reverses orientation. MEASURED: the
+// stand-alone ON_Brep::SolidOrientation cannot tell inward from outward (returns 2), so the
+// host measures a closed brep's signed volume (here when untrimmed, else through OCCT via
+// nhd_brep_nhf) and flips it when negative.
+uint8_t* nhd_brep_flip(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        ON_Brep* b = ON_Brep::Cast(g.get());
+        if (!b) throw std::runtime_error("not a brep");
+        b->Flip();
+        r = give(archive_of(*g), size);
+    });
+    return r;
+}
+
+
+// The brep's faces as "NHF1" for geometry_core's exact OCCT import (format documented at
+// narwhal_occt_adapter_faces_from_nurbs): each face's surface in its EXACT parameterisation
+// (a NURBS form only when it keeps the surface's parameters; a revolution as OCCT's
+// (angle, profile) surface with the trims mapped by the exact affine angle map) and every
+// trim as a NURBS pcurve. Anything else is refused by name, never approximated.
+static void nhf_curve(Out& o, const ON_NurbsCurve& c, int dim) {
+    o.u8(c.IsRational() ? 1 : 0);
+    o.u32(static_cast<uint32_t>(c.Order())); o.u32(static_cast<uint32_t>(c.CVCount()));
+    for (int i = 0; i < c.CVCount(); ++i) {
+        const double* cv = c.CV(i);
+        const double w = c.IsRational() ? cv[c.Dimension()] : 1.0;
+        for (int k = 0; k < dim; ++k) o.f64(k < c.Dimension() ? cv[k] / w : 0.0);
+        o.f64(w);
+    }
+    for (int i = 0; i < c.KnotCount(); ++i) o.f64(c.Knot(i));
+}
+
+Bytes brep_nhf(const ON_Brep& b) {
+    Out o;
+    o.bytes("NHF1", 4);
+    o.u32(static_cast<uint32_t>(b.m_F.Count()));
+    for (int fi = 0; fi < b.m_F.Count(); ++fi) {
+        const ON_BrepFace& f = b.m_F[fi];
+        if (f.ProxySurfaceIsTransposed()) throw std::runtime_error("not implemented yet: a transposed face for the OCCT import");
+        const ON_Surface* srf = f.SurfaceOf();
+        if (!srf) throw std::runtime_error("a face without a surface");
+        o.u8(f.m_bRev ? 1 : 0);
+        // exact affine map of trim coordinates into the OCCT surface's (u, v)
+        bool swap = false; double u0 = 0.0, us = 1.0;
+        if (const ON_RevSurface* rev = ON_RevSurface::Cast(srf)) {
+            ON_NurbsCurve profile;
+            if (!rev->m_curve || rev->m_curve->GetNurbForm(profile) != 1)
+                throw std::runtime_error("not implemented yet: a revolution whose profile has no same-parameter NURBS form");
+            o.u8(2);
+            const ON_3dPoint p = rev->m_axis.from; const ON_3dVector d = rev->m_axis.Direction();
+            o.f64(p.x); o.f64(p.y); o.f64(p.z); o.f64(d.x); o.f64(d.y); o.f64(d.z);
+            nhf_curve(o, profile, 3);
+            // transposed: swapping the trims' (u, v) also reverses every loop's winding, which
+            // is exactly the reversal of the normal d(profile) x d(angle) against OCCT's
+            swap = rev->m_bTransposed;
+            us = rev->m_angle.Length() / rev->m_t.Length();
+            u0 = rev->m_angle[0] - rev->m_t[0] * us;
+        } else {
+            ON_NurbsSurface ns;
+            if (srf->GetNurbForm(ns) != 1)
+                throw std::runtime_error(std::string("not implemented yet: an exact OCCT import of a ") +
+                                         srf->ClassId()->ClassName() + " face");
+            o.u8(1);
+            o.u8(ns.IsRational() ? 1 : 0);
+            o.u32(static_cast<uint32_t>(ns.Order(0))); o.u32(static_cast<uint32_t>(ns.Order(1)));
+            o.u32(static_cast<uint32_t>(ns.CVCount(0))); o.u32(static_cast<uint32_t>(ns.CVCount(1)));
+            for (int i = 0; i < ns.CVCount(0); ++i)
+                for (int j = 0; j < ns.CVCount(1); ++j) {
+                    const double* cv = ns.CV(i, j);
+                    const double w = ns.IsRational() ? cv[3] : 1.0;
+                    o.f64(cv[0] / w); o.f64(cv[1] / w); o.f64(cv[2] / w); o.f64(w);
+                }
+            for (int dir = 0; dir < 2; ++dir)
+                for (int i = 0; i < ns.KnotCount(dir); ++i) o.f64(ns.Knot(dir, i));
+        }
+        o.u32(static_cast<uint32_t>(f.m_li.Count()));
+        for (int lk = 0; lk < f.m_li.Count(); ++lk) {
+            const ON_BrepLoop& loop = b.m_L[f.m_li[lk]];
+            o.u32(static_cast<uint32_t>(loop.m_ti.Count()));
+            for (int tk = 0; tk < loop.m_ti.Count(); ++tk) {
+                const ON_BrepTrim& t = b.m_T[loop.m_ti[tk]];
+                ON_NurbsCurve c;
+                if (t.GetNurbForm(c) <= 0) throw std::runtime_error("not implemented yet: a trim without a NURBS form");
+                c.ChangeDimension(2);
+                for (int i = 0; i < c.CVCount(); ++i) {
+                    double* cv = c.CV(i);
+                    const double w = c.IsRational() ? cv[2] : 1.0;
+                    if (swap) std::swap(cv[0], cv[1]);
+                    cv[0] = u0 * w + us * cv[0];   // exact on homogeneous coordinates
+                }
+                o.u8(t.m_type == ON_BrepTrim::singular ? 1 : 0);
+                nhf_curve(o, c, 2);
+            }
+        }
+    }
+    return o.b;
+}
+
+uint8_t* nhd_brep_nhf(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        std::unique_ptr<ON_Brep> owned;
+        const ON_Brep* b = ON_Brep::Cast(g.get());
+        if (!b) if (const ON_Extrusion* e = ON_Extrusion::Cast(g.get())) { owned.reset(e->BrepForm()); b = owned.get(); }
+        if (!b) throw std::runtime_error("not a brep");
+        r = give(brep_nhf(*b), size);
+    });
+    return r;
+}
+
+uint8_t* nhd_brep_signed_volume(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        const ON_Brep* b = ON_Brep::Cast(g.get());
+        if (!b) throw std::runtime_error("not a brep");
+        const double volume = signed_volume_of(*b);
+        Bytes out(sizeof(double));
+        std::memcpy(out.data(), &volume, sizeof(double));
+        r = give(out, size);
+    });
+    return r;
+}
+
+// ON_NurbsCurve from its exact data: cv = (dim or dim+1 if rational) * count doubles.
+uint8_t* nhd_nurbs_curve(int dim, int rational, int order, int count, const double* cv, const double* knots,
+                         size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        ON_NurbsCurve c(dim, rational != 0, order, count);
+        const int stride = dim + (rational ? 1 : 0);
+        for (int i = 0; i < count; ++i)
+            for (int k = 0; k < stride; ++k) c.CV(i)[k] = cv[stride * i + k];
+        for (int i = 0; i < order + count - 2; ++i) c.m_knot[i] = knots[i];
+        if (!c.IsValid()) throw std::runtime_error("invalid NURBS curve data");
+        r = give(archive_of(c), size);
+    });
+    return r;
+}
+
+uint8_t* nhd_nurbs_surface(int rational, int order_u, int order_v, int count_u, int count_v, const double* cv,
+                           const double* knots_u, const double* knots_v, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        ON_NurbsSurface s(3, rational != 0, order_u, order_v, count_u, count_v);
+        const int stride = 3 + (rational ? 1 : 0);
+        for (int i = 0; i < count_u; ++i)
+            for (int j = 0; j < count_v; ++j)
+                for (int k = 0; k < stride; ++k) s.CV(i, j)[k] = cv[stride * (i * count_v + j) + k];
+        for (int i = 0; i < order_u + count_u - 2; ++i) s.m_knot[0][i] = knots_u[i];
+        for (int i = 0; i < order_v + count_v - 2; ++i) s.m_knot[1][i] = knots_v[i];
+        if (!s.IsValid()) throw std::runtime_error("invalid NURBS surface data");
+        r = give(archive_of(s), size);
+    });
+    return r;
+}
+
+// Save. Plan: u32 units, f64 tolerance; u32 layers [id, flag(0 keep,1 edit,2 new), fields if 1/2];
+// u32 objects [id, attr kind (0 source, 1 archive, 2 source+edits), [attr blob if 1],
+//              geom kind (0 source, 1 archive), [geom blob if 1], [attr fields if attr kind != 0]].
+// Objects of the opened file absent from the plan are deleted; source/source objects stay
+// exactly as read and in their order; every other object is (re)added after them in plan order.
+int nhd_save(void* model, const uint8_t* plan, size_t n, const char* path, char** error) {
+    return guard(error, [&] {
+        const Model& open = *static_cast<Model*>(model);
+        // Removed source components, kept alive while `fresh` borrows their objects (declared
+        // first so they outlive it).
+        std::map<std::string, ON_ModelComponentReference> held;
+        ONX_Model fresh;
+        if (open.source.empty()) {
+            // A new document: settings as created; every layer comes from the plan.
+            fresh.m_settings = open.model.m_settings;
+        } else {
+            std::string why;
+            if (!read_bytes(fresh, open.source, why)) throw std::runtime_error("re-read of the opened file failed: " + why);
+        }
+        In in{plan, n};
+        fresh.m_settings.m_ModelUnitsAndTolerances.m_unit_system.SetUnitSystem(ON::LengthUnitSystemFromUnsigned(in.u32()));
+        fresh.m_settings.m_ModelUnitsAndTolerances.m_absolute_tolerance = in.f64();
+        const uint32_t nl = in.u32();
+        UuidSet planned_layers;
+        for (uint32_t i = 0; i < nl; ++i) {
+            const ON_UUID id = in.id();
+            planned_layers.insert(id);
+            const uint8_t flag = in.u8();
+            if (flag == 0) {
+                if (fresh.LayerFromId(id).IsEmpty()) throw std::runtime_error("a kept layer is not in the opened file");
+                continue;
+            }
+            if (flag == 1) {
+                ON_ModelComponentReference ref = fresh.LayerFromId(id);
+                // `fresh` is this call's private model and `ref` its only outside reference;
+                // ExclusiveModelComponent refuses because the model itself holds one.
+                ON_Layer* l = const_cast<ON_Layer*>(ON_Layer::Cast(ref.ModelComponent()));
+                if (!l) throw std::runtime_error("an edited layer is not in the opened file");
+                take_layer(in, *l);
+                continue;
+            }
+            ON_Layer l;
+            l.SetId(id);
+            take_layer(in, l);
+            if (fresh.AddModelComponent(l, false).IsEmpty()) throw std::runtime_error("openNURBS refused a new layer");
+        }
+        // layers of the opened file the plan no longer holds were deleted (the host refuses a
+        // layer that still has objects or children, so nothing is orphaned here)
+        std::vector<ON_UUID> deleted_layers;
+        ONX_ModelComponentIterator li(fresh, ON_ModelComponent::Type::Layer);
+        for (const ON_ModelComponent* c = li.FirstComponent(); c; c = li.NextComponent())
+            if (!planned_layers.count(c->Id())) deleted_layers.push_back(c->Id());
+        for (const ON_UUID& id : deleted_layers)
+            if (fresh.RemoveModelComponent(ON_ModelComponent::Type::Layer, id).IsEmpty())
+                throw std::runtime_error("openNURBS refused to delete a layer");
+        // groups: [id, flag 0 keep / 1 rename / 2 new, name]; groups absent were deleted
+        const uint32_t ngroups = in.u32();
+        UuidSet planned_groups;
+        for (uint32_t i = 0; i < ngroups; ++i) {
+            const ON_UUID id = in.id();
+            planned_groups.insert(id);
+            const uint8_t flag = in.u8();
+            if (flag == 0) {
+                if (fresh.ComponentFromId(ON_ModelComponent::Type::Group, id).IsEmpty())
+                    throw std::runtime_error("a kept group is not in the opened file");
+                continue;
+            }
+            const ON_wString name = in.str();
+            if (flag == 1) {
+                ON_ModelComponentReference ref = fresh.ComponentFromId(ON_ModelComponent::Type::Group, id);
+                ON_Group* g = const_cast<ON_Group*>(ON_Group::Cast(ref.ModelComponent()));
+                if (!g) throw std::runtime_error("a renamed group is not in the opened file");
+                g->SetName(name);
+                continue;
+            }
+            ON_Group g;
+            g.SetId(id);
+            g.SetName(name);
+            if (fresh.AddModelComponent(g, false).IsEmpty()) throw std::runtime_error("openNURBS refused a new group");
+        }
+        std::vector<ON_UUID> deleted_groups;
+        ONX_ModelComponentIterator gri(fresh, ON_ModelComponent::Type::Group);
+        for (const ON_ModelComponent* c = gri.FirstComponent(); c; c = gri.NextComponent())
+            if (!planned_groups.count(c->Id())) deleted_groups.push_back(c->Id());
+        for (const ON_UUID& id : deleted_groups)
+            if (fresh.RemoveModelComponent(ON_ModelComponent::Type::Group, id).IsEmpty())
+                throw std::runtime_error("openNURBS refused to delete a group");
+        // render materials: [id, flag 0 keep / 1 edit / 2 new, name, diffuse colour]
+        const uint32_t nmat = in.u32();
+        UuidSet planned_materials;
+        for (uint32_t i = 0; i < nmat; ++i) {
+            const ON_UUID id = in.id();
+            planned_materials.insert(id);
+            const uint8_t flag = in.u8();
+            if (flag == 0) {
+                if (fresh.ComponentFromId(ON_ModelComponent::Type::RenderMaterial, id).IsEmpty())
+                    throw std::runtime_error("a kept material is not in the opened file");
+                continue;
+            }
+            const ON_wString name = in.str();
+            const ON_Color color = in.color();
+            if (flag == 1) {
+                ON_ModelComponentReference ref = fresh.ComponentFromId(ON_ModelComponent::Type::RenderMaterial, id);
+                ON_Material* mat = const_cast<ON_Material*>(ON_Material::Cast(ref.ModelComponent()));
+                if (!mat) throw std::runtime_error("an edited material is not in the opened file");
+                mat->SetName(name);
+                mat->SetDiffuse(color);
+                continue;
+            }
+            ON_Material mat;
+            mat.SetId(id); mat.SetName(name); mat.SetDiffuse(color);
+            if (fresh.AddModelComponent(mat, false).IsEmpty()) throw std::runtime_error("openNURBS refused a new material");
+        }
+        // materials absent from the plan were deleted (the host reassigns or refuses users)
+        std::vector<ON_UUID> deleted_materials;
+        ONX_ModelComponentIterator mti(fresh, ON_ModelComponent::Type::RenderMaterial);
+        for (const ON_ModelComponent* c = mti.FirstComponent(); c; c = mti.NextComponent())
+            if (!planned_materials.count(c->Id())) deleted_materials.push_back(c->Id());
+        for (const ON_UUID& id : deleted_materials)
+            if (fresh.RemoveModelComponent(ON_ModelComponent::Type::RenderMaterial, id).IsEmpty())
+                throw std::runtime_error("openNURBS refused to delete a material");
+        // layer materials: flag 0 keep / 1 [layer id, material id (nil: default)]
+        if (in.u8() != 0) {
+            const uint32_t nlm = in.u32();
+            for (uint32_t i = 0; i < nlm; ++i) {
+                ON_ModelComponentReference ref = fresh.LayerFromId(in.id());
+                const ON_UUID mid = in.id();
+                ON_Layer* l = const_cast<ON_Layer*>(ON_Layer::Cast(ref.ModelComponent()));
+                if (!l) throw std::runtime_error("a layer material names a layer the document does not hold");
+                int index = -1;
+                if (mid != ON_nil_uuid) {
+                    const ON_ModelComponent* m = fresh.ComponentFromId(ON_ModelComponent::Type::RenderMaterial, mid).ModelComponent();
+                    if (!m) throw std::runtime_error("a layer names a material the document does not hold");
+                    index = m->Index();
+                }
+                l->SetRenderMaterialIndex(index);
+            }
+        }
+        // linetypes: [id, flag 0 keep / 1 rename / 2 new, name, (new) segments]
+        const uint32_t nlt = in.u32();
+        UuidSet planned_linetypes;
+        for (uint32_t i = 0; i < nlt; ++i) {
+            const ON_UUID id = in.id();
+            planned_linetypes.insert(id);
+            const uint8_t flag = in.u8();
+            if (flag == 0) {
+                if (fresh.ComponentFromId(ON_ModelComponent::Type::LinePattern, id).IsEmpty())
+                    throw std::runtime_error("a kept linetype is not in the opened file");
+                continue;
+            }
+            const ON_wString name = in.str();
+            if (flag == 1) {
+                ON_ModelComponentReference ref = fresh.ComponentFromId(ON_ModelComponent::Type::LinePattern, id);
+                ON_Linetype* lt = const_cast<ON_Linetype*>(ON_Linetype::Cast(ref.ModelComponent()));
+                if (!lt) throw std::runtime_error("a renamed linetype is not in the opened file");
+                lt->SetName(name);
+                continue;
+            }
+            ON_Linetype lt;
+            lt.SetId(id); lt.SetName(name);
+            const uint32_t nseg = in.u32();
+            for (uint32_t k = 0; k < nseg; ++k) {
+                const double length = in.f64();
+                const uint8_t type = in.u8();
+                lt.AppendSegment(ON_LinetypeSegment(length, type == 1 ? ON_LinetypeSegment::eSegType::stLine
+                                                                      : ON_LinetypeSegment::eSegType::stSpace));
+            }
+            if (!lt.IsValid()) throw std::runtime_error("a new linetype is not valid");
+            if (fresh.AddModelComponent(lt, false).IsEmpty()) throw std::runtime_error("openNURBS refused a new linetype");
+        }
+        {   // linetypes absent from the plan were purged (the host checks nothing uses them)
+            std::vector<ON_UUID> gone;
+            ONX_ModelComponentIterator it(fresh, ON_ModelComponent::Type::LinePattern);
+            for (const ON_ModelComponent* c = it.FirstComponent(); c; c = it.NextComponent())
+                if (!planned_linetypes.count(c->Id())) gone.push_back(c->Id());
+            for (const ON_UUID& id : gone)
+                if (fresh.RemoveModelComponent(ON_ModelComponent::Type::LinePattern, id).IsEmpty())
+                    throw std::runtime_error("openNURBS refused to delete a linetype");
+        }
+        // layer linetypes: flag 0 keep / 1 [layer id, linetype id (nil: continuous)]
+        if (in.u8() != 0) {
+            const uint32_t n2 = in.u32();
+            for (uint32_t i = 0; i < n2; ++i) {
+                ON_ModelComponentReference ref = fresh.LayerFromId(in.id());
+                const int index = index_of(fresh, ON_ModelComponent::Type::LinePattern, in.id(),
+                                           "a layer names a linetype the document does not hold");
+                ON_Layer* l = const_cast<ON_Layer*>(ON_Layer::Cast(ref.ModelComponent()));
+                if (!l) throw std::runtime_error("a layer linetype names a layer the document does not hold");
+                l->SetLinetypeIndex(index);
+            }
+        }
+        // dimension styles: [id, flag 0 keep / 1 edit, text height, arrow size]; current id
+        const uint32_t nds = in.u32();
+        for (uint32_t i = 0; i < nds; ++i) {
+            const ON_UUID id = in.id();
+            if (in.u8() == 0) continue;
+            const double text_height = in.f64(), arrow_size = in.f64();
+            ON_ModelComponentReference ref = fresh.ComponentFromId(ON_ModelComponent::Type::DimStyle, id);
+            ON_DimStyle* ds = const_cast<ON_DimStyle*>(ON_DimStyle::Cast(ref.ModelComponent()));
+            if (!ds) throw std::runtime_error("an edited dimension style is not in the opened file");
+            ds->SetTextHeight(text_height);
+            ds->SetArrowSize(arrow_size);
+        }
+        if (in.u8() != 0) {
+            const ON_UUID current = in.id();
+            const ON_ModelComponent* c = fresh.ComponentFromId(ON_ModelComponent::Type::DimStyle, current).ModelComponent();
+            if (!c) throw std::runtime_error("the current dimension style is not in the document");
+            fresh.m_settings.SetCurrentDimensionStyleId(current);
+        }
+        if (in.u8() == 1) {  // current layer
+            const ON_UUID current = in.id();
+            if (fresh.ComponentFromId(ON_ModelComponent::Type::Layer, current).IsEmpty())
+                throw std::runtime_error("the current layer is not in the document");
+            fresh.m_settings.SetCurrentLayerId(current);
+        }
+        // block definitions: [id, flag 0 keep / 2 new, name, member ids]; absent: purged
+        const uint32_t nb = in.u32();
+        UuidSet planned_blocks;
+        for (uint32_t i = 0; i < nb; ++i) {
+            const ON_UUID id = in.id();
+            planned_blocks.insert(id);
+            if (in.u8() == 0) {
+                if (fresh.ComponentFromId(ON_ModelComponent::Type::InstanceDefinition, id).IsEmpty())
+                    throw std::runtime_error("a kept block definition is not in the opened file");
+                continue;
+            }
+            ON_InstanceDefinition d;
+            d.SetId(id);
+            d.SetName(in.str());
+            ON_SimpleArray<ON_UUID> members;
+            const uint32_t nm = in.u32();
+            for (uint32_t k = 0; k < nm; ++k) members.Append(in.id());
+            d.SetInstanceGeometryIdList(members);
+            if (fresh.AddModelComponent(d, false).IsEmpty()) throw std::runtime_error("openNURBS refused a new block definition");
+        }
+        {
+            std::vector<ON_UUID> gone;
+            ONX_ModelComponentIterator it(fresh, ON_ModelComponent::Type::InstanceDefinition);
+            for (const ON_ModelComponent* c = it.FirstComponent(); c; c = it.NextComponent())
+                if (!planned_blocks.count(c->Id())) gone.push_back(c->Id());
+            for (const ON_UUID& id : gone)
+                if (fresh.RemoveModelComponent(ON_ModelComponent::Type::InstanceDefinition, id).IsEmpty())
+                    throw std::runtime_error("openNURBS refused to delete a block definition");
+        }
+        struct Add { ON_UUID id; std::unique_ptr<ON_Geometry> geom; std::unique_ptr<ON_3dmObjectAttributes> attrs; bool kept = false; };
+        std::vector<Add> adds;
+        UuidSet kept;
+        const uint32_t no = in.u32();
+        for (uint32_t i = 0; i < no; ++i) {
+            const ON_UUID id = in.id();
+            const uint8_t attr_kind = in.u8();
+            Bytes attr_bytes;
+            if (attr_kind == 1) attr_bytes = in.blob();
+            const uint8_t geom_kind = in.u8();
+            Bytes geom_bytes;
+            if (geom_kind == 1) geom_bytes = in.blob();
+            if (attr_kind == 0 && geom_kind == 0) { kept.insert(id); adds.push_back(Add{id, nullptr, nullptr, true}); continue; }
+            const auto* c = geometry_component(fresh, id);
+            Add a{id, nullptr, nullptr, false};
+            if (geom_kind == 1) a.geom = typed_from<ON_Geometry>(geom_bytes, "geometry");
+            else if (c) a.geom.reset(ON_Geometry::Cast(c->Geometry(nullptr)->Duplicate()));
+            else throw std::runtime_error("an object's source geometry is not in the opened file");
+            if (attr_kind == 1) a.attrs = typed_from<ON_3dmObjectAttributes>(attr_bytes, "object attributes");
+            else if (c) a.attrs.reset(new ON_3dmObjectAttributes(*c->Attributes(nullptr)));
+            else throw std::runtime_error("an object's source attributes are not in the opened file");
+            if (attr_kind != 0) take_attributes(in, *a.attrs, fresh);
+            a.attrs->m_uuid = id;
+            adds.push_back(std::move(a));
+        }
+        // document user text: flag 0 keep / 1 replace with [key, value]...
+        if (in.u8() != 0) {
+            ON_ClassArray<ON_UserString> old;
+            fresh.GetDocumentUserStrings(old);
+            for (int i = 0; i < old.Count(); ++i) fresh.SetDocumentUserString(old[i].m_key, nullptr);
+            const uint32_t ns = in.u32();
+            for (uint32_t i = 0; i < ns; ++i) {
+                const ON_wString k = in.str(), v = in.str();
+                if (!fresh.SetDocumentUserString(k, v)) throw std::runtime_error("document user text refused");
+            }
+        }
+        // named construction planes: flag 0 keep / 1 replace with the list
+        if (in.u8() != 0) {
+            const uint32_t nc = in.u32();
+            ON_ClassArray<ON_3dmConstructionPlane> planes;
+            for (uint32_t i = 0; i < nc; ++i) take_cplane(in, planes.AppendNew());
+            fresh.m_settings.m_named_cplanes = planes;
+        }
+        // named views: flag 0 keep / 1 replace with [source index or -1, fields]; an edited
+        // view starts from its source (display mode, page settings ... kept)
+        if (in.u8() != 0) {
+            const uint32_t nv = in.u32();
+            const ON_ClassArray<ON_3dmView> source = fresh.m_settings.m_named_views;
+            ON_ClassArray<ON_3dmView> views;
+            for (uint32_t i = 0; i < nv; ++i) {
+                const int32_t from = in.i32();
+                ON_3dmView& v = views.AppendNew();
+                if (from >= 0) {
+                    if (from >= source.Count()) throw std::runtime_error("a named view's source is not in the opened file");
+                    v = source[from];
+                }
+                take_view(in, v);
+            }
+            fresh.m_settings.m_named_views = views;
+        }
+        if (in.at != n) throw std::runtime_error("host plan has trailing bytes");
+        // Every object is re-added in the plan's (the document's) order: an edited object
+        // keeps its place. Kept objects are the very source objects (not copies), borrowed.
+        auto key = [](const ON_UUID& id) { return std::string(reinterpret_cast<const char*>(&id), 16); };
+        std::vector<ON_UUID> all;
+        ONX_ModelComponentIterator gi(fresh, ON_ModelComponent::Type::ModelGeometry);
+        for (const ON_ModelComponent* c = gi.FirstComponent(); c; c = gi.NextComponent()) all.push_back(c->Id());
+        for (const auto& id : all) {
+            ON_ModelComponentReference ref = fresh.RemoveModelComponent(ON_ModelComponent::Type::ModelGeometry, id);
+            if (kept.count(id)) held.emplace(key(id), ref);
+        }
+        for (auto& a : adds) {
+            ON_ModelComponentReference ref;
+            if (a.kept) {
+                const auto it = held.find(key(a.id));
+                const auto* g = it == held.end() ? nullptr : ON_ModelGeometryComponent::Cast(it->second.ModelComponent());
+                if (!g) throw std::runtime_error("a kept object is not in the opened file");
+                ref = fresh.AddModelGeometryComponentForExperts(
+                    false, const_cast<ON_Geometry*>(g->Geometry(nullptr)),
+                    false, const_cast<ON_3dmObjectAttributes*>(g->Attributes(nullptr)), false);
+            } else {
+                ref = fresh.AddManagedModelGeometryComponent(a.geom.get(), a.attrs.get(), false);
+                if (!ref.IsEmpty()) { a.geom.release(); a.attrs.release(); }
+            }
+            if (ref.IsEmpty()) throw std::runtime_error("openNURBS refused an object (duplicate id?)");
+        }
+        ON_wString text; ON_TextLog log(text);
+        if (!fresh.Write(path, 8, &log)) throw std::runtime_error("native write failed: " + log_string(text));
+    });
+}
+
+// Comparison records of a file: NHR1 | settings | per table: type, count, [key, bytes].
+// Keys are component ids; history records (fresh id on every read, MEASURED by the native
+// save work), id-less dimension styles and embedded files (fresh id on every read, MEASURED
+// on the owner's corpus) are keyed by their order and compared without their id. Properties (revision
+// history, application) are re-save noise and are not compared.
+uint8_t* nhd_records(const char* path, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        ONX_Model m;
+        ON_wString text; ON_TextLog log(text);
+        if (!m.Read(path, &log)) throw std::runtime_error("openNURBS cannot read the file: " + log_string(text));
+        Out o;
+        o.bytes("NHR1", 4);
+        {
+            ON_Write3dmBufferArchive a(0, max_stream, archive_3dm_version, ON::Version());
+            if (!m.m_settings.Write(a)) throw std::runtime_error("settings write failed");
+            const auto* d = static_cast<const uint8_t*>(a.Buffer());
+            o.blob(Bytes(d, d + a.SizeOfArchive()));
+        }
+        const ON_ModelComponent::Type types[] = {
+            ON_ModelComponent::Type::Image, ON_ModelComponent::Type::TextureMapping,
+            ON_ModelComponent::Type::RenderMaterial, ON_ModelComponent::Type::LinePattern,
+            ON_ModelComponent::Type::Layer, ON_ModelComponent::Type::Group,
+            ON_ModelComponent::Type::TextStyle, ON_ModelComponent::Type::DimStyle,
+            ON_ModelComponent::Type::RenderLight, ON_ModelComponent::Type::HatchPattern,
+            ON_ModelComponent::Type::InstanceDefinition, ON_ModelComponent::Type::ModelGeometry,
+            ON_ModelComponent::Type::HistoryRecord, ON_ModelComponent::Type::RenderContent,
+            ON_ModelComponent::Type::EmbeddedFile, ON_ModelComponent::Type::SectionStyle};
+        for (auto t : types) {
+            Out table; uint32_t count = 0;
+            ONX_ModelComponentIterator it(m, t);
+            for (const ON_ModelComponent* c = it.FirstComponent(); c; c = it.NextComponent()) {
+                ON_UUID key = c->Id();
+                const bool by_order = t == ON_ModelComponent::Type::HistoryRecord || t == ON_ModelComponent::Type::DimStyle
+                    || t == ON_ModelComponent::Type::EmbeddedFile;
+                if (by_order) { key = ON_nil_uuid; std::memcpy(&key, &count, 4); }
+                table.id(key);
+                if (const auto* g = ON_ModelGeometryComponent::Cast(c)) {
+                    Bytes both = canonical(*g->Attributes(nullptr));
+                    const Bytes gb = canonical(*g->Geometry(nullptr));
+                    both.insert(both.end(), gb.begin(), gb.end());
+                    table.blob(both);
+                } else if (by_order) {
+                    std::unique_ptr<ON_Object> copy(c->Duplicate());
+                    auto* mc = dynamic_cast<ON_ModelComponent*>(copy.get());
+                    if (mc) mc->ClearId();
+                    table.blob(canonical(*copy));
+                } else {
+                    table.blob(canonical(*c));
+                }
+                ++count;
+            }
+            o.u32(static_cast<uint32_t>(t)); o.u32(count); o.bytes(table.b.data(), table.b.size());
+        }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
+// Test fixture, "corpus style": several layers (one nested, one hidden), a rational NURBS
+// circle, a cubic curve, a NURBS surface, a 3-face capped cylinder brep and a box brep,
+// object names, colours, attribute and geometry user strings including the app's recipe
+// and master keys, and a document user string. Built by openNURBS itself.
+int nhd_write_fixture(const char* path, char** error) {
+    return guard(error, [&] {
+        ONX_Model model;
+        model.m_settings.m_ModelUnitsAndTolerances.m_unit_system.SetUnitSystem(ON::LengthUnitSystem::Millimeters);
+        model.m_settings.m_ModelUnitsAndTolerances.m_absolute_tolerance = 0.001;
+        model.SetDocumentUserString(L"Narwhal3D:LayerStates", L"[]");
+        const int base = model.AddDefaultLayer(L"Default", ON_Color::Black);
+        auto layer = [&](const wchar_t* name, uint8_t tag, ON_Color color, const ON_UUID& parent, bool visible) {
+            ON_Layer l; ON_UUID id = ON_nil_uuid; id.Data4[6] = 0xAA; id.Data4[7] = tag;
+            l.SetId(id); l.SetName(name); l.SetColor(color); l.SetParentLayerId(parent); l.SetVisible(visible);
+            return ON_Layer::Cast(model.AddModelComponent(l, false).ModelComponent())->Index();
+        };
+        const int parts = layer(L"Parts", 1, ON_Color(200, 0, 0), ON_nil_uuid, true);
+        ON_UUID parts_id = ON_nil_uuid; parts_id.Data4[6] = 0xAA; parts_id.Data4[7] = 1;
+        const int bolts = layer(L"Bolts", 2, ON_Color(0, 0, 200), parts_id, true);
+        const int hidden = layer(L"Hidden", 3, ON_Color(90, 90, 90), ON_nil_uuid, false);
+        model.m_settings.SetCurrentLayerId(ON_Layer::Cast(model.LayerFromIndex(base).ModelComponent())->Id());
+        auto add = [&](ON_Geometry* g, uint8_t tag, int li, const wchar_t* name) {
+            ON_3dmObjectAttributes a;
+            a.m_uuid = ON_nil_uuid; a.m_uuid.Data4[7] = tag;
+            a.m_layer_index = li; a.m_name = name;
+            a.SetColorSource(ON::color_from_object); a.m_color = ON_Color(10 * tag, 20, 30);
+            a.SetUserString(L"Part", name);
+            model.AddModelGeometryComponent(g, &a);
+            delete g;
+        };
+        ON_NurbsCurve* circle = new ON_NurbsCurve();
+        ON_Circle(ON_Plane::World_xy, 5.0).GetNurbForm(*circle);   // degree 2 rational, 9 CVs
+        add(circle, 1, base, L"circle");
+        ON_NurbsCurve* cubic = ON_NurbsCurve::New(3, false, 4, 6);
+        const double knots[] = {0, 0, 0, 1, 2, 3, 3, 3};
+        for (int i = 0; i < 8; ++i) cubic->m_knot[i] = knots[i];
+        for (int i = 0; i < 6; ++i) cubic->SetCV(i, ON_3dPoint(10.0 * i, (i % 2) ? -10 : 0, 0));
+        add(cubic, 2, parts, L"cubic");
+        ON_NurbsSurface* surface = ON_NurbsSurface::New(3, false, 3, 3, 4, 4);
+        const double sk[] = {0, 0, 1, 2, 2};
+        for (int i = 0; i < 5; ++i) { surface->m_knot[0][i] = sk[i]; surface->m_knot[1][i] = sk[i]; }
+        for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j)
+            surface->SetCV(i, j, ON_3dPoint(i * 5.0, j * 5.0, ((i + j) % 3) * 2.0));
+        add(surface, 3, parts, L"surface");
+        ON_Circle base_circle(ON_Plane(ON_3dPoint(25, 5, 0), ON_3dVector::ZAxis), 5.0);
+        ON_Brep* cylinder = ON_BrepCylinder(ON_Cylinder(base_circle, 10.0), true, true);   // 3 faces
+        cylinder->SetUserString(L"Narwhal3D:Recipe",
+            L"{\"kind\":\"cylinder\",\"radius\":5.0,\"height\":10.0,\"center\":[25,5,0]}");
+        cylinder->SetUserString(L"Narwhal3D:Representation", L"analytic");
+        add(cylinder, 4, bolts, L"cylinder");
+        const double c8[8][3] = {{0,0,0},{10,0,0},{10,10,0},{0,10,0},{0,0,10},{10,0,10},{10,10,10},{0,10,10}};
+        ON_3dPoint corners[8];
+        for (int i = 0; i < 8; ++i) corners[i] = ON_3dPoint(c8[i][0], c8[i][1], c8[i][2]);
+        ON_Brep* box = ON_BrepBox(corners);
+        box->SetUserString(L"Narwhal3D:KernelShape", L"0b9a7a7e-1111-4222-8333-944455556666");
+        box->SetUserString(L"Narwhal3D:Representation", L"analytic-master");
+        box->SetUserString(L"Narwhal3D:Recipe", L"{\"kind\":\"box\",\"size\":[10,10,10]}");
+        add(box, 5, hidden, L"box");
+        ON_Mesh* mesh = new ON_Mesh(2, 4, false, false);   // a quad and a triangle
+        const double mv[4][3] = {{0, 0, 20}, {4, 0, 20}, {4, 4, 20}, {0, 4, 20}};
+        for (int i = 0; i < 4; ++i) mesh->SetVertex(i, ON_3dPoint(mv[i][0], mv[i][1], mv[i][2]));
+        mesh->SetQuad(0, 0, 1, 2, 3);
+        mesh->SetTriangle(1, 0, 2, 3);
+        add(mesh, 6, base, L"mesh");
+        ON_PointCloud* cloud = new ON_PointCloud();
+        cloud->AppendPoint(ON_3dPoint(1, 2, 3));
+        cloud->AppendPoint(ON_3dPoint(4, 5, 6));
+        add(cloud, 7, base, L"cloud");
+        ON_Extrusion* ext = ON_Extrusion::Cylinder(ON_Cylinder(ON_Circle(ON_Plane(ON_3dPoint(60, 0, 0), ON_3dVector::ZAxis), 2.0), 3.0), true, true);
+        add(ext, 8, base, L"extrusion");
+        add(new ON_Point(ON_3dPoint(-1, -2, -3)), 9, base, L"point");
+        ON_wString text; ON_TextLog log(text);
+        if (!model.Write(path, 8, &log)) throw std::runtime_error("fixture write failed: " + log_string(text));
+    });
+}
+
+}  // extern "C"
+#include "display.inc"
+
+// The structures fixture: a render material, two groups, hidden and locked
+// objects, a nested block (Outer holds a curve and an instance of Inner), two instances, and
+// one of each annotation class (text, linear dimension, leader, text dot). Ids are fixed:
+// objects 00..00tt, groups ..BB tt, materials ..CC tt, blocks ..DD tt.
+extern "C" int nhd_write_structures_fixture(const char* path, char** error) {
+    return guard(error, [&] {
+        ONX_Model model;
+        model.m_settings.m_ModelUnitsAndTolerances.m_unit_system.SetUnitSystem(ON::LengthUnitSystem::Millimeters);
+        model.m_settings.m_ModelUnitsAndTolerances.m_absolute_tolerance = 0.001;
+        const int base = model.AddDefaultLayer(L"Default", ON_Color(0, 128, 0));
+        model.m_settings.SetCurrentLayerId(ON_Layer::Cast(model.LayerFromIndex(base).ModelComponent())->Id());
+        auto tagged = [](uint8_t kind, uint8_t tag) { ON_UUID id = ON_nil_uuid; if (kind) id.Data4[6] = kind; id.Data4[7] = tag; return id; };
+        ON_Material red; red.SetId(tagged(0xCC, 1)); red.SetName(L"Red"); red.SetDiffuse(ON_Color(200, 10, 10));
+        const int red_index = ON_Material::Cast(model.AddModelComponent(red, false).ModelComponent())->Index();
+        auto group = [&](uint8_t tag, const wchar_t* name) {
+            ON_Group g; g.SetId(tagged(0xBB, tag)); g.SetName(name);
+            return ON_Group::Cast(model.AddModelComponent(g, false).ModelComponent())->Index();
+        };
+        const int pair = group(1, L"Pair");
+        const int solo = group(2, L"Solo");
+        auto add = [&](ON_Geometry* g, uint8_t tag, const std::function<void(ON_3dmObjectAttributes&)>& set) {
+            ON_3dmObjectAttributes a;
+            a.m_uuid = tagged(0, tag); a.m_layer_index = base;
+            set(a);
+            model.AddModelGeometryComponent(g, &a);
+            delete g;
+        };
+        add(new ON_Point(ON_3dPoint(1, 0, 0)), 1, [&](ON_3dmObjectAttributes& a) {
+            a.AddToGroup(pair); a.SetMaterialSource(ON::material_from_object); a.m_material_index = red_index;
+            a.SetColorSource(ON::color_from_material);
+        });
+        add(new ON_Point(ON_3dPoint(2, 0, 0)), 2, [&](ON_3dmObjectAttributes& a) { a.AddToGroup(pair); a.SetMode(ON::hidden_object); });
+        add(new ON_Point(ON_3dPoint(3, 0, 0)), 3, [&](ON_3dmObjectAttributes& a) { a.SetMode(ON::locked_object); a.AddToGroup(solo); });
+        auto member = [&](ON_Geometry* g, uint8_t tag, bool by_parent) {
+            add(g, tag, [&](ON_3dmObjectAttributes& a) {
+                a.SetMode(ON::idef_object);
+                if (by_parent) { a.SetColorSource(ON::color_from_parent); a.SetMaterialSource(ON::material_from_parent); }
+            });
+        };
+        auto block = [&](uint8_t tag, const wchar_t* name, std::initializer_list<uint8_t> members) {
+            ON_InstanceDefinition d; d.SetId(tagged(0xDD, tag)); d.SetName(name);
+            ON_SimpleArray<ON_UUID> ids; for (uint8_t m : members) ids.Append(tagged(0, m));
+            d.SetInstanceGeometryIdList(ids);
+            model.AddModelComponent(d, false);
+        };
+        auto instance = [&](uint8_t def, const ON_Xform& x) {
+            ON_InstanceRef* r = new ON_InstanceRef(); r->m_instance_definition_uuid = tagged(0xDD, def); r->m_xform = x; return r;
+        };
+        member(new ON_LineCurve(ON_3dPoint(0, 0, 0), ON_3dPoint(1, 0, 0)), 0x10, true);
+        block(1, L"Inner", {0x10});
+        member(new ON_LineCurve(ON_3dPoint(0, 0, 0), ON_3dPoint(0, 1, 0)), 0x11, false);
+        member(instance(1, ON_Xform::TranslationTransformation(1, 0, 0)), 0x12, true);
+        block(2, L"Outer", {0x11, 0x12});
+        add(instance(2, ON_Xform::TranslationTransformation(100, 0, 0)), 4, [&](ON_3dmObjectAttributes& a) {
+            a.SetColorSource(ON::color_from_object); a.m_color = ON_Color(1, 2, 3);
+            a.SetMaterialSource(ON::material_from_object); a.m_material_index = red_index;
+        });
+        add(instance(1, ON_Xform::DiagonalTransformation(2.0)), 5, [](ON_3dmObjectAttributes&) {});
+        const ON_DimStyle* style = &ON_DimStyle::Default;
+        ON_Text* text = new ON_Text();
+        if (!text->Create(L"Hello", style, ON_Plane(ON_3dPoint(0, 0, 50), ON_3dVector::ZAxis))) throw std::runtime_error("text");
+        add(text, 6, [](ON_3dmObjectAttributes&) {});
+        ON_DimLinear* dim = ON_DimLinear::CreateAligned(ON_3dPoint(0, 0, 0), ON_3dPoint(30, 0, 0), ON_3dPoint(15, 5, 0),
+                                                        ON_3dVector::ZAxis, style->Id(), nullptr);
+        if (!dim) throw std::runtime_error("dimension");
+        add(dim, 7, [](ON_3dmObjectAttributes&) {});
+        ON_Leader* leader = new ON_Leader();
+        const ON_3dPoint lp[3] = {ON_3dPoint(0, 0, 0), ON_3dPoint(5, 5, 0), ON_3dPoint(10, 5, 0)};
+        if (!leader->Create(L"Note", style, 3, lp, ON_Plane::World_xy, false, 0.0)) throw std::runtime_error("leader");
+        add(leader, 8, [](ON_3dmObjectAttributes&) {});
+        ON_TextDot* dot = new ON_TextDot(); dot->SetCenterPoint(ON_3dPoint(5, 5, 5)); dot->SetPrimaryText(L"Dot");
+        add(dot, 9, [](ON_3dmObjectAttributes&) {});
+        ON_Linetype dashed; ON_UUID ltid = ON_nil_uuid; ltid.Data4[6] = 0xAB; ltid.Data4[7] = 1;
+        dashed.SetId(ltid); dashed.SetName(L"Dashed");
+        dashed.AppendSegment(ON_LinetypeSegment(2.0, ON_LinetypeSegment::eSegType::stLine));
+        dashed.AppendSegment(ON_LinetypeSegment(1.0, ON_LinetypeSegment::eSegType::stSpace));
+        const int dashed_index = ON_Linetype::Cast(model.AddModelComponent(dashed, false).ModelComponent())->Index();
+        ON_ModelComponentReference cref = model.LayerFromIndex(base);
+        const_cast<ON_Layer*>(ON_Layer::Cast(cref.ModelComponent()))->SetLinetypeIndex(dashed_index);
+        ON_DimStyle mech(ON_DimStyle::Default); ON_UUID dsid = ON_nil_uuid; dsid.Data4[6] = 0xAC; dsid.Data4[7] = 1;
+        mech.SetId(dsid); mech.SetName(L"Mech"); mech.SetTextHeight(3.5); mech.SetArrowSize(2.5);
+        model.AddModelComponent(mech, false);
+        ON_DimStyle arch(ON_DimStyle::Default); ON_UUID asid = dsid; asid.Data4[7] = 2;
+        arch.SetId(asid); arch.SetName(L"Arch"); arch.SetTextHeight(2.0); arch.SetArrowSize(1.5);
+        model.AddModelComponent(arch, false);
+        model.m_settings.SetCurrentDimensionStyleId(dsid);
+        ON_HatchPattern grid; ON_UUID hpid = ON_nil_uuid; hpid.Data4[6] = 0xAD; hpid.Data4[7] = 1;
+        grid.SetId(hpid); grid.SetName(L"Grid"); grid.SetFillType(ON_HatchPattern::HatchFillType::Lines);
+        grid.AddHatchLine(ON_HatchLine(0.0)); grid.AddHatchLine(ON_HatchLine(ON_PI / 2));
+        model.AddModelComponent(grid, false);
+        model.SetDocumentUserString(L"Owner", L"Shop");
+        model.SetDocumentUserString(L"Job", L"42");
+        ON_3dmConstructionPlane cp;
+        cp.m_name = L"Tilted";
+        cp.m_plane = ON_Plane(ON_3dPoint(1, 2, 3), ON_3dVector(1, 0, 0), ON_3dVector(0, 0.6, 0.8));
+        cp.m_grid_spacing = 2.5; cp.m_snap_spacing = 0.5; cp.m_grid_line_count = 40; cp.m_grid_thick_frequency = 4;
+        model.m_settings.m_named_cplanes.Append(cp);
+        ON_3dmView view;
+        view.m_name = L"Front";
+        view.m_vp.SetProjection(ON::parallel_view);
+        view.m_vp.SetCameraLocation(ON_3dPoint(0, -100, 0));
+        view.m_vp.SetCameraDirection(ON_3dVector(0, 1, 0));
+        view.m_vp.SetCameraUp(ON_3dVector(0, 0, 1));
+        view.m_vp.SetFrustum(-20, 20, -10, 10, 1, 1000);
+        view.m_vp.SetTargetPoint(ON_3dPoint(0, 0, 0));
+        ON_UUID vid = ON_nil_uuid; vid.Data4[6] = 0xEE; vid.Data4[7] = 1;
+        view.m_vp.SetViewportId(vid);
+        view.m_named_view_id = vid;
+        view.m_display_mode_id = vid; view.m_display_mode_id.Data4[7] = 2;
+        model.m_settings.m_named_views.Append(view);
+        ON_wString log_text; ON_TextLog log(log_text);
+        if (!model.Write(path, 8, &log)) throw std::runtime_error("fixture write failed: " + log_string(log_text));
+    });
+}
+
+// The factor that converts lengths in unit system `from` to `to` (0 when either has none).
+extern "C" double nhd_unit_scale(uint32_t from, uint32_t to) {
+    const ON::LengthUnitSystem a = ON::LengthUnitSystemFromUnsigned(from), b = ON::LengthUnitSystemFromUnsigned(to);
+    if (a == ON::LengthUnitSystem::None || b == ON::LengthUnitSystem::None ||
+        a == ON::LengthUnitSystem::CustomUnits || b == ON::LengthUnitSystem::CustomUnits ||
+        a == ON::LengthUnitSystem::Unset || b == ON::LengthUnitSystem::Unset || static_cast<uint32_t>(a) != from ||
+        static_cast<uint32_t>(b) != to)
+        return 0.0;
+    return ON::UnitScale(a, b);
+}

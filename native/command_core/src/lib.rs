@@ -33,6 +33,7 @@ pub mod offset;
 pub mod other_commands;
 pub mod pipe;
 pub mod polygon;
+pub mod polyline;
 pub mod protocol;
 pub mod rectangle;
 pub mod revolve;
@@ -730,7 +731,8 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 | engine::Payload::CreateCylinder(p, ..)
                 | engine::Payload::CreateArc(p, ..) => *p,
                 engine::Payload::CreatePolygon { center, .. } => *center,
-                engine::Payload::CreatePolygonPolyline { points, .. } => {
+                engine::Payload::CreatePolygonPolyline { points, .. }
+                | engine::Payload::CreatePolyline(points) => {
                     points.first().copied().unwrap_or([0.0; 3])
                 }
                 engine::Payload::CreateLoft {
@@ -1166,7 +1168,8 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             | engine::Payload::CreateCylinder(p, ..)
             | engine::Payload::CreateArc(p, ..) => *p,
             engine::Payload::CreatePolygon { center, .. } => *center,
-            engine::Payload::CreatePolygonPolyline { points, .. } => {
+            engine::Payload::CreatePolygonPolyline { points, .. }
+            | engine::Payload::CreatePolyline(points) => {
                 points.first().copied().unwrap_or([0.0; 3])
             }
             engine::Payload::CreateLoft {

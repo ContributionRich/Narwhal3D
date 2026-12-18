@@ -510,3 +510,76 @@ replays each of these operations, so one that starts writing shared state fails 
 `STEPControl_AsIs` (a drilled box keeps its `CYLINDRICAL_SURFACE`), declaring and assuming
 the given unit, and restores OCCT's process-global unit statics. It reproduces
 `occt_backend.export_step` byte for byte apart from the header timestamp.
+
+## Document masters for the native host (additive ABI-4 exports)
+
+`src/document_master.rs` + `cpp/document_master.inc` serve `native/host_document`, which
+moves, copies and creates the exact OCCT masters of a document. No capability bit; both
+symbols are additive and nothing existing is renamed.
+
+```c
+int32_t narwhal_geometry_core_shape_summary_v1(
+    const uint8_t* brep, size_t brep_len, double* out /* 24 doubles */);
+int64_t narwhal_geometry_core_transform_brep_v1(
+    const uint8_t* brep, size_t brep_len, const double* matrix /* 16, row-major */,
+    uint32_t bintools_format /* 1..=4 */, uint8_t* out, size_t capacity);
+```
+
+* `shape_summary_v1` measures BinTools bytes as `occt_backend.py` does for a `.narwhal`
+  schema-1 summary: `[0]` TopAbs shape enum, `[1]` valid, `[2]` airtight, `[3..15)` face
+  counts by `GeomAbs_SurfaceType`, `[15..21)` tight bounds (lo, hi), `[21]` volume (NaN
+  unless airtight), `[22]` face count. A face type outside GeomAbs 0..11 is refused (-7).
+  Returns 0 on success.
+* `transform_brep_v1` applies an affine map (last row `0 0 0 1`, finite, |det| >= 1e-15,
+  otherwise -1) and writes BinTools without triangles at the caller's format, with the
+  two-pass buffer contract of `cap_exact_v1` (capacity 0 returns the size). A similarity
+  goes through `gp_Trsf`; a non-uniform scale or shear goes through `gp_GTrsf` +
+  `BRepBuilderAPI_GTransform`, which converts the touched faces to EXACT B-splines (an
+  X-stretched cylinder becomes one elliptic BSPLINE face, never facets), then re-runs the
+  app's analytic recognition at 1e-9. If OCCT fails or the result is invalid it returns -4
+  (kernel failure); nothing is approximated.
+
+```c
+int64_t narwhal_geometry_core_faces_from_nurbs_v1(
+    const uint8_t* nhf, size_t nhf_len, uint32_t bintools_format, uint8_t* out, size_t capacity);
+```
+
+* `faces_from_nurbs_v1` imports openNURBS brep faces ("NHF1", written by
+  `native/host_document` and documented at `narwhal_occt_adapter_faces_from_nurbs`) EXACTLY
+  as an OCCT compound of trimmed faces. A face is either a B-spline surface or a revolution
+  (OCCT's angle/profile parameters, with the host mapping the trims through the exact
+  affine angle map). Each face is bounded by wires of its trim pcurves. The result is
+  BinTools for `volume_properties_v1` with `only_closed = 0`, which gives the signed volume
+  of a trimmed closed brep (positive = outward). The same two-pass buffer contract applies;
+  malformed input returns -5.
+
+```c
+int64_t narwhal_geometry_core_document_proxy_mesh_v1(
+    const uint8_t* brep, size_t brep_len, uint32_t codec /* 1..=4 */, uint8_t* out, size_t capacity);
+```
+
+* `document_proxy_mesh_v1` produces the DISPLAY mesh that the app stores as a master's
+  triangulated proxy. It uses the frozen schema-1 document-proxy codecs of
+  `occt_backend.document_proxy_tessellation`, which the app's Open re-meshes to validate
+  such a proxy:
+  * codec 1 is 0.02 / 0.3;
+  * codec 2 is codec 1 after the extrusion-face policy;
+  * codecs 3 and 4 are codecs 1 and 2 at 0.08.
+
+  The output is `u32` vertices, `u32` triangles, the vertex doubles, then the 0-based
+  `u32` triangle indices. A REVERSED face's winding is flipped. When OCCT produces no
+  triangles the call returns -4. This needs `TKMesh`, which is now in `REQUIRED_LIBRARIES`.
+  It is display only and never the geometry.
+
+```c
+int64_t narwhal_geometry_core_brep_description_v1(
+    const uint8_t* brep, size_t brep_len, uint8_t* out, size_t capacity);
+```
+
+* `brep_description_v1` writes the master as brep_writer's `ONBREP 1` text, the same as
+  `occt_backend.brep_description`. It runs after the seam-safe exact NURBS conversion,
+  and numbers are written with 17 significant digits, so they parse to the app's
+  `repr(float)` values.
+* `native/host_document` builds the EXACT openNURBS document form from this text, in
+  process. It uses brep_writer's own parser and validation (`native/brep_writer/main.cpp`,
+  compiled unchanged), with the same Two-pass buffer contract as the other calls here.

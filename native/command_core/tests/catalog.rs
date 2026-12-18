@@ -394,7 +394,30 @@ fn native_is_claimed_only_for_implemented_commands_with_the_adapter_enabled() {
         .collect();
     // Data-driven: a new CommandId (Line, Copy, ...) fails here until NATIVE has its row.
     assert!(want.len() >= 7);
-    assert_eq!(got, want);
+    // A host-gated command (Polyline) is claimed only for a host that performs its effect.
+    let gated: Vec<CommandId> = narwhal_command_core::catalog::HOST_GATED
+        .iter()
+        .map(|(_, _, id)| *id)
+        .collect();
+    assert_eq!(gated, vec![CommandId::Polyline]);
+    let ungated: Vec<_> = want
+        .iter()
+        .filter(|(_, id)| !gated.contains(id))
+        .cloned()
+        .collect();
+    assert_eq!(got, ungated);
+    let mut all = native(&Catalog::build(&HostFacts {
+        document_adapter: true,
+        native_polyline: true,
+        ..HostFacts::default()
+    }));
+    all.sort_by_key(|(_, id)| *id as u32);
+    assert_eq!(all, want);
+    assert!(native(&Catalog::build(&HostFacts {
+        native_polyline: true,
+        ..HostFacts::default()
+    }))
+    .is_empty());
     for entry in on.entries() {
         if !matches!(entry.executor, Executor::Native(_)) {
             assert_eq!(entry.executor, Executor::HostCompatibility, "{}", entry.key);
@@ -418,6 +441,7 @@ fn a_failed_provider_is_unavailable_by_name_and_keeps_what_it_would_replace() {
             (Provider::File, "boom".into()),
         ],
         late_order: vec![],
+        native_polyline: false,
     };
     let catalog = Catalog::build(&facts);
     let keys: Vec<&str> = catalog.entries().iter().map(|e| e.key.as_str()).collect();

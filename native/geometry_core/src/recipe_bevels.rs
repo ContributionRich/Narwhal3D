@@ -24,6 +24,17 @@ use std::ptr;
 const ANALYTIC_RECOGNITION_TOL: f64 = 1e-9;
 
 extern "C" {
+    #[allow(clippy::too_many_arguments)]
+    fn narwhal_occt_adapter_match_edges(
+        display: *const u8,
+        display_length: usize,
+        operand: *const u8,
+        operand_length: usize,
+        tolerance: f64,
+        out: *mut u64,
+        capacity: usize,
+        count: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_replay_bevel_sections(
         context: *mut c_void,
         chosen: *const u64,
@@ -1670,6 +1681,93 @@ fn resolve_edge_targets_in(
     Ok(resolved)
 }
 
+/// Distance within which a display edge and a recipe edge are the same edge (model units).
+pub const DISPLAY_EDGE_MATCH_TOLERANCE: f64 = 1e-6;
+
+/// Display edge -> recipe edge, for picking an edge on an exact solid and filleting or
+/// chamfering it.
+///
+/// `display` is the OCCT BinTools master the host tessellated; its edges in
+/// `TopExp::MapShapes` order are the display topology indices (`host_scene` reports
+/// `topology_index` = map index - 1). `operand_json` is the recipe that the new `fillet` /
+/// `chamfer` recipe will carry as its `'a'`. Writes, for every display edge `i`, the 1-based
+/// `'edges'` id of the same edge in the replayed operand -- matched by both end vertices
+/// and the curve midpoint within [`DISPLAY_EDGE_MATCH_TOLERANCE`] -- or 0 for a degenerated
+/// edge or an edge with no unique match (for example a display master moved without its
+/// recipe). MEASURED: for every recipe kind tested the map is the identity
+/// (`id = topology_index + 1`); the matcher keeps that true if a copy or save ever reorders
+/// the topology.
+///
+/// Returns the display edge count, writing `output` only when `capacity` holds them all, or
+/// a negative error code with a NUL-terminated message in `detail`.
+///
+/// # Safety
+///
+/// `display` must be readable for `display_length` bytes, `operand_json` for
+/// `operand_length` bytes, `output` writable for `capacity` `u64`s when `capacity > 0`, and
+/// `detail` writable for `detail_capacity` bytes when nonzero.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_display_edge_ids_v1(
+    display: *const u8,
+    display_length: usize,
+    operand_json: *const u8,
+    operand_length: usize,
+    output: *mut u64,
+    capacity: usize,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if display_length == 0
+            || display_length > MAX_BUFFER_BYTES
+            || operand_length == 0
+            || operand_length > MAX_BUFFER_BYTES
+            || !span_metadata_is_valid(display, display_length)
+            || !span_metadata_is_valid(operand_json, operand_length)
+            || (capacity > 0 && !span_metadata_is_valid(output.cast_const(), capacity))
+        {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        let json = unsafe { std::slice::from_raw_parts(operand_json, operand_length) };
+        let operand = match crate::recipe::replay_recipe(json, 0) {
+            Ok(bytes) => bytes,
+            Err(refusal) => {
+                write_detail(detail, detail_capacity, &refusal.detail);
+                return refusal.code;
+            }
+        };
+        let mut count = 0usize;
+        let mut ids = vec![0u64; 0];
+        for _ in 0..2 {
+            let status = unsafe {
+                narwhal_occt_adapter_match_edges(
+                    display,
+                    display_length,
+                    operand.as_ptr(),
+                    operand.len(),
+                    DISPLAY_EDGE_MATCH_TOLERANCE,
+                    ids.as_mut_ptr(),
+                    ids.len(),
+                    &mut count,
+                )
+            };
+            if status != 0 {
+                return crate::adapter_error(status);
+            }
+            if ids.len() >= count {
+                break;
+            }
+            ids = vec![0u64; count];
+        }
+        if capacity >= count && count > 0 {
+            unsafe { ptr::copy_nonoverlapping(ids.as_ptr(), output, count) };
+        }
+        count as i64
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
 /// Resolve persisted `edge_targets` signatures on an exact BinTools BRep into unique
 /// 1-based edge indices, delegating directly to [`resolve_in`].
 pub fn resolve_edge_targets_core(brep: &[u8], targets_json: &[u8]) -> Result<Vec<u64>, Refusal> {
@@ -2580,6 +2678,207 @@ mod tests {
         let err =
             resolve_edge_targets_in(&twins, &tol(), &[json!(1)], &[target(10.0)]).unwrap_err();
         assert!(err.detail.contains("resolved to 2 edges"), "{}", err.detail);
+    }
+
+    fn inspect(bytes: &[u8]) -> crate::NarwhalBrepInspectionV1 {
+        let mut out = crate::NarwhalBrepInspectionV1::default();
+        let status = unsafe {
+            crate::narwhal_geometry_core_inspect_brep(bytes.as_ptr(), bytes.len(), &mut out)
+        };
+        assert_eq!(status, 0, "inspect_brep failed with {status}");
+        out
+    }
+
+    fn edge_ids(display: &[u8], operand: &str) -> Vec<u64> {
+        let call = |out: &mut [u64]| unsafe {
+            narwhal_geometry_core_display_edge_ids_v1(
+                display.as_ptr(),
+                display.len(),
+                operand.as_ptr(),
+                operand.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                ptr::null_mut(),
+                0,
+            )
+        };
+        let n = call(&mut []);
+        assert!(n >= 0, "display_edge_ids failed with {n}");
+        let mut out = vec![u64::MAX; n as usize];
+        assert_eq!(call(&mut out), n);
+        out
+    }
+
+    fn replayed(json: &str) -> Vec<u8> {
+        crate::recipe::replay_recipe(json.as_bytes(), 0)
+            .unwrap_or_else(|r| panic!("{json}: {}", r.detail))
+    }
+
+    /// `out[p][e]`: distance from point `p` to unique edge `e` (map order).
+    fn edge_distances(bytes: &[u8], points: &[[f64; 3]]) -> Vec<Vec<f64>> {
+        let call = |out: &mut [f64]| unsafe {
+            crate::exact_conversion::narwhal_geometry_core_subshape_distances_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                1,
+                points.as_ptr().cast(),
+                points.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        let m = call(&mut []) as usize;
+        let mut out = vec![0.0; m * points.len()];
+        assert_eq!(call(&mut out) as usize, m);
+        out.chunks(m).map(<[f64]>::to_vec).collect()
+    }
+
+    fn box_edge_midpoints(dx: f64, dy: f64, dz: f64) -> Vec<[f64; 3]> {
+        let mut out = Vec::new();
+        for a in [0.0, 1.0] {
+            for b in [0.0, 1.0] {
+                out.push([dx / 2.0, a * dy, b * dz]);
+                out.push([a * dx, dy / 2.0, b * dz]);
+                out.push([a * dx, b * dy, dz / 2.0]);
+            }
+        }
+        out
+    }
+
+    fn picked_midpoint(display: &[u8], index: usize, candidates: &[[f64; 3]]) -> [f64; 3] {
+        let d = edge_distances(display, candidates);
+        let hits: Vec<_> = (0..candidates.len())
+            .filter(|&p| d[p][index] < 1e-9)
+            .collect();
+        assert_eq!(hits.len(), 1, "display edge {index}");
+        candidates[hits[0]]
+    }
+
+    const BOX: &str = r#"{"kind":"box","dx":10,"dy":20,"dz":30}"#;
+
+    #[test]
+    fn display_edge_ids_measure_the_identity_on_replayed_masters() {
+        // MEASURED: the host's display index (MapShapes on the BinTools master) and the
+        // fillet's 'edges' id (MapShapes on the replayed operand) are the same edge, + 1.
+        for json in [
+            BOX.to_string(),
+            r#"{"kind":"cylinder","radius":2,"height":5}"#.into(),
+            format!(r#"{{"kind":"boolean","op":"DIFFERENCE","a":{BOX},"b":{{"kind":"cylinder","radius":2,"height":40,"xform":[[1,0,0,5],[0,1,0,10],[0,0,1,-5],[0,0,0,1]]}}}}"#),
+            format!(r#"{{"kind":"fillet","a":{BOX},"size":1,"edges":[1,2]}}"#),
+            r#"{"kind":"box","dx":1,"dy":2,"dz":3,"xform":[[0,-1,0,4],[1,0,0,5],[0,0,1,6],[0,0,0,1]]}"#.into(),
+            r#"{"kind":"loft","style":"Normal","cap":true,"curves":[{"ctype":"circle","center":[0,0,0],"normal":[0,0,1],"radius":3},{"ctype":"circle","center":[0,0,2],"normal":[0,0,1],"radius":2},{"ctype":"circle","center":[0,0,5],"normal":[0,0,1],"radius":1}]}"#.into(),
+        ] {
+            let ids = edge_ids(&replayed(&json), &json);
+            assert!(!ids.is_empty(), "{json}");
+            for (i, id) in ids.iter().enumerate() {
+                assert_eq!(*id, i as u64 + 1, "{json}: display edge {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn fillet_of_a_picked_display_edge_rounds_that_edge() {
+        let display = replayed(BOX);
+        let ids = edge_ids(&display, BOX);
+        assert_eq!(ids.len(), 12);
+        let mids = box_edge_midpoints(10.0, 20.0, 30.0);
+        for (index, id) in ids.iter().enumerate() {
+            let json = format!(r#"{{"kind":"fillet","a":{BOX},"size":1,"edges":[{id}]}}"#);
+            let solid = replayed(&json);
+            let facts = inspect(&solid);
+            assert_eq!(facts.airtight, 1, "{json}");
+            assert_eq!(
+                (facts.face_count, facts.plane_faces, facts.cylinder_faces),
+                (7, 6, 1),
+                "{json}"
+            );
+            // The picked edge is the one that was rounded: its midpoint is no longer on the solid.
+            let mid = picked_midpoint(&display, index, &mids);
+            let mut gone = [0.0];
+            let status = unsafe {
+                crate::exact_conversion::narwhal_geometry_core_distances_v1(
+                    solid.as_ptr(),
+                    solid.len(),
+                    mid.as_ptr(),
+                    1,
+                    gone.as_mut_ptr(),
+                )
+            };
+            assert_eq!(status, 0);
+            assert!(
+                gone[0] > 0.25,
+                "display edge {index} -> id {id}: {}",
+                gone[0]
+            );
+            for other in mids.iter().filter(|m| **m != mid) {
+                let mut kept = [0.0];
+                unsafe {
+                    crate::exact_conversion::narwhal_geometry_core_distances_v1(
+                        solid.as_ptr(),
+                        solid.len(),
+                        other.as_ptr(),
+                        1,
+                        kept.as_mut_ptr(),
+                    )
+                };
+                assert!(
+                    kept[0] < 1e-7,
+                    "display edge {index}: another edge was rounded"
+                );
+            }
+        }
+        let all: Vec<String> = ids.iter().map(u64::to_string).collect();
+        let every = format!(
+            r#"{{"kind":"fillet","a":{BOX},"size":1,"edges":[{}]}}"#,
+            all.join(",")
+        );
+        let facts = inspect(&replayed(&every));
+        assert_eq!(facts.airtight, 1);
+        assert_eq!(
+            (
+                facts.face_count,
+                facts.plane_faces,
+                facts.cylinder_faces,
+                facts.sphere_faces
+            ),
+            (26, 6, 12, 8)
+        );
+    }
+
+    #[test]
+    fn display_edge_ids_match_geometry_not_map_position() {
+        // A filleted box shown, the plain box as the operand: only the 7 box edges the
+        // fillet did not touch exist in both, and they sit at other map positions.
+        let shown = format!(r#"{{"kind":"fillet","a":{BOX},"size":1,"edges":[1]}}"#);
+        let display = replayed(&shown);
+        let ids = edge_ids(&display, BOX);
+        let mids = box_edge_midpoints(10.0, 20.0, 30.0);
+        let on_display = edge_distances(&display, &mids);
+        let on_box = edge_distances(&replayed(BOX), &mids);
+        let mut matched = 0;
+        for (index, id) in ids.iter().enumerate() {
+            if *id == 0 {
+                continue;
+            }
+            matched += 1;
+            let p = (0..mids.len())
+                .find(|&p| on_display[p][index] < 1e-9)
+                .expect("box edge");
+            assert!(
+                on_box[p][*id as usize - 1] < 1e-9,
+                "display {index} -> {id}"
+            );
+        }
+        assert_eq!(matched, 7, "{ids:?}");
+        assert!(ids
+            .iter()
+            .enumerate()
+            .any(|(i, id)| *id != 0 && *id != i as u64 + 1));
+        // A master moved away from its recipe matches nothing rather than a wrong edge.
+        let moved = replayed(
+            r#"{"kind":"box","dx":10,"dy":20,"dz":30,"xform":[[1,0,0,50],[0,1,0,0],[0,0,1,0],[0,0,0,1]]}"#,
+        );
+        assert!(edge_ids(&moved, BOX).iter().all(|id| *id == 0));
     }
 }
 

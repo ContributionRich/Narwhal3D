@@ -1,0 +1,480 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Viewport camera in the app's terms: a target (`view_location`), a camera-to-world
+//! rotation quaternion `(w, x, y, z)` and a distance, as the current viewport keeps them.
+//! Orbit is ui_core's `orbit_around_pivot` at its default sensitivity; the mouse-button
+//! mapping is ui_core's navigation table (`narwhal_ui_nav_map`).
+
+use narwhal_ui_core::orbit_pivot::{orbit_around_pivot, DEFAULT_ORBIT_SENSITIVITY_RAD_PER_PX};
+
+pub type P3 = [f64; 3];
+/// Row-major 4x4 (the selection core's convention: `clip = M * [x, y, z, 1]`).
+pub type M4 = [f64; 16];
+
+/// OURS: 50 mm lens on a 36 mm sensor across the larger viewport side.
+pub const LENS_MM: f64 = 50.0;
+pub const SENSOR_MM: f64 = 36.0;
+/// OURS: one wheel notch scales the view distance by this factor.
+pub const WHEEL_ZOOM_FACTOR: f64 = 1.2;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Camera {
+    pub target: P3,
+    pub rotation: [f64; 4],
+    pub distance: f64,
+    pub width: f64,
+    pub height: f64,
+    /// Parallel (orthographic) projection; the scale is the perspective scale at the
+    /// target distance, so switching keeps the target plane's size.
+    pub parallel: bool,
+    /// The viewport's top-left corner in window pixels: every pixel coordinate this
+    /// camera takes or returns is a WINDOW coordinate.
+    pub x0: f64,
+    pub y0: f64,
+    /// The view's construction plane: origin, x, y, z (unit, right-handed).
+    pub cplane: [P3; 4],
+}
+
+/// The world Top construction plane.
+pub const CPLANE_TOP: [P3; 4] = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+/// The world Front construction plane (XZ, normal -Y).
+pub const CPLANE_FRONT: [P3; 4] = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]];
+/// The world Right construction plane (YZ, normal +X).
+pub const CPLANE_RIGHT: [P3; 4] = [[0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
+
+/// MEASURED (views.py, from the reference application's default cameras): view
+/// rotations `(w, x, y, z)` mapping view space to world, looking down view -Z.
+pub const VIEW_TOP: [f64; 4] = [1.0, 0.0, 0.0, 0.0];
+// The app stores the measured 4-digit value (normalized on use), not FRAC_1_SQRT_2.
+#[allow(clippy::approx_constant)]
+pub const VIEW_FRONT: [f64; 4] = [0.7071, 0.7071, 0.0, 0.0];
+pub const VIEW_RIGHT: [f64; 4] = [0.5, 0.5, 0.5, 0.5];
+pub const VIEW_PERSP: [f64; 4] = [0.836518, 0.482962, 0.129406, 0.224139];
+/// MEASURED (views.py): camera distances from the origin target.
+pub const PERSP_DISTANCE: f64 = 146.058;
+pub const ORTHO_DISTANCE: f64 = 31.494;
+
+/// One default named view: rotation, distance, projection and construction plane.
+pub struct NamedView {
+    pub name: &'static str,
+    pub rotation: [f64; 4],
+    pub distance: f64,
+    pub parallel: bool,
+    pub cplane: [P3; 4],
+}
+
+/// The default named views. Rotations and distances MEASURED (views.py); each parallel
+/// view's construction plane faces it (Rhino's world Top/Front/Right CPlanes), and
+/// Perspective uses the world Top CPlane.
+pub const NAMED_VIEWS: [NamedView; 4] = [
+    NamedView {
+        name: "Top",
+        rotation: VIEW_TOP,
+        distance: ORTHO_DISTANCE,
+        parallel: true,
+        cplane: CPLANE_TOP,
+    },
+    NamedView {
+        name: "Front",
+        rotation: VIEW_FRONT,
+        distance: ORTHO_DISTANCE,
+        parallel: true,
+        cplane: CPLANE_FRONT,
+    },
+    NamedView {
+        name: "Right",
+        rotation: VIEW_RIGHT,
+        distance: ORTHO_DISTANCE,
+        parallel: true,
+        cplane: CPLANE_RIGHT,
+    },
+    NamedView {
+        name: "Perspective",
+        rotation: VIEW_PERSP,
+        distance: PERSP_DISTANCE,
+        parallel: false,
+        cplane: CPLANE_TOP,
+    },
+];
+
+/// ui_core navigation actions (`NavAction` codes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Nav {
+    Rotate,
+    Pan,
+    Zoom,
+    Dolly,
+    Other,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct NavActionReply {
+    action: u32,
+    blender_op: u32,
+    implemented: u32,
+    reserved: u32,
+}
+
+extern "C" {
+    fn narwhal_ui_nav_map(
+        op: u32,
+        arg0: u32,
+        mods: u32,
+        output: *mut NavActionReply,
+        output_bytes: usize,
+    ) -> u32;
+}
+
+pub const MOD_CTRL: u32 = 1;
+pub const MOD_SHIFT: u32 = 2;
+pub const MOD_ALT: u32 = 4;
+
+fn nav_map(op: u32, arg0: u32, mods: u32) -> Nav {
+    let mut reply = NavActionReply::default();
+    // SAFETY: valid, aligned output of the declared size.
+    let status = unsafe {
+        narwhal_ui_nav_map(
+            op,
+            arg0,
+            mods & 7,
+            &mut reply,
+            std::mem::size_of::<NavActionReply>(),
+        )
+    };
+    match (status, reply.action) {
+        (0, 0) => Nav::Rotate,
+        (0, 1) => Nav::Pan,
+        (0, 2) => Nav::Zoom,
+        (0, 3) => Nav::Dolly,
+        _ => Nav::Other,
+    }
+}
+
+/// Right-button drag action for the modifiers (perspective view).
+pub fn rmb_action(mods: u32) -> Nav {
+    nav_map(0, 1, mods)
+}
+
+/// Wheel action for the modifiers.
+pub fn scroll_action(mods: u32) -> Nav {
+    nav_map(2, 0, mods)
+}
+
+fn qmul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+    ]
+}
+
+pub fn rotate(q: [f64; 4], v: P3) -> P3 {
+    let p = qmul(
+        qmul(q, [0.0, v[0], v[1], v[2]]),
+        [q[0], -q[1], -q[2], -q[3]],
+    );
+    [p[1], p[2], p[3]]
+}
+
+fn axis_angle(axis: P3, angle: f64) -> [f64; 4] {
+    let (s, c) = (angle / 2.0).sin_cos();
+    [c, axis[0] * s, axis[1] * s, axis[2] * s]
+}
+
+impl Camera {
+    /// OURS: the default perspective direction (looking down from the front-right).
+    pub fn new(width: f64, height: f64) -> Self {
+        let q = qmul(
+            axis_angle([0.0, 0.0, 1.0], 35f64.to_radians()),
+            axis_angle([1.0, 0.0, 0.0], 60f64.to_radians()),
+        );
+        Self {
+            target: [0.0; 3],
+            rotation: q,
+            distance: 50.0,
+            width,
+            height,
+            parallel: false,
+            x0: 0.0,
+            y0: 0.0,
+            cplane: CPLANE_TOP,
+        }
+    }
+
+    /// A default named view (`Top`, `Front`, `Right`, `Perspective`), case-insensitive.
+    pub fn named(name: &str, width: f64, height: f64) -> Option<Self> {
+        let v = NAMED_VIEWS
+            .iter()
+            .find(|v| v.name.eq_ignore_ascii_case(name))?;
+        let n = v.rotation.iter().map(|c| c * c).sum::<f64>().sqrt();
+        Some(Self {
+            rotation: v.rotation.map(|c| c / n),
+            distance: v.distance,
+            parallel: v.parallel,
+            cplane: v.cplane,
+            ..Self::new(width, height)
+        })
+    }
+
+    /// Sets the rotation and projection of a named view, keeping target and offset.
+    pub fn set_named(&mut self, name: &str) -> bool {
+        match Self::named(name, self.width, self.height) {
+            Some(c) => {
+                self.rotation = c.rotation;
+                self.parallel = c.parallel;
+                self.cplane = c.cplane;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// View direction (unit, toward the target).
+    pub fn forward(&self) -> P3 {
+        rotate(self.rotation, [0.0, 0.0, -1.0])
+    }
+
+    /// The view ray through world point `p`: origin and unit direction toward `p`.
+    /// Parallel views start the ray far behind `p` along the view direction.
+    pub fn ray_to(&self, p: P3) -> (P3, P3) {
+        if self.parallel {
+            let f = self.forward();
+            let back = self.distance * 1e3;
+            return ([0, 1, 2].map(|i| p[i] - f[i] * back), f);
+        }
+        let e = self.eye();
+        let d = [p[0] - e[0], p[1] - e[1], p[2] - e[2]];
+        let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-300);
+        (e, d.map(|c| c / n))
+    }
+
+    /// Whether window pixel `(x, y)` lies in this viewport.
+    pub fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x0 && x < self.x0 + self.width && y >= self.y0 && y < self.y0 + self.height
+    }
+
+    pub fn eye(&self) -> P3 {
+        let back = rotate(self.rotation, [0.0, 0.0, self.distance]);
+        [
+            self.target[0] + back[0],
+            self.target[1] + back[1],
+            self.target[2] + back[2],
+        ]
+    }
+
+    /// Tangent of half the field of view across the larger side.
+    fn half_tan(&self) -> f64 {
+        SENSOR_MM / (2.0 * LENS_MM)
+    }
+
+    fn clip(&self) -> (f64, f64) {
+        (self.distance * 1e-3, self.distance * 1e3)
+    }
+
+    /// World-to-clip matrix, row-major, depth 0..1 (GPU convention).
+    pub fn view_projection(&self) -> M4 {
+        let x = rotate(self.rotation, [1.0, 0.0, 0.0]);
+        let y = rotate(self.rotation, [0.0, 1.0, 0.0]);
+        let z = rotate(self.rotation, [0.0, 0.0, 1.0]);
+        let e = self.eye();
+        let d = |a: P3| -(a[0] * e[0] + a[1] * e[1] + a[2] * e[2]);
+        let view = [
+            x[0],
+            x[1],
+            x[2],
+            d(x),
+            y[0],
+            y[1],
+            y[2],
+            d(y),
+            z[0],
+            z[1],
+            z[2],
+            d(z),
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+        ];
+        let t = self.half_tan();
+        let (sx, sy) = if self.width >= self.height {
+            (1.0 / t, self.width / (self.height * t))
+        } else {
+            (self.height / (self.width * t), 1.0 / t)
+        };
+        if self.parallel {
+            // Orthographic: the perspective scale at the target plane; depth spans
+            // +-1000 distances around the eye so nothing in front or behind is clipped.
+            let (ox, oy) = (sx / self.distance, sy / self.distance);
+            let (n, f) = (-self.distance * 1e3, self.distance * 1e3);
+            let proj = [
+                ox,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                oy,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -1.0 / (f - n),
+                -n / (f - n),
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+            ];
+            return mul(&proj, &view);
+        }
+        let (n, f) = self.clip();
+        let proj = [
+            sx,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            sy,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            f / (n - f),
+            n * f / (n - f),
+            0.0,
+            0.0,
+            -1.0,
+            0.0,
+        ];
+        mul(&proj, &view)
+    }
+
+    /// World units per screen pixel at view depth `depth`.
+    pub fn units_per_pixel_at(&self, depth: f64) -> f64 {
+        if self.parallel {
+            return 1.0 / self.pixels_per_unit();
+        }
+        2.0 * self.half_tan() * depth / self.width.max(self.height)
+    }
+
+    /// Screen pixels per world unit at the target distance.
+    pub fn pixels_per_unit(&self) -> f64 {
+        self.width.max(self.height) / (2.0 * self.half_tan() * self.distance)
+    }
+
+    /// Fits a bounding box in view, keeping the direction.
+    pub fn zoom_extents(&mut self, lo: P3, hi: P3) {
+        self.target = [
+            (lo[0] + hi[0]) / 2.0,
+            (lo[1] + hi[1]) / 2.0,
+            (lo[2] + hi[2]) / 2.0,
+        ];
+        let r = 0.5
+            * ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2))
+                .sqrt()
+                .max(1e-6);
+        let aspect = self.width.min(self.height) / self.width.max(self.height);
+        let t = self.half_tan() * aspect;
+        self.distance = r * 1.1 / t.atan().sin();
+    }
+
+    pub fn orbit(&mut self, dx: f64, dy: f64) {
+        if let Some(step) = orbit_around_pivot(
+            self.target,
+            self.rotation,
+            self.target,
+            -dx,
+            -dy,
+            DEFAULT_ORBIT_SENSITIVITY_RAD_PER_PX,
+        ) {
+            // The pivot is the target, so only the rotation changes for the target.
+            self.rotation = step.view_rotation_wxyz;
+        }
+    }
+
+    /// Pans so the scene follows the pointer (pixels, y down).
+    pub fn pan(&mut self, dx: f64, dy: f64) {
+        let s = 1.0 / self.pixels_per_unit();
+        let x = rotate(self.rotation, [1.0, 0.0, 0.0]);
+        let y = rotate(self.rotation, [0.0, 1.0, 0.0]);
+        for k in 0..3 {
+            self.target[k] += (-dx * x[k] + dy * y[k]) * s;
+        }
+    }
+
+    /// `notches > 0` zooms in.
+    pub fn zoom(&mut self, notches: f64) {
+        self.distance /= WHEEL_ZOOM_FACTOR.powf(notches);
+    }
+
+    /// Unit ray through a window pixel (y down): origin, direction.
+    pub fn ray(&self, px: f64, py: f64) -> (P3, P3) {
+        let (px, py) = (px - self.x0, py - self.y0);
+        let t = self.half_tan();
+        let m = self.width.max(self.height) / 2.0;
+        let sx = (px - self.width / 2.0) / m * t;
+        let sy = (self.height / 2.0 - py) / m * t;
+        if self.parallel {
+            let on_target = rotate(self.rotation, [sx * self.distance, sy * self.distance, 0.0]);
+            let p = [0, 1, 2].map(|i| self.target[i] + on_target[i]);
+            return self.ray_to(p);
+        }
+        let d = rotate(self.rotation, [sx, sy, -1.0]);
+        let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        (self.eye(), [d[0] / n, d[1] / n, d[2] / n])
+    }
+}
+
+pub fn mul(a: &M4, b: &M4) -> M4 {
+    let mut out = [0.0; 16];
+    for r in 0..4 {
+        for c in 0..4 {
+            out[r * 4 + c] = (0..4).map(|k| a[r * 4 + k] * b[k * 4 + c]).sum();
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigation_mapping_comes_from_ui_core() {
+        assert_eq!(rmb_action(0), Nav::Rotate);
+        assert_eq!(rmb_action(MOD_SHIFT), Nav::Pan);
+        assert_eq!(rmb_action(MOD_CTRL), Nav::Zoom);
+        assert_eq!(scroll_action(0), Nav::Zoom);
+        assert_eq!(scroll_action(MOD_ALT), Nav::Dolly);
+    }
+
+    #[test]
+    fn target_projects_to_the_viewport_centre() {
+        let mut c = Camera::new(800.0, 600.0);
+        c.target = [3.0, 4.0, 5.0];
+        let m = c.view_projection();
+        let p = [3.0, 4.0, 5.0, 1.0];
+        let row = |r: usize| (0..4).map(|k| m[r * 4 + k] * p[k]).sum::<f64>();
+        let w = row(3);
+        assert!(w > 0.0);
+        assert!((row(0) / w).abs() < 1e-12 && (row(1) / w).abs() < 1e-12);
+        let (o, d) = c.ray(400.0, 300.0);
+        let to = [3.0 - o[0], 4.0 - o[1], 5.0 - o[2]];
+        let n = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
+        assert!((to[0] / n - d[0]).abs() < 1e-12);
+    }
+
+    #[test]
+    fn orbit_keeps_the_target_and_distance() {
+        let mut c = Camera::new(800.0, 600.0);
+        c.target = [1.0, 2.0, 3.0];
+        let before = c.eye();
+        c.orbit(40.0, 10.0);
+        assert_eq!(c.target, [1.0, 2.0, 3.0]);
+        let e = c.eye();
+        let dist = ((e[0] - 1.0).powi(2) + (e[1] - 2.0).powi(2) + (e[2] - 3.0).powi(2)).sqrt();
+        assert!((dist - c.distance).abs() < 1e-9);
+        assert_ne!(before, e);
+    }
+}

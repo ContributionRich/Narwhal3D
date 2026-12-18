@@ -1,0 +1,346 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Exact geometry for display (included by hostdoc.cpp): an object's archive decoded to its
+// NURBS data -- curves, surfaces, brep faces with EVERY trim loop (outer and inner, with
+// their 2-D parameter-space trims), edges, meshes and points. Nothing is tessellated here;
+// the renderer samples these for display only.
+namespace {
+
+enum DisplayKind : uint32_t { D_NONE = 0, D_CURVE = 1, D_BREP = 2, D_MESH = 3, D_POINT = 4, D_POINTS = 5, D_SURFACE = 6, D_ANNOTATION = 7 };
+// Annotation kinds in a D_ANNOTATION record.
+enum AnnotationKind : uint8_t { A_TEXT = 1, A_LEADER = 2, A_LINEAR_DIMENSION = 3, A_OTHER_DIMENSION = 4, A_TEXT_DOT = 5 };
+
+bool put_nurbs_curve(Out& o, const ON_Curve* curve, bool reverse) {
+    ON_NurbsCurve nc;
+    if (!curve || !curve->GetNurbForm(nc) || nc.m_dim < 2 || nc.m_dim > 3) return false;
+    if (reverse) nc.Reverse();
+    o.u32(static_cast<uint32_t>(nc.m_dim));
+    o.u32(static_cast<uint32_t>(nc.m_order));
+    o.u32(static_cast<uint32_t>(nc.m_cv_count));
+    o.u8(nc.m_is_rat ? 1 : 0);
+    for (int i = 0; i < nc.KnotCount(); ++i) o.f64(nc.m_knot[i]);
+    for (int i = 0; i < nc.m_cv_count; ++i) {
+        ON_4dPoint cv;
+        nc.GetCV(i, cv);   // homogeneous; w = 1 when not rational
+        o.f64(cv.x); o.f64(cv.y); o.f64(nc.m_dim > 2 ? cv.z : 0.0); o.f64(cv.w);
+    }
+    return true;
+}
+
+bool put_nurbs_surface(Out& o, const ON_Surface* surface) {
+    ON_NurbsSurface ns;
+    if (!surface || !surface->GetNurbForm(ns) || ns.m_dim != 3) return false;
+    o.u32(static_cast<uint32_t>(ns.m_order[0])); o.u32(static_cast<uint32_t>(ns.m_order[1]));
+    o.u32(static_cast<uint32_t>(ns.m_cv_count[0])); o.u32(static_cast<uint32_t>(ns.m_cv_count[1]));
+    o.u8(ns.m_is_rat ? 1 : 0);
+    for (int d = 0; d < 2; ++d) for (int i = 0; i < ns.KnotCount(d); ++i) o.f64(ns.m_knot[d][i]);
+    for (int i = 0; i < ns.m_cv_count[0]; ++i)
+        for (int j = 0; j < ns.m_cv_count[1]; ++j) {
+            ON_4dPoint cv;
+            ns.GetCV(i, j, cv);
+            o.f64(cv.x); o.f64(cv.y); o.f64(cv.z); o.f64(cv.w);
+        }
+    return true;
+}
+
+void put_display_brep(Out& o, const ON_Brep& brep) {
+    o.u32(static_cast<uint32_t>(brep.m_F.Count()));
+    for (int fi = 0; fi < brep.m_F.Count(); ++fi) {
+        const ON_BrepFace& face = brep.m_F[fi];
+        if (!put_nurbs_surface(o, face.SurfaceOf())) throw std::runtime_error("a brep face surface has no NURBS form");
+        o.u8(face.IsPlanar() ? 1 : 0);
+        o.u8(face.m_bRev ? 1 : 0);
+        o.u32(static_cast<uint32_t>(face.m_li.Count()));
+        for (int li = 0; li < face.m_li.Count(); ++li) {
+            const ON_BrepLoop& loop = brep.m_L[face.m_li[li]];
+            o.u8(static_cast<uint8_t>(loop.m_type));   // ON_BrepLoop::TYPE: 1 outer, 2 inner, 3 slit, 4 crvonsrf
+            o.u32(static_cast<uint32_t>(loop.m_ti.Count()));
+            for (int ti = 0; ti < loop.m_ti.Count(); ++ti) {
+                const ON_BrepTrim& trim = brep.m_T[loop.m_ti[ti]];
+                o.i32(trim.m_ei);          // -1: singular trim (a sphere pole), no 3-D edge
+                o.u8(trim.m_bRev3d ? 1 : 0);
+                if (!put_nurbs_curve(o, &trim, false)) throw std::runtime_error("a brep trim has no NURBS form");
+            }
+        }
+    }
+    o.u32(static_cast<uint32_t>(brep.m_E.Count()));
+    for (int ei = 0; ei < brep.m_E.Count(); ++ei)
+        if (!put_nurbs_curve(o, &brep.m_E[ei], false)) throw std::runtime_error("a brep edge has no NURBS form");
+}
+
+// An annotation's text and placement: plain text, plane (origin, x, y), the measured value
+// of a dimension (NaN otherwise) and its defining 3-D points: a leader's points; a linear
+// dimension's two definition points, arrow points, dimension-line point and text point;
+// another dimension's text point; a text dot's centre.
+void put_annotation(Out& o, uint8_t kind, const ON_wString& text, const ON_Plane& plane,
+                    double measurement, const ON_SimpleArray<ON_3dPoint>& points) {
+    o.u8(kind);
+    o.str(text);
+    for (const ON_3dPoint& p : {plane.origin, ON_3dPoint(plane.xaxis), ON_3dPoint(plane.yaxis)}) { o.f64(p.x); o.f64(p.y); o.f64(p.z); }
+    o.f64(measurement);
+    o.u32(static_cast<uint32_t>(points.Count()));
+    for (int i = 0; i < points.Count(); ++i) { o.f64(points[i].x); o.f64(points[i].y); o.f64(points[i].z); }
+}
+
+Bytes display_of(const ON_Geometry& g) {
+    Out o;
+    o.bytes("NHG1", 4);
+    if (const ON_Curve* c = ON_Curve::Cast(&g)) {
+        o.u32(D_CURVE);
+        if (!put_nurbs_curve(o, c, false)) throw std::runtime_error("the curve has no NURBS form");
+    } else if (const ON_Brep* b = ON_Brep::Cast(&g)) {
+        o.u32(D_BREP);
+        put_display_brep(o, *b);
+    } else if (const ON_Mesh* m = ON_Mesh::Cast(&g)) {
+        o.u32(D_MESH);
+        o.u32(static_cast<uint32_t>(m->m_V.Count()));
+        for (int i = 0; i < m->m_V.Count(); ++i) { const ON_3dPoint p = m->Vertex(i); o.f64(p.x); o.f64(p.y); o.f64(p.z); }
+        Out tris; uint32_t n = 0;
+        for (int i = 0; i < m->m_F.Count(); ++i) {
+            const ON_MeshFace& f = m->m_F[i];
+            tris.u32(f.vi[0]); tris.u32(f.vi[1]); tris.u32(f.vi[2]); ++n;
+            if (f.IsQuad()) { tris.u32(f.vi[0]); tris.u32(f.vi[2]); tris.u32(f.vi[3]); ++n; }
+        }
+        o.u32(n); o.bytes(tris.b.data(), tris.b.size());
+    } else if (const ON_Point* p = ON_Point::Cast(&g)) {
+        o.u32(D_POINT); o.f64(p->point.x); o.f64(p->point.y); o.f64(p->point.z);
+    } else if (const ON_PointCloud* pc = ON_PointCloud::Cast(&g)) {
+        o.u32(D_POINTS); o.u32(static_cast<uint32_t>(pc->m_P.Count()));
+        for (int i = 0; i < pc->m_P.Count(); ++i) { o.f64(pc->m_P[i].x); o.f64(pc->m_P[i].y); o.f64(pc->m_P[i].z); }
+    } else if (const ON_Surface* s = ON_Surface::Cast(&g); s && !ON_Extrusion::Cast(&g)) {
+        o.u32(D_SURFACE);
+        if (!put_nurbs_surface(o, s)) throw std::runtime_error("the surface has no NURBS form");
+    } else if (const ON_TextDot* dot = ON_TextDot::Cast(&g)) {
+        o.u32(D_ANNOTATION);
+        ON_Plane plane = ON_Plane::World_xy; plane.SetOrigin(dot->CenterPoint());
+        ON_SimpleArray<ON_3dPoint> pts; pts.Append(dot->CenterPoint());
+        put_annotation(o, A_TEXT_DOT, ON_wString(dot->PrimaryText()), plane, ON_DBL_QNAN, pts);
+    } else if (const ON_Annotation* an = ON_Annotation::Cast(&g)) {
+        o.u32(D_ANNOTATION);
+        ON_SimpleArray<ON_3dPoint> pts;
+        double measurement = ON_DBL_QNAN;
+        uint8_t kind = A_TEXT;
+        if (const ON_Leader* leader = ON_Leader::Cast(an)) {
+            kind = A_LEADER;
+            for (int i = 0; i < static_cast<int>(leader->PointCount()); ++i) {
+                ON_3dPoint p; if (!leader->Point3d(i, p)) throw std::runtime_error("the leader point cannot be read");
+                pts.Append(p);
+            }
+        } else if (const ON_DimLinear* lin = ON_DimLinear::Cast(an)) {
+            kind = A_LINEAR_DIMENSION;
+            ON_3dPoint p[6];
+            if (!lin->Get3dPoints(&p[0], &p[1], &p[2], &p[3], &p[4], &p[5])) throw std::runtime_error("the dimension points cannot be read");
+            pts.Append(6, p);
+            measurement = lin->Measurement();
+        } else if (const ON_Dimension* dim = ON_Dimension::Cast(an)) {
+            kind = A_OTHER_DIMENSION;
+            pts.Append(an->Plane().PointAt(dim->TextPoint().x, dim->TextPoint().y));
+            measurement = dim->Measurement();
+        } else if (!ON_Text::Cast(an)) {
+            throw std::runtime_error("unknown annotation class " + std::string(ON_String(ON_wString(g.ClassId()->ClassName())).Array()));
+        }
+        put_annotation(o, kind, an->PlainText(), an->Plane(), measurement, pts);
+    } else if (g.HasBrepForm()) {
+        // Extrusions, SubD and other brep-capable objects: their exact brep form.
+        std::unique_ptr<ON_Brep> form(g.BrepForm(nullptr));
+        if (!form) throw std::runtime_error("the object has no brep form");
+        o.u32(D_BREP);
+        put_display_brep(o, *form);
+    } else {
+        o.u32(D_NONE);
+        o.str(ON_wString(g.ClassId()->ClassName()));
+    }
+    return o.b;
+}
+
+}  // namespace
+
+extern "C" uint8_t* nhd_display(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        r = give(display_of(*g), size);
+    });
+    return r;
+}
+
+// Builders: a point, a box brep, a brep of one untrimmed surface, and a planar face
+// bounded by closed curves (the first the outer boundary, the rest holes).
+extern "C" uint8_t* nhd_build_point(const double* xyz, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] { ON_Point p(ON_3dPoint(xyz[0], xyz[1], xyz[2])); r = give(archive_of(p), size); });
+    return r;
+}
+
+extern "C" uint8_t* nhd_build_box(const double* corners24, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        ON_3dPoint c[8];
+        for (int i = 0; i < 8; ++i) c[i] = ON_3dPoint(corners24[3 * i], corners24[3 * i + 1], corners24[3 * i + 2]);
+        std::unique_ptr<ON_Brep> b(ON_BrepBox(c));
+        if (!b || !b->IsValid()) throw std::runtime_error("the box corners do not make a valid box");
+        r = give(archive_of(*b), size);
+    });
+    return r;
+}
+
+extern "C" uint8_t* nhd_build_surface_brep(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto s = typed_from<ON_Surface>(Bytes(bytes, bytes + n), "a surface");
+        std::unique_ptr<ON_Brep> b(ON_Brep::New());
+        ON_Surface* raw = s.release();
+        if (!b->Create(raw)) { delete raw; throw std::runtime_error("the surface does not make a brep"); }
+        if (!b->IsValid()) throw std::runtime_error("the surface does not make a valid brep");
+        r = give(archive_of(*b), size);
+    });
+    return r;
+}
+
+// A closed boundary split at its kinks (G1 discontinuities), as Rhino makes one edge per
+// smooth segment: a rectangle is 4 edges, a circle 1. The pieces are exact sub-curves.
+void kink_segments(const ON_Curve& curve, ON_SimpleArray<ON_Curve*>& out) {
+    const ON_Interval d = curve.Domain();
+    std::vector<double> cuts;
+    double t0 = d[0], t;
+    while (curve.GetNextDiscontinuity(ON::continuity::G1_locus_continuous, t0, d[1], &t)) {
+        if (t <= t0 || t >= d[1]) break;
+        cuts.push_back(t);
+        t0 = t;
+    }
+    ON_Curve* rest = curve.DuplicateCurve();
+    for (double c : cuts) {
+        ON_Curve* left = nullptr; ON_Curve* right = nullptr;
+        if (!rest->Split(c, left, right)) { delete left; delete right; continue; }
+        delete rest;
+        out.Append(left);
+        rest = right;
+    }
+    out.Append(rest);
+}
+
+// `curves`: u32 count, then [u32 length, archive] per closed planar curve.
+extern "C" uint8_t* nhd_build_planar_face(const uint8_t* curves, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        In in{curves, n};
+        const uint32_t count = in.u32();
+        if (count == 0) throw std::runtime_error("a planar face needs a boundary");
+        std::vector<std::unique_ptr<ON_Curve>> loops;
+        for (uint32_t i = 0; i < count; ++i) loops.push_back(typed_from<ON_Curve>(in.blob(), "a curve"));
+        if (in.at != n) throw std::runtime_error("trailing curve data");
+        ON_Plane plane;
+        if (!loops[0]->IsClosed() || !loops[0]->IsPlanar(&plane, 1e-9)) throw std::runtime_error("the boundary is not a closed planar curve");
+        ON_SimpleArray<ON_Curve*> outer;
+        kink_segments(*loops[0], outer);
+        std::unique_ptr<ON_Brep> b(ON_BrepTrimmedPlane(plane, outer, true));
+        for (int k = 0; k < outer.Count(); ++k) delete outer[k];
+        if (!b) throw std::runtime_error("the boundary does not bound a face");
+        for (uint32_t i = 1; i < count; ++i) {
+            if (!loops[i]->IsClosed() || !loops[i]->IsInPlane(plane, 1e-9)) throw std::runtime_error("a hole is not a closed curve in the face's plane");
+            ON_SimpleArray<ON_Curve*> hole;
+            kink_segments(*loops[i], hole);
+            const bool ok = b->NewPlanarFaceLoop(0, ON_BrepLoop::inner, hole, true);
+            for (int k = 0; k < hole.Count(); ++k) delete hole[k];
+            if (!ok) throw std::runtime_error("a hole could not be added");
+        }
+        if (!b->IsValid()) throw std::runtime_error("the planar face is not valid");
+        r = give(archive_of(*b), size);
+    });
+    return r;
+}
+
+// A capped extrusion along +Z by `height` of a closed outer profile in the world XY plane
+// (z = 0) with closed inner profiles (holes), as its exact closed brep (ON_Extrusion's
+// BrepForm: planar caps trimmed by the profiles, side faces swept from the profiles).
+// Plan: as nhd_build_planar_face.
+extern "C" uint8_t* nhd_build_extrusion(const uint8_t* curves, size_t n, double height, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        In in{curves, n};
+        const uint32_t count = in.u32();
+        if (count == 0) throw std::runtime_error("an extrusion needs a profile");
+        if (!(height > 0.0) || !std::isfinite(height)) throw std::runtime_error("an extrusion needs a positive height");
+        ON_Extrusion e;
+        if (!e.SetPathAndUp(ON_3dPoint(0, 0, 0), ON_3dPoint(0, 0, height), ON_3dVector::YAxis))
+            throw std::runtime_error("openNURBS refused the extrusion path");
+        for (uint32_t i = 0; i < count; ++i) {
+            auto c = typed_from<ON_Curve>(in.blob(), "a curve");
+            ON_BoundingBox box = c->BoundingBox();
+            if (!c->IsClosed() || std::fabs(box.m_min.z) > 1e-12 || std::fabs(box.m_max.z) > 1e-12)
+                throw std::runtime_error("a profile is not a closed curve in the world XY plane");
+            ON_Curve* raw = c.release();
+            if (!(i == 0 ? e.SetOuterProfile(raw, true) : e.AddInnerProfile(raw))) {
+                delete raw;
+                throw std::runtime_error("openNURBS refused a profile");
+            }
+        }
+        if (in.at != n) throw std::runtime_error("trailing curve data");
+        std::unique_ptr<ON_Brep> b(e.BrepForm());
+        if (!b || !b->IsValid() || !b->IsSolid()) throw std::runtime_error("the extrusion is not a valid closed brep");
+        r = give(archive_of(*b), size);
+    });
+    return r;
+}
+
+// Test support: a capped cylinder (radius r, height h, axis +Z) on an ON_RevSurface whose
+// angle parameter runs over [t0, t1] instead of [0, 2pi] and, optionally, is transposed:
+// the revolution parameterisations the OCCT import must map exactly.
+extern "C" uint8_t* nhd_testing_cylinder(double radius, double height, double t0, double t1, int transposed,
+                                         size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        ON_RevSurface* rev = new ON_RevSurface();
+        rev->m_curve = new ON_LineCurve(ON_3dPoint(radius, 0, 0), ON_3dPoint(radius, 0, height));
+        rev->m_axis = ON_Line(ON_3dPoint(0, 0, 0), ON_3dPoint(0, 0, 1));
+        rev->m_angle.Set(0.0, 2.0 * ON_PI);
+        rev->m_t.Set(t0, t1);
+        if (transposed) rev->Transpose();
+        std::unique_ptr<ON_Brep> b(ON_BrepRevSurface(rev, true, true));
+        delete rev;
+        if (!b || !b->IsValid() || !b->IsSolid()) throw std::runtime_error("the test cylinder is not a valid closed brep");
+        r = give(archive_of(*b), size);
+    });
+    return r;
+}
+
+// The triangulated DISPLAY proxy brep the app writes next to an OCCT master
+// (bridge._triangulated_proxy), built as rhino3dm builds it: Mesh.Vertices.Add (SINGLE
+// precision vertices -- the legacy float32 rounding document_proxy allows for),
+// Mesh.Faces.AddFace (triangles), Brep.CreateFromMesh(mesh, trimmedTriangles=False) =
+// ON_BrepFromMesh(mesh.Topology(), false). Display only; never the geometry.
+extern "C" uint8_t* nhd_build_mesh_proxy(const double* verts, uint32_t nv, const uint32_t* tris, uint32_t nt,
+                                         size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        if (nv == 0 || nt == 0) throw std::runtime_error("an empty display mesh");
+        ON_Mesh mesh;
+        for (uint32_t i = 0; i < nv; ++i)
+            mesh.SetVertex(static_cast<int>(i), ON_3fPoint(static_cast<float>(verts[3 * i]),
+                static_cast<float>(verts[3 * i + 1]), static_cast<float>(verts[3 * i + 2])));
+        for (uint32_t t = 0; t < nt; ++t) {
+            for (int k = 0; k < 3; ++k)
+                if (tris[3 * t + k] >= nv) throw std::runtime_error("a display triangle names a missing vertex");
+            mesh.SetTriangle(static_cast<int>(t), static_cast<int>(tris[3 * t]), static_cast<int>(tris[3 * t + 1]),
+                             static_cast<int>(tris[3 * t + 2]));
+        }
+        mesh.DestroyRuntimeCache();
+        std::unique_ptr<ON_Brep> b(ON_BrepFromMesh(mesh.Topology(), false));
+        if (!b || b->m_F.Count() == 0)
+            throw std::runtime_error("ON_BrepFromMesh refused the welded display mesh");
+        r = give(archive_of(*b), size);
+    });
+    return r;
+}
+
+// A block instance (ON_InstanceRef) of definition `id16` placed by row-major `m16`.
+extern "C" uint8_t* nhd_build_instance(const uint8_t* id16, const double* m16, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        ON_InstanceRef iref;
+        std::memcpy(&iref.m_instance_definition_uuid, id16, 16);
+        for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) iref.m_xform.m_xform[i][j] = m16[4 * i + j];
+        if (!iref.IsValid()) throw std::runtime_error("the block placement is not a valid instance transform");
+        r = give(archive_of(iref), size);
+    });
+    return r;
+}

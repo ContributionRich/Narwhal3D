@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Exact OCCT solids (masters and recipes) and their DISPLAY data.
+//!
+//! The solid's geometry is the exact source: a geometry_core recipe tree (JSON) or an OCCT
+//! BinTools master blob. `native/host_scene` replays/decodes it in OCCT and tessellates
+//! trimmed faces (holes included), unique edges and trimmed isocurves for the current
+//! view scale. Those meshes and polylines only draw, pick and depth-test; they are never
+//! saved, measured or used as the solid (AGENTS.md rule 0).
+//!
+//! Built without the `exact` feature (no OCCT), every solid refuses by name instead of
+//! drawing something else.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::document::{Document, Geometry};
+
+pub type P3 = [f64; 3];
+
+/// The exact source of a solid.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    /// A geometry_core recipe tree (`{"kind": ..., "xform": [16]}`), replayed exactly.
+    Recipe(String),
+    /// An OCCT BinTools master.
+    Master(Vec<u8>),
+}
+
+/// OURS: on-screen display deflection, in pixels.
+pub const TOLERANCE_PX: f64 = 0.75;
+/// OURS (Rhino's default surface isocurve density shows one interior iso per span on
+/// simple surfaces): interior isocurves per UV direction.
+pub const ISOS_PER_DIRECTION: u32 = 1;
+/// Re-tessellate when the view scale moves by more than this factor.
+pub const RETESS_FACTOR: f64 = 1.5;
+
+/// One face's display triangles (world space).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FaceMesh {
+    /// OCCT `GeomAbs_SurfaceType` (PLANE=0, CYLINDER=1, ...).
+    pub surface_type: u32,
+    pub vertices: Vec<P3>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
+/// Display data of one solid at one view scale.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Display {
+    pub faces: Vec<FaceMesh>,
+    pub edges: Vec<Vec<P3>>,
+    pub isos: Vec<Vec<P3>>,
+}
+
+/// Tessellates one solid for display at `units_per_pixel` (a conservative lower bound
+/// over the solid's visible extent).
+#[cfg(feature = "exact")]
+pub fn tessellate(id: &str, source: &Source, units_per_pixel: f64) -> Result<Display, String> {
+    use narwhal_host_scene::{Master, Scene, View};
+    let master = match source {
+        Source::Recipe(json) => Master::from_recipe(id, json.as_bytes()),
+        Source::Master(bytes) => Master::from_bytes(id, bytes),
+    }
+    .map_err(|e| e.0)?;
+    let mut scene = Scene::load(vec![master]).map_err(|e| e.0)?;
+    let objects = scene
+        .tess(
+            View {
+                min_world_units_per_pixel: units_per_pixel,
+            },
+            TOLERANCE_PX,
+            ISOS_PER_DIRECTION,
+        )
+        .map_err(|e| e.0)?;
+    let o = objects.first().ok_or("OCCT returned no display")?;
+    Ok(Display {
+        faces: o
+            .faces
+            .iter()
+            .map(|f| FaceMesh {
+                surface_type: f.surface_type,
+                vertices: f.vertices.clone(),
+                triangles: f.triangles.clone(),
+            })
+            .collect(),
+        edges: o.edges.iter().map(|e| e.points.clone()).collect(),
+        isos: o.isos.iter().map(|e| e.points.clone()).collect(),
+    })
+}
+
+/// Replays a recipe tree to its exact OCCT BinTools bytes (no triangulation).
+#[cfg(feature = "exact")]
+pub fn replay(json: &str) -> Result<Vec<u8>, String> {
+    extern "C" {
+        fn narwhal_geometry_core_recipe_replay_v1(
+            input: *const u8,
+            len: usize,
+            flags: u32,
+            output: *mut u8,
+            capacity: usize,
+            detail: *mut u8,
+            detail_capacity: usize,
+        ) -> i64;
+    }
+    let mut detail = [0u8; 2048];
+    let mut call = |out: *mut u8, cap: usize| unsafe {
+        narwhal_geometry_core_recipe_replay_v1(
+            json.as_ptr(),
+            json.len(),
+            0,
+            out,
+            cap,
+            detail.as_mut_ptr(),
+            detail.len(),
+        )
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n <= 0 || n > 256 * 1024 * 1024 {
+        let why = String::from_utf8_lossy(&detail);
+        return Err(format!(
+            "the recipe does not replay: {}",
+            why.trim_end_matches('\0')
+        ));
+    }
+    let mut bytes = vec![0; n as usize];
+    if call(bytes.as_mut_ptr(), bytes.len()) != n {
+        return Err("the recipe replay changed size".into());
+    }
+    Ok(bytes)
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn replay(_json: &str) -> Result<Vec<u8>, String> {
+    Err("exact OCCT solids need a native host built with the `exact` feature".into())
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn tessellate(_id: &str, _source: &Source, _units_per_pixel: f64) -> Result<Display, String> {
+    Err("exact OCCT solids need a native host built with the `exact` feature".into())
+}
+
+/// A solid's display, or why it could not be displayed.
+type Shown = Result<Arc<Display>, String>;
+
+/// Display data per solid object, keyed by object id, for one view scale.
+#[derive(Clone, Debug, Default)]
+pub struct Cache {
+    units_per_pixel: f64,
+    map: HashMap<[u8; 16], (Source, Shown)>,
+}
+
+impl Cache {
+    pub fn get(&self, id: &[u8; 16]) -> Option<&Display> {
+        self.map
+            .get(id)
+            .and_then(|(_, d)| d.as_ref().ok().map(|d| d.as_ref()))
+    }
+
+    /// Refusals (object id string, reason) for solids that could not be displayed.
+    pub fn errors(&self, doc: &Document) -> Vec<(String, String)> {
+        doc.objects
+            .iter()
+            .filter_map(|o| match self.map.get(&o.id) {
+                Some((_, Err(e))) => Some((o.id_string(), e.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Brings the cache up to date with the document at `units_per_pixel`; true when any
+    /// display changed. Every solid re-tessellates when the scale moved by more than
+    /// [`RETESS_FACTOR`]; otherwise only new or edited solids do.
+    pub fn update(&mut self, doc: &Document, units_per_pixel: f64) -> bool {
+        let ratio = units_per_pixel / self.units_per_pixel;
+        let rescale = !(1.0 / RETESS_FACTOR..=RETESS_FACTOR).contains(&ratio);
+        if rescale {
+            self.units_per_pixel = units_per_pixel;
+        }
+        let mut changed = false;
+        let mut live = Vec::new();
+        for o in &doc.objects {
+            let Geometry::Solid(source) = &o.geometry else {
+                continue;
+            };
+            live.push(o.id);
+            let fresh = matches!(self.map.get(&o.id), Some((s, _)) if s == source);
+            if fresh && !rescale {
+                continue;
+            }
+            let display = tessellate(&o.id_string(), source, self.units_per_pixel).map(Arc::new);
+            self.map.insert(o.id, (source.clone(), display));
+            changed = true;
+        }
+        let before = self.map.len();
+        self.map.retain(|id, _| live.contains(id));
+        changed || self.map.len() != before
+    }
+}
+
+fn parse(json: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    match serde_json::from_str(json) {
+        Ok(serde_json::Value::Object(m)) => Ok(m),
+        _ => Err("the recipe is not a JSON object".into()),
+    }
+}
+
+/// Translates a solid exactly: a recipe's outer `xform` becomes `T(v) * xform` (only its
+/// translation column changes). A BinTools master cannot be transformed here.
+pub fn translate(source: &Source, v: P3) -> Result<Source, String> {
+    let Source::Recipe(json) = source else {
+        return Err("moving OCCT master solids is not implemented in the native host yet".into());
+    };
+    let mut m = parse(json)?;
+    let mut x: Vec<f64> = match m.get("xform") {
+        None | Some(serde_json::Value::Null) => {
+            vec![
+                1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+            ]
+        }
+        Some(serde_json::Value::Array(a)) if a.len() == 16 => a
+            .iter()
+            .map(|v| v.as_f64().ok_or("the recipe xform is not numeric"))
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err("the recipe xform is malformed".into()),
+    };
+    // Row-major 4x4 with [0, 0, 0, 1] last: T(v) * M adds v * M[3][3] to the translation.
+    for (k, &d) in v.iter().enumerate() {
+        x[4 * k + 3] += d * x[15];
+    }
+    m.insert("xform".into(), serde_json::json!(x));
+    Ok(Source::Recipe(serde_json::Value::Object(m).to_string()))
+}
+
+/// The recipe solid under the row-major affine `t`: its `xform` becomes `t * xform`.
+/// An OCCT master (no recipe) refuses by name.
+pub fn transform(source: &Source, t: &[f64; 16]) -> Result<Source, String> {
+    let Source::Recipe(json) = source else {
+        return Err(
+            "transforming OCCT master solids is not implemented in the native host yet".into(),
+        );
+    };
+    let mut m = parse(json)?;
+    let x: Vec<f64> = match m.get("xform") {
+        None | Some(serde_json::Value::Null) => vec![
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ],
+        Some(serde_json::Value::Array(a)) if a.len() == 16 => a
+            .iter()
+            .map(|v| v.as_f64().ok_or("the recipe xform is not numeric"))
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err("the recipe xform is malformed".into()),
+    };
+    let mut out = [0.0; 16];
+    for r in 0..4 {
+        for c in 0..4 {
+            out[4 * r + c] = (0..4).map(|k| t[4 * r + k] * x[4 * k + c]).sum();
+        }
+    }
+    m.insert("xform".into(), serde_json::json!(out.to_vec()));
+    Ok(Source::Recipe(serde_json::Value::Object(m).to_string()))
+}
+
+/// The exact Boolean of recipe solids (`op`: UNION, DIFFERENCE or INTERSECTION), folded
+/// left to right as geometry_core's boolean node composes.
+pub fn boolean(op: &str, operands: &[&Source]) -> Result<Source, String> {
+    let mut tree: Option<serde_json::Value> = None;
+    for s in operands {
+        let Source::Recipe(json) = s else {
+            return Err(
+                "Booleans of OCCT master solids are not implemented in the native host yet".into(),
+            );
+        };
+        let node = serde_json::Value::Object(parse(json)?);
+        tree = Some(match tree {
+            None => node,
+            Some(a) => serde_json::json!({"kind": "boolean", "op": op, "a": a, "b": node}),
+        });
+    }
+    match tree {
+        Some(t) if operands.len() >= 2 => Ok(Source::Recipe(t.to_string())),
+        _ => Err("a Boolean needs at least two solids".into()),
+    }
+}
+
+/// A conservative lower bound on world units per pixel over `lo..hi` for a perspective
+/// camera: the nearest positive depth of the bounds sets the finest scale (OURS).
+pub fn units_per_pixel(cam: &crate::camera::Camera, lo: P3, hi: P3) -> f64 {
+    let c = [0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0);
+    let r = (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt() / 2.0;
+    let e = cam.eye();
+    let d = (0..3).map(|i| (c[i] - e[i]).powi(2)).sum::<f64>().sqrt();
+    // Clip the nearest depth at the camera's near plane.
+    let near = (d - r).max(cam.distance * 1e-3);
+    cam.units_per_pixel_at(near)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translate_composes_into_the_outer_xform_exactly() {
+        let s = Source::Recipe(r#"{"kind":"cylinder","radius":2,"height":4}"#.into());
+        let Source::Recipe(j) = translate(&s, [1.0, -2.0, 0.5]).unwrap() else {
+            panic!()
+        };
+        let m = parse(&j).unwrap();
+        let x: Vec<f64> = serde_json::from_value(m["xform"].clone()).unwrap();
+        assert_eq!(
+            x,
+            vec![1., 0., 0., 1., 0., 1., 0., -2., 0., 0., 1., 0.5, 0., 0., 0., 1.]
+        );
+        assert_eq!(m["radius"], 2);
+        // Rotation is kept; only the translation column moves.
+        let r = Source::Recipe(
+            r#"{"kind":"box","dx":1,"dy":1,"dz":1,"xform":[0,-1,0,5,1,0,0,6,0,0,1,7,0,0,0,1]}"#
+                .into(),
+        );
+        let Source::Recipe(j) = translate(&r, [1.0, 1.0, 1.0]).unwrap() else {
+            panic!()
+        };
+        let x: Vec<f64> = serde_json::from_value(parse(&j).unwrap()["xform"].clone()).unwrap();
+        assert_eq!(
+            x,
+            vec![0., -1., 0., 6., 1., 0., 0., 7., 0., 0., 1., 8., 0., 0., 0., 1.]
+        );
+        assert!(translate(&Source::Master(vec![1]), [1.0; 3]).is_err());
+    }
+
+    #[test]
+    fn boolean_nests_recipes_left_to_right_and_refuses_masters() {
+        let a = Source::Recipe(r#"{"kind":"box","dx":1,"dy":1,"dz":1}"#.into());
+        let b = Source::Recipe(r#"{"kind":"sphere","radius":1}"#.into());
+        let c = Source::Recipe(r#"{"kind":"cylinder","radius":1,"height":1}"#.into());
+        let Source::Recipe(j) = boolean("DIFFERENCE", &[&a, &b, &c]).unwrap() else {
+            panic!()
+        };
+        let t = parse(&j).unwrap();
+        assert_eq!(t["op"], "DIFFERENCE");
+        assert_eq!(t["b"]["kind"], "cylinder");
+        assert_eq!(t["a"]["a"]["kind"], "box");
+        assert_eq!(t["a"]["b"]["kind"], "sphere");
+        assert!(boolean("UNION", &[&a]).is_err());
+        assert!(boolean("UNION", &[&a, &Source::Master(vec![0])]).is_err());
+    }
+
+    #[cfg(not(feature = "exact"))]
+    #[test]
+    fn without_occt_a_solid_is_refused_by_name_not_drawn() {
+        let mut doc = Document::default();
+        doc.objects.push(crate::document::Object {
+            id: [7; 16],
+            color: [0; 4],
+            geometry: Geometry::Solid(Source::Recipe(r#"{"kind":"box"}"#.into())),
+        });
+        let mut c = Cache::default();
+        c.update(&doc, 1.0);
+        assert!(c.get(&[7; 16]).is_none());
+        let e = c.errors(&doc);
+        assert_eq!(e.len(), 1);
+        assert!(e[0].1.contains("`exact` feature"), "{}", e[0].1);
+    }
+}

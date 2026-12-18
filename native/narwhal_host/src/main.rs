@@ -1,0 +1,754 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! `narwhal-host [FILE.3dm] [--headless --out FRAME.png] [--size WxH] [--mode shaded|wireframe]
+//!               [--pick X,Y]... [--frames N] [--write-fixture PATH]
+//!               [--type TEXT] [--cursor X,Y] [--click X,Y]... [--exit-after-frames N]
+//!               [--recipe FILE.json]... [--master FILE.brep]... [--maximize] [--bare]`
+//!
+//! `--bare` leaves out the application chrome (menus, toolbars, side panels) and keeps
+//! only the command line and status bar below the viewports.
+//!
+//! `--maximize` starts with the active (Perspective) viewport maximized instead of the
+//! four-view layout.
+//!
+//! `--recipe`/`--master` add exact OCCT solids (a geometry_core recipe tree, or a BinTools
+//! master) to the document; they display only in a build with the `exact` feature. The
+//! .3dm reader does not resolve the app's saved masters/recipes yet.
+//!
+//! Scripted input, applied in argument order before the headless frame (or the first
+//! window frame): `--type` types into the command line (`\n` Enter, `\t` Tab, `\e`
+//! Esc), `--cursor` moves the cursor, `--click` left-clicks (viewport, prompt options,
+//! completion rows, status panes). `--exit-after-frames N` closes the window after N
+//! presented frames (window smoke checks on a private display). The 3D viewport is
+//! the frame minus the UI band.
+
+use narwhal_host::app::App;
+use narwhal_host::render::{depth_view, Gpu, Mode, Offscreen, Renderer};
+use narwhal_host::ui;
+use narwhal_host::{document, Scene};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+struct Args {
+    file: Option<PathBuf>,
+    headless: bool,
+    out: Option<PathBuf>,
+    size: (u32, u32),
+    mode: Mode,
+    picks: Vec<(f64, f64)>,
+    frames: u32,
+    fixture: Option<PathBuf>,
+    events: Vec<Ev>,
+    exit_after: Option<u32>,
+    solids: Vec<narwhal_host::exact::Source>,
+    maximize: bool,
+    bare: bool,
+}
+
+enum Ev {
+    Type(String),
+    Cursor(f64, f64),
+    Click(f64, f64),
+    /// A left drag: press at the first point, move, release at the second.
+    Drag(f64, f64, f64, f64),
+}
+
+fn replay(app: &mut App, events: &[Ev]) {
+    for e in events {
+        match e {
+            Ev::Type(t) => app.type_text(t),
+            Ev::Cursor(x, y) => app.cursor(*x, *y),
+            Ev::Click(x, y) => app.click(*x, *y),
+            Ev::Drag(x0, y0, x1, y1) => {
+                app.press_with(*x0, *y0, false, false);
+                app.cursor(*x1, *y1);
+                app.release(*x1, *y1)
+            }
+        };
+    }
+}
+
+fn xy(v: &str, what: &str) -> Result<(f64, f64), String> {
+    let (x, y) = v.split_once(',').ok_or(format!("{what} X,Y"))?;
+    Ok((
+        x.parse().map_err(|_| format!("bad {what} x"))?,
+        y.parse().map_err(|_| format!("bad {what} y"))?,
+    ))
+}
+
+fn parse() -> Result<Args, String> {
+    let mut a = Args {
+        file: None,
+        headless: false,
+        out: None,
+        size: (1280, 800),
+        mode: Mode::Shaded,
+        picks: Vec::new(),
+        frames: 0,
+        fixture: None,
+        events: Vec::new(),
+        exit_after: None,
+        solids: Vec::new(),
+        maximize: false,
+        bare: false,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        let mut value = || it.next().ok_or(format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--headless" => a.headless = true,
+            "--maximize" => a.maximize = true,
+            "--bare" => a.bare = true,
+            "--out" => a.out = Some(value()?.into()),
+            "--size" => {
+                let v = value()?;
+                let (w, h) = v.split_once('x').ok_or("--size WxH")?;
+                a.size = (
+                    w.parse().map_err(|_| "bad width")?,
+                    h.parse().map_err(|_| "bad height")?,
+                );
+            }
+            "--mode" => {
+                a.mode = match value()?.as_str() {
+                    "shaded" => Mode::Shaded,
+                    "wireframe" => Mode::Wireframe,
+                    m => return Err(format!("unknown mode {m}")),
+                }
+            }
+            "--pick" => {
+                let v = value()?;
+                let (x, y) = v.split_once(',').ok_or("--pick X,Y")?;
+                a.picks.push((
+                    x.parse().map_err(|_| "bad x")?,
+                    y.parse().map_err(|_| "bad y")?,
+                ));
+            }
+            "--type" => a.events.push(Ev::Type(
+                value()?
+                    .replace("\\n", "\n")
+                    .replace("\\t", "\t")
+                    .replace("\\e", "\u{1b}"),
+            )),
+            "--cursor" => {
+                let (x, y) = xy(&value()?, "--cursor")?;
+                a.events.push(Ev::Cursor(x, y))
+            }
+            "--click" => {
+                let (x, y) = xy(&value()?, "--click")?;
+                a.events.push(Ev::Click(x, y))
+            }
+            "--drag" => {
+                let v = value()?;
+                let (a0, b0) = v.split_once(';').ok_or("--drag x0,y0;x1,y1")?;
+                let ((x0, y0), (x1, y1)) = (xy(a0, "--drag")?, xy(b0, "--drag")?);
+                a.events.push(Ev::Drag(x0, y0, x1, y1))
+            }
+            "--exit-after-frames" => {
+                a.exit_after = Some(value()?.parse().map_err(|_| "bad --exit-after-frames")?)
+            }
+            "--recipe" => {
+                let f = value()?;
+                let json = std::fs::read_to_string(&f).map_err(|e| format!("{f}: {e}"))?;
+                a.solids.push(narwhal_host::exact::Source::Recipe(json));
+            }
+            "--master" => {
+                let f = value()?;
+                let bytes = std::fs::read(&f).map_err(|e| format!("{f}: {e}"))?;
+                a.solids.push(narwhal_host::exact::Source::Master(bytes));
+            }
+            "--frames" => a.frames = value()?.parse().map_err(|_| "bad --frames")?,
+            "--write-fixture" => a.fixture = Some(value()?.into()),
+            f if !f.starts_with("--") && a.file.is_none() => a.file = Some(f.into()),
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    Ok(a)
+}
+
+type Authority = narwhal_host::authority::Authority;
+
+/// The startup document: an opened file is the authoritative document (host_document)
+/// and its display cache, decoded by host_document; no file is a new document.
+fn load(args: &Args) -> Result<(Scene, Option<Authority>), String> {
+    let t = Instant::now();
+    let (mut doc, authority) = match &args.file {
+        Some(f) => {
+            let (a, shown) = Authority::open(f)?;
+            (shown, Some(a))
+        }
+        None => (document::Document::default(), None),
+    };
+    for (k, s) in args.solids.iter().enumerate() {
+        // Ids distinct from the edit history's (`nwhost` suffix) and the file's.
+        let mut id = [0u8; 16];
+        id[..8].copy_from_slice(&(k as u64).to_le_bytes());
+        id[8..].copy_from_slice(b"nwsolid\x80");
+        doc.objects.push(document::Object {
+            id,
+            color: narwhal_host::edit::DEFAULT_COLOR,
+            geometry: document::Geometry::Solid(s.clone()),
+        });
+    }
+    let read_ms = t.elapsed().as_secs_f64() * 1e3;
+    let t = Instant::now();
+    let view_h = ui::viewport_height(args.size.1);
+    let mut scene = Scene::new(doc, args.size.0 as f64, view_h as f64);
+    scene.maximize(args.maximize);
+    for (id, why) in scene.exact.errors(&scene.doc) {
+        eprintln!("solid {id} is not displayed: {why}");
+    }
+    println!(
+        "loaded objects={} triangles={} wires={} read_ms={read_ms:.1} display_ms={:.1}",
+        scene.doc.objects.len(),
+        scene.shaded.triangles.len(),
+        scene.wires.owner.len(),
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    Ok((scene, authority))
+}
+
+/// OURS: the Save preview is rendered at this size; narwhal-document-core scales it to
+/// the openNURBS preview size, as the app does.
+const THUMBNAIL: (u32, u32) = (600, 400);
+
+fn make_app(loaded: (Scene, Option<Authority>), mode: Mode, height: u32) -> App {
+    let mut app = make_app_inner(loaded, mode, height);
+    // Its own GPU device, made on the first Save only.
+    let mut gpu: Option<Gpu> = None;
+    app.thumbnail = Some(Box::new(move |scene: &Scene, mode: Mode| {
+        if gpu.is_none() {
+            gpu = Some(Gpu::new(None, Gpu::instance())?);
+        }
+        let g = gpu.as_ref().expect("made above");
+        let (w, h) = THUMBNAIL;
+        Ok((w, h, scene.thumbnail(g, mode, w, h)))
+    }));
+    app
+}
+
+fn make_app_inner(loaded: (Scene, Option<Authority>), mode: Mode, height: u32) -> App {
+    match loaded {
+        (scene, Some(a)) => App::open(a, scene, mode, height),
+        (scene, None) => App::new(scene, mode, height),
+    }
+}
+
+fn report_picks(scene: &mut Scene, args: &Args) {
+    for &(x, y) in &args.picks {
+        let hit = if args.mode == Mode::Wireframe {
+            let empty = Default::default();
+            let cam = &scene.views[scene.view_at(x, y).unwrap_or(scene.active)].camera;
+            narwhal_host::pick::pick(cam, &empty, &scene.wires, x, y)
+        } else {
+            scene.pick(x, y)
+        };
+        match hit {
+            Some(p) => {
+                let id = scene.doc.objects[p.object as usize].id_string();
+                println!(
+                    "pick {x},{y} -> {id} via {}",
+                    if p.by_wire { "wire" } else { "face" }
+                );
+            }
+            None => println!("pick {x},{y} -> none"),
+        }
+    }
+}
+
+fn headless(args: Args, started: Instant) -> Result<(), String> {
+    let loaded = load(&args)?;
+    let gpu = Gpu::new(None, Gpu::instance())?;
+    println!(
+        "adapter {} ({:?})",
+        gpu.adapter_info.name, gpu.adapter_info.backend
+    );
+    let mut app = make_app(loaded, args.mode, args.size.1);
+    if !args.bare {
+        app.enable_chrome()?;
+    }
+    app.resize(args.size.0, args.size.1);
+    let target = Offscreen::new(&gpu, args.size.0, args.size.1);
+    let mut overlay = narwhal_host::ui::Overlay::new(&gpu, narwhal_host::render::FORMAT)?;
+    overlay.register_icons(&gpu, &mut app.hud);
+    // Lay the UI out once so clicks hit-test what a frame would show.
+    overlay.list(&mut app.hud, args.size.0, args.size.1)?;
+    for e in &args.events {
+        replay(&mut app, std::slice::from_ref(e));
+        overlay.list(&mut app.hud, args.size.0, args.size.1)?;
+    }
+    let mut renderer = Renderer::new(&gpu, narwhal_host::render::FORMAT);
+    renderer.mode = app.mode;
+    app.scene.upload(&gpu, &mut renderer);
+    app.scene
+        .draw(&gpu, &renderer, &target.color_view, &target.depth_view);
+    overlay.paint(
+        &gpu,
+        &mut app.hud,
+        &target.color_view,
+        args.size.0,
+        args.size.1,
+    )?;
+    let pixels = target.read(&gpu);
+    println!(
+        "first_frame_ms={:.1}",
+        started.elapsed().as_secs_f64() * 1e3
+    );
+    println!(
+        "document objects={} prompt={:?} last={:?}",
+        app.scene.doc.objects.len(),
+        app.prompt(),
+        app.hud.cmd.transcript().last()
+    );
+    if args.frames > 0 {
+        let t = Instant::now();
+        for _ in 0..args.frames {
+            app.scene.camera_mut().orbit(2.0, 0.0);
+            app.scene
+                .draw(&gpu, &renderer, &target.color_view, &target.depth_view);
+            let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        }
+        println!(
+            "frame_ms={:.3} over {} frames",
+            t.elapsed().as_secs_f64() * 1e3 / args.frames as f64,
+            args.frames
+        );
+    }
+    report_picks(&mut app.scene, &args);
+    if let Some(out) = &args.out {
+        let image = narwhal_document_core::png::Rgba::new(args.size.0, args.size.1, pixels)?;
+        std::fs::write(out, narwhal_document_core::png::encode(&image))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+mod window {
+    use super::*;
+    use narwhal_host::app::{Changed, Clipboard};
+    use narwhal_host::camera::{rmb_action, scroll_action, Nav, MOD_ALT, MOD_CTRL, MOD_SHIFT};
+    use narwhal_ui_core::routing::Key as RKey;
+    use winit::application::ApplicationHandler;
+    use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+    use winit::event_loop::{ActiveEventLoop, EventLoop};
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+    use winit::window::{Window, WindowId};
+
+    struct Live {
+        window: Arc<Window>,
+        surface: wgpu::Surface<'static>,
+        config: wgpu::SurfaceConfiguration,
+        gpu: Gpu,
+        renderer: Renderer,
+        overlay: narwhal_host::ui::Overlay,
+        depth: wgpu::TextureView,
+    }
+
+    /// The system clipboard (arboard), falling back to an in-process one.
+    struct SystemClipboard {
+        system: Option<arboard::Clipboard>,
+        memory: Option<String>,
+    }
+
+    impl Clipboard for SystemClipboard {
+        fn get(&mut self) -> Option<String> {
+            match &mut self.system {
+                Some(c) => c.get_text().ok().or_else(|| self.memory.clone()),
+                None => self.memory.clone(),
+            }
+        }
+        fn set(&mut self, text: String) {
+            if let Some(c) = &mut self.system {
+                let _ = c.set_text(text.clone());
+            }
+            self.memory = Some(text);
+        }
+    }
+
+    pub struct Win {
+        app: App,
+        live: Option<Live>,
+        mods: ModifiersState,
+        cursor: (f64, f64),
+        rmb: Option<(f64, f64)>,
+        error: Option<String>,
+        exit_after: Option<u32>,
+        presented: u32,
+        events: Vec<Ev>,
+    }
+
+    /// winit key -> ui_core routing key and its typed text.
+    fn route_key(key: &Key, text: Option<&str>) -> (RKey, String) {
+        let text = text.unwrap_or("").to_string();
+        let k = match key {
+            Key::Named(n) => match n {
+                NamedKey::Enter => RKey::Ret,
+                NamedKey::Tab => RKey::Tab,
+                NamedKey::Escape => RKey::Esc,
+                NamedKey::ArrowUp => RKey::Up,
+                NamedKey::ArrowDown => RKey::Down,
+                NamedKey::ArrowLeft => RKey::Left,
+                NamedKey::ArrowRight => RKey::Right,
+                NamedKey::Home => RKey::Home,
+                NamedKey::End => RKey::End,
+                NamedKey::Backspace => RKey::BackSpace,
+                NamedKey::Delete => RKey::Del,
+                NamedKey::Space => RKey::Space,
+                NamedKey::Insert => RKey::Insert,
+                NamedKey::F2 => RKey::F2,
+                _ => RKey::Other,
+            },
+            Key::Character(c) => match c.to_ascii_lowercase().as_str() {
+                "a" => RKey::A,
+                "c" => RKey::C,
+                "v" => RKey::V,
+                "x" => RKey::X,
+                "y" => RKey::Y,
+                "z" => RKey::Z,
+                _ => RKey::Other,
+            },
+            _ => RKey::Other,
+        };
+        // Control characters (Enter's "\r", Backspace's "\u{8}") are not typed text.
+        let text = if text.chars().any(char::is_control) {
+            String::new()
+        } else {
+            text
+        };
+        (k, text)
+    }
+
+    impl Win {
+        fn routing_mods(&self) -> u32 {
+            use narwhal_ui_core::routing::{ALT, CTRL, OSKEY, SHIFT};
+            (if self.mods.control_key() { CTRL } else { 0 })
+                | (if self.mods.shift_key() { SHIFT } else { 0 })
+                | (if self.mods.alt_key() { ALT } else { 0 })
+                | (if self.mods.super_key() { OSKEY } else { 0 })
+        }
+
+        fn mods(&self) -> u32 {
+            (if self.mods.control_key() { MOD_CTRL } else { 0 })
+                | (if self.mods.shift_key() { MOD_SHIFT } else { 0 })
+                | (if self.mods.alt_key() { MOD_ALT } else { 0 })
+        }
+
+        fn apply(&mut self, c: Changed) {
+            if let Some(live) = &mut self.live {
+                if c.upload || c.geometry {
+                    live.renderer.mode = self.app.mode;
+                    self.app.scene.upload(&live.gpu, &mut live.renderer);
+                }
+                if c.redraw || c.upload || c.geometry {
+                    live.window.request_redraw();
+                }
+            }
+        }
+
+        fn redraw(&mut self) {
+            if let Some(live) = &mut self.live {
+                if self.app.scene.refresh_wires() {
+                    self.app.scene.upload(&live.gpu, &mut live.renderer);
+                }
+                let frame = match live.surface.get_current_texture() {
+                    wgpu::CurrentSurfaceTexture::Success(f)
+                    | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+                    _ => {
+                        live.surface.configure(&live.gpu.device, &live.config);
+                        return;
+                    }
+                };
+                let view = frame.texture.create_view(&Default::default());
+                self.app
+                    .scene
+                    .draw(&live.gpu, &live.renderer, &view, &live.depth);
+                let (w, h) = (live.config.width, live.config.height);
+                if let Err(e) = live
+                    .overlay
+                    .paint(&live.gpu, &mut self.app.hud, &view, w, h)
+                {
+                    self.error.get_or_insert(e);
+                }
+                live.gpu.queue.present(frame);
+                self.presented += 1;
+            }
+        }
+    }
+
+    impl ApplicationHandler for Win {
+        /// The AI link is serviced every loop turn; while one is attached the loop wakes
+        /// at least every 50 ms (OURS) so requests are answered without input events.
+        fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+            if self.app.automation.is_some() {
+                let c = self.app.automation_frame();
+                self.apply(c);
+                el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
+                    Instant::now() + std::time::Duration::from_millis(50),
+                ));
+            }
+        }
+
+        fn resumed(&mut self, el: &ActiveEventLoop) {
+            if self.live.is_some() {
+                return;
+            }
+            let attrs =
+                Window::default_attributes().with_title("Narwhal 3D (native host prototype)");
+            let window = match el.create_window(attrs) {
+                Ok(w) => Arc::new(w),
+                Err(e) => {
+                    self.error = Some(e.to_string());
+                    el.exit();
+                    return;
+                }
+            };
+            let instance = Gpu::instance_for_display(Box::new(el.owned_display_handle()));
+            let surface = match instance.create_surface(window.clone()) {
+                Ok(s) => s,
+                Err(e) => {
+                    self.error = Some(e.to_string());
+                    el.exit();
+                    return;
+                }
+            };
+            let gpu = match Gpu::new(Some(&surface), instance) {
+                Ok(g) => g,
+                Err(e) => {
+                    self.error = Some(e);
+                    el.exit();
+                    return;
+                }
+            };
+            let size = window.inner_size();
+            let caps = surface.get_capabilities(gpu.adapter());
+            let format = caps
+                .formats
+                .iter()
+                .copied()
+                .find(|f| !f.is_srgb())
+                .unwrap_or(caps.formats[0]);
+            let config = wgpu::SurfaceConfiguration {
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                format,
+                width: size.width.max(1),
+                height: size.height.max(1),
+                present_mode: wgpu::PresentMode::AutoVsync,
+                desired_maximum_frame_latency: 2,
+                alpha_mode: caps.alpha_modes[0],
+                view_formats: vec![],
+                color_space: wgpu::SurfaceColorSpace::Auto,
+            };
+            surface.configure(&gpu.device, &config);
+            self.app.resize(config.width, config.height);
+            let mut overlay = match narwhal_host::ui::Overlay::new(&gpu, format) {
+                Ok(o) => o,
+                Err(e) => {
+                    self.error = Some(e);
+                    el.exit();
+                    return;
+                }
+            };
+            overlay.register_icons(&gpu, &mut self.app.hud);
+            // Scripted events (smoke checks) after the first layout, like the headless path.
+            let _ = overlay.list(&mut self.app.hud, config.width, config.height);
+            for e in std::mem::take(&mut self.events) {
+                replay(&mut self.app, std::slice::from_ref(&e));
+                let _ = overlay.list(&mut self.app.hud, config.width, config.height);
+            }
+            let mut renderer = Renderer::new(&gpu, format);
+            renderer.mode = self.app.mode;
+            self.app.scene.upload(&gpu, &mut renderer);
+            let depth = depth_view(&gpu, config.width, config.height);
+            self.live = Some(Live {
+                window,
+                surface,
+                config,
+                gpu,
+                renderer,
+                overlay,
+                depth,
+            });
+        }
+
+        fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+            match event {
+                WindowEvent::CloseRequested => el.exit(),
+                WindowEvent::Resized(size) => {
+                    if let Some(live) = &mut self.live {
+                        live.config.width = size.width.max(1);
+                        live.config.height = size.height.max(1);
+                        live.surface.configure(&live.gpu.device, &live.config);
+                        live.depth = depth_view(&live.gpu, live.config.width, live.config.height);
+                        self.app.resize(live.config.width, live.config.height);
+                        live.window.request_redraw();
+                    }
+                }
+                WindowEvent::ModifiersChanged(m) => {
+                    self.mods = m.state();
+                    let alt = self.mods.alt_key();
+                    if alt != self.app.alt {
+                        self.app.gumball_alt(alt, std::time::Instant::now());
+                    }
+                    self.app.alt = alt;
+                    self.app.shift = self.mods.shift_key();
+                }
+                WindowEvent::KeyboardInput { event, .. }
+                    if event.state.is_pressed()
+                        && self.mods.control_key()
+                        && matches!(&event.logical_key, winit::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("m")) =>
+                {
+                    let c = self.app.toggle_maximize();
+                    self.apply(c);
+                }
+                WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                    let (key, text) = route_key(&event.logical_key, event.text.as_deref());
+                    let mut mods = self.routing_mods();
+                    if event.repeat {
+                        mods |= narwhal_ui_core::routing::REPEAT;
+                    }
+                    let c = self.app.key(key, mods, &text);
+                    self.apply(c);
+                }
+                WindowEvent::CursorMoved { position, .. } => {
+                    let (dx, dy) = (position.x - self.cursor.0, position.y - self.cursor.1);
+                    self.cursor = (position.x, position.y);
+                    if self.rmb.is_some() {
+                        let nav = rmb_action(self.mods());
+                        let cam = self.app.scene.camera_mut();
+                        match nav {
+                            Nav::Rotate => cam.orbit(dx, dy),
+                            Nav::Pan => cam.pan(dx, dy),
+                            Nav::Zoom | Nav::Dolly => cam.zoom(-dy / 40.0),
+                            Nav::Other => {}
+                        }
+                    }
+                    let c = self.app.cursor(position.x, position.y);
+                    self.apply(c);
+                }
+                WindowEvent::MouseInput { state, button, .. } => match (button, state) {
+                    (MouseButton::Right, ElementState::Pressed) => {
+                        let (x, y) = self.cursor;
+                        let input = narwhal_host_chrome::Input::PointerDown {
+                            x,
+                            y,
+                            button: narwhal_host_chrome::PointerButton::Right,
+                        };
+                        if let Some(c) = self.app.chrome_input(input) {
+                            self.apply(c);
+                            return;
+                        }
+                        // Navigating a viewport makes it the active one.
+                        self.app.activate_at(x, y);
+                        self.rmb = Some(self.cursor)
+                    }
+                    (MouseButton::Right, ElementState::Released) => self.rmb = None,
+                    (MouseButton::Left, ElementState::Pressed) => {
+                        let (x, y) = self.cursor;
+                        let (shift, ctrl) = (self.mods.shift_key(), self.mods.control_key());
+                        let c = self.app.press_with(x, y, shift, ctrl);
+                        self.apply(c);
+                    }
+                    (MouseButton::Left, ElementState::Released) => {
+                        let (x, y) = self.cursor;
+                        let c = self.app.release(x, y);
+                        self.apply(c);
+                    }
+                    _ => {}
+                },
+                WindowEvent::MouseWheel { delta, .. } => {
+                    let notches = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => y as f64,
+                        MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
+                    };
+                    if matches!(scroll_action(self.mods()), Nav::Zoom | Nav::Dolly) {
+                        let (x, y) = self.cursor;
+                        self.app.activate_at(x, y);
+                        self.app.scene.camera_mut().zoom(notches);
+                    }
+                    let (x, y) = self.cursor;
+                    let c = self.app.cursor(x, y);
+                    self.apply(c);
+                }
+                WindowEvent::RedrawRequested => {
+                    self.redraw();
+                    if let (Some(n), Some(live)) = (self.exit_after, &self.live) {
+                        if self.presented >= n {
+                            let c = &live.config;
+                            println!(
+                                "window frames={} size={}x{} format={:?} adapter={} ({:?}) viewport={}x{} objects={} prompt={:?} last={:?}",
+                                self.presented,
+                                c.width,
+                                c.height,
+                                c.format,
+                                live.gpu.adapter_info.name,
+                                live.gpu.adapter_info.backend,
+                                self.app.scene.camera().width,
+                                self.app.scene.camera().height,
+                                self.app.scene.doc.objects.len(),
+                                self.app.prompt(),
+                                self.app.hud.cmd.transcript().last(),
+                            );
+                            el.exit();
+                        } else {
+                            live.window.request_redraw();
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn run(loaded: (Scene, Option<super::Authority>), args: Args) -> Result<(), String> {
+        let el = EventLoop::new().map_err(|e| e.to_string())?;
+        let mut app = super::make_app(loaded, args.mode, args.size.1);
+        app.dialogs = cfg!(feature = "dialogs");
+        if !args.bare {
+            app.enable_chrome()?;
+        }
+        let version = std::env::var("NARWHAL3D_VERSION")
+            .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string());
+        match narwhal_host::automation::Automation::from_env(&version) {
+            Some(Ok(link)) => app.automation = Some(link),
+            Some(Err(e)) => eprintln!("narwhal automation: {e}"),
+            None => {}
+        }
+        app.clipboard = Box::new(SystemClipboard {
+            system: arboard::Clipboard::new().ok(),
+            memory: None,
+        });
+        let mut win = Win {
+            app,
+            live: None,
+            mods: ModifiersState::empty(),
+            cursor: (0.0, 0.0),
+            rmb: None,
+            error: None,
+            exit_after: args.exit_after,
+            presented: 0,
+            events: args.events,
+        };
+        el.run_app(&mut win).map_err(|e| e.to_string())?;
+        win.error.map_or(Ok(()), Err)
+    }
+}
+
+fn main() {
+    let started = Instant::now();
+    let result = parse().and_then(|args| {
+        if let Some(path) = &args.fixture {
+            return document::write_fixture(path);
+        }
+        if args.headless {
+            headless(args, started)
+        } else {
+            {
+                let loaded = load(&args)?;
+                window::run(loaded, args)
+            }
+        }
+    });
+    if let Err(e) = result {
+        eprintln!("narwhal-host: {e}");
+        std::process::exit(1);
+    }
+}

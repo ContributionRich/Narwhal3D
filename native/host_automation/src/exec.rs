@@ -1,0 +1,758 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Executing an approved `narwhal.model` batch against `host_document`, through
+//! automation_core's modeling Gate (decide -> consume -> publication), as one Undo record.
+//!
+//! Exact only. Curves and NURBS surfaces are built here with openNURBS (`host_document::build`);
+//! solids come from the host's [`Producer`] (the host's exact solid kernel). An op neither can
+//! build exactly is refused by name before review ([`unsupported`]) -- never faceted.
+
+use crate::{HostAutomation, HostFacts, Staged, reads};
+use narwhal_automation::modeling::{Action, Batch, Step, Ticket};
+use narwhal_host_document::{Document, Id, Layer, Object, build, geometry_facts};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+/// An exact analytic solid the native host's kernel must build.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Solid {
+    /// MEASURED (ai_modeling._construct): origin corner + size, world axes.
+    Box {
+        origin: [f64; 3],
+        size: [f64; 3],
+    },
+    Sphere {
+        center: [f64; 3],
+        radius: f64,
+    },
+    /// Base centre, radius, height along world +Z.
+    Cylinder {
+        center: [f64; 3],
+        radius: f64,
+        height: f64,
+    },
+    Cone {
+        center: [f64; 3],
+        radius: f64,
+        height: f64,
+    },
+}
+
+/// A solid the producer built: a document object (any id; it is re-keyed) and its volume
+/// as the kernel measured it.
+pub struct Produced {
+    pub object: Object,
+    pub volume: f64,
+}
+
+/// The host's exact solid kernel. Implementations must return exact geometry (analytic
+/// faces) or a named refusal; never a tessellation.
+pub trait Producer {
+    fn supports(&self, solid: &str) -> bool;
+    fn solid(&mut self, doc: &Document, solid: Solid, layer: Id) -> Result<Produced, &'static str>;
+}
+
+/// No solid kernel attached: every solid op is refused by name.
+pub struct NoSolids;
+impl Producer for NoSolids {
+    fn supports(&self, _: &str) -> bool {
+        false
+    }
+    fn solid(&mut self, _: &Document, _: Solid, _: Id) -> Result<Produced, &'static str> {
+        Err("native_solid_kernel_unavailable")
+    }
+}
+
+/// The first op this host cannot build exactly, with its named refusal.
+pub(crate) fn unsupported(
+    batch: &Batch,
+    producer: &dyn Producer,
+) -> Option<(&'static str, &'static str)> {
+    for step in &batch.steps {
+        let op = step.action.op_name();
+        let code = match &step.action {
+            Action::Circle { .. }
+            | Action::Nurbs { .. }
+            | Action::NurbsSurface { .. }
+            | Action::Transform { .. }
+            | Action::Attributes { .. }
+            | Action::CreateLayer { .. } => continue,
+            Action::Box { .. }
+            | Action::Sphere { .. }
+            | Action::Cylinder { .. }
+            | Action::Cone { .. } => {
+                if producer.supports(op) {
+                    continue;
+                }
+                "native_solid_kernel_unavailable"
+            }
+            // Undo is served by the extension path (see extension.rs) before this check.
+            Action::Point { .. } => "native_point_object_unavailable",
+            Action::Curve { .. } => "native_interpolated_curve_unavailable",
+            Action::CreateGroup { .. } => "native_group_table_unavailable",
+            _ => "native_kernel_operation_unavailable",
+        };
+        return Some((op, code));
+    }
+    None
+}
+
+pub(crate) fn summary(batch: &Batch) -> Value {
+    json!({"label": batch.label, "steps": batch.steps.iter().map(|s| json!({
+        "id": s.id, "name": s.name, "op": s.action.op_name(), "publish": s.publish,
+        "replace": s.replace, "targets": s.action.references()})).collect::<Vec<_>>()})
+}
+
+pub(crate) fn decide_model(
+    auto: &mut HostAutomation,
+    doc: &mut Document,
+    facts: &HostFacts,
+    staged: Staged,
+    allow: bool,
+) -> Result<Value, &'static str> {
+    let ticket: Ticket = staged.ticket.ok_or("nothing_pending")?;
+    let current = auto.context(doc, facts);
+    let (conversation, binding) = auto.conversation();
+    let decided = conversation.decide_modeling_with_constraints(
+        ticket.clone(),
+        binding.clone(),
+        current.clone(),
+        allow,
+        None,
+    )?;
+    if !allow {
+        return Ok(decided);
+    }
+    let consumed = conversation.consume_modeling_with_constraints(
+        ticket.clone(),
+        binding.clone(),
+        current.clone(),
+        None,
+    )?;
+    let batch: Batch = serde_json::from_value(consumed["batch"].clone())
+        .map_err(|_| "modeling_consume_invalid")?;
+    let tolerance = current.tolerance;
+    let layer = facts.current_layer.ok_or("modeling_context_unavailable")?;
+    let undo_name = format!("AI {}", batch.label);
+    let before = doc.undo_count();
+    // MEASURED (ai_modeling publish_steps): token = "<conversation>:<serial>".
+    let token = format!("{}:{}", ticket.owner.conversation, ticket.serial);
+    let outcome = run(
+        doc,
+        auto.producer.as_mut(),
+        &batch,
+        layer,
+        tolerance,
+        &undo_name,
+        &token,
+    );
+    let (conversation, binding) = auto.conversation();
+    match outcome {
+        Ok(mut output) => {
+            output["units"] = json!(current.units);
+            output["undo_serial"] = json!(doc.undo_count() as u64);
+            match conversation.modeling_publication(ticket, binding, output, false) {
+                Ok(v) => {
+                    if doc.undo_count() > before {
+                        auto.note_published(doc);
+                    }
+                    Ok(v)
+                }
+                Err(code) => {
+                    // The Gate refused the receipt: take the batch back out (one record).
+                    if doc.undo_count() > before {
+                        let _ = doc.undo();
+                    }
+                    Err(code)
+                }
+            }
+        }
+        Err((code, failed_step)) => {
+            let mut output = json!({"code":"modeling_publication_failed","reason":code,"applied":false,
+                "rollback_confirmed":true,"retry_safe":false});
+            if let Some(step) = failed_step {
+                output["failed_step"] = json!(step);
+            }
+            conversation.modeling_publication(ticket, binding, output, true)
+        }
+    }
+}
+
+type Failure = (&'static str, Option<String>);
+
+/// Build every step (unpublished intermediates stay local), then publish the published
+/// steps in ONE transaction. Any failure cancels it: nothing is recorded.
+fn run(
+    doc: &mut Document,
+    producer: &mut dyn Producer,
+    batch: &Batch,
+    layer: Id,
+    tolerance: f64,
+    undo_name: &str,
+    token: &str,
+) -> Result<Value, Failure> {
+    let mut built: HashMap<String, Built> = HashMap::new();
+    for step in &batch.steps {
+        let b = construct(doc, producer, step, &built, layer, tolerance)
+            .map_err(|c| (c, Some(step.id.clone())))?;
+        built.insert(step.id.clone(), b);
+    }
+    let mut created_layer = None;
+    let mut tx = doc.begin(undo_name);
+    let mut objects = Vec::new();
+    for step in batch.steps.iter().filter(|s| s.publish) {
+        let fail = |c: &'static str| (c, Some(step.id.clone()));
+        let b = built
+            .remove(&step.id)
+            .ok_or(fail("modeling_publication_failed"))?;
+        match b {
+            Built::Layer(l) => {
+                let row = json!({"step":step.id,"layer_id":l.id.to_uuid_string(),"name":l.name,
+                    "parent_id": if l.parent == Id::NIL { Value::Null } else { json!(l.parent.to_uuid_string()) },
+                    "color":l.color,"visible":l.visible,"locked":l.locked,"inherited_visible":true,
+                    "inherited_locked":false,"object_count":0});
+                tx.add_layer(l)
+                    .map_err(|_| fail("modeling_layer_unverified"))?;
+                created_layer = Some(row);
+            }
+            Built::Object {
+                object,
+                closed,
+                volume,
+            } => {
+                // MEASURED: every published object carries NarwhalAI.Component/Batch.
+                let mut object = tag(tx.document(), &object, &step.name, token).map_err(fail)?;
+                let id = match &step.replace {
+                    Some(target) => {
+                        let target = Id::parse_uuid(target).ok_or(fail("replacement_changed"))?;
+                        tx.document()
+                            .object(target)
+                            .ok_or(fail("replacement_changed"))?;
+                        object.id = target;
+                        tx.replace_object(object.clone())
+                            .map_err(|_| fail("replacement_failed"))?;
+                        target
+                    }
+                    None => tx
+                        .add_object(object.clone())
+                        .map_err(|_| fail("modeling_publication_failed"))?,
+                };
+                let stored = tx
+                    .document()
+                    .object(id)
+                    .ok_or(fail("modeling_publication_failed"))?;
+                objects.push(fact(tx.document(), step, stored, closed, volume).map_err(fail)?);
+            }
+        }
+    }
+    tx.commit();
+    let mut output = json!({"applied":true,"label":batch.label,"objects":objects,
+        "undo":undo_name,"assembly":objects.len() > 1,"visual_quality_evaluated":false});
+    if let Some(layer) = created_layer {
+        output["layer"] = layer;
+    }
+    Ok(output)
+}
+
+pub(crate) fn tag(
+    doc: &Document,
+    object: &Object,
+    component: &str,
+    token: &str,
+) -> Result<Object, &'static str> {
+    let o = doc
+        .object_with_geometry_user_string(object, "NarwhalAI.Component", Some(component))
+        .map_err(|_| "modeling_publication_failed")?;
+    doc.object_with_geometry_user_string(&o, "NarwhalAI.Batch", Some(token))
+        .map_err(|_| "modeling_publication_failed")
+}
+
+enum Built {
+    Object {
+        object: Object,
+        closed: Option<bool>,
+        volume: Option<f64>,
+    },
+    Layer(Layer),
+}
+
+/// MEASURED: inspect_geometry's receipt facts, measured on the stored object.
+fn fact(
+    doc: &Document,
+    step: &Step,
+    o: &Object,
+    closed: Option<bool>,
+    volume: Option<f64>,
+) -> Result<Value, &'static str> {
+    let bytes = doc
+        .geometry_archive(o.id)
+        .map_err(|_| "modeling_receipt_invalid")?;
+    let (bbox, _faces, solid) = geometry_facts(&bytes).map_err(|_| "modeling_receipt_invalid")?;
+    let mut row = json!({"step":step.id,"object_id":o.id.to_uuid_string(),"name":o.attributes.name,
+        "valid":true,"type":reads::storage_type(&o.geometry.class),
+        "bounds":[[bbox[0],bbox[1],bbox[2]],[bbox[3],bbox[4],bbox[5]]],
+        "solid":solid,"airtight":solid,
+        "attributes":{"layer_id":o.attributes.layer.to_uuid_string(),"visible":o.attributes.visible,
+            "color":o.attributes.color,
+            "color_source": if o.attributes.color_source == 1 { "ObjectColorSource.ColorFromObject" } else { "ObjectColorSource.ColorFromLayer" }}});
+    if let Some(c) = closed {
+        row["closed"] = json!(c);
+    }
+    if let Some(v) = volume {
+        row["volume"] = json!(v);
+    }
+    Ok(row)
+}
+
+fn resolve<'a>(
+    doc: &'a Document,
+    built: &'a HashMap<String, Built>,
+    source: &str,
+) -> Result<Source<'a>, &'static str> {
+    if let Some(b) = built.get(source) {
+        return match b {
+            Built::Object { .. } => Ok(Source::Intermediate),
+            Built::Layer(_) => Err("curve_source_required"),
+        };
+    }
+    let id = Id::parse_uuid(source).ok_or("object_not_found")?;
+    doc.object(id)
+        .map(Source::Document)
+        .ok_or("object_not_found")
+}
+
+enum Source<'a> {
+    Document(&'a Object),
+    Intermediate,
+}
+
+fn construct(
+    doc: &Document,
+    producer: &mut dyn Producer,
+    step: &Step,
+    built: &HashMap<String, Built>,
+    layer: Id,
+    tolerance: f64,
+) -> Result<Built, &'static str> {
+    let named = |mut object: Object, closed, volume| {
+        object.attributes.name = step.name.clone();
+        Built::Object {
+            object,
+            closed,
+            volume,
+        }
+    };
+    let new = |bytes| {
+        doc.new_object(bytes, layer)
+            .map_err(|_| "modeling_publication_failed")
+    };
+    Ok(match &step.action {
+        Action::Circle { center, radius } => {
+            named(new(circle(*center, *radius)?)?, Some(true), None)
+        }
+        Action::Nurbs {
+            degree,
+            points,
+            knots,
+            closed,
+        } => {
+            let order = *degree as i32 + 1;
+            let cv: Vec<f64> = points.iter().flatten().copied().collect();
+            let bytes = build::nurbs_curve(3, true, order, points.len() as i32, &cv, knots)
+                .map_err(|_| "modeling_curve_unverified")?;
+            // MEASURED: `bool(curve.IsClosed) != action['closed']` refuses.
+            let is_closed = curve_closed(*degree, points, knots, tolerance);
+            if is_closed != *closed {
+                return Err("modeling_curve_unverified");
+            }
+            named(new(bytes)?, Some(is_closed), None)
+        }
+        Action::NurbsSurface {
+            degree_u,
+            degree_v,
+            points,
+            knots_u,
+            knots_v,
+        } => {
+            let (nu, nv) = (points.len(), points.first().map_or(0, |r| r.len()));
+            let cv: Vec<f64> = points.iter().flatten().flatten().copied().collect();
+            // MEASURED: the full knot vectors arrive; openNURBS omits the two end knots.
+            let trim = |k: &Vec<f64>| {
+                if k.len() >= 2 {
+                    k[1..k.len() - 1].to_vec()
+                } else {
+                    Vec::new()
+                }
+            };
+            let bytes = build::nurbs_surface(
+                true,
+                [*degree_u as i32 + 1, *degree_v as i32 + 1],
+                [nu as i32, nv as i32],
+                &cv,
+                &trim(knots_u),
+                &trim(knots_v),
+            )
+            .map_err(|_| "invalid_nurbs_surface_sdk")?;
+            named(new(bytes)?, None, None)
+        }
+        Action::Box { origin, size } => solid(
+            doc,
+            producer,
+            step,
+            Solid::Box {
+                origin: *origin,
+                size: *size,
+            },
+            layer,
+        )?,
+        Action::Sphere { center, radius } => solid(
+            doc,
+            producer,
+            step,
+            Solid::Sphere {
+                center: *center,
+                radius: *radius,
+            },
+            layer,
+        )?,
+        Action::Cylinder {
+            center,
+            radius,
+            height,
+        } => solid(
+            doc,
+            producer,
+            step,
+            Solid::Cylinder {
+                center: *center,
+                radius: *radius,
+                height: *height,
+            },
+            layer,
+        )?,
+        Action::Cone {
+            center,
+            radius,
+            height,
+        } => solid(
+            doc,
+            producer,
+            step,
+            Solid::Cone {
+                center: *center,
+                radius: *radius,
+                height: *height,
+            },
+            layer,
+        )?,
+        Action::Transform {
+            source,
+            translation,
+            scale,
+            center,
+            rotation_degrees,
+            axis,
+        } => {
+            let Source::Document(src) = resolve(doc, built, source)? else {
+                return Err("native_intermediate_transform_unavailable");
+            };
+            let m = transform_matrix(*translation, *scale, *center, *rotation_degrees, *axis);
+            // Exact: openNURBS transforms the curve/surface/brep itself; an OCCT master is
+            // refused by host_document (only the kernel may move it -- gate 5).
+            let moved = doc
+                .transformed_object(src.id, &m)
+                .map_err(|_| "analytic_master_transform_unavailable")?;
+            let mut copy = doc
+                .duplicate_object(src.id)
+                .map_err(|_| "modeling_publication_failed")?;
+            copy.geometry = moved.geometry;
+            let volume = None;
+            let closed = closed_of(&copy);
+            named(copy, closed, volume)
+        }
+        Action::Attributes {
+            source,
+            name,
+            layer_id,
+            color,
+            visible,
+        } => {
+            let Source::Document(src) = resolve(doc, built, source)? else {
+                return Err("native_intermediate_attributes_unavailable");
+            };
+            let mut copy = doc
+                .duplicate_object(src.id)
+                .map_err(|_| "modeling_publication_failed")?;
+            copy.attributes.name = name.clone().unwrap_or_else(|| src.attributes.name.clone());
+            if let Some(l) = layer_id {
+                copy.attributes.layer = Id::parse_uuid(l)
+                    .filter(|l| doc.layer(*l).is_some())
+                    .ok_or("layer_not_found")?;
+            }
+            if let Some(rgb) = color {
+                copy.attributes.color = [rgb[0], rgb[1], rgb[2], 255];
+                copy.attributes.color_source = 1;
+            }
+            if let Some(v) = visible {
+                copy.attributes.visible = *v;
+            }
+            let closed = closed_of(&copy);
+            Built::Object {
+                object: copy,
+                closed,
+                volume: None,
+            }
+        }
+        Action::CreateLayer {
+            name,
+            parent_id,
+            color,
+        } => {
+            let parent = match parent_id {
+                Some(p) => Id::parse_uuid(p)
+                    .filter(|p| doc.layer(*p).is_some())
+                    .ok_or("layer_not_found")?,
+                None => Id::NIL,
+            };
+            if doc
+                .layers()
+                .iter()
+                .any(|l| l.parent == parent && l.name.eq_ignore_ascii_case(name))
+            {
+                return Err("layer_name_conflict");
+            }
+            let c = color.unwrap_or([255, 255, 255]);
+            Built::Layer(Layer {
+                id: Id::new_random(),
+                name: name.clone(),
+                parent,
+                color: [c[0], c[1], c[2], 255],
+                visible: true,
+                locked: false,
+            })
+        }
+        _ => return Err("native_kernel_operation_unavailable"),
+    })
+}
+
+fn closed_of(_o: &Object) -> Option<bool> {
+    // Closure is reported only where this crate built the curve and knows it exactly.
+    None
+}
+
+fn solid(
+    doc: &Document,
+    producer: &mut dyn Producer,
+    step: &Step,
+    s: Solid,
+    layer: Id,
+) -> Result<Built, &'static str> {
+    let Produced { mut object, volume } = producer.solid(doc, s, layer)?;
+    object.id = Id::new_random();
+    object.attributes.layer = layer;
+    object.attributes.name = step.name.clone();
+    if !volume.is_finite() || volume <= 0.0 {
+        return Err("modeling_solid_unverified");
+    }
+    Ok(Built::Object {
+        object,
+        closed: None,
+        volume: Some(volume),
+    })
+}
+
+/// Rational quadratic circle in the world XY plane through `center`, 9 CVs, corner weights
+/// sqrt(2)/2, domain = arc length (as Rhino builds it; the native host's geom.rs too).
+pub(crate) fn circle(c: [f64; 3], r: f64) -> Result<std::sync::Arc<[u8]>, &'static str> {
+    frame_circle(c, r, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0])
+}
+
+pub(crate) fn frame_circle(
+    c: [f64; 3],
+    r: f64,
+    x: [f64; 3],
+    y: [f64; 3],
+) -> Result<std::sync::Arc<[u8]>, &'static str> {
+    if !(r.is_finite() && r > 0.0) {
+        return Err("modeling_curve_unverified");
+    }
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let dirs: [(f64, f64, f64); 9] = [
+        (1.0, 0.0, 1.0),
+        (1.0, 1.0, w),
+        (0.0, 1.0, 1.0),
+        (-1.0, 1.0, w),
+        (-1.0, 0.0, 1.0),
+        (-1.0, -1.0, w),
+        (0.0, -1.0, 1.0),
+        (1.0, -1.0, w),
+        (1.0, 0.0, 1.0),
+    ];
+    let mut cv = Vec::with_capacity(36);
+    for (a, b, wt) in dirs {
+        for k in 0..3 {
+            cv.push((c[k] + r * (a * x[k] + b * y[k])) * wt);
+        }
+        cv.push(wt);
+    }
+    let q = r * std::f64::consts::FRAC_PI_2;
+    let knots = [
+        0.0,
+        0.0,
+        q,
+        q,
+        2.0 * q,
+        2.0 * q,
+        3.0 * q,
+        3.0 * q,
+        4.0 * q,
+        4.0 * q,
+    ];
+    build::nurbs_curve(3, true, 3, 9, &cv, &knots).map_err(|_| "modeling_curve_unverified")
+}
+
+/// Exact degree-1 polyline curve (lines, rectangles): domain = arc length.
+pub(crate) fn polyline(points: &[[f64; 3]]) -> Result<std::sync::Arc<[u8]>, &'static str> {
+    let mut cv = Vec::new();
+    let mut knots = vec![0.0];
+    let mut t = 0.0;
+    for (i, p) in points.iter().enumerate() {
+        cv.extend_from_slice(p);
+        if i > 0 {
+            let q = points[i - 1];
+            t += ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt();
+            knots.push(t);
+        }
+    }
+    build::nurbs_curve(3, false, 2, points.len() as i32, &cv, &knots)
+        .map_err(|_| "modeling_curve_unverified")
+}
+
+/// IsClosed for the given homogeneous control net: start and end points (de Boor at the
+/// domain ends) coincide within tolerance.
+#[allow(clippy::needless_range_loop)]
+fn curve_closed(degree: usize, points: &[[f64; 4]], knots: &[f64], tolerance: f64) -> bool {
+    let order = degree + 1;
+    let n = points.len();
+    if knots.len() != order + n - 2 || n < order {
+        return false;
+    }
+    // Full knot vector: openNURBS omits one superfluous knot at each end.
+    let mut full = Vec::with_capacity(knots.len() + 2);
+    full.push(knots[0]);
+    full.extend_from_slice(knots);
+    full.push(knots[knots.len() - 1]);
+    let (t0, t1) = (knots[degree - 1], knots[n - 1]);
+    let eval = |t: f64| -> [f64; 3] {
+        let mut span = degree;
+        while span + 1 < n && full[span + 1] <= t {
+            span += 1;
+        }
+        if t >= t1 {
+            span = n - 1;
+        }
+        let mut d: Vec<[f64; 4]> = (0..=degree).map(|j| points[span - degree + j]).collect();
+        for r in 1..=degree {
+            for j in (r..=degree).rev() {
+                let i = span - degree + j;
+                let denom = full[i + degree + 1 - r] - full[i];
+                let a = if denom.abs() < 1e-300 {
+                    0.0
+                } else {
+                    (t - full[i]) / denom
+                };
+                for k in 0..4 {
+                    d[j][k] = (1.0 - a) * d[j - 1][k] + a * d[j][k];
+                }
+            }
+        }
+        let p = d[degree];
+        [p[0] / p[3], p[1] / p[3], p[2] / p[3]]
+    };
+    let (a, b) = (eval(t0), eval(t1));
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+        <= tolerance.max(1e-12)
+}
+
+/// MEASURED (ai_modeling transform): Translation * Rotation(about axis through centre) *
+/// Scale(about centre, world-Z plane). Row-major 4x4.
+pub(crate) fn transform_matrix(
+    t: [f64; 3],
+    s: [f64; 3],
+    c: [f64; 3],
+    degrees: f64,
+    axis: [f64; 3],
+) -> [f64; 16] {
+    let len = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+    let (x, y, z) = if len > 0.0 {
+        (axis[0] / len, axis[1] / len, axis[2] / len)
+    } else {
+        (0.0, 0.0, 1.0)
+    };
+    let (sn, cs) = degrees.to_radians().sin_cos();
+    let v = 1.0 - cs;
+    let r = [
+        [cs + x * x * v, x * y * v - z * sn, x * z * v + y * sn],
+        [y * x * v + z * sn, cs + y * y * v, y * z * v - x * sn],
+        [z * x * v - y * sn, z * y * v + x * sn, cs + z * z * v],
+    ];
+    // M = T * R' * S' where S' scales about c and R' rotates about c:
+    // p -> c + R (diag(s) (p - c)) + t
+    let mut m = [0.0; 16];
+    for i in 0..3 {
+        let mut off = c[i] + t[i];
+        for j in 0..3 {
+            m[i * 4 + j] = r[i][j] * s[j];
+            off -= r[i][j] * s[j] * c[j];
+        }
+        m[i * 4 + 3] = off;
+    }
+    m[15] = 1.0;
+    m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transform_matrix_moves_scales_and_rotates_about_the_centre() {
+        let m = transform_matrix([10.0, 0.0, 0.0], [1.0; 3], [0.0; 3], 0.0, [0.0, 0.0, 1.0]);
+        assert_eq!(m[3], 10.0);
+        let m = transform_matrix(
+            [0.0; 3],
+            [2.0, 2.0, 2.0],
+            [1.0, 1.0, 1.0],
+            0.0,
+            [0.0, 0.0, 1.0],
+        );
+        // (1,1,1) is fixed, (2,1,1) -> (3,1,1)
+        assert_eq!(m[0] * 2.0 + m[3] + m[1] + m[2], 3.0);
+        let m = transform_matrix([0.0; 3], [1.0; 3], [0.0; 3], 90.0, [0.0, 0.0, 1.0]);
+        // x axis -> y axis
+        assert!((m[4] - 1.0).abs() < 1e-15 && m[0].abs() < 1e-15);
+    }
+
+    #[test]
+    fn closure_is_measured_from_the_control_net() {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let pts = [
+            [1.0, 0.0, 0.0, 1.0],
+            [w, w, 0.0, w],
+            [0.0, 1.0, 0.0, 1.0],
+            [-w, w, 0.0, w],
+            [-1.0, 0.0, 0.0, 1.0],
+            [-w, -w, 0.0, w],
+            [0.0, -1.0, 0.0, 1.0],
+            [w, -w, 0.0, w],
+            [1.0, 0.0, 0.0, 1.0],
+        ];
+        let k = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0];
+        assert!(curve_closed(2, &pts, &k, 1e-9));
+        let open = [
+            [0.0, 0.0, 0.0, 1.0],
+            [1.0, 1.0, 0.0, 1.0],
+            [2.0, 0.0, 0.0, 1.0],
+        ];
+        assert!(!curve_closed(2, &open, &[0.0, 0.0, 1.0, 1.0], 1e-9));
+    }
+}

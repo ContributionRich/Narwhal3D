@@ -1,0 +1,54 @@
+[package]
+name = "narwhal-host"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Prototype native host for Narwhal 3D: window, GPU viewport, document display and picking"
+
+[[bin]]
+name = "narwhal-host"
+path = "src/main.rs"
+
+[lib]
+name = "narwhal_host"
+path = "src/lib.rs"
+
+[dependencies]
+bytemuck = { version = "=1.25.2", features = ["derive"] }
+narwhal-document-core = { path = "../document_core" }
+narwhal-pure-core = { path = "../pure_core" }
+narwhal-selection-core = { path = "../selection_core" }
+narwhal_ui_core = { path = "../ui_core" }
+narwhal-host-chrome = { path = "../host_chrome" }
+narwhal-host-snaps = { path = "../host_snaps" }
+narwhal-host-select = { path = "../host_select" }
+narwhal-host-gumball = { path = "../host_gumball" }
+narwhal-host-document = { path = "../host_document" }
+narwhal-host-automation = { path = "../host_automation" }
+narwhal-automation = { path = "../automation_core" }
+narwhal-ui-paint-wgpu = { path = "../ui_paint_wgpu" }
+narwhal_command_core = { path = "../command_core" }
+arboard = { version = "=3.6.1", default-features = false }
+serde_json = "=1.0.154"
+pollster = "=0.4.0"
+wgpu = "=30.0.1"
+winit = "=0.30.13"
+# Exact OCCT solids (masters/recipes) for display; needs NARWHAL_OCCT_INCLUDE_DIR,
+# NARWHAL_OCCT_LIB_DIR and NARWHAL_GEOMETRY_CORE_LIBRARY (see native/host_scene).
+narwhal-host-scene = { path = "../host_scene", optional = true }
+# Native file dialogs (Open/Save): the XDG desktop portal over D-Bus on Linux (pure
+# Rust, no GTK), Win32 on Windows. Headless runs and tests use typed paths.
+rfd = { version = "=0.18.0", optional = true, default-features = false, features = ["xdg-portal"] }
+
+[features]
+exact = ["dep:narwhal-host-scene"]
+dialogs = ["dep:rfd"]
+
+[workspace]
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = "symbols"

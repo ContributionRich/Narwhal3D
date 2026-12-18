@@ -104,6 +104,40 @@ extern "C" {
         centroid_count: usize,
     ) -> i32;
     fn narwhal_occt_adapter_replay_shrink_top(context: *mut c_void) -> i32;
+    #[allow(clippy::too_many_arguments)]
+    fn narwhal_occt_adapter_loft_sections(
+        context: *mut c_void,
+        count: usize,
+        info: *mut u64,
+        poles: *mut f64,
+        pole_capacity: usize,
+        knots: *mut f64,
+        knot_capacity: usize,
+        closed: *mut u8,
+    ) -> i32;
+    #[allow(clippy::too_many_arguments)]
+    fn narwhal_occt_adapter_replay_loft_net(
+        context: *mut c_void,
+        count: usize,
+        degree_u: u32,
+        degree_v: u32,
+        nu: usize,
+        nv: usize,
+        poles: *const f64,
+        flat_u: *const f64,
+        n_flat_u: usize,
+        flat_v: *const f64,
+        n_flat_v: usize,
+        cap: u32,
+    ) -> i32;
+    fn narwhal_occt_adapter_replay_loft_ruled(
+        context: *mut c_void,
+        count: usize,
+        close: u32,
+        cap: u32,
+        start: *const f64,
+        end: *const f64,
+    ) -> i32;
 }
 
 /// `make_pipe_tapered`'s `blend`: Global (straight rail -> exact cone), Local (S law),
@@ -653,6 +687,272 @@ fn split_isocurve_piece(
     replay.check(status, kind)
 }
 
+/// The Loft styles, lower-cased, with the `narwhal_pure_core::loft` style codes. `smooth` is
+/// the older name of Normal.
+const LOFT_STYLES: &[(&str, u8)] = &[
+    ("normal", narwhal_pure_core::loft::STYLE_NORMAL),
+    ("smooth", narwhal_pure_core::loft::STYLE_NORMAL),
+    ("tight", narwhal_pure_core::loft::STYLE_TIGHT),
+    ("uniform", narwhal_pure_core::loft::STYLE_UNIFORM),
+    ("loose", narwhal_pure_core::loft::STYLE_LOOSE),
+    ("straight", narwhal_pure_core::loft::STYLE_STRAIGHT),
+];
+const LOFT_MAX_SECTIONS: usize = 256;
+
+/// `loft`: a surface (or with `cap`, a solid) through exact section curves.
+///
+/// * **Straight** -- `BRepOffsetAPI_ThruSections` in ruled mode: exact ruled faces between
+///   consecutive sections (OCCT builds a true cylinder or cone between coaxial circles).
+/// * **Loose** -- the sections' own control points are the surface's V rows.
+/// * **Normal / Tight / Uniform** -- a degree-3 skin that INTERPOLATES every section, with
+///   chord, square-root-chord or uniform V parameters (`narwhal_pure_core::interpolate`).
+///   OCCT's smooth ThruSections is a least-squares approximation, so it is not used.
+///
+/// Sections are made compatible by OCCT (`GeomFill_Profiler`: degree elevation and knot
+/// insertion, both exact) and used as given -- the producer aligns directions and seams.
+/// `closed` wraps back to the first section; `start_point` / `end_point` taper to an apex;
+/// `cap` closes planar end sections into an airtight solid. Developable (obsolete) and any
+/// other style, mixed open/closed sections and skins through sections with different
+/// control-point weights are refused by name.
+fn loft(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(), Refusal> {
+    use narwhal_pure_core::loft as plan;
+    let style_name = match recipe.get("style") {
+        None | Some(Value::Null) => "normal".to_string(),
+        Some(Value::String(s)) => s.to_lowercase(),
+        Some(other) => {
+            return Err(refuse(format!(
+                "the loft style must be a name (got {other})"
+            )))
+        }
+    };
+    if style_name == "developable" {
+        return Err(refuse(
+            "the Developable loft style is obsolete and not implemented; the styles are Normal, Loose, Tight, Straight and Uniform",
+        ));
+    }
+    let style = LOFT_STYLES
+        .iter()
+        .find(|(name, _)| *name == style_name)
+        .map(|(_, code)| *code)
+        .ok_or_else(|| {
+            refuse(format!(
+                "loft style {style_name:?} is not implemented; the styles are Normal, Loose, Tight, Straight and Uniform"
+            ))
+        })?;
+    let curves = list(
+        recipe
+            .get("curves")
+            .ok_or_else(|| refuse(format!("the {kind:?} recipe is missing 'curves'")))?,
+        "loft curves",
+    )?;
+    if curves.len() > LOFT_MAX_SECTIONS {
+        return Err(refuse(format!(
+            "a loft takes at most {LOFT_MAX_SECTIONS} sections (got {})",
+            curves.len()
+        )));
+    }
+    let closed = truthy(recipe.get("closed"), false);
+    let cap = truthy(recipe.get("cap"), false);
+    let apex = |key: &str| match recipe.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => vec3(Some(v), key).map(Some),
+    };
+    let (start, end) = (apex("start_point")?, apex("end_point")?);
+    let plan_error = |code: i32| refuse(plan::LoftPlanError::new(code).message());
+    if curves.is_empty() {
+        plan::plan_loft(style, closed, start, end, &[]).map_err(plan_error)?;
+    }
+    for curve in curves {
+        push_curve(replay, curve)?;
+    }
+    let n = curves.len();
+    let ctx = replay.context();
+    let mut info = [0u64; 5];
+    let mut flags = vec![0u8; n];
+    let sections = |info: &mut [u64; 5], poles: &mut [f64], knots: &mut [f64], flags: &mut [u8]| {
+        let status = unsafe {
+            narwhal_occt_adapter_loft_sections(
+                ctx,
+                n,
+                info.as_mut_ptr(),
+                poles.as_mut_ptr(),
+                poles.len(),
+                knots.as_mut_ptr(),
+                knots.len(),
+                flags.as_mut_ptr(),
+            )
+        };
+        replay.check(status, kind)
+    };
+    sections(&mut info, &mut [], &mut [], &mut flags)?;
+    let closed_flags: Vec<bool> = flags.iter().map(|&f| f != 0).collect();
+    let layout = plan::plan_loft(style, closed, start, end, &closed_flags).map_err(plan_error)?;
+    if cap && !closed_flags.iter().all(|&c| c) {
+        return Err(refuse(
+            "a capped loft needs closed section curves; open sections leave nothing to cap",
+        ));
+    }
+    let flag = |b: bool| u32::from(b);
+    if style == plan::STYLE_STRAIGHT {
+        let point = |p: &Option<[f64; 3]>| p.as_ref().map_or(ptr::null(), |v| v.as_ptr());
+        let status = unsafe {
+            narwhal_occt_adapter_replay_loft_ruled(
+                ctx,
+                n,
+                flag(closed),
+                flag(cap),
+                point(&start),
+                point(&end),
+            )
+        };
+        return loft_status(replay, kind, status, cap);
+    }
+    let (degree_u, width) = (info[0] as u32, info[1] as usize);
+    let mut poles = vec![0.0; n * width * 4];
+    let mut flat_u = vec![0.0; info[2] as usize];
+    sections(&mut info, &mut poles, &mut flat_u, &mut flags)?;
+    if info[3] != 1 {
+        return Err(refuse("the loft sections could not be read back"));
+    }
+    let pole = |section: usize, i: usize| {
+        let p = &poles[(section * width + i) * 4..][..4];
+        [p[0], p[1], p[2], p[3]]
+    };
+    // One V row per plan tag: a section, or a taper apex carrying its neighbour's weights.
+    let row = |tag: i32| -> Vec<[f64; 4]> {
+        let (section, at) = match tag {
+            plan::TAG_START_POINT => (0, start),
+            plan::TAG_END_POINT => (n - 1, end),
+            t => (t as usize, None),
+        };
+        (0..width)
+            .map(|i| {
+                let p = pole(section, i);
+                at.map_or(p, |a| [a[0], a[1], a[2], p[3]])
+            })
+            .collect()
+    };
+    let rows: Vec<Vec<[f64; 4]>> = layout.row_tags.iter().map(|&t| row(t)).collect();
+    let (net, flat_v, degree_v) = if style == plan::STYLE_LOOSE {
+        let mut flat = Vec::with_capacity(layout.knots.len() + 2);
+        flat.push(layout.knots[0]);
+        flat.extend(&layout.knots);
+        flat.push(*layout.knots.last().unwrap_or(&0.0));
+        let nv = rows.len();
+        let net: Vec<[f64; 4]> = (0..width)
+            .flat_map(|i| rows.iter().map(move |r| r[i]))
+            .collect();
+        debug_assert_eq!(net.len(), width * nv);
+        (net, flat, layout.degree_v)
+    } else {
+        // Interpolation is linear in EUCLIDEAN points, so every section must share one
+        // weight pattern (a rational skin cannot pass through differently weighted rows).
+        let weights: Vec<f64> = rows[0].iter().map(|p| p[3]).collect();
+        if rows
+            .iter()
+            .any(|r| r.iter().zip(&weights).any(|(p, w)| (p[3] - w).abs() > 1e-9))
+        {
+            return Err(refuse(
+                "a Normal, Tight or Uniform loft interpolates its sections, which needs every section to share one control-point weight pattern; these sections do not (Loose or Straight can loft them)",
+            ));
+        }
+        let k = rows.len();
+        let flat_rows: Vec<[f64; 3]> = rows
+            .iter()
+            .flat_map(|r| r.iter().map(|p| [p[0], p[1], p[2]]))
+            .collect();
+        let (points, knots, degree) = if closed {
+            let (net, knots) = plan::closed_skin(&flat_rows, k, width, style)
+                .map_err(|c| refuse(plan::LoftPlanError::new(c).message()))?;
+            (net, knots, 3u32)
+        } else {
+            skin(&flat_rows, k, width, layout.degree_v, style)?
+        };
+        let nv = points.len() / width;
+        let net = points
+            .iter()
+            .enumerate()
+            .map(|(index, p)| [p[0], p[1], p[2], weights[index / nv]])
+            .collect();
+        (net, knots, degree)
+    };
+    let nv = net.len() / width;
+    let flat_net: Vec<f64> = net.iter().flatten().copied().collect();
+    let status = unsafe {
+        narwhal_occt_adapter_replay_loft_net(
+            ctx,
+            n,
+            degree_u,
+            degree_v,
+            width,
+            nv,
+            flat_net.as_ptr(),
+            flat_u.as_ptr(),
+            flat_u.len(),
+            flat_v.as_ptr(),
+            flat_v.len(),
+            flag(cap),
+        )
+    };
+    loft_status(replay, kind, status, cap)
+}
+
+/// Width-major Euclidean control points, flat V knots and the V degree.
+type SkinNet = (Vec<[f64; 3]>, Vec<f64>, u32);
+
+/// The open-skin net through `narwhal_pure_core`'s interpolating skinner (width-major).
+fn skin(
+    rows: &[[f64; 3]],
+    k: usize,
+    width: usize,
+    degree: u32,
+    style: u8,
+) -> Result<SkinNet, Refusal> {
+    use narwhal_pure_core::loft as plan;
+    // The skinner's own codes: 0 Uniform, 1 chord, 2 square-root chord.
+    let knot_style = match style {
+        plan::STYLE_NORMAL => 1,
+        plan::STYLE_TIGHT => 2,
+        _ => 0,
+    };
+    let mut out = vec![0.0; rows.len() * 3];
+    let mut knots = vec![0.0; k + degree as usize + 2];
+    let (mut q, mut values, mut knot_count) = (0u64, 0u64, 0u64);
+    let status = unsafe {
+        narwhal_pure_core::interpolate::narwhal_pure_core_skin_control_net(
+            rows.as_ptr().cast(),
+            k,
+            width,
+            i64::from(degree),
+            knot_style,
+            out.as_mut_ptr(),
+            out.len(),
+            knots.as_mut_ptr(),
+            knots.len(),
+            &mut q,
+            &mut values,
+            &mut knot_count,
+        )
+    };
+    if status != 0 {
+        return Err(refuse(format!(
+            "the loft sections could not be interpolated (skin status {status})"
+        )));
+    }
+    knots.truncate(knot_count as usize);
+    let points = out.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
+    Ok((points, knots, q as u32))
+}
+
+fn loft_status(replay: &Replay, kind: &str, status: i32, cap: bool) -> Result<(), Refusal> {
+    if status != 0 && cap && crate::adapter_error(status) == crate::ERROR_POLICY_REFUSED {
+        return Err(refuse(
+            "the loft could not be capped into an airtight solid: Cap needs planar closed end sections",
+        ));
+    }
+    replay.check(status, kind)
+}
+
 /// The swept/surface kinds. Returns Ok(false) when `kind` is not one of them. Every
 /// refusal names the kind it came from.
 pub(crate) fn eval_surface_kind(
@@ -687,6 +987,7 @@ fn eval_kind(
     };
     match kind {
         "pipe" => pipe(replay, kind, recipe)?,
+        "loft" => loft(replay, kind, recipe)?,
         "sweep1" => {
             let (rail, section) = (need("rail")?, need("section")?);
             let binormal = match recipe.get("binormal") {
@@ -1192,5 +1493,285 @@ mod tests {
                 props[1]
             );
         }
+    }
+
+    fn loft_inspect(bytes: &[u8]) -> crate::NarwhalBrepInspectionV1 {
+        let mut out = crate::NarwhalBrepInspectionV1::default();
+        let status = unsafe {
+            crate::narwhal_geometry_core_inspect_brep(bytes.as_ptr(), bytes.len(), &mut out)
+        };
+        assert_eq!(status, 0, "inspect_brep failed with {status}");
+        out
+    }
+
+    fn loft_distances(bytes: &[u8], points: &[[f64; 3]]) -> Vec<f64> {
+        let mut out = vec![0.0; points.len()];
+        let status = unsafe {
+            crate::exact_conversion::narwhal_geometry_core_distances_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                points.as_ptr().cast(),
+                points.len(),
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status, 0);
+        out
+    }
+
+    fn loft_volume(bytes: &[u8]) -> f64 {
+        let mut out = [0.0; 5];
+        let status = unsafe {
+            crate::narwhal_geometry_core_volume_properties_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                1e-12,
+                0,
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status, 0);
+        out[0]
+    }
+
+    fn circle_at(z: f64, r: f64) -> String {
+        format!(r#"{{"ctype":"circle","center":[0,0,{z}],"normal":[0,0,1],"radius":{r}}}"#)
+    }
+
+    fn ring(z: f64, r: f64, n: usize) -> Vec<[f64; 3]> {
+        (0..n)
+            .map(|i| {
+                let a = std::f64::consts::TAU * i as f64 / n as f64 + 0.1;
+                [r * a.cos(), r * a.sin(), z]
+            })
+            .collect()
+    }
+
+    fn loft_json(curves: &[String], extra: &str) -> String {
+        format!(
+            r#"{{"kind":"loft","curves":[{}]{extra}}}"#,
+            curves.join(",")
+        )
+    }
+
+    fn loft_bytes(json: &str) -> Vec<u8> {
+        crate::recipe::replay_recipe(json.as_bytes(), 0)
+            .unwrap_or_else(|r| panic!("{json}: {}", r.detail))
+    }
+
+    #[test]
+    fn loft_two_circles_is_one_exact_face_in_every_style() {
+        let (r, h) = (2.0, 5.0);
+        let curves = [circle_at(0.0, r), circle_at(h, r)];
+        for style in ["Straight", "Normal", "Tight", "Uniform", "Loose"] {
+            let json = loft_json(&curves, &format!(r#","style":"{style}""#));
+            let shape = loft_inspect(&loft_bytes(&json));
+            assert_eq!(shape.face_count, 1, "{style}: {shape:?}");
+            assert_eq!(shape.valid, 1, "{style}");
+            assert_eq!(
+                shape.cylinder_faces + shape.bspline_faces,
+                1,
+                "{style}: one cylinder or exact B-spline face, never facets: {shape:?}"
+            );
+            assert_eq!(shape.plane_faces, 0, "{style}");
+            // The surface IS the cylinder: points on it are at distance 0.
+            let mut probes = ring(0.37 * h, r, 7);
+            probes.extend(ring(0.81 * h, r, 5));
+            for d in loft_distances(&loft_bytes(&json), &probes) {
+                assert!(d < 1e-7, "{style}: {d}");
+            }
+        }
+        // Straight between coaxial circles is OCCT's own cylinder.
+        let straight = loft_inspect(&loft_bytes(&loft_json(&curves, r#","style":"Straight""#)));
+        assert_eq!(straight.cylinder_faces, 1, "{straight:?}");
+    }
+
+    #[test]
+    fn capped_loft_is_an_airtight_solid_with_the_closed_form_volume() {
+        let (r, h) = (2.0, 5.0);
+        let pi = std::f64::consts::PI;
+        let cylinder = [circle_at(0.0, r), circle_at(h, r)];
+        let (r0, r1) = (3.0, 1.0);
+        let frustum = [circle_at(0.0, r0), circle_at(h, r1)];
+        let frustum_volume = pi * h * (r0 * r0 + r0 * r1 + r1 * r1) / 3.0;
+        for style in ["Straight", "Normal", "Loose"] {
+            for (curves, volume) in [(&cylinder, pi * r * r * h), (&frustum, frustum_volume)] {
+                let json = loft_json(curves, &format!(r#","style":"{style}","cap":true"#));
+                let bytes = loft_bytes(&json);
+                let solid = loft_inspect(&bytes);
+                assert_eq!(solid.valid, 1, "{style}");
+                assert_eq!(solid.airtight, 1, "{style}: {solid:?}");
+                assert_eq!(solid.face_count, 3, "{style}: {solid:?}");
+                assert_eq!(solid.plane_faces, 2, "{style}: {solid:?}");
+                let measured = loft_volume(&bytes);
+                let rel = (measured - volume).abs() / volume;
+                assert!(rel < 1e-9, "{style}: volume {measured} vs {volume} ({rel})");
+            }
+        }
+        // An apex taper closes one end; Cap closes the other: a cone.
+        let cone = loft_json(
+            &[circle_at(0.0, r)],
+            &format!(r#","style":"Straight","cap":true,"end_point":[0,0,{h}]"#),
+        );
+        let solid = loft_inspect(&loft_bytes(&cone));
+        assert_eq!(solid.airtight, 1, "{solid:?}");
+        let volume = pi * r * r * h / 3.0;
+        assert!(
+            (solid.volume - volume).abs() / volume < 1e-9,
+            "{}",
+            solid.volume
+        );
+    }
+
+    #[test]
+    fn smooth_loft_interpolates_every_section_and_straight_is_ruled() {
+        // Middle circle bigger: a skin bulges through it; Straight has a crease there.
+        let curves = [
+            circle_at(0.0, 2.0),
+            circle_at(4.0, 3.0),
+            circle_at(8.0, 2.0),
+        ];
+        for style in ["Normal", "Tight", "Uniform", "Straight"] {
+            let bytes = loft_bytes(&loft_json(&curves, &format!(r#","style":"{style}""#)));
+            let shape = loft_inspect(&bytes);
+            assert_eq!(shape.valid, 1, "{style}");
+            let mut on = ring(0.0, 2.0, 5);
+            on.extend(ring(4.0, 3.0, 7));
+            on.extend(ring(8.0, 2.0, 5));
+            for d in loft_distances(&bytes, &on) {
+                assert!(d < 1e-7, "{style}: a section is not on the surface ({d})");
+            }
+            // Between the sections a smooth skin is NOT the straight cone (r = 2.5 at z = 2).
+            let chord = loft_distances(&bytes, &ring(2.0, 2.5, 5));
+            if style == "Straight" {
+                assert_eq!(shape.face_count, 2, "ruled: one face per span");
+                assert!(chord.iter().all(|d| *d < 1e-7), "{chord:?}");
+            } else {
+                assert_eq!(shape.face_count, 1, "{style}");
+                assert_eq!(shape.bspline_faces, 1, "{style}");
+                assert!(
+                    chord.iter().all(|d| *d > 1e-3),
+                    "{style}: not smooth in V {chord:?}"
+                );
+            }
+        }
+        // A taper to a point: the skin runs from the apex through both sections.
+        for style in ["Normal", "Loose"] {
+            let json = loft_json(
+                &[circle_at(4.0, 3.0), circle_at(8.0, 2.0)],
+                &format!(r#","style":"{style}","start_point":[0,0,0]"#),
+            );
+            let bytes = loft_bytes(&json);
+            assert_eq!(loft_inspect(&bytes).valid, 1, "{style}");
+            let mut on = vec![[0.0, 0.0, 0.0]];
+            on.extend(ring(8.0, 2.0, 5));
+            for d in loft_distances(&bytes, &on) {
+                assert!(
+                    d < 1e-7,
+                    "{style}: apex or end section off the surface ({d})"
+                );
+            }
+        }
+        // Loose: the sections are control rows, so the middle one is NOT on the surface.
+        let loose = loft_bytes(&loft_json(&curves, r#","style":"Loose""#));
+        assert!(loft_distances(&loose, &ring(4.0, 3.0, 3))
+            .iter()
+            .all(|d| *d > 1e-3));
+    }
+
+    #[test]
+    fn closed_loft_wraps_back_to_the_first_section() {
+        // Four circles standing around the z axis (a ring of a torus, major 10, minor 1).
+        let at = |a: f64| {
+            let (c, s) = (a.cos(), a.sin());
+            format!(
+                r#"{{"ctype":"circle","center":[{},{},0],"normal":[{},{},0],"radius":1}}"#,
+                10.0 * c,
+                10.0 * s,
+                -s,
+                c
+            )
+        };
+        let curves: Vec<String> = (0..4)
+            .map(|i| at(i as f64 * std::f64::consts::FRAC_PI_2))
+            .collect();
+        for style in ["Normal", "Loose", "Straight"] {
+            let open = loft_inspect(&loft_bytes(&loft_json(
+                &curves,
+                &format!(r#","style":"{style}","closed":true"#),
+            )));
+            assert_eq!(open.valid, 1, "{style}: {open:?}");
+            let solid = loft_inspect(&loft_bytes(&loft_json(
+                &curves,
+                &format!(r#","style":"{style}","closed":true,"cap":true"#),
+            )));
+            assert_eq!(
+                solid.airtight, 1,
+                "{style}: a closed ring of closed sections bounds a solid {solid:?}"
+            );
+            assert!(solid.volume > 0.0, "{style}");
+            // It closes on ITSELF: no cap disc, one face per span (one for a skin).
+            assert_eq!(solid.plane_faces, 0, "{style}: {solid:?}");
+            let spans = if style == "Straight" { 4 } else { 1 };
+            assert_eq!(solid.face_count, spans, "{style}: {solid:?}");
+        }
+        let bytes = loft_bytes(&loft_json(&curves, r#","style":"Normal","closed":true"#));
+        let on: Vec<[f64; 3]> = [
+            [11.0, 0.0, 0.0],
+            [0.0, 9.0, 0.0],
+            [-10.0, 0.0, 1.0],
+            [0.0, -11.0, 0.0],
+        ]
+        .into();
+        for d in loft_distances(&bytes, &on) {
+            assert!(d < 1e-7, "closed skin misses a section ({d})");
+        }
+    }
+
+    #[test]
+    fn loft_refusals_are_named() {
+        let c = [circle_at(0.0, 1.0), circle_at(2.0, 1.0)];
+        let line = r#"{"ctype":"line","a":[0,0,0],"b":[1,0,0]}"#.to_string();
+        for (json, needle) in [
+            (loft_json(&c, r#","style":"Developable""#), "Developable"),
+            (
+                loft_json(&c, r#","style":"Wavy""#),
+                "\"wavy\" is not implemented",
+            ),
+            (loft_json(&c[..1], ""), "at least two sections"),
+            (loft_json(&[], ""), "at least one curve"),
+            (
+                loft_json(&[c[0].clone(), line.clone()], ""),
+                "all open or all closed",
+            ),
+            (loft_json(&c, r#","closed":true"#), "at least 3 section"),
+            (
+                loft_json(&c, r#","closed":true,"start_point":[0,0,-1]"#),
+                "Point option",
+            ),
+            (
+                loft_json(
+                    &[
+                        line.clone(),
+                        r#"{"ctype":"line","a":[0,1,0],"b":[1,1,0]}"#.into(),
+                    ],
+                    r#","cap":true"#,
+                ),
+                "closed section curves",
+            ),
+            (loft_json(&c, r#","bogus":1"#), "unsupported key 'bogus'"),
+        ] {
+            let r = crate::recipe::replay_recipe(json.as_bytes(), 0).expect_err(&json);
+            assert!(r.detail.contains(needle), "{json}: {}", r.detail);
+        }
+        // Different control-point weights cannot share one interpolating skin.
+        let square =
+            r#"{"ctype":"polyline","points":[[-1,-1,2],[1,-1,2],[1,1,2],[-1,1,2],[-1,-1,2]]}"#;
+        let json = loft_json(
+            &[c[0].clone(), square.into(), circle_at(4.0, 1.0)],
+            r#","style":"Normal""#,
+        );
+        let r = crate::recipe::replay_recipe(json.as_bytes(), 0).expect_err("weights");
+        assert!(r.detail.contains("weight pattern"), "{}", r.detail);
     }
 }

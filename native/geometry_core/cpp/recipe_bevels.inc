@@ -958,3 +958,74 @@ extern "C" std::int32_t narwhal_occt_adapter_brep_data_finish(void* const build,
     return kOk;
   });
 }
+
+// Display edge -> recipe edge. `display` is the master the host tessellated (its edges in
+// TopExp::MapShapes order are the display topology indices); `operand` is the shape a
+// fillet/chamfer recipe replays its 'a' into. out[i] = the 1-based operand edge that is the
+// SAME edge as display edge i (both end vertices and the curve midpoint within `tolerance`),
+// 0 for a degenerated edge or no unique match. Matching by geometry, not by position in a map,
+// keeps the answer right even if a copy or a save reordered the topology.
+extern "C" std::int32_t narwhal_occt_adapter_match_edges(
+    const std::uint8_t* const display, const std::size_t display_length,
+    const std::uint8_t* const operand, const std::size_t operand_length, const double tolerance,
+    std::uint64_t* const out, const std::size_t capacity, std::size_t* const count) noexcept {
+  if (display == nullptr || operand == nullptr || count == nullptr || !(tolerance > 0.0)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape a, b;
+  try {
+    a = deserialize_shape(display, display_length);
+    b = deserialize_shape(operand, operand_length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    BevelMap da, db;
+    TopExp::MapShapes(a, TopAbs_EDGE, da);
+    TopExp::MapShapes(b, TopAbs_EDGE, db);
+    *count = static_cast<std::size_t>(da.Extent());
+    if (out == nullptr || capacity < *count) return kOk;
+    struct Key {
+      bool usable = false;
+      gp_Pnt first, last, mid;
+    };
+    auto key = [](const TopoDS_Shape& shape) {
+      Key k;
+      const TopoDS_Edge edge = TopoDS::Edge(shape);
+      if (BRep_Tool::Degenerated(edge)) return k;
+      const TopoDS_Vertex v0 = TopExp::FirstVertex(edge, true), v1 = TopExp::LastVertex(edge, true);
+      if (v0.IsNull() || v1.IsNull()) return k;
+      const BRepAdaptor_Curve curve(edge);
+      k.first = BRep_Tool::Pnt(v0);
+      k.last = BRep_Tool::Pnt(v1);
+      k.mid = curve.Value(0.5 * (curve.FirstParameter() + curve.LastParameter()));
+      k.usable = true;
+      return k;
+    };
+    std::vector<Key> keys;
+    for (int j = 1; j <= db.Extent(); ++j) keys.push_back(key(db(j)));
+    for (int i = 1; i <= da.Extent(); ++i) {
+      const Key k = key(da(i));
+      std::uint64_t found = 0;
+      int matches = 0;
+      if (k.usable) {
+        for (std::size_t j = 0; j < keys.size(); ++j) {
+          const Key& o = keys[j];
+          if (!o.usable) continue;
+          const bool ends = (k.first.Distance(o.first) <= tolerance && k.last.Distance(o.last) <= tolerance) ||
+                            (k.first.Distance(o.last) <= tolerance && k.last.Distance(o.first) <= tolerance);
+          if (ends && k.mid.Distance(o.mid) <= tolerance) {
+            found = j + 1;
+            ++matches;
+          }
+        }
+      }
+      out[i - 1] = matches == 1 ? found : 0;
+    }
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}

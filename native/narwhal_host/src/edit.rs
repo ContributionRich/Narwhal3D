@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Document edits made by commands, with exactly one Undo step per applied command
+//! effect. A record is the objects it removed and the objects it added (a move removes
+//! the original and adds the moved object under the same id).
+//!
+//! The authoritative document (`narwhal_host_document`, [`History::authority`]) is the
+//! document of record and keeps the ONLY Undo history -- exact OCCT solids included, as
+//! masters with their recipes. The host's [`Document`] is its display cache. This type
+//! only turns records into authority transactions and refreshes the cache; without an
+//! authority every edit is refused by name.
+
+use crate::document::{Document, Geometry, NurbsCurve, Object};
+use crate::tess::P3;
+
+/// OURS: new objects take the default layer colour (black).
+pub const DEFAULT_COLOR: [u8; 4] = [0, 0, 0, 255];
+
+#[derive(Clone, Debug, Default)]
+struct Record {
+    removed: Vec<Object>,
+    added: Vec<Object>,
+}
+
+#[derive(Default)]
+pub struct History {
+    next_id: u64,
+    /// The authoritative document (Open/Save); every record is applied to it.
+    pub authority: Option<crate::authority::Authority>,
+}
+
+pub fn line_curve(a: P3, b: P3) -> NurbsCurve {
+    crate::geom::polyline(&[a, b])
+}
+
+fn swap(doc: &mut Document, out: &[Object], back: &[Object]) {
+    doc.objects.retain(|o| !out.iter().any(|r| r.id == o.id));
+    doc.objects.extend(back.iter().cloned());
+}
+
+impl History {
+    fn id(&mut self) -> [u8; 16] {
+        self.next_id += 1;
+        // OURS: a version-4-shaped UUID from a per-session counter (no randomness, so
+        // runs are reproducible); unique within the document this host edits.
+        let mut id = [0u8; 16];
+        id[..8].copy_from_slice(&self.next_id.to_le_bytes());
+        id[8..].copy_from_slice(b"nwhost\x40\x80");
+        id
+    }
+
+    /// A history over an authoritative document.
+    pub fn with_authority(authority: crate::authority::Authority) -> Self {
+        Self {
+            authority: Some(authority),
+            ..Default::default()
+        }
+    }
+
+    fn commit(&mut self, doc: &mut Document, record: Record) -> Result<(), String> {
+        let a = self
+            .authority
+            .as_mut()
+            .ok_or("no document: edits need the native document")?;
+        a.apply(&record.removed, &record.added)?;
+        let solid = |o: &Object| matches!(o.geometry, Geometry::Solid(_));
+        if record.removed.iter().chain(&record.added).any(solid) {
+            // Solids display from what the document now holds (the composed recipe).
+            crate::authority::refresh_changed(&mut a.doc, doc)
+        } else {
+            // The display already has these objects.
+            let _ = a.doc.take_changed();
+            swap(doc, &record.removed, &record.added);
+            Ok(())
+        }
+    }
+
+    /// Updates the display cache from the authority: only what it reports changed.
+    pub fn refresh(&mut self, doc: &mut Document) -> Result<(), String> {
+        match self.authority.as_mut() {
+            Some(a) => crate::authority::refresh_changed(&mut a.doc, doc),
+            None => Ok(()),
+        }
+    }
+
+    /// Rebuilds the whole display cache (a layer shown or hidden changes many objects).
+    pub fn refresh_all(&mut self, doc: &mut Document) -> Result<(), String> {
+        let Some(a) = self.authority.as_mut() else {
+            return Ok(());
+        };
+        let _ = a.doc.take_changed();
+        *doc = crate::authority::display_cache(&a.doc)?;
+        Ok(())
+    }
+
+    /// Appends new objects as one Undo record; returns their names.
+    pub fn add_all(
+        &mut self,
+        doc: &mut Document,
+        geometry: Vec<Geometry>,
+        color: [u8; 4],
+    ) -> Result<Vec<String>, String> {
+        let added: Vec<Object> = geometry
+            .into_iter()
+            .map(|geometry| Object {
+                id: self.id(),
+                color,
+                geometry,
+            })
+            .collect();
+        let names = added.iter().map(Object::id_string).collect();
+        self.commit(
+            doc,
+            Record {
+                removed: Vec::new(),
+                added,
+            },
+        )?;
+        Ok(names)
+    }
+
+    /// Removes the named objects and appends new ones as ONE Undo record (a Boolean
+    /// that deletes its inputs); returns the new names.
+    pub fn replace(
+        &mut self,
+        doc: &mut Document,
+        remove: &[String],
+        geometry: Vec<Geometry>,
+        color: [u8; 4],
+    ) -> Result<Vec<String>, String> {
+        let removed: Vec<Object> = doc
+            .objects
+            .iter()
+            .filter(|o| remove.contains(&o.id_string()))
+            .cloned()
+            .collect();
+        let added: Vec<Object> = geometry
+            .into_iter()
+            .map(|geometry| Object {
+                id: self.id(),
+                color,
+                geometry,
+            })
+            .collect();
+        let names = added.iter().map(Object::id_string).collect();
+        self.commit(doc, Record { removed, added })?;
+        Ok(names)
+    }
+
+    pub fn add(&mut self, doc: &mut Document, geometry: Geometry) -> Result<String, String> {
+        Ok(self.add_all(doc, vec![geometry], DEFAULT_COLOR)?.remove(0))
+    }
+
+    /// Removes the named objects as one record; returns how many were removed.
+    pub fn delete(&mut self, doc: &mut Document, names: &[String]) -> Result<usize, String> {
+        let removed: Vec<Object> = doc
+            .objects
+            .iter()
+            .filter(|o| names.contains(&o.id_string()))
+            .cloned()
+            .collect();
+        let n = removed.len();
+        if n > 0 {
+            self.commit(
+                doc,
+                Record {
+                    removed,
+                    added: Vec::new(),
+                },
+            )?;
+        }
+        Ok(n)
+    }
+
+    /// Replaces each named object by `edit(object)` (same id) as one record.
+    pub fn modify(
+        &mut self,
+        doc: &mut Document,
+        names: &[String],
+        edit: impl Fn(&mut Geometry) -> Result<(), String>,
+    ) -> Result<usize, String> {
+        self.modify_each(doc, names, |_, g| edit(g))
+    }
+
+    /// [`History::modify`] with the object's id handed to `edit`.
+    pub fn modify_each(
+        &mut self,
+        doc: &mut Document,
+        names: &[String],
+        edit: impl Fn(&[u8; 16], &mut Geometry) -> Result<(), String>,
+    ) -> Result<usize, String> {
+        let removed: Vec<Object> = doc
+            .objects
+            .iter()
+            .filter(|o| names.contains(&o.id_string()))
+            .cloned()
+            .collect();
+        // All or nothing: one refusal leaves the document untouched.
+        let added = removed
+            .iter()
+            .map(|o| {
+                let mut o = o.clone();
+                edit(&o.id, &mut o.geometry)?;
+                Ok(o)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let n = added.len();
+        if n > 0 {
+            self.commit(doc, Record { removed, added })?;
+        }
+        Ok(n)
+    }
+
+    /// The named objects' geometry, in document order.
+    /// The named objects' geometry and colour, in `names` order (missing names skipped).
+    pub fn geometry_of(doc: &Document, names: &[String]) -> Vec<(Geometry, [u8; 4])> {
+        names
+            .iter()
+            .filter_map(|n| doc.objects.iter().find(|o| &o.id_string() == n))
+            .map(|o| (o.geometry.clone(), o.color))
+            .collect()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.authority.as_ref().is_some_and(|a| a.doc.can_undo())
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.authority.as_ref().is_some_and(|a| a.doc.can_redo())
+    }
+
+    /// One step back in the document's Undo history, then redisplay (everything after
+    /// a layer record, which changes which objects show).
+    pub fn undo(&mut self, doc: &mut Document) -> bool {
+        self.step(doc, false)
+    }
+
+    pub fn redo(&mut self, doc: &mut Document) -> bool {
+        self.step(doc, true)
+    }
+
+    fn step(&mut self, doc: &mut Document, redo: bool) -> bool {
+        let Some(a) = self.authority.as_mut() else {
+            return false;
+        };
+        let name = if redo {
+            a.doc.redo_name()
+        } else {
+            a.doc.undo_name()
+        };
+        let layers = name == Some("Layer");
+        let done = if redo { a.doc.redo() } else { a.doc.undo() };
+        if done.is_err() {
+            return false;
+        }
+        if layers {
+            self.refresh_all(doc).is_ok()
+        } else {
+            self.refresh(doc).is_ok()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_record_per_edit_and_redo_cleared_by_a_new_edit() {
+        let mut doc = Document::default();
+        let mut h = History::with_authority(crate::authority::Authority::new().unwrap());
+        let p = h.add(&mut doc, Geometry::Point([1.0, 2.0, 3.0])).unwrap();
+        h.add(
+            &mut doc,
+            Geometry::Curve(line_curve([0.0; 3], [3.0, 4.0, 0.0])),
+        )
+        .unwrap();
+        assert_eq!(doc.objects.len(), 2);
+        assert_eq!(
+            h.modify(&mut doc, std::slice::from_ref(&p), |g| {
+                crate::geom::translate(g, [1.0, 0.0, 0.0])
+            }),
+            Ok(1)
+        );
+        let moved = |d: &Document| {
+            d.objects
+                .iter()
+                .any(|o| o.geometry == Geometry::Point([2.0, 2.0, 3.0]))
+        };
+        assert!(moved(&doc));
+        assert!(h.undo(&mut doc));
+        assert!(!moved(&doc) && doc.objects.len() == 2);
+        assert!(h.redo(&mut doc) && moved(&doc));
+        assert_eq!(h.delete(&mut doc, &[p]), Ok(1));
+        assert_eq!(doc.objects.len(), 1);
+        assert!(h.undo(&mut doc) && doc.objects.len() == 2 && moved(&doc));
+        h.add(&mut doc, Geometry::Point([0.0; 3])).unwrap();
+        assert!(!h.can_redo());
+    }
+
+    #[test]
+    fn a_line_is_an_exact_degree_one_curve_over_its_length() {
+        let c = line_curve([0.0; 3], [3.0, 4.0, 0.0]);
+        assert_eq!((c.order, c.knots.clone()), (2, vec![0.0, 5.0]));
+        assert_eq!(c.cvs, vec![0.0, 0.0, 0.0, 1.0, 3.0, 4.0, 0.0, 1.0]);
+    }
+}

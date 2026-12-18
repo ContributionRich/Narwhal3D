@@ -1,0 +1,5980 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The host's interaction state, shared by the window and the headless/scripted path:
+//! keys and clicks in, document edits and a UI draw state out. No windowing here.
+
+use crate::cmdline::PROMPT;
+use crate::commands::{Effect, Runner, Step};
+use crate::document::Geometry;
+use crate::edit::{line_curve, History};
+use crate::geom;
+use crate::render::Mode;
+use crate::snap::{self, Modes, Snapped};
+use crate::tess::P3;
+use crate::ui::{self, Action, Click, HostUi, Marks};
+use crate::Scene;
+use narwhal_command_core::catalog::Executor;
+use narwhal_command_core::engine::Input;
+use narwhal_command_core::protocol::StepKind;
+use narwhal_host_chrome::{Action as ChromeAction, Input as ChromeInput, PointerButton};
+use narwhal_ui_core::grid_render::GridSettings;
+use narwhal_ui_core::routing::Key;
+use std::collections::BTreeSet;
+
+/// Where copied text goes. The window uses the system clipboard when it can.
+pub trait Clipboard {
+    fn get(&mut self) -> Option<String>;
+    fn set(&mut self, text: String);
+}
+
+/// In-process clipboard (headless runs, tests, or no system clipboard).
+#[derive(Default)]
+pub struct MemoryClipboard(pub Option<String>);
+
+impl Clipboard for MemoryClipboard {
+    fn get(&mut self) -> Option<String> {
+        self.0.clone()
+    }
+    fn set(&mut self, text: String) {
+        self.0 = Some(text);
+    }
+}
+
+/// What the frame needs after an event.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Changed {
+    pub redraw: bool,
+    /// Document geometry changed: re-tessellate and re-upload.
+    pub geometry: bool,
+    /// Display mode or selection changed: re-upload colours.
+    pub upload: bool,
+}
+
+pub struct App {
+    pub scene: Scene,
+    pub hud: HostUi,
+    pub runner: Runner,
+    pub history: History,
+    pub mode: Mode,
+    pub height: u32,
+    pub width: u32,
+    /// The AI/MCP link, when the launcher handed one over.
+    pub automation: Option<crate::automation::Automation>,
+    /// Changes when Open replaces the document (revokes an automation session).
+    pub generation: u64,
+    /// The authority revision the AI link last saw (to notice its edits).
+    seen_revision: u64,
+    /// Ask with the native file dialog when Open/Save has no typed path (the window
+    /// sets it in a `dialogs` build; headless runs keep typed paths).
+    pub dialogs: bool,
+    pub clipboard: Box<dyn Clipboard>,
+    /// The Osnap settings (enabled modes, Disable, Project, radius, SnapToLocked).
+    pub osnap: narwhal_host_snaps::Settings,
+    /// Alt is held (suspends the persistent object snaps).
+    pub alt: bool,
+    /// Renders the Save preview (the Perspective view) as `(width, height, RGBA rows)`;
+    /// the window and headless runs install one. `None`: files are saved without one.
+    pub thumbnail: Option<Thumbnailer>,
+    cursor: Option<(f64, f64)>,
+    lock: Option<P3>,
+    /// The layer whose new name the next command line is (layer menu Rename).
+    renaming: Option<narwhal_host_document::Id>,
+    /// A left press in an idle viewport, waiting for its release (pick or rectangle).
+    press: Option<([f64; 2], narwhal_host_select::Mods)>,
+    /// Objects hidden by the last Isolate (Unisolate shows them again).
+    isolated: Vec<[u8; 16]>,
+    /// Objects whose control points are on (PointsOn), by id.
+    pub points_on: Vec<[u8; 16]>,
+    /// Selected control points: object id and control-point index.
+    pub sel_points: Vec<([u8; 16], usize)>,
+    /// A running SelWindow (false) / SelCrossing (true): its first corner once given.
+    sel_rect_cmd: Option<(bool, Option<P3>)>,
+    /// The objects the last command created (SelLast), by name.
+    last_created: Vec<String>,
+    /// The selection before the current one (SelPrev) and the current one.
+    prev_selection: Vec<String>,
+    seen_selection: Vec<String>,
+    /// Shift is held (Gumball: Scale3D, 45 degree rotate steps).
+    pub shift: bool,
+    /// A running Gumball drag.
+    gum: Option<GumDrag>,
+    /// A clicked Gumball handle waiting for its typed value.
+    gum_typed: Option<(
+        narwhal_host_gumball::Mode,
+        usize,
+        narwhal_host_gumball::Frame,
+    )>,
+    /// When Alt went down during a Gumball drag (ms since the drag began).
+    gum_alt: Option<std::time::Instant>,
+    /// The open "Choose object" menu's candidates and the gesture's modifiers.
+    choosing: Option<(
+        Vec<narwhal_host_select::Candidate>,
+        narwhal_host_select::Mods,
+    )>,
+}
+
+/// A running Gumball drag.
+#[derive(Clone, Debug)]
+struct GumDrag {
+    drag: narwhal_host_gumball::Drag,
+    view: usize,
+    kind: u32,
+    axis: usize,
+    widget: crate::gumball::Widget,
+    press: [f64; 2],
+    moved: bool,
+    total: [f64; 16],
+    /// Alt-copy: the drag leaves the originals and transforms copies.
+    copy: bool,
+}
+
+/// The named curve as a geometry_core recipe profile (`{"ctype": "nurbs", ...}`):
+/// its exact NURBS form (openNURBS knots, Euclidean poles, weights).
+fn profile_of(doc: &crate::document::Document, name: &str) -> Result<serde_json::Value, String> {
+    let o = doc
+        .objects
+        .iter()
+        .find(|o| o.id_string() == name)
+        .ok_or_else(|| format!("{name}: no longer in the document"))?;
+    let Geometry::Curve(c) = &o.geometry else {
+        return Err(format!("{name}: not a curve"));
+    };
+    Ok(curve_profile(c))
+}
+
+pub(crate) fn curve_profile(c: &crate::document::NurbsCurve) -> serde_json::Value {
+    let (poles, weights): (Vec<P3>, Vec<f64>) = c
+        .cvs
+        .chunks_exact(4)
+        .map(|h| ([h[0] / h[3], h[1] / h[3], h[2] / h[3]], h[3]))
+        .unzip();
+    serde_json::json!({"ctype": "nurbs", "degree": c.order - 1, "poles": poles,
+        "weights": weights, "knots": c.knots})
+}
+
+/// Loft sections oriented consistently (MEASURED bridge.align_loft_sections, the
+/// "Automatic" alignment): each curve is reversed when it runs against the one before
+/// it (pure_core `should_reverse` on samples of the exact curves). Only orientation
+/// changes, exactly. Not done yet: moving a closed curve's seam to the knot nearest the
+/// previous seam.
+pub(crate) fn align_loft_sections(
+    curves: &[crate::document::NurbsCurve],
+) -> Vec<crate::document::NurbsCurve> {
+    let mut out: Vec<crate::document::NurbsCurve> = Vec::new();
+    for c in curves {
+        let mut copy = c.clone();
+        if let Some(prev) = out.last() {
+            let closed = |c: &crate::document::NurbsCurve| {
+                let p = crate::tess::sample_curve(c, 0.0);
+                p.len() > 2 && {
+                    let (a, b) = (p[0], p[p.len() - 1]);
+                    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt() <= 1e-9
+                }
+            };
+            let (pc, cc) = (closed(prev), closed(&copy));
+            if pc == cc {
+                let a = crate::tess::sample_curve(prev, 0.0);
+                let b = crate::tess::sample_curve(&copy, 0.0);
+                if narwhal_pure_core::surface::should_reverse(&a, &b, pc) {
+                    copy = crate::authority::reversed(&copy);
+                }
+            }
+        }
+        out.push(copy);
+    }
+    out
+}
+
+/// An exact OCCT solid from a recipe, replayed now: a refusal (or an empty result)
+/// changes nothing. Needs the exact build.
+fn exact_solid(what: &str, recipe: serde_json::Value) -> Result<Geometry, String> {
+    if !cfg!(feature = "exact") {
+        return Err(format!(
+            "{what}: needs the exact (OCCT) build of the native host"
+        ));
+    }
+    let s = crate::exact::Source::Recipe(recipe.to_string());
+    let d = crate::exact::tessellate(what, &s, 1.0)?;
+    if d.faces.is_empty() {
+        return Err(format!("{what}: the result is empty"));
+    }
+    Ok(Geometry::Solid(s))
+}
+
+/// See [`App::thumbnail`].
+pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
+
+/// Catalog commands the host runs itself (structure, control points, selection).
+pub const HOST_RUN_COMMANDS: [&str; 19] = [
+    "Osnap",
+    "DisableOsnap",
+    "Ortho",
+    "Snap",
+    "Gumball",
+    "HideSwap",
+    "LockSwap",
+    "Isolate",
+    "Unisolate",
+    "Flip",
+    "Group",
+    "Ungroup",
+    "Explode",
+    "PointsOn",
+    "PointsOff",
+    "SelWindow",
+    "SelCrossing",
+    "SelLast",
+    "SelPrev",
+];
+
+/// Chrome command keys the host runs itself (view commands and history), besides the
+/// native catalog's.
+pub const HOST_CHROME_KEYS: [&str; 9] = [
+    "open",
+    "save",
+    "saveas",
+    "undo",
+    "redo",
+    "maxviewport",
+    "4view",
+    "setview",
+    "setdisplaymode",
+];
+
+/// One copy of every named object per transform, in transform-major order, as ONE
+/// Undo record. Authority objects are copied from their exact archives (trims,
+/// masters and recipes kept); overlay solids transform their recipe.
+fn copy_each(
+    h: &mut History,
+    doc: &mut crate::document::Document,
+    names: &[String],
+    ms: &[[f64; 16]],
+) -> Result<(String, bool), String> {
+    let originals: Vec<_> = names
+        .iter()
+        .filter_map(|n| doc.objects.iter().find(|o| &o.id_string() == n))
+        .map(|o| (o.id, o.geometry.clone(), o.color))
+        .collect();
+    let mut copies = Vec::new();
+    let mut sources = Vec::new();
+    for m in ms {
+        for (id, g, _) in &originals {
+            let mut g = g.clone();
+            geom::transform(&mut g, m)?;
+            if !matches!(g, Geometry::Solid(_)) {
+                sources.push((narwhal_host_document::Id(*id), *m));
+            }
+            copies.push(g);
+        }
+    }
+    if let Some(a) = h.authority.as_mut() {
+        a.pending_copies = sources;
+    }
+    let color = originals
+        .first()
+        .map_or(crate::edit::DEFAULT_COLOR, |o| o.2);
+    let made = h.add_all(doc, copies, color);
+    if let Some(a) = h.authority.as_mut() {
+        a.pending_copies.clear();
+    }
+    let made = made?;
+    let changed = !made.is_empty();
+    Ok((made.join(", "), changed))
+}
+
+/// The host's own commands, ahead of the catalog. `SetDisplayMode` is Rhino's command;
+/// its interactive `Mode=` prompt is not implemented, so the mode is given on the line.
+fn host_command(line: &str) -> Option<Result<Mode, String>> {
+    let mut words = line.split_whitespace();
+    let name = words.next().unwrap_or("").trim_start_matches(['_', '-']);
+    if !name.eq_ignore_ascii_case("SetDisplayMode") {
+        return None;
+    }
+    let mode = words
+        .next()
+        .map(|m| m.trim_start_matches("Mode=").to_ascii_lowercase());
+    Some(match mode.as_deref() {
+        Some("wireframe") => Ok(Mode::Wireframe),
+        Some("shaded") => Ok(Mode::Shaded),
+        _ => Err("SetDisplayMode: type \"SetDisplayMode Wireframe\" or \"SetDisplayMode Shaded\" (the Mode prompt is not implemented yet)".into()),
+    })
+}
+
+/// Clips a pixel segment to a view's rect (Liang-Barsky); `None` when outside.
+fn clip(cam: &crate::camera::Camera, a: (f64, f64), b: (f64, f64)) -> Option<[(f64, f64); 2]> {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (p, q) in [
+        (-dx, a.0 - cam.x0),
+        (dx, cam.x0 + cam.width - a.0),
+        (-dy, a.1 - cam.y0),
+        (dy, cam.y0 + cam.height - a.1),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                t0 = t0.max(r);
+            } else {
+                t1 = t1.min(r);
+            }
+        }
+    }
+    (t0 <= t1).then_some({
+        [
+            (a.0 + t0 * dx, a.1 + t0 * dy),
+            (a.0 + t1 * dx, a.1 + t1 * dy),
+        ]
+    })
+}
+
+/// The native file dialog (Open or Save As), `.3dm` filter. `None` when cancelled or in
+/// a build without the `dialogs` feature.
+#[cfg(feature = "dialogs")]
+fn ask_path(open: bool) -> Option<std::path::PathBuf> {
+    let d = rfd::FileDialog::new().add_filter("Rhino 3D Models", &["3dm"]);
+    if open {
+        d.pick_file()
+    } else {
+        d.save_file()
+    }
+}
+
+#[cfg(not(feature = "dialogs"))]
+fn ask_path(_: bool) -> Option<std::path::PathBuf> {
+    None
+}
+
+fn unit(v: P3) -> Option<P3> {
+    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    (n > 1e-12).then(|| v.map(|c| c / n))
+}
+
+impl App {
+    /// A host over a NEW authoritative document holding `scene`'s objects (exact OCCT
+    /// solids as masters). Without the openNURBS glue there is no document of record:
+    /// edits are refused and Save says why.
+    pub fn new(scene: Scene, mode: Mode, height: u32) -> Self {
+        let made = crate::authority::Authority::new().and_then(|mut a| {
+            a.apply(&[], &scene.doc.objects)?;
+            Ok(a)
+        });
+        let (history, why) = match made {
+            Ok(a) => (History::with_authority(a), None),
+            Err(e) => (History::default(), Some(e)),
+        };
+        let mut app = Self::with_history(scene, mode, height, history);
+        if let Some(e) = why {
+            app.hud.cmd.message(format!(
+                "Document: {e}; edits are not saved in this session"
+            ));
+        }
+        app
+    }
+
+    /// A host over an opened authoritative document and its display cache.
+    pub fn open(
+        authority: crate::authority::Authority,
+        scene: Scene,
+        mode: Mode,
+        height: u32,
+    ) -> Self {
+        let mut app = Self::with_history(scene, mode, height, History::with_authority(authority));
+        // Solids handed over beside the file (`--recipe`/`--master`) join the document.
+        let extra: Vec<_> = {
+            let a = app.history.authority.as_ref().expect("given");
+            app.scene
+                .doc
+                .objects
+                .iter()
+                .filter(|o| a.doc.object(narwhal_host_document::Id(o.id)).is_none())
+                .cloned()
+                .collect()
+        };
+        if !extra.is_empty() {
+            let a = app.history.authority.as_mut().expect("given");
+            if let Err(e) = a.apply(&[], &extra) {
+                app.hud.cmd.message(format!("Document: {e}"));
+            }
+            let _ = app.history.refresh_all(&mut app.scene.doc);
+            app.scene.rebuild();
+        }
+        app
+    }
+
+    fn with_history(scene: Scene, mode: Mode, height: u32, history: History) -> Self {
+        let mut app = Self {
+            scene,
+            hud: HostUi::new(),
+            runner: Runner::new(),
+            history,
+            mode,
+            height,
+            width: 0,
+            automation: None,
+            generation: 0,
+            seen_revision: 0,
+            dialogs: false,
+            clipboard: Box::new(MemoryClipboard::default()),
+            thumbnail: None,
+            osnap: narwhal_host_snaps::Settings::default(),
+            alt: false,
+            cursor: None,
+            lock: None,
+            renaming: None,
+            press: None,
+            choosing: None,
+            isolated: Vec::new(),
+            points_on: Vec::new(),
+            sel_points: Vec::new(),
+            sel_rect_cmd: None,
+            last_created: Vec::new(),
+            prev_selection: Vec::new(),
+            seen_selection: Vec::new(),
+            shift: false,
+            gum: None,
+            gum_typed: None,
+            gum_alt: None,
+        };
+        app.width = (app.scene.area[0] + app.scene.area[2]) as u32;
+        app.sync();
+        app
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.height = height;
+        self.width = width;
+        let [x, y, w, h] = self.hud.bands(width, height).viewport;
+        self.scene.set_area(x, y, w, h);
+        self.sync();
+    }
+
+    /// Turns the application chrome on (menus, toolbars, panels) and re-lays the
+    /// viewports into its viewport region. The chrome runs the host's own commands and
+    /// the native catalog's; every other entry says it is not implemented (rule 4).
+    pub fn enable_chrome(&mut self) -> Result<(), String> {
+        let mut keys: BTreeSet<String> = self
+            .runner
+            .catalog()
+            .entries()
+            .iter()
+            .filter(|e| {
+                matches!(e.executor, Executor::Native(id)
+                    if crate::commands::NATIVE_HOST_COMMANDS.contains(&id))
+            })
+            .map(|e| e.key.clone())
+            .collect();
+        keys.extend(HOST_CHROME_KEYS.iter().map(|k| k.to_string()));
+        self.hud.enable_chrome(&keys)?;
+        if self.width > 0 {
+            self.resize(self.width, self.height);
+        }
+        Ok(())
+    }
+
+    /// Pointer or Escape input for the chrome. `None` when the chrome is off or the
+    /// input is not its own (the viewport takes it).
+    pub fn chrome_input(&mut self, input: ChromeInput) -> Option<Changed> {
+        let pointer = match input {
+            ChromeInput::PointerDown { x, y, .. } => Some([x, y]),
+            _ => None,
+        };
+        let actions = self.hud.chrome.as_mut()?.event(input);
+        if actions.is_empty() {
+            return None;
+        }
+        let mut changed = Changed {
+            redraw: true,
+            ..Default::default()
+        };
+        for a in actions {
+            let c = match a {
+                ChromeAction::RunCommand(key) => {
+                    if self.runner.active_name().is_some() {
+                        let step = self.runner.feed(Input::Cancel);
+                        let _ = self.log(step);
+                    }
+                    self.hud.cmd.message(format!("> {key}"));
+                    self.run_name(&key)
+                }
+                ChromeAction::NotImplemented(what) => {
+                    self.hud
+                        .cmd
+                        .message(format!("{what}: not implemented in the native host yet"));
+                    Changed::default()
+                }
+                ChromeAction::SetToolbarTab(t) => {
+                    self.hud.chrome_state.active_tab = Some(t);
+                    Changed::default()
+                }
+                ChromeAction::SetDockTab(t) => {
+                    self.hud.chrome_state.dock_tab = t;
+                    Changed::default()
+                }
+                ChromeAction::SetCurrentLayer(row) => {
+                    if let (Some(id), Some(a)) =
+                        (self.layer_of(row), self.history.authority.as_mut())
+                    {
+                        a.current_layer = Some(id);
+                    }
+                    Changed::default()
+                }
+                ChromeAction::ToggleLayerVisible(row) | ChromeAction::ToggleLayerLocked(row) => {
+                    let visible = matches!(a, ChromeAction::ToggleLayerVisible(_));
+                    self.toggle_layer(row, visible)
+                }
+                ChromeAction::PickLayerColor(row) | ChromeAction::OpenLayerMenu(row) => {
+                    let menu = matches!(a, ChromeAction::OpenLayerMenu(_));
+                    if self.layer_of(row).is_some() {
+                        let at = self.popup_at(pointer, menu);
+                        self.hud.layer_popup = Some(crate::ui::LayerPopup { row, menu, at });
+                    }
+                    Changed::default()
+                }
+                ChromeAction::MenuOpened(_)
+                | ChromeAction::MenuClosed
+                | ChromeAction::Redraw
+                | ChromeAction::Consumed => Changed::default(),
+            };
+            changed.geometry |= c.geometry;
+            changed.upload |= c.upload;
+        }
+        if changed.geometry {
+            self.scene.rebuild();
+            changed.upload = true;
+        }
+        self.sync();
+        Some(changed)
+    }
+
+    /// The viewport commands: `MaxViewport` (toggle, MEASURED help: maximizes the active
+    /// viewport), `4View` (MEASURED help: the first run shows the four viewports at the
+    /// same size, the next restores the default view angles and CPlanes) and
+    /// `SetView [World] Top|Front|Right|Perspective` (sets the active view's direction
+    /// and projection; the CPlane stays, as the help says for Perspective -- OURS for
+    /// the others, whose CPlane reset is an option not modelled here).
+    fn view_command(&mut self, line: &str) -> Option<Result<(), String>> {
+        let mut words = line.split_whitespace();
+        let name = words.next()?.trim_start_matches(['_', '-', '!']);
+        let s = &mut self.scene;
+        if name.eq_ignore_ascii_case("MaxViewport") {
+            s.maximize(!s.maximized);
+            return Some(Ok(()));
+        }
+        if name.eq_ignore_ascii_case("4View") {
+            if s.maximized {
+                s.maximize(false);
+            } else {
+                for (v, n) in s.views.iter_mut().zip(crate::FOUR_VIEWS) {
+                    v.camera.set_named(n);
+                    v.name = n.to_string();
+                }
+            }
+            return Some(Ok(()));
+        }
+        if !name.eq_ignore_ascii_case("SetView") {
+            return None;
+        }
+        let mut view = words.next().unwrap_or("");
+        if view.eq_ignore_ascii_case("World") {
+            view = words.next().unwrap_or("");
+        }
+        let Some(v) = crate::camera::NAMED_VIEWS
+            .iter()
+            .find(|v| v.name.eq_ignore_ascii_case(view))
+        else {
+            return Some(Err(format!(
+                "SetView: type \"SetView World Top|Front|Right|Perspective\" ({} is not implemented in the native host yet)",
+                if view.is_empty() { "the interactive prompt" } else { view }
+            )));
+        };
+        let cam = s.camera_mut();
+        let cplane = cam.cplane;
+        cam.set_named(v.name);
+        cam.cplane = cplane;
+        s.views[s.active].name = v.name.to_string();
+        Some(Ok(()))
+    }
+
+    /// `Open <path>`, `Save [<path>]` and `SaveAs <path>` through the authoritative
+    /// document (narwhal_host_document). The file dialogs are not implemented yet, so a
+    /// missing path is refused by name. Save with no opened document first stores the
+    /// host's objects in a new document (refusing what it cannot store exactly).
+    fn file_command(&mut self, line: &str) -> Option<Result<String, String>> {
+        let (word, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
+        let word = word
+            .trim_start_matches(['_', '-', '!'])
+            .to_ascii_lowercase();
+        let path = rest.trim().trim_matches('"');
+        let mut path = (!path.is_empty()).then(|| std::path::PathBuf::from(path));
+        let untitled = self
+            .history
+            .authority
+            .as_ref()
+            .is_none_or(|a| a.doc.path().is_none());
+        let asks = match word.as_str() {
+            "open" | "saveas" => true,
+            "save" => untitled,
+            _ => false,
+        };
+        if path.is_none() && self.dialogs && asks {
+            path = ask_path(word == "open");
+            if path.is_none() {
+                return Some(Ok(format!("{word}: cancelled")));
+            }
+        }
+        Some(match word.as_str() {
+            "open" => self.open_file(path),
+            "save" | "saveas" => self.save_file(path, word == "saveas"),
+            _ => return None,
+        })
+    }
+
+    fn open_file(&mut self, path: Option<std::path::PathBuf>) -> Result<String, String> {
+        let path = path.ok_or(
+            "Open: type \"Open <path>\" (the file dialog is not implemented in the native host yet)",
+        )?;
+        let (authority, shown) = crate::authority::Authority::open(&path)?;
+        let n = shown.objects.len();
+        self.scene.doc = shown;
+        self.scene.selected.clear();
+        self.history = History::with_authority(authority);
+        self.generation += 1;
+        Ok(format!("Opened {} ({n} objects)", path.display()))
+    }
+
+    fn save_file(
+        &mut self,
+        path: Option<std::path::PathBuf>,
+        save_as: bool,
+    ) -> Result<String, String> {
+        let current = self
+            .history
+            .authority
+            .as_ref()
+            .and_then(|a| a.doc.path().map(|p| p.to_path_buf()));
+        let path = match (path, save_as) {
+            (Some(p), _) => p,
+            (None, false) => current.ok_or(
+                "Save: type \"Save <path>\" (the file dialog is not implemented in the native host yet)",
+            )?,
+            (None, true) => {
+                return Err("SaveAs: type \"SaveAs <path>\" (the file dialog is not \
+                            implemented in the native host yet)"
+                    .into())
+            }
+        };
+        self.ensure_authority().map_err(|e| format!("Save: {e}"))?;
+        let shot = self.thumbnail.as_mut().map(|f| f(&self.scene, self.mode));
+        let a = self.history.authority.as_mut().expect("set above");
+        let mut note = String::new();
+        match shot {
+            Some(Ok((w, h, px))) => {
+                if let Err(e) = a.doc.set_preview(w, h, px, false) {
+                    note = format!(" (no preview image: {})", e.message());
+                }
+            }
+            Some(Err(e)) => note = format!(" (no preview image: {e})"),
+            None => {}
+        }
+        a.save(&path).map_err(|e| format!("Save: {e}"))?;
+        if let Some(e) = a.doc.preview_error() {
+            note = format!(" ({e})");
+        }
+        Ok(format!("Saved {}{note}", path.display()))
+    }
+
+    /// Makes the host's objects authoritative (a new document holding them as one step)
+    /// if no document is yet; what cannot be stored exactly is refused.
+    pub fn ensure_authority(&mut self) -> Result<(), String> {
+        if self.history.authority.is_none() {
+            let mut a = crate::authority::Authority::new()?;
+            a.apply(&[], &self.scene.doc.objects)?;
+            self.history.authority = Some(a);
+        }
+        Ok(())
+    }
+
+    /// Re-reads the display cache from the authority (after Undo/Redo or an AI batch).
+    /// Exact OCCT solids the authority does not hold (given on the command line) stay.
+    pub fn refresh_display(&mut self) -> Result<(), String> {
+        self.history.refresh(&mut self.scene.doc)?;
+        self.scene.selected.clear();
+        self.scene.rebuild();
+        Ok(())
+    }
+
+    /// What the AI link may know about the host this frame.
+    pub fn host_facts(&self) -> crate::automation::HostFacts {
+        use crate::automation::{Panel, ViewFact};
+        let a = self.history.authority.as_ref();
+        let cam = self.scene.camera();
+        let [origin, xaxis, yaxis, zaxis] = cam.cplane;
+        let st = &self.hud.chrome_state;
+        crate::automation::HostFacts {
+            ui_ready: true,
+            document_generation: self.generation,
+            title: a
+                .and_then(|a| a.doc.path())
+                .and_then(|p| p.file_name())
+                .map_or("Untitled".into(), |n| n.to_string_lossy().into_owned()),
+            current_layer: a.and_then(|a| a.layer().ok()),
+            active_command: self.runner.active_name().map(str::to_string),
+            command_phase: None,
+            cplane: Some(narwhal_host_automation::Frame {
+                origin,
+                xaxis,
+                yaxis,
+                zaxis,
+            }),
+            view: Some(ViewFact {
+                name: self.scene.views[self.scene.active].name.clone(),
+                projection: if cam.parallel { "ORTHO" } else { "PERSP" },
+            }),
+            named_views: crate::camera::NAMED_VIEWS
+                .iter()
+                .map(|v| v.name.to_string())
+                .collect(),
+            display_modes: vec!["Wireframe".into(), "Shaded".into()],
+            panels: narwhal_host_chrome::DockTab::ALL
+                .iter()
+                .map(|t| Panel {
+                    id: t.name().to_ascii_lowercase().replace(' ', "_"),
+                    open: self.hud.chrome.is_some() && st.dock_tab == *t,
+                    tabs: vec![t.name().to_string()],
+                    active_tab: (st.dock_tab == *t).then(|| t.name().to_string()),
+                })
+                .collect(),
+            prompt: self.runner.prompt().map(str::to_string),
+            prompt_options: Vec::new(),
+            history: self
+                .hud
+                .cmd
+                .transcript()
+                .iter()
+                .rev()
+                .take(20)
+                .rev()
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// One frame of the AI link: facts, pump, document changes, queued actions, card.
+    pub fn automation_frame(&mut self) -> Changed {
+        let mut changed = Changed::default();
+        if self.automation.is_none() {
+            return changed;
+        }
+        if let Err(e) = self.ensure_authority() {
+            self.hud.cmd.message(format!("AI link: {e}"));
+            self.automation = None;
+            changed.redraw = true;
+            return changed;
+        }
+        let facts = self.host_facts();
+        let (Some(link), Some(a)) = (self.automation.as_mut(), self.history.authority.as_mut())
+        else {
+            return changed;
+        };
+        link.pump(&mut a.doc, &facts);
+        let edited = a.doc.revision() != self.seen_revision;
+        self.seen_revision = a.doc.revision();
+        let actions = link.auto.take_actions();
+        let card = link.auto.pending_review().map(crate::automation::card_text);
+        if edited && self.refresh_display().is_ok() {
+            changed.geometry = false;
+            changed.upload = true;
+            changed.redraw = true;
+        }
+        for action in actions {
+            self.host_action(action);
+            changed.redraw = true;
+            changed.upload = true;
+        }
+        if self.hud.review != card {
+            self.hud.review = card;
+            changed.redraw = true;
+        }
+        if changed.redraw {
+            self.sync();
+        }
+        changed
+    }
+
+    /// The document layer behind Layers-panel row `row` (rows are numbered from 1 in
+    /// document order).
+    fn layer_of(&self, row: u64) -> Option<narwhal_host_document::Id> {
+        let a = self.history.authority.as_ref()?;
+        a.doc
+            .layers()
+            .get((row as usize).checked_sub(1)?)
+            .map(|l| l.id)
+    }
+
+    /// Toggles a layer's visibility or lock as one Undo step and redisplays.
+    fn toggle_layer(&mut self, row: u64, visible: bool) -> Changed {
+        let Some(id) = self.layer_of(row) else {
+            return Changed::default();
+        };
+        let a = self.history.authority.as_mut().expect("layer_of found one");
+        let l = a.doc.layer(id).expect("listed").clone();
+        let done = if visible {
+            a.set_layer_flags(id, Some(!l.visible), None)
+        } else {
+            a.set_layer_flags(id, None, Some(!l.locked))
+        };
+        let all = done.and_then(|_| self.history.refresh_all(&mut self.scene.doc));
+        self.scene.selected.clear();
+        self.scene.rebuild();
+        if let Err(e) = all {
+            self.hud.cmd.message(format!("Layers: {e}"));
+        }
+        Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        }
+    }
+
+    /// Where a layer popup opens: at the clicked cell, kept inside the window (to the
+    /// cell's left when it would leave the right edge, as the Layers dock is on the
+    /// right; raised when it would leave the bottom). OURS: no reference placement.
+    fn popup_at(&self, pointer: Option<[f64; 2]>, menu: bool) -> [f64; 2] {
+        use narwhal_ui_core::layer_popup::{color_frame, menu_frame};
+        let Some([x, y]) = pointer else {
+            let v = self.hud.bands(self.width, self.height).viewport;
+            return [v[0] + 20.0, v[1] + 40.0];
+        };
+        let f = if menu {
+            menu_frame([0.0; 2])
+        } else {
+            color_frame([0.0; 2])
+        };
+        let (w, h) = (self.width as f64, self.height as f64);
+        let px = if x + f[2] > w { (x - f[2]).max(0.0) } else { x };
+        let py = if y + f[3] > h { (h - f[3]).max(0.0) } else { y };
+        [px, py]
+    }
+
+    /// Flips one Osnap popup row (a mode, Disable, Project or SnapToLocked) and keeps
+    /// the popup open on the new state (Rhino's Osnap control stays up).
+    fn toggle_osnap_row(&mut self, k: usize) {
+        use narwhal_host_snaps::Mode;
+        let s = &mut self.osnap;
+        match k {
+            k if k < Mode::ALL.len() => {
+                let m = Mode::ALL[k];
+                let on = !s.enabled.contains(m);
+                s.set(m, on);
+            }
+            k if k == Mode::ALL.len() => s.disabled = !s.disabled,
+            k if k == Mode::ALL.len() + 1 => s.project = !s.project,
+            _ => s.snap_to_locked = !s.snap_to_locked,
+        }
+        let v = self.hud.bands(self.width, self.height).viewport;
+        self.hud.osnap_popup = Some((
+            [v[0] + 20.0, v[1] + 40.0],
+            crate::ui::osnap_rows(&self.osnap),
+        ));
+    }
+
+    /// A layer colour swatch: sets the layer's colour as ONE Undo step.
+    fn set_layer_color(&mut self, row: u64, rgb: [u8; 3]) -> Changed {
+        let Some(id) = self.layer_of(row) else {
+            return Changed::default();
+        };
+        let a = self.history.authority.as_mut().expect("layer_of found one");
+        let mut l = a.doc.layer(id).expect("listed").clone();
+        l.color = [rgb[0], rgb[1], rgb[2], l.color[3]];
+        let done = a.edit_layer(l);
+        self.after_layer_edit(done.map(|_| String::new()))
+    }
+
+    /// A layer context-menu entry, each ONE Undo step.
+    fn layer_menu(&mut self, row: u64, item: narwhal_ui_core::layer_popup::MenuItem) -> Changed {
+        use narwhal_ui_core::layer_popup::MenuItem;
+        let Some(id) = self.layer_of(row) else {
+            return Changed::default();
+        };
+        let a = self.history.authority.as_mut().expect("layer_of found one");
+        let done = match item {
+            MenuItem::NewLayer => a
+                .new_layer(narwhal_host_document::Id::NIL)
+                .map(|n| format!("Created layer {:?}", a.doc.layer(n).unwrap().name)),
+            MenuItem::NewSublayer => a
+                .new_layer(id)
+                .map(|n| format!("Created layer {:?}", a.doc.layer(n).unwrap().name)),
+            MenuItem::Delete => a.delete_layer(id),
+            MenuItem::Rename => {
+                let old = a.doc.layer(id).expect("listed").name.clone();
+                self.renaming = Some(id);
+                self.hud
+                    .cmd
+                    .message(format!("New name for layer {old:?} (Enter to keep it)"));
+                return Changed {
+                    redraw: true,
+                    ..Default::default()
+                };
+            }
+        };
+        self.after_layer_edit(done)
+    }
+
+    /// Redisplays after a layer edit and reports it.
+    fn after_layer_edit(&mut self, done: Result<String, String>) -> Changed {
+        let all = done.and_then(|m| self.history.refresh_all(&mut self.scene.doc).map(|_| m));
+        self.scene.rebuild();
+        match all {
+            Ok(m) if !m.is_empty() => self.hud.cmd.message(m),
+            Ok(_) => {}
+            Err(e) => self.hud.cmd.message(format!("Layers: {e}")),
+        }
+        self.sync();
+        Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        }
+    }
+
+    /// The Layers panel rows from the document's layer table.
+    fn sync_layers(&mut self) {
+        let Some(a) = self.history.authority.as_ref() else {
+            return;
+        };
+        let current = a.layer().ok();
+        let st = &mut self.hud.chrome_state;
+        st.layers = a
+            .doc
+            .layers()
+            .iter()
+            .enumerate()
+            .map(|(k, l)| narwhal_host_chrome::LayerRow {
+                id: k as u64 + 1,
+                name: l.name.clone(),
+                color: [l.color[0], l.color[1], l.color[2]],
+                visible: l.visible,
+                locked: l.locked,
+            })
+            .collect();
+        st.current_layer = a
+            .doc
+            .layers()
+            .iter()
+            .position(|l| Some(l.id) == current)
+            .map(|k| k as u64 + 1);
+    }
+
+    /// Performs one queued view/panel/layer action from the AI link.
+    fn host_action(&mut self, action: crate::automation::HostAction) {
+        use crate::automation::HostAction as A;
+        match action {
+            A::StandardView(n) | A::NamedView(n) => {
+                let line = format!("SetView World {n}");
+                if let Some(Err(msg)) = self.view_command(&line) {
+                    self.hud.cmd.message(msg);
+                }
+            }
+            A::Projection(p) => self.scene.camera_mut().parallel = p == "parallel",
+            A::DisplayMode(m) => match m.to_ascii_lowercase().as_str() {
+                "wireframe" => self.mode = Mode::Wireframe,
+                "shaded" => self.mode = Mode::Shaded,
+                other => self
+                    .hud
+                    .cmd
+                    .message(format!("{other}: not implemented in the native host yet")),
+            },
+            A::ShowPanel(id) => {
+                match narwhal_host_chrome::DockTab::ALL
+                    .iter()
+                    .find(|t| t.name().to_ascii_lowercase().replace(' ', "_") == id)
+                {
+                    Some(t) => self.hud.chrome_state.dock_tab = *t,
+                    None => self.hud.cmd.message(format!("{id}: no such panel")),
+                }
+            }
+            A::SetCurrentLayer(id) => {
+                if let Some(a) = self.history.authority.as_mut() {
+                    a.current_layer = Some(id);
+                }
+            }
+        }
+    }
+
+    /// The approval card's buttons: runs (or declines) the pending AI batch.
+    pub fn decide_review(&mut self, allow: bool) -> Changed {
+        let facts = self.host_facts();
+        if let (Some(link), Some(a)) = (self.automation.as_mut(), self.history.authority.as_mut()) {
+            let msg = match link.auto.decide(&mut a.doc, &facts, allow) {
+                Ok(_) if allow => "AI request approved".to_string(),
+                Ok(_) => "AI request declined".to_string(),
+                Err(e) => format!("AI request: {e}"),
+            };
+            self.hud.cmd.message(msg);
+        }
+        self.hud.review = None;
+        let _ = self.refresh_display();
+        self.sync();
+        Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        }
+    }
+
+    /// The camera of the visible view under window pixel `(x, y)`, if any.
+    fn view_camera(&self, x: f64, y: f64) -> Option<&crate::camera::Camera> {
+        self.scene
+            .view_at(x, y)
+            .map(|k| &self.scene.views[k].camera)
+    }
+
+    /// Makes the view under `(x, y)` active (Rhino: clicking a viewport activates it)
+    /// and hands its construction plane to commands; true when it changed.
+    pub fn activate_at(&mut self, x: f64, y: f64) -> bool {
+        let changed = match self.scene.view_at(x, y) {
+            Some(k) if k != self.scene.active => {
+                self.scene.active = k;
+                true
+            }
+            _ => false,
+        };
+        self.sync_cplane();
+        changed
+    }
+
+    fn sync_cplane(&mut self) {
+        let [origin, x, y, z] = self.scene.camera().cplane;
+        self.runner.cplane = narwhal_command_core::protocol::CPlane { origin, x, y, z };
+    }
+
+    fn modes(&self) -> Modes {
+        Modes {
+            osnap: self.hud.flag("osnap"),
+            suspend: self.alt,
+            first_point: self.from().is_none(),
+            grid: self.hud.flag("grid_snap"),
+            ortho: self.hud.flag("ortho"),
+            grid_spacing: GridSettings::default().spacing,
+        }
+    }
+
+    /// The running command's previous point (Ortho / lock / rubber band reference).
+    fn from(&self) -> Option<P3> {
+        self.runner.preview_points().last().copied()
+    }
+
+    fn snapped(&self, x: f64, y: f64) -> Option<Snapped> {
+        let camera = self.view_camera(x, y)?;
+        let from = self.runner.active_name().and(self.from());
+        let lock = from.and(self.lock);
+        snap::snap(
+            camera,
+            &self.scene.doc,
+            (self.mode == Mode::Shaded).then_some(&self.scene.shaded),
+            x,
+            y,
+            self.modes(),
+            (from, lock),
+            &self.osnap,
+        )
+    }
+
+    /// Recompute everything the UI shows from the current state.
+    pub fn sync(&mut self) {
+        self.sync_layers();
+        let now = self.selection_names();
+        if now != self.seen_selection {
+            if !self.seen_selection.is_empty() {
+                self.prev_selection = std::mem::take(&mut self.seen_selection);
+            }
+            self.seen_selection = now;
+        }
+        let active = self.runner.active_name().is_some();
+        self.hud.cmd.active = active;
+        self.hud.prompt = self.runner.prompt().map(str::to_string);
+        if !active {
+            self.lock = None;
+        }
+        let text = self.hud.cmd.text();
+        let completions = if active {
+            Vec::new()
+        } else {
+            self.runner.completions(&text, ui::MAX_COMPLETIONS)
+        };
+        if completions != self.hud.completions {
+            self.hud.highlight = 0;
+            self.hud.completions = completions;
+        }
+        self.sync_cplane();
+        let occluder = (self.mode == Mode::Shaded).then_some(&self.scene.shaded);
+        let mut marks = Marks::default();
+        let cams: Vec<&crate::camera::Camera> = self
+            .scene
+            .visible_views()
+            .into_iter()
+            .map(|k| &self.scene.views[k].camera)
+            .collect();
+        // A projected mark belongs to a view only inside that view's rect.
+        let inside = |cam: &crate::camera::Camera, s: (f64, f64)| cam.contains(s.0, s.1);
+        for cam in &cams {
+            marks
+                .views
+                .push(([cam.x0, cam.y0, cam.width, cam.height], String::new()));
+            for (k, o) in self.scene.doc.objects.iter().enumerate() {
+                if let Geometry::Point(p) = o.geometry {
+                    if !snap::visible(cam, occluder, p) {
+                        continue;
+                    }
+                    if let Some(s) = snap::project(cam, p).filter(|s| inside(cam, *s)) {
+                        let c = if self.scene.selected.contains(&(k as u32)) {
+                            crate::render::SELECTED.map(|v| v as f64)
+                        } else {
+                            o.color.map(|v| v as f64 / 255.0)
+                        };
+                        marks.points.push((s, c));
+                    }
+                }
+            }
+        }
+        // Control points (PointsOn): the control polygon and the points, selected ones
+        // in the selection colour.
+        for cam in &cams {
+            for id in &self.points_on {
+                let p = self.control_points(id);
+                for w in p.windows(2) {
+                    if let (Some(a), Some(b)) = (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                    {
+                        if let Some(seg) = clip(cam, a, b) {
+                            marks.gumball.push(([0.5, 0.5, 0.5, 1.0], seg));
+                        }
+                    }
+                }
+                for (k, q) in p.iter().enumerate() {
+                    if let Some(s) = snap::project(cam, *q).filter(|s| inside(cam, *s)) {
+                        let c = if self.sel_points.contains(&(*id, k)) {
+                            crate::render::SELECTED.map(|v| v as f64)
+                        } else {
+                            [0.0, 0.0, 0.0, 1.0]
+                        };
+                        marks.points.push((s, c));
+                    }
+                }
+            }
+        }
+        // Annotation text, in every view (anchors inside the view only).
+        for cam in &cams {
+            for (k, o) in self.scene.doc.objects.iter().enumerate() {
+                let Geometry::Annotation {
+                    text: Some((at, text)),
+                    ..
+                } = &o.geometry
+                else {
+                    continue;
+                };
+                if let Some(s) = snap::project(cam, *at).filter(|s| inside(cam, *s)) {
+                    let c = if self.scene.selected.contains(&(k as u32)) {
+                        crate::render::SELECTED.map(|v| v as f64)
+                    } else {
+                        o.color.map(|v| v as f64 / 255.0)
+                    };
+                    marks.labels.push((s, c, text.clone()));
+                }
+            }
+        }
+        for (slot, k) in marks.views.iter_mut().zip(self.scene.visible_views()) {
+            slot.1 = self.scene.views[k].name.clone();
+        }
+        marks.active_view = self
+            .scene
+            .visible_views()
+            .iter()
+            .position(|&k| k == self.scene.active);
+        let snapped = self.cursor.and_then(|(x, y)| self.snapped(x, y));
+        self.hud.set_coordinates(snapped.map(|s| s.point));
+        if active {
+            if let Some(s) = snapped {
+                let cursor_cam = self.cursor.and_then(|(x, y)| self.view_camera(x, y));
+                if let (Some(k), Some(cam)) = (s.kind, cursor_cam) {
+                    if let Some(p) = snap::project(cam, s.point) {
+                        marks.snap = Some((p, k.label()));
+                    }
+                }
+                // The dynamic preview is drawn in every view, clipped to it.
+                let shape = self.preview_shape(s.point);
+                for cam in &cams {
+                    for w in shape.windows(2) {
+                        if let (Some(a), Some(b)) =
+                            (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                        {
+                            if let Some(seg) = clip(cam, a, b) {
+                                marks.preview.push(seg);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.gumball_marks(&mut marks);
+        self.hud.marks = marks;
+    }
+
+    /// World polyline previewing the running command with the cursor at `at`:
+    /// Circle's radius step a circle, Rectangle/Box's second corner the rectangle,
+    /// otherwise the rubber band from the previous point.
+    fn preview_shape(&self, at: P3) -> Vec<P3> {
+        let pts = self.runner.preview_points();
+        let Some(&last) = pts.last() else {
+            return Vec::new();
+        };
+        let name = self.runner.active_name().unwrap_or("");
+        match (name, pts.len()) {
+            ("Circle", 1) => {
+                let r = ((at[0] - last[0]).powi(2) + (at[1] - last[1]).powi(2)).sqrt();
+                (0..=64)
+                    .map(|i| {
+                        let t = std::f64::consts::TAU * i as f64 / 64.0;
+                        [last[0] + r * t.cos(), last[1] + r * t.sin(), last[2]]
+                    })
+                    .collect()
+            }
+            ("Rectangle" | "Box", 1) => vec![
+                last,
+                [at[0], last[1], last[2]],
+                [at[0], at[1], last[2]],
+                [last[0], at[1], last[2]],
+                last,
+            ],
+            // Every placed segment plus the rubber band to the cursor.
+            ("Polyline", _) => pts.iter().copied().chain([at]).collect(),
+            _ => vec![last, at],
+        }
+    }
+
+    /// Performs a command effect on the document (one Undo record) and returns the
+    /// APPLIED text, whether the document changed, or the reason it was refused.
+    fn perform(&mut self, effect: Effect) -> Result<(String, bool), String> {
+        // With control points selected, Move / Rotate / Scale move the POINTS.
+        if !self.sel_points.is_empty() {
+            let m = match &effect {
+                Effect::Move(_, v) => Some(geom::translation(*v)),
+                Effect::Transform { m, copy: false, .. } => Some(*m),
+                _ => None,
+            };
+            if let Some(m) = m {
+                let n = self.move_points(&m)?;
+                return Ok((n.to_string(), n > 0));
+            }
+        }
+        let doc = &mut self.scene.doc;
+        let h = &mut self.history;
+        let label = |g: Geometry, h: &mut History, doc: &mut crate::document::Document, l: &str| {
+            h.add(doc, g)?;
+            Ok((l.to_string(), true))
+        };
+        match effect {
+            Effect::Point(p) => label(Geometry::Point(p), h, doc, "point"),
+            Effect::Line(a, b) => label(Geometry::Curve(line_curve(a, b)), h, doc, "line"),
+            Effect::Polyline(p) => label(Geometry::Curve(geom::polyline(&p)), h, doc, "polyline"),
+            Effect::Circle(c, r, [x, y]) => {
+                label(Geometry::Curve(geom::circle(c, r, x, y)), h, doc, "circle")
+            }
+            Effect::Arc(a, m, b) => match geom::arc3(a, m, b) {
+                Some(c) => label(Geometry::Curve(c), h, doc, "arc"),
+                None => Err("the arc points are collinear".into()),
+            },
+            Effect::Rectangle(c, None) => {
+                label(Geometry::Curve(geom::rectangle(c)), h, doc, "rectangle")
+            }
+            Effect::Rectangle(_, Some(_)) => {
+                Err("Rounded rectangles are not implemented in the native host yet".into())
+            }
+            Effect::Box(a, b, height, p) => match geom::boxed(a, b, height, p.x, p.y, p.z) {
+                Some(g) => {
+                    if let Some(auth) = h.authority.as_mut() {
+                        let c = geom::box_corners(a, b, height, p.x, p.y, p.z).expect("a box");
+                        auth.pending_archive = Some(
+                            narwhal_host_document::build::brep_box(c)
+                                .map_err(|e| e.message().to_string())?,
+                        );
+                    }
+                    label(g, h, doc, "box")
+                }
+                None => Err("the box has no volume".into()),
+            },
+            Effect::Delete(names) => {
+                let n = h.delete(doc, &names)?;
+                Ok((n.to_string(), n > 0))
+            }
+            Effect::Move(names, v) => {
+                if let Some(a) = h.authority.as_mut() {
+                    a.pending_xform = Some(geom::translation(v));
+                }
+                let moved = h.modify(doc, &names, |g| geom::translate(g, v));
+                if let Some(a) = h.authority.as_mut() {
+                    a.pending_xform = None;
+                }
+                let n = moved?;
+                Ok((n.to_string(), n > 0))
+            }
+            Effect::Boolean {
+                op,
+                names,
+                targets,
+                delete,
+            } => {
+                let operands = History::geometry_of(doc, &names);
+                let mut sources = Vec::new();
+                for (g, _) in &operands {
+                    match g {
+                        Geometry::Solid(s) => sources.push(s),
+                        _ => {
+                            return Err("only exact OCCT solids can be combined in the native \
+                                        host yet (openNURBS breps are not converted)"
+                                .into())
+                        }
+                    }
+                }
+                if sources.len() != names.len() {
+                    return Err("an operand is no longer in the document".into());
+                }
+                // DIFFERENCE: each target minus every cutter, one result per target.
+                let groups: Vec<Vec<&crate::exact::Source>> = if op == "DIFFERENCE" {
+                    sources[..targets]
+                        .iter()
+                        .map(|t| {
+                            std::iter::once(*t)
+                                .chain(sources[targets..].iter().copied())
+                                .collect()
+                        })
+                        .collect()
+                } else {
+                    vec![sources.clone()]
+                };
+                let mut results = Vec::new();
+                for g in groups {
+                    let s = crate::exact::boolean(op, &g)?;
+                    // Replay it now: an empty or failed result refuses, nothing changes.
+                    let d = crate::exact::tessellate("boolean", &s, 1.0)?;
+                    if d.faces.is_empty() {
+                        return Err("the Boolean result is empty".into());
+                    }
+                    results.push(Geometry::Solid(s));
+                }
+                let color = operands.first().map_or(crate::edit::DEFAULT_COLOR, |o| o.1);
+                let made = h.replace(doc, &delete, results, color)?;
+                Ok((made.join(", "), true))
+            }
+            Effect::Copy(names, vectors) => {
+                let ms: Vec<[f64; 16]> = vectors.iter().map(|v| geom::translation(*v)).collect();
+                copy_each(h, doc, &names, &ms)
+            }
+            // The arrays' APPLIED text is the number of copies made.
+            Effect::CopyEach(names, ms) => copy_each(h, doc, &names, &ms).map(|(made, changed)| {
+                let n = if made.is_empty() {
+                    0
+                } else {
+                    made.split(", ").count()
+                };
+                (n.to_string(), changed)
+            }),
+            Effect::Transform {
+                names,
+                m,
+                copy: true,
+            } => copy_each(h, doc, &names, &[m]),
+            Effect::Transform {
+                names,
+                m,
+                copy: false,
+            } => {
+                if let Some(a) = h.authority.as_mut() {
+                    a.pending_xform = Some(m);
+                }
+                let done = h.modify(doc, &names, |g| geom::transform(g, &m));
+                if let Some(a) = h.authority.as_mut() {
+                    a.pending_xform = None;
+                }
+                let n = done?;
+                Ok((n.to_string(), n > 0))
+            }
+            // Rigid needs each object's TIGHT bounding-box centre; the host only has the
+            // control-point hull box, so it refuses rather than move by the wrong amount.
+            Effect::Rigid { .. } => {
+                Err("Scale Rigid: not implemented in the native host yet".into())
+            }
+            Effect::SetMode(names, mode) => {
+                let a = h.authority.as_mut().ok_or("no document")?;
+                let ids: Vec<_> = names
+                    .iter()
+                    .filter_map(|n| doc.objects.iter().find(|o| &o.id_string() == n))
+                    .map(|o| narwhal_host_document::Id(o.id))
+                    .collect();
+                let n = a.set_modes(&ids, mode, None, if mode == 1 { "Hide" } else { "Lock" })?;
+                h.refresh(doc)?;
+                Ok((n.to_string(), n > 0))
+            }
+            Effect::ClearMode(from) => {
+                let a = h.authority.as_mut().ok_or("no document")?;
+                let ids = a.doc.object_ids().to_vec();
+                let n = a.set_modes(
+                    &ids,
+                    0,
+                    Some(from),
+                    if from == 1 { "Show" } else { "Unlock" },
+                )?;
+                h.refresh(doc)?;
+                Ok((n.to_string(), n > 0))
+            }
+            Effect::Ellipse(c, a1, a2, foci) => {
+                // The unit circle's exact rational form under the affine map (a1, a2):
+                // an exact ellipse (rational quadratic, 9 CVs).
+                let e = geom::circle(c, 1.0, a1, a2);
+                let mut all = vec![Geometry::Curve(e)];
+                all.extend(foci.into_iter().map(Geometry::Point));
+                let made = h.add_all(doc, all, crate::edit::DEFAULT_COLOR)?;
+                Ok(("ellipse".to_string(), !made.is_empty()))
+            }
+            Effect::PlanarSurface(c) => {
+                if let Some(auth) = h.authority.as_mut() {
+                    let outline = crate::authority::encode(&Geometry::Curve(geom::rectangle(c)))?;
+                    auth.pending_archive = Some(
+                        narwhal_host_document::build::planar_face(&outline, &[])
+                            .map_err(|e| e.message().to_string())?,
+                    );
+                }
+                label(geom::planar_quad(c), h, doc, "plane")
+            }
+            Effect::Divide(r) => {
+                if r.split {
+                    return Err("Divide Split=Yes: not implemented in the native host yet".into());
+                }
+                if r.group {
+                    return Err(
+                        "Divide GroupOutput: groups are not implemented in the native host yet"
+                            .into(),
+                    );
+                }
+                let pts: Vec<Geometry> = r
+                    .plans
+                    .iter()
+                    .flat_map(|p| p.items.iter().chain(&p.marks))
+                    .map(|p| Geometry::Point(*p))
+                    .collect();
+                let made = h.add_all(doc, pts, crate::edit::DEFAULT_COLOR)?;
+                // APPLIED: the pieces count (0 when placing points).
+                Ok(("0".to_string(), !made.is_empty()))
+            }
+            Effect::Extend(r) => {
+                use narwhal_command_core::curve_output::{FLAG_SOURCE, JOIN_NEW};
+                if r.curves
+                    .iter()
+                    .any(|c| c.flags & FLAG_SOURCE != 0 || c.join != JOIN_NEW)
+                {
+                    return Err("Extend Join=Merge/Yes: joining is not implemented in the native host yet (use Join=No)".into());
+                }
+                let mut made = Vec::new();
+                let mut groups = Vec::new();
+                for c in &r.curves {
+                    let d = c.data.as_ref().ok_or("an output curve without data")?;
+                    made.push(Geometry::Curve(crate::document::NurbsCurve {
+                        order: d.degree + 1,
+                        knots: d.knots.clone(),
+                        cvs: d.cvs.clone(),
+                        rational: d.rational,
+                    }));
+                    groups.push(c.group as usize);
+                }
+                let remove: Vec<String> = r
+                    .extended
+                    .iter()
+                    .filter(|e| e.replace)
+                    .map(|e| e.name.clone())
+                    .collect();
+                let color = crate::edit::DEFAULT_COLOR;
+                let names = h.replace(doc, &remove, made, color)?;
+                // APPLIED: one display name per extended curve.
+                let lines: Vec<String> = (0..r.extended.len())
+                    .map(|i| {
+                        groups
+                            .iter()
+                            .position(|g| *g == i)
+                            .map_or_else(String::new, |k| names[k].clone())
+                    })
+                    .collect();
+                Ok((lines.join("\n"), true))
+            }
+            Effect::ExtrudeCrv(r) => {
+                use narwhal_command_core::extrude as ex;
+                if r.to_boundary() {
+                    return Err(
+                        "ExtrudeCrv: BoundaryObject is not implemented in the native \
+                                host yet"
+                            .into(),
+                    );
+                }
+                let both = r.flags & ex::EXTRUDE_BOTH_SIDES != 0;
+                let solid = r.flags & ex::EXTRUDE_SOLID != 0;
+                let dir = r.direction.map(|v| v * r.distance);
+                let made: Vec<Geometry> = r
+                    .names
+                    .iter()
+                    .map(|n| {
+                        let profile = profile_of(doc, n)?;
+                        exact_solid(
+                            "extrusion",
+                            serde_json::json!({"kind": "extrusion", "profile": profile,
+                                "dir": dir, "both": both, "solid": solid}),
+                        )
+                    })
+                    .collect::<Result<_, String>>()?;
+                let remove = if r.flags & ex::EXTRUDE_DELETE_INPUT != 0 {
+                    r.names.clone()
+                } else {
+                    Vec::new()
+                };
+                let names = h.replace(doc, &remove, made, crate::edit::DEFAULT_COLOR)?;
+                Ok((names.join(", "), true))
+            }
+            Effect::Revolve(r) => {
+                let a = &r.angles;
+                // OURS: a start angle other than 0 is not carried by the recipe yet.
+                if a.start_deg.abs() > 1e-12 {
+                    return Err("Revolve: a non-zero start angle is not implemented in the \
+                                native host yet"
+                        .into());
+                }
+                let axis = [0, 1, 2].map(|i| r.axis[1][i] - r.axis[0][i]);
+                let profile = profile_of(doc, &r.name)?;
+                let made = exact_solid(
+                    "revolve",
+                    serde_json::json!({"kind": "revolve", "profile": profile,
+                        "origin": r.axis[0], "axis": axis, "angle": a.revolution_deg}),
+                )?;
+                let remove = if r.delete_input {
+                    vec![r.name.clone()]
+                } else {
+                    Vec::new()
+                };
+                let names = h.replace(doc, &remove, vec![made], crate::edit::DEFAULT_COLOR)?;
+                Ok((names.join(", "), true))
+            }
+            Effect::Pipe(r) => {
+                use narwhal_pure_core::pipe_options::{PipeBlendMode, PipeCapMode};
+                let p = &r.plan;
+                let cap = match p.cap {
+                    PipeCapMode::None => "None",
+                    PipeCapMode::Flat => "Flat",
+                    PipeCapMode::Round => "Round",
+                };
+                let blend = match p.blend {
+                    PipeBlendMode::Local => "Local",
+                    PipeBlendMode::Global => "Global",
+                };
+                let made: Vec<Geometry> = r
+                    .names
+                    .iter()
+                    .map(|n| {
+                        let rail = profile_of(doc, n)?;
+                        let mut j = serde_json::json!({"kind": "pipe", "rail": rail,
+                            "radius": p.outer_start, "cap": cap, "blend": blend});
+                        if p.tapered {
+                            j["end_radius"] = p.outer_end.into();
+                        }
+                        if p.thick {
+                            j["inner_radius"] = p.inner_start.into();
+                            j["inner_end_radius"] = p.inner_end.into();
+                        }
+                        if !r.stations.is_empty() {
+                            j["stations"] = serde_json::json!(r
+                                .stations
+                                .iter()
+                                .map(|(t, rad)| [*t, *rad])
+                                .collect::<Vec<_>>());
+                        }
+                        exact_solid("pipe", j)
+                    })
+                    .collect::<Result<_, String>>()?;
+                let names = h.replace(doc, &[], made, crate::edit::DEFAULT_COLOR)?;
+                Ok((names.join(", "), true))
+            }
+            Effect::Loft {
+                names,
+                style,
+                closed,
+                start_point,
+                end_point,
+            } => {
+                let curves: Vec<crate::document::NurbsCurve> = names
+                    .iter()
+                    .map(|n| match doc.objects.iter().find(|o| &o.id_string() == n) {
+                        Some(o) => match &o.geometry {
+                            Geometry::Curve(c) => Ok(c.clone()),
+                            _ => Err(format!("{n}: not a curve")),
+                        },
+                        None => Err(format!("{n}: no longer in the document")),
+                    })
+                    .collect::<Result<_, String>>()?;
+                let curves: Vec<serde_json::Value> = align_loft_sections(&curves)
+                    .iter()
+                    .map(curve_profile)
+                    .collect();
+                let made = exact_solid(
+                    "loft",
+                    serde_json::json!({"kind": "loft", "curves": curves, "style": style,
+                        "closed": closed, "start_point": start_point, "end_point": end_point}),
+                )?;
+                let names = h.replace(doc, &[], vec![made], crate::edit::DEFAULT_COLOR)?;
+                Ok((names.join(", "), true))
+            }
+            Effect::Bevel { chamfer, bevel } => {
+                let kind = if chamfer { "chamfer" } else { "fillet" };
+                let owner = doc
+                    .objects
+                    .iter()
+                    .find(|o| o.id_string() == bevel.owner_name)
+                    .ok_or("the solid is no longer in the document")?;
+                let Geometry::Solid(crate::exact::Source::Recipe(j)) = &owner.geometry else {
+                    return Err(format!(
+                        "{kind}: only exact solids with a recipe can be bevelled in the native \
+                         host yet"
+                    ));
+                };
+                let a: serde_json::Value = serde_json::from_str(j).map_err(|e| e.to_string())?;
+                let edges: Vec<u64> = bevel.edges.iter().map(|e| e.0).collect();
+                // A variable law needs edge_endpoints, which the effect does not carry yet:
+                // only one constant radius shared by every edge is published, as `size`.
+                let size = bevel.edges.first().map_or(bevel.default_size, |e| e.1);
+                if bevel.edges.iter().any(|e| e.1 != size || e.2 != size) {
+                    return Err(format!(
+                        "{kind}: variable or per-edge radii are not implemented in the native \
+                         host yet"
+                    ));
+                }
+                let made = exact_solid(
+                    kind,
+                    serde_json::json!({"kind": kind, "a": a, "size": size,
+                        "edges": edges, "trim_and_join": bevel.trim_and_join}),
+                )?;
+                let remove = if bevel.replace_input {
+                    vec![bevel.owner_name.clone()]
+                } else {
+                    Vec::new()
+                };
+                let names = h.replace(doc, &remove, vec![made], owner.color)?;
+                Ok((names.join(", "), true))
+            }
+            Effect::Cylinder(c, r, height, [x, y]) => {
+                if !cfg!(feature = "exact") {
+                    return Err("Cylinder: needs the exact (OCCT) build of the native host".into());
+                }
+                // command_core refuses a non-positive height.
+                let m = geom::from_columns([x, y, geom::cross3(x, y), c]);
+                let json = serde_json::json!({
+                    "kind": "cylinder",
+                    "radius": r,
+                    "height": height,
+                    "xform": m.to_vec(),
+                });
+                let s = crate::exact::Source::Recipe(json.to_string());
+                crate::exact::tessellate("cylinder", &s, 1.0)?;
+                label(Geometry::Solid(s), h, doc, "cylinder")
+            }
+        }
+    }
+
+    fn log(&mut self, step: Step) -> Changed {
+        let mut changed = Changed {
+            redraw: true,
+            ..Default::default()
+        };
+        for m in step.messages {
+            self.hud.cmd.message(m);
+        }
+        if let Some(effect) = step.effect {
+            let before: Vec<[u8; 16]> = self.scene.doc.objects.iter().map(|o| o.id).collect();
+            let done = self.perform(effect);
+            let made: Vec<String> = self
+                .scene
+                .doc
+                .objects
+                .iter()
+                .filter(|o| !before.contains(&o.id))
+                .map(|o| o.id_string())
+                .collect();
+            if !made.is_empty() {
+                self.last_created = made;
+            }
+            let next = match done {
+                Ok((text, doc_changed)) => {
+                    changed.geometry |= doc_changed;
+                    self.runner.applied(&text, doc_changed)
+                }
+                Err(reason) => self.runner.failed(&reason),
+            };
+            let more = self.log(next);
+            changed.upload |= more.upload;
+        }
+        // Divide/Extend ask for the selected curves' exact NURBS data.
+        if let Some(name) = self.runner.wanted_curve() {
+            let data = self.curve_data(&name);
+            let next = self.runner.feed_curve(data);
+            let more = self.log(next);
+            changed.geometry |= more.geometry;
+            changed.upload |= more.upload;
+        }
+        changed
+    }
+
+    /// The named object's exact NURBS form for command_core (`NOT_A_CURVE` / `MISSING`
+    /// when it is none).
+    fn curve_data(&self, name: &str) -> narwhal_command_core::curve_input::CurveData {
+        use narwhal_command_core::curve_input::{self as ci, CurveData};
+        let o = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == name);
+        let made = match o.map(|o| &o.geometry) {
+            Some(Geometry::Curve(c)) => {
+                let n = c.cvs.len() / 4;
+                let first = &c.cvs[..4];
+                let last = &c.cvs[4 * (n - 1)..];
+                let at = |h: &[f64]| [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+                let (p, q) = (at(first), at(last));
+                let closed = (0..3).all(|k| (p[k] - q[k]).abs() <= 1e-12);
+                let mut flags = if closed { ci::CURVE_CLOSED } else { 0 };
+                if c.order == 2 {
+                    flags |= ci::CURVE_KIND_POLYLINE;
+                }
+                CurveData::new(
+                    name,
+                    flags,
+                    c.order as u32 - 1,
+                    u32::from(c.rational),
+                    &c.knots,
+                    &c.cvs,
+                )
+            }
+            Some(_) => CurveData::new(name, ci::CURVE_NOT_A_CURVE, 0, 0, &[], &[]),
+            None => CurveData::new(name, ci::CURVE_MISSING, 0, 0, &[], &[]),
+        };
+        made.unwrap_or_else(|_| {
+            CurveData::new(name, ci::CURVE_NO_NURBS, 0, 0, &[], &[]).expect("a no-data record")
+        })
+    }
+
+    fn run_name(&mut self, line: &str) -> Changed {
+        let mut changed = Changed {
+            redraw: true,
+            ..Default::default()
+        };
+        if let Some(result) = self.file_command(line) {
+            match result {
+                Ok(msg) | Err(msg) => self.hud.cmd.message(msg),
+            }
+            self.hud.cmd.set_last(line.trim());
+            self.sync();
+            changed.geometry = true;
+            changed.upload = true;
+            return changed;
+        }
+        if let Some(result) = self.view_command(line) {
+            if let Err(msg) = result {
+                self.hud.cmd.message(msg);
+            }
+            self.hud.cmd.set_last(line.trim());
+            self.sync();
+            changed.upload = true;
+            return changed;
+        }
+        if let Some(result) = host_command(line) {
+            match result {
+                Ok(mode) => {
+                    self.mode = mode;
+                    changed.upload = true;
+                }
+                Err(msg) => self.hud.cmd.message(msg),
+            }
+            self.hud.cmd.set_last(line.trim());
+            return changed;
+        }
+        let word = line.split_whitespace().next().unwrap_or("");
+        if word.eq_ignore_ascii_case("undo") || word.eq_ignore_ascii_case("redo") {
+            return self.undo(word.eq_ignore_ascii_case("redo"));
+        }
+        if let Some(c) = self.select_command(line) {
+            return c;
+        }
+        if let Some(c) = self.mode_command(word) {
+            return c;
+        }
+        if let Some(c) = self.sel_more_command(word) {
+            return c;
+        }
+        if let Some(c) = self.points_command(word) {
+            return c;
+        }
+        if let Some(c) = self.structure_command(word) {
+            return c;
+        }
+        if self.runner.resolve(word).as_deref() == Some("Osnap") {
+            let v = self.hud.bands(self.width, self.height).viewport;
+            self.hud.osnap_popup = Some((
+                [v[0] + 20.0, v[1] + 40.0],
+                crate::ui::osnap_rows(&self.osnap),
+            ));
+            self.hud.cmd.set_last("Osnap");
+            return changed;
+        }
+        self.runner.selection = self.selection_names();
+        match self.runner.start(line) {
+            Some(step) => {
+                if let Some(name) = self.runner.active_name().map(str::to_string) {
+                    self.hud.cmd.set_last(&name);
+                }
+                let c = self.log(step);
+                changed.geometry |= c.geometry;
+            }
+            None => {
+                let name = line.split_whitespace().next().unwrap_or(line);
+                self.hud.cmd.message(format!("Unknown command: {name}"));
+            }
+        }
+        changed
+    }
+
+    /// SelAll, SelNone, Invert and the type filters: command_core's selection policy
+    /// over this document's fact rows; the selection is not an Undo step.
+    /// Group, Ungroup and Explode (block instances) on the selection, each ONE Undo
+    /// step through host_document. Explode of anything but a block instance is refused
+    /// by name (not implemented in the native host yet).
+    fn structure_command(&mut self, word: &str) -> Option<Changed> {
+        let which = ["Group", "Ungroup", "Explode"]
+            .into_iter()
+            .find(|w| w.eq_ignore_ascii_case(word))?;
+        let ids: Vec<narwhal_host_document::Id> = self
+            .scene
+            .selected
+            .iter()
+            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+            .map(|o| narwhal_host_document::Id(o.id))
+            .collect();
+        let done = match (self.history.authority.as_mut(), which) {
+            (None, _) => Err("no document".to_string()),
+            (Some(_), _) if ids.is_empty() => Err(format!("{which}: select objects first")),
+            (Some(a), "Group") => a
+                .group(&ids)
+                .map(|n| format!("Grouped {} objects as {n}", ids.len())),
+            (Some(a), "Ungroup") => a.ungroup(&ids).map(|n| format!("Removed {n} group(s)")),
+            (Some(_), _) => self.explode(&ids),
+        };
+        if which == "Explode" {
+            self.scene.selected.clear();
+        }
+        Some(self.after_layer_edit(Ok(done.unwrap_or_else(|e| e))))
+    }
+
+    /// Explode (MEASURED help: blocks into their components, polysurfaces into
+    /// surfaces, polycurves into segments):
+    /// - block instances one level through host_document;
+    /// - exact OCCT polysurfaces into one exact `face` recipe per face;
+    /// - polylines into their line segments.
+    ///
+    /// Polysurfaces and solids are exploded together as one Undo step, instances as
+    /// another. Anything else is refused by name.
+    fn explode(&mut self, ids: &[narwhal_host_document::Id]) -> Result<String, String> {
+        let mut remove = Vec::new();
+        let mut made: Vec<Geometry> = Vec::new();
+        let mut refused = 0;
+        let mut rest = Vec::new();
+        for id in ids {
+            let Some(o) = self.scene.doc.objects.iter().find(|o| o.id == id.0) else {
+                continue;
+            };
+            match &o.geometry {
+                Geometry::Solid(crate::exact::Source::Recipe(j)) => {
+                    let n = self.scene.exact.get(&o.id).map_or(0, |d| d.faces.len());
+                    if n < 2 {
+                        refused += 1;
+                        continue;
+                    }
+                    let a: serde_json::Value =
+                        serde_json::from_str(j).map_err(|e| e.to_string())?;
+                    for k in 1..=n {
+                        let f = serde_json::json!({"kind": "face", "a": a, "index": k});
+                        made.push(Geometry::Solid(crate::exact::Source::Recipe(f.to_string())));
+                    }
+                    remove.push(o.id_string());
+                }
+                Geometry::Curve(c) if c.order == 2 && c.cvs.len() / 4 > 2 => {
+                    let p: Vec<P3> = c
+                        .cvs
+                        .chunks_exact(4)
+                        .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+                        .collect();
+                    for w in p.windows(2) {
+                        made.push(Geometry::Curve(line_curve(w[0], w[1])));
+                    }
+                    remove.push(o.id_string());
+                }
+                Geometry::Instance(_) => rest.push(*id),
+                _ => refused += 1,
+            }
+        }
+        let mut done = Vec::new();
+        if !remove.is_empty() {
+            let n = made.len();
+            self.history.replace(
+                &mut self.scene.doc,
+                &remove,
+                made,
+                crate::edit::DEFAULT_COLOR,
+            )?;
+            done.push(format!(
+                "Exploded {} object(s) into {n} pieces",
+                remove.len()
+            ));
+        }
+        if !rest.is_empty() {
+            let a = self.history.authority.as_mut().ok_or("no document")?;
+            let (n, m) = a.explode(&rest)?;
+            done.push(format!("Exploded {n} block instance(s) into {m} objects"));
+        }
+        if refused > 0 {
+            done.push(format!(
+                "Explode: {refused} object(s) not exploded (single curves and surfaces, \
+                 meshes and openNURBS polysurfaces are not implemented in the native host yet)"
+            ));
+        }
+        Ok(done.join("; "))
+    }
+
+    /// FilletEdge / ChamferEdge waiting for edges.
+    fn picking_edges(&self) -> bool {
+        matches!(
+            self.runner.active_name(),
+            Some("FilletEdge" | "ChamferEdge")
+        ) && self
+            .runner
+            .prompt()
+            .is_some_and(|p| p.starts_with("Select edges to"))
+    }
+
+    /// The exact solid edge under the cursor (within the 10 px sub-object aperture):
+    /// the solid's name and the edge's 1-based id. MEASURED (geometry_core
+    /// display_edge_ids_v1): the display edge order is the topology index, id = index + 1.
+    fn edge_at(&self, x: f64, y: f64) -> Option<(String, usize)> {
+        let cam = self.view_camera(x, y)?;
+        let mut best: Option<(f64, String, usize)> = None;
+        for o in &self.scene.doc.objects {
+            if !matches!(o.geometry, Geometry::Solid(_)) {
+                continue;
+            }
+            let Some(d) = self.scene.exact.get(&o.id) else {
+                continue;
+            };
+            for (k, line) in d.edges.iter().enumerate() {
+                for w in line.windows(2) {
+                    let (Some(a), Some(b)) = (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                    else {
+                        continue;
+                    };
+                    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                    let l2 = dx * dx + dy * dy;
+                    let t = if l2 > 0.0 {
+                        (((x - a.0) * dx + (y - a.1) * dy) / l2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let d = (a.0 + t * dx - x).hypot(a.1 + t * dy - y);
+                    if d <= narwhal_host_select::SUBOBJECT_PICK_PX
+                        && best.as_ref().is_none_or(|b| d < b.0)
+                    {
+                        best = Some((d, o.id_string(), k + 1));
+                    }
+                }
+            }
+        }
+        best.map(|(_, n, e)| (n, e))
+    }
+
+    /// Status toggles (DisableOsnap, Ortho, Snap, Gumball), visibility swaps
+    /// (HideSwap, LockSwap, Isolate, Unisolate; each ONE Undo step) and Flip (selected
+    /// curves reversed exactly, one Undo step).
+    fn mode_command(&mut self, word: &str) -> Option<Changed> {
+        let name = [
+            "DisableOsnap",
+            "Ortho",
+            "Snap",
+            "Gumball",
+            "HideSwap",
+            "LockSwap",
+            "Isolate",
+            "Unisolate",
+            "Flip",
+        ]
+        .into_iter()
+        .find(|w| w.eq_ignore_ascii_case(word))?;
+        let toggle = |a: &mut App, key: &str, label: &str| {
+            a.hud.toggle(key);
+            let on = a.hud.flag(key);
+            a.hud
+                .cmd
+                .message(format!("{label} {}", if on { "on" } else { "off" }));
+        };
+        let done: Result<String, String> = match name {
+            "DisableOsnap" => {
+                self.osnap.disabled = !self.osnap.disabled;
+                Ok(format!(
+                    "Object snaps {}",
+                    if self.osnap.disabled {
+                        "disabled"
+                    } else {
+                        "enabled"
+                    }
+                ))
+            }
+            "Ortho" => {
+                toggle(self, "ortho", "Ortho");
+                Ok(String::new())
+            }
+            "Snap" => {
+                toggle(self, "grid_snap", "Grid snap");
+                Ok(String::new())
+            }
+            "Gumball" => {
+                toggle(self, "gumball", "Gumball");
+                Ok(String::new())
+            }
+            "Flip" => {
+                let names: Vec<String> = self
+                    .scene
+                    .selected
+                    .iter()
+                    .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+                    .filter(|o| matches!(o.geometry, Geometry::Curve(_)))
+                    .map(|o| o.id_string())
+                    .collect();
+                if names.is_empty() {
+                    Err(
+                        "Flip: select curves first (flipping surface normals is not \
+                         supported by the native host yet)"
+                            .into(),
+                    )
+                } else {
+                    let keep = self.scene.selected.clone();
+                    let r = self.history.modify(&mut self.scene.doc, &names, |g| {
+                        if let Geometry::Curve(c) = g {
+                            *c = crate::authority::reversed(c);
+                        }
+                        Ok(())
+                    });
+                    self.scene.rebuild();
+                    self.scene.selected = keep;
+                    r.map(|n| format!("Flipped {n} curve(s)"))
+                }
+            }
+            _ => self.swap_modes(name),
+        };
+        match done {
+            Ok(m) if !m.is_empty() => self.hud.cmd.message(m),
+            Ok(_) => {}
+            Err(e) => self.hud.cmd.message(e),
+        }
+        self.sync();
+        Some(Changed {
+            redraw: true,
+            upload: true,
+            geometry: true,
+        })
+    }
+
+    /// HideSwap / LockSwap / Isolate / Unisolate as one object-mode transaction.
+    fn swap_modes(&mut self, name: &str) -> Result<String, String> {
+        let selected: Vec<[u8; 16]> = self
+            .scene
+            .selected
+            .iter()
+            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+            .map(|o| o.id)
+            .collect();
+        let a = self.history.authority.as_mut().ok_or("no document")?;
+        let ids = a.doc.object_ids().to_vec();
+        let mode =
+            |id: &narwhal_host_document::Id| a.doc.object(*id).map_or(0, |o| o.attributes.mode);
+        let mut isolated = Vec::new();
+        let map: Vec<(narwhal_host_document::Id, u8)> = ids
+            .iter()
+            .filter_map(|id| {
+                let m = mode(id);
+                match name {
+                    "HideSwap" if m == 0 => Some((*id, 1)),
+                    "HideSwap" if m == 1 => Some((*id, 0)),
+                    "LockSwap" if m == 0 => Some((*id, 2)),
+                    "LockSwap" if m == 2 => Some((*id, 0)),
+                    "Isolate" if m == 0 && !selected.contains(&id.0) => {
+                        isolated.push(id.0);
+                        Some((*id, 1))
+                    }
+                    "Unisolate" if m == 1 && self.isolated.contains(&id.0) => Some((*id, 0)),
+                    _ => None,
+                }
+            })
+            .collect();
+        if name == "Isolate" && selected.is_empty() {
+            return Err("Isolate: select objects to keep shown".into());
+        }
+        let n = a.set_mode_map(&map, name)?;
+        match name {
+            "Isolate" => self.isolated = isolated,
+            "Unisolate" => self.isolated.clear(),
+            _ => {}
+        }
+        self.history.refresh_all(&mut self.scene.doc)?;
+        self.scene.rebuild();
+        Ok(format!("{name}: {n} object(s) changed"))
+    }
+
+    /// SelWindow / SelCrossing (typed or clicked corners), SelLast and SelPrev.
+    fn sel_more_command(&mut self, word: &str) -> Option<Changed> {
+        use narwhal_command_core::selection as sel;
+        let is = |w: &str| w.eq_ignore_ascii_case(word);
+        let redraw = Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        };
+        if is("SelWindow") || is("SelCrossing") {
+            self.hud
+                .cmd
+                .message("First corner of the selection rectangle:".to_string());
+            self.sel_rect_cmd = Some((is("SelCrossing"), None));
+            return Some(redraw);
+        }
+        let command = if is("SelLast") {
+            sel::SELECT_LAST
+        } else if is("SelPrev") {
+            sel::SELECT_PREVIOUS
+        } else {
+            return None;
+        };
+        let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
+        let facts = crate::select::facts(&self.scene.doc, &locked);
+        let before = self.selection_names();
+        let history = if command == sel::SELECT_LAST {
+            self.last_created.clone()
+        } else {
+            self.prev_selection.clone()
+        };
+        // OURS: DeselectOthersBeforeSelect = No (the selection is added to).
+        let mut args: Vec<&str> = vec!["0"];
+        args.extend(history.iter().map(String::as_str));
+        let before_ref: Vec<&str> = before.iter().map(String::as_str).collect();
+        let Some((rows, _, line)) = sel::select_more(command, &facts, &before_ref, &[], &args)
+        else {
+            return Some(redraw);
+        };
+        let (n, b) = (facts.len(), before.len());
+        let names: Vec<String> = rows
+            .iter()
+            .filter_map(|&r| {
+                if r < n {
+                    Some(facts[r].name.clone())
+                } else if r < n + b {
+                    Some(before[r - n].clone())
+                } else {
+                    args.get(r - n - b).map(|s| s.to_string())
+                }
+            })
+            .collect();
+        if !rows.is_empty() {
+            self.select_names(&names);
+        }
+        if let Some(l) = line {
+            self.hud.cmd.message(l);
+        }
+        self.sync();
+        Some(redraw)
+    }
+
+    /// Selects exactly the objects named (those still shown).
+    fn select_names(&mut self, names: &[String]) {
+        let mut v: Vec<u32> = (0..self.scene.doc.objects.len() as u32)
+            .filter(|&k| names.contains(&self.scene.doc.objects[k as usize].id_string()))
+            .collect();
+        v.sort_unstable();
+        self.scene.selected = v;
+    }
+
+    /// A SelWindow / SelCrossing corner. The second corner adds what the rectangle
+    /// catches (Window: wholly inside; Crossing: touching) in the active view; a
+    /// rectangle that catches nothing keeps the existing selection.
+    fn sel_rect_point(&mut self, p: P3) -> Changed {
+        let Some((crossing, first)) = self.sel_rect_cmd else {
+            return Changed::default();
+        };
+        let Some(a) = first else {
+            self.sel_rect_cmd = Some((crossing, Some(p)));
+            self.hud.cmd.message("Opposite corner:".to_string());
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        };
+        self.sel_rect_cmd = None;
+        let cam = self.scene.views[self.scene.active].camera;
+        let (Some(sa), Some(sb)) = (snap::project(&cam, a), snap::project(&cam, p)) else {
+            return Changed::default();
+        };
+        let mode = if crossing {
+            narwhal_host_select::DragMode::Crossing
+        } else {
+            narwhal_host_select::DragMode::Window
+        };
+        let hits = self.select_scene().rectangle(
+            &crate::mouse::view(&cam),
+            [sa.0, sa.1],
+            [sb.0, sb.1],
+            mode,
+        );
+        let before = self.scene.selected.len();
+        for h in hits {
+            let k = h as u32;
+            if !self.scene.selected.contains(&k) {
+                self.scene.selected.push(k);
+            }
+        }
+        self.scene.selected.sort_unstable();
+        let added = self.scene.selected.len() - before;
+        self.hud.cmd.message(format!(
+            "{added} object{} added to selection.",
+            if added == 1 { "" } else { "s" }
+        ));
+        self.sync();
+        Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        }
+    }
+
+    fn select_command(&mut self, line: &str) -> Option<Changed> {
+        use narwhal_command_core::selection as sel;
+        let word = line.split_whitespace().next()?;
+        let name = self.runner.resolve(word)?;
+        let command = crate::select::command(&name)?;
+        let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
+        let facts = crate::select::facts(&self.scene.doc, &locked);
+        let before = self.selection_names();
+        let before_ref: Vec<&str> = before.iter().map(String::as_str).collect();
+        let (rows, _) = sel::select(command, &facts, &before_ref)?;
+        let shown = self.scene.doc.objects.len();
+        self.scene.selected = rows
+            .iter()
+            .filter(|&&r| r < shown)
+            .map(|&r| r as _)
+            .collect();
+        self.scene.selected.sort_unstable();
+        let found: Vec<String> = self.selection_names();
+        let found_ref: Vec<&str> = found.iter().map(String::as_str).collect();
+        if let Some(m) = sel::report(command, &facts, &before_ref, &rows, &found_ref) {
+            self.hud.cmd.message(m);
+        }
+        self.hud.cmd.set_last(&name);
+        self.sync();
+        Some(Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        })
+    }
+
+    fn undo(&mut self, redo: bool) -> Changed {
+        if let Some(name) = self.runner.active_name() {
+            // MEASURED (ui.py UNDO/REDO): no document Undo from inside a running command.
+            let msg = format!("{name} is running -- press Esc first");
+            self.hud.cmd.message(msg);
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
+        let done = if redo {
+            self.history.redo(&mut self.scene.doc)
+        } else {
+            self.history.undo(&mut self.scene.doc)
+        };
+        // OURS: transcript wording.
+        let msg = match (redo, done) {
+            (false, true) => "Undo",
+            (false, false) => "Nothing to undo",
+            (true, true) => "Redo",
+            (true, false) => "Nothing to redo",
+        };
+        self.hud.cmd.message(msg);
+        self.scene.selected.clear();
+        Changed {
+            redraw: true,
+            geometry: done,
+            upload: true,
+        }
+    }
+
+    /// A key press. `mods` are ui_core routing modifier bits.
+    /// MEASURED (MaxViewport help): Ctrl+M toggles maximizing the active viewport. The
+    /// window routes it here (ui_core's key table has no M).
+    pub fn toggle_maximize(&mut self) -> Changed {
+        let _ = self.view_command("MaxViewport");
+        self.sync();
+        Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        }
+    }
+
+    pub fn key(&mut self, key: Key, mods: u32, text: &str) -> Changed {
+        // Escape closes an open menu first (its submenus one at a time).
+        if key == Key::Esc {
+            if let Some(c) = self.chrome_input(ChromeInput::Escape) {
+                return c;
+            }
+        }
+        let action = self.hud.key(key, mods, text);
+        let mut changed = match action {
+            Action::None => return Changed::default(),
+            Action::Redraw => Changed {
+                redraw: true,
+                ..Default::default()
+            },
+            Action::Run(line) if self.sel_rect_cmd.is_some() => {
+                self.hud.cmd.clear();
+                let v: Vec<f64> = line
+                    .split(',')
+                    .filter_map(|t| t.trim().parse::<f64>().ok())
+                    .collect();
+                match v.as_slice() {
+                    [x, y] => self.sel_rect_point([*x, *y, 0.0]),
+                    [x, y, z] => self.sel_rect_point([*x, *y, *z]),
+                    _ => {
+                        self.sel_rect_cmd = None;
+                        self.hud.cmd.message("Selection cancelled".to_string());
+                        Changed {
+                            redraw: true,
+                            ..Default::default()
+                        }
+                    }
+                }
+            }
+            Action::Run(line) if self.gum_typed.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.gumball_typed(&line);
+                self.sync();
+                c
+            }
+            Action::Run(line) if self.renaming.is_some() => {
+                let id = self.renaming.take().expect("checked");
+                let done = match self.history.authority.as_mut() {
+                    Some(_) if line.trim().is_empty() => Ok(String::new()),
+                    Some(a) => a
+                        .rename_layer(id, &line)
+                        .map(|_| format!("Renamed layer to {:?}", line.trim())),
+                    None => Err("no document".into()),
+                };
+                self.hud.cmd.clear();
+                self.after_layer_edit(done)
+            }
+            Action::Run(line) => {
+                if self.runner.active_name().is_some() {
+                    let default = line.is_empty().then(|| self.enter_default()).flatten();
+                    let input = match default {
+                        Some(p) => Input::Point(p),
+                        None if line.is_empty() => Input::Enter,
+                        None => Input::Text(&line),
+                    };
+                    let step = self.runner.feed(input);
+                    self.log(step)
+                } else if let Some(name) = self
+                    .hud
+                    .selected_completion()
+                    .map(str::to_string)
+                    .filter(|n| {
+                        // Enter accepts the highlighted completion (ui.py SUBMIT) unless the
+                        // line is already an exact name or carries arguments.
+                        !line.contains(' ')
+                            && self.runner.catalog().get(&line.to_lowercase()).is_none()
+                            && !n.is_empty()
+                    })
+                {
+                    self.run_name(&name)
+                } else if line.is_empty() {
+                    Changed::default()
+                } else {
+                    self.run_name(&line)
+                }
+            }
+            Action::Cancel => {
+                if self.runner.active_name().is_some() {
+                    let step = self.runner.feed(Input::Cancel);
+                    self.log(step)
+                } else {
+                    self.scene.selected.clear();
+                    Changed {
+                        redraw: true,
+                        upload: true,
+                        ..Default::default()
+                    }
+                }
+            }
+            Action::Tab => self.tab(),
+            Action::Clipboard(t) => {
+                self.clipboard.set(t);
+                Changed {
+                    redraw: true,
+                    ..Default::default()
+                }
+            }
+            Action::Paste => {
+                if let Some(t) = self.clipboard.get() {
+                    self.hud.cmd.paste(&t);
+                }
+                Changed {
+                    redraw: true,
+                    ..Default::default()
+                }
+            }
+            Action::Undo => self.undo(false),
+            Action::Redo => self.undo(true),
+        };
+        if changed.geometry {
+            self.scene.rebuild();
+            changed.upload = true;
+        }
+        self.sync();
+        changed.redraw = true;
+        changed
+    }
+
+    /// Tab (MEASURED ui.py TAB): idle with text -> run the completion; during a point
+    /// pick with nothing typed -> lock the direction from the previous point.
+    fn tab(&mut self) -> Changed {
+        let text = self.hud.cmd.text();
+        if self.runner.active_name().is_none() {
+            if text.trim().is_empty() {
+                return Changed::default();
+            }
+            let name = self
+                .hud
+                .selected_completion()
+                .map(str::to_string)
+                .or_else(|| self.runner.resolve(&text));
+            let Some(name) = name else {
+                return Changed::default();
+            };
+            self.hud.cmd.clear();
+            self.hud.cmd.message(format!("> {name}"));
+            return self.run_name(&name);
+        }
+        if !text.trim().is_empty() {
+            return Changed::default();
+        }
+        if self.lock.take().is_some() {
+            self.hud.cmd.message("Direction lock off");
+        } else if let (Some(from), Some(s)) = (
+            self.from(),
+            self.cursor.and_then(|(x, y)| self.snapped(x, y)),
+        ) {
+            self.lock = unit([0, 1, 2].map(|i| s.point[i] - from[i]));
+            if self.lock.is_some() {
+                self.hud.cmd.message("Direction locked");
+            }
+        }
+        Changed {
+            redraw: true,
+            ..Default::default()
+        }
+    }
+
+    pub fn cursor(&mut self, x: f64, y: f64) -> Changed {
+        let _ = self.chrome_input(ChromeInput::PointerMove { x, y });
+        self.cursor = Some((x, y));
+        if self.gum.is_some() {
+            self.gumball_drag(x, y);
+        }
+        // A drag from an empty spot (or with Alt) shows the selection rectangle.
+        self.hud.sel_rect = self.press.and_then(|(at, m)| {
+            let on = !m.alt && self.press_on_object(at);
+            (!narwhal_host_select::press_is_pick(at, [x, y], on, m.alt))
+                .then_some([at[0], at[1], x, y])
+        });
+        self.sync();
+        Changed {
+            redraw: true,
+            ..Default::default()
+        }
+    }
+
+    /// Left click at frame pixel (x, y).
+    pub fn click(&mut self, x: f64, y: f64) -> Changed {
+        self.click_with(x, y, false, false)
+    }
+
+    /// The object under viewport pixel (x, y): a visible point object within the
+    /// curve pick radius first (OURS: points as curves), then wires and faces.
+    pub fn pick_object(&self, x: f64, y: f64) -> Option<u32> {
+        let cam = self.view_camera(x, y)?;
+        let occluder = (self.mode == Mode::Shaded).then_some(&self.scene.shaded);
+        let point = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| !self.scene.doc.locked.contains(&o.id))
+            .filter_map(|(k, o)| match o.geometry {
+                Geometry::Point(p) if snap::visible(cam, occluder, p) => {
+                    let (sx, sy) = snap::project(cam, p)?;
+                    let d = (sx - x).hypot(sy - y);
+                    (d <= crate::pick::CURVE_PICK_PX).then_some((d, k as u32))
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, k)) = point {
+            return Some(k);
+        }
+        let hit = if self.mode == Mode::Wireframe {
+            crate::pick::pick(cam, &Default::default(), &self.scene.wires, x, y)
+        } else {
+            self.scene.pick(x, y)
+        };
+        hit.map(|p| p.object).filter(|&k| {
+            !self
+                .scene
+                .doc
+                .locked
+                .contains(&self.scene.doc.objects[k as usize].id)
+        })
+    }
+
+    /// Names of the selected objects.
+    pub fn selection_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .scene
+            .selected
+            .iter()
+            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+            .map(|o| o.id_string())
+            .collect();
+        // Selected control points: their objects (commands then move the points).
+        for (id, _) in &self.sel_points {
+            if let Some(o) = self.scene.doc.objects.iter().find(|o| &o.id == id) {
+                if !names.contains(&o.id_string()) {
+                    names.push(o.id_string());
+                }
+            }
+        }
+        names
+    }
+
+    /// MEASURED (command_core README, Move/Copy): Enter at the FROM step means the
+    /// selection's bounding-box centre, supplied by the host as a picked point.
+    fn enter_default(&self) -> Option<P3> {
+        let prompt = self.runner.prompt()?;
+        if !(prompt.starts_with("Point to move from") || prompt.starts_with("Point to copy from")) {
+            return None;
+        }
+        self.selection_centre()
+    }
+
+    /// The selection's bounding-box centre.
+    fn selection_centre(&self) -> Option<P3> {
+        if !self.sel_points.is_empty() {
+            let p = self.selected_point_positions();
+            let n = p.len() as f64;
+            return (n > 0.0).then(|| [0, 1, 2].map(|i| p.iter().map(|q| q[i]).sum::<f64>() / n));
+        }
+        let boxes: Vec<(P3, P3)> = self
+            .scene
+            .selected
+            .iter()
+            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+            .filter_map(|o| {
+                geom::bounds(&o.geometry).or_else(|| {
+                    // An exact solid: the box of its OCCT display (no control net here).
+                    let d = self.scene.exact.get(&o.id)?;
+                    let mut pts = d.faces.iter().flat_map(|f| f.vertices.iter());
+                    let first = *pts.next()?;
+                    Some(pts.fold((first, first), |(lo, hi), p| {
+                        (
+                            [0, 1, 2].map(|i| lo[i].min(p[i])),
+                            [0, 1, 2].map(|i| hi[i].max(p[i])),
+                        )
+                    }))
+                })
+            })
+            .collect();
+        let (lo, hi) = boxes.into_iter().reduce(|(a, b), (c, d)| {
+            (
+                [0, 1, 2].map(|i| a[i].min(c[i])),
+                [0, 1, 2].map(|i| b[i].max(d[i])),
+            )
+        })?;
+        Some([0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0))
+    }
+
+    /// Left click (press and release in place) with Shift (add to selection) / Ctrl
+    /// (remove from selection).
+    pub fn click_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
+        let mut c = self.press_with(x, y, shift, ctrl);
+        let r = self.release(x, y);
+        c.redraw |= r.redraw;
+        c.upload |= r.upload;
+        c
+    }
+
+    /// The idle-viewport release: a pick (#1031: a press on an object is a pick
+    /// however the hand moved; Alt forces the rectangle; within 3 px is a click) or a
+    /// window (left to right) / crossing (right to left) rectangle.
+    pub fn release(&mut self, x: f64, y: f64) -> Changed {
+        self.hud.sel_rect = None;
+        if self.gum.is_some() {
+            return self.gumball_release(x, y);
+        }
+        let Some((at, mods)) = self.press.take() else {
+            return Changed::default();
+        };
+        if !self.points_on.is_empty() {
+            if let Some(c) = self.release_on_points(at, [x, y], mods) {
+                return c;
+            }
+        }
+        let Some(k) = self.scene.view_at(at[0], at[1]) else {
+            return Changed::default();
+        };
+        let view = crate::mouse::view(&self.scene.views[k].camera);
+        let scene = self.select_scene();
+        let mut sel = narwhal_host_select::Selector::default();
+        sel.selection.objects = self.scene.selected.iter().map(|&k| k as u128).collect();
+        match sel.release(&scene, &view, at, [x, y], mods) {
+            narwhal_host_select::ClickResult::Selected(s) => self.set_selected(&s.objects),
+            narwhal_host_select::ClickResult::Menu { candidates, anchor } => {
+                let rows = candidates.iter().map(|c| c.label.clone()).collect();
+                self.hud.choose_popup = Some((anchor, rows));
+                self.choosing = Some((candidates, mods));
+            }
+            narwhal_host_select::ClickResult::Unchanged => {}
+        }
+        self.sync();
+        Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        }
+    }
+
+    /// Whether a press lands on a pickable object (host_select's click candidates).
+    fn press_on_object(&self, at: [f64; 2]) -> bool {
+        self.scene.view_at(at[0], at[1]).is_some_and(|k| {
+            let view = crate::mouse::view(&self.scene.views[k].camera);
+            !self.select_scene().candidates(&view, at, false).is_empty()
+        })
+    }
+
+    fn select_scene(&self) -> narwhal_host_select::Scene {
+        let groups: Vec<Option<u64>> = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .map(|o| {
+                let a = self.history.authority.as_ref()?;
+                let g = a.last_group(narwhal_host_document::Id(o.id))?;
+                let half = |r: std::ops::Range<usize>| {
+                    u64::from_le_bytes(g.0[r].try_into().expect("8 bytes"))
+                };
+                Some(half(0..8) ^ half(8..16).rotate_left(1))
+            })
+            .collect();
+        crate::mouse::scene(&self.scene, self.mode == Mode::Wireframe, &groups)
+    }
+
+    fn set_selected(&mut self, objects: &[u128]) {
+        let mut v: Vec<u32> = objects.iter().map(|&k| k as u32).collect();
+        v.sort_unstable();
+        v.dedup();
+        self.scene.selected = v;
+    }
+
+    /// Left press with Shift / Ctrl (Alt comes from [`App::alt`]).
+    pub fn press_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
+        self.cursor = Some((x, y));
+        self.press = None;
+        self.activate_at(x, y);
+        // An open popup is on top of everything, the chrome included.
+        if self.hud.choose_popup.is_some() {
+            let hit = self.hud.click(x, y, self.width, self.height);
+            if let (Click::Choose(k), Some((cands, mods))) = (hit, self.choosing.take()) {
+                let scene = self.select_scene();
+                let mut sel = narwhal_host_select::Selector::default();
+                sel.selection.objects = self.scene.selected.iter().map(|&k| k as u128).collect();
+                if let narwhal_host_select::ClickResult::Selected(s) =
+                    sel.choose(&scene, &cands[k], mods)
+                {
+                    self.set_selected(&s.objects);
+                }
+            }
+            self.choosing = None;
+            return Changed {
+                redraw: true,
+                upload: true,
+                ..Default::default()
+            };
+        }
+        if self.hud.osnap_popup.is_some() {
+            if let Click::Osnap(k) = self.hud.click(x, y, self.width, self.height) {
+                self.toggle_osnap_row(k);
+            }
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
+        if self.hud.layer_popup.is_some() {
+            return match self.hud.click(x, y, self.width, self.height) {
+                Click::LayerColor(row, rgb) => self.set_layer_color(row, rgb),
+                Click::LayerMenu(row, item) => self.layer_menu(row, item),
+                _ => Changed {
+                    redraw: true,
+                    ..Default::default()
+                },
+            };
+        }
+        let input = ChromeInput::PointerDown {
+            x,
+            y,
+            button: PointerButton::Left,
+        };
+        if let Some(c) = self.chrome_input(input) {
+            return c;
+        }
+        let mut changed = match self.hud.click(x, y, self.width, self.height) {
+            Click::Band => Changed {
+                redraw: true,
+                ..Default::default()
+            },
+            Click::Option(tok) => {
+                let step = self.runner.feed(Input::Text(&tok));
+                self.log(step)
+            }
+            Click::Review(allow) => return self.decide_review(allow),
+            Click::Choose(_) => Changed::default(),
+            Click::Osnap(k) => {
+                self.toggle_osnap_row(k);
+                return Changed {
+                    redraw: true,
+                    ..Default::default()
+                };
+            }
+            Click::LayerColor(row, rgb) => return self.set_layer_color(row, rgb),
+            Click::LayerMenu(row, item) => return self.layer_menu(row, item),
+            Click::Completion(name) => {
+                self.hud.cmd.clear();
+                self.hud.cmd.message(format!("> {name}"));
+                self.run_name(&name)
+            }
+            Click::Viewport
+                if matches!(
+                    self.runner.step_kind(),
+                    Some(StepKind::Objects | StepKind::ObjectsMulti)
+                ) =>
+            {
+                match self.pick_object(x, y) {
+                    Some(k) => {
+                        if !self.scene.selected.contains(&k) {
+                            self.scene.selected.push(k);
+                            self.scene.selected.sort_unstable();
+                        }
+                        let name = self.scene.doc.objects[k as usize].id_string();
+                        let step = self.runner.feed(Input::Text(&name));
+                        let mut c = self.log(step);
+                        c.upload = true;
+                        c
+                    }
+                    None => Changed::default(),
+                }
+            }
+            Click::Viewport if self.picking_edges() => match self.edge_at(x, y) {
+                Some((name, edge)) => {
+                    // command_core's bevel edge pick: [edge id, BEVEL_OP_ADD, 0] with the
+                    // owner as the selection.
+                    self.runner.selection = vec![name];
+                    let op = narwhal_command_core::engine::BEVEL_OP_ADD as f64;
+                    let step = self.runner.feed(Input::Point([edge as f64, op, 0.0]));
+                    self.log(step)
+                }
+                None => Changed::default(),
+            },
+            Click::Viewport if self.runner.active_name().is_some() => match self.snapped(x, y) {
+                Some(s) => {
+                    let step = self.runner.feed(Input::Point(s.point));
+                    self.log(step)
+                }
+                None => Changed::default(),
+            },
+            Click::Viewport if self.sel_rect_cmd.is_some() => {
+                let cam = self.scene.views[self.scene.active].camera;
+                match snap::plane_point(&cam, x, y) {
+                    Some(p) => self.sel_rect_point(p),
+                    None => Changed::default(),
+                }
+            }
+            Click::Viewport if self.gumball_press(x, y, shift, ctrl) => Changed {
+                redraw: true,
+                ..Default::default()
+            },
+            Click::Viewport => {
+                self.press = Some((
+                    [x, y],
+                    narwhal_host_select::Mods {
+                        shift,
+                        ctrl,
+                        alt: self.alt,
+                    },
+                ));
+                Changed::default()
+            }
+        };
+        if changed.geometry {
+            self.scene.rebuild();
+            changed.upload = true;
+        }
+        self.sync();
+        changed.redraw = true;
+        changed
+    }
+
+    /// Scripted input: `text` typed (`\n` is Enter, `\t` Tab, `\x1b` Esc).
+    pub fn type_text(&mut self, text: &str) -> Changed {
+        let mut all = Changed::default();
+        for ch in text.chars() {
+            let (key, t) = match ch {
+                '\n' => (Key::Ret, String::new()),
+                '\t' => (Key::Tab, String::new()),
+                '\u{1b}' => (Key::Esc, String::new()),
+                ' ' => (Key::Space, " ".into()),
+                c => (Key::Other, c.to_string()),
+            };
+            let c = self.key(key, 0, &t);
+            all.redraw |= c.redraw;
+            all.geometry |= c.geometry;
+            all.upload |= c.upload;
+        }
+        all
+    }
+
+    /// Idle prompt text, for tests.
+    pub fn prompt(&self) -> String {
+        self.runner.prompt().unwrap_or(PROMPT).to_string()
+    }
+}
+
+/// Control points (PointsOn / PointsOff) of curves: drawn, picked (click, window),
+/// and moved EXACTLY (each control point's Euclidean position under the matrix, its
+/// weight kept) by the Gumball, Move, Rotate and Scale, as one Undo record.
+/// Surface and polysurface control points are not implemented in the native host yet.
+impl App {
+    /// The Euclidean control points of the object `id` (curves only).
+    fn control_points(&self, id: &[u8; 16]) -> Vec<P3> {
+        match self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| &o.id == id)
+            .map(|o| &o.geometry)
+        {
+            Some(Geometry::Curve(c)) => c
+                .cvs
+                .chunks_exact(4)
+                .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn selected_point_positions(&self) -> Vec<P3> {
+        self.sel_points
+            .iter()
+            .filter_map(|(id, k)| self.control_points(id).get(*k).copied())
+            .collect()
+    }
+
+    /// PointsOn turns on the selected curves' control points (the objects are
+    /// deselected); PointsOff turns all of them off.
+    fn points_command(&mut self, word: &str) -> Option<Changed> {
+        let on = if word.eq_ignore_ascii_case("PointsOn") {
+            true
+        } else if word.eq_ignore_ascii_case("PointsOff") {
+            false
+        } else {
+            return None;
+        };
+        if on {
+            let mut ids = Vec::new();
+            let mut skipped = 0;
+            for &k in &self.scene.selected {
+                match self.scene.doc.objects.get(k as usize) {
+                    Some(o) if matches!(o.geometry, Geometry::Curve(_)) => ids.push(o.id),
+                    _ => skipped += 1,
+                }
+            }
+            if skipped > 0 {
+                self.hud.cmd.message(format!(
+                    "PointsOn: {skipped} object(s) skipped (surface and polysurface control \
+                     points are not implemented in the native host yet)"
+                ));
+            }
+            for id in ids {
+                if !self.points_on.contains(&id) {
+                    self.points_on.push(id);
+                }
+            }
+            self.scene.selected.clear();
+        } else {
+            self.points_on.clear();
+            self.sel_points.clear();
+        }
+        self.sync();
+        Some(Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        })
+    }
+
+    /// A release while points are on: a click within 6 px of a control point picks it,
+    /// a rectangle catching control points selects them (Shift adds, Ctrl removes). A
+    /// plain click elsewhere (measured rule (b)) drops the point selection and lets the
+    /// object pick run. None: the object rules take the gesture.
+    fn release_on_points(
+        &mut self,
+        at: [f64; 2],
+        end: [f64; 2],
+        mods: narwhal_host_select::Mods,
+    ) -> Option<Changed> {
+        use narwhal_ui_core::selection_gesture as g;
+        let cam = self.scene.views[self.scene.view_at(at[0], at[1])?].camera;
+        let click = g::is_click(at[0], at[1], end[0], end[1]);
+        let mut hits: Vec<([u8; 16], usize)> = Vec::new();
+        let mut best: Option<(f64, ([u8; 16], usize))> = None;
+        let (lo, hi) = (
+            [at[0].min(end[0]), at[1].min(end[1])],
+            [at[0].max(end[0]), at[1].max(end[1])],
+        );
+        for id in &self.points_on {
+            for (k, p) in self.control_points(id).iter().enumerate() {
+                let Some((sx, sy)) = snap::project(&cam, *p) else {
+                    continue;
+                };
+                if click {
+                    let d = (sx - at[0]).hypot(sy - at[1]);
+                    if d <= narwhal_host_select::OBJECT_PICK_PX && best.is_none_or(|b| d < b.0) {
+                        best = Some((d, (*id, k)));
+                    }
+                } else if sx >= lo[0] && sx <= hi[0] && sy >= lo[1] && sy <= hi[1] {
+                    hits.push((*id, k));
+                }
+            }
+        }
+        if let Some((_, p)) = best {
+            hits.push(p);
+        }
+        if hits.is_empty() {
+            if !(mods.shift || mods.ctrl) {
+                self.sel_points.clear();
+            }
+            return None;
+        }
+        let action = g::modifier_action(mods.shift, mods.ctrl);
+        self.sel_points = narwhal_host_select::apply(&self.sel_points, &hits, action);
+        self.scene.selected.clear();
+        self.sync();
+        Some(Changed {
+            redraw: true,
+            ..Default::default()
+        })
+    }
+
+    /// Moves the selected control points by `m` exactly, as one Undo record.
+    fn move_points(&mut self, m: &[f64; 16]) -> Result<usize, String> {
+        if !geom::is_affine(m) {
+            return Err("only affine transforms are supported".into());
+        }
+        let picked = self.sel_points.clone();
+        let names: Vec<String> = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .filter(|o| picked.iter().any(|(id, _)| id == &o.id))
+            .map(|o| o.id_string())
+            .collect();
+        let n = self
+            .history
+            .modify_each(&mut self.scene.doc, &names, |id, g| {
+                let Geometry::Curve(c) = g else {
+                    return Err("control points of this object cannot be moved yet".into());
+                };
+                for (pid, k) in &picked {
+                    if pid != id {
+                        continue;
+                    }
+                    let h = c
+                        .cvs
+                        .get_mut(4 * k..4 * k + 4)
+                        .ok_or("no such control point")?;
+                    let w = h[3];
+                    let p = geom::apply(m, [h[0] / w, h[1] / w, h[2] / w]);
+                    h[0] = p[0] * w;
+                    h[1] = p[1] * w;
+                    h[2] = p[2] * w;
+                }
+                Ok(())
+            })?;
+        self.scene.rebuild();
+        Ok(n)
+    }
+}
+
+/// The Gumball (`host_gumball` + [`crate::gumball`]): shown on a selection when no
+/// command runs and the Gumball status pane is on; a drag previews and then applies
+/// its matrix EXACTLY to the selection as ONE Undo record; a click on an arrow, arc or
+/// scale handle asks for a typed distance / angle / factor; Alt during a move drag
+/// copies (a tap toggles, a hold of 250 ms or more is momentary).
+impl App {
+    fn gumball_widget(&self, view: usize) -> Option<crate::gumball::Widget> {
+        if !self.hud.flag("gumball")
+            || (self.scene.selected.is_empty() && self.sel_points.is_empty())
+            || self.runner.active_name().is_some()
+        {
+            return None;
+        }
+        crate::gumball::widget(&self.scene.views[view].camera, self.selection_centre()?)
+    }
+
+    /// A press on a Gumball handle begins its drag; true when the Gumball took it.
+    fn gumball_press(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> bool {
+        let Some(view) = self.scene.view_at(x, y) else {
+            return false;
+        };
+        let Some(widget) = self.gumball_widget(view) else {
+            return false;
+        };
+        let cam = self.scene.views[view].camera;
+        let Some(i) = crate::gumball::pick(&cam, &widget, [x, y]) else {
+            return false;
+        };
+        self.gum_typed = None;
+        match crate::gumball::begin(&cam, &widget, i, [x, y], shift, ctrl) {
+            Ok((drag, axis)) => {
+                self.gum = Some(GumDrag {
+                    drag,
+                    view,
+                    kind: widget.handles[i].kind,
+                    axis,
+                    widget,
+                    press: [x, y],
+                    moved: false,
+                    total: narwhal_host_gumball::IDENTITY,
+                    copy: false,
+                });
+            }
+            Err(m) => self.hud.cmd.message(m),
+        }
+        true
+    }
+
+    fn gumball_drag(&mut self, x: f64, y: f64) {
+        let shift = self.shift;
+        let grid = self
+            .hud
+            .flag("grid_snap")
+            .then_some(GridSettings::default().spacing);
+        let Some(g) = self.gum.as_mut() else {
+            return;
+        };
+        let cam = self.scene.views[g.view].camera;
+        let plane = crate::gumball::drag_plane(&g.widget, g.kind, g.axis, cam.cplane[3]);
+        let plane_point = crate::gumball::plane_hit(&cam, [x, y], g.widget.frame.origin, plane);
+        let [c, cx, cy, cn] = cam.cplane;
+        let settings = narwhal_host_gumball::DragSettings {
+            strength_percent: narwhal_host_gumball::DEFAULT_DRAG_STRENGTH,
+            grid,
+            cplane: narwhal_host_gumball::Frame {
+                origin: c,
+                axes: [cx, cy, cn],
+            },
+        };
+        let pointer = narwhal_host_gumball::Pointer {
+            mouse: [x, y],
+            plane_point,
+            shift,
+            snap: None,
+        };
+        if !narwhal_ui_core::selection_gesture::is_click(g.press[0], g.press[1], x, y) {
+            g.moved = true;
+        }
+        if let Some(u) = g.drag.update(&pointer, &settings) {
+            g.total = u.total;
+        }
+    }
+
+    fn gumball_release(&mut self, x: f64, y: f64) -> Changed {
+        self.gumball_drag(x, y);
+        let g = self.gum.take().expect("checked");
+        self.gum_alt = None;
+        let redraw = Changed {
+            redraw: true,
+            ..Default::default()
+        };
+        if !g.moved {
+            // A click on a handle: its typed value (gumball.numeric_kind).
+            use narwhal_host_gumball::Numeric;
+            match narwhal_host_gumball::numeric_kind(g.drag.mode) {
+                Some(n) => {
+                    let what = match n {
+                        Numeric::Distance => "Distance",
+                        Numeric::Angle => "Angle",
+                        Numeric::Factor => "Scale factor",
+                    };
+                    self.hud.cmd.message(format!("Gumball: type the {what}"));
+                    self.gum_typed = Some((g.drag.mode, g.axis, g.widget.frame));
+                }
+                None => self
+                    .hud
+                    .cmd
+                    .message("Gumball: this handle takes no typed value"),
+            }
+            self.sync();
+            return redraw;
+        }
+        let copy = g.copy && narwhal_host_gumball::copy_is_available(g.drag.mode);
+        let c = self.gumball_apply(g.total, copy);
+        self.sync();
+        c
+    }
+
+    /// Applies `m` to the selection exactly, as one Undo record (copies when `copy`).
+    fn gumball_apply(&mut self, m: [f64; 16], copy: bool) -> Changed {
+        if m == narwhal_host_gumball::IDENTITY {
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
+        let names: Vec<String> = self
+            .scene
+            .selected
+            .iter()
+            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+            .map(|o| o.id_string())
+            .collect();
+        let r = self.perform(Effect::Transform {
+            names: names.clone(),
+            m,
+            copy,
+        });
+        // The Gumball keeps the selection (the transformed objects, or the originals
+        // of copies), found again by id.
+        let keep: Vec<u32> = (0..self.scene.doc.objects.len() as u32)
+            .filter(|&k| names.contains(&self.scene.doc.objects[k as usize].id_string()))
+            .collect();
+        match r {
+            Ok((_, changed)) => {
+                if changed {
+                    self.scene.rebuild();
+                }
+                self.scene.selected = keep;
+                Changed {
+                    redraw: true,
+                    geometry: changed,
+                    upload: changed,
+                }
+            }
+            Err(e) => {
+                self.hud.cmd.message(format!("Gumball: {e}"));
+                Changed {
+                    redraw: true,
+                    ..Default::default()
+                }
+            }
+        }
+    }
+
+    /// The typed value for a clicked handle (empty: cancelled).
+    fn gumball_typed(&mut self, line: &str) -> Changed {
+        let (mode, axis, frame) = self.gum_typed.take().expect("checked");
+        if line.trim().is_empty() {
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
+        let Ok(v) = line.trim().parse::<f64>() else {
+            self.hud
+                .cmd
+                .message(format!("Gumball: {line:?} is not a number"));
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        };
+        match narwhal_host_gumball::typed(mode, axis, v, &frame) {
+            Ok(m) => self.gumball_apply(m, false),
+            Err(e) => {
+                self.hud.cmd.message(format!("Gumball: {e:?}"));
+                Changed {
+                    redraw: true,
+                    ..Default::default()
+                }
+            }
+        }
+    }
+
+    /// Alt went down (`true`) or up during a Gumball drag: a tap toggles copy, a hold
+    /// of `ALT_HOLD_MS` or more is momentary (released: copy ends).
+    pub fn gumball_alt(&mut self, down: bool, now: std::time::Instant) {
+        let Some(g) = self.gum.as_mut() else {
+            return;
+        };
+        if down {
+            g.copy = !g.copy;
+            self.gum_alt = Some(now);
+        } else if let Some(t) = self.gum_alt.take() {
+            let held = now.duration_since(t).as_secs_f64() * 1000.0;
+            if narwhal_host_gumball::alt_release_ends_copy(held) {
+                g.copy = !g.copy;
+            }
+        }
+    }
+
+    /// The Gumball's strokes in every visible view, and the dragged selection's preview.
+    fn gumball_marks(&self, marks: &mut Marks) {
+        for k in self.scene.visible_views() {
+            let cam = &self.scene.views[k].camera;
+            let widget = match &self.gum {
+                Some(g) => {
+                    let mut w = g.widget.clone();
+                    let o = narwhal_host_gumball::apply(&g.total, w.frame.origin);
+                    if let Some(n) = crate::gumball::widget(cam, o) {
+                        w = n;
+                    }
+                    Some(w)
+                }
+                None => self.gumball_widget(k),
+            };
+            let Some(w) = widget else { continue };
+            for (c, lines, solids) in crate::gumball::strokes(cam, &w) {
+                for l in lines {
+                    for s in l.windows(2) {
+                        if let Some(seg) = clip(cam, (s[0][0], s[0][1]), (s[1][0], s[1][1])) {
+                            marks.gumball.push((c, seg));
+                        }
+                    }
+                }
+                for q in solids {
+                    let t = |a: [f64; 2]| (a[0], a[1]);
+                    marks.gumball_tris.push((c, [t(q[0]), t(q[1]), t(q[2])]));
+                    marks.gumball_tris.push((c, [t(q[0]), t(q[2]), t(q[3])]));
+                }
+            }
+            // The preview: the selection's display wires under the running matrix.
+            if let Some(g) = self.gum.as_ref().filter(|g| g.moved) {
+                let w = &self.scene.wires;
+                for (i, owner) in w.owner.iter().enumerate() {
+                    if !self.scene.selected.contains(owner) {
+                        continue;
+                    }
+                    let pts = &w.points[w.offsets[i] as usize..w.offsets[i + 1] as usize];
+                    for s in pts.windows(2) {
+                        let a = narwhal_host_gumball::apply(&g.total, s[0]);
+                        let b = narwhal_host_gumball::apply(&g.total, s[1]);
+                        if let (Some(a), Some(b)) = (snap::project(cam, a), snap::project(cam, b)) {
+                            if let Some(seg) = clip(cam, a, b) {
+                                marks.preview.push(seg);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::{Document, NurbsCurve};
+    use narwhal_ui_core::routing::{CTRL, SHIFT};
+
+    const W: u32 = 640;
+    const H: u32 = 400;
+
+    fn mono(t: &str, _: f64) -> f64 {
+        t.chars().count() as f64 * 7.0
+    }
+
+    pub(super) fn app() -> App {
+        let mut scene = Scene::new(Document::default(), W as f64, ui::viewport_height(H) as f64);
+        // The single-view tests run in the maximized Perspective view.
+        scene.maximize(true);
+        scene
+            .camera_mut()
+            .zoom_extents([-10.0, -10.0, 0.0], [10.0, 10.0, 2.0]);
+        let mut a = App::new(scene, Mode::Shaded, H);
+        a.hud.encode(W, H, &mut mono).unwrap();
+        a
+    }
+
+    pub(super) fn typed(a: &mut App, s: &str) {
+        a.type_text(s);
+        a.hud.encode(W, H, &mut mono).unwrap();
+    }
+
+    fn click_at(a: &mut App, p: P3) {
+        let (x, y) = snap::project(a.scene.camera(), p).unwrap();
+        a.click(x, y);
+        a.hud.encode(W, H, &mut mono).unwrap();
+    }
+
+    fn line_of(a: &App, k: usize) -> (P3, P3) {
+        match &a.scene.doc.objects[k].geometry {
+            Geometry::Curve(NurbsCurve { order: 2, cvs, .. }) => {
+                ([cvs[0], cvs[1], cvs[2]], [cvs[4], cvs[5], cvs[6]])
+            }
+            g => panic!("not a line: {g:?}"),
+        }
+    }
+
+    pub(super) fn last(a: &App) -> String {
+        a.hud.cmd.transcript().last().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn line_from_two_snapped_clicks_with_one_undo_record() {
+        let mut a = app();
+        a.hud.toggle("grid_snap");
+        typed(&mut a, "Line\n");
+        assert!(a.prompt().starts_with("Start of line"));
+        click_at(&mut a, [1.1, 2.2, 0.0]);
+        assert!(a.prompt().starts_with("End of line"));
+        // The rubber band follows the cursor.
+        let (x, y) = snap::project(a.scene.camera(), [5.0, 2.0, 0.0]).unwrap();
+        a.cursor(x, y);
+        assert_eq!(a.hud.marks.preview.len(), 1);
+        click_at(&mut a, [4.9, -2.1, 0.0]);
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        assert_eq!(line_of(&a, 0), ([1.0, 2.0, 0.0], [5.0, -2.0, 0.0]));
+        assert_eq!(last(&a), "Created line");
+        assert_eq!(a.prompt(), "Command:");
+        assert!(a.hud.marks.preview.is_empty());
+        a.key(Key::Z, CTRL, "z");
+        assert!(a.scene.doc.objects.is_empty());
+        a.key(Key::Y, CTRL, "y");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        typed(&mut a, "Undo\n");
+        assert!(a.scene.doc.objects.is_empty());
+    }
+
+    #[test]
+    fn typed_coordinates_enter_repeat_and_escape() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n3,4,0\n");
+        assert_eq!(line_of(&a, 0), ([0.0; 3], [3.0, 4.0, 0.0]));
+        // Enter on the empty idle line repeats Line; Esc cancels it.
+        typed(&mut a, "\n");
+        assert!(a.prompt().starts_with("Start of line"));
+        typed(&mut a, "\u{1b}");
+        assert_eq!(
+            (a.prompt().as_str(), last(&a).as_str()),
+            ("Command:", "Line cancelled")
+        );
+        typed(&mut a, "Point\n");
+        click_at(&mut a, [-3.0, 1.0, 0.0]);
+        assert!(matches!(
+            a.scene.doc.objects[1].geometry,
+            Geometry::Point(_)
+        ));
+        assert_eq!(a.hud.marks.points.len(), 1, "point objects are drawn");
+        // Undo from inside a command is refused, as in the app.
+        typed(&mut a, "Line\n");
+        a.key(Key::Z, CTRL, "z");
+        assert_eq!(last(&a), "Line is running -- press Esc first");
+        assert_eq!(a.scene.doc.objects.len(), 2);
+    }
+
+    #[test]
+    fn clicking_an_option_segment_feeds_it() {
+        let mut a = app();
+        typed(&mut a, "Line\n");
+        // "Start of line ( " is 16 mono characters.
+        let x = ui::PAD_X + 16.0 * 7.0 + 20.0;
+        let y = (H - ui::STATUS_H) as f64 - ui::PAD_Y - 5.0;
+        a.click(x, y);
+        assert!(a.prompt().contains("BothSides=Yes"), "{}", a.prompt());
+        assert_eq!(a.scene.doc.objects.len(), 0);
+    }
+
+    #[test]
+    fn object_snap_end_wins_and_tab_locks_direction() {
+        let mut a = app();
+        typed(&mut a, "Line\n1,1,0\n4,1,0\n");
+        a.hud.toggle("osnap");
+        typed(&mut a, "Line\n");
+        let (x, y) = snap::project(a.scene.camera(), [4.0, 1.0, 0.0]).unwrap();
+        a.cursor(x + 5.0, y + 4.0);
+        assert_eq!(a.hud.marks.snap.map(|s| s.1), Some("End"));
+        a.click(x + 5.0, y + 4.0);
+        assert_eq!(a.runner.preview_points(), vec![[4.0, 1.0, 0.0]]);
+        // Tab with nothing typed locks the direction toward the cursor.
+        let (x, y) = snap::project(a.scene.camera(), [6.0, 3.0, 0.0]).unwrap();
+        a.cursor(x, y);
+        a.key(Key::Tab, 0, "");
+        assert_eq!(last(&a), "Direction locked");
+        click_at(&mut a, [8.0, 3.0, 0.0]);
+        let (s, e) = line_of(&a, 1);
+        assert_eq!(s, [4.0, 1.0, 0.0]);
+        assert!(
+            ((e[0] - 4.0) - (e[1] - 1.0)).abs() < 1e-9,
+            "on the 45 degree ray: {e:?}"
+        );
+    }
+
+    #[test]
+    fn autocomplete_tab_and_clipboard() {
+        let mut a = app();
+        typed(&mut a, "poi");
+        assert_eq!(a.hud.completions.first().map(String::as_str), Some("Point"));
+        a.key(Key::Tab, 0, "");
+        assert!(
+            a.prompt().starts_with("Location of point"),
+            "{}",
+            a.prompt()
+        );
+        typed(&mut a, "\u{1b}");
+        // Clipboard: copy the line, clear it, paste it back.
+        typed(&mut a, "Line");
+        a.key(Key::C, CTRL, "c");
+        a.key(Key::Home, SHIFT, "");
+        a.key(Key::BackSpace, 0, "");
+        assert_eq!(a.hud.cmd.text(), "");
+        a.key(Key::V, CTRL, "v");
+        assert_eq!(a.hud.cmd.text(), "Line");
+        // Unknown names say so; others are refused honestly.
+        typed(&mut a, "\u{1b}Qqqzzz\n");
+        assert_eq!(last(&a), "Unknown command: Qqqzzz");
+        typed(&mut a, "Lines\n");
+        assert_eq!(last(&a), "Lines: not implemented in the native host yet");
+    }
+
+    fn cvs(a: &App, k: usize) -> (usize, usize, bool) {
+        match &a.scene.doc.objects[k].geometry {
+            Geometry::Curve(c) => (c.order, c.cvs.len() / 4, c.rational),
+            g => panic!("not a curve: {g:?}"),
+        }
+    }
+
+    #[test]
+    fn circle_arc_rectangle_and_box_are_exact() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        assert_eq!(cvs(&a, 0), (3, 9, true));
+        assert_eq!(last(&a), "Created circle (r=2)");
+        typed(&mut a, "Arc\n0,0,0\n2,0,0\n0,2,0\n");
+        assert_eq!(
+            cvs(&a, 1),
+            (3, 3, true),
+            "a quarter arc is one rational segment"
+        );
+        typed(&mut a, "Rectangle\n0,0,0\n3,2,0\n");
+        assert_eq!(cvs(&a, 2), (2, 5, false));
+        typed(&mut a, "Box\n0,0,0\n3,2,0\n4\n");
+        match &a.scene.doc.objects[3].geometry {
+            Geometry::Brep { faces, edges } => assert_eq!((faces.len(), edges.len()), (6, 12)),
+            g => panic!("{g:?}"),
+        }
+        assert_eq!(
+            geom::bounds(&a.scene.doc.objects[3].geometry),
+            Some(([0.0; 3], [3.0, 2.0, 4.0]))
+        );
+        assert!(!a.scene.shaded.triangles.is_empty(), "the box is displayed");
+        // Each was one Undo record.
+        for n in (0..4).rev() {
+            a.key(Key::Z, CTRL, "z");
+            assert_eq!(a.scene.doc.objects.len(), n);
+        }
+    }
+
+    #[test]
+    fn polyline_is_exact_degree_one_with_close_autoclose_preview_and_one_undo() {
+        let mut a = app();
+        typed(&mut a, "Polyline\n0,0,0\n4,0,0\n4,3,0\nClose\n");
+        assert_eq!(last(&a), "Created polyline (4 pts, closed)");
+        let Geometry::Curve(c) = &a.scene.doc.objects[0].geometry else {
+            panic!()
+        };
+        assert_eq!((c.order, c.rational), (2, false));
+        assert_eq!(c.knots, vec![0.0, 4.0, 7.0, 12.0], "chord-length knots");
+        assert_eq!(
+            &c.cvs[12..16],
+            &[0.0, 0.0, 0.0, 1.0],
+            "closed on the exact start"
+        );
+        // Clicks: the preview chains every placed point to the cursor, and clicking the
+        // start again after three points autocloses.
+        typed(&mut a, "Polyline\n");
+        let at = |a: &App, p: P3| snap::project(a.scene.camera(), p).unwrap();
+        for p in [[10.0, 0.0, 0.0], [14.0, 0.0, 0.0], [14.0, 3.0, 0.0]] {
+            let (x, y) = at(&a, p);
+            a.click(x, y);
+        }
+        assert_eq!(a.preview_shape([1.0, 1.0, 0.0]).len(), 4);
+        let (x, y) = at(&a, [10.0, 0.0, 0.0]);
+        a.click(x, y);
+        assert_eq!(last(&a), "Created polyline (4 pts, closed)");
+        assert_eq!(a.runner.active_name(), None);
+        let Geometry::Curve(c) = &a.scene.doc.objects[1].geometry else {
+            panic!()
+        };
+        assert_eq!(c.cvs.len(), 16);
+        assert_eq!(c.cvs[..4], c.cvs[12..16]);
+        // One Undo record each.
+        a.key(Key::Z, CTRL, "z");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+    }
+
+    #[cfg(feature = "exact")]
+    fn solid(a: &mut App, json: &str) -> String {
+        let name = a
+            .history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Recipe(json.into())),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        name
+    }
+
+    #[cfg(feature = "exact")]
+    fn hits_down(a: &App, x: f64, y: f64) -> bool {
+        crate::pick::first_hit(&a.scene.shaded, [x, y, 50.0], [0.0, 0.0, -1.0]).is_some()
+    }
+
+    /// Exact OCCT solids display from their masters: trimmed faces keep the hole,
+    /// isocurves are drawn, Move and BooleanDifference stay exact recipes (one Undo).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn exact_solids_display_with_holes_and_booleans_stay_exact() {
+        let mut a = app();
+        let bx = solid(&mut a, r#"{"kind":"box","dx":10,"dy":10,"dz":4}"#);
+        let cyl = solid(
+            &mut a,
+            r#"{"kind":"cylinder","radius":2,"height":4,"xform":[1,0,0,5,0,1,0,5,0,0,1,0,0,0,0,1]}"#,
+        );
+        assert!(a.scene.exact.errors(&a.scene.doc).is_empty());
+        assert!(
+            hits_down(&a, 5.1, 5.2),
+            "the cylinder fills the hole for now"
+        );
+        typed(&mut a, &format!("BooleanDifference\n{bx}\n\n{cyl}\n\n"));
+        assert!(last(&a).starts_with("Created "), "{}", last(&a));
+        // MEASURED defaults: DeleteInput=Yes removes the target, DeleteCutters=No keeps
+        // the cutter.
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        assert_eq!(a.scene.doc.objects[0].id_string(), cyl);
+        typed(&mut a, &format!("Delete\n{cyl}\n\n"));
+        let o = &a.scene.doc.objects[0];
+        let Geometry::Solid(crate::exact::Source::Recipe(j)) = &o.geometry else {
+            panic!("{:?}", o.geometry)
+        };
+        assert!(j.contains("\"op\":\"DIFFERENCE\""), "{j}");
+        let d = a.scene.exact.get(&o.id).unwrap();
+        assert_eq!(d.faces.len(), 7);
+        assert_eq!(d.faces.iter().filter(|f| f.surface_type == 1).count(), 1);
+        assert!(!d.isos.is_empty(), "isocurves are drawn");
+        assert!(a.scene.wires.owner.len() >= d.edges.len() + d.isos.len());
+        assert!(
+            !hits_down(&a, 5.1, 5.2),
+            "a ray through the bore hits nothing"
+        );
+        assert!(hits_down(&a, 1.1, 1.2), "material is hit");
+        // Exact Move: the whole drilled box (and its bore) moves 20 in x.
+        let name = o.id_string();
+        typed(&mut a, &format!("Move\n{name}\n\n0,0,0\n20,0,0\n"));
+        assert!(!hits_down(&a, 1.1, 1.2));
+        assert!(hits_down(&a, 21.1, 1.2));
+        assert!(!hits_down(&a, 25.1, 5.2));
+        // One Undo each: Move, Delete, then the Boolean (the target comes back).
+        a.key(Key::Z, CTRL, "z");
+        assert!(hits_down(&a, 1.1, 1.2));
+        a.key(Key::Z, CTRL, "z");
+        a.key(Key::Z, CTRL, "z");
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        assert!(hits_down(&a, 5.1, 5.2));
+    }
+
+    pub(super) fn four_views() -> App {
+        let mut a = app();
+        typed(&mut a, "MaxViewport\n");
+        assert!(!a.scene.maximized);
+        for v in &mut a.scene.views {
+            v.camera
+                .zoom_extents([-10.0, -10.0, -10.0], [10.0, 10.0, 10.0]);
+        }
+        a.sync();
+        a
+    }
+
+    #[test]
+    fn four_views_are_top_perspective_front_right_with_parallel_projections() {
+        let a = four_views();
+        let s = &a.scene;
+        let names: Vec<&str> = s.views.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["Top", "Perspective", "Front", "Right"]);
+        let parallel: Vec<bool> = s.views.iter().map(|v| v.camera.parallel).collect();
+        assert_eq!(parallel, [true, false, true, true]);
+        // A 2x2 grid of the viewport area: Top top-left, Right bottom-right.
+        let (w, h) = (W as f64, ui::viewport_height(H) as f64);
+        let top = &s.views[0].camera;
+        let right = &s.views[3].camera;
+        assert_eq!((top.x0, top.y0), (0.0, 0.0));
+        assert!((right.x0 + right.width - w).abs() < 1e-9);
+        assert!((right.y0 + right.height - h).abs() < 1e-9);
+        assert!(top.width < w / 2.0 && top.height < h / 2.0);
+        assert_eq!(s.view_at(right.x0 + 5.0, right.y0 + 5.0), Some(3));
+        // Perspective is top-right, Front bottom-left.
+        let (persp, front) = (&s.views[1].camera, &s.views[2].camera);
+        assert!(persp.x0 > top.x0 && persp.y0 == top.y0);
+        assert!(front.x0 == top.x0 && front.y0 > top.y0);
+        // Parallel: points along the view direction land on the same pixel.
+        let p0 = snap::project(top, [3.0, 2.0, -5.0]).unwrap();
+        let p1 = snap::project(top, [3.0, 2.0, 7.0]).unwrap();
+        assert!((p0.0 - p1.0).abs() < 1e-9 && (p0.1 - p1.1).abs() < 1e-9);
+        let persp = &s.views[1].camera;
+        let q0 = snap::project(persp, [3.0, 2.0, -5.0]).unwrap();
+        let q1 = snap::project(persp, [3.0, 2.0, 7.0]).unwrap();
+        assert!(
+            (q0.0 - q1.0).hypot(q0.1 - q1.1) > 1.0,
+            "perspective is not parallel"
+        );
+        // Titles are drawn per view, the active one (Perspective) highlighted.
+        assert_eq!(a.hud.marks.views.len(), 4);
+        assert_eq!(a.hud.marks.active_view, Some(1));
+    }
+
+    #[test]
+    fn the_rubber_band_is_drawn_in_every_view_clipped_to_it() {
+        let mut a = four_views();
+        // Zoom the Front view far in so the band runs past its edges.
+        a.scene.views[2].camera.distance /= 20.0;
+        typed(&mut a, "Line\n-8,0,-8\n");
+        let top = a.scene.views[0].camera;
+        a.cursor(top.x0 + top.width * 0.9, top.y0 + top.height * 0.9);
+        let segs = &a.hud.marks.preview;
+        assert!(segs.len() >= 2, "drawn in several views: {}", segs.len());
+        for [p, q] in segs {
+            let inside = a.scene.views.iter().any(|v| {
+                let c = &v.camera;
+                let ok = |(x, y): (f64, f64)| {
+                    x >= c.x0 - 1e-9
+                        && x <= c.x0 + c.width + 1e-9
+                        && y >= c.y0 - 1e-9
+                        && y <= c.y0 + c.height + 1e-9
+                };
+                ok(*p) && ok(*q)
+            });
+            assert!(inside, "segment {p:?}-{q:?} leaves its view");
+        }
+    }
+
+    #[test]
+    fn clicks_activate_views_and_pick_on_each_views_construction_plane() {
+        let mut a = four_views();
+        // A click in the Front view activates it and picks on world XZ.
+        let front = a.scene.views[2].camera;
+        let (x, y) = snap::project(&front, [2.0, 0.0, 3.0]).unwrap();
+        typed(&mut a, "Point\n");
+        a.click(x, y);
+        assert_eq!(a.scene.active, 2);
+        let Geometry::Point(p) = a.scene.doc.objects[0].geometry else {
+            panic!()
+        };
+        assert!(
+            (p[0] - 2.0).abs() < 1e-6 && p[1].abs() < 1e-9 && (p[2] - 3.0).abs() < 1e-6,
+            "{p:?}"
+        );
+        // Typed coordinates are CPlane coordinates of the active (Front) view.
+        typed(&mut a, "Point\n1,2,0\n");
+        let Geometry::Point(q) = a.scene.doc.objects[1].geometry else {
+            panic!()
+        };
+        assert_eq!(q, [1.0, 0.0, 2.0]);
+        // A click in the Right view activates it and selects the point there.
+        let right = a.scene.views[3].camera;
+        let (x, y) = snap::project(&right, p).unwrap();
+        a.click(x, y);
+        assert_eq!(a.scene.active, 3);
+        // Both points are within the 6 px aperture in Right: the "Choose object" menu
+        // (host_select), nearest first; confirming its row selects.
+        let (at, rows) = a.hud.choose_popup.clone().expect("ambiguous: menu");
+        assert_eq!(rows, ["Point 1", "Point 2"]);
+        assert!(
+            a.scene.selected.is_empty(),
+            "nothing changes until a row is confirmed"
+        );
+        let r = narwhal_ui_core::layer_popup::menu_row(at, 0);
+        a.click(r[0] + 5.0, r[1] + r[3] / 2.0);
+        assert_eq!(
+            a.scene.selected,
+            vec![0],
+            "the Front-made point picked in Right"
+        );
+        // ...and picks new points on world YZ.
+        typed(&mut a, "Point\n");
+        a.click(right.x0 + right.width * 0.3, right.y0 + right.height * 0.4);
+        let Geometry::Point(r) = a.scene.doc.objects[2].geometry else {
+            panic!()
+        };
+        assert_eq!(r[0], 0.0, "{r:?}");
+        assert!(r[1] != 0.0 && r[2] != 0.0, "{r:?}");
+    }
+
+    #[test]
+    fn max_viewport_four_view_and_set_view_commands() {
+        let mut a = four_views();
+        let top = a.scene.views[0].camera;
+        a.click(top.x0 + 10.0, top.y0 + 10.0);
+        assert_eq!(a.scene.active, 0);
+        typed(&mut a, "MaxViewport\n");
+        assert!(a.scene.maximized);
+        assert_eq!(a.scene.visible_views(), vec![0]);
+        assert_eq!(a.scene.camera().width, W as f64);
+        assert_eq!(a.hud.marks.views.len(), 1);
+        a.toggle_maximize();
+        assert!(!a.scene.maximized);
+        // SetView changes direction and projection, keeps the CPlane, renames the view.
+        let front = a.scene.views[2].camera;
+        a.click(front.x0 + 10.0, front.y0 + 10.0);
+        typed(&mut a, "SetView World Perspective\n");
+        let v = &a.scene.views[2];
+        assert_eq!(v.name, "Perspective");
+        assert!(!v.camera.parallel);
+        assert_eq!(
+            v.camera.cplane,
+            crate::camera::CPLANE_FRONT,
+            "the CPlane stays"
+        );
+        typed(&mut a, "SetView Bottom\n");
+        assert!(
+            last(&a).contains("Bottom is not implemented"),
+            "{}",
+            last(&a)
+        );
+        // 4View (not maximized) restores the default angles, projections and CPlanes.
+        a.scene.views[2].camera.orbit(30.0, 10.0);
+        typed(&mut a, "4View\n");
+        let names: Vec<&str> = a.scene.views.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["Top", "Perspective", "Front", "Right"]);
+        assert_eq!(a.scene.views[0].camera.rotation, crate::camera::VIEW_TOP);
+        assert!(a.scene.views[0].camera.parallel);
+        assert_eq!(a.scene.views[2].camera.cplane, crate::camera::CPLANE_FRONT);
+        let n = |q: [f64; 4]| q.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let f = crate::camera::VIEW_FRONT;
+        let r = a.scene.views[2].camera.rotation;
+        assert!((0..4).all(|i| (r[i] - f[i] / n(f)).abs() < 1e-12));
+        // 4View while maximized first shows the four views again.
+        typed(&mut a, "MaxViewport\n4View\n");
+        assert!(!a.scene.maximized);
+    }
+
+    #[test]
+    fn point_picking_and_selection_modifiers() {
+        let mut a = app();
+        // The Gumball (on by default) would take presses near the selection.
+        a.hud.toggle("gumball");
+        typed(&mut a, "Point\n1,1,0\nPoint\n-4,3,0\n");
+        let at = |a: &App, p: P3| snap::project(a.scene.camera(), p).unwrap();
+        let (x, y) = at(&a, [1.0, 1.0, 0.0]);
+        a.click(x + 3.0, y - 2.0);
+        assert_eq!(a.scene.selected, vec![0]);
+        assert_eq!(
+            a.hud.marks.points[0].1,
+            crate::render::SELECTED.map(|v| v as f64)
+        );
+        let (x2, y2) = at(&a, [-4.0, 3.0, 0.0]);
+        a.click_with(x2, y2, true, false);
+        assert_eq!(a.scene.selected, vec![0, 1]);
+        a.click_with(x, y, false, true);
+        assert_eq!(a.scene.selected, vec![1]);
+        let (ex, ey) = at(&a, [8.0, -8.0, 0.0]);
+        a.click(ex, ey);
+        assert!(a.scene.selected.is_empty());
+    }
+
+    #[test]
+    fn delete_move_and_copy_with_exact_transforms_and_one_undo_each() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n2,0,0\n");
+        let (x, y) = snap::project(a.scene.camera(), [1.0, 0.0, 0.0]).unwrap();
+        a.click(x, y);
+        assert_eq!(a.scene.selected, vec![0]);
+        // Move: Enter at FROM uses the bounding-box centre (1,0,0).
+        typed(&mut a, "Move\n\n4,3,0\n");
+        assert_eq!(last(&a), "Moved 1 object(s)");
+        assert_eq!(line_of(&a, 0), ([3.0, 3.0, 0.0], [5.0, 3.0, 0.0]));
+        a.key(Key::Z, CTRL, "z");
+        assert_eq!(line_of(&a, 0), ([0.0; 3], [2.0, 0.0, 0.0]));
+        // Copy twice, one record.
+        a.click(x, y);
+        typed(&mut a, "Copy\n0,0,0\n0,1,0\n0,2,0\n\n");
+        assert_eq!(a.scene.doc.objects.len(), 3);
+        assert!(
+            last(&a).starts_with("Created 2 copy(ies): "),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(line_of(&a, 2), ([0.0, 2.0, 0.0], [2.0, 2.0, 0.0]));
+        a.key(Key::Z, CTRL, "z");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        // Delete by picking inside the command, then Enter.
+        typed(&mut a, "Delete\n");
+        assert!(a.prompt().starts_with("Select objects to delete"));
+        a.click(x, y);
+        typed(&mut a, "\n");
+        assert_eq!(last(&a), "Deleted 1 object(s)");
+        assert!(a.scene.doc.objects.is_empty());
+        a.key(Key::Z, CTRL, "z");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        // Delete with a preselection acts at once.
+        a.click(x, y);
+        typed(&mut a, "Delete\n");
+        assert!(a.scene.doc.objects.is_empty());
+    }
+
+    #[test]
+    fn snap_markers_and_point_marks_are_depth_tested_in_shaded_mode() {
+        let mut a = app();
+        typed(&mut a, "Point\n0,0,5\nBox\n-6,-6,0\n6,6,0\n10\n");
+        a.hud.toggle("osnap");
+        typed(&mut a, "Line\n");
+        let (x, y) = snap::project(a.scene.camera(), [0.0, 0.0, 5.0]).unwrap();
+        a.cursor(x, y);
+        assert_eq!(a.hud.marks.snap, None, "the point inside the box is hidden");
+        assert!(a.hud.marks.points.is_empty());
+        typed(&mut a, "\u{1b}SetDisplayMode Wireframe\nLine\n");
+        a.cursor(x, y);
+        assert_eq!(a.hud.marks.snap.map(|s| s.1), Some("Point"));
+        assert_eq!(a.hud.marks.points.len(), 1);
+    }
+
+    /// The chrome around the viewports: its viewport region holds the views, a menu
+    /// opens and Escape closes it, a toolbar button for a native command runs it,
+    /// one for anything else says it is not implemented, and clicks on the chrome never
+    /// reach the viewport.
+    #[test]
+    fn chrome_regions_menus_and_toolbar_buttons_drive_the_host() {
+        use narwhal_host_chrome::Target;
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let r = narwhal_host_chrome::Chrome::regions(w, h, 1.0);
+        assert_eq!(r.status[3] - r.status[1], 37.0);
+        assert_eq!(r.console[3] - r.console[1], 75.0);
+        let v = r.viewport;
+        assert_eq!(
+            a.scene.area,
+            [v[0], h as f64 - v[3], v[2] - v[0], v[3] - v[1]]
+        );
+        assert!(
+            a.scene.area[0] > 0.0,
+            "the left toolbar is beside the viewports"
+        );
+        // List rect -> window centre.
+        let at = |a: &App, t: &Target| {
+            let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(t).unwrap();
+            ((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0)
+        };
+        let (x, y) = at(&a, &Target::MenuTitle(0));
+        a.click(x, y);
+        a.hud.encode(w, h, &mut mono).unwrap();
+        assert!(a.hud.chrome.as_ref().unwrap().open_menu().is_some());
+        a.key(Key::Esc, 0, "");
+        assert!(a.hud.chrome.as_ref().unwrap().open_menu().is_none());
+        a.hud.encode(w, h, &mut mono).unwrap();
+
+        let find = |a: &App, want: &dyn Fn(&str) -> bool| {
+            let c = a.hud.chrome.as_ref().unwrap();
+            c.toolbar_tabs().iter().find_map(|(tab, buttons)| {
+                buttons
+                    .iter()
+                    .position(|b| b.command.as_deref().is_some_and(want))
+                    .map(|i| (tab.clone(), i))
+            })
+        };
+        let press = |a: &mut App, (tab, i): (String, usize)| {
+            let (x, y) = at(a, &Target::Category(tab));
+            a.click(x, y);
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let (x, y) = at(a, &Target::Tool(i));
+            a.click(x, y);
+            a.hud.encode(w, h, &mut mono).unwrap();
+        };
+        let mv = find(&a, &|c| c == "move").expect("a Move button");
+        press(&mut a, mv);
+        assert_eq!(a.runner.active_name(), Some("Move"));
+        a.key(Key::Esc, 0, "");
+        assert_eq!(a.runner.active_name(), None);
+        let other = find(&a, &|c| c == "fillet").expect("a Fillet button");
+        press(&mut a, other);
+        assert_eq!(a.runner.active_name(), None);
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l.starts_with("fillet: not implemented")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert!(a.scene.doc.objects.is_empty() && a.scene.selected.is_empty());
+        // A host view command from the toolbar: 4View after MaxViewport restores four.
+        a.scene.maximize(true);
+        let four = find(&a, &|c| c == "4view").expect("a 4View button");
+        press(&mut a, four);
+        assert!(!a.scene.maximized);
+    }
+
+    /// Open and Save go through the authoritative document (narwhal_host_document):
+    /// new curves and Moves of breps read from the file are stored exactly, Undo steps
+    /// the authority with the display cache, what cannot be stored is refused with
+    /// nothing changed, and a missing path is refused by name.
+    #[test]
+    fn open_and_save_go_through_the_authoritative_document() {
+        use narwhal_host_document as hd;
+        let dir = std::env::temp_dir().join(format!("nw-host-authority-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (src, out) = (dir.join("in.3dm"), dir.join("out.3dm"));
+        crate::document::write_fixture(&src).unwrap();
+        let mut a = app();
+        typed(&mut a, "Save\n");
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .last()
+            .unwrap()
+            .contains("Save <path>"));
+        typed(&mut a, &format!("Open {}\n", src.display()));
+        assert_eq!(a.scene.doc.objects.len(), 4, "{:?}", a.hud.cmd.transcript());
+        let brep = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| matches!(o.geometry, Geometry::Brep { .. }))
+            .unwrap()
+            .clone();
+        let facts = |d: &hd::Document, id: [u8; 16]| {
+            hd::geometry_facts(&d.geometry_archive(hd::Id(id)).unwrap()).unwrap()
+        };
+        let before = facts(&a.history.authority.as_ref().unwrap().doc, brep.id);
+
+        // A refused edit changes neither the display nor the authority.
+        let solid = Geometry::Solid(crate::exact::Source::Recipe("{}".into()));
+        let err = a
+            .history
+            .replace(&mut a.scene.doc, &[brep.id_string()], vec![solid], [0; 4])
+            .unwrap_err();
+        // (No `exact` build: solids are refused; with it, "{}" does not replay.)
+        assert!(err.contains("exact") || err.contains("replay"), "{err}");
+        assert_eq!(a.scene.doc.objects.len(), 4);
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.object_ids().len(),
+            4
+        );
+
+        a.perform(Effect::Line([0.0; 3], [5.0, 0.0, 0.0])).unwrap();
+        a.perform(Effect::Point([1.0, 2.0, 3.0])).unwrap();
+        let p = narwhal_command_core::protocol::CPlane {
+            origin: [0.0; 3],
+            x: [1.0, 0.0, 0.0],
+            y: [0.0, 1.0, 0.0],
+            z: [0.0, 0.0, 1.0],
+        };
+        // Extents negative in x: the corners still make an outward, closed box.
+        a.perform(Effect::Box([0.0; 3], [-2.0, 3.0, 0.0], 4.0, p))
+            .unwrap();
+        a.perform(Effect::Move(vec![brep.id_string()], [10.0, 0.0, 0.0]))
+            .unwrap();
+        typed(&mut a, &format!("Save {}\n", out.display()));
+        assert!(a.hud.cmd.transcript().last().unwrap().starts_with("Saved"));
+        let saved = hd::Document::open_3dm(&out).unwrap();
+        assert_eq!(saved.object_ids().len(), 7);
+        let new: Vec<[u8; 16]> = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .filter(|o| o.id[8..] == *b"nwhost\x40\x80")
+            .map(|o| o.id)
+            .collect();
+        assert_eq!(facts(&saved, new[1]).0, [1.0, 2.0, 3.0, 1.0, 2.0, 3.0]);
+        let (bbox, faces, closed) = facts(&saved, new[2]);
+        assert_eq!(
+            (bbox, faces, closed),
+            ([-2.0, 0.0, 0.0, 0.0, 3.0, 4.0], 6, true)
+        );
+        // Every face points outward: its normal leads away from the box centre.
+        let Ok(hd::display::DisplayGeometry::Brep { faces, .. }) = saved.display(hd::Id(new[2]))
+        else {
+            panic!("a brep")
+        };
+        for f in &faces {
+            let s = &f.surface;
+            let cv = |i: usize, j: usize| {
+                let k = (i * s.count[1] + j) * 4;
+                [0, 1, 2].map(|c| s.cvs[k + c] / s.cvs[k + 3])
+            };
+            let (o, u, v) = (cv(0, 0), cv(s.count[0] - 1, 0), cv(0, s.count[1] - 1));
+            let du = [0, 1, 2].map(|c| u[c] - o[c]);
+            let dv = [0, 1, 2].map(|c| v[c] - o[c]);
+            let mut n = [
+                du[1] * dv[2] - du[2] * dv[1],
+                du[2] * dv[0] - du[0] * dv[2],
+                du[0] * dv[1] - du[1] * dv[0],
+            ];
+            if f.reversed {
+                n = n.map(|c| -c);
+            }
+            // From the centre (-1, 1.5, 2) to the face's first corner.
+            let out = [o[0] + 1.0, o[1] - 1.5, o[2] - 2.0];
+            let d: f64 = (0..3).map(|c| n[c] * out[c]).sum();
+            assert!(d > 0.0, "face points inward: {n:?} at {o:?}");
+        }
+        // The reopened file displays from host_document's decoder.
+        typed(&mut a, &format!("Open {}\n", out.display()));
+        assert_eq!(a.scene.doc.objects.len(), 7);
+        assert!(a.scene.doc.objects.iter().any(|o| matches!(&o.geometry,
+            Geometry::Brep { faces, .. } if faces.len() == 6 && faces.iter().all(|f| f.outer_loop.len() == 4))));
+        let moved = facts(&saved, brep.id);
+        assert_eq!(moved.1, before.1, "the brep keeps its faces");
+        for k in 0..6 {
+            let dx = if k % 3 == 0 { 10.0 } else { 0.0 };
+            assert!(
+                (moved.0[k] - before.0[k] - dx).abs() < 1e-9,
+                "{k}: {moved:?} {before:?}"
+            );
+        }
+        let line = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id[8..] == *b"nwhost\x40\x80")
+            .unwrap()
+            .id;
+        let l = facts(&saved, line).0;
+        assert_eq!(l, [0.0, 0.0, 0.0, 5.0, 0.0, 0.0]);
+
+        // Back to the first document: one Undo per command steps both.
+        typed(&mut a, &format!("Open {}\n", src.display()));
+        a.perform(Effect::Line([0.0; 3], [5.0, 0.0, 0.0])).unwrap();
+        a.perform(Effect::Move(vec![brep.id_string()], [10.0, 0.0, 0.0]))
+            .unwrap();
+        typed(&mut a, "Undo\n");
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 4);
+        typed(&mut a, &format!("Save {}\n", out.display()));
+        let saved = hd::Document::open_3dm(&out).unwrap();
+        assert_eq!(saved.object_ids().len(), 4);
+        let back = facts(&saved, brep.id).0;
+        assert!((0..6).all(|k| (back[k] - before.0[k]).abs() < 1e-9));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The AI link end to end on the host: the service answers through the host's
+    /// frame, a view request moves the active view, a modeling batch waits on the
+    /// approval card, Allow on the card builds an exact closed box in the displayed
+    /// document, and one Undo removes it.
+    #[test]
+    fn ai_requests_drive_views_and_the_approval_card() {
+        use narwhal_automation::host_service::{Channel, READY_PREFIX};
+        use serde_json::{json, Value};
+        use std::cell::RefCell;
+        use std::collections::VecDeque;
+        use std::rc::Rc;
+        #[derive(Default)]
+        struct Pipe {
+            incoming: VecDeque<u8>,
+            sent: Vec<u8>,
+        }
+        #[derive(Clone, Default)]
+        struct Fake(Rc<RefCell<Pipe>>);
+        impl Channel for Fake {
+            fn recv(&mut self, buf: &mut [u8]) -> std::io::Result<Option<usize>> {
+                let mut p = self.0.borrow_mut();
+                let n = buf.len().min(p.incoming.len());
+                if n == 0 {
+                    return Ok(None);
+                }
+                for slot in buf.iter_mut().take(n) {
+                    *slot = p.incoming.pop_front().unwrap();
+                }
+                Ok(Some(n))
+            }
+            fn send(&mut self, buf: &[u8]) -> std::io::Result<Option<usize>> {
+                self.0.borrow_mut().sent.extend_from_slice(buf);
+                Ok(Some(buf.len()))
+            }
+            fn eof(&mut self) -> std::io::Result<bool> {
+                Ok(false)
+            }
+        }
+        const S: &str = "0123456789abcdef0123456789abcdef";
+        let pipe = Fake::default();
+        let mut a = app();
+        a.width = W;
+        a.automation = Some(
+            crate::automation::Automation::new(Box::new(pipe.clone()), S, "0.37-test", true)
+                .unwrap(),
+        );
+        a.automation_frame();
+        let ready = std::mem::take(&mut pipe.0.borrow_mut().sent);
+        assert_eq!(ready, format!("{READY_PREFIX}{S}\n").as_bytes());
+        let mut seq = 0;
+        let mut call = |a: &mut App, tool: &str, args: Value| -> Value {
+            seq += 1;
+            let line = json!({"session":S,"seq":seq,"tool":tool,"arguments":args}).to_string();
+            pipe.0
+                .borrow_mut()
+                .incoming
+                .extend((line + "\n").as_bytes());
+            for _ in 0..64 {
+                a.automation_frame();
+                if pipe.0.borrow().sent.ends_with(b"\n") {
+                    break;
+                }
+            }
+            let sent = std::mem::take(&mut pipe.0.borrow_mut().sent);
+            serde_json::from_slice(&sent).unwrap()
+        };
+        let r = call(&mut a, "narwhal.view", json!({"standard_view":"front"}));
+        assert_eq!(r["result"]["status"], "queued", "{r}");
+        a.automation_frame();
+        assert_eq!(a.scene.views[a.scene.active].name, "Front");
+        assert!(a.scene.camera().parallel);
+
+        let batch = json!({"label":"Box","steps":[{"id":"b","name":"Box","publish":true,
+            "replace":null,"action":{"op":"box","origin":[1,2,3],"size":[2,3,4]}}]});
+        let r = call(
+            &mut a,
+            "narwhal.model",
+            json!({"request_id":"r1","batch":batch}),
+        );
+        assert_eq!(r["result"]["status"], "awaiting_local_review", "{r}");
+        a.automation_frame();
+        assert!(a.hud.review.as_deref().unwrap().contains("r1"));
+        assert!(a.scene.doc.objects.is_empty(), "nothing before approval");
+        let [_, allow, _] = a.hud.review_rects(W, H);
+        a.click(allow[0] + 5.0, allow[1] + 5.0);
+        assert!(a.hud.review.is_none());
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        let Geometry::Brep { faces, .. } = &a.scene.doc.objects[0].geometry else {
+            panic!("a brep box")
+        };
+        assert_eq!(faces.len(), 6);
+        assert!(faces.iter().all(|f| f.planar), "every box face is planar");
+        let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let (bbox, n, closed) =
+            narwhal_host_document::geometry_facts(&doc.geometry_archive(id).unwrap()).unwrap();
+        assert_eq!((bbox, n, closed), ([1.0, 2.0, 3.0, 3.0, 5.0, 7.0], 6, true));
+        typed(&mut a, "Undo\n");
+        assert!(a.scene.doc.objects.is_empty());
+    }
+
+    /// The startup document is authoritative from the first command, and exact OCCT
+    /// solids are document objects too (master + recipe + the app's proxy): ONE Undo
+    /// history covers lines, solids and points.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn the_startup_document_is_authoritative_and_solids_are_masters() {
+        let mut a = app();
+        assert!(a.history.authority.is_some(), "a new document at startup");
+        a.perform(Effect::Line([0.0; 3], [5.0, 0.0, 0.0])).unwrap();
+        let recipe = r#"{"kind":"cylinder","radius":2,"height":4}"#;
+        let solid = Geometry::Solid(crate::exact::Source::Recipe(recipe.into()));
+        a.history.add(&mut a.scene.doc, solid).unwrap();
+        a.perform(Effect::Point([1.0, 1.0, 1.0])).unwrap();
+        let doc_len = |a: &App| a.history.authority.as_ref().unwrap().doc.object_ids().len();
+        assert_eq!((a.scene.doc.objects.len(), doc_len(&a)), (3, 3));
+        // The document object is a master with its recipe; the display is the exact solid.
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let sid = doc.object_ids()[1];
+        let o = doc.object(sid).unwrap();
+        assert!(o.master.is_some(), "an OCCT master");
+        assert_eq!(o.geometry.recipe(), Some(recipe));
+        let shown = a.scene.doc.objects.iter().find(|x| x.id == sid.0).unwrap();
+        assert_eq!(
+            shown.geometry,
+            Geometry::Solid(crate::exact::Source::Recipe(recipe.into()))
+        );
+        let solids = |a: &App| {
+            a.scene
+                .doc
+                .objects
+                .iter()
+                .filter(|o| matches!(o.geometry, Geometry::Solid(_)))
+                .count()
+        };
+        typed(&mut a, "Undo\n"); // the point
+        assert_eq!((solids(&a), doc_len(&a)), (1, 2));
+        typed(&mut a, "Undo\n"); // the solid
+        assert_eq!((solids(&a), doc_len(&a)), (0, 1));
+        typed(&mut a, "Redo\n"); // the solid again
+        assert_eq!((solids(&a), doc_len(&a)), (1, 2));
+        typed(&mut a, "Undo\n");
+        typed(&mut a, "Undo\n"); // the line
+        assert_eq!((a.scene.doc.objects.len(), doc_len(&a)), (0, 0));
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.hud.cmd.transcript().last().unwrap(), "Nothing to undo");
+        // Saved and reopened: .narwhal keeps the master byte for byte, .3dm the recipe;
+        // both reopen as the exact solid.
+        typed(&mut a, "Redo\nRedo\n");
+        let dir = std::env::temp_dir().join(format!("nw-host-masters-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["m.narwhal", "m.3dm"] {
+            let path = dir.join(name);
+            a.history.authority.as_mut().unwrap().save(&path).unwrap();
+            let (b, shown) = crate::authority::Authority::open(&path).unwrap();
+            let o = b.doc.object(sid).unwrap();
+            assert_eq!(o.geometry.recipe(), Some(recipe), "{name}");
+            if name.ends_with("narwhal") {
+                let m0 = a
+                    .history
+                    .authority
+                    .as_ref()
+                    .unwrap()
+                    .doc
+                    .object(sid)
+                    .unwrap();
+                assert_eq!(
+                    o.master.as_ref().unwrap().sha256,
+                    m0.master.as_ref().unwrap().sha256
+                );
+            }
+            assert!(shown.objects.iter().any(|x| x.id == sid.0
+                && x.geometry == Geometry::Solid(crate::exact::Source::Recipe(recipe.into()))));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A planar face with a hole (host_document's `planar_face`) shades as the face minus
+    /// the hole: the decoder's inner loop reaches the fill, which bridges it in.
+    #[test]
+    fn planar_faces_with_holes_shade_without_the_hole() {
+        use narwhal_host_document as hd;
+        let mut a = app();
+        let closed = |pts: &[[f64; 3]]| {
+            let mut p = pts.to_vec();
+            p.push(pts[0]);
+            let c = geom::polyline(&p);
+            crate::authority::encode(&Geometry::Curve(c)).unwrap()
+        };
+        let outer = closed(&[
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+        ]);
+        let hole = closed(&[
+            [3.0, 3.0, 0.0],
+            [7.0, 3.0, 0.0],
+            [7.0, 7.0, 0.0],
+            [3.0, 7.0, 0.0],
+        ]);
+        let face = hd::build::planar_face(&outer, &[&hole]).unwrap();
+        let auth = a.history.authority.as_mut().unwrap();
+        let layer = auth.doc.layers()[0].id;
+        let object = auth.doc.new_object(face, layer).unwrap();
+        let mut t = auth.doc.begin("Face");
+        t.add_object(object).unwrap();
+        t.commit();
+        a.refresh_display().unwrap();
+        let Geometry::Brep { faces, .. } = &a.scene.doc.objects[0].geometry else {
+            panic!("a brep")
+        };
+        assert_eq!(faces[0].inner_loops.len(), 1);
+        // The decoder's parameter-space trims tessellate the same region.
+        assert_eq!(faces[0].uv_loops.len(), 2);
+        let us = crate::tess::surface_params(&faces[0].surface, 0);
+        let vs = crate::tess::surface_params(&faces[0].surface, 1);
+        let (v, t) = crate::tess::trimmed_face(&faces[0], &us, &vs, 0.0).unwrap();
+        let uv_area: f64 = t
+            .iter()
+            .map(|tri| {
+                let [p, q, r] = tri.map(|k| v[k as usize]);
+                let (u, w) = ([q[0] - p[0], q[1] - p[1]], [r[0] - p[0], r[1] - p[1]]);
+                (u[0] * w[1] - u[1] * w[0]).abs() / 2.0
+            })
+            .sum();
+        assert!((uv_area - 84.0).abs() < 1e-6, "trimmed area {uv_area}");
+        let sh = &a.scene.shaded;
+        let mut area = 0.0;
+        for t in &sh.triangles {
+            let [p, q, r] = t.map(|k| sh.positions[k as usize]);
+            let (u, v) = ([q[0] - p[0], q[1] - p[1]], [r[0] - p[0], r[1] - p[1]]);
+            area += (u[0] * v[1] - u[1] * v[0]).abs() / 2.0;
+            let c = [(p[0] + q[0] + r[0]) / 3.0, (p[1] + q[1] + r[1]) / 3.0];
+            assert!(
+                !(c[0] > 3.0 && c[0] < 7.0 && c[1] > 3.0 && c[1] < 7.0),
+                "a triangle inside the hole"
+            );
+        }
+        assert!((area - 84.0).abs() < 1e-9, "area {area}");
+    }
+
+    /// The Layers panel shows the document's layer table; hiding a layer is one Undo
+    /// step that hides its objects; the current layer is where new objects go.
+    #[test]
+    fn layers_panel_rows_visibility_undo_and_current_layer() {
+        use narwhal_host_chrome::Target;
+        use narwhal_host_document as hd;
+        use narwhal_ui_core::layers_panel::{COL_CURRENT, COL_ON};
+        let dir = std::env::temp_dir().join(format!("nw-host-layers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("layers.3dm");
+        hd::testing::write_fixture(&src).unwrap();
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        typed(&mut a, &format!("Open {}\n", src.display()));
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let names: Vec<String> = doc.layers().iter().map(|l| l.name.clone()).collect();
+        let rows: Vec<String> = a
+            .hud
+            .chrome_state
+            .layers
+            .iter()
+            .map(|r| r.name.clone())
+            .collect();
+        assert_eq!(rows, names);
+        assert!(rows.len() >= 2, "{rows:?}");
+        // The layer of the first displayed object.
+        let first = hd::Id(a.scene.doc.objects[0].id);
+        let layer = doc.object(first).unwrap().attributes.layer;
+        let row = doc.layers().iter().position(|l| l.id == layer).unwrap() as u64 + 1;
+        let shown = a.scene.doc.objects.len();
+        // Displayed objects on the layer or its sublayers.
+        let under = |mut l: hd::Id| loop {
+            if l == layer {
+                break true;
+            }
+            match doc.layer(l) {
+                Some(x) if x.parent != hd::Id::NIL => l = x.parent,
+                _ => break false,
+            }
+        };
+        let on_layer = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .filter(|o| under(doc.object(hd::Id(o.id)).unwrap().attributes.layer))
+            .count();
+        let click = |a: &mut App, t: Target| {
+            // `typed` lays the UI out at the test size; lay it out at this window's.
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(&t).unwrap();
+            a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+            a.hud.encode(w, h, &mut mono).unwrap();
+        };
+        click(
+            &mut a,
+            Target::LayerCell {
+                id: row,
+                column: COL_ON,
+            },
+        );
+        assert_eq!(a.scene.doc.objects.len(), shown - on_layer);
+        assert!(!a.hud.chrome_state.layers[row as usize - 1].visible);
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), shown);
+        // Another layer current: a new line goes there.
+        let other = if row == 1 { 2 } else { 1 };
+        click(
+            &mut a,
+            Target::LayerCell {
+                id: other,
+                column: COL_CURRENT,
+            },
+        );
+        assert_eq!(a.hud.chrome_state.current_layer, Some(other));
+        a.perform(Effect::Line([0.0; 3], [1.0, 0.0, 0.0])).unwrap();
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let last = *doc.object_ids().last().unwrap();
+        assert_eq!(
+            doc.object(last).unwrap().attributes.layer,
+            doc.layers()[other as usize - 1].id
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The colour swatch opens the picker; the layer menu adds layers, sublayers and
+    /// renames, each ONE Undo step; Delete is refused by name.
+    #[test]
+    fn layer_colour_picker_and_layer_menu_are_transactions() {
+        use narwhal_host_chrome::Target;
+        use narwhal_host_document as hd;
+        use narwhal_ui_core::layer_popup::{self, MenuItem, MENU, PALETTE};
+        use narwhal_ui_core::layers_panel::{COL_COLOR, COL_MENU};
+        let dir = std::env::temp_dir().join(format!("nw-host-layermenu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("layers.3dm");
+        hd::testing::write_fixture(&src).unwrap();
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        typed(&mut a, &format!("Open {}\n", src.display()));
+        let cell_of = |a: &mut App, id: u64, column| {
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let t = Target::LayerCell { id, column };
+            let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(&t).unwrap();
+            a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+        };
+        let cell = |a: &mut App, column| {
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let t = Target::LayerCell { id: 1, column };
+            let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(&t).unwrap();
+            a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+        };
+        let at = |a: &App| a.hud.layer_popup.expect("a popup is open").at;
+        let lay = |a: &App| a.history.authority.as_ref().unwrap().doc.layers().to_vec();
+        let uc = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        let first = lay(&a)[0].clone();
+        let undos = uc(&a);
+        // Colour: the swatch opens the picker; a click outside it closes it unchanged.
+        a.scene.selected = vec![0];
+        cell(&mut a, COL_COLOR);
+        assert!(!a.hud.layer_popup.expect("picker open").menu);
+        // It opens at the clicked cell (inside the window).
+        let q = {
+            let t = Target::LayerCell {
+                id: 1,
+                column: COL_COLOR,
+            };
+            a.hud.chrome.as_ref().unwrap().frame().rect_of(&t).unwrap()
+        };
+        let (cx, cy) = ((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+        let f = layer_popup::color_frame(at(&a));
+        assert!((f[1] - cy).abs() < 1.0, "{f:?} vs click y {cy}");
+        assert!(
+            (f[0] - cx).abs() < 1.0 || (f[0] + f[2] - cx).abs() < 1.0,
+            "{f:?} vs {cx}"
+        );
+        assert!(f[0] >= 0.0 && f[0] + f[2] <= w as f64);
+        let v = a.hud.bands(w, h).viewport;
+        a.click(v[0] + 3.0, v[1] + 3.0);
+        assert!(a.hud.layer_popup.is_none());
+        assert_eq!(a.scene.selected, vec![0], "the closing click only closes");
+        assert_eq!(lay(&a)[0], first);
+        cell(&mut a, COL_COLOR);
+        let k = PALETTE
+            .iter()
+            .position(|c| c[..] != first.color[..3])
+            .unwrap();
+        let r = layer_popup::swatch_rect(at(&a), k);
+        a.click(r[0] + 2.0, r[1] + 2.0);
+        assert!(a.hud.layer_popup.is_none());
+        assert_eq!(lay(&a)[0].color[..3], PALETTE[k]);
+        assert_eq!(a.hud.chrome_state.layers[0].color, PALETTE[k]);
+        assert_eq!(uc(&a), undos + 1);
+        typed(&mut a, "Undo\n");
+        assert_eq!(lay(&a)[0], first);
+        let menu = |a: &mut App, item: MenuItem| {
+            cell(a, COL_MENU);
+            assert!(a.hud.layer_popup.unwrap().menu);
+            let k = MENU.iter().position(|m| m.0 == item).unwrap();
+            let r = layer_popup::menu_row(at(a), k);
+            a.click(r[0] + 5.0, r[1] + 5.0);
+        };
+        // New Layer (top level) and New Sublayer (under row 1), unique names.
+        let n = lay(&a).len();
+        menu(&mut a, MenuItem::NewLayer);
+        menu(&mut a, MenuItem::NewSublayer);
+        let d = lay(&a);
+        assert_eq!(d.len(), n + 2);
+        let (top, sub) = (&d[n], &d[n + 1]);
+        assert_eq!(top.parent, hd::Id::NIL);
+        assert_eq!(sub.parent, first.id);
+        assert_ne!(top.name.to_lowercase(), sub.name.to_lowercase());
+        assert!(top.name.starts_with("Layer ") && sub.name.starts_with("Layer "));
+        assert_eq!(a.hud.chrome_state.layers.len(), n + 2);
+        typed(&mut a, "Undo\n");
+        assert_eq!(lay(&a).len(), n + 1);
+        // Rename: the next command line is the name; a duplicate name is refused.
+        menu(&mut a, MenuItem::Rename);
+        typed(&mut a, "Walls\n");
+        assert_eq!(lay(&a)[0].name, "Walls");
+        assert_eq!(a.hud.chrome_state.layers[0].name, "Walls");
+        let other = lay(&a)[1].name.clone();
+        menu(&mut a, MenuItem::Rename);
+        typed(&mut a, &format!("{}\n", other.to_uppercase()));
+        assert_eq!(lay(&a)[0].name, "Walls");
+        assert!(last(&a).contains("already exists"), "{}", last(&a));
+        // Delete: a layer holding objects (the first) is refused by name; the empty
+        // new top-level layer goes, as one Undo step.
+        let n = lay(&a).len();
+        menu(&mut a, MenuItem::Delete);
+        assert_eq!(lay(&a).len(), n);
+        assert!(last(&a).contains("refused"), "{}", last(&a));
+        let empty = lay(&a).len() as u64; // the new top-level layer is last
+        let gone = lay(&a)[empty as usize - 1].id;
+        cell_of(&mut a, empty, COL_MENU);
+        let r = layer_popup::menu_row(
+            at(&a),
+            MENU.iter().position(|m| m.0 == MenuItem::Delete).unwrap(),
+        );
+        a.click(r[0] + 5.0, r[1] + 5.0);
+        assert_eq!(lay(&a).len(), n - 1, "{}", last(&a));
+        assert!(lay(&a).iter().all(|l| l.id != gone));
+        typed(&mut a, "Undo\n");
+        assert_eq!(lay(&a).len(), n);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// MEASURED (Rhino Layers help): a sublayer of a layer that is off does not show.
+    #[test]
+    fn a_sublayer_of_a_hidden_layer_is_hidden() {
+        use narwhal_host_document as hd;
+        let mut auth = crate::authority::Authority::new().unwrap();
+        let base = auth.doc.layers()[0].clone();
+        let parent = hd::Layer {
+            id: hd::Id::new_random(),
+            name: "Parent".into(),
+            visible: false,
+            ..base.clone()
+        };
+        let child = hd::Layer {
+            id: hd::Id::new_random(),
+            name: "Child".into(),
+            parent: parent.id,
+            visible: true,
+            ..base
+        };
+        let mut t = auth.doc.begin("Layers");
+        t.add_layer(parent.clone()).unwrap();
+        t.add_layer(child.clone()).unwrap();
+        t.commit();
+        assert!(!crate::authority::layer_shown(&auth.doc, child.id));
+        auth.set_layer_flags(parent.id, Some(true), None).unwrap();
+        assert!(crate::authority::layer_shown(&auth.doc, child.id));
+    }
+
+    /// Undo re-decodes only what changed (take_changed), not the whole document; the
+    /// display still matches a full decode afterwards.
+    #[test]
+    fn undo_redisplays_incrementally() {
+        use crate::authority::DECODED;
+        let dir = std::env::temp_dir().join(format!("nw-host-incr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("in.3dm");
+        narwhal_host_document::testing::write_fixture(&src).unwrap();
+        let mut a = app();
+        typed(&mut a, &format!("Open {}\n", src.display()));
+        let shown = a.scene.doc.objects.len();
+        assert!(shown >= 4);
+        a.perform(Effect::Line([0.0; 3], [5.0, 0.0, 0.0])).unwrap();
+        let before = DECODED.with(|n| n.get());
+        typed(&mut a, "Undo\n");
+        typed(&mut a, "Redo\n");
+        assert_eq!(
+            DECODED.with(|n| n.get()) - before,
+            1,
+            "only the line, once (Redo)"
+        );
+        let full =
+            crate::authority::display_cache(&a.history.authority.as_ref().unwrap().doc).unwrap();
+        assert_eq!(a.scene.doc, full);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Objects on a locked layer (or a sublayer of one) stay displayed but are neither
+    /// picked nor snapped to (SnapToLocked is off by default).
+    #[test]
+    fn locked_layers_block_picking_and_snapping() {
+        let mut a = app();
+        a.perform(Effect::Point([1.0, 2.0, 0.0])).unwrap();
+        let (x, y) = snap::project(a.scene.camera(), [1.0, 2.0, 0.0]).unwrap();
+        assert!(a.pick_object(x, y).is_some());
+        let id = a.history.authority.as_ref().unwrap().doc.layers()[0].id;
+        a.history
+            .authority
+            .as_mut()
+            .unwrap()
+            .set_layer_flags(id, None, Some(true))
+            .unwrap();
+        a.history.refresh_all(&mut a.scene.doc).unwrap();
+        a.scene.rebuild();
+        assert_eq!(a.scene.doc.objects.len(), 1, "still displayed");
+        assert_eq!(a.pick_object(x, y), None);
+        let modes = snap::Modes {
+            osnap: true,
+            suspend: false,
+            first_point: true,
+            grid: false,
+            ortho: false,
+            grid_spacing: 1.0,
+        };
+        let s = snap::snap(
+            a.scene.camera(),
+            &a.scene.doc,
+            None,
+            x,
+            y,
+            modes,
+            (None, None),
+            &Default::default(),
+        );
+        assert!(
+            s.is_none_or(|s| s.kind.is_none()),
+            "no object snap to a locked point"
+        );
+    }
+}
+#[cfg(test)]
+mod command_breadth {
+    use super::tests::{app, last, typed};
+    use super::*;
+
+    /// The Euclidean control points of object `k`'s curve and its weights.
+    fn curve(a: &App, k: usize) -> (Vec<P3>, Vec<f64>) {
+        let Geometry::Curve(c) = &a.scene.doc.objects[k].geometry else {
+            panic!("not a curve: {:?}", a.scene.doc.objects[k].geometry)
+        };
+        let pts = c
+            .cvs
+            .chunks_exact(4)
+            .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+            .collect();
+        (pts, c.cvs.chunks_exact(4).map(|h| h[3]).collect())
+    }
+
+    fn near(a: P3, b: P3) -> bool {
+        (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9)
+    }
+
+    fn with_line() -> (App, String) {
+        let mut a = app();
+        typed(&mut a, "Line\n1,0,0\n3,0,0\n");
+        let l = a.scene.doc.objects[0].id_string();
+        (a, l)
+    }
+
+    fn undos(a: &App) -> usize {
+        a.history.authority.as_ref().unwrap().doc.undo_count()
+    }
+
+    #[test]
+    fn rotate_scale_and_mirror_are_exact_affine_maps_with_one_undo_each() {
+        let (mut a, l) = with_line();
+        let u = undos(&a);
+        typed(&mut a, &format!("Rotate\n{l}\n\n0,0,0\n90\n"));
+        assert_eq!(last(&a), "Rotated 1 object(s)");
+        let (p, _) = curve(&a, 0);
+        assert!(
+            near(p[0], [0.0, 1.0, 0.0]) && near(p[1], [0.0, 3.0, 0.0]),
+            "{p:?}"
+        );
+        assert_eq!(undos(&a), u + 1);
+        typed(&mut a, "Undo\n");
+        let (p, _) = curve(&a, 0);
+        assert!(near(p[0], [1.0, 0.0, 0.0]), "{p:?}");
+        typed(&mut a, &format!("Scale\n{l}\n\n0,0,0\n2\n"));
+        let (p, _) = curve(&a, 0);
+        assert!(
+            near(p[0], [2.0, 0.0, 0.0]) && near(p[1], [6.0, 0.0, 0.0]),
+            "{p:?}"
+        );
+        // The authority's archive moved too (not only the display cache).
+        let auth = a.history.authority.as_ref().unwrap();
+        let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+        let shown = crate::authority::display_object(&auth.doc, id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(shown.geometry, a.scene.doc.objects[0].geometry);
+        // Mirror (Copy=Yes by default) about the world Y axis. The copy is made from
+        // the source's archive, so it keeps the source's layer, not the current one.
+        let auth = a.history.authority.as_mut().unwrap();
+        let src_layer = auth.doc.object(id).unwrap().attributes.layer;
+        let other = auth.new_layer(narwhal_host_document::Id::NIL).unwrap();
+        auth.current_layer = Some(other);
+        typed(&mut a, &format!("Mirror\n{l}\n\n0,0,0\n0,1,0\n"));
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        let auth = a.history.authority.as_ref().unwrap();
+        let copy = narwhal_host_document::Id(a.scene.doc.objects[1].id);
+        assert_eq!(auth.doc.object(copy).unwrap().attributes.layer, src_layer);
+        let (p, _) = curve(&a, 1);
+        assert!(
+            near(p[0], [-2.0, 0.0, 0.0]) && near(p[1], [-6.0, 0.0, 0.0]),
+            "{p:?}"
+        );
+        // A rotated circle keeps its rational form: same weights, still on the circle.
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        let c = a.scene.doc.objects[2].id_string();
+        let (_, w0) = curve(&a, 2);
+        typed(&mut a, &format!("Rotate\n{c}\n\n5,0,0\n30\n"));
+        let (p, w) = curve(&a, 2);
+        assert_eq!(w, w0);
+        let centre = [
+            5.0 - 5.0 * 30f64.to_radians().cos(),
+            -5.0 * 30f64.to_radians().sin(),
+            0.0,
+        ];
+        let r = |q: P3| ((q[0] - centre[0]).powi(2) + (q[1] - centre[1]).powi(2)).sqrt();
+        assert!((r(p[0]) - 2.0).abs() < 1e-9, "{}", r(p[0]));
+    }
+
+    /// Save embeds the thumbnailer's image as the file preview.
+    #[test]
+    fn save_embeds_the_thumbnail_as_the_file_preview() {
+        let (mut a, _) = with_line();
+        a.thumbnail = Some(Box::new(|_: &Scene, _: Mode| {
+            Ok((64, 48, [200u8, 30, 40, 255].repeat(64 * 48)))
+        }));
+        let dir = std::env::temp_dir().join(format!("nw-host-thumb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.3dm");
+        typed(&mut a, &format!("Save {}\n", path.display()));
+        assert!(last(&a).starts_with("Saved "), "{}", last(&a));
+        assert!(!last(&a).contains("preview"), "{}", last(&a));
+        let img = narwhal_document_core::preview::read_preview(&path)
+            .unwrap()
+            .expect("a preview");
+        let px = &img.pixels[..4];
+        assert!(px[0] > 150 && px[1] < 80 && px[2] < 90, "{px:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The selection commands follow command_core's policy: type filters pick by
+    /// kind and shape, hidden and locked objects are never selected.
+    #[test]
+    fn selection_commands_filter_by_type_and_skip_hidden_and_locked() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n3,0,0\n");
+        typed(&mut a, "Polyline\n0,0,0\n1,1,0\n2,0,0\n\n");
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        typed(&mut a, "Point\n5,5,0\n");
+        typed(&mut a, "Plane\n0,0,0\n4,3,0\n");
+        let names: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
+        let sel = |a: &mut App, cmd: &str| {
+            typed(a, &format!("{cmd}\n"));
+            let mut s = a.selection_names();
+            s.sort();
+            s
+        };
+        let pick = |idx: &[usize]| {
+            let mut v: Vec<String> = idx.iter().map(|&k| names[k].clone()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(sel(&mut a, "SelCrv"), pick(&[0, 1, 2]));
+        assert_eq!(sel(&mut a, "SelLine"), pick(&[0]));
+        assert_eq!(sel(&mut a, "SelPolyline"), pick(&[1]));
+        assert_eq!(sel(&mut a, "SelClosedCrv"), pick(&[2]));
+        assert_eq!(sel(&mut a, "SelOpenCrv"), pick(&[0, 1]));
+        assert_eq!(sel(&mut a, "SelPt"), pick(&[3]));
+        assert_eq!(sel(&mut a, "SelSrf"), pick(&[4]));
+        assert_eq!(sel(&mut a, "SelPlanarSrf"), pick(&[4]));
+        assert_eq!(sel(&mut a, "SelNone"), Vec::<String>::new());
+        assert_eq!(sel(&mut a, "SelAll"), pick(&[0, 1, 2, 3, 4]));
+        // Hidden and locked objects are skipped; Invert flips among the selectable.
+        typed(&mut a, "SelNone\n");
+        typed(&mut a, &format!("Hide\n{}\n\n", names[3]));
+        typed(&mut a, &format!("Lock\n{}\n\n", names[0]));
+        assert_eq!(sel(&mut a, "SelAll"), pick(&[1, 2, 4]));
+        a.scene.selected = vec![a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| o.id_string() == names[1])
+            .unwrap() as _];
+        assert_eq!(sel(&mut a, "Invert"), pick(&[2, 4]));
+    }
+
+    #[test]
+    fn divide_and_extend_measure_the_exact_curves() {
+        let (mut a, l) = with_line();
+        let u = undos(&a);
+        typed(&mut a, &format!("Divide\n{l}\n\n4\n"));
+        assert_eq!(last(&a), "Placed 5 point(s) on 1 curve(s)");
+        let pts: Vec<P3> = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .filter_map(|o| match o.geometry {
+                Geometry::Point(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        for x in [1.0, 1.5, 2.0, 2.5, 3.0] {
+            assert!(
+                pts.iter().any(|p| near(*p, [x, 0.0, 0.0])),
+                "{x} in {pts:?}"
+            );
+        }
+        assert_eq!(undos(&a), u + 1);
+        // Extend by a typed length, Join=No: the exact extension piece is a new curve
+        // (command_core's output), the input is kept.
+        let (mut b, l2) = with_line();
+        typed(&mut b, &format!("Extend\nJoin=No\n2\n{l2}\n\n"));
+        assert!(last(&b).starts_with("Extended "), "{}", last(&b));
+        assert_eq!(b.scene.doc.objects.len(), 2);
+        let (p, _) = curve(&b, 1);
+        let (s0, e0) = (p[0], *p.last().unwrap());
+        let len = ((e0[0] - s0[0]).powi(2) + (e0[1] - s0[1]).powi(2)).sqrt();
+        assert!((len - 2.0).abs() < 1e-9, "{p:?}");
+        assert!(
+            near(s0, [3.0, 0.0, 0.0]),
+            "it continues from the end: {p:?}"
+        );
+        assert!(p.iter().all(|q| q[1].abs() < 1e-12 && q[2].abs() < 1e-12));
+        // Join=Merge is refused by name, nothing changes.
+        typed(&mut b, &format!("Extend\nJoin=Merge\n2\n{l2}\n\n"));
+        assert!(
+            b.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|m| m.contains("not implemented")),
+            "{:?}",
+            b.hud.cmd.transcript()
+        );
+        assert_eq!(b.scene.doc.objects.len(), 2);
+    }
+
+    /// Object snaps come from host_snaps on the exact curves (Mid here, which the old
+    /// End/Point snapper never offered); Alt suspends them.
+    #[test]
+    fn osnaps_use_host_snaps_on_exact_curves_and_alt_suspends_them() {
+        let mut a = app();
+        if !a.hud.flag("osnap") {
+            a.hud.toggle("osnap");
+        }
+        a.osnap.set(narwhal_host_snaps::Mode::Mid, true);
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        let (x, y) = snap::project(a.scene.camera(), [2.0, 0.0, 0.0]).unwrap();
+        let s = a.snapped(x + 3.0, y - 2.0).unwrap();
+        assert_eq!(s.point, [2.0, 0.0, 0.0]);
+        assert_eq!(s.kind.map(|k| k.label()), Some("Mid"));
+        a.alt = true;
+        let s = a.snapped(x + 3.0, y - 2.0).unwrap();
+        assert_eq!(s.kind, None, "Alt suspends the persistent snaps");
+        a.alt = false;
+        // The Osnap popup turns Mid off: the cursor then snaps to nothing there.
+        typed(&mut a, "Osnap\n");
+        let (at, rows) = a.hud.osnap_popup.clone().expect("the Osnap popup");
+        let k = rows.iter().position(|r| r.0 == "Mid").unwrap();
+        assert!(rows[k].1);
+        let r = narwhal_ui_core::layer_popup::menu_row(at, k);
+        a.click(r[0] + 5.0, r[1] + 5.0);
+        assert!(!a.osnap.enabled.contains(narwhal_host_snaps::Mode::Mid));
+        assert!(
+            !a.hud.osnap_popup.as_ref().unwrap().1[k].1,
+            "the row shows it off"
+        );
+        a.click(1.0, 1.0); // closes
+        assert!(a.hud.osnap_popup.is_none());
+        let s = a.snapped(x + 3.0, y - 2.0).unwrap();
+        assert_ne!(s.kind.map(|k| k.label()), Some("Mid"));
+    }
+
+    #[test]
+    fn hide_show_lock_unlock_are_object_modes() {
+        let (mut a, l) = with_line();
+        typed(&mut a, &format!("Hide\n{l}\n\n"));
+        assert!(a.scene.doc.objects.is_empty());
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        typed(&mut a, &format!("Hide\n{l}\n\nShow\n"));
+        assert_eq!(last(&a), "Showing one hidden object.");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        typed(&mut a, &format!("Lock\n{l}\n\n"));
+        assert!(a.scene.doc.locked.contains(&a.scene.doc.objects[0].id));
+        typed(&mut a, "Unlock\n");
+        assert_eq!(last(&a), "Unlocking one object.");
+        assert!(a.scene.doc.locked.is_empty());
+    }
+
+    #[test]
+    fn ellipse_polygon_and_plane_are_exact() {
+        let mut a = app();
+        typed(&mut a, "Ellipse\n0,0,0\n4,0,0\n0,2,0\n");
+        assert_eq!(last(&a), "Created ellipse (a=4, b=2)");
+        let (p, w) = curve(&a, 0);
+        assert_eq!(p.len(), 9);
+        assert!(w.iter().any(|w| (w - 1.0).abs() > 1e-6), "rational");
+        for (k, q) in [
+            (0, [4.0, 0.0, 0.0]),
+            (2, [0.0, 2.0, 0.0]),
+            (4, [-4.0, 0.0, 0.0]),
+        ] {
+            assert!(near(p[k], q), "{k}: {:?}", p[k]);
+        }
+        typed(&mut a, "Polygon\n0,0,0\n5,0,0\n");
+        let (p, _) = curve(&a, 1);
+        assert_eq!(p.len(), 6);
+        assert!(near(p[0], [5.0, 0.0, 0.0]) && near(p[5], p[0]));
+        let t = 72f64.to_radians();
+        assert!(
+            near(p[1], [5.0 * t.cos(), 5.0 * t.sin(), 0.0]),
+            "{:?}",
+            p[1]
+        );
+        // Circumscribed: a side midpoint on +x at the radius.
+        typed(&mut a, "Polygon\nMode=Circumscribed\n0,0,0\n5,0,0\n");
+        let (p, _) = curve(&a, 2);
+        let mid = [
+            (p[0][0] + p[p.len() - 2][0]) / 2.0,
+            (p[0][1] + p[p.len() - 2][1]) / 2.0,
+            0.0,
+        ];
+        assert!(near(mid, [5.0, 0.0, 0.0]), "{mid:?} {}", last(&a));
+        typed(&mut a, "Plane\n0,0,0\n4,3,0\n");
+        let Geometry::Brep { faces, .. } = &a.scene.doc.objects[3].geometry else {
+            panic!("{:?}", a.scene.doc.objects[3].geometry)
+        };
+        assert_eq!(faces.len(), 1);
+        assert!(faces[0].planar);
+    }
+
+    /// An exact OCCT cylinder recipe in the active CPlane (3 faces in OCCT).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn cylinder_is_an_exact_recipe_solid() {
+        let mut a = app();
+        typed(&mut a, "Cylinder\n1,2,0\n2\n5\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let Geometry::Solid(crate::exact::Source::Recipe(j)) = &a.scene.doc.objects[0].geometry
+        else {
+            panic!(
+                "{} {:?}",
+                last(&a),
+                a.scene.doc.objects.first().map(|o| &o.geometry)
+            )
+        };
+        let v: serde_json::Value = serde_json::from_str(j).unwrap();
+        assert_eq!(v["kind"], "cylinder");
+        assert_eq!(v["radius"], 2.0);
+        assert_eq!(v["height"], 5.0);
+        let x: Vec<f64> = v["xform"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t.as_f64().unwrap())
+            .collect();
+        assert_eq!(
+            x,
+            vec![1., 0., 0., 1., 0., 1., 0., 2., 0., 0., 1., 0., 0., 0., 0., 1.]
+        );
+        assert!(a.scene.exact.errors(&a.scene.doc).is_empty());
+    }
+
+    #[test]
+    fn arrays_copy_exactly_with_one_undo() {
+        let (mut a, l) = with_line();
+        let u = undos(&a);
+        typed(&mut a, &format!("ArrayLinear\n{l}\n\n3\n0,0,0\n0,4,0\n"));
+        assert_eq!(last(&a), "Created 2 array element(s)");
+        assert_eq!(a.scene.doc.objects.len(), 3);
+        let (p, _) = curve(&a, 2);
+        assert!(near(p[0], [1.0, 8.0, 0.0]), "{p:?}");
+        assert_eq!(undos(&a), u + 1);
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        typed(&mut a, &format!("ArrayPolar\n{l}\n\n0,0,0\n4\n360\n\n"));
+        assert_eq!(last(&a), "Created 3 array element(s)");
+        let ends: Vec<P3> = (1..4).map(|k| curve(&a, k).0[0]).collect();
+        for q in [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]] {
+            assert!(ends.iter().any(|e| near(*e, q)), "{q:?} in {ends:?}");
+        }
+        typed(&mut a, "Undo\n");
+        typed(&mut a, &format!("Array\n{l}\n\n2\n2\n1\n5\n5\n\n"));
+        assert_eq!(last(&a), "Created 3 array element(s)");
+        let ends: Vec<P3> = (1..4).map(|k| curve(&a, k).0[0]).collect();
+        for q in [[6.0, 0.0, 0.0], [1.0, 5.0, 0.0], [6.0, 5.0, 0.0]] {
+            assert!(ends.iter().any(|e| near(*e, q)), "{q:?} in {ends:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod mouse_selection {
+    use super::tests::{four_views, typed};
+    use super::*;
+
+    /// Screen position of world point `p` in the active view.
+    fn at(a: &App, p: P3) -> (f64, f64) {
+        snap::project(&a.scene.views[a.scene.active].camera, p).unwrap()
+    }
+
+    fn drag(a: &mut App, from: (f64, f64), to: (f64, f64), shift: bool) {
+        a.press_with(from.0, from.1, shift, false);
+        a.cursor(to.0, to.1);
+        a.release(to.0, to.1);
+    }
+
+    /// Two lines: 0 along y = 0, 1 from (2, 3) to (6, 3).
+    fn two_lines() -> App {
+        let mut a = four_views();
+        a.scene.active = 0; // Top
+                            // The Gumball (on by default) would take presses near the selection.
+        a.hud.toggle("gumball");
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        typed(&mut a, "Line\n2,3,0\n6,3,0\n");
+        a.scene.selected.clear();
+        a
+    }
+
+    /// Left-to-right is a Window (whole object inside), right-to-left a Crossing
+    /// (touching is enough); Shift adds; the rectangle is drawn while dragging.
+    #[test]
+    fn window_and_crossing_rectangles() {
+        let mut a = two_lines();
+        let (p, q) = (at(&a, [-2.0, -2.0, 0.0]), at(&a, [5.0, 5.0, 0.0]));
+        // Window around line 0 entirely and line 1 only partly: line 0.
+        a.press_with(p.0, p.1, false, false);
+        a.cursor(q.0, q.1);
+        assert_eq!(
+            a.hud.sel_rect,
+            Some([p.0, p.1, q.0, q.1]),
+            "rectangle shown"
+        );
+        a.release(q.0, q.1);
+        assert_eq!(a.hud.sel_rect, None);
+        assert_eq!(a.scene.selected, vec![0]);
+        // The same rectangle dragged right to left is a Crossing: both.
+        drag(&mut a, q, p, false);
+        assert_eq!(a.scene.selected, vec![0, 1]);
+        // A window around line 1 only, with Shift, adds to an empty-then-0 selection.
+        a.scene.selected = vec![0];
+        let (r, s) = (at(&a, [1.0, 1.5, 0.0]), at(&a, [8.0, 5.0, 0.0]));
+        drag(&mut a, r, s, true);
+        assert_eq!(a.scene.selected, vec![0, 1]);
+        // A plain window over nothing clears.
+        let (e, f) = (at(&a, [10.0, 10.0, 0.0]), at(&a, [12.0, 12.0, 0.0]));
+        drag(&mut a, e, f, false);
+        assert!(a.scene.selected.is_empty());
+    }
+
+    /// #1031: a press ON an object is a pick however the hand jitters (5 px here,
+    /// beyond the 3 px click tolerance, would otherwise be a tiny rectangle that
+    /// selects nothing); Alt forces the rectangle.
+    #[test]
+    fn a_press_on_an_object_is_a_pick_despite_5px_jitter_and_alt_forces_a_window() {
+        let mut a = two_lines();
+        let (x, y) = at(&a, [2.0, 0.0, 0.0]);
+        drag(&mut a, (x, y), (x + 5.0, y + 5.0), false);
+        assert_eq!(
+            a.scene.selected,
+            vec![0],
+            "jitter on an object is still a pick"
+        );
+        assert_eq!(a.hud.sel_rect, None);
+        a.scene.selected.clear();
+        a.alt = true;
+        a.press_with(x, y, false, false);
+        a.cursor(x + 5.0, y + 5.0);
+        assert!(a.hud.sel_rect.is_some(), "Alt: the rectangle");
+        a.release(x + 5.0, y + 5.0);
+        assert!(
+            a.scene.selected.is_empty(),
+            "Alt + drag is a window: nothing inside"
+        );
+        // From empty space, 5 px is a (tiny) rectangle, not a click on the line.
+        a.alt = false;
+        let (u, v) = at(&a, [2.0, 1.5, 0.0]);
+        a.scene.selected = vec![1];
+        drag(&mut a, (u, v), (u + 5.0, v + 5.0), false);
+        assert!(a.scene.selected.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod gumball_wiring {
+    use super::tests::{four_views, typed};
+    use super::*;
+    use narwhal_host_gumball as hg;
+
+    /// The line's Euclidean control points.
+    fn cvs(a: &App, k: usize) -> Vec<P3> {
+        let Geometry::Curve(c) = &a.scene.doc.objects[k].geometry else {
+            panic!("not a curve")
+        };
+        c.cvs
+            .chunks_exact(4)
+            .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+            .collect()
+    }
+
+    /// Top view, line (0,0,0)-(4,0,0) selected: the Gumball sits at (2,0,0).
+    fn selected_line() -> App {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        a
+    }
+
+    /// Screen position of a handle (`kind`, `axis`): its hot polyline's middle point.
+    fn handle(a: &App, kind: u32, axis: i32) -> (f64, f64) {
+        let cam = &a.scene.views[0].camera;
+        let w = crate::gumball::widget(cam, [2.0, 0.0, 0.0]).unwrap();
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == kind && h.axis == axis)
+            .expect("handle");
+        let line = &h.hot[0];
+        snap::project(cam, line[line.len() / 2]).unwrap()
+    }
+
+    fn close(p: P3, q: P3) -> bool {
+        (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9)
+    }
+
+    /// Dragging the X arrow 40 px moves the selection by 40 px of world along X,
+    /// exactly, as ONE Undo record; the Gumball is drawn and the drag previewed.
+    #[test]
+    fn dragging_an_arrow_moves_the_selection_exactly_with_one_undo() {
+        let mut a = selected_line();
+        assert!(!a.hud.marks.gumball.is_empty(), "the Gumball is drawn");
+        let (x, y) = handle(&a, hg::KIND_MOVE, 0);
+        let upp =
+            crate::gumball::world_per_pixel(&a.scene.views[0].camera, [2.0, 0.0, 0.0]).unwrap();
+        a.press_with(x, y, false, false);
+        a.cursor(x + 40.0, y);
+        assert!(!a.hud.marks.preview.is_empty(), "the drag is previewed");
+        a.release(x + 40.0, y);
+        let d = 40.0 * upp;
+        let p = cvs(&a, 0);
+        assert!(
+            close(p[0], [d, 0.0, 0.0]) && close(p[1], [4.0 + d, 0.0, 0.0]),
+            "{p:?}"
+        );
+        assert_eq!(
+            a.scene.selected,
+            vec![0],
+            "a drag on the Gumball keeps the selection"
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(cvs(&a, 0), vec![[0.0; 3], [4.0, 0.0, 0.0]]);
+    }
+
+    /// A click on a handle asks for its value: 3 on the Y arrow moves 3 along Y; 90 on
+    /// the Z rotation arc turns the line a quarter turn about the Gumball centre.
+    #[test]
+    fn a_clicked_handle_takes_a_typed_value() {
+        let mut a = selected_line();
+        let (x, y) = handle(&a, hg::KIND_MOVE, 1);
+        a.click(x, y);
+        assert!(a.hud.cmd.transcript().last().unwrap().contains("Distance"));
+        typed(&mut a, "3\n");
+        let p = cvs(&a, 0);
+        assert!(
+            close(p[0], [0.0, 3.0, 0.0]) && close(p[1], [4.0, 3.0, 0.0]),
+            "{p:?}"
+        );
+        typed(&mut a, "Undo\n");
+        a.scene.selected = vec![0];
+        let (x, y) = handle(&a, hg::KIND_ROTATE, 2);
+        a.click(x, y);
+        typed(&mut a, "90\n");
+        let p = cvs(&a, 0);
+        assert!(
+            close(p[0], [2.0, -2.0, 0.0]) && close(p[1], [2.0, 2.0, 0.0]),
+            "{p:?}"
+        );
+    }
+
+    /// Alt tapped during a move drag copies: the original stays, a moved copy appears;
+    /// a held Alt (>= 250 ms) released again ends copying.
+    #[test]
+    fn alt_during_a_drag_copies() {
+        let mut a = selected_line();
+        let (x, y) = handle(&a, hg::KIND_MOVE, 0);
+        let t = std::time::Instant::now();
+        a.press_with(x, y, false, false);
+        a.cursor(x + 30.0, y);
+        a.gumball_alt(true, t);
+        a.gumball_alt(false, t + std::time::Duration::from_millis(50));
+        a.release(x + 30.0, y);
+        assert_eq!(a.scene.doc.objects.len(), 2, "a copy");
+        assert_eq!(
+            cvs(&a, 0),
+            vec![[0.0; 3], [4.0, 0.0, 0.0]],
+            "the original stays"
+        );
+        // Held 300 ms: momentary, so releasing it ends the copy -- a plain move.
+        a.scene.selected = vec![0];
+        a.press_with(x, y, false, false);
+        a.cursor(x + 30.0, y);
+        a.gumball_alt(true, t);
+        a.gumball_alt(false, t + std::time::Duration::from_millis(300));
+        a.release(x + 30.0, y);
+        assert_eq!(a.scene.doc.objects.len(), 2, "no second copy");
+        assert!(cvs(&a, 0)[0][0] > 0.1, "the original moved");
+    }
+}
+
+#[cfg(test)]
+mod structures {
+    use super::tests::typed;
+    use super::*;
+    use narwhal_host_document as hd;
+
+    /// host_document's structures fixture opened in the app (groups Pair {1, 2} and
+    /// Solo {3}; block Inner = line 0x10 by parent, Outer = line 0x11 + Inner at +1;
+    /// instance 4 = Outer at +100 coloured (1, 2, 3); instance 5 = Inner scaled 2).
+    fn opened() -> App {
+        let dir = std::env::temp_dir().join(format!("nw-host-structures-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // One file per call: the tests run in parallel.
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let src = dir.join(format!("structures-{n}.3dm"));
+        hd::testing::write_structures_fixture(&src).unwrap();
+        let mut a = App::new(
+            Scene::new(crate::document::Document::default(), 10.0, 10.0),
+            Mode::Shaded,
+            400,
+        );
+        typed(&mut a, &format!("Open {}\n", src.display()));
+        a
+    }
+
+    fn tag(t: u8) -> [u8; 16] {
+        let mut id = [0u8; 16];
+        id[15] = t;
+        id
+    }
+
+    fn index(a: &App, t: u8) -> Option<usize> {
+        a.scene.doc.objects.iter().position(|o| o.id == tag(t))
+    }
+
+    fn ends(g: &Geometry) -> (P3, P3) {
+        let Geometry::Curve(c) = g else {
+            panic!("not a curve: {g:?}")
+        };
+        let p = |i: usize| {
+            let h = &c.cvs[4 * i..4 * i + 4];
+            [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+        };
+        (p(0), p(c.cvs.len() / 4 - 1))
+    }
+
+    /// Instances draw their (nested) members carried by the placement, members never
+    /// draw on their own, and colours resolve by object / material / parent / layer.
+    #[test]
+    fn block_instances_draw_and_colours_resolve() {
+        let a = opened();
+        for member in [0x10, 0x11, 0x12] {
+            assert_eq!(
+                index(&a, member),
+                None,
+                "block member {member:#x} drawn alone"
+            );
+        }
+        let o = &a.scene.doc.objects[index(&a, 1).unwrap()];
+        assert_eq!(o.color, [200, 10, 10, 255], "colour from the material Red");
+        let o = &a.scene.doc.objects[index(&a, 4).unwrap()];
+        assert_eq!(o.color, [1, 2, 3, 255]);
+        let Geometry::Instance(parts) = &o.geometry else {
+            panic!("{:?}", o.geometry)
+        };
+        let got: Vec<((P3, P3), [u8; 4])> = parts.iter().map(|(g, c)| (ends(g), *c)).collect();
+        assert_eq!(
+            got,
+            [
+                (([100.0, 0.0, 0.0], [100.0, 1.0, 0.0]), [0, 128, 0, 255]),
+                (([101.0, 0.0, 0.0], [102.0, 0.0, 0.0]), [1, 2, 3, 255]),
+            ]
+        );
+        let Geometry::Instance(parts) = &a.scene.doc.objects[index(&a, 5).unwrap()].geometry else {
+            panic!()
+        };
+        assert_eq!(ends(&parts[0].0), ([0.0; 3], [2.0, 0.0, 0.0]));
+        // Drawn: the instance's wires are its own (owner = the instance).
+        let k = index(&a, 4).unwrap() as u32;
+        assert_eq!(a.scene.wires.owner.iter().filter(|&&o| o == k).count(), 2);
+        // ...each member in its own resolved colour (selection still wins).
+        let tints: Vec<_> = (0..a.scene.wires.owner.len())
+            .filter(|&i| a.scene.wires.owner[i] == k)
+            .map(|i| a.scene.wires.tint[i])
+            .collect();
+        assert_eq!(tints, [Some([0, 128, 0, 255]), Some([1, 2, 3, 255])]);
+        let green = crate::render::tinted([1.0; 4], Some(&Some([0, 255, 0, 255])));
+        assert_eq!(green, [0.0, 1.0, 0.0, 1.0]);
+        let sel = crate::render::tinted(crate::render::SELECTED, Some(&Some([0, 255, 0, 255])));
+        assert_eq!(sel, crate::render::SELECTED);
+    }
+
+    /// Text, dimensions, leaders and dots draw: line work as wires, text through the
+    /// painter at its anchor; a dimension shows its measurement.
+    #[test]
+    fn annotations_draw_text_and_line_work() {
+        let mut a = opened();
+        let g = |a: &App, t: u8| a.scene.doc.objects[index(a, t).unwrap()].geometry.clone();
+        let Geometry::Annotation { lines, text } = g(&a, 7) else {
+            panic!("{:?}", g(&a, 7))
+        };
+        assert_eq!(lines.len(), 3, "two extension lines and the dimension line");
+        assert_eq!(text.as_ref().unwrap().1, "30.00");
+        let Geometry::Annotation { lines, text } = g(&a, 8) else {
+            panic!()
+        };
+        assert_eq!(
+            lines,
+            vec![vec![[0.0; 3], [5.0, 5.0, 0.0], [10.0, 5.0, 0.0]]]
+        );
+        assert_eq!(text.unwrap(), ([10.0, 5.0, 0.0], "Note".to_string()));
+        let Geometry::Annotation { text, .. } = g(&a, 6) else {
+            panic!()
+        };
+        assert_eq!(text.unwrap(), ([0.0, 0.0, 50.0], "Hello".to_string()));
+        let Geometry::Annotation { text, .. } = g(&a, 9) else {
+            panic!()
+        };
+        assert_eq!(text.unwrap(), ([5.0, 5.0, 5.0], "Dot".to_string()));
+        let k = index(&a, 7).unwrap() as u32;
+        assert_eq!(a.scene.wires.owner.iter().filter(|&&o| o == k).count(), 3);
+        a.sync();
+        let labels: Vec<&str> = a.hud.marks.labels.iter().map(|l| l.2.as_str()).collect();
+        for want in ["Hello", "30.00", "Note", "Dot"] {
+            assert!(labels.contains(&want), "{want} not drawn: {labels:?}");
+        }
+    }
+
+    /// A dimension's "<>" placeholder is its measurement; other text stays.
+    #[test]
+    fn dimension_placeholder_is_the_measurement() {
+        let mut d = hd::display::Annotation {
+            kind: hd::display::AnnotationKind::OtherDimension,
+            text: "R<> mm".into(),
+            plane: [[0.0; 3]; 3],
+            measurement: Some(2.5),
+            points: vec![[1.0, 2.0, 3.0]],
+        };
+        let text = |d: &hd::display::Annotation| match crate::authority::annotation(d) {
+            Geometry::Annotation { text, .. } => text.unwrap().1,
+            _ => unreachable!(),
+        };
+        assert_eq!(text(&d), "R2.50 mm");
+        d.measurement = None;
+        assert_eq!(text(&d), "R<> mm");
+    }
+
+    /// Group / Ungroup / Explode act on the selection, each ONE Undo step; a click on
+    /// one member of a group selects the whole group.
+    #[test]
+    fn group_ungroup_and_explode_are_transactions() {
+        let mut a = opened();
+        let groups = |a: &App| a.history.authority.as_ref().unwrap().doc.groups().len();
+        let (p1, i5) = (index(&a, 1).unwrap() as u32, index(&a, 5).unwrap() as u32);
+        a.scene.selected = vec![p1, i5];
+        typed(&mut a, "Group\n");
+        assert_eq!(groups(&a), 3);
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let g = doc
+            .groups()
+            .iter()
+            .find(|g| g.name == "Group01")
+            .expect("Group01")
+            .id;
+        assert_eq!(doc.group_members(g).len(), 2);
+        // Clicking instance 5's line selects the group (point 1 too).
+        a.hud.toggle("gumball");
+        a.scene.selected.clear();
+        let cam = &a.scene.views[a.scene.active].camera;
+        let (x, y) = snap::project(cam, [1.0, 0.0, 0.0]).unwrap();
+        a.click(x, y);
+        // The view is zoomed far out, so other objects are under the cursor too: the
+        // menu offers ONE row for the group (point 1 + instance 5).
+        let (at, rows) = a.hud.choose_popup.clone().expect("menu");
+        let group_rows =
+            |r: &&String| *r == "Point 1" || **r == format!("Block instance {}", i5 + 1);
+        assert_eq!(rows.iter().filter(group_rows).count(), 1, "{rows:?}");
+        let k = rows
+            .iter()
+            .position(|r| r == "Point 1" || r.ends_with(&format!(" {}", i5 + 1)));
+        let r = narwhal_ui_core::layer_popup::menu_row(at, k.expect("the group row"));
+        a.click(r[0] + 5.0, r[1] + r[3] / 2.0);
+        let want = [p1, i5];
+        assert!(
+            want.iter().all(|k| a.scene.selected.contains(k)),
+            "{:?}",
+            a.scene.selected
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(groups(&a), 2, "Group is one Undo step");
+        // Ungroup dissolves Pair (point 1's group) entirely.
+        a.scene.selected = vec![index(&a, 1).unwrap() as u32];
+        typed(&mut a, "Ungroup\n");
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        assert_eq!(doc.groups().len(), 1);
+        assert!(doc
+            .object(hd::Id(tag(2)))
+            .unwrap()
+            .attributes
+            .groups
+            .is_empty());
+        typed(&mut a, "Undo\n");
+        assert_eq!(groups(&a), 2);
+        // Explode instance 4 one level: Outer's line and an Inner instance.
+        let n = a.scene.doc.objects.len();
+        a.scene.selected = vec![index(&a, 4).unwrap() as u32];
+        typed(&mut a, "Explode\n");
+        assert_eq!(index(&a, 4), None, "the instance is gone");
+        assert_eq!(a.scene.doc.objects.len(), n + 1);
+        let made: Vec<&Geometry> = a.scene.doc.objects[n - 1..]
+            .iter()
+            .map(|o| &o.geometry)
+            .collect();
+        assert!(
+            made.iter().any(|g| matches!(g, Geometry::Curve(_))),
+            "{made:?}"
+        );
+        assert!(
+            made.iter().any(|g| matches!(g, Geometry::Instance(_))),
+            "{made:?}"
+        );
+        typed(&mut a, "Undo\n");
+        assert!(index(&a, 4).is_some(), "Explode is one Undo step");
+        // A polyline explodes into its segments (one Undo step).
+        typed(&mut a, "Polyline\n0,0,0\n1,0,0\n1,1,0\n\n");
+        let n = a.scene.doc.objects.len();
+        a.scene.selected = vec![n as u32 - 1];
+        typed(&mut a, "Explode\n");
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            n + 1,
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let ends: Vec<(P3, P3)> = a.scene.doc.objects[n - 1..]
+            .iter()
+            .map(|o| ends(&o.geometry))
+            .collect();
+        assert_eq!(
+            ends,
+            [
+                ([0.0; 3], [1.0, 0.0, 0.0]),
+                ([1.0, 0.0, 0.0], [1.0, 1.0, 0.0])
+            ]
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), n);
+        // Exploding a point is refused by name.
+        a.scene.selected = vec![index(&a, 1).unwrap() as u32];
+        typed(&mut a, "Explode\n");
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .last()
+            .unwrap()
+            .contains("not implemented"));
+    }
+}
+
+#[cfg(all(test, feature = "exact"))]
+mod exact_solids {
+    use super::tests::{app, typed};
+    use super::*;
+
+    /// The last object's recipe and its exact OCCT face count.
+    fn solid(a: &App) -> (serde_json::Value, usize) {
+        let o = a.scene.doc.objects.last().expect("an object");
+        let Geometry::Solid(s @ crate::exact::Source::Recipe(j)) = &o.geometry else {
+            panic!("{:?} {:?}", o.geometry, a.hud.cmd.transcript())
+        };
+        let d = crate::exact::tessellate("t", s, 0.1).unwrap();
+        (serde_json::from_str(j).unwrap(), d.faces.len())
+    }
+
+    /// ExtrudeCrv of a circle with Solid=Yes: an exact extrusion recipe of the circle's
+    /// NURBS form, 3 faces (cylinder + 2 planar caps), never facets.
+    #[test]
+    fn extrudecrv_is_an_exact_extrusion() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "ExtrudeCrv\nSolid=Yes\n5\n");
+        let (v, faces) = solid(&a);
+        assert_eq!(v["kind"], "extrusion");
+        assert_eq!(v["profile"]["ctype"], "nurbs");
+        assert_eq!(v["profile"]["degree"], 2);
+        // Exact rational circle: Euclidean poles, weights 1/sqrt(2) at the corners.
+        let p: Vec<f64> = (0..3)
+            .map(|i| v["profile"]["poles"][1][i].as_f64().unwrap())
+            .collect();
+        assert!(
+            (p[0] - 2.0).abs() < 1e-12 && (p[1] - 2.0).abs() < 1e-12,
+            "{p:?}"
+        );
+        let w = v["profile"]["weights"][1].as_f64().unwrap();
+        assert!((w - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12, "{w}");
+        assert_eq!(v["dir"], serde_json::json!([0.0, 0.0, 5.0]));
+        assert_eq!(faces, 3);
+    }
+
+    /// Revolve a line about a vertical axis through (1, 0, 0) a full turn: one exact surface of revolution.
+    #[test]
+    fn revolve_is_an_exact_revolution() {
+        let mut a = app();
+        typed(&mut a, "Line\n3,0,0\n3,0,4\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "Revolve\n1,0,0\n1,0,2\n\n\n");
+        let (v, faces) = solid(&a);
+        assert_eq!(v["kind"], "revolve");
+        assert_eq!(v["origin"], serde_json::json!([1.0, 0.0, 0.0]));
+        assert_eq!(v["axis"], serde_json::json!([0.0, 0.0, 2.0]));
+        assert_eq!(v["angle"], 360.0);
+        assert_eq!(faces, 1);
+    }
+
+    /// The Gumball moves an exact solid exactly: a typed 3 on the X arrow composes a
+    /// translation into its recipe (still 3 OCCT faces), as one Undo step.
+    #[test]
+    fn the_gumball_moves_an_exact_solid() {
+        let mut a = super::tests::four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Cylinder\n0,0,0\n1\n2\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        let cam = a.scene.views[0].camera;
+        let w = crate::gumball::widget(&cam, a.selection_centre().unwrap()).unwrap();
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == narwhal_host_gumball::KIND_MOVE && h.axis == 0)
+            .unwrap();
+        let (x, y) = snap::project(&cam, h.hot[0][h.hot[0].len() / 2]).unwrap();
+        a.click(x, y);
+        typed(&mut a, "3\n");
+        let (v, faces) = solid(&a);
+        let m: Vec<f64> = v["xform"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t.as_f64().unwrap())
+            .collect();
+        assert_eq!((m[3], m[7], m[11]), (3.0, 0.0, 0.0), "{v}");
+        assert_eq!(faces, 3);
+        typed(&mut a, "Undo\n");
+        let (v, _) = solid(&a);
+        assert_eq!(v["xform"][3], 0.0);
+    }
+
+    /// Explode splits an exact polysurface into one exact `face` recipe per face
+    /// (a cylinder: 3), as one Undo step.
+    #[test]
+    fn explode_splits_an_exact_polysurface_into_face_recipes() {
+        let mut a = app();
+        typed(&mut a, "Cylinder\n0,0,0\n1\n2\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "Explode\n");
+        assert_eq!(a.scene.doc.objects.len(), 3, "{:?}", a.hud.cmd.transcript());
+        for o in &a.scene.doc.objects {
+            let Geometry::Solid(s @ crate::exact::Source::Recipe(j)) = &o.geometry else {
+                panic!()
+            };
+            let v: serde_json::Value = serde_json::from_str(j).unwrap();
+            assert_eq!(
+                (v["kind"].as_str(), v["a"]["kind"].as_str()),
+                (Some("face"), Some("cylinder"))
+            );
+            assert_eq!(
+                crate::exact::tessellate("f", s, 0.1).unwrap().faces.len(),
+                1
+            );
+        }
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+    }
+
+    /// Loft through two circles: an exact loft recipe of their NURBS forms, one face.
+    #[test]
+    fn loft_is_an_exact_loft() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        typed(&mut a, "Circle\n0,0,4\n1\n");
+        a.scene.selected = vec![0, 1];
+        typed(&mut a, "Loft\n\n\n");
+        let (v, faces) = solid(&a);
+        assert_eq!(v["kind"], "loft", "{:?}", a.hud.cmd.transcript());
+        assert_eq!(v["curves"].as_array().unwrap().len(), 2);
+        assert_eq!(v["style"], "Normal");
+        assert_eq!(faces, 1);
+    }
+
+    /// Runs `cmd` on the top circle of a cylinder, picked in the Front view; returns the
+    /// recipe and face count, after checking the picked edge id reached the recipe.
+    fn bevel_top_edge(cmd: &str) -> (serde_json::Value, usize) {
+        let mut a = super::tests::four_views();
+        a.scene.active = 0; // made in Top (axis +Z), picked in Front
+        typed(&mut a, "Cylinder\n0,0,0\n2\n5\n");
+        a.scene.rebuild();
+        let cam = a.scene.views[2].camera;
+        let (x, y) = snap::project(&cam, [0.5, 0.0, 5.0]).unwrap();
+        typed(&mut a, cmd);
+        let (name, edge) = a.edge_at(x, y).expect("an edge under the cursor");
+        assert_eq!(name, a.scene.doc.objects[0].id_string());
+        a.click(x, y);
+        typed(&mut a, "\n\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let (v, faces) = solid(&a);
+        assert_eq!(v["a"]["kind"], "cylinder", "{:?}", a.hud.cmd.transcript());
+        assert_eq!(v["edges"], serde_json::json!([edge]));
+        // The TOP rim was bevelled, not some other edge: no edge left at z = 5 reaches r = 2.
+        a.scene.rebuild();
+        let d = a
+            .scene
+            .exact
+            .get(&a.scene.doc.objects[0].id)
+            .expect("exact display");
+        let top_r = d
+            .edges
+            .iter()
+            .flatten()
+            .filter(|p| (p[2] - 5.0).abs() < 1e-6)
+            .map(|p| p[0].hypot(p[1]))
+            .fold(0.0_f64, f64::max);
+        assert!(top_r > 0.5 && top_r < 2.0 - 1e-3, "top rim radius {top_r}");
+        (v, faces)
+    }
+
+    /// FilletEdge on the top rim: cylinder + torus blend + two planes = 4 exact faces.
+    #[test]
+    fn filletedge_picks_an_exact_edge() {
+        let (v, faces) = bevel_top_edge("FilletEdge\n");
+        assert_eq!(v["kind"], "fillet");
+        assert_eq!(faces, 4);
+    }
+
+    /// ChamferEdge on the top rim: cylinder + cone + two planes = 4 exact faces.
+    #[test]
+    fn chamferedge_picks_an_exact_edge() {
+        let (v, faces) = bevel_top_edge("ChamferEdge\n");
+        assert_eq!(v["kind"], "chamfer");
+        assert_eq!(faces, 4);
+    }
+
+    /// Pipe along a line, radius 1, flat caps: 3 exact faces.
+    #[test]
+    fn pipe_is_an_exact_pipe() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n0,0,6\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "Pipe\n1\n1\n\n");
+        let (v, faces) = solid(&a);
+        assert_eq!(v["kind"], "pipe");
+        assert_eq!(v["radius"], 1.0);
+        assert_eq!(faces, 3);
+    }
+}
+
+#[cfg(test)]
+mod control_points {
+    use super::tests::{four_views, typed};
+    use super::*;
+
+    fn top_line() -> App {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "PointsOn\n");
+        a
+    }
+
+    fn at(a: &App, p: P3) -> (f64, f64) {
+        snap::project(&a.scene.views[0].camera, p).unwrap()
+    }
+
+    fn cvs(a: &App) -> Vec<[f64; 4]> {
+        let Geometry::Curve(c) = &a.scene.doc.objects[0].geometry else {
+            panic!()
+        };
+        c.cvs
+            .chunks_exact(4)
+            .map(|h| [h[0], h[1], h[2], h[3]])
+            .collect()
+    }
+
+    /// PointsOn shows the curve's control points; a click picks one; Move moves just
+    /// that point exactly, as one Undo step; a window picks the points inside it.
+    #[test]
+    fn points_on_pick_window_and_move() {
+        let mut a = top_line();
+        let id = a.scene.doc.objects[0].id;
+        assert_eq!(a.points_on, vec![id]);
+        assert!(a.scene.selected.is_empty(), "PointsOn deselects the object");
+        a.sync();
+        assert!(a.hud.marks.points.len() >= 2, "the points are drawn");
+        let (x, y) = at(&a, [4.0, 0.0, 0.0]);
+        a.click(x, y);
+        assert_eq!(a.sel_points, vec![(id, 1)]);
+        typed(&mut a, "Move\n0,0,0\n0,3,0\n");
+        assert_eq!(cvs(&a), vec![[0.0, 0.0, 0.0, 1.0], [4.0, 3.0, 0.0, 1.0]]);
+        typed(&mut a, "Undo\n");
+        assert_eq!(cvs(&a), vec![[0.0, 0.0, 0.0, 1.0], [4.0, 0.0, 0.0, 1.0]]);
+        // A window around (0, 0, 0) only: point 0.
+        let (p, q) = (at(&a, [-1.0, -1.0, 0.0]), at(&a, [1.0, 1.0, 0.0]));
+        a.press_with(p.0, p.1, false, false);
+        a.release(q.0, q.1);
+        assert_eq!(a.sel_points, vec![(id, 0)]);
+        typed(&mut a, "PointsOff\n");
+        assert!(a.points_on.is_empty() && a.sel_points.is_empty());
+    }
+
+    /// Each curve moves only ITS picked points.
+    #[test]
+    fn only_the_picked_objects_points_move() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        typed(&mut a, "Line\n0,5,0\n4,5,0\n");
+        let (i0, i1) = (a.scene.doc.objects[0].id, a.scene.doc.objects[1].id);
+        a.points_on = vec![i0, i1];
+        a.sel_points = vec![(i0, 1), (i1, 0)];
+        a.move_points(&geom::translation([0.0, 1.0, 0.0])).unwrap();
+        let o = |id| a.scene.doc.objects.iter().find(|o| o.id == id).unwrap();
+        let Geometry::Curve(c) = &o(i1).geometry else {
+            panic!()
+        };
+        assert_eq!(c.cvs, vec![0.0, 6.0, 0.0, 1.0, 4.0, 5.0, 0.0, 1.0]);
+        let Geometry::Curve(c) = &o(i0).geometry else {
+            panic!()
+        };
+        assert_eq!(c.cvs, vec![0.0, 0.0, 0.0, 1.0, 4.0, 1.0, 0.0, 1.0]);
+    }
+
+    /// The Gumball sits on the selected points and moves them (typed 2 on X).
+    #[test]
+    fn the_gumball_moves_control_points() {
+        let mut a = top_line();
+        let (x, y) = at(&a, [0.0, 0.0, 0.0]);
+        a.click(x, y);
+        let cam = a.scene.views[0].camera;
+        let w = crate::gumball::widget(&cam, [0.0; 3]).unwrap();
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == narwhal_host_gumball::KIND_MOVE && h.axis == 0)
+            .unwrap();
+        let (hx, hy) = snap::project(&cam, h.hot[0][h.hot[0].len() / 2]).unwrap();
+        a.click(hx, hy);
+        typed(&mut a, "2\n");
+        assert_eq!(cvs(&a), vec![[2.0, 0.0, 0.0, 1.0], [4.0, 0.0, 0.0, 1.0]]);
+    }
+
+    /// MEASURED rule (b): a plain click on an object while points are selected replaces
+    /// the selection: points off, object on.
+    #[test]
+    fn a_plain_click_on_an_object_replaces_selected_points() {
+        let mut a = top_line();
+        a.hud.toggle("gumball");
+        let (x, y) = at(&a, [4.0, 0.0, 0.0]);
+        a.click(x, y);
+        assert_eq!(a.sel_points.len(), 1);
+        let (x, y) = at(&a, [2.0, 0.0, 0.0]);
+        a.click(x, y);
+        assert!(a.sel_points.is_empty(), "points off");
+        assert_eq!(a.scene.selected, vec![0], "object on");
+    }
+
+    /// Loft alignment: a section running against the previous one is reversed.
+    #[test]
+    fn loft_sections_are_aligned() {
+        let l = |p: P3, q: P3| match Geometry::Curve(line_curve(p, q)) {
+            Geometry::Curve(c) => c,
+            _ => unreachable!(),
+        };
+        let out = align_loft_sections(&[
+            l([0.0; 3], [1.0, 0.0, 0.0]),
+            l([1.0, 0.0, 1.0], [0.0, 0.0, 1.0]),
+        ]);
+        assert_eq!(out[1].cvs[..3], [0.0, 0.0, 1.0]);
+        let kept = align_loft_sections(&[
+            l([0.0; 3], [1.0, 0.0, 0.0]),
+            l([0.0, 0.0, 1.0], [1.0, 0.0, 1.0]),
+        ]);
+        assert_eq!(kept[1].cvs[..3], [0.0, 0.0, 1.0]);
+    }
+
+    /// A rational curve's control point moves in Euclidean space, its weight kept.
+    #[test]
+    fn moving_a_weighted_point_keeps_its_weight() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        let id = a.scene.doc.objects[0].id;
+        a.points_on = vec![id];
+        a.sel_points = vec![(id, 1)];
+        let before = cvs(&a)[1];
+        a.move_points(&geom::translation([1.0, 0.0, 0.0])).unwrap();
+        let after = cvs(&a)[1];
+        let w = before[3];
+        assert!(w < 0.99, "a weighted point");
+        assert!((after[3] - w).abs() < 1e-15);
+        assert!(
+            (after[0] / w - (before[0] / w + 1.0)).abs() < 1e-12,
+            "{before:?} {after:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod typed_selection {
+    use super::tests::{four_views, typed};
+    use super::*;
+
+    /// Lines 0 (0,0)-(4,0) and 1 (2,3)-(6,3) in the Top view.
+    fn two_lines() -> App {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        typed(&mut a, "Line\n2,3,0\n6,3,0\n");
+        a.scene.selected.clear();
+        a.sync();
+        a
+    }
+
+    /// Every host-run command is dispatched (never "not implemented").
+    #[test]
+    fn host_run_commands_are_dispatched() {
+        for name in HOST_RUN_COMMANDS {
+            let mut a = two_lines();
+            typed(&mut a, &format!("{name}\n"));
+            let t = a.hud.cmd.transcript().join("\n");
+            assert!(
+                !t.contains("not implemented in the native host yet"),
+                "{name}: {t}"
+            );
+        }
+    }
+
+    /// HideSwap / LockSwap / Isolate / Unisolate swap object modes, one Undo each;
+    /// Flip reverses a curve exactly; the toggles flip their status.
+    #[test]
+    fn swaps_isolate_flip_and_toggles() {
+        let mut a = two_lines();
+        let ids: Vec<[u8; 16]> = a.scene.doc.objects.iter().map(|o| o.id).collect();
+        let shown =
+            |a: &App| -> Vec<[u8; 16]> { a.scene.doc.objects.iter().map(|o| o.id).collect() };
+        a.scene.selected = vec![0];
+        typed(&mut a, "Hide\n");
+        assert_eq!(shown(&a), vec![ids[1]]);
+        typed(&mut a, "HideSwap\n");
+        assert_eq!(shown(&a), vec![ids[0]], "{:?}", a.hud.cmd.transcript());
+        typed(&mut a, "Undo\n");
+        assert_eq!(shown(&a), vec![ids[1]], "HideSwap is one Undo step");
+        typed(&mut a, "Show\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "Isolate\n");
+        assert_eq!(shown(&a), vec![ids[0]]);
+        typed(&mut a, "Unisolate\n");
+        assert_eq!(shown(&a).len(), 2);
+        a.scene.selected = vec![0];
+        typed(&mut a, "Lock\n");
+        typed(&mut a, "LockSwap\n");
+        assert!(a.scene.doc.locked.contains(&ids[1]) && !a.scene.doc.locked.contains(&ids[0]));
+        typed(&mut a, "Unlock\n");
+        // Flip: exact reversal.
+        let k = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| o.id == ids[0])
+            .unwrap();
+        a.scene.selected = vec![k as u32];
+        typed(&mut a, "Flip\n");
+        let o = a.scene.doc.objects.iter().find(|o| o.id == ids[0]).unwrap();
+        let Geometry::Curve(c) = &o.geometry else {
+            panic!()
+        };
+        assert_eq!(c.cvs, vec![4.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+        // Toggles.
+        let before = a.hud.flag("ortho");
+        typed(&mut a, "Ortho\n");
+        assert_eq!(a.hud.flag("ortho"), !before);
+        typed(&mut a, "DisableOsnap\n");
+        assert!(a.osnap.disabled);
+    }
+
+    /// SelWindow adds what lies wholly inside, keeps the selection when it catches
+    /// nothing; SelCrossing adds what it touches, whatever the corner order.
+    #[test]
+    fn selwindow_and_selcrossing() {
+        let mut a = two_lines();
+        a.scene.selected = vec![1];
+        typed(&mut a, "SelWindow\n10,10\n12,12\n");
+        assert_eq!(a.scene.selected, vec![1], "nothing caught: selection kept");
+        typed(&mut a, "SelWindow\n-1,-1\n5,1\n");
+        assert_eq!(a.scene.selected, vec![0, 1]);
+        a.scene.selected.clear();
+        typed(&mut a, "SelWindow\n-1,-1\n3,4\n");
+        assert!(
+            a.scene.selected.is_empty(),
+            "a window needs the whole object"
+        );
+        typed(&mut a, "SelCrossing\n-1,-1\n3,4\n");
+        assert_eq!(a.scene.selected, vec![0, 1]);
+    }
+
+    /// SelLast re-selects what the last command created; SelPrev the selection before
+    /// the current one.
+    #[test]
+    fn sellast_and_selprev() {
+        let mut a = two_lines();
+        typed(&mut a, "SelLast\n");
+        assert_eq!(a.scene.selected, vec![1]);
+        a.scene.selected = vec![0];
+        a.sync();
+        a.scene.selected = vec![];
+        a.sync();
+        typed(&mut a, "SelPrev\n");
+        assert_eq!(a.scene.selected, vec![0]);
+    }
+}

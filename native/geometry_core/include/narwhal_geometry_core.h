@@ -169,6 +169,12 @@ int32_t narwhal_geometry_core_surface_properties_v1(const uint8_t*, size_t, doub
  * untrusted C ABI decode/verification calls require a hard memory/time supervisor;
  * the application's cap_worker.py provides that boundary. */
 int64_t narwhal_geometry_core_cap_exact_v1(const uint8_t*, size_t, double, uint8_t*, size_t);
+/* Document masters (native host): schema-1 summary (24 doubles) and exact similarity transform. */
+int32_t narwhal_geometry_core_shape_summary_v1(const uint8_t*, size_t, double*);
+int64_t narwhal_geometry_core_transform_brep_v1(const uint8_t*, size_t, const double*, uint32_t, uint8_t*, size_t);
+int64_t narwhal_geometry_core_faces_from_nurbs_v1(const uint8_t*, size_t, uint32_t, uint8_t*, size_t);
+int64_t narwhal_geometry_core_brep_description_v1(const uint8_t*, size_t, uint8_t*, size_t);
+int64_t narwhal_geometry_core_document_proxy_mesh_v1(const uint8_t*, size_t, uint32_t, uint8_t*, size_t);
 /* Rebuilt source must match snapshot, and closure must reproduce frozen result. */
 int32_t narwhal_geometry_core_verify_cap_v1(const uint8_t*, size_t, const uint8_t*, size_t,
                                           const uint8_t*, size_t, double);
@@ -231,6 +237,18 @@ void narwhal_geometry_core_recipe_replay_batch_free_v1(NarwhalRecipeReplayBatch 
 int64_t narwhal_geometry_core_resolve_edge_targets_v1(
     const uint8_t *brep, size_t brep_length,
     const uint8_t *targets_json, size_t targets_length,
+    uint64_t *output, size_t capacity,
+    uint8_t *detail, size_t detail_capacity);
+
+/* Display edge -> recipe edge. For each edge of the `display` BinTools master in
+ * TopExp::MapShapes order (display topology index i), writes the 1-based `edges` id of the
+ * same edge in the replay of `operand_json` (the recipe a fillet/chamfer carries as 'a'),
+ * matched by end vertices and curve midpoint within 1e-6; 0 = degenerated or no unique
+ * match. Returns the display edge count (writing only when `capacity` holds it) or a
+ * negative status with a NUL-terminated message in `detail`. */
+int64_t narwhal_geometry_core_display_edge_ids_v1(
+    const uint8_t *display, size_t display_length,
+    const uint8_t *operand_json, size_t operand_length,
     uint64_t *output, size_t capacity,
     uint8_t *detail, size_t detail_capacity);
 

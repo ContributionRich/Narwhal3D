@@ -1,0 +1,15 @@
+[package]
+name = "narwhal-host-gumball"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "narwhal_host_gumball"
+
+[workspace]
+
+[dependencies]
+narwhal-pure-core = { path = "../pure_core", default-features = false }
+narwhal_ui_core = { path = "../ui_core" }

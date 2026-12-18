@@ -466,6 +466,12 @@ run "Rust UI authored content and registry equivalence" cargo +1.95.0 test \
 run "Rust UI content producer mutations" cargo +1.95.0 test \
     --manifest-path native/ui_core/Cargo.toml --target-dir "$UI_CORE_TARGET" --locked --offline \
     --test content13_mutations -- --ignored --nocapture
+UI_PAINT_WGPU_TARGET="$RUN_SCRATCH/ui-paint-wgpu"
+run "Rust UI wgpu painter format" cargo +1.95.0 fmt --manifest-path native/ui_paint_wgpu/Cargo.toml --check
+run "Rust UI wgpu painter Clippy" cargo +1.95.0 clippy --manifest-path native/ui_paint_wgpu/Cargo.toml \
+    --target-dir "$UI_PAINT_WGPU_TARGET" --all-targets --offline --locked -- -D warnings
+run "Rust UI wgpu painter ops and golden (offscreen)" cargo +1.95.0 test \
+    --manifest-path native/ui_paint_wgpu/Cargo.toml --target-dir "$UI_PAINT_WGPU_TARGET" --offline --locked
 gate_group desktop-startup --after ui-core,observer
 run "desktop native startup/preflight" "$PYTHON" -B spike/test_desktop_native_startup.py
 run "native admission and cache ownership" "$PYTHON" -B spike/test_native_admission_owned.py
@@ -677,6 +683,22 @@ if command -v cargo >/dev/null 2>&1; then
             NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" LD_LIBRARY_PATH="$OCCT_LIBS" \
             cargo +1.95.0 build --release --manifest-path native/geometry_core/Cargo.toml
         gate_group geometry-suites --after geometry-build,ui-core,observer --uses repo-tmp
+        run "Rust native host document model (one Undo history, .3dm/.narwhal round trip, OCCT masters, display decode)" \
+            env NARWHAL_HOSTDOC_REQUIRE_OPENNURBS=1 NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE=1 \
+            NARWHAL_OPENNURBS_TREE="$OBSERVER_WORK/rhino3dm-8.35.0" NARWHAL_OPENNURBS_BUILD="$OBSERVER_WORK/on-observe-pic" \
+            NARWHAL_GEOMETRY_CORE_DIR="$ROOT/native/geometry_core/target/release" LD_LIBRARY_PATH="$OCCT_LIBS" \
+            cargo +1.95.0 test --manifest-path native/host_document/Cargo.toml --locked --offline --jobs 2
+        # The host links host_document, which links geometry_core: it runs after that build.
+        run "Rust native host prototype (openNURBS read, chrome, viewports, authoritative document, offscreen pixels)" \
+            env NARWHAL_HOST_REQUIRE_OPENNURBS=1 NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE=1 \
+            NARWHAL_OPENNURBS_TREE="$OBSERVER_WORK/rhino3dm-8.35.0" NARWHAL_OPENNURBS_BUILD="$OBSERVER_WORK/on-observe-pic" \
+            NARWHAL_GEOMETRY_CORE_DIR="$ROOT/native/geometry_core/target/release" LD_LIBRARY_PATH="$OCCT_LIBS" \
+            cargo +1.95.0 test --manifest-path native/narwhal_host/Cargo.toml --locked --offline --jobs 2
+        run "Rust native host AI/MCP service (MCP tool calls end to end on a headless document, refusals)" \
+            env NARWHAL_HOSTDOC_REQUIRE_OPENNURBS=1 NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE=1 \
+            NARWHAL_OPENNURBS_TREE="$OBSERVER_WORK/rhino3dm-8.35.0" NARWHAL_OPENNURBS_BUILD="$OBSERVER_WORK/on-observe-pic" \
+            NARWHAL_GEOMETRY_CORE_DIR="$ROOT/native/geometry_core/target/release" LD_LIBRARY_PATH="$OCCT_LIBS" \
+            cargo +1.95.0 test --manifest-path native/host_automation/Cargo.toml --locked --offline --jobs 2
         run "Rust geometry-core Python boundary" env \
             NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
             LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_native_geometry.py

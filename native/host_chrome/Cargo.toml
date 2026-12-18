@@ -1,0 +1,20 @@
+[package]
+name = "narwhal-host-chrome"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Native host application chrome: menubar + dropdowns, category strip, tool panel, right dock (Layers, Properties) as ui_core draw lists with typed hit-test actions"
+
+[lib]
+name = "narwhal_host_chrome"
+path = "src/lib.rs"
+
+[dependencies]
+narwhal_ui_core = { path = "../ui_core" }
+narwhal-ui-paint-wgpu = { path = "../ui_paint_wgpu" }
+serde_json = "=1.0.154"
+wgpu = "=30.0.1"
+
+[workspace]

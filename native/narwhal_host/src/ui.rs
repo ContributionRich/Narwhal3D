@@ -1,0 +1,984 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The host's UI, encoded as one ui_core draw list (ABI 4) per frame and painted by
+//! `narwhal_ui_paint_wgpu::Painter` after the viewport pass:
+//!
+//! * the command line below the viewport (ui_core cmdbar layout: one transcript row,
+//!   the prompt with clickable option segments, the typed line with caret/selection);
+//! * the command-name completion popup above it (ui_core completion layout);
+//! * the status bar along the bottom (ui_core statusbar model and click decisions);
+//! * viewport marks: point objects, the running command's rubber band and the active
+//!   object snap. These are display only.
+//!
+//! Every layout is computed once per encode and kept, so clicks hit-test exactly what
+//! was drawn (ui_core's draw/hit identity).
+
+use crate::cmdline::{CommandLine, Outcome, PROMPT};
+use crate::render::Gpu;
+use narwhal_ui_core::cmdbar::{self, CmdbarSnapshot, LayoutParams, SegmentInput};
+use narwhal_ui_core::completion::{self, CompletionEntryInput, CompletionLayoutParams};
+use narwhal_ui_core::draw_list::{DrawList, DrawListError};
+use narwhal_ui_core::layer_popup;
+use narwhal_ui_core::routing::Key;
+use narwhal_ui_core::statusbar;
+use narwhal_ui_core::theme::{token_rgb, ThemeId};
+use narwhal_ui_paint_wgpu::{decode_v4, golden, FontSet, PaintList, Painter};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeSet;
+
+pub use narwhal_host_chrome::{Chrome, ChromeState};
+
+/// Where the status bar, the command console and the viewports go in a frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bands {
+    /// Status bar height along the bottom.
+    pub status_h: f64,
+    /// Command console rect, list coordinates (y up): `[x0, y0, x1, y1]`.
+    pub console: [f64; 4],
+    /// Viewport area, window coordinates (y down): `[x, y, width, height]`.
+    pub viewport: [f64; 4],
+}
+
+/// OURS: band geometry in physical pixels.
+pub const STATUS_H: u32 = 26;
+pub const COMMAND_H: u32 = 44;
+pub const LINE_H: f64 = 18.0;
+pub const PAD_X: f64 = 8.0;
+pub const PAD_Y: f64 = 4.0;
+pub const FONT_PX: f64 = 12.0;
+/// OURS: completion popup rows.
+pub const MAX_COMPLETIONS: usize = 8;
+/// OURS: point object marker half-size in pixels.
+pub const POINT_HALF_PX: f64 = 2.5;
+/// Baseline above a row's bottom edge.
+const BASELINE: f64 = 5.0;
+pub const THEME: ThemeId = ThemeId::Dark;
+
+pub fn band_height() -> u32 {
+    STATUS_H + COMMAND_H
+}
+
+/// Height of the 3D viewport in a `height` px frame.
+pub fn viewport_height(height: u32) -> u32 {
+    height.saturating_sub(band_height()).max(1)
+}
+
+pub fn token(name: &str) -> [f64; 4] {
+    let c = token_rgb(THEME, name).unwrap_or([255, 0, 255]);
+    [
+        c[0] as f64 / 255.0,
+        c[1] as f64 / 255.0,
+        c[2] as f64 / 255.0,
+        1.0,
+    ]
+}
+
+/// What a key did, for the caller to act on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    None,
+    Redraw,
+    /// A submitted line (idle: a command name; in a command: its input, maybe empty).
+    Run(String),
+    /// Esc on an empty line.
+    Cancel,
+    Tab,
+    Clipboard(String),
+    Paste,
+    Undo,
+    Redo,
+}
+
+/// What a left click hit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Click {
+    /// Not the UI: the viewport takes it.
+    Viewport,
+    /// The UI band took it (status pane, prompt, nothing to do).
+    Band,
+    /// A prompt option segment: feed this token to the running command.
+    Option(String),
+    /// A completion row: run this command.
+    Completion(String),
+    /// The AI approval card: Allow (`true`) or Deny.
+    Review(bool),
+    /// A colour swatch of the layer colour picker: layer row, colour.
+    LayerColor(u64, [u8; 3]),
+    /// A layer context-menu entry: layer row, entry.
+    LayerMenu(u64, layer_popup::MenuItem),
+    /// A row of the Osnap popup (see [`osnap_rows`]).
+    Osnap(usize),
+    /// A row of the "Choose object" menu.
+    Choose(usize),
+}
+
+/// An open Osnap popup: its top-left and its rows.
+pub type OsnapPopup = ([f64; 2], Vec<(String, bool)>);
+
+/// The Osnap popup's rows: every mode, then Disable, Project and SnapToLocked, each
+/// with its on/off state (MEASURED names: the Osnap control and help).
+pub fn osnap_rows(s: &narwhal_host_snaps::Settings) -> Vec<(String, bool)> {
+    let mut rows: Vec<(String, bool)> = narwhal_host_snaps::Mode::ALL
+        .iter()
+        .map(|m| (m.label().to_string(), s.enabled.contains(*m)))
+        .collect();
+    rows.push(("Disable".into(), s.disabled));
+    rows.push(("Project".into(), s.project));
+    rows.push(("SnapToLocked".into(), s.snap_to_locked));
+    rows
+}
+
+/// An open Layers-panel popup: the colour picker or the context menu of `row`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerPopup {
+    pub row: u64,
+    pub menu: bool,
+    pub at: [f64; 2],
+}
+
+/// Display-only marks over the viewport, in frame pixels (y down).
+/// A linear RGBA colour.
+pub type Rgba = [f64; 4];
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Marks {
+    /// Point objects: position, colour.
+    pub points: Vec<((f64, f64), [f64; 4])>,
+    /// Rubber-band segments of the running command.
+    pub preview: Vec<[(f64, f64); 2]>,
+    /// The Gumball: coloured segments and filled triangles (window pixels).
+    pub gumball: Vec<(Rgba, [(f64, f64); 2])>,
+    pub gumball_tris: Vec<(Rgba, [(f64, f64); 3])>,
+    /// Annotation text: anchor (window pixels), colour, text.
+    pub labels: Vec<((f64, f64), Rgba, String)>,
+    /// The active object snap: position and its name.
+    pub snap: Option<((f64, f64), &'static str)>,
+    /// Visible viewports: window rect `[x0, y0, width, height]` and title.
+    pub views: Vec<([f64; 4], String)>,
+    /// Index into `views` of the active viewport.
+    pub active_view: Option<usize>,
+}
+
+/// OURS: viewport title inset from the view's top-left corner.
+pub const VIEW_TITLE_INSET: f64 = 6.0;
+/// OURS: the AI approval card.
+pub const CARD_W: f64 = 420.0;
+pub const CARD_H: f64 = 84.0;
+pub const BUTTON_W: f64 = 80.0;
+
+/// One prompt piece: its text and, for an option field, the token a click feeds.
+pub fn prompt_segments(prompt: &str) -> Vec<(String, Option<String>)> {
+    // MEASURED (pure_core options_prompt::assemble): "Base ( F1  F2=V ):", fields
+    // separated by two spaces; enum value prompts use the same brackets.
+    let (Some(open), true) = (prompt.find(" ( "), prompt.ends_with(" ):")) else {
+        return vec![(prompt.to_string(), None)];
+    };
+    let inner = &prompt[open + 3..prompt.len() - 3];
+    let mut out = vec![(prompt[..open + 3].to_string(), None)];
+    for (i, field) in inner.split("  ").enumerate() {
+        if i > 0 {
+            out.push(("  ".into(), None));
+        }
+        let token = field.split('=').next().unwrap_or(field).to_string();
+        out.push((field.to_string(), Some(token)));
+    }
+    out.push((" ):".into(), None));
+    out
+}
+
+struct Layout {
+    height: u32,
+    cmd: CmdbarSnapshot,
+    /// Option tokens by segment `option_index`.
+    options: Vec<String>,
+    popup: Option<completion::CompletionSnapshot>,
+}
+
+pub struct HostUi {
+    pub cmd: CommandLine,
+    /// The running command's prompt; `None` shows the idle "Command:".
+    pub prompt: Option<String>,
+    pub completions: Vec<String>,
+    pub highlight: usize,
+    pub marks: Marks,
+    state: Map<String, Value>,
+    unimplemented: BTreeSet<String>,
+    layout: Option<Layout>,
+    /// The application chrome (menus, toolbars, side panels); `None` = the bare band.
+    pub chrome: Option<Box<Chrome>>,
+    pub chrome_state: ChromeState,
+    /// The pending AI batch's approval card text, if one waits for the person.
+    pub review: Option<String>,
+    /// The open layer colour picker or layer context menu.
+    pub layer_popup: Option<LayerPopup>,
+    /// The open Osnap popup: its top-left and the rows it shows.
+    pub osnap_popup: Option<OsnapPopup>,
+    /// The open "Choose object" menu: its top-left and row labels.
+    pub choose_popup: Option<([f64; 2], Vec<String>)>,
+    /// The selection rectangle being dragged (`x0, y0, x1, y1`, window pixels).
+    pub sel_rect: Option<[f64; 4]>,
+}
+
+impl Default for HostUi {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HostUi {
+    pub fn new() -> Self {
+        let state = statusbar::screenshot_state()
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        Self {
+            cmd: CommandLine::new(),
+            prompt: None,
+            completions: Vec::new(),
+            highlight: 0,
+            marks: Marks::default(),
+            state,
+            unimplemented: statusbar::STATUSBAR_UNIMPLEMENTED
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            layout: None,
+            chrome: None,
+            chrome_state: ChromeState::default(),
+            review: None,
+            layer_popup: None,
+            osnap_popup: None,
+            choose_popup: None,
+            sel_rect: None,
+        }
+    }
+
+    /// Turns the chrome on; `registered` are the command keys the host can run.
+    pub fn enable_chrome(&mut self, registered: &BTreeSet<String>) -> Result<(), String> {
+        self.chrome = Some(Box::new(Chrome::new(registered)?));
+        Ok(())
+    }
+
+    /// Band geometry for a `width` x `height` frame. With the chrome these are
+    /// `Chrome::regions` (MEASURED design.py: console 65 + 2 x 5 px, status 37 px);
+    /// without it, the bare band below the viewport.
+    pub fn bands(&self, width: u32, height: u32) -> Bands {
+        let (w, h) = (width as f64, height as f64);
+        if self.chrome.is_some() {
+            let r = Chrome::regions(width, height, self.chrome_state.scale);
+            let v = r.viewport;
+            return Bands {
+                status_h: r.status[3] - r.status[1],
+                console: r.console,
+                viewport: [
+                    v[0],
+                    h - v[3],
+                    (v[2] - v[0]).max(1.0),
+                    (v[3] - v[1]).max(1.0),
+                ],
+            };
+        }
+        let s = STATUS_H as f64;
+        Bands {
+            status_h: s,
+            console: [0.0, s, w, s + COMMAND_H as f64],
+            viewport: [0.0, 0.0, w, viewport_height(height) as f64],
+        }
+    }
+
+    pub fn flag(&self, key: &str) -> bool {
+        match self.state.get(key) {
+            Some(Value::Bool(b)) => *b,
+            Some(Value::Object(o)) => o.get("on").and_then(Value::as_bool).unwrap_or(false),
+            _ => false,
+        }
+    }
+
+    pub fn toggle(&mut self, key: &str) {
+        let on = !self.flag(key);
+        match self.state.get_mut(key) {
+            Some(Value::Object(o)) => {
+                o.insert("on".into(), Value::Bool(on));
+            }
+            _ => {
+                self.state.insert(key.into(), Value::Bool(on));
+            }
+        }
+    }
+
+    pub fn coordinates(&self) -> Option<[f64; 3]> {
+        statusbar::parse_coords(self.state.get("coordinates"))
+            .ok()
+            .flatten()
+            .map(|(x, y, z)| [x, y, z])
+    }
+
+    /// The status bar readout (`None`: the cursor is not over the construction plane).
+    pub fn set_coordinates(&mut self, p: Option<[f64; 3]>) {
+        let v = p.map_or(Value::Null, |p| json!([p[0] + 0.0, p[1] + 0.0, p[2] + 0.0]));
+        self.state.insert("coordinates".into(), v);
+    }
+
+    /// A key press while the command line has focus (it always does in this host).
+    pub fn key(&mut self, key: Key, mods: u32, text: &str) -> Action {
+        // Up/Down move the completion highlight while the popup is open (ui.py UP/DOWN).
+        if !self.completions.is_empty() && matches!(key, Key::Up | Key::Down) && mods == 0 {
+            let n = self.completions.len();
+            self.highlight = if key == Key::Up {
+                (self.highlight + 1).min(n - 1)
+            } else {
+                self.highlight.saturating_sub(1)
+            };
+            return Action::Redraw;
+        }
+        match self.cmd.key(key, mods, text) {
+            Outcome::NotConsumed => Action::None,
+            Outcome::Edited => Action::Redraw,
+            Outcome::Run(line) => Action::Run(line),
+            Outcome::Cancel => Action::Cancel,
+            Outcome::Tab => Action::Tab,
+            Outcome::Clipboard(t) => Action::Clipboard(t),
+            Outcome::Paste => Action::Paste,
+            Outcome::Undo => Action::Undo,
+            Outcome::Redo => Action::Redo,
+        }
+    }
+
+    /// The highlighted completion, if the popup is open.
+    pub fn selected_completion(&self) -> Option<&str> {
+        self.completions.get(self.highlight).map(String::as_str)
+    }
+
+    fn cells(&self) -> Vec<Value> {
+        statusbar::layout_cells(
+            &self.state,
+            200.0,
+            statusbar::STATUSBAR_UNITS_PER_CHAR,
+            &self.unimplemented,
+        )
+        .unwrap_or_default()
+    }
+
+    /// Left click at frame pixel (x, y) in a `height` px frame.
+    /// The approval card and its Allow / Deny buttons, window rects `[x, y, w, h]`
+    /// (OURS: centred near the top of the viewports).
+    pub fn review_rects(&self, width: u32, height: u32) -> [[f64; 4]; 3] {
+        let v = self.bands(width, height).viewport;
+        let (w, h) = (CARD_W.min(v[2]), CARD_H);
+        let (x, y) = (v[0] + (v[2] - w) / 2.0, v[1] + 40.0);
+        let b = |k: f64| [x + w - k * (BUTTON_W + 10.0), y + h - 34.0, BUTTON_W, 24.0];
+        [[x, y, w, h], b(2.0), b(1.0)]
+    }
+
+    pub fn click(&mut self, x: f64, y: f64, width: u32, height: u32) -> Click {
+        if self.review.is_some() {
+            let [card, allow, deny] = self.review_rects(width, height);
+            let inside = |r: [f64; 4]| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3];
+            if inside(allow) {
+                return Click::Review(true);
+            }
+            if inside(deny) {
+                return Click::Review(false);
+            }
+            if inside(card) {
+                return Click::Band;
+            }
+        }
+        if let Some((at, rows)) = self.choose_popup.take() {
+            for k in 0..rows.len() {
+                let r = layer_popup::menu_row(at, k);
+                if x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3] {
+                    return Click::Choose(k);
+                }
+            }
+            return Click::Band;
+        }
+        if let Some((at, rows)) = self.osnap_popup.take() {
+            // Rows use the layer menu's row geometry (OURS); a click elsewhere closes it.
+            for k in 0..rows.len() {
+                let r = layer_popup::menu_row(at, k);
+                if x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3] {
+                    return Click::Osnap(k);
+                }
+            }
+            return Click::Band;
+        }
+        if let Some(p) = self.layer_popup.take() {
+            if p.menu {
+                if let Some(item) = layer_popup::menu_hit(p.at, x, y) {
+                    return Click::LayerMenu(p.row, item);
+                }
+            } else if let Some(k) = layer_popup::color_hit(p.at, x, y) {
+                return Click::LayerColor(p.row, layer_popup::PALETTE[k]);
+            }
+            // Any other click closes the popup and does nothing else.
+            return Click::Band;
+        }
+        let b = self.bands(width, height);
+        let ly = height as f64 - y;
+        let popup_y = if self.chrome.is_some() { ly } else { y };
+        if let Some(l) = self.layout.as_ref().filter(|l| l.height == height) {
+            if let Some(p) = &l.popup {
+                let h = p.hit(x, popup_y);
+                if h.kind == completion::HIT_ROW {
+                    if let Some(name) = self.completions.get(h.index as usize) {
+                        return Click::Completion(name.clone());
+                    }
+                }
+                if h.kind != completion::HIT_OUTSIDE {
+                    return Click::Band;
+                }
+            }
+        }
+        let v = b.viewport;
+        if x >= v[0] && x < v[0] + v[2] && y >= v[1] && y < v[1] + v[3] {
+            return Click::Viewport;
+        }
+        let c = b.console;
+        if ly >= c[1] && ly < c[3] {
+            if let Some(l) = self.layout.as_ref().filter(|l| l.height == height) {
+                let h = l.cmd.hit(x, ly - c[1]);
+                if h.kind == cmdbar::HIT_OPTION {
+                    if let Some(t) = l.options.get(h.index as usize) {
+                        return Click::Option(t.clone());
+                    }
+                }
+            }
+            return Click::Band;
+        }
+        if ly >= b.status_h {
+            return Click::Band;
+        }
+        let cells = self.cells();
+        let spans = golden::statusbar_spans(&cells);
+        let Some(id) = cells
+            .iter()
+            .zip(spans)
+            .find(|(_, (a, b))| (*a..*b).contains(&x))
+            .and_then(|(c, _)| c["id"].as_str().map(str::to_string))
+        else {
+            return Click::Band;
+        };
+        // The host always has a viewport session and no separate Osnap panel, so the
+        // Osnap pane toggles object snaps directly.
+        let d = statusbar::decide_click(&id, true, true, Some("Default"), &self.unimplemented);
+        match d["action"].as_str().unwrap_or("none") {
+            "toggle_grid_snap" => self.toggle("grid_snap"),
+            "toggle_ortho" => self.toggle("ortho"),
+            "toggle_gumball" => self.toggle("gumball"),
+            "toggle_osnap_disabled" => self.toggle("osnap"),
+            "none" => {}
+            other => {
+                let msg = d["message"]
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("{other}: not implemented in the native host yet"));
+                self.cmd.message(msg);
+            }
+        }
+        Click::Band
+    }
+
+    /// ABI 4 bytes for a `width` x `height` frame; keeps the layout for hit tests.
+    /// `measure(text, px)` is the text width in pixels as the painter shapes it.
+    pub fn encode(
+        &mut self,
+        width: u32,
+        height: u32,
+        measure: &mut dyn FnMut(&str, f64) -> f64,
+    ) -> Result<Vec<u8>, DrawListError> {
+        let mut l = DrawList::new(width, height, 1)?;
+        let (w, h) = (width as f64, height as f64);
+        // Frame rect (y down) -> list rect (y up).
+        let flip = |r: [f64; 4]| [r[0], h - r[3], r[2], h - r[1]];
+
+        // Viewport titles (Rhino labels each viewport at its top-left) and the active
+        // viewport's outline when several are shown.
+        for (i, (r, name)) in self.marks.views.iter().enumerate() {
+            let active = self.marks.active_view == Some(i);
+            let c = token(if active {
+                "ACCENT_TITLE"
+            } else {
+                "VIEWPORT_TEXT"
+            });
+            let base = h - (r[1] + VIEW_TITLE_INSET + FONT_PX);
+            l.text(
+                r[0] + VIEW_TITLE_INSET,
+                base,
+                FONT_PX,
+                0,
+                c,
+                name.as_bytes(),
+            )?;
+            if active && self.marks.views.len() > 1 {
+                let q = flip([r[0], r[1], r[0] + r[2], r[1] + r[3]]);
+                let (x0, y0, x1, y1) = (q[0] + 0.5, q[1] + 0.5, q[2] - 0.5, q[3] - 0.5);
+                l.lines(
+                    &[
+                        x0, y0, x1, y0, x1, y0, x1, y1, x1, y1, x0, y1, x0, y1, x0, y0,
+                    ]
+                    .map(|v| v as f32),
+                    token("ACCENT"),
+                )?;
+            }
+        }
+
+        // Viewport marks.
+        for &((x, y), c) in &self.marks.points {
+            let s = POINT_HALF_PX;
+            l.rect(flip([x - s, y - s, x + s, y + s]), c)?;
+        }
+        for seg in &self.marks.preview {
+            let [(x0, y0), (x1, y1)] = *seg;
+            l.lines(
+                &[x0 as f32, (h - y0) as f32, x1 as f32, (h - y1) as f32],
+                token("PREVIEW"),
+            )?;
+        }
+        for ((x, y), c, text) in &self.marks.labels {
+            for (k, line) in text.lines().enumerate() {
+                l.text(
+                    *x,
+                    h - (y - k as f64 * (FONT_PX + 2.0)),
+                    FONT_PX,
+                    0,
+                    *c,
+                    line.as_bytes(),
+                )?;
+            }
+        }
+        for (c, t) in &self.marks.gumball_tris {
+            let v: Vec<f32> = t
+                .iter()
+                .flat_map(|&(x, y)| [x as f32, (h - y) as f32])
+                .collect();
+            l.tris(&v, *c)?;
+        }
+        if !self.marks.gumball.is_empty() {
+            l.line_width(2.0)?;
+            for (c, [(x0, y0), (x1, y1)]) in &self.marks.gumball {
+                l.lines(
+                    &[*x0 as f32, (h - y0) as f32, *x1 as f32, (h - y1) as f32],
+                    *c,
+                )?;
+            }
+            l.line_width(1.0)?;
+        }
+        if let Some(((x, y), label)) = self.marks.snap {
+            let c = token("OSNAP_BG");
+            let r = flip([x - 4.0, y - 4.0, x + 4.0, y + 4.0]);
+            l.line_width(2.0)?;
+            l.lines(
+                &[
+                    r[0], r[1], r[2], r[1], r[2], r[1], r[2], r[3], r[2], r[3], r[0], r[3], r[0],
+                    r[3], r[0], r[1],
+                ]
+                .map(|v| v as f32),
+                c,
+            )?;
+            l.line_width(1.0)?;
+            l.text(x + 8.0, h - y - 16.0, FONT_PX, 0, c, label.as_bytes())?;
+        }
+
+        let b = self.bands(width, height);
+        golden::draw_statusbar(&mut l, THEME, &self.cells(), w, 0.0, b.status_h)?;
+
+        // Command line.
+        let y0 = b.console[1];
+        let console_w = b.console[2] - b.console[0];
+        let prompt = self.prompt.clone().unwrap_or_else(|| PROMPT.to_string());
+        let pieces = prompt_segments(&prompt);
+        let mut options = Vec::new();
+        let mut segments: Vec<SegmentInput> = pieces
+            .iter()
+            .map(|(text, tok)| SegmentInput {
+                width: measure(text, FONT_PX),
+                option_index: tok.as_ref().map_or(-1, |t| {
+                    options.push(t.clone());
+                    options.len() as i64 - 1
+                }),
+                ..Default::default()
+            })
+            .collect();
+        segments.push(SegmentInput {
+            width: measure(" ", FONT_PX),
+            option_index: -1,
+            ..Default::default()
+        });
+        let input_x = PAD_X + segments.iter().map(|s| s.width).sum::<f64>();
+        let caret_x = measure(&self.cmd.prefix(self.cmd.caret()), FONT_PX);
+        let sel = self.cmd.selection();
+        let (sx0, sx1) = sel.map_or((0.0, 0.0), |(a, b)| {
+            (
+                measure(&self.cmd.prefix(a), FONT_PX),
+                measure(&self.cmd.prefix(b), FONT_PX),
+            )
+        });
+        let mut flags = cmdbar::REQ_INPUT_ACTIVE;
+        if sel.is_some() {
+            flags |= cmdbar::REQ_HAS_SELECTION;
+        }
+        let params = LayoutParams {
+            flags,
+            width: console_w,
+            height: b.console[3] - b.console[1],
+            scale: 1.0,
+            line_h: LINE_H,
+            pad_x: PAD_X,
+            pad_y: PAD_Y,
+            history_count: self.cmd.transcript().len() as u64,
+            input_x,
+            selection_x0: sx0,
+            selection_x1: sx1,
+            caret_x,
+            ..Default::default()
+        };
+        let snap = cmdbar::build_snapshot(0, &params, &segments, &[]);
+        let at = |r: [f64; 4]| [r[0], r[1] + y0, r[2], r[3] + y0];
+        for item in &snap.items {
+            let r = at(item.rect);
+            match item.kind {
+                cmdbar::ITEM_BACKGROUND => {
+                    l.rect(r, token("CONSOLE_BG"))?;
+                    l.rect([0.0, r[3] - 1.0, console_w, r[3]], token("CONSOLE_BORDER"))?;
+                }
+                cmdbar::ITEM_HISTORY_ROW => {
+                    let line = &self.cmd.transcript()[item.index as usize];
+                    let c = token("CONSOLE_TEXT");
+                    l.text(r[0], r[1] + BASELINE, FONT_PX, 0, c, line.as_bytes())?;
+                }
+                cmdbar::ITEM_PROMPT_LINE => {
+                    let base = r[1] + BASELINE;
+                    let mut x = PAD_X;
+                    for ((text, tok), seg) in pieces.iter().zip(&segments) {
+                        let c = token(if tok.is_some() {
+                            "PROMPT_OPTION"
+                        } else {
+                            "PROMPT"
+                        });
+                        l.text(x, base, FONT_PX, 0, c, text.as_bytes())?;
+                        x += seg.width;
+                    }
+                    let text = self.cmd.text();
+                    let c = token("CONSOLE_INPUT");
+                    l.text(input_x, base, FONT_PX, 0, c, text.as_bytes())?;
+                }
+                cmdbar::ITEM_SELECTION_RECT => l.rect(r, token("ACCENT_SOFT"))?,
+                cmdbar::ITEM_CARET_RECT => l.rect(r, token("CONSOLE_INPUT"))?,
+                _ => {}
+            }
+        }
+
+        // Completion popup: rising from the top of the bare band, or dropping below the
+        // chrome's console (list coordinates, so its rows run downwards).
+        let chrome = self.chrome.is_some();
+        let band_top = if chrome { y0 } else { h - band_height() as f64 };
+        let popup = (!self.completions.is_empty()).then(|| {
+            let entries: Vec<CompletionEntryInput> = self
+                .completions
+                .iter()
+                .map(|n| CompletionEntryInput {
+                    label_width: measure(n, FONT_PX),
+                    flags: completion::COMP_CLICKABLE,
+                    reserved: 0,
+                })
+                .collect();
+            let p = CompletionLayoutParams {
+                flags: completion::REQ_AUTO_WIDTH
+                    | completion::REQ_CLAMP_X
+                    | completion::REQ_CLAMP_HIGHLIGHT,
+                anchor_x: input_x - 6.0,
+                anchor_y: band_top,
+                bounds_width: w,
+                bounds_height: band_top,
+                scale: 1.0,
+                line_h: LINE_H,
+                pad_x: 6.0,
+                min_width: 120.0,
+                max_rows: MAX_COMPLETIONS as u64,
+                highlighted_index: self.highlight as i64,
+                ..Default::default()
+            };
+            completion::build_snapshot(0, &p, &entries)
+        });
+        if let Some(p) = &popup {
+            for item in &p.items {
+                let r = if chrome { item.rect } else { flip(item.rect) };
+                match item.kind {
+                    completion::ITEM_BACKDROP => l.rect(r, token("CONSOLE_BG"))?,
+                    completion::ITEM_ROW => {
+                        if item.flags & completion::ITEM_FLAG_HIGHLIGHTED != 0 {
+                            l.rect(r, token("ACCENT_SOFT"))?;
+                        }
+                        let name = &self.completions[item.index as usize];
+                        let c = token("CONSOLE_TEXT");
+                        l.text(r[0] + 6.0, r[1] + BASELINE, FONT_PX, 0, c, name.as_bytes())?;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.layout = Some(Layout {
+            height,
+            cmd: snap,
+            options,
+            popup,
+        });
+        // The AI approval card over the viewports.
+        if let Some(text) = &self.review {
+            let [card, allow, deny] = self.review_rects(width, height);
+            let r = |q: [f64; 4]| flip([q[0], q[1], q[0] + q[2], q[1] + q[3]]);
+            l.rect(r(card), token("CONSOLE_BG"))?;
+            let base = h - (card[1] + 22.0);
+            l.text(
+                card[0] + 12.0,
+                base,
+                FONT_PX,
+                0,
+                token("CONSOLE_TEXT"),
+                text.as_bytes(),
+            )?;
+            for (q, label, tok) in [(allow, "Allow", "ACCENT"), (deny, "Deny", "CONSOLE_BORDER")] {
+                l.rect(r(q), token(tok))?;
+                let tx = q[0] + (q[2] - measure(label, FONT_PX)) / 2.0;
+                l.text(
+                    tx,
+                    h - (q[1] + 17.0),
+                    FONT_PX,
+                    0,
+                    token("CONSOLE_INPUT"),
+                    label.as_bytes(),
+                )?;
+            }
+        }
+        // The chrome last, so its dropdowns cover everything else.
+        if let Some(c) = self.chrome.as_mut() {
+            c.layout(width, height, &self.chrome_state, measure, &mut l)?;
+        }
+        // The selection rectangle: Window solid edges, Crossing (right to left) thinner.
+        if let Some([x0, y0, x1, y1]) = self.sel_rect {
+            let t = if x1 < x0 { 1.0 } else { 2.0 };
+            let (a, b) = (x0.min(x1), x0.max(x1));
+            let (c, d) = (y0.min(y1), y0.max(y1));
+            for q in [
+                [a, c, b, c + t],
+                [a, d - t, b, d],
+                [a, c, a + t, d],
+                [b - t, c, b, d],
+            ] {
+                l.rect(flip(q), token("CONSOLE_TEXT"))?;
+            }
+        }
+        // The "Choose object" menu, over the chrome.
+        if let Some((at, rows)) = &self.choose_popup {
+            let r = |q: [f64; 4]| flip([q[0], q[1], q[0] + q[2], q[1] + q[3]]);
+            let last = layer_popup::menu_row(*at, rows.len().saturating_sub(1));
+            let frame = [at[0], at[1], last[2], last[1] + last[3] - at[1]];
+            l.rect(r(frame), token("CONSOLE_BG"))?;
+            for (k, label) in rows.iter().enumerate() {
+                let q = layer_popup::menu_row(*at, k);
+                l.text(
+                    q[0] + 10.0,
+                    h - (q[1] + 16.0),
+                    FONT_PX,
+                    0,
+                    token("CONSOLE_TEXT"),
+                    label.as_bytes(),
+                )?;
+            }
+        }
+        // The Osnap popup, over the chrome.
+        if let Some((at, rows)) = &self.osnap_popup {
+            let r = |q: [f64; 4]| flip([q[0], q[1], q[0] + q[2], q[1] + q[3]]);
+            let last = layer_popup::menu_row(*at, rows.len().saturating_sub(1));
+            let frame = [at[0], at[1], last[2], last[1] + last[3] - at[1]];
+            l.rect(r(frame), token("CONSOLE_BG"))?;
+            for (k, (label, on)) in rows.iter().enumerate() {
+                let q = layer_popup::menu_row(*at, k);
+                let text = format!("{} {label}", if *on { "[x]" } else { "[ ]" });
+                l.text(
+                    q[0] + 10.0,
+                    h - (q[1] + 16.0),
+                    FONT_PX,
+                    0,
+                    token("CONSOLE_TEXT"),
+                    text.as_bytes(),
+                )?;
+            }
+        }
+        // The open layer popup, over the chrome (it opens on the Layers dock).
+        if let Some(p) = self.layer_popup {
+            let r = |q: [f64; 4]| flip([q[0], q[1], q[0] + q[2], q[1] + q[3]]);
+            if p.menu {
+                l.rect(r(layer_popup::menu_frame(p.at)), token("CONSOLE_BG"))?;
+                for (k, (_, label)) in layer_popup::MENU.iter().enumerate() {
+                    let q = layer_popup::menu_row(p.at, k);
+                    l.text(
+                        q[0] + 10.0,
+                        h - (q[1] + 16.0),
+                        FONT_PX,
+                        0,
+                        token("CONSOLE_TEXT"),
+                        label.as_bytes(),
+                    )?;
+                }
+            } else {
+                l.rect(r(layer_popup::color_frame(p.at)), token("CONSOLE_BG"))?;
+                for (k, c) in layer_popup::PALETTE.iter().enumerate() {
+                    let rgba = [
+                        c[0] as f64 / 255.0,
+                        c[1] as f64 / 255.0,
+                        c[2] as f64 / 255.0,
+                        1.0,
+                    ];
+                    l.rect(r(layer_popup::swatch_rect(p.at, k)), rgba)?;
+                }
+            }
+        }
+        l.finish()
+    }
+}
+
+/// Paints the UI over an already rendered frame.
+pub struct Overlay {
+    painter: Painter,
+}
+
+impl Overlay {
+    pub fn new(gpu: &Gpu, format: wgpu::TextureFormat) -> Result<Self, String> {
+        let fonts = FontSet::bundled().map_err(|e| format!("ui fonts: {e:?}"))?;
+        Ok(Self {
+            painter: Painter::new(&gpu.device, &gpu.queue, format, fonts),
+        })
+    }
+
+    /// Loads the chrome's packaged toolbar and panel icons (ids from
+    /// `narwhal_host_chrome::ICON_ID_BASE`); returns how many loaded. The folder is
+    /// `NARWHAL_ICONS_DIR`, else the source tree's `narwhal3d/icons`.
+    pub fn register_icons(&mut self, gpu: &Gpu, ui: &mut HostUi) -> usize {
+        let Some(chrome) = ui.chrome.as_mut() else {
+            return 0;
+        };
+        let dir = std::env::var_os("NARWHAL_ICONS_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../narwhal3d/icons")
+            });
+        chrome.register_icons(&mut self.painter, &gpu.device, &gpu.queue, &dir)
+    }
+
+    pub fn list(&mut self, ui: &mut HostUi, width: u32, height: u32) -> Result<PaintList, String> {
+        let painter = &mut self.painter;
+        let mut measure = |t: &str, px: f64| painter.measure(0, px as f32, t).unwrap_or(0.0) as f64;
+        let bytes = ui
+            .encode(width, height, &mut measure)
+            .map_err(|e| format!("ui draw list: {e:?}"))?;
+        decode_v4(&bytes).map_err(|e| format!("ui decode: {e:?}"))
+    }
+
+    /// Paints into `view` (`width` x `height`, the painter's format), loading what the
+    /// viewport pass left there.
+    pub fn paint(
+        &mut self,
+        gpu: &Gpu,
+        ui: &mut HostUi,
+        view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+    ) -> Result<(), String> {
+        let list = self.list(ui, width, height)?;
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        self.painter
+            .paint(&gpu.device, &gpu.queue, &mut enc, view, &list, None)
+            .map_err(|e| format!("ui paint: {e:?}"))?;
+        gpu.queue.submit([enc.finish()]);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 7 px per character: enough for layout tests.
+    fn mono(t: &str, _: f64) -> f64 {
+        t.chars().count() as f64 * 7.0
+    }
+
+    #[test]
+    fn prompt_segments_split_options_and_values() {
+        let s = prompt_segments("Start of line ( BothSides=No  Normal ):");
+        let toks: Vec<_> = s.iter().filter_map(|(_, t)| t.clone()).collect();
+        assert_eq!(toks, ["BothSides", "Normal"]);
+        let joined: String = s.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(joined, "Start of line ( BothSides=No  Normal ):");
+        assert_eq!(prompt_segments("Command:"), vec![("Command:".into(), None)]);
+    }
+
+    #[test]
+    fn option_segments_and_completion_rows_hit_what_was_drawn() {
+        let mut ui = HostUi::new();
+        ui.prompt = Some("Start of line ( BothSides=No  Normal ):".into());
+        ui.encode(640, 400, &mut mono).unwrap();
+        // "Start of line ( " is 16 chars -> options start at PAD_X + 112.
+        let prompt_y = 400.0 - STATUS_H as f64 - PAD_Y - 5.0;
+        let click = |ui: &mut HostUi, x| ui.click(x, prompt_y, 640, 400);
+        assert_eq!(
+            click(&mut ui, PAD_X + 112.0 + 20.0),
+            Click::Option("BothSides".into())
+        );
+        // "BothSides=No" (12) + "  " (2) -> Normal at +98.
+        assert_eq!(
+            click(&mut ui, PAD_X + 112.0 + 100.0),
+            Click::Option("Normal".into())
+        );
+        assert_eq!(click(&mut ui, PAD_X + 5.0), Click::Band);
+        ui.prompt = None;
+        ui.completions = vec!["Line".into(), "LineThroughPoints".into()];
+        ui.encode(640, 400, &mut mono).unwrap();
+        let band_top = 400.0 - band_height() as f64;
+        let x = PAD_X + 9.0 * 7.0 + 10.0;
+        assert_eq!(
+            ui.click(x, band_top - 5.0, 640, 400),
+            Click::Completion("Line".into())
+        );
+        assert_eq!(
+            ui.click(x, band_top - LINE_H - 5.0, 640, 400),
+            Click::Completion("LineThroughPoints".into())
+        );
+        assert_eq!(ui.click(x, 50.0, 640, 400), Click::Viewport);
+    }
+
+    fn pane_x(ui: &HostUi, id: &str) -> f64 {
+        let cells = ui.cells();
+        let spans = golden::statusbar_spans(&cells);
+        let k = cells.iter().position(|c| c["id"] == id).unwrap();
+        (spans[k].0 + spans[k].1) / 2.0
+    }
+
+    #[test]
+    fn status_pane_clicks_toggle_modes() {
+        let mut ui = HostUi::new();
+        let y = 400.0 - STATUS_H as f64 / 2.0;
+        for (pane, key, before) in [
+            ("grid_snap", "grid_snap", false),
+            ("ortho", "ortho", false),
+            ("gumball", "gumball", true),
+            ("osnap", "osnap", false),
+        ] {
+            assert_eq!(ui.flag(key), before, "{key}");
+            assert_eq!(ui.click(pane_x(&ui, pane), y, 640, 400), Click::Band);
+            assert_eq!(ui.flag(key), !before, "{key}");
+        }
+        assert_eq!(
+            ui.click(pane_x(&ui, "smarttrack"), y, 640, 400),
+            Click::Band
+        );
+        assert!(ui
+            .cmd
+            .transcript()
+            .last()
+            .unwrap()
+            .contains("not implemented"));
+        assert_eq!(ui.click(100.0, 100.0, 640, 400), Click::Viewport);
+    }
+}

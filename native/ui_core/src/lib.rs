@@ -5,7 +5,7 @@ mod ai_panel_ffi;
 mod ai_panel_tests;
 #[cfg(test)]
 mod allocation_tests;
-mod cmdbar;
+pub mod cmdbar;
 mod cmdbar_ffi;
 pub mod cmdbar_select;
 mod cmdbar_select_ffi;
@@ -13,7 +13,7 @@ mod cmdbar_select_ffi;
 mod cmdbar_select_tests;
 #[cfg(test)]
 mod cmdbar_tests;
-mod completion;
+pub mod completion;
 mod completion_ffi;
 #[cfg(test)]
 mod completion_overlay_tests;
@@ -25,8 +25,8 @@ mod curve_pass_ffi;
 #[cfg(test)]
 mod curve_pass_tests;
 pub mod draw_handlers;
-mod draw_list;
-mod editor;
+pub mod draw_list;
+pub mod editor;
 mod glyphs;
 mod glyphs_ffi;
 pub mod grid_render;
@@ -41,6 +41,7 @@ pub mod keymap_policy;
 mod keymap_policy_ffi;
 #[cfg(test)]
 mod keymap_policy_tests;
+pub mod layer_popup;
 pub mod layers_panel;
 mod layers_panel_ffi;
 #[cfg(test)]
@@ -91,15 +92,17 @@ pub mod sidebar_layout;
 mod sidebar_layout_ffi;
 #[cfg(test)]
 mod sidebar_layout_tests;
-mod statusbar;
+// Public for the wgpu painter's golden lists; its `Result<_, ()>` API predates that.
+#[allow(clippy::result_unit_err)]
+pub mod statusbar;
 mod statusbar_ffi;
 #[cfg(test)]
 mod statusbar_tests;
 mod text_metrics;
 mod text_metrics_ffi;
-mod theme;
+pub mod theme;
 mod theme_ffi;
-mod toolbar;
+pub mod toolbar;
 mod toolbar_ffi;
 #[cfg(test)]
 mod toolbar_tests;
