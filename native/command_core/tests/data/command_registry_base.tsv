@@ -176,3 +176,4 @@ disableosnap	DisableOsnap	DisableOsnapCmd
 projectosnap	ProjectOsnap	ProjectOsnapCmd
 snaptolocked	SnapToLocked	SnapToLockedCmd
 selclosedsrf	SelClosedSrf	SelClosedSrfCmd
+selopensrf	SelOpenSrf	SelOpenSrfCmd

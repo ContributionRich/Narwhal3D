@@ -793,3 +793,13 @@ fn selclosedsrf_takes_visible_unlocked_single_face_solids_only() {
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_CLOSED_SURFACES).2, fresh);
 }
+
+#[test]
+fn selopensrf_filter_takes_only_its_visible_unlocked_objects() {
+    let (got, apply, fresh, again) = run_filter(SELECT_OPEN_SURFACES);
+    assert_eq!(got, ["patch", "rect"]);
+    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(fresh, "2 surfaces added to selection.");
+    assert_eq!(again, "No objects added to selection.");
+    assert_eq!(abi_filter(SELECT_OPEN_SURFACES).2, fresh);
+}

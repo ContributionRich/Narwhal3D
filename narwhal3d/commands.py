@@ -22574,6 +22574,10 @@ class SelClosedSrfCmd(_NativeSelectCmd):
     name, description, selector = "SelClosedSrf", "Select all closed surfaces.", 21
 
 
+class SelOpenSrfCmd(_NativeSelectCmd):
+    name, description, selector = "SelOpenSrf", "Select all open surfaces.", 22
+
+
 def _geometry_fingerprint(geom):
     """A hashable fingerprint of a geometry's SHAPE and POSITION, or None.
 
@@ -25160,7 +25164,8 @@ def _build_registry():
                 ExtrudeCrvTaperedCmd, ExtrudeCrvToPointCmd,
                 ShellCmd, OffsetSrfCmd, PipeCmd,
                 OsnapCmd, DisableOsnapCmd, ProjectOsnapCmd, SnapToLockedCmd,
-                SelClosedSrfCmd]:
+                SelClosedSrfCmd,
+                SelOpenSrfCmd]:
         inst = cls()
         cmds[inst.name.lower()] = inst
     return cmds

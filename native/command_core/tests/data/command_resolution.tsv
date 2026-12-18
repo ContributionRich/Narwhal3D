@@ -935,7 +935,7 @@ slclosedcrv	selclosedcrv
 sllsdr	-
 selopencr	selopencrv
 slopencrv	selopencrv
-slpnr	selopencrv
+slpnr	-
 seldu	seldup
 sldup	seldup
 slu	-

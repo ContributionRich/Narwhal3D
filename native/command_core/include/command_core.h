@@ -842,6 +842,7 @@ int32_t nc_controller_report(const NcControllerOutcome *outcome, NcControllerAct
 #define NC_SELECT_DUPLICATES 18u
 #define NC_SELECT_WORD 19u      /* one answer at Select's prompt; NC_APPLY_NONE + no report = Enter ends */
 #define NC_SELECT_CLOSED_SURFACES 21u /* SelClosedSrf: type filter like 4-9 */
+#define NC_SELECT_OPEN_SURFACES 22u /* SelOpenSrf: type filter like 4-9 */
 /* 15-19 return their report from nc_selection_compute; rows past object_count +
  * before_count are arguments[]. */
 #define NC_OBJECT_OTHER 0u      /* kind: the rhino3dm geometry class */
