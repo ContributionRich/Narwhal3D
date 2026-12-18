@@ -64,6 +64,7 @@ class PreferencesTests(unittest.TestCase):
             "ai_config": {}, "ai_include_selection": True, "ai_metadata_permission": {}, "ai_build_mode": False, "ai_compatible_short_reasoning": False, "print_settings": {},
             "usage_monitor": False,
             "document_save_shadow": True, "document_writer": "rhino3dm",
+            "autosave_minutes": 20, "autosave_keep": 10,
         }
         self.assertEqual(prefs.load(), expected)
         self.assertEqual({key: prefs.get(key) for key in expected}, expected)
@@ -80,6 +81,28 @@ class PreferencesTests(unittest.TestCase):
                 prefs.update({"document_writer": bad})
         self.write({"document_writer": "made up", "document_save_shadow": "no"})
         self.assertEqual((prefs.load()["document_writer"], prefs.load()["document_save_shadow"]), ("rhino3dm", True))
+
+    def test_autosave_interval_and_retention_are_bounded_integers(self):
+        prefs.update({"autosave_minutes": 0, "autosave_keep": 1})
+        self.assertEqual((prefs.get("autosave_minutes"), prefs.get("autosave_keep")), (0, 1))
+        prefs.update({"autosave_minutes": 1440, "autosave_keep": 1000})
+        for key, bad in (("autosave_minutes", -1), ("autosave_minutes", 1441),
+                         ("autosave_minutes", 5.0), ("autosave_minutes", True),
+                         ("autosave_keep", 0), ("autosave_keep", 1001), ("autosave_keep", "3")):
+            with self.subTest(key=key, value=bad), self.assertRaises(ValueError):
+                prefs.update({key: bad})
+        self.assertEqual(self.read()["autosave_minutes"], 1440)
+        self.write({"autosave_minutes": -5, "autosave_keep": 0, "theme": "dark"})
+        values = prefs.load()
+        self.assertEqual((values["autosave_minutes"], values["autosave_keep"], values["theme"]),
+                         (20, 10, "dark"))
+
+    def test_autosave_interval_environment_overrides_the_preference(self):
+        prefs.update({"autosave_minutes": 7})
+        self.assertEqual(prefs.autosave_minutes(), 7)
+        for raw, expected in (("2.5", 2.5), ("0", 0.0), (" ", 7), ("soon", 7), ("nan", 7)):
+            with self.subTest(raw=raw), patch.dict(os.environ, {"NARWHAL3D_AUTOSAVE_MINUTES": raw}):
+                self.assertEqual(prefs.autosave_minutes(), expected)
 
     def test_ai_build_mode_is_explicit_boolean_and_survives_on_and_off_reload(self):
         self.assertFalse(prefs.get('ai_build_mode'))

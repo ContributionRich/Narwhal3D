@@ -143,7 +143,13 @@ DEFAULTS = {
     # (never uploaded); the file itself is written by `document_writer`.
     "document_save_shadow": True,
     "document_writer": "rhino3dm",
+    # OURS: AutoSave every N minutes (0 = off; the reference default is not documented)
+    # and how many recovery copies to retain. NARWHAL3D_AUTOSAVE_MINUTES overrides.
+    "autosave_minutes": 20,
+    "autosave_keep": 10,
 }
+#: Inclusive integer ranges for numeric preferences.
+_RANGES = {"autosave_minutes": (0, 1440), "autosave_keep": (1, 1000)}
 _ENUMS = {
     "theme": ("light", "dark"),
     "toolbar": tuple(tab["name"] for tab in toolbar_data.TABS),
@@ -222,6 +228,8 @@ def _validate(key, value):
         raise ValueError(f"invalid preference type: {key}")
     if key in _ENUMS and value not in _ENUMS[key]:
         raise ValueError(f"invalid preference choice: {key}")
+    if key in _RANGES and not _RANGES[key][0] <= value <= _RANGES[key][1]:
+        raise ValueError(f"preference out of range: {key}")
     if key == "interface_scale" and not uiscale.valid_percent(value):
         raise ValueError("invalid interface scale")
     if key == "osnap_modes":
@@ -298,3 +306,16 @@ def update(mapping):
     _native_call({"op": "atomic_write", "path": str(path), "data": data})
     _cache, _cache_path = values, path
     return deepcopy(values)
+
+
+def autosave_minutes():
+    """AutoSave interval: a finite NARWHAL3D_AUTOSAVE_MINUTES overrides the preference."""
+    override = os.environ.get("NARWHAL3D_AUTOSAVE_MINUTES", "").strip()
+    if override:
+        try:
+            value = float(override)
+        except ValueError:
+            value = math.nan
+        if math.isfinite(value):
+            return value
+    return get("autosave_minutes")

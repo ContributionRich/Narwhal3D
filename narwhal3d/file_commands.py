@@ -887,6 +887,15 @@ def _prune_native_recovery(folder, keep=10):
             pass
 
 
+def _autosave_keep():
+    """Recovery copies to retain (Options > AutoSave); 10 if preferences are unreadable."""
+    try:
+        from . import preferences
+        return preferences.get("autosave_keep")
+    except Exception:  # noqa: BLE001 -- recovery must never fail on a settings error
+        return 10
+
+
 def write_recovery(background=False):
     """Write the model to a recovery copy IF it has unsaved changes. Returns the path,
     or None (nothing to protect, or the write failed -- never raises at exit).
@@ -918,8 +927,9 @@ def write_recovery(background=False):
         from . import narwhal_document
         if not narwhal_document.save_model(app.model, path):
             return None
-        autosave.prune(folder, 10)          # retain legacy .3dm recovery compatibility
-        _prune_native_recovery(folder, 10)  # OURS: keep the newest ten native projects
+        keep = _autosave_keep()
+        autosave.prune(folder, keep)          # retain legacy .3dm recovery compatibility
+        _prune_native_recovery(folder, keep)  # OURS: keep the newest N native projects
         return path
     except Exception:  # noqa: BLE001
         return None

@@ -13571,6 +13571,64 @@ def _open_units_dialog():
     return True
 
 
+class NARWHAL_OT_options_dialog(Operator):
+    """`Options`: the application settings that exist. Built: Files > AutoSave (interval
+    and how many recovery copies are kept). No other Options page is built or shown."""
+    bl_idname = "narwhal.options_dialog"
+    bl_label = "Options"
+    bl_options = {"INTERNAL"}
+
+    autosave_minutes: bpy.props.IntProperty(
+        name="Save every (minutes, 0 = off)", min=0, max=1440, default=20)
+    autosave_keep: bpy.props.IntProperty(
+        name="Recovery copies to keep", min=1, max=1000, default=10)
+
+    def invoke(self, context, event):
+        try:
+            self.autosave_minutes = preferences.get("autosave_minutes")
+            self.autosave_keep = preferences.get("autosave_keep")
+        except Exception:  # noqa: BLE001
+            pass
+        return context.window_manager.invoke_props_dialog(self, width=380)
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.label(text="Files: AutoSave")
+        col.prop(self, "autosave_minutes")
+        col.prop(self, "autosave_keep")
+        if os.environ.get("NARWHAL3D_AUTOSAVE_MINUTES", "").strip():
+            col.label(text="NARWHAL3D_AUTOSAVE_MINUTES overrides the interval")
+
+    def execute(self, context):
+        app_state.log(apply_options_dialog(self.autosave_minutes, self.autosave_keep))
+        redraw_cmdbar()
+        return {"FINISHED"}
+
+
+def apply_options_dialog(minutes, keep):
+    """What OK in the Options window does. Returns the line to log."""
+    try:
+        preferences.update({"autosave_minutes": int(minutes), "autosave_keep": int(keep)})
+    except (OSError, ValueError) as exc:
+        return f"Options: could not save AutoSave settings: {exc}"
+    every = "off" if int(minutes) == 0 else f"every {int(minutes)} min"
+    return f"Options: AutoSave {every}, keeping {int(keep)} recovery copies"
+
+
+def _open_options_dialog():
+    """The Options window. True when it opened."""
+    if bpy.app.background:
+        return False
+    win = getattr(bpy.context, "window", None) or (
+        bpy.context.window_manager.windows[0] if bpy.context.window_manager.windows
+        else None)
+    if win is None:
+        return False
+    with bpy.context.temp_override(window=win, screen=win.screen):
+        bpy.ops.narwhal.options_dialog("INVOKE_DEFAULT")
+    return True
+
+
 class NARWHAL_OT_maximize_viewport(Operator):
     """The caption menu's `Maximize Viewport` row.
 
@@ -19978,7 +20036,7 @@ def _autosave_tick():
     try:
         if file_commands.intentional_exit_ready():
             return 60.0
-        minutes = float(os.environ.get("NARWHAL3D_AUTOSAVE_MINUTES", "20"))
+        minutes = preferences.autosave_minutes()  # Options > AutoSave; env overrides
         # `autosave.due` takes DATETIMES. This passed time.time floats, so every tick
         # raised "'float' object has no attribute 'total_seconds'" and prevented autosave.
         now = datetime.datetime.now()
