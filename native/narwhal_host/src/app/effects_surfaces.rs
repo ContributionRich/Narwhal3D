@@ -1085,6 +1085,10 @@ mod tests {
             (v["distance"].as_f64().unwrap().abs() - 2.0).abs() < 1e-9,
             "{v}"
         );
+        // MEASURED `OffsetSrfCmd.execute`: the message shows the through-point distance.
+        let d = v["distance"].as_f64().unwrap();
+        let want = format!("(offset {})", narwhal_command_core::text::format_num(d));
+        assert!(last(&a).ends_with(&want), "{}", last(&a));
         let shell = std::f64::consts::PI / 8.0 * (144.0 - 100.0) * 4.0;
         assert!((i.volume - shell).abs() < 1e-6 * shell, "{}", i.volume);
     }
