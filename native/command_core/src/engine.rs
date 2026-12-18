@@ -61,7 +61,7 @@ pub enum CommandId {
     Rectangle = 26,
     /// #713: the planar-surface twin of `Rectangle` (the same corner machine).
     Plane = 27,
-    Polyline = 36,
+    Polyline = 39,
 }
 
 impl CommandId {
@@ -94,7 +94,7 @@ impl CommandId {
             17 => Some(Self::Ellipse),
             26 => Some(Self::Rectangle),
             27 => Some(Self::Plane),
-            36 => Some(Self::Polyline),
+            39 => Some(Self::Polyline),
             _ => None,
         }
     }
