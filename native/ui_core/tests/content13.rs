@@ -62,11 +62,11 @@ fn immutable_original_provenance_and_fixture() {
     // Hard roots are deliberately NOT obtained from the mutable provenance file.
     assert_eq!(
         sha256::hash(GOLDEN.as_bytes()),
-        "46f2414e78231460cec4e074c13ed69cc3bc8ad15a7e8514775b591ac19557b0"
+        "c332dc683c2e6365010664c0f9b0d6ed28a02f7b88845644c3a5b4522d7cfd91"
     );
     assert_eq!(
         sha256::hash(DATA.as_bytes()),
-        "5aae90aa8fa70a455430166433647919645fd4abd5e8706c98f2c286fe727792"
+        "01c73fcdeaf83109104ec0d1c371dec04d05bd03c7fec808f75fccd6b46d9927"
     );
     let p: Value = serde_json::from_str(PROVENANCE).unwrap();
     assert_eq!(p["base"], "438f9260");
@@ -288,4 +288,40 @@ fn registered_incremental_save_drops_the_unavailable_suffix_only_when_registered
         file_menu_label(&["save", "incrementalsave"], "savesmall").as_deref(),
         Some("Save Small (Not implemented)")
     );
+}
+
+#[test]
+fn quick_curve_blend_right_click_runs_the_registered_blendcrv() {
+    // The "Adjustable curve blend" button's right-click ("Quick curve blend") named an
+    // unregistered `blend` command, so it was always refused. BlendCrv builds the blend
+    // directly (no interactive adjustment), which is the quick blend.
+    fn walk(v: &Value, found: &mut Vec<(String, String)>) {
+        match v {
+            Value::Array(items) => items.iter().for_each(|i| walk(i, found)),
+            Value::Object(map) => {
+                if map.get("t").and_then(Value::as_str) == Some("dict") {
+                    let pairs = map["v"].as_array().unwrap();
+                    let get = |k: &str| {
+                        pairs.iter().find_map(|p| {
+                            (p[0] == k).then(|| p[1].as_str().unwrap_or("").to_owned())
+                        })
+                    };
+                    if get("text").as_deref() == Some("Adjustable curve blend") {
+                        found.push((get("command").unwrap(), get("right_command").unwrap()));
+                    }
+                }
+                map.values().for_each(|i| walk(i, found));
+            }
+            _ => {}
+        }
+    }
+    let data: Value = serde_json::from_str(DATA).unwrap();
+    let mut found = Vec::new();
+    walk(&data["resources"]["toolbar_data"], &mut found);
+    assert_eq!(found.len(), 2, "Curve tab and Curve Tools flyout");
+    for (left, right) in found {
+        assert_eq!((left.as_str(), right.as_str()), ("blendcrv", "blendcrv"));
+    }
+    assert!(DATA.contains(r#""! _BlendCrv","! _BlendCrv""#));
+    assert!(!DATA.contains(r#""! _Blend""#));
 }
