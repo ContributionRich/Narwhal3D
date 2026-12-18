@@ -1977,13 +1977,9 @@ impl App {
                 let recipe = if constant {
                     serde_json::json!({"kind": kind, "a": a, "size": size,
                         "edges": edges, "trim_and_join": bevel.trim_and_join})
-                } else if chamfer {
-                    return Err(
-                        "chamfer: a different distance per edge is not implemented yet (the \
-                         geometry kernel takes one chamfer distance)"
-                            .into(),
-                    );
                 } else {
+                    // A fillet law per edge, or one chamfer distance per edge (geometry_core
+                    // refuses a chamfer distance that changes along an edge, by name).
                     let q = serde_json::json!({"a": a, "edges": edges}).to_string();
                     let t =
                         crate::exact::bevel_edge_targets(&q).map_err(|e| format!("{kind}: {e}"))?;
@@ -7682,13 +7678,10 @@ mod exact_solids {
             "ChamferEdge\n",
             &[(0, BEVEL_OP_SET_BOTH, 0.5), (1, BEVEL_OP_SET_BOTH, 1.0)],
         );
+        // A different distance per edge: one exact chamfer recipe with per-edge distances.
         let (v, _) = solid(&a);
-        assert_eq!(v["kind"], "box", "the box is left unchanged");
-        let t = a.hud.cmd.transcript().join("\n");
-        assert!(
-            t.contains("different distance per edge is not implemented"),
-            "{t}"
-        );
+        assert_eq!(v["kind"], "chamfer", "{:?}", a.hud.cmd.transcript());
+        assert_eq!(v["edge_radii"], serde_json::json!([[0.5, 0.5], [1.0, 1.0]]));
     }
 
     /// Pipe along a line, radius 1, flat caps: 3 exact faces.

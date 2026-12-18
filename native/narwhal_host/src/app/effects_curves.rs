@@ -1123,7 +1123,7 @@ pub(crate) fn rounded_rectangle(
     let at = |p: [f64; 3], d: [f64; 3], t: f64| [p[0] + d[0] * t, p[1] + d[1] * t, p[2] + d[2] * t];
     let side = |i: usize| sub(c[(i + 1) % 4], c[i]);
     let short = (0..4).map(|i| len(side(i))).fold(f64::MAX, f64::min);
-    if !(r > 0.0) || !r.is_finite() || r > 0.5 * short + 1e-12 {
+    if r <= 0.0 || !r.is_finite() || r > 0.5 * short + 1e-12 {
         return Err(format!(
             "Rounded rectangle: the corner radius {r} does not fit (at most half the shorter side)"
         ));
