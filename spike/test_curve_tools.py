@@ -275,6 +275,27 @@ check(done and ctx.geom_by_name("C5") is None and len(halves) == 2
       and all(abs(arclength.length_of(h) - 5 * math.pi) < 1e-9 for h in halves),
       f"a circle split by a diameter line -> two TRUE R5 half-arcs of length 5pi "
       f"({last(msgs)!r})")
+# A closed curve cut AWAY from its seam (t=0 at (5,0)): N cuts give N pieces, the piece
+# across the seam rejoined. Losing the closed flag on the way gives N+1 pieces, and one cut
+# would then split a circle that must stay one piece (unchanged).
+ctx = FakeCtx()
+ctx.add(bridge.make_circle((0, 0, 0), 5.0), "C5")
+ctx.add(line((0, -10, 0), (0, 10, 0)), "Vert")
+c, msgs, done = drive(ctx, "split", ["Vert", ""], select=["C5"])
+halves = [g for g in ctx.geoms() if not g.IsLinear()]
+check(done and ctx.geom_by_name("C5") is None and len(halves) == 2
+      and not any(h.IsClosed for h in halves)
+      and sorted(round(arclength.length_of(h), 9) for h in halves) == [round(5 * math.pi, 9)] * 2
+      and last(msgs) == "One curve split into 2 pieces.",
+      f"a circle cut by a diameter away from its seam -> 2 half circles, the seam piece "
+      f"rejoined ({len(halves)}; {last(msgs)!r})")
+ctx = FakeCtx()
+ctx.add(bridge.make_circle((0, 0, 0), 5.0), "C5")
+ctx.add(line((0, 0, 0), (0, 10, 0)), "Ray")
+c, msgs, done = drive(ctx, "split", ["Ray", ""], select=["C5"])
+kept = [g for g in ctx.geoms() if not g.IsLinear()]
+check(len(kept) == 1 and ctx.geom_by_name("C5") is not None,
+      f"one cut away from the seam leaves the circle one piece ({len(kept)}; {last(msgs)!r})")
 ctx = FakeCtx()
 ctx.add(line((0, 0, 0), (10, 0, 0)), "H")
 ctx.add(line((2, -1, 0), (2, 1, 0)), "V1")
