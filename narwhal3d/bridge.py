@@ -8122,7 +8122,7 @@ def split_surface(geom, cutters, direction=None, shrink=False):
     """the reference CAD application's Split on ANY single-face surface: the pieces the `cutters` (curves) make,
     each EXACT (; a planar surface keeps 's route).
 
-    How each curve meets the surface follows the command behavior (`occt_backend.curve_tools_on_face`):
+    How each curve meets the surface follows the command behavior (`occt_backend.curve_report`):
     on the surface -> as is; planar -> projected along its plane normal; a line (no unique
     plane) -> along `direction` (the command passes the active CPlane Z -- the plan-view
     case); 3-D -> pulled by closest points. Returns ``(pieces, report)``; one piece (the
@@ -8146,8 +8146,8 @@ def split_surface(geom, cutters, direction=None, shrink=False):
         else:
             n = _true_plane_normal(c)
         curves.append([d, list(n) if n is not None else None])
-    tools, report = occt.curve_tools_on_face(face, [(d, n) for d, n in curves])
-    if not tools:
+    report = occt.curve_report(face, [(d, n) for d, n in curves])
+    if all(how == "misses the surface" for how in report):
         return [geom], report
     # NATIVE: split + periodic-seam merge run in one `split_piece` replay ("*" = all pieces),
     # the same C++ that rebuilds each piece from its recipe.

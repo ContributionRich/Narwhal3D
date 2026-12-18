@@ -120,6 +120,11 @@ int64_t narwhal_geometry_core_edge_chain_records_v1(const uint8_t*, size_t, doub
  * value count (two-pass: a short capacity keeps the result for the next identical call);
  * negative error + NUL detail ("tessellation produced no triangles"). */
 int64_t narwhal_geometry_core_display_mesh_v1(const uint8_t*, size_t, double, double, uint32_t, uint32_t, double*, size_t, char*, size_t);
+/* How each split curve meets a ONE-face surface: UTF-8 JSON {"a": recipe, "curves":
+ * [[curve, normal|null], ...]} -> one code per curve into out (0 on the surface, 1 projected
+ * along its plane normal, 2 pulled by closest points, 3 misses). Returns the curve count
+ * (codes written when capacity holds them); negative error + NUL detail. */
+int64_t narwhal_geometry_core_split_curve_report_v1(const uint8_t*, size_t, uint8_t*, size_t, char*, size_t);
 int64_t narwhal_geometry_core_face_normal_samples_v1(const uint8_t*, size_t, const double*, size_t, const double*, size_t, double*, size_t);
 /* occt_backend.shape_from_brep_data: foreign B-Rep JSON -> exact BinTools bytes. Returns the
  * byte count (two-pass: a short capacity keeps the result for the next identical call);

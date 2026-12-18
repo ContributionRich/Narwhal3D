@@ -2791,88 +2791,44 @@ def split_face(face, tool_wires):
     return found
 
 
-#: The measured 3-D tolerance used to approximate a pulled curve.
-PULL_TOLERANCE = 1e-7
+
+#: How a split curve meets the surface, by `narwhal_geometry_core_split_curve_report_v1` code.
+SPLIT_CURVE_USES = ("on the surface", "projected along its plane normal",
+                    "pulled by closest points", "misses the surface")
 
 
-def curve_tools_on_face(face, curves, tol=1e-7):
-    """Build cutting tools for splitting `face` by serialized curves, following the reference CAD application's
-    documented behavior:
+def curve_report(face, curves):
+    """How each cutting curve meets `face` when it is split, following the reference CAD
+    application's documented behavior:
 
-    * a curve already ON the face (every sample within `tol`) is used AS IS -- so a ring
-      drawn on a cylinder wall stays a `Geom_Circle` edge;
-    * a PLANAR curve is projected onto the face along its plane normal ("projected on the
-      surface in a direction perpendicular to the curve plane"; in a plan view that IS the
-      view direction for a curve drawn there) -- `BRepProj_Projection`;
-    * a 3-D curve is "pulled onto the surface by closest points" --
-      `BRepOffsetAPI_NormalProjection`.
+    * a curve already ON the face (33 samples within 1e-7) is used AS IS -- a ring drawn
+      on a cylinder wall stays a `Geom_Circle` edge;
+    * a PLANAR curve is projected onto the face along its plane normal (`BRepProj_Projection`);
+    * a 3-D curve is pulled onto the surface by closest points
+      (`BRepOffsetAPI_NormalProjection`, tolerance 1e-7);
+    * otherwise it misses the surface.
 
-    A circle r=2 projected through a cylinder wall R=5 gives a hole edge that projects
-    back onto the circle to 3.5e-8 and a hole area 5.5e-10
-    from the exact integral; splitting by the projection PRISM instead was 6.2e-5 off.
-    Each entry of `curves` is ``(curve_dict, normal_or_None)``. Returns ``(tools, report)``
-    where `report` names how each curve was used.
+    NATIVE: the same C++ builds `split_piece`'s cutting tools, so the report describes the
+    split that is made. Each entry of `curves` is ``(curve_dict, normal_or_None)``; returns
+    one of SPLIT_CURVE_USES per curve.
     """
     _need()
-    from OCP.BRep import BRep_Builder
-    from OCP.BRepAdaptor import BRepAdaptor_CompCurve
-    from OCP.BRepOffsetAPI import BRepOffsetAPI_NormalProjection
-    from OCP.BRepProj import BRepProj_Projection
-    from OCP.gp import gp_Dir
-    from OCP.TopoDS import TopoDS_Compound
+    import ctypes
+    import json
+    from .. import native_geometry
 
-    tools, report = [], []
-    for d, normal in curves:
-        w = wire_from_curve(d)
-        a = BRepAdaptor_CompCurve(w)
-        t0, t1 = a.FirstParameter(), a.LastParameter()
-        pts = []
-        for k in range(33):
-            p = a.Value(t0 + (t1 - t0) * k / 32)
-            pts.append((p.X(), p.Y(), p.Z()))
-        if all(d <= tol for d in distances_to_shape(face, pts)):
-            tools.append(w)
-            report.append("on the surface")
-            continue
-        comp = TopoDS_Compound()
-        b = BRep_Builder()
-        b.MakeCompound(comp)
-        n_hits = 0
-        if normal is not None:
-            proj = BRepProj_Projection(w, face, gp_Dir(*[float(v) for v in normal]))
-            while proj.More():
-                b.Add(comp, proj.Current())
-                n_hits += 1
-                proj.Next()
-            how = "projected along its plane normal"
-        else:
-            from OCP.collections import List_TopoDS_Shape
-
-            from OCP.GeomAbs import GeomAbs_C2
-
-            np_ = BRepOffsetAPI_NormalProjection(face)
-            np_.Add(w)
-            # a pull is an APPROXIMATION by nature (the reference CAD application's too, to its tolerance); OCCT's
-            # default left the pulled edge 4.6e-7 off the surface; 1e-7 gives 1.7e-9 (1e-9 made
-            # the approximation FAIL -- no wire -- MEASURED, so it is not tighter)
-            np_.SetParams(PULL_TOLERANCE, PULL_TOLERANCE, GeomAbs_C2, 14, 64)
-            np_.Compute3d(True)
-            np_.Build()
-            wires = List_TopoDS_Shape()
-            # MEASURED: the raw result is loose EDGES (split at the surface seam, their
-            # end vertices not shared), which the splitter ignores -- a closed loop around
-            # a cylinder cut nothing. `BuildWire` connects them into the closed wire.
-            if np_.IsDone() and np_.BuildWire(wires):
-                for wire in wires:
-                    b.Add(comp, wire)
-                    n_hits += 1
-            how = "pulled by closest points"
-        if n_hits == 0:
-            report.append("misses the surface")
-            continue
-        tools.append(comp)
-        report.append(how)
-    return tools, report
+    request = json.dumps({"a": native_master_recipe(face),
+                          "curves": [[d, None if n is None else [float(v) for v in n]]
+                                     for d, n in curves]}).encode()
+    codes = (ctypes.c_ubyte * max(1, len(curves)))()
+    detail = ctypes.create_string_buffer(512)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "split_curve_report")
+        n = int(fn(request, len(request), codes, len(codes), detail, 512))
+    if n < 0:
+        raise KernelError(detail.value.decode("utf-8", "replace")
+                          or f"the split curves could not be placed on the surface ({n})")
+    return [SPLIT_CURVE_USES[codes[i]] for i in range(n)]
 
 
 def face_signature(face):
@@ -2980,6 +2936,8 @@ def _native_distance_fn(native_geometry, name):
         "subshape_distances": [ctypes.c_char_p, sz, ctypes.c_uint32, dp, sz, dp, sz],
         "minimum_distance": [ctypes.c_char_p, sz, ctypes.c_char_p, sz, dp],
         "edge_chain_records": [ctypes.c_char_p, sz, dp, sz],
+        "split_curve_report": [ctypes.c_char_p, sz, ctypes.POINTER(ctypes.c_ubyte), sz,
+                               ctypes.c_char_p, sz],
         "display_mesh": [ctypes.c_char_p, sz, ctypes.c_double, ctypes.c_double,
                          ctypes.c_uint32, ctypes.c_uint32, dp, sz, ctypes.c_char_p, sz],
         "face_edge_descriptors": [ctypes.c_char_p, sz, ctypes.c_uint32,
