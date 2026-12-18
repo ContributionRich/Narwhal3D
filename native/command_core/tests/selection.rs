@@ -813,3 +813,13 @@ fn selclosedpolysrf_filter_takes_only_its_visible_unlocked_objects() {
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_CLOSED_POLYSURFACES).2, fresh);
 }
+
+#[test]
+fn selopenpolysrf_filter_takes_only_its_visible_unlocked_objects() {
+    let (got, apply, fresh, again) = run_filter(SELECT_OPEN_POLYSURFACES);
+    assert_eq!(got, ["tube"]);
+    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(fresh, "1 polysurface added to selection.");
+    assert_eq!(again, "No objects added to selection.");
+    assert_eq!(abi_filter(SELECT_OPEN_POLYSURFACES).2, fresh);
+}

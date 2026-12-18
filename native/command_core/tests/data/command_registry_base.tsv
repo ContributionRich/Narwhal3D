@@ -178,3 +178,4 @@ snaptolocked	SnapToLocked	SnapToLockedCmd
 selclosedsrf	SelClosedSrf	SelClosedSrfCmd
 selopensrf	SelOpenSrf	SelOpenSrfCmd
 selclosedpolysrf	SelClosedPolysrf	SelClosedPolysrfCmd
+selopenpolysrf	SelOpenPolysrf	SelOpenPolysrfCmd

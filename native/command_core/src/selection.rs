@@ -47,12 +47,15 @@ pub const SELECT_CLOSED_SURFACES: u32 = 21;
 pub const SELECT_OPEN_SURFACES: u32 = 22;
 /// SelClosedPolysrf (#1002).
 pub const SELECT_CLOSED_POLYSURFACES: u32 = 23;
+/// SelOpenPolysrf (#1011).
+pub const SELECT_OPEN_POLYSURFACES: u32 = 24;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
     SELECT_CLOSED_SURFACES,
     SELECT_OPEN_SURFACES,
     SELECT_CLOSED_POLYSURFACES,
+    SELECT_OPEN_POLYSURFACES,
 ];
 
 /// Object kinds the host reports (the rhino3dm geometry class).
@@ -151,6 +154,7 @@ impl ObjectFacts {
             SELECT_CLOSED_SURFACES => self.surface() && self.known_solid() == Some(true),
             SELECT_OPEN_SURFACES => self.surface() && self.known_solid() == Some(false),
             SELECT_CLOSED_POLYSURFACES => self.polysurface() && self.known_solid() == Some(true),
+            SELECT_OPEN_POLYSURFACES => self.polysurface() && self.known_solid() == Some(false),
             _ => false,
         }
     }

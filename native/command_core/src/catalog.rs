@@ -91,6 +91,7 @@ pub const BASE: &[&str] = &[
     "SelClosedSrf",
     "SelOpenSrf",
     "SelClosedPolysrf",
+    "SelOpenPolysrf",
 ];
 
 /// Late registrations (`PROVIDED` tuples), in the order the host imports them:
