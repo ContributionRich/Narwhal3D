@@ -262,4 +262,6 @@ mutant hatch-edit-ignores-rotation cpp/annotation.inc 's/h->SetPatternRotation\(
 mutant hatch-open-boundary-accepted cpp/annotation.inc 's/if \(!c->IsClosed\(\)\) throw/if (false) throw/'
 mutant hatch-off-plane-accepted cpp/annotation.inc 's/if \(!c->IsInPlane\(plane, tolerance\)\) throw/if (false) throw/'
 mutant text-edit-ignored cpp/annotation.inc 's/if \(!a->ReplaceTextString\(static_cast<const wchar_t\*>\(t\), &style\)\)/if (false)/'
+mutant dimension-text-ignored cpp/annotation.inc 's/d->SetUserText\(static_cast<const wchar_t\*>\(t\)\);//'
+mutant annotation-rtf-unescaped cpp/annotation.inc 's/    return out;\n/    return t;\n/'
 exit $fail

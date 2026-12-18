@@ -94,6 +94,8 @@ pub enum AnnotationKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnnotationInfo {
     pub kind: AnnotationKind,
+    /// Plain text of a text or leader; a dimension's own text, where "<>" stands for
+    /// the measurement (a new dimension's text is "<>").
     pub text: String,
     pub dim_style: Id,
     /// A dimension's measured value: a length, or an angle in radians (0 for others).
@@ -291,7 +293,8 @@ impl Transaction<'_> {
         self.replace_object(object)
     }
 
-    /// Replace the text of a text or leader object.
+    /// Replace the text of a text, leader or dimension object (in a dimension, "<>"
+    /// stands for the measurement).
     pub fn set_annotation_text(&mut self, id: Id, text: &str) -> Result<()> {
         let doc = self.document();
         let info = doc.annotation_info(id)?;

@@ -27,6 +27,19 @@ static ON_wString nhd_text(const char* utf8, size_t n) {
     return ON_wString(ON_String(utf8, static_cast<int>(n)));
 }
 
+// openNURBS reads annotation text as RTF (MEASURED: "{a}" came back as "a"), so the
+// host's plain text has RTF's three special characters escaped.
+static ON_wString nhd_plain(const char* utf8, size_t n) {
+    const ON_wString t = nhd_text(utf8, n);
+    ON_wString out;
+    for (int i = 0; i < t.Length(); ++i) {
+        const wchar_t c = t[i];
+        if (c == L'\\' || c == L'{' || c == L'}') out += L'\\';
+        out += c;
+    }
+    return out;
+}
+
 static uint8_t* nhd_give_annotation(const ON_Annotation& a, size_t* size) {
     if (a.HasDimensionStyleOverrides()) throw std::runtime_error("the annotation would need dimension style overrides");
     return give(archive_of(a), size);
@@ -55,7 +68,7 @@ uint8_t* nhd_build_text(const uint8_t* style16, double text_height, double arrow
     uint8_t* r = nullptr;
     guard(error, [&] {
         const ON_DimStyle style = nhd_parent_style(style16, text_height, arrow_size);
-        const ON_wString t = nhd_text(text, n);
+        const ON_wString t = nhd_plain(text, n);
         if (t.IsEmpty()) throw std::runtime_error("a text needs some text");
         ON_Text a;
         if (!a.Create(static_cast<const wchar_t*>(t), &style, nhd_plane(plane9)))
@@ -73,7 +86,7 @@ uint8_t* nhd_build_leader(const uint8_t* style16, double text_height, double arr
         const ON_DimStyle style = nhd_parent_style(style16, text_height, arrow_size);
         std::vector<ON_3dPoint> p;
         for (uint32_t i = 0; i < count; ++i) p.emplace_back(points[3 * i], points[3 * i + 1], points[3 * i + 2]);
-        const ON_wString t = nhd_text(text, n);
+        const ON_wString t = nhd_plain(text, n);
         ON_Leader a;
         if (!a.Create(static_cast<const wchar_t*>(t), &style, static_cast<int>(count), p.data(), nhd_plane(plane9), false, 0.0))
             throw std::runtime_error("openNURBS refused the leader");
@@ -132,10 +145,17 @@ uint8_t* nhd_edit_text(const uint8_t* bytes, size_t nb, double text_height, doub
     guard(error, [&] {
         auto o = object_from(Bytes(bytes, bytes + nb));
         ON_Annotation* a = ON_Annotation::Cast(o.get());
-        if (!a || !(ON_Text::Cast(a) || ON_Leader::Cast(a))) throw std::runtime_error("only a text or a leader has editable text");
+        if (ON_Dimension* d = ON_Dimension::Cast(a)) {
+            // A dimension's text: "<>" stands for the measurement.
+            const ON_wString t = nhd_text(text, n);
+            d->SetUserText(static_cast<const wchar_t*>(t));
+            r = nhd_give_annotation(*d, size);
+            return;
+        }
+        if (!a || !(ON_Text::Cast(a) || ON_Leader::Cast(a))) throw std::runtime_error("only a text, leader or dimension has editable text");
         const ON_UUID sid = a->DimensionStyleId();
         const ON_DimStyle style = nhd_parent_style(reinterpret_cast<const uint8_t*>(&sid), text_height, arrow_size);
-        const ON_wString t = nhd_text(text, n);
+        const ON_wString t = nhd_plain(text, n);
         if (ON_Text::Cast(a) && t.IsEmpty()) throw std::runtime_error("a text needs some text");
         if (!a->ReplaceTextString(static_cast<const wchar_t*>(t), &style)) throw std::runtime_error("openNURBS refused the text");
         r = nhd_give_annotation(*a, size);
@@ -237,7 +257,8 @@ uint8_t* nhd_annotation_info(const void* model, const uint8_t* bytes, size_t nb,
         if (const ON_Dimension* d = ON_Dimension::Cast(a)) measure = d->Measurement();
         ON::TextHorizontalAlignment hz; ON::TextVerticalAlignment vt;
         a->GetAlignment(hz, vt);
-        out.u8(kind); out.str(a->PlainText()); out.id(a->DimensionStyleId()); out.f64(measure);
+        const ON_Dimension* dim = ON_Dimension::Cast(a);
+        out.u8(kind); out.str(dim ? ON_wString(dim->UserText()) : a->PlainText()); out.id(a->DimensionStyleId()); out.f64(measure);
         out.u8(static_cast<uint8_t>(hz)); out.u8(static_cast<uint8_t>(vt));
         r = give(out.b, size);
     });

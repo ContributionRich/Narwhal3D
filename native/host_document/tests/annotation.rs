@@ -348,3 +348,61 @@ fn a_hatch_off_the_world_plane_stays_where_its_boundary_is() {
         assert!((got - want).abs() < 1e-9, "hatch box {bbox:?}");
     }
 }
+
+#[test]
+fn dimension_text_keeps_the_measurement_placeholder() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("ann-dimtext");
+    let mut doc = Document::new().unwrap();
+    let pts = [[0.0; 3], [12.0, 0.0, 0.0], [6.0, 3.0, 0.0], [0.0; 3]];
+    let d = one(&mut doc, "Dim", |t| {
+        t.add_dimension(DimensionKind::Linear, &pts, &AnnotationPlane::WORLD_XY)
+            .unwrap()
+    });
+    assert_eq!(
+        doc.annotation_info(d).unwrap().text,
+        "<>",
+        "a new dimension shows its measurement"
+    );
+    one(&mut doc, "EditText", |t| {
+        t.set_annotation_text(d, "<> TYP").unwrap();
+        d
+    });
+    let again = reopen(&mut doc, &s, "dimtext.3dm");
+    let info = again.annotation_info(d).unwrap();
+    assert_eq!(info.text, "<> TYP");
+    assert!(
+        (info.measurement - 12.0).abs() < 1e-9,
+        "the placeholder still measures"
+    );
+    doc.undo().unwrap();
+    assert_eq!(doc.annotation_info(d).unwrap().text, "<>");
+}
+
+#[test]
+fn text_starting_with_a_brace_is_plain_text() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("ann-brace");
+    let mut doc = Document::new().unwrap();
+    let samples = ["{a}", "{\\rtf1 bold}", "{\\b x}", "x {y} \\par z"];
+    let ids: Vec<Id> = samples
+        .iter()
+        .map(|t| {
+            one(&mut doc, "Text", |tx| {
+                tx.add_text(t, &AnnotationPlane::WORLD_XY).unwrap()
+            })
+        })
+        .collect();
+    let again = reopen(&mut doc, &s, "brace.3dm");
+    for (t, id) in samples.iter().zip(&ids) {
+        assert_eq!(
+            again.annotation_info(*id).unwrap().text,
+            *t,
+            "kept as typed"
+        );
+    }
+}
