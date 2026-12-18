@@ -2525,13 +2525,11 @@ def split_face(face, tool_wires):
     NATIVE (`narwhal_geometry_core_split_face_v1`, OCCT's exact splitter) -- MEASURED: a
     10x10 square cut by an r=3 circle gives 71.7256661176919 + 28.2743338823081, i.e.
     100 - 9pi and 9pi to 1e-14. A tool that does not separate anything leaves the face whole
-    (one piece). Python only serializes the operands and reads the pieces back in order.
+    (one piece). Python only serializes the operands and reads the pieces back in order, each
+    from its own exact BinTools blob.
     """
     _need()
     import ctypes
-    from OCP.TopAbs import TopAbs_FACE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
     from .. import native_geometry
 
     blobs = [bytes(shape_to_bytes(shape, triangles=False)) for shape in (face, *tool_wires)]
@@ -2560,13 +2558,8 @@ def split_face(face, tool_wires):
         raise KernelError("the planar split did not complete")
     if size <= 0:
         raise KernelError(f"native planar split failed ({size})")
-    pieces = shape_from_bytes(bytes(out)[:size])
-    found = []
-    exp = TopExp_Explorer(pieces, TopAbs_FACE)
-    while exp.More():
-        found.append(TopoDS.Face(exp.Current()))
-        exp.Next()
-    return found
+    # The pieces are distinct faces, so their unique map is explorer order.
+    return _native_parts(bytes(out)[:size], 1)
 
 
 

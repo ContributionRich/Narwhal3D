@@ -3287,6 +3287,29 @@
       "note": "Parity against the OCP implementation on recipe replays, mirrored, rotated and reversed shapes and single faces (every index plus 0, -1, n+1 and 1.5): 1011 identical results and 645 identical refusals with the same messages, 0 differences."
     },
     {
+      "id": "occt-python-split-face-pieces",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "split_face"
+      ],
+      "inline": true,
+      "bytes": 434,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_subshapes_v1 kind 1 on the native split compound (its pieces are distinct faces, so the unique map is explorer order)",
+      "status": "retired",
+      "reachable": "Split and Trim on planar surfaces (bridge.split_planar_surface / trim_planar_surface)",
+      "evidence": {
+        "tests": [
+          "spike/test_kernel.py"
+        ],
+        "mutants": [
+          "last piece dropped: test_kernel RED (2 split checks)",
+          "first piece only: test_kernel RED (2 split checks)"
+        ]
+      },
+      "note": "Only the OCP TopExp_Explorer read-back of the native split result is retired; the split itself was already native. Parity against the OCP read-back on 7 cutter sets (1 to 4 pieces: circles, crossing lines, nested circles, a miss): identical type, area, bounds and order, 0 differences."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [
