@@ -7161,6 +7161,28 @@
       },
       "issue": 496,
       "note": "Only a redundant 25-line transport wrapper retired; no new geometry algorithm, speedup, C++ change or completion of all issue acceptance criteria claimed. Existing Rust prism tests cover planar fast-path/full-check selection, self-intersection and invalid hole loops. Existing host/SDK coverage retained; only tests calling the deleted wrapper or wrapping that symbol were rewired. Cache suite unchanged because it already counts from_recipe."
+    },
+    {
+      "id": "interpcrv-session-and-packet-v1",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "InterpCrvCmd"
+      ],
+      "bytes": 3460,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/create_interpolated_curve_v1.rs InterpCrvSession / nc_interpcrv_* (CreateInterpolatedCurvePacketV1)",
+      "status": "twin",
+      "reachable": "offline native foundation only (#691); production InterpCrvCmd dispatch remains active pending qualified SDK curve consumer and actual-host Undo/reload checks",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/create_interpolated_curve_v1.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/create_interpolated_curve_v1.rs InterpCrvSession::handle_enter serializes CurveBuildOpV1::ControlPointCurve instead of CurveBuildOpV1::InterpolateOpen: literal_witness_open_four_points_lie_on_curve_within_1e_9 RED (pick 1 [1.0, 2.0, 0.0] missed by 1.296233, pick 2 [3.0, -1.0, 0.0] missed by 0.852699) and consumer_preflight_undo_redo_and_rollback_atomicity RED; restored GREEN"
+        ]
+      },
+      "issue": 691,
+      "note": "Offline V1 session and periodic-build packet foundation (#691); 0 B retired pending qualified exact SDK curve consumer and actual-host Undo/reload checks. Exact AST line-span size of InterpCrvCmd in narwhal3d/commands.py is 3460 bytes (ast.get_source_segment 3459 bytes)."
     }
   ],
   "tooling_entries": [
