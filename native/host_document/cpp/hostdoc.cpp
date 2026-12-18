@@ -11,6 +11,8 @@
 // (version 8) writes the result -- the same openNURBS entry the native writer uses.
 #include "opennurbs.h"
 #include "opennurbs_extensions.h"
+#include <cmath>
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -146,6 +148,62 @@ void put_instance(Out& o, const ON_Geometry& geom) {
     } else {
         o.u8(0);
     }
+}
+
+void put_p3(Out& o, const ON_3dPoint& p) { o.f64(p.x); o.f64(p.y); o.f64(p.z); }
+ON_3dPoint take_p3(In& in) { const double x = in.f64(), y = in.f64(); return ON_3dPoint(x, y, in.f64()); }
+
+// A named construction plane: name, origin, x axis, y axis, grid spacing, snap spacing,
+// grid line count, thick line frequency, depth buffered.
+void put_cplane(Out& o, const ON_3dmConstructionPlane& c) {
+    o.str(c.m_name);
+    put_p3(o, c.m_plane.origin); put_p3(o, ON_3dPoint(c.m_plane.xaxis)); put_p3(o, ON_3dPoint(c.m_plane.yaxis));
+    o.f64(c.m_grid_spacing); o.f64(c.m_snap_spacing);
+    o.i32(c.m_grid_line_count); o.i32(c.m_grid_thick_frequency); o.u8(c.m_bDepthBuffer ? 1 : 0);
+}
+void take_cplane(In& in, ON_3dmConstructionPlane& c) {
+    c.m_name = in.str();
+    const ON_3dPoint origin = take_p3(in), x = take_p3(in), y = take_p3(in);
+    ON_Plane plane(origin, ON_3dVector(x), ON_3dVector(y));
+    if (!plane.IsValid()) throw std::runtime_error("a named construction plane's axes do not make a plane");
+    c.m_plane = plane;
+    c.m_grid_spacing = in.f64(); c.m_snap_spacing = in.f64();
+    c.m_grid_line_count = in.i32(); c.m_grid_thick_frequency = in.i32(); c.m_bDepthBuffer = in.u8() != 0;
+}
+
+// A named view: viewport id, name, parallel projection, camera location, direction, up,
+// frustum (left, right, bottom, top, near, far), target point; exported only: the display
+// mode id (an edited view keeps its source's).
+void put_view(Out& o, const ON_3dmView& v) {
+    o.id(v.m_vp.ViewportId()); o.str(v.m_name); o.u8(v.m_vp.IsParallelProjection() ? 1 : 0);
+    put_p3(o, v.m_vp.CameraLocation()); put_p3(o, ON_3dPoint(v.m_vp.CameraDirection())); put_p3(o, ON_3dPoint(v.m_vp.CameraUp()));
+    double f[6] = {0, 0, 0, 0, 0, 0};
+    v.m_vp.GetFrustum(&f[0], &f[1], &f[2], &f[3], &f[4], &f[5]);
+    for (double x : f) o.f64(x);
+    put_p3(o, v.m_vp.TargetPoint());
+    o.id(v.m_display_mode_id);
+}
+void take_view(In& in, ON_3dmView& v) {
+    v.m_vp.SetViewportId(in.id());
+    v.m_name = in.str();
+    const bool parallel = in.u8() != 0;
+    const ON_3dPoint loc = take_p3(in), dir = take_p3(in), up = take_p3(in);
+    double f[6]; for (double& x : f) x = in.f64();
+    const ON_3dPoint target = take_p3(in);
+    v.m_vp.SetProjection(parallel ? ON::parallel_view : ON::perspective_view);
+    if (!v.m_vp.SetCameraLocation(loc) || !v.m_vp.SetCameraDirection(ON_3dVector(dir)) || !v.m_vp.SetCameraUp(ON_3dVector(up)))
+        throw std::runtime_error("a named view's camera is not valid");
+    if (!v.m_vp.SetFrustum(f[0], f[1], f[2], f[3], f[4], f[5])) throw std::runtime_error("a named view's frustum is not valid");
+    v.m_vp.SetTargetPoint(target);
+    v.m_named_view_id = v.m_vp.ViewportId();
+    int pl, pr, pb, pt, pn, pf;
+    if (!v.m_vp.GetScreenPort(&pl, &pr, &pb, &pt, &pn, &pf)) {
+        // a new view has no screen port: one with the frustum's aspect
+        const int h = static_cast<int>(std::lround(1000.0 * (f[3] - f[2]) / (f[1] - f[0])));
+        v.m_vp.SetScreenPort(0, 1000, std::max(h, 1), 0, 0, 0xff);
+    }
+    ON_wString why; ON_TextLog log(why);
+    if (!v.m_vp.IsValid(&log)) throw std::runtime_error("a named view's viewport is not valid: " + log_string(why));
 }
 
 ON_UUID component_id(const ONX_Model& m, ON_ModelComponent::Type type, int index) {
@@ -302,6 +360,15 @@ Bytes export_model(const ONX_Model& m) {
             ++nd;
         }
     o.u32(nd); o.bytes(defs.b.data(), defs.b.size());
+    // document user text, named construction planes, named views
+    ON_ClassArray<ON_UserString> strings;
+    m.GetDocumentUserStrings(strings);
+    o.u32(static_cast<uint32_t>(strings.Count()));
+    for (int i = 0; i < strings.Count(); ++i) { o.str(strings[i].m_key); o.str(strings[i].m_string_value); }
+    o.u32(static_cast<uint32_t>(m.m_settings.m_named_cplanes.Count()));
+    for (int i = 0; i < m.m_settings.m_named_cplanes.Count(); ++i) put_cplane(o, m.m_settings.m_named_cplanes[i]);
+    o.u32(static_cast<uint32_t>(m.m_settings.m_named_views.Count()));
+    for (int i = 0; i < m.m_settings.m_named_views.Count(); ++i) put_view(o, m.m_settings.m_named_views[i]);
     return o.b;
 }
 
@@ -820,6 +887,30 @@ int nhd_save(void* model, const uint8_t* plan, size_t n, const char* path, char*
         for (const ON_UUID& id : deleted_groups)
             if (fresh.RemoveModelComponent(ON_ModelComponent::Type::Group, id).IsEmpty())
                 throw std::runtime_error("openNURBS refused to delete a group");
+        // render materials: [id, flag 0 keep / 1 edit / 2 new, name, diffuse colour]
+        const uint32_t nmat = in.u32();
+        for (uint32_t i = 0; i < nmat; ++i) {
+            const ON_UUID id = in.id();
+            const uint8_t flag = in.u8();
+            if (flag == 0) {
+                if (fresh.ComponentFromId(ON_ModelComponent::Type::RenderMaterial, id).IsEmpty())
+                    throw std::runtime_error("a kept material is not in the opened file");
+                continue;
+            }
+            const ON_wString name = in.str();
+            const ON_Color color = in.color();
+            if (flag == 1) {
+                ON_ModelComponentReference ref = fresh.ComponentFromId(ON_ModelComponent::Type::RenderMaterial, id);
+                ON_Material* mat = const_cast<ON_Material*>(ON_Material::Cast(ref.ModelComponent()));
+                if (!mat) throw std::runtime_error("an edited material is not in the opened file");
+                mat->SetName(name);
+                mat->SetDiffuse(color);
+                continue;
+            }
+            ON_Material mat;
+            mat.SetId(id); mat.SetName(name); mat.SetDiffuse(color);
+            if (fresh.AddModelComponent(mat, false).IsEmpty()) throw std::runtime_error("openNURBS refused a new material");
+        }
         struct Add { ON_UUID id; std::unique_ptr<ON_Geometry> geom; std::unique_ptr<ON_3dmObjectAttributes> attrs; bool kept = false; };
         std::vector<Add> adds;
         UuidSet kept;
@@ -844,6 +935,41 @@ int nhd_save(void* model, const uint8_t* plan, size_t n, const char* path, char*
             if (attr_kind != 0) take_attributes(in, *a.attrs, fresh);
             a.attrs->m_uuid = id;
             adds.push_back(std::move(a));
+        }
+        // document user text: flag 0 keep / 1 replace with [key, value]...
+        if (in.u8() != 0) {
+            ON_ClassArray<ON_UserString> old;
+            fresh.GetDocumentUserStrings(old);
+            for (int i = 0; i < old.Count(); ++i) fresh.SetDocumentUserString(old[i].m_key, nullptr);
+            const uint32_t ns = in.u32();
+            for (uint32_t i = 0; i < ns; ++i) {
+                const ON_wString k = in.str(), v = in.str();
+                if (!fresh.SetDocumentUserString(k, v)) throw std::runtime_error("document user text refused");
+            }
+        }
+        // named construction planes: flag 0 keep / 1 replace with the list
+        if (in.u8() != 0) {
+            const uint32_t nc = in.u32();
+            ON_ClassArray<ON_3dmConstructionPlane> planes;
+            for (uint32_t i = 0; i < nc; ++i) take_cplane(in, planes.AppendNew());
+            fresh.m_settings.m_named_cplanes = planes;
+        }
+        // named views: flag 0 keep / 1 replace with [source index or -1, fields]; an edited
+        // view starts from its source (display mode, page settings ... kept)
+        if (in.u8() != 0) {
+            const uint32_t nv = in.u32();
+            const ON_ClassArray<ON_3dmView> source = fresh.m_settings.m_named_views;
+            ON_ClassArray<ON_3dmView> views;
+            for (uint32_t i = 0; i < nv; ++i) {
+                const int32_t from = in.i32();
+                ON_3dmView& v = views.AppendNew();
+                if (from >= 0) {
+                    if (from >= source.Count()) throw std::runtime_error("a named view's source is not in the opened file");
+                    v = source[from];
+                }
+                take_view(in, v);
+            }
+            fresh.m_settings.m_named_views = views;
         }
         if (in.at != n) throw std::runtime_error("host plan has trailing bytes");
         // Every object is re-added in the plan's (the document's) order: an edited object
@@ -1086,7 +1212,38 @@ extern "C" int nhd_write_structures_fixture(const char* path, char** error) {
         add(leader, 8, [](ON_3dmObjectAttributes&) {});
         ON_TextDot* dot = new ON_TextDot(); dot->SetCenterPoint(ON_3dPoint(5, 5, 5)); dot->SetPrimaryText(L"Dot");
         add(dot, 9, [](ON_3dmObjectAttributes&) {});
+        model.SetDocumentUserString(L"Owner", L"Shop");
+        model.SetDocumentUserString(L"Job", L"42");
+        ON_3dmConstructionPlane cp;
+        cp.m_name = L"Tilted";
+        cp.m_plane = ON_Plane(ON_3dPoint(1, 2, 3), ON_3dVector(1, 0, 0), ON_3dVector(0, 0.6, 0.8));
+        cp.m_grid_spacing = 2.5; cp.m_snap_spacing = 0.5; cp.m_grid_line_count = 40; cp.m_grid_thick_frequency = 4;
+        model.m_settings.m_named_cplanes.Append(cp);
+        ON_3dmView view;
+        view.m_name = L"Front";
+        view.m_vp.SetProjection(ON::parallel_view);
+        view.m_vp.SetCameraLocation(ON_3dPoint(0, -100, 0));
+        view.m_vp.SetCameraDirection(ON_3dVector(0, 1, 0));
+        view.m_vp.SetCameraUp(ON_3dVector(0, 0, 1));
+        view.m_vp.SetFrustum(-20, 20, -10, 10, 1, 1000);
+        view.m_vp.SetTargetPoint(ON_3dPoint(0, 0, 0));
+        ON_UUID vid = ON_nil_uuid; vid.Data4[6] = 0xEE; vid.Data4[7] = 1;
+        view.m_vp.SetViewportId(vid);
+        view.m_named_view_id = vid;
+        view.m_display_mode_id = vid; view.m_display_mode_id.Data4[7] = 2;
+        model.m_settings.m_named_views.Append(view);
         ON_wString log_text; ON_TextLog log(log_text);
         if (!model.Write(path, 8, &log)) throw std::runtime_error("fixture write failed: " + log_string(log_text));
     });
+}
+
+// The factor that converts lengths in unit system `from` to `to` (0 when either has none).
+extern "C" double nhd_unit_scale(uint32_t from, uint32_t to) {
+    const ON::LengthUnitSystem a = ON::LengthUnitSystemFromUnsigned(from), b = ON::LengthUnitSystemFromUnsigned(to);
+    if (a == ON::LengthUnitSystem::None || b == ON::LengthUnitSystem::None ||
+        a == ON::LengthUnitSystem::CustomUnits || b == ON::LengthUnitSystem::CustomUnits ||
+        a == ON::LengthUnitSystem::Unset || b == ON::LengthUnitSystem::Unset || static_cast<uint32_t>(a) != from ||
+        static_cast<uint32_t>(b) != to)
+        return 0.0;
+    return ON::UnitScale(a, b);
 }
