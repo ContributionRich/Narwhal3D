@@ -276,89 +276,242 @@ def _dxf_entities(curve, tol, k):
 
 
 def _export_dxf(model, objs, path, tolerance):
+    import uuid
     import rhino3dm as r3
 
     from . import dxf_writer
-
-    _unit_mm, unit = print2d.model_unit_mm(model)
+    from . import native_dxf_export_plan
     from . import native_nearest
 
-    entities, approx, skipped, layers, refused = [], [], [], {}, {}
+    _unit_mm, unit = print2d.model_unit_mm(model)
+    tol = float(tolerance)
+    items, entity_groups = [], []
     for obj in objs:
         geom = obj.Geometry
         name = obj.Attributes.Name or "object"
+        obj_uuid = uuid.UUID(str(obj.Attributes.Id)).bytes
         if not isinstance(geom, r3.Curve):
-            skipped.append(name)
+            items.append((obj_uuid, native_dxf_export_plan.KIND_SKIPPED, False, 0,
+                          name, "", (0, 0, 0), (0.0, 0.0, 0.0), ""))
             continue
         try:
-            es, exact = _dxf_entities(geom, float(tolerance), 1.0)
+            es, exact = _dxf_entities(geom, tol, 1.0)
         except native_nearest.DxfApproxRefused as exc:
-            refused.setdefault(str(exc), []).append(name)
+            items.append((obj_uuid, native_dxf_export_plan.KIND_REFUSED, False, 0,
+                          name, "", (0, 0, 0), (0.0, 0.0, 0.0), str(exc)))
             continue
         try:
             layer_record = model.file.Layers[int(obj.Attributes.LayerIndex)]
             layer = layer_record.Name or "0"
-            layer_rgb = tuple(layer_record.Color)[:3]
+            layer_rgb = tuple(int(c) for c in layer_record.Color[:3])
         except Exception:  # noqa: BLE001
             layer = "0"
             layer_rgb = (0, 0, 0)
-        layers[layer] = 0x1000000 + ((int(layer_rgb[0]) << 16)
-                                    | (int(layer_rgb[1]) << 8)
-                                    | int(layer_rgb[2]))
         rgb = print2d._rgb(model, obj, "DisplayColor")
-        true_color = ((round(rgb[0] * 255) << 16)
-                      | (round(rgb[1] * 255) << 8)
-                      | round(rgb[2] * 255))
+        items.append((obj_uuid, native_dxf_export_plan.KIND_WRITTEN, bool(exact), len(es),
+                      name, layer, layer_rgb, (float(rgb[0]), float(rgb[1]), float(rgb[2])), ""))
+        entity_groups.append(es)
+    plan = native_dxf_export_plan.plan_export(items, unit, tol, path)
+    if not plan["exportable"]:
+        raise ValueError(plan["message"])
+    scale = plan["coord_scale"]
+    entities = []
+    for es, item_plan in zip(entity_groups, plan["item_plans"], strict=True):
         for e in es:
-            e["layer"] = layer
-            e["true_color"] = true_color
-        entities += es
-        if not exact:
-            approx.append(name)
-    if not entities:
-        if refused:
-            raise ValueError("nothing to export -- " + "; ".join(
-                f"{why}: {', '.join(names)}" for why, names in refused.items()))
-        raise ValueError("nothing to export -- DXF export writes curves, and no curve "
-                         "was selected (surfaces and solids are not written to DXF yet)")
+            if scale != 1.0:
+                for key in ("p0", "p1", "center"):
+                    if key in e:
+                        e[key] = tuple(v * scale for v in e[key])
+                if "radius" in e:
+                    e["radius"] = e["radius"] * scale
+                if "points" in e:
+                    e["points"] = [tuple(v * scale for v in pt) for pt in e["points"]]
+            e["layer"] = item_plan["layer"]
+            e["true_color"] = item_plan["true_color"]
+            entities.append(e)
     tmp = f"{path}.saving-{os.getpid()}.tmp"
-    dxf_writer.write_dxf(tmp, entities, layers=layers, units=unit)
+    dxf_writer.write_dxf(tmp, entities, layers=plan["layers"], units=unit)
     os.replace(tmp, path)
-    msg = f"Exported {len(entities)} DXF entit{'y' if len(entities) == 1 else 'ies'} to {path}"
-    insunits, _measurement = dxf_writer.unit_header(unit)
-    msg += (f" (in {unit.lower()}, $INSUNITS {insunits})" if insunits
-            else f" (in {unit.lower()}; DXF has no code for it, so the file is unitless)")
-    if approx:
-        msg += (f". APPROXIMATE (polyline within {tolerance:g} {unit.lower()}): "
-                + ", ".join(approx))
-    if skipped:
-        msg += ". NOT written (DXF export writes curves only): " + ", ".join(skipped)
-    for why, names in refused.items():
-        msg += f". {why[0].upper()}{why[1:]}: " + ", ".join(names)
-    return msg
+    return plan["message"]
 
 
 def _export_2d(model, objs, path, hairline=False, cdr_version=15):
-    from . import print_commands
+    import ctypes as C
+    import time
+    import uuid
+    from . import native_abi, native_vector_export, print_commands
 
     view = print_commands._view()
+    low = path.lower()
+    if low.endswith(".cdr"):
+        if view.perspective:
+            raise ValueError("a 2-D export of a PERSPECTIVE view cannot preserve scale -- "
+                             "export from Top, Front, Right or another parallel view")
+        setup = print2d.PageSetup(size=print2d.DRAWING, area="Extents", scale=1.0,
+                                  color="PrintColor")
+        page = print2d.build_page(model, view, setup, objects=objs)
+        if not page.strokes:
+            raise ValueError("nothing in the export prints as curves")
+        print2d.write(path, page, os.path.splitext(os.path.basename(path))[0],
+                      hairline=hairline, cdr_version=cdr_version)
+        w, h, abbr = page.size_in_unit()
+        msg = (f"Exported {len(page.strokes)} curve(s) to {path} at 1:1 "
+               f"({w:.{print2d.PAPER_DIGITS[page.unit] - 2}f} x "
+               f"{h:.{print2d.PAPER_DIGITS[page.unit] - 2}f} {abbr})"
+               " as native CorelDRAW v15 (2015/X7 compatible)")
+        if page.notes:
+            msg += ". NOTE: " + "; ".join(page.notes)
+        return msg
+
+    if not low.endswith((".pdf", ".ai", ".svg")):
+        raise ValueError(f"{path!r}: 2-D export writes .pdf, .ai, .svg or .cdr")
+
+    start_type = native_abi.struct(
+        "NarwhalVectorExportJobStartV1",
+        "abi_version record_size flags reserved0:u32 job_uuid:u8[16] request:VectorRequestV1",
+        {"VectorRequestV1": native_vector_export.Request},
+    )
+    status_type = native_abi.struct(
+        "NarwhalVectorExportJobStatusV1",
+        "abi_version record_size job_state:u32 failure_code:i32 job_uuid:u8[16] "
+        "format flags:u32 required_bytes written_bytes:u64",
+    )
+    binding = native_abi.Binding(
+        native_vector_export.NativeVectorError,
+        native_abi.pure_core(native_vector_export.NativeVectorError),
+        {
+            "narwhal_vector_export_job_start_v1": "i32: *Start *u64",
+            "narwhal_vector_export_job_poll_v1": "i32: u64 u32 u32 *Status *u8 usize",
+            "narwhal_vector_export_job_cancel_v1": "i32: u64",
+            "narwhal_vector_export_job_release_v1": "i32: u64",
+        },
+        abi=(("narwhal_pure_core_abi_version", 1),),
+        ns={"Start": start_type, "Status": status_type},
+        unavailable="required vector native library missing or stale: {exc}",
+        missing="required vector native job export missing or stale: {exc}",
+    )
+    binding()
+    start_fn, poll_fn, cancel_fn, release_fn = binding.fns
+
+    pending = getattr(_export_2d, "_pending_tokens", None)
+    if pending is None:
+        pending = []
+        _export_2d._pending_tokens = pending
+
+    def _release_token(token_value):
+        if not token_value:
+            return True
+        for _ in range(500):
+            if release_fn(token_value) != -7:
+                return True
+            time.sleep(0.001)
+        if token_value not in pending:
+            pending.append(token_value)
+        return False
+
+    for stale_tok in list(pending):
+        if _release_token(stale_tok):
+            pending.remove(stale_tok)
+
+    is_pdf = low.endswith((".pdf", ".ai"))
+    flags = (2 if low.endswith(".ai") else 0) | (1 if view.perspective else 0)
     if view.perspective:
-        raise ValueError("a 2-D export of a PERSPECTIVE view cannot preserve scale -- "
-                         "export from Top, Front, Right or another parallel view")
+        req, _keep = native_vector_export._pack([], 1.0, 1.0, "", None, is_pdf)
+        spec = start_type(1, C.sizeof(start_type), flags, 0,
+                          (C.c_ubyte * 16)(*uuid.uuid4().bytes), req)
+        tok = C.c_uint64(0)
+        rc = start_fn(C.byref(spec), C.byref(tok))
+        if tok.value:
+            _release_token(tok.value)
+        if rc == -9:
+            raise ValueError("a 2-D export of a PERSPECTIVE view cannot preserve scale -- "
+                             "export from Top, Front, Right or another parallel view")
+        raise native_vector_export.NativeVectorError(
+            f"vector export job perspective check failed ({rc})"
+        )
+
     setup = print2d.PageSetup(size=print2d.DRAWING, area="Extents", scale=1.0,
                               color="PrintColor")
     page = print2d.build_page(model, view, setup, objects=objs)
     if not page.strokes:
         raise ValueError("nothing in the export prints as curves")
-    print2d.write(path, page, os.path.splitext(os.path.basename(path))[0],
-                  hairline=hairline, cdr_version=cdr_version)
+
+    unit_name, abbr, unit_mm = print2d.paper_unit(page.unit)
+    unit_spec = None if is_pdf else (abbr, unit_mm, print2d.PAPER_DIGITS[unit_name])
+    title = os.path.splitext(os.path.basename(path))[0]
+    req, _keep = native_vector_export._pack(
+        page.strokes, page.width_mm, page.height_mm, title, unit_spec, is_pdf
+    )
+    spec = start_type(1, C.sizeof(start_type), flags, 0,
+                      (C.c_ubyte * 16)(*uuid.uuid4().bytes), req)
+    tok = C.c_uint64(0)
+    rc = start_fn(C.byref(spec), C.byref(tok))
+    if rc == -9:
+        if tok.value:
+            _release_token(tok.value)
+        raise ValueError("a 2-D export of a PERSPECTIVE view cannot preserve scale -- "
+                         "export from Top, Front, Right or another parallel view")
+    if rc == -11:
+        if tok.value:
+            _release_token(tok.value)
+        raise ValueError("nothing in the export prints as curves")
+    if rc != 0 or not tok.value:
+        if tok.value:
+            _release_token(tok.value)
+        if rc in (-2, -3, -4, -5, -10):
+            raise native_vector_export.VectorInputError(f"vector export job refused ({rc})")
+        raise native_vector_export.NativeVectorError(f"vector export job start failed ({rc})")
+
+    body_failed = False
+    try:
+        status = status_type()
+        for _ in range(60_000):
+            rc = poll_fn(tok.value, 1, C.sizeof(status_type), C.byref(status), None, 0)
+            if rc not in (0, -3):
+                raise native_vector_export.NativeVectorError(
+                    f"vector export job poll failed ({rc})"
+                )
+            if status.job_state != 0:
+                break
+            time.sleep(0.0005)
+        if status.job_state == 0:
+            cancel_fn(tok.value)
+            raise native_vector_export.NativeVectorError("vector export job timed out")
+        if status.job_state == 2:
+            raise native_vector_export.NativeVectorError("vector export job was cancelled")
+        if status.job_state == 3:
+            raise native_vector_export.NativeVectorError(
+                f"vector export job failed ({status.failure_code})"
+            )
+        n = int(status.required_bytes)
+        if not 16 <= n <= 512 * 1024 * 1024:
+            raise native_vector_export.NativeVectorError(
+                f"vector export job returned invalid byte count ({n})"
+            )
+        out = bytearray(n)
+        view_buf = (C.c_ubyte * n).from_buffer(out)
+        rc = poll_fn(tok.value, 1, C.sizeof(status_type), C.byref(status), view_buf, n)
+        if rc != 0 or int(status.written_bytes) != n:
+            raise native_vector_export.NativeVectorError(
+                f"vector export job result copy failed ({rc})"
+            )
+        with open(path, "wb") as stream:
+            stream.write(out)
+    except Exception:
+        body_failed = True
+        if tok.value:
+            cancel_fn(tok.value)
+        raise
+    finally:
+        if tok.value and not _release_token(tok.value) and not body_failed:
+            raise native_vector_export.NativeVectorError(
+                "vector export job remained BUSY during release"
+            )
+
     w, h, abbr = page.size_in_unit()
     msg = (f"Exported {len(page.strokes)} curve(s) to {path} at 1:1 "
            f"({w:.{print2d.PAPER_DIGITS[page.unit] - 2}f} x "
            f"{h:.{print2d.PAPER_DIGITS[page.unit] - 2}f} {abbr})")
-    if path.lower().endswith(".cdr"):
-        msg += " as native CorelDRAW v15 (2015/X7 compatible)"
-
     if page.notes:
         msg += ". NOTE: " + "; ".join(page.notes)
     return msg

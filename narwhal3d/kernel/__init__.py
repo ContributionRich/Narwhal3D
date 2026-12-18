@@ -1332,6 +1332,20 @@ def describe(geom):
     Used so the user is told, in the place they are looking, which kind of geometry they
     just made -- rather than finding out at the machine shop.
     """
+    base = _describe_representation(geom)
+    try:
+        caged = geom.GetUserString("Narwhal3D:CageDeformation")
+    except Exception:  # noqa: BLE001 -- not a GeometryBase
+        caged = None
+    if caged == "affine":
+        return f"{base}; cage-deformed by an affine cage move (exact)"
+    if caged:
+        return (f"{base}; cage-deformed by control points (approx: exact only for an "
+                "affine cage move)")
+    return base
+
+
+def _describe_representation(geom):
     declared = representation_of(geom)
     if declared == ANALYTIC:
         return "analytic (exportable as surfaces)"

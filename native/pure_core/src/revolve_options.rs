@@ -20,6 +20,7 @@
 //! - `FullCircle` sets the revolution angle to `360.0` degrees (using `0.0`
 //!   when no start angle has been supplied yet, or preserving an already
 //!   entered start angle).
+use crate::detmath::DetMath;
 
 use crate::{checked_slice, raw_span_is_valid};
 use std::mem::{size_of, MaybeUninit};
@@ -132,7 +133,7 @@ pub fn is_tangent_join(t_prev: [f64; 3], t_next: [f64; 3], angle_tol_rad: f64) -
     let cz = u[0] * v[1] - u[1] * v[0];
     let cross_norm = (cx * cx + cy * cy + cz * cz).sqrt();
     let dot = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
-    let angle = cross_norm.atan2(dot);
+    let angle = cross_norm.datan2(dot);
     angle <= angle_tol_rad
 }
 
@@ -554,14 +555,14 @@ mod tests {
         let half_deg = 0.5_f64.to_radians();
         assert!(is_tangent_join(
             [0.0, 0.0, 1.0],
-            [half_deg.sin(), 0.0, half_deg.cos()],
+            [half_deg.dsin(), 0.0, half_deg.dcos()],
             tol
         ));
         // Outside tolerance (2 deg > 1 deg).
         let two_deg = 2.0_f64.to_radians();
         assert!(!is_tangent_join(
             [0.0, 0.0, 1.0],
-            [two_deg.sin(), 0.0, two_deg.cos()],
+            [two_deg.dsin(), 0.0, two_deg.dcos()],
             tol
         ));
         // 90-degree kink.
@@ -646,6 +647,16 @@ mod tests {
             plan_revolve_tangent_merges(&joins, 4.0, false),
             Err(RevolveTangentError::InvalidAngleTolerance)
         );
+        // Ported from spike/test_revolve_options.py: infinite tolerance and a
+        // 180-degree cusp, which must never merge.
+        assert_eq!(
+            plan_revolve_tangent_merges(&joins, f64::INFINITY, false),
+            Err(RevolveTangentError::InvalidAngleTolerance)
+        );
+        assert_eq!(
+            plan_revolve_tangent_merges(&[([0.0, 0.0, 1.0], [0.0, 0.0, -1.0])], tol, false),
+            Ok(vec![false])
+        );
     }
 
     #[test]
@@ -705,6 +716,18 @@ mod tests {
         assert_eq!(
             resolve_revolve_angles(false, Some(0.0), Some(f64::INFINITY)),
             Err(RevolveAngleError::InvalidRevolutionAngle)
+        );
+        // Ported from spike/test_revolve_options.py: -inf revolution, inf start
+        // and the 0.001-degree margins on both sides of a full turn.
+        for bad in [f64::NEG_INFINITY, f64::NAN, 360.001, -360.001] {
+            assert_eq!(
+                resolve_revolve_angles(false, Some(0.0), Some(bad)),
+                Err(RevolveAngleError::InvalidRevolutionAngle)
+            );
+        }
+        assert_eq!(
+            resolve_revolve_angles(false, Some(f64::INFINITY), Some(90.0)),
+            Err(RevolveAngleError::InvalidStartAngle)
         );
     }
 
@@ -1048,7 +1071,7 @@ mod tests {
         for k in 0..=64 {
             let u = u_join * (k as f64) / 64.0;
             let p = eval_rational_bspline(2, &poles, &weights, &knots, u);
-            let err = ((p[0] - 5.0).powi(2) + p[1].powi(2) + (p[2] - u).powi(2)).sqrt();
+            let err = ((p[0] - 5.0).dpowi(2) + p[1].dpowi(2) + (p[2] - u).dpowi(2)).sqrt();
             assert!(
                 err < 1e-12,
                 "line span mismatch at u={u}: p={p:?}, err={err:e}"
@@ -1082,7 +1105,7 @@ mod tests {
             let frac = (k as f64) / 64.0;
             let u = u_join + (u_end - u_join) * frac;
             let p = eval_rational_bspline(2, &poles, &weights, &knots, u);
-            let radial_err = ((p[0] - 4.0).hypot(p[2] - 4.0) - 1.0).abs();
+            let radial_err = ((p[0] - 4.0).dhypot(p[2] - 4.0) - 1.0).abs();
             assert!(
                 radial_err < 1e-12 && p[1].abs() < 1e-12,
                 "arc span mismatch at u={u}: p={p:?}, radial_err={radial_err:e}"

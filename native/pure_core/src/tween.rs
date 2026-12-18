@@ -1,4 +1,5 @@
 //! Batched compatible NURBS control interpolation for TweenCurves.
+use crate::detmath::DetMath;
 const ERR_NULL: i32 = -1;
 const ERR_INPUT: i32 = -2;
 const ERR_SIZE: i32 = -3;
@@ -919,7 +920,7 @@ fn gauss_legendre_24() -> ([f64; 24], [f64; 24]) {
     let mut weights = [0.0_f64; 24];
     let n = 24usize;
     for (i, (node_slot, weight_slot)) in nodes.iter_mut().zip(&mut weights).enumerate() {
-        let mut x = (std::f64::consts::PI * (i as f64 + 0.75) / (n as f64 + 0.5)).cos();
+        let mut x = (std::f64::consts::PI * (i as f64 + 0.75) / (n as f64 + 0.5)).dcos();
         let mut dp = 1.0_f64;
         for _ in 0..100 {
             let mut p0 = 1.0_f64;
@@ -2030,7 +2031,7 @@ mod tests {
         let sa: Vec<P3> = (0..m)
             .map(|i| {
                 let u = i as f64 / (m - 1) as f64;
-                [10.0 * u, (u * std::f64::consts::PI).sin(), 0.0]
+                [10.0 * u, (u * std::f64::consts::PI).dsin(), 0.0]
             })
             .collect();
         let sb: Vec<P3> = (0..m)
@@ -2038,8 +2039,8 @@ mod tests {
                 let u = i as f64 / (m - 1) as f64;
                 [
                     10.0 * u,
-                    10.0 + 1.5 * (2.0 * u * std::f64::consts::PI).sin(),
-                    0.5 * (u * std::f64::consts::PI).sin(),
+                    10.0 + 1.5 * (2.0 * u * std::f64::consts::PI).dsin(),
+                    0.5 * (u * std::f64::consts::PI).dsin(),
                 ]
             })
             .collect();
@@ -2164,13 +2165,13 @@ mod tests {
         let sa: Vec<P3> = (0..m)
             .map(|i| {
                 let a = 2.0 * std::f64::consts::PI * i as f64 / (m - 1) as f64;
-                [2.0 * a.cos(), 2.0 * a.sin(), 0.0]
+                [2.0 * a.dcos(), 2.0 * a.dsin(), 0.0]
             })
             .collect();
         let sb: Vec<P3> = (0..m)
             .map(|i| {
                 let a = 2.0 * std::f64::consts::PI * i as f64 / (m - 1) as f64;
-                [4.0 * a.cos(), 3.0 * a.sin(), 2.0]
+                [4.0 * a.dcos(), 3.0 * a.dsin(), 2.0]
             })
             .collect();
         let (ctrls, knots) = tween_refit_core(&sa, &sb, 1, 3, 0.01, true).expect("closed refit ok");

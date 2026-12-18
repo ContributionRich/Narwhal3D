@@ -2,6 +2,9 @@
 //! sampler, replayed through the C ABI against bits captured once from the retired
 //! CPython 3.13 `preview._arc_polyline` / `preview._center_arc_preview` (Linux glibc
 //! libm; 400,000 randomised cases matched bit for bit before the Python was deleted).
+mod portable;
+
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::preview_primitives::{
     narwhal_pure_core_preview_sample_v1 as sample, Metadata,
 };
@@ -17,20 +20,26 @@ fn hex_list(field: &str) -> Vec<u64> {
 }
 
 fn cases() -> Vec<Case> {
-    include_str!("data/preview_arc_frozen.tsv")
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .map(|line| {
-            let f: Vec<&str> = line.split('\t').collect();
-            let data = hex_list(f[1]).into_iter().map(f64::from_bits).collect();
-            let lengths = f[2]
-                .split(',')
-                .filter(|v| !v.is_empty())
-                .map(|v| v.parse().unwrap())
-                .collect();
-            (f[0].parse().unwrap(), data, lengths, hex_list(f[3]))
-        })
-        .collect()
+    // The original capture plus the portable-math overrides (fixtures/PORTABLE_MATH.md).
+    portable::apply_keyed(
+        include_str!("data/preview_arc_frozen.tsv"),
+        include_str!("data/preview_arc_frozen.portable"),
+        '\t',
+        2,
+    )
+    .into_iter()
+    .filter(|l| !l.starts_with('#'))
+    .map(|line| {
+        let f: Vec<&str> = line.split('\t').collect();
+        let data = hex_list(f[1]).into_iter().map(f64::from_bits).collect();
+        let lengths = f[2]
+            .split(',')
+            .filter(|v| !v.is_empty())
+            .map(|v| v.parse().unwrap())
+            .collect();
+        (f[0].parse().unwrap(), data, lengths, hex_list(f[3]))
+    })
+    .collect()
 }
 
 fn run(op: u32, d: &[f64], n: usize, flags: u32, cap: usize) -> (i32, Metadata, Vec<f64>) {
@@ -52,7 +61,6 @@ fn run(op: u32, d: &[f64], n: usize, flags: u32, cap: usize) -> (i32, Metadata, 
 }
 
 #[test]
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn arcs_match_retired_python_bits_through_c_abi() {
     let cases = cases();
     assert_eq!(cases.len(), 13);
@@ -77,7 +85,7 @@ fn arc_shapes_and_refusals() {
     let (code, meta, out) = run(7, &[0., 0., 0., 2., 0., 0., 1., 1., 0.], 64, 0, 195);
     assert_eq!((code, meta.rows, meta.lengths[0]), (0, 1, 65));
     for p in out.chunks_exact(3) {
-        assert!((((p[0] - 1.0).powi(2) + p[1].powi(2)).sqrt() - 1.0).abs() < 1e-12);
+        assert!((((p[0] - 1.0).dpowi(2) + p[1].dpowi(2)).sqrt() - 1.0).abs() < 1e-12);
         assert!(p[1] >= -1e-12, "must sweep through the picked side");
     }
     // Collinear: no row, not a refusal.
@@ -94,7 +102,7 @@ fn arc_shapes_and_refusals() {
     assert_eq!((code, meta.rows, meta.lengths[0]), (0, 1, 18));
     assert_eq!(
         &out[51..54],
-        &[2.0 * (std::f64::consts::FRAC_PI_2).cos(), 2.0, 0.0]
+        &[2.0 * (std::f64::consts::FRAC_PI_2).dcos(), 2.0, 0.0]
     );
     // A sliver sweep still draws the minimum two spans (three samples).
     let (code, meta, _) = run(
@@ -140,7 +148,6 @@ fn arc_shapes_and_refusals() {
 }
 
 #[test]
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn parabolas_and_conics_match_retired_python_bits_through_c_abi() {
     let mut seen = 0;
     for line in include_str!("data/preview_conics_frozen.tsv").lines() {
@@ -184,7 +191,7 @@ fn parabola_and_conic_shapes_and_refusals() {
     );
     let best = out[9..]
         .chunks_exact(3)
-        .map(|p| (p[0] - q[0]).hypot(p[1] - q[1]))
+        .map(|p| (p[0] - q[0]).dhypot(p[1] - q[1]))
         .fold(f64::MAX, f64::min);
     assert!(best < 0.02, "{best}");
     // Beyond the end-side edge only (l2 < 0 while l0, l1 > 0): polygon only.
@@ -209,13 +216,13 @@ fn diameter_and_foci_ellipses() {
     let (code, meta, out) = run(11, &d, 64, 0, 195);
     assert_eq!((code, meta.rows, meta.lengths[0]), (0, 1, 65));
     for p in out.chunks_exact(3) {
-        assert!((((p[0] - 2.0) / 2.0).powi(2) + p[1].powi(2) - 1.0).abs() < 1e-12);
+        assert!((((p[0] - 2.0) / 2.0).dpowi(2) + p[1].dpowi(2) - 1.0).abs() < 1e-12);
     }
     // Foci (-3,0,0),(3,0,0) through (0,4,0): a = 5, b = 4.
     let d = [-3., 0., 0., 3., 0., 0., 0., 4., 0., 0., 0., 1.];
     let (_, _, out) = run(11, &d, 64, 1, 195);
     for p in out.chunks_exact(3) {
-        assert!(((p[0] / 5.0).powi(2) + (p[1] / 4.0).powi(2) - 1.0).abs() < 1e-12);
+        assert!(((p[0] / 5.0).dpowi(2) + (p[1] / 4.0).dpowi(2) - 1.0).abs() < 1e-12);
     }
     // A point on the focal segment cannot bound an ellipse: the foci line only.
     let d = [-3., 0., 0., 3., 0., 0., 1., 0., 0., 0., 0., 1.];

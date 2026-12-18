@@ -19,7 +19,6 @@ Runs identically on Windows (without `rhino3dm`/`OCP`/`bpy`) and Linux CI
 from __future__ import annotations
 
 import ast
-import ctypes
 import importlib.util
 import math
 import os
@@ -302,30 +301,12 @@ class GumballExtrudeNativeTests(unittest.TestCase):
         self.assertEqual(vec, (0.0, 0.0, -1.5))
         self.assertEqual(op, "DIFFERENCE")
 
-        # Asymmetric tilted face normal (3, 4, 12) (norm 13) with perpendicular handle (4, -3, 0):
-        # independent closed-form sweep for d = 6.5 is (6.5 / 13) * (3, 4, 12) = (1.5, 2.0, 6.0).
-        vec, op = native_gumball_extrude.plan_face_extrude(
-            gumball.EXTRUDE_SCALE, (4.0, -3.0, 0.0), (3.0, 4.0, 12.0), 6.5
-        )
-        for got, exp in zip(vec, (1.5, 2.0, 6.0)):
-            self.assertAlmostEqual(got, exp, places=12)
-        self.assertEqual(op, "UNION")
-
-        # Oblique EXTRUDE_PLANE axis (3, -4, 12) against tilted normal (0, -1, 1):
-        # dot((3/13, -4/13, 12/13), (0, -1/sqrt(2), 1/sqrt(2))) = 16 / (13*sqrt(2)) > 0 -> UNION.
-        vec, op = native_gumball_extrude.plan_face_extrude(
-            gumball.EXTRUDE_PLANE, (3.0, -4.0, 12.0), (0.0, -1.0, 1.0), 6.5
-        )
-        for got, exp in zip(vec, (1.5, -2.0, 6.0)):
-            self.assertAlmostEqual(got, exp, places=12)
-        self.assertEqual(op, "UNION")
-
-        # Zero / NaN distance rejected
-        for bad_d in (0.0, math.nan, math.inf):
-            with self.assertRaises(ValueError):
-                native_gumball_extrude.plan_face_extrude(
-                    gumball.EXTRUDE_PLANE, (0.0, 0.0, 1.0), (0.0, 0.0, 1.0), bad_d
-                )
+        # Tilted-normal SCALE and oblique PLANE sweeps, NaN/inf distances and the raw
+        # C ABI overlap/flag guards are Rust tests in native/pure_core/src/gumball_extrude.rs.
+        with self.assertRaises(ValueError):
+            native_gumball_extrude.plan_face_extrude(
+                gumball.EXTRUDE_PLANE, (0.0, 0.0, 1.0), (0.0, 0.0, 1.0), 0.0
+            )
 
     def test_plan_polysurface_extrude_strategies_and_refusals(self):
         vec, strat = native_gumball_extrude.plan_polysurface_extrude(
@@ -343,34 +324,10 @@ class GumballExtrudeNativeTests(unittest.TestCase):
         )
         self.assertEqual((vec, strat), ((2.5, 0.0, 0.0), "open_polysurface_open"))
 
-        # Asymmetric oblique axis (3, -4, 12) (norm 13) with d = 6.5 -> exact (1.5, -2.0, 6.0)
-        vec, strat = native_gumball_extrude.plan_polysurface_extrude(
-            5, False, True, (3.0, -4.0, 12.0), 6.5
-        )
-        for got, exp in zip(vec, (1.5, -2.0, 6.0)):
-            self.assertAlmostEqual(got, exp, places=12)
-        self.assertEqual(strat, "open_polysurface_solid")
-
         with self.assertRaises(native_gumball_extrude.ClosedSolidPolysurfaceError):
             native_gumball_extrude.plan_polysurface_extrude(
                 6, True, True, (0.0, 0.0, 1.0), 5.0
             )
-
-    def test_direct_c_abi_overlap_and_invalid_flag_guards(self):
-        native_gumball_extrude._bindings()
-        lib = native_gumball_extrude._cache[2]
-        fn_mode = lib.narwhal_pure_core_gumball_drag_mode_v1
-
-        aliased = ctypes.c_uint32(0x12345678)
-        rc = fn_mode(5, 0, 1, ctypes.byref(aliased), ctypes.byref(aliased))
-        self.assertEqual(rc, -1)
-        self.assertEqual(aliased.value, 0x12345678)
-
-        out_mode = ctypes.c_uint32(0xCAFE)
-        out_impl = ctypes.c_uint32(0xBEEF)
-        rc = fn_mode(5, 2, 0, ctypes.byref(out_mode), ctypes.byref(out_impl))
-        self.assertEqual(rc, -1)
-        self.assertEqual((out_mode.value, out_impl.value), (0xCAFE, 0xBEEF))
 
 
 class GumballExtrudeBridgeAndPreviewTests(unittest.TestCase):

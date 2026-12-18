@@ -10,6 +10,7 @@
 //! - exact periodic cubic B-spline V-skinning (`Normal` / `Tight` / `Uniform`)
 //!   for closed lofts (`>= 3` section curves) via Sherman-Morrison cyclic
 //!   tridiagonal factorization.
+use crate::detmath::DetMath;
 
 use crate::fit::py_sum;
 use crate::interpolate::{basis, closed_parameters};
@@ -320,7 +321,7 @@ where
     for maybe_p in points {
         let p = maybe_p
             .ok_or_else(|| LoftPlanError::section(ERR_SECTION_INVALID_POINTS, section_number))?;
-        let d = (p[0] - p0[0]).hypot(p[1] - p0[1]).hypot(p[2] - p0[2]);
+        let d = (p[0] - p0[0]).dhypot(p[1] - p0[1]).dhypot(p[2] - p0[2]);
         if !d.is_finite() {
             return Err(LoftPlanError::section(
                 ERR_SECTION_INVALID_POINTS,

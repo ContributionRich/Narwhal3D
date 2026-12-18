@@ -6,6 +6,7 @@
 //!
 //! All solvers are deterministic, dependency-free, panic-free, and expose a
 //! caller-owned C ABI with checked pointer validation and overlap guards.
+use crate::detmath::DetMath;
 
 use std::ptr;
 
@@ -460,7 +461,7 @@ impl<'a> CurveRep<'a> {
                 radius,
                 ..
             } => {
-                let (s, c) = u.sin_cos();
+                let (s, c) = u.dsin_cos();
                 let pos = add(
                     *center,
                     add(scale(*xaxis, *radius * c), scale(*yaxis, *radius * s)),
@@ -507,7 +508,7 @@ impl<'a> CurveRep<'a> {
                 radius,
                 ..
             } => {
-                let (s, c) = u.sin_cos();
+                let (s, c) = u.dsin_cos();
                 let pos = add(
                     *center,
                     add(scale(*xaxis, *radius * c), scale(*yaxis, *radius * s)),
@@ -539,7 +540,7 @@ impl<'a> CurveRep<'a> {
                 let d = sub(pick, *center);
                 let x = dot(d, *xaxis);
                 let y = dot(d, *yaxis);
-                let mut ang = y.atan2(x);
+                let mut ang = y.datan2(x);
                 let two_pi = std::f64::consts::TAU;
                 while ang < *a0 {
                     ang += two_pi;
@@ -830,7 +831,7 @@ pub fn solve_2curves(
 
     for _ in 0..80 {
         let (_, _, _, _, f1, f2) = eval_2curves_residual(kind, &c1, &c2, u, v, n_cp);
-        let err = f1.hypot(f2);
+        let err = f1.dhypot(f2);
         if err <= 1e-14 {
             break;
         }
@@ -855,7 +856,7 @@ pub fn solve_2curves(
             let un = c1.wrap_or_clamp(u - alpha * du);
             let vn = c2.wrap_or_clamp(v - alpha * dv);
             let (_, _, _, _, nf1, nf2) = eval_2curves_residual(kind, &c1, &c2, un, vn, n_cp);
-            if nf1.hypot(nf2) < err || alpha <= 1e-3 {
+            if nf1.dhypot(nf2) < err || alpha <= 1e-3 {
                 u = un;
                 v = vn;
                 accepted = true;
@@ -1928,7 +1929,7 @@ mod tests {
             false,
         )
         .unwrap();
-        let d_ctr = (10.0_f64).hypot(0.5);
+        let d_ctr = (10.0_f64).dhypot(0.5);
         let ux = 10.0 / d_ctr;
         let uy = 0.5 / d_ctr;
         assert_near3(p1, [2.0 * ux, 2.0 * uy, 0.0], 1e-9);
@@ -2043,8 +2044,8 @@ mod tests {
         assert_near3(p2, exp_p2, 1e-11);
 
         // Verify endpoints lie on the exact ellipses to < 1e-12.
-        let eq1 = (p1[0] / 4.0).powi(2) + (p1[1] / 2.0).powi(2) - 1.0;
-        let eq2 = ((p2[0] - 10.0) / 4.0).powi(2) + ((p2[1] - 4.0) / 2.0).powi(2) - 1.0;
+        let eq1 = (p1[0] / 4.0).dpowi(2) + (p1[1] / 2.0).dpowi(2) - 1.0;
+        let eq2 = ((p2[0] - 10.0) / 4.0).dpowi(2) + ((p2[1] - 4.0) / 2.0).dpowi(2) - 1.0;
         assert!(eq1.abs() < 1e-12, "p1 off ellipse 1: {eq1}");
         assert!(eq2.abs() < 1e-12, "p2 off ellipse 2: {eq2}");
 
@@ -2052,7 +2053,7 @@ mod tests {
         let dir = normalize(sub(p2, p1)).unwrap();
         let exp_dir = normalize([10.0, 4.0, 0.0]).unwrap();
         let sin_err = norm(cross(dir, exp_dir));
-        let deg_err = sin_err.clamp(0.0, 1.0).asin().to_degrees();
+        let deg_err = sin_err.clamp(0.0, 1.0).dasin().to_degrees();
         assert!(
             deg_err < 1e-9,
             "tangency angle error too large: {deg_err} deg"

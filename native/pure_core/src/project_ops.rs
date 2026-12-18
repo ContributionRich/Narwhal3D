@@ -11,6 +11,7 @@
 //!
 //! All FFI entry points validate pointer alignment, span bounds, finiteness,
 //! and buffer disjointness before touching caller-owned output buffers.
+use crate::detmath::DetMath;
 
 use crate::{checked_slice, raw_span_is_valid};
 use std::mem::size_of;
@@ -756,7 +757,7 @@ pub fn ray_project_point_onto_surface(
             let v = v0 + (v1 - v0) * (iv as f64) / (nv as f64);
             let s = surface.eval_point(u, v);
             let rel = sub3(s, origin);
-            let r = dot3(rel, e1).hypot(dot3(rel, e2));
+            let r = dot3(rel, e1).dhypot(dot3(rel, e2));
             if seeds.len() < 12 {
                 seeds.push((r, u, v));
                 if seeds.len() == 12 {
@@ -777,7 +778,7 @@ pub fn ray_project_point_onto_surface(
             let rel = sub3(s, origin);
             let g1 = dot3(rel, e1);
             let g2 = dot3(rel, e2);
-            let err = g1.hypot(g2);
+            let err = g1.dhypot(g2);
             if err <= hit_tol * 1e-3 {
                 break;
             }
@@ -802,7 +803,7 @@ pub fn ray_project_point_onto_surface(
                 let nv_ = (v + step * dv).clamp(v0, v1);
                 let ns = surface.eval_point(nu_, nv_);
                 let nrel = sub3(ns, origin);
-                let nerr = dot3(nrel, e1).hypot(dot3(nrel, e2));
+                let nerr = dot3(nrel, e1).dhypot(dot3(nrel, e2));
                 if nerr < err || (nu_ - u).abs() + (nv_ - v).abs() < 1e-15 {
                     u = nu_;
                     v = nv_;
@@ -817,7 +818,7 @@ pub fn ray_project_point_onto_surface(
         }
         let s = surface.eval_point(u, v);
         let rel = sub3(s, origin);
-        let perp = dot3(rel, e1).hypot(dot3(rel, e2));
+        let perp = dot3(rel, e1).dhypot(dot3(rel, e2));
         if perp <= hit_tol {
             let dist_along = dot3(rel, unit_dir);
             let replace = match best {
@@ -1300,7 +1301,7 @@ fn ray_project_point_onto_trimmed_surface(
             let v = v0 + (v1 - v0) * (iv as f64) / (nv as f64);
             let s = surface.eval_point(u, v);
             let rel = sub3(s, origin);
-            let r = dot3(rel, e1).hypot(dot3(rel, e2));
+            let r = dot3(rel, e1).dhypot(dot3(rel, e2));
             if seeds.len() < 12 {
                 seeds.push((r, u, v));
                 if seeds.len() == 12 {
@@ -1322,7 +1323,7 @@ fn ray_project_point_onto_trimmed_surface(
             let rel = sub3(s, origin);
             let g1 = dot3(rel, e1);
             let g2 = dot3(rel, e2);
-            let err = g1.hypot(g2);
+            let err = g1.dhypot(g2);
             if err <= hit_tol * 1e-3 {
                 break;
             }
@@ -1346,7 +1347,7 @@ fn ray_project_point_onto_trimmed_surface(
                 let nv_ = (v + step * dv).clamp(v0, v1);
                 let ns = surface.eval_point(nu_, nv_);
                 let nrel = sub3(ns, origin);
-                let nerr = dot3(nrel, e1).hypot(dot3(nrel, e2));
+                let nerr = dot3(nrel, e1).dhypot(dot3(nrel, e2));
                 if nerr < err || (nu_ - u).abs() + (nv_ - v).abs() < 1e-15 {
                     u = nu_;
                     v = nv_;
@@ -1361,7 +1362,7 @@ fn ray_project_point_onto_trimmed_surface(
         }
         let s = surface.eval_point(u, v);
         let rel = sub3(s, origin);
-        let perp = dot3(rel, e1).hypot(dot3(rel, e2));
+        let perp = dot3(rel, e1).dhypot(dot3(rel, e2));
         if perp <= hit_tol {
             if !point_inside_trim_loops(s, u, v, surface, loops, boundary_tol) {
                 saw_outside_trim = true;
@@ -3033,11 +3034,11 @@ mod tests {
         let theta = std::f64::consts::PI / 64.0;
         let pts3 = [
             [1.0, 1.0, 10.0],
-            [2.999 * theta.cos(), 2.999 * theta.sin(), 10.0], // 1e-3 inside at mid-chord
-            [3.001 * theta.cos(), 3.001 * theta.sin(), 10.0], // 1e-3 outside at mid-chord
-            [3.0, 0.0, 10.0],                                 // on exact boundary
-            [2.7, 2.7, 10.0],                                 // outside disc, inside [-3,3]^2
-            [10.0, 0.0, 10.0],                                // misses underlying surface
+            [2.999 * theta.dcos(), 2.999 * theta.dsin(), 10.0], // 1e-3 inside at mid-chord
+            [3.001 * theta.dcos(), 3.001 * theta.dsin(), 10.0], // 1e-3 outside at mid-chord
+            [3.0, 0.0, 10.0],                                   // on exact boundary
+            [2.7, 2.7, 10.0],                                   // outside disc, inside [-3,3]^2
+            [10.0, 0.0, 10.0],                                  // misses underlying surface
         ];
         let hits3 =
             project_points_onto_brep_faces(vec![face3], &pts3, [0.0, 0.0, -1.0], 1e-2).unwrap();
@@ -3066,8 +3067,8 @@ mod tests {
             trim_loops: vec![(true, vec![edge100])],
         };
         let pts100 = [
-            [99.95 * theta.cos(), 99.95 * theta.sin(), 10.0], // 0.05 inside at mid-chord
-            [100.05 * theta.cos(), 100.05 * theta.sin(), 10.0], // 0.05 outside at mid-chord
+            [99.95 * theta.dcos(), 99.95 * theta.dsin(), 10.0], // 0.05 inside at mid-chord
+            [100.05 * theta.dcos(), 100.05 * theta.dsin(), 10.0], // 0.05 outside at mid-chord
         ];
         let hits100 =
             project_points_onto_brep_faces(vec![face100], &pts100, [0.0, 0.0, -1.0], 1e-2).unwrap();
@@ -3104,11 +3105,11 @@ mod tests {
 
         let theta = std::f64::consts::PI / 64.0;
         let pts = [
-            [0.2, 0.3, 10.0],                                 // deep inside hole -> OutsideTrim
-            [2.997 * theta.cos(), 2.997 * theta.sin(), 10.0], // inside r=3 hole at mid-chord
-            [2.999 * theta.cos(), 2.999 * theta.sin(), 10.0], // 1e-3 inside r=3 hole at mid-chord
-            [2.999, 0.0, 10.0],                               // 1e-3 inside r=3 hole at angle 0
-            [3.01 * theta.cos(), 3.01 * theta.sin(), 10.0],   // outside hole, inside outer square
+            [0.2, 0.3, 10.0], // deep inside hole -> OutsideTrim
+            [2.997 * theta.dcos(), 2.997 * theta.dsin(), 10.0], // inside r=3 hole at mid-chord
+            [2.999 * theta.dcos(), 2.999 * theta.dsin(), 10.0], // 1e-3 inside r=3 hole at mid-chord
+            [2.999, 0.0, 10.0], // 1e-3 inside r=3 hole at angle 0
+            [3.01 * theta.dcos(), 3.01 * theta.dsin(), 10.0], // outside hole, inside outer square
         ];
         let hits =
             project_points_onto_brep_faces(vec![face], &pts, [0.0, 0.0, -1.0], 1e-2).unwrap();
@@ -3778,6 +3779,60 @@ mod tests {
             m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7],
             m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11],
         ]
+    }
+
+    // Ported from spike/test_project_cmd.py (ProjectNativeCoreTests): oblique View
+    // normalization, Front-view rational-circle control points and a rotated
+    // parallel view checked against an independent closed form.
+    #[test]
+    fn view_direction_front_circle_and_rotated_view_closed_form() {
+        let v = resolve_project_direction(
+            DirectionMode::View,
+            [0.0, 0.0, 1.0],
+            Some([1.0, 0.0, -1.0]),
+            true,
+            false,
+        )
+        .unwrap();
+        let s = 1.0 / 2.0_f64.sqrt();
+        assert!((v[0] - s).abs() < 1e-12 && v[1].abs() < 1e-12 && (v[2] + s).abs() < 1e-12);
+
+        let (r, c) = (3.0, [1.5, -5.0, 2.0]);
+        let ring = [
+            (r, 0.0),
+            (r, r),
+            (0.0, r),
+            (-r, r),
+            (-r, 0.0),
+            (-r, -r),
+            (0.0, -r),
+            (r, -r),
+            (r, 0.0),
+        ];
+        let y = [0.0, 1.0, 0.0];
+        let front = plane_projection_matrix([0.0; 3], y, Some(y)).unwrap();
+        for (dx, dz) in ring {
+            let p = [c[0] + dx, c[1], c[2] + dz];
+            let want = [p[0], p[1] + 5.0, p[2]];
+            let m = mat4_apply_point(&front, p);
+            let d = project_point_to_plane(p, [0.0; 3], y, Some(y)).unwrap();
+            for k in 0..3 {
+                assert!((m[k] - want[k]).abs() < 1e-12 && (d[k] - want[k]).abs() < 1e-12);
+            }
+        }
+
+        let vd = [3.0, -4.0, -5.0];
+        let z = [0.0, 0.0, 1.0];
+        let rot = plane_projection_matrix([0.0; 3], z, Some(vd)).unwrap();
+        for p in [[1.0, 2.0, 5.0], [-3.5, 4.25, 10.0], [0.0, -1.0, -2.5]] {
+            let t = p[2] / vd[2];
+            let want = [p[0] - t * vd[0], p[1] - t * vd[1], 0.0];
+            let m = mat4_apply_point(&rot, p);
+            let d = project_point_to_plane(p, [0.0; 3], z, Some(vd)).unwrap();
+            for k in 0..3 {
+                assert!((m[k] - want[k]).abs() < 1e-12 && (d[k] - want[k]).abs() < 1e-12);
+            }
+        }
     }
 
     #[test]

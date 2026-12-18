@@ -6,12 +6,31 @@ pub use admission::{narwhal_admission_abi, narwhal_admission_json};
 pub mod clipboard_envelope;
 pub use clipboard_envelope::{narwhal_clipboard_envelope_abi, narwhal_clipboard_envelope_json};
 pub mod binding_restore_delta;
+pub mod file_option_models;
+pub use file_option_models::{
+    narwhal_file_option_models_abi, narwhal_file_option_models_close_v1,
+    narwhal_file_option_models_read_v1, narwhal_file_option_models_release_v1,
+    narwhal_file_option_models_reopen_v1, narwhal_file_option_models_resolve_v1,
+};
+pub mod fragment_import_preflight;
+pub use fragment_import_preflight::{
+    narwhal_fragment_import_preflight_abi, narwhal_fragment_import_preflight_prepare_v1,
+    narwhal_fragment_import_preflight_read_v1, narwhal_fragment_import_preflight_release_v1,
+};
 mod bounds_facts;
 mod group_restore;
 mod history;
+pub mod import_diagnostics;
+pub mod import_layer_plan;
+pub use import_layer_plan::{
+    narwhal_import_layer_plan_abi, narwhal_import_layer_plan_prepare_v1,
+    narwhal_import_layer_plan_read_v1, narwhal_import_layer_plan_release_v1,
+};
 mod isolate_state;
+pub mod load_admission;
 mod load_jobs;
 pub mod master_store;
+pub mod mesh_export_job;
 mod object_registry;
 pub mod observation;
 mod ordinal_map;
@@ -25,6 +44,12 @@ mod runtime_images;
 mod save_jobs;
 mod selection_state;
 mod session;
+pub mod step_export_job;
+pub use step_export_job::{
+    narwhal_step_export_job_cancel_v1, narwhal_step_export_job_poll_v1,
+    narwhal_step_export_job_read_v1, narwhal_step_export_job_release_v1,
+    narwhal_step_export_job_start_v1,
+};
 mod table;
 mod user_settings;
 mod validation_shards;

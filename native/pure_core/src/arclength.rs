@@ -16,6 +16,7 @@
 //! end branch and marks an outside length OUTSIDE for the host to refuse by name. The
 //! parameters are positions along an existing curve; this never creates or changes
 //! document geometry.
+use crate::detmath::DetMath;
 
 use std::mem::size_of;
 use std::sync::OnceLock;
@@ -671,7 +672,7 @@ fn gauss_legendre_24() -> &'static ([f64; GL_ORDER], [f64; GL_ORDER]) {
         let mut weights = [0.0; GL_ORDER];
         let nf = GL_ORDER as f64;
         for i in 0..GL_ORDER {
-            let mut x = (std::f64::consts::PI * (i as f64 + 0.75) / (nf + 0.5)).cos();
+            let mut x = (std::f64::consts::PI * (i as f64 + 0.75) / (nf + 0.5)).dcos();
             let mut dp = 0.0;
             for _ in 0..100 {
                 let (mut p0, mut p1) = (1.0, 0.0);
@@ -695,9 +696,106 @@ fn gauss_legendre_24() -> &'static ([f64; GL_ORDER], [f64; GL_ORDER]) {
     })
 }
 
+/// The arc-length table of one NURBS curve: the Gauss-Legendre integral of every knot span
+/// (`arclength._prepare`), prepared once for many parameter queries.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArcLengthTable {
+    t0: f64,
+    t1: f64,
+    interior: Vec<f64>,
+    cum: Vec<f64>,
+    total: f64,
+}
+
+impl ArcLengthTable {
+    /// `None` when the domain is not finite and increasing or a span does not integrate.
+    pub fn new(curve: &Nurbs<'_>) -> Option<Self> {
+        let (t0, t1) = curve.domain();
+        if !t0.is_finite() || !t1.is_finite() || t1 < t0 {
+            return None;
+        }
+        let span = t1 - t0;
+        let eps = if span > 0.0 {
+            (span * PARAM_EPS).min(PARAM_EPS)
+        } else {
+            0.0
+        };
+        let (_, raw_knots) = curve.degree_and_knots();
+        let mut interior: Vec<f64> = raw_knots
+            .iter()
+            .copied()
+            .filter(|&k| k > t0 + eps && k < t1 - eps)
+            .collect();
+        interior.sort_by(f64::total_cmp);
+        interior.dedup();
+        let mut table = Self {
+            t0,
+            t1,
+            interior,
+            cum: Vec::new(),
+            total: 0.0,
+        };
+        let mut cuts = Vec::with_capacity(table.interior.len() + 2);
+        cuts.push(t0);
+        cuts.extend_from_slice(&table.interior);
+        cuts.push(t1);
+        let mut cum = Vec::with_capacity(cuts.len());
+        cum.push(0.0);
+        {
+            let probe = table.prepared(curve);
+            for seg in cuts.windows(2) {
+                let len = probe.gauss_span(seg[0], seg[1])?;
+                if !len.is_finite() {
+                    return None;
+                }
+                cum.push(cum[cum.len() - 1] + len);
+            }
+        }
+        table.total = *cum.last()?;
+        if !table.total.is_finite() {
+            return None;
+        }
+        table.cum = cum;
+        Some(table)
+    }
+
+    /// The whole curve's arc length (the sum of the span integrals).
+    pub fn total(&self) -> f64 {
+        self.total
+    }
+
+    fn prepared<'c, 'a>(&'c self, curve: &'c Nurbs<'a>) -> Prepared<'c, 'a> {
+        let (nodes, weights) = gauss_legendre_24();
+        Prepared {
+            curve: Speed::Nurbs(curve),
+            exact: false,
+            end_branch: false,
+            t0: self.t0,
+            t1: self.t1,
+            knots: &self.interior,
+            cum: &self.cum,
+            total: self.total,
+            nodes,
+            weights,
+        }
+    }
+
+    /// `PreparedLength.parameter_at(s, tol)`: the parameter at arc length `s` from the
+    /// start, solved by bisection-guarded Newton on the exact curve to `tol`. `None` for a
+    /// length outside `[-tol, total + tol]` or an evaluation failure. `curve` must be the
+    /// curve the table was made from.
+    pub fn param_at(&self, curve: &Nurbs<'_>, s: f64, tol: f64) -> Option<f64> {
+        if !s.is_finite() || !tol.is_finite() || tol <= 0.0 || curve.domain() != (self.t0, self.t1)
+        {
+            return None;
+        }
+        self.prepared(curve).invert(s, tol)
+    }
+}
+
 /// Station parameters evenly spaced by normalised arc length on `curve`.
 ///
-/// Reuses `Prepared`'s Gauss-Legendre span integration and bisection-guarded Newton
+/// Reuses [`ArcLengthTable`]'s Gauss-Legendre span integration and bisection-guarded Newton
 /// inversion (`arclength._prepare` / `_invert`). Interior stations always invert
 /// without snapping to endpoints; returns `None` when `n < 2`, `tol` is
 /// non-positive/non-finite, or curve evaluation fails.
@@ -709,69 +807,16 @@ pub(crate) fn station_params_by_arclength(
     if n < 2 || !tol.is_finite() || tol <= 0.0 {
         return None;
     }
-    let (t0, t1) = curve.domain();
-    if !t0.is_finite() || !t1.is_finite() || t1 < t0 {
-        return None;
-    }
-    let (nodes, weights) = gauss_legendre_24();
+    let table = ArcLengthTable::new(curve)?;
+    let (t0, t1) = (table.t0, table.t1);
     let span = t1 - t0;
     let eps = if span > 0.0 {
         (span * PARAM_EPS).min(PARAM_EPS)
     } else {
         0.0
     };
-    let (_, raw_knots) = curve.degree_and_knots();
-    let mut interior: Vec<f64> = raw_knots
-        .iter()
-        .copied()
-        .filter(|&k| k > t0 + eps && k < t1 - eps)
-        .collect();
-    interior.sort_by(f64::total_cmp);
-    interior.dedup();
-
-    let mut cuts = Vec::with_capacity(interior.len() + 2);
-    cuts.push(t0);
-    cuts.extend_from_slice(&interior);
-    cuts.push(t1);
-
-    let probe = Prepared {
-        curve: Speed::Nurbs(curve),
-        exact: false,
-        end_branch: false,
-        t0,
-        t1,
-        knots: &interior,
-        cum: &[],
-        total: 0.0,
-        nodes,
-        weights,
-    };
-    let mut cum = Vec::with_capacity(cuts.len());
-    cum.push(0.0);
-    for seg in cuts.windows(2) {
-        let len = probe.gauss_span(seg[0], seg[1])?;
-        if !len.is_finite() {
-            return None;
-        }
-        cum.push(cum[cum.len() - 1] + len);
-    }
-    let total = *cum.last()?;
-    if !total.is_finite() {
-        return None;
-    }
-
-    let prepared = Prepared {
-        curve: Speed::Nurbs(curve),
-        exact: false,
-        end_branch: false,
-        t0,
-        t1,
-        knots: &interior,
-        cum: &cum,
-        total,
-        nodes,
-        weights,
-    };
+    let total = table.total;
+    let prepared = table.prepared(curve);
     let denom = (n - 1) as f64;
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
@@ -1018,6 +1063,39 @@ pub unsafe extern "C" fn narwhal_pure_core_parameters_at_lengths_record(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn arc_length_table_inverts_a_rational_quarter_circle_exactly() {
+        // Radius 3: length 3*pi/2; the parameter at a length lands on the circle at that angle.
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let knots = [0.0, 0.0, 1.0, 1.0];
+        let cvs = [
+            3.0,
+            0.0,
+            0.0,
+            1.0,
+            3.0 * w,
+            3.0 * w,
+            0.0,
+            w,
+            0.0,
+            3.0,
+            0.0,
+            1.0,
+        ];
+        let curve = Nurbs::new(3, &knots, &cvs, true).unwrap();
+        let table = ArcLengthTable::new(&curve).unwrap();
+        assert!((table.total() - 1.5 * std::f64::consts::PI).abs() < 1e-13);
+        for k in 1..6 {
+            let angle = std::f64::consts::FRAC_PI_2 * f64::from(k) / 6.0;
+            let t = table.param_at(&curve, 3.0 * angle, 1e-12).unwrap();
+            let p = curve.point(t);
+            assert!((p[1].datan2(p[0]) - angle).abs() < 1e-12, "k={k}");
+        }
+        assert!(table
+            .param_at(&curve, table.total() + 1e-6, 1e-12)
+            .is_none());
+    }
+
     use super::*;
 
     /// Two-point Gauss-Legendre: exact for the cubic |C'| of a straight line.

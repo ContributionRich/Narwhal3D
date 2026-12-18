@@ -1291,6 +1291,43 @@ mod tests {
         );
     }
 
+    // Ported from spike/test_units_custom_and_layer_state_import.py: an existing
+    // "Straße" collides with incoming "STRASSE", and a short buffer reports the
+    // needed length while leaving an initialized buffer untouched.
+    #[test]
+    fn layer_state_import_casefold_collision_and_short_buffer_untouched() {
+        assert_eq!(
+            plan_layer_state_import(
+                &["Base", "Detail", "Straße"],
+                &[" base ", "Draft", "DETAIL", "Print", "STRASSE"],
+            )
+            .unwrap(),
+            vec![
+                DECISION_SKIP_COLLISION,
+                DECISION_ADD,
+                DECISION_SKIP_COLLISION,
+                DECISION_ADD,
+                DECISION_SKIP_COLLISION,
+            ]
+        );
+        let e = pack_names(&["Base"]);
+        let i = pack_names(&["base", "Draft", "Print"]);
+        let mut buf = [0xAAu8; 4];
+        let mut len = 0xDEAD_usize;
+        let rc = unsafe {
+            narwhal_pure_core_plan_layer_state_import_v1(
+                e.as_ptr(),
+                e.len(),
+                i.as_ptr(),
+                i.len(),
+                buf.as_mut_ptr(),
+                2,
+                &mut len,
+            )
+        };
+        assert_eq!((rc, len, buf), (ERR_SHORT, 3, [0xAA; 4]));
+    }
+
     #[test]
     fn layer_state_import_ffi_rejects_malformed_and_overlapping_buffers() {
         let existing = pack_names(&["Base"]);

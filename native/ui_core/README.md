@@ -235,7 +235,9 @@ Command-line modal routing adds `narwhal_ui_route_abi` and
 `narwhal_ui_glyph_abi`, `narwhal_ui_glyph_batch`, `narwhal_ui_glyph_bounds`
 (glyph ABI1), and bounded command-bar layout & immutable revisioned draw/hit-test
 snapshots add `narwhal_ui_cmdbar_abi`, `narwhal_ui_cmdbar_apply`,
-`narwhal_ui_cmdbar_read`, `narwhal_ui_cmdbar_hit` (cmdbar ABI1, `#212`).
+`narwhal_ui_cmdbar_read`, `narwhal_ui_cmdbar_hit` (cmdbar ABI1, `#212`), and command-bar
+mouse text selection adds `narwhal_ui_cmdbar_select_abi`, `_press`, `_drag`, `_release`,
+`_clear`, `_range`, `_row_span` and `narwhal_ui_text_word_bounds` (selection ABI1, `#1028`).
 
 Exact host-substring text metrics/layout adds
 `narwhal_ui_text_layout_abi`, `narwhal_ui_text_metrics_create`,
@@ -244,7 +246,8 @@ Exact host-substring text metrics/layout adds
 `narwhal_ui_text_caret_xy`, `narwhal_ui_text_index_at`,
 `narwhal_ui_text_selection_rects` (text layout ABI1), and bounded completion popup layout
 & immutable revisioned draw/hit-test snapshots add `narwhal_ui_completion_abi`,
-`narwhal_ui_completion_apply`, `narwhal_ui_completion_read`, `narwhal_ui_completion_hit`
+`narwhal_ui_completion_apply`, `narwhal_ui_completion_read`, `narwhal_ui_completion_hit`,
+`narwhal_ui_completion_step` (arrow-key highlight walk over the drawn rows, #362)
 (completion ABI1, `#212`), interface scale/DPI/sRGB/theme computation adds
 `narwhal_ui_theme_abi`, `narwhal_ui_scale_compute`, `narwhal_ui_color_convert`,
 `narwhal_ui_theme_query` (theme ABI1, `#386`), keymap/shortcut-competition policy adds
@@ -281,6 +284,10 @@ Right-dock band/tab boxes, Display panel boxes and their hit tests add `narwhal_
 Print dialog layout, open-list placement, hit test, notes box, page sheet and preview
 polylines add `narwhal_ui_print_dialog_abi`, `narwhal_ui_print_dialog_call` (print-dialog
 ABI1, A4 #3; the Python twin in `printdialog.py` is retired).
+AI settings popup layout, open-list placement, hit test, list keys, Tab order, field scroll
+offset and ensure-visible scroll add `narwhal_ui_ai_settings_popup_abi`,
+`narwhal_ui_ai_settings_popup_call` (AI-settings-popup ABI1, A4 #4; the Python twin in
+`ai_settings_popup.py` is retired).
 The Gumball subobject drag's prospective BRep wireframe adds `narwhal_ui_brep_preview_abi`,
 `narwhal_ui_brep_preview_wireframe` (BRep preview ABI1, `#827`; the Python twin
 `ui._brep_preview_wireframe` is retired).

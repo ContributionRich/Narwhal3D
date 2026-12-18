@@ -39,6 +39,8 @@
 //! interpolation the solver refuses, a near-singular Sharp apex, or a fit that is not valid.
 //! The answer is a fitted approximation the host turns into a new curve; this never changes
 //! the source.
+#[cfg(test)]
+use crate::detmath::DetMath;
 
 use crate::curvex::{on_length3d, ON_EPSILON, ON_ZERO_TOLERANCE};
 use crate::interpolate;
@@ -825,7 +827,7 @@ mod tests {
     /// A smooth open cubic: x runs 0..110, y a gentle wave.
     fn wave() -> (Vec<f64>, Vec<P3>) {
         let cvs: Vec<P3> = (0..12)
-            .map(|i| [i as f64 * 10.0, (i as f64 * 0.6).sin() * 8.0, 0.0])
+            .map(|i| [i as f64 * 10.0, (i as f64 * 0.6).dsin() * 8.0, 0.0])
             .collect();
         let knots: Vec<f64> = [0.0, 0.0]
             .into_iter()
@@ -862,7 +864,7 @@ mod tests {
                 let [p, d] = source.point_and_tangent(t);
                 let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
                 let q = curve.point(t);
-                ((p[0] - d[1] / len - q[0]).powi(2) + (p[1] + d[0] / len - q[1]).powi(2)).sqrt()
+                ((p[0] - d[1] / len - q[0]).dpowi(2) + (p[1] + d[0] / len - q[1]).dpowi(2)).sqrt()
             })
             .fold(0.0, f64::max);
         assert!(worst <= 0.01, "{worst}");
@@ -991,7 +993,7 @@ mod tests {
     /// Two straight cubic Bezier pieces meeting at (3, 0), the second turned `deg` degrees
     /// to the left: a C0 corner at the triple knot 1.
     fn corner(deg: f64) -> (Vec<f64>, Vec<P3>) {
-        let (s, c) = deg.to_radians().sin_cos();
+        let (s, c) = deg.to_radians().dsin_cos();
         let mut cvs: Vec<P3> = (0..4).map(|i| [i as f64, 0.0, 0.0]).collect();
         cvs.extend((1..4).map(|i| [3.0 + c * i as f64, s * i as f64, 0.0]));
         (vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0], cvs)
@@ -1011,17 +1013,17 @@ mod tests {
 
     /// The Sharp apex of `corner(deg)` offset by `distance`, from the bisector.
     fn apex(deg: f64, distance: f64) -> P3 {
-        let (s, c) = deg.to_radians().sin_cos();
+        let (s, c) = deg.to_radians().dsin_cos();
         let k = distance / (1.0 + c);
         [3.0 - s * k, (1.0 + c) * k, 0.0]
     }
 
     /// Distance from `p` to the corner's two source segments.
     fn to_corner(p: P3, deg: f64) -> f64 {
-        let (s, c) = deg.to_radians().sin_cos();
+        let (s, c) = deg.to_radians().dsin_cos();
         let seg = |a: P3, d: P3| {
             let t = (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / 9.0).clamp(0.0, 1.0);
-            ((p[0] - a[0] - t * d[0]).powi(2) + (p[1] - a[1] - t * d[1]).powi(2)).sqrt()
+            ((p[0] - a[0] - t * d[0]).dpowi(2) + (p[1] - a[1] - t * d[1]).dpowi(2)).sqrt()
         };
         seg([0.0; 3], [3.0, 0.0, 0.0]).min(seg([3.0, 0.0, 0.0], [3.0 * c, 3.0 * s, 0.0]))
     }
@@ -1144,7 +1146,7 @@ mod tests {
         let (mut at, mut heading) = ([0.0, 0.0, 0.0], 0.0_f64);
         for piece in 0..60 {
             heading += if piece % 2 == 0 { 0.4 } else { -0.4 };
-            let (s, c) = heading.to_radians().sin_cos();
+            let (s, c) = heading.to_radians().dsin_cos();
             for _ in 0..3 {
                 at = [at[0] + c, at[1] + s, 0.0];
                 cvs.push(at);

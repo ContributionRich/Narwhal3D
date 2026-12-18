@@ -21,12 +21,10 @@ whenever ``geometry-core`` and the native document observer are installed.
 """
 from __future__ import annotations
 
-import ctypes
 import json
 import math
 import os
 from pathlib import Path
-import random
 import sys
 import tempfile
 import types
@@ -75,104 +73,20 @@ def _probe_real_occt_model():
 _HAVE_REAL_OCCT_MODEL, _REAL_OCCT_SKIP_REASON = _probe_real_occt_model()
 
 
-def _oracle_through_point_distance(point, foot, normal, tolerance=0.0):
-    """Independent test-only specification oracle for signed through-point distance."""
-    nx, ny, nz = (float(c) for c in normal)
-    n_len = math.sqrt(nx * nx + ny * ny + nz * nz)
-    if not math.isfinite(n_len) or n_len <= 1e-12:
-        raise ValueError("degenerate")
-    ux, uy, uz = nx / n_len, ny / n_len, nz / n_len
-    dx = float(point[0]) - float(foot[0])
-    dy = float(point[1]) - float(foot[1])
-    dz = float(point[2]) - float(foot[2])
-    dist = dx * ux + dy * uy + dz * uz
-    if abs(dist) <= float(tolerance):
-        raise ValueError("zero")
-    return dist
-
-
-def _oracle_validate_shell_edit(recipe, new_thickness):
-    """Independent test-only specification oracle for Shell EditThickness validation."""
-    if not isinstance(recipe, dict) or recipe.get("kind") != "shell":
-        raise ValueError("not shell")
-    base = recipe.get("a")
-    if not isinstance(base, dict) or not base.get("kind"):
-        raise ValueError("invalid recipe")
-    raw_remove = recipe.get("remove")
-    if not isinstance(raw_remove, (list, tuple)) or not raw_remove:
-        raise ValueError("invalid recipe")
-    old_t = recipe.get("thickness")
-    if type(old_t) is bool or old_t is None or not math.isfinite(float(old_t)) or float(old_t) <= 0.0:
-        raise ValueError("invalid recipe")
-    if type(new_thickness) is bool or not math.isfinite(float(new_thickness)) or float(new_thickness) <= 0.0:
-        raise ValueError("invalid thickness")
-    faces = set()
-    for f in raw_remove:
-        if type(f) is bool or not isinstance(f, int) or f <= 0 or f > 0xFFFF_FFFF:
-            raise ValueError("invalid recipe")
-        faces.add(f)
-    return tuple(sorted(faces)), float(new_thickness)
-
-
 class OffsetShellNativeTests(unittest.TestCase):
     def setUp(self):
         native_offset_shell._reset_for_tests()
 
-    def test_through_point_distance_parity_with_oracle(self):
-        # Independent closed-form hand-derived asymmetric/tilted/off-edge cases:
-        # Normal (2, -3, 6) has exact norm sqrt(4+9+36) = 7; tangent (3, 2, 0) is
-        # strictly orthogonal (2*3 - 3*2 + 6*0 = 0), so adding any multiple of
-        # tangent moves the point off-edge while preserving exact signed projection.
-        closed_form_cases = [
-            (
-                (1.5 + 3.5 * (2.0 / 7.0) + 12.0, -2.0 + 3.5 * (-3.0 / 7.0) + 8.0, 0.75 + 3.5 * (6.0 / 7.0)),
-                (1.5, -2.0, 0.75),
-                (2.0, -3.0, 6.0),
-                1e-6,
-                3.5,
-            ),
-            (
-                (1.5 - 2.25 * (2.0 / 7.0) - 9.0, -2.0 - 2.25 * (-3.0 / 7.0) - 6.0, 0.75 - 2.25 * (6.0 / 7.0)),
-                (1.5, -2.0, 0.75),
-                (14.0, -21.0, 42.0),  # 7x scaled unnormalized normal
-                1e-6,
-                -2.25,
-            ),
-        ]
-        for pt, ft, nm, tol, exact in closed_form_cases:
-            with self.subTest(closed_form=exact):
-                before = native_offset_shell._native_calls
-                got = native_offset_shell.through_point_distance(pt, ft, nm, tol)
-                self.assertEqual(native_offset_shell._native_calls, before + 1)
-                self.assertAlmostEqual(got, exact, places=12)
-
-        cases = [
-            ((1.0, 1.0, 3.0), (1.0, 1.0, 0.0), (0.0, 0.0, 1.0), 1e-6),
-            ((9.0, 9.0, -1.5), (4.0, 4.0, 0.0), (0.0, 0.0, 1.0), 1e-6),
-            ((3.0, 3.0, 7.0), (1.0, 1.0, 0.0), (10.0, 10.0, 0.0), 1e-6),
-            ((-2.5, 4.0, 1.25), (0.5, -1.0, 0.25), (0.0, -3.0, 4.0), 1e-9),
-        ]
-        rng = random.Random(20261208)
-        for _ in range(30):
-            foot = tuple(rng.uniform(-10.0, 10.0) for _ in range(3))
-            normal = (rng.uniform(-5.0, 5.0), rng.uniform(-5.0, 5.0), rng.uniform(0.5, 5.0))
-            signed = rng.choice((-1.0, 1.0)) * rng.uniform(0.05, 8.0)
-            n_len = math.sqrt(sum(c * c for c in normal))
-            # Add an off-edge tangential offset to ensure projection along normal is exact.
-            tang = (normal[1], -normal[0], 0.0)
-            point = tuple(
-                foot[i] + signed * (normal[i] / n_len) + 0.7 * tang[i]
-                for i in range(3)
-            )
-            cases.append((point, foot, normal, 1e-6))
-
-        for pt, ft, nm, tol in cases:
-            with self.subTest(point=pt, foot=ft):
-                before = native_offset_shell._native_calls
-                got = native_offset_shell.through_point_distance(pt, ft, nm, tol)
-                self.assertEqual(native_offset_shell._native_calls, before + 1)
-                want = _oracle_through_point_distance(pt, ft, nm, tol)
-                self.assertAlmostEqual(got, want, places=11)
+    # Numeric parity (closed forms, seeded off-edge sweep) and raw C ABI sentinel
+    # cases are Rust unit tests in native/pure_core/src/offset_shell.rs. These
+    # tests check only the ctypes adapter: calls, conversion and error messages.
+    def test_through_point_distance_adapter(self):
+        before = native_offset_shell._native_calls
+        got = native_offset_shell.through_point_distance(
+            (9.0, 9.0, -1.5), (4.0, 4.0, 0.0), (0.0, 0.0, 1.0), 1e-6
+        )
+        self.assertEqual(native_offset_shell._native_calls, before + 1)
+        self.assertAlmostEqual(got, -1.5, places=12)
 
     def test_through_point_refusals(self):
         with self.assertRaisesRegex(ValueError, "lies on the surface"):
@@ -216,7 +130,6 @@ class OffsetShellNativeTests(unittest.TestCase):
         before = native_offset_shell._native_calls
         faces, t = native_offset_shell.validate_shell_edit(good_recipe, 0.75)
         self.assertEqual(native_offset_shell._native_calls, before + 1)
-        self.assertEqual((faces, t), _oracle_validate_shell_edit(good_recipe, 0.75))
         self.assertEqual(faces, (1, 2, 6))
         self.assertEqual(t, 0.75)
 
@@ -244,75 +157,6 @@ class OffsetShellNativeTests(unittest.TestCase):
         for bad_t in (0.0, -2.0, float("nan"), float("inf"), True):
             with self.assertRaisesRegex(ValueError, "positive"):
                 native_offset_shell.validate_shell_edit(good_recipe, bad_t)
-
-    def test_direct_c_abi_short_buffer_overlap_and_sentinels(self):
-        fn_tp, fn_th, fn_se, fn_od, _fn_op = native_offset_shell._binding()
-
-        # ThroughPoint: null output / overlap / zero distance preserve sentinel
-        pt = (ctypes.c_double * 3)(1.0, 2.0, 4.0)
-        ft = (ctypes.c_double * 3)(1.0, 2.0, 1.0)
-        nm = (ctypes.c_double * 3)(0.0, 0.0, 2.0)
-        out_d = ctypes.c_double(-999.0)
-        self.assertEqual(fn_tp(pt, ft, nm, 1e-6, None), -1)
-        self.assertEqual(fn_tp(pt, ft, nm, 1e-6, pt), -1)
-        self.assertEqual(list(pt), [1.0, 2.0, 4.0])
-        self.assertEqual(fn_tp(ft, ft, nm, 1e-6, ctypes.byref(out_d)), 2)
-        self.assertEqual(out_d.value, -999.0)
-        self.assertEqual(fn_tp(pt, ft, nm, 1e-6, ctypes.byref(out_d)), 0)
-        self.assertAlmostEqual(out_d.value, 3.0, places=12)
-
-        # Validate shell thickness: null output / non-positive preserve sentinel
-        out_t = ctypes.c_double(-888.0)
-        self.assertEqual(fn_th(1.0, 0.0, None), -1)
-        self.assertEqual(fn_th(-1.0, 0.0, ctypes.byref(out_t)), 4)
-        self.assertEqual(out_t.value, -888.0)
-        self.assertEqual(fn_th(2.5, 0.0, ctypes.byref(out_t)), 0)
-        self.assertEqual(out_t.value, 2.5)
-
-        # Validate shell edit: two-pass short buffer, null pointers, sentinels
-        remove = (ctypes.c_int64 * 4)(5, 2, 5, 1)
-        sentinel = native_offset_shell._SENTINEL_U32
-        out_buf = (ctypes.c_uint32 * 4)(sentinel, sentinel, sentinel, sentinel)
-        out_len = ctypes.c_size_t(0xDEAD)
-        out_t2 = ctypes.c_double(-777.0)
-
-        # Short buffer (capacity=2 < 3 unique faces) -> rc=1, writes out_len=3, leaves buf & t untouched
-        rc_short = fn_se(
-            1, 1, remove, 4, 1.0, 2.25, out_buf, 2, ctypes.byref(out_len), ctypes.byref(out_t2)
-        )
-        self.assertEqual(rc_short, 1)
-        self.assertEqual(out_len.value, 3)
-        self.assertEqual(list(out_buf), [sentinel] * 4)
-        self.assertEqual(out_t2.value, -777.0)
-
-        # Null out_len -> rc=-1, leaves buf & t untouched
-        self.assertEqual(fn_se(1, 1, remove, 4, 1.0, 2.25, out_buf, 4, None, ctypes.byref(out_t2)), -1)
-        self.assertEqual(list(out_buf), [sentinel] * 4)
-        self.assertEqual(out_t2.value, -777.0)
-
-        # Sufficient buffer -> rc=0, sorted deduplicated faces, trailing slot untouched
-        rc_ok = fn_se(
-            1, 1, remove, 4, 1.0, 2.25, out_buf, 4, ctypes.byref(out_len), ctypes.byref(out_t2)
-        )
-        self.assertEqual(rc_ok, 0)
-        self.assertEqual(out_len.value, 3)
-        self.assertEqual(list(out_buf), [1, 2, 5, sentinel])
-        self.assertEqual(out_t2.value, 2.25)
-
-    def test_offset_srf_distances_direct_c_abi_sentinels(self):
-        _, _, _, fn_od, _ = native_offset_shell._binding()
-        # OffsetSrf distances: short buffer, null out_len, zero distance, and BothSides=+d/-d
-        od_buf = (ctypes.c_double * 2)(-666.0, -666.0)
-        od_len = ctypes.c_size_t(0xBEEF)
-        self.assertEqual(fn_od(2.0, 1, 1e-6, od_buf, 1, ctypes.byref(od_len)), 1)
-        self.assertEqual(od_len.value, 2)
-        self.assertEqual(list(od_buf), [-666.0, -666.0])
-        self.assertEqual(fn_od(2.0, 1, 1e-6, od_buf, 2, None), -1)
-        self.assertEqual(fn_od(0.0, 1, 1e-6, od_buf, 2, ctypes.byref(od_len)), 2)
-        self.assertEqual(list(od_buf), [-666.0, -666.0])
-        self.assertEqual(fn_od(-2.0, 1, 1e-6, od_buf, 2, ctypes.byref(od_len)), 0)
-        self.assertEqual(od_len.value, 2)
-        self.assertEqual(list(od_buf), [2.0, -2.0])
 
     def test_offset_srf_distances_policy_and_refusals(self):
         self.assertEqual(native_offset_shell.offset_srf_distances(2.0, both_sides=False), (2.0,))

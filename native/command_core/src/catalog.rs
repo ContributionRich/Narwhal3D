@@ -69,7 +69,7 @@ pub const BASE: &[&str] = &[
     "Polygon", "Arc", "Conic", "Parabola", "Parabola3Pt", "Hyperbola", "Catenary", "Helix",
     "Spiral", "ExtrudeCrv", "Revolve", "Loft", "Offset", "Move", "Rotate", "Scale", "Copy",
     "Array", "CopyToClipboard", "Cut", "Paste", "Rotate3D", "Scale1D", "Scale2D", "Orient",
-    "Orient3Pt", "ArrayPolar", "Mirror", "Distribute", "Delete", "Join", "JoinCopy", "Explode", "CloseCrv",
+    "Orient3Pt", "ArrayPolar", "ArrayLinear", "Mirror", "Distribute", "Delete", "Join", "JoinCopy", "Explode", "CloseCrv",
     "Project", "ProjectToCPlane", "Extend", "Divide", "ExtractWireframe", "Select", "Zoom", "Plan",
     "Undo", "Redo", "ClearUndo", "PointsOn", "PointsOff", "SelAll", "SelNone", "Invert",
     "SelCrv", "SelSrf", "SelPolysrf", "SelPt", "SelClosedCrv", "SelOpenCrv", "SelDup",
@@ -88,6 +88,20 @@ pub const BASE: &[&str] = &[
     "Rebuild", "PlanarSrf", "EdgeSrf", "ExtrudeSrf", "ExtrudeCrvTapered", "ExtrudeCrvToPoint",
     "Shell", "OffsetSrf",
     "Pipe", "Osnap", "DisableOsnap", "ProjectOsnap", "SnapToLocked",
+    "SelClosedSrf",
+    "SelOpenSrf",
+    "SelClosedPolysrf",
+    "SelOpenPolysrf",
+    "SelExtrusion",
+    "SelMesh",
+    "SelLine",
+    "SelPolyline",
+    "SelPlanarCrv",
+    "SelPlanarSrf",
+    "SelTrimmedSrf",
+    "SelUntrimmedSrf",
+    "SelShortCrv",
+    "SelSmall",
 ];
 
 /// Late registrations (`PROVIDED` tuples), in the order the host imports them:
@@ -129,7 +143,21 @@ pub const LATE: &[(Provider, &[&str])] = &[
     (Provider::Print, &["Print"]),
     (Provider::Export, &["Export"]),
     (Provider::Display, &["SetDisplayMode"]),
-    (Provider::Layer, &["Layer", "ChangeLayer"]),
+    (
+        Provider::Layer,
+        &[
+            "Layer",
+            "ChangeLayer",
+            "ChangeToCurrentLayer",
+            "SetLayerToObject",
+            "OneLayerOff",
+            "MatchLayer",
+            "SelLayerNumber",
+            "OneLayerOn",
+            "CopyToLayer",
+            "DupLayer",
+        ],
+    ),
 ];
 
 /// The commands `command_core` really executes (`engine::CommandId`), keyed by the
@@ -171,6 +199,14 @@ pub const NATIVE: &[(Provider, &str, CommandId)] = &[
     (Provider::Commands, "ellipse", CommandId::Ellipse),
     (Provider::Commands, "rectangle", CommandId::Rectangle),
     (Provider::Commands, "plane", CommandId::Plane),
+    (Provider::Commands, "pipe", CommandId::Pipe),
+    (Provider::Commands, "revolve", CommandId::Revolve),
+    (Provider::Commands, "array", CommandId::Array),
+    (Provider::Commands, "arraypolar", CommandId::ArrayPolar),
+    (Provider::Commands, "arraylinear", CommandId::ArrayLinear),
+    (Provider::Commands, "divide", CommandId::Divide),
+    (Provider::Commands, "extend", CommandId::Extend),
+    (Provider::Commands, "split", CommandId::Split),
 ];
 
 /// `alias_table._MACROS`, verbatim and in source order.
@@ -566,11 +602,15 @@ impl Catalog {
         if let Some(entry) = self.get(&key) {
             return Some(entry);
         }
-        // 2. exact alias whose target is implemented, ahead of prefix matching
+        // 2. an exact alias wins over prefix matching. OURS: an alias whose target is
+        // not built resolves to nothing, so the caller reports "<Target> is not
+        // implemented yet" (`alias_message`) instead of silently running a prefix
+        // neighbour (P would otherwise run Parabola, C CageEdit, W What).
         if let Some(alias) = self.resolve_alias(&key) {
             if self.alias_implemented(alias) {
                 return self.get(&lower(&alias.command));
             }
+            return None;
         }
         // Python passes `sorted(names)`; no sort is needed here because pure-core's
         // rankings are total over distinct lowercased names (MEASURED by mutation:

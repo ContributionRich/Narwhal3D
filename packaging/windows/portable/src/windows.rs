@@ -145,12 +145,16 @@ pub fn runtime_permissions(root: &Path, writable: bool) -> io::Result<()> {
 }
 
 pub fn local_app_data() -> io::Result<PathBuf> {
+    known_folder(&FOLDERID_LocalAppData)
+}
+pub fn known_folder(id: &windows_sys::core::GUID) -> io::Result<PathBuf> {
     unsafe {
         let mut pointer = ptr::null_mut();
-        let result = SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, ptr::null_mut(), &mut pointer);
+        let result = SHGetKnownFolderPath(id, 0, ptr::null_mut(), &mut pointer);
         if result < 0 {
+            CoTaskMemFree(pointer.cast());
             return Err(io::Error::other(format!(
-                "LocalAppData lookup failed: {result:#x}"
+                "known folder lookup failed: {result:#x}"
             )));
         }
         let path = text(pointer).map(PathBuf::from);

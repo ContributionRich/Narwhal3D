@@ -70,10 +70,10 @@ EXPECTED_RUNNABLE_COUNTS = {
     "Solid": 19,
     "Mesh": 0,
     "Drafting": 2,
-    "Transform": 17,
+    "Transform": 18,
     "Analyze": 13,
     "Render": 0,
-    "Tools": 8,
+    "Tools": 16,
     "Window": 0,
     "Help": 2,
 }

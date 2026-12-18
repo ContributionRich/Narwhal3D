@@ -53,6 +53,7 @@ const REQUIRED_LIBRARIES: &[&str] = &[
     "TKXSBase",
     "TKDE",
     "TKBool",
+    "TKHLR",
     "TKBO",
     "TKShHealing",
     "TKGeomAlgo",
@@ -365,8 +366,20 @@ fn flatten_headers(source_dir: &Path, out_dir: &Path) -> PathBuf {
     include_dir
 }
 
-fn is_shared_library_name(name: &str, stable_name: &str, msvc: bool) -> bool {
-    if msvc {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Naming {
+    Gnu,
+    Msvc,
+    /// Mach-O: only the unversioned `lib<name>.dylib` link name, so the versioned
+    /// copies (`lib<name>.8.0.dylib`, ...) next to it are not ambiguous.
+    Dylib,
+}
+
+fn is_shared_library_name(name: &str, stable_name: &str, naming: Naming) -> bool {
+    if naming == Naming::Dylib {
+        return name == format!("lib{stable_name}.dylib");
+    }
+    if naming == Naming::Msvc {
         let prefix = format!("{stable_name}-");
         return name.starts_with(&prefix) && name.to_ascii_lowercase().ends_with(".dll");
     }
@@ -375,7 +388,7 @@ fn is_shared_library_name(name: &str, stable_name: &str, msvc: bool) -> bool {
     (name.starts_with(&prefix) && name.contains(".so")) || name.starts_with(&plain_prefix)
 }
 
-fn discover_shared_library(directory: &Path, stable_name: &str, msvc: bool) -> PathBuf {
+fn discover_shared_library(directory: &Path, stable_name: &str, naming: Naming) -> PathBuf {
     let mut matches = fs::read_dir(directory)
         .unwrap_or_else(|error| {
             panic!(
@@ -390,7 +403,7 @@ fn discover_shared_library(directory: &Path, stable_name: &str, msvc: bool) -> P
             let Some(name) = path.file_name().and_then(OsStr::to_str) else {
                 return false;
             };
-            is_shared_library_name(name, stable_name, msvc)
+            is_shared_library_name(name, stable_name, naming)
         })
         .collect::<Vec<_>>();
     matches.sort();
@@ -398,8 +411,10 @@ fn discover_shared_library(directory: &Path, stable_name: &str, msvc: bool) -> P
         [only] => only.clone(),
         [] => panic!(
             "missing OCCT shared library {stable_name}: expected exactly one {} in {}",
-            if msvc {
+            if naming == Naming::Msvc {
                 format!("{stable_name}-*.dll")
+            } else if naming == Naming::Dylib {
+                format!("lib{stable_name}.dylib")
             } else {
                 format!("lib{stable_name}-*.so* or lib{stable_name}.so*")
             },
@@ -421,6 +436,11 @@ fn run(command: &mut Command, description: &str) {
         .status()
         .unwrap_or_else(|error| panic!("failed to invoke {description}: {error}"));
     assert!(status.success(), "{description} failed with {status}");
+}
+
+/// A cross build can compile and link the header consumers but cannot execute them.
+fn consumers_runnable(host: Option<&str>, target: Option<&str>) -> bool {
+    host.is_some() && host == target
 }
 
 fn run_header_smoke_gnu(out_dir: &Path) {
@@ -564,6 +584,12 @@ int32_t narwhal_geometry_core_verify_join_v1(const uint8_t *i, size_t n, const u
         "public-header smoke shared library",
     );
 
+    let host = env::var("HOST").ok();
+    let target = env::var("TARGET").ok();
+    let runnable = consumers_runnable(host.as_deref(), target.as_deref());
+    if !runnable {
+        println!("cargo:warning=cross build: public-header consumers are linked but not executed");
+    }
     for (language, compiler, source) in [("c", &cc, &consumer_c), ("cpp", &cxx, &consumer_cpp)] {
         let standard = if language == "c" {
             "-std=c11"
@@ -585,10 +611,12 @@ int32_t narwhal_geometry_core_verify_join_v1(const uint8_t *i, size_t n, const u
                 .arg(&static_executable),
             "public-header static consumer link",
         );
-        run(
-            &mut Command::new(&static_executable),
-            "public-header static consumer run",
-        );
+        if runnable {
+            run(
+                &mut Command::new(&static_executable),
+                "public-header static consumer run",
+            );
+        }
 
         let shared_executable = out_dir.join(format!("header_smoke_{language}_shared"));
         run(
@@ -606,10 +634,12 @@ int32_t narwhal_geometry_core_verify_join_v1(const uint8_t *i, size_t n, const u
                 .arg(&shared_executable),
             "public-header shared consumer link",
         );
-        run(
-            &mut Command::new(&shared_executable),
-            "public-header shared consumer run",
-        );
+        if runnable {
+            run(
+                &mut Command::new(&shared_executable),
+                "public-header shared consumer run",
+            );
+        }
     }
 }
 
@@ -906,6 +936,22 @@ int32_t narwhal_geometry_core_verify_join_v1(const uint8_t *i, size_t n, const u
     }
 }
 
+/// Set to `1` to type-check the Rust side without building OCCT or the C++
+/// adapter (for example on a target without a C++ toolchain). Linking is
+/// poisoned, so `cargo build`/`cargo test` in this mode fail loudly.
+const CHECK_ONLY_ENV: &str = "NARWHAL_GEOMETRY_CHECK_ONLY";
+const CHECK_ONLY_POISON: &str = "narwhal-geometry-check-only-cannot-link";
+
+fn check_only_directives(value: Option<&str>) -> Option<Vec<String>> {
+    if value != Some("1") {
+        return None;
+    }
+    Some(vec![
+        format!("cargo:rustc-link-lib=dylib={CHECK_ONLY_POISON}"),
+        format!("cargo:warning={CHECK_ONLY_ENV}=1: C++ adapter not built; this output cannot link"),
+    ])
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=cpp/occt_adapter.cpp");
     println!("cargo:rerun-if-changed=cpp/sweep_adapter.inc");
@@ -925,6 +971,13 @@ fn main() {
     println!("cargo:rerun-if-changed=include/narwhal_geometry_core.h");
     println!("cargo:rerun-if-env-changed=NARWHAL_OCCT_SOURCE_DIR");
     println!("cargo:rerun-if-env-changed=NARWHAL_OCCT_LIB_DIR");
+    println!("cargo:rerun-if-env-changed={CHECK_ONLY_ENV}");
+    if let Some(lines) = check_only_directives(env::var(CHECK_ONLY_ENV).ok().as_deref()) {
+        for line in lines {
+            println!("{line}");
+        }
+        return;
+    }
 
     let source_dir = required_directory("NARWHAL_OCCT_SOURCE_DIR");
     let library_dir = required_directory("NARWHAL_OCCT_LIB_DIR");
@@ -944,6 +997,14 @@ fn main() {
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo did not provide OUT_DIR"));
     let msvc = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+    let mach_o = env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple");
+    let naming = if msvc {
+        Naming::Msvc
+    } else if mach_o {
+        Naming::Dylib
+    } else {
+        Naming::Gnu
+    };
     if msvc {
         run_header_smoke_msvc(&out_dir);
     } else {
@@ -961,7 +1022,7 @@ fn main() {
 
     let libraries = REQUIRED_LIBRARIES
         .iter()
-        .map(|name| discover_shared_library(&library_dir, name, msvc))
+        .map(|name| discover_shared_library(&library_dir, name, naming))
         .collect::<Vec<_>>();
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=narwhal_occt_adapter");
@@ -1023,30 +1084,74 @@ fn main() {
             Command::new(archiver).arg("crs").arg(&archive).arg(&object),
             "system archiver",
         );
-        println!("cargo:rustc-link-lib=dylib=stdc++");
+        // Mach-O targets ship libc++ as the platform C++ runtime and resolve
+        // bundled libraries relative to the loading image.
+        let (cxx_runtime, origin) = if mach_o {
+            ("c++", "@loader_path")
+        } else {
+            ("stdc++", "$ORIGIN")
+        };
+        println!("cargo:rustc-link-lib=dylib={cxx_runtime}");
         for library in libraries {
             println!("cargo:rustc-link-arg={}", library.display());
         }
-        println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/occt");
+        println!("cargo:rustc-link-arg=-Wl,-rpath,{origin}/occt");
     }
 }
 
 #[cfg(test)]
 mod build_tests {
-    use super::{is_shared_library_name, normalized_source_marker, parse_dumpbin_exports};
+    use super::{
+        check_only_directives, consumers_runnable, is_shared_library_name,
+        normalized_source_marker, parse_dumpbin_exports, Naming::*, CHECK_ONLY_POISON,
+    };
+
+    #[test]
+    fn check_only_is_opt_in_and_poisons_linking() {
+        assert_eq!(check_only_directives(None), None);
+        assert_eq!(check_only_directives(Some("0")), None);
+        assert_eq!(check_only_directives(Some("")), None);
+        let lines = check_only_directives(Some("1")).unwrap();
+        assert!(lines.contains(&format!("cargo:rustc-link-lib=dylib={CHECK_ONLY_POISON}")));
+    }
+
+    #[test]
+    fn header_consumers_run_only_on_the_build_host() {
+        let linux = "x86_64-unknown-linux-gnu";
+        assert!(consumers_runnable(Some(linux), Some(linux)));
+        assert!(!consumers_runnable(
+            Some(linux),
+            Some("aarch64-apple-darwin")
+        ));
+        assert!(!consumers_runnable(None, None));
+    }
 
     #[test]
     fn platform_library_names_are_strict() {
-        assert!(is_shared_library_name("libTKBin-abc.so.8", "TKBin", false));
-        assert!(is_shared_library_name("libTKBin.so", "TKBin", false));
-        assert!(!is_shared_library_name("TKBin-abc.dll", "TKBin", false));
-        assert!(is_shared_library_name("TKBin-42544f47.dll", "TKBin", true));
-        assert!(is_shared_library_name("TKBin-42544f47.DLL", "TKBin", true));
-        assert!(!is_shared_library_name("TKBin.dll", "TKBin", true));
+        assert!(is_shared_library_name("libTKBin-abc.so.8", "TKBin", Gnu));
+        assert!(is_shared_library_name("libTKBin.so", "TKBin", Gnu));
+        assert!(!is_shared_library_name("TKBin-abc.dll", "TKBin", Gnu));
+        assert!(!is_shared_library_name("libTKBin.dylib", "TKBin", Gnu));
+        assert!(is_shared_library_name("TKBin-42544f47.dll", "TKBin", Msvc));
+        assert!(is_shared_library_name("TKBin-42544f47.DLL", "TKBin", Msvc));
+        assert!(!is_shared_library_name("TKBin.dll", "TKBin", Msvc));
+        assert!(is_shared_library_name("libTKBin.dylib", "TKBin", Dylib));
+        assert!(!is_shared_library_name(
+            "libTKBin.8.0.dylib",
+            "TKBin",
+            Dylib
+        ));
+        assert!(!is_shared_library_name(
+            "libTKBin.8.0.1.dylib",
+            "TKBin",
+            Dylib
+        ));
+        assert!(!is_shared_library_name("libTKBinL.dylib", "TKBin", Dylib));
+        assert!(!is_shared_library_name("libTKBin.so", "TKBin", Dylib));
         assert!(!is_shared_library_name(
             "TKBinL-42544f47.dll",
             "TKBin",
-            true
+            Msvc
         ));
     }
 

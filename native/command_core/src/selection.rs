@@ -41,6 +41,53 @@ pub const SELECT_WORD: u32 = 19;
 /// SelID: `arguments[0]` = the typed object ID; each row's `fingerprint` carries that object's
 /// `Attributes.Id` text. Adds to the selection like SelName.
 pub const SELECT_ID: u32 = 20;
+/// SelClosedSrf (#1003).
+pub const SELECT_CLOSED_SURFACES: u32 = 21;
+/// SelOpenSrf (#1012).
+pub const SELECT_OPEN_SURFACES: u32 = 22;
+/// SelClosedPolysrf (#1002).
+pub const SELECT_CLOSED_POLYSURFACES: u32 = 23;
+/// SelOpenPolysrf (#1011).
+pub const SELECT_OPEN_POLYSURFACES: u32 = 24;
+/// SelExtrusion (#1005).
+pub const SELECT_EXTRUSIONS: u32 = 25;
+/// SelMesh (#1008).
+pub const SELECT_MESHES: u32 = 26;
+/// SelLine (#1007).
+pub const SELECT_LINES: u32 = 27;
+/// SelPolyline (#1015).
+pub const SELECT_POLYLINES: u32 = 28;
+/// SelPlanarCrv (#1013).
+pub const SELECT_PLANAR_CURVES: u32 = 29;
+/// SelPlanarSrf (#1014).
+pub const SELECT_PLANAR_SURFACES: u32 = 30;
+/// SelTrimmedSrf (#1018).
+pub const SELECT_TRIMMED_SURFACES: u32 = 31;
+/// SelUntrimmedSrf (#1019).
+pub const SELECT_UNTRIMMED_SURFACES: u32 = 32;
+/// SelShortCrv (#1016): curves whose exact arc length is at most the typed limit. The
+/// host reports the length as text in the `fingerprint` slot; `arguments[0]` is the limit.
+pub const SELECT_SHORT_CURVES: u32 = 33;
+/// SelSmall (#1017): objects whose exact bounding-box diagonal is at most the typed size.
+/// The host reports the diagonal in the `fingerprint` slot; `arguments` are the size and
+/// `OmitPoints` (`Yes`/`No`).
+pub const SELECT_SMALL: u32 = 34;
+
+/// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
+const TYPE_FILTERS: &[u32] = &[
+    SELECT_CLOSED_SURFACES,
+    SELECT_OPEN_SURFACES,
+    SELECT_CLOSED_POLYSURFACES,
+    SELECT_OPEN_POLYSURFACES,
+    SELECT_EXTRUSIONS,
+    SELECT_MESHES,
+    SELECT_LINES,
+    SELECT_POLYLINES,
+    SELECT_PLANAR_CURVES,
+    SELECT_PLANAR_SURFACES,
+    SELECT_TRIMMED_SURFACES,
+    SELECT_UNTRIMMED_SURFACES,
+];
 
 /// Object kinds the host reports (the rhino3dm geometry class).
 pub const OBJECT_OTHER: u32 = 0;
@@ -52,12 +99,24 @@ pub const OBJECT_MESH: u32 = 5;
 
 pub const OBJECT_HIDDEN: u32 = 1;
 pub const OBJECT_LOCKED: u32 = 2;
-/// A curve whose `IsClosed` is true.
+/// A curve whose `IsClosed` is true, or a brep or extrusion whose `IsSolid` is true.
 pub const OBJECT_CLOSED: u32 = 4;
-/// `IsClosed` could not be read: the curve is neither open nor closed.
+/// `IsClosed` / `IsSolid` could not be read: the object is neither open nor closed.
 pub const OBJECT_CLOSED_UNKNOWN: u32 = 8;
 /// Mode is neither Normal, Hidden nor Locked (property commands take Normal only).
 pub const OBJECT_ABNORMAL: u32 = 16;
+/// Shape facts for the curve and surface filters (#1002-#1019). Curves: `IsLinear()`,
+/// `IsPolyline()`, `IsPlanar()`; single-face breps: `Faces[0].IsPlanar()`, and TRIMMED
+/// when `IsSurface` is false (the face is not its whole underlying surface).
+pub const OBJECT_LINEAR: u32 = 32;
+pub const OBJECT_POLYLINE: u32 = 64;
+pub const OBJECT_PLANAR: u32 = 128;
+pub const OBJECT_TRIMMED: u32 = 256;
+/// The shape facts above could not be read: the object matches none of their filters,
+/// neither the positive nor the negative one.
+pub const OBJECT_SHAPE_UNKNOWN: u32 = 512;
+/// Every flag the host may report.
+pub const OBJECT_FLAGS: u32 = 1023;
 
 /// How the host applies the selection: through the viewport session (refusing
 /// without one, as `SelAll` always has) or straight on the document context.
@@ -75,7 +134,8 @@ pub struct ObjectFacts {
     pub name: String,
     pub kind: u32,
     pub flags: u32,
-    /// Brep face count (0 when unreadable).
+    /// Brep face count; for an extrusion, the face count of its brep form (0 when
+    /// unreadable).
     pub faces: u32,
     /// Group-table indices this object belongs to (`GetGroupList2`).
     pub groups: Vec<u32>,
@@ -103,16 +163,65 @@ impl ObjectFacts {
         (self.curve() && self.flags & OBJECT_CLOSED_UNKNOWN == 0)
             .then_some(self.flags & OBJECT_CLOSED != 0)
     }
+    /// MEASURED (reference session, 2026-12-17): the surface and polysurface filters
+    /// take light-weight extrusions too, classified by their brep form -- a capped
+    /// cylinder extrusion is a closed polysurface, an uncapped one an open surface.
+    /// OURS: an uncapped extrusion of a kinked profile (several brep-form faces) counts
+    /// as an open polysurface; only the smooth-profile case was measured.
+    fn surface_like(&self) -> bool {
+        self.kind == OBJECT_BREP || self.kind == OBJECT_EXTRUSION
+    }
+    /// `IsSolid`, when readable. MEASURED: "closed" means closed as a solid -- a tube
+    /// closed in one direction only (uncapped cylinder) is OPEN, a sphere is closed.
+    fn known_solid(&self) -> Option<bool> {
+        (self.surface_like() && self.flags & OBJECT_CLOSED_UNKNOWN == 0)
+            .then_some(self.flags & OBJECT_CLOSED != 0)
+    }
+    fn polysurface(&self) -> bool {
+        self.surface_like() && self.faces > 1
+    }
+    /// A shape fact, when the host could read the shape facts.
+    fn shape(&self, flag: u32) -> Option<bool> {
+        (self.flags & OBJECT_SHAPE_UNKNOWN == 0).then_some(self.flags & flag != 0)
+    }
+    fn surface(&self) -> bool {
+        self.surface_like() && self.faces == 1
+    }
+
     fn matches(&self, command: u32) -> bool {
         match command {
             SELECT_CURVES => self.curve(),
-            SELECT_SURFACES => self.kind == OBJECT_BREP && self.faces == 1,
-            SELECT_POLYSURFACES => self.kind == OBJECT_BREP && self.faces > 1,
+            SELECT_SURFACES => self.surface(),
+            SELECT_POLYSURFACES => self.polysurface(),
             SELECT_POINTS => self.kind == OBJECT_POINT,
             SELECT_CLOSED_CURVES => self.known_closed() == Some(true),
             SELECT_OPEN_CURVES => self.known_closed() == Some(false),
+            SELECT_CLOSED_SURFACES => self.surface() && self.known_solid() == Some(true),
+            SELECT_OPEN_SURFACES => self.surface() && self.known_solid() == Some(false),
+            SELECT_CLOSED_POLYSURFACES => self.polysurface() && self.known_solid() == Some(true),
+            SELECT_OPEN_POLYSURFACES => self.polysurface() && self.known_solid() == Some(false),
+            SELECT_EXTRUSIONS => self.kind == OBJECT_EXTRUSION,
+            SELECT_MESHES => self.kind == OBJECT_MESH,
+            SELECT_LINES => self.curve() && self.shape(OBJECT_LINEAR) == Some(true),
+            SELECT_POLYLINES => {
+                self.curve()
+                    && self.shape(OBJECT_POLYLINE) == Some(true)
+                    && self.shape(OBJECT_LINEAR) == Some(false)
+            }
+            SELECT_PLANAR_CURVES => self.curve() && self.shape(OBJECT_PLANAR) == Some(true),
+            SELECT_PLANAR_SURFACES => self.surface() && self.shape(OBJECT_PLANAR) == Some(true),
+            SELECT_TRIMMED_SURFACES => self.surface() && self.shape(OBJECT_TRIMMED) == Some(true),
+            SELECT_UNTRIMMED_SURFACES => {
+                self.surface() && self.shape(OBJECT_TRIMMED) == Some(false)
+            }
             _ => false,
         }
+    }
+    /// SelShortCrv's arc length / SelSmall's bounding-box diagonal, reported by the host
+    /// as text in the `fingerprint` slot; `None` when unreadable (matches nothing).
+    fn measure(&self) -> Option<f64> {
+        let value: f64 = strip_py(self.fingerprint.as_deref()?).parse().ok()?;
+        (value.is_finite() && value >= 0.0).then_some(value)
     }
     /// `_selection_noun(geom, 1)`.
     fn noun(&self) -> &'static str {
@@ -155,7 +264,7 @@ pub fn select(
             distinct(&|o| o.selectable() && !selected.contains(&o.name.as_str())),
             APPLY_VIEWPORT,
         ),
-        SELECT_CURVES..=SELECT_OPEN_CURVES => (
+        c if is_type_filter(c) => (
             (0..objects.len())
                 .filter(|&i| objects[i].selectable() && objects[i].matches(command))
                 .collect(),
@@ -163,6 +272,11 @@ pub fn select(
         ),
         _ => return None,
     })
+}
+
+/// The stateless type filters: no prompt, no option, no argument.
+pub fn is_type_filter(command: u32) -> bool {
+    (SELECT_CURVES..=SELECT_OPEN_CURVES).contains(&command) || TYPE_FILTERS.contains(&command)
 }
 
 /// `_added_to_selection`: the report for what the command added. `wanted` are the
@@ -187,7 +301,11 @@ pub fn report(
             })
             .collect(),
     };
-    Some(added_line(objects, before, &names))
+    Some(if is_type_filter(command) || is_threshold(command) {
+        added_by_kind(objects, before, &names)
+    } else {
+        added_line(objects, before, &names)
+    })
 }
 
 /// fnmatch-style match of a SelName pattern, both sides lowercased (`fnmatchcase`
@@ -415,6 +533,34 @@ pub fn select_property(
             }
             rows
         }
+        SELECT_SHORT_CURVES | SELECT_SMALL => {
+            let label = if command == SELECT_SHORT_CURVES {
+                "SelShortCrv"
+            } else {
+                "SelSmall"
+            };
+            let Some(limit) = positive_number(arg(0)) else {
+                return Some(Err(format!(
+                    "{label}: the limit must be a number greater than 0"
+                )));
+            };
+            let omit_points = command == SELECT_SMALL && arg(1) != "No";
+            let rows: Vec<usize> = (0..objects.len())
+                .filter(|&i| {
+                    let o = &objects[i];
+                    o.selectable()
+                        && (command == SELECT_SMALL || o.curve())
+                        && !(omit_points && o.kind == OBJECT_POINT)
+                        // MEASURED: an object exactly at the limit is selected (<=).
+                        // OURS for SelSmall: the same inclusive rule as SelShortCrv.
+                        && o.measure().is_some_and(|m| m <= limit)
+                })
+                .collect();
+            if rows.is_empty() {
+                return Some(Err("No objects added to selection.".into()));
+            }
+            rows
+        }
         _ => return None,
     };
     // Keep the current selection first, then add matches not already in it
@@ -595,8 +741,24 @@ fn pool<'a>(
 
 /// `_added_to_selection(ctx, names, prior)` over named-object facts.
 fn added_line(objects: &[ObjectFacts], prior: &[&str], names: &[&str]) -> String {
+    let nouns = added_nouns(objects, prior, names);
+    match nouns.as_slice() {
+        [] => "No objects added to selection.".to_owned(),
+        [first, rest @ ..] if rest.iter().all(|n| n == first) => {
+            format!(
+                "{} {} added to selection.",
+                nouns.len(),
+                plural(first, nouns.len())
+            )
+        }
+        _ => format!("{} objects added to selection.", nouns.len()),
+    }
+}
+
+/// The noun of each named object not already in `prior`.
+fn added_nouns(objects: &[ObjectFacts], prior: &[&str], names: &[&str]) -> Vec<&'static str> {
     let prior: Vec<String> = prior.iter().map(|n| n.to_lowercase()).collect();
-    let nouns: Vec<&str> = names
+    names
         .iter()
         .filter(|n| !prior.contains(&n.to_lowercase()))
         // `ctx.geom_by_name`: the first object with that name, case-insensitively
@@ -605,19 +767,152 @@ fn added_line(objects: &[ObjectFacts], prior: &[&str], names: &[&str]) -> String
             objects.iter().find(|o| o.name.to_lowercase() == low)
         })
         .map(ObjectFacts::noun)
-        .collect();
-    match nouns.as_slice() {
-        [] => "No objects added to selection.".to_owned(),
-        [first, rest @ ..] if rest.iter().all(|n| n == first) => {
-            let plural = match (nouns.len(), *first) {
-                (1, noun) => noun.to_owned(),
-                (_, "mesh") => "meshes".to_owned(),
-                (_, noun) => format!("{noun}s"),
-            };
-            format!("{} {plural} added to selection.", nouns.len())
-        }
-        _ => format!("{} objects added to selection.", nouns.len()),
+        .collect()
+}
+
+/// MEASURED (reference session, 2026-12-17): a type filter that adds objects of more
+/// than one kind counts each kind, comma-joined ("1 surface, 1 extrusion added to
+/// selection."). OURS: kinds are listed in the order they first appear in `names`.
+fn added_by_kind(objects: &[ObjectFacts], prior: &[&str], names: &[&str]) -> String {
+    let nouns = added_nouns(objects, prior, names);
+    if nouns.is_empty() {
+        return "No objects added to selection.".to_owned();
     }
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for noun in nouns {
+        match counts.iter_mut().find(|(n, _)| *n == noun) {
+            Some((_, c)) => *c += 1,
+            None => counts.push((noun, 1)),
+        }
+    }
+    let parts: Vec<String> = counts
+        .iter()
+        .map(|&(noun, c)| format!("{c} {}", plural(noun, c)))
+        .collect();
+    format!("{} added to selection.", parts.join(", "))
+}
+
+fn plural(noun: &str, count: usize) -> String {
+    match (count, noun) {
+        (1, _) => noun.to_owned(),
+        (_, "mesh") => "meshes".to_owned(),
+        _ => format!("{noun}s"),
+    }
+}
+
+/// A finite number greater than 0, or `None`.
+fn positive_number(text: &str) -> Option<f64> {
+    let value: f64 = strip_py(text).parse().ok()?;
+    (value.is_finite() && value > 0.0).then_some(value)
+}
+
+/// SelShortCrv and SelSmall: the commands that take a typed limit.
+pub fn is_threshold(command: u32) -> bool {
+    command == SELECT_SHORT_CURVES || command == SELECT_SMALL
+}
+
+/// The remembered answers of a threshold command: the limit and SelSmall's `OmitPoints`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Threshold {
+    pub limit: f64,
+    pub omit_points: bool,
+}
+
+impl Threshold {
+    /// MEASURED: both commands start at 0.001; SelSmall starts with `OmitPoints=Yes`.
+    pub const DEFAULT: Threshold = Threshold {
+        limit: 0.001,
+        omit_points: true,
+    };
+}
+
+/// What one input did at a threshold prompt.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ThresholdStep {
+    /// Stay at the prompt with these (possibly changed) answers; `message` is a line
+    /// to print (a refusal), if any.
+    Prompt {
+        state: Threshold,
+        message: Option<String>,
+    },
+    /// Run the selection with these answers; the host remembers them only now.
+    Done(Threshold),
+}
+
+/// The prompt of a threshold command over the current answers. MEASURED text:
+/// `Maximum length of curve to select <0.001>:` and
+/// `Maximum length of bounding box diagonal <0.001> ( OmitPoints=Yes ):`.
+pub fn threshold_prompt(command: u32, state: Threshold) -> Option<String> {
+    Some(match command {
+        SELECT_SHORT_CURVES => format!("Maximum length of curve to select <{}>:", state.limit),
+        SELECT_SMALL => format!(
+            "Maximum length of bounding box diagonal <{}> ( OmitPoints={} ):",
+            state.limit,
+            yes_no(state.omit_points)
+        ),
+        _ => return None,
+    })
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value {
+        "Yes"
+    } else {
+        "No"
+    }
+}
+
+/// One line typed at a threshold prompt (Esc never reaches here: the host cancels the
+/// command and keeps its remembered answers). Enter (empty) accepts the default shown; a
+/// number > 0 is the limit; SelSmall's `OmitPoints` toggles by any prefix of its name
+/// (OURS: typing a toggle option's name flips it, as clicking it does) or takes
+/// `OmitPoints=Yes|No`. Anything else re-prompts with a refusal.
+pub fn threshold_step(command: u32, state: Threshold, text: &str) -> Option<ThresholdStep> {
+    threshold_prompt(command, state)?;
+    let text = strip_py(text);
+    if text.is_empty() {
+        return Some(ThresholdStep::Done(state));
+    }
+    let stay = |state: Threshold, message: String| {
+        Some(ThresholdStep::Prompt {
+            state,
+            message: Some(message),
+        })
+    };
+    if let Ok(value) = text.parse::<f64>() {
+        // OURS refusal text: a non-positive or non-finite limit re-prompts.
+        return if value.is_finite() && value > 0.0 {
+            Some(ThresholdStep::Done(Threshold {
+                limit: value,
+                ..state
+            }))
+        } else {
+            stay(state, "The value must be a number greater than 0.".into())
+        };
+    }
+    if command == SELECT_SMALL {
+        let (name, value) = match text.split_once('=') {
+            Some((n, v)) => (strip_py(n), Some(strip_py(v).to_ascii_lowercase())),
+            None => (text, None),
+        };
+        if !name.is_empty() && "omitpoints".starts_with(&name.to_ascii_lowercase()) {
+            let omit_points = match value.as_deref() {
+                None => !state.omit_points,
+                Some("yes" | "y" | "true") => true,
+                Some("no" | "n" | "false") => false,
+                Some(_) => return stay(state, "OmitPoints takes Yes or No.".into()),
+            };
+            return Some(ThresholdStep::Prompt {
+                state: Threshold {
+                    omit_points,
+                    ..state
+                },
+                message: None,
+            });
+        }
+    }
+    // OURS refusal text.
+    stay(state, format!("Unknown command: {text}"))
 }
 
 /// Python `str.strip()`.
@@ -702,7 +997,7 @@ unsafe fn names<'a>(refs: &[crate::TextRef]) -> Result<Vec<&'a str>, i32> {
 unsafe fn objects(rows: &[SelectionObject]) -> Result<Vec<ObjectFacts>, i32> {
     rows.iter()
         .map(|r| {
-            if r.kind > OBJECT_MESH || r.flags > 31 || r.user_text_count % 2 != 0 {
+            if r.kind > OBJECT_MESH || r.flags > OBJECT_FLAGS || r.user_text_count % 2 != 0 {
                 return Err(MALFORMED);
             }
             let user = names(slice(r.user_text, r.user_text_count)?)?;
@@ -795,7 +1090,10 @@ pub unsafe extern "C" fn nc_selection_report(request: *mut SelectionRequest) -> 
             .map(|&i| i as usize)
             .collect();
         if wanted.iter().any(|&i| i >= objects.len() + before.len())
-            || !((SELECT_ALL..=SELECT_KEY_VALUE).contains(&r.command) || r.command == SELECT_ID)
+            || !((SELECT_ALL..=SELECT_KEY_VALUE).contains(&r.command)
+                || r.command == SELECT_ID
+                || is_type_filter(r.command)
+                || is_threshold(r.command))
         // later ids report from compute
         {
             return Err(MALFORMED);
@@ -810,6 +1108,98 @@ pub unsafe extern "C" fn nc_selection_report(request: *mut SelectionRequest) -> 
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), r.report, bytes.len());
         }
         r.has_report = u32::from(line.is_some());
+        Ok(OK)
+    })
+}
+
+/// `input` of [`ThresholdRequest`]: only render the prompt, or feed one typed line.
+pub const THRESHOLD_PROMPT_ONLY: u32 = 0;
+pub const THRESHOLD_LINE: u32 = 1;
+
+/// One step of SelShortCrv / SelSmall's prompt. In: the command, the current answers
+/// and (for [`THRESHOLD_LINE`]) the typed line. Out: `done`, the new answers, the next
+/// prompt and an optional line to print.
+#[repr(C)]
+pub struct ThresholdRequest {
+    pub version: u32,
+    pub size: u32,
+    pub command: u32,
+    pub input: u32,
+    pub text: *const u8,
+    pub text_len: usize,
+    /// In/out: the limit (0 = never answered: the defaults) and `OmitPoints` (0/1).
+    pub limit: f64,
+    pub omit_points: u32,
+    /// Out: 1 when the selection should run with the answers now in the record.
+    pub done: u32,
+    pub prompt: *mut u8,
+    pub prompt_capacity: usize,
+    pub prompt_len: usize,
+    pub message: *mut u8,
+    pub message_capacity: usize,
+    pub message_len: usize,
+    pub has_message: u32,
+    pub reserved: u32,
+}
+
+unsafe fn put(text: &str, out: *mut u8, capacity: usize, len: &mut usize) -> bool {
+    *len = text.len();
+    if text.len() > capacity {
+        return false;
+    }
+    if !text.is_empty() {
+        std::ptr::copy_nonoverlapping(text.as_ptr(), out, text.len());
+    }
+    true
+}
+
+/// Render or advance a threshold prompt.
+///
+/// # Safety
+/// `request` must be null or a valid record whose spans are readable/writable.
+#[no_mangle]
+pub unsafe extern "C" fn nc_selection_threshold(request: *mut ThresholdRequest) -> i32 {
+    guarded(|| {
+        let r = request.as_mut().ok_or(MALFORMED)?;
+        header_ok(r.version, r.size, std::mem::size_of::<ThresholdRequest>())?;
+        if r.omit_points > 1 || r.limit.is_nan() || r.limit.is_infinite() {
+            return Err(MALFORMED);
+        }
+        // A limit of 0 (or less) means "never answered": the measured defaults.
+        let state = if r.limit > 0.0 {
+            Threshold {
+                limit: r.limit,
+                omit_points: r.omit_points == 1,
+            }
+        } else {
+            Threshold::DEFAULT
+        };
+        let (state, done, message) = match r.input {
+            THRESHOLD_PROMPT_ONLY => (state, false, None),
+            THRESHOLD_LINE => {
+                let line = text(r.text, r.text_len)?;
+                match threshold_step(r.command, state, line).ok_or(MALFORMED)? {
+                    ThresholdStep::Done(s) => (s, true, None),
+                    ThresholdStep::Prompt { state, message } => (state, false, message),
+                }
+            }
+            _ => return Err(MALFORMED),
+        };
+        let prompt = threshold_prompt(r.command, state).ok_or(MALFORMED)?;
+        let fits = put(&prompt, r.prompt, r.prompt_capacity, &mut r.prompt_len)
+            & put(
+                message.as_deref().unwrap_or(""),
+                r.message,
+                r.message_capacity,
+                &mut r.message_len,
+            );
+        if !fits {
+            return Ok(CAPACITY);
+        }
+        r.limit = state.limit;
+        r.omit_points = u32::from(state.omit_points);
+        r.done = u32::from(done);
+        r.has_message = u32::from(message.is_some());
         Ok(OK)
     })
 }

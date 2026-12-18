@@ -32,15 +32,9 @@ fn original_bits_and_order() {
         differences += usize::from(l[5] != w[5]);
     }
     assert_eq!(differences, 204, "Windows capture must be non-vacuous");
-    let rows = if cfg!(all(
-        target_os = "windows",
-        target_env = "msvc",
-        target_arch = "x86_64"
-    )) {
-        windows
-    } else {
-        linux
-    };
+    // Portable math: every platform now produces the Linux capture's bits (the Windows
+    // capture above is kept as the independent record of the platform library).
+    let rows = linux;
     for (line_no, line) in rows.iter().enumerate() {
         let f: Vec<_> = line.split('\t').collect();
         let op: u32 = f[0].parse().unwrap();
@@ -221,15 +215,8 @@ fn control_abi_layout_and_legacy_capacity_contract() {
 
 #[test]
 fn all_818_primitives_and_160_control_curves_match_through_c_abi() {
-    let rows = if cfg!(all(
-        target_os = "windows",
-        target_env = "msvc",
-        target_arch = "x86_64"
-    )) {
-        include_str!("data/preview24_windows_msvc.tsv")
-    } else {
-        include_str!("data/preview24_linux.tsv")
-    };
+    // Portable math: one answer on every platform (see fixtures/PORTABLE_MATH.md).
+    let rows = include_str!("data/preview24_linux.tsv");
     let mut prim_count = 0usize;
     let mut curve_count = 0usize;
     for (line_no, line) in rows.lines().enumerate() {

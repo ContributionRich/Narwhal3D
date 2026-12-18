@@ -367,8 +367,11 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and issue #335: UI-core gate in source_tools ui-gate (on main's ui_core_probe); no suite added.
 // and ChangeDegree exact save/host suites and selection-core artifact verification.
 // and issue #338 (document-observer build, qualification, staging, and contract tests to Rust).
+// and the plain-Python copy-set rollback suite (spike/test_copy_set_rollback.py, #493).
+// and g37-layers: + native layer commands host suite.
+// and g37: - five dead host-wrapper smokes (calc, bearing, svgpath, unitformat, macro_plan) now Rust-pinned.
 const REVIEWED_DISPATCH_SHA: &str =
-    "8faad33e0783befcfa27f70325945635768d08172bb186585161a41943839994";
+    "be55c899d279ef78fe81af5827dcd9c962e689306967242ac65c4ab7034d27e0";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -385,7 +388,30 @@ const REVIEWED_DISPATCH_SHA: &str =
 // #484: the custom-unit suite runs after the document core it needs is built.
 // #565: + OffsetSrf BothSides host suite (BLENDER_SUITES).
 // #617: + native Loft command host suite (BLENDER_SUITES).
-const REVIEWED_ADDITIONS: [&str; 152] = [
+// Divide exact stations: - the sampled-polyline divide adapter suite (adapter deleted).
+// Native Extend: - the Python extend.py / native_extend.py suites (modules deleted).
+// Native Extend preview: + Extend host session suite (PURE_SUITES).
+// g37-wiring: + toolbar UI actions and AutoSave Options suite (BLENDER_SUITES).
+// g37-layers: + native layer commands host suite (PURE_SUITES).
+// g37-layers: + native layer commands host suite (BLENDER_SUITES).
+// launcher-env: + welcome entry release build (the document core's thumbnailer
+// install test runs the built entry).
+// g37: + command-bar text selection live GUI suite (#1028).
+// g37 (#1073): + application-core real-kernel STEP export job against the gate-built geometry core.
+const REVIEWED_ADDITIONS: [&str; 157] = [
+    r#"    run "Rust welcome entry build" cargo +1.95.0 build --release \
+        --manifest-path native/welcome/Cargo.toml --locked --offline
+"#,
+    r#"    spike/test_toolbar_ui_actions.py
+"#,
+    r#"    run "command-bar text selection live" "$PYTHON" spike/test_cmdbar_select_gui.py --launch
+"#,
+    r#"        run "Rust application-core real-kernel STEP export job" env \
+            NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
+            LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --manifest-path native/application_core/Cargo.toml \
+            --target-dir "$PRECLOSE_TEST_DIR/application-step" --offline --locked \
+            --test step_export_job -- --ignored
+"#,
     r#"    spike/test_changedegree.py
 "#,
     r#"    spike/test_changedegree_host.py
@@ -413,6 +439,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_offsetsrf_both_sides_host.py
 "#,
     r#"    spike/test_loft_command_host.py
+"#,
+    r#"    spike/test_copy_set_rollback.py
 "#,
     r#"    spike/test_surface_intersect.py
 "#,
@@ -475,8 +503,9 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"run "Python retirement ledger" scripts/source_tools.sh python-retirement
 "#,
-    r#"run "native document core and file previews (Rust)" cargo +1.95.0 test --locked --offline \
-    --manifest-path native/document_core/Cargo.toml
+    r#"run "native document core and file previews (Rust)" env \
+    NARWHAL_WELCOME_BIN="$ROOT/native/welcome/target/release/narwhal-welcome" \
+    cargo +1.95.0 test --locked --offline --manifest-path native/document_core/Cargo.toml
 "#,
     r#"run "AI current geometry verification" "$PYTHON" spike/test_ai_verify_geometry.py --library "$AUTOMATION_LIBRARY" \
         --observer-library "$OBSERVER_DIR/_narwhal_document_observer.so" --observer-receipt "$OBSERVER_DIR/build.json" --mutations
@@ -716,8 +745,6 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    spike/test_native_selection_state.py
 "#,
-    r#"    spike/test_extend_join_modes.py
-"#,
     r#"    spike/test_rebuild_surface.py
 "#,
     r#"    run "Rust UI-core statusbar" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
@@ -793,15 +820,15 @@ fi
 "#,
     r#"    spike/test_ellipse_native.py
 "#,
-    r#"    spike/test_divide.py
-"#,
     r#"    run "Plan parallel CPlane view live" "$PYTHON" spike/test_plan_gui.py --launch
-"#,
-    r#"    spike/test_extend_curve.py
 "#,
     r#"    spike/test_divide_split_equal_chord.py
 "#,
+    r#"    spike/test_extend_host_session.py
+"#,
     r#"    spike/test_flip_dir.py
+"#,
+    r#"    spike/test_layer_commands_host.py
 "#,
     r#"run "native Rectangle command (Blender host, exact curve, one Undo record, published revision)" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_rectangle_command_core.py
@@ -812,10 +839,22 @@ fi
 "#,
     r#"    spike/test_line_native.py
 "#,
+    // g36: platform_host crate suites (shared host folders, memory, library names).
+    r#"        run "Rust platform-host format" cargo +1.95.0 fmt --manifest-path native/platform_host/Cargo.toml --check
+        run "Rust platform-host Clippy" cargo +1.95.0 clippy \
+            --manifest-path native/platform_host/Cargo.toml --all-targets --locked --offline -- -D warnings
+        run "Rust platform-host tests" cargo +1.95.0 test \
+            --manifest-path native/platform_host/Cargo.toml --locked --offline
+"#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 47] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 48] = [
+    // launcher-env: the document core waits for the welcome entry it runs.
+    (
+        "gate_group document-core --after native-products,ui-core,observer,welcome\n",
+        "gate_group document-core --after native-products,ui-core,observer\n",
+    ),
     // Issue #335: the UI-core gate moved into source_tools ui-gate + tests/ui_gate.rs, and the
     // transcript ABI/stress suites into ui_core Rust tests. These come first: they restore text
     // that later entries match.
@@ -930,9 +969,7 @@ gate_group source-tools"#,
 "#,
     ),
     (
-        r#"    spike/test_native_macro_plan.py
-    spike/test_native_svgpath.py
-    spike/test_native_joinchain.py
+        r#"    spike/test_native_joinchain.py
     spike/test_interpolate.py
     spike/test_native_vector_export.py
 "#,
@@ -1116,8 +1153,6 @@ done
     (
         r#"    spike/test_stl_import_boundary.py
     spike/test_numparse_owned.py
-    spike/test_native_calc.py
-    spike/test_native_bearing.py
     spike/test_native_coords.py
     spike/test_native_pickconstraint.py
 "#,

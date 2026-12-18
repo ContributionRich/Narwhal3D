@@ -32,6 +32,8 @@
 //! tests/sample_witnesses.rs, and the Python adapter has no `PointAt` fallback. The
 //! parameters are `bridge.sample_curve`'s own, computed with Python's float semantics
 //! (`span * i` then `/ n`).
+#[cfg(test)]
+use crate::detmath::DetMath;
 
 use crate::curvex::{span_index, Polyline, ON_EPSILON, ON_ZERO_TOLERANCE};
 use crate::nearest::Nurbs;
@@ -1031,7 +1033,7 @@ mod polyline_tests {
                 };
                 let fused: [u64; 3] = std::array::from_fn(|j| {
                     (1.0 - s)
-                        .mul_add(points[k][j], s * points[k + 1][j])
+                        .dmul_add(points[k][j], s * points[k + 1][j])
                         .to_bits()
                 });
                 fused != case.samples[i]
@@ -1322,7 +1324,7 @@ mod polycurve_tests {
                 } else if 1.0 == a {
                     b = 0.0;
                 }
-                let s = b.mul_add(*s0, a * s1);
+                let s = b.dmul_add(*s0, a * s1);
                 let fused = match seg {
                     Eval::Line(l) => line_point(l, *s0, *s1, s),
                     Eval::Arc(a) => a.point(s),

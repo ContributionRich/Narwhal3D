@@ -2,6 +2,7 @@
 //! MEASURED legacy precedence: spike/coords_reference.py. No geometry/Undo.
 //! OURS: 4096 code points, inherited 64-level formula bound, finite results.
 //! UTF-32 offsets retain lone surrogates for host repr; no Python parser replay.
+use crate::detmath::DetMath;
 use crate::numparse_owned::{normalized, LIMIT};
 use crate::{bearing_owned as bearing, calc_owned as calc};
 use std::f64::consts::PI;
@@ -289,9 +290,9 @@ fn coord(s: &[u32], model: &[u32], ms: bool) -> Result<Reply, Reply> {
             let az = angle(s, parts[1].0, parts[1].1)? * (PI / 180.0);
             let el = angle(s, parts[2].0, parts[2].1)? * (PI / 180.0);
             values = [
-                d * el.cos() * az.cos(),
-                d * el.cos() * az.sin(),
-                d * el.sin(),
+                d * el.dcos() * az.dcos(),
+                d * el.dcos() * az.dsin(),
+                d * el.dsin(),
             ];
         } else if parts.len() == 2 && s[d0..d1].contains(&44) {
             let xy = split(s, d0, d1, Some(44));
@@ -302,7 +303,7 @@ fn coord(s: &[u32], model: &[u32], ms: bool) -> Result<Reply, Reply> {
             }
             let x = num(xy[0].0, xy[0].1)?;
             let y = num(xy[1].0, xy[1].1)?;
-            values = [x, y, crate::python_norm::hypot2(x, y) * el.tan()];
+            values = [x, y, crate::python_norm::hypot2(x, y) * el.dtan()];
         } else if parts.len() > 2 {
             return Err(error(8, a, b));
         } else {
@@ -316,7 +317,7 @@ fn coord(s: &[u32], model: &[u32], ms: bool) -> Result<Reply, Reply> {
                     });
                 }
                 let rad = r.value * (PI / 180.0);
-                values = [r.distance * rad.cos(), r.distance * rad.sin(), 0.0];
+                values = [r.distance * rad.dcos(), r.distance * rad.dsin(), 0.0];
             } else {
                 let d = num(d0, d1)?;
                 let pieces = split(s, r0, r1, Some(44));
@@ -329,7 +330,7 @@ fn coord(s: &[u32], model: &[u32], ms: bool) -> Result<Reply, Reply> {
                 } else {
                     0.0
                 };
-                values = [d * rad.cos(), d * rad.sin(), z];
+                values = [d * rad.dcos(), d * rad.dsin(), z];
             }
         }
     } else {

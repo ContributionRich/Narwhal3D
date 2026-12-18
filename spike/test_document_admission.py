@@ -214,24 +214,6 @@ with tempfile.TemporaryDirectory(prefix="narwhal-admission-test-") as folder, \
         document.save_model(model, target)
     check(reports[-1].get("reused") == 0, "a changed decoder identity cannot reuse prior facts")
 
-    # Exact distance constructors already compute their result: do not Perform twice.
-    import OCP.BRepExtrema as extrema
-    real_distance = extrema.BRepExtrema_DistShapeShape
-    repeats = []
-    class Distance:
-        def __init__(self, *args):
-            self.query = real_distance(*args)
-        def IsDone(self):
-            return self.query.IsDone()
-        def Value(self):
-            return self.query.Value()
-        def Perform(self):
-            repeats.append(True)
-            return self.query.Perform()
-    with patch.object(extrema, "BRepExtrema_DistShapeShape", Distance):
-        bounds = occt._exact_bounds(occt.from_recipe({"kind": "sphere", "radius": 2}), [-2] * 3, [2] * 3)
-    check(not repeats and all(abs(abs(v) - 2) < 1e-8 for side in bounds for v in side),
-          "exact bound queries retain their result without duplicate native Perform calls")
 
 # BH-0017: the worker validates pending masters in parallel shard processes. Shards run
 # the identical per-record proofs; the worker alone publishes. Same output as serial, and

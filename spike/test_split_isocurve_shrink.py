@@ -207,6 +207,10 @@ class _MockSurface:
 class _MockModel:
     def __init__(self):
         self.file = types.SimpleNamespace(Objects=[])
+        self.revision = 0
+
+    def object_registry_revision(self):
+        return {"revision": self.revision}
 
     def object_id_by_name(self, name):
         return None
@@ -246,6 +250,7 @@ class _MockCtx:
         self._active_record = {"name": name, "changes": 0, "before": dict(self.objects)}
 
     def note_change(self, what):
+        self.model.revision += 1
         if self._active_record is not None:
             self._active_record["changes"] += 1
 
@@ -301,12 +306,12 @@ def _build_mock_command_tests(commands_mod, r3_mod):
             ctx = _MockCtx()
             ctx.add("Box", _MockSurface(faces=6, is_solid=True), select=True)
             cmd = commands_mod.SplitCmd()
-            cmd.begin(ctx)
             orig_is_single = commands_mod.bridge.is_single_surface
             commands_mod.bridge.is_single_surface = lambda g: (
                 not getattr(g, "IsSolid", False) and len(getattr(g, "Faces", ())) == 1
             )
             try:
+                cmd.begin(ctx)  # the native session reads the selected objects at begin
                 msg, done = cmd.feed("Isocurve", ctx)
             finally:
                 commands_mod.bridge.is_single_surface = orig_is_single

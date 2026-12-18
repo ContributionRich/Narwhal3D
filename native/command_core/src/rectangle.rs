@@ -26,6 +26,7 @@
 use crate::engine::{Input, Payload};
 use crate::protocol::{strip, Arg, CPlane, Context, Next, Protocol, Step, StepKind};
 use crate::text;
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::picture_frame::perpendicular_curve_basis;
 use narwhal_pure_core::primitive_modes::{
     solve_rect_edge_midpoint, ERR_DEGENERATE, ERR_DEGENERATE_SIDE,
@@ -462,20 +463,31 @@ impl RectangleState {
     pub fn feed(&mut self, protocol: &Protocol, input: Input<'_>, ctx: &Context<'_>) -> Step {
         match input {
             Input::Cancel => finish(Some(format!("{} cancelled", self.name()))),
-            Input::Enter => self.handle_enter(),
+            Input::Enter => self.handle_enter(None, &ctx.cplane),
             Input::Point(p) => self.handle_point(p, ctx),
             Input::CurvePoint(p, tangent) => self.handle_curve_point(p, tangent),
-            Input::Text(raw) | Input::TextWithCursor(raw, _) => {
-                self.handle_text(protocol, raw, ctx)
+            Input::Text(raw) => self.handle_text(protocol, raw, ctx, None),
+            Input::TextWithCursor(raw, cursor) => {
+                self.handle_text(protocol, raw, ctx, Some(cursor))
             }
         }
     }
 
-    fn handle_enter(&mut self) -> Step {
+    /// MEASURED (retired `RectangleCmd._apply_cursor_sign`): a typed length or width takes
+    /// the side of the first corner the live cursor is on along `axis`; +1 without a cursor.
+    fn cursor_sign(&self, cursor: Option<[f64; 3]>, axis: [f64; 3]) -> f64 {
+        match (cursor, self.args.first()) {
+            (Some(c), Some(Arg::Point(c1))) if dot(sub(c, *c1), axis) < -1e-9 => -1.0,
+            _ => 1.0,
+        }
+    }
+
+    fn handle_enter(&mut self, cursor: Option<[f64; 3]>, cplane: &CPlane) -> Step {
         match self.current_step() {
             Some(RectStep::Width) => {
                 if let Some(len) = self.typed_length() {
-                    return self.advance(Arg::Number(len.abs()));
+                    let sign = self.cursor_sign(cursor, cplane.y);
+                    return self.advance(Arg::Number(len.abs() * sign));
                 }
                 finish(Some(format!("{} cancelled", self.name())))
             }
@@ -550,10 +562,16 @@ impl RectangleState {
         }
     }
 
-    fn handle_text(&mut self, protocol: &Protocol, raw: &str, ctx: &Context<'_>) -> Step {
+    fn handle_text(
+        &mut self,
+        protocol: &Protocol,
+        raw: &str,
+        ctx: &Context<'_>,
+        cursor: Option<[f64; 3]>,
+    ) -> Step {
         let stripped = strip(raw);
         if stripped.is_empty() {
-            return self.handle_enter();
+            return self.handle_enter(cursor, &ctx.cplane);
         }
         let Some(step) = self.current_step() else {
             return finish(Some(format!("{} cancelled", self.name())));
@@ -578,7 +596,8 @@ impl RectangleState {
                         )));
                     }
                     self.steps.insert(self.step_index + 1, RectStep::Width);
-                    return self.advance(Arg::Number(value));
+                    let sign = self.cursor_sign(cursor, ctx.cplane.x);
+                    return self.advance(Arg::Number(value * sign));
                 }
                 match text::parse_point(stripped, &ctx.cplane, self.last_point(), ctx.model_unit) {
                     Ok(p) => self.advance(Arg::Point(p)),
@@ -590,7 +609,8 @@ impl RectangleState {
                     if value.abs() < ZERO_TOL {
                         return stay(Some(format!("{}: the width must not be zero", self.name())));
                     }
-                    return self.advance(Arg::Number(value));
+                    let sign = self.cursor_sign(cursor, ctx.cplane.y);
+                    return self.advance(Arg::Number(value * sign));
                 }
                 match text::parse_point(stripped, &ctx.cplane, self.last_point(), ctx.model_unit) {
                     Ok(p) => self.handle_point(p, ctx),
@@ -842,6 +862,73 @@ impl RectangleState {
         }
     }
 
+    /// The live preview for the WORLD `cursor` (display only; the state is not changed):
+    /// the rectangle the cursor would commit if picked at the current step, as one closed
+    /// polyline. An intermediate pick shows its guide instead (MEASURED retired
+    /// `preview.py`: Vertical's first edge is a rubber line, EdgeMidpoint's is the
+    /// symmetric edge through the midpoint); nothing when the cursor cannot be the answer
+    /// (the first pick, the AroundCurve curve and centre, which the host snaps).
+    pub fn preview_polylines(&self, cursor: [f64; 3], cplane: &CPlane) -> Vec<Vec<[f64; 3]>> {
+        let Some(step) = self.current_step() else {
+            return Vec::new();
+        };
+        if !cursor.iter().all(|v| v.is_finite()) {
+            return Vec::new();
+        }
+        let closed = |c: [[f64; 3]; 4]| vec![vec![c[0], c[1], c[2], c[3], c[0]]];
+        match step {
+            RectStep::FirstCorner
+            | RectStep::Center
+            | RectStep::ThreeCorner1
+            | RectStep::VertStart
+            | RectStep::EdgeMid
+            | RectStep::CurveSelect
+            | RectStep::CurveCenter => return Vec::new(),
+            RectStep::RoundedRadius => {
+                return self.plain_corners(cplane).map(closed).unwrap_or_default();
+            }
+            _ => {}
+        }
+        let ctx = Context {
+            cplane: *cplane,
+            ..Context::default()
+        };
+        let mut probe = self.clone();
+        let step_out = probe.handle_point(cursor, &ctx);
+        if step_out.next == Next::Finish || probe.step_index == self.step_index {
+            return Vec::new();
+        }
+        if probe.current_step() == Some(RectStep::VertSide) {
+            // Height picked by the cursor: the side is the cursor's side of the edge.
+            probe.handle_point(cursor, &ctx);
+        }
+        if let Ok(corners) = probe.plain_corners(cplane) {
+            return closed(corners);
+        }
+        let Some(last) = self.last_point() else {
+            return Vec::new();
+        };
+        // The first edge through its midpoint, in the CPlane.
+        let edge_guide = |mid: [f64; 3], end: [f64; 3]| {
+            let raw = sub(end, mid);
+            let h = add(
+                scale(cplane.x, dot(raw, cplane.x)),
+                scale(cplane.y, dot(raw, cplane.y)),
+            );
+            if text::dist(h, [0.0; 3]) <= ZERO_TOL {
+                return Vec::new();
+            }
+            vec![vec![sub(mid, h), add(mid, h)]]
+        };
+        match (step, self.args.first()) {
+            (RectStep::EdgeEnd, _) => edge_guide(last, cursor),
+            // A side on the edge line builds nothing: keep showing the edge.
+            (RectStep::EdgeOpposite, Some(Arg::Point(mid))) => edge_guide(*mid, last),
+            (RectStep::VertEnd | RectStep::ThreeCorner2, _) => vec![vec![last, cursor]],
+            _ => Vec::new(),
+        }
+    }
+
     pub fn build_payload(&self, cplane: &CPlane) -> Result<Payload, String> {
         let corners = self.plain_corners(cplane)?;
         if !corners.iter().flatten().all(|v| v.is_finite()) {
@@ -939,7 +1026,7 @@ fn three_point_corners(
     let [bx, by, _] = cplane.from_world(b);
     let [cx, cy, _] = cplane.from_world(side);
     let (ex, ey) = (bx - ax, by - ay);
-    let edge = ex.hypot(ey);
+    let edge = ex.dhypot(ey);
     if edge < AREA_TOL {
         return Err(format!(
             "3Point rectangle: the two adjacent corners must differ (they are {} apart)",
@@ -983,7 +1070,7 @@ fn format_3g(v: f64) -> String {
         }
         return s;
     }
-    let digits = (abs.log10().floor() as i32) + 1;
+    let digits = (abs.dlog10().floor() as i32) + 1;
     let frac = (3 - digits).max(0) as usize;
     let s = format!("{v:.frac$}");
     if s.contains('.') {

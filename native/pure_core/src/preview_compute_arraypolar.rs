@@ -7,6 +7,7 @@
 //!
 //! Reuses `preview_primitives::sample` circle op 1; `array_polar_spec` stays
 //! the separate copy-placement authority.
+use crate::detmath::DetMath;
 
 use std::mem::size_of;
 use std::ptr;
@@ -98,7 +99,7 @@ pub fn compute_arraypolar_preview(
     let dy = cursor[1] - center[1];
     let dz = cursor[2] - center[2];
     let dist_sq = dx * dx + dy * dy + dz * dz;
-    let radius = dist_sq.powf(0.5);
+    let radius = dist_sq.dpowf(0.5);
     if !radius.is_finite() {
         return Err(STATUS_ERR_INPUT);
     }

@@ -361,6 +361,16 @@ check(pl is not None and pl.IsClosed and pl.PointCount == 4 and "Line" in geoms,
       "a closed POLYLINE closes; the LINE is a line")
 check([l for g, b, l in got.items if b == "Circle"] == ["Cut"] and got.layers.get("Cut")
       == (255, 0, 0), f"layers come across by name and colour ({got.layers})")
+aci_dxf = os.path.join(TMP, "aci.dxf")
+dxf_writer.write_dxf(aci_dxf, [
+    {"type": "LINE", "p0": (0, 0, 0), "p1": (1, 0, 0), "layer": "Grey"},
+    {"type": "LINE", "p0": (0, 1, 0), "p1": (1, 1, 0), "layer": "Plain"},
+    {"type": "LINE", "p0": (0, 2, 0), "p1": (1, 2, 0), "layer": "Orange"}],
+    layers={"Grey": 9, "Plain": 7, "Orange": 30})
+aci_got = ic.read_foreign(aci_dxf, doc()).layers
+check(aci_got.get("Grey") == (192, 192, 192) and aci_got.get("Plain") == (0, 0, 0)
+      and aci_got.get("Orange") == (255, 127, 0),
+      f"every ACI index has its colour, not just 1-7: 9 light grey, 7 black, 30 orange ({aci_got})")
 inch_dxf = os.path.join(TMP, "inch.dxf")
 text = open(dxf).read().replace("$INSUNITS\n70\n4", "$INSUNITS\n70\n1")
 open(inch_dxf, "w").write(text)

@@ -6,6 +6,7 @@
 //! All solvers are pure, deterministic, dependency-free f64 math with explicit
 //! error codes and sound C ABI exports (no `&mut [T]` over uninitialized
 //! caller-owned output buffers; overlap checks precede all reads and writes).
+use crate::detmath::DetMath;
 
 use std::mem::size_of;
 use std::ptr;
@@ -245,7 +246,7 @@ fn solve_3x3(mut m: [[f64; 3]; 3], mut rhs: [f64; 3]) -> Option<[f64; 3]> {
 fn radial_cost(pts_2d: &[[f64; 2]], a: f64, b: f64, r: f64) -> f64 {
     let mut sum = 0.0;
     for &[x, y] in pts_2d {
-        let e = (x - a).hypot(y - b) - r;
+        let e = (x - a).dhypot(y - b) - r;
         sum += e * e;
     }
     sum
@@ -369,7 +370,7 @@ pub fn fit_circle_points(points: &[Vec3]) -> Result<CircleFit, i32> {
         for &[x, y] in &pts_2d {
             let dx = x - a;
             let dy = y - b;
-            let dist = dx.hypot(dy);
+            let dist = dx.dhypot(dy);
             let e = dist - r;
             let (jx, jy) = if dist > 1e-15 {
                 (-dx / dist, -dy / dist)
@@ -442,7 +443,7 @@ pub fn fit_circle_points(points: &[Vec3]) -> Result<CircleFit, i32> {
         let wu = dot(w, xaxis);
         let wv = dot(w, yaxis);
         let wn = dot(w, zaxis);
-        let dev = (wu.hypot(wv) - r).hypot(wn);
+        let dev = (wu.dhypot(wv) - r).dhypot(wn);
         if !dev.is_finite() {
             return Err(ERR_NON_FINITE);
         }
@@ -746,9 +747,9 @@ mod tests {
             .iter()
             .map(|&t| {
                 [
-                    c0[0] + r0 * (t.cos() * u[0] + t.sin() * v[0]),
-                    c0[1] + r0 * (t.cos() * u[1] + t.sin() * v[1]),
-                    c0[2] + r0 * (t.cos() * u[2] + t.sin() * v[2]),
+                    c0[0] + r0 * (t.dcos() * u[0] + t.dsin() * v[0]),
+                    c0[1] + r0 * (t.dcos() * u[1] + t.dsin() * v[1]),
+                    c0[2] + r0 * (t.dcos() * u[2] + t.dsin() * v[2]),
                 ]
             })
             .collect();
@@ -767,7 +768,7 @@ mod tests {
             let t = (k as f64) * std::f64::consts::TAU / 8.0;
             let dr = if k % 2 == 0 { 0.1 } else { -0.1 };
             let r = 10.0 + dr;
-            pts.push([r * t.cos(), r * t.sin(), 0.0]);
+            pts.push([r * t.dcos(), r * t.dsin(), 0.0]);
         }
         let fit = fit_circle_points(&pts).unwrap();
         assert!(norm(sub(fit.frame.center, [0.0, 0.0, 0.0])) < 1e-9);

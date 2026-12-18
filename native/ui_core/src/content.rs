@@ -441,6 +441,42 @@ impl Content {
                     }
                 }
             }
+            if menu == "Transform" && registered.contains("arraylinear") {
+                // The frozen "Linear Array" row runs the rectangular Array (as the toolbar's
+                // "Rectangular array" button does). Once ArrayLinear is built, name that row
+                // for what it runs and give "Linear Array" to the command it describes.
+                for row in &mut rows {
+                    let Ok(items) = tuple(row).cloned() else {
+                        continue;
+                    };
+                    if items.len() != 5 || items[0] != "popup" || items[1] != "Mirror and Array" {
+                        continue;
+                    }
+                    let mut children = Vec::new();
+                    for child in tuple(&items[3])? {
+                        let c = tuple(child)?;
+                        if c.len() == 4 && c[0] == "item" && c[3] == "array" {
+                            children.push(tup(vec![
+                                c[0].clone(),
+                                json!("Rectangular Array"),
+                                c[2].clone(),
+                                c[3].clone(),
+                            ]));
+                            children.push(tup(vec![
+                                json!("item"),
+                                json!("Linear Array"),
+                                json!(""),
+                                json!("arraylinear"),
+                            ]));
+                        } else {
+                            children.push(child.clone());
+                        }
+                    }
+                    let mut items = items;
+                    items[3] = tup(children);
+                    *row = tup(items);
+                }
+            }
             if menu == "Transform" && registered.contains("distribute") {
                 rows.push(tup(vec![
                     json!("item"),
@@ -484,6 +520,18 @@ impl Content {
                     }
                 }
             }
+            // Native layer commands join the Tools > Layers popup once registered, so an
+            // unbuilt command never shows as runnable.
+            if menu == "Tools" {
+                let wanted: Vec<Value> = LAYER_COMMAND_ROWS
+                    .iter()
+                    .filter(|(key, _)| registered.contains(*key))
+                    .map(|(key, label)| {
+                        tup(vec![json!("item"), json!(label), json!(""), json!(key)])
+                    })
+                    .collect();
+                append_to_popup(&mut rows, "Layers", wanted);
+            }
             let mut additions = match field(self.menu("_SERVICE_GROUPS")?, menu) {
                 Ok(v) => tuple(v)?.clone(),
                 Err(_) => Vec::new(),
@@ -507,6 +555,34 @@ impl Content {
             expanded.push(tup(vec![json!(menu), tup(rows)]));
         }
         Ok(tup(expanded))
+    }
+}
+/// (command key, Tools > Layers label) for the native layer commands, in menu order.
+const LAYER_COMMAND_ROWS: &[(&str, &str)] = &[
+    ("changetocurrentlayer", "Change Objects to Current Layer"),
+    ("setlayertoobject", "Set Current Layer to Object"),
+    ("onelayeroff", "Turn Off Layer of Object"),
+    ("matchlayer", "Match Object Layer"),
+    ("sellayernumber", "Select Objects by Layer Number"),
+    ("onelayeron", "Show Only One Layer"),
+    ("copytolayer", "Copy Objects to Layer"),
+    ("duplayer", "Duplicate Layer"),
+];
+/// Append `items` to the children of the first top-level popup labelled `label`.
+fn append_to_popup(rows: &mut [Value], label: &str, items: Vec<Value>) {
+    if items.is_empty() {
+        return;
+    }
+    for row in rows.iter_mut() {
+        let Some(parts) = row.get_mut("v").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        if parts.len() == 5 && parts[0] == "popup" && parts[1] == label {
+            if let Some(children) = parts[3].get_mut("v").and_then(Value::as_array_mut) {
+                children.extend(items);
+            }
+            return;
+        }
     }
 }
 fn validate_buttons(v: &Value, icons: &mut BTreeSet<String>) -> Result<()> {

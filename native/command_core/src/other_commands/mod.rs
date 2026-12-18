@@ -5,14 +5,27 @@
 //! `nc_mode_plan` drives `mode_swaps` and `selected_modes` (#729, #730),
 //! `nc_planarsrf_plan` drives `planarsrf` (#715), and `nc_dir_plan` decides `Dir`. Every other module still requires
 //! separately qualified host integration.
+pub mod attribute_usertext;
+pub mod cage_session;
 pub mod dir_plan;
+pub mod document_usertext;
 pub mod edgesrf;
+pub mod ellipsoid;
+pub mod groups;
 pub mod history_commands;
+pub mod layer_states_session;
 pub mod mode_plan;
 pub mod mode_swaps;
+pub mod object_names;
 pub mod planarsrf;
 pub mod planarsrf_plan;
 pub mod plane;
+pub mod purge_session;
+pub mod pyramid;
 pub mod selected_modes;
+pub mod sphere;
 pub mod srfpt;
+pub mod sweep_sessions;
+pub mod torus;
 pub mod tube;
+pub mod units_session;

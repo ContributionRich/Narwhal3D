@@ -618,8 +618,13 @@ version = "0.1.0"
 dependencies = [
  "ashpd",
  "fontdb",
+ "narwhal-platform-host",
  "pollster",
 ]
+
+[[package]]
+name = "narwhal-platform-host"
+version = "0.1.0"
 
 [[package]]
 name = "once_cell"

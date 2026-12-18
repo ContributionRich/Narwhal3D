@@ -1,6 +1,7 @@
 // Independent CPython file-format capture, seed 21021, 11 facets including
 // degeneracy, signed zero and %g exponent/rounding boundaries. Expected data
 // is immutable; no retired implementation is imported or shipped as an oracle.
+use narwhal_pure_core::detmath::DetMath;
 const COORDS: &[f64] = &[
     0.0,
     0.0,
@@ -490,7 +491,7 @@ fn stl_owned_normal_helper_is_float64_not_float32() {
         unsafe { narwhal_pure_core_stl_normal(coords.as_ptr(), n.as_mut_ptr()) },
         0
     );
-    let value = 1. / 3f64.powf(0.5);
+    let value = 1. / 3f64.dpowf(0.5);
     assert_eq!(n, [value, -value, value]);
     assert_ne!(n[0], n[0] as f32 as f64);
 }

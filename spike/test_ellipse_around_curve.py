@@ -10,7 +10,6 @@ environment.
 """
 from __future__ import annotations
 
-import ctypes
 import importlib.util
 import math
 import os
@@ -68,60 +67,31 @@ def _sub(a, b):
     return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
 
 
-def _oracle_solve(center, tangent, axis1_pick, axis2_pick_or_dist):
-    """Independent specification oracle for perpendicular-plane ellipse axes."""
-    t_len = _norm(tangent)
-    assert t_len > 1e-12
-    n = tuple(c / t_len for c in tangent)
-    d1 = _sub(axis1_pick, center)
-    k1 = _dot(d1, n)
-    d1_plane = tuple(d1[i] - k1 * n[i] for i in range(3))
-    a = _norm(d1_plane)
-    assert a >= 1e-9
-    u = tuple(c / a for c in d1_plane)
-    v = _cross(n, u)
-    v_len = _norm(v)
-    v = tuple(c / v_len for c in v)
-    if isinstance(axis2_pick_or_dist, (int, float)):
-        b_signed = float(axis2_pick_or_dist)
-        b = b_signed
-    else:
-        d2 = _sub(axis2_pick_or_dist, center)
-        b_signed = _dot(d2, v)
-        b = abs(b_signed)
-    assert b >= 1e-9
-    a1 = tuple(center[i] + a * u[i] for i in range(3))
-    a2 = tuple(center[i] + b_signed * v[i] for i in range(3))
-    return center, a1, a2, n, a, b
-
-
 class EllipseAroundCurveNativeTests(unittest.TestCase):
     def setUp(self):
         native_ac._reset_for_tests()
 
-    def test_solve_matches_oracle_for_off_plane_picks_and_scalar_distance(self):
-        cases = [
-            ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 2.0)),
-            ((2.0, 3.0, 4.0), (2.0, 2.0, 2.0), (10.0, 5.0, 9.0), (4.0, 3.0, 3.0)),
-            ((1.0, -2.0, 5.0), (0.0, 0.0, -4.0), (4.0, -2.0, 9.0), 3.25),
-            ((1.0, 2.0, 3.0), (3.0, -4.0, 12.0), (1.0, 7.0, 3.0), (-2.0, 2.0, -5.0)),
-        ]
-        for center, tangent, p1, p2 in cases:
-            with self.subTest(center=center, tangent=tangent, p2=p2):
-                before = native_ac._native_calls
-                sol = native_ac.solve_ellipse_around_curve(center, tangent, p1, p2)
-                self.assertEqual(native_ac._native_calls, before + 1)
-                oc, oa1, oa2, on, oa, ob = _oracle_solve(center, tangent, p1, p2)
-                for got, want in ((sol.center, oc), (sol.axis1, oa1), (sol.axis2, oa2), (sol.normal, on)):
-                    for i in range(3):
-                        self.assertAlmostEqual(got[i], want[i], places=12)
-                self.assertAlmostEqual(sol.semi_a, oa, places=12)
-                self.assertAlmostEqual(sol.semi_b, ob, places=12)
-                u = _sub(sol.axis1, sol.center)
-                v = _sub(sol.axis2, sol.center)
-                self.assertAlmostEqual(_dot(u, sol.normal), 0.0, places=12)
-                self.assertAlmostEqual(_dot(v, sol.normal), 0.0, places=12)
-                self.assertAlmostEqual(_dot(u, v), 0.0, places=12)
+    # Oracle parity (incl. a negative-side axis-2 pick) and raw C ABI short-buffer,
+    # flag and overlap contracts are Rust tests in
+    # native/pure_core/src/ellipse_around_curve.rs. Here: the adapter mapping.
+    def test_adapter_maps_solution_fields_for_pick_and_scalar_distance(self):
+        before = native_ac._native_calls
+        sol = native_ac.solve_ellipse_around_curve(
+            (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, -2.0)
+        )
+        self.assertEqual(native_ac._native_calls, before + 1)
+        for got, want in (
+            (sol.center, (0.0, 0.0, 0.0)), (sol.axis1, (0.0, 4.0, 0.0)),
+            (sol.axis2, (0.0, 0.0, -2.0)), (sol.normal, (1.0, 0.0, 0.0)),
+        ):
+            for i in range(3):
+                self.assertAlmostEqual(got[i], want[i], places=12)
+        self.assertEqual((sol.semi_a, sol.semi_b), (4.0, 2.0))
+        sol = native_ac.solve_ellipse_around_curve(
+            (1.0, -2.0, 5.0), (0.0, 0.0, -4.0), (4.0, -2.0, 9.0), 3.25
+        )
+        self.assertAlmostEqual(sol.semi_a, 3.0, places=12)
+        self.assertAlmostEqual(sol.semi_b, 3.25, places=12)
 
     def test_refuses_degenerate_inputs_and_missing_library(self):
         with self.assertRaises(ValueError):
@@ -150,38 +120,6 @@ class EllipseAroundCurveNativeTests(unittest.TestCase):
                     native_ac.solve_ellipse_around_curve(
                         (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 2.0, 0.0), (0.0, 0.0, 1.0)
                     )
-
-    def test_c_abi_short_buffer_overlap_and_flags_leave_output_untouched(self):
-        frame_fn, solve_fn = native_ac._bindings()
-        inp = (ctypes.c_double * 16)(
-            0.0, 0.0, 0.0,
-            1.0, 0.0, 0.0,
-            0.0, 0.0, 1.0,
-            0.0, 3.0, 0.0,
-            0.0, 0.0, 2.0,
-            0.0,
-        )
-        out = (ctypes.c_double * 20)(*([native_ac._SENTINEL_F64] * 20))
-        self.assertEqual(solve_fn(inp, 16, 0, out, 8), -3)
-        self.assertTrue(all(out[i] == native_ac._SENTINEL_F64 for i in range(20)))
-        self.assertEqual(solve_fn(inp, 16, 2, out, 20), -1)
-        self.assertTrue(all(out[i] == native_ac._SENTINEL_F64 for i in range(20)))
-        self.assertEqual(
-            frame_fn(ctypes.cast(ctypes.byref(inp, 24), native_ac._DOUBLEP), 3, None, 0, out, 4),
-            -3,
-        )
-        self.assertTrue(all(out[i] == native_ac._SENTINEL_F64 for i in range(20)))
-
-        overlap = (ctypes.c_double * 28)(*([0.0] * 28))
-        overlap[3] = 1.0
-        overlap[8] = 1.0
-        overlap[10] = 3.0
-        overlap[14] = 2.0
-        self.assertEqual(
-            solve_fn(overlap, 16, 0, ctypes.cast(ctypes.byref(overlap, 32), native_ac._DOUBLEP), 20),
-            -1,
-        )
-
 
 @unittest.skipUnless(_HAVE_RHINO3DM, "rhino3dm runtime required for full EllipseCmd host tests")
 class EllipseAroundCurveCommandTests(unittest.TestCase):

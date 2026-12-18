@@ -8,7 +8,7 @@
 //! restored runs.
 
 use crate::{
-    app_gate::{heavy_lock_path, parse_mem_available_kib, MIN_MEM_AVAILABLE_KIB},
+    app_gate::{heavy_lock_path, MIN_MEM_AVAILABLE_KIB},
     pure_gate, sha,
 };
 use serde_json::{json, Value};
@@ -590,13 +590,32 @@ pub fn prepare_isolated_crate(crate_dir: &Path, scratch_root: &Path) -> Result<P
     let native_dir = crate_dir
         .parent()
         .ok_or_else(|| "application_core crate has no parent directory".to_string())?;
+    // Every sibling path dependency (command_core, startup, platform_host, ...) must
+    // point back at the real tree: the copy lives elsewhere, so `../x` would not resolve.
+    let mut siblings: Vec<String> = Vec::new();
+    let mut rest = manifest.as_str();
+    while let Some(at) = rest.find("path = \"../") {
+        let tail = &rest[at + "path = \"../".len()..];
+        let end = tail
+            .find('"')
+            .ok_or_else(|| "unterminated path dependency in the copied manifest".to_string())?;
+        siblings.push(tail[..end].to_string());
+        rest = &tail[end..];
+    }
     for sibling in ["command_core", "startup"] {
-        let relative = format!("path = \"../{sibling}\"");
-        if !manifest.contains(&relative) {
+        if !siblings.iter().any(|s| s == sibling) {
             return Err(format!(
-                "expected path dependency {relative} in the copied manifest"
+                "expected path dependency path = \"../{sibling}\" in the copied manifest"
             ));
         }
+    }
+    siblings.sort();
+    siblings.dedup();
+    for sibling in &siblings {
+        if sibling.contains("..") || sibling.contains('\\') {
+            return Err(format!("refusing unusual path dependency ../{sibling}"));
+        }
+        let relative = format!("path = \"../{sibling}\"");
         let sibling_path = native_dir.join(sibling).to_string_lossy().into_owned();
         let quoted = serde_json::to_string(&sibling_path)
             .map_err(|e| format!("cannot quote path {sibling_path}: {e}"))?;
@@ -733,9 +752,9 @@ pub struct RealMutationOps;
 
 impl MutationOps for RealMutationOps {
     fn mem_available_kib(&self) -> Result<u64, String> {
-        let text = fs::read_to_string("/proc/meminfo")
-            .map_err(|e| format!("cannot read /proc/meminfo: {e}"))?;
-        parse_mem_available_kib(&text)
+        narwhal_platform_host::available_memory()
+            .map(|bytes| bytes / 1024)
+            .map_err(|e| format!("cannot read available memory: {e}"))
     }
 
     fn memory_bound_prefix(&self, root: &Path, memory_max: &str) -> Result<Vec<String>, String> {

@@ -16,6 +16,7 @@
 //!
 //! Python owns only OCCT/BRep topology extraction, exact kernel execution,
 //! `File3dm` document replacement/addition, and single-step Undo recording.
+use crate::detmath::DetMath;
 
 use crate::{checked_slice, raw_span_is_valid};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -126,7 +127,7 @@ fn neg3(v: [f64; 3]) -> [f64; 3] {
 
 fn turn_degrees(a: [f64; 3], b: [f64; 3]) -> f64 {
     let dot = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).clamp(-1.0, 1.0);
-    dot.acos().to_degrees()
+    dot.dacos().to_degrees()
 }
 
 /// Pure result of `plan_edge_chain`.
@@ -1582,9 +1583,9 @@ mod tests {
         // (sharing v1=20 with edge 1, so its entering direction is -t1).
         let a1 = 17.0_f64.to_radians();
         let a2 = 20.5_f64.to_radians();
-        let t1 = [a1.cos(), a1.sin(), 0.0];
-        let t2 = [a2.cos(), a2.sin(), 0.0];
-        let p_mid = [3.7 * a1.cos(), 3.7 * a1.sin(), 1.25];
+        let t1 = [a1.dcos(), a1.dsin(), 0.0];
+        let t2 = [a2.dcos(), a2.dsin(), 0.0];
+        let p_mid = [3.7 * a1.dcos(), 3.7 * a1.dsin(), 1.25];
         let p_far = [p_mid[0] + 2.9 * t2[0], p_mid[1] + 2.9 * t2[1], 1.25];
         let edges = [
             make_edge(1, 10, 20, [0.0, 0.0, 1.25], p_mid, t1, t1),

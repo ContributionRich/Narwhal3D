@@ -18,6 +18,18 @@ import rhino3dm as r3
 from . import native_cage
 
 CAGE_KEY = "Narwhal3D:Cage"
+#: Set on every cage-deformed captive. The route moves the captive's own control points
+#: (weights, degree and knots kept), so the result is a real NURBS -- never facets -- and
+#: it is EXACT when the cage move is affine (a rational circle stays an exact ellipse).
+#: For a non-affine cage move it is an APPROXIMATION of the true deformed shape (the
+#: control points are mapped, not the surface), so `kernel.describe` says "approx".
+CAGE_DEFORM_KEY = "Narwhal3D:CageDeformation"
+CAGE_DEFORM_VALUE = "control-point"
+#: Set instead when the cage move was AFFINE (Rust `Cage::affine_map`) and every point
+#: of the captive lies inside the cage: the captive then received that exact affine map
+#: (a solid through `bridge.transform_geometry`, keeping its master and recipe), so it is
+#: exact and `kernel.describe` does not say "approx".
+CAGE_AFFINE_VALUE = "affine"
 
 
 class CageError(ValueError):
@@ -77,8 +89,39 @@ def _untrimmed_surface(brep):
     return brep.Faces[0].UnderlyingSurface().ToNurbsSurface()
 
 
+def _solid_like(geom):
+    """A polysurface, solid, extrusion or trimmed surface: deformed through OCCT."""
+    kinds = tuple(k for k in (getattr(r3, "Brep", None), getattr(r3, "Extrusion", None)) if k)
+    return isinstance(geom, kinds) and _untrimmed_surface(geom) is None
+
+
+def _exact_shape(geom):
+    """``(occt_backend, exact OCCT shape)`` of a solid-like captive, or a CageError."""
+    from . import bridge
+    find = getattr(bridge, "_occt", None)
+    occt = find() if callable(find) else None
+    if occt is None:
+        raise CageError("deforming a polysurface or solid needs the OCCT kernel, which is "
+                        "not available")
+    shape = bridge._occt_operand(geom)
+    if shape is None:
+        work = geom if isinstance(geom, r3.Brep) else geom.ToBrep(False)
+        try:
+            shape = occt.shape_from_brep_data(bridge.brep_data(work), sew_tolerance=1e-6)
+        except Exception as e:  # noqa: BLE001
+            raise CageError(f"this object has no exact shape to deform ({e})") from e
+    return occt, shape
+
+
 def captive_points(geom):
-    """The exact control points of `geom` that a cage moves, or a CageError."""
+    """The exact control points of `geom` that a cage moves, or a CageError. For a
+    polysurface or solid these are the control points of its exact NURBS form."""
+    if _solid_like(geom):
+        occt, shape = _exact_shape(geom)
+        try:
+            return occt.nurbs_control_points(shape)
+        except Exception as e:  # noqa: BLE001
+            raise CageError(f"this object could not be converted to exact NURBS ({e})") from e
     if isinstance(geom, r3.Point):
         p = geom.Location
         return [(p.X, p.Y, p.Z)]
@@ -93,15 +136,61 @@ def captive_points(geom):
 
 
 def _unsupported(geom):
-    if isinstance(geom, r3.Brep):
-        return ("deforming a trimmed surface, polysurface or solid with a cage is not "
-                "implemented yet (curves, points, meshes and untrimmed surfaces are)")
     return f"a {type(geom).__name__} cannot be a cage captive yet"
 
 
-def deformed(rest_geom, mapper):
-    """A deformed copy of `rest_geom`: every control point passed through `mapper`
-    (list of xyz -> list of xyz), weights, degrees and knots unchanged."""
+def _xform(rows):
+    xform = r3.Transform(1.0)
+    for r in range(3):
+        for c in range(4):
+            setattr(xform, f"M{r}{c}", float(rows[r][c]))
+    return xform
+
+
+def deformed(rest_geom, mapper, affine=None):
+    """A deformed copy of `rest_geom`.
+
+    `affine` (3 rows of 4, from Rust `Cage::affine_map`) is given only when the cage
+    move is affine AND every control point of the captive is inside the cage; the copy is
+    then EXACT: a polysurface/solid gets that matrix through `bridge.transform_geometry`
+    (master and recipe move with it, analytic faces are kept), anything else has its
+    control points mapped, which is exact under an affine map. Tagged
+    `CAGE_AFFINE_VALUE`.
+
+    approx: otherwise every control point is passed through `mapper` (list of xyz ->
+    list of xyz), weights, degrees and knots unchanged -- for a polysurface/solid on its
+    exact NURBS form through OCCT (`occt_backend.cage_pole_map`). That approximates the
+    true deformed shape, so the copy is tagged `CAGE_DEFORM_VALUE` and `kernel.describe`
+    says "approx". Nothing is ever faceted."""
+    if affine:
+        if _solid_like(rest_geom):
+            from . import bridge
+            try:
+                out = bridge.transform_geometry(rest_geom, _xform(affine))
+            except Exception as e:  # noqa: BLE001
+                raise CageError(f"the exact affine cage move failed ({e})") from e
+        else:
+            out = _deformed(rest_geom, mapper)
+        out.SetUserString(CAGE_DEFORM_KEY, CAGE_AFFINE_VALUE)
+        return out
+    out = _deformed(rest_geom, mapper)
+    out.SetUserString(CAGE_DEFORM_KEY, CAGE_DEFORM_VALUE)
+    return out
+
+
+def _deformed_solid(rest_geom, mapper):
+    from . import bridge
+    occt, shape = _exact_shape(rest_geom)
+    try:
+        new, _gap = occt.cage_pole_map(shape, mapper)
+        return bridge.occt_backed(new, occt.native_master_recipe(new))
+    except Exception as e:  # noqa: BLE001
+        raise CageError(f"the cage could not deform this solid ({e})") from e
+
+
+def _deformed(rest_geom, mapper):
+    if _solid_like(rest_geom):
+        return _deformed_solid(rest_geom, mapper)
     if isinstance(rest_geom, r3.Point):
         (x, y, z), = mapper(captive_points(rest_geom))
         return r3.Point(r3.Point3d(x, y, z))
@@ -137,38 +226,19 @@ def deformed(rest_geom, mapper):
 # cage creation and refresh
 # ---------------------------------------------------------------------------
 
-def bounding_frame(geoms, counts, degrees):
-    """(origin, axes, degrees, counts) of the world-axis box around the captives'
-    CONTROL POINTS. OURS: the reference sizes the cage from the object bounding box;
-    a control point outside the cage would not be moved, so the box must hold every
-    control point (for a circle the two boxes are the same). A flat direction (zero
-    thickness) gets one cage point and degree 0."""
+def bounding_frame(geoms, counts, degrees, plane=None):
+    """(origin, axes, degrees, counts) of the BoundingBox controller: the box around the
+    captives' CONTROL POINTS in World or the CPlane `plane` (Rust `Cage::bounding`,
+    which documents the flat-direction and sizing rules). Raises CageError by name."""
     points = [p for g in geoms for p in captive_points(g)]
     if not points:
         raise CageError("select the objects to edit")
-    box = [[min(p[d] for p in points) for d in range(3)],
-           [max(p[d] for p in points) for d in range(3)]]
-    size = [box[1][d] - box[0][d] for d in range(3)]
-    extent = max(size)
-    if extent <= 0.0:
-        raise CageError("the captives have no extent to cage")
-    axes, out_counts, out_degrees = [], [], []
-    for d in range(3):
-        axis = [0.0, 0.0, 0.0]
-        # Only an exactly flat axis can collapse without moving the rest geometry.
-        # Small but nonzero thickness is still manufacturing geometry, not tolerance noise.
-        if size[d] == 0.0:
-            out_counts.append(1)
-            out_degrees.append(0)
-        else:
-            axis[d] = size[d]
-            n = int(counts[d])
-            if n < 2:
-                raise CageError("PointCount must be at least 2 in every direction")
-            out_counts.append(n)
-            out_degrees.append(max(1, min(int(degrees[d]), n - 1)))
-        axes.append(axis)
-    return tuple(box[0]), axes, out_degrees, out_counts
+    frame = native_cage.bounding_frame(points, _plane_axes(plane), degrees, counts)
+    if isinstance(frame, int):
+        raise CageError(native_cage.BOUNDING_ERRORS[frame])
+    if frame is None:
+        raise CageError("the cage frame is not valid")
+    return frame
 
 
 def _plane_axes(plane):
@@ -207,14 +277,16 @@ def _build_cage_from_frame(captives, origin, axes, deg, cnt):
     return cage
 
 
-def make_cage(captives, counts=(4, 4, 4), degrees=(3, 3, 3)):
-    """A bounding-box cage polyline around `captives` [(object id, geometry)], with the
-    binding stored on it. Raises CageError by name."""
+def make_cage(captives, counts=(4, 4, 4), degrees=(3, 3, 3), plane=None):
+    """A bounding-box cage polyline around `captives` [(object id, geometry)], aligned
+    to World (`plane` None) or a CPlane, with the binding stored on it. Raises
+    CageError by name."""
     if not native_cage.available():
         raise CageError("CageEdit needs the Rust pure core, which is not available")
     for _oid, geom in captives:
         captive_points(geom)            # refuse unsupported captives before building
-    origin, axes, deg, cnt = bounding_frame([g for _oid, g in captives], counts, degrees)
+    origin, axes, deg, cnt = bounding_frame([g for _oid, g in captives], counts, degrees,
+                                            plane)
     return _build_cage_from_frame(captives, origin, axes, deg, cnt)
 
 
@@ -290,10 +362,16 @@ def deformed_captives(cage_geom):
             raise CageError("CageEdit needs the Rust pure core, which is not available")
         return out
 
+    affine = native_cage.affine(*frame, lattice)
     out = []
     for captive in binding["captives"]:
         rest = r3.CommonObject.Decode(captive["rest"])
-        out.append((captive["id"], deformed(rest, mapper)))
+        exact = None
+        if affine:
+            points = captive_points(rest)
+            if native_cage.inside_count(*frame, points) == len(points):
+                exact = affine
+        out.append((captive["id"], deformed(rest, mapper, exact)))
     return out
 
 

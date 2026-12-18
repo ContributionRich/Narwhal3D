@@ -25,6 +25,8 @@
 //! evaluate) is NOT_RECOGNISED, and one whose points or chords are not finite is
 //! NOT_FINITE; the host names both refusals. There is no other route. The output is export
 //! coordinates only; no geometry changes.
+#[cfg(test)]
+use crate::detmath::DetMath;
 
 use crate::fit::py_sum;
 use crate::nearest::{region, separate, Nurbs};
@@ -264,7 +266,7 @@ mod tests {
     /// A clamped cubic through a wave of `n` control points.
     fn wave(n: usize) -> Vec<u8> {
         let cvs: Vec<[f64; 3]> = (0..n)
-            .map(|i| [i as f64, (i as f64 * 0.8).sin() * 3.0, 0.0])
+            .map(|i| [i as f64, (i as f64 * 0.8).dsin() * 3.0, 0.0])
             .collect();
         let knots: Vec<f64> = (0..n + 2)
             .map(|i| (i as f64 - 2.0).clamp(0.0, (n - 3) as f64))

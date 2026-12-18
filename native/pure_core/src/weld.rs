@@ -11,6 +11,8 @@
 //! - `remap[i]` maps every input vertex `i` to its output vertex index.
 //! - Triangles with any two equal remapped corners are dropped; surviving triangles keep
 //!   their corner order.
+#[cfg(test)]
+use crate::detmath::DetMath;
 
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
@@ -435,7 +437,7 @@ mod tests {
                             (fx * 16 + ix) as f64 + if ix == 0 || ix == 16 { jitter } else { 0.0 };
                         let y =
                             (fy * 16 + iy) as f64 + if iy == 0 || iy == 16 { jitter } else { 0.0 };
-                        let z = (x * 0.1).sin() * (y * 0.1).cos();
+                        let z = (x * 0.1).dsin() * (y * 0.1).dcos();
                         verts.extend_from_slice(&[x, y, z]);
                     }
                 }

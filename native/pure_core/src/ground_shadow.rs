@@ -7,6 +7,7 @@
 //! ground-plane altitude, camera top-side visibility, shadow spread, quadratic
 //! alpha falloff, rounded-corner rings, and display-only triangle batches
 //! (`positions` + `alphas`). Never touches document geometry.
+use crate::detmath::DetMath;
 
 use crate::{checked_slice, raw_span_is_valid};
 use std::mem::size_of;
@@ -208,8 +209,8 @@ fn corner_angles(hull: &[[f64; 2]]) -> Option<Vec<Vec<f64>>> {
         let b = hull[i];
         let c = hull[(i + 1) % n];
         // Outward normal of a CCW edge (dx, dy) is (dy, -dx).
-        let a0 = (-(b[0] - a[0])).atan2(b[1] - a[1]);
-        let a1 = (-(c[0] - b[0])).atan2(c[1] - b[1]);
+        let a0 = (-(b[0] - a[0])).datan2(b[1] - a[1]);
+        let a1 = (-(c[0] - b[0])).datan2(c[1] - b[1]);
         let turn = (a1 - a0).rem_euclid(tau);
         if !turn.is_finite() {
             return None;
@@ -232,7 +233,7 @@ fn ring_vertices(hull: &[[f64; 2]], angles: &[Vec<f64>], d: f64, z: f64) -> Opti
     let mut pts = Vec::with_capacity(total);
     for (p, arc) in hull.iter().zip(angles.iter()) {
         for &a in arc {
-            let pt = [p[0] + d * a.cos(), p[1] + d * a.sin(), z];
+            let pt = [p[0] + d * a.dcos(), p[1] + d * a.dsin(), z];
             if !pt[0].is_finite() || !pt[1].is_finite() || !pt[2].is_finite() {
                 return None;
             }

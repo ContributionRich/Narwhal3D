@@ -5,6 +5,7 @@
 //! Windows and Linux are supported; other platform identifiers are refused.
 
 use crate::{MAX_OUTPUT_CAPACITY, MIN_OUTPUT_CAPACITY, contain, error, wire};
+use narwhal_platform_host::Os;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
@@ -146,33 +147,25 @@ fn resolve_settings_path(
     if let Some(override_str) = effective_override {
         return expand_user(&override_str, home_dir.as_deref(), platform);
     }
-    match platform {
-        Platform::Windows => {
-            let explicit_appdata = match appdata {
-                Some(value) => (!value.is_empty()).then(|| PathBuf::from(value)),
-                None => env_nonempty("APPDATA").map(PathBuf::from),
-            };
-            let base = match explicit_appdata {
-                Some(path) => path,
-                None => home_dir
-                    .ok_or("home_not_found")?
-                    .join("AppData")
-                    .join("Roaming"),
-            };
-            Ok(base.join("Narwhal3D").join("preferences.json"))
-        }
-        Platform::Linux => {
-            let explicit_xdg = match xdg_config_home {
-                Some(value) => (!value.is_empty()).then(|| PathBuf::from(value)),
-                None => env_nonempty("XDG_CONFIG_HOME").map(PathBuf::from),
-            };
-            let base = match explicit_xdg {
-                Some(path) => path,
-                None => home_dir.ok_or("home_not_found")?.join(".config"),
-            };
-            Ok(base.join("narwhal3d").join("preferences.json"))
-        }
-    }
+    // An explicit argument (even empty) replaces the environment variable.
+    let given = |value: Option<&str>, name: &str| match value {
+        Some(value) => Some(value.to_string()),
+        None => env_nonempty(name),
+    };
+    let lookup = |key: &str| match key {
+        "APPDATA" => given(appdata, "APPDATA"),
+        "XDG_CONFIG_HOME" => given(xdg_config_home, "XDG_CONFIG_HOME"),
+        "HOME" | "USERPROFILE" => home_dir
+            .as_ref()
+            .map(|home| home.to_string_lossy().into_owned()),
+        _ => None,
+    };
+    let (os, folder) = match platform {
+        Platform::Windows => (Os::Windows, "Narwhal3D"),
+        Platform::Linux => (Os::Linux, "narwhal3d"),
+    };
+    let base = os.config_base(lookup).map_err(|_| "home_not_found")?;
+    Ok(base.join(folder).join("preferences.json"))
 }
 
 fn io_error_code(err: &io::Error) -> &'static str {
@@ -594,6 +587,25 @@ mod tests {
 
         atomic_write_bytes(&path, updated, WriteFault::None).unwrap();
         assert_eq!(fs::read(&path).unwrap(), updated);
+    }
+
+    #[test]
+    fn settings_path_ignores_relative_xdg_and_falls_back_without_appdata() {
+        let home = "/tmp/fake-home";
+        assert_eq!(
+            resolve_settings_path(Some("linux"), Some(""), Some(home), Some(""), Some("rel"))
+                .unwrap(),
+            PathBuf::from(home).join(".config/narwhal3d/preferences.json")
+        );
+        assert_eq!(
+            resolve_settings_path(Some("windows"), Some(""), Some("C:/U"), Some(""), Some(""))
+                .unwrap(),
+            PathBuf::from("C:/U")
+                .join("AppData")
+                .join("Roaming")
+                .join("Narwhal3D")
+                .join("preferences.json")
+        );
     }
 
     #[test]

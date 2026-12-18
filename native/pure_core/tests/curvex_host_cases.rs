@@ -5,6 +5,7 @@
 use narwhal_pure_core::curvex::{
     narwhal_pure_core_curve_curve_hits, narwhal_pure_core_curve_curve_record_hits,
 };
+use narwhal_pure_core::detmath::DetMath;
 
 // Valid openNURBS ON_PolylineCurve binary records:
 // 1. Closed rectangle (-0,-0,0)-(3,-0,0)-(3,2,0)-(-0,2,0)-(-0,-0,0), domain [0, 4].
@@ -60,7 +61,7 @@ fn rational_circle(cx: f64, cy: f64, r: f64) -> (usize, Vec<f64>, Vec<f64>, u8) 
 }
 
 fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    ((a[0] - b[0]).dpowi(2) + (a[1] - b[1]).dpowi(2) + (a[2] - b[2]).dpowi(2)).sqrt()
 }
 
 #[test]

@@ -10,6 +10,7 @@
 //! Status 0=point, 1=no direction/fixed point, negative=invalid; no writes
 //! on errors or status 1. Null, misaligned and overlapping buffers are refused.
 //! Caller remains responsible for actual allocation validity and exclusive output access.
+use crate::detmath::DetMath;
 use std::slice;
 type V = [f64; 3];
 fn v(a: &[f64], i: usize) -> V {
@@ -44,7 +45,7 @@ fn angle(a: &[f64]) -> Option<V> {
     let y = v(a, 12);
     let z = v(a, 15);
     unit(add(
-        add(scale(x, t.cos()), scale(y, t.sin())),
+        add(scale(x, t.dcos()), scale(y, t.dsin())),
         scale(z, 0.0),
     ))
 }
@@ -123,7 +124,7 @@ fn solve(op: u32, a: &[f64]) -> Result<Option<[f64; 4]>, i32> {
         },
         3 => {
             let d = sub(cursor, b);
-            let r = d[0].hypot(d[1]).hypot(d[2]);
+            let r = d[0].dhypot(d[1]).dhypot(d[2]);
             if r < 1e-12 {
                 return Ok(None);
             }
@@ -148,7 +149,7 @@ fn solve(op: u32, a: &[f64]) -> Result<Option<[f64; 4]>, i32> {
                 if du == 0.0 && dv == 0.0 {
                     cursor
                 } else {
-                    let t = (dv.atan2(du) / step).round_ties_even() * step;
+                    let t = (dv.datan2(du) / step).round_ties_even() * step;
                     let snap = |q: f64| {
                         if q.abs() < 1e-12 {
                             0.0
@@ -158,8 +159,8 @@ fn solve(op: u32, a: &[f64]) -> Result<Option<[f64; 4]>, i32> {
                             q
                         }
                     };
-                    let cu = snap(t.cos());
-                    let cv = snap(t.sin());
+                    let cu = snap(t.dcos());
+                    let cv = snap(t.dsin());
                     let t = du * cu + dv * cv;
                     // Preserve CPlane.to_world's left-associative arithmetic.
                     let u = bu + t * cu;

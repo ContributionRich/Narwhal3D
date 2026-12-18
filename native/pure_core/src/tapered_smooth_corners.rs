@@ -20,6 +20,7 @@
 //! `r_i = min(H * tan(|draft|), 0.25 * min(L_{i-1}, L_i))` independently on the base
 //! and top polygons, guaranteeing non-overlapping blends, positive remaining planar
 //! side lengths, and non-singular ruling everywhere (`|S_u x S_v| > 0`).
+use crate::detmath::DetMath;
 
 use crate::{checked_slice, raw_span_is_valid};
 use std::mem::{size_of, MaybeUninit};
@@ -357,7 +358,7 @@ pub fn plan_tapered_smooth(
     }
 
     // Compute exact top miter vertices by intersecting offset lines in the top plane.
-    let delta = height * alpha.tan();
+    let delta = height * alpha.dtan();
     if !delta.is_finite() || delta <= 0.0 {
         return Err(ERR_INVALID);
     }
@@ -414,8 +415,8 @@ pub fn plan_tapered_smooth(
     }
 
     // Build degree-5 G2 corner blend pole pairs and exact adjacent plane normals.
-    let cos_a = alpha.cos();
-    let sin_a = alpha.sin();
+    let cos_a = alpha.dcos();
+    let sin_a = alpha.dsin();
     let mut corners: Vec<CornerBlend> = Vec::with_capacity(m);
     for i in 0..m {
         let i_prev = (i + m - 1) % m;
@@ -694,7 +695,8 @@ mod tests {
                         let jet = eval_corner_surface(corner, u_edge, v);
                         let (n_surf, kn) =
                             jet_normal_and_u_curvature(&jet).expect("regular surface normal");
-                        let ang = norm3(cross3(n_surf, plane_n)).atan2(dot3(n_surf, plane_n).abs());
+                        let ang =
+                            norm3(cross3(n_surf, plane_n)).datan2(dot3(n_surf, plane_n).abs());
                         assert!(
                             ang < 1e-12,
                             "inward={inward} u={u_edge} v={v}: normal angle {ang}"
@@ -746,7 +748,7 @@ mod tests {
             ] {
                 let jet = eval_corner_surface(corner, u_edge, 0.5);
                 let (n_surf, kn) = jet_normal_and_u_curvature(&jet).expect("regular");
-                let ang = norm3(cross3(n_surf, plane_n)).atan2(dot3(n_surf, plane_n).abs());
+                let ang = norm3(cross3(n_surf, plane_n)).datan2(dot3(n_surf, plane_n).abs());
                 assert!(ang < 1e-12);
                 assert!(kn.abs() < 1e-12);
             }

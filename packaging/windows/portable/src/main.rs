@@ -86,12 +86,34 @@ fn run() -> Result<i32, String> {
     }
     if startup.is_some() && !arguments.first().is_some_and(|a| a == "--portable") {
         stage("Checking the per-user installation…");
+        let (directory, chosen) = match narwhal_portable_payload::install::current_directory(&cache)
+            .map_err(|e| format!("Could not read the install location: {e}"))?
+        {
+            Some(directory) => (directory, false),
+            None => {
+                stage("Choosing where to install…");
+                match narwhal_portable_payload::install_dialog::choose(&cache, &executable)
+                    .map_err(|e| format!("Could not choose an install location: {e}"))?
+                {
+                    Some(directory) => (directory, true),
+                    // Cancelled before anything was written.
+                    None => return Ok(0),
+                }
+            }
+        };
         let installed = narwhal_portable_payload::install::managed(
             &cache,
+            &directory,
             &executable,
             &payload.manifest().identity.version,
         )
         .map_err(|e| format!("Could not prepare the per-user launcher: {e}"))?;
+        if chosen {
+            // Recorded only after the launcher is in place, so a failed first
+            // install asks again instead of pointing at an empty folder.
+            narwhal_portable_payload::install::record(&cache, &directory)
+                .map_err(|e| format!("Could not record the install location: {e}"))?;
+        }
         if std::fs::canonicalize(&executable).map_err(|e| e.to_string())?
             != std::fs::canonicalize(&installed).map_err(|e| e.to_string())?
         {
@@ -106,7 +128,9 @@ fn run() -> Result<i32, String> {
                 .map_err(|e| e.to_string());
         }
         stage("Registering shortcuts…");
-        if let Err(error) = narwhal_portable_payload::install::migrate(&cache, &installed) {
+        if let Err(error) =
+            narwhal_portable_payload::install::migrate(&cache, &directory, &installed)
+        {
             notice("Narwhal 3D shortcuts", &format!("Could not register all shortcuts: {error}. Narwhal can still start; shortcut registration will retry next launch."));
         }
     }

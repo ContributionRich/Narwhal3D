@@ -3,6 +3,8 @@
 //! The caller samples its exact curves; these functions only decide (reverse a section,
 //! which knot becomes the seam, whether corners are usable). Geometry is never built or
 //! approximated here, so every result stays the caller's exact NURBS.
+#[cfg(test)]
+use crate::detmath::DetMath;
 
 const ERR_NULL: i32 = -1;
 const ERR_INPUT: i32 = -2;
@@ -192,7 +194,7 @@ mod tests {
                 if clockwise {
                     t = -t;
                 }
-                [radius * t.cos(), radius * t.sin(), z]
+                [radius * t.dcos(), radius * t.dsin(), z]
             })
             .collect()
     }

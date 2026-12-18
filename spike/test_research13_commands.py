@@ -64,6 +64,9 @@ class Ctx:
         self.model.add_object(geom, name, 0, attributes=attributes)
         return name, name
 
+    def id_of(self, name):
+        return self.model.object_id_by_name(name)
+
     def geom_by_name(self, name):
         for f in self.model.file.Objects:
             if (f.Attributes.Name or "").lower() == (name or "").lower():
@@ -354,7 +357,8 @@ check(len(segs) == 2 and all(abs(math.hypot(p[0], p[1]) - 5.0) < 1e-9 for p in s
       "ArrayPolar fill prompt: a circle through the cursor and a guide line")
 check(preview.segments("arraypolar", [["P"], (0.0, 0.0, 0.0)], (3, 4, 0), TOP) == [],
       "...nothing before the item count")
-segs = preview.segments("plane", [(1.0, 1.0, 0.0)], (4, 3, 0), TOP)
+c, _msg, _done = drive("plane", ["1,1,0"], Ctx())
+segs = preview.segments("plane", c.args, (4, 3, 0), TOP, cmd=c)
 xs = sorted({round(p[0], 9) for p in segs[0]}) if segs else []
 check(xs == [1.0, 4.0], f"Plane: a live rectangle from the corner to the cursor ({segs})")
 
@@ -364,12 +368,12 @@ ctx = Ctx()
 c, msg, done = drive("box", ["0,0,0", "4"], ctx)
 check(not done and c.prompt == "Width. Press Enter to use length:",
       f"a typed length asks for the width ({c.prompt!r})")
-segs = preview.segments("box", c.args, (4, 3, 0), TOP)
+segs = preview.segments("box", c.args, (4, 3, 0), TOP, cmd=c)
 check(segs and sorted({round(p[1], 9) for p in segs[0]}) == [0.0, 3.0],
       "the live base follows the width cursor")
 c.feed("3", ctx)
 check(c.prompt.startswith("Height. Press Enter to use width"), f"then the height ({c.prompt!r})")
-segs = preview.segments("box", c.args, (4, 3, 2), TOP)
+segs = preview.segments("box", c.args, (4, 3, 2), TOP, cmd=c)
 check(len(segs) == 6 and max(p[2] for s_ in segs for p in s_) == 2.0
       and max(p[0] for p in segs[0]) == 4.0, "the live box is length x width x cursor height")
 msg, done = c.feed("", ctx)
@@ -388,7 +392,7 @@ ctx = Ctx()
 c, msg, done = drive("plane", ["0,0,0", "5"], ctx)
 check(not done and c.prompt.startswith("Width. Press Enter to use length"),
       f"Plane: a typed length 5 asks for the width ({c.prompt!r})")
-segs = preview.segments("plane", c.args, (5, 2, 0), TOP)
+segs = preview.segments("plane", c.args, (5, 2, 0), TOP, cmd=c)
 check(len(segs) == 1 and sorted({round(p[0], 9) for p in segs[0]}) == [0.0, 5.0],
       "the live rectangle has the locked length")
 msg, done = c.feed("2", ctx)
@@ -422,8 +426,6 @@ check(done and centres == [(0.0, 3.0), (2.0, 0.0), (2.0, 3.0), (4.0, 0.0), (4.0,
 c = type(commands.COMMANDS["array"])()
 c.begin(ctx)
 check(c.prompt == "Number in X direction <3>:", f"the counts default to the last values ({c.prompt!r})")
-ArrayDefault = commands.ArrayLinearCmd._last_counts
-ArrayDefault[:] = [2, 1, 1]
 
 # --- 136 / 150 Sel* filters: the measured report -----------------------------------
 print("-- Sel* filter reports --")
@@ -1011,6 +1013,7 @@ ctx.add(bridge.make_line((0, 4, 0), (4, 4, 0)), "A")
 ctx.add(bridge.make_line((6, 0, 0), (6, 8, 0)), "B")
 ctx.add(bridge.make_arc((-1, 0, 0), (0, 1, 0), (1, 0, 0)), "C")
 ctx.add(bridge.make_line((-5, -0.5, 0), (5, -0.5, 0)), "D")
+ids = (ctx.id_of("A"), ctx.id_of("C"))
 c, msg, done = drive("extend", [], ctx)
 p0 = c.prompt
 c.feed("B", ctx)
@@ -1023,9 +1026,13 @@ p2 = c.prompt
 c.pick_points = {1: (0.9, 0.3, 0.0)}
 c.feed("C", ctx)
 msg, done = c.feed("", ctx)
+# MEASURED (reference Extend): Join=Merge keeps the object -- same id, nothing added.
+merged = [g for g in (ctx.geom_by_name("A"), ctx.geom_by_name("C")) if g is not None]
 ends = sorted((round(g.PointAtStart.X, 9), round(g.PointAtStart.Y, 9), round(g.PointAtEnd.X, 9),
-               round(g.PointAtEnd.Y, 9)) for g in ctx.added)
-arc = next((g for g in ctx.added if not g.IsLinear()), None)
+               round(g.PointAtEnd.Y, 9)) for g in merged)
+arc = next((g for g in merged if not g.IsLinear()), None)
+check(not ctx.added and (ctx.id_of("A"), ctx.id_of("C")) == ids,
+      f"R5: Join=Merge replaces both curves in place, keeping their ids ({len(ctx.added)} added)")
 check(p0.startswith("Select boundary objects or enter extension length. Press Enter for dynamic "
                     "extend ( Type=Natural  Join=Merge")
       and base(p1) == "Select curve to extend"
@@ -1038,13 +1045,15 @@ check(arc is not None and abs(arc.PointAtEnd.Y + 0.5) < 1e-9
       f"({arc and (arc.PointAtEnd.X, arc.PointAtEnd.Y)})")
 ctx = Ctx(TOP)
 ctx.add(bridge.make_line((0, 4, 0), (4, 4, 0)), "A")
+oid = ctx.id_of("A")
 c, msg, done = drive("extend", ["2"], ctx)
 p1 = c.prompt
 c.pick_points = {1: (0.2, 4.0, 0.0)}
 c.feed("A", ctx)
 msg, done = c.feed("", ctx)
-g = ctx.added[0] if ctx.added else None
-check("ExtensionLength=2" in p1 and done and g is not None
+g = ctx.geom_by_name("A")
+check("ExtensionLength=2" in p1 and done and not ctx.added and ctx.id_of("A") == oid
+      and g is not None
       and abs(g.PointAtStart.X + 2) < 1e-9 and abs(g.PointAtEnd.X - 4) < 1e-9,
       f"R5: typed 2 sets ExtensionLength=2; the end nearest the pick (start) grows by 2 ({p1!r}, {msg!r})")
 c, msg, done = drive("extend", [""], Ctx(TOP))
@@ -1055,15 +1064,17 @@ for pick, point, want in (((9.5, 0.0, 0.0), "14,3,0", ((0, 0), (14, 0))),
                           ((9.5, 0.0, 0.0), "8,3,0", None), ((9.5, 0.0, 0.0), "10,3,0", None)):
     ctx = Ctx(TOP)
     ctx.add(bridge.make_line((0, 0, 0), (10, 0, 0)), "A")
+    oid = ctx.id_of("A")
     c, msg, done = drive("extend", [""], ctx)
     c.pick_points = {1: pick}
     c.feed("A", ctx)
     msg, done = c.feed(point, ctx)
+    g = ctx.geom_by_name("A")
     if want is None:                # at or behind the end: refused, and the prompt stays
-        ok = not done and "never shortens" in (msg or "") and not ctx.added
-    else:
-        g = ctx.added[0] if ctx.added else None
-        ok = done and g is not None and all(
+        ok = (not done and "never shortens" in (msg or "") and not ctx.added and g is not None
+              and abs(g.PointAtEnd.X - 10) < 1e-12 and abs(g.PointAtStart.X) < 1e-12)
+    else:                           # Join=Merge: same object, geometry replaced in place
+        ok = done and not ctx.added and ctx.id_of("A") == oid and g is not None and all(
             math.dist((p.X, p.Y, p.Z), (*w, 0)) < 1e-9
             for p, w in zip((g.PointAtStart, g.PointAtEnd), want))
     check(ok, f"#457: dynamic extend picked at {point} -> {want or 'refused'} ({msg!r})")

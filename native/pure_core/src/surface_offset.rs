@@ -29,6 +29,7 @@
 //! (a record it does not read, a zero weight, a non-finite evaluation) is DECLINED, and a
 //! refinement past `MAX_SURFACE_CVS` control points is TOO_LARGE; the host reports both as
 //! named refusals (`native_nearest.SURFACE_OFFSET_DECLINED` / `SURFACE_OFFSET_TOO_LARGE`).
+use crate::detmath::DetMath;
 
 use crate::curvex::on_length3d;
 use crate::nearest::{basis, basis_derivatives, region, separate};
@@ -98,7 +99,7 @@ fn parallel(a: P3, b: P3, angle_tolerance: f64) -> i32 {
     let ll = length(a) * length(b);
     if ll > 0.0 {
         let cos_angle = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / ll;
-        let cos_tol = angle_tolerance.cos();
+        let cos_tol = angle_tolerance.dcos();
         if cos_angle >= cos_tol {
             return 1;
         } else if cos_angle <= -cos_tol {

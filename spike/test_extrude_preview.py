@@ -37,6 +37,8 @@ def shader_ui():
              isinstance(n, ast.Assign) and any(getattr(t, 'id', None) in wanted for t in n.targets)]
     assert len(nodes) == len(wanted)
     module = types.ModuleType('narwhal3d.ui')
+    from narwhal3d.grid_render import glsl
+    module._glsl = glsl  # the AA bodies are data files under narwhal3d/shaders
     exec(compile(ast.Module(body=nodes, type_ignores=[]), '<current UI AA source>', 'exec'), module.__dict__)
     return module
 

@@ -221,3 +221,109 @@ def rectangle_frame(corner1, corner2, plane_axes, degrees=(3, 3), counts=(4, 4))
 def box_frame(corner1, corner2, height, plane_axes, degrees=(3, 3, 3), counts=(4, 4, 4)):
     return _controller_frame(
         _CONTROLLER_BOX, corner1, corner2, height, plane_axes, degrees, counts, 3)
+
+
+def _bind_affine():
+    lib = native_surface._lib()
+    if lib is None:
+        return None
+    try:
+        affine_fn = lib.narwhal_pure_core_cage_affine
+        inside_fn = lib.narwhal_pure_core_cage_inside_count
+    except AttributeError:
+        return None
+    d = ctypes.POINTER(ctypes.c_double)
+    u = ctypes.POINTER(ctypes.c_uint64)
+    affine_fn.argtypes = [d, u, d, d]
+    affine_fn.restype = ctypes.c_int32
+    inside_fn.argtypes = [d, u, d, ctypes.c_size_t]
+    inside_fn.restype = ctypes.c_int64
+    return affine_fn, inside_fn
+
+
+def affine(origin, axes, degrees, counts, lattice):
+    """The exact affine map (3 rows of 4) the cage applies inside its domain when the
+    lattice move is affine; False when it is not; None when unavailable/invalid."""
+    bound = _bind_affine()
+    if bound is None:
+        return None
+    frame = _frame(origin, axes, degrees, counts)
+    if frame is None:
+        return None
+    keep_f, f, keep_s, s = frame
+    total = keep_s[3] * keep_s[4] * keep_s[5]
+    try:
+        if len(lattice) != total:
+            return None
+        cage = array.array("d", (c for p in lattice for c in _xyz(p)))
+    except _INPUT_ERRORS:
+        return None
+    out = array.array("d", [0.0]) * 12
+    rc = bound[0](f, s, (ctypes.c_double * len(cage)).from_buffer(cage),
+                  (ctypes.c_double * 12).from_buffer(out))
+    if rc < 0:
+        return None
+    if rc == 0:
+        return False
+    return [list(out[r * 4:(r + 1) * 4]) for r in range(3)]
+
+
+def inside_count(origin, axes, degrees, counts, points):
+    """How many of `points` lie in the cage's active domain, or None."""
+    bound = _bind_affine()
+    if bound is None:
+        return None
+    frame = _frame(origin, axes, degrees, counts)
+    if frame is None:
+        return None
+    keep_f, f, keep_s, s = frame
+    try:
+        if len(points) > _MAX_POINTS:
+            return None
+        pts = array.array("d", (c for p in points for c in _xyz(p)))
+    except _INPUT_ERRORS:
+        return None
+    if not pts:
+        return 0
+    n = bound[1](f, s, (ctypes.c_double * len(pts)).from_buffer(pts), len(pts) // 3)
+    return None if n < 0 else int(n)
+
+
+#: `bounding_frame` refusals by code, worded for the user.
+BOUNDING_ERRORS = {-4: "the captives have no extent to cage",
+                   -5: "PointCount must be at least 2 in every direction"}
+
+
+def bounding_frame(points, plane_axes, degrees, counts):
+    """``(origin, axes, degrees, counts)`` of the BoundingBox controller around `points`
+    in `plane_axes` (Rust `Cage::bounding`), a negative refusal code, or None when the
+    core is unavailable or the input is invalid."""
+    lib = native_surface._lib()
+    fn = getattr(lib, "narwhal_pure_core_cage_bounding_frame", None) if lib else None
+    if fn is None:
+        return None
+    d = ctypes.POINTER(ctypes.c_double)
+    u = ctypes.POINTER(ctypes.c_uint64)
+    fn.argtypes = [d, ctypes.c_size_t, d, u, d, u]
+    fn.restype = ctypes.c_int32
+    try:
+        if not points or len(points) > _MAX_POINTS or len(plane_axes) != 3:
+            return None
+        pts = array.array("d", (c for p in points for c in _xyz(p)))
+        plane = array.array("d", (c for a in plane_axes for c in _xyz(a)))
+        shape = array.array("Q", [*(operator.index(v) for v in degrees),
+                                  *(operator.index(v) for v in counts)])
+        if len(shape) != 6 or any(v > 1 << 32 for v in shape):
+            return None
+    except _INPUT_ERRORS + (OverflowError,):
+        return None
+    out_f = array.array("d", [0.0]) * 12
+    out_s = array.array("Q", [0]) * 6
+    rc = fn((ctypes.c_double * len(pts)).from_buffer(pts), len(pts) // 3,
+            (ctypes.c_double * 9).from_buffer(plane), (ctypes.c_uint64 * 6).from_buffer(shape),
+            (ctypes.c_double * 12).from_buffer(out_f), (ctypes.c_uint64 * 6).from_buffer(out_s))
+    if rc != 0:
+        return rc if rc in BOUNDING_ERRORS else None
+    return ((out_f[0], out_f[1], out_f[2]),
+            [list(out_f[3:6]), list(out_f[6:9]), list(out_f[9:12])],
+            [int(v) for v in out_s[:3]], [int(v) for v in out_s[3:]])

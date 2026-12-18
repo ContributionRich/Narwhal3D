@@ -232,6 +232,34 @@ uint32_t narwhal_ui_cmdbar_read(uint64_t handle, uint64_t revision,
     size_t start, NarwhalCmdbarItem *output, size_t capacity, size_t *total);
 uint32_t narwhal_ui_cmdbar_hit(uint64_t handle, uint64_t revision,
     double x, double y, NarwhalCmdbarHit *output, size_t output_bytes);
+
+/* Command-bar text selection ABI 1 (#1028): host-owned 64-byte state, zeroed = none.
+ * Text is UTF-32 code points; columns are code-point indices. Status 0 OK, 1 bad pointer.
+ * press: click count 1 char / 2 word / 3 line within 400 ms & slop px, 4th restarts.
+ * Rows outside [0, rows) clamp to the start of row 0 / end of the last row. */
+typedef struct NarwhalCmdbarSelect {
+    int64_t anchor_row, anchor_lo, anchor_hi, caret_row, caret_col;
+    uint32_t unit, dragging;
+    double last_press_ms;
+    float last_x, last_y;
+} NarwhalCmdbarSelect;
+uint32_t narwhal_ui_cmdbar_select_abi(void);
+uint32_t narwhal_ui_cmdbar_select_press(NarwhalCmdbarSelect *state, const uint32_t *text,
+    size_t len, int64_t row, int64_t col, int64_t rows, double time_ms, float x, float y,
+    double multi_ms, float slop, uint32_t *out_clicks);
+uint32_t narwhal_ui_cmdbar_select_drag(NarwhalCmdbarSelect *state, const uint32_t *text,
+    size_t len, int64_t row, int64_t col, int64_t rows);
+uint32_t narwhal_ui_cmdbar_select_release(NarwhalCmdbarSelect *state);
+uint32_t narwhal_ui_cmdbar_select_clear(NarwhalCmdbarSelect *state);
+/* out: row0, col0, row1, col1 (ordered); out_has 0 when empty. */
+uint32_t narwhal_ui_cmdbar_select_range(const NarwhalCmdbarSelect *state, int64_t *out,
+    uint32_t *out_has);
+uint32_t narwhal_ui_cmdbar_select_row_span(const NarwhalCmdbarSelect *state, int64_t row,
+    size_t len, uint64_t *out, uint32_t *out_has);
+/* Double-click word unit at caret `index`: word chars (alphanumeric, '_') or a
+ * whitespace run; any other character is a unit of its own. out: lo, hi. */
+uint32_t narwhal_ui_text_word_bounds(const uint32_t *text, size_t len, int64_t index,
+    uint64_t *out);
 /* Text Layout ABI 1 (#213): exact host-substring metric cache & text layout.
  * Carries complete font/revision/size/dpi_scale/style/shaping/text/wrap_width epoch.
  * Never sums per-character widths. Stale/mismatched epoch fails closed (status 2).
@@ -383,6 +411,10 @@ uint32_t narwhal_ui_completion_read(uint64_t handle, uint64_t revision,
     size_t start, NarwhalCompletionDrawItem *output, size_t capacity, size_t *total);
 uint32_t narwhal_ui_completion_hit(uint64_t handle, uint64_t revision,
     double x, double y, NarwhalCompletionHitResult *output, size_t output_bytes);
+/* One arrow-key highlight step of `delta` rows from entry `from_index` over the drawn
+ * rows of that snapshot revision: dividers are skipped, either end stops (no wrap). */
+uint32_t narwhal_ui_completion_step(uint64_t handle, uint64_t revision,
+    int64_t from_index, int64_t delta, int64_t *output);
 
 /* Theme / scale / DPI / colour ABI 1 (#386): interface scale, DPI view scale,
  * IEC 61966-2-1 sRGB/linear colour conversion, design token palettes, and
@@ -1200,6 +1232,17 @@ uint32_t narwhal_ui_print_dialog_abi(void);
 uint32_t narwhal_ui_print_dialog_call(
     uint32_t op, const uint8_t *input, size_t input_len, uint8_t *out, size_t out_cap,
     size_t *required_out);
+/* AI Settings Popup ABI 1 (A4 #4): AI settings popup layout, open-list placement, hit
+ * test, list keys, Tab order, field scroll offset and ensure-visible scroll. `op` 0
+ * layout, 1 dropdown, 2 hit, 3 menu move, 4 tab, 5 field offset, 6 ensure visible;
+ * UTF-8 JSON in and out. `measure` (op 0 only) returns the width of UTF-32 text at the
+ * popup's small-text size. Status: 0 OK, 1 ERR_ARG (bad op/pointer/JSON/schema,
+ * number out of range or failed measure; nothing written), 3 ERR_SHORT (needed bytes
+ * written to *required_out only). */
+uint32_t narwhal_ui_ai_settings_popup_abi(void);
+uint32_t narwhal_ui_ai_settings_popup_call(
+    uint32_t op, const uint8_t *input, size_t input_len, NarwhalTextMeasure measure,
+    void *user_data, uint8_t *out, size_t out_cap, size_t *required_out);
 /* BRep Preview ABI 1 (#827): the display-only prospective wireframe of one BRep
  * part whose subobject (kind 0 vertex, 1 edge, 2 face; `index`) is dragged by
  * `delta`. Edges and faces are grouped by `count + 1` offsets (faces: nine values

@@ -17,6 +17,8 @@
 //!   spread 8% each side), so it reads as an arrow from every view direction;
 //! - the inspected sample is the nearest one to the cursor, refused beyond
 //!   `reach_fraction` of the extent diagonal.
+#[cfg(test)]
+use crate::detmath::DetMath;
 
 use crate::{checked_slice, checked_slice_mut, raw_span_is_valid};
 
@@ -315,7 +317,7 @@ mod tests {
         // Every barb sits behind the tip (toward the base) by 20% of the length.
         for k in [2, 4, 6, 8] {
             assert!((a[k][1] - 10.0).abs() < 1e-12, "{:?}", a[k]);
-            let off = ((a[k][0] - 1.0).powi(2) + (a[k][2] - 3.0).powi(2)).sqrt();
+            let off = ((a[k][0] - 1.0).dpowi(2) + (a[k][2] - 3.0).dpowi(2)).sqrt();
             assert!((off - 0.8).abs() < 1e-12);
         }
         // Reversed direction -> tip on the other side (a flip must show).

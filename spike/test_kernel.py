@@ -724,6 +724,25 @@ if occt.available():
     check(len(_halves) == 2 and all(abs(a - 15 * math.pi) < 1e-9 for a in _halves),
           f"a cylinder wall split across its seam is two 15pi halves, not three: {_halves}")
 
+if occt.available():
+    # Distance bytes cache: a repeated query reuses the master's serialized bytes, but a
+    # master moved or reversed IN PLACE must never be measured from its old bytes.
+    from OCP.gp import gp_Trsf, gp_Vec
+    from OCP.TopLoc import TopLoc_Location
+
+    _cube = occt.from_recipe({"kind": "box", "dx": 1, "dy": 1, "dz": 1})
+    _pt = (4.0, 0.5, 0.5)
+    _first = occt.distance_to_shape(_cube, _pt)
+    check(occt._distance_bytes(_cube) is occt._distance_bytes(_cube),
+          "a repeated distance query reuses the master's serialized bytes")
+    _shift = gp_Trsf()
+    _shift.SetTranslation(gp_Vec(2.0, 0.0, 0.0))
+    _cube.Move(TopLoc_Location(_shift))
+    _moved = occt.distance_to_shape(_cube, _pt)
+    check(abs(_first - 3.0) < 1e-12 and abs(_moved - 1.0) < 1e-12,
+          f"a master moved in place is measured where it now is, not from stale bytes: "
+          f"{_first} then {_moved}")
+
 
 print()
 print("=" * 70)

@@ -48,6 +48,7 @@ scale2d	Scale2D	Scale2DCmd
 orient	Orient	OrientCmd
 orient3pt	Orient3Pt	Orient3PtCmd
 arraypolar	ArrayPolar	ArrayPolarCmd
+arraylinear	ArrayLinear	LinearArrayCmd
 mirror	Mirror	MirrorCmd
 distribute	Distribute	DistributeCmd
 delete	Delete	DeleteCmd
@@ -175,3 +176,17 @@ osnap	Osnap	OsnapCmd
 disableosnap	DisableOsnap	DisableOsnapCmd
 projectosnap	ProjectOsnap	ProjectOsnapCmd
 snaptolocked	SnapToLocked	SnapToLockedCmd
+selclosedsrf	SelClosedSrf	SelClosedSrfCmd
+selopensrf	SelOpenSrf	SelOpenSrfCmd
+selclosedpolysrf	SelClosedPolysrf	SelClosedPolysrfCmd
+selopenpolysrf	SelOpenPolysrf	SelOpenPolysrfCmd
+selextrusion	SelExtrusion	SelExtrusionCmd
+selmesh	SelMesh	SelMeshCmd
+selline	SelLine	SelLineCmd
+selpolyline	SelPolyline	SelPolylineCmd
+selplanarcrv	SelPlanarCrv	SelPlanarCrvCmd
+selplanarsrf	SelPlanarSrf	SelPlanarSrfCmd
+seltrimmedsrf	SelTrimmedSrf	SelTrimmedSrfCmd
+seluntrimmedsrf	SelUntrimmedSrf	SelUntrimmedSrfCmd
+selshortcrv	SelShortCrv	SelShortCrvCmd
+selsmall	SelSmall	SelSmallCmd

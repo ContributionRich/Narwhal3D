@@ -7,10 +7,16 @@ mod ai_panel_tests;
 mod allocation_tests;
 pub mod cmdbar;
 mod cmdbar_ffi;
+pub mod cmdbar_select;
+mod cmdbar_select_ffi;
+#[cfg(test)]
+mod cmdbar_select_tests;
 #[cfg(test)]
 mod cmdbar_tests;
 pub mod completion;
 mod completion_ffi;
+#[cfg(test)]
+mod completion_overlay_tests;
 #[cfg(test)]
 mod completion_tests;
 mod content;
@@ -104,6 +110,7 @@ mod transcript;
 mod transcript_ffi;
 #[cfg(test)]
 mod transcript_tests;
+pub mod ui_ai_settings_popup;
 pub mod ui_grip_visibility_model;
 pub mod ui_gumball_widget;
 pub mod ui_hover_highlight_snapshot;

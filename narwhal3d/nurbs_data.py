@@ -87,6 +87,25 @@ def capability():
     return "qualified"
 
 
+def from_output(curve, line=1, polyline=3):
+    """The rhino3dm curve for one exact native output curve (`native_command.EffectCurve`):
+    a LineCurve / PolylineCurve when its class hint says so, the NurbsCurve otherwise."""
+    import rhino3dm as r3
+
+    cvs = curve.cvs
+    pts = [r3.Point3d(*cvs[i:i + 3]) for i in range(0, len(cvs), 4)]
+    if curve.kind == line:
+        return r3.LineCurve(pts[0], pts[1])
+    if curve.kind == polyline:
+        return r3.PolylineCurve(pts)
+    out = r3.NurbsCurve(3, curve.rational, curve.degree + 1, len(pts))
+    for i in range(len(pts)):
+        out.Points[i] = r3.Point4d(*cvs[4 * i:4 * i + 4])
+    for i, k in enumerate(curve.knots):
+        out.Knots[i] = k
+    return out
+
+
 def arrays(curve):
     """``(order, rational, knots, cvs)`` of a `NurbsCurve`.
 

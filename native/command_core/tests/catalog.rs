@@ -65,7 +65,7 @@ fn final_registry_matches_the_measured_python_registry_in_order() {
         .into_iter()
         .map(|r| (r[0].clone(), r[1].clone(), r[3].clone()))
         .collect();
-    assert_eq!(want.len(), 200);
+    assert_eq!(want.len(), 223);
     assert_eq!(got, want);
 }
 
@@ -247,7 +247,24 @@ fn resolution_priority_exact_then_alias_then_prefix_then_unique_fuzzy() {
     assert_eq!(key("m"), Some("move".into())); // alias M beats prefix neighbour Mirror
     assert_eq!(key("mi"), Some("mirror".into())); // prefix
     assert_eq!(key("pon"), Some("pointson".into())); // alias POn, not prefix/fuzzy Point
-    assert_eq!(key("p"), Some("parabola".into())); // alias P -> Planar is unbuilt: prefix
+    assert_eq!(key("p"), None); // P -> unbuilt Planar: nothing, never Parabola
+    assert_eq!(key("c"), None); // C -> SelCrossing, not CageEdit
+    assert_eq!(key("w"), None); // W -> SelWindow, not What
+    for alias in [
+        "COn",
+        "COff",
+        "Break",
+        "PlugInManager",
+        "AdvancedDisplay",
+        "DisplayAttrsMgr",
+    ] {
+        assert_eq!(key(alias), None, "{alias}");
+        assert!(catalog
+            .alias_message(alias)
+            .unwrap()
+            .contains("is not implemented yet"));
+    }
+    assert_eq!(key("pa"), Some("parabola".into())); // prefixes still work
     assert_eq!(key("swp1"), Some("sweep1".into())); // single fuzzy candidate
     assert_eq!(key("bxo"), None); // no candidate
     assert_eq!(key(""), None);
@@ -312,7 +329,7 @@ fn late_registration_replaces_in_place_and_appends_new_names() {
         .iter()
         .position(|e| e.key == "layer")
         .unwrap();
-    assert_eq!(layer, 119);
+    assert_eq!(layer, 120);
     assert_eq!(catalog.entries()[layer].provider, Provider::Layer);
     let save = catalog
         .entries()
@@ -321,7 +338,7 @@ fn late_registration_replaces_in_place_and_appends_new_names() {
         .unwrap();
     assert_eq!(
         (save, catalog.entries()[save].provider),
-        (116, Provider::File)
+        (117, Provider::File)
     );
 
     let mut catalog = catalog;
@@ -333,7 +350,7 @@ fn late_registration_replaces_in_place_and_appends_new_names() {
         .iter()
         .position(|e| e.key == "zoom")
         .unwrap();
-    assert_eq!((zoom, catalog.entries()[zoom].name.as_str()), (61, "ZOOM"));
+    assert_eq!((zoom, catalog.entries()[zoom].name.as_str()), (62, "ZOOM"));
     catalog.register(Provider::Display, "Brand");
     assert_eq!(catalog.entries().last().unwrap().key, "brand");
     assert_eq!(catalog.entries().len(), len + 1);
@@ -458,14 +475,26 @@ fn late_providers_register_in_the_order_the_host_reports() {
     let keys: Vec<&str> = catalog.entries().iter().map(|e| e.key.as_str()).collect();
     let base: Vec<String> = BASE.iter().map(|n| n.to_lowercase()).collect();
     assert_eq!(keys[..BASE.len()], base);
-    assert_eq!(&keys[BASE.len()..BASE.len() + 2], ["export", "changelayer"]);
+    let layer_tail = [
+        "export",
+        "changelayer",
+        "changetocurrentlayer",
+        "setlayertoobject",
+        "onelayeroff",
+        "matchlayer",
+        "sellayernumber",
+        "onelayeron",
+        "copytolayer",
+        "duplayer",
+    ];
+    assert_eq!(&keys[BASE.len()..BASE.len() + layer_tail.len()], layer_tail);
     assert_eq!(
-        keys[BASE.len() + 2],
+        keys[BASE.len() + layer_tail.len()],
         "import",
         "unlisted providers follow in LATE order"
     );
     assert_eq!(
-        catalog.entries()[119].provider,
+        catalog.entries()[120].provider,
         Provider::Layer,
         "replaced in place"
     );

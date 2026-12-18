@@ -1,5 +1,8 @@
 //! Lossless answers captured from the original independent Python oracle.
 //! No parser, arc algorithm, native-generated answers, or extra dependencies.
+mod portable;
+
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::svgpath::{
     narwhal_pure_core_svgpath_owned as owned, narwhal_pure_core_svgpath_owned_version, PathError,
 };
@@ -57,22 +60,9 @@ fn platform_golden_rows() -> Vec<&'static str> {
         );
     }
     assert_eq!(overrides.len(), 356);
-    let windows_msvc = cfg!(all(
-        target_os = "windows",
-        target_env = "msvc",
-        target_arch = "x86_64"
-    ));
-    let selected: Vec<_> = linux
-        .lines()
-        .map(|row| {
-            let id = row.split('|').next().unwrap();
-            if windows_msvc {
-                overrides.get(id).copied().unwrap_or(row)
-            } else {
-                row
-            }
-        })
-        .collect();
+    // The original captures above stay as recorded; every platform now checks
+    // the one portable answer (the Linux capture plus portable-math overrides).
+    let selected = portable::apply(linux, include_str!("fixtures/svgpath_golden.portable"), '|');
     assert_eq!(selected.len(), 3124);
     assert!(
         selected
@@ -295,7 +285,7 @@ fn transferred_structure_and_off_origin_circle_assertions() {
     };
     for t in [0.25, 0.5, 0.75] {
         let (x, y) = (cubic(0, t), cubic(1, t));
-        assert!((x.hypot(y) - 1.0).abs() <= 3e-4);
+        assert!((x.dhypot(y) - 1.0).abs() <= 3e-4);
         assert!(x > 0.3 && x < 1.0 && y > 0.3 && y < 1.0);
     }
     assert!(cubic(0, 0.5) > 0.5 && cubic(1, 0.5) > 0.5);
@@ -445,7 +435,7 @@ fn svgpath_arc_geometry_and_flags() {
     for seg in p.chunks_exact(8) {
         for k in 0..=50 {
             let (x, y) = eval_cubic(seg, f64::from(k) / 50.0);
-            worst = worst.max((x.hypot(y) - r).abs());
+            worst = worst.max((x.dhypot(y) - r).abs());
         }
     }
     assert!(worst <= 3e-4 * r, "max radial deviation {worst}");
@@ -457,13 +447,13 @@ fn svgpath_arc_geometry_and_flags() {
     assert_near(up[7], 1.0, 1e-9);
     assert_near(low[6], 0.0, 1e-9);
     assert_near(low[7], -1.0, 1e-9);
-    assert!((up[6].hypot(up[7]) - 1.0).abs() <= 3e-4);
-    assert!((low[6].hypot(low[7]) - 1.0).abs() <= 3e-4);
+    assert!((up[6].dhypot(up[7]) - 1.0).abs() <= 3e-4);
+    assert!((low[6].dhypot(low[7]) - 1.0).abs() <= 3e-4);
 
     // Off-origin quarter circle sweep=0 is the opposite quarter (off unit circle)
     let (other, _, _) = parsed("M 1 0 A 1 1 0 0 0 0 1");
     let (ox, oy) = eval_cubic(&other[0..8], 0.5);
-    assert!((ox.hypot(oy) - 1.0).abs() > 0.1);
+    assert!((ox.dhypot(oy) - 1.0).abs() > 0.1);
 
     // Zero-radius arc degenerates to a line with control points at 1/3 and 2/3
     let (p, _, _) = parsed("M 0 0 A 0 0 0 0 0 4 3");
@@ -641,4 +631,31 @@ fn abi_invalid_pointers_and_budget() {
         ),
         -1
     );
+}
+
+#[test]
+fn retired_python_host_smoke_values_at_the_abi() {
+    // The exact live values the deleted spike/test_native_svgpath.py asserted through the
+    // deleted narwhal3d/svgpath.py wrapper, pinned here at the C ABI instead.
+    let (p, o, f) = parsed("M 0 0 L 10 0 Z");
+    assert_eq!((o, f, p.len()), (vec![0], vec![1], 16));
+    let error = |case: &str| {
+        let text: Vec<u32> = case.chars().map(u32::from).collect();
+        let mut counts = [usize::MAX; 2];
+        let mut err = PathError::default();
+        let status = unsafe { call(&text, &mut [], &mut [], &mut [], &mut counts, &mut err) };
+        assert_eq!((status, counts), (2, [0, 0]), "{case}");
+        err
+    };
+    let e = error("1");
+    assert_eq!((e.kind, e.value), (1, 1.0));
+    let e = error("M 0 0 5 L 1 2");
+    assert_eq!(
+        (e.kind, e.command, e.expected, e.actual),
+        (3, u32::from(b'M'), 2, 1)
+    );
+    let e = error("+");
+    assert_eq!((e.kind, e.start, e.end), (4, 0, 1));
+    let e = error("M0 0L\u{b2} 1");
+    assert_eq!((e.kind, e.start, e.end), (4, 5, 6));
 }

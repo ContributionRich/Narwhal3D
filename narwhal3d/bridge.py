@@ -8381,14 +8381,10 @@ def pipe_occt(rail, radius, cap=False, end_radius=None, blend="Global", *,
         if inner_radius is not None:
             _decline("Thick=Yes with intermediate radius stations is not implemented yet")
             return None
-        from . import native_pipe
-        try:
-            station_list = native_pipe.normalize_stations(
-                station_list, is_diameter=False, thick=False
-            )
-        except (ValueError, native_pipe.NativePipeError) as exc:
-            _decline(str(exc))
-            return None
+        # Sorted here so the recorded recipe is canonical; the native replay
+        # (`geometry_core` `pipe_stations`) refuses an out-of-range, rail-end or duplicate
+        # station by name, and that refusal is reported as the decline below.
+        station_list = sorted((float(p), float(r)) for p, r in station_list)
     recipe = {"kind": "pipe", "rail": profile, "radius": float(radius)}
     if end_radius is not None and abs(float(end_radius) - float(radius)) > 1e-12:
         recipe["end_radius"] = float(end_radius)
@@ -8923,10 +8919,10 @@ def faces_at_points(geom, points):
     shape = _occt_operand(geom) if occt is not None else None
     if shape is None:
         raise ValueError("that object has no exact solid")
-    faces = occt.unique_faces(shape)
     out = []
-    for p in points:
-        d = sorted((occt.distance_to_shape(f, p), i) for i, f in enumerate(faces, start=1))
+    rows = occt.part_distances(shape, "face", points)
+    for p, row in zip(points, rows):
+        d = sorted((v, i) for i, v in enumerate(row, start=1))
         if d[0][0] > 1e-6 * max(1.0, max(abs(c) for c in p)):
             raise ValueError(f"the pick {tuple(round(c, 4) for c in p)} is not on the solid")
         if len(d) > 1 and d[1][0] - d[0][0] <= FACE_PICK_AMBIGUITY:

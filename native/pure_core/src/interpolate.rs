@@ -2,17 +2,10 @@
 
 use crate::fit::{first_largest, py_sum};
 
-extern "C" {
-    fn pow(x: f64, y: f64) -> f64;
-}
-
-// Match CPython float_pow, not a compiler-folded multiplication. As in display.rs,
-// bit parity depends on Python and this library using the same platform libm.
+/// Python `x ** 2` for a float: the correctly rounded square, which is the IEEE
+/// product on every platform (portable math, see `detmath`).
 fn py_square(x: f64) -> f64 {
-    if x.is_nan() || x.is_infinite() || x == 0.0 || x.abs() == 1.0 {
-        return x * x;
-    }
-    unsafe { pow(x.abs(), std::hint::black_box(2.0)) }
+    x * x
 }
 
 const ERR_NULL: i32 = -1;
@@ -621,12 +614,13 @@ mod tests {
         assert_eq!(k[7].to_bits(), 0x3fdd70a3d70a3d70);
     }
 
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
     fn python_power_and_chord_bits() {
+        // Portable math: the square is the correctly rounded product (glibc's pow gave
+        // 24693.235622482985 for this x, one ulp off).
         let x = 157.14081462969125;
-        assert_ne!(py_square(x).to_bits(), (x * x).to_bits());
-        assert_eq!(py_square(x).to_bits(), 24693.235622482985_f64.to_bits());
+        assert_eq!(py_square(x).to_bits(), (x * x).to_bits());
+        assert_eq!(py_square(x).to_bits(), 24693.23562248299_f64.to_bits());
         let p = [[0., 0., 0.], [x, 1., 0.], [158., 5., 1.], [170., 6., 2.]];
         let actual: Vec<_> = parameters(&p, 1)
             .unwrap()

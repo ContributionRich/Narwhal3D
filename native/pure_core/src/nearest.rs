@@ -14,6 +14,8 @@
 //! `narwhal_pure_core_sample_nurbs` uses the same evaluator for the uniform samples
 //! of `bridge.sample_curve`, which draw previews and wireframes; they are display
 //! points only.
+#[cfg(test)]
+use crate::detmath::DetMath;
 
 const ERR_NULL: i32 = -1;
 const ERR_INPUT: i32 = -2;
@@ -1987,7 +1989,7 @@ mod tests {
         for i in 0..=40 {
             let t = 2.0 * std::f64::consts::PI * i as f64 / 40.0;
             let p = curve.point(t);
-            assert!((p[0].hypot(p[1]) - 5.0).abs() < 1e-12, "{t}: {p:?}");
+            assert!((p[0].dhypot(p[1]) - 5.0).abs() < 1e-12, "{t}: {p:?}");
         }
     }
 
@@ -2244,7 +2246,7 @@ mod tests {
         let (code, out) = sample(3, &knots, &cvs, 1, (0.0, 2.0 * std::f64::consts::PI), 24);
         assert_eq!(code, 0);
         for p in out.chunks_exact(3) {
-            assert!((p[0].hypot(p[1]) - 5.0).abs() < 1e-12, "{p:?}");
+            assert!((p[0].dhypot(p[1]) - 5.0).abs() < 1e-12, "{p:?}");
         }
     }
 
@@ -2831,8 +2833,8 @@ mod surface_nearest_tests {
         // Without seam wrapping, u clamps at 0.0 (on_edge=true, wrong point (3, 0, 5))!
         let srf = nurbs_cylinder(3.0, 10.0);
         let theta = -0.15_f64;
-        let target = [6.0 * theta.cos(), 6.0 * theta.sin(), 5.0];
-        let expected_foot = [3.0 * theta.cos(), 3.0 * theta.sin(), 5.0];
+        let target = [6.0 * theta.dcos(), 6.0 * theta.dsin(), 5.0];
+        let expected_foot = [3.0 * theta.dcos(), 3.0 * theta.dsin(), 5.0];
 
         let du = crate::surface_offset::domain(&srf, 0);
         let dv = crate::surface_offset::domain(&srf, 1);

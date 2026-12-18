@@ -25,6 +25,8 @@
 //!   - `xaxis`: normalized first linear column
 //!   - `yaxis`: Gram-Schmidt orthogonalized second linear column
 //!   - `zaxis`: `xaxis x yaxis`
+#[cfg(test)]
+use crate::detmath::DetMath;
 
 use crate::{checked_slice, raw_span_is_valid};
 use std::mem::size_of;
@@ -716,7 +718,7 @@ mod tests {
     #[test]
     fn xform_frame_tracks_rotation_translation_and_rejects_singular() {
         let theta = std::f64::consts::FRAC_PI_4;
-        let (c, s) = (theta.cos(), theta.sin());
+        let (c, s) = (theta.dcos(), theta.dsin());
         // Rotate by 45 deg about Z, scale (2, 3, 4), translate (10, 20, 30)
         let xform = [
             2.0 * c,

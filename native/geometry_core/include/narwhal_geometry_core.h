@@ -108,6 +108,18 @@ int64_t narwhal_geometry_core_nurbs_convert_seam_safe_v1(const uint8_t*, size_t,
 typedef struct { double volumes[2]; int32_t support; int32_t detail; int32_t retried; int32_t converted; } NarwhalDocumentDifferencesV1;
 int64_t narwhal_geometry_core_document_differences_v1(const uint8_t*, size_t, const uint8_t*, size_t, uint32_t, uint32_t, NarwhalDocumentDifferencesV1*);
 int64_t narwhal_geometry_core_face_covers_translated_v1(const uint8_t*, size_t, const uint8_t*, size_t, const double*, int32_t*);
+int64_t narwhal_geometry_core_shape_facts_v1(const uint8_t*, size_t, uint64_t*);
+int64_t narwhal_geometry_core_face_summaries_v1(const uint8_t*, size_t, double*, size_t);
+int64_t narwhal_geometry_core_mass_properties_v1(const uint8_t*, size_t, uint32_t, double*);
+int64_t narwhal_geometry_core_tight_bbox_v1(const uint8_t*, size_t, uint32_t, double*);
+int64_t narwhal_geometry_core_edge_curves_v1(const uint8_t*, size_t, uint8_t*, size_t);
+int64_t narwhal_geometry_core_extrusion_creases_v1(const uint8_t*, size_t, uint8_t*, size_t);
+int64_t narwhal_geometry_core_visible_outlines_v1(const uint8_t*, size_t, const double*, uint32_t, uint8_t*, size_t);
+int64_t narwhal_geometry_core_brep_description_v1(const uint8_t*, size_t, uint8_t*, size_t);
+int64_t narwhal_geometry_core_distances_v1(const uint8_t*, size_t, const double*, size_t, double*);
+int64_t narwhal_geometry_core_subshape_distances_v1(const uint8_t*, size_t, uint32_t, const double*, size_t, double*, size_t);
+int64_t narwhal_geometry_core_minimum_distance_v1(const uint8_t*, size_t, const uint8_t*, size_t, double*);
+int64_t narwhal_geometry_core_step_import_v1(const char*, const char*, uint8_t*, size_t);
 
 /* Exact volume: output[5] = {volume, cx, cy, cz, error}; centre NaN for zero volume.
  * eps in (0, 1) is the integration epsilon; only_closed (0/1) counts only closed shells.
@@ -145,6 +157,10 @@ int32_t narwhal_geometry_core_verify_cap_v1(const uint8_t*, size_t, const uint8_
 int64_t narwhal_geometry_core_step_export_v1(const uint8_t *brep, size_t length,
                                              const char *unit, uint8_t *output,
                                              size_t capacity);
+int64_t narwhal_geometry_core_step_compound_export_v1(const uint8_t *const *inputs,
+                                                      const size_t *lengths, size_t count,
+                                                      const char *unit, uint8_t *output,
+                                                      size_t capacity);
 #define NARWHAL_GEOMETRY_REPLAY_FLAG_SUPERVISED UINT32_C(1)
 /* The caller is the supervised Cap worker itself (requires SUPERVISED). */
 #define NARWHAL_GEOMETRY_REPLAY_FLAG_IN_WORKER UINT32_C(2)

@@ -5,19 +5,39 @@
 //! into one bounded registry; independent sessions never share state. See
 //! `include/command_core.h` for the exact contract and `README.md` for its scope.
 pub mod arc;
+pub mod array;
+pub mod array_linear;
+pub mod array_polar;
 pub mod catalog;
 pub mod catalog_abi;
+pub mod catenary_command_v1;
 pub mod controller;
 pub mod controller_abi;
+pub mod create_control_curve_v1;
+pub mod create_interpolated_curve_v1;
+pub mod curve_endpoint_markers_v1;
+pub mod curve_input;
+pub mod curve_output;
+pub mod curve_through_points_v1;
+pub mod divide;
 pub mod ellipse;
 pub mod engine;
+pub mod extend;
+pub mod extract_control_polygon_v1;
+pub mod extract_curve_controls_v1;
 pub mod extrude;
+pub mod handle_curve_session_v1;
+pub mod layer_commands;
+pub mod match_curve_direction_v1;
 pub mod other_commands;
+pub mod pipe;
 pub mod polygon;
 pub mod polyline;
 pub mod protocol;
 pub mod rectangle;
+pub mod revolve;
 pub mod selection;
+pub mod split;
 pub mod text;
 
 pub use catalog_abi::*;
@@ -51,6 +71,8 @@ pub const INPUT_TEXT_CURSOR: u32 = 6;
 pub const INPUT_CURVE_POINT: u32 = 7;
 /// Typed operand names the host did not find: the context's selection (#230).
 pub const INPUT_UNKNOWN_NAMES: u32 = 8;
+/// `NcCurveInput.kind`: exact NURBS curve data (`nc_session_feed_curve`).
+pub const INPUT_NURBS_CURVE: u32 = 9;
 pub const LOFT_CLOSED: u32 = 1;
 pub const LOFT_POINT: u32 = 2;
 pub const LOFT_START: u32 = 4;
@@ -127,6 +149,30 @@ pub struct InputRecord {
     pub context: *const ContextRecord,
 }
 
+/// `NcCurveInput` in include/command_core.h: one named curve's exact NURBS data.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CurveInputRecord {
+    pub version: u32,
+    pub size: u32,
+    pub request: u64,
+    pub document_revision: u64,
+    /// `NC_INPUT_NURBS_CURVE`.
+    pub kind: u32,
+    /// `NC_CURVE_*`.
+    pub flags: u32,
+    pub degree: u32,
+    pub rational: u32,
+    pub name: *const u8,
+    pub name_len: usize,
+    pub knots: *const f64,
+    pub knot_count: usize,
+    /// Four doubles per control point: `x*w, y*w, z*w, w`.
+    pub cvs: *const f64,
+    pub cv_count: usize,
+    pub context: *const ContextRecord,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct EffectResult {
@@ -170,6 +216,33 @@ pub struct NamesRecord {
     pub names: *mut u8,
     pub names_capacity: usize,
     pub names_len: usize,
+}
+
+/// `NcEffectCurve` in include/command_core.h. In: request, effect (both 0 = the session's live
+/// preview), index (`COUNT_ONLY` = count only), the two buffers and their capacities. Out:
+/// count always; for a real index its hints, degree, rational and the required knot_count and
+/// cv_count (also on CAPACITY); on OK the data copied.
+#[repr(C)]
+pub struct EffectCurveRecord {
+    pub version: u32,
+    pub size: u32,
+    pub request: u64,
+    pub effect: u64,
+    pub index: u32,
+    pub count: u32,
+    pub kind: u32,
+    pub join: u32,
+    pub group: u32,
+    pub flags: u32,
+    pub degree: u32,
+    pub rational: u32,
+    pub knots: *mut f64,
+    pub knot_capacity: usize,
+    pub knot_count: usize,
+    /// Four doubles per control point: `x*w, y*w, z*w, w`.
+    pub cvs: *mut f64,
+    pub cv_capacity: usize,
+    pub cv_count: usize,
 }
 
 /// In: request, effect, points_capacity (room for that many {x,y,z}). Out: count
@@ -224,6 +297,144 @@ pub struct ExtrudeStateRecord {
     pub names_len: usize,
     pub points: *mut [f64; 3],
     pub points_capacity: usize,
+}
+
+/// `NcPipeState` in include/command_core.h (#231).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct PipeStateRecord {
+    pub version: u32,
+    pub size: u32,
+    /// `pipe::Role`: 0 rails, 1 start, 2 second start, 3 end, 4 second end, 5 station point,
+    /// 6 station size.
+    pub role: u32,
+    pub step_index: u32,
+    pub step_count: u32,
+    /// 1-based option index whose value is being asked, 0 for none.
+    pub pending_option: u32,
+    /// `NC_PIPE_*`.
+    pub flags: u32,
+    /// `NC_PIPE_CAP_*` and `NC_PIPE_BLEND_*`.
+    pub cap: u32,
+    pub blend: u32,
+    pub station_count: u32,
+    pub name_count: u32,
+    pub reserved: u32,
+    /// The entered start / end size as a radius; 0 when none (see the HAS flags).
+    pub start_radius: f64,
+    pub end_radius: f64,
+    pub names: *mut u8,
+    pub names_capacity: usize,
+    pub names_len: usize,
+}
+
+/// `NcArrayState` in include/command_core.h (#006).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ArrayStateRecord {
+    pub version: u32,
+    pub size: u32,
+    /// `array::Role`.
+    pub role: u32,
+    pub step_index: u32,
+    pub step_count: u32,
+    /// `NC_ARRAY_*`.
+    pub flags: u32,
+    /// Zero until all three counts are entered.
+    pub counts: [u32; 3],
+    pub name_count: u32,
+    /// Entered X/Y/Z spacings (see the HAS flags) and the unit cell's first corner.
+    pub spacings: [f64; 3],
+    pub corner: [f64; 3],
+    pub names: *mut u8,
+    pub names_capacity: usize,
+    pub names_len: usize,
+}
+
+/// `NcArrayLinearState` in include/command_core.h.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ArrayLinearStateRecord {
+    pub version: u32,
+    pub size: u32,
+    pub step_index: u32,
+    pub step_count: u32,
+    /// `NC_ARRAY_LINEAR_*`.
+    pub flags: u32,
+    /// The `Number` option: the total item count, original included.
+    pub count: u32,
+    pub name_count: u32,
+    pub reserved: u32,
+    pub first: [f64; 3],
+    pub names: *mut u8,
+    pub names_capacity: usize,
+    pub names_len: usize,
+}
+
+/// `NcArrayPolarState` in include/command_core.h (#705).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ArrayPolarStateRecord {
+    pub version: u32,
+    pub size: u32,
+    pub step_index: u32,
+    pub step_count: u32,
+    /// `NC_ARRAY_POLAR_*`.
+    pub flags: u32,
+    /// Zero until entered.
+    pub count: u32,
+    pub name_count: u32,
+    pub reserved: u32,
+    pub center: [f64; 3],
+    pub fill: f64,
+    pub names: *mut u8,
+    pub names_capacity: usize,
+    pub names_len: usize,
+}
+
+/// `NcDivideState` in include/command_core.h.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct DivideStateRecord {
+    pub version: u32,
+    pub size: u32,
+    pub step_index: u32,
+    pub step_count: u32,
+    /// `NC_DIVIDE_ROLE_*`.
+    pub role: u32,
+    /// `NC_DIVIDE_*`.
+    pub flags: u32,
+    pub name_count: u32,
+    /// Curves fed so far (`nc_session_feed_curve`).
+    pub curve_count: u32,
+    /// The entered count, length or chord length (zero until entered).
+    pub value: f64,
+    pub names: *mut u8,
+    pub names_capacity: usize,
+    pub names_len: usize,
+}
+
+/// `NcRevolveState` in include/command_core.h (#52).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RevolveStateRecord {
+    pub version: u32,
+    pub size: u32,
+    pub step_index: u32,
+    pub step_count: u32,
+    /// 1-based option index whose value is being asked, 0 for none.
+    pub pending_option: u32,
+    /// `NC_REVOLVE_*`.
+    pub flags: u32,
+    pub name_count: u32,
+    pub reserved: u32,
+    /// Valid when the matching `NC_REVOLVE_HAS_*` flag is set.
+    pub axis_start: [f64; 3],
+    pub axis_end: [f64; 3],
+    pub start_angle: f64,
+    pub names: *mut u8,
+    pub names_capacity: usize,
+    pub names_len: usize,
 }
 
 /// `NcLoftState` in include/command_core.h.
@@ -335,12 +546,21 @@ struct Registry {
     slots: Vec<Option<Entry>>,
     /// The last acknowledged `ExtrudeCrv` distance, the next session's Enter default (#229).
     extrude_distance: f64,
+    /// The last counts an `Array` session entered, the next session's Enter defaults (#006).
+    array_counts: [u32; 3],
+    /// Sticky option values per command, written only when a session completes (`Done`).
+    sticky: engine::StickyStore,
+    /// `ArrayLinear` `(Number, Preview)` of the last CREATED array (sticky on completion only).
+    array_linear: (u32, bool),
 }
 
 static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
     next: 1,
     slots: Vec::new(),
     extrude_distance: 0.0,
+    array_counts: array::DEFAULT_COUNTS,
+    sticky: engine::StickyStore::new(),
+    array_linear: (array_linear::DEFAULT_COUNT, array_linear::DEFAULT_PREVIEW),
 });
 
 fn code(error: Error) -> i32 {
@@ -554,6 +774,8 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 }
                 engine::Payload::CreateRectangle(corners, _) => corners[0],
                 engine::Payload::CreatePlanarSurface(corners) => corners[0],
+                engine::Payload::CreatePipe(request) => request.rows()[1],
+                engine::Payload::CreateRevolve(request) => request.axis[0],
                 _ => [0.0; 3],
             };
         }
@@ -600,8 +822,18 @@ impl Registry {
         if let Err(status) = deliver(out, &reply) {
             return status;
         }
+        let sticky = engine::StickyStore::completed(&next, &reply);
         let distance = next.remembered_extrude_distance();
+        let counts = next.remembered_array_counts();
+        let linear = next.remembered_array_linear();
         entry.session = next;
+        self.sticky.record(sticky);
+        if let Some(linear) = linear {
+            self.array_linear = linear;
+        }
+        if let Some(counts) = counts {
+            self.array_counts = counts;
+        }
         if let Some(distance) = distance {
             self.extrude_distance = distance;
         }
@@ -661,12 +893,19 @@ pub unsafe extern "C" fn nc_session_create(
         let Some(after) = registry.next.checked_add(1) else {
             return fail(LIMIT); // never wrap: old handles must never revive
         };
-        let (session, reply) = Session::new_with_extrude_distance(
-            command,
-            config.document_revision,
-            &ctx.view(),
-            registry.extrude_distance,
-        );
+        let (session, reply) = if command == engine::CommandId::Array {
+            Session::new_array(config.document_revision, &ctx.view(), registry.array_counts)
+        } else if command == engine::CommandId::ArrayLinear {
+            Session::new_array_linear(config.document_revision, &ctx.view(), registry.array_linear)
+        } else {
+            Session::new_with_extrude_distance(
+                command,
+                config.document_revision,
+                &ctx.view(),
+                registry.extrude_distance,
+            )
+        };
+        let (session, reply) = registry.sticky.seed(session, reply);
         if let Err(status) = deliver(out, &reply) {
             return fail(status);
         }
@@ -757,6 +996,91 @@ pub unsafe extern "C" fn nc_session_feed(
                 Some(parsed) => s.feed(request, revision, parsed, &ctx.view()),
                 None => s.refuse_names(request, revision, ctx.view().selection),
             }
+        })
+    })
+}
+
+/// Feed one named curve's exact NURBS data (`NC_INPUT_NURBS_CURVE`).
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_feed_curve(
+    session: SessionHandle,
+    input: *const CurveInputRecord,
+    out: *mut ReplyRecord,
+) -> i32 {
+    let Some(input) = input.as_ref().copied() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        input.version,
+        input.size,
+        std::mem::size_of::<CurveInputRecord>(),
+    ) {
+        return status;
+    }
+    if input.kind != INPUT_NURBS_CURVE || input.name_len > MAX_TEXT {
+        return MALFORMED;
+    }
+    let name = match borrowed_text(input.name, input.name_len) {
+        Ok(name) => name,
+        Err(status) => return status,
+    };
+    let bounded = |ptr: *const f64, len: usize, limit: usize| -> Result<&[f64], i32> {
+        if len == 0 {
+            return Ok(&[]);
+        }
+        if ptr.is_null() || len > limit {
+            return Err(MALFORMED);
+        }
+        // SAFETY: the caller guarantees `len` readable doubles; `len` is bounded above.
+        Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
+    };
+    let cv_limit = curve_input::MAX_CURVE_CVS;
+    let (knots, cvs) = match (
+        bounded(input.knots, input.knot_count, cv_limit + 64),
+        input
+            .cv_count
+            .checked_mul(4)
+            .ok_or(MALFORMED)
+            .and_then(|n| bounded(input.cvs, n, (cv_limit + 1) * 4)),
+    ) {
+        (Ok(k), Ok(c)) => (k, c),
+        _ => return MALFORMED,
+    };
+    let out = match reply_out(out) {
+        Ok(out) => out,
+        Err(status) => return status,
+    };
+    let curve = match curve_input::CurveData::new(
+        name,
+        input.flags,
+        input.degree,
+        input.rational,
+        knots,
+        cvs,
+    ) {
+        Ok(curve) => curve,
+        Err(refusal) => {
+            // Refused by name: the reason goes to `message` when it fits.
+            let reason = format!("curve {name}: {}", refusal.message());
+            out.message_len = reason.len();
+            if !out.message.is_null() && reason.len() <= out.message_capacity {
+                // SAFETY: the caller guarantees `message_capacity` writable bytes.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(reason.as_ptr(), out.message, reason.len())
+                };
+            }
+            return MALFORMED;
+        }
+    };
+    if let Err(status) = context(input.context) {
+        return status;
+    }
+    guarded(FAILED, |registry| {
+        registry.transition(session, out, |s| {
+            s.feed_curve(input.request, input.document_revision, curve)
         })
     })
 }
@@ -885,6 +1209,20 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             }
             engine::Payload::CreateRectangle(corners, _) => corners[0],
             engine::Payload::CreatePlanarSurface(corners) => corners[0],
+            engine::Payload::CreatePipe(request) => request.rows()[1],
+            engine::Payload::CreateRevolve(request) => request.axis[0],
+            engine::Payload::CreateArrayPolar(request) => {
+                request.rows().get(3).copied().unwrap_or([0.0; 3])
+            }
+            engine::Payload::CreateDivide(request) => request.rows()[0],
+            engine::Payload::CreateExtend(request) => request.rows()[0],
+            engine::Payload::CreateSplit(request) => request.rows()[0],
+            engine::Payload::CreateArrayLinear(request) => {
+                request.offsets.first().copied().unwrap_or([0.0; 3])
+            }
+            engine::Payload::CreateArray(request) => {
+                request.offsets.first().copied().unwrap_or([0.0; 3])
+            }
             engine::Payload::DeleteObjects(_)
             | engine::Payload::HideObjects(_)
             | engine::Payload::LockObjects(_)
@@ -995,6 +1333,87 @@ pub unsafe extern "C" fn nc_session_effect_points(
     })
 }
 
+/// Copy curve `record.index` of `curves` into the caller's buffers (`nc_session_effect_curve`).
+///
+/// # Safety
+/// `record.knots` / `record.cvs` must be valid for their capacities (doubles, and 4 doubles
+/// per control point) when non-null.
+unsafe fn write_effect_curve(
+    record: &mut EffectCurveRecord,
+    curves: &[curve_output::OutputCurve],
+) -> i32 {
+    record.count = curves.len() as u32;
+    if record.index == curve_output::COUNT_ONLY {
+        return OK;
+    }
+    let Some(curve) = curves.get(record.index as usize) else {
+        return MALFORMED;
+    };
+    let (knots, cvs) = (curve.knots(), curve.cvs());
+    record.kind = curve.kind;
+    record.join = curve.join;
+    record.group = curve.group;
+    record.flags = curve.flags;
+    record.degree = curve.degree();
+    record.rational = u32::from(curve.rational());
+    record.knot_count = knots.len();
+    record.cv_count = cvs.len() / 4;
+    if knots.len() > record.knot_capacity || cvs.len() / 4 > record.cv_capacity {
+        return CAPACITY;
+    }
+    if !knots.is_empty() {
+        // SAFETY: capacity checked above; the caller guarantees the buffer.
+        unsafe { std::ptr::copy_nonoverlapping(knots.as_ptr(), record.knots, knots.len()) };
+    }
+    if !cvs.is_empty() {
+        // SAFETY: as above, four doubles per control point.
+        unsafe { std::ptr::copy_nonoverlapping(cvs.as_ptr(), record.cvs, cvs.len()) };
+    }
+    OK
+}
+
+/// One exact curve of a pending effect or of the live preview.
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_effect_curve(
+    session: SessionHandle,
+    curve: *mut EffectCurveRecord,
+) -> i32 {
+    let Some(record) = curve.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<EffectCurveRecord>(),
+    ) {
+        return status;
+    }
+    if (record.knots.is_null() && record.knot_capacity != 0)
+        || (record.cvs.is_null() && record.cv_capacity != 0)
+    {
+        return MALFORMED;
+    }
+    let (request, effect) = (record.request, record.effect);
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let curves = if request == 0 && effect == 0 {
+            entry.session.preview_curves()
+        } else {
+            match entry.session.effect_curves(request, effect) {
+                Ok(curves) => curves,
+                Err(error) => return code(error),
+            }
+        };
+        // SAFETY: buffer validity is the caller's contract, checked for null above.
+        unsafe { write_effect_curve(record, &curves) }
+    })
+}
+
 /// Read-only snapshot of live `Polygon` session state for host preview/UI glue (#321).
 ///
 /// # Safety
@@ -1076,6 +1495,351 @@ pub unsafe extern "C" fn nc_session_line_state(
         record.args = snap.args;
         record.axis_origin = snap.axis_origin;
         record.axis_dir = snap.axis_dir;
+        OK
+    })
+}
+
+/// Read-only `Pipe` state (#231).
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_pipe_state(
+    session: SessionHandle,
+    out: *mut PipeStateRecord,
+) -> i32 {
+    let Some(record) = out.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<PipeStateRecord>(),
+    ) {
+        return status;
+    }
+    if record.reserved != 0 || (record.names.is_null() && record.names_capacity != 0) {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.pipe_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        let bytes = snap.names.join("\0").into_bytes();
+        record.role = snap.role as u32;
+        record.step_index = snap.step_index as u32;
+        record.step_count = snap.step_count as u32;
+        record.pending_option = snap.pending_option.map_or(0, |i| i as u32 + 1);
+        record.flags = snap.flags;
+        record.cap = snap.cap as u32;
+        record.blend = snap.blend as u32;
+        record.station_count = snap.station_count as u32;
+        record.name_count = snap.names.len() as u32;
+        record.start_radius = snap.start_radius;
+        record.end_radius = snap.end_radius;
+        record.names_len = bytes.len();
+        if bytes.len() > record.names_capacity {
+            return CAPACITY;
+        }
+        if !bytes.is_empty() {
+            // SAFETY: capacity checked above; the caller guarantees the buffer.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), record.names, bytes.len()) };
+        }
+        OK
+    })
+}
+
+/// Read-only `Array` state (#006).
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_array_state(
+    session: SessionHandle,
+    out: *mut ArrayStateRecord,
+) -> i32 {
+    let Some(record) = out.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<ArrayStateRecord>(),
+    ) {
+        return status;
+    }
+    if record.names.is_null() && record.names_capacity != 0 {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.array_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        let bytes = snap.names.join("\0").into_bytes();
+        record.role = snap.role as u32;
+        record.step_index = snap.step_index as u32;
+        record.step_count = snap.step_count as u32;
+        record.flags = snap.flags;
+        record.counts = snap.counts;
+        record.name_count = snap.names.len() as u32;
+        record.spacings = snap.spacings;
+        record.corner = snap.corner;
+        record.names_len = bytes.len();
+        if bytes.len() > record.names_capacity {
+            return CAPACITY;
+        }
+        if !bytes.is_empty() {
+            // SAFETY: capacity checked above; the caller guarantees the buffer.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), record.names, bytes.len()) };
+        }
+        OK
+    })
+}
+
+/// Read-only `ArrayLinear` state.
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_array_linear_state(
+    session: SessionHandle,
+    out: *mut ArrayLinearStateRecord,
+) -> i32 {
+    let Some(record) = out.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<ArrayLinearStateRecord>(),
+    ) {
+        return status;
+    }
+    if record.names.is_null() && record.names_capacity != 0 {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.array_linear_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        let bytes = snap.names.join("\0").into_bytes();
+        record.step_index = snap.step_index as u32;
+        record.step_count = snap.step_count as u32;
+        record.flags = snap.flags;
+        record.count = snap.count;
+        record.name_count = snap.names.len() as u32;
+        record.reserved = 0;
+        record.first = snap.first;
+        record.names_len = bytes.len();
+        if bytes.len() > record.names_capacity {
+            return CAPACITY;
+        }
+        if !bytes.is_empty() {
+            // SAFETY: capacity checked above; the caller guarantees the buffer.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), record.names, bytes.len()) };
+        }
+        OK
+    })
+}
+
+/// The `ArrayLinear` live-preview copy offsets for a WORLD cursor.
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_array_linear_preview(
+    session: SessionHandle,
+    cursor: *const [f64; 3],
+    out: *mut [f64; 3],
+    capacity: usize,
+    count: *mut usize,
+) -> i32 {
+    let (Some(cursor), Some(count)) = (cursor.as_ref().copied(), count.as_mut()) else {
+        return MALFORMED;
+    };
+    if out.is_null() && capacity != 0 {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let offsets = match entry.session.array_linear_preview(cursor) {
+            Ok(offsets) => offsets,
+            Err(error) => return code(error),
+        };
+        *count = offsets.len();
+        if offsets.len() > capacity {
+            return CAPACITY;
+        }
+        if !offsets.is_empty() {
+            // SAFETY: capacity checked above; the caller guarantees the buffer.
+            unsafe { std::ptr::copy_nonoverlapping(offsets.as_ptr(), out, offsets.len()) };
+        }
+        OK
+    })
+}
+
+/// Read-only `ArrayPolar` state (#705).
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_array_polar_state(
+    session: SessionHandle,
+    out: *mut ArrayPolarStateRecord,
+) -> i32 {
+    let Some(record) = out.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<ArrayPolarStateRecord>(),
+    ) {
+        return status;
+    }
+    if record.names.is_null() && record.names_capacity != 0 {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.array_polar_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        let bytes = snap.names.join("\0").into_bytes();
+        record.step_index = snap.step_index as u32;
+        record.step_count = snap.step_count as u32;
+        record.flags = snap.flags;
+        record.count = snap.count;
+        record.name_count = snap.names.len() as u32;
+        record.reserved = 0;
+        record.center = snap.center;
+        record.fill = snap.fill;
+        record.names_len = bytes.len();
+        if bytes.len() > record.names_capacity {
+            return CAPACITY;
+        }
+        if !bytes.is_empty() {
+            // SAFETY: capacity checked above; the caller guarantees the buffer.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), record.names, bytes.len()) };
+        }
+        OK
+    })
+}
+
+/// Read-only `Divide` state.
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_divide_state(
+    session: SessionHandle,
+    out: *mut DivideStateRecord,
+) -> i32 {
+    let Some(record) = out.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<DivideStateRecord>(),
+    ) {
+        return status;
+    }
+    if record.names.is_null() && record.names_capacity != 0 {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.divide_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        let bytes = snap.names.join("\0").into_bytes();
+        record.step_index = snap.step_index as u32;
+        record.step_count = snap.step_count as u32;
+        record.role = snap.role;
+        record.flags = snap.flags;
+        record.name_count = snap.names.len() as u32;
+        record.curve_count = snap.curve_count as u32;
+        record.value = snap.value;
+        record.names_len = bytes.len();
+        if bytes.len() > record.names_capacity {
+            return CAPACITY;
+        }
+        if !bytes.is_empty() {
+            // SAFETY: capacity checked above; the caller guarantees the buffer.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), record.names, bytes.len()) };
+        }
+        OK
+    })
+}
+
+/// Read-only `Revolve` state (#52).
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_revolve_state(
+    session: SessionHandle,
+    out: *mut RevolveStateRecord,
+) -> i32 {
+    let Some(record) = out.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<RevolveStateRecord>(),
+    ) {
+        return status;
+    }
+    if record.reserved != 0 || (record.names.is_null() && record.names_capacity != 0) {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.revolve_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        let bytes = snap.names.join("\0").into_bytes();
+        record.step_index = snap.step_index as u32;
+        record.step_count = snap.step_count as u32;
+        record.pending_option = snap.pending_option.map_or(0, |i| i as u32 + 1);
+        record.flags = snap.flags;
+        record.name_count = snap.names.len() as u32;
+        record.axis_start = snap.axis_start;
+        record.axis_end = snap.axis_end;
+        record.start_angle = snap.start_angle;
+        record.names_len = bytes.len();
+        if bytes.len() > record.names_capacity {
+            return CAPACITY;
+        }
+        if !bytes.is_empty() {
+            // SAFETY: capacity checked above; the caller guarantees the buffer.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), record.names, bytes.len()) };
+        }
         OK
     })
 }
@@ -1209,6 +1973,45 @@ pub extern "C" fn nc_session_set_cylinder_sticky(
             return STALE;
         };
         match entry.session.set_cylinder_sticky(radius, height) {
+            Ok(next) => {
+                entry.session = next;
+                OK
+            }
+            Err(error) => code(error),
+        }
+    })
+}
+
+/// Set the document's absolute tolerance for a session that measures with it (Extend).
+#[no_mangle]
+pub extern "C" fn nc_session_set_document_tolerance(session: SessionHandle, tolerance: f64) -> i32 {
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        match entry.session.set_document_tolerance(tolerance) {
+            Ok(next) => {
+                entry.session = next;
+                OK
+            }
+            Err(error) => code(error),
+        }
+    })
+}
+
+/// The live viewport cursor (WORLD) for the session's preview curves (Extend's dynamic end).
+#[no_mangle]
+pub extern "C" fn nc_session_set_preview_cursor(
+    session: SessionHandle,
+    x: f64,
+    y: f64,
+    z: f64,
+) -> i32 {
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        match entry.session.set_preview_cursor([x, y, z]) {
             Ok(next) => {
                 entry.session = next;
                 OK
@@ -1427,5 +2230,154 @@ mod tests {
         reply.clear_selection = false;
         deliver(&mut out, &reply).unwrap();
         assert_eq!(out.flags, 0);
+    }
+
+    fn curve_record() -> EffectCurveRecord {
+        EffectCurveRecord {
+            version: ABI_VERSION,
+            size: std::mem::size_of::<EffectCurveRecord>() as u32,
+            request: 1,
+            effect: 1,
+            index: 0,
+            count: 0,
+            kind: 0,
+            join: 0,
+            group: 0,
+            flags: 0,
+            degree: 0,
+            rational: 0,
+            knots: std::ptr::null_mut(),
+            knot_capacity: 0,
+            knot_count: 0,
+            cvs: std::ptr::null_mut(),
+            cv_capacity: 0,
+            cv_count: 0,
+        }
+    }
+
+    #[test]
+    fn effect_curve_copies_exact_data_and_hints() {
+        use curve_output::*;
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let arc = OutputCurve::new(
+            KIND_ARC,
+            JOIN_JOINED,
+            3,
+            2,
+            true,
+            &[0.0, 0.0, 1.0, 1.0],
+            &[1.0, 0.0, 0.0, 1.0, h, h, 0.0, h, 0.0, 1.0, 0.0, 1.0],
+        )
+        .unwrap();
+        let curves = [OutputCurve::source(3), arc.clone()];
+        let mut r = curve_record();
+        r.index = COUNT_ONLY;
+        assert_eq!(unsafe { write_effect_curve(&mut r, &curves) }, OK);
+        assert_eq!(r.count, 2);
+        r.index = 1;
+        assert_eq!(unsafe { write_effect_curve(&mut r, &curves) }, CAPACITY);
+        assert_eq!(
+            (r.knot_count, r.cv_count, r.degree, r.rational),
+            (4, 3, 2, 1)
+        );
+        let (mut knots, mut cvs) = ([0.0; 4], [0.0; 12]);
+        r.knots = knots.as_mut_ptr();
+        r.knot_capacity = 4;
+        r.cvs = cvs.as_mut_ptr();
+        r.cv_capacity = 3;
+        assert_eq!(unsafe { write_effect_curve(&mut r, &curves) }, OK);
+        assert_eq!(
+            (r.kind, r.join, r.group, r.flags),
+            (KIND_ARC, JOIN_JOINED, 3, 0)
+        );
+        assert_eq!(&knots[..], arc.knots());
+        assert_eq!(&cvs[..], arc.cvs());
+        r.index = 0;
+        assert_eq!(unsafe { write_effect_curve(&mut r, &curves) }, OK);
+        assert_eq!(
+            (r.flags, r.knot_count, r.cv_count, r.degree),
+            (FLAG_SOURCE, 0, 0, 0)
+        );
+        r.index = 2;
+        assert_eq!(unsafe { write_effect_curve(&mut r, &curves) }, MALFORMED);
+        assert_eq!(r.count, 2);
+    }
+
+    #[test]
+    fn output_curve_refuses_a_class_hint_its_data_contradicts() {
+        use curve_output::*;
+        let line = [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 1.0];
+        let knots = [0.0, 1.0, 2.0];
+        assert!(OutputCurve::new(KIND_POLYLINE, JOIN_NEW, 0, 1, false, &knots, &line).is_ok());
+        assert!(OutputCurve::new(KIND_LINE, JOIN_NEW, 0, 1, false, &knots, &line).is_err());
+        assert!(
+            OutputCurve::new(KIND_LINE, JOIN_NEW, 0, 1, false, &[0.0, 1.0], &line[..8]).is_ok()
+        );
+        assert!(OutputCurve::new(KIND_ARC, JOIN_NEW, 0, 1, false, &knots, &line).is_err());
+        let quad = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 2.0, 0.0, 0.0, 1.0];
+        let quad_knots = [0.0, 0.0, 1.0, 1.0];
+        assert!(OutputCurve::new(KIND_NURBS, JOIN_NEW, 0, 2, false, &quad_knots, &quad).is_ok());
+        assert!(
+            OutputCurve::new(KIND_POLYLINE, JOIN_NEW, 0, 2, false, &quad_knots, &quad).is_err()
+        );
+        assert!(OutputCurve::new(4, JOIN_NEW, 0, 1, false, &knots, &line).is_err());
+        assert!(OutputCurve::new(KIND_NURBS, 3, 0, 1, false, &knots, &line).is_err());
+    }
+
+    #[test]
+    fn effect_curve_without_a_pending_effect_is_stale_and_preview_is_empty() {
+        let mut r = curve_record();
+        r.index = curve_output::COUNT_ONLY;
+        assert_eq!(
+            unsafe {
+                nc_session_effect_curve(
+                    SessionHandle {
+                        slot: u32::MAX,
+                        generation: 7,
+                    },
+                    &mut r,
+                )
+            },
+            STALE
+        );
+        assert_eq!(
+            unsafe {
+                nc_session_effect_curve(
+                    SessionHandle {
+                        slot: u32::MAX,
+                        generation: 7,
+                    },
+                    std::ptr::null_mut(),
+                )
+            },
+            MALFORMED
+        );
+        r.size -= 8;
+        assert_eq!(
+            unsafe {
+                nc_session_effect_curve(
+                    SessionHandle {
+                        slot: u32::MAX,
+                        generation: 7,
+                    },
+                    &mut r,
+                )
+            },
+            MALFORMED
+        );
+        r.size += 8;
+        r.knot_capacity = 1;
+        assert_eq!(
+            unsafe {
+                nc_session_effect_curve(
+                    SessionHandle {
+                        slot: u32::MAX,
+                        generation: 7,
+                    },
+                    &mut r,
+                )
+            },
+            MALFORMED
+        );
     }
 }

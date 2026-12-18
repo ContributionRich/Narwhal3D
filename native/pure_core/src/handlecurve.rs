@@ -10,6 +10,7 @@
 //! matching IEEE 754 `f64` evaluation without FMA), giving the C1 Bézier span
 //! `(anchor[i], handle[i], incoming, anchor[j])`. Interior knot boundaries are
 //! `boundary / segments` with multiplicity 3 on `[0.0, 1.0]`.
+use crate::detmath::DetMath;
 
 use std::mem::align_of;
 
@@ -106,7 +107,7 @@ fn is_finite_pt(p: [f64; 3]) -> bool {
 }
 
 fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
-    (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
+    (a[0] - b[0]).dhypot(a[1] - b[1]).dhypot(a[2] - b[2])
 }
 
 /// Separate multiply and subtract (never FMA) for exact IEEE 754 parity.

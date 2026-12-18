@@ -40,6 +40,20 @@ snapshots are still Python-owned.
   parsed natively), or a host-resolved WORLD point (exactly what a viewport pick
   feeds). An optional `NcContext` supplies the active CPlane, model unit and current
   selection; it is copied before the call returns.
+- **Exact curve input.** `nc_session_feed_curve` feeds one named document curve as its
+  NURBS form (`NcCurveInput`, kind `NC_INPUT_NURBS_CURVE`): degree 1..31, rational flag,
+  openNURBS knots and homogeneous control points, at most 65,536 of them. The record is
+  validated in full before any session sees it; a malformed one returns `NC_MALFORMED`
+  with its refusal by name in the reply message. A non-curve or a curve with no NURBS
+  form is reported by flag with no arrays. Only a session whose state asks for curves
+  accepts it; anywhere else it is `NC_UNSUPPORTED`. Measurement then happens on the exact
+  curve in Rust, never on host samples.
+- **Exact curve output.** `nc_session_effect_curve` reads one curve of a pending effect, or
+  of the session's live preview (request = effect = 0), as exact NURBS data validated by the
+  same rules, plus a class hint (`NC_OUT_CURVE_LINE/ARC/POLYLINE/NURBS`, refused when the data
+  contradicts it) and a join hint (`NEW`, `MERGE` = replaces the source, `JOINED` with a
+  group). A `NC_OUT_CURVE_SOURCE` entry has no data and stands for the source curve itself.
+  No family produces curves yet.
 - **Request and revision binding.** Request IDs are nonzero and strictly increasing per
   session: a repeat is `NC_DUPLICATE` and a lower ID is `NC_OUT_OF_ORDER`. An input
   older than a document revision the session has already seen is `NC_STALE`; a newer
@@ -133,7 +147,14 @@ MEASURED from `commands.py` `MoveCmd` / `_FromToTransformCmd`:
   to `DistanceOrPoint`: a typed signed distance, or a point whose component along the
   CPlane normal is used. The normal comes from the latest input's CPlane, like Python's
   `_plane`.
-- `Normal` and `SubCrv` are declared only, so the base refusal answers them.
+- `Normal` replaces steps 1.. with "Select surface for normal direction:" (`Objects`),
+  "Point on surface for normal direction:" (`Point`), and "Point to move to:"
+  (`DistanceOrPoint`). Precondition refusals (before objects selected, after the from point,
+  combined with `Vertical`) answer natively. At the surface-point step, the host supplies
+  the resolved surface foot point (`INPUT_POINT`) and unit normal (`cplane.zaxis`), and
+  displacement is computed via `narwhal_pure_core::transform_normal`.
+- `SubCrv` is declared only and refuses with `MoveCmd.subcrv_refusal`
+  ("Move: SubCrv is not implemented yet (Move transforms document objects rather than an ephemeral sub-curve)").
 - The effect is `TRANSLATE_OBJECTS`. Its names are the set, and the vector (to - from, or
   the normal component) is carried in the reply/claim `point`. APPLIED(count) reports
   "Moved <n> object(s)".
@@ -185,7 +206,9 @@ FromLastPoint UseLastDistance UseLastDirection`.
 | Enter at the TO step | `Effect COPY_OBJECTS`: the set's names x the collected vectors (`nc_session_effect_points`) |
 | Enter with no TO point | `Cancelled`, "Copy: no destination point given" |
 | Esc | `Cancelled`, "Copy cancelled" (nothing was created) |
-| any option | `NC_UNSUPPORTED`, nothing changed: the host replays the lines into the Python Copy |
+| `Vertical` | constrains copy vectors to the active CPlane normal component ("Copy: Vertical -- copies are constrained along the CPlane normal"); clears `InPlace` |
+| `InPlace` | with objects selected, immediately emits `COPY_OBJECTS` with `[0, 0, 0]`; before selection, arms in-place mode and executes as soon as selection completes |
+| `FromLastPoint` / `UseLastDistance` / `UseLastDirection` | toggles applied at collection time in `CopyCmd._normalised_destination`'s exact float evaluation order |
 | outcome APPLIED(names) | `Done`, "Created <n> copy(ies): <names>"; the text is the display names joined by ", " |
 
 The host supplies the FROM Enter default (the selection's bounding-box centre) as a
@@ -280,8 +303,96 @@ family adds its variant with exactly this value and removes its rows from
 | Fillet/Chamfer | 24 `FILLET_EDGE`, 25 `CHAMFER_EDGE` | 26 `FILLET_EDGES`, 27 `CHAMFER_EDGES` |
 | Rectangle (#320, implemented) | 26 `RECTANGLE` | 28 `CREATE_RECTANGLE` |
 | Plane (#713, implemented) | 27 `PLANE` | 29 `CREATE_PLANAR_SURFACE` |
+| Pipe (#231, implemented) | 28 `PIPE` | 30 `CREATE_PIPE` |
+| Revolve (#52, implemented) | 29 `REVOLVE` | 31 `CREATE_REVOLVE` |
+| Array (#006, implemented) | 30 `ARRAY` | 32 `CREATE_ARRAY` |
+| ArrayPolar (#705, implemented) | 31 `ARRAY_POLAR` | 33 `CREATE_ARRAY_POLAR` |
+| Divide (implemented) | 32 `DIVIDE` | 34 `CREATE_DIVIDE` |
+| Extend (implemented) | 33 `EXTEND` | 35 `CREATE_EXTEND` |
+| Split (implemented) | 34 `SPLIT` | 36 `CREATE_SPLIT` |
+| ArrayLinear (implemented) | 35 `ARRAY_LINEAR` | 37 `CREATE_ARRAY_LINEAR` |
 
-The next free values are command 28 and effect kind 30.
+The next free values are command 36 and effect kind 38.
+
+## `Pipe` (#231)
+
+`Pipe` owns its rails (`Multiple` turns the single pick into a set), `Cap` (default Flat),
+`Thick` (two walls; settable only before the radii), `Diameter/Radius` (switching rescales the
+sizes already entered so their physical size is kept), `ShapeBlending`, the start/end radius
+steps with their Enter defaults (start 1, or 2 as a diameter; end = start; Thick's second start
+= half the first) and the loop "Point for next radius. Press Enter for none:". A point there is
+projected on the first rail by the host (`NC_INPUT_CURVE_POINT`, text `"t,d,0"`), then its size
+is asked; stations sort along the rail and a duplicate or rail-end station is refused. Esc at
+that loop builds the pipe (`NC_PIPE_ESCAPE_COMMITS`). `FitRail`, `ChainEdges`, `Output=SubD`
+and Thick with stations are refused by name, adding nothing. Validation is
+`narwhal_pure_core::pipe_options`; the host builds each rail with the exact OCCT pipe
+(a line rail is one cylinder face, an arc rail one torus face) and never a faceted fallback.
+
+## `Array` (#006)
+
+`Array` owns the X/Y/Z counts (Enter = the last counts, kept by the session registry across
+sessions), the spacing steps they imply ("Unit cell or X spacing" when X and Y both repeat),
+the unit cell from two corners or a typed length, the Y/Z Enter defaults, "Press Enter to
+accept", the zero-spacing, 1 x 1 x 1 and Z-level refusals and the exact offset of every copy
+along the active CPlane axes. The host copies the objects to those offsets in one Undo record.
+
+## `ArrayLinear`
+
+`ArrayLinear` owns the count (`Number of items <n>:`, Enter = the last created array's count,
+original included; below 2 refused, non-whole asked again), the two reference points with the
+`Number` and `Preview` options, the live-preview copy offsets for the cursor
+(`nc_session_array_linear_preview`) and the exact offset of every copy, k times the reference
+vector. The second point creates at once. `Number`/`Preview` are remembered only after the host
+acknowledges a created array. The host copies the objects in one Undo record.
+
+## `ArrayPolar` (#705)
+
+`ArrayPolar` owns the centre (Enter = the CPlane origin), the item count (a non-whole count is
+asked again silently, below 2 is refused by message), the fill angle (Enter = 360), "Press Enter
+to accept", the zero-fill refusal and the exact rigid transform of every copy about the active
+CPlane normal (`narwhal_pure_core::array_polar_spec`). The host copies the objects in one Undo
+record.
+
+## `Divide`
+
+`Divide` owns the curve selection, the number (segment count, or a length / chord length after
+the `Length` / `EqualChordLength` modes, which relabel the prompt), `Split`, `DeleteRemainder`,
+`MarkEnds`, `GroupOutput`, the Split-with-SubCrv refusal and every refusal of the number. Once
+the number is in, the session asks for curves (`NC_DIVIDE_ROLE_CURVES`): the host feeds each
+selected object's exact NURBS form with `nc_session_feed_curve`, and Rust solves the stations on
+it -- arc-length inversion (`ArcLengthTable`) or the equal-chord walk, to 1e-12 of the length --
+plus the cut parameters (a closed curve is also cut at its seam), the shorter last piece to drop
+and the MarkEnds duplicate check. At `NC_DIVIDE_ROLE_SUBCRV` the host runs the shared sub-curve
+picker and feeds the source curve's name. The host adds the points, splits the curves at the
+given parameters and groups the output in one Undo record.
+
+## `Extend`
+
+`Extend` owns the phases (boundary objects or a typed length, then the curves until Enter, each
+extended at the end nearest its pick; Enter with no boundary starts dynamic extend), `Type`,
+`Join`, Undo of the last curve, and every refusal. Each object answer (its pick sent as
+`INPUT_TEXT_CURSOR`) is followed by `NC_EXTEND_ROLE_CURVES`: the host feeds a polycurve's first
+and last segments (`NC_CURVE_SEGMENT_*`) and then the whole curve, with the `NC_CURVE_KIND_*`
+class hints (`NC_CURVE_MISSING` for an unknown name). Rust builds the extension on that data --
+a merged line or polyline, a same-radius arc on the same circle (`ON_Arc::GetNurbForm` exactly),
+or a tangent line or arc joined beside the curve -- and solves a boundary length on the exact
+tangent line or circle with `pure_core::curvex::curve_curve_hits`. `Type=Smooth` and `Natural`
+on a free-form end are refused by name. The effect's exact curves come from
+`nc_session_effect_curve`; the host rebuilds, joins and replaces them in one Undo record. When
+nothing extends there is no effect. `nc_session_set_document_tolerance` gives the session the
+document tolerance first.
+
+## `Revolve` (#52)
+
+`Revolve` owns the profile, the axis (Enter at its end steps one unit along the active CPlane
+Z), the start angle (Enter 0) and revolution angle (Enter 360; zero or beyond one turn
+re-prompts), `FullCircle` (commits as soon as the axis exists, keeping an entered start),
+`DeleteInput`, `SplitAtTangents` and the refused `Output=SubD` / `Deformable=Yes`. A pick at
+an angle step is fed as `NC_INPUT_CURVE_POINT` with the angle's zero direction (axis toward the
+profile) as its vector; the angle about the axis, measured from the start angle for the
+revolution, is computed here. The host builds the exact OCCT surface of revolution (a line
+parallel to the axis is one cylinder face, an offset circle a full turn one torus face) and
+publishes it, with `DeleteInput`'s removal, in one Undo record.
 
 ## Mode families: `nc_mode_plan` (#729, #730)
 
@@ -324,6 +435,16 @@ them in its one Undo record, and prints the returned message. It takes no `NC_CO
 `Dir` is decided natively by one stateless export (`src/other_commands/dir_plan.rs`): which
 options are offered, what an option or typed text means, and every message. The host samples
 the exact geometry, draws the arrows and flips inside its one Undo record.
+
+## Layer commands: `nc_layer_plan`
+
+ChangeToCurrentLayer, CopyToLayer, MatchLayer, SetLayerToObject, OneLayerOn, OneLayerOff,
+DupLayer and SelLayerNumber are decided by one stateless export (`src/layer_commands.rs`).
+The host sends the layer table, the current layer, one row per named object (layer,
+hidden/locked, chosen/picked) and the typed answers; the reply lists the objects to move or
+copy, layer on/off changes, the layer to make current, a layer to create, rows to select and
+the report line. The host applies it inside its one Undo record (none when nothing changes);
+copies go through the exact copy path, so analytic masters and recipes are duplicated.
 
 ## `Rectangle` modes (#320, #556, #564)
 

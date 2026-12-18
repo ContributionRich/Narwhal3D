@@ -17,6 +17,9 @@ strip = "symbols"
 
 # Linux file dialogs: the XDG desktop portal over D-Bus (pure Rust). Deliberately
 # not rfd: its portal backend falls back to running the host `zenity` program.
+[dependencies]
+narwhal-platform-host = { path = "../platform_host" }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "=0.11.1", default-features = false, features = ["async-std"] }
 pollster = "=0.4.0"

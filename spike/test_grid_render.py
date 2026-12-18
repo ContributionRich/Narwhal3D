@@ -385,17 +385,23 @@ def mutation_proofs():
     global render
     good = render
     source = (ROOT / 'narwhal3d/grid_render.py').read_text()
+    shader = (ROOT / 'narwhal3d/shaders/grid.frag.glsl').read_text()
     mutants = (
         ('leaked depth mask', 'gpu.state.depth_mask_set(old_mask)', 'gpu.state.depth_mask_set(False)'),
-        ('fixed shader footprint', 'fwidth(q)', 'vec2(0.05)'),
+        ('fixed shader footprint', 'fwidth(q)', 'vec2(0.05)', 'glsl'),
         ('ignored see_through depth test', "depth = 'ALWAYS' if see_through else 'LESS_EQUAL'", "depth = 'LESS_EQUAL'"),
     )
     failures = []
     try:
-        for label, old, new in mutants:
-            if source.count(old) != 1:
+        for label, old, new, *where in mutants:
+            text = shader if where else source
+            if text.count(old) != 1:
                 raise AssertionError('mutation anchor is not unique: ' + label)
-            render = load('grid_render', source.replace(old, new))
+            if where:  # the fragment stage lives in its GLSL data file
+                render = load('grid_render')
+                render.FRAGMENT_SOURCE = shader.replace(old, new)
+            else:
+                render = load('grid_render', source.replace(old, new))
             stream = io.StringIO()
             result = unittest.TextTestRunner(stream=stream).run(suite())
             detected = bool(result.failures) and not result.errors

@@ -1287,6 +1287,7 @@ name = "narwhal-pure-core"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "libm",
 ]
 
 [[package]]

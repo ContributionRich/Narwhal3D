@@ -5,6 +5,7 @@
 //!
 //! No document geometry is owned here; all FFI slices are validated before
 //! forming Rust references and no output is written on error.
+use crate::detmath::DetMath;
 
 use std::mem::MaybeUninit;
 
@@ -273,11 +274,11 @@ pub fn project_arc_extension_length(
     }
     let px = dot3(p_vec, u);
     let py = dot3(p_vec, v);
-    let pr = px.hypot(py);
+    let pr = px.dhypot(py);
     if !pr.is_finite() || pr <= DIR_EPS {
         return Err(ERR_DEGENERATE);
     }
-    let raw_angle = py.atan2(px);
+    let raw_angle = py.datan2(px);
     if !raw_angle.is_finite() {
         return Err(ERR_INVALID);
     }

@@ -53,6 +53,7 @@
 //! `sorted` is stable. So every hit is bit-identical to the Python's. The parameters
 //! and points are intersection results on existing curves; this never creates or
 //! changes document geometry.
+use crate::detmath::DetMath;
 
 use crate::nearest::{search_monotone, Nurbs};
 
@@ -124,7 +125,7 @@ fn py_sum3(values: [f64; 3]) -> f64 {
 
 fn double_length_mul(x: f64, y: f64) -> (f64, f64) {
     let product = x * y;
-    (product, x.mul_add(y, -product))
+    (product, x.dmul_add(y, -product))
 }
 
 fn double_length_fast_sum(a: f64, b: f64) -> (f64, f64) {
@@ -1029,7 +1030,7 @@ fn arc_is_circle(a: &Arc) -> bool {
 /// `ON_Arc::PointAt(angle)` (`ON_Circle::PointAt`): `plane.PointAt(cos(t)*r, sin(t)*r)`,
 /// `origin + s*xaxis + t*yaxis`.
 fn arc_point_at_angle(a: &Arc, t: f64) -> P3 {
-    let (s, u) = (t.cos() * a.radius, t.sin() * a.radius);
+    let (s, u) = (t.dcos() * a.radius, t.dsin() * a.radius);
     std::array::from_fn(|k| a.origin[k] + s * a.xaxis[k] + u * a.yaxis[k])
 }
 
@@ -1088,7 +1089,7 @@ fn arc_nurb_cvs(a: &Arc) -> Option<Vec<[f64; 4]>> {
         4 => angle *= 0.25,
         _ => {}
     }
-    let wa = (0.5 * angle).cos();
+    let wa = (0.5 * angle).dcos();
     let b = wa - 1.0;
     let spans = 2 * span_count;
     let mut j = 1;
@@ -2215,6 +2216,107 @@ pub unsafe extern "C" fn narwhal_pure_core_curve_curve_record_hits(
     write_hits(&a, &b, tol, max_depth, out_hits, capacity, out_count)
 }
 
+/// One NURBS curve in openNURBS form for the safe Rust entry points: `order`, the
+/// `cv_count + order - 2` knots and four homogeneous doubles per control point.
+#[derive(Clone, Copy, Debug)]
+pub struct NurbsView<'a> {
+    pub order: usize,
+    pub knots: &'a [f64],
+    pub cvs: &'a [f64],
+    pub rational: bool,
+}
+
+/// One point crossing of two curves: the point and the parameter on each.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CurveHit {
+    pub point: [f64; 3],
+    pub t_a: f64,
+    pub t_b: f64,
+}
+
+/// `narwhal_pure_core_curve_curve_hits` for Rust callers: the point crossings of two
+/// NURBS curves at `tol`, or `None` for a curve or tolerance it refuses.
+pub fn curve_curve_hits(
+    a: NurbsView<'_>,
+    b: NurbsView<'_>,
+    tol: f64,
+    max_depth: usize,
+) -> Option<Vec<CurveHit>> {
+    if !tol.is_finite() || max_depth > MAX_DEPTH {
+        return None;
+    }
+    let read = |c: NurbsView<'_>| {
+        let cv_count = c.cvs.len() / S;
+        let ok = (2..=MAX_ORDER).contains(&c.order)
+            && cv_count <= MAX_CVS
+            && cv_count >= c.order
+            && c.cvs.len() == cv_count * S
+            && c.knots.len() + 2 == c.order + cv_count;
+        if !ok {
+            return None;
+        }
+        curve_from(c.order, cv_count, c.rational, c.knots, c.cvs).ok()
+    };
+    let (a, b) = (read(a)?, read(b)?);
+    let hits = point_hits(&Shape::Nurbs(a), &Shape::Nurbs(b), tol, max_depth)?;
+    Some(
+        hits.into_iter()
+            .map(|h| CurveHit {
+                point: h.point,
+                t_a: h.t_a,
+                t_b: h.t_b,
+            })
+            .collect(),
+    )
+}
+
+/// `NurbsCurve.CreateFromArc` (`ON_Arc::GetNurbForm`) of the arc on the plane
+/// `origin`/`xaxis`/`yaxis` (orthonormal) with `radius` over the angle interval `angle`:
+/// `(knots, homogeneous control points)`, degree 2, rational; the knots are the angles. `None`
+/// where the arc is not valid (a full circle included: this is for arcs only).
+pub fn arc_nurbs(
+    origin: [f64; 3],
+    xaxis: [f64; 3],
+    yaxis: [f64; 3],
+    radius: f64,
+    angle: (f64, f64),
+) -> Option<(Vec<f64>, Vec<f64>)> {
+    let zaxis = [
+        xaxis[1] * yaxis[2] - xaxis[2] * yaxis[1],
+        xaxis[2] * yaxis[0] - xaxis[0] * yaxis[2],
+        xaxis[0] * yaxis[1] - xaxis[1] * yaxis[0],
+    ];
+    let d = -(zaxis[0] * origin[0] + zaxis[1] * origin[1] + zaxis[2] * origin[2]);
+    let arc = Arc {
+        origin,
+        xaxis,
+        yaxis,
+        zaxis,
+        equation: [zaxis[0], zaxis[1], zaxis[2], d],
+        radius,
+        angle,
+        t: angle,
+    };
+    if arc_is_circle(&arc) {
+        return None;
+    }
+    let cvs = arc_nurb_cvs(&arc)?;
+    let (a0, a1) = angle;
+    let span = a1 - a0;
+    let inner: &[f64] = match cvs.len() {
+        3 => &[],
+        5 => &[0.5],
+        _ => &[0.25, 0.5, 0.75],
+    };
+    let mut knots = vec![a0, a0];
+    for f in inner {
+        let k = a0 + f * span;
+        knots.extend([k, k]);
+    }
+    knots.extend([a1, a1]);
+    Some((knots, cvs.into_iter().flatten().collect()))
+}
+
 #[cfg(test)]
 #[path = "curvex_polyline_cases.rs"]
 mod polyline_cases;
@@ -3247,9 +3349,16 @@ mod arc_parts_frozen {
 
     #[test]
     fn arc_bbox_and_split_match_the_sdk_bit_for_bit() {
-        let text = include_str!("../tests/fixtures/curvex_arc_parts_linux.tsv");
+        // The original capture plus the portable-math overrides
+        // (tests/fixtures/PORTABLE_MATH.md).
+        let text = crate::portable_fixtures::apply_cols(
+            include_str!("../tests/fixtures/curvex_arc_parts_linux.tsv"),
+            include_str!("../tests/fixtures/curvex_arc_parts_linux.portable"),
+            '\t',
+            &[0, 2, 3, 4],
+        );
         let (mut rows, mut splits, mut refusals) = (0, 0, 0);
-        for (n, line) in text.lines().filter(|l| !l.starts_with('#')).enumerate() {
+        for (n, line) in text.into_iter().filter(|l| !l.starts_with('#')).enumerate() {
             let f: Vec<&str> = line.split('\t').collect();
             assert_eq!(f.len(), 5, "row {n}");
             let arc = read_arc(&unhex(f[0])).expect("arc record");

@@ -97,8 +97,6 @@ pub const PURE_EXPORTS: &[&str] = &[
     "narwhal_pure_core_angle_between_v1",
     "narwhal_pure_core_surface_grid",
     "narwhal_pure_core_surface_display_params",
-    "narwhal_pure_core_divide_abi_version",
-    "narwhal_pure_core_divide_polyline_v1",
     "narwhal_pure_core_sweep_rail_stations_v1",
     "narwhal_pure_core_sweep1_frames_v1",
     "narwhal_pure_core_sweep2_frames_v1",

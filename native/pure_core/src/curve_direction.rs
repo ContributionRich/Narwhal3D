@@ -14,6 +14,8 @@
 //!   reference)` (Newell's area vector of the sampled loop); a loop with no usable plane is
 //!   refused;
 //! - an open curve is never compared with a closed one.
+#[cfg(test)]
+use crate::detmath::DetMath;
 
 use crate::{checked_slice, raw_span_is_valid};
 
@@ -217,7 +219,7 @@ mod tests {
             .map(|i| {
                 let a = std::f64::consts::TAU * f64::from(i) / 32.0;
                 let a = if counter_clockwise { a } else { -a };
-                [cx + 2.0 * a.cos(), 2.0 * a.sin(), z]
+                [cx + 2.0 * a.dcos(), 2.0 * a.dsin(), z]
             })
             .collect()
     }
@@ -259,7 +261,7 @@ mod tests {
         let c_up: Vec<[f64; 3]> = (0..=16)
             .map(|i| {
                 let a = -std::f64::consts::PI + std::f64::consts::TAU * f64::from(i) / 16.0;
-                [a.cos(), a.sin(), 0.0]
+                [a.dcos(), a.dsin(), 0.0]
             })
             .collect();
         let c_down: Vec<[f64; 3]> = c_up.iter().rev().copied().collect();

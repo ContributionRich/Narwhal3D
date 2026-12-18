@@ -18,6 +18,7 @@
 //!   * At this Rust planner ABI, `0.0` means disabled and any finite value in `(0.0, 1e6]`
 //!     is the target refit deviation tolerance, searching cubic NURBS control-point budgets
 //!     from `[8, 128]` via doubling until deviation `<= tolerance`.
+use crate::detmath::DetMath;
 
 use std::mem::size_of;
 use std::ptr;
@@ -207,7 +208,7 @@ pub fn refit_initial_point_count(
     }
     let ratio = (rail_length / tolerance).max(1.0);
     // Cubic spline error scales as O(h^4), so point count grows ~ (L / tol)^(1/4).
-    let est = (ratio.powf(0.25) * 4.0).ceil();
+    let est = (ratio.dpowf(0.25) * 4.0).ceil();
     let clamped = est.clamp(f64::from(MIN_REFIT_POINTS), f64::from(MAX_REFIT_POINTS)) as u32;
     Ok(clamped)
 }

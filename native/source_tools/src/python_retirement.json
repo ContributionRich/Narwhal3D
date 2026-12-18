@@ -75,7 +75,7 @@
       "reachable": "none: production calc/bearing/coords use the required native_calc/native_bearing/native_coords adapters; the legacy native_pure route had test-only callers",
       "evidence": {
         "tests": [
-          "spike/test_native_calc.py",
+          "native/pure_core/tests/calc_host_cases.rs",
           "native/pure_core/tests/calc_golden.rs",
           "native/pure_core/tests/legacy_v1_cases.rs"
         ],
@@ -105,7 +105,7 @@
       "reachable": "none: production calc/bearing/coords use the required native_calc/native_bearing/native_coords adapters; the legacy native_pure route had test-only callers",
       "evidence": {
         "tests": [
-          "spike/test_native_bearing.py",
+          "native/pure_core/tests/bearing_host_cases.rs",
           "native/pure_core/tests/bearing_golden.rs",
           "native/pure_core/tests/legacy_v1_cases.rs"
         ],
@@ -1072,7 +1072,6 @@
       "reachable": "none: macro_plan.plan_macro calls only the checked planner adapter; the legacy JSON and packed planner routes had test-only callers and no getattr/string dispatch",
       "evidence": {
         "tests": [
-          "spike/test_native_macro_plan.py",
           "native/pure_core/tests/macro_golden.rs",
           "native/pure_core/tests/macro_golden.rs::test_11_fixture_pins_counts_schema_hashes_and_rejects_edits",
           "native/pure_core/tests/macro_golden.rs::test_11_string_planner_literal_prefixes_empty_and_long_rows",
@@ -1116,7 +1115,6 @@
       "reachable": "none: converters for the retired legacy planner routes; plan_macro never called them",
       "evidence": {
         "tests": [
-          "spike/test_native_macro_plan.py",
           "native/pure_core/tests/macro_golden.rs"
         ],
         "mutants": [
@@ -1218,9 +1216,8 @@
       "reachable": "none: the JSON route had test-only callers; Import's packed route required >= 2,000,000 UTF-8 bytes while _native_svgpath_packed refused anything over the 1 MiB structured-input cap, so it could never return a result",
       "evidence": {
         "tests": [
-          "spike/test_native_svgpath.py",
-          "spike/test_import.py",
-          "native/pure_core/tests/svgpath_golden.rs"
+          "native/pure_core/tests/svgpath_golden.rs",
+          "spike/test_import.py"
         ],
         "mutants": [
           "native/pure_core/src/svgpath.rs line_cubic first handle (x1 - x0) / 3.0 -> / 3.1: svgpath_golden RED (2 tests)",
@@ -1243,7 +1240,7 @@
       "reachable": "none: public forwarders used only by the retired compatibility tests; parse_path converts inside native_svgpath",
       "evidence": {
         "tests": [
-          "spike/test_native_svgpath.py"
+          "native/pure_core/tests/svgpath_golden.rs"
         ],
         "mutants": [
           "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
@@ -1264,7 +1261,7 @@
       "reachable": "none: converted the retired legacy JSON route's output; the owned ABI is packed",
       "evidence": {
         "tests": [
-          "spike/test_native_svgpath.py"
+          "native/pure_core/tests/svgpath_golden.rs"
         ],
         "mutants": [
           "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
@@ -1514,13 +1511,181 @@
       "evidence": {
         "tests": [
           "native/pure_core/tests/divide_golden.rs",
-          "spike/test_divide.py"
+          "spike/test_divide_split_equal_chord.py"
         ],
         "mutants": [
           "divide_by_count target total*k/n -> total*k/(n+1): divide_golden 3 RED, spike/test_divide.py 1 RED; restored GREEN"
         ]
       },
       "issue": 299
+    },
+    {
+      "id": "divide-sampled-placement-adapter",
+      "python_file": "narwhal3d/divide.py",
+      "symbols": [
+        "by_count",
+        "by_length",
+        "by_chord",
+        "_call_native",
+        "_pack_points",
+        "_bindings"
+      ],
+      "bytes": 8760,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/arclength.rs narwhal_pure_core_parameters_at_lengths (exact stations) + native/pure_core/src/divide_chord.rs (exact chord walk)",
+      "status": "retired",
+      "reachable": "none: DivideCmd places its points at the exact Rust-solved stations on the curve itself; the 64-sample polyline route and its module are deleted",
+      "evidence": {
+        "tests": [
+          "spike/test_divide_split_equal_chord.py",
+          "spike/test_t117.py"
+        ],
+        "mutants": [
+          "sampled 64-point polyline placement restored: circle point 0.005 inside r=10, RED",
+          "arc-length stations solved to the model tolerance instead of 1e-12*length: angle off 4.7e-7, RED"
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "box-rectangle-plane-python-preview",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_box",
+        "preview_rectangle",
+        "preview_plane"
+      ],
+      "bytes": 6255,
+      "native_adapter": "narwhal3d/native_command.py",
+      "native_replacement": "native/command_core/src/rectangle.rs RectangleState::preview_polylines and cursor-signed typed length/width; engine.rs Session::box_preview; nc_session_set_preview_cursor for Rectangle, Plane and Box",
+      "status": "retired",
+      "reachable": "none: Box, Rectangle and Plane previews are the native session's polylines for the cursor; the typed line is fed with the cursor and Rust signs a typed length or width; a missing application core raises CommandError with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/rect_box_preview.rs",
+          "spike/test_primitive_modes.py"
+        ],
+        "mutants": [
+          "cursor sign ignored: rect_box_preview typed length/width RED",
+          "EdgeMidpoint collinear-side guide dropped: rect_box_preview guides RED",
+          "Box preview height unsigned: rect_box_preview box RED"
+        ]
+      },
+      "issue": 320,
+      "note": "Also removed: the Vertical and EdgeMidpoint rectangle branches of _variant_preview and RectangleCmd._cursor_sign / _apply_cursor_sign (commands.py). 6255 B is the net production change of preview.py and commands.py. Expected wireframes come from the retired preview code in closed form; every Rectangle/Plane mode is also checked against the effect the same pick commits."
+    },
+    {
+      "id": "extend-python-command-and-geometry",
+      "python_file": "narwhal3d/extend.py",
+      "symbols": [
+        "extend_curve",
+        "command_step",
+        "natural_style_for",
+        "end_arc",
+        "end_segment",
+        "plan_extend_output",
+        "native_extend (whole module)",
+        "ExtendCmd._feed",
+        "ExtendCmd._length_to_boundary",
+        "ExtendCmd._extend_one",
+        "ExtendCmd._nearest_end",
+        "ExtendCmd.on_mode",
+        "ExtendCmd.execute"
+      ],
+      "bytes": 27529,
+      "native_adapter": "narwhal3d/native_command.py",
+      "native_replacement": "native/command_core/src/extend.rs (CommandId Extend=33 / CREATE_EXTEND=35, nc_session_effect_curve, nc_session_set_document_tolerance, nc_session_set_preview_cursor); pure_core curvex::curve_curve_hits / arc_nurbs",
+      "status": "retired",
+      "reachable": "none: ExtendCmd is a native session; the host only feeds curves and rebuilds, joins and replaces the exact output curves; a missing application core raises CommandError with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/command_core/src/extend/parity.rs",
+          "native/command_core/tests/extend.rs",
+          "spike/test_extend_host_session.py"
+        ],
+        "mutants": [
+          "Type dropped from the dynamic pick: parity.rs preview RED (11 of 360), tests/extend.rs preview RED",
+          "preview built as Join=Merge: parity.rs preview RED (47 of 360)",
+          "polycurve end segments not fed: test_extend_host_session.py RED",
+          "arc output not reversed toward the kept end: parity.rs RED (36 of 216)",
+          "boundary crossing at the end kept (length <= tol not skipped): parity.rs boundary lengths RED",
+          "arc class hint ignored: both parity tests RED",
+          "prompt Undo extra dropped: tests/extend.rs prompts RED",
+          "effect issued when nothing extends: tests/extend.rs no-effect RED",
+          "pick point dropped (end chosen as End): tests/extend.rs Join and typed-length traces RED"
+        ]
+      },
+      "issue": null,
+      "note": "extend.py 11417 B and native_extend.py 16112 B deleted; their suites spike/test_extend_curve.py and spike/test_extend_join_modes.py (49395 B) are replaced by the Rust parity data generated from the retired code at 715d7d21 (216 extensions and 360 boundary lengths, outputs within 1e-12) and the session traces. A host-level differential run of the real ExtendCmd (150 scenarios, old tree vs new) matched every message, prompt and document curve within 1e-12. The live dynamic preview is not ported yet."
+    },
+    {
+      "id": "divide-python-stations",
+      "python_file": "narwhal3d/native_divide_chord.py",
+      "symbols": [
+        "equal_chord_params",
+        "equal_chord_params_for_curve",
+        "_binding",
+        "DivideCmd._stations",
+        "DivideCmd._split_params",
+        "DivideCmd._point_positions",
+        "DivideCmd.on_mode",
+        "DivideCmd.on_option_set",
+        "DivideCmd._subcrv_preflight",
+        "DivideCmd.execute"
+      ],
+      "bytes": 5658,
+      "native_adapter": "narwhal3d/commands.py DivideCmd (SubCrv picker, curve feed, point/split/group publication only)",
+      "native_replacement": "native/command_core/src/divide.rs (CommandId Divide=32, EffectKind CreateDivide=34) over native/command_core/src/curve_input.rs (NC_INPUT_NURBS_CURVE), native/pure_core/src/arclength.rs ArcLengthTable and native/pure_core/src/divide_chord.rs solve_equal_chord_params",
+      "status": "retired",
+      "reachable": "none: Divide runs through its native session; steps, modes, options, refusals, arc-length and chord stations, cut parameters and MarkEnds are Rust on the exact fed curve, and the ctypes binding module is deleted",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/divide.rs",
+          "native/command_core/tests/curve_input.rs",
+          "spike/test_divide_split_equal_chord.py",
+          "spike/test_t117.py",
+          "spike/test_research13_commands.py"
+        ],
+        "mutants": [
+          "parameter-uniform stations instead of arc-length inversion: divide.rs circle trace RED",
+          "MarkEnds duplicate check off, or no seam cut on a closed curve: divide.rs closed-curve trace RED",
+          "non-whole segment count accepted: divide.rs refusals RED",
+          "host ignoring delete_last, host not sending the closed flag, SubCrv picker not started: test_divide_split_equal_chord RED"
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "array-polar-python-session",
+      "python_file": "narwhal3d/native_array_polar.py",
+      "symbols": [
+        "compute_polar_steps",
+        "step_angle_deg",
+        "_bindings",
+        "_raise_rc",
+        "ArrayPolarCmd._enter_default",
+        "ArrayPolarCmd._feed",
+        "ArrayPolarCmd.execute"
+      ],
+      "bytes": 6532,
+      "native_adapter": "narwhal3d/commands.py ArrayPolarCmd (host copy glue only)",
+      "native_replacement": "native/command_core/src/array_polar.rs (CommandId ArrayPolar=31, EffectKind CreateArrayPolar=33) over native/pure_core/src/array_polar_spec.rs compute_polar_steps",
+      "status": "retired",
+      "reachable": "none: ArrayPolar runs through its native session; the centre/count/fill/accept steps, refusals and copy transforms are Rust, and the ctypes binding module is deleted",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/array_polar.rs",
+          "spike/test_array_polar_partial_fill.py",
+          "spike/test_research13_commands.py"
+        ],
+        "mutants": [
+          "axis read from CPlane Y instead of the normal: 3 array_polar.rs traces RED",
+          "count < 2 accepted and non-whole count accepted: count_refusals_and_retries RED",
+          "host transposing the copy rotation: 3 test_array_polar_partial_fill RED",
+          "adapter dropping the centre from args: preview mirror test RED"
+        ]
+      },
+      "issue": 705
     },
     {
       "id": "osnap-uncalled-helpers",
@@ -2249,6 +2414,267 @@
       },
       "issue": null,
       "note": "Face coverage parity on 7 real cases (square/disk under big, 1x1, holed and missed plates) matched the retired Python exactly. Native areas use span_safe_surface (#404), so a knotted extrusion face is now measured correctly where the Python raw BRepGProp call was not."
+    },
+    {
+      "id": "occt-python-shape-facts",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "is_valid",
+        "solid_count",
+        "face_count",
+        "is_airtight",
+        "face_types"
+      ],
+      "inline": true,
+      "bytes": 2950,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_shape_facts_v1 (BRepCheck validity, explorer solid/face occurrences, closed-shell airtightness, per-GeomAbs face types in one pass); the five hosts now only serialize the shape through _shape_facts",
+      "status": "retired",
+      "reachable": "every caller of the five hosts now runs native; _count had no other caller and was deleted",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs",
+          "spike/test_kernel.py",
+          "spike/audit_representation.py"
+        ],
+        "mutants": [
+          "exact_conversion.inc cylinder counted as plane: both Rust shape_facts tests RED",
+          "exact_conversion.inc solid count ignored by airtightness: open-wall Rust test RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP TopExp/BRepAdaptor/BRepCheck_Shell bodies of is_valid, solid_count, face_count, is_airtight and face_types, and _count. Parity with the retired Python on 16 real shapes (box, cylinder {PLANE:2, CYLINDER:1}, sphere, cone, torus, drilled box {PLANE:6, CYLINDER:1}, union, NURBS-converted cylinder, B-spline prism and revolution faces, edge, open shells, two-solid and repeated-solid compounds): identical. Unknown surface types are now named OFFSET/OTHER instead of the enum repr."
+    },
+    {
+      "id": "occt-python-mass-properties",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_nurbs_where_needed",
+        "MASS_EPS",
+        "MASS_EPS_CHECK",
+        "MASS_ERR_FLOOR"
+      ],
+      "bytes": 3598,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_mass_properties_v1 (non-elementary faces seam-safe NURBS-converted, area and volume at two explicit epsilons, convergence errors in Rust mass_report); occt_backend.mass_properties now only serializes the shape",
+      "status": "retired",
+      "reachable": "none: _nurbs_where_needed had no other caller; every mass_properties caller runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs",
+          "spike/test_measure.py"
+        ],
+        "mutants": [
+          "exact_conversion.inc no NURBS conversion: mass_properties_are_exact_on_curved_solids RED",
+          "exact_conversion.inc volume dropped: mass_properties_are_exact_on_curved_solids RED",
+          "exact_conversion.rs loose integration reported: mass_report_floors_errors_and_takes_the_tight_value RED"
+        ]
+      },
+      "issue": null,
+      "note": "Parity with the retired Python on 12 real shapes x solid/area-only (box, cylinder, sphere, cone, torus, drilled box, box-union-cylinder, NURBS-converted cylinder, B-spline prism and revolution faces, prism over a NURBS circle, ellipsoid): values within 1e-9 relative. Native integrations are span-safe."
+    },
+    {
+      "id": "occt-python-tight-bbox",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_exact_bounds",
+        "ELEMENTARY_FACE_TYPES"
+      ],
+      "bytes": 2567,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_tight_bbox_v1 (zero-gap optimal box, and six exact far-plane distances when any face is not elementary, serial or on OCCT's bounded pool); occt_backend.tight_bbox keeps only the document bounds cache and _native_bounds serialization",
+      "status": "retired",
+      "reachable": "none: every tight_bbox caller runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs",
+          "spike/test_document_exact_work.py",
+          "spike/test_document_worker_bounds.py"
+        ],
+        "mutants": [
+          "exact_conversion.inc never measure sides: tight_bbox_is_exact_on_curved_and_bspline_solids RED (ellipsoid padded 1e-7)",
+          "exact_conversion.inc low side reversed: Rust tight_bbox test RED",
+          "exact_conversion.inc parallel query measures the wrong operand: Rust tight_bbox test RED",
+          "exact_conversion.inc distance results dropped: Rust tight_bbox test RED"
+        ]
+      },
+      "issue": null,
+      "note": "Parity with the retired Python on 12 real shapes, serial and parallel: bit-identical bounds. Python tests that patched OCP BRepExtrema internals (one source, six planes, serial default, single Perform) were replaced by the Rust test; cache tests now patch _native_bounds."
+    },
+    {
+      "id": "occt-python-edge-curves",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "edge_curves"
+      ],
+      "inline": true,
+      "bytes": 3127,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_edge_curves_v1 (unique edge map, exact GeomConvert B-spline per trimmed edge, euclidean poles, trimmed clamped knots, map index; JSON built in Rust)",
+      "status": "retired",
+      "reachable": "every edge_curves caller now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs",
+          "spike/test_kernel.py"
+        ],
+        "mutants": [
+          "exact_conversion.inc map index shifted: edge_curves_are_exact_unique_and_indexed RED",
+          "exact_conversion.inc poles premultiplied by weight: edge_curves_are_exact_unique_and_indexed RED",
+          "exact_conversion.inc knots not trimmed: edge_curves_are_exact_unique_and_indexed RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP map/convert loop of edge_curves. Parity with the retired Python on 12 real shapes (95 edges incl. circles, seams, B-spline and revolution edges): equal lists, every float identical. Skipping degenerate edges is kept but cannot be mutation-proven: a degenerate edge has no 3-D curve and is skipped by the null-curve check too."
+    },
+    {
+      "id": "occt-python-step-import",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "import_step"
+      ],
+      "inline": true,
+      "bytes": 2126,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/step.rs narwhal_geometry_core_step_import_v1 + cpp/step_adapter.inc narwhal_occt_adapter_step_import (STEPControl_Reader with xstep.cascade.unit set and restored under the STEP statics lock, file length units, top-level solids/shells/faces/edges as exact BinTools pieces packed by Rust)",
+      "status": "retired",
+      "reachable": "import_step now only reads the packed pieces back; edges still go through _edge_dict",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/step.rs",
+          "spike/test_surfacing_step_roundtrip.py",
+          "spike/test_kernel.py"
+        ],
+        "mutants": [
+          "step_adapter.inc unit static ignored: import_reads_exact_pieces_in_the_requested_unit RED",
+          "step_adapter.inc shells inside solids listed: import_reads_exact_pieces_in_the_requested_unit RED",
+          "step_adapter.inc unit static not restored: import_reads_exact_pieces_in_the_requested_unit RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP STEPControl_Reader/Interface_Static/explorer body of import_step. Parity with the retired Python on 12 shapes exported in MM and INCH and read back in MM and INCH (48 reads): identical units, pieces, face types, airtightness, areas and bounds; a cylinder stays {PLANE:2, CYLINDER:1}. Missing file and unknown unit still raise KernelError."
+    },
+    {
+      "id": "occt-python-distances",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "distance_to_shape",
+        "minimum_distance"
+      ],
+      "inline": true,
+      "bytes": 690,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_distances_v1 (many points, shape decoded once), narwhal_geometry_core_subshape_distances_v1 (points x unique faces or edges in map order) and narwhal_geometry_core_minimum_distance_v1; Python keeps serialization wrappers distances_to_shape, distance_to_shape and part_distances",
+      "status": "retired",
+      "reachable": "every distance caller now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc every point measured at the first: distances_are_exact_to_curved_surfaces_and_parts RED",
+          "exact_conversion.inc part distances column-major: distances_are_exact_to_curved_surfaces_and_parts RED",
+          "exact_conversion.inc minimum distance zeroed: distances_are_exact_to_curved_surfaces_and_parts RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP BRepExtrema bodies of distance_to_shape and minimum_distance. Parity with the retired Python: 1545 distances (60 points x 10 shapes incl. cylinder, torus, NURBS, edge; per-face and per-edge rows; 45 shape pairs) bit-identical."
+    },
+    {
+      "id": "occt-python-face-summaries",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "face_summary_list"
+      ],
+      "inline": true,
+      "bytes": 1033,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_face_summaries_v1 (surface type code and span-safe area at eps 1e-9 per face occurrence, one pass); Python keeps the serialization wrapper face_summary_list",
+      "status": "retired",
+      "reachable": "every face_summary_list caller now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc every area written as 1: face_summaries_name_each_face_with_its_exact_area RED",
+          "exact_conversion.inc cylinder coded as plane: face_summaries_name_each_face_with_its_exact_area RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP explorer/BRepAdaptor_Surface/per-face _surface_properties loop of face_summary_list. Parity with the retired Python on 13 shapes (57 faces: filleted box, cylinder {PLANE:2, CYLINDER:1}, cone, sphere, torus, B-spline and kinked extrusions, revolution, Bezier, offset, NURBS-converted cylinder, drilled box, compound repeating a solid): identical type names and bit-identical areas."
+    },
+    {
+      "id": "occt-python-extrusion-creases",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "extrusion_crease_curves"
+      ],
+      "inline": true,
+      "bytes": 3907,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_extrusion_creases_v1 (profile G1 breaks, Geom2dHatch trim clipping, trim-edge skip and exact edge-curve records in one native pass); Python keeps the serialization wrapper extrusion_crease_curves, which tags each record a crease-isocurve",
+      "status": "retired",
+      "reachable": "analytic snap curves of every legacy extrusion master now run native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc every interior knot treated as a kink: extrusion_creases_follow_profile_kinks_inside_the_trims RED",
+          "exact_conversion.inc trim-edge skip inverted: extrusion_creases_follow_profile_kinks_inside_the_trims RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP BRepAdaptor/Geom2dHatch/UIso body of extrusion_crease_curves; extrusion_kink_parameters stays for the versioned profile split. Parity with the retired Python on 15 shapes (open and closed kinked profiles, a stationary cubic cusp, drilled, notched and cut solids, a moved solid, a compound, a filleted box and a cylinder; 28 crease curves): identical records, and the same KernelError for a profile with an undefined tangent."
+    },
+    {
+      "id": "occt-python-visible-outlines",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "visible_outlines"
+      ],
+      "inline": true,
+      "bytes": 1796,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_visible_outlines_v1 (exact HLRBRep_Algo hidden-line removal of every compound child together, visible, outline and tangent edges as exact world-space NURBS records); Python keeps the wrapper visible_outlines, which packs the shapes into one compound and splits the records per shape",
+      "status": "retired",
+      "reachable": "Make2D visible outline curves now run native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc world x read from the screen-up coordinate: visible_outlines_hide_children_together_in_world_space RED",
+          "exact_conversion.inc every curve assigned to the first child: visible_outlines_hide_children_together_in_world_space RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP HLRBRep_Algo/HLRBRep_HLRToShape/BRepLib body of visible_outlines; geometry_core now links TKHLR. Parity with the retired Python on 100 calls (10 shape sets incl. sphere, cylinder, filleted box, torus, drilled box, a moved cylinder hidden with others, extrusion, revolution, NURBS and the empty list; 5 views incl. an oblique one; tangent edges on and off): identical records."
+    },
+    {
+      "id": "occt-python-brep-description",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "brep_description"
+      ],
+      "inline": true,
+      "bytes": 5787,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_brep_description_v1 (seam-safe NURBS conversion, shared vertex and edge maps, FORWARD face loops and trims in C++; every number spelled by the Rust protocol_number); Python keeps the serialization wrapper brep_description",
+      "status": "retired",
+      "reachable": "every brep_writer description (onbrep) now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.rs protocol_number fixed-point range widened to 1e-5: protocol_numbers_keep_their_historical_spelling RED",
+          "exact_conversion.inc vertex Z omitted: brep_description_shares_topology_and_spells_exact_numbers RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP map/explorer/GeomConvert body of brep_description and its _fmt, _flat_knots, _curve_text and _surface_text helpers. Parity with the retired Python on 33 shapes (cylinder, cone, sphere, torus, filleted and drilled boxes, B-spline, kinked and moved extrusions, revolution, Bezier, offset and NURBS faces, compounds, booleans; 179846 bytes of text): byte-identical."
     },
     {
       "id": "document-worker-dead-exclusive-volume",
@@ -3373,6 +3799,27 @@
       },
       "issue": 225,
       "note": "Bounded native-option qualification, not Python retirement or default activation. Python remains for legacy compatibility, SDK marshalling, display and one Undo history."
+    },
+    {
+      "id": "move-normal-python-bridge",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "MoveCmd.feed"
+      ],
+      "bytes": 3059,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs Move Normal session (Session::replace_steps_from replaces the FROM/TO tail; signed distance along the surface normal) via narwhal3d/native_command.py",
+      "status": "twin",
+      "reachable": "NARWHAL_DOCUMENT_ADAPTER is opt-in; with it, MoveCmd.feed still resolves the picked surface and the point on it in Python (_surface_faces, _surface_normal_at_point) and feeds the native session a plane whose z axis is the unit normal. Without the adapter, or on a native Unsupported refusal, the Python Move command runs unchanged.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs",
+          "spike/test_native_document_adapter_host.py"
+        ],
+        "mutants": []
+      },
+      "issue": 224,
+      "note": "Records the remaining Python bridge for Move Normal (#224): surface pick, surface-normal evaluation at the picked point, refusal messages, and the typed-line replay on handoff stay in MoveCmd.feed. The native session owns the Normal step policy and the translation. This change retires 0 Python bytes; the bridge goes when the surface-normal evaluation has a native host entry point."
     },
     {
       "id": "command-field-text-layout-inline",
@@ -4857,6 +5304,270 @@
       "note": "Offline V1 foundation for Undo/Redo/ClearUndo admission and consent (#731); 0 B retired pending qualified host activation."
     },
     {
+      "id": "document-usertext-session",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "SetDocumentUserTextCmd",
+        "GetDocumentUserTextCmd"
+      ],
+      "bytes": 3106,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/document_usertext.rs other_commands::document_usertext::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python SetDocumentUserTextCmd and GetDocumentUserTextCmd still handle production SetDocumentUserText/GetDocumentUserText dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_document_usertext.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/document_usertext.rs is_remove_marker -> false (treat literal two-quote value \"\" as ordinary stored text): set_literal_two_quotes_requests_remove_not_set_empty RED, restored GREEN"
+        ]
+      },
+      "issue": 724,
+      "note": "Offline V1 foundation for SetDocumentUserText/GetDocumentUserText session protocol (#724); 0 B retired pending qualified host activation (retained AST symbol bytes: 1355 + 1751 = 3106 B)."
+    },
+    {
+      "id": "units-standard-consent-tolerance-session",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "UnitsCmd"
+      ],
+      "bytes": 9476,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/units_session.rs other_commands::units_session::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python UnitsCmd still handles production Units dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_units_session.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/units_session.rs ConsentChoice::No emit scale intent (scale_geometry=true, Some(conversion_factor)): witness_1_populated_mm_to_inches_consent_no_vs_yes_and_enter_default_yes, two_independent_sessions_do_not_share_state_or_watermarks, and invalid_inputs_retry_at_current_prompt_without_losing_staged_tolerance RED (3 failed); restored GREEN"
+        ]
+      },
+      "issue": 726,
+      "note": "Offline V1 foundation for Units standard-unit consent and tolerance session (#726); 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "layer-state-manager-non-import-session",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "LayerStateManagerCmd"
+      ],
+      "bytes": 5832,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/layer_states_session.rs other_commands::layer_states_session::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python LayerStateManagerCmd still handles production LayerStateManager dispatch (Import remains external)",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_layer_states_session.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/layer_states_session.rs enter_action Retain staged Rename arguments on switch to Save: rename_old_a_then_switch_to_save_clears_arguments_and_produces_save_b and typed_action_switch_also_resets_arguments_after_rename_old RED, restored GREEN"
+        ]
+      },
+      "issue": 727,
+      "note": "Offline V1 foundation for non-Import LayerStateManager command actions (#727); 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "sphere-construction-mode-session",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "SphereCmd"
+      ],
+      "bytes": 4572,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/sphere.rs other_commands::sphere::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python SphereCmd still handles production Sphere dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_sphere.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/sphere.rs Tangent falls through to default descriptor: witness_tangent_and_project_osnap_refuse_explicitly_with_no_plan RED, restored GREEN"
+        ]
+      },
+      "issue": 706,
+      "note": "Offline V1 foundation for Sphere construction-mode session, size-mode intent, sticky-default admission, and exact-producer request (#706); 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "curvethroughpt-command-session-foundation",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "CurveThroughPtCmd"
+      ],
+      "bytes": 1852,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/curve_through_points_v1.rs curve_through_points_v1::Session",
+      "status": "twin",
+      "reachable": "offline native foundation only; production dispatch remains Python CurveThroughPtCmd pending qualified exact SDK curve consumer and host Undo/reload activation",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/curve_through_points_v1.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/curve_through_points_v1.rs collect_unique_points coordinate deduplication removed: control_point_literal_witness_dedup_and_bernstein_midpoint_via_c_abi (left: 4, right: 3) and interpolated_witness_passes_through_interior_point_not_control (left: 4, right: 3) RED, restored GREEN"
+        ]
+      },
+      "issue": 702,
+      "note": "Offline V1 foundation for CurveThroughPt point-input collection and exact-fit command packet (#702); 0 B Python retired pending qualified exact SDK curve consumer and actual-host activation."
+    },
+    {
+      "id": "catenary-command-definition-output-policy",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "CatenaryCmd"
+      ],
+      "bytes": 4257,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/catenary_command_v1.rs CatenarySessionV1",
+      "status": "twin",
+      "reachable": "production activation is pending; CatenaryCmd in narwhal3d/commands.py still handles live Catenary dispatch, dynamic step switching, default axis calculation, PointCount validation, and MarkApex staging",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/catenary_command_v1.rs",
+          "spike/test_catenary.py"
+        ],
+        "mutants": [
+          "native/command_core/src/catenary_command_v1.rs validate_point_count truncating PointCount=2.5 to 2 instead of refusing: polyline_point_count_five_commits_exact_endpoints_and_fractional_refuses_before_allocation RED, restored GREEN"
+        ]
+      },
+      "issue": 693,
+      "note": "Offline V1 command-session and typed-packet foundation for Catenary (#693); 0 B retired pending qualified SDK curve/point consumer and actual-host Undo/reload checks. Exact CatenaryCmd AST segment = 4257 bytes (on_option_set 190 B, _enter_default 847 B, execute 1496 B, class/steps/options 1724 B)."
+    },
+    {
+      "id": "purge-layers-groups-materials-session",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "PurgeCmd.begin",
+        "PurgeCmd.execute",
+        "PurgeCmd.on_mode",
+        "PurgeCmd._purge_layers",
+        "PurgeCmd._purge_groups",
+        "PurgeCmd._purge_materials"
+      ],
+      "bytes": 3344,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/purge_session.rs other_commands::purge_session::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python PurgeCmd still handles production Purge dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_purge_session.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/purge_session.rs bare Enter defaulted unchosen type to Groups: begin_without_type_emits_zero_deletions_and_bare_enter_completes_without_undo RED, restored GREEN"
+        ]
+      },
+      "issue": 728,
+      "note": "Offline V1 foundation for Purge (Layers, Groups, Materials) type-choice session (#728); Linetypes excluded as external route; 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "group-family-membership-target-resolution",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "AddToGroupCmd",
+        "RemoveFromGroupCmd",
+        "SetGroupNameCmd",
+        "GroupCmd",
+        "UngroupAllCmd",
+        "UngroupCmd"
+      ],
+      "bytes": 23693,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/groups.rs other_commands::groups::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python GroupCmd, AddToGroupCmd, RemoveFromGroupCmd, SetGroupNameCmd, UngroupCmd, and UngroupAllCmd still handle production dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_groups.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/groups.rs connected_group_component returns seeds without traversing overlapping groups: ungroup_all_witness_g0_ab_g1_bc_unrelated_g2_d_seeded_by_a RED at tests/other_commands_groups.rs:173 (missing removal of B and C from G1), restored GREEN"
+        ]
+      },
+      "issue": 721,
+      "note": "Offline V1 foundation for Group/AddToGroup/RemoveFromGroup/SetGroupName/Ungroup/UngroupAll membership and target-resolution planning (#721); 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "cage-edit-command-session",
+      "python_file": "narwhal3d/surface_commands.py",
+      "symbols": [
+        "CageEditCmd._sync_options",
+        "CageEditCmd.on_mode",
+        "CageEditCmd.active_modes",
+        "CageEditCmd.execute"
+      ],
+      "bytes": 4382,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/cage_session.rs other_commands::cage_session::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python CageEditCmd still handles production CageEdit dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_cage_session.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/cage_session.rs preserve Box point/height answers on Line switch: controller_modes_expose_only_active_axis_parameters_and_switch_clears_box_answers RED, restored GREEN",
+          "native/command_core/src/other_commands/cage_session.rs bypass trimmed-captive guard: parameter_gates_and_captive_kind_refusals_emit_no_binding_plan RED, restored GREEN",
+          "native/command_core/src/other_commands/cage_session.rs ignore recipe_valid=false: malformed_binding_controls_and_recipe_valid_false_produce_no_plan RED, restored GREEN"
+        ]
+      },
+      "issue": 732,
+      "note": "Offline V1 foundation for CageEdit controller-switch, active-axis parameter filtering, and captive admission (#732); 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "cage-captive-binding-admission",
+      "python_file": "narwhal3d/cage.py",
+      "symbols": [
+        "captive_points",
+        "_validate_captives",
+        "binding_of"
+      ],
+      "bytes": 1030,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/cage_session.rs other_commands::cage_session::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python cage.captive_points, _validate_captives, and binding_of still handle production CageEdit captive admission",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_cage_session.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/cage_session.rs bypass trimmed-captive guard: parameter_gates_and_captive_kind_refusals_emit_no_binding_plan RED, restored GREEN",
+          "native/command_core/src/other_commands/cage_session.rs ignore recipe_valid=false: malformed_binding_controls_and_recipe_valid_false_produce_no_plan RED, restored GREEN"
+        ]
+      },
+      "issue": 732,
+      "note": "Offline V1 foundation for CageEdit captive/recipe/binding admission (#732); 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "mesh-export-job-worker",
+      "python_file": "narwhal3d/export_commands.py",
+      "symbols": [
+        "_export_meshes",
+        "_mesh_message"
+      ],
+      "bytes": 2288,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/mesh_export_job.rs narwhal_mesh_export_job_start_v1 / poll_v1 / cancel_v1 / read_v1 / release_v1",
+      "status": "twin",
+      "reachable": "runtime activation and exact-solid tessellation remain pending; Python _export_meshes and _mesh_message still handle live ExportCmd STL/OBJ dispatch",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/mesh_export_job.rs",
+          "native/application_core/src/mesh_export_job.rs"
+        ],
+        "mutants": [
+          "native/application_core/src/mesh_export_job.rs triangulate_mesh emitting only first quad triangle: quad_stl_binary_and_ascii_and_obj_produce_literal_triangles and source_arrays_can_be_mutated_and_dropped_immediately_after_admission RED (left 1 != right 2), restored GREEN"
+        ]
+      },
+      "issue": 678,
+      "note": "Offline v1 foundation for native STL/OBJ mesh job admission and file worker over owned Mesh records (#678); exact-solid requests refuse by UUID leaving KEEP; 0 B retired pending qualified native exact-solid tessellation and host activation."
+    },
+    {
       "id": "sphere-preview-inline",
       "python_file": "narwhal3d/preview.py",
       "symbols": [
@@ -4955,8 +5666,8 @@
       "reachable": "none: retired to native/pure_core/src/extend.rs; missing native library raises NativeExtendError with no Python fallback",
       "evidence": {
         "tests": [
-          "spike/test_extend_curve.py",
-          "spike/test_extend_join_modes.py",
+          "native/command_core/src/extend/parity.rs",
+          "native/command_core/src/extend/parity.rs",
           "spike/test_research13_commands.py"
         ],
         "mutants": [
@@ -5286,7 +5997,7 @@
       "reachable": "none: per-adapter library loader, ABI gate, argtypes/restype setup and refusal wrapping now run through native_abi.Binding; every failure still raises the adapter's named error with no Python fallback",
       "evidence": {
         "tests": [
-          "spike/test_extend_join_modes.py"
+          "native/command_core/src/extend/parity.rs"
         ],
         "mutants": [
           "narwhal_pure_core_extend_line_segment_v1 argtype f64 length -> u32: spike/test_extend_join_modes.py RED (ctypes.ArgumentError), GREEN after restore"
@@ -6312,6 +7023,109 @@
       "note": "Gate 33 A4 #3, split from print-dialog-layout-hit (whose host names stay as adapters). bytes MEASURED as the two deleted definitions at fca292da."
     },
     {
+      "id": "shell-popup-layout-constants",
+      "python_file": "narwhal3d/shell_popup.py",
+      "symbols": [
+        "ROW_HEIGHT",
+        "SEPARATOR_HEIGHT",
+        "PADDING",
+        "TITLE_HEIGHT",
+        "SCROLL_HEIGHT",
+        "MIN_WIDTH",
+        "MAX_HEIGHT"
+      ],
+      "bytes": 131,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/popup.rs panel layout (row 22, separator 9, title 22, scroll 14, minimum width 200, height limit 0.8 of the window)",
+      "status": "retired",
+      "reachable": "none: the seven constants are deleted; nothing read them after the popup model moved to ui_core. FONT_SIZE (painter text size) and ANCHOR_GAP (read by a live overlay test) stay",
+      "evidence": {
+        "tests": [
+          "spike/test_shell_popup.py",
+          "spike/test_ui_core_popup_mutations.py",
+          "native/ui_core/tests/popup28_native.rs"
+        ],
+        "mutants": [
+          "native/ui_core/src/popup.rs row height 22.0 -> 21.0: spike/test_shell_popup.py test_metrics_measurement_and_scale RED",
+          "native/ui_core/src/popup.rs height limit 0.8 -> 1.0: popup28_native_replay RED"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 36 A4 survey item 6: shell_popup.py was measured and holds no layout, hit-test, key or scroll policy any more (all native in popup.rs via native_popup); the remaining Python is Blender event routing, failure containment and BLF/GPU painting, which Rust cannot reach through the host API. bytes MEASURED as the seven deleted lines at 1f71fd12."
+    },
+    {
+      "id": "completion-overlay-rows-step-hit",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "_completion_is_divider",
+        "_completion_step",
+        "_completion_selectable_index",
+        "_completion_rows_for",
+        "_completion_overlay_rows",
+        "cmdbar.completion_rows",
+        "cmdbar.completion_rows_for_bar",
+        "cmdbar.hit_completion",
+        "cmdbar.clamp_completion_index"
+      ],
+      "bytes": 7077,
+      "native_adapter": "narwhal3d/native_completion_layout.py",
+      "native_replacement": "native/ui_core/src/completion.rs build_snapshot (rows, capacity, trailing-divider trim, highlight off a divider), CompletionSnapshot::hit and CompletionSnapshot::step (narwhal_ui_completion_step)",
+      "status": "retired",
+      "reachable": "none: the floating list publishes a native completion snapshot; draw paints its items, clicks hit-test the drawn revision, arrow keys call step and Enter/Tab read highlighted_name. The bar's own completion rows were never populated and their dead click path is deleted. Pane rectangles (bpy Area), BLF/GPU painting and event routing stay in Python",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/completion_overlay_tests.rs",
+          "native/ui_core/tests/data/completion_overlay_parity.json",
+          "native/ui_core/src/completion_tests.rs",
+          "spike/test_ui_transcript_consumers.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/completion.rs step counts a divider as a row: overlay_matches_the_retired_python_overlay and step_walks_drawn_rows_over_the_divider_and_stops_at_the_ends RED"
+        ]
+      },
+      "issue": 362,
+      "note": "Gate 36 #362. Parity fixture captured from the retired Python at cab36b31 (90 cases: 0, 1, 12 and 40 candidates, dividers first/second/middle/last, line height 16 and 32, three pane heights); Rust also asserts hand-derived values. bytes MEASURED as the nine deleted definitions at cab36b31; draw_completion_overlay, completion_overlay_at, _selected_completion, _completion_rows_now and _completion_overlay_geometry were rewritten as host glue over the snapshot."
+    },
+    {
+      "id": "ai-settings-popup-layout-hit",
+      "python_file": "narwhal3d/ai_settings_popup.py",
+      "symbols": [
+        "PopupModel.layout",
+        "PopupModel._layout_dropdown",
+        "PopupModel._menu_move",
+        "PopupModel.field_offset",
+        "PopupModel.ensure_visible"
+      ],
+      "bytes": 10369,
+      "native_adapter": "narwhal3d/ai_settings_popup.py",
+      "native_replacement": "native/ui_core/src/ui_ai_settings_popup.rs narwhal_ui_ai_settings_popup_call ops 0-6",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: layout, open-list placement, hit test, list keys, Tab order, field scroll offset and ensure-visible are thin ctypes/JSON calls that raise AISettingsPopupNativeError by name; _inside and the layout bodies are deleted. Draft state, event routing, text measurement and painting stay in Python",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_ai_settings_popup.rs",
+          "native/ui_core/tests/data/ai_settings_popup_golden.json",
+          "spike/test_ai_settings_popup.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_ai_settings_popup.rs x < r[2] -> x <= r[2] (half-open hit): hit_boxes_are_half_open_and_clipped RED",
+          "native/ui_core/src/ui_ai_settings_popup.rs hit ignores the clip: hits_match_retired_python RED",
+          "native/ui_core/src/ui_ai_settings_popup.rs round_ties_even -> round: layout_matches_retired_python RED",
+          "native/ui_core/src/ui_ai_settings_popup.rs left-side preference dropped: panel_sits_beside_its_anchor_and_stays_in_the_window RED",
+          "native/ui_core/src/ui_ai_settings_popup.rs window clamp dropped: panel_sits_beside_its_anchor_and_stays_in_the_window RED",
+          "native/ui_core/src/ui_ai_settings_popup.rs STATUS_LINES 3 -> 4: status_is_capped_at_three_lines_with_an_ellipsis RED",
+          "native/ui_core/src/ui_ai_settings_popup.rs caret pixel -1 dropped: caret_at_the_end_keeps_its_pixel_inside_the_clip RED",
+          "native/ui_core/src/ui_ai_settings_popup.rs MENU_ROWS 7 -> 8: lists_tabs_and_scrolling_match_retired_python RED",
+          "native/ui_core/src/ui_ai_settings_popup.rs revoke Tab order after credential_env: tab_skips_hidden_reasoning_and_puts_revoke_after_insecure RED",
+          "native/ui_core/src/ui_ai_settings_popup.rs failed measure accepted as width 1: abi_reports_sizes_and_refuses_bad_input RED",
+          "spike/test_ai_settings_popup.py --mutations: 13 adapter/state mutants RED"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 36 A4 #4. Inline retirement: bytes MEASURED as the six old definitions at 040878ef (file 37,638 -> 32,083 B including the new adapter). Parity: the committed golden matches the retired Python bit for bit (a 7,906-layout / 45,000-hit local capture also matched). 18 Rust mutants all RED. The module-level _inside helper was deleted outright (no host remains), so it is not listed as an inline host."
+    },
+    {
       "id": "occt-python-surface-section",
       "python_file": "narwhal3d/kernel/occt_backend.py",
       "symbols": [
@@ -6784,7 +7598,7 @@
       "evidence": {
         "tests": [
           "native/pure_core/src/curve_extend.rs",
-          "spike/test_extend_join_modes.py"
+          "native/command_core/src/extend/parity.rs"
         ],
         "mutants": [
           "deletion of an uncalled adapter: nothing in production can observe it; the same cases run in the Rust unit tests"
@@ -6880,6 +7694,53 @@
       },
       "issue": 0,
       "note": "Unused adapter removed; the native export stays."
+    },
+    {
+      "id": "object-names-commands-admission",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "SetObjectNameCmd",
+        "RenameCmd"
+      ],
+      "bytes": 6909,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/object_names.rs other_commands::object_names::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python SetObjectNameCmd and RenameCmd still handle production SetObjectName/Rename dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_object_names.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/object_names.rs emit first document row ID instead of resolved target ID in NamePatchV1: witness_1_rename_collision_refuses_and_unique_rename_targets_a_when_b_is_first_row and 5 sibling tests RED, restored GREEN"
+        ]
+      },
+      "issue": 722,
+      "note": "Offline V1 foundation for SetObjectName and Rename (#722); 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "curve-endpoint-markers-v1",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "_CrvEndCmdBase",
+        "CrvStartCmd",
+        "CrvEndCmd"
+      ],
+      "bytes": 4012,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/curve_endpoint_markers_v1.rs curve_endpoint_markers_v1::Session",
+      "status": "twin",
+      "reachable": "production CrvStart and CrvEnd still execute _CrvEndCmdBase.execute in narwhal3d/commands.py; the offline Rust curve_endpoint_markers_v1::Session foundation is not yet activated in runtime dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/curve_endpoint_markers_v1.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/curve_endpoint_markers_v1.rs EndpointChoice::End => start (always serialize Start even for CrvEnd): line_endpoints_and_source_layer_witness_for_crvstart_and_crvend RED (left [1.0, 2.0, 3.0] != right [4.0, 6.0, 3.0]), options_serialize_raw_and_applied_ack_validation RED, point_only_and_mixed_selections_match_retained_source_behavior RED; restored GREEN"
+        ]
+      },
+      "issue": 700,
+      "note": "Offline Rust curve_endpoint_markers_v1::Session and PacketV1 foundation for CrvStart/CrvEnd (#700). Production activation (CommandId/nc_* export registration, qualified CREATE_POINT and exact curve-endpoint SDK capability, actual-host Undo/reload qualification) and Python retirement remain deferred."
     },
     {
       "id": "document-core-artifact-builder",
@@ -7161,6 +8022,742 @@
       },
       "issue": 496,
       "note": "Only a redundant 25-line transport wrapper retired; no new geometry algorithm, speedup, C++ change or completion of all issue acceptance criteria claimed. Existing Rust prism tests cover planar fast-path/full-check selection, self-intersection and invalid hole loops. Existing host/SDK coverage retained; only tests calling the deleted wrapper or wrapping that symbol were rewired. Cache suite unchanged because it already counts from_recipe."
+    },
+    {
+      "id": "intersect-sampled-closest-point",
+      "python_file": "narwhal3d/intersect.py",
+      "symbols": [
+        "_closest_param_sampled"
+      ],
+      "bytes": 3631,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/nearest.rs search (the required pure core, reached through nearest.closest_point_on_curve and PreparedCurve)",
+      "status": "retired",
+      "reachable": "only when the required pure core was missing or refused a curve: Split/Trim/overlap closest-point queries swallowed the refusal and answered from a 200-sample golden-section search; they now raise the native refusal by name",
+      "evidence": {
+        "tests": [
+          "spike/test_native_intersect.py",
+          "spike/test_native_nearest.py",
+          "spike/test_trim.py",
+          "spike/test_cut_policy.py",
+          "native/pure_core/tests/nearest25_golden.rs"
+        ],
+        "mutants": [
+          "intersect.py restored to the sampled fallback: test_native_intersect missing-library refusals (closest parameter, point distance) and the retired-symbol check RED 28/31, restored GREEN 31/31",
+          "_closest_t_and_dist alone wrapped in a swallow-and-answer fallback: closest-parameter and point-distance refusals RED 29/31, restored GREEN"
+        ]
+      },
+      "note": "Also removed the ImportError chain that could leave the exact solver as None and the per-point retry after a batch refusal. No geometry algorithm changed; the exact route was already the production answer."
+    },
+    {
+      "id": "extract-control-polygon-curve-packets",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "ExtractControlPolygonCmd._curve_points",
+        "ExtractControlPolygonCmd.execute"
+      ],
+      "bytes": 3236,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/extract_control_polygon_v1.rs extract_control_polygon_v1::SessionV1",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python ExtractControlPolygonCmd._curve_points and ExtractControlPolygonCmd.execute still handle production curve and surface/mesh ExtractControlPolygon dispatch pending exact SDK curve-writer qualification",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/extract_control_polygon_v1.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/extract_control_polygon_v1.rs extract_nurbs_vertices replaces middle control vertex with evaluated quadratic curve midpoint [1.5, 1.5, 0.0]: quadratic_curve_produces_exact_three_control_vertices_not_evaluated_midpoint, mock_sdk_consumer_preserves_source_identity_and_undo_redo_semantics, and rational_weights_periodic_wrap_and_polycurve_joints_are_preserved RED, restored GREEN"
+        ]
+      },
+      "issue": 699,
+      "note": "Offline V1 foundation for curve-only ExtractControlPolygon exact control-net packets (#699); surface-grid/mesh output stays excluded and 0 B Python retired pending qualified host activation and curve-writer checks."
+    },
+    {
+      "id": "split-curve-python-command",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "SplitCmd.on_mode",
+        "SplitCmd._split_at_points",
+        "SplitCmd._split_at_isocurves",
+        "SplitCmd._last_isocurve_point",
+        "SplitCmd._isocurve_options",
+        "DivideCmd._split_target"
+      ],
+      "bytes": 11594,
+      "native_adapter": "narwhal3d/native_command.py",
+      "native_replacement": "native/command_core/src/split.rs (CommandId Split=34 / CREATE_SPLIT=36, NC_CURVE_SINGLE_SURFACE); pure_core curvex::curve_curve_hits, curvex_cut_policy, nearest::search",
+      "status": "retired",
+      "reachable": "none: SplitCmd is a native session; the host only feeds each object's exact NURBS form (or that it is a single surface), splits curves at the session's parameters keeping their class, splits surfaces with the exact surface kernel, and replaces them in one Undo record; a missing application core raises CommandError with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/command_core/src/split/parity.rs",
+          "native/command_core/tests/split.rs",
+          "spike/test_split_isocurve_shrink.py",
+          "spike/test_curve_tools.py",
+          "spike/test_research13_commands.py"
+        ],
+        "mutants": [
+          "tangent touch not refined: parity.rs RED (line x touching circle off by 1e-9)",
+          "collinear overlap not detected: parity.rs RED (L3 x L4 gives 1 piece, not 3)",
+          "message count word One -> 1: tests/split.rs RED (5 traces)"
+        ]
+      },
+      "issue": null,
+      "note": "The old SplitCmd class was 11594 B; the native adapter that replaces it is smaller (repository -2.4 kB net). Cut parameters are parity-tested against oracle data generated from the retired intersect.split_curve_by and the Point route (17 cutting and 9 point cases, piece ends within 1e-12). Surface splitting (by curves and Isocurve) stays on the host exact kernel by design."
+    },
+    {
+      "id": "dead-host-wrapper-calc",
+      "python_file": "narwhal3d/calc.py",
+      "symbols": [
+        "evaluate"
+      ],
+      "bytes": 8181,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/calc_owned.rs narwhal_pure_core_calc_v2",
+      "status": "retired",
+      "reachable": "none: no module under narwhal3d/ or launch/ imported narwhal3d/calc.py or narwhal3d/native_calc.py (AST import and dynamic import-string scan); only their own spike tests did",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/calc_host_cases.rs",
+          "native/pure_core/tests/calc_golden.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/calc_owned.rs term product v * r -> v + r: calc_host_cases RED (3 tests, incl. retired_python_host_smoke_values_at_the_abi) and the deleted spike/test_native_calc.py RED (2 failures)"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted narwhal3d/calc.py, narwhal3d/native_calc.py and their host-adapter spike test (19375 bytes in all, 8181 of them in narwhal3d/). The values that test asserted through the wrapper are pinned at the C ABI in the Rust tests named here; the Rust export is kept for the pure-core ABI manifest."
+    },
+    {
+      "id": "dead-host-wrapper-bearing",
+      "python_file": "narwhal3d/bearing.py",
+      "symbols": [
+        "bearing_angle",
+        "parse_surveyor"
+      ],
+      "bytes": 6477,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/bearing_owned.rs narwhal_pure_core_bearing_v2",
+      "status": "retired",
+      "reachable": "none: no module under narwhal3d/ or launch/ imported narwhal3d/bearing.py or narwhal3d/native_bearing.py (AST import and dynamic import-string scan); only their own spike tests did",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/bearing_host_cases.rs",
+          "native/pure_core/tests/bearing_golden.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/bearing_owned.rs quadrant limit value > 90.0 -> > 100.0: bearing_host_cases RED and the deleted spike/test_native_bearing.py RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted narwhal3d/bearing.py, narwhal3d/native_bearing.py and their host-adapter spike test (15551 bytes in all, 6477 of them in narwhal3d/). The values that test asserted through the wrapper are pinned at the C ABI in the Rust tests named here; the Rust export is kept for the pure-core ABI manifest."
+    },
+    {
+      "id": "dead-host-wrapper-svgpath",
+      "python_file": "narwhal3d/svgpath.py",
+      "symbols": [
+        "parse_path"
+      ],
+      "bytes": 8848,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/svgpath.rs narwhal_pure_core_svgpath_owned",
+      "status": "retired",
+      "reachable": "none: no module under narwhal3d/ or launch/ imported narwhal3d/svgpath.py or narwhal3d/native_svgpath.py (AST import and dynamic import-string scan); only their own spike tests did",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/svgpath_golden.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/svgpath.rs float-conversion error kind 4 -> 1: svgpath_golden RED (2 tests, incl. retired_python_host_smoke_values_at_the_abi) and the deleted spike/test_native_svgpath.py RED (1 check)"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted narwhal3d/svgpath.py, narwhal3d/native_svgpath.py and their host-adapter spike test (19728 bytes in all, 8848 of them in narwhal3d/). The values that test asserted through the wrapper are pinned at the C ABI in the Rust tests named here; the Rust export is kept for the pure-core ABI manifest."
+    },
+    {
+      "id": "dead-host-wrapper-unitformat",
+      "python_file": "narwhal3d/unitformat.py",
+      "symbols": [
+        "format_length"
+      ],
+      "bytes": 14843,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/unitformat.rs narwhal_pure_core_unitformat_format",
+      "status": "retired",
+      "reachable": "none: no module under narwhal3d/ or launch/ imported narwhal3d/unitformat.py or narwhal3d/native_unitformat.py (AST import and dynamic import-string scan); only their own spike tests did",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/unitformat_golden.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/unitformat.rs fractional gcd(rem, denom) -> 1: unitformat_golden RED (2 tests) and the deleted spike/test_unitformat_owned.py RED (1 check)"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted narwhal3d/unitformat.py, narwhal3d/native_unitformat.py and their host-adapter spike test (26186 bytes in all, 14843 of them in narwhal3d/). The values that test asserted through the wrapper are pinned at the C ABI in the Rust tests named here; the Rust export is kept for the pure-core ABI manifest."
+    },
+    {
+      "id": "dead-host-wrapper-macro-plan",
+      "python_file": "narwhal3d/macro_plan.py",
+      "symbols": [
+        "plan_macro",
+        "plan"
+      ],
+      "bytes": 19303,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/macro_plan.rs narwhal_pure_core_macro_plan_checked",
+      "status": "retired",
+      "reachable": "none: no module under narwhal3d/ or launch/ imported narwhal3d/macro_plan.py or narwhal3d/native_macro_plan.py (AST import and dynamic import-string scan); only their own spike tests did",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/macro_golden.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/macro_plan.rs checked planner non-nestable return PLAN_ERR_NON_NESTABLE -> -6: macro_golden RED (5 tests) and the deleted spike/test_native_macro_plan.py RED (1 check)"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted narwhal3d/macro_plan.py, narwhal3d/native_macro_plan.py and their host-adapter spike test (28388 bytes in all, 19303 of them in narwhal3d/). The values that test asserted through the wrapper are pinned at the C ABI in the Rust tests named here; the Rust export is kept for the pure-core ABI manifest."
+    },
+    {
+      "id": "dead-host-wrapper-aci-colors",
+      "python_file": "narwhal3d/aci_colors.py",
+      "symbols": [
+        "aci_to_rgb",
+        "rgb_to_aci",
+        "_validate_rgb"
+      ],
+      "bytes": 4434,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/aci_colors.rs aci_to_rgb/rgb_to_aci (and narwhal_pure_core_aci_display_rgb for import colours)",
+      "status": "retired",
+      "reachable": "none: no module under narwhal3d/ or launch/ imported narwhal3d/aci_colors.py; only spike/portfolio_review/test_metadata.py did",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/aci_colors_host_cases.rs",
+          "spike/portfolio_review/test_metadata.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/aci_colors.rs ACI 9 table entry -> (128,128,128): aci_colors_host_cases RED (2 tests) and test_metadata.py aci_display_rgb RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted with its only Rust route in native_metadata.py (rgb_to_aci and the narwhal_pure_core_rgb_to_aci binding). The Rust export is kept; it no longer has an in-app caller."
+    },
+    {
+      "id": "native-metadata-rgb-to-aci",
+      "python_file": "narwhal3d/native_metadata.py",
+      "symbols": [
+        "rgb_to_aci",
+        "_rgb_refused",
+        "_RGB_REQUIRED"
+      ],
+      "bytes": 953,
+      "native_adapter": null,
+      "native_replacement": "none: dead code, its only caller narwhal3d/aci_colors.py was itself unreachable from the application",
+      "status": "retired",
+      "reachable": "none: only narwhal3d/aci_colors.py called it",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/aci_colors_host_cases.rs"
+        ],
+        "mutants": [
+          "retired symbol reintroduced in native_metadata.py: ledger check RED"
+        ]
+      },
+      "issue": null,
+      "note": "Removed the rgb_to_aci route and its ctypes binding slot; _load now returns (library, widths)."
+    },
+    {
+      "id": "attribute-usertext-session-plans",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "SetUserTextCmd.execute",
+        "GetUserTextCmd"
+      ],
+      "bytes": 2754,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/attribute_usertext.rs other_commands::attribute_usertext::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python SetUserTextCmd and GetUserTextCmd still handle production attribute user-text dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_attribute_usertext.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/attribute_usertext.rs route_set_execution AttachToV1::Object routed into AttachToV1::Attributes patch branch: witness_attach_to_object_emits_excluded_route_with_zero_attribute_patches RED (session.is_closed() failed after AwaitSetService instead of terminal ObjectAttachRouteExcluded refusal), restored GREEN"
+        ]
+      },
+      "issue": 725,
+      "note": "Offline V1 foundation for SetUserText (AttachTo=Attributes) and GetUserText (#725); AST segment bytes SetUserTextCmd.execute=1119 + GetUserTextCmd=1635 = 2754 B; 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "extractpt-curve-controls-v1-foundation",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "ExtractPtCmd._points",
+        "ExtractPtCmd.execute"
+      ],
+      "bytes": 3294,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/extract_curve_controls_v1.rs extract_curve_controls_v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python ExtractPtCmd._points and ExtractPtCmd.execute still handle production ExtractPt dispatch (curve, surface, and mesh branches)",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/extract_curve_controls_v1.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/extract_curve_controls_v1.rs Session::output_layer forced to OutputLayerV1::Current even when Input is selected: 4 tests RED (rational_weighted_controls_dehomogenize_exactly_once literal layer_index 3 != 7; quadratic_nonrational_witness_layer_selection_prompts_and_source_immutability, envelope_correlation_bounds_and_concurrent_sessions, c_abi_maybeuninit_capacity_overlap_alignment_and_retry_soundness); restored GREEN"
+        ]
+      },
+      "issue": 698,
+      "note": "Offline V1 foundation for ExtractPt curve-only selection, layer and output batch packets (#698); 0 B retired pending qualified SDK consumer/host activation (surface/mesh branches retained; future SDK consumer activation must retain ConsumerFailureV1::unrolled_ids and block replay until reconciliation whenever rollback_complete() is false). AST byte sum of ExtractPtCmd._points (1356 B) + ExtractPtCmd.execute (1938 B) = 3294 B."
+    },
+    {
+      "id": "match-curve-direction-session",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "MatchCrvDirCmd"
+      ],
+      "bytes": 3614,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/match_curve_direction_v1.rs match_curve_direction_v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python MatchCrvDirCmd still handles production MatchCrvDir dispatch (pending qualified SDK curve-reversal adapter)",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/match_curve_direction_v1.rs",
+          "spike/test_matchcrvdir.py"
+        ],
+        "mutants": [
+          "native/command_core/src/match_curve_direction_v1.rs apply first reversal before finishing refusal preflight: late_invalid_target_refuses_whole_batch_without_changing_first_target_orientation RED on changed endpoint orientation, restored GREEN"
+        ]
+      },
+      "issue": 701,
+      "note": "Offline V1 foundation for MatchCrvDir reference/target session and atomic reversal plan (#701); 0 B retired pending qualified host activation. Exact AST byte count of MatchCrvDirCmd = 3614 B."
+    },
+    {
+      "id": "torus-command-state-plan",
+      "python_file": "narwhal3d/solid_commands.py",
+      "symbols": [
+        "TorusCmd"
+      ],
+      "bytes": 1351,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/torus.rs other_commands::torus::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python TorusCmd in narwhal3d/solid_commands.py still handles production Torus dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_torus.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/torus.rs swap major_intent and minor_intent in ResolveTorusRadii request: 9/12 tests RED including literal_witness_center_zero_major_three_minor_one (RadiusIntentV1 { role: Minor, measurement: Scalar(1.0) } != RadiusIntentV1 { role: Major, measurement: Scalar(3.0) }); restored GREEN"
+        ]
+      },
+      "issue": 708,
+      "note": "Offline V1 foundation for Torus center/major/minor command state and request planning (#708); 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "ellipsoid-three-axis-input-role-session",
+      "python_file": "narwhal3d/solid_commands.py",
+      "symbols": [
+        "EllipsoidCmd"
+      ],
+      "bytes": 1481,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/ellipsoid.rs other_commands::ellipsoid::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python EllipsoidCmd still handles production Ellipsoid dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_ellipsoid.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/ellipsoid.rs accept_second_half_length emits service request instead of advancing to ThirdHalfLength: no_request_or_ready_after_second_half_length RED, restored GREEN"
+        ]
+      },
+      "issue": 709,
+      "note": "Offline V1 foundation for Ellipsoid three-axis input-role session (#709); 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "pyramid-command-session",
+      "python_file": "narwhal3d/solid_commands.py",
+      "symbols": [
+        "PyramidCmd"
+      ],
+      "bytes": 5309,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/pyramid.rs other_commands::pyramid::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python PyramidCmd still handles production Pyramid dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_pyramid.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/pyramid.rs lock_radius advances stage to StageV1::Height immediately on typed radius: 7 tests RED (typed_radius_locks_at_corner_then_enter_advances_to_height_and_completes_one_request, locked_radius_preserves_radius_when_later_corner_pick_sets_rotation, invalid_answers_reprompt_at_the_same_stage_with_typed_diagnostics, cancel_closes_at_every_live_stage_and_enter_cancels_unless_radius_locked, nonfinite_inputs_and_overflowing_distances_are_rejected_without_advancing, options_can_be_toggled_at_corner_and_height_prompts_and_oversized_refusal_is_rejected, version_and_correlation_controls_leave_state_and_watermark_intact), restored GREEN"
+        ]
+      },
+      "issue": 712,
+      "note": "Offline V1 foundation for Pyramid radius-lock, base-mode and height session (#712); 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "handlecurve-command-session-policy",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "HandleCurveCmd.prompt",
+        "HandleCurveCmd._commit_seam",
+        "HandleCurveCmd.on_option_set",
+        "HandleCurveCmd._feed",
+        "HandleCurveCmd.on_mode",
+        "HandleCurveCmd.execute"
+      ],
+      "bytes": 5956,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/handle_curve_session_v1.rs HandleCurveSessionV1",
+      "status": "twin",
+      "reachable": "offline native foundation only; production HandleCurveCmd activation, exact SDK curve writer, and host Undo/save-reload qualification remain pending, so Python HandleCurveCmd retains production command-session orchestration",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/handle_curve_session_v1.rs",
+          "spike/test_handlecurve.py"
+        ],
+        "mutants": [
+          "native/command_core/src/handle_curve_session_v1.rs incomplete-pair guard dropped on Enter: three_picks_enter_refuses_incomplete_pair_with_zero_effects RED, restored GREEN"
+        ]
+      },
+      "issue": 692,
+      "note": "AST span byte sum (lineno..end_lineno) of HandleCurveCmd.{prompt,_commit_seam,on_option_set,_feed,on_mode,execute} = 819+498+586+1522+1731+800 = 5956 B (5970 B including @property decorator on prompt). Offline command-session adapter and packet foundation only; 0 B retired pending production activation."
+    },
+    {
+      "id": "interpcrv-session-and-packet-v1",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "InterpCrvCmd"
+      ],
+      "bytes": 3460,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/create_interpolated_curve_v1.rs InterpCrvSession / nc_interpcrv_* (CreateInterpolatedCurvePacketV1)",
+      "status": "twin",
+      "reachable": "offline native foundation only (#691); production InterpCrvCmd dispatch remains active pending qualified SDK curve consumer and actual-host Undo/reload checks",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/create_interpolated_curve_v1.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/create_interpolated_curve_v1.rs InterpCrvSession::handle_enter serializes CurveBuildOpV1::ControlPointCurve instead of CurveBuildOpV1::InterpolateOpen: literal_witness_open_four_points_lie_on_curve_within_1e_9 RED (pick 1 [1.0, 2.0, 0.0] missed by 1.296233, pick 2 [3.0, -1.0, 0.0] missed by 0.852699) and consumer_preflight_undo_redo_and_rollback_atomicity RED; restored GREEN"
+        ]
+      },
+      "issue": 691,
+      "note": "Offline V1 session and periodic-build packet foundation (#691); 0 B retired pending qualified exact SDK curve consumer and actual-host Undo/reload checks. Exact AST line-span size of InterpCrvCmd in narwhal3d/commands.py is 3460 bytes (ast.get_source_segment 3459 bytes)."
+    },
+    {
+      "id": "curve-control-point-session-v1-foundation",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "CurveCmd"
+      ],
+      "bytes": 4418,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/create_control_curve_v1.rs create_control_curve_v1::Session and nc_curve_v1_* packet ABI",
+      "status": "twin",
+      "reachable": "offline native foundation only: runtime activation and bridge.make_polyline adapter wiring are deferred pending actual-host SDK qualification, so narwhal3d/commands.py::CurveCmd remains the production Curve route",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/create_control_curve_v1.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/create_control_curve_v1.rs compute_effective_degree Open branch forced to 1 instead of requested_degree.min((point_count - 1) as u32).max(1): quadratic_midpoint_and_degree_both_fail_under_degree_1_serialization RED (quadratic midpoint axis 1 got 4 want 2), non_world_cplane_typed_coordinates_resolve_to_world RED (cplane quadratic midpoint axis 2 got 34 want 32), and quadratic_bernstein_witness_and_full_abi_roundtrip RED (effective_degree 1 != 2), restored GREEN"
+        ]
+      },
+      "issue": 632,
+      "note": "Offline native session and exact-build packet foundation for CurveCmd (#632); 0 B retired pending actual-host SDK consumer qualification. Exact AST source segment byte size of CurveCmd in narwhal3d/commands.py is 4418 bytes."
+    },
+    {
+      "id": "sweep-rail-to-section-session-separation",
+      "python_file": "narwhal3d/solid_commands.py",
+      "symbols": [
+        "_SweepCmd",
+        "Sweep1Cmd",
+        "Sweep2Cmd"
+      ],
+      "bytes": 27047,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/sweep_sessions.rs other_commands::sweep_sessions::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python _SweepCmd, Sweep1Cmd, and Sweep2Cmd still handle production Sweep1/Sweep2 dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_sweep_sessions.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/sweep_sessions.rs omit ClearSelection on rail-to-section transition and allow retained rail in SectionSelection: rail_to_section_clear_selection_prevents_retained_rail_in_sections RED (sections=[R,S] != [S]) and 3 additional sweep_sessions tests RED; restored GREEN"
+        ]
+      },
+      "issue": 720,
+      "note": "Offline V1 foundation for Sweep1/Sweep2 rail-to-section session separation (#720); 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "preview-interpcrv-native-foundation",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_interpcrv"
+      ],
+      "bytes": 1067,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/preview_compute_interpcrv.rs narwhal_pure_core_preview_interpcrv_v1 (composes interpolate::solve and nearest::Nurbs)",
+      "status": "twin",
+      "reachable": "offline native foundation only: narwhal3d/preview.py::preview_interpcrv still builds a temporary SDK curve via bridge.make_interpolated_curve and resamples via bridge.sample_curve_xyz pending host-adapter wiring in narwhal3d/native_preview.py and inline Python twin retirement",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_interpcrv.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_interpcrv.rs route interpolating picks through bspline::control_point_curve_polyline: four_point_equal_chord_derived_literal_control, front_plane_world_coordinates_are_preserved_without_flattening, and c_abi_two_pass_size_query_maybeuninit_and_transactional_guarantees RED, restored GREEN"
+        ]
+      },
+      "issue": 734,
+      "note": "Offline native foundation for InterpCrv display-only preview packet (#734); 0 B retired from narwhal3d/preview.py pending qualified host adapter wiring."
+    },
+    {
+      "id": "file-option-models-import-routes",
+      "python_file": "narwhal3d/import_commands.py",
+      "symbols": [
+        "READERS",
+        "read_foreign"
+      ],
+      "bytes": 1044,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/file_option_models.rs narwhal_file_option_models_resolve_v1",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python import_commands.READERS and read_foreign still dispatch production Import and Open foreign route resolution",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/file_option_models.rs",
+          "spike/test_import.py"
+        ],
+        "mutants": [
+          "native/application_core/src/file_option_models.rs explicit 0.0 tolerance treated as omitted: omitted_vs_explicit_options_and_zero_nan_refusal RED, restored GREEN"
+        ]
+      },
+      "issue": 681,
+      "note": "Offline V1 foundation for A8 IO format/route/default models (#681); exact AST byte sum for READERS (268 B) + read_foreign (776 B) = 1044 B; 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "file-option-models-export-routes",
+      "python_file": "narwhal3d/export_commands.py",
+      "symbols": [
+        "export_objects"
+      ],
+      "bytes": 1786,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/file_option_models.rs narwhal_file_option_models_resolve_v1",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python export_commands.export_objects still handles production Export route/default resolution",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/file_option_models.rs",
+          "spike/test_export_cmd.py"
+        ],
+        "mutants": [
+          "native/application_core/src/file_option_models.rs explicit 0.0 tolerance treated as omitted: omitted_vs_explicit_options_and_zero_nan_refusal RED, restored GREEN"
+        ]
+      },
+      "issue": 681,
+      "note": "Offline V1 foundation for A8 IO format/route/default models (#681); exact AST byte sum for export_objects = 1786 B; 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "file-option-models-save-routes",
+      "python_file": "narwhal3d/file_commands.py",
+      "symbols": [
+        "_normalise",
+        "_export_route"
+      ],
+      "bytes": 845,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/file_option_models.rs narwhal_file_option_models_resolve_v1",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python file_commands._normalise and _export_route still handle production Save/SaveAs route/interchange checks",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/file_option_models.rs",
+          "spike/test_file_commands.py"
+        ],
+        "mutants": [
+          "native/application_core/src/file_option_models.rs explicit 0.0 tolerance treated as omitted: omitted_vs_explicit_options_and_zero_nan_refusal RED, restored GREEN"
+        ]
+      },
+      "issue": 681,
+      "note": "Offline V1 foundation for A8 IO format/route/default models (#681); exact AST byte sum for _normalise (615 B) + _export_route (230 B) = 845 B; 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "import-diagnostics-named-summary",
+      "python_file": "narwhal3d/import_commands.py",
+      "symbols": [
+        "_named",
+        "_summary"
+      ],
+      "bytes": 778,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/import_diagnostics.rs narwhal_import_diagnostics_create_v1 / narwhal_import_diagnostics_append_v1 / narwhal_import_diagnostics_finalize_v1 / narwhal_import_diagnostics_read_v1 / narwhal_import_diagnostics_release_v1",
+      "status": "twin",
+      "reachable": "offline V1 foundation: live Python _named, _summary, and _read_3dm formatting loops in narwhal3d/import_commands.py remain pending host activation",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/import_diagnostics.rs",
+          "spike/test_import.py",
+          "spike/test_import_3dm_resources.py"
+        ],
+        "mutants": [
+          "native/application_core/src/import_diagnostics.rs Disposition::Refused increments carried_resources: literal_refused_r_stays_refused_and_carried_zero_in_report_and_message RED, restored GREEN"
+        ]
+      },
+      "issue": 682,
+      "note": "Offline V1 foundation for import diagnostics (#682); 0 B retired pending qualified host activation and message parity."
+    },
+    {
+      "id": "dxf-export-plan-inline",
+      "python_file": "narwhal3d/export_commands.py",
+      "symbols": [
+        "_export_dxf"
+      ],
+      "bytes": 1914,
+      "native_adapter": "narwhal3d/native_dxf_export_plan.py",
+      "native_replacement": "native/pure_core/src/dxf_export_plan.rs narwhal_dxf_export_plan_prepare_v1 narwhal_dxf_export_plan_read_v1 narwhal_dxf_export_plan_release_v1",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: _export_dxf delegates layer deduplication, color packing, unit metadata, diagnostic classification and summary/error formatting fail-closed to narwhal3d/native_dxf_export_plan.py (narwhal_dxf_export_plan_prepare_v1 / read_v1 / release_v1); missing or stale pure_core raises NativeDxfExportPlanError with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/dxf_export_plan.rs",
+          "spike/test_export_cmd.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/dxf_export_plan.rs dxf_coord_scale returns 25.4 for inches: millimeters_and_inches_keep_model_coordinates_and_exact_vs_approx_diagnostics RED (point(1,2,3) [25.4, 50.8, 76.2] != [1.0, 2.0, 3.0]), restored GREEN"
+        ]
+      },
+      "issue": 679,
+      "note": "Inline retirement (#679): deleted _export_dxf's Python layer/color/unit/diagnostic/message loops (1914 deleted bytes in diff) while retaining _dxf_entities and host rhino3dm/print2d/dxf_writer orchestration. Windows host disclosure: Linux/Blender/rhino3dm runtime suites (spike/test_export_cmd.py, spike/test_dxf_approx.py, spike/test_print_export_units.py) could not run locally."
+    },
+    {
+      "id": "export-2d-file-job-wrapper",
+      "python_file": "narwhal3d/export_commands.py",
+      "symbols": [
+        "_export_2d"
+      ],
+      "bytes": 1071,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/vector_export_job.rs narwhal_vector_export_job_start_v1, narwhal_vector_export_job_poll_v1, narwhal_vector_export_job_cancel_v1, narwhal_vector_export_job_release_v1",
+      "status": "twin",
+      "reachable": "PDF/AI/SVG file-job admission wired via _export_2d; CDR remains in print2d.write and print2d.build_page remains pending; Blender/rhino3dm host suites pending Linux/Blender runtime",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/vector_export_job.rs",
+          "spike/test_export_cmd.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/vector_export_job.rs ignore FLAG_PERSPECTIVE: perspective_flag_refuses_before_job_creation_and_publishes_no_token RED (left: 0, right: -9), restored GREEN"
+        ]
+      },
+      "issue": 680,
+      "note": "OURS: A8 vector export file-job admission over owned VectorRequestV1 spans. _export_2d remains a twin until Blender/rhino3dm host qualification runs and print2d.build_page completes in its lane."
+    },
+    {
+      "id": "import-layer-index-cache",
+      "python_file": "narwhal3d/import_commands.py",
+      "symbols": [
+        "_LayerIndexCache",
+        "_layer_index"
+      ],
+      "bytes": 1097,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/import_layer_plan.rs narwhal_import_layer_plan_prepare_v1 / narwhal_import_layer_plan_read_v1 / narwhal_import_layer_plan_release_v1",
+      "status": "twin",
+      "reachable": "live native activation is deferred pending staged application_core binary/host qualification; import_commands._LayerIndexCache, _layer_index, and import_into remain read-only pending targets",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/import_layer_plan.rs",
+          "spike/test_import.py"
+        ],
+        "mutants": [
+          "native/application_core/src/import_layer_plan.rs build_plan_bytes existing_by_name.entry(name).or_insert -> existing_by_name.insert: literal_duplicate_existing_and_first_seen_create_plan_with_follow_up RED (A resolves 2 instead of 0), restored GREEN"
+        ]
+      },
+      "issue": 683,
+      "note": "Offline V1 foundation for operation-local import layer resolution and insertion plans (#683); 0 B Python retired pending qualified host activation."
+    },
+    {
+      "id": "import-3dm-resource-remap-preflight",
+      "python_file": "narwhal3d/import_commands.py",
+      "symbols": [
+        "_read_3dm"
+      ],
+      "bytes": 11051,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/fragment_import_preflight.rs narwhal_fragment_import_preflight_prepare_v1 / narwhal_fragment_import_preflight_read_v1 / narwhal_fragment_import_preflight_release_v1",
+      "status": "twin",
+      "reachable": "runtime activation deferred (A8 offline foundation without unsupported activation): narwhal3d/import_commands.py::_read_3dm retains Python used-set/remap/name computation pending live host integration",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/fragment_import_preflight.rs",
+          "spike/test_import_3dm_resources.py"
+        ],
+        "mutants": [
+          "native/application_core/src/fragment_import_preflight.rs drop group 4 from used_groups / object memberships: literal_layer2_material3_groups1_4_unused5_blank_name_and_bylayer_linetype RED"
+        ]
+      },
+      "issue": 684,
+      "note": "Offline C ABI v1 foundation (#684) without unsupported live activation; _read_3dm remains pending until a qualified application_core runtime build stages the exports and wires the SDK adapter."
+    },
+    {
+      "id": "export-commands-step-batch",
+      "python_file": "narwhal3d/export_commands.py",
+      "symbols": [
+        "_export_step"
+      ],
+      "bytes": 1778,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/step_export_job.rs narwhal_step_export_job_start_v1 / native/geometry_core/src/step.rs narwhal_geometry_core_step_compound_export_v1",
+      "status": "twin",
+      "reachable": "production: export_objects routes .step/.stp to _export_step; live SDK acquisition hookup stays pending until native master/recipe acquisition lands",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/step_export_job.rs",
+          "spike/test_export_cmd.py"
+        ],
+        "mutants": [
+          "native/application_core/src/step_export_job.rs filter B and publish A: valid_a_plus_mesh_derived_b_refuses_b_and_leaves_destination_keep RED (destination overwritten and named B refusal absent), restored GREEN"
+        ]
+      },
+      "issue": 677,
+      "note": "Offline native STEP batch worker and refusal ownership plus additive Rust/C++ compound wrapper (narwhal_geometry_core_step_compound_export_v1 / narwhal_occt_adapter_step_compound_export_v1). _export_step stays in place until live native SDK acquisition wiring lands."
+    },
+    {
+      "id": "document-load-manifest-admission",
+      "python_file": "narwhal3d/narwhal_document.py",
+      "symbols": [
+        "PreparedLoad.__init__",
+        "PreparedLoad.check_source",
+        "_read_manifest"
+      ],
+      "bytes": 4170,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/load_admission.rs narwhal_load_admission_prepare_v1 / narwhal_load_admission_check_source_v1 / narwhal_load_admission_members_v1 / narwhal_load_admission_release_v1",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; PreparedLoad.__init__, PreparedLoad.check_source, and _read_manifest still run in production until qualified host activation",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/load_admission.rs",
+          "native/application_core/src/load_admission.rs"
+        ],
+        "mutants": [
+          "native/application_core/src/load_admission.rs member-set equality (actual_members != manifest.expected_members) mutated to subset (!manifest.expected_members.is_subset(&actual_members)): rogue_extra_member_duplicate_uuid_and_traversal_refuse_without_publication RED, restored GREEN"
+        ]
+      },
+      "issue": 664,
+      "note": "Offline V1 foundation for A1 read IO native-load manifest admission and source-identity ownership (#664); 0 B retired pending qualified host activation."
     }
   ],
   "tooling_entries": [

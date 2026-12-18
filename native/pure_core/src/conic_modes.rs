@@ -9,6 +9,7 @@
 //! and solves the rational weight `w = rho / (1 - rho)` from either an explicit
 //! `rho` in `(0, 1)` or an interior 3D through-point. Python owns curve lookup,
 //! `File3dm` NURBS creation, and single-step Undo recording.
+use crate::detmath::DetMath;
 
 use crate::{checked_slice, raw_span_is_valid};
 use std::mem::size_of;
@@ -676,7 +677,7 @@ fn build_hyperbola_branch(
     {
         return Err(HyperbolaModeError::Degenerate);
     }
-    let c = a.hypot(b);
+    let c = a.dhypot(b);
     let weight = x / a;
     if !c.is_finite() || !weight.is_finite() || weight <= 1.0 {
         return Err(HyperbolaModeError::Degenerate);
@@ -818,7 +819,7 @@ pub fn solve_hyperbola_mode(
             if !denom.is_finite() || denom <= EPS_LEN * y2.max(1.0) {
                 return Err(HyperbolaModeError::Degenerate);
             }
-            let d_f = (xi - p).hypot(y);
+            let d_f = (xi - p).dhypot(y);
             let a = p * xi * (d_f + p + xi) / denom;
             let b2 = p * (2.0 * a + p);
             if !a.is_finite() || !b2.is_finite() || a <= EPS_LEN || b2 <= 0.0 {

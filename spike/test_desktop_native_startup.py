@@ -106,9 +106,6 @@ PROTOCOL_EXPORTS.update({name: owner for name, owner in REQUIRED_PURE_EXPORTS.it
 
 REQUIRED_PURE_EXPORTS['narwhal_pure_core_remove_join_cv_v1'] = 'joint'
 PROTOCOL_EXPORTS['narwhal_pure_core_remove_join_cv_v1'] = 'joint'
-REQUIRED_PURE_EXPORTS['narwhal_pure_core_divide_abi_version'] = 'divide'
-REQUIRED_PURE_EXPORTS['narwhal_pure_core_divide_polyline_v1'] = 'divide'
-PROTOCOL_EXPORTS['narwhal_pure_core_divide_polyline_v1'] = 'divide'
 
 REQUIRED_PURE_EXPORTS['narwhal_pure_core_conic_net_v1'] = 'conics'
 PROTOCOL_EXPORTS['narwhal_pure_core_conic_net_v1'] = 'conics'
@@ -166,6 +163,9 @@ def compact_closure():
     return compact_sources(ROOT)
 
 
+# The real welcome entry: it prepares the launch (the launcher's --launch query).
+REAL_WELCOME = ROOT / 'artifacts/welcome/linux-x86_64/narwhal-welcome'
+
 class DesktopNativeStartup(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(prefix='desktop-native-')
@@ -208,7 +208,11 @@ class DesktopNativeStartup(unittest.TestCase):
         self.started=self.root/'graphical-started'
         for executable in (runtime,self.root/'artifacts/welcome/linux-x86_64/narwhal-welcome'):
             executable.parent.mkdir(parents=True,exist_ok=True)
-            executable.write_text('#!/bin/sh\nprintf started > "'+str(self.started)+'"\n')
+            # The launcher asks the welcome entry to prepare the launch (libraries,
+            # environment, desktop, runtime check); the fake entry hands that to the real
+            # entry and only fakes the graphical start.
+            executable.write_text('#!/bin/sh\ncase "$1" in --native-paths|--launch) exec "'+str(REAL_WELCOME)+'" "$@";; esac\n'
+                                  'printf started > "'+str(self.started)+'"\n')
             executable.chmod(0o755)
         self.env={k:v for k,v in os.environ.items() if not k.startswith('NARWHAL')}
         self.env.update(HOME=str(self.root),NARWHAL3D_APPIMAGE='0',NARWHAL3D_NO_DIALOGS='1',PYTHONDONTWRITEBYTECODE='1')
@@ -267,6 +271,12 @@ class DesktopNativeStartup(unittest.TestCase):
                             welcome.write_bytes(welcome_bytes)
                             welcome.chmod(0o755)
                         result = self.run_launcher()
+                        if direct:
+                            # Without the entry the launcher refuses with one message.
+                            self.assertEqual(result.returncode,2,result.stdout+result.stderr)
+                            self.assertIn('native startup entry not found',result.stderr)
+                            self.assertFalse(self.started.exists())
+                            continue
                         self.assert_no_graphical_start(result)
                         self.assertIn('required '+owner,result.stderr)
                 self.pure_library().write_bytes(original)
@@ -352,7 +362,7 @@ class DesktopNativeStartup(unittest.TestCase):
                  'earclip':'earclip', 'control preview':'control_preview',
                  'preview':'preview', 'DXF reader':'dxf_reader',
                  'nearest':'nearest', 'options':'option_framework', 'joint':'joint',
-                 'sweep_frames':'sweep_frames', 'conics':'conics', 'divide':'divide'}
+                 'sweep_frames':'sweep_frames', 'conics':'conics'}
         for symbol,owner in REQUIRED_PURE_EXPORTS.items():
             with self.subTest(symbol=symbol):
                 marker = "('"+owner+"', "+names[owner]+")"
@@ -375,6 +385,8 @@ class DesktopNativeStartup(unittest.TestCase):
         welcome = self.root / "artifacts/welcome/linux-x86_64/narwhal-welcome"
         welcome.write_text("#!" + sys.executable + "\n" +
             "import os, pathlib, subprocess, sys\n"
+            "if sys.argv[1:2] in (['--native-paths'], ['--launch']):\n"
+            "    os.execv(%r, [%r] + sys.argv[1:])\n" % (str(REAL_WELCOME), str(REAL_WELCOME)) +
             "root = pathlib.Path(__file__).resolve().parents[3]\n"
             "python = os.environ.get('NARWHAL3D_WELCOME_PREFLIGHT')\n"
             "assert python, 'AppImage welcome must receive preflight interpreter'\n"
@@ -502,7 +514,6 @@ class DesktopNativeStartup(unittest.TestCase):
         (self.root/'artifacts/welcome/linux-x86_64/narwhal-welcome').unlink()
         result = self.run_launcher()
         self.assertEqual(result.returncode,2,result.stdout+result.stderr)
-        self.assertIn('required native startup checks passed',result.stdout)
         self.assertIn('native startup entry not found',result.stderr)
         self.assertFalse(self.started.exists())
 
@@ -615,23 +626,13 @@ class DesktopNativeStartup(unittest.TestCase):
         item.write_bytes(b'qualified source')
         self.assertTrue(verify(self.root,library))
 
-    def test_bypass_mutation_is_detected(self):
+    def test_preflight_has_one_owner_the_welcome_entry(self):
+        # The check runs only inside `narwhal-welcome --launch` (launch.rs; its skip
+        # mutation is red in the welcome comparison harness), never as a launcher copy.
+        source=(self.root/'narwhal3d.sh').read_text()
+        self.assertNotIn('check_native.py',source)
         (self.root/'narwhal3d/native/libnarwhal_ui_core.so').unlink()
-        launcher=self.root/'narwhal3d.sh'
-        source=launcher.read_text()
-        marker='! "$native_python" -I -B "$ROOT/launch/check_native.py"'
-        self.assertEqual(source.count(marker),1)
-        launcher.write_text(source.replace(marker,'false'))
-        result=self.run_launcher()
-        self.assertEqual(result.returncode,0,result.stderr)
-        self.assertTrue(self.started.exists(),'mutant must demonstrate the forbidden launch')
-        with self.assertRaises(AssertionError):
-            self.assertEqual(result.returncode,2,'startup admission regression')
-        launcher.write_text(source)
-        self.started.unlink()
-        result=self.run_launcher()
-        self.assertEqual(result.returncode,2,result.stderr)
-        self.assertFalse(self.started.exists())
+        self.assert_no_graphical_start(self.run_launcher())
 
 
 if __name__=='__main__':unittest.main(verbosity=2)

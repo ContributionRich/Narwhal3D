@@ -9,6 +9,7 @@
 //! nudged by 1e-12, an identical copy), 400 nearest-knot searches (with exact ties and repeated
 //! candidates) and 400 corner sets (0 to 20 corners; exactly collinear, coincident within the
 //! tolerance; tolerances 0, 1e-9, 1e-3, 1). Captured twice, byte-identical.
+use narwhal_pure_core::detmath::DetMath;
 
 use narwhal_pure_core::surface::{
     narwhal_pure_core_corner_problem, narwhal_pure_core_loft_should_reverse,
@@ -26,7 +27,7 @@ impl Gen {
         z ^ (z >> 31)
     }
     fn unit(&mut self) -> f64 {
-        (self.next() >> 11) as f64 * (2.0f64).powi(-53)
+        (self.next() >> 11) as f64 * (2.0f64).dpowi(-53)
     }
     fn uniform(&mut self, lo: f64, hi: f64) -> f64 {
         lo + (hi - lo) * self.unit()

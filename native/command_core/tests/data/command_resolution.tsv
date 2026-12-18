@@ -2,10 +2,17 @@
 # typed (escaped)<TAB>resolved key or -
 # 2026-12-10: ah, hv, ma and mh re-derived with MatchCrvDir registered (its name joins the fuzzy candidates); the native resolver is now the only implementation.
 # 2026-12-11: dy, uy, pramid and prmd re-derived with TruncatedPyramid registered (its name joins the fuzzy candidates, making those four ambiguous).
+# 2026-12-17: c, p, P, w and con (aliases C, P, W, COn with unbuilt targets) now resolve to nothing so the alias's not-implemented message is shown.
 # 2026-12-11: in re-derived with IncrementalSave registered (alphabetically first prefix match before insertknot).
+# 2026-12-17: caglyr, cangelayer, cnc re-derived with ChangeToCurrentLayer registered (its name joins the prefix/fuzzy candidates).
+# 2026-12-17: aj, bj, ej, lb, lj, sj, tj, yc, yj re-derived with SetLayerToObject registered (its name joins the prefix/fuzzy candidates).
+# 2026-12-17: on, yf re-derived with OneLayerOff registered (its name joins the prefix/fuzzy candidates).
+# 2026-12-17: mh, my re-derived with MatchLayer registered (its name joins the prefix/fuzzy candidates).
+# 2026-12-17: nb, sllayer, slru, yu re-derived with SelLayerNumber registered (its name joins the prefix/fuzzy candidates).
+# 2026-12-17: yy re-derived with CopyToLayer registered (its name joins the prefix/fuzzy candidates).
 a	addtogroup
 b	blendcrv
-c	cageedit
+c	-
 d	delete
 e	edgesrf
 f	fillet
@@ -18,14 +25,14 @@ l	layer
 m	move
 n	namedcplane
 o	ortho
-p	parabola
+p	-
 q	-
 r	radius
 s	snap
 t	torus
 u	undo
 v	volume
-w	what
+w	-
 x	-
 y	-
 z	zoom
@@ -38,7 +45,7 @@ af	-
 ag	-
 ah	-
 ai	-
-aj	-
+aj	setlayertoobject
 ak	snaptolocked
 al	-
 am	-
@@ -64,7 +71,7 @@ bf	booleandifference
 bg	-
 bh	-
 bi	-
-bj	setobjectname
+bj	-
 bk	-
 bl	blendcrv
 bm	-
@@ -142,7 +149,7 @@ ef	-
 eg	-
 eh	-
 ei	-
-ej	setobjectname
+ej	-
 ek	-
 el	ellipse
 em	-
@@ -316,7 +323,7 @@ kx	-
 ky	-
 kz	-
 la	layer
-lb	copytoclipboard
+lb	-
 lc	-
 ld	-
 le	length
@@ -324,7 +331,7 @@ lf	-
 lg	-
 lh	-
 li	line
-lj	-
+lj	setlayertoobject
 lk	-
 ll	-
 lm	-
@@ -338,7 +345,7 @@ lt	-
 lu	-
 lv	-
 lw	lockswap
-lx	helix
+lx	-
 ly	-
 lz	-
 ma	matchcrvdir
@@ -348,7 +355,7 @@ md	-
 me	-
 mf	-
 mg	-
-mh	matchcrvdir
+mh	-
 mi	mirror
 mj	-
 mk	-
@@ -365,10 +372,10 @@ mu	-
 mv	-
 mw	-
 mx	-
-my	-
+my	matchlayer
 mz	-
 na	namedcplane
-nb	boundingbox
+nb	-
 nc	-
 nd	-
 ne	new
@@ -406,7 +413,7 @@ oj	-
 ok	-
 ol	-
 om	-
-on	-
+on	onelayeroff
 oo	-
 op	open
 oq	-
@@ -506,7 +513,7 @@ sf	-
 sg	-
 sh	shell
 si	-
-sj	setobjectname
+sj	-
 sk	-
 sl	-
 sm	-
@@ -532,7 +539,7 @@ tf	-
 tg	-
 th	-
 ti	-
-tj	setobjectname
+tj	-
 tk	-
 tl	-
 tm	-
@@ -645,7 +652,7 @@ xo	-
 xp	-
 xq	-
 xr	-
-xs	extrudesrf
+xs	-
 xt	-
 xu	-
 xv	-
@@ -655,14 +662,14 @@ xy	extractcontrolpolygon
 xz	-
 ya	-
 yb	-
-yc	copytoclipboard
+yc	-
 yd	-
 ye	-
-yf	selpolysrf
+yf	-
 yg	-
 yh	-
 yi	-
-yj	-
+yj	setlayertoobject
 yk	-
 yl	-
 ym	-
@@ -673,11 +680,11 @@ yq	-
 yr	-
 ys	-
 yt	-
-yu	selkeyvalue
+yu	-
 yv	selkeyvalue
 yw	-
 yx	-
-yy	-
+yy	copytolayer
 yz	-
 za	-
 zb	-
@@ -711,7 +718,7 @@ POn	pointson
 pon	pointson
 ZE	zoom
 zsa	zoom
-P	parabola
+P	-
 Break	-
 SelPolysurface	selpolysrf
 \u017f	snap
@@ -774,11 +781,11 @@ teencurves	tweencurves
 tenuvs	tweencurves
 spher	sphere
 shere	sphere
-shr	sphere
+shr	-
 cylinde	cylinder
 clinder	cylinder
 clne	-
-con	cone
+con	-
 cne	-
 rectangl	rectangle
 rctangle	rectangle
@@ -794,7 +801,7 @@ plygon	-
 plgn	-
 coni	conic
 cnic	conic
-cnc	conic
+cnc	-
 parabol	parabola
 prabola	-
 prbl	-
@@ -911,7 +918,7 @@ pointsof	pointsoff
 pintsoff	pointsoff
 pitof	pointsoff
 selal	selall
-slall	selall
+slall	-
 sll	-
 selnon	selnone
 slnone	selnone
@@ -925,17 +932,17 @@ slr	-
 selsr	selsrf
 slsrf	-
 selpolysr	selpolysrf
-slpolysrf	selpolysrf
-sloyr	selpolysrf
-selp	selpolysrf
+slpolysrf	-
+sloyr	-
+selp	selplanarcrv
 slpt	-
 slt	-
 selclosedcr	selclosedcrv
 slclosedcrv	selclosedcrv
-sllsdr	selclosedcrv
+sllsdr	-
 selopencr	selopencrv
 slopencrv	selopencrv
-slpnr	selopencrv
+slpnr	-
 seldu	seldup
 sldup	seldup
 slu	-
@@ -947,7 +954,7 @@ stobjectname	setobjectname
 stbetae	setobjectname
 selgrou	selgroup
 slgroup	selgroup
-slru	selgroup
+slru	-
 selke	selkey
 slkey	-
 sle	-
@@ -958,7 +965,7 @@ selkeyvalu	selkeyvalue
 slkeyvalue	selkeyvalue
 slevle	selkeyvalue
 sellaye	sellayer
-sllayer	sellayer
+sllayer	-
 sellas	sellast
 sllast	sellast
 slat	-
@@ -1172,8 +1179,8 @@ rebuil	rebuild
 rbuild	rebuild
 rbid	rebuild
 planarsr	planarsrf
-panarsrf	planarsrf
-paasf	planarsrf
+panarsrf	-
+paasf	-
 edgesr	edgesrf
 egesrf	edgesrf
 egsf	-
@@ -1259,5 +1266,5 @@ setdisplaymod	setdisplaymode
 stdisplaymode	setdisplaymode
 stipamd	setdisplaymode
 changelaye	changelayer
-cangelayer	changelayer
-caglyr	changelayer
+cangelayer	-
+caglyr	-

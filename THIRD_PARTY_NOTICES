@@ -73,7 +73,35 @@ Use: libstdc++, libgcc_s, libatomic, zlib, expat, libuuid and ncurses for the bu
 Source: unmodified conda-forge packages pinned by SHA-256 in `packaging/linux-runtime-libs.lock.json` (https://conda-forge.org).
 License: GCC runtime libraries: GPL-3.0 with the GCC Runtime Library Exception 3.1; zlib: Zlib; expat: MIT; libuuid: BSD-3-Clause; ncurses: X11-style. See `licenses/Runtime-Libraries-NOTICE.txt`.
 
-9. Components not included in the public bundle
+9. ezdxf 1.4.5 (ACI colour table data)
+--------------------------------------
+Use: the 256-entry AutoCAD Color Index display palette in `native/pure_core/src/aci_colors.rs` (`ACI_LIGHT_BACKGROUND`) is copied from the `DXF_DEFAULT_PAPERSPACE_COLORS` table in ezdxf's `colors.py`. No ezdxf code is bundled or executed.
+Source: https://github.com/mozman/ezdxf (release 1.4.5)
+License: MIT. The complete license text follows.
+
+MIT License
+
+Copyright (c) 2020 Manfred Moitzi
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+10. Components not included in the public bundle
 ------------------------------------------------
 
 - CDR generations outside the embedded range can still use an optional local TraceDraw CLI fallback. Development runtime staging pins and verifies the same revision, but the executable is not bundled.

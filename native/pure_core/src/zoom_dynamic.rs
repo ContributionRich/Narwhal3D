@@ -17,6 +17,7 @@
 //! - Strictly monotonically increasing for all in-range finite deltas.
 //! - Camera distance to the target shrinks by `factor` (`start_distance / factor`),
 //!   while the view target remains unchanged.
+use crate::detmath::DetMath;
 
 use std::mem::{align_of, size_of};
 use std::ptr;
@@ -60,7 +61,7 @@ pub fn dynamic_zoom_factor(delta_y_px: f64) -> Option<f64> {
         return None;
     }
     let clamped = delta_y_px.clamp(-ZOOM_DYNAMIC_MAX_ABS_DELTA_Y, ZOOM_DYNAMIC_MAX_ABS_DELTA_Y);
-    let factor = (clamped / ZOOM_DYNAMIC_PIXELS_PER_DOUBLING).exp2();
+    let factor = (clamped / ZOOM_DYNAMIC_PIXELS_PER_DOUBLING).dexp2();
     if factor.is_finite() && factor > 0.0 {
         Some(factor)
     } else {

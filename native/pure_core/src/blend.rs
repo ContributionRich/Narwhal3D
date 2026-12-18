@@ -26,6 +26,7 @@
 //! app exposes, so each end matches at most 4 derivatives (degree at most 9, at
 //! most 10 control points). Counts beyond that are a refusal, never a
 //! mis-solve and never an unbounded allocation.
+use crate::detmath::DetMath;
 
 use std::mem::size_of;
 
@@ -111,7 +112,7 @@ pub(crate) fn compute(
 
     // t = 0 side: B^(j)(0) = n!/(n-j)! Delta^j P_0, solved for P_j.
     for j in 1..=k0 {
-        let scalar = lam0.powf(j as f64) / falling(n, j);
+        let scalar = lam0.dpowf(j as f64) / falling(n, j);
         let mut acc = [
             p0[idx(j)] * scalar,
             p0[idx(j) + 1] * scalar,
@@ -129,7 +130,7 @@ pub(crate) fn compute(
     }
     // t = 1 side: B^(j)(1) = n!/(n-j)! nabla^j P_n, solved for P_(n-j).
     for j in 1..=k1 {
-        let scalar = lam1.powf(j as f64) / falling(n, j);
+        let scalar = lam1.dpowf(j as f64) / falling(n, j);
         let mut acc = [
             p1[idx(j)] * scalar,
             p1[idx(j) + 1] * scalar,

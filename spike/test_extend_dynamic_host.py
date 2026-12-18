@@ -154,16 +154,12 @@ def refusals_and_cancel_change_nothing():
 
 
 def live_preview_matches_the_result():
+    """The app's preview route reaches the session (the geometry: test_extend_host_session)."""
     before = begin(line(), (9.5, 0.0, 0.0))
-    command = app.active_command
-
-    def drawn(cursor):
-        return preview.segments("extend", command.args, cursor, cplane.WORLD_TOP,
-                                resolve=app.ctx.geom_by_name, cmd=command)
-
-    shown = drawn((14.0, 3.0, 0.0))
+    cmd = app.active_command
+    shown = preview.segments("extend", cmd.args, (14.0, 3.0, 0.0), cplane.WORLD_TOP,
+                             resolve=app.ctx.geom_by_name, cmd=cmd)
     assert len(shown) == 1 and near(shown[0][0], (10, 0, 0)) and near(shown[0][-1], (14, 0, 0))
-    assert drawn((8.0, 3.0, 0.0)) == [], "nothing is drawn behind the end"
     assert document() == before and not app.ctx.undo.can_undo
     app.cancel()
     print("PASS: the live preview shows the extension and changes nothing")

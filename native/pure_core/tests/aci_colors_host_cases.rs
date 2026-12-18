@@ -1,5 +1,6 @@
 //! Host/contract test cases retired from `spike/test_aci_colors.py` and
 //! `spike/portfolio_review/test_metadata.py` into `pure_core` Rust tests.
+use narwhal_pure_core::detmath::DetMath;
 
 use narwhal_pure_core::aci_colors::{aci_to_rgb, rgb_to_aci, AciError, Rgb, RgbError, Value};
 
@@ -244,7 +245,7 @@ fn rgb_to_aci_deterministic_differential_5000_samples() {
         let mut best_idx = 1u8;
         let mut best_dist = f64::INFINITY;
         for (idx, [tr, tg, tb]) in STANDARD {
-            let sq = |x: f64| x.powf(std::hint::black_box(2.0));
+            let sq = |x: f64| x.dpowf(std::hint::black_box(2.0));
             let d = sq(r - f64::from(tr)) + sq(g - f64::from(tg)) + sq(b - f64::from(tb));
             if d < best_dist {
                 best_dist = d;
@@ -295,5 +296,72 @@ fn rgb_to_aci_c_abi_exact_nearest_ties_and_refusals() {
         assert_eq!(narwhal_pure_core_rgb_to_aci(-0.1, 0.0, 0.0), 0);
         assert_eq!(narwhal_pure_core_rgb_to_aci(f64::NAN, 0.0, 0.0), 0);
         assert_eq!(narwhal_pure_core_rgb_to_aci(f64::INFINITY, 0.0, 0.0), 0);
+    }
+}
+
+#[test]
+fn full_aci_display_palette_for_a_light_background() {
+    use narwhal_pure_core::aci_colors::{aci_display_rgb, ACI_LIGHT_BACKGROUND};
+    // ACI 1-9 are the standard colours, except OURS: 7 is drawn black on a light background.
+    for (idx, rgb) in STANDARD {
+        let want = if idx == 7 { [0, 0, 0] } else { rgb };
+        assert_eq!(aci_display_rgb(i64::from(idx)), Some(want), "ACI {idx}");
+    }
+    assert_eq!(
+        aci_display_rgb(9),
+        Some([192, 192, 192]),
+        "ACI 9 is the light grey"
+    );
+    assert_eq!(
+        aci_display_rgb(8),
+        Some([128, 128, 128]),
+        "ACI 8 is the dark grey"
+    );
+    // Hand-pinned reference values across the 10-249 hue/shade block and the 250-255 greys.
+    for (idx, rgb) in [
+        (10, [255, 0, 0]),
+        (11, [255, 127, 127]),
+        (12, [165, 0, 0]),
+        (30, [255, 127, 0]),
+        (40, [255, 191, 0]),
+        (140, [0, 191, 255]),
+        (200, [191, 0, 255]),
+        (249, [38, 19, 23]),
+        (250, [0, 0, 0]),
+        (251, [45, 45, 45]),
+        (255, [179, 179, 179]),
+    ] {
+        assert_eq!(aci_display_rgb(idx), Some(rgb), "ACI {idx}");
+    }
+    // A switched-off layer stores a negative ACI; its colour is the absolute value's.
+    assert_eq!(aci_display_rgb(-9), Some([192, 192, 192]));
+    for idx in [0, 256, 257, -256, 1 << 40, i64::MIN] {
+        assert_eq!(
+            aci_display_rgb(idx),
+            None,
+            "ACI {idx} is not a concrete colour"
+        );
+    }
+    // Every concrete index resolves.
+    assert!((1..=255).all(|i| aci_display_rgb(i).is_some()));
+    assert_eq!(ACI_LIGHT_BACKGROUND.len(), 256);
+}
+
+#[cfg(feature = "c-abi")]
+#[test]
+fn aci_display_rgb_c_abi_packs_presence_bit_and_rgb() {
+    extern "C" {
+        fn narwhal_pure_core_aci_display_rgb(index: i64) -> u32;
+    }
+    unsafe {
+        assert_eq!(narwhal_pure_core_aci_display_rgb(9), 1 << 24 | 0xC0C0C0);
+        assert_eq!(
+            narwhal_pure_core_aci_display_rgb(7),
+            1 << 24,
+            "black, still present"
+        );
+        assert_eq!(narwhal_pure_core_aci_display_rgb(-1), 1 << 24 | 0xFF0000);
+        assert_eq!(narwhal_pure_core_aci_display_rgb(0), 0);
+        assert_eq!(narwhal_pure_core_aci_display_rgb(256), 0);
     }
 }

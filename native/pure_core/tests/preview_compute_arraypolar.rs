@@ -2,6 +2,7 @@
 //!
 //! Independent literal-control, stage-admission, refusal, and C ABI transactional
 //! tests for `preview_compute_arraypolar`.
+use narwhal_pure_core::detmath::DetMath;
 
 use std::mem::MaybeUninit;
 
@@ -54,7 +55,7 @@ fn literal_control_off_plane_cursor_xy_yields_radius_5_circle_and_exact_guide() 
     // Every circle sample lies on z = 3 at distance 5 from (1, 2, 3).
     for (idx, pt) in rows[0].iter().enumerate() {
         assert!((pt[2] - 3.0).abs() <= 1e-12, "sample {idx} z={}", pt[2]);
-        let r = ((pt[0] - 1.0).powi(2) + (pt[1] - 2.0).powi(2) + (pt[2] - 3.0).powi(2)).sqrt();
+        let r = ((pt[0] - 1.0).dpowi(2) + (pt[1] - 2.0).dpowi(2) + (pt[2] - 3.0).dpowi(2)).sqrt();
         assert!((r - 5.0).abs() <= 1e-12, "sample {idx} radius={r}");
     }
 }

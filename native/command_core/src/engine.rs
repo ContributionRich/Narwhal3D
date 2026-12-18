@@ -17,16 +17,25 @@
 //! "Showing <n> hidden objects." / "No objects are hidden." (and the Unlocking/locked
 //! forms), MEASURED Research13 #160/#161/#181. OURS: typed effect/acknowledgement records,
 //! request ordering, revision binding and the explicit `Unsupported` refusals.
+use crate::array;
+use crate::array_linear;
+use crate::array_polar;
+use crate::divide;
 use crate::ellipse;
+use crate::extend;
 use crate::extrude;
+use crate::pipe;
 use crate::polygon::{self, PolygonState};
 use crate::protocol::{
     Arg, CPlane, Context, Descriptor, ModeSwitch, Next, OptionEvent, OptionHit, OptionKind,
     OptionSpec, Protocol, Step, StepKind, Value,
 };
 use crate::rectangle::{self, RectangleState};
+use crate::revolve;
+use crate::split;
 use crate::text;
 use narwhal_pure_core::bevel_options;
+use narwhal_pure_core::detmath::DetMath;
 use std::sync::{Arc, OnceLock};
 
 /// Typed, stable command identifiers. Values are part of the C ABI.
@@ -62,6 +71,21 @@ pub enum CommandId {
     /// #713: the planar-surface twin of `Rectangle` (the same corner machine).
     Plane = 27,
     Polyline = 39,
+    /// #231: exact constant, tapered, thick or station-radius pipes along rail curves.
+    Pipe = 28,
+    /// #52: an exact surface of revolution of a profile curve about an axis.
+    Revolve = 29,
+    /// #006: the rectangular X x Y x Z array in the active CPlane.
+    Array = 30,
+    /// #705: copies about the active CPlane normal.
+    ArrayPolar = 31,
+    /// Points along curves, or the curves split, at exact stations.
+    Divide = 32,
+    /// Curves lengthened to boundaries, by a length or dynamically, exactly.
+    Extend = 33,
+    Split = 34,
+    /// Copies along one reference vector (`ArrayLinear`).
+    ArrayLinear = 35,
 }
 
 impl CommandId {
@@ -95,6 +119,14 @@ impl CommandId {
             26 => Some(Self::Rectangle),
             27 => Some(Self::Plane),
             39 => Some(Self::Polyline),
+            28 => Some(Self::Pipe),
+            29 => Some(Self::Revolve),
+            30 => Some(Self::Array),
+            31 => Some(Self::ArrayPolar),
+            32 => Some(Self::Divide),
+            33 => Some(Self::Extend),
+            34 => Some(Self::Split),
+            35 => Some(Self::ArrayLinear),
             _ => None,
         }
     }
@@ -305,9 +337,7 @@ impl CommandId {
             Self::Show => SHOW.get_or_init(|| all("Show")).clone(),
             Self::Unlock => UNLOCK.get_or_init(|| all("Unlock")).clone(),
             // MEASURED: commands.py MoveCmd (_FromToTransformCmd: preselect 1,
-            // cancel_on_empty_set). Vertical is implemented natively (on_mode); Normal is
-            // handed to the host (`Unsupported`); SubCrv is declared only, so the base
-            // refusal answers it.
+            // cancel_on_empty_set). Vertical, Normal and SubCrv refusal are all native.
             Self::Move => MOVE
                 .get_or_init(|| {
                     let mode = |name: &str| OptionSpec {
@@ -605,6 +635,22 @@ impl CommandId {
             // compatibility path (`Unsupported`).
             Self::Cylinder => cylinder_descriptor(false),
             Self::Ellipse => ellipse::descriptor(),
+            // MEASURED: commands.py PipeCmd (#231); `pipe::PipeState` owns the dynamic steps.
+            Self::Pipe => pipe::descriptor(),
+            // MEASURED: commands.py RevolveCmd (#52); `revolve::RevolveState` owns the hooks.
+            Self::Revolve => revolve::descriptor(),
+            // MEASURED: commands.py ArrayLinearCmd (#006); `array::ArrayState` owns the steps.
+            Self::Array => array::descriptor(),
+            // MEASURED: commands.py ArrayPolarCmd (#705); `array_polar::ArrayPolarState` owns the steps.
+            Self::ArrayPolar => array_polar::descriptor(),
+            // MEASURED: commands.py DivideCmd; `divide::DivideState` owns the steps.
+            Self::Divide => divide::descriptor(),
+            // MEASURED: commands.py ExtendCmd; `extend::ExtendState` owns the phases.
+            Self::Extend => extend::descriptor(),
+            // MEASURED: commands.py SplitCmd; `split::SplitState` owns the steps.
+            Self::Split => split::descriptor(),
+            // MEASURED round 08 R29; `array_linear::ArrayLinearState` owns the steps.
+            Self::ArrayLinear => array_linear::descriptor(),
             // MEASURED: commands.py RectangleCmd (#320). Dynamic steps/modes are owned by
             // `rectangle::RectangleState`; the descriptor supplies the canonical option list
             // and initial steps.
@@ -671,7 +717,8 @@ impl CommandId {
                 .clone(),
             // MEASURED: commands.py CopyCmd (_FromToTransformCmd: preselect 1,
             // cancel_on_empty_set; options in order). The TO step repeats (`Session::
-            // copy_to`). Every option is the host's compatibility path (`Unsupported`).
+            // copy_to`). All options (Vertical, InPlace, FromLastPoint, UseLastDistance,
+            // UseLastDirection) are implemented natively.
             Self::Copy => COPY
                 .get_or_init(|| {
                     let option = |name: &str, kind: OptionKind| OptionSpec {
@@ -958,6 +1005,44 @@ pub enum EffectKind {
     /// world vertices (a closed polyline repeats its start as the last vertex); the
     /// reply/claim `point` is the first vertex.
     CreatePolyline = 38,
+    /// Exact pipes along rail curves (#231): `nc_session_effect_names` gives the rails in
+    /// order; `nc_session_effect_points` gives `[cap, blend, flags]`, `[outer_start,
+    /// outer_end, inner_start]`, `[inner_end, station_count, 0]`, then `[t, radius, 0]` per
+    /// station (`pipe::PipeRequest::rows`). APPLIED text = the display names joined by ", ".
+    CreatePipe = 30,
+    /// An exact surface of revolution (#52): `nc_session_effect_names` gives the profile;
+    /// `nc_session_effect_points` gives the axis start, the axis end, `[start, end,
+    /// revolution]` in degrees and `[flags, 0, 0]` (`revolve::RevolveRequest::rows`).
+    /// APPLIED text = the created display name.
+    CreateRevolve = 31,
+    /// Rectangular array copies (#006): `nc_session_effect_names` gives the objects;
+    /// `nc_session_effect_points` gives the translation of every copy (original excluded).
+    /// APPLIED text = the number of created copies in canonical decimal.
+    CreateArray = 32,
+    /// Polar array copies (#705): `nc_session_effect_names` gives the objects;
+    /// `nc_session_effect_points` gives four rows per copy (the three rows of its rotation,
+    /// then its translation). APPLIED text = the number of created copies in canonical decimal.
+    CreateArrayPolar = 33,
+    /// Divide: `nc_session_effect_names` gives the divided curves; `nc_session_effect_points`
+    /// gives `[curves, flags, 0]`, then per curve `[items, marks, delete_last]`, its points
+    /// (or `[t, 0, 0]` cut parameters on the fed curve when splitting) and its end marks.
+    /// APPLIED text = `"<pieces>"` or `"<pieces> <group>"`.
+    CreateDivide = 34,
+    /// Extend: `nc_session_effect_names` gives the extended curves; `nc_session_effect_points`
+    /// gives `[replace, length, 0]` per curve; `nc_session_effect_curve` the exact output
+    /// curves (group = index of the extended curve). APPLIED text = the added objects' display
+    /// names, one line per extended curve.
+    CreateExtend = 35,
+    /// Split: `nc_session_effect_names` gives the split objects (then, when a surface is cut,
+    /// the cutting curves); `nc_session_effect_points` gives `[items, mode, flags]`, then per
+    /// object `[kind, rows, 0]` and its rows (cut parameters `[t, 0, 0]` on the fed curve, or
+    /// isocurve points). APPLIED/FAILED text = one line per object: its piece count, or `!`
+    /// and a refusal.
+    CreateSplit = 36,
+    /// Linear array copies: `nc_session_effect_names` gives the objects;
+    /// `nc_session_effect_points` gives the translation of every copy (original excluded).
+    /// APPLIED text = the number of created copies in canonical decimal.
+    CreateArrayLinear = 37,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1125,6 +1210,22 @@ pub enum Payload {
     CreateRectangle([[f64; 3]; 4], Option<f64>),
     /// Four ordered world corners of a planar surface's rectangular boundary (#713).
     CreatePlanarSurface([[f64; 3]; 4]),
+    /// Validated rails, plan and stations of exact pipes (#231).
+    CreatePipe(pipe::PipeRequest),
+    /// Validated profile, axis, angles and flags of one revolve (#52).
+    CreateRevolve(revolve::RevolveRequest),
+    /// The objects and copy offsets of one rectangular array (#006).
+    CreateArray(array::ArrayRequest),
+    /// The objects and copy transforms of one polar array (#705).
+    CreateArrayPolar(array_polar::ArrayPolarRequest),
+    /// The exact stations of one Divide run.
+    CreateDivide(divide::DivideRequest),
+    /// The exact output curves of one Extend run.
+    CreateExtend(extend::ExtendRequest),
+    /// The exact cut parameters of one Split run.
+    CreateSplit(split::SplitRequest),
+    /// The objects and copy offsets of one linear array.
+    CreateArrayLinear(array_linear::ArrayLinearRequest),
     Execute(Vec<Arg>),
 }
 
@@ -1172,6 +1273,14 @@ impl Effect {
             Payload::CreateEllipse(..) => EffectKind::CreateEllipse,
             Payload::CreateRectangle(..) => EffectKind::CreateRectangle,
             Payload::CreatePlanarSurface(_) => EffectKind::CreatePlanarSurface,
+            Payload::CreatePipe(_) => EffectKind::CreatePipe,
+            Payload::CreateRevolve(_) => EffectKind::CreateRevolve,
+            Payload::CreateArray(_) => EffectKind::CreateArray,
+            Payload::CreateArrayPolar(_) => EffectKind::CreateArrayPolar,
+            Payload::CreateDivide(_) => EffectKind::CreateDivide,
+            Payload::CreateExtend(_) => EffectKind::CreateExtend,
+            Payload::CreateSplit(_) => EffectKind::CreateSplit,
+            Payload::CreateArrayLinear(_) => EffectKind::CreateArrayLinear,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -1350,9 +1459,16 @@ pub struct Session {
     /// The active CPlane's normal at the latest input (MEASURED: `_plane`, captured by
     /// the transforms' `begin`/`feed`).
     normal: [f64; 3],
-    /// Copy: the collected copy vectors (to - from) and the last TO point.
+    /// Move Normal: active flag and the surface unit normal captured at step 2.
+    move_normal: bool,
+    move_normal_dir: Option<[f64; 3]>,
+    /// Copy: the collected copy vectors, last destination point, last copy vector,
+    /// and mode flags (Vertical, InPlace).
     copies: Vec<[f64; 3]>,
     copy_last: Option<[f64; 3]>,
+    copy_last_vector: Option<[f64; 3]>,
+    copy_vertical: bool,
+    copy_in_place: bool,
     /// Rotate/Scale: the "Second reference point" step (or Mirror 3Point's third point).
     second: Option<Arg>,
     awaiting_second: bool,
@@ -1396,6 +1512,43 @@ pub struct Session {
     polyline: crate::polyline::PolylineState,
     /// `ExtrudeCrv` steps, axis and remembered distance (#229).
     extrude: extrude::ExtrudeState,
+    /// `Pipe` options, steps and radius stations (#231).
+    pipe: pipe::PipeState,
+    /// `Revolve`'s FullCircle commitment (#52).
+    revolve: revolve::RevolveState,
+    /// `Array` counts, spacing steps and unit cell (#006).
+    array: array::ArrayState,
+    /// `ArrayPolar` steps (#705).
+    array_polar: array_polar::ArrayPolarState,
+    /// `Divide` mode, value, SubCrv and fed curves.
+    divide: divide::DivideState,
+    /// `Extend` phase, boundaries, curves and fed data.
+    extend: extend::ExtendState,
+    /// `Split` mode, chosen objects and fed curves.
+    split: split::SplitState,
+    /// The live viewport cursor for `preview_curves` (Rectangle, Plane, Box; display only).
+    preview_cursor: Option<[f64; 3]>,
+    /// `ArrayLinear` count, reference points and sticky options.
+    array_linear: array_linear::ArrayLinearState,
+}
+
+/// Display polylines as exact degree-1 output curves (preview only).
+fn polyline_curves(lines: Vec<Vec<[f64; 3]>>) -> Vec<crate::curve_output::OutputCurve> {
+    use crate::curve_output::{OutputCurve, JOIN_NEW, KIND_LINE, KIND_POLYLINE};
+    lines
+        .into_iter()
+        .filter(|l| l.len() >= 2)
+        .filter_map(|l| {
+            let kind = if l.len() == 2 {
+                KIND_LINE
+            } else {
+                KIND_POLYLINE
+            };
+            let knots: Vec<f64> = (0..l.len()).map(|i| i as f64).collect();
+            let cvs: Vec<f64> = l.iter().flat_map(|p| [p[0], p[1], p[2], 1.0]).collect();
+            OutputCurve::new(kind, JOIN_NEW, 0, 1, false, &knots, &cvs).ok()
+        })
+        .collect()
 }
 
 fn cylinder_descriptor(diameter: bool) -> Arc<Descriptor> {
@@ -1491,7 +1644,7 @@ impl Session {
             owner_name: None,
             edges: Vec::new(),
         });
-        let session = Self {
+        let mut session = Self {
             command,
             protocol,
             state: State::Active,
@@ -1500,8 +1653,13 @@ impl Session {
             last_effect: 0,
             claimed: false,
             normal: ctx.cplane.z,
+            move_normal: false,
+            move_normal_dir: None,
             copies: Vec::new(),
             copy_last: None,
+            copy_last_vector: None,
+            copy_vertical: false,
+            copy_in_place: false,
             second: None,
             awaiting_second: false,
             mirror_mode: MirrorMode::TwoPoint,
@@ -1530,7 +1688,19 @@ impl Session {
             line_mode: None,
             polyline: crate::polyline::PolylineState::default(),
             extrude: extrude::ExtrudeState::new(extrude_distance),
+            pipe: pipe::PipeState::default(),
+            revolve: revolve::RevolveState::default(),
+            array: array::ArrayState::default(),
+            array_polar: array_polar::ArrayPolarState,
+            divide: divide::DivideState::default(),
+            extend: extend::ExtendState::default(),
+            split: split::SplitState::default(),
+            preview_cursor: None,
+            array_linear: array_linear::ArrayLinearState::default(),
         };
+        if command == Some(CommandId::Array) {
+            session.array.sync(&mut session.protocol);
+        }
         session.after(0, step)
     }
 
@@ -1569,6 +1739,22 @@ impl Session {
         }
         let mut next = self.clone();
         next.polyline.tolerance = tolerance;
+        Ok(next)
+    }
+
+    /// The document's absolute tolerance for a session that measures with it (Extend).
+    pub fn set_document_tolerance(&self, tolerance: f64) -> Result<Self, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if let State::Awaiting(_) = self.state {
+            return Err(Error::Busy);
+        }
+        if self.command != Some(CommandId::Extend) {
+            return Err(Error::Unsupported);
+        }
+        let mut next = self.clone();
+        next.extend.set_tolerance(tolerance)?;
         Ok(next)
     }
 
@@ -1632,6 +1818,46 @@ impl Session {
             start: self.loft_start,
             names: self.protocol.pending_multi().to_vec(),
         })
+    }
+
+    /// The host's exact curve data for one named object (`nc_session_feed_curve`). Only a
+    /// family that measures curves accepts it, and only at the step that asks for curves;
+    /// everywhere else it is `Unsupported`, so no session silently ignores geometry.
+    pub fn feed_curve(
+        &self,
+        request: u64,
+        revision: u64,
+        curve: crate::curve_input::CurveData,
+    ) -> Result<(Self, Reply), Error> {
+        self.admit(request, revision)?;
+        if self.command == Some(CommandId::Extend) {
+            let mut next = Self {
+                last_request: request,
+                revision,
+                ..self.clone()
+            };
+            let step = next.extend.feed_curve(&mut next.protocol, curve)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Split) {
+            let mut next = Self {
+                last_request: request,
+                revision,
+                ..self.clone()
+            };
+            let step = next.split.feed_curve(&next.protocol, curve)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command != Some(CommandId::Divide) {
+            return Err(Error::Unsupported);
+        }
+        let mut next = Self {
+            last_request: request,
+            revision,
+            ..self.clone()
+        };
+        let step = next.divide.feed_curve(&next.protocol, curve)?;
+        Ok(next.after(request, step))
     }
 
     /// The host's answer that typed operand names are not in the document (BH-0003): they are
@@ -1764,9 +1990,21 @@ impl Session {
                 )
             } else if let Some(p) = self.bevel_pending_prompt() {
                 p
+            } else if let Some(p) = (self.command == Some(CommandId::Extend))
+                .then(|| self.extend.prompt(&self.protocol))
+                .flatten()
+            {
+                p
+            } else if let Some(p) = (self.command == Some(CommandId::Split))
+                .then(|| self.split.prompt(&self.protocol))
+                .flatten()
+            {
+                p
             } else {
                 let dynamic = if self.command == Some(CommandId::ExtrudeCrv) {
                     self.extrude.prompt(&self.protocol)
+                } else if self.command == Some(CommandId::ArrayLinear) {
+                    self.array_linear.prompt(&self.protocol)
                 } else {
                     self.cylinder_prompt()
                 };
@@ -1973,6 +2211,116 @@ impl Session {
                             return (self, reply);
                         }
                     },
+                    Some(CommandId::Array) => match self.array.payload(
+                        &self.protocol,
+                        [self.cplane.x, self.cplane.y, self.cplane.z],
+                    ) {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(CommandId::Extend) => match self.extend.payload() {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(CommandId::Split) => match self.split.payload(&self.protocol) {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(CommandId::Divide) => match self.divide.payload(&self.protocol) {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(CommandId::ArrayLinear) => match self.array_linear.payload(&self.protocol)
+                    {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(CommandId::ArrayPolar) => {
+                        match self.array_polar.payload(&self.protocol, self.cplane.z) {
+                            Ok(payload) => payload,
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
+                    Some(CommandId::Revolve) => match self.revolve.payload(&self.protocol) {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(CommandId::Pipe) => match self.pipe.payload(&self.protocol) {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
                     Some(CommandId::ExtrudeCrv) => {
                         match self.extrude.payload(&self.protocol, self.normal) {
                             Ok(payload) => payload,
@@ -2090,9 +2438,28 @@ impl Session {
         (self, reply)
     }
 
-    /// MEASURED `_FromToTransformCmd._delta_of`: `to - from`, or under Vertical the
-    /// CPlane normal times a typed distance or the picked point's normal component.
+    /// MEASURED `_FromToTransformCmd._delta_of` and `MoveCmd._delta_of`: `to - from`,
+    /// under Vertical the CPlane normal times a typed distance or projected point, and
+    /// under Normal the captured surface normal via `narwhal_pure_core::transform_normal`.
     fn move_vector(&self) -> Option<[f64; 3]> {
+        if self.move_normal {
+            let origin = match self.protocol.args.get(2) {
+                Some(Arg::Point(p)) => *p,
+                _ => return None,
+            };
+            let n = self.move_normal_dir?;
+            return match self.protocol.args.get(3) {
+                Some(Arg::Number(d)) => {
+                    narwhal_pure_core::transform_normal::normal_displacement_distance(n, *d)
+                }
+                Some(Arg::Point(to)) => {
+                    narwhal_pure_core::transform_normal::normal_displacement_to_point(
+                        origin, *to, n,
+                    )
+                }
+                _ => None,
+            };
+        }
         let from = match self.protocol.args.get(1) {
             Some(Arg::Point(p)) => *p,
             _ => return None,
@@ -2218,7 +2585,7 @@ impl Session {
                         if dot(u, u) <= 1e-24 || dot(w, w) <= 1e-24 {
                             return Err("a reference point lies on the rotation axis".into());
                         }
-                        dot(cross(u, w), z).atan2(dot(u, w))
+                        dot(cross(u, w), z).datan2(dot(u, w))
                     }
                     _ => unreachable!("Rotate's angle is a number or two points"),
                 };
@@ -2263,7 +2630,7 @@ impl Session {
                 };
                 let length =
                     (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2])
-                        .powf(0.5);
+                        .dpowf(0.5);
                 if length < 1e-9 {
                     return Err("those points do not define a mirror plane".into());
                 }
@@ -2380,14 +2747,67 @@ impl Session {
                 }
             }
         };
-        let vector = [point[0] - from[0], point[1] - from[1], point[2] - from[2]];
-        let message = if vector.iter().all(|v| v.is_finite()) {
-            self.copies.push(vector);
-            self.copy_last = Some(point);
-            "pick another point to copy to, or Enter to end"
+        let from_last = matches!(
+            self.protocol.option_value("FromLastPoint"),
+            Some(Value::Bool(true))
+        );
+        let base = if from_last {
+            self.copy_last.unwrap_or(from)
         } else {
-            "Copy: the copy is not a finite vector" // OURS: never a non-finite copy
+            from
         };
+        let raw = sub(point, base);
+        let mut vector = if self.copy_vertical {
+            let n = self.normal;
+            let scalar = dot(raw, n);
+            [n[0] * scalar, n[1] * scalar, n[2] * scalar]
+        } else {
+            raw
+        };
+        if let Some(previous) = self.copy_last_vector {
+            if matches!(
+                self.protocol.option_value("UseLastDistance"),
+                Some(Value::Bool(true))
+            ) {
+                let length = dot(vector, vector).sqrt();
+                let old_length = dot(previous, previous).sqrt();
+                if length > 1e-12 && old_length > 1e-12 {
+                    vector = [
+                        vector[0] * old_length / length,
+                        vector[1] * old_length / length,
+                        vector[2] * old_length / length,
+                    ];
+                }
+            }
+            if matches!(
+                self.protocol.option_value("UseLastDirection"),
+                Some(Value::Bool(true))
+            ) {
+                let length = dot(vector, vector).sqrt();
+                let old_length = dot(previous, previous).sqrt();
+                if length > 1e-12 && old_length > 1e-12 {
+                    vector = [
+                        previous[0] * length / old_length,
+                        previous[1] * length / old_length,
+                        previous[2] * length / old_length,
+                    ];
+                }
+            }
+        }
+        let destination = [
+            base[0] + vector[0],
+            base[1] + vector[1],
+            base[2] + vector[2],
+        ];
+        let message =
+            if vector.iter().all(|v| v.is_finite()) && destination.iter().all(|v| v.is_finite()) {
+                self.copies.push(vector);
+                self.copy_last = Some(destination);
+                self.copy_last_vector = Some(vector);
+                "pick another point to copy to, or Enter to end"
+            } else {
+                "Copy: the copy is not a finite vector" // OURS: never a non-finite copy
+            };
         Step {
             message: Some(message.into()),
             next: Next::Continue,
@@ -2453,7 +2873,7 @@ impl Session {
                 };
                 let n = self.normal;
                 let t = *deg * (std::f64::consts::PI / 180.0);
-                let (c, s) = (t.cos(), t.sin());
+                let (c, s) = (t.dcos(), t.dsin());
                 let k = dot(n, base);
                 let cr = cross(n, base);
                 let d = [
@@ -3021,6 +3441,176 @@ impl Session {
     }
 
     /// The distance to remember once an `ExtrudeCrv` effect was acknowledged (#229).
+    /// Read-only `Pipe` session state for the host's prompt, preview and Esc (#231).
+    pub fn pipe_state(&self) -> Result<pipe::PipeSnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if self.command != Some(CommandId::Pipe) {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.pipe.snapshot(&self.protocol))
+    }
+
+    /// Read-only `Revolve` session state for the host's angle query, options and preview.
+    pub fn revolve_state(&self) -> Result<revolve::RevolveSnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if self.command != Some(CommandId::Revolve) {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.revolve.snapshot(&self.protocol))
+    }
+
+    /// Read-only `Array` session state for the host's prompt mirror and preview (#006).
+    pub fn array_state(&self) -> Result<array::ArraySnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if self.command != Some(CommandId::Array) {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.array.snapshot(&self.protocol))
+    }
+
+    /// Read-only `Divide` session state for the host's prompt mirror and curve feed.
+    pub fn divide_state(&self) -> Result<divide::DivideSnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if self.command == Some(CommandId::Extend) {
+            // Extend shares the record: role, the step, and the one name to feed.
+            return Ok(divide::DivideSnapshot {
+                step_index: self.protocol.step_index,
+                step_count: self.protocol.active_steps().len(),
+                role: self.extend.role(),
+                flags: 0,
+                curve_count: 0,
+                value: 0.0,
+                names: self.extend.names(),
+            });
+        }
+        if self.command == Some(CommandId::Split) {
+            return Ok(self.split.snapshot(&self.protocol));
+        }
+        if self.command != Some(CommandId::Divide) {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.divide.snapshot(&self.protocol))
+    }
+
+    /// Read-only `ArrayLinear` session state for the host's prompt mirror and preview.
+    pub fn array_linear_state(&self) -> Result<array_linear::ArrayLinearSnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if self.command != Some(CommandId::ArrayLinear) {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.array_linear.snapshot(&self.protocol))
+    }
+
+    /// The copies the `ArrayLinear` live preview draws for the WORLD `cursor`.
+    pub fn array_linear_preview(&self, cursor: [f64; 3]) -> Result<Vec<[f64; 3]>, Error> {
+        self.array_linear_state()?;
+        if !cursor.iter().all(|v| v.is_finite()) {
+            return Err(Error::Malformed);
+        }
+        Ok(self.array_linear.preview_offsets(&self.protocol, cursor))
+    }
+
+    /// `(count, preview)` to remember: only once an `ArrayLinear` array was created.
+    pub fn remembered_array_linear(&self) -> Option<(u32, bool)> {
+        if self.command == Some(CommandId::ArrayLinear) {
+            self.array_linear.remembered(&self.protocol)
+        } else {
+            None
+        }
+    }
+
+    /// An `ArrayLinear` session seeded with the registry's sticky `(count, preview)`.
+    pub fn new_array_linear(revision: u64, ctx: &Context, sticky: (u32, bool)) -> (Self, Reply) {
+        let (session, reply) = Self::new(CommandId::ArrayLinear, revision, ctx);
+        if reply.transition != Transition::Prompt {
+            return (session, reply);
+        }
+        let mut next = session;
+        next.array_linear = array_linear::ArrayLinearState::new(sticky.0);
+        next.array_linear.seed(&mut next.protocol, sticky.1);
+        let message = (!reply.message.is_empty()).then(|| reply.message.clone());
+        let reply = next.reply(0, Transition::Prompt, message, reply.clear_selection);
+        (next, reply)
+    }
+
+    /// Read-only `ArrayPolar` session state for the host's prompt mirror and preview (#705).
+    pub fn array_polar_state(&self) -> Result<array_polar::ArrayPolarSnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if self.command != Some(CommandId::ArrayPolar) {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.array_polar.snapshot(&self.protocol))
+    }
+
+    /// The counts an `Array` session entered (the next session's Enter defaults).
+    pub fn remembered_array_counts(&self) -> Option<[u32; 3]> {
+        if self.command == Some(CommandId::Array) {
+            self.array.remembered()
+        } else {
+            None
+        }
+    }
+
+    /// The options this command remembers across sessions (OURS: per-command list; MEASURED
+    /// for Extend: Type and Join persist only when the command completes, Esc discards).
+    pub fn sticky_option_names(&self) -> &'static [&'static str] {
+        match self.command {
+            Some(CommandId::Extend) => &["Type", "Join"],
+            _ => &[],
+        }
+    }
+
+    /// The current values of the sticky options (what a completed session hands on).
+    pub fn sticky_values(&self) -> Vec<(&'static str, Value)> {
+        self.sticky_option_names()
+            .iter()
+            .filter_map(|name| Some((*name, self.protocol.option_value(name)?.clone())))
+            .collect()
+    }
+
+    /// Start from the remembered sticky values (`reply` is the session's first reply). Names
+    /// this command does not remember are ignored.
+    pub fn seed_sticky(self, reply: Reply, values: &[(&'static str, Value)]) -> (Self, Reply) {
+        let names = self.sticky_option_names();
+        let wanted: Vec<_> = values.iter().filter(|(n, _)| names.contains(n)).collect();
+        if reply.transition != Transition::Prompt || wanted.is_empty() {
+            return (self, reply);
+        }
+        let mut next = self;
+        for (name, value) in wanted {
+            next.protocol.set_option_value(name, value.clone());
+        }
+        let message = (!reply.message.is_empty()).then(|| reply.message.clone());
+        let reply = next.reply(0, Transition::Prompt, message, reply.clear_selection);
+        (next, reply)
+    }
+
+    /// An `Array` session whose count prompts default to `counts` (the last ones used).
+    pub fn new_array(revision: u64, ctx: &Context, counts: [u32; 3]) -> (Self, Reply) {
+        let (session, reply) = Self::new(CommandId::Array, revision, ctx);
+        if reply.transition != Transition::Prompt {
+            return (session, reply);
+        }
+        let mut next = session;
+        next.array = array::ArrayState::new(counts);
+        next.array.sync(&mut next.protocol);
+        let message = (!reply.message.is_empty()).then(|| reply.message.clone());
+        let reply = next.reply(0, Transition::Prompt, message, reply.clear_selection);
+        (next, reply)
+    }
+
     pub fn remembered_extrude_distance(&self) -> Option<f64> {
         self.extrude.remembered()
     }
@@ -3866,18 +4456,32 @@ impl Session {
                 return Err(Error::Malformed)
             }
             Input::CurvePoint(p, t)
-                if (self.rectangle.is_none() && self.command != Some(CommandId::ExtrudeCrv))
+                if (self.rectangle.is_none()
+                    && !matches!(
+                        self.command,
+                        Some(CommandId::ExtrudeCrv | CommandId::Pipe | CommandId::Revolve)
+                    ))
                     || !p.iter().chain(t.iter()).all(|v| v.is_finite()) =>
             {
                 return Err(Error::Malformed)
             }
             _ => {}
         }
-        // OURS: only Box and ExtrudeCrv read the live cursor; every other family sees the
-        // typed line.
+        // OURS: only Box, Rectangle/Plane (the side of a typed length or width), ExtrudeCrv and
+        // Extend (the pick point of an object answer) read the live cursor; every other family
+        // sees the typed line.
         let input = match input {
             Input::TextWithCursor(t, _)
-                if !matches!(self.command, Some(CommandId::Box | CommandId::ExtrudeCrv)) =>
+                if !matches!(
+                    self.command,
+                    Some(
+                        CommandId::Box
+                            | CommandId::Rectangle
+                            | CommandId::Plane
+                            | CommandId::ExtrudeCrv
+                            | CommandId::Extend
+                    )
+                ) =>
             {
                 Input::Text(t)
             }
@@ -3897,6 +4501,38 @@ impl Session {
         }
         if self.command == Some(CommandId::Polyline) {
             let step = next.polyline.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Pipe) {
+            let step = next.pipe.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Divide) {
+            let step = next.divide.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Extend) {
+            let step = next.extend.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Split) {
+            let step = next.split.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::ArrayLinear) {
+            let step = next.array_linear.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::ArrayPolar) {
+            let step = next.array_polar.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Array) {
+            let step = next.array.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Revolve) {
+            let step = next.revolve.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::Polygon) {
@@ -4037,6 +4673,111 @@ impl Session {
                 return Ok(next.after(request, step));
             }
         }
+        if self.command == Some(CommandId::Move) {
+            if let Input::Text(t) = input {
+                if let Some(mode) = self.protocol.peek_mode(t, ctx) {
+                    if mode == "SubCrv" {
+                        let step = Step {
+                            message: Some(
+                                "Move: SubCrv is not implemented yet (Move transforms document objects rather than an ephemeral sub-curve)"
+                                    .into(),
+                            ),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        };
+                        return Ok(next.after(request, step));
+                    }
+                    if mode == "Vertical" && self.move_normal {
+                        let step = Step {
+                            message: Some("Move: Vertical cannot be combined with Normal".into()),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        };
+                        return Ok(next.after(request, step));
+                    }
+                    if mode == "Normal" {
+                        let message = if self.protocol.active_mode() == Some("Vertical") {
+                            "Move: Normal cannot be combined with Vertical"
+                        } else if self.protocol.args.is_empty() {
+                            "Move: select the objects before Normal"
+                        } else if self.protocol.step_index > 1 || self.protocol.args.len() > 1 {
+                            "Move: Normal is chosen before the point to move from"
+                        } else {
+                            next.move_normal = true;
+                            next.protocol.replace_steps_from(
+                                1,
+                                vec![
+                                    (
+                                        "Select surface for normal direction:".into(),
+                                        StepKind::Objects,
+                                    ),
+                                    (
+                                        "Point on surface for normal direction:".into(),
+                                        StepKind::Point,
+                                    ),
+                                    ("Point to move to:".into(), StepKind::DistanceOrPoint),
+                                ],
+                            );
+                            "Move: Normal -- select a surface and point to define the normal direction"
+                        };
+                        let step = Step {
+                            message: Some(message.into()),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        };
+                        return Ok(next.after(request, step));
+                    }
+                }
+            }
+        }
+        if self.command == Some(CommandId::Copy) {
+            if let Input::Text(t) = input {
+                if let Some(mode) = self.protocol.peek_mode(t, ctx) {
+                    if mode == "Vertical" {
+                        next.copy_vertical = true;
+                        next.copy_in_place = false;
+                        let step = Step {
+                            message: Some(
+                                "Copy: Vertical -- copies are constrained along the CPlane normal"
+                                    .into(),
+                            ),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        };
+                        return Ok(next.after(request, step));
+                    }
+                    if mode == "InPlace" {
+                        next.copy_in_place = true;
+                        if self.protocol.step_index >= 1 && !self.protocol.args.is_empty() {
+                            next.copies = vec![[0.0, 0.0, 0.0]];
+                            let step = Step {
+                                message: None,
+                                next: Next::Execute,
+                                clear_selection: false,
+                            };
+                            return Ok(next.after(request, step));
+                        }
+                        let step = Step {
+                            message: Some(
+                                "Copy: InPlace -- duplicate at the original location".into(),
+                            ),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        };
+                        return Ok(next.after(request, step));
+                    }
+                }
+            }
+            if self.protocol.step_index == 2 && input != Input::Cancel {
+                if let Input::Text(t) = input {
+                    if let Some(step) = next.protocol.try_feed_option(t, ctx) {
+                        return Ok(next.after(request, step));
+                    }
+                }
+                let step = next.copy_to(input, ctx);
+                return Ok(next.after(request, step));
+            }
+        }
         if self.command == Some(CommandId::Circle) && input != Input::Cancel {
             // MEASURED `CircleCmd._feed`: a bare "diameter"/"radius" sets the size mode
             // before option matching when no option sub-prompt is open.
@@ -4173,13 +4914,6 @@ impl Session {
             let step = next.box_step(input, ctx);
             return Ok(next.after(request, step));
         }
-        if self.command == Some(CommandId::Copy)
-            && self.protocol.step_index == 2
-            && input != Input::Cancel
-        {
-            let step = next.copy_to(input, ctx);
-            return Ok(next.after(request, step));
-        }
         if self.command == Some(CommandId::Loft) {
             let step = next.loft_feed(input, ctx)?;
             return Ok(next.after(request, step));
@@ -4262,6 +4996,23 @@ impl Session {
             },
             Input::Point(p) => next.protocol.feed_point(p).ok_or(Error::Unsupported)?,
         };
+        if self.command == Some(CommandId::Move)
+            && self.move_normal
+            && self.protocol.step_index == 2
+            && next.protocol.step_index == 3
+        {
+            next.move_normal_dir = Some(ctx.cplane.z);
+        }
+        if self.command == Some(CommandId::Copy)
+            && self.copy_in_place
+            && self.protocol.step_index == 0
+            && step.next == Next::Continue
+            && next.protocol.step_index == 1
+        {
+            next.copies = vec![[0.0, 0.0, 0.0]];
+            step.next = Next::Execute;
+            step.message = None;
+        }
         if self.command == Some(CommandId::Arc) {
             step =
                 crate::arc::guard_options(next.arc_flow, &self.protocol, &mut next.protocol, step);
@@ -4288,14 +5039,6 @@ impl Session {
     /// The options the host performs (`Unsupported`, nothing changed), per command.
     fn host_options(&self) -> Option<&'static [&'static str]> {
         Some(match self.command? {
-            CommandId::Move => &["Normal"],
-            CommandId::Copy => &[
-                "Vertical",
-                "InPlace",
-                "FromLastPoint",
-                "UseLastDistance",
-                "UseLastDirection",
-            ],
             CommandId::Circle => &CIRCLE_HOST_OPTIONS,
             CommandId::Cylinder => &CYLINDER_HOST_OPTIONS,
             _ => return None,
@@ -4515,6 +5258,14 @@ impl Session {
             }
             Payload::ExtrudeCrv(extrude::ExtrudeRequest { names, .. }) => names,
             Payload::CreateLoft { names, .. } => names,
+            Payload::CreatePipe(request) => &request.names,
+            Payload::CreateRevolve(request) => std::slice::from_ref(&request.name),
+            Payload::CreateArray(request) => &request.names,
+            Payload::CreateArrayPolar(request) => &request.names,
+            Payload::CreateDivide(request) => &request.names,
+            Payload::CreateExtend(request) => &request.names,
+            Payload::CreateSplit(request) => &request.names,
+            Payload::CreateArrayLinear(request) => &request.names,
             _ => &[],
         })
     }
@@ -4628,6 +5379,14 @@ impl Session {
                 out
             }
             Payload::CreatePlanarSurface(corners) => corners.to_vec(),
+            Payload::CreatePipe(ref request) => request.rows(),
+            Payload::CreateRevolve(ref request) => request.rows(),
+            Payload::CreateArray(ref request) => request.offsets.clone(),
+            Payload::CreateArrayPolar(ref request) => request.rows(),
+            Payload::CreateDivide(ref request) => request.rows(),
+            Payload::CreateExtend(ref request) => request.rows(),
+            Payload::CreateSplit(ref request) => request.rows(),
+            Payload::CreateArrayLinear(ref request) => request.offsets.clone(),
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
                 if let Some(r) = radius {
@@ -4637,6 +5396,114 @@ impl Session {
             }
             _ => Vec::new(),
         })
+    }
+
+    /// The exact curves of a pending effect, in order (`nc_session_effect_curve`). Refused
+    /// exactly as `effect_points`; an effect that makes no curves has none.
+    pub fn effect_curves(
+        &self,
+        request: u64,
+        effect: u64,
+    ) -> Result<Vec<crate::curve_output::OutputCurve>, Error> {
+        let pending = match &self.state {
+            State::Awaiting(pending) => pending,
+            _ if effect != 0 && effect <= self.last_effect => return Err(Error::Duplicate),
+            State::Finished => return Err(Error::Closed),
+            _ => return Err(Error::Stale),
+        };
+        if effect != pending.id || request != pending.request {
+            return Err(Error::Stale);
+        }
+        Ok(match &pending.payload {
+            Payload::CreateExtend(request) => request.curves.clone(),
+            _ => Vec::new(),
+        })
+    }
+
+    /// The session's live preview curves for the last cursor input (display only; empty when
+    /// the current step has nothing to preview). Read-only.
+    pub fn preview_curves(&self) -> Vec<crate::curve_output::OutputCurve> {
+        match (&self.state, self.command) {
+            (State::Awaiting(_) | State::Finished, _) => Vec::new(),
+            (_, Some(CommandId::Extend)) => self.extend.preview_curves(&self.protocol),
+            (_, Some(CommandId::Rectangle | CommandId::Plane)) => {
+                match (self.preview_cursor, &self.rectangle) {
+                    (Some(cursor), Some(rect)) => {
+                        polyline_curves(rect.preview_polylines(cursor, &self.cplane))
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            (_, Some(CommandId::Box)) => match self.preview_cursor {
+                Some(cursor) => polyline_curves(self.box_preview(cursor)),
+                None => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
+    }
+
+    /// MEASURED retired `preview.preview_box` (research_preview_14 P01): the base rectangle
+    /// to the cursor while the other corner (or, after a typed length, the width) is picked,
+    /// then the box wireframe whose height is the cursor's signed distance from the base
+    /// along the CPlane normal; just the base when that distance is zero.
+    fn box_preview(&self, cursor: [f64; 3]) -> Vec<Vec<[f64; 3]>> {
+        let plane = self.cplane;
+        let Some(&Arg::Point(c1)) = self.protocol.args.first() else {
+            return Vec::new();
+        };
+        let rect = |a: [f64; 3], b: [f64; 3]| {
+            let [u1, v1, w1] = plane.from_world(a);
+            let [u2, v2, _] = plane.from_world(b);
+            vec![
+                plane.to_world(u1, v1, w1),
+                plane.to_world(u2, v1, w1),
+                plane.to_world(u2, v2, w1),
+                plane.to_world(u1, v2, w1),
+                plane.to_world(u1, v1, w1),
+            ]
+        };
+        if self.protocol.step_index < 2 {
+            return vec![rect(c1, cursor)];
+        }
+        let base = rect(c1, self.box_corner2(c1, &plane));
+        let height = dot(sub(cursor, c1), plane.z);
+        if height == 0.0 || !height.is_finite() {
+            return vec![base];
+        }
+        let lift = |p: [f64; 3]| {
+            [
+                p[0] + plane.z[0] * height,
+                p[1] + plane.z[1] * height,
+                p[2] + plane.z[2] * height,
+            ]
+        };
+        let top: Vec<[f64; 3]> = base.iter().map(|p| lift(*p)).collect();
+        let mut out = vec![base.clone(), top.clone()];
+        out.extend((0..4).map(|i| vec![base[i], top[i]]));
+        out
+    }
+
+    /// The live viewport cursor (WORLD) for `preview_curves`; display only, it answers
+    /// nothing and touches no document state (Extend's dynamic end).
+    pub fn set_preview_cursor(&self, cursor: [f64; 3]) -> Result<Self, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if let State::Awaiting(_) = self.state {
+            return Err(Error::Busy);
+        }
+        let mut next = self.clone();
+        match self.command {
+            Some(CommandId::Extend) => next.extend.set_preview_cursor(cursor)?,
+            Some(CommandId::Rectangle | CommandId::Plane | CommandId::Box) => {
+                if cursor.iter().any(|v| !v.is_finite()) {
+                    return Err(Error::Malformed);
+                }
+                next.preview_cursor = Some(cursor);
+            }
+            _ => return Err(Error::Unsupported),
+        }
+        Ok(next)
     }
 
     /// The world points collected so far in this session (read-only, for host preview).
@@ -4802,6 +5669,121 @@ impl Session {
                     }
                     _ => format!("Created {made} copy(ies): {text}"),
                 };
+                (Transition::Done, message)
+            }
+            (_, Outcome::Applied { revision, text })
+                if pending.kind() == EffectKind::CreateArray =>
+            {
+                let Payload::CreateArray(request) = &pending.payload else {
+                    return Err(Error::Malformed);
+                };
+                if revision <= pending.base_revision {
+                    return Err(Error::Malformed);
+                }
+                let message = array::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                (Transition::Done, message)
+            }
+            (_, Outcome::Applied { revision, text })
+                if pending.kind() == EffectKind::CreateExtend =>
+            {
+                let Payload::CreateExtend(request) = &pending.payload else {
+                    return Err(Error::Malformed);
+                };
+                if revision <= pending.base_revision {
+                    return Err(Error::Malformed);
+                }
+                let message = extend::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                (Transition::Done, message)
+            }
+            (_, Outcome::Applied { revision, text })
+                if pending.kind() == EffectKind::CreateSplit =>
+            {
+                let Payload::CreateSplit(request) = &pending.payload else {
+                    return Err(Error::Malformed);
+                };
+                if revision <= pending.base_revision || !split::changed(request, text) {
+                    return Err(Error::Malformed);
+                }
+                let message = split::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                (Transition::Done, message)
+            }
+            (Payload::CreateSplit(request), Outcome::Failed { revision, reason }) => {
+                // Nothing split: the host reports every object's outcome, nothing published.
+                if revision != pending.base_revision || split::changed(request, reason) {
+                    return Err(Error::Malformed);
+                }
+                let message = split::applied_message(request, reason).ok_or(Error::Malformed)?;
+                (Transition::Failed, message)
+            }
+            (_, Outcome::Applied { revision, text })
+                if pending.kind() == EffectKind::CreateDivide =>
+            {
+                let Payload::CreateDivide(request) = &pending.payload else {
+                    return Err(Error::Malformed);
+                };
+                if revision <= pending.base_revision {
+                    return Err(Error::Malformed);
+                }
+                let message = divide::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                (Transition::Done, message)
+            }
+            (_, Outcome::Applied { revision, text })
+                if pending.kind() == EffectKind::CreateArrayLinear =>
+            {
+                let Payload::CreateArrayLinear(request) = &pending.payload else {
+                    return Err(Error::Malformed);
+                };
+                if revision <= pending.base_revision {
+                    return Err(Error::Malformed);
+                }
+                let message =
+                    array_linear::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                next.array_linear.commit();
+                (Transition::Done, message)
+            }
+            (_, Outcome::Applied { revision, text })
+                if pending.kind() == EffectKind::CreateArrayPolar =>
+            {
+                let Payload::CreateArrayPolar(request) = &pending.payload else {
+                    return Err(Error::Malformed);
+                };
+                if revision <= pending.base_revision {
+                    return Err(Error::Malformed);
+                }
+                let message =
+                    array_polar::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                (Transition::Done, message)
+            }
+            (_, Outcome::Applied { revision, text })
+                if pending.kind() == EffectKind::CreateRevolve =>
+            {
+                let Payload::CreateRevolve(request) = &pending.payload else {
+                    return Err(Error::Malformed);
+                };
+                if revision <= pending.base_revision || !valid_text(text) {
+                    return Err(Error::Malformed);
+                }
+                let message = revolve::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                (Transition::Done, message)
+            }
+            (_, Outcome::Applied { revision, text })
+                if pending.kind() == EffectKind::CreatePipe =>
+            {
+                let Payload::CreatePipe(request) = &pending.payload else {
+                    return Err(Error::Malformed);
+                };
+                if revision <= pending.base_revision || !valid_text(text) {
+                    return Err(Error::Malformed);
+                }
+                let message = pipe::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
                 (Transition::Done, message)
             }
             (_, Outcome::Applied { revision, text })
@@ -5053,7 +6035,7 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 /// `commands._rotation_m3` (Rodrigues), same evaluation order.
 fn rotation(axis: [f64; 3], angle: f64) -> [[f64; 3]; 3] {
     let [x, y, z] = axis;
-    let (c, s) = (angle.cos(), angle.sin());
+    let (c, s) = (angle.dcos(), angle.dsin());
     let k = 1.0 - c;
     [
         [c + x * x * k, x * y * k - z * s, x * z * k + y * s],
@@ -5126,7 +6108,7 @@ fn normalize3(v: [f64; 3]) -> Option<[f64; 3]> {
 
 /// `cplane.normalize`: unit vector, or `None` when length < 1e-9 (or non-finite).
 fn normalize_cplane(v: [f64; 3]) -> Option<[f64; 3]> {
-    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).powf(0.5);
+    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).dpowf(0.5);
     if !length.is_finite() || length < 1e-9 {
         return None;
     }
@@ -5385,4 +6367,54 @@ fn canonical_count(text: &str) -> Option<usize> {
 
 fn valid_text(text: &str) -> bool {
     text.len() <= MAX_TEXT && !text.contains('\0')
+}
+
+/// A completed session's command and sticky option values.
+pub type StickyUpdate = (CommandId, Vec<(&'static str, Value)>);
+
+/// Sticky option values per command for one app session: a new session starts from them
+/// (`seed`), and only a session that completes (`Done`) writes them back (`record`); Esc,
+/// a refusal or a failed effect never does.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StickyStore {
+    values: Vec<(CommandId, &'static str, Value)>,
+}
+
+impl StickyStore {
+    pub const fn new() -> Self {
+        Self { values: Vec::new() }
+    }
+
+    /// `session` and its first `reply`, started from the remembered values.
+    pub fn seed(&self, session: Session, reply: Reply) -> (Session, Reply) {
+        let Some(command) = session.command() else {
+            return (session, reply);
+        };
+        let remembered: Vec<_> = self
+            .values
+            .iter()
+            .filter(|(c, _, _)| *c == command)
+            .map(|(_, n, v)| (*n, v.clone()))
+            .collect();
+        session.seed_sticky(reply, &remembered)
+    }
+
+    /// What to remember of `session` when `reply` completed it (`record`).
+    pub fn completed(session: &Session, reply: &Reply) -> Option<StickyUpdate> {
+        match (reply.transition, session.command()) {
+            (Transition::Done, Some(command)) => Some((command, session.sticky_values())),
+            _ => None,
+        }
+    }
+
+    /// Remember a completed session's sticky values.
+    pub fn record(&mut self, update: Option<StickyUpdate>) {
+        let Some((command, values)) = update else {
+            return;
+        };
+        for (name, value) in values {
+            self.values.retain(|(c, n, _)| (*c, *n) != (command, name));
+            self.values.push((command, name, value));
+        }
+    }
 }

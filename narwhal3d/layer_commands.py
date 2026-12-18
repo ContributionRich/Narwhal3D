@@ -110,6 +110,7 @@ class LayerCmd(commands.Command):
             node = app.layers.find(str(value).strip())
             if node is None:
                 return f"there is no layer named {value!r}", True
+            app.ctx.note_change("Layer")    # the current layer is part of Undo
             app.set_current_layer(node)
             return f"{node.name} is the current layer", True
         return None
@@ -201,7 +202,214 @@ class ChangeLayerCmd(commands.Command):
         return change_object_layer(list(names), layer)[1], True
 
 
-PROVIDED = (LayerCmd, ChangeLayerCmd)
+def run_layer_plan(cmd, ctx, chosen=(), picked=None, answers=(), options=0):
+    """Gather the layer table and object rows, let Rust decide (`native_command.layer_plan`)
+    and apply the plan. Host glue only: Rust cannot reach the rhino3dm document or the
+    exact copy path. Nothing is written (and no Undo recorded) unless the plan changes.
+    Returns ``(report, head)``; head ``retry`` means Rust asks for the last answer again."""
+    from . import native_command
+    file, mode = ctx.model.file, commands.r3.ObjectMode
+    ids = {str(file.Layers[i].Id): i for i in range(len(file.Layers))}
+    layers = [(L.Name or "", ids.get(str(L.ParentLayerId), -1), bool(L.Visible) + 2 * bool(L.Locked))
+              for L in (file.Layers[i] for i in range(len(file.Layers)))]
+    rows = [f for f in file.Objects if f.Attributes.Name]
+    chosen, picked = {n.casefold() for n in chosen}, (picked or "").casefold()
+    objects = [(int(f.Attributes.LayerIndex),
+                (f.Attributes.Mode == mode.Hidden) + 2 * (f.Attributes.Mode == mode.Locked),
+                (f.Attributes.Name.casefold() in chosen) + 2 * (f.Attributes.Name.casefold() == picked))
+               for f in rows]
+    head, records = native_command.layer_plan(cmd.op, options, ctx.model.current_layer_index,
+                                            layers, objects, answers)
+    ok = head == "ok"
+    if ok and any(r[0] in "NMCVK" for r in records):
+        ctx.note_change(cmd.name)       # the current layer is part of the Undo snapshot
+        new = None
+        for kind, *rest in records:
+            layer = (new if rest[-1] == "-1" else int(rest[-1])) if kind in "MCK" else None
+            if kind == "N":
+                source = int(rest[0])
+                new = ctx.model.add_layer(rest[1], tuple(file.Layers[source].Color) if source >= 0 else (0, 0, 0))
+                if source >= 0:
+                    src, dst = file.Layers[source], file.Layers[new]
+                    for field in ("Visible", "Locked", "PlotColor", "PlotWeight", "LinetypeIndex",
+                                  "ParentLayerId"):
+                        setattr(dst, field, getattr(src, field))
+            elif kind in "MC":
+                name = rows[int(rest[0])].Attributes.Name
+                if kind == "C":  # the exact copy path: masters and recipes are duplicated
+                    name = commands._duplicate_with_transform(ctx, name, commands.r3.Transform.Identity(),
+                                                              cmd.name)
+                fobj = file.Objects.FindId(ctx.model.object_id_by_name(name)) if name else None
+                if fobj is not None:
+                    fobj.Attributes.LayerIndex = layer
+                    _retint(name, layer)
+            elif kind == "V":
+                ctx.model.set_layer_visible(int(rest[0]), rest[1] == "1")
+            elif kind == "K":
+                ctx.model.set_current_layer(layer)
+        _refresh_layers()
+    selected = [rows[int(r[1])].Attributes.Name for r in records if r[0] == "S"]
+    if ok and selected:
+        ctx.select_by_names(selected)
+    return records[-1][1], head
+
+
+def _refresh_layers():
+    try:
+        _app()._rebuild_layers()
+        from . import ui
+        ui.apply_layer_state()
+        ui._tag_redraw_viewports()
+    except Exception:  # noqa: BLE001 -- headless
+        pass
+
+
+class _NativeLayerCmd(commands.Command):
+    """A layer command decided by native/command_core/src/layer_commands.rs."""
+    op = 0
+    preselect_names = 1
+    cancel_on_empty_set = True
+
+    def inputs(self):
+        """`run_layer_plan` keywords from the answers (default: the selected set)."""
+        return {"chosen": self.args[0] if self.args else ()}
+
+    def execute(self, ctx):
+        report, head = run_layer_plan(self, ctx, **self.inputs())
+        if head == "retry":             # a correctable last answer: ask it again
+            self.args.pop()
+            self.step_index -= 1
+            return report, False
+        return report, True
+
+
+class ChangeToCurrentLayerCmd(_NativeLayerCmd):
+    name, op = "ChangeToCurrentLayer", 1
+    description = "Move the selected objects onto the current layer."
+    steps = [("Select objects to change to the current layer:", commands.OBJECTS_MULTI)]
+
+
+class SetLayerToObjectCmd(_NativeLayerCmd):
+    name, op = "SetLayerToObject", 4
+    description = "Make the layer of a picked object the current layer."
+    steps = [("Select object on the layer to make current:", commands.OBJECTS)]
+
+    def inputs(self):
+        return {"picked": self.args[0]}
+
+
+class OneLayerOffCmd(SetLayerToObjectCmd):
+    name, op = "OneLayerOff", 6
+    description = "Turn off the layer of a picked object."
+    steps = [("Select object on the layer to turn off:", commands.OBJECTS)]
+
+
+class MatchLayerCmd(_NativeLayerCmd):
+    name, op = "MatchLayer", 3
+    description = "Move the selected objects onto the layer of another object you pick."
+    steps = [("Select objects to change layer:", commands.OBJECTS_MULTI),
+             ("Select object on the target layer:", commands.OBJECTS)]
+
+    def inputs(self):
+        return {"chosen": self.args[0], "picked": self.args[1]}
+
+
+class SelLayerNumberCmd(_NativeLayerCmd):
+    name, op = "SelLayerNumber", 8
+    description = "Select the objects on a layer by its layer table number (the first is 0)."
+    steps = [("Layer number:", TEXT)]
+    preselect_names, records_undo = 0, False     # selection is not a document change
+
+    def inputs(self):
+        return {"answers": [self.args[0]]}
+
+
+class _LayerByNameOrObject(_NativeLayerCmd):
+    """The layer is typed at the last step, or named by an object through the pick option:
+    ``Select=<name or id>`` names it at once (Enter then runs the command); a bare ``Select``
+    turns the last prompt into an object pick, answered by a viewport click, the selection
+    or a typed name, which runs the command."""
+    pick_option = "Select"
+    pick_prompt = "Select object on the layer:"
+    _picked = None
+
+    def begin(self, ctx):
+        self._picked = None
+        self.steps = type(self).steps          # undo an earlier run's pick prompt
+        return super().begin(ctx)
+
+    def _apply_option(self, m, ctx):
+        if m.status == opts.NEEDS_VALUE and m.option.name == self.pick_option:
+            self._picked = None
+            self.steps = [*type(self).steps[:-1], (self.pick_prompt, commands.OBJECTS)]
+            return f"{self.name}: pick an object on the layer", False
+        return super()._apply_option(m, ctx)
+
+    def on_option_set(self, option, value, ctx):
+        if option.name != self.pick_option:
+            return None
+        self._picked = str(value).strip()
+        return f"{self.name}: the layer of {self._picked} (press Enter)", False
+
+    def _enter_default(self, ctx):
+        return "" if self._picked else None
+
+    def inputs(self):
+        last = self.args[-1]
+        picking = self.steps[-1][1] == commands.OBJECTS
+        return {"chosen": self.args[0] if len(self.args) > 1 else (),
+                "picked": last if picking else self._picked,
+                "answers": [last] if last and not picking else [], "options": self.option_bits()}
+
+    def option_bits(self):
+        return 0
+
+
+class OneLayerOnCmd(_LayerByNameOrObject):
+    name, op = "OneLayerOn", 5
+    description = "Turn one layer on and every other layer off; it becomes the current layer."
+    steps = [("Layer to keep on:", TEXT)]
+    preselect_names = 0
+    pick_prompt = "Select object on the layer to keep on:"
+    options = (opts.Option("Select", opts.VALUE, value_kind="text",
+                           help="Pick an object (or name one); its layer is the one kept on."),)
+
+
+class CopyToLayerCmd(_LayerByNameOrObject):
+    name, op, pick_option = "CopyToLayer", 2, "SelectObject"
+    pick_prompt = "Select object on the target layer:"
+    description = "Copy the selected objects onto another layer, leaving the originals in place."
+    steps = [("Select objects to copy to layer:", commands.OBJECTS_MULTI),
+             ("Layer to copy objects to:", TEXT)]
+    preselect_names = 1
+    options = (opts.Option("SetCurrent", opts.TOGGLE, default=False,
+                           help="Make the target layer current."),
+               opts.Option("NewLayer", opts.TOGGLE, default=False,
+                           help="The typed name is a new layer to create."),
+               opts.Option("SelectObject", opts.VALUE, value_kind="text",
+                           help="Pick an object (or name one); its layer is the target."))
+
+    def option_bits(self):
+        return bool(self.opt.get("SetCurrent")) + 2 * bool(self.opt.get("NewLayer"))
+
+
+class DupLayerCmd(_NativeLayerCmd):
+    name, op = "DupLayer", 7
+    description = "Duplicate a layer with its settings and a copy of every object on it."
+    steps = [("Layer to duplicate:", TEXT), ("Name of the new layer (Enter for the next free name):", TEXT)]
+    preselect_names = 0
+    options = (opts.Option("SetCurrent", opts.TOGGLE, default=False,
+                           help="Make the new layer current."),)
+
+    def _enter_default(self, ctx):
+        return "" if len(self.args) == 1 else None
+
+    def inputs(self):
+        return {"answers": self.args[:2], "options": int(bool(self.opt.get("SetCurrent")))}
+
+
+PROVIDED = (LayerCmd, ChangeLayerCmd, ChangeToCurrentLayerCmd, SetLayerToObjectCmd, OneLayerOffCmd,
+            MatchLayerCmd, SelLayerNumberCmd, OneLayerOnCmd, CopyToLayerCmd, DupLayerCmd)
 for _cls in PROVIDED:
     _inst = _cls()
     commands.COMMANDS[_inst.name.lower()] = _inst

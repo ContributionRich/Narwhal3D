@@ -63,10 +63,12 @@ from . import native_subobject_snapshot
 from . import pick_candidates
 from . import shell_input
 from . import grid_render
+from .grid_render import glsl as _glsl
 from . import theme_bindings
 from . import preferences
 from . import native_curve_pass
 from . import native_cmdbar
+from . import native_completion_layout
 from . import native_grip_visibility
 from . import edge_handles
 from . import extrude_preview
@@ -1503,7 +1505,6 @@ _option_boxes = []        # [(option_name, x0, x1)] in bar-region coords
 _option_line_y = 0        # the y of the prompt line those boxes sit on
 _cmdbar_layout = None     # lazy native_cmdbar.CmdbarLayout
 _cmdbar_snapshot = None   # last published native console snapshot
-_completion_rows = []     # [(command_name, y)] in bar-region coords
 _completion_index = 0     # which candidate the highlight points at (row index)
 
 
@@ -1575,25 +1576,183 @@ def _click_command_bar(win_x, win_y):
         redraw_cmdbar()
         return True
 
-    # 1. an autocomplete candidate? (only drawn when no command is running)
-    #  A click on the fuzzy DIVIDER falls through here for free: its row name is
-    #  `None`, so `hit_completion` returns None and the click is consumed doing
-    #  nothing -- which is right, the blank line is not a command.
-    name = cmdbar.hit_completion(ry, _completion_rows, cmdbar.LINE_H)
-    if name is not None:
-        app_state.input_buffer = ""
-        app_state.history.append("> " + name)
-        app_state.feed_line(name)
-        return True
-
-    # 2. an option on the prompt line? Hit-test the immutable native console snapshot.
+    # 1. an option on the prompt line? Hit-test the immutable native console snapshot.
     opt_name = _hit_cmdbar_option(rx, ry)
     if opt_name is not None:
         line = _option_click_line(app_state.active_command, opt_name)
         app_state.history.append("> " + line)
         app_state.feed_line(line)
         return True
-    return False
+    # 2. text: the input line or a history row starts a mouse selection (#1028).
+    return _cmdbar_text_press(rx, ry)
+
+
+# ---- command-bar text selection (#1028) ----------------------------------------
+# Rust (cmdbar_select.rs) owns click counting, word/line units, drag clamping and the
+# ordered range; text_index_at (the draw's glyph metrics) maps x to a column. Here we
+# only route the pointer, push input-line ranges into the TextField, paint and copy.
+_cmdbar_history_layout = native_text_layout.SingleLineTextLayout()
+_cmdbar_input_layout = native_text_layout.SingleLineTextLayout()
+_cmdbar_sel = {"history": None, "input": None, "drag": None}
+
+
+def _cmdbar_selection(which):
+    if _cmdbar_sel[which] is None:
+        _cmdbar_sel[which] = native_cmdbar.CmdbarSelection()
+    return _cmdbar_sel[which]
+
+
+def _cmdbar_text_items():
+    """(input_text_rect | None, [(history_index, rect)]) from the drawn snapshot."""
+    snap = _cmdbar_snapshot
+    if snap is None:
+        return None, []
+    inp, rows = None, []
+    for it in snap.read_items():
+        if it["kind"] == native_cmdbar.ITEM_INPUT_TEXT:
+            inp = it["rect"]
+        elif it["kind"] == native_cmdbar.ITEM_HISTORY_ROW:
+            rows.append((it["index"], it["rect"]))
+    return inp, rows
+
+
+def _cmdbar_history_font():
+    return _fpx(13.0)
+
+
+def _cmdbar_text_at(rx, ry, *, clamp):
+    """("input", 0, col, text) or ("history", row, col, text) under region (rx, ry).
+
+    With `clamp`, a point outside every row snaps to the nearest visible history row
+    (above the top row = its start, below the bottom row = its end)."""
+    inp, rows = _cmdbar_text_items()
+    st = app_state
+    if inp is not None and not clamp and inp[1] <= ry < inp[3] and rx >= inp[0] - 4:
+        text = shell_input.sync(st.input_buffer).text
+        col = _cmdbar_input_layout.line_index_at(
+            text, rx - round(inp[0]), size=_fpx(design.CONSOLE_INPUT_FONT),
+            dpi_scale=_ui_scale(), font_id=_DEFAULT_FONT_ID)
+        return ("input", 0, col, text)
+    rows = [(i, r) for i, r in rows if 0 <= i < len(st.history)]
+    if not rows:
+        return None
+    hit = next(((i, r) for i, r in rows if r[1] <= ry < r[3]), None)
+    if hit is None:
+        if not clamp:
+            return None
+        top = max(rows, key=lambda ir: ir[1][3])
+        bottom = min(rows, key=lambda ir: ir[1][1])
+        if ry >= top[1][3]:
+            return ("history", top[0], -1, st.history[top[0]])
+        return ("history", bottom[0], 1 << 40, st.history[bottom[0]])
+    idx, r = hit
+    text = st.history[idx]
+    col = _cmdbar_history_layout.line_index_at(
+        text, rx - round(r[0]), size=_cmdbar_history_font(), dpi_scale=_ui_scale(),
+        font_id=_DEFAULT_FONT_ID)
+    return ("history", idx, col, text)
+
+
+def _cmdbar_push_input_selection():
+    sel = _cmdbar_selection("input")
+    field = shell_input.sync(app_state.input_buffer)
+    r = sel.range()
+    if r is None:
+        field.set_caret(sel._state.caret_col, select=False)
+    else:
+        field.set_caret(r[1], select=False)
+        field.set_caret(r[3], select=True)
+
+
+def _cmdbar_text_press(rx, ry):
+    """Start a text selection; True when the press landed on command-bar text."""
+    import time
+    hit = _cmdbar_text_at(rx, ry, clamp=False)
+    # Keep the pressed selection's click history: the Rust state counts double and
+    # triple clicks only across presses it was not cleared between.
+    cmdbar_selection_clear(keep=None if hit is None else hit[0])
+    if hit is None:
+        return False
+    which, row, col, text = hit
+    rows = 1 if which == "input" else len(app_state.history)
+    _cmdbar_selection(which).press(text, row, col, rows, time.monotonic() * 1000.0, rx, ry)
+    _cmdbar_sel["drag"] = which
+    if which == "input":
+        _cmdbar_push_input_selection()
+    redraw_cmdbar()
+    return True
+
+
+def _cmdbar_press_on_text(win_x, win_y):
+    """True when a window point lies on command-bar input or history text."""
+    area = _cmdbar_area()
+    region = next((r for r in area.regions if r.type == "WINDOW"), None) if area else None
+    if region is None or not (region.x <= win_x < region.x + region.width
+                              and region.y <= win_y < region.y + region.height):
+        return False
+    return _cmdbar_text_at(win_x - region.x, win_y - region.y, clamp=False) is not None
+
+
+def cmdbar_selection_drag(win_x, win_y):
+    """Extend a held selection to the pointer; True while a drag is live."""
+    which = _cmdbar_sel["drag"]
+    area = _cmdbar_area()
+    region = next((r for r in area.regions if r.type == "WINDOW"), None) if area else None
+    if which is None or region is None:
+        return False
+    rx, ry = win_x - region.x, win_y - region.y
+    sel = _cmdbar_selection(which)
+    if which == "input":
+        inp, _rows = _cmdbar_text_items()
+        if inp is None:
+            return True
+        text = shell_input.sync(app_state.input_buffer).text
+        col = _cmdbar_input_layout.line_index_at(
+            text, rx - round(inp[0]), size=_fpx(design.CONSOLE_INPUT_FONT),
+            dpi_scale=_ui_scale(), font_id=_DEFAULT_FONT_ID)
+        sel.drag(text, 0, col, 1)
+        _cmdbar_push_input_selection()
+    else:
+        hit = _cmdbar_text_at(rx, ry, clamp=True)
+        if hit is not None and hit[0] == "history":
+            sel.drag(hit[3], hit[1], hit[2], len(app_state.history))
+    redraw_cmdbar()
+    return True
+
+
+def cmdbar_selection_release():
+    """End a held selection drag; True when one was live."""
+    which = _cmdbar_sel["drag"]
+    if which is None:
+        return False
+    _cmdbar_selection(which).release()
+    _cmdbar_sel["drag"] = None
+    return True
+
+
+def cmdbar_selection_clear(keep=None):
+    """Click elsewhere: drop both selections (history and input line) and any drag.
+
+    `keep` ("history" or "input") leaves that selection's state alone for a press that
+    lands on its text: the press replaces the range itself and must see the earlier
+    presses to count a double or triple click."""
+    _cmdbar_sel["drag"] = None
+    field = shell_input.sync(app_state.input_buffer)
+    if keep != "input" and field.selection() is not None:
+        field.set_caret(field.caret, select=False)
+        redraw_cmdbar()
+    for which in ("history", "input"):
+        if which == keep:
+            continue
+        if _cmdbar_sel[which] is not None and _cmdbar_sel[which].range() is not None:
+            _cmdbar_sel[which].clear()
+            redraw_cmdbar()
+
+
+def cmdbar_history_copy_text():
+    """Selected history text for Ctrl+C, or "" when nothing there is selected."""
+    sel = _cmdbar_sel["history"]
+    return "" if sel is None else sel.copy_text(app_state.history)
 
 
 def _option_click_line(cmd, opt_name):
@@ -1692,91 +1851,10 @@ def _completion_names_for(st):
     return list(matches)
 
 
-def _completion_is_divider(name):
-    """True for the blank-line row that separates the two fuzzy lists.
-
-    `cmdbar.completion_lists` marks it with `None`. It is a drawn row (so the
-    layout leaves a gap where the reference CAD application leaves one) but it is NOT a candidate: it must
-    never be highlighted, selected by Enter/Tab, or activated by a click.
-    """
-    return name is None
-
-
-def _completion_step(rows, index, delta):
-    """The next selectable row index from `index` moving by `delta`, clamped.
-
-    The arrow keys must STEP OVER the divider. Walking one row at a time and
-    skipping dividers is what keeps "down, down, down" landing on five real
-    candidates instead of stalling on the blank line -- and if the walk runs off
-    either end, the original index is kept rather than wrapping, which is what the
-    clamped behaviour did before the divider existed.
-    """
-    n = len(rows or ())
-    if n == 0 or delta == 0:
-        return index
-    i = index
-    while True:
-        j = i + delta
-        if j < 0 or j >= n:
-            return index            # ran off the end: stay put, as clamping did
-        i = j
-        if not _completion_is_divider(rows[i][0]):
-            return i
-
-
-def _completion_selectable_index(rows, index):
-    """`index` clamped into `rows` and nudged off a divider if it landed on one.
-
-    Both the draw handler and Enter/Tab go through this, so the highlight the user
-    sees and the name they accept can never be the blank line.
-    """
-    i = cmdbar.clamp_completion_index(len(rows or ()), index)
-    if i < 0:
-        return i
-    if not _completion_is_divider(rows[i][0]):
-        return i
-    nxt = _completion_step(rows, i, 1)
-    if nxt != i and not _completion_is_divider(rows[nxt][0]):
-        return nxt
-    prv = _completion_step(rows, i, -1)
-    if prv != i and not _completion_is_divider(rows[prv][0]):
-        return prv
-    return i
-
-
 def _selected_completion(st):
-    """The candidate Enter/Tab would accept right now, or None."""
-    rows = _completion_rows_now(st)
-    if not rows:
-        return None
-    i = _completion_selectable_index(rows, _completion_index)
-    if i < 0:
-        return None
-    name = rows[i][0]
-    return None if _completion_is_divider(name) else name
-
-
-def _completion_rows_for(st, height, line_h=None):
-    """Autocomplete rows for what is currently typed, or [].
-
-    Kept for the OVERLAY's row budget and for tests that want to ask "what would fit
-    in a bar this tall?". `height` is a drawable height in pixels.
-
-    The prompt line is derived inside `cmdbar.completion_rows_for_bar`, so there is no
-    ``prompt_y`` to pass (and none to get wrong -- see that function's docstring).
-    """
-    matches = _completion_names_for(st)
-    if not matches:
-        return []
-    rows = cmdbar.completion_rows_for_bar(
-        matches, height, len(st.history),
-        cmdbar.LINE_H if line_h is None else line_h, cmdbar.PAD_Y)
-    # Drop a DIVIDER with nothing after it: a blank line separating one list from
-    # nothing wastes a row. Trimming here, on the drawing side, keeps
-    # `completion_lists` honest about what the two lists ARE.
-    while rows and _completion_is_divider(rows[-1][0]):
-        rows = rows[:-1]
-    return rows
+    """The candidate Enter/Tab would accept right now: the Rust-resolved highlight."""
+    snap = _completion_rows_now(st)
+    return None if snap is None else snap.highlighted_name
 
 
 # ---------------------------------------------------------------------------
@@ -1800,7 +1878,7 @@ def _completion_rows_for(st, height, line_h=None):
 # areas; the pure command-bar module retains only area-independent layout arithmetic.
 # ---------------------------------------------------------------------------
 
-#: Application-defined maximum rows for the floating list. `cmdbar.MAX_COMPLETIONS` (5) was
+#: Application-defined maximum rows for the floating list. The bar's old five-row cap was
 #: chosen when the bar could show one or two; with the viewport to draw in there is
 #: room for more, and the reference CAD application's own list is longer than five. Kept modest so the list
 #: never swallows the view.
@@ -1809,10 +1887,10 @@ COMPLETION_OVERLAY_WIDTH = 260
 #: matches the command bar's own text size, because it is the same list of names
 COMPLETION_OVERLAY_FONT_SIZE = 13.0
 
-#: The boxes the overlay last DREW: ``[(label, y_bottom_window)]``. The hit-test and
-#: the keyboard both read this, so what is navigable is exactly what is visible.
-_completion_overlay_boxes = []
-_completion_overlay_strip = None
+#: The Rust snapshot the overlay last DREW; clicks hit-test exactly this revision.
+_completion_overlay_snap = None
+_completion_draw_layout = None
+_completion_key_layout = None
 
 
 def _top_row_panes():
@@ -1829,10 +1907,10 @@ def _top_row_panes():
 
 
 def _completion_overlay_geometry():
-    """``(x0, y_top, width, capacity)`` in WINDOW coords, or None.
+    """``(x0, y_top, width, usable_height)`` in WINDOW coords, or None.
 
-    `capacity` is how many rows fit without running off the bottom of the top pane
-    row -- a real bound, so a long list cannot draw outside the viewport.
+    Host glue: reads live Blender `Area` rectangles. How many rows fit in
+    `usable_height` is decided by the Rust completion snapshot, not here.
     """
     panes = _top_row_panes()
     if not panes:
@@ -1840,92 +1918,104 @@ def _completion_overlay_geometry():
     x0 = min(a.x for a in panes)
     y_top = max(a.y + a.height for a in panes)
     usable = min(a.height for a in panes)
-    capacity = max(0, int(usable) // cmdbar.LINE_H)
-    return (x0, y_top, COMPLETION_OVERLAY_WIDTH,
-            min(COMPLETION_OVERLAY_MAX_ROWS, capacity))
+    return (x0, y_top, COMPLETION_OVERLAY_WIDTH, usable)
 
 
-def _completion_overlay_rows(st=None):
-    """``[(label, y_bottom_window)]`` for the floating list, top row first.
+def _publish_completion_overlay(layout, st):
+    """Publish the floating list for what is typed into `layout`, or None.
 
-    A `None` label is the fuzzy divider; it takes a row's height and draws nothing.
-    A trailing divider is trimmed for the same reason it was in the bar -- a blank
-    line separating one list from nothing is a wasted row.
+    Rows, the divider gap, the trailing-divider trim, the row capacity and the
+    highlight nudge off a divider are all computed in Rust (ui_core completion.rs);
+    this passes the Blender-only facts in: the pane rectangle, the scaled line
+    height and the stored highlight.
     """
-    if st is None:
-        st = app_state
     names = _completion_names_for(st)
     if not names:
-        return []
+        return None
     geom = _completion_overlay_geometry()
     if geom is None:
-        return []
-    _x0, y_top, _w, capacity = geom
-    names = list(names)[:max(0, capacity)]
-    while names and _completion_is_divider(names[-1]):
-        names.pop()
-    return [(name, y_top - (i + 1) * cmdbar.LINE_H)
-            for i, name in enumerate(names)]
+        return None
+    x0, y_top, width, usable = geom
+    snap = layout.publish(
+        anchor_x=x0, anchor_y=y_top, bounds_x=x0, bounds_y=y_top - usable,
+        bounds_width=width, bounds_height=usable, line_h=cmdbar.LINE_H,
+        pad_x=12.0, pad_y=3.0, min_width=width,
+        max_rows=COMPLETION_OVERLAY_MAX_ROWS, highlighted_index=_completion_index,
+        entries=names)
+    return snap if snap.visible_rows else None
+
+
+def _completion_layouts():
+    """Two native layouts: one the draw handler publishes (and clicks hit-test against,
+    so a click resolves against exactly what was drawn) and one the keyboard publishes,
+    so a key press never invalidates the drawn revision."""
+    global _completion_draw_layout, _completion_key_layout
+    if _completion_draw_layout is None:
+        _completion_draw_layout = native_completion_layout.CompletionLayout()
+        _completion_key_layout = native_completion_layout.CompletionLayout()
+    return _completion_draw_layout, _completion_key_layout
 
 
 def draw_completion_overlay():
-    """POST_PIXEL draw handler: the floating autocomplete list.
+    """POST_PIXEL draw handler: paints the Rust completion snapshot's items.
 
     Only the top-row pane that owns the list's x range draws it, so it appears once
-    rather than in each pane. Same discipline as the tab strip: record in window
-    coordinates what was drawn, and let the hit-test read only that.
+    rather than in each pane. The drawn snapshot is kept, and clicks hit-test it.
     """
     if _paint_inline(draw_completion_overlay):
         return
     import bpy
 
-    global _completion_overlay_boxes, _completion_overlay_strip
+    global _completion_overlay_snap
 
     context = bpy.context
     area = getattr(context, "area", None)
     region = getattr(context, "region", None)
     if area is None or area.type != "VIEW_3D" or region is None:
         return
-    rows = _completion_overlay_rows()
     geom = _completion_overlay_geometry()
-    if not rows or geom is None:
-        _completion_overlay_boxes = []
-        _completion_overlay_strip = None
+    if geom is None:
+        _completion_overlay_snap = None
         return
-    x0, y_top, width, _cap = geom
+    x0, y_top, _width, _usable = geom
     # the pane that owns the list's left edge draws it, once
     if not (area.x <= x0 < area.x + area.width):
         return
     if abs((region.y + region.height) - y_top) > 2:
         return
-    _completion_overlay_strip = geom
-    _completion_overlay_boxes = rows
+    snap = _publish_completion_overlay(_completion_layouts()[0], app_state)
+    _completion_overlay_snap = snap
+    if snap is None:
+        return
 
     gpu = _paint_gpu()
     shader = _paint_shader()
     if shader is None:
         return
-    sel = _completion_selectable_index(rows, _completion_index)
-    rx = x0 - region.x
+    names = snap.entry_names
     prev_blend = gpu.state.blend_get()
     gpu.state.blend_set("ALPHA")
     try:
         shader.bind()
-        bottom = rows[-1][1] - region.y
-        top = y_top - region.y
-        _draw_rect(shader, rx, bottom, rx + width, top, CMD_COMPLETION_BG)
-        for i, (name, wy) in enumerate(rows):
-            ry = wy - region.y
-            if _completion_is_divider(name):
+        for item in snap.read_items():
+            rx0, ry0, rx1, ry1 = item["rect"]
+            rx0 -= region.x
+            rx1 -= region.x
+            ry0 -= region.y
+            ry1 -= region.y
+            if item["kind"] == native_completion_layout.ITEM_BACKDROP:
+                _draw_rect(shader, rx0, ry0, rx1, ry1, CMD_COMPLETION_BG)
+            elif item["kind"] != native_completion_layout.ITEM_ROW:
+                continue
+            elif not item["flags"] & native_completion_layout.ITEM_FLAG_CLICKABLE:
                 continue            # Verified: "divided by a blank line"
-            if i == sel:
-                _draw_rect(shader, rx, ry, rx + width, ry + cmdbar.LINE_H,
-                           CMD_COMPLETION_HL)
-                _draw_text(rx + 12, ry + 3, name, COMPLETION_OVERLAY_FONT_SIZE,
-                           CMD_COMPLETION_SEL)
+            elif item["flags"] & native_completion_layout.ITEM_FLAG_HIGHLIGHTED:
+                _draw_rect(shader, rx0, ry0, rx1, ry1, CMD_COMPLETION_HL)
+                _draw_text(rx0 + 12, ry0 + 3, names[item["index"]],
+                           COMPLETION_OVERLAY_FONT_SIZE, CMD_COMPLETION_SEL)
             else:
-                _draw_text(rx + 12, ry + 3, name, COMPLETION_OVERLAY_FONT_SIZE,
-                           CMD_COMPLETION)
+                _draw_text(rx0 + 12, ry0 + 3, names[item["index"]],
+                           COMPLETION_OVERLAY_FONT_SIZE, CMD_COMPLETION)
     except Exception as e:  # noqa: BLE001
         if _RECORDER is not None:
             raise       # a failed recording is an error, never a partial list
@@ -1935,32 +2025,30 @@ def draw_completion_overlay():
 
 
 def completion_overlay_at(win_x, win_y):
-    """The candidate under a WINDOW-space point, or None.
+    """The candidate under a WINDOW-space point on the DRAWN snapshot, or None.
 
-    Returns None for the divider too (its label IS None), so a click on the blank
-    line is consumed doing nothing -- it is not a command.
+    A click on the divider is not a command (see `completion_overlay_in_box`).
     """
-    if _completion_overlay_strip is None or not _completion_overlay_boxes:
-        return None
-    x0, _y_top, width, _cap = _completion_overlay_strip
-    if not (x0 <= win_x < x0 + width):
-        return None
-    for name, wy in _completion_overlay_boxes:
-        if wy <= win_y < wy + cmdbar.LINE_H:
-            return name
-    return None
+    snap = _completion_overlay_snap
+    return None if snap is None else snap.hit(win_x, win_y)["name"]
+
+
+def completion_overlay_in_box(win_x, win_y):
+    """True when the point is on the drawn list's backdrop or divider: consumed, no command."""
+    snap = _completion_overlay_snap
+    if snap is None:
+        return False
+    return snap.hit(win_x, win_y)["kind"] in (
+        native_completion_layout.HIT_BACKDROP, native_completion_layout.HIT_DIVIDER)
 
 
 def _completion_rows_now(st):
-    """The candidate rows on screen right now, or [].
+    """The floating list as it would draw right now (a Rust snapshot), or None.
 
-    Now the OVERLAY's rows, not the bar's. Same helper the draw handler calls,
-    so the modal navigates and the click handler hit-tests the SAME rows the user
-    sees -- the index it points at is always a real drawn row. That invariant is why
-    this function exists at all; moving the list changed where the rows come from and
-    nothing else.
+    Published with the same inputs as the draw handler, so the arrow keys walk and
+    Enter/Tab accept the rows the user sees.
     """
-    return _completion_overlay_rows(st)
+    return _publish_completion_overlay(_completion_layouts()[1], st)
 
 
 # ---------------------------------------------------------------------------
@@ -1985,68 +2073,9 @@ def _completion_rows_now(st):
 # triangle vertex range (3 * first, 3 * count) (`_line_range`).
 # ---------------------------------------------------------------------------
 
-_AA_LINE_VERT_SRC = """
-void main()
-{
-  vec4 a = ModelViewProjectionMatrix * vec4(pos, 1.0);
-  vec4 b = ModelViewProjectionMatrix * vec4(other, 1.0);
-  float perp = (side > 0.0) ? 1.0 : -1.0;
-  v_d = perp * (halfw + 1.0);
-  /* clip the segment to the near plane (z >= -w) BEFORE projecting: an end behind the
-   * eye projects to the wrong side of the screen and would smear the quad across it */
-  float da = a.z + a.w;
-  float db = b.z + b.w;
-  if (da < 0.0 && db < 0.0) {
-    gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
-    return;
-  }
-  if (da < 0.0) {
-    a = mix(a, b, da / (da - db));
-  }
-  if (db < 0.0) {
-    b = mix(b, a, db / (db - da));
-  }
-  vec2 half_vp = 0.5 * viewport;
-  vec2 sa = a.xy / a.w * half_vp;
-  vec2 sb = b.xy / b.w * half_vp;
-  vec2 away = sa - sb;
-  float len = length(away);
-  away = (len > 1e-6) ? away / len : vec2(1.0, 0.0);
-  /* the segment's start -> end direction, so `perp` names the same side at both ends */
-  vec2 t = (abs(side) > 1.5) ? away : -away;
-  vec2 n = vec2(-t.y, t.x);
-  /* sideways by half the width + the fringe; lengthways by half the width, so the
-   * pieces of a polyline overlap at their joints instead of leaving a notch */
-  vec2 o = n * v_d + away * halfw;
-  gl_Position = vec4((sa + o) / half_vp, a.z / a.w, 1.0);
-}
-"""
+_AA_LINE_VERT_SRC = _glsl('aa_line.vert.glsl')
 
-_AA_LINE_FRAG_SRC = """
-void main()
-{
-  float cov = clamp(halfw + 0.5 - abs(v_d), 0.0, 1.0);
-  if (cov <= 0.0) {
-    discard;
-  }
-  /* our colours are sRGB; see `_CP_FRAG_SRC` for why a Python shader converts here */
-  vec4 c = color;
-  if (srgbTarget) {
-    vec3 s = max(c.rgb, vec3(0.0));
-    c.rgb = mix(s * (1.0 / 12.92), pow((s + 0.055) * (1.0 / 1.055), vec3(2.4)),
-                step(vec3(0.04045), s));
-    /* ...and that target BLENDS in linear light, so a part-covered pixel came out far
-     * lighter than the same blend in sRGB (the display the old flat line and the reference CAD application
-     * give): MEASURED, a 1 px blue line between two rows was (99,103,228) over
-     * (156,162,169) -- 0.4 of the way to blue -- and read as faint. This alpha makes a
-     * dark line over a lighter ground blend as it would in sRGB (exact for black;
-     * OURS for colours, and a light line on a dark ground comes out a little bolder). */
-    cov = 1.0 - pow(1.0 - cov, 2.2);
-  }
-  c.a *= cov;
-  fragColor = c;
-}
-"""
+_AA_LINE_FRAG_SRC = _glsl('aa_line.frag.glsl')
 
 #: the anti-aliased line shader + vertex format (built once), or why it could not be
 _aa_line_gpu = {"shader": None, "failed": None, "fmt": None}
@@ -2310,6 +2339,18 @@ def draw_command_bar(context=None):
             elif kind == native_cmdbar.ITEM_HISTORY_ROW:
                 idx = it["index"]
                 if 0 <= idx < len(st.history):
+                    hsel = _cmdbar_sel["history"]
+                    span = hsel.row_span(idx, len(st.history[idx])) if hsel else None
+                    if span is not None:
+                        xs = _cmdbar_history_layout.line_span_x(
+                            st.history[idx], span[0], span[1], size=font_size,
+                            dpi_scale=_ui_scale(), font_id=_DEFAULT_FONT_ID)
+                        if xs is not None:
+                            x0 = round(r[0]) + xs[0]
+                            _alpha_blend()
+                            shader.bind()
+                            fill(x0, r[1], max(x0 + 1.0, round(r[0]) + xs[1]), r[3],
+                                 design.rgb01(design.ACCENT_SOFT))
                     _draw_text(r[0], r[1], st.history[idx], font_size, CMD_HISTORY)
             elif kind == native_cmdbar.ITEM_TEXT_SEGMENT:
                 idx = it["index"]
@@ -8156,17 +8197,8 @@ def _disabled_icon_shader(unavailable=True):
         info.vertex_in(1, 'VEC2', 'texCoord')
         info.vertex_out(interface)
         info.fragment_out(0, 'VEC4', 'color')
-        info.vertex_source('void main(){uv=texCoord;gl_Position=ModelViewProjectionMatrix*vec4(pos,0.0,1.0);}')
-        info.fragment_source('''void main(){
-          vec4 c=texture(image,uv);
-          if(darkTheme) c.rgb=clamp((c.rgb*1.08-0.5)*1.08+0.5,0.0,1.0);
-          else if(unavailable) c.rgb=vec3(dot(c.rgb,vec3(0.2126,0.7152,0.0722)));
-          if(srgbTarget){
-            vec3 rgb=max(c.rgb,vec3(0));
-            c.rgb=mix(rgb/12.92,pow((rgb+0.055)/1.055,vec3(2.4)),step(vec3(0.04045),rgb));
-          }
-          color=vec4(c.rgb,c.a*(unavailable?0.35:1.0));
-        }''')
+        info.vertex_source(_glsl('icon_tone.vert.glsl'))
+        info.fragment_source(_glsl('icon_tone.frag.glsl'))
         _disabled_icon_shader_cache = gpu.shader.create_from_info(info)
     global _disabled_icon_unavailable
     _disabled_icon_shader_cache.bind()
@@ -8270,7 +8302,7 @@ def _draw_left_sidebar(shader, region):
     _sidebar_region_box = (region.x, region.y,
                            region.x + region.width, region.y + region.height)
     category = toolbar_tab()
-    buttons = tbar.context_buttons(category, set(COMMANDS))
+    buttons = tbar.context_buttons(category, toolbar_keys())
     if not _show_unavailable:
         buttons = [b for b in buttons if b.enabled]
     # Header strip with the active category's name (UI design).
@@ -8875,6 +8907,8 @@ def sidebar_click(btn, right=False):
     enabled = btn.right_enabled if right else btn.enabled
     if not enabled:
         return f"{label} is not implemented yet"
+    if cmd in TOOLBAR_UI_ACTIONS and cmd not in COMMANDS:
+        return TOOLBAR_UI_ACTIONS[cmd]()
     if cmd not in COMMANDS:
         return f"{label} is not implemented yet"
     app_state.start_command(cmd)
@@ -8900,7 +8934,7 @@ def sidebar_flyout_reflow():
     source = next((cell for cell in _sidebar_cells if cell[0] == index), None)
     button = (_sidebar_buttons[index]
               if index is not None and 0 <= index < len(_sidebar_buttons) else None)
-    rows = tbar.sidebar_flyout_rows(button, set(COMMANDS))
+    rows = tbar.sidebar_flyout_rows(button, toolbar_keys())
     if not _show_unavailable:
         rows = [b for b in rows if b.enabled]
     if source is None or not getattr(button, "link", None) or not rows:
@@ -8922,7 +8956,7 @@ def show_sidebar_flyout(button, source_index=None):
     source = next((cell for cell in _sidebar_cells if cell[0] == index), None)
     live_button = (_sidebar_buttons[index]
                    if index is not None and 0 <= index < len(_sidebar_buttons) else None)
-    rows = tbar.sidebar_flyout_rows(live_button, set(COMMANDS))
+    rows = tbar.sidebar_flyout_rows(live_button, toolbar_keys())
     if not _show_unavailable:
         rows = [b for b in rows if b.enabled]
     if not getattr(live_button, "link", None) or not rows:
@@ -10200,9 +10234,16 @@ class NARWHAL_OT_command_input(Operator):
                     _note_view_wheel(False)
                     return {"PASS_THROUGH"}
 
+        # #1028: a command-bar text drag owns the pointer until release.
+        if event.type == "LEFTMOUSE" and event.value == "RELEASE" and cmdbar_selection_release():
+            return {"RUNNING_MODAL"}
         if event.type == "LEFTMOUSE" and event.value == "PRESS":
             mx, my = event.mouse_x, event.mouse_y
             cmd = st.active_command
+            # a press anywhere drops the old text selection; a press on bar text
+            # starts a new one below (_click_command_bar), which clears the rest itself
+            if not _cmdbar_press_on_text(mx, my):
+                cmdbar_selection_clear()
             osnap_row = osnap_panel_at(mx, my)
             left_hdr = left_header_at(mx, my)
             side_action = sidebar_action_at(mx, my)
@@ -10220,11 +10261,8 @@ class NARWHAL_OT_command_input(Operator):
                 area, sp, region = _view3d_under_mouse(mx, my)
                 if region is not None:
                     pick = completion_overlay_at(mx, my)
-                    if pick is None and _completion_overlay_strip is not None:
-                        ox, oy_top, ow, _c = _completion_overlay_strip
-                        rows = _completion_overlay_boxes
-                        low = rows[-1][1] if rows else oy_top
-                        comp_box = ox <= mx < ox + ow and low <= my < oy_top
+                    if pick is None and _completion_overlay_snap is not None:
+                        comp_box = completion_overlay_in_box(mx, my)
                     vp_tab = viewport_tab_at(mx, my)
                     p_title = pane_title_at(mx, my)
                     p_corner = pane_corner_button_at(mx, my)
@@ -10553,6 +10591,8 @@ class NARWHAL_OT_command_input(Operator):
                            shift=(event.value == "PRESS"))
             return {"PASS_THROUGH"}
 
+        if event.type == "MOUSEMOVE" and cmdbar_selection_drag(event.mouse_x, event.mouse_y):
+            return {"RUNNING_MODAL"}
         if event.type == "MOUSEMOVE":
             # The status bar's x/y/z readout follows the cursor whether or not a
             # command is running -- "The x/y/z coordinates of the mouse cursor
@@ -10603,6 +10643,14 @@ class NARWHAL_OT_command_input(Operator):
         # Delete belongs to the document keymap unless there is text to edit or
         # the command field explicitly owns focus. Empty global input is not focus.
         # Rust decides that gate and every key below (routing.rs console_route).
+        # #1028: Ctrl+C with history text selected copies it; with none, Ctrl+C
+        # keeps its existing route below.
+        if (event.type == "C" and event.value == "PRESS" and (event.ctrl or event.oskey)
+                and not event.shift and not event.alt):
+            copied = cmdbar_history_copy_text()
+            if copied:
+                context.window_manager.clipboard = copied
+                return {"RUNNING_MODAL"}
         console = shell_input.route(event, _console_bits(st, tail=True))
         if shell_input.SELECT_ALL <= console.action <= shell_input.INSERT:
             edit = shell_input.edit(console, event, st.input_buffer,
@@ -10623,9 +10671,8 @@ class NARWHAL_OT_command_input(Operator):
                 # move the highlight UP the autocomplete list (the user's side
                 # task). Clamped at the top so the highlight never leaves the
                 # list, and stepping OVER the fuzzy divider rather than onto it.
-                _rows = _completion_rows_now(st)
-                _here = _completion_selectable_index(_rows, _completion_index)
-                _set_completion_index(_completion_step(_rows, _here, -1))
+                _snap = _completion_rows_now(st)
+                _set_completion_index(_snap.step(_snap.highlighted_index, -1))
                 self._redraw()
                 return {"RUNNING_MODAL"}
             # no list to navigate: recall last command from history (the reference CAD application)
@@ -10640,9 +10687,8 @@ class NARWHAL_OT_command_input(Operator):
             if st.active_command is None and _completion_rows_now(st):
                 # move the highlight DOWN the autocomplete list, clamped at the
                 # bottom of the drawn rows and stepping over the fuzzy divider.
-                _rows = _completion_rows_now(st)
-                _here = _completion_selectable_index(_rows, _completion_index)
-                _set_completion_index(_completion_step(_rows, _here, 1))
+                _snap = _completion_rows_now(st)
+                _set_completion_index(_snap.step(_snap.highlighted_index, 1))
                 self._redraw()
                 return {"RUNNING_MODAL"}
             # no list to navigate: clear the buffer (existing behavior)
@@ -12507,6 +12553,12 @@ class NARWHAL_OT_toolbar_button(Operator):
     def execute(self, context):
         if not self.command:
             return {"CANCELLED"}
+        if self.command in TOOLBAR_UI_ACTIONS and self.command not in COMMANDS:
+            line = TOOLBAR_UI_ACTIONS[self.command]()
+            if line:
+                app_state.log(line)
+            redraw_cmdbar()
+            return {"FINISHED"}
         if self.command not in COMMANDS:
             app_state.log(f"{self.label or self.command} is not implemented yet")
             redraw_cmdbar()
@@ -12548,7 +12600,7 @@ def _draw_narwhal_toolbar(self, context):
         layout.label(text=LEFT_BAND_CAPTION)
         return
     row = layout.row(align=True)
-    implemented = set(COMMANDS)
+    implemented = toolbar_keys()
     for button in tbar.tab_rows(toolbar_tab(), implemented):
         if button.is_separator:
             row.separator()
@@ -13525,6 +13577,94 @@ def _open_units_dialog():
     with bpy.context.temp_override(window=win, screen=win.screen):
         bpy.ops.narwhal.units_dialog("INVOKE_DEFAULT")
     return True
+
+
+class NARWHAL_OT_options_dialog(Operator):
+    """`Options`: the application settings that exist. Built: Files > AutoSave (interval
+    and how many recovery copies are kept). No other Options page is built or shown."""
+    bl_idname = "narwhal.options_dialog"
+    bl_label = "Options"
+    bl_options = {"INTERNAL"}
+
+    autosave_minutes: bpy.props.IntProperty(
+        name="Save every (minutes, 0 = off)", min=0, max=1440, default=20)
+    autosave_keep: bpy.props.IntProperty(
+        name="Recovery copies to keep", min=1, max=1000, default=10)
+
+    def invoke(self, context, event):
+        try:
+            self.autosave_minutes = preferences.get("autosave_minutes")
+            self.autosave_keep = preferences.get("autosave_keep")
+        except Exception:  # noqa: BLE001
+            pass
+        return context.window_manager.invoke_props_dialog(self, width=380)
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.label(text="Files: AutoSave")
+        col.prop(self, "autosave_minutes")
+        col.prop(self, "autosave_keep")
+        if os.environ.get("NARWHAL3D_AUTOSAVE_MINUTES", "").strip():
+            col.label(text="NARWHAL3D_AUTOSAVE_MINUTES overrides the interval")
+
+    def execute(self, context):
+        app_state.log(apply_options_dialog(self.autosave_minutes, self.autosave_keep))
+        redraw_cmdbar()
+        return {"FINISHED"}
+
+
+def apply_options_dialog(minutes, keep):
+    """What OK in the Options window does. Returns the line to log."""
+    try:
+        preferences.update({"autosave_minutes": int(minutes), "autosave_keep": int(keep)})
+    except (OSError, ValueError) as exc:
+        return f"Options: could not save AutoSave settings: {exc}"
+    every = "off" if int(minutes) == 0 else f"every {int(minutes)} min"
+    return f"Options: AutoSave {every}, keeping {int(keep)} recovery copies"
+
+
+def _open_options_dialog():
+    """The Options window. True when it opened."""
+    if bpy.app.background:
+        return False
+    win = getattr(bpy.context, "window", None) or (
+        bpy.context.window_manager.windows[0] if bpy.context.window_manager.windows
+        else None)
+    if win is None:
+        return False
+    with bpy.context.temp_override(window=win, screen=win.screen):
+        bpy.ops.narwhal.options_dialog("INVOKE_DEFAULT")
+    return True
+
+
+def _toolbar_cancel():
+    """The Cancel button: what Esc does to a running command."""
+    if app_state.active_command is None and not app_state.input_buffer:
+        return "Cancel: no command is running"
+    _escape_command(app_state)
+    app_state.input_buffer = ""
+    return None
+
+
+def _toolbar_show_properties():
+    """The Object properties button: show the Properties panel in the right dock."""
+    index = next(i for i, tab in enumerate(rightpanel.TABS) if tab.name == "Properties")
+    return set_right_tab(index)
+
+
+#: Toolbar buttons that run existing UI behaviour rather than a registered command.
+#: Each returns a line to log, or None. OURS: Pan and Document properties are not built
+#: and keep reporting "not implemented yet" by name.
+TOOLBAR_UI_ACTIONS = {
+    "options": lambda: None if _open_options_dialog() else "Options: no window to open it in",
+    "cancel": _toolbar_cancel,
+    "properties": _toolbar_show_properties,
+}
+
+
+def toolbar_keys():
+    """Keys a toolbar button can run: registered commands plus `TOOLBAR_UI_ACTIONS`."""
+    return set(COMMANDS) | set(TOOLBAR_UI_ACTIONS)
 
 
 class NARWHAL_OT_maximize_viewport(Operator):
@@ -17408,47 +17548,9 @@ _polygon_cache = {"key": None, "closed": frozenset(), "polys": {}, "polys_token"
 # at the UI scale -- and the live-window checks A/B diffs this path against the per-point one.
 # ---------------------------------------------------------------------------
 
-_CP_VERT_SRC = """
-void main()
-{
-  vec4 p = persmat * vec4(pos, 1.0);
-  v_arc = arc;
-  if (p.w <= 0.0) {
-    /* behind the eye: `location_3d_to_region_2d` gives None, so draw nothing */
-    gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
-  }
-  else {
-    /* + 0.01 px: the POST_PIXEL ortho the per-point path draws in, exactly --
-     * `ED_region_pixelspace` -> `wmOrtho2_region_pixelspace` -> offset -0.01
-     * (wm_subwindow.cc). Without any offset, outlines on whole pixels fell on pixel
-     * edges and came out broken. It was + 0.375 (GLA_PIXEL_OFS, the WINDOW ortho's):
-     * 0.365 px off, so any marker or dash edge mid-pixel landed a pixel away from the
-     * per-point drawing -- MEASURED by uishot's A/B at interface scale 0.95. */
-    gl_Position = vec4(p.xy / p.w + (ofs + 0.01) * 2.0 / viewport, 0.0, 1.0);
-  }
-}
-"""
+_CP_VERT_SRC = _glsl('control_points.vert.glsl')
 
-_CP_FRAG_SRC = """
-void main()
-{
-  if (dash > 0.0 && mod(v_arc, dash + gap) >= dash) {
-    discard;
-  }
-  /* Blender's `blender_srgb_to_framebuffer_space`, which the builtin UNIFORM_COLOR
-   * shader applies and a Python shader cannot include: our colours are sRGB, and the
-   * viewport's overlay target is an sRGB buffer that expects LINEAR writes. Blender
-   * sets the builtin `srgbTarget` uniform on bind. MEASURED without it: the navy
-   * control-point outline came out visibly lighter than the per-point drawing. */
-  vec4 c = color;
-  if (srgbTarget) {
-    vec3 s = max(c.rgb, vec3(0.0));
-    c.rgb = mix(s * (1.0 / 12.92), pow((s + 0.055) * (1.0 / 1.055), vec3(2.4)),
-                step(vec3(0.04045), s));
-  }
-  fragColor = c;
-}
-"""
+_CP_FRAG_SRC = _glsl('control_points.frag.glsl')
 
 #: the shader + vertex format (built once), or why it could not be built
 _cp_gpu = {"shader": None, "failed": None}
@@ -18788,19 +18890,8 @@ def _picture_shader():
         info.vertex_in(1, "VEC2", "texCoord")
         info.vertex_out(iface)
         info.fragment_out(0, "VEC4", "fragColor")
-        info.vertex_source("""
-void main()
-{
-  uv_interp = texCoord;
-  gl_Position = ModelViewProjectionMatrix * vec4(pos, 1.0);
-}
-""")
-        info.fragment_source("""
-void main()
-{
-  fragColor = texture(image, uv_interp);
-}
-""")
+        info.vertex_source(_glsl('picture.vert.glsl'))
+        info.fragment_source(_glsl('picture.frag.glsl'))
         _picture_shader_cache[0] = gpu.shader.create_from_info(info)
     except Exception as e:  # noqa: BLE001
         print(f"[narwhal3d] picture colour shader failed: {e!r}")
@@ -19983,7 +20074,7 @@ def _autosave_tick():
     try:
         if file_commands.intentional_exit_ready():
             return 60.0
-        minutes = float(os.environ.get("NARWHAL3D_AUTOSAVE_MINUTES", "20"))
+        minutes = preferences.autosave_minutes()  # Options > AutoSave; env overrides
         # `autosave.due` takes DATETIMES. This passed time.time floats, so every tick
         # raised "'float' object has no attribute 'total_seconds'" and prevented autosave.
         now = datetime.datetime.now()
@@ -23491,7 +23582,7 @@ class NARWHAL_MT_sidebar_flyout(bpy.types.Menu):
 
     def draw(self, context):
         button = _sidebar_flyout_button
-        buttons = tbar.sidebar_flyout_rows(button, set(COMMANDS))
+        buttons = tbar.sidebar_flyout_rows(button, toolbar_keys())
         groups = tbar.flyout_icon_groups(buttons)
         if not groups:
             self.layout.label(text="(empty)")
@@ -23580,19 +23671,22 @@ def _gumball_toggle_copy():
     if back is None:
         st["copy"] = False
         return gumball.copy_not_available_message(kind)
-    made = []
+    ctx = app_state.ctx
+    dragged = ctx.undo.recording and ctx.undo.captured    # the record holds the drag so far
     try:
-        ctx = app_state.ctx
-        pairs = []
-        for ob in bridge.selected_display_objects():
-            name = commands._duplicate_with_transform(ctx, ob.name, back, "Copy")
-            if name:
-                made.append(name)
-                pairs.append((ob.name, name))
-        # the same rule as the Copy command: copied groups become NEW groups
-        commands._group_copies(ctx, pairs)
+        made = commands._copy_set(
+            ctx, [ob.name for ob in bridge.selected_display_objects()], lambda _nm: back, "Copy")
     except Exception as e:  # noqa: BLE001
         st["copy"] = False
+        if dragged:
+            # #493: the refused set took the document back to the drag's start; the drag goes on
+            try:
+                commands.apply_transform(
+                    ctx, bridge.translation_xform((-back.M03, -back.M13, -back.M23)))
+            except Exception as again:  # noqa: BLE001
+                st["transform_error"] = f"Gumball: transform failed ({again})"
+        invalidate_snap_cache()
+        _tag_redraw_viewports()
         return f"Gumball: copy failed ({e!r})"
     if not made:
         st["copy"] = False

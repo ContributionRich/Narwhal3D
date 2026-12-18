@@ -5,6 +5,8 @@
 //!
 //! All coordinates and frame axes cross the C ABI as explicit finite `f64`
 //! values; no host callbacks occur inside numeric loops.
+#[cfg(test)]
+use crate::detmath::DetMath;
 
 use crate::nearest::Nurbs;
 use crate::{checked_slice, checked_slice_mut, raw_span_is_valid};
@@ -852,8 +854,8 @@ mod tests {
         // Right-handed frame rotated around X by 30 deg and Z by 60 deg, translated
         let a = std::f64::consts::FRAC_PI_3;
         let b = std::f64::consts::FRAC_PI_6;
-        let xaxis = [a.cos(), a.sin(), 0.0];
-        let raw_y = [-a.sin() * b.cos(), a.cos() * b.cos(), b.sin()];
+        let xaxis = [a.dcos(), a.dsin(), 0.0];
+        let raw_y = [-a.dsin() * b.dcos(), a.dcos() * b.dcos(), b.dsin()];
         let zaxis = cross(xaxis, raw_y);
         let origin = [-3.5, 4.25, 1.5];
         let frame = Frame {
@@ -1099,7 +1101,7 @@ mod tests {
 
         for angle_deg in [0.0_f64, 25.0, 45.0] {
             let a = angle_deg.to_radians();
-            let (ca, sa) = (a.cos(), a.sin());
+            let (ca, sa) = (a.dcos(), a.dsin());
             let mut cvs = Vec::with_capacity(9 * 4);
             for (x, y, wt) in raw_pts {
                 let rx = x * ca - y * sa;

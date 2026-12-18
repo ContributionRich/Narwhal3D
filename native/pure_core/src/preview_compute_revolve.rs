@@ -4,6 +4,7 @@
 //!
 //! Authority: DISPLAY ONLY. The returned rows are viewport samples/guides,
 //! never authoritative curves, surfaces, or recipes.
+use crate::detmath::DetMath;
 
 use std::mem::size_of;
 use std::ptr;
@@ -67,7 +68,7 @@ fn dot(a: Point, b: Point) -> f64 {
 }
 
 fn length(a: Point) -> f64 {
-    dot(a, a).powf(0.5)
+    dot(a, a).dpowf(0.5)
 }
 
 fn unit3(v: Point) -> Result<Option<Point>, i32> {

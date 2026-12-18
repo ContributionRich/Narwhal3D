@@ -20,6 +20,7 @@
 //! All FFI outputs validate pointer spans with `raw_span_is_valid` and check input/output
 //! byte-range disjointness before any reads or writes; outputs are written via `ptr::write`
 //! / `ptr::copy_nonoverlapping` without ever forming `&mut [T]` over uninitialized buffers.
+use crate::detmath::DetMath;
 
 use std::ptr;
 
@@ -172,7 +173,7 @@ fn sub2(a: P2, b: P2) -> P2 {
 }
 
 fn unit2(v: P2) -> P2 {
-    let m = v[0].hypot(v[1]);
+    let m = v[0].dhypot(v[1]);
     if m < 1e-15 {
         [0.0, 0.0]
     } else {
@@ -181,7 +182,7 @@ fn unit2(v: P2) -> P2 {
 }
 
 pub(crate) fn dist2(a: P2, b: P2) -> f64 {
-    (a[0] - b[0]).hypot(a[1] - b[1])
+    (a[0] - b[0]).dhypot(a[1] - b[1])
 }
 
 pub(crate) fn rot90(v: P2) -> P2 {
@@ -199,7 +200,7 @@ pub(crate) fn proj_dir(v: P3, e1: P3, e2: P3) -> P2 {
 
 fn proj_dir_unit(v: P3, e1: P3, e2: P3) -> Option<P2> {
     let p = proj_dir(v, e1, e2);
-    let m = p[0].hypot(p[1]);
+    let m = p[0].dhypot(p[1]);
     if m < 1e-12 {
         None
     } else {
@@ -218,7 +219,7 @@ pub(crate) fn from_plane(xy: P2, origin: P3, e1: P3, e2: P3) -> P3 {
 fn sweep_angle(center: P3, a: P3, b: P3) -> f64 {
     let va = unit3(sub3(a, center));
     let vb = unit3(sub3(b, center));
-    dot3(va, vb).clamp(-1.0, 1.0).acos()
+    dot3(va, vb).clamp(-1.0, 1.0).dacos()
 }
 
 fn arc_midpoint(center: P3, ta: P3, tb: P3, radius: f64) -> Option<P3> {
@@ -315,18 +316,18 @@ pub fn fillet_lines(
         return Err((ERR_NONPOSITIVE_RADIUS, 0.0, 0.0, 0.0));
     }
     let c = line_line_corner(a0, a1, b0, b1).map_err(|code| (code, 0.0, 0.0, 0.0))?;
-    let half = dot3(c.dir_a, c.dir_b).clamp(-1.0, 1.0).acos() / 2.0;
-    if half.sin() < 1e-9 || half < 1e-9 {
+    let half = dot3(c.dir_a, c.dir_b).clamp(-1.0, 1.0).dacos() / 2.0;
+    if half.dsin() < 1e-9 || half < 1e-9 {
         return Err((ERR_PARALLEL, 0.0, c.arm_a, c.arm_b));
     }
-    let tan_len = radius / half.tan();
+    let tan_len = radius / half.dtan();
     if tan_len > c.arm_a + 1e-12 || tan_len > c.arm_b + 1e-12 {
         return Err((ERR_RADIUS_TOO_LARGE, tan_len, c.arm_a, c.arm_b));
     }
     let t1 = add3(c.point, scale3(c.dir_a, tan_len));
     let t2 = add3(c.point, scale3(c.dir_b, tan_len));
     let bisector = unit3(add3(c.dir_a, c.dir_b));
-    let centre = add3(c.point, scale3(bisector, radius / half.sin()));
+    let centre = add3(c.point, scale3(bisector, radius / half.dsin()));
     let mid = arc_midpoint(centre, t1, t2, radius).ok_or((
         ERR_COINCIDENT_TANGENTS,
         tan_len,
@@ -590,7 +591,7 @@ fn line_circle_2d(lp: P2, ld: P2, center: P2, r: f64) -> ([Option<P2>; 2], usize
 fn circle_circle_2d(c0: P2, r0: f64, c1: P2, r1: f64) -> ([Option<P2>; 2], usize) {
     let dx = c1[0] - c0[0];
     let dy = c1[1] - c0[1];
-    let d = dx.hypot(dy);
+    let d = dx.dhypot(dy);
     if d < 1e-12 || d > r0 + r1 + 1e-9 || d < (r0 - r1).abs() - 1e-9 {
         return ([None, None], 0);
     }
@@ -639,7 +640,7 @@ pub(crate) fn tangent_point(prim: Primitive2, c: P2) -> Option<P2> {
         }
         Primitive2::Circle { center, radius } => {
             let v = sub2(c, center);
-            let m = v[0].hypot(v[1]);
+            let m = v[0].dhypot(v[1]);
             if m < 1e-12 {
                 return None;
             }
@@ -650,7 +651,7 @@ pub(crate) fn tangent_point(prim: Primitive2, c: P2) -> Option<P2> {
 
 fn arc_angle(plane: Plane3, center: P3, pt3: P3) -> f64 {
     let v = sub3(pt3, center);
-    dot3(v, plane.y_axis).atan2(dot3(v, plane.x_axis))
+    dot3(v, plane.y_axis).datan2(dot3(v, plane.x_axis))
 }
 
 fn angle_in_span(phi: f64, sa: f64, ea: f64) -> bool {
@@ -810,7 +811,7 @@ pub struct PrimitiveChamferExtSolution {
 }
 
 fn arc_point_3d(center: P3, radius: f64, plane: Plane3, angle: f64) -> P3 {
-    let (s, c) = angle.sin_cos();
+    let (s, c) = angle.dsin_cos();
     [
         center[0] + radius * (c * plane.x_axis[0] + s * plane.y_axis[0]),
         center[1] + radius * (c * plane.x_axis[1] + s * plane.y_axis[1]),
@@ -829,7 +830,7 @@ fn arc_tangent_rays(prim: Primitive3) -> Option<[(u32, P3, P3); 2]> {
     else {
         return None;
     };
-    let (ss, cs) = start_angle.sin_cos();
+    let (ss, cs) = start_angle.dsin_cos();
     let p_start = arc_point_3d(center, radius, plane, start_angle);
     // Outward tangent at start_angle (opposite to increasing-angle tangent -sin*X + cos*Y).
     let d_start = unit3([
@@ -837,7 +838,7 @@ fn arc_tangent_rays(prim: Primitive3) -> Option<[(u32, P3, P3); 2]> {
         ss * plane.x_axis[1] - cs * plane.y_axis[1],
         ss * plane.x_axis[2] - cs * plane.y_axis[2],
     ]);
-    let (se, ce) = end_angle.sin_cos();
+    let (se, ce) = end_angle.dsin_cos();
     let p_end = arc_point_3d(center, radius, plane, end_angle);
     // Outward tangent at end_angle (along increasing-angle tangent -sin*X + cos*Y).
     let d_end = unit3([
@@ -895,11 +896,11 @@ fn corner_fillet_from_dirs(
     radius: f64,
     normal_hint: P3,
 ) -> Option<(P3, P3, P3, P3, P3, f64, f64)> {
-    let half = dot3(dir_a, dir_b).clamp(-1.0, 1.0).acos() / 2.0;
-    if half.sin() < 1e-9 || half < 1e-9 {
+    let half = dot3(dir_a, dir_b).clamp(-1.0, 1.0).dacos() / 2.0;
+    if half.dsin() < 1e-9 || half < 1e-9 {
         return None;
     }
-    let tan_len = radius / half.tan();
+    let tan_len = radius / half.dtan();
     if tan_len > arm_a + 1e-9 || tan_len > arm_b + 1e-9 {
         return None;
     }
@@ -909,7 +910,7 @@ fn corner_fillet_from_dirs(
     if is_zero3(bisector) {
         return None;
     }
-    let centre = add3(q, scale3(bisector, radius / half.sin()));
+    let centre = add3(q, scale3(bisector, radius / half.dsin()));
     let mid = arc_midpoint(centre, ta3, tb3, radius)?;
     let sweep = sweep_angle(centre, ta3, tb3);
     let n = unit3(cross3(dir_a, dir_b));
@@ -1912,7 +1913,7 @@ pub fn fillet_newton_nurbs(
         if !c2[0].is_finite() || !c2[1].is_finite() {
             return Err(ERR_NO_CONVERGENCE);
         }
-        if dx.hypot(dy) < NEWTON_STEP_TOL {
+        if dx.dhypot(dy) < NEWTON_STEP_TOL {
             break;
         }
     }
@@ -2435,7 +2436,7 @@ fn refine_crossing_nurbs(
             }
             alpha *= 0.5;
         }
-        if !accepted || (alpha * du).hypot(alpha * dtb) < 1e-13 {
+        if !accepted || (alpha * du).dhypot(alpha * dtb) < 1e-13 {
             break;
         }
     }
@@ -4641,7 +4642,7 @@ mod tests {
         let ux = (sq(ax, ay) * (by - cy) + sq(bx, by) * (cy - ay) + sq(cx, cy) * (ay - by)) / d;
         let uy = (sq(ax, ay) * (cx - bx) + sq(bx, by) * (ax - cx) + sq(cx, cy) * (bx - ax)) / d;
         let center = [ux, uy, 0.0];
-        let ang = |p: P3| (p[1] - uy).atan2(p[0] - ux);
+        let ang = |p: P3| (p[1] - uy).datan2(p[0] - ux);
         let tau = 2.0 * std::f64::consts::PI;
         let (a0, am, a1) = (ang(p0), ang(pm), ang(p1));
         let ccw = (am - a0).rem_euclid(tau) < (a1 - a0).rem_euclid(tau);
@@ -4847,7 +4848,7 @@ mod tests {
         let phi = -std::f64::consts::FRAC_PI_6 + 0.1;
         assert_pt_close(
             sol.pa3,
-            [10.0 * phi.cos(), 10.0 * phi.sin(), 0.0],
+            [10.0 * phi.dcos(), 10.0 * phi.dsin(), 0.0],
             1e-9,
             "arc walk",
         );
@@ -4856,7 +4857,7 @@ mod tests {
         let mid_phi = 0.5 * (phi + std::f64::consts::FRAC_PI_2);
         assert_pt_close(
             sol.ext_anchor_a,
-            [10.0 * mid_phi.cos(), 10.0 * mid_phi.sin(), 0.0],
+            [10.0 * mid_phi.dcos(), 10.0 * mid_phi.dsin(), 0.0],
             1e-9,
             "extended arc midpoint",
         );
@@ -4873,7 +4874,7 @@ mod tests {
         let phi2 = -std::f64::consts::FRAC_PI_6 + 0.7;
         assert_pt_close(
             deep.pa3,
-            [10.0 * phi2.cos(), 10.0 * phi2.sin(), 0.0],
+            [10.0 * phi2.dcos(), 10.0 * phi2.dsin(), 0.0],
             1e-9,
             "deep",
         );
@@ -4971,14 +4972,18 @@ mod tests {
         let a0 = [0.0, 0.0, 0.0];
         let a1 = [10.0, 0.0, 0.0];
         let b0 = [0.0, 0.0, 0.0];
-        let b1 = [10.0 * theta.cos(), 10.0 * theta.sin(), 0.0];
+        let b1 = [10.0 * theta.dcos(), 10.0 * theta.dsin(), 0.0];
         let r = 2.0;
 
         let sol = fillet_lines(a0, a1, b0, b1, r).expect("60-deg corner should fillet");
-        let expected_tan = r / (theta / 2.0).tan(); // 2*sqrt(3)
+        let expected_tan = r / (theta / 2.0).dtan(); // 2*sqrt(3)
         let expected_centre = [2.0 * 3.0_f64.sqrt(), 2.0, 0.0];
         let expected_t1 = [expected_tan, 0.0, 0.0];
-        let expected_t2 = [expected_tan * theta.cos(), expected_tan * theta.sin(), 0.0];
+        let expected_t2 = [
+            expected_tan * theta.dcos(),
+            expected_tan * theta.dsin(),
+            0.0,
+        ];
 
         assert_close(sol.tan_len, expected_tan, 1e-12, "tan_len");
         assert_pt_close(
@@ -5241,14 +5246,14 @@ mod tests {
         ];
         let arc_nurbs = Nurbs::new(3, &arc_knots, &arc_cvs, true).unwrap();
         let phi = std::f64::consts::FRAC_PI_6;
-        let hit_pt = [10.0 * phi.cos(), 10.0 * phi.sin(), 0.0];
+        let hit_pt = [10.0 * phi.dcos(), 10.0 * phi.dsin(), 0.0];
         let ray_cvs = [
             0.0,
             0.0,
             0.0,
             1.0,
-            12.0 * phi.cos(),
-            12.0 * phi.sin(),
+            12.0 * phi.dcos(),
+            12.0 * phi.dsin(),
             0.0,
             1.0,
         ];
@@ -5261,13 +5266,13 @@ mod tests {
         let exp_phi = phi + 0.5 / 10.0;
         assert_pt_close(
             sol_arc.pa3,
-            [10.0 * exp_phi.cos(), 10.0 * exp_phi.sin(), 0.0],
+            [10.0 * exp_phi.dcos(), 10.0 * exp_phi.dsin(), 0.0],
             1e-6,
             "remapped arc walk_back",
         );
         assert_pt_close(
             sol_arc.pb3,
-            [9.5 * phi.cos(), 9.5 * phi.sin(), 0.0],
+            [9.5 * phi.dcos(), 9.5 * phi.dsin(), 0.0],
             1e-6,
             "ray walk_back",
         );
@@ -5486,7 +5491,7 @@ mod tests {
 
     fn unit_angle(a: P3, b: P3) -> f64 {
         let c = cross3(a, b);
-        dot3(c, c).sqrt().atan2(dot3(a, b))
+        dot3(c, c).sqrt().datan2(dot3(a, b))
     }
 
     fn curvature_vec(curve: &Nurbs, t: f64) -> ([f64; 3], [f64; 3], [f64; 3], f64) {
@@ -5538,7 +5543,7 @@ mod tests {
         // Independent G2 check at the joint: orig(1.0) vs ext(0.0)
         let (p_orig, t_orig, kv_orig, km_orig) = curvature_vec(&a, 1.0);
         let (p_ext, t_ext, kv_ext, km_ext) = curvature_vec(&ext_nurbs, 0.0);
-        let expected_kappa = 13.5 / (29.25_f64).powf(1.5);
+        let expected_kappa = 13.5 / (29.25_f64).dpowf(1.5);
         assert!(
             (km_orig - expected_kappa).abs() / expected_kappa < 1e-12,
             "independent closed-form curvature check: {km_orig} vs {expected_kappa}"
@@ -5825,7 +5830,7 @@ mod tests {
         let exp_phi = std::f64::consts::FRAC_PI_2 - 0.1;
         assert_pt_close(
             csol_deep.pa3,
-            [10.0 * exp_phi.cos(), 10.0 * exp_phi.sin(), 0.0],
+            [10.0 * exp_phi.dcos(), 10.0 * exp_phi.dsin(), 0.0],
             1e-9,
             "chamfer walked back onto arc",
         );

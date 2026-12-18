@@ -309,6 +309,58 @@ class PickCandidateTests(unittest.TestCase):
         q = v3u.location_3d_to_region_2d(self.region, self.rv, Vector(point))
         return (q.x, q.y)
 
+    def test_shaded_face_centre_clicks_select_the_front_cube_in_perspective(self):
+        """A click inside any visible face of any cube in a perspective grid picks the cube
+        in front there. The face hit must be judged for occlusion along its own cursor ray:
+        a re-projected second binary32 ray hit the same oblique face elsewhere, deeper, and
+        the face hid itself -- clicks missed objects until they landed near an edge."""
+        import math
+        import numpy as np
+        side, spacing, size = 6, 1.5, .8
+        boxes = []
+        for i in range(side * side):
+            low = ((i % side) * spacing, (i // side) * spacing, 0.0)
+            high = tuple(v + size for v in low)
+            boxes.append((self.ui.box(f'Grid{i}', low, high).name, np.array(low), np.array(high)))
+        centre = side * spacing / 2
+        eye, target = Vector((centre - 8, -10, 12)), Vector((centre, centre, 0))
+        rot = (target - eye).normalized().to_track_quat('-Z', 'Y').to_matrix().to_4x4()
+        view = (Matrix.Translation(eye) @ rot).inverted()
+        near, far, aspect = .01, 1000.0, 800 / 600
+        f = 1 / math.tan(math.radians(25))
+        projection = Matrix(((f / aspect, 0, 0, 0), (0, f, 0, 0),
+                             (0, 0, (far + near) / (near - far), 2 * far * near / (near - far)),
+                             (0, 0, -1, 0)))
+        self.rv.view_matrix, self.rv.perspective_matrix = view, projection @ view
+        self.rv.is_perspective, self.rv.view_perspective = True, 'PERSP'
+        self.space.shading.type = 'SOLID'
+        origin = np.array(eye, dtype=np.float64)
+
+        def front(point):  # float64 slab test along eye -> point: the cube truly in front
+            ray = np.asarray(point, dtype=np.float64) - origin
+            best = None
+            for name, lo, hi in boxes:
+                with np.errstate(divide='ignore', invalid='ignore'):
+                    t0, t1 = (lo - origin) / ray, (hi - origin) / ray
+                enter = np.max(np.minimum(t0, t1))
+                if enter <= np.min(np.maximum(t0, t1)) and (best is None or enter < best[0]):
+                    best = (enter, name)
+            return best[1]
+
+        clicks, wrong = 0, []
+        for name, lo, hi in boxes:
+            x, y = lo[0], lo[1]
+            for point in ((x + .4, y + .4, .8), (x + .4, y, .4), (x, y + .4, .4), (x + .15, y + .6, .8)):
+                q = v3u.location_3d_to_region_2d(self.region, self.rv, Vector(point))
+                if q is None or not (0 <= q.x < 800 and 0 <= q.y < 600):
+                    continue
+                clicks += 1
+                got = picker.at(self.ui, None, self.space, self.region, q.x, q.y, mode='object')
+                if not got or got[0].key[0] != front(point):
+                    wrong.append((name, point, [c.key[0] for c in got[:2]]))
+        self.assertGreater(clicks, 100)
+        self.assertEqual(wrong, [], f'{len(wrong)} of {clicks} face clicks missed their cube')
+
     def test_shaded_edge_on_its_own_face_survives_a_far_ortho_near_plane(self):
         # MEASURED (gate25 attempt 9): the pane's deferred clip range left the ortho near
         # plane ~5e4 away; Blender's binary32 BVH then put the top face up to 19x the
@@ -710,6 +762,8 @@ def mutations():
         ('pick_candidates', 'if depth > front_depth + max(1e-5 * max(1.0, abs(front_depth)), slack):',
          'if depth > front_depth + max(1e-5 * max(1.0, abs(front_depth)), 1.0):',
          'test_shaded_hidden_edge_stays_hidden_with_a_far_ortho_near_plane'),
+        ('pick_candidates', 'record(index, point, 0.0, front)', 'record(index, point, 0.0)',
+         'test_shaded_face_centre_clicks_select_the_front_cube_in_perspective'),
         ('pick_candidates', 'tree.ray_cast(origin, direction, limit)[0] is None',
          'True', 'test_crossing_uses_drawn_faces_not_the_bounding_box'),
     ]

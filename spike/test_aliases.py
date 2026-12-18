@@ -352,7 +352,6 @@ def _():
         "m": "move",             # alias M beats its prefix neighbour Mirror
         "mi": "mirror",          # best prefix
         "pon": "pointson",       # alias POn, not Point
-        "p": "parabola",         # alias P targets unbuilt Planar: prefix instead
         "swp1": "sweep1",        # the single fuzzy candidate
         "\u017f": "snap",        # casefolded alias S
         "layer": "layer",        # a late registration replaced in place
@@ -361,7 +360,9 @@ def _():
         got, command = app.resolve_command(typed)
         assert got == key and command is commands.COMMANDS[key], (typed, got)
     # "x" is a subsequence of Box, Helix, ExtrudeCrv...: ambiguous, so nothing runs
-    for typed in ("x", "aa", "bxo", "", None, "-move", "\ud800"):
+    # "p", "c", "w": aliases to unbuilt Planar/SelCrossing/SelWindow never fall
+    # through to a prefix neighbour (Parabola, CageEdit, What)
+    for typed in ("p", "c", "w", "x", "aa", "bxo", "", None, "-move", "\ud800"):
         assert app.resolve_command(typed) == (None, None), typed
 
 

@@ -12,6 +12,7 @@ use narwhal_command_core::{
     INPUT_CANCEL, INPUT_ENTER, INPUT_POINT, INPUT_TEXT, MALFORMED, OK, OUTCOME_APPLIED, STALE,
     UNSUPPORTED,
 };
+use narwhal_pure_core::detmath::DetMath;
 use std::f64::consts::PI;
 
 fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -345,7 +346,7 @@ fn polygon_star_mode_automatic_and_typed_inner_radius() {
     let (s, r) = s.feed(4, 0, Input::Enter, &ctx).unwrap();
     assert_eq!(r.transition, Transition::Effect);
     let eff = r.effect.unwrap();
-    let expected_r2 = 10.0 * (2.0 * PI / 5.0).cos() / (PI / 5.0).cos();
+    let expected_r2 = 10.0 * (2.0 * PI / 5.0).dcos() / (PI / 5.0).dcos();
     match eff.payload {
         Payload::CreatePolygonPolyline {
             ref points,
@@ -358,8 +359,8 @@ fn polygon_star_mode_automatic_and_typed_inner_radius() {
             // Vertex 0 is outer (10, 0, 0); vertex 1 is inner at angle pi/5, radius expected_r2.
             assert!(dist3(points[0], [10.0, 0.0, 0.0]) < 1e-12);
             let want_v1 = [
-                expected_r2 * (PI / 5.0).cos(),
-                expected_r2 * (PI / 5.0).sin(),
+                expected_r2 * (PI / 5.0).dcos(),
+                expected_r2 * (PI / 5.0).dsin(),
                 0.0,
             ];
             assert!(dist3(points[1], want_v1) < 1e-12);
@@ -404,7 +405,7 @@ fn polygon_star_mode_automatic_and_typed_inner_radius() {
 #[test]
 fn polygon_automatic_toggle_draws_the_regular_star_or_refuses_by_name() {
     let ctx = ctx_for(CPlane::WORLD_TOP);
-    let expected_r2 = 10.0 * (2.0 * PI / 6.0).cos() / (PI / 6.0).cos();
+    let expected_r2 = 10.0 * (2.0 * PI / 6.0).dcos() / (PI / 6.0).dcos();
 
     // Default centre flow + Automatic=Yes + 6 sides -> the regular star, no extra prompt.
     for star_mode in [false, true] {
@@ -432,8 +433,8 @@ fn polygon_automatic_toggle_draws_the_regular_star_or_refuses_by_name() {
                 assert_eq!((sides, points.len()), (6, 13));
                 assert!(dist3(points[0], [10.0, 0.0, 0.0]) < 1e-12);
                 let inner = [
-                    expected_r2 * (PI / 6.0).cos(),
-                    expected_r2 * (PI / 6.0).sin(),
+                    expected_r2 * (PI / 6.0).dcos(),
+                    expected_r2 * (PI / 6.0).dsin(),
                     0.0,
                 ];
                 assert!(dist3(points[1], inner) < 1e-12);

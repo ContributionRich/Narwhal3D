@@ -6,10 +6,11 @@
 // Changes: fixed-size Rust storage, IEEE exponent extraction instead of frexp/
 // ldexp, Rust mul_add for C fma, and a checked development batch ABI.
 // Preserve evaluation order: ideal rounding or nested hypot is NOT a substitute.
+use crate::detmath::DetMath;
 
 fn product(x: f64, y: f64) -> (f64, f64) {
     let hi = x * y;
-    (hi, x.mul_add(y, -hi))
+    (hi, x.dmul_add(y, -hi))
 }
 
 fn fast_sum(a: f64, b: f64) -> (f64, f64) {
@@ -126,17 +127,8 @@ pub unsafe extern "C" fn narwhal_pure_core_norm_v1(
     0
 }
 
-extern "C" {
-    // The platform libm `pow`, which CPython's `float_pow` calls.
-    fn pow(x: f64, y: f64) -> f64;
-}
-
-/// CPython `x ** 2` for a float `x`: `float_pow` keeps its exact special cases, then takes
-/// `|x|` (2 is even) and calls libm `pow`, which is not always the rounded `x * x`. The
-/// exponent is opaque so the compiler cannot fold the call to `x * x`.
+/// Python `x ** 2` for a float: the correctly rounded square, which is the IEEE
+/// product on every platform (portable math, see `detmath`).
 pub(crate) fn py_square(x: f64) -> f64 {
-    if x.is_nan() || x.is_infinite() || x == 0.0 || x.abs() == 1.0 {
-        return x * x;
-    }
-    unsafe { pow(x.abs(), std::hint::black_box(2.0)) }
+    x * x
 }

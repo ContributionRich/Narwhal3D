@@ -127,16 +127,18 @@ check("OCCT_REVISION=b8f597c677811d1f9f4d8a97f5ae2825c0353a42" in setup
       "setup pins the OCCT revision and never replaces an existing patched runtime")
 welcome_dest = 'artifacts/welcome/linux-x86_64/'
 check("native/welcome/Cargo.toml" in setup and welcome_dest in setup
-      and f'WELCOME="${{ROOT}}/{welcome_dest.replace("linux-x86_64/", "${runtime_platform}-${runtime_arch}/")}narwhal-welcome"'
-      in (ROOT / "narwhal3d.sh").read_text(encoding="utf-8"),
+      and '"$ROOT"/artifacts/welcome/*/narwhal-welcome' in (ROOT / "narwhal3d.sh").read_text(encoding="utf-8"),
       "setup stages the welcome window where the launcher looks for it")
 self_check = subprocess.run([str(ROOT / "scripts/setup_dev_native.sh"), "--self-check"],
                             capture_output=True, text=True)
 check(self_check.returncode == 0 and "self-check: OK" in self_check.stdout,
       "setup_dev_native.sh --self-check passes without downloads")
 launcher = (ROOT / "narwhal3d.sh").read_text(encoding="utf-8")
-check('dev_brep_writer="$ROOT/artifacts/brep-writer/' in launcher
-      and 'if [[ -z "${NARWHAL3D_BREP_WRITER:-}" && -x "$dev_brep_writer" ]]' in launcher,
+# The welcome entry's native_paths and launch tests (Rust) cover when the development helper is
+# chosen and exported; the launcher must delegate that choice and the BrepWriterMissing refusal.
+launch_rs = (ROOT / "native/welcome/src/launch.rs").read_text(encoding="utf-8")
+check('--launch --root "$ROOT"' in launcher and '"--require-brep-writer"' in launch_rs
+      and '"NARWHAL3D_BREP_WRITER",' in launch_rs,
       "the launcher uses the development exact-save helper only when nothing else is configured")
 
 # GUI suites strip NARWHAL* variables and rebuild them from the launcher's native-paths report, so

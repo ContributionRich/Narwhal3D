@@ -11,7 +11,6 @@ Covers:
 from __future__ import annotations
 
 import ast
-import ctypes
 import importlib.util
 import math
 import os
@@ -80,40 +79,16 @@ class BevelOptionsNativeTests(unittest.TestCase):
         self.assertEqual(b_edges, [1])
         self.assertEqual(b_pts, [(1.0, 0.0, 0.0)])
 
-        # Gap bridging
-        gapped = [
-            {"edge_id": 1, "v0": 10, "v1": 20,
-             "p0": (0, 0, 0), "p1": (10, 0, 0), "t0": (1, 0, 0), "t1": (1, 0, 0)},
-            {"edge_id": 2, "v0": 30, "v1": 40,
-             "p0": (10.004, 0, 0), "p1": (20, 0, 0), "t0": (1, 0, 0), "t1": (1, 0, 0)},
-        ]
-        self.assertEqual(native_bevel_options.plan_edge_chain(gapped, 1, gap_tolerance=0.0)[0], [1])
+        # Adapter maps gap_tolerance; the asymmetric reversed-orientation tangent
+        # boundary is a Rust test in native/pure_core/src/bevel_options.rs.
+        gapped = [dict(e, p1=(10, 0, 0)) for e in branched[:1]] + [
+            {"edge_id": 2, "v0": 30, "v1": 40, "p0": (10.004, 0, 0), "p1": (20, 0, 0),
+             "t0": (1, 0, 0), "t1": (1, 0, 0)}]
         self.assertEqual(native_bevel_options.plan_edge_chain(gapped, 1, gap_tolerance=0.005)[0], [1, 2])
-
-        # Asymmetric non-axis-aligned tangent boundary (17 deg vs 20.5 deg -> 3.5 deg)
-        # with edge 2 stored in reversed orientation (sharing v1=20, tangent = -t2).
-        a1, a2 = math.radians(17.0), math.radians(20.5)
-        t1 = (math.cos(a1), math.sin(a1), 0.0)
-        t2 = (math.cos(a2), math.sin(a2), 0.0)
-        p_mid = (3.7 * t1[0], 3.7 * t1[1], 1.25)
-        p_far = (p_mid[0] + 2.9 * t2[0], p_mid[1] + 2.9 * t2[1], 1.25)
-        tilted = [
-            {"edge_id": 1, "v0": 10, "v1": 20, "p0": (0.0, 0.0, 1.25), "p1": p_mid, "t0": t1, "t1": t1},
-            {"edge_id": 2, "v0": 30, "v1": 20, "p0": p_far, "p1": p_mid,
-             "t0": (-t2[0], -t2[1], 0.0), "t1": (-t2[0], -t2[1], 0.0)},
-        ]
-        self.assertEqual(
-            native_bevel_options.plan_edge_chain(tilted, 1, angle_tolerance_deg=3.0, direction="Forward")[0],
-            [1],
-        )
-        self.assertEqual(
-            native_bevel_options.plan_edge_chain(tilted, 1, angle_tolerance_deg=4.0, direction="Forward")[0],
-            [1, 2],
-        )
-
+        self.assertEqual(native_bevel_options.plan_edge_chain(gapped, 1, gap_tolerance=0.0)[0], [1])
         # Curvature explicitly refused
         with self.assertRaises(ValueError) as cm:
-            native_bevel_options.plan_edge_chain(gapped, 1, continuity="Curvature")
+            native_bevel_options.plan_edge_chain(loop, 1, continuity="Curvature")
         self.assertIn("Curvature is not implemented yet", str(cm.exception))
 
     def test_face_edges_and_previous_selection_planning(self):
@@ -171,30 +146,9 @@ class BevelOptionsNativeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             native_bevel_options.plan_trim_and_join(False, True, False, 2)
 
-    def test_direct_c_abi_short_buffer_and_missing_library_refusal(self):
-        native_bevel_options._binding()
-        lib = native_bevel_options._cache[2]
-        fn = lib.narwhal_pure_core_bevel_face_edges_v1
-
-        face = (ctypes.c_uint32 * 2)(4, 2)
-        flags = (ctypes.c_uint32 * 2)(0, 0)
-        valid = (ctypes.c_uint32 * 4)(1, 2, 3, 4)
-        existing = (ctypes.c_uint32 * 1)(1)
-        sentinel = native_bevel_options._SENTINEL_U32
-        out_buf = (ctypes.c_uint32 * 4)(sentinel, sentinel, sentinel, sentinel)
-        out_len = ctypes.c_size_t(0)
-        out_added = ctypes.c_size_t(0)
-        out_skipped = ctypes.c_size_t(0)
-
-        rc_short = fn(
-            face, 2, flags, 2, valid, 4, existing, 1,
-            out_buf, 1,
-            ctypes.byref(out_len), ctypes.byref(out_added), ctypes.byref(out_skipped),
-        )
-        self.assertEqual(rc_short, native_bevel_options.ERR_SHORT_BUFFER)
-        self.assertEqual(out_len.value, 3)
-        self.assertEqual(list(out_buf), [sentinel] * 4)
-
+    # Raw C ABI short-buffer/MaybeUninit/overlap contracts: Rust test
+    # ffi_short_buffer_maybeuninit_and_overlap_contracts in bevel_options.rs.
+    def test_missing_library_refusal(self):
         with patch.dict(os.environ, {"NARWHAL_PURE_CORE": ""}):
             native_bevel_options._reset_for_tests()
             with self.assertRaises(native_bevel_options.NativeBevelOptionsError):

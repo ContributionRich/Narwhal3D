@@ -358,8 +358,9 @@ def _succeed(job):
         folder = os.path.dirname(job.target)
         try:
             from . import autosave
-            autosave.prune(folder, 10)
-            file_commands._prune_native_recovery(folder, 10)
+            keep = file_commands._autosave_keep()
+            autosave.prune(folder, keep)
+            file_commands._prune_native_recovery(folder, keep)
         except Exception:  # noqa: BLE001
             pass
         for note in getattr(job, "native_notes", ()):

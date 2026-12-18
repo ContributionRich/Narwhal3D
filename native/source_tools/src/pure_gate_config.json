@@ -16,18 +16,13 @@
       "spike/test_native_admission_owned.py",
       "spike/test_numparse_owned.py",
       "spike/test_pure_core_packaging.py",
-      "spike/test_native_calc.py",
       "spike/test_printwidths_owned.py",
-      "spike/test_unitformat_owned.py",
       "spike/portfolio_review/test_metadata.py",
-      "spike/test_native_bearing.py",
       "spike/test_native_coords.py",
       "spike/test_native_joinchain.py",
       "spike/test_native_pickconstraint.py",
       "spike/test_native_blend.py",
       "spike/test_macro.py",
-      "spike/test_native_macro_plan.py",
-      "spike/test_native_svgpath.py",
       "spike/test_svg_import_native.py",
       "spike/test_alias_owned.py",
       "spike/test_native_vector_export.py",
@@ -117,6 +112,7 @@
       "preview_compute_truncatedcone",
       "preview_compute_pyramid",
       "preview_compute_curve",
+      "preview_compute_interpcrv",
       "preview_compute_tube",
       "preview_compute_extrudecrv",
       "preview_compute_sphere",
@@ -180,7 +176,9 @@
       "preview_compute_trim_loop_display",
       "divide_golden",
       "sweep_frames",
-      "conics_net"
+      "conics_net",
+      "dxf_export_plan",
+      "vector_export_job"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -481,6 +479,7 @@
       "native/pure_core/tests/preview_compute_extrudesrf.rs",
       "native/pure_core/tests/preview_compute_pyramid.rs",
       "native/pure_core/tests/preview_compute_curve.rs",
+      "native/pure_core/tests/preview_compute_interpcrv.rs",
       "native/pure_core/tests/preview_compute_srfpt.rs",
       "native/pure_core/tests/preview_compute_torus.rs",
       "native/pure_core/tests/preview_compute_cone.rs",
@@ -496,7 +495,11 @@
       "native/pure_core/tests/preview_compute_mesh_record.rs",
       "native/pure_core/tests/preview_compute_trim_loop_display.rs",
       "native/pure_core/tests/divide_golden.rs",
-      "native/pure_core/tests/conics_net.rs"
+      "native/pure_core/tests/conics_net.rs",
+      "native/pure_core/tests/dxf_export_plan.h",
+      "native/pure_core/tests/dxf_export_plan.rs",
+      "native/pure_core/tests/vector_export_job.h",
+      "native/pure_core/tests/vector_export_job.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -505,6 +508,7 @@
       "native/pure_core/src/preview_compute_truncatedcone.rs",
       "native/pure_core/src/preview_compute_pyramid.rs",
       "native/pure_core/src/preview_compute_curve.rs",
+      "native/pure_core/src/preview_compute_interpcrv.rs",
       "native/pure_core/src/preview_compute_extrusion_canonical.rs",
       "native/pure_core/src/preview_compute_trim_loop_display.rs",
       "native/pure_core/src/preview_compute_picture.rs",
@@ -537,7 +541,9 @@
       "native/pure_core/src/preview_compute_coil.rs",
       "native/pure_core/src/coords_message.rs",
       "native/pure_core/src/preview_compute_plane_loop_projection.rs",
-      "native/pure_core/src/preview_compute_rigid_display.rs"
+      "native/pure_core/src/preview_compute_rigid_display.rs",
+      "native/pure_core/src/dxf_export_plan.rs",
+      "native/pure_core/src/vector_export_job.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {

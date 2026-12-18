@@ -1,10 +1,15 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod child_process;
-#[cfg(target_os = "linux")]
+// The environment name is shared by every target; only Linux configures a bundled C++ runtime.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod cxx_runtime;
+mod desktop;
 
+mod launch;
+mod launch_env;
 #[cfg(target_os = "linux")]
 mod linux_recovery;
+mod native_paths;
 mod native_stacking;
 mod recent_previews;
 mod shutdown_approval;
@@ -2278,6 +2283,44 @@ fn show_update_notice(message: &str) -> eframe::Result {
 }
 
 fn main() -> eframe::Result {
+    // The launcher asks each staged entry whether it runs on this machine.
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--probe") {
+        std::process::exit(0);
+    }
+    // Lossy: only the entry's own flags are read from this list.
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    if args.first().map(String::as_str) == Some("--desktop") {
+        if let Err(error) = desktop::run(&args[1..]) {
+            eprintln!("narwhal-welcome: {error}");
+            std::process::exit(2);
+        }
+        std::process::exit(0);
+    }
+    if args.first().map(String::as_str) == Some("--native-paths") {
+        match native_paths::run(&args[1..]) {
+            Ok(text) => {
+                print!("{text}");
+                std::process::exit(0);
+            }
+            Err(error) => {
+                native_paths::report_error(&error);
+                std::process::exit(2);
+            }
+        }
+    }
+    if args.first().map(String::as_str) == Some("--launch") {
+        // Launcher arguments after `--` keep their exact OS bytes.
+        let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
+        let split = raw.iter().position(|a| a == "--").unwrap_or(raw.len());
+        let own: Vec<String> = raw[..split]
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        std::process::exit(launch::run(&own, raw.get(split + 1..).unwrap_or(&[])));
+    }
     #[cfg(target_os = "linux")]
     if std::env::var_os("DISPLAY").is_some() {
         // winit 0.30 chooses Wayland whenever its display variables are present; its old

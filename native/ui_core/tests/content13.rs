@@ -62,11 +62,11 @@ fn immutable_original_provenance_and_fixture() {
     // Hard roots are deliberately NOT obtained from the mutable provenance file.
     assert_eq!(
         sha256::hash(GOLDEN.as_bytes()),
-        "46f2414e78231460cec4e074c13ed69cc3bc8ad15a7e8514775b591ac19557b0"
+        "c332dc683c2e6365010664c0f9b0d6ed28a02f7b88845644c3a5b4522d7cfd91"
     );
     assert_eq!(
         sha256::hash(DATA.as_bytes()),
-        "5aae90aa8fa70a455430166433647919645fd4abd5e8706c98f2c286fe727792"
+        "01c73fcdeaf83109104ec0d1c371dec04d05bd03c7fec808f75fccd6b46d9927"
     );
     let p: Value = serde_json::from_str(PROVENANCE).unwrap();
     assert_eq!(p["base"], "438f9260");
@@ -287,5 +287,150 @@ fn registered_incremental_save_drops_the_unavailable_suffix_only_when_registered
     assert_eq!(
         file_menu_label(&["save", "incrementalsave"], "savesmall").as_deref(),
         Some("Save Small (Not implemented)")
+    );
+}
+
+#[test]
+fn quick_curve_blend_right_click_runs_the_registered_blendcrv() {
+    // The "Adjustable curve blend" button's right-click ("Quick curve blend") named an
+    // unregistered `blend` command, so it was always refused. BlendCrv builds the blend
+    // directly (no interactive adjustment), which is the quick blend.
+    fn walk(v: &Value, found: &mut Vec<(String, String)>) {
+        match v {
+            Value::Array(items) => items.iter().for_each(|i| walk(i, found)),
+            Value::Object(map) => {
+                if map.get("t").and_then(Value::as_str) == Some("dict") {
+                    let pairs = map["v"].as_array().unwrap();
+                    let get = |k: &str| {
+                        pairs.iter().find_map(|p| {
+                            (p[0] == k).then(|| p[1].as_str().unwrap_or("").to_owned())
+                        })
+                    };
+                    if get("text").as_deref() == Some("Adjustable curve blend") {
+                        found.push((get("command").unwrap(), get("right_command").unwrap()));
+                    }
+                }
+                map.values().for_each(|i| walk(i, found));
+            }
+            _ => {}
+        }
+    }
+    let data: Value = serde_json::from_str(DATA).unwrap();
+    let mut found = Vec::new();
+    walk(&data["resources"]["toolbar_data"], &mut found);
+    assert_eq!(found.len(), 2, "Curve tab and Curve Tools flyout");
+    for (left, right) in found {
+        assert_eq!((left.as_str(), right.as_str()), ("blendcrv", "blendcrv"));
+    }
+    assert!(DATA.contains(r#""! _BlendCrv","! _BlendCrv""#));
+    assert!(!DATA.contains(r#""! _Blend""#));
+}
+
+fn tools_layers_rows(registered: &[&str]) -> Vec<(String, String)> {
+    let menus = invoke(2, json!({ "registered": registered }));
+    let tools = menus["v"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["v"][0] == "Tools")
+        .unwrap()
+        .clone();
+    let popup = tools["v"][1]["v"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["v"][0] == "popup" && row["v"][1] == "Layers")
+        .unwrap()
+        .clone();
+    popup["v"][3]["v"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            let c = c["v"].as_array().unwrap();
+            (c[1].as_str().unwrap().into(), c[3].as_str().unwrap().into())
+        })
+        .collect()
+}
+
+#[test]
+fn registered_layer_commands_join_tools_layers_only_when_registered() {
+    let base = ["layer", "layerstatemanager"];
+    let keys = |rows: Vec<(String, String)>| rows.into_iter().map(|r| r.1).collect::<Vec<_>>();
+    assert_eq!(
+        keys(tools_layers_rows(&base)),
+        ["layer", "layerstatemanager"]
+    );
+    let added = [
+        ("changetocurrentlayer", "Change Objects to Current Layer"),
+        ("setlayertoobject", "Set Current Layer to Object"),
+        ("onelayeroff", "Turn Off Layer of Object"),
+        ("matchlayer", "Match Object Layer"),
+        ("sellayernumber", "Select Objects by Layer Number"),
+        ("onelayeron", "Show Only One Layer"),
+        ("copytolayer", "Copy Objects to Layer"),
+        ("duplayer", "Duplicate Layer"),
+    ];
+    let mut all = base.to_vec();
+    all.extend(added.iter().map(|(key, _)| *key));
+    let rows = tools_layers_rows(&all);
+    let want: Vec<(String, String)> = added
+        .iter()
+        .map(|(key, label)| (label.to_string(), key.to_string()))
+        .collect();
+    assert_eq!(rows[2..], want[..]);
+    // each row appears only once its command is registered
+    let without_first = tools_layers_rows(&all[..all.len() - 1]);
+    assert_eq!(without_first.len(), rows.len() - 1);
+}
+
+/// The Transform menu's "Mirror and Array" leaves as (label, command).
+fn mirror_and_array(registered: &[&str]) -> Vec<(String, String)> {
+    let menus = invoke(2, json!({ "registered": registered }));
+    let transform = menus["v"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["v"][0] == "Transform")
+        .unwrap()
+        .clone();
+    let popup = transform["v"][1]["v"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["v"][0] == "popup" && row["v"][1] == "Mirror and Array")
+        .unwrap()
+        .clone();
+    popup["v"][3]["v"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            let c = c["v"].as_array().unwrap();
+            (c[1].as_str().unwrap().into(), c[3].as_str().unwrap().into())
+        })
+        .collect()
+}
+
+#[test]
+fn registered_array_linear_takes_the_linear_array_row() {
+    let pair = |l: &str, c: &str| (l.to_owned(), c.to_owned());
+    assert_eq!(
+        mirror_and_array(&["mirror", "array", "arraypolar", "arraylinear"]),
+        [
+            pair("Mirror", "mirror"),
+            pair("Rectangular Array", "array"),
+            pair("Linear Array", "arraylinear"),
+            pair("Polar Array", "arraypolar"),
+        ]
+    );
+    // Until ArrayLinear is built the frozen rows are untouched.
+    assert_eq!(
+        mirror_and_array(&["mirror", "array", "arraypolar"]),
+        [
+            pair("Mirror", "mirror"),
+            pair("Linear Array", "array"),
+            pair("Polar Array", "arraypolar"),
+        ]
     );
 }

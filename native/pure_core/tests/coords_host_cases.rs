@@ -8,6 +8,7 @@ use narwhal_pure_core::coords_message::message;
 use narwhal_pure_core::coords_owned::{
     narwhal_pure_core_coords_owned_abi1, narwhal_pure_core_coords_owned_v1 as owned, Reply,
 };
+use narwhal_pure_core::detmath::DetMath;
 use std::mem::size_of;
 
 fn u32s(s: &str) -> Vec<u32> {
@@ -102,7 +103,7 @@ fn documented_cartesian_world_relative_polar_spherical_and_formulas() {
     // Spherical radius invariant from test_coords.py: 5<30<45 has radius 5.
     let sph = call_coords("5<30<45", "Millimeters", 0);
     assert_eq!(sph.code, 0);
-    let norm = (sph.values[0].powi(2) + sph.values[1].powi(2) + sph.values[2].powi(2)).sqrt();
+    let norm = (sph.values[0].dpowi(2) + sph.values[1].dpowi(2) + sph.values[2].dpowi(2)).sqrt();
     assert!((norm - 5.0).abs() < 1e-9, "spherical norm {norm}");
 }
 

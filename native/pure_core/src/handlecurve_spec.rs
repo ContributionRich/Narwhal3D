@@ -8,6 +8,7 @@
 //! bit-identical to the R4 (`#183`) numeric port
 //! [`crate::handlecurve::plan_handle_curve`] (the measured Python baseline), which
 //! a test enforces; only the `Sharp` seam rule is new here.
+use crate::detmath::DetMath;
 
 use std::fmt;
 
@@ -128,7 +129,7 @@ fn scale(v: [f64; 3], s: f64) -> [f64; 3] {
 }
 
 fn norm(v: [f64; 3]) -> f64 {
-    v[0].hypot(v[1]).hypot(v[2])
+    v[0].dhypot(v[1]).dhypot(v[2])
 }
 
 fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -283,7 +284,7 @@ fn span_downscale_axes(controls: &[[f64; 3]; 4]) -> [f64; 3] {
     std::array::from_fn(|k| {
         let max_abs = controls.iter().fold(0.0_f64, |acc, p| acc.max(p[k].abs()));
         if max_abs > 1e290 {
-            2.0_f64.powi(-10)
+            2.0_f64.dpowi(-10)
         } else {
             1.0
         }
@@ -639,7 +640,7 @@ mod tests {
         let lb = norm(b);
         assert!(la > 1e-12 && lb > 1e-12, "zero derivative vector");
         let cos_theta = (dot(a, b) / (la * lb)).clamp(-1.0, 1.0);
-        cos_theta.acos()
+        cos_theta.dacos()
     }
 
     #[test]
@@ -890,7 +891,7 @@ mod tests {
             },
             AnchorHandle {
                 anchor: [8192.0, 4.0, 0.0],
-                handle: [8192.0 + 2.0_f64.powi(-39), 0.0, 0.0],
+                handle: [8192.0 + 2.0_f64.dpowi(-39), 0.0, 0.0],
             },
         ];
         // Falls back to A1=(8192,4,0), producing a non-zero arrival derivative along -Y.
@@ -906,8 +907,8 @@ mod tests {
                 handle: [8193.0, 1.0, 0.0],
             },
             AnchorHandle {
-                anchor: [8192.0 + 2.0_f64.powi(-39), 0.0, 0.0],
-                handle: [8192.0 + 2.0_f64.powi(-39), 0.0, 0.0],
+                anchor: [8192.0 + 2.0_f64.dpowi(-39), 0.0, 0.0],
+                handle: [8192.0 + 2.0_f64.dpowi(-39), 0.0, 0.0],
             },
         ];
         assert_eq!(
@@ -1013,7 +1014,7 @@ mod tests {
         assert_eq!(eval_span_d2(&extreme_open, 0, 0.5), Some([0.0, 0.0, 0.0]));
 
         // Equal coordinates in Sharp seam interpolation remain exact at large offsets.
-        let x_const = 2.0_f64.powi(43) - 2.0_f64.powi(-10);
+        let x_const = 2.0_f64.dpowi(43) - 2.0_f64.dpowi(-10);
         let sharp_exact_x = build_control_net(
             &[
                 AnchorHandle {

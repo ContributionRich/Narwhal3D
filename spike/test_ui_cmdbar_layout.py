@@ -106,45 +106,6 @@ class CmdbarLayoutParityTests(unittest.TestCase):
             right_hit = snap.hit(x1, mid_y)
             self.assertNotEqual(right_hit["name"], name)
 
-    def test_parity_with_completion_rows_and_divider(self):
-        matches = ["Circle", "Cone", None, "Arc"]
-        ref_rows = cmdbar.completion_rows(
-            matches,
-            prompt_y=cmdbar.PAD_Y,
-            line_h=cmdbar.LINE_H,
-            height=94,
-            pad_y=cmdbar.PAD_Y,
-        )
-        snap = self.layout.publish(
-            width=600.0,
-            height=94.0,
-            line_h=float(cmdbar.LINE_H),
-            pad_x=float(cmdbar.PAD_X),
-            pad_y=float(cmdbar.PAD_Y),
-            completions=matches,
-            max_completions=cmdbar.MAX_COMPLETIONS,
-            highlighted_completion=0,
-        )
-        items = snap.read_items()
-        comp_items = [
-            it for it in items if it["kind"] == native_cmdbar.ITEM_COMPLETION_ROW
-        ]
-        self.assertEqual(len(comp_items), len(ref_rows))
-        for it, (name, row_y) in zip(comp_items, ref_rows):
-            self.assertEqual(it["rect"][1], float(row_y))
-            mid_y = row_y + cmdbar.LINE_H * 0.5
-            hit = snap.hit(50.0, mid_y)
-            if name is None:
-                # Blank-line divider is not clickable
-                self.assertEqual(hit["kind"], native_cmdbar.HIT_BACKGROUND)
-                self.assertIsNone(hit["name"])
-            else:
-                self.assertEqual(hit["kind"], native_cmdbar.HIT_COMPLETION)
-                self.assertEqual(
-                    hit["name"], cmdbar.hit_completion(mid_y, ref_rows, cmdbar.LINE_H)
-                )
-                self.assertEqual(hit["rect"], it["rect"])
-
     def test_resize_dpi_clipping_scroll_and_stale_snapshot_rejection(self):
         segments = [
             ("Cmd ", None),

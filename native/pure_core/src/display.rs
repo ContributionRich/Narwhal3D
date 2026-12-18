@@ -23,6 +23,7 @@
 //! `tests/nurbs_golden.rs` and `tests/display_record_frozen.rs`; another platform's libm
 //! may round differently (msvcrt's `pow` moved three of 586 reference cases). The output
 //! is display vertices only; it never creates or changes document geometry.
+use crate::detmath::DetMath;
 
 use crate::nearest::Nurbs;
 use crate::nearest_record::{self, Eval};
@@ -56,18 +57,10 @@ const NEED_MAXIMUM: f64 = 4096.0;
 
 type P3 = [f64; 3];
 
-extern "C" {
-    // The platform libm `pow`, which CPython's `float_pow` calls.
-    fn pow(x: f64, y: f64) -> f64;
-}
-
-/// CPython `x ** 2` for a float `x`: `float_pow` takes `|x|` (2 is even) and calls
-/// libm `pow`. The exponent is opaque so the compiler cannot fold the call to `x * x`.
+/// Python `x ** 2` for a float: the correctly rounded square, which is the IEEE
+/// product on every platform (portable math, see `detmath`).
 pub(crate) fn py_square(x: f64) -> f64 {
-    if x.is_nan() || x.is_infinite() || x == 0.0 || x.abs() == 1.0 {
-        return x * x; // float_pow's special cases, all exact
-    }
-    unsafe { pow(x.abs(), std::hint::black_box(2.0)) }
+    x * x
 }
 
 /// CPython `math.atan2` (`m_atan2`): its special cases, then libm `atan2`.
@@ -94,7 +87,7 @@ pub(crate) fn py_atan2(y: f64, x: f64) -> f64 {
             std::f64::consts::PI.copysign(y)
         };
     }
-    y.atan2(x)
+    y.datan2(x)
 }
 
 /// Python `max(a, b)`: `a` unless `b > a`.
@@ -669,17 +662,16 @@ mod tests {
         assert_eq!(py_min(1.0, f64::NAN), 1.0);
     }
 
-    // glibc's pow; the expected value is not true of msvcrt (measured under Wine), and
-    // other platform libms are unmeasured.
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
-    fn square_is_libm_pow_not_a_multiply() {
-        // CPython 3.13 on glibc: 157.14081462969125 ** 2 == 24693.235622482985, while
-        // the correctly rounded product is 24693.23562248299.
+    fn square_is_the_correctly_rounded_product() {
+        // CPython 3.13 on glibc gave 157.14081462969125 ** 2 == 24693.235622482985 (glibc's
+        // pow is off by one ulp here) and msvcrt differs again; the portable answer is the
+        // correctly rounded square, identical on every platform.
         let x = 157.140_814_629_691_25;
-        assert_eq!(py_square(x), 24_693.235_622_482_985);
+        assert_eq!(py_square(x), 24_693.235_622_482_99);
         assert_eq!(py_square(-x), py_square(x));
-        assert_eq!(x * x, 24_693.235_622_482_99);
+        assert_eq!(py_square(x), x * x);
+        assert_eq!(x.dpowf(2.0), x * x);
     }
 
     #[test]

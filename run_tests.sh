@@ -645,6 +645,8 @@ if command -v cargo >/dev/null 2>&1; then
         --manifest-path native/startup/Cargo.toml --locked --offline
     run "Rust welcome window" cargo +1.95.0 test \
         --manifest-path native/welcome/Cargo.toml --locked --offline
+    run "Rust welcome entry build" cargo +1.95.0 build --release \
+        --manifest-path native/welcome/Cargo.toml --locked --offline
     run "Rust portable installer" cargo +1.95.0 test \
         --manifest-path packaging/windows/portable/Cargo.toml --locked --offline
 else
@@ -695,6 +697,11 @@ if command -v cargo >/dev/null 2>&1; then
         run "Rust geometry-core Python boundary" env \
             NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
             LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_native_geometry.py
+        run "Rust application-core real-kernel STEP export job" env \
+            NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
+            LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --manifest-path native/application_core/Cargo.toml \
+            --target-dir "$PRECLOSE_TEST_DIR/application-step" --offline --locked \
+            --test step_export_job -- --ignored
         run "Rust geometry-core native recipe replay parity" env \
             NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
             LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_native_recipe_replay.py
@@ -748,6 +755,11 @@ if command -v cargo >/dev/null 2>&1; then
         run "Rust platform-core Clippy" cargo +1.95.0 clippy \
             --manifest-path native/platform_core/Cargo.toml --all-targets -- -D warnings
         run "Rust platform-core tests" cargo +1.95.0 test --manifest-path native/platform_core/Cargo.toml
+        run "Rust platform-host format" cargo +1.95.0 fmt --manifest-path native/platform_host/Cargo.toml --check
+        run "Rust platform-host Clippy" cargo +1.95.0 clippy \
+            --manifest-path native/platform_host/Cargo.toml --all-targets --locked --offline -- -D warnings
+        run "Rust platform-host tests" cargo +1.95.0 test \
+            --manifest-path native/platform_host/Cargo.toml --locked --offline
         run "Rust platform-core dialog qualification contracts" cargo +1.95.0 test \
             --manifest-path native/platform_core/Cargo.toml --example qualify_windows_dialogs --locked --offline
         run "Rust platform-core Linux release" cargo +1.95.0 build --release \
@@ -795,6 +807,7 @@ PURE_SUITES=(
     spike/test_edge_length.py
     spike/test_run_suite.py
     spike/test_transform_cmds.py
+    spike/test_copy_set_rollback.py
     spike/test_distribute.py
     spike/test_transform_normal_options.py
     spike/test_array_linear_spacing.py
@@ -814,12 +827,11 @@ PURE_SUITES=(
     spike/test_deformable_silent_noop.py
     spike/test_ellipse_markfoci_ignored.py
     spike/test_t117.py
-    spike/test_divide.py
     spike/test_divide_split_equal_chord.py
+    spike/test_extend_host_session.py
     spike/test_research13_commands.py
     spike/test_what.py
     spike/test_curve_tools.py
-    spike/test_extend_join_modes.py
     spike/test_changedegree_lower.py
     spike/test_split_isocurve_shrink.py
     spike/test_planar_face_step_export.py
@@ -840,7 +852,6 @@ PURE_SUITES=(
     spike/test_curve_inputs.py
     spike/test_subcrv_input.py
     spike/test_project_cmd.py
-    spike/test_extend_curve.py
     spike/test_project_to_cplane_delete.py
     spike/test_cplane_options.py
     spike/test_offset_fit_native.py
@@ -983,15 +994,11 @@ PURE_SUITES=(
     spike/test_native_stl.py
     spike/test_stl_import_boundary.py
     spike/test_numparse_owned.py
-    spike/test_native_calc.py
-    spike/test_native_bearing.py
     spike/test_native_coords.py
     spike/test_native_pickconstraint.py
     spike/test_native_blend.py
     spike/test_native_gridsnap.py
     spike/test_macro.py
-    spike/test_native_macro_plan.py
-    spike/test_native_svgpath.py
     spike/test_svg_import_native.py
     spike/test_native_joinchain.py
     spike/test_interpolate.py
@@ -1089,6 +1096,7 @@ BLENDER_SUITES=(
     spike/test_sweep.py
     spike/test_revolve_options.py
     spike/test_plane_through_pt_host.py
+    spike/test_layer_commands_host.py
     spike/test_primitive_edge_midpoint_host.py
     spike/test_fillet_extend_arcs_host.py
     spike/test_fillet_handle_input.py
@@ -1102,6 +1110,7 @@ BLENDER_SUITES=(
     spike/addon_e2e.py
     spike/test_app_drawn.py
     spike/test_file_commands.py
+    spike/test_toolbar_ui_actions.py
     spike/test_background_load.py
     spike/test_import.py
     spike/test_import_narwhal.py
@@ -1163,11 +1172,12 @@ run "surfacing bridge integration (native required)" "$PYTHON" \
     spike/test_surfacing_integration.py --require-native
 run "ordered mouse and typed Sweep1 command" "$PYTHON" spike/test_sweep1_interaction_checks.py --launch
 
-gate_group document-core --after native-products,ui-core,observer
+gate_group document-core --after native-products,ui-core,observer,welcome
 run "native document core build" cargo +1.95.0 build --release --locked \
     --manifest-path native/document_core/Cargo.toml
-run "native document core and file previews (Rust)" cargo +1.95.0 test --locked --offline \
-    --manifest-path native/document_core/Cargo.toml
+run "native document core and file previews (Rust)" env \
+    NARWHAL_WELCOME_BIN="$ROOT/native/welcome/target/release/narwhal-welcome" \
+    cargo +1.95.0 test --locked --offline --manifest-path native/document_core/Cargo.toml
 DOCUMENT_CORE="$ROOT/native/document_core/target/release/narwhal-document-core"
 run "native document round trip" env PYTHONPATH="$ROOT/vendor/occt" \
     NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$BLENDER" -b --factory-startup --python-exit-code 1 \
@@ -1364,6 +1374,7 @@ if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     gate_group gui-display --after gui-heavy --uses gui
     run "Trim box live" "$PYTHON" spike/test_trim_box_gui.py --launch --baseline
     run "overlap selection menu live" "$PYTHON" spike/test_selection_menu_gui.py --launch
+    run "command-bar text selection live" "$PYTHON" spike/test_cmdbar_select_gui.py --launch
     run "click-local selection menu live" "$PYTHON" spike/test_selection_menu_gui.py --launch --scenario click-local
     for first in vertex edge face object; do
         run "first overlap chooser visible: $first" "$PYTHON" spike/test_selection_visibility_07.py --launch --first "$first"

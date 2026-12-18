@@ -13,6 +13,8 @@
 //! [`ON_EDGE_TOLERANCE`] before the best distance, and a point whose runner-up
 //! is closer than `best_d * ratio` is refused while reporting both competing
 //! edge indices and distances.
+#[cfg(test)]
+use crate::detmath::DetMath;
 
 use crate::nearest::{self, Nurbs, MAX_ORDER};
 use crate::{checked_slice, raw_span_is_valid};
@@ -1017,7 +1019,7 @@ mod tests {
         // Near midpoint of edge 5: (5, 0, 10) -> pick at (5, 0.1, 10.1)
         let outcome = pick_edge(&refs, [5.0, 0.1, 10.1], AMBIGUITY_RATIO).unwrap();
         assert_eq!(outcome.best_index, 5);
-        assert!((outcome.best_distance - 0.1_f64.hypot(0.1)).abs() < 1e-12);
+        assert!((outcome.best_distance - 0.1_f64.dhypot(0.1)).abs() < 1e-12);
         // Directly on midpoint of edge 11: (10, 10, 5)
         let exact = pick_edge(&refs, [10.0, 10.0, 5.0], AMBIGUITY_RATIO).unwrap();
         assert_eq!(exact.best_index, 11);
@@ -1052,7 +1054,7 @@ mod tests {
         // Evaluate top circle at t = 0.125 (45 degrees): must lie on exact circle of radius 5.
         let flat_top: Vec<f64> = top_p.iter().flat_map(|p| *p).collect();
         let p45 = evaluate_curve(2, &flat_top, Some(&top_w), &top_k, 0.125).unwrap();
-        let r_err = (p45[0].hypot(p45[1]) - 5.0).abs();
+        let r_err = (p45[0].dhypot(p45[1]) - 5.0).abs();
         assert!(r_err < 1e-12, "rational circle radius error {r_err}");
         assert!((p45[2] - 10.0).abs() < 1e-12);
 

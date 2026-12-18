@@ -24,10 +24,19 @@ _Static_assert(sizeof(NcControllerAction) == 72, "controller action");
 _Static_assert(sizeof(NcEffectPoints) == 48, "effect points");
 _Static_assert(sizeof(NcSelectionObject) == 80, "selection object");
 _Static_assert(sizeof(NcSelectionRequest) == 168, "selection request");
+_Static_assert(sizeof(NcThresholdRequest) == 104, "threshold request");
 _Static_assert(sizeof(NcPolygonState) == 80, "polygon state");
 _Static_assert(sizeof(NcBevelState) == 80, "bevel state");
 _Static_assert(sizeof(NcExtrudeState) == 96, "extrude state");
 _Static_assert(sizeof(NcLoftState) == 80, "loft state");
+_Static_assert(sizeof(NcPipeState) == 88, "pipe state");
+_Static_assert(sizeof(NcRevolveState) == 112, "revolve state");
+_Static_assert(sizeof(NcArrayState) == 112, "array state");
+_Static_assert(sizeof(NcArrayPolarState) == 88, "array polar state");
+_Static_assert(sizeof(NcArrayLinearState) == 80, "array linear state");
+_Static_assert(sizeof(NcCurveInput) == 96, "curve input");
+_Static_assert(sizeof(NcEffectCurve) == 104, "effect curve");
+_Static_assert(sizeof(NcDivideState) == 64, "divide state");
 _Static_assert(sizeof(NcModePlanRequest) == 88, "mode plan request");
 
 static char prompt[256], message[128]; /* Circle's prompt is 167 bytes */
@@ -65,6 +74,41 @@ int main(void) {
     CHECK(r.transition == NC_TRANSITION_PROMPT);
     CHECK(r.prompt_len == strlen("Location of point object:"));
     CHECK(memcmp(prompt, "Location of point object:", r.prompt_len) == 0);
+
+    /* Exact curve input: a malformed record is refused by name; a valid one is refused by a
+     * session that does not ask for curves; neither changes the session. */
+    {
+        const double knots[] = {0.0, 1.0}, cvs[] = {0.0, 0.0, 0.0, 1.0, 3.0, 4.0, 0.0, 1.0};
+        const char *curve_name = "Line 1";
+        NcCurveInput c;
+        memset(&c, 0, sizeof c);
+        c.version = NC_ABI_VERSION; c.size = sizeof c; c.request = 1; c.document_revision = 41;
+        c.kind = NC_INPUT_NURBS_CURVE; c.degree = 1;
+        c.name = (const uint8_t *)curve_name; c.name_len = strlen(curve_name);
+        c.knots = knots; c.knot_count = 1; c.cvs = cvs; c.cv_count = 2;
+        r = reply();
+        CHECK(nc_session_feed_curve(created.session, &c, &r) == NC_MALFORMED);
+        const char *why = "curve Line 1: knot count is not control points + degree - 1";
+        CHECK(r.message_len == strlen(why) && memcmp(message, why, r.message_len) == 0);
+        c.knot_count = 2;
+        r = reply();
+        CHECK(nc_session_feed_curve(created.session, &c, &r) == NC_UNSUPPORTED);
+        c.kind = NC_INPUT_TEXT;
+        CHECK(nc_session_feed_curve(created.session, &c, &r) == NC_MALFORMED);
+    }
+
+    /* Curve output: the idle session's preview has no curves; an index past them is refused. */
+    {
+        NcEffectCurve e;
+        memset(&e, 0, sizeof e);
+        e.version = NC_ABI_VERSION; e.size = sizeof e; e.index = NC_OUT_CURVE_COUNT_ONLY;
+        e.count = 9;
+        CHECK(nc_session_effect_curve(created.session, &e) == NC_OK && e.count == 0);
+        e.index = 0;
+        CHECK(nc_session_effect_curve(created.session, &e) == NC_MALFORMED);
+        e.request = 1; e.effect = 1;
+        CHECK(nc_session_effect_curve(created.session, &e) == NC_STALE);
+    }
 
     NcInput input;
     memset(&input, 0, sizeof input);
@@ -176,7 +220,7 @@ int main(void) {
     entry.name_capacity = sizeof cname;
     entry.reason = (uint8_t *)reason;
     entry.reason_capacity = sizeof reason;
-    CHECK(nc_catalog_count() == 200);
+    CHECK(nc_catalog_count() == 223);
     CHECK(nc_catalog_resolve((const uint8_t *)"m", 1, &entry) == NC_OK);
     CHECK(entry.executor == NC_EXECUTOR_HOST && entry.key_len == 4 && memcmp(key, "move", 4) == 0);
     NcCatalogConfig cfg = {NC_ABI_VERSION, sizeof cfg, 1, 7,
@@ -189,9 +233,9 @@ int main(void) {
     CHECK(entry.executor == NC_EXECUTOR_UNAVAILABLE && entry.provider == NC_PROVIDER_SOLID);
     CHECK(nc_catalog_resolve((const uint8_t *)"bxo", 3, &entry) == NC_NOT_FOUND);
     /* the module that did not load follows the reported ones */
-    CHECK(nc_catalog_entry(199, &entry) == NC_OK && entry.name_len == 16 && memcmp(cname, "TruncatedPyramid", 16) == 0);
+    CHECK(nc_catalog_entry(222, &entry) == NC_OK && entry.name_len == 16 && memcmp(cname, "TruncatedPyramid", 16) == 0);
     CHECK(entry.executor == NC_EXECUTOR_UNAVAILABLE && entry.reason_len > 0);
-    CHECK(nc_catalog_entry(200, &entry) == NC_NOT_FOUND);
+    CHECK(nc_catalog_entry(223, &entry) == NC_NOT_FOUND);
     char options[32], amessage[96];
     NcCatalogAlias alias;
     memset(&alias, 0, sizeof alias);
@@ -925,6 +969,12 @@ int main(void) {
     CHECK(nc_dir_plan(NC_DIR_INPUT, 0, dir_kinds, 2, (const uint8_t *)"L\0S\0s", 5, dir_out, 32) == 3);
     CHECK(memcmp(dir_out, "21", 3) == 0);
     CHECK(nc_dir_plan(NC_DIR_INPUT, 0, NULL, 0, NULL, 0, dir_out, 4) == -(ptrdiff_t)NC_CAPACITY);
+    /* Layer commands: SetLayerToObject on an object of layer 1 makes it current. */
+    static const char layer_in[] = "4\t0\t0\nL\tA\t-1\t1\nL\tB\t-1\t1\nO\t1\t0\t2";
+    uint8_t layer_out[64];
+    const ptrdiff_t layer_len = nc_layer_plan((const uint8_t *)layer_in, sizeof layer_in - 1, layer_out, 64);
+    CHECK(layer_len == 43 && memcmp(layer_out, "ok\nK\t1\nR\tSetLayerToObject: B is now current", 43) == 0);
+    CHECK(nc_layer_plan((const uint8_t *)layer_in, sizeof layer_in - 1, layer_out, 8) == -(ptrdiff_t)NC_CAPACITY);
     puts("command-core C ABI witness: ok");
     return 0;
 }

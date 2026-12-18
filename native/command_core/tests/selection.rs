@@ -209,7 +209,7 @@ fn the_c_abi_returns_rows_and_the_report() {
     let mut r = request(77, &rows, &mut out, &mut text);
     assert_eq!(unsafe { nc_selection_compute(&mut r) }, MALFORMED);
     let mut bad = rows.clone();
-    bad[0].flags = 32; // past the defined flag bits
+    bad[0].flags = OBJECT_FLAGS + 1; // past the defined flag bits
     let mut r = request(SELECT_ALL, &bad, &mut out, &mut text);
     assert_eq!(unsafe { nc_selection_compute(&mut r) }, MALFORMED);
     let wanted = [7u32];
@@ -664,4 +664,586 @@ fn selid_refuses_unknown_malformed_empty_hidden_and_locked_by_name() {
             ))
         );
     }
+}
+
+// ---- #1002-#1019 type filters. A shared document whose every row is a near-miss for
+// some filter: each filter's expected list is only right if its predicate is.
+fn shapes() -> Vec<ObjectFacts> {
+    vec![
+        obj("sphere", OBJECT_BREP, OBJECT_CLOSED, 1),
+        obj("patch", OBJECT_BREP, OBJECT_PLANAR | OBJECT_TRIMMED, 1),
+        obj("rect", OBJECT_BREP, OBJECT_PLANAR, 1),
+        obj("box", OBJECT_BREP, OBJECT_CLOSED | OBJECT_PLANAR, 6),
+        obj("tube", OBJECT_BREP, 0, 3),
+        obj(
+            "badsrf",
+            OBJECT_BREP,
+            OBJECT_CLOSED_UNKNOWN | OBJECT_SHAPE_UNKNOWN,
+            1,
+        ),
+        obj("badpoly", OBJECT_BREP, OBJECT_CLOSED_UNKNOWN, 4),
+        obj("hidsrf", OBJECT_BREP, OBJECT_HIDDEN | OBJECT_CLOSED, 1),
+        obj("lockbox", OBJECT_BREP, OBJECT_LOCKED | OBJECT_CLOSED, 6),
+        // capped cylinder extrusion: brep form 3 faces, solid
+        obj("ext", OBJECT_EXTRUSION, OBJECT_CLOSED, 3),
+        // uncapped cylinder extrusion: one untrimmed face, closed in one direction only
+        obj("openext", OBJECT_EXTRUSION, 0, 1),
+        obj("hidext", OBJECT_EXTRUSION, OBJECT_HIDDEN, 0),
+        obj("mesh", OBJECT_MESH, 0, 0),
+        obj("lockmesh", OBJECT_MESH, OBJECT_LOCKED, 0),
+        obj(
+            "line",
+            OBJECT_CURVE,
+            OBJECT_LINEAR | OBJECT_POLYLINE | OBJECT_PLANAR,
+            0,
+        ),
+        obj("pline", OBJECT_CURVE, OBJECT_POLYLINE | OBJECT_PLANAR, 0),
+        obj("circle", OBJECT_CURVE, OBJECT_CLOSED | OBJECT_PLANAR, 0),
+        obj("helix", OBJECT_CURVE, 0, 0),
+        obj(
+            "oddcrv",
+            OBJECT_CURVE,
+            OBJECT_SHAPE_UNKNOWN | OBJECT_PLANAR,
+            0,
+        ),
+        obj(
+            "lockline",
+            OBJECT_CURVE,
+            OBJECT_LOCKED | OBJECT_LINEAR | OBJECT_POLYLINE | OBJECT_PLANAR,
+            0,
+        ),
+        obj("pt", OBJECT_POINT, OBJECT_PLANAR, 0),
+        // a stray shape fact on a non-curve, non-brep row must not make it a line
+        obj(
+            "other",
+            OBJECT_OTHER,
+            OBJECT_LINEAR | OBJECT_POLYLINE | OBJECT_PLANAR | OBJECT_TRIMMED,
+            0,
+        ),
+    ]
+}
+
+/// Rows, apply mode, the report with nothing selected, and the report when every
+/// row was already selected (interaction: the line counts only what was ADDED).
+fn run_filter(command: u32) -> (Vec<String>, u32, String, String) {
+    let f = shapes();
+    let (rows, apply) = select(command, &f, &[]).unwrap();
+    let fresh = report(command, &f, &[], &rows, &[]).unwrap();
+    let all: Vec<&str> = f.iter().map(|o| o.name.as_str()).collect();
+    let again = report(command, &f, &all, &rows, &[]).unwrap();
+    let got = rows.iter().map(|&i| f[i].name.clone()).collect();
+    (got, apply, fresh, again)
+}
+
+/// The same filter through the C ABI the host calls: compute, then report.
+fn abi_filter(command: u32) -> (Vec<String>, u32, String) {
+    let f = shapes();
+    let rows: Vec<SelectionObject> = f
+        .iter()
+        .map(|o| SelectionObject {
+            name: o.name.as_ptr(),
+            name_len: o.name.len(),
+            kind: o.kind,
+            flags: o.flags,
+            faces: o.faces,
+            layer: 0,
+            groups: ptr::null(),
+            group_count: 0,
+            user_text: ptr::null(),
+            user_text_count: 0,
+            fingerprint: ptr::null(),
+            fingerprint_len: 0,
+        })
+        .collect();
+    let (mut out, mut text) = ([0u32; 32], [0u8; 128]);
+    let mut r = request(command, &rows, &mut out, &mut text);
+    assert_eq!(unsafe { nc_selection_compute(&mut r) }, OK);
+    assert_eq!(r.has_report, 0, "a type filter never refuses");
+    let wanted: Vec<u32> = out[..r.rows_len].to_vec();
+    let apply = r.apply;
+    r.wanted = wanted.as_ptr();
+    r.wanted_count = wanted.len();
+    assert_eq!(unsafe { nc_selection_report(&mut r) }, OK);
+    let line = String::from_utf8(text[..r.report_len].to_vec()).unwrap();
+    let got = wanted.iter().map(|&i| f[i as usize].name.clone()).collect();
+    (got, apply, line)
+}
+
+#[test]
+fn brep_closed_and_shape_facts_do_not_leak_into_the_curve_filters() {
+    // a solid's IsSolid rides OBJECT_CLOSED, but SelClosedCrv is curves only
+    assert_eq!(names(&shapes(), SELECT_CLOSED_CURVES, &[]), ["circle"]);
+    assert_eq!(
+        names(&shapes(), SELECT_OPEN_CURVES, &[]),
+        ["line", "pline", "helix", "oddcrv"]
+    );
+    // sphere, patch, rect, badsrf (no IsSolid needed) and the uncapped extrusion
+    assert_eq!(names(&shapes(), SELECT_SURFACES, &[]).len(), 5);
+    // the new flag bits pass the C ABI's validation (one past them does not: above)
+    assert_eq!(
+        abi_filter(SELECT_CLOSED_CURVES),
+        (
+            vec!["circle".to_owned()],
+            APPLY_DOCUMENT,
+            "1 curve added to selection.".to_owned()
+        )
+    );
+}
+
+#[test]
+fn selclosedsrf_takes_visible_unlocked_single_face_solids_only() {
+    // not the closed polysurface (box), the closed curve, the closed extrusion, an
+    // unreadable IsSolid (badsrf) or the hidden sphere
+    let (got, apply, fresh, again) = run_filter(SELECT_CLOSED_SURFACES);
+    assert_eq!(got, ["sphere"]);
+    assert_eq!(
+        apply, APPLY_DOCUMENT,
+        "applied like SelSrf, no viewport needed"
+    );
+    assert_eq!(fresh, "1 surface added to selection.");
+    assert_eq!(again, "No objects added to selection.");
+    assert_eq!(abi_filter(SELECT_CLOSED_SURFACES).2, fresh);
+}
+
+#[test]
+fn selopensrf_filter_takes_only_its_visible_unlocked_objects() {
+    let (got, apply, fresh, again) = run_filter(SELECT_OPEN_SURFACES);
+    // MEASURED: an uncapped extrusion (closed in one direction only) is an open surface
+    assert_eq!(got, ["patch", "rect", "openext"]);
+    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(fresh, "2 surfaces, 1 extrusion added to selection.");
+    assert_eq!(again, "No objects added to selection.");
+    assert_eq!(abi_filter(SELECT_OPEN_SURFACES).2, fresh);
+}
+
+#[test]
+fn selclosedpolysrf_filter_takes_only_its_visible_unlocked_objects() {
+    let (got, apply, fresh, again) = run_filter(SELECT_CLOSED_POLYSURFACES);
+    // MEASURED: a capped extrusion is a closed polysurface
+    assert_eq!(got, ["box", "ext"]);
+    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(fresh, "1 polysurface, 1 extrusion added to selection.");
+    assert_eq!(again, "No objects added to selection.");
+    assert_eq!(abi_filter(SELECT_CLOSED_POLYSURFACES).2, fresh);
+}
+
+#[test]
+fn selopenpolysrf_filter_takes_only_its_visible_unlocked_objects() {
+    let (got, apply, fresh, again) = run_filter(SELECT_OPEN_POLYSURFACES);
+    assert_eq!(got, ["tube"]);
+    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(fresh, "1 polysurface added to selection.");
+    assert_eq!(again, "No objects added to selection.");
+    assert_eq!(abi_filter(SELECT_OPEN_POLYSURFACES).2, fresh);
+}
+
+#[test]
+fn selextrusion_filter_takes_only_its_visible_unlocked_objects() {
+    let (got, apply, fresh, again) = run_filter(SELECT_EXTRUSIONS);
+    assert_eq!(got, ["ext", "openext"]);
+    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(fresh, "2 extrusions added to selection.");
+    assert_eq!(again, "No objects added to selection.");
+    assert_eq!(abi_filter(SELECT_EXTRUSIONS).2, fresh);
+}
+
+#[test]
+fn selmesh_filter_takes_only_its_visible_unlocked_objects() {
+    let (got, apply, fresh, again) = run_filter(SELECT_MESHES);
+    assert_eq!(got, ["mesh"]);
+    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(fresh, "1 mesh added to selection.");
+    assert_eq!(again, "No objects added to selection.");
+    assert_eq!(abi_filter(SELECT_MESHES).2, fresh);
+}
+
+#[test]
+fn selline_filter_takes_only_its_visible_unlocked_objects() {
+    let (got, apply, fresh, again) = run_filter(SELECT_LINES);
+    assert_eq!(got, ["line"]);
+    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(fresh, "1 curve added to selection.");
+    assert_eq!(again, "No objects added to selection.");
+    assert_eq!(abi_filter(SELECT_LINES).2, fresh);
+}
+
+#[test]
+fn selpolyline_filter_takes_only_its_visible_unlocked_objects() {
+    let (got, apply, fresh, again) = run_filter(SELECT_POLYLINES);
+    assert_eq!(got, ["pline"]);
+    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(fresh, "1 curve added to selection.");
+    assert_eq!(again, "No objects added to selection.");
+    assert_eq!(abi_filter(SELECT_POLYLINES).2, fresh);
+}
+
+#[test]
+fn selplanarcrv_filter_takes_only_its_visible_unlocked_objects() {
+    let (got, apply, fresh, again) = run_filter(SELECT_PLANAR_CURVES);
+    assert_eq!(got, ["line", "pline", "circle"]);
+    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(fresh, "3 curves added to selection.");
+    assert_eq!(again, "No objects added to selection.");
+    assert_eq!(abi_filter(SELECT_PLANAR_CURVES).2, fresh);
+}
+
+#[test]
+fn selplanarsrf_filter_takes_only_its_visible_unlocked_objects() {
+    let (got, apply, fresh, again) = run_filter(SELECT_PLANAR_SURFACES);
+    assert_eq!(got, ["patch", "rect"]);
+    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(fresh, "2 surfaces added to selection.");
+    assert_eq!(again, "No objects added to selection.");
+    assert_eq!(abi_filter(SELECT_PLANAR_SURFACES).2, fresh);
+}
+
+#[test]
+fn seltrimmedsrf_filter_takes_only_its_visible_unlocked_objects() {
+    let (got, apply, fresh, again) = run_filter(SELECT_TRIMMED_SURFACES);
+    assert_eq!(got, ["patch"]);
+    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(fresh, "1 surface added to selection.");
+    assert_eq!(again, "No objects added to selection.");
+    assert_eq!(abi_filter(SELECT_TRIMMED_SURFACES).2, fresh);
+}
+
+#[test]
+fn seluntrimmedsrf_filter_takes_only_its_visible_unlocked_objects() {
+    let (got, apply, fresh, again) = run_filter(SELECT_UNTRIMMED_SURFACES);
+    // OURS: an extrusion's brep form is untrimmed, so the uncapped one is included
+    assert_eq!(got, ["sphere", "rect", "openext"]);
+    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(fresh, "2 surfaces, 1 extrusion added to selection.");
+    assert_eq!(again, "No objects added to selection.");
+    assert_eq!(abi_filter(SELECT_UNTRIMMED_SURFACES).2, fresh);
+}
+
+/// MEASURED (reference session, 2026-12-17): a capped cylinder extrusion, a sphere and
+/// an uncapped cylinder extrusion, each filter run from an empty selection.
+#[test]
+fn surface_filters_classify_extrusions_by_their_brep_form_as_measured() {
+    let f = vec![
+        obj("capped", OBJECT_EXTRUSION, OBJECT_CLOSED, 3),
+        obj("sphere", OBJECT_BREP, OBJECT_CLOSED, 1),
+        obj("uncapped", OBJECT_EXTRUSION, 0, 1),
+    ];
+    let run = |command| {
+        let (rows, _) = select(command, &f, &[]).unwrap();
+        let got: Vec<&str> = rows.iter().map(|&i| f[i].name.as_str()).collect();
+        (got, report(command, &f, &[], &rows, &[]).unwrap())
+    };
+    let none = "No objects added to selection.";
+    for (command, want, line) in [
+        (
+            SELECT_CLOSED_SURFACES,
+            vec!["sphere"],
+            "1 surface added to selection.",
+        ),
+        (
+            SELECT_OPEN_SURFACES,
+            vec!["uncapped"],
+            "1 extrusion added to selection.",
+        ),
+        (
+            SELECT_CLOSED_POLYSURFACES,
+            vec!["capped"],
+            "1 extrusion added to selection.",
+        ),
+        (SELECT_OPEN_POLYSURFACES, vec![], none),
+        (
+            SELECT_SURFACES,
+            vec!["sphere", "uncapped"],
+            "1 surface, 1 extrusion added to selection.",
+        ),
+        (
+            SELECT_POLYSURFACES,
+            vec!["capped"],
+            "1 extrusion added to selection.",
+        ),
+    ] {
+        assert_eq!(run(command), (want, line.to_owned()), "command {command}");
+    }
+}
+
+// ---- SelShortCrv (#1016) / SelSmall (#1017) ----
+
+fn sized(name: &str, kind: u32, flags: u32, measure: Option<&str>) -> ObjectFacts {
+    ObjectFacts {
+        fingerprint: measure.map(str::to_owned),
+        ..obj(name, kind, flags, 0)
+    }
+}
+
+fn threshold(
+    command: u32,
+    objects: &[ObjectFacts],
+    before: &[&str],
+    args: &[&str],
+) -> Result<Vec<String>, String> {
+    picked(
+        objects,
+        before,
+        select_property(command, objects, before, &[], args).unwrap(),
+    )
+}
+
+#[test]
+fn selshortcrv_takes_curves_at_or_under_the_limit_by_arc_length() {
+    let f = vec![
+        sized("short", OBJECT_CURVE, 0, Some("0.9")),
+        // MEASURED: a curve exactly at the typed limit IS selected.
+        sized("exact", OBJECT_CURVE, 0, Some("1.0")),
+        sized("long", OBJECT_CURVE, 0, Some("1.1")),
+        // a half circle of radius 1: chord 2, arc pi -- the arc length decides
+        sized("arc", OBJECT_CURVE, 0, Some("3.141592653589793")),
+        sized("hidden", OBJECT_CURVE, OBJECT_HIDDEN, Some("0.1")),
+        sized("locked", OBJECT_CURVE, OBJECT_LOCKED, Some("0.1")),
+        sized("unreadable", OBJECT_CURVE, 0, None),
+        sized("pt", OBJECT_POINT, 0, Some("0")),
+        sized("srf", OBJECT_BREP, 0, Some("0.1")),
+    ];
+    assert_eq!(
+        threshold(SELECT_SHORT_CURVES, &f, &[], &["1"]).unwrap(),
+        ["short", "exact"]
+    );
+    assert_eq!(
+        threshold(SELECT_SHORT_CURVES, &f, &[], &["3"]).unwrap(),
+        ["short", "exact", "long"]
+    );
+    assert_eq!(
+        threshold(SELECT_SHORT_CURVES, &f, &[], &["3.2"]).unwrap(),
+        ["short", "exact", "long", "arc"]
+    );
+    // the current selection is kept, and an already-selected match is not repeated
+    assert_eq!(
+        threshold(SELECT_SHORT_CURVES, &f, &["short"], &["1"]).unwrap(),
+        ["short", "exact"]
+    );
+    assert_eq!(
+        threshold(SELECT_SHORT_CURVES, &f, &[], &["0.5"]),
+        Err("No objects added to selection.".into())
+    );
+    assert!(threshold(SELECT_SHORT_CURVES, &f, &[], &["0"]).is_err());
+    assert!(threshold(SELECT_SHORT_CURVES, &f, &[], &["x"]).is_err());
+    let rows = select_property(SELECT_SHORT_CURVES, &f, &[], &[], &["1"])
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        report(SELECT_SHORT_CURVES, &f, &[], &rows, &[]).unwrap(),
+        "2 curves added to selection."
+    );
+}
+
+#[test]
+fn selsmall_sizes_by_diagonal_and_omits_points_unless_told_not_to() {
+    let f = vec![
+        ObjectFacts {
+            faces: 1,
+            ..sized("small", OBJECT_BREP, 0, Some("0.5"))
+        },
+        sized("big", OBJECT_BREP, 0, Some("2")),
+        sized("edge", OBJECT_MESH, 0, Some("1")),
+        sized("crv", OBJECT_CURVE, 0, Some("0.2")),
+        sized("pt", OBJECT_POINT, 0, Some("0")),
+        sized("hid", OBJECT_EXTRUSION, OBJECT_HIDDEN, Some("0.1")),
+    ];
+    assert_eq!(
+        threshold(SELECT_SMALL, &f, &[], &["1", "Yes"]).unwrap(),
+        ["small", "edge", "crv"]
+    );
+    assert_eq!(
+        threshold(SELECT_SMALL, &f, &[], &["1", "No"]).unwrap(),
+        ["small", "edge", "crv", "pt"]
+    );
+    assert_eq!(
+        threshold(SELECT_SMALL, &f, &[], &["0.4", "Yes"]).unwrap(),
+        ["crv"]
+    );
+    let rows = select_property(SELECT_SMALL, &f, &[], &[], &["1", "No"])
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        report(SELECT_SMALL, &f, &[], &rows, &[]).unwrap(),
+        "1 surface, 1 mesh, 1 curve, 1 point added to selection."
+    );
+}
+
+fn step(command: u32, state: Threshold, text: &str) -> ThresholdStep {
+    threshold_step(command, state, text).unwrap()
+}
+
+#[test]
+fn threshold_prompts_show_the_remembered_answers_in_the_measured_text() {
+    let d = Threshold::DEFAULT;
+    assert_eq!(
+        threshold_prompt(SELECT_SHORT_CURVES, d).unwrap(),
+        "Maximum length of curve to select <0.001>:"
+    );
+    assert_eq!(
+        threshold_prompt(SELECT_SMALL, d).unwrap(),
+        "Maximum length of bounding box diagonal <0.001> ( OmitPoints=Yes ):"
+    );
+    let one = Threshold {
+        limit: 1.0,
+        omit_points: false,
+    };
+    assert_eq!(
+        threshold_prompt(SELECT_SHORT_CURVES, one).unwrap(),
+        "Maximum length of curve to select <1>:"
+    );
+    assert_eq!(
+        threshold_prompt(
+            SELECT_SMALL,
+            Threshold {
+                limit: 1.001,
+                ..one
+            }
+        )
+        .unwrap(),
+        "Maximum length of bounding box diagonal <1.001> ( OmitPoints=No ):"
+    );
+    assert_eq!(threshold_prompt(SELECT_CURVES, d), None);
+}
+
+#[test]
+fn threshold_session_enter_number_option_and_refusals() {
+    let d = Threshold::DEFAULT;
+    // Enter accepts the shown default; a typed number completes with it
+    assert_eq!(step(SELECT_SHORT_CURVES, d, ""), ThresholdStep::Done(d));
+    assert_eq!(
+        step(SELECT_SHORT_CURVES, d, " 2.5 "),
+        ThresholdStep::Done(Threshold { limit: 2.5, ..d })
+    );
+    // a non-positive, non-finite or unknown entry re-prompts with the answers unchanged
+    for bad in ["0", "-1", "inf", "NaN", "abc"] {
+        match step(SELECT_SHORT_CURVES, d, bad) {
+            ThresholdStep::Prompt { state, message } => {
+                assert_eq!(state, d, "{bad}");
+                assert!(message.is_some(), "{bad}");
+            }
+            done => panic!("{bad} completed: {done:?}"),
+        }
+    }
+    // SelShortCrv has no options: OmitPoints is unknown there
+    assert!(matches!(
+        step(SELECT_SHORT_CURVES, d, "o"),
+        ThresholdStep::Prompt {
+            message: Some(_),
+            ..
+        }
+    ));
+    // SelSmall: the option toggles by a prefix, or is set by name=value, and stays at the prompt
+    let off = Threshold {
+        omit_points: false,
+        ..d
+    };
+    assert_eq!(
+        step(SELECT_SMALL, d, "o"),
+        ThresholdStep::Prompt {
+            state: off,
+            message: None
+        }
+    );
+    assert_eq!(
+        step(SELECT_SMALL, off, "OmitPoints"),
+        ThresholdStep::Prompt {
+            state: d,
+            message: None
+        }
+    );
+    assert_eq!(
+        step(SELECT_SMALL, d, "omitpoints=No"),
+        ThresholdStep::Prompt {
+            state: off,
+            message: None
+        }
+    );
+    assert_eq!(
+        step(SELECT_SMALL, off, "Omit = y"),
+        ThresholdStep::Prompt {
+            state: d,
+            message: None
+        }
+    );
+    assert!(
+        matches!(step(SELECT_SMALL, d, "o=maybe"), ThresholdStep::Prompt { state, message: Some(_) } if state == d)
+    );
+    // the toggled option is carried into completion
+    assert_eq!(
+        step(SELECT_SMALL, off, "3"),
+        ThresholdStep::Done(Threshold {
+            limit: 3.0,
+            omit_points: false
+        })
+    );
+    assert_eq!(threshold_step(SELECT_CURVES, d, ""), None);
+}
+
+fn threshold_abi(
+    command: u32,
+    input: u32,
+    line: &str,
+    limit: f64,
+    omit: u32,
+) -> (i32, ThresholdRequest, String, String) {
+    let (mut prompt, mut message) = ([0u8; 256], [0u8; 256]);
+    let mut r = ThresholdRequest {
+        version: ABI_VERSION,
+        size: size_of::<ThresholdRequest>() as u32,
+        command,
+        input,
+        text: line.as_ptr(),
+        text_len: line.len(),
+        limit,
+        omit_points: omit,
+        done: 0,
+        prompt: prompt.as_mut_ptr(),
+        prompt_capacity: prompt.len(),
+        prompt_len: 0,
+        message: message.as_mut_ptr(),
+        message_capacity: message.len(),
+        message_len: 0,
+        has_message: 0,
+        reserved: 0,
+    };
+    let status = unsafe { nc_selection_threshold(&mut r) };
+    let p = String::from_utf8(prompt[..r.prompt_len.min(256)].to_vec()).unwrap();
+    let m = String::from_utf8(message[..r.message_len.min(256)].to_vec()).unwrap();
+    (status, r, p, m)
+}
+
+#[test]
+fn threshold_c_abi_renders_defaults_and_advances() {
+    assert_eq!(size_of::<ThresholdRequest>(), 104);
+    // limit 0 = never answered: the measured defaults
+    let (s, r, p, _) = threshold_abi(SELECT_SMALL, THRESHOLD_PROMPT_ONLY, "", 0.0, 0);
+    assert_eq!((s, r.done, r.limit, r.omit_points), (OK, 0, 0.001, 1));
+    assert_eq!(
+        p,
+        "Maximum length of bounding box diagonal <0.001> ( OmitPoints=Yes ):"
+    );
+    let (s, r, p, _) = threshold_abi(SELECT_SMALL, THRESHOLD_LINE, "o", 0.5, 1);
+    assert_eq!((s, r.done, r.limit, r.omit_points), (OK, 0, 0.5, 0));
+    assert_eq!(
+        p,
+        "Maximum length of bounding box diagonal <0.5> ( OmitPoints=No ):"
+    );
+    let (s, r, _, _) = threshold_abi(SELECT_SHORT_CURVES, THRESHOLD_LINE, "", 1.0, 0);
+    assert_eq!((s, r.done, r.limit), (OK, 1, 1.0));
+    let (s, r, _, m) = threshold_abi(SELECT_SHORT_CURVES, THRESHOLD_LINE, "-2", 1.0, 0);
+    assert_eq!((s, r.done, r.limit, r.has_message), (OK, 0, 1.0, 1));
+    assert!(!m.is_empty());
+    assert_eq!(
+        threshold_abi(SELECT_CURVES, THRESHOLD_PROMPT_ONLY, "", 1.0, 0).0,
+        MALFORMED
+    );
+    assert_eq!(threshold_abi(SELECT_SMALL, 7, "", 1.0, 0).0, MALFORMED);
+    assert_eq!(
+        threshold_abi(SELECT_SMALL, THRESHOLD_LINE, "", f64::NAN, 0).0,
+        MALFORMED
+    );
+    assert_eq!(
+        threshold_abi(SELECT_SMALL, THRESHOLD_LINE, "", 1.0, 2).0,
+        MALFORMED
+    );
 }

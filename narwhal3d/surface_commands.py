@@ -41,38 +41,50 @@ class SrfPtCmd(Command):
 
 def _count_option(name, default, what):
     return opts.Option(name, opts.VALUE, default=default, value_kind="number",
-                       help=f"The {what} of the cage in the {name[-1]} direction.")
+                       help=f"The {what} of the cage in the {name[0]} direction.")
+
+
+# Step kinds of the CageEdit stages after the captives (answered by Enter or an option).
+_CONTROL, _COORDS, _PARAMS, _REGION = ("cage_control", "cage_coordinates",
+                                       "cage_parameters", "cage_region")
+_CAGE_KINDS = (_CONTROL, _COORDS, _PARAMS, _REGION)
 
 
 class CageEditCmd(Command):
     """`CageEdit` -- the command behavior: "Select the captive objects (objects to
     edit). Select or create a control object ... Edit the cage points of the control
-    objects." Supports BoundingBox (default), Line, Rectangle, and Box control objects
-    with PointCount and Degree per direction (a flat direction gets one point). The
-    cage's points are then edited with the normal control-point tools, and every captive
-    follows. Frame construction and deformation are in Rust (`pure_core::cage`); captives
-    keep their exact NURBS degree, knots and weights because only their control points
-    move.
+    objects."
 
-    MEASURED: the owned reference planar probe starts with 4 points / degree 3.
-    OURS: BoundingBox uses a control-hull box; Line builds a true 1D (`nx x 1 x 1`)
-    control object along the picked segment; Rectangle builds a true 2D (`nx x ny x 1`)
-    control object from two opposite corners in the active CPlane; Box builds a 3D
-    (`nx x ny x nz`) control cage from two base corners and signed height along the active
-    CPlane normal. Displacement-form deformation preserves exact perpendicular /
-    out-of-plane offsets of 3D captives for Line and Rectangle controllers; control points
-    outside the active domain remain unchanged. This limited path still skips region
-    stages and preserves structure only (not Global/Local extrapolation or refitting).
-    Trimmed and solid captives remain unsupported."""
+    MEASURED prompt order (BoundingBox): captives -> ``Select control object`` ->
+    ``Coordinate system <World> ( CPlane World 3Point )`` -> ``Cage parameters
+    ( XPointCount=4 YPointCount=4 ZPointCount=4 XDegree=3 YDegree=3 ZDegree=3 )`` ->
+    ``Region to edit <Global> ( Global Local Other )``. Each later prompt accepts Enter.
+
+    What is offered here is only what is implemented. Line, Rectangle and Box controllers
+    are picked (OURS: Line is a true 1D, Rectangle a true 2D control object, Box a 3D cage
+    from two base corners and a signed height along the CPlane normal) and then go to the
+    cage parameters; they have no region prompt, because outside their cage our route
+    leaves control points unchanged, which is not the reference's Global region.
+    NOT implemented (and so not offered): picking an existing object as the control,
+    ObjectPlane, the 3Point coordinate system, U/V naming for planar captives, Region
+    Local/Other, and the Deformation (Accurate/Fast), PreserveStructure and Rigid options.
+    Our route moves control points, which is structure-preserving and Fast-like.
+
+    OURS: the coordinate system, point counts and degrees are sticky across runs.
+    Frame construction, affine detection and deformation are Rust (`pure_core::cage`);
+    trimmed surfaces, polysurfaces and solids are deformed through OCCT: exactly (master
+    and recipe kept) when the cage move is affine, otherwise by mapping the control
+    points of their exact NURBS form (approx, labelled; never faceted). The stage machine
+    stays in this host command because CageEdit has no native command_core session
+    route yet; the decisions it feeds are made in Rust."""
     name = "CageEdit"
-    description = ("Limited cage edit (BoundingBox, Line, Rectangle, Box), "
-                   "preserving captive control-point structure.")
+    description = ("Limited cage edit (BoundingBox, Line, Rectangle, Box) that moves the "
+                   "captives' control points.")
     LIMITATION = ("Limited mode: structure-preserving only; "
                   "Global/Local influence and refitting are not implemented yet.")
     steps = [("Select captive objects:", OBJECTS_MULTI)]
     preselect_names = 1
     cancel_on_empty_set = True
-    # OURS: interactive pick steps appended after captive selection for each controller.
     _CONTROLLER_STEPS = {
         "BoundingBox": (),
         "Line": (("Start of line:", POINT), ("End of line:", POINT)),
@@ -95,6 +107,7 @@ class CageEditCmd(Command):
         "Box": ("CageEdit: Box controller -- pick two base corners and a height "
                 "(control points outside the box remain unchanged)"),
     }
+    _CONTROLLERS = ("BoundingBox", "Line", "Rectangle", "Box")
     options = (
         opts.Option("BoundingBox", opts.MODE,
                     help="Use the captives' bounding box as the cage (the default)."),
@@ -104,44 +117,131 @@ class CageEditCmd(Command):
                     help="Draw a 2D rectangle control object from two opposite corners."),
         opts.Option("Box", opts.MODE,
                     help="Draw a 3D box control cage from two base corners and a height."),
-        _count_option("PointCountX", 4, "number of cage points"),
-        _count_option("PointCountY", 4, "number of cage points"),
-        _count_option("PointCountZ", 4, "number of cage points"),
-        _count_option("DegreeX", 3, "degree"),
-        _count_option("DegreeY", 3, "degree"),
-        _count_option("DegreeZ", 3, "degree"),
+        opts.Option("CPlane", opts.MODE,
+                    help="Align the bounding-box cage to the active construction plane."),
+        opts.Option("World", opts.MODE,
+                    help="Align the bounding-box cage to the world axes (the default)."),
+        opts.Option("Global", opts.MODE,
+                    help="Every control point inside the cage follows it (the default)."),
+        _count_option("XPointCount", 4, "number of cage points"),
+        _count_option("YPointCount", 4, "number of cage points"),
+        _count_option("ZPointCount", 4, "number of cage points"),
+        _count_option("XDegree", 3, "degree"),
+        _count_option("YDegree", 3, "degree"),
+        _count_option("ZDegree", 3, "degree"),
     )
+    #: OURS: values that persist across runs (set when a cage is created).
+    _sticky = {}
+
+    @classmethod
+    def reset_sticky(cls):
+        cls._sticky.clear()
 
     def __init__(self):
         super().__init__()
         self._controller = "BoundingBox"
+        self._coordinates = type(self)._sticky.get("coordinates", "World")
+        for key, value in type(self)._sticky.items():
+            if key in self.opt:
+                self.opt[key] = value
+        self._rebuild_steps(control_step=True)
+
+    # -- stages -------------------------------------------------------------------
+    def _kind(self):
+        if self.step_index < len(self.steps):
+            return self.steps[self.step_index][1]
+        return None
+
+    def _rebuild_steps(self, control_step):
+        tail = [("Cage parameters:", _PARAMS)]
+        if self._controller == "BoundingBox":
+            tail = [(f"Coordinate system <{self._coordinates}>:", _COORDS), *tail,
+                    ("Region to edit <Global>:", _REGION)]
+        # OURS: a controller typed at the captive prompt is the choice, so the control
+        # prompt is skipped.
+        head = [type(self).steps[0], *((("Select control object:", _CONTROL),)
+                                       if control_step else ())]
+        self.steps = [*head, *self._CONTROLLER_STEPS[self._controller], *tail]
         self._sync_options()
 
     def _sync_options(self):
+        """The options this controller can use at all; `_visible_options` then lists the
+        ones that apply at the current prompt."""
+        names = set(self._CONTROLLERS) | self._param_names()
+        if self._controller == "BoundingBox":
+            names |= {"CPlane", "World", "Global"}
+        self.options = tuple(o for o in type(self).options if o.name in names)
+
+    def _param_names(self):
         axes = self._CONTROLLER_AXES[self._controller]
-        allowed = set(self._CONTROLLER_STEPS) | {
-            f"PointCount{a}" for a in axes
-        } | {f"Degree{a}" for a in axes}
-        self.options = tuple(o for o in type(self).options if o.name in allowed)
+        return {f"{a}PointCount" for a in axes} | {f"{a}Degree" for a in axes}
+
+    def _visible_options(self):
+        kind = self._kind()
+        if kind == _COORDS:
+            names = {"CPlane", "World"}
+        elif kind == _PARAMS:
+            names = self._param_names()
+        elif kind == _REGION:
+            names = {"Global"}
+        elif kind in (OBJECTS_MULTI, _CONTROL):
+            names = set(self._CONTROLLERS) | (self._param_names() if kind == OBJECTS_MULTI
+                                              else set())
+        else:
+            names = set()
+        return tuple(o for o in self.options if o.name in names)
+
+    def _advance(self, value, ctx):
+        self.args.append(value)
+        self.step_index += 1
+        if self.step_index >= len(self.steps):
+            return self.execute(ctx)
+        return None, False
+
+    def _feed(self, text, ctx):
+        kind = self._kind()
+        stripped = (text or "").strip()
+        if kind in _CAGE_KINDS and getattr(self, "pending_option", None) is None:
+            visible = self._visible_options()
+            if stripped and opts.match(stripped, visible, self.opt).status == opts.NONE:
+                names = " ".join(o.name for o in visible)
+                return f"CageEdit: choose one of: {names}, or press Enter", False
+            if not stripped:
+                default = {_CONTROL: "BoundingBox", _COORDS: self._coordinates,
+                           _PARAMS: "", _REGION: "Global"}[kind]
+                if kind == _CONTROL:
+                    return self.on_mode("BoundingBox", ctx)
+                return self._advance(default, ctx)
+        return super()._feed(text, ctx)
 
     def on_mode(self, name, ctx):
-        if name in self._CONTROLLER_STEPS:
+        kind = self._kind()
+        if name in self._CONTROLLER_STEPS and kind in (OBJECTS_MULTI, _CONTROL, None):
             self._controller = name
-            self._sync_options()
-            self.steps = [self.steps[0], *self._CONTROLLER_STEPS[name]]
-            if self.step_index > 1:
-                self.step_index = 1
+            at_control = kind == _CONTROL
+            if at_control:
                 self.args = self.args[:1]
-            if name == "BoundingBox" and self.step_index >= 1:
-                return self.execute(ctx)
+                self.step_index = 1
+            self._rebuild_steps(control_step=at_control)
+            if at_control:
+                return self._advance(name, ctx)[0] or self._MODE_MESSAGES[name], False
             return self._MODE_MESSAGES[name], False
+        if name in ("CPlane", "World") and kind == _COORDS:
+            self._coordinates = name
+            return self._advance(name, ctx)
+        if name == "Global" and kind == _REGION:
+            return self._advance(name, ctx)
         return super().on_mode(name, ctx)
 
     def active_modes(self):
         return {self._controller}
 
+    def _picks(self):
+        return [a for (_label, kind), a in zip(self.steps, self.args)
+                if kind in (POINT, DISTANCE)]
+
     def axis_constraint(self, plane, resolve=None):
-        if self._controller == "Box" and len(self.args) == 3 and plane is not None:
+        if self._controller == "Box" and self._kind() == DISTANCE and plane is not None:
             base = self._last_point()
             if base is not None:
                 return (base, tuple(float(c) for c in plane.zaxis))
@@ -151,7 +251,7 @@ class CageEditCmd(Command):
         # OURS: Box height accepts either a typed signed number or a 3D point whose
         # signed projection onto the active CPlane normal from the first base corner
         # defines the box height.
-        if self._controller == "Box" and self.step_index == 3:
+        if self._controller == "Box" and self._kind() == DISTANCE:
             stripped = (text or "").strip()
             try:
                 return commands.parse_number(stripped)
@@ -159,7 +259,7 @@ class CageEditCmd(Command):
                 pass
             plane = self._active_cplane(ctx)
             point = commands.parse_point(stripped, plane, self._last_point())
-            base = self.args[1]
+            base = self._picks()[0]
             z = plane.zaxis
             return sum((point[i] - base[i]) * z[i] for i in range(3))
         return super()._parse_distance(text, ctx)
@@ -180,8 +280,8 @@ class CageEditCmd(Command):
         if not captives:
             return "CageEdit: select the objects to edit", True
         axes = self._CONTROLLER_AXES.get(self._controller, ("X", "Y", "Z"))
-        counts = [self.opt.get(f"PointCount{a}", 4) for a in axes]
-        degrees = [self.opt.get(f"Degree{a}", 3) for a in axes]
+        counts = [self.opt.get(f"{a}PointCount", 4) for a in axes]
+        degrees = [self.opt.get(f"{a}Degree", 3) for a in axes]
         # Python validates command input before conversions/FFI allocation; the
         # deformation and frame validation remain in Rust. Limits are OURS (ABI).
         try:
@@ -196,26 +296,33 @@ class CageEditCmd(Command):
             return "CageEdit: PointCount must be at least 2 and at most 64 (implementation limit)", True
         if any(d < 1 or d > 63 for d in degrees):
             return "CageEdit: Degree must be from 1 to 63 (implementation limit)", True
+        picks = self._picks()
+        plane = self._active_cplane(ctx)
         try:
             if self._controller == "BoundingBox":
-                control = cage.make_cage(captives, counts, degrees)
+                control = cage.make_cage(
+                    captives, counts, degrees,
+                    plane=plane if self._coordinates == "CPlane" else None)
             elif self._controller == "Line":
                 control = cage.make_line_cage(
-                    captives, self.args[1], self.args[2],
-                    count=counts[0], degree=degrees[0])
+                    captives, picks[0], picks[1], count=counts[0], degree=degrees[0])
             elif self._controller == "Rectangle":
                 control = cage.make_rectangle_cage(
-                    captives, self.args[1], self.args[2],
-                    plane=self._active_cplane(ctx), counts=counts, degrees=degrees)
+                    captives, picks[0], picks[1], plane=plane, counts=counts, degrees=degrees)
             elif self._controller == "Box":
                 control = cage.make_box_cage(
-                    captives, self.args[1], self.args[2], self.args[3],
-                    plane=self._active_cplane(ctx), counts=counts, degrees=degrees)
+                    captives, picks[0], picks[1], picks[2],
+                    plane=plane, counts=counts, degrees=degrees)
             else:
                 return f"CageEdit: unknown controller {self._controller!r}. Nothing was created.", True
         except cage.CageError as e:
             return f"CageEdit: {e}. Nothing was created.", True
         _, display = ctx.add_geometry(control, "Cage")
+        sticky = type(self)._sticky
+        if self._controller == "BoundingBox":
+            sticky["coordinates"] = self._coordinates
+        for a, n, d in zip(axes, counts, degrees):
+            sticky[f"{a}PointCount"], sticky[f"{a}Degree"] = n, d
         binding = cage.binding_of(control)
         shape = " x ".join(str(c) for c in binding["counts"])
         try:

@@ -17,6 +17,22 @@ spec.loader.exec_module(api)
 
 
 class LibraryTests(unittest.TestCase):
+    def test_default_root_ignores_relative_xdg_data_home(self):
+        saved = {k: os.environ.get(k) for k in ('NARWHAL_LIBRARY_ROOT', 'XDG_DATA_HOME', 'HOME')}
+        try:
+            os.environ.pop('NARWHAL_LIBRARY_ROOT', None)
+            os.environ['HOME'] = '/tmp/lib-home'
+            os.environ['XDG_DATA_HOME'] = 'relative'
+            self.assertEqual(api.default_root(), Path('/tmp/lib-home/.local/share/Narwhal3D/library'))
+            os.environ['XDG_DATA_HOME'] = '/xdg'
+            self.assertEqual(api.default_root(), Path('/xdg/Narwhal3D/library'))
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
     def test_refresh_thumbnail_preserves_source_and_rejects_invalid_png(self):
         asset = self.asset()
         source = Path(asset['source_file']).read_bytes()

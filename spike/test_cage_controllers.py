@@ -502,117 +502,29 @@ class NativeControllerFrameTests(unittest.TestCase):
         if not self.native.available() or not self.native.controller_available():
             self.fail("real Rust pure core with controller ABI required; set NARWHAL_PURE_CORE")
 
-    def test_line_frame_true_1d_and_3d_captive_displacement(self):
-        # True 1D cubic Line: 4 x 1 x 1 (only 4 cage points, degree (3, 0, 0)).
-        frame = self.native.line_frame((0, 0, 0), (10, 0, 0), degree=3, count=4)
-        self.assertIsNotNone(frame)
-        origin, axes, deg, cnt = frame
-        self.assertEqual(cnt, [4, 1, 1])
-        self.assertEqual(deg, [3, 0, 0])
+    # True-1D/2D cage sizes, cubic/bicubic displacement of 3D captives, oblique
+    # lines and degenerate refusals are Rust tests in native/pure_core/src/cage.rs
+    # (line_controller_is_true_1d..., rectangle_controller_is_true_2d...).
+    # Here: the adapter's frame tuples and deform mapping.
+    def test_line_and_rectangle_frames_map_through_the_adapter(self):
+        origin, axes, deg, cnt = self.native.line_frame((0, 0, 0), (10, 0, 0), degree=3, count=4)
+        self.assertEqual((cnt, deg), ([4, 1, 1], [3, 0, 0]))
         rest = self.native.rest_points(origin, axes, deg, cnt)
         self.assertEqual(len(rest), 4)
-
-        # Genuinely 3D captive points with nonzero extent in BOTH perpendicular directions (Y, Z).
-        pts3d = [
-            (0.0, -2.5, 1.25),
-            (2.5, 4.0, -3.5),
-            (5.0, -1.75, 6.0),
-            (7.5, 3.25, -2.0),
-            (10.0, 1.5, 4.5),
-        ]
-        # Rest identity: q == q_rest => p' == p to machine precision for arbitrary 3D captives.
-        rest_out = self.native.deform(origin, axes, deg, cnt, rest, pts3d)
-        for p, q in zip(pts3d, rest_out):
-            for c in range(3):
-                self.assertAlmostEqual(q[c], p[c], places=13)
-
-        # Cubic displacement: move q[1] by (0, 2, 8) -> p' = p + B_1(u) * (0, 2, 8),
-        # where B_1(u) = 3 u (1 - u)^2, preserving exact perpendicular offsets (y, z).
         moved = list(rest)
         moved[1] = (moved[1][0], moved[1][1] + 2.0, moved[1][2] + 8.0)
-        deformed = self.native.deform(origin, axes, deg, cnt, moved, [*pts3d, (12.0, 3.0, -4.0)])
-        for p, q in zip(pts3d, deformed[:-1]):
-            u = p[0] / 10.0
-            b1 = 3.0 * u * (1.0 - u) ** 2
-            self.assertAlmostEqual(q[0], p[0], places=12)
-            self.assertAlmostEqual(q[1], p[1] + 2.0 * b1, places=12)
-            self.assertAlmostEqual(q[2], p[2] + 8.0 * b1, places=12)
-        # Point outside u in [0, 1] stays unchanged.
-        self.assertEqual(deformed[-1], (12.0, 3.0, -4.0))
-
-        # Oblique 3D line (1,2,3)->(7,10,3) (length 10, dir (0.6,0.8,0)) with 3D point offset
-        # in both perpendicular directions: +3*(-0.8,0.6,0) and -5*(0,0,1) at u=0.25 -> (0.1,5.8,-2.0).
-        ob_frame = self.native.line_frame((1, 2, 3), (7, 10, 3), degree=1, count=2)
-        self.assertIsNotNone(ob_frame)
-        ob_origin, ob_axes, ob_deg, ob_cnt = ob_frame
-        self.assertEqual(ob_cnt, [2, 1, 1])
-        self.assertEqual(ob_deg, [1, 0, 0])
-        ob_rest = self.native.rest_points(ob_origin, ob_axes, ob_deg, ob_cnt)
-        self.assertEqual(len(ob_rest), 2)
-        ob_moved = [ob_rest[0], (ob_rest[1][0] + 4.0, ob_rest[1][1] - 8.0, ob_rest[1][2] + 12.0)]
-        p_ob = (0.1, 5.8, -2.0)
-        ob_def = self.native.deform(ob_origin, ob_axes, ob_deg, ob_cnt, ob_moved, [p_ob])[0]
-        self.assertAlmostEqual(ob_def[0], 1.1, places=12)
-        self.assertAlmostEqual(ob_def[1], 3.8, places=12)
-        self.assertAlmostEqual(ob_def[2], 1.0, places=12)
-
-        # Degenerate coincident line endpoints -> None.
+        p = (2.5, 4.0, -3.5)
+        q, outside = self.native.deform(origin, axes, deg, cnt, moved, [p, (12.0, 3.0, -4.0)])
+        b1 = 3.0 * 0.25 * 0.75 ** 2
+        for got, want in zip(q, (2.5, 4.0 + 2.0 * b1, -3.5 + 8.0 * b1)):
+            self.assertAlmostEqual(got, want, places=12)
+        self.assertEqual(outside, (12.0, 3.0, -4.0))
         self.assertIsNone(self.native.line_frame((1, 2, 3), (1, 2, 3), degree=1, count=2))
-
-    def test_rectangle_frame_true_2d_and_3d_captive_displacement(self):
         top = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
-        frame = self.native.rectangle_frame(
+        origin, axes, deg, cnt = self.native.rectangle_frame(
             (10, 8, 0), (2, 2, 0), top, degrees=(1, 1), counts=(2, 2),
         )
-        self.assertIsNotNone(frame)
-        origin, axes, deg, cnt = frame
-        self.assertEqual(origin, (2.0, 2.0, 0.0))
-        self.assertEqual(cnt, [2, 2, 1])
-        self.assertEqual(deg, [1, 1, 0])
-        rest = self.native.rest_points(origin, axes, deg, cnt)
-        self.assertEqual(len(rest), 4)
-
-        # Genuinely 3D captive points with nonzero X, Y, AND positive/negative Z offsets.
-        pts3d = [
-            (4.0, 6.5, -3.25),  # u=0.25, v=0.75
-            (6.0, 5.0, 4.5),    # u=0.50, v=0.50
-            (8.0, 3.5, 1.75),   # u=0.75, v=0.25
-        ]
-        # Rest identity: exact for arbitrary 3D captives regardless of Z offset.
-        rest_out = self.native.deform(origin, axes, deg, cnt, rest, pts3d)
-        for p, q in zip(pts3d, rest_out):
-            for c in range(3):
-                self.assertAlmostEqual(q[c], p[c], places=13)
-
-        # Lift corner (1,0,0) (index 1) by +8 in Z so swapping u and v fails:
-        # p' = (x, y, z + 8 * u * (1 - v)), preserving exact out-of-plane Z offset.
-        moved = list(rest)
-        moved[1] = (moved[1][0], moved[1][1], moved[1][2] + 8.0)
-        deformed = self.native.deform(origin, axes, deg, cnt, moved, [*pts3d, (20.0, 5.0, 4.5)])
-        for p, q in zip(pts3d, deformed[:-1]):
-            u = (p[0] - 2.0) / 8.0
-            v = (p[1] - 2.0) / 6.0
-            self.assertAlmostEqual(q[0], p[0], places=12)
-            self.assertAlmostEqual(q[1], p[1], places=12)
-            self.assertAlmostEqual(q[2], p[2] + 8.0 * u * (1.0 - v), places=12)
-        self.assertEqual(deformed[-1], (20.0, 5.0, 4.5))
-
-        # Bicubic 4 x 4 x 1 rectangle has only 16 cage points (not 64) and preserves 3D Z.
-        c_frame = self.native.rectangle_frame((0, 0, 0), (8, 8, 0), top, degrees=(3, 3), counts=(4, 4))
-        self.assertIsNotNone(c_frame)
-        c_origin, c_axes, c_deg, c_cnt = c_frame
-        self.assertEqual(c_cnt, [4, 4, 1])
-        self.assertEqual(c_deg, [3, 3, 0])
-        c_rest = self.native.rest_points(c_origin, c_axes, c_deg, c_cnt)
-        self.assertEqual(len(c_rest), 16)
-        c_moved = list(c_rest)
-        c_moved[1 + 4 * 1] = (c_moved[5][0], c_moved[5][1], c_moved[5][2] + 8.0)
-        c_def = self.native.deform(c_origin, c_axes, c_deg, c_cnt, c_moved, [(4.0, 4.0, -7.25)])[0]
-        self.assertAlmostEqual(c_def[0], 4.0, places=12)
-        self.assertAlmostEqual(c_def[1], 4.0, places=12)
-        self.assertAlmostEqual(c_def[2], -7.25 + 8.0 * 0.375 ** 2, places=12)
-
-        # Degenerate zero-width rectangle -> None.
+        self.assertEqual((origin, cnt, deg), ((2.0, 2.0, 0.0), [2, 2, 1], [1, 1, 0]))
         self.assertIsNone(self.native.rectangle_frame((2, 2, 0), (2, 8, 0), top, (1, 1), (2, 2)))
 
     def test_box_frame_signed_height_and_cplane(self):
@@ -643,6 +555,14 @@ class CageEditControllerCommandTests(unittest.TestCase):
 
     def setUp(self):
         self.env = _install_isolated_env(self)
+        # OURS: counts/degrees are sticky across runs; every test starts from defaults.
+        self.env.surface_commands.CageEditCmd.reset_sticky()
+
+    def _params_then_enter(self, cmd, ctx, msg, done):
+        """After the controller picks: the cage-parameters prompt, accepted with Enter."""
+        self.assertFalse(done, msg)
+        self.assertTrue(cmd.prompt.startswith("Cage parameters"), cmd.prompt)
+        return cmd.feed("", ctx)
 
     def _rational_3d_curve(self):
         # Genuinely 3D weighted degree-2 curve: nonzero extent in X, Y, AND Z,
@@ -680,22 +600,22 @@ class CageEditControllerCommandTests(unittest.TestCase):
         cmd.begin(ctx)
         cmd.feed("Line", ctx)
         line_prompt = cmd.prompt
-        self.assertIn("PointCountX", line_prompt)
-        self.assertIn("DegreeX", line_prompt)
-        for hidden in ("PointCountY", "PointCountZ", "DegreeY", "DegreeZ"):
+        self.assertIn("XPointCount", line_prompt)
+        self.assertIn("XDegree", line_prompt)
+        for hidden in ("YPointCount", "ZPointCount", "YDegree", "ZDegree"):
             self.assertNotIn(hidden, line_prompt)
 
         cmd.feed("Rectangle", ctx)
         rect_prompt = cmd.prompt
-        for shown in ("PointCountX", "PointCountY", "DegreeX", "DegreeY"):
+        for shown in ("XPointCount", "YPointCount", "XDegree", "YDegree"):
             self.assertIn(shown, rect_prompt)
-        for hidden in ("PointCountZ", "DegreeZ"):
+        for hidden in ("ZPointCount", "ZDegree"):
             self.assertNotIn(hidden, rect_prompt)
 
         msg, _ = cmd.feed("Box", ctx)
         box_prompt = cmd.prompt
-        for shown in ("PointCountX", "PointCountY", "PointCountZ",
-                      "DegreeX", "DegreeY", "DegreeZ"):
+        for shown in ("XPointCount", "YPointCount", "ZPointCount",
+                      "XDegree", "YDegree", "ZDegree"):
             self.assertIn(shown, box_prompt)
         self.assertIn("outside the box", msg.lower())
 
@@ -703,8 +623,8 @@ class CageEditControllerCommandTests(unittest.TestCase):
         curve = self._rational_3d_curve()
         ctx = _FakeCtx([("crv", curve)], selection=[])
         cmd = self.env.surface_commands.CageEditCmd()
-        cmd.opt["PointCountX"] = 2
-        cmd.opt["DegreeX"] = 1
+        cmd.opt["XPointCount"] = 2
+        cmd.opt["XDegree"] = 1
 
         msg, done = cmd.begin(ctx)
         self.assertFalse(done)
@@ -722,6 +642,7 @@ class CageEditControllerCommandTests(unittest.TestCase):
         self.assertEqual(cmd.steps[cmd.step_index][0], "End of line:")
 
         msg, done = cmd.feed("10,0,0", ctx)
+        msg, done = self._params_then_enter(cmd, ctx, msg, done)
         self.assertTrue(done)
         self.assertEqual(ctx.added, ["Cage_1"])
         self.assertEqual(ctx.undo_records, ["CageEdit"])
@@ -762,14 +683,15 @@ class CageEditControllerCommandTests(unittest.TestCase):
         curve = self._rational_3d_curve()
         ctx = _FakeCtx([("crv", curve)], selection=[])
         cmd = self.env.surface_commands.CageEditCmd()
-        cmd.opt["PointCountX"] = 2
-        cmd.opt["DegreeX"] = 1
+        cmd.opt["XPointCount"] = 2
+        cmd.opt["XDegree"] = 1
 
         cmd.begin(ctx)
         cmd.feed("Line", ctx)
         cmd.feed("crv", ctx)
         cmd.feed("2,0,0", ctx)
         msg, done = cmd.feed("10,0,0", ctx)
+        msg, done = self._params_then_enter(cmd, ctx, msg, done)
         self.assertTrue(done)
         self.assertEqual(ctx.added, ["Cage_1"])
 
@@ -820,7 +742,7 @@ class CageEditControllerCommandTests(unittest.TestCase):
         curve = self._rational_3d_curve()
         ctx = _FakeCtx([("crv", curve)], selection=[])
         cmd = self.env.surface_commands.CageEditCmd()
-        for k, v in [("PointCountX", 2), ("PointCountY", 2), ("DegreeX", 1), ("DegreeY", 1)]:
+        for k, v in [("XPointCount", 2), ("YPointCount", 2), ("XDegree", 1), ("YDegree", 1)]:
             cmd.opt[k] = v
 
         cmd.begin(ctx)
@@ -830,6 +752,7 @@ class CageEditControllerCommandTests(unittest.TestCase):
         cmd.feed("crv", ctx)
         cmd.feed("2,2,0", ctx)
         msg, done = cmd.feed("10,8,0", ctx)
+        msg, done = self._params_then_enter(cmd, ctx, msg, done)
         self.assertTrue(done)
         self.assertEqual(ctx.added, ["Cage_1"])
         self.assertEqual(ctx.undo_records, ["CageEdit"])
@@ -869,8 +792,8 @@ class CageEditControllerCommandTests(unittest.TestCase):
         pt = self.env.r3.Point(self.env.r3.Point3d(4.0, 6.5, 3.0))
         ctx = _FakeCtx([("dot", pt)], selection=[])
         cmd = self.env.surface_commands.CageEditCmd()
-        for k, v in [("PointCountX", 2), ("PointCountY", 2), ("PointCountZ", 2),
-                     ("DegreeX", 1), ("DegreeY", 1), ("DegreeZ", 1)]:
+        for k, v in [("XPointCount", 2), ("YPointCount", 2), ("ZPointCount", 2),
+                     ("XDegree", 1), ("YDegree", 1), ("ZDegree", 1)]:
             cmd.opt[k] = v
 
         cmd.begin(ctx)
@@ -887,6 +810,7 @@ class CageEditControllerCommandTests(unittest.TestCase):
 
         # Pick a 3D point instead of typing a scalar height -> signed Z projection = 4.0.
         msg, done = cmd.feed("2,2,4", ctx)
+        msg, done = self._params_then_enter(cmd, ctx, msg, done)
         self.assertTrue(done)
         self.assertIn("outside the box", msg.lower())
         self.assertEqual(ctx.added, ["Cage_1"])
@@ -909,7 +833,9 @@ class CageEditControllerCommandTests(unittest.TestCase):
         solid = self.env.r3.Brep(is_surface=False, face_count=6)
         pt = self.env.r3.Point(self.env.r3.Point3d(1.0, 1.0, 0.0))
 
-        # Trimmed & solid captives refused by name in Line, Rectangle, and Box.
+        # Trimmed & solid captives are deformed through OCCT (spike/test_cage_edit.py
+        # proves the exact geometry). This fake host has no OCCT kernel, so each one must
+        # be refused by name -- never deformed some other way -- in every controller.
         for mode, picks in [
             ("Line", ("0,0,0", "4,0,0")),
             ("Rectangle", ("0,0,0", "4,4,0")),
@@ -924,8 +850,9 @@ class CageEditControllerCommandTests(unittest.TestCase):
                     cmd.feed(name, ctx)
                     for pick in picks:
                         msg, done = cmd.feed(pick, ctx)
+                    msg, done = self._params_then_enter(cmd, ctx, msg, done)
                     self.assertTrue(done)
-                    self.assertIn("not implemented yet", msg)
+                    self.assertIn("needs the OCCT kernel, which is not available", msg)
                     self.assertEqual(ctx.added, [])
                     self.assertEqual(ctx.undo_records, [])
 
@@ -943,6 +870,7 @@ class CageEditControllerCommandTests(unittest.TestCase):
                 cmd.feed("dot", ctx)
                 for pick in picks:
                     msg, done = cmd.feed(pick, ctx)
+                msg, done = self._params_then_enter(cmd, ctx, msg, done)
                 self.assertTrue(done)
                 self.assertIn(f"{mode} controller", msg)
                 self.assertEqual(ctx.added, [])
@@ -961,6 +889,7 @@ class CageEditControllerCommandTests(unittest.TestCase):
             cmd.feed("0,0,0", ctx)
             cmd.feed("4,4,0", ctx)
             msg, done = cmd.feed("4", ctx)
+            msg, done = self._params_then_enter(cmd, ctx, msg, done)
         finally:
             self.env.native_cage._bind_controller = orig
         self.assertTrue(done)

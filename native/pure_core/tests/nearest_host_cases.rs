@@ -3,6 +3,7 @@
 //! `spike/test_pure_core_nearest_batch_gate.py`,
 //! `spike/test_pure_core_polyline_nearest_gate.py`, `spike/test_nearest25_owned.py`,
 //! and `spike/test_native_nearest.py`.
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::nearest::{
     narwhal_pure_core_nearest_on_callbacks_v1, narwhal_pure_core_nearest_on_nurbs,
     narwhal_pure_core_nearest_on_nurbs_many, narwhal_pure_core_nearest_on_polyline,
@@ -26,7 +27,7 @@ fn decode_hex(hex: &str) -> Vec<u8> {
 }
 
 fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    ((a[0] - b[0]).dpowi(2) + (a[1] - b[1]).dpowi(2) + (a[2] - b[2]).dpowi(2)).sqrt()
 }
 
 #[test]

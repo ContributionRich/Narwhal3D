@@ -5,6 +5,7 @@
 //!
 //! Authority: DISPLAY ONLY. Returned polylines are viewport wire samples, never
 //! authoritative curves, faces, solids, or recipes.
+use crate::detmath::DetMath;
 
 use std::f64::consts::PI;
 use std::ptr;
@@ -81,7 +82,7 @@ pub fn compute_sphere_preview(
             let dx = kx - cx;
             let dy = ky - cy;
             let dz = kz - cz;
-            (dx * dx + dy * dy + dz * dz).powf(0.5)
+            (dx * dx + dy * dy + dz * dz).dpowf(0.5)
         }
         SPHERE_RADIUS_EXPLICIT => explicit_radius,
         _ => return Err(-2),
@@ -136,8 +137,8 @@ pub fn compute_sphere_preview(
 
     for k in 0..4u32 {
         let a = PI * f64::from(k) / 4.0;
-        let ca = a.cos();
-        let sa = a.sin();
+        let ca = a.dcos();
+        let sa = a.dsin();
         let ux = ca * xx + sa * yx;
         let uy = ca * xy + sa * yy;
         let uz = ca * xz + sa * yz;

@@ -1577,6 +1577,10 @@ name = "narwhal-document-core"
 version = "1.0.0"
 
 [[package]]
+name = "narwhal-platform-host"
+version = "0.1.0"
+
+[[package]]
 name = "narwhal-startup"
 version = "0.1.0"
 
@@ -1586,7 +1590,9 @@ version = "0.4.15"
 dependencies = [
  "eframe",
  "image",
+ "libc",
  "narwhal-document-core",
+ "narwhal-platform-host",
  "narwhal-startup",
  "raw-window-handle",
  "reqwest",

@@ -18,6 +18,8 @@
 //! `[hi, t_max] + [t_min, lo]` when shorter). When arc lengths are omitted in
 //! the raw parameter-only export (`has_arc_lengths == 0`), it falls back to
 //! parameter-span comparison.
+#[cfg(test)]
+use crate::detmath::DetMath;
 
 use crate::arclength::{integrate_speed_spans, GL_ORDER};
 use crate::nearest_record::{search_shape_targets, shape_from_record, Eval, Shape};
@@ -1659,8 +1661,8 @@ mod tests {
 
         let a350 = 350.0_f64.to_radians();
         let a20 = 20.0_f64.to_radians();
-        let p350 = [r * a350.cos(), r * a350.sin(), 0.0];
-        let p20 = [r * a20.cos(), r * a20.sin(), 0.0];
+        let p350 = [r * a350.dcos(), r * a350.dsin(), 0.0];
+        let p20 = [r * a20.dcos(), r * a20.dsin(), 0.0];
 
         // 350° -> 20° under MODE_SHORTEST picks the short 30° piece across the seam.
         let short_plan = plan_subcrv_from_points_on_shape(

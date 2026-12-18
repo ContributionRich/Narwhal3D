@@ -3,6 +3,7 @@
 //! Covers interpolation, arc-length, blend, tween, catenary, coil/helix, and join-chain
 //! computational assertions, exact NURBS structure (degree and rational weights), C1/C2
 //! continuity, and direct C ABI refusal contracts previously exercised through Python ctypes.
+use narwhal_pure_core::detmath::DetMath;
 
 use narwhal_pure_core::arclength::narwhal_pure_core_parameters_at_lengths;
 use narwhal_pure_core::blend::narwhal_pure_core_blend_bezier_points;
@@ -120,7 +121,7 @@ fn eval_bspline_deriv_1_and_2(
 }
 
 fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    ((a[0] - b[0]).dpowi(2) + (a[1] - b[1]).dpowi(2) + (a[2] - b[2]).dpowi(2)).sqrt()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -632,7 +633,7 @@ fn arclength_exact_rational_circle_and_out_of_range_refusals() {
     for (&s, &t) in query.iter().zip(&out_params) {
         let p = eval_rational_nurbs_3d(&cvs, &knots_full, 2, t);
         let theta = s / r;
-        let expected = [cx + r * theta.cos(), cy + r * theta.sin(), 0.0];
+        let expected = [cx + r * theta.dcos(), cy + r * theta.dsin(), 0.0];
         assert!(
             dist3(p, expected) < 1e-8,
             "rational circle arc-length mismatch at s={s}: got {p:?}, want {expected:?}"
@@ -821,7 +822,7 @@ fn catenary_analytic_cosh_locus_c1_continuity_and_unresolved_refusals() {
     let a = 3.0_f64;
     let half = 5.0_f64;
     let tolerance = 0.0001_f64;
-    let sag = a * ((half / a).cosh() - 1.0);
+    let sag = a * ((half / a).dcosh() - 1.0);
     let p0 = [-half, 0.0, 0.0];
     let p1 = [half, 0.0, 0.0];
     let dir = [0.0, -1.0, 0.0];
@@ -865,7 +866,7 @@ fn catenary_analytic_cosh_locus_c1_continuity_and_unresolved_refusals() {
     for i in 0..=2000 {
         let u = i as f64 / 2000.0;
         let x = -half + 2.0 * half * u;
-        let y = a * ((x / a).cosh() - (half / a).cosh());
+        let y = a * ((x / a).dcosh() - (half / a).dcosh());
         let actual = eval_bspline_3d(&poles[..np], &full_knots, 3, u);
         max_err = max_err.max(dist3(actual, [x, y, 0.0]));
     }
@@ -957,7 +958,7 @@ fn coil_analytic_helix_c1_continuity_flat_spiral_and_loose_spans() {
     for i in 0..=2000 {
         let u = i as f64 / 2000.0;
         let theta = std::f64::consts::TAU * 3.0 * u;
-        let expected = [2.0 * theta.cos(), 2.0 * theta.sin(), 10.0 * u];
+        let expected = [2.0 * theta.dcos(), 2.0 * theta.dsin(), 10.0 * u];
         let actual = eval_bspline_3d(&poles[..np_u], &full_knots, 3, u);
         max_err = max_err.max(dist3(actual, expected));
     }

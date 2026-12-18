@@ -115,6 +115,21 @@ plans). Their native rerun is still required.
   transactions requires manual review. An unapproved interrupted download may be
   reported again until manually reviewed or superseded.
 
+**Install location (OURS, issue #1023):** on a first install (no record and no
+launcher in the default `Install` folder) a native prompt offers the default per-user
+location: Enter/Yes installs there, No opens the Windows folder picker, Esc/Cancel exits
+without writing anything. A picked folder gets a `Narwhal3D` subfolder and is refused
+when it is a per-machine location (Program Files, Windows, ProgramData — the launcher
+runs `asInvoker` and never elevates), inside Downloads/temp/the launcher's own folder or
+private cache, not creatable without elevation, short of space for launcher + update +
+rollback, or an existing unrelated folder. Network, removable and unknown drives need a
+confirmation (default No). The policy is pure Rust in `src/location.rs`. A non-default
+choice is recorded in the cache root as `install-location-v1.json` after the launcher is
+in place; existing default installs are unrecorded and unchanged. Updates, recovery and
+the helper already work relative to the running launcher, and shortcut receipts are
+keyed by directory. Moving an existing install is not supported: remove the install
+folder and the record, then start the downloaded EXE again. Needs a real Windows run.
+
 **Missing-target limitation:** if the stable shortcut target itself is absent, it
 cannot execute startup recovery. Run the retained `updater.exe` with
 `--portable-finish-update <absolute-path-to-plan.json>` to restore a verified backup,
@@ -126,6 +141,8 @@ claim. Never delete transaction files until the installed runtime is qualified.
 - Broader native Windows cold-start concurrency, lock-link/handle-race and permission
   validation, including real runtime writes under sealed-cache permissions.
 - Actual Unicode/document/CWD/exit/lifetime and low-disk/interruption acceptance.
+- Native Windows acceptance of the first-install location prompt, folder picker,
+  refusals and an update cycle from a non-default location.
 - Native Windows acceptance of managed shortcuts (fresh/migrated), cold/warm launch,
   Restart/Later, cancel/failing Save, crash before approval, helper creation failure,
   interruption before/after replacement, recovery across sessions and failed readiness.

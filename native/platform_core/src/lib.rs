@@ -7,8 +7,9 @@ mod default_extension;
 mod dialog_regressions;
 #[cfg(any(windows, test))]
 mod dialog_start;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 mod fonts;
+pub use narwhal_platform_host as host;
 #[cfg(target_os = "linux")]
 mod portal;
 
@@ -840,9 +841,10 @@ unsafe fn font_path_impl(
     let Ok(family) = (unsafe { utf8_slice(family, MAX_TITLE_BYTES) }) else {
         return STATUS_ERROR;
     };
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     let found = fonts::system_lookup(family);
-    #[cfg(windows)]
+    // No font lookup on other platforms yet: report it as unavailable.
+    #[cfg(not(target_os = "linux"))]
     let found: Option<std::path::PathBuf> = {
         let _ = family;
         None

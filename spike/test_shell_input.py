@@ -286,7 +286,7 @@ def modal_namespace(shell, st, focused=False, pkg_attrs=None, **live):
                   COMMANDS={"Line": NS(name="Line")})
     for name in ("_sidebar_flyout_state", "_print_dialog", "_gumball_drag", "_gumball_relocate",
                  "_cp_drag", "_trim_drag", "_sel_drag", "_pending_menu", "_preview_cursor",
-                 "_completion_overlay_strip"):
+                 "_completion_overlay_snap"):
         ns[name] = None
     ns.update(live)
     sys.modules[pkg.__name__] = pkg

@@ -598,6 +598,14 @@ mod tests {
             plan_face_extrude(MODE_EXTRUDE_SCALE, [4.0, -3.0, 0.0], [3.0, 4.0, 12.0], 6.5).unwrap();
         assert!(approx3(v, [1.5, 2.0, 6.0], 1e-12));
         assert_eq!(op, OP_UNION);
+        // Ported from spike/test_gumball_extrude_face.py: oblique PLANE axis (3, -4, 12)
+        // against tilted normal (0, -1, 1): dot = 16 / (13 * sqrt(2)) > 0 -> UNION, and the
+        // sweep follows the handle axis, (6.5 / 13) * (3, -4, 12) = (1.5, -2.0, 6.0).
+        let (v, op) =
+            plan_face_extrude(MODE_EXTRUDE_PLANE, [3.0, -4.0, 12.0], [0.0, -1.0, 1.0], 6.5)
+                .unwrap();
+        assert!(approx3(v, [1.5, -2.0, 6.0], 1e-12));
+        assert_eq!(op, OP_UNION);
     }
 
     #[test]

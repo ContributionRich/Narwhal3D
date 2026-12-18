@@ -1,4 +1,6 @@
 //! Frozen independent original CPython 3.13 answers; no tolerance in bit parity.
+mod portable;
+
 use narwhal_pure_core::coil::{
     narwhal_pure_core_catenary_plan, narwhal_pure_core_catenary_plan_v2,
 };
@@ -36,15 +38,16 @@ fn original_catenary_answers_are_bit_exact() {
         differing, 25,
         "independent Windows capture must not be vacuous"
     );
-    let rows = if cfg!(all(
-        target_os = "windows",
-        target_env = "msvc",
-        target_arch = "x86_64"
-    )) {
-        windows
-    } else {
-        linux
-    };
+    // Original captures above stay as recorded; every platform now checks the
+    // one portable answer (the Linux capture plus the portable-math overrides).
+    let rows: Vec<_> = portable::apply(
+        include_str!("fixtures/catenary_numeric_linux.txt"),
+        include_str!("fixtures/catenary_numeric.portable"),
+        '|',
+    )
+    .into_iter()
+    .filter(|s| !s.starts_with('#'))
+    .collect();
     for row in rows {
         let f: Vec<_> = row.split('|').collect();
         let a = values(f[1]);

@@ -16,6 +16,7 @@
 // original oracle (orig L304-319): sub/sup/diag/rhs are the seeded inputs, not
 // producer outputs, and `diag == 1 - sub - sup`. The check remains cross-algorithm
 // (O(n) cyclic solve vs dense LU solve, < 1e-12).
+use narwhal_pure_core::detmath::DetMath;
 
 use narwhal_pure_core::interpolate::{
     narwhal_pure_core_interpolate, narwhal_pure_core_interpolate_helper_v1,
@@ -239,7 +240,7 @@ fn eval(ctrl: &[f64], knots: &[f64], p: usize, ncv: usize, u: f64) -> [f64; 3] {
 }
 
 fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
-    (0..3).map(|d| (a[d] - b[d]).powi(2)).sum::<f64>().sqrt()
+    (0..3).map(|d| (a[d] - b[d]).dpowi(2)).sum::<f64>().sqrt()
 }
 
 const WAVE: [[f64; 3]; 6] = [
@@ -357,7 +358,7 @@ fn open_curve_passes_through_every_point() {
     );
     // orig L126-130: 3-D, non-planar, unevenly spaced (an 8-point helix), Chord.
     let helix: Vec<[f64; 3]> = [0.0f64, 0.3, 0.9, 1.1, 2.0, 2.4, 3.6, 5.0]
-        .map(|t| [t.cos(), t.sin(), 0.4 * t])
+        .map(|t| [t.dcos(), t.dsin(), 0.4 * t])
         .into_iter()
         .collect();
     let r = interp(&helix, 3, 1);
@@ -421,7 +422,7 @@ fn circle_net(radius: f64, z: f64, n: usize) -> Vec<[f64; 3]> {
     (0..n)
         .map(|i| {
             let a = 2.0 * std::f64::consts::PI * (i as f64) / (n as f64 - 1.0);
-            [radius * a.cos(), radius * a.sin(), z]
+            [radius * a.dcos(), radius * a.dsin(), z]
         })
         .collect()
 }

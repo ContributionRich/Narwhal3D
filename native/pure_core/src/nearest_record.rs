@@ -21,6 +21,7 @@
 //! the record, so both searches use the same spans. A record of any other class (or a
 //! polycurve with such a segment) is answered NOT_RECOGNISED and the host keeps its
 //! callback search for that curve.
+use crate::detmath::DetMath;
 
 use crate::curvex::{
     on_is_valid, span_index, Polyline, ON_EPSILON, ON_UNSET_VALUE, ON_ZERO_TOLERANCE,
@@ -122,18 +123,18 @@ impl Arc {
     pub(crate) fn evaluate(&self, t: f64) -> [P3; 3] {
         // ON_PI is f64's pi; the evaluator snaps a cosine or sine this small to zero.
         let sin_of_pi = (4.0 * std::f64::consts::PI)
-            .sin()
+            .dsin()
             .abs()
-            .max(std::f64::consts::PI.sin().abs());
+            .max(std::f64::consts::PI.dsin().abs());
         let cos_of_pi_over_2 = (4.5 * std::f64::consts::PI)
-            .cos()
+            .dcos()
             .abs()
-            .max((0.5 * std::f64::consts::PI).cos().abs());
+            .max((0.5 * std::f64::consts::PI).dcos().abs());
         let (t0, t1) = self.t;
         let (a0, a1) = self.angle;
         let rat = (a1 - a0) / (t1 - t0);
         let a = self.angle_at(t);
-        let (mut c, mut s) = (a.cos(), a.sin());
+        let (mut c, mut s) = (a.dcos(), a.dsin());
         if c.abs() <= cos_of_pi_over_2 {
             c = 0.0;
             s = if s < 0.0 { -1.0 } else { 1.0 };
@@ -627,7 +628,7 @@ mod tests {
             let v = e.derivatives(t);
             let ang = 0.3 + 2.2 * (t + 4.0) / 11.0;
             let want: P3 = std::array::from_fn(|k| {
-                a.origin[k] + 3.0 * ang.cos() * a.xaxis[k] + 3.0 * ang.sin() * a.yaxis[k]
+                a.origin[k] + 3.0 * ang.dcos() * a.xaxis[k] + 3.0 * ang.dsin() * a.yaxis[k]
             });
             for k in 0..3 {
                 assert!((v[0][k] - want[k]).abs() < 1e-14, "point {t}");

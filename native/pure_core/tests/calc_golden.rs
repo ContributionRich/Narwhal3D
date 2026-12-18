@@ -1,5 +1,7 @@
 //! Original independent Python calculator answers, not native-generated goldens.
 //! Metadata is mapped from original token positions and failure-stage frames.
+mod portable;
+
 use narwhal_pure_core::calc_owned::{
     narwhal_pure_core_calc_abi2, narwhal_pure_core_calc_v2, Reply,
 };
@@ -55,22 +57,9 @@ fn platform_golden_rows() -> Vec<&'static str> {
         );
     }
     assert_eq!(overrides.len(), 70);
-    let windows_msvc = cfg!(all(
-        target_os = "windows",
-        target_env = "msvc",
-        target_arch = "x86_64"
-    ));
-    let selected: Vec<_> = linux
-        .lines()
-        .map(|row| {
-            let id = row.split('|').next().unwrap();
-            if windows_msvc {
-                overrides.get(id).copied().unwrap_or(row)
-            } else {
-                row
-            }
-        })
-        .collect();
+    // The original captures above stay as recorded; every platform now checks
+    // the one portable answer (the Linux capture plus portable-math overrides).
+    let selected = portable::apply(linux, include_str!("fixtures/calc_golden.portable"), '|');
     assert_eq!(selected.len(), 22197);
     assert!(
         selected

@@ -11,6 +11,8 @@
 //! buffer: `[cx, cy, cz, radius, xx, xy, xz, yx, yy, yz, zx, zy, zz]`.
 //! Python owns command prompting, exact OCCT/rhino3dm solid creation, recipes, and
 //! single-step Undo recording.
+#[cfg(test)]
+use crate::detmath::DetMath;
 
 use crate::{checked_slice, raw_span_is_valid};
 use std::mem::size_of;
@@ -1258,7 +1260,7 @@ mod tests {
             let a = std::f64::consts::TAU * (k as f64) / 8.0;
             pts.push(add3(
                 center,
-                add3(scale3(u, r * a.cos()), scale3(v, r * a.sin())),
+                add3(scale3(u, r * a.dcos()), scale3(v, r * a.dsin())),
             ));
         }
         let f = solve_fit_circle(&pts).unwrap();
@@ -1392,7 +1394,7 @@ mod tests {
     #[test]
     fn rect_edge_midpoint_rotated_cplane_30_deg() {
         let angle = std::f64::consts::FRAC_PI_6; // 30 degrees about Z
-        let (s, c) = angle.sin_cos();
+        let (s, c) = angle.dsin_cos();
         let px = [c, s, 0.0];
         let py = [-s, c, 0.0];
         let m = [0.0, 0.0, 0.0];

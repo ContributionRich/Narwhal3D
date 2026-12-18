@@ -12,6 +12,7 @@
 //! The module is dependency-free (bounded XML 1.0 tokenizer + tree builder)
 //! and returns a packed little-endian binary import plan (`SVGI\0\0\0\x01`)
 //! through a two-pass caller-owned C ABI buffer.
+use crate::detmath::DetMath;
 
 use std::collections::HashMap;
 use std::f64::consts::FRAC_1_SQRT_2;
@@ -780,7 +781,7 @@ fn parse_transform(text: Option<&str>) -> Result<[f64; 6], SvgImportError> {
             "scale" if !v.is_empty() => [v[0], 0.0, 0.0, *v.get(1).unwrap_or(&v[0]), 0.0, 0.0],
             "rotate" if !v.is_empty() => {
                 let rad = v[0].to_radians();
-                let (sa, ca) = rad.sin_cos();
+                let (sa, ca) = rad.dsin_cos();
                 let rot = [ca, sa, -sa, ca, 0.0, 0.0];
                 if v.len() == 3 {
                     mat_mul(
@@ -791,8 +792,8 @@ fn parse_transform(text: Option<&str>) -> Result<[f64; 6], SvgImportError> {
                     rot
                 }
             }
-            "skewx" if !v.is_empty() => [1.0, 0.0, v[0].to_radians().tan(), 1.0, 0.0, 0.0],
-            "skewy" if !v.is_empty() => [1.0, v[0].to_radians().tan(), 0.0, 1.0, 0.0, 0.0],
+            "skewx" if !v.is_empty() => [1.0, 0.0, v[0].to_radians().dtan(), 1.0, 0.0, 0.0],
+            "skewy" if !v.is_empty() => [1.0, v[0].to_radians().dtan(), 0.0, 1.0, 0.0, 0.0],
             _ => continue,
         };
         m = mat_mul(m, t);
@@ -994,9 +995,9 @@ pub(crate) fn cubic_is_straight(b: &[f64; 8]) -> bool {
     let e1y = p0y + (p1y - p0y) / 3.0;
     let e2x = p0x + 2.0 * (p1x - p0x) / 3.0;
     let e2y = p0y + 2.0 * (p1y - p0y) / 3.0;
-    let len = (p1x - p0x).hypot(p1y - p0y).max(1e-300);
-    let d1 = (c1x - e1x).hypot(c1y - e1y);
-    let d2 = (c2x - e2x).hypot(c2y - e2y);
+    let len = (p1x - p0x).dhypot(p1y - p0y).max(1e-300);
+    let d1 = (c1x - e1x).dhypot(c1y - e1y);
+    let d2 = (c2x - e2x).dhypot(c2y - e2y);
     d1 <= 1e-12 * len && d2 <= 1e-12 * len
 }
 
@@ -1910,7 +1911,7 @@ mod tests {
             for step in 0..=20 {
                 let t = step as f64 / 20.0;
                 let (x, y) = eval_rational_quad_bezier(p0, p1, p2, t);
-                let dist = (x - expected_c.0).hypot(y - expected_c.1);
+                let dist = (x - expected_c.0).dhypot(y - expected_c.1);
                 assert!(
                     (dist - expected_r).abs() < 1e-12,
                     "span {span} t={t}: dist={dist} expected={expected_r}"

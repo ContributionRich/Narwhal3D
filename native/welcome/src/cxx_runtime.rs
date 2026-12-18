@@ -1,6 +1,6 @@
 //! Chooses between the packaged and the host C++ runtime for the modeling runtime.
 //!
-//! A release ships libstdc++/libgcc_s in `lib/cxx` (narwhal3d.sh puts it first on
+//! A release ships libstdc++/libgcc_s in `lib/cxx` (launch_env puts it first on
 //! `LD_LIBRARY_PATH` and names it in `NARWHAL3D_BUNDLED_CXX_DIR`). When the host's
 //! libstdc++ is NEWER, the host's graphics driver may need it (an older libstdc++
 //! loaded first would make the driver fail to load), so the runtime gets the host
@@ -69,11 +69,26 @@ pub fn without(path: &OsString, dir: &Path) -> OsString {
 
 /// Applies the choice to a child command. Returns the decision for diagnostics.
 pub fn configure(command: &mut Command) -> &'static str {
-    let Some(bundled) = std::env::var_os(BUNDLED_CXX_ENV).map(PathBuf::from) else {
+    let bundled = std::env::var_os(BUNDLED_CXX_ENV).map(PathBuf::from);
+    let hosts: Vec<PathBuf> = HOST_DIRS.iter().map(PathBuf::from).collect();
+    configure_with(command, bundled, &hosts, cfg!(target_os = "linux"))
+}
+
+fn configure_with(
+    command: &mut Command,
+    bundled: Option<PathBuf>,
+    hosts: &[PathBuf],
+    linux: bool,
+) -> &'static str {
+    let Some(bundled) = bundled else {
         return "unbundled";
     };
-    let hosts: Vec<PathBuf> = HOST_DIRS.iter().map(PathBuf::from).collect();
-    if newer_host(&bundled, &hosts).is_none() {
+    // The host folders above are Linux library folders; elsewhere this choice
+    // has no implementation and must not touch the child environment.
+    if !linux {
+        return "unsupported-platform";
+    }
+    if newer_host(&bundled, hosts).is_none() {
         command.env("NARWHAL3D_CXX_RUNTIME", "bundled");
         return "bundled";
     }
@@ -94,6 +109,16 @@ mod tests {
             bytes.extend(format!("GLIBCXX_3.4.{l}\0").as_bytes());
         }
         std::fs::write(dir.join("libstdc++.so.6"), bytes).unwrap();
+    }
+
+    #[test]
+    fn other_platforms_leave_the_child_environment_alone() {
+        let mut command = Command::new("true");
+        let bundled = Some(PathBuf::from("/nonexistent-bundle"));
+        let got = configure_with(&mut command, bundled.clone(), &[], false);
+        assert_eq!(got, "unsupported-platform");
+        assert_eq!(command.get_envs().count(), 0);
+        assert_eq!(configure_with(&mut command, bundled, &[], true), "bundled");
     }
 
     #[test]

@@ -37,6 +37,7 @@
 //! class. Nothing
 //! is converted and nothing is approximated: each evaluator is the class's own formula on the
 //! class's own numbers. Anything not decided exactly is declined, and Python runs.
+use crate::detmath::DetMath;
 
 use crate::curvex::{
     line_closest_point, on_is_valid, on_length3d, span_index, ON_EPSILON, ON_UNSET_VALUE,
@@ -645,7 +646,7 @@ impl Curve {
     /// `ON_Geometry::Rotate(angle, axis, center)` (a non-zero angle): the rotation
     /// `ON_Xform::Rotation` builds, applied by the class's `Transform`.
     fn rotate(&mut self, angle: f64, axis: P3, center: P3) -> Result<(), Declined> {
-        let (s, c) = (angle.sin(), angle.cos());
+        let (s, c) = (angle.dsin(), angle.dcos());
         if s == 0.0 && c == 1.0 {
             return Ok(());
         }
@@ -1291,7 +1292,7 @@ impl RevSurface {
             ds = (self.angle.1 - self.angle.0) / (self.t.1 - self.t.0);
             s = parameter_at(self.angle, normalized_parameter_at(self.t, s));
         }
-        let (a, b) = (s.cos(), s.sin());
+        let (a, b) = (s.dcos(), s.dsin());
         let ca = [a, -b, -a, b];
         let sa = [b, a, -b, -a];
         let curve_side = match side {
@@ -1992,7 +1993,14 @@ mod tests {
     #[test]
     fn evaluations_match_rhino3dm_bit_for_bit() {
         let records = include_str!("../tests/fixtures/surface_records_frozen_linux.txt");
-        let evals = include_str!("../tests/fixtures/surface_records_eval_linux.txt");
+        // The original capture plus the portable-math overrides
+        // (tests/fixtures/PORTABLE_MATH.md).
+        let evals = crate::portable_fixtures::apply_keyed(
+            include_str!("../tests/fixtures/surface_records_eval_linux.txt"),
+            include_str!("../tests/fixtures/surface_records_eval_linux.portable"),
+            '\t',
+            2,
+        );
         assert_eq!(evaluations(records, evals, 1), 256);
     }
 
@@ -2002,14 +2010,14 @@ mod tests {
     fn more_evaluations_match_rhino3dm_bit_for_bit() {
         let records = include_str!("../tests/fixtures/surface_records_more_linux.txt");
         let evals = include_str!("../tests/fixtures/surface_records_more_eval_linux.txt");
-        assert_eq!(evaluations(records, evals, 2), 173);
+        assert_eq!(evaluations(records, evals.lines().collect(), 2), 173);
     }
 
     /// The rows of `evals` checked against `records`, whose record is field `field`.
-    fn evaluations(records: &str, evals: &str, field: usize) -> usize {
+    fn evaluations(records: &str, evals: Vec<&str>, field: usize) -> usize {
         let records: Vec<&str> = records.lines().filter(|l| !l.starts_with('#')).collect();
         let mut rows = 0;
-        for line in evals.lines().filter(|l| !l.starts_with('#')) {
+        for line in evals.into_iter().filter(|l| !l.starts_with('#')) {
             let f: Vec<&str> = line.split('\t').collect();
             let r: Vec<&str> = records[f[0].parse::<usize>().unwrap()]
                 .split('\t')

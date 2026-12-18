@@ -59,6 +59,7 @@ import rhino3dm as r3
 
 from . import commands
 from . import filedialog
+from . import native_metadata
 
 TEXT = commands.TEXT
 
@@ -76,9 +77,6 @@ DXF_UNITS = {1: "Inches", 2: "Feet", 3: "Miles", 4: "Millimeters", 5: "Centimete
              11: "Angstroms", 12: "Nanometers", 13: "Microns", 14: "Decimeters",
              15: "Dekameters", 16: "Hectometers", 17: "Gigameters"}
 
-#: OURS: AutoCAD Color Index 1..7 -> RGB for the layers a DXF brings in; others grey.
-ACI_RGB = {1: (255, 0, 0), 2: (255, 255, 0), 3: (0, 255, 0), 4: (0, 255, 255),
-           5: (0, 0, 255), 6: (255, 0, 255), 7: (0, 0, 0)}
 
 
 class Imported:
@@ -185,7 +183,8 @@ def _dxf_layer_colors(layer_acis, layer_true_colors, entity_layers, entity_true_
         if explicit is None and len(by_layer.get(name, ())) == 1:
             explicit = next(iter(by_layer[name]))
         colors[name] = (_dxf_rgb24(explicit) if explicit is not None else
-                        ACI_RGB.get(abs(int(layer_acis.get(name, 7))), (128, 128, 128)))
+                        native_metadata.aci_display_rgb(int(layer_acis.get(name, 7)))
+                        or (128, 128, 128))
     return colors
 
 
