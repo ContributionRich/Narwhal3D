@@ -2203,6 +2203,11 @@ fn writer_units(name: &[u8], mode: u8) -> Result<(i64, Option<i64>), WriterError
     };
     Ok((code, Some(if english { 0 } else { 1 })))
 }
+
+/// Resolve DXF `$INSUNITS` code and `$MEASUREMENT` flag for a named unit.
+pub(crate) fn unit_codes_by_name(name: &[u8]) -> (i64, Option<i64>) {
+    writer_units(name, 1).unwrap_or_default()
+}
 struct WriterPlan {
     names: Vec<u8>,
     lengths: Vec<i64>,
