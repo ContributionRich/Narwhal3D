@@ -256,19 +256,12 @@ def _shader():
     if _gpu is not None:
         return _gpu
     import gpu
-    from . import ui
+    from . import grid_render, ui
     # Reuse the application's clipped 1-pixel AA shader, adding only display-space
     # extrusion offsets on GPU. No fork of its AA/color/projection implementation.
     # Scale before normalization so a valid large/small uniform axis cannot overflow
     # or underflow float32's dot product. CPU update only validates/copies uniforms.
-    vertex = '''
-vec3 preview_offset()
-{
-  vec3 a = extrusion.xyz;
-  a /= max(max(abs(a.x), abs(a.y)), abs(a.z));
-  return normalize(a) * extrusion.w;
-}
-''' + ui._AA_LINE_VERT_SRC
+    vertex = grid_render.glsl('extrude_offset.glsl') + ui._AA_LINE_VERT_SRC
     for old, new in (
         ('vec4(pos, 1.0)', 'vec4(pos + preview_offset() * factor, 1.0)'),
         ('vec4(other, 1.0)', 'vec4(other + preview_offset() * other_factor, 1.0)'),

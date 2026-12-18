@@ -63,6 +63,7 @@ from . import native_subobject_snapshot
 from . import pick_candidates
 from . import shell_input
 from . import grid_render
+from .grid_render import glsl as _glsl
 from . import theme_bindings
 from . import preferences
 from . import native_curve_pass
@@ -2072,68 +2073,9 @@ def _completion_rows_now(st):
 # triangle vertex range (3 * first, 3 * count) (`_line_range`).
 # ---------------------------------------------------------------------------
 
-_AA_LINE_VERT_SRC = """
-void main()
-{
-  vec4 a = ModelViewProjectionMatrix * vec4(pos, 1.0);
-  vec4 b = ModelViewProjectionMatrix * vec4(other, 1.0);
-  float perp = (side > 0.0) ? 1.0 : -1.0;
-  v_d = perp * (halfw + 1.0);
-  /* clip the segment to the near plane (z >= -w) BEFORE projecting: an end behind the
-   * eye projects to the wrong side of the screen and would smear the quad across it */
-  float da = a.z + a.w;
-  float db = b.z + b.w;
-  if (da < 0.0 && db < 0.0) {
-    gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
-    return;
-  }
-  if (da < 0.0) {
-    a = mix(a, b, da / (da - db));
-  }
-  if (db < 0.0) {
-    b = mix(b, a, db / (db - da));
-  }
-  vec2 half_vp = 0.5 * viewport;
-  vec2 sa = a.xy / a.w * half_vp;
-  vec2 sb = b.xy / b.w * half_vp;
-  vec2 away = sa - sb;
-  float len = length(away);
-  away = (len > 1e-6) ? away / len : vec2(1.0, 0.0);
-  /* the segment's start -> end direction, so `perp` names the same side at both ends */
-  vec2 t = (abs(side) > 1.5) ? away : -away;
-  vec2 n = vec2(-t.y, t.x);
-  /* sideways by half the width + the fringe; lengthways by half the width, so the
-   * pieces of a polyline overlap at their joints instead of leaving a notch */
-  vec2 o = n * v_d + away * halfw;
-  gl_Position = vec4((sa + o) / half_vp, a.z / a.w, 1.0);
-}
-"""
+_AA_LINE_VERT_SRC = _glsl('aa_line.vert.glsl')
 
-_AA_LINE_FRAG_SRC = """
-void main()
-{
-  float cov = clamp(halfw + 0.5 - abs(v_d), 0.0, 1.0);
-  if (cov <= 0.0) {
-    discard;
-  }
-  /* our colours are sRGB; see `_CP_FRAG_SRC` for why a Python shader converts here */
-  vec4 c = color;
-  if (srgbTarget) {
-    vec3 s = max(c.rgb, vec3(0.0));
-    c.rgb = mix(s * (1.0 / 12.92), pow((s + 0.055) * (1.0 / 1.055), vec3(2.4)),
-                step(vec3(0.04045), s));
-    /* ...and that target BLENDS in linear light, so a part-covered pixel came out far
-     * lighter than the same blend in sRGB (the display the old flat line and the reference CAD application
-     * give): MEASURED, a 1 px blue line between two rows was (99,103,228) over
-     * (156,162,169) -- 0.4 of the way to blue -- and read as faint. This alpha makes a
-     * dark line over a lighter ground blend as it would in sRGB (exact for black;
-     * OURS for colours, and a light line on a dark ground comes out a little bolder). */
-    cov = 1.0 - pow(1.0 - cov, 2.2);
-  }
-  c.a *= cov;
-  fragColor = c;
-}
-"""
+_AA_LINE_FRAG_SRC = _glsl('aa_line.frag.glsl')
 
 #: the anti-aliased line shader + vertex format (built once), or why it could not be
 _aa_line_gpu = {"shader": None, "failed": None, "fmt": None}
@@ -8255,17 +8197,8 @@ def _disabled_icon_shader(unavailable=True):
         info.vertex_in(1, 'VEC2', 'texCoord')
         info.vertex_out(interface)
         info.fragment_out(0, 'VEC4', 'color')
-        info.vertex_source('void main(){uv=texCoord;gl_Position=ModelViewProjectionMatrix*vec4(pos,0.0,1.0);}')
-        info.fragment_source('''void main(){
-          vec4 c=texture(image,uv);
-          if(darkTheme) c.rgb=clamp((c.rgb*1.08-0.5)*1.08+0.5,0.0,1.0);
-          else if(unavailable) c.rgb=vec3(dot(c.rgb,vec3(0.2126,0.7152,0.0722)));
-          if(srgbTarget){
-            vec3 rgb=max(c.rgb,vec3(0));
-            c.rgb=mix(rgb/12.92,pow((rgb+0.055)/1.055,vec3(2.4)),step(vec3(0.04045),rgb));
-          }
-          color=vec4(c.rgb,c.a*(unavailable?0.35:1.0));
-        }''')
+        info.vertex_source(_glsl('icon_tone.vert.glsl'))
+        info.fragment_source(_glsl('icon_tone.frag.glsl'))
         _disabled_icon_shader_cache = gpu.shader.create_from_info(info)
     global _disabled_icon_unavailable
     _disabled_icon_shader_cache.bind()
@@ -17519,47 +17452,9 @@ _polygon_cache = {"key": None, "closed": frozenset(), "polys": {}, "polys_token"
 # at the UI scale -- and the live-window checks A/B diffs this path against the per-point one.
 # ---------------------------------------------------------------------------
 
-_CP_VERT_SRC = """
-void main()
-{
-  vec4 p = persmat * vec4(pos, 1.0);
-  v_arc = arc;
-  if (p.w <= 0.0) {
-    /* behind the eye: `location_3d_to_region_2d` gives None, so draw nothing */
-    gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
-  }
-  else {
-    /* + 0.01 px: the POST_PIXEL ortho the per-point path draws in, exactly --
-     * `ED_region_pixelspace` -> `wmOrtho2_region_pixelspace` -> offset -0.01
-     * (wm_subwindow.cc). Without any offset, outlines on whole pixels fell on pixel
-     * edges and came out broken. It was + 0.375 (GLA_PIXEL_OFS, the WINDOW ortho's):
-     * 0.365 px off, so any marker or dash edge mid-pixel landed a pixel away from the
-     * per-point drawing -- MEASURED by uishot's A/B at interface scale 0.95. */
-    gl_Position = vec4(p.xy / p.w + (ofs + 0.01) * 2.0 / viewport, 0.0, 1.0);
-  }
-}
-"""
+_CP_VERT_SRC = _glsl('control_points.vert.glsl')
 
-_CP_FRAG_SRC = """
-void main()
-{
-  if (dash > 0.0 && mod(v_arc, dash + gap) >= dash) {
-    discard;
-  }
-  /* Blender's `blender_srgb_to_framebuffer_space`, which the builtin UNIFORM_COLOR
-   * shader applies and a Python shader cannot include: our colours are sRGB, and the
-   * viewport's overlay target is an sRGB buffer that expects LINEAR writes. Blender
-   * sets the builtin `srgbTarget` uniform on bind. MEASURED without it: the navy
-   * control-point outline came out visibly lighter than the per-point drawing. */
-  vec4 c = color;
-  if (srgbTarget) {
-    vec3 s = max(c.rgb, vec3(0.0));
-    c.rgb = mix(s * (1.0 / 12.92), pow((s + 0.055) * (1.0 / 1.055), vec3(2.4)),
-                step(vec3(0.04045), s));
-  }
-  fragColor = c;
-}
-"""
+_CP_FRAG_SRC = _glsl('control_points.frag.glsl')
 
 #: the shader + vertex format (built once), or why it could not be built
 _cp_gpu = {"shader": None, "failed": None}
@@ -18899,19 +18794,8 @@ def _picture_shader():
         info.vertex_in(1, "VEC2", "texCoord")
         info.vertex_out(iface)
         info.fragment_out(0, "VEC4", "fragColor")
-        info.vertex_source("""
-void main()
-{
-  uv_interp = texCoord;
-  gl_Position = ModelViewProjectionMatrix * vec4(pos, 1.0);
-}
-""")
-        info.fragment_source("""
-void main()
-{
-  fragColor = texture(image, uv_interp);
-}
-""")
+        info.vertex_source(_glsl('picture.vert.glsl'))
+        info.fragment_source(_glsl('picture.frag.glsl'))
         _picture_shader_cache[0] = gpu.shader.create_from_info(info)
     except Exception as e:  # noqa: BLE001
         print(f"[narwhal3d] picture colour shader failed: {e!r}")
