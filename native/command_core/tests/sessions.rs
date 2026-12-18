@@ -5325,8 +5325,8 @@ fn reserved_command_ids_and_effect_kinds_are_refused_and_never_collide() {
     // Defined and reserved values together cover 1..=N with no gap and no overlap, so an
     // implemented family keeps its reserved number and nobody can claim a reserved one.
     for (table, used, last) in [
-        (RESERVED_COMMAND_IDS, &commands, 33),
-        (RESERVED_EFFECT_KINDS, &effects, 35),
+        (RESERVED_COMMAND_IDS, &commands, 34),
+        (RESERVED_EFFECT_KINDS, &effects, 36),
     ] {
         let mut all: Vec<u32> = used.clone();
         for &(value, name) in table {

@@ -5401,8 +5401,8 @@
       "reachable": "none: retired to native/pure_core/src/extend.rs; missing native library raises NativeExtendError with no Python fallback",
       "evidence": {
         "tests": [
-          "spike/test_extend_curve.py",
-          "spike/test_extend_join_modes.py",
+          "native/command_core/src/extend/parity.rs",
+          "native/command_core/src/extend/parity.rs",
           "spike/test_research13_commands.py"
         ],
         "mutants": [
@@ -5732,7 +5732,7 @@
       "reachable": "none: per-adapter library loader, ABI gate, argtypes/restype setup and refusal wrapping now run through native_abi.Binding; every failure still raises the adapter's named error with no Python fallback",
       "evidence": {
         "tests": [
-          "spike/test_extend_join_modes.py"
+          "native/command_core/src/extend/parity.rs"
         ],
         "mutants": [
           "narwhal_pure_core_extend_line_segment_v1 argtype f64 length -> u32: spike/test_extend_join_modes.py RED (ctypes.ArgumentError), GREEN after restore"
@@ -7333,7 +7333,7 @@
       "evidence": {
         "tests": [
           "native/pure_core/src/curve_extend.rs",
-          "spike/test_extend_join_modes.py"
+          "native/command_core/src/extend/parity.rs"
         ],
         "mutants": [
           "deletion of an uncalled adapter: nothing in production can observe it; the same cases run in the Rust unit tests"
@@ -7806,6 +7806,39 @@
       },
       "issue": 699,
       "note": "Offline V1 foundation for curve-only ExtractControlPolygon exact control-net packets (#699); surface-grid/mesh output stays excluded and 0 B Python retired pending qualified host activation and curve-writer checks."
+    },
+    {
+      "id": "split-curve-python-command",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "SplitCmd.on_mode",
+        "SplitCmd._split_at_points",
+        "SplitCmd._split_at_isocurves",
+        "SplitCmd._last_isocurve_point",
+        "SplitCmd._isocurve_options",
+        "DivideCmd._split_target"
+      ],
+      "bytes": 11594,
+      "native_adapter": "narwhal3d/native_command.py",
+      "native_replacement": "native/command_core/src/split.rs (CommandId Split=34 / CREATE_SPLIT=36, NC_CURVE_SINGLE_SURFACE); pure_core curvex::curve_curve_hits, curvex_cut_policy, nearest::search",
+      "status": "retired",
+      "reachable": "none: SplitCmd is a native session; the host only feeds each object's exact NURBS form (or that it is a single surface), splits curves at the session's parameters keeping their class, splits surfaces with the exact surface kernel, and replaces them in one Undo record; a missing application core raises CommandError with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/command_core/src/split/parity.rs",
+          "native/command_core/tests/split.rs",
+          "spike/test_split_isocurve_shrink.py",
+          "spike/test_curve_tools.py",
+          "spike/test_research13_commands.py"
+        ],
+        "mutants": [
+          "tangent touch not refined: parity.rs RED (line x touching circle off by 1e-9)",
+          "collinear overlap not detected: parity.rs RED (L3 x L4 gives 1 piece, not 3)",
+          "message count word One -> 1: tests/split.rs RED (5 traces)"
+        ]
+      },
+      "issue": null,
+      "note": "The old SplitCmd class was 11594 B; the native adapter that replaces it is smaller (repository -2.4 kB net). Cut parameters are parity-tested against oracle data generated from the retired intersect.split_curve_by and the Point route (17 cutting and 9 point cases, piece ends within 1e-12). Surface splitting (by curves and Isocurve) stays on the host exact kernel by design."
     }
   ],
   "tooling_entries": [

@@ -11,8 +11,8 @@ use narwhal_command_core::engine::{
 use narwhal_command_core::protocol::{CPlane, Context};
 use narwhal_command_core::split::{
     applied_message, SplitRequest, ITEM_CURVE, ITEM_ISOCURVE, ITEM_SURFACE, ROLE_CURVES,
-    ROLE_ISOCURVE, ROLE_POINTS, ROLE_SELECT, SPLIT_DIRECTION_BOTH, SPLIT_ISOCURVE, SPLIT_POINT,
-    SPLIT_SHRINK,
+    ROLE_ISOCURVE, ROLE_OPTION, ROLE_POINTS, ROLE_SELECT, SPLIT_DIRECTION_BOTH, SPLIT_ISOCURVE,
+    SPLIT_POINT, SPLIT_SHRINK,
 };
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
@@ -329,7 +329,10 @@ fn isocurve_validates_the_target_and_hands_the_points_to_the_host() {
         "Split point on surface. Press Enter when done ( Direction=U  Shrink=Yes ):"
     );
     assert_eq!(d.state().0, ROLE_ISOCURVE);
-    d.line("Direction=Both");
+    d.line("Direction");
+    assert_eq!(d.state().0, ROLE_OPTION);
+    d.line("Both");
+    assert_eq!(d.state().0, ROLE_ISOCURVE);
     d.line("4,6,0");
     let r = d.line("");
     let req = request(&r);

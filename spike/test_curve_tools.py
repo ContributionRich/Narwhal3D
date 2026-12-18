@@ -292,6 +292,25 @@ check("mesh-derived" in last(msgs) and "not implemented yet" in last(msgs)
 c, msgs, done = drive(ctx, "split", ["Box", ""], select=["V1"])
 check("splitting with a surface is not implemented yet" in last(msgs),
       f"a surface CUTTER is refused by name ({last(msgs)!r})")
+# An ArcCurve (what a reopened document holds) and a PolyCurve are split as themselves:
+# the session's cut parameters are on their NURBS forms and the host maps them back (the
+# circle's piece across its seam is rejoined as a PolyCurve of two arcs, as before).
+ctx = FakeCtx()
+arc_pc = r3.PolyCurve()
+arc_pc.Append(r3.Arc(r3.Circle(r3.Point3d(0, 0, 0), 5.0), 2 * math.pi))
+ctx.add(arc_pc.SegmentCurve(0), "AC")
+poly = r3.PolyCurve()
+poly.Append(r3.Line(r3.Point3d(-6, -2, 0), r3.Point3d(0, -2, 0)))
+poly.Append(r3.Line(r3.Point3d(0, -2, 0), r3.Point3d(0, -6, 0)))
+ctx.add(poly, "PC")
+ctx.add(line((-8, -8, 0), (8, 8, 0)), "Diag")
+c, msgs, done = drive(ctx, "split", ["Diag", ""], select=["AC", "PC"])
+pieces = [g for nm, g in zip(ctx.names(), ctx.geoms()) if nm != "Diag"]
+check(done and len(pieces) == 4 and not any(isinstance(g, r3.NurbsCurve) for g in pieces)
+      and any(isinstance(g, r3.ArcCurve) for g in pieces)
+      and last(msgs) == "2 curves split into 4 pieces.",
+      f"an ArcCurve and a PolyCurve keep their classes ({[type(g).__name__ for g in pieces]}; "
+      f"{last(msgs)!r})")
 
 # ===========================================================================
 # Trim

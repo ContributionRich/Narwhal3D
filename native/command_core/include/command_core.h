@@ -299,6 +299,7 @@ extern "C" {
 #define NC_SPLIT_ROLE_POINTS 1u
 #define NC_SPLIT_ROLE_CURVES 2u
 #define NC_SPLIT_ROLE_ISOCURVE 3u
+#define NC_SPLIT_ROLE_OPTION 4u /* a value sub-prompt is open during the picks */
 #define NC_SPLIT_POINT 1u
 #define NC_SPLIT_ISOCURVE 2u
 #define NC_SPLIT_SHRINK 4u

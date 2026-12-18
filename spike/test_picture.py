@@ -414,8 +414,10 @@ if HAVE_BMESH:
           and split_display.get("narwhal_picture"),
           "fixture is a marker-less imported Picture recognized only from its material")
     split = commands.SplitCmd()
-    split.args = [["ImportedPicture"], [split_cutter]]
-    split_msg, split_done = split.execute(split_ctx)
+    split.begin(split_ctx)
+    for typed in ("ImportedPicture", "", split_cutter):
+        split.feed(typed, split_ctx)
+    split_msg, split_done = split.feed("", split_ctx)
     check(split_done and "2 pieces" in split_msg,
           f"production Split command replaces the imported Picture ({split_msg!r})")
     check_replacements(split_ctx, 2, "Split")

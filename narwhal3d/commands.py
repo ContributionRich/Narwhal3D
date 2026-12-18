@@ -14572,6 +14572,26 @@ class ExtendCmd(Command):
         raise native_command.CommandError("Extend executes through its native session")
 
 
+def _native_split_target(geom, nurbs, params):
+    """``(curve, params)`` to split for cut parameters `params` on `nurbs`, `geom`'s fed NURBS
+    form. A line or polyline shares its parameterisation, so it is split as itself; an arc or
+    a polycurve is split as itself at the parameter of each cut point (exact closest point), so
+    pieces keep the source's class; any other curve is split as its NURBS form."""
+    if isinstance(geom, (r3.LineCurve, r3.PolylineCurve)):
+        return geom, params
+    if not isinstance(geom, (r3.ArcCurve, r3.PolyCurve)):
+        return nurbs, params
+    from . import nearest
+
+    n0, g = nurbs.Domain.T0, geom.Domain
+    mapped = []
+    for t in params:
+        p = nurbs.PointAt(t)
+        mapped.append(g.T0 if t == n0 else
+                      nearest.closest_point_on_curve(geom, (p.X, p.Y, p.Z)).t)
+    return geom, mapped
+
+
 class DivideCmd(Command):
     """`Divide` -- points along curves, or the curves split, at equal segment count, arc
     length or chord length.
@@ -14714,23 +14734,6 @@ class DivideCmd(Command):
         flags = native_command.CURVE_CLOSED if geom.IsClosed else 0
         return self._native.feed_curve(name, revision, nurbs_data.arrays(nurbs), flags)
 
-    def _split_target(self, name, params):
-        """``(curve, params)`` to split: the source itself where its class can be kept."""
-        geom, nurbs = self._split_geoms[name]
-        if isinstance(geom, (r3.LineCurve, r3.PolylineCurve)):
-            return geom, params
-        if not isinstance(geom, r3.ArcCurve):
-            return nurbs, params
-        from . import nearest
-
-        n0, g = nurbs.Domain.T0, geom.Domain
-        mapped = []
-        for t in params:
-            p = nurbs.PointAt(t)
-            mapped.append(g.T0 if t == n0 else
-                          nearest.closest_point_on_curve(geom, (p.X, p.Y, p.Z)).t)
-        return geom, mapped
-
     def _complete(self, ctx, reply):
         if reply.transition != native_command.EFFECT:
             return reply.message, True
@@ -14751,8 +14754,8 @@ class DivideCmd(Command):
             at += 1 + n_items + n_marks
             layer_index = _layer_index_of(ctx, name)
             if split:
-                pieces = intersect.split_curve_at_params(
-                    *self._split_target(name, [row[0] for row in items]))
+                pieces = intersect.split_curve_at_params(*_native_split_target(
+                    *self._split_geoms[name], [row[0] for row in items]))
                 if delete_last and len(pieces) > 1:
                     pieces = pieces[:-1]
                 created.extend(_replace_curve(ctx, name, pieces))
@@ -19436,178 +19439,22 @@ def _cplane_z(cmd, ctx):
 
 
 class SplitCmd(Command):
-    """`Split` (curves and single surfaces) -- the command behavior.
+    """`Split` -- curves by cutting curves or at points; single surfaces by curves or isocurves.
 
-    steps: "Select objects.... Select the cutting objects.... Press Enter to end
-    the command." Curves are split where the cutting CURVES cross them
-    (`intersect.split_curve_by`: exact transversal hits, a closed curve opens at its
-    cuts), or at picked curve points (`Point` mode, built for curves).
-    A PLANAR surface is split EXACTLY by the cutting curves
-    (`bridge.split_planar_surface`; a Picture keeps its image registered). A CURVED
-    single surface splits exactly too (`bridge.split_surface`: a cutting curve on the
-    surface is used as is, a planar one projected along its normal, a 3-D one pulled).
-    `Isocurve` mode (surfaces only, single surface) splits along exact constant-U,
-    constant-V, or Both isocurves through picked surface points (`OURS:` default
-    `Direction=U`), validating strict-interior UV parameters in Rust `pure_core`.
-    `Shrink=Yes` (`No` by default) shrinks each resulting trimmed surface piece's
-    underlying surface to its active trim bounds without faceting.
-    Polysurfaces, and surfaces as cutters, are still REFUSED by name.
-    """
+    command_core owns the steps, the Point and Isocurve modes, Shrink and Direction, every
+    refusal, every curve cut parameter (solved on the fed exact NURBS forms) and the message
+    (`native/command_core/src/split.rs`). Python feeds the objects' exact data, splits each
+    curve at the given parameters keeping its class, and splits surfaces with the exact surface
+    kernel (`bridge.split_surface` / `bridge.split_surface_isocurve`), all in one Undo record.
+    Polysurfaces, and surfaces as cutters, are REFUSED by name."""
 
     name = "Split"
     description = ("Split curves or single surfaces with cutting curves, curve points, "
                    "or surface isocurves.")
-    # MEASURED (research_all_13 #167): with a preselected line the prompt is "Select
-    # cutting objects ( Point ):"; `Point` asks "Point to split curve. Press Enter when
-    # done:" and a point (3,0,0) on (0,0,0)-(6,0,0) then Enter splits it in two, the first
-    # piece (0,0,0)-(3,0,0). A pick off the curve is projected to its closest point (OURS).
-    POINT_PROMPT = "Point to split curve. Press Enter when done:"
-    # OURS: Isocurve prompt collects 3-D surface points and supports Direction=U/V/Both + Shrink.
-    ISOCURVE_PROMPT = "Split point on surface. Press Enter when done:"
     steps = [("Select objects to split. Press Enter when done:", OBJECTS_MULTI),
              ("Select cutting objects:", OBJECTS_MULTI)]
     preselect_names = 1
     cancel_on_empty_set = True
-
-    _isocurve_options = (
-        opts.Option("Direction", opts.ENUM, choices=("U", "V", "Both"), default="U",
-                    help="Isocurve direction to split along (U, V, or Both)."),
-        opts.Option("Shrink", opts.TOGGLE, default=False,
-                    help="(Surfaces only) Shrink the underlying surface."),
-    )
-
-    def __init__(self):
-        super().__init__()
-        self._split_points = None
-        self._isocurve_points = None
-
-    def _last_isocurve_point(self):
-        if self._isocurve_points:
-            return self._isocurve_points[-1]
-        return self._last_point()
-
-    def surface_pick_target(self):
-        """Return the target surface name when collecting surface pick points for Isocurve."""
-        if (self._isocurve_points is not None and self.step_index == 1
-                and self.pending_option is None and self.args and self.args[0]):
-            return self.args[0][0]
-        return None
-
-    def on_mode(self, name, ctx):
-        if name == "Point":
-            if self.step_index != 1:
-                return "Split: select the curves to split first", False
-            targets = self.args[0] if self.args else []
-            if not targets or not all(isinstance(ctx.geom_by_name(n), r3.Curve)
-                                      for n in targets):
-                return "Split: Point splits curves only", False
-            self._split_points = []
-            self.steps[1] = (self.POINT_PROMPT, POINT)
-            self.options = ()             # MEASURED: the point prompt lists no options
-            return None, False
-        if name == "Isocurve":
-            if self.step_index != 1:
-                return "Split: select the surface to split first", False
-            targets = self.args[0] if self.args else []
-            if not targets:
-                return "Split: select the surface to split first", False
-            if len(targets) != 1:
-                return "Split: Isocurve splits one surface at a time", False
-            target_name = targets[0]
-            geom = ctx.geom_by_name(target_name)
-            if geom is None:
-                return f"No object named {target_name!r}", False
-            if isinstance(geom, r3.Curve):
-                return "Split: Isocurve splits surfaces only", False
-            if not bridge.is_single_surface(geom):
-                return _SURFACE_REFUSAL.format(
-                    cmd=target_name, what="splitting", verb="splitter"), False
-            self._isocurve_points = []
-            self.steps[1] = (self.ISOCURVE_PROMPT, POINT)
-            self.options = self._isocurve_options
-            self.opt.setdefault("Direction", "U")
-            self.opt.setdefault("Shrink", False)
-            return None, False
-        return super().on_mode(name, ctx)
-
-    def _feed(self, text, ctx):
-        if (self._isocurve_points is not None and self.step_index == 1
-                and self.pending_option is None):
-            raw = (text or "").strip()
-            if raw:
-                if self.options and not self._numeric_input_wins(raw):
-                    m = opts.match(raw, self.options, self.opt)
-                    if m.status != opts.NONE:
-                        return self._apply_option(m, ctx)
-                try:
-                    self._isocurve_points.append(
-                        parse_point(raw, self._active_cplane(ctx),
-                                    self._last_isocurve_point()))
-                except ValueError as e:
-                    return str(e), False
-                return None, False
-            if not self._isocurve_points:
-                return "Split cancelled", True
-            return self._split_at_isocurves(ctx)
-        if self._split_points is None or self.step_index != 1 or self.pending_option:
-            return super()._feed(text, ctx)
-        raw = (text or "").strip()
-        if raw:
-            try:
-                self._split_points.append(parse_point(raw, self._active_cplane(ctx),
-                                                      self._last_point()))
-            except ValueError as e:
-                return str(e), False
-            return None, False
-        if not self._split_points:
-            return "Split cancelled", True
-        return self._split_at_points(ctx)
-
-    def _split_at_isocurves(self, ctx):
-        target_name = self.args[0][0]
-        geom = ctx.geom_by_name(target_name)
-        if geom is None:
-            return f"No object named {target_name!r}", True
-        if isinstance(geom, r3.Curve) or not bridge.is_single_surface(geom):
-            return _SURFACE_REFUSAL.format(
-                cmd=target_name, what="splitting", verb="splitter"), True
-        direction = self.opt.get("Direction", "U")
-        shrink = bool(self.opt.get("Shrink", False))
-        tol = _document_tolerance(ctx)
-        try:
-            pieces = bridge.split_surface_isocurve(
-                geom, self._isocurve_points, direction=direction,
-                shrink=shrink, tolerance=tol)
-        except (ValueError, RuntimeError) as exc:
-            msg = str(exc)
-            return (msg if msg.startswith("Split") else f"Split: {target_name}: {msg}"), True
-        if len(pieces) < 2:
-            return (f"Split: nothing was split ({target_name}: isocurve did not separate "
-                    f"the surface)"), True
-        new = _replace_curve(ctx, target_name, pieces, base="Surface")
-        return f"Split 1 object(s) ({target_name} -> {len(new)} pieces)", True
-
-    def _split_at_points(self, ctx):
-        from . import intersect, nearest
-
-        report, done = [], 0
-        tol = _document_tolerance(ctx)
-        for nm in self.args[0]:
-            g = ctx.geom_by_name(nm)
-            if not isinstance(g, r3.Curve):
-                continue
-            params = [nearest.closest_point_on_curve(g, p, tolerance=tol).t
-                      for p in self._split_points]
-            pieces = intersect.split_curve_at_params(g, params)
-            if len(pieces) < 2:
-                report.append(f"{nm}: the points are at its ends")
-                continue
-            new = _replace_curve(ctx, nm, pieces)
-            done += 1
-            report.append(f"{nm} -> {len(new)} pieces")
-        head = f"Split {done} curve(s)" if done else "Split: nothing was split"
-        return head + (" (" + "; ".join(report) + ")" if report else ""), True
-
     options = (
         opts.Option("Point", opts.MODE,
                     help="(Curves only) Pick locations on the curve."),
@@ -19617,64 +19464,145 @@ class SplitCmd(Command):
                     help="(Surfaces only) Shrink the underlying surface."),
     )
 
-    def execute(self, ctx: NarwhalContext):
-        targets, cutters = self.args[0], self.args[1]
-        shrink = bool(self.opt.get("Shrink", False))
-        surfaces = 0
-        cut_geoms = []
-        for nm in cutters:
-            g = ctx.geom_by_name(nm)
-            if g is None:
-                return f"No object named {nm!r}", True
-            if not isinstance(g, r3.Curve):
-                return (f"Split: {nm} is not a curve -- splitting with a surface is not "
-                        f"implemented yet"), True
-            cut_geoms.append((nm, g))
-        report, done, untouched = [], 0, []
-        for nm in targets:
-            g = ctx.geom_by_name(nm)
-            if g is None:
-                report.append(f"no object named {nm!r}")
-                continue
-            if not isinstance(g, r3.Curve):
-                # a single surface, planar or curved, splits exactly (OCCT)
-                if not bridge.is_single_surface(g):
-                    report.append(_SURFACE_REFUSAL.format(cmd=nm, what="splitting",
-                                                          verb="splitter"))
-                    continue
-                try:
-                    pieces, _how = bridge.split_surface(g, [c for _n, c in cut_geoms],
-                                                        _cplane_z(self, ctx),
-                                                        shrink=shrink)
-                except ValueError as e:
-                    report.append(f"{nm}: {e}")
-                    continue
-                if len(pieces) < 2:
-                    untouched.append(nm)
-                    continue
-                new = _replace_curve(ctx, nm, pieces, base="Surface")
-                done += 1
-                surfaces += 1
-                report.append(f"{nm} -> {len(new)} pieces")
-                continue
-            mine = [c for n, c in cut_geoms if n.lower() != nm.lower()]
-            try:
-                pieces = bridge.split_curve(g, mine) if mine else [g]
-            except ValueError as e:     # a curve pair the intersection refuses, by name
-                report.append(f"{nm}: {e}")
-                continue
-            if len(pieces) < 2:
-                untouched.append(nm)
-                continue
-            new = _replace_curve(ctx, nm, pieces)
-            done += 1
-            report.append(f"{nm} -> {len(new)} pieces")
-        if untouched:
-            report.append("not crossed by the cutting objects: " + ", ".join(untouched))
-        head = (f"Split {done} object(s)" if surfaces else f"Split {done} curve(s)") \
-            if done else "Split: nothing was split"
-        return head + (" (" + "; ".join(report) + ")" if report else ""), True
+    _native = None
+    _native_prompt = None
 
+    @property
+    def prompt(self) -> str:
+        return super().prompt if self._native is None else self._native_prompt
+
+    def _state(self):
+        try:
+            return self._native.divide_state() if self._native is not None else None
+        except native_command.CommandError:
+            return None                 # the session is over
+
+    def surface_pick_target(self):
+        """The surface the Isocurve picks snap to."""
+        state = self._state()
+        if state is not None and state.role == native_command.SPLIT_ROLE_ISOCURVE:
+            return state.names[0]
+        return None
+
+    def _accept(self, ctx, reply):
+        if reply.transition == native_command.EFFECT:
+            self._native.claim(reply, _registry_revision(ctx))
+        self._native_prompt = reply.prompt
+        state = self._state()
+        if state is not None:
+            self.opt["Shrink"] = bool(state.flags & native_command.SPLIT_SHRINK)
+            kind = (OBJECTS_MULTI if state.role in (native_command.SPLIT_ROLE_SELECT,
+                                                    native_command.SPLIT_ROLE_CURVES) else POINT)
+            self.steps = [(reply.prompt if i == state.step_index else "", kind)
+                          for i in range(state.step_count)]
+            self.step_index = state.step_index
+        return state
+
+    def begin(self, ctx):
+        getter = getattr(ctx, "selected_objects", None)
+        names = [o.name for o in (getter() or [])] if callable(getter) else []
+        self._native = native_command.Session(
+            native_command.COMMAND_SPLIT, _registry_revision(ctx), self._active_cplane(ctx),
+            coords.MODEL_UNIT, names)
+        self._fed = {}
+        reply = self._native.first
+        return self._settle(ctx, reply)
+
+    def _feed(self, text, ctx):
+        if self._native is None or self._state() is None:
+            return f"{self.name} cancelled", True
+        reply = self._native.feed(native_command.INPUT_TEXT, (text or "").strip(),
+                                  _registry_revision(ctx), self._active_cplane(ctx),
+                                  coords.MODEL_UNIT)
+        return self._settle(ctx, reply)
+
+    def _settle(self, ctx, reply):
+        state = self._accept(ctx, reply)
+        while (reply.transition == native_command.PROMPT and state is not None
+               and state.role == native_command.SPLIT_ROLE_CURVES):
+            reply = self._feed_object(ctx, state.names[state.curve_count])
+            state = self._accept(ctx, reply)
+        if reply.transition == native_command.PROMPT:
+            return reply.message, False
+        return self._complete(ctx, reply)
+
+    def _feed_object(self, ctx, name):
+        """The session's object query: `name`'s exact NURBS form, or what it is instead."""
+        geom = ctx.geom_by_name(name)
+        revision = _registry_revision(ctx)
+        if geom is None:
+            return self._native.feed_curve(name, revision, flags=native_command.CURVE_MISSING)
+        if not isinstance(geom, r3.Curve):
+            single = native_command.CURVE_SINGLE_SURFACE if bridge.is_single_surface(geom) else 0
+            return self._native.feed_curve(
+                name, revision, flags=native_command.CURVE_NOT_A_CURVE | single)
+        nurbs = geom if isinstance(geom, r3.NurbsCurve) else geom.ToNurbsCurve()
+        if nurbs is None:
+            return self._native.feed_curve(name, revision, flags=native_command.CURVE_NO_NURBS)
+        self._fed[name] = (geom, nurbs)
+        flags = native_command.CURVE_CLOSED if geom.IsClosed else 0
+        return self._native.feed_curve(name, revision, nurbs_data.arrays(nurbs), flags)
+
+    def _split_one(self, ctx, kind, name, rows, cutters, flags):
+        """One object's outcome line: the pieces made (0 = unchanged) or `!` and a refusal."""
+        from . import intersect
+
+        geom = ctx.geom_by_name(name)
+        try:
+            if kind == native_command.SPLIT_ITEM_CURVE:
+                pieces = intersect.split_curve_at_params(
+                    *_native_split_target(*self._fed[name], [row[0] for row in rows]))
+            elif kind == native_command.SPLIT_ITEM_SURFACE:
+                pieces, _how = bridge.split_surface(
+                    geom, cutters, _cplane_z(self, ctx),
+                    shrink=bool(flags & native_command.SPLIT_SHRINK))
+            else:
+                direction = ("Both" if flags & native_command.SPLIT_DIRECTION_BOTH else
+                             "V" if flags & native_command.SPLIT_DIRECTION_V else "U")
+                pieces = bridge.split_surface_isocurve(
+                    geom, [tuple(row) for row in rows], direction=direction,
+                    shrink=bool(flags & native_command.SPLIT_SHRINK),
+                    tolerance=_document_tolerance(ctx))
+        except (ValueError, RuntimeError) as exc:
+            msg = " ".join(str(exc).split("\n"))
+            if kind != native_command.SPLIT_ITEM_ISOCURVE:
+                msg = f"{name}: {msg}"
+            elif not msg.startswith("Split"):
+                msg = f"Split: {name}: {msg}"
+            return "!" + msg
+        if len(pieces) < 2:
+            return "0"
+        if not self._changed:
+            ctx.note_change(self.name)
+            self._changed = True
+        _replace_curve(ctx, name, pieces,
+                       base="Curve" if kind == native_command.SPLIT_ITEM_CURVE else "Surface")
+        return str(len(pieces))
+
+    def _complete(self, ctx, reply):
+        if reply.transition != native_command.EFFECT:
+            return reply.message, True
+        if reply.effect_kind != native_command.EFFECT_CREATE_SPLIT:
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        session = self._native
+        names = list(session.effect_names(reply))
+        rows = list(session.effect_points(reply))
+        count, flags = int(rows[0][0]), int(rows[0][2])
+        cutters = [ctx.geom_by_name(n) for n in names[count:]]
+        self._changed, lines, at = False, [], 1
+        for name in names[:count]:
+            kind, n = int(rows[at][0]), int(rows[at][1])
+            lines.append(self._split_one(ctx, kind, name, rows[at + 1:at + 1 + n], cutters, flags))
+            at += 1 + n
+        text = "\n".join(lines)
+        if self._changed:
+            return session.resolve(reply, native_command.APPLIED, _published_revision(ctx),
+                                   text).message, True
+        return session.resolve(reply, native_command.FAILED_OUTCOME, _registry_revision(ctx),
+                               text).message, True
+
+    def execute(self, ctx: NarwhalContext):
+        raise native_command.CommandError("Split executes through its native session")
 
 
 _TRIM_EVIDENCE_NAMES = 8

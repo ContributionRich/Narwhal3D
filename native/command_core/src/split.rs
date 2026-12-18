@@ -56,6 +56,8 @@ pub const ROLE_POINTS: u32 = 1;
 pub const ROLE_CURVES: u32 = 2;
 /// Point picks on the one surface (`Isocurve`): the host snaps them to `names[0]`.
 pub const ROLE_ISOCURVE: u32 = 3;
+/// A value sub-prompt (Direction) is open during the picks: typed text only.
+pub const ROLE_OPTION: u32 = 4;
 
 /// `NcDivideState.flags` for Split.
 pub const SPLIT_POINT: u32 = 1;
@@ -248,6 +250,7 @@ impl SplitState {
             return ROLE_CURVES;
         }
         match self.mode {
+            Mode::Point | Mode::Isocurve if protocol.has_pending_option() => ROLE_OPTION,
             Mode::Cut => ROLE_SELECT,
             Mode::Point => ROLE_POINTS,
             Mode::Isocurve => ROLE_ISOCURVE,
