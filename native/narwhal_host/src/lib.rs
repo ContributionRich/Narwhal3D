@@ -410,6 +410,21 @@ impl Scene {
         self.selected.clear();
     }
 
+    /// The selected objects' ids (stable across edits that re-list objects).
+    pub fn selected_ids(&self) -> Vec<[u8; 16]> {
+        self.selected
+            .iter()
+            .filter_map(|&k| self.doc.objects.get(k as usize).map(|o| o.id))
+            .collect()
+    }
+
+    /// Selects the objects with these ids (ones that are gone drop out).
+    pub fn reselect(&mut self, ids: &[[u8; 16]]) {
+        self.selected = (0..self.doc.objects.len() as u32)
+            .filter(|&k| ids.contains(&self.doc.objects[k as usize].id))
+            .collect();
+    }
+
     /// Re-samples wires (and exact solids) if the view scale moved enough; true when
     /// rebuilt.
     pub fn refresh_wires(&mut self) -> bool {

@@ -121,6 +121,9 @@ pub struct App {
     /// Objects whose control points are on (PointsOn), by id.
     pub points_on: Vec<[u8; 16]>,
     /// Selected sub-objects (Ctrl+Shift picks): object index, kind, part index.
+    /// Picked sub-objects: (the object's stable id as a u128, kind, OCCT index). Ids,
+    /// not positions, so a pick survives edits that re-list objects and display
+    /// rebuilds (the OCCT numbering does not depend on the tessellation).
     pub sel_parts: Vec<(u128, narwhal_host_select::PartKind, u32)>,
     /// Selected control points: object id and control-point index.
     pub sel_points: Vec<([u8; 16], usize)>,
@@ -1184,8 +1187,11 @@ impl App {
 
     /// Redisplays after a layer edit and reports it.
     fn after_layer_edit(&mut self, done: Result<String, String>) -> Changed {
+        // Not an edit of the objects: the selection stays (by id; the refresh re-lists).
+        let ids = self.scene.selected_ids();
         let all = done.and_then(|m| self.history.refresh_all(&mut self.scene.doc).map(|_| m));
         self.scene.rebuild();
+        self.scene.reselect(&ids);
         match all {
             Ok(m) if !m.is_empty() => self.hud.cmd.message(m),
             Ok(_) => {}
@@ -2711,7 +2717,7 @@ impl App {
         for &(obj, kind, index) in &self.sel_parts {
             let Some(p) = parts
                 .objects
-                .get(obj as usize)
+                .get(self.part_object(obj).unwrap_or(usize::MAX))
                 .and_then(|o| o.parts.iter().find(|p| p.kind == kind && p.index == index))
             else {
                 continue;
@@ -3189,7 +3195,10 @@ impl App {
         }
         // Picked faces and edges: their solids (commands then act on the parts).
         for &(obj, _, _) in &self.sel_parts {
-            if let Some(o) = self.scene.doc.objects.get(obj as usize) {
+            if let Some(o) = self
+                .part_object(obj)
+                .and_then(|k| self.scene.doc.objects.get(k))
+            {
                 if !names.contains(&o.id_string()) {
                     names.push(o.id_string());
                 }
@@ -3319,11 +3328,11 @@ impl App {
         let scene = self.select_scene();
         let mut sel = narwhal_host_select::Selector::default();
         sel.selection.objects = self.scene.selected.iter().map(|&k| k as u128).collect();
-        sel.selection.parts = self.sel_parts.clone();
+        sel.selection.parts = self.parts_by_index();
         match sel.release(&scene, &view, at, [x, y], mods) {
             narwhal_host_select::ClickResult::Selected(s) => {
                 self.set_selected(&s.objects);
-                self.sel_parts = s.parts;
+                self.sel_parts = self.parts_by_id(s.parts);
             }
             narwhal_host_select::ClickResult::Menu { candidates, anchor } => {
                 let rows = candidates.iter().map(|c| c.label.clone()).collect();
@@ -3410,12 +3419,12 @@ impl App {
                 let scene = self.select_scene();
                 let mut sel = narwhal_host_select::Selector::default();
                 sel.selection.objects = self.scene.selected.iter().map(|&k| k as u128).collect();
-                sel.selection.parts = self.sel_parts.clone();
+                sel.selection.parts = self.parts_by_index();
                 if let narwhal_host_select::ClickResult::Selected(s) =
                     sel.choose(&scene, &cands[k], mods)
                 {
                     self.set_selected(&s.objects);
-                    self.sel_parts = s.parts;
+                    self.sel_parts = self.parts_by_id(s.parts);
                 }
             }
             self.choosing = None;
@@ -7066,6 +7075,98 @@ mod exact_solids {
         assert_eq!(held(&a).0["face_types"], serde_json::json!({"PLANE": 5}));
     }
 
+    /// A picked face is held by the solid's stable id and OCCT index: it survives an
+    /// edit that re-lists the objects, a display re-tessellation at a new zoom, and a
+    /// layer edit (which keeps the object selection too).
+    #[test]
+    fn picked_parts_and_the_selection_survive_rebuilds() {
+        use narwhal_host_select::PartKind;
+        let mut a = app();
+        typed(&mut a, "Line\n10,0,0\n12,0,0\n");
+        let solid = Geometry::Solid(crate::exact::Source::Recipe(
+            r#"{"kind":"box","dx":4,"dy":4,"dz":4}"#.into(),
+        ));
+        a.history.add(&mut a.scene.doc, solid).unwrap();
+        a.scene.rebuild();
+        let boxk = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| matches!(o.geometry, Geometry::Solid(_)))
+            .unwrap();
+        let parts = crate::mouse::scene(&a.scene, false, &[]);
+        let top = parts.objects[boxk]
+            .parts
+            .iter()
+            .find(|p| {
+                p.kind == PartKind::Face
+                    && !p.display.triangles.is_empty()
+                    && p.display.triangles.iter().flatten().all(|q| q[2] == 4.0)
+            })
+            .map(|p| p.index)
+            .unwrap();
+        let id = u128::from_le_bytes(a.scene.doc.objects[boxk].id);
+        a.sel_parts = vec![(id, PartKind::Face, top)];
+        let centre = |a: &App| a.parts_centre().expect("the picked face");
+        let close = |p: P3, q: P3| (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9);
+        assert!(close(centre(&a), [2.0, 2.0, 4.0]));
+        // Edit the line: it is re-listed, the box changes position in the list.
+        let line = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| matches!(o.geometry, Geometry::Curve(_)))
+            .unwrap();
+        let lid = a.scene.doc.objects[line].id_string();
+        a.scene.selected = vec![line as u32];
+        // (Move acts on picked parts when there are any: set them aside for this edit.)
+        let picked = std::mem::take(&mut a.sel_parts);
+        typed(&mut a, "Move\n0,0,0\n0,1,0\n");
+        a.sel_parts = picked;
+        assert_ne!(
+            a.scene
+                .doc
+                .objects
+                .iter()
+                .position(|o| matches!(o.geometry, Geometry::Solid(_))),
+            Some(boxk),
+            "the box was re-listed ({lid})"
+        );
+        assert!(
+            close(centre(&a), [2.0, 2.0, 4.0]),
+            "the same face after the edit"
+        );
+        // Re-tessellation at a new zoom keeps the face (OCCT numbering).
+        a.scene
+            .camera_mut()
+            .zoom_extents([1.9, 1.9, 3.9], [2.1, 2.1, 4.1]);
+        assert!(a.scene.refresh_wires(), "re-tessellated");
+        assert!(
+            close(centre(&a), [2.0, 2.0, 4.0]),
+            "the same face after re-tessellation"
+        );
+        // A layer edit keeps the object selection.
+        let k = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| matches!(o.geometry, Geometry::Solid(_)))
+            .unwrap();
+        a.scene.selected = vec![k as u32];
+        a.after_layer_edit(Ok(String::new()));
+        let k2 = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| matches!(o.geometry, Geometry::Solid(_)))
+            .unwrap();
+        assert_eq!(a.scene.selected, vec![k2 as u32]);
+    }
+
     /// Move on a picked face of an exact solid moves that face exactly (an OCCT local
     /// move: still six planar faces, now 5 tall) as one Undo; a vertex is refused by
     /// name and leaves the document alone.
@@ -7151,7 +7252,8 @@ mod exact_solids {
         };
         use narwhal_host_select::PartKind;
         let corner = find(PartKind::Vertex, &|d| d.points.contains(&[4.0, 0.0, 4.0]));
-        a.sel_parts = vec![(0, PartKind::Vertex, corner)];
+        let id0 = u128::from_le_bytes(a.scene.doc.objects[0].id);
+        a.sel_parts = vec![(id0, PartKind::Vertex, corner)];
         let n = a.history.authority.as_ref().unwrap().doc.undo_count();
         typed(&mut a, "Move\n0,0,0\n0,0,1\n");
         assert_eq!(
@@ -7185,7 +7287,8 @@ mod exact_solids {
             find(PartKind::Face, &flat(4.0)),
             find(PartKind::Face, &flat(0.0)),
         );
-        a.sel_parts = vec![(0, PartKind::Face, top), (0, PartKind::Face, bottom)];
+        let id0 = u128::from_le_bytes(a.scene.doc.objects[0].id);
+        a.sel_parts = vec![(id0, PartKind::Face, top), (id0, PartKind::Face, bottom)];
         let n = a.history.authority.as_ref().unwrap().doc.undo_count();
         typed(&mut a, "Move\n0,0,0\n0,0,1\n");
         assert_eq!(

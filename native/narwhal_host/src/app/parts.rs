@@ -31,7 +31,7 @@ impl App {
                 .scene
                 .doc
                 .objects
-                .get(obj as usize)
+                .get(self.part_object(obj).unwrap_or(usize::MAX))
                 .ok_or("the picked object is gone")?;
             let source = match moved.iter().find(|(id, _)| *id == o.id) {
                 Some((_, s)) => s.clone(),
@@ -87,7 +87,7 @@ impl App {
                 .scene
                 .doc
                 .objects
-                .get(obj as usize)
+                .get(self.part_object(obj).unwrap_or(usize::MAX))
                 .ok_or("the picked object is gone")?;
             let id = narwhal_host_document::Id(o.id);
             match per.iter_mut().find(|(i, _, _)| *i == id) {
@@ -141,7 +141,7 @@ impl App {
                 .scene
                 .doc
                 .objects
-                .get(obj as usize)
+                .get(self.part_object(obj).unwrap_or(usize::MAX))
                 .ok_or("the picked object is gone")?;
             let id = narwhal_host_document::Id(o.id);
             match per.iter_mut().find(|(i, _)| *i == id) {
@@ -177,6 +177,34 @@ impl App {
         Ok((n.to_string(), true))
     }
 
+    /// The position of the object a picked part belongs to (`sel_parts` hold ids).
+    pub(super) fn part_object(&self, id: u128) -> Option<usize> {
+        let id = id.to_le_bytes();
+        self.scene.doc.objects.iter().position(|o| o.id == id)
+    }
+
+    /// `sel_parts` as host_select numbers objects (positions); gone objects drop out.
+    pub(super) fn parts_by_index(&self) -> Vec<(u128, narwhal_host_select::PartKind, u32)> {
+        self.sel_parts
+            .iter()
+            .filter_map(|&(id, kind, i)| Some((self.part_object(id)? as u128, kind, i)))
+            .collect()
+    }
+
+    /// Parts from host_select (by position) stored by stable object id.
+    pub(super) fn parts_by_id(
+        &self,
+        parts: Vec<(u128, narwhal_host_select::PartKind, u32)>,
+    ) -> Vec<(u128, narwhal_host_select::PartKind, u32)> {
+        parts
+            .into_iter()
+            .filter_map(|(k, kind, i)| {
+                let o = self.scene.doc.objects.get(k as usize)?;
+                Some((u128::from_le_bytes(o.id), kind, i))
+            })
+            .collect()
+    }
+
     /// The bounding-box centre of the picked parts' drawn points.
     pub(super) fn parts_centre(&self) -> Option<crate::exact::P3> {
         let parts = crate::mouse::scene(&self.scene, false, &[]);
@@ -184,7 +212,7 @@ impl App {
         for &(obj, kind, index) in &self.sel_parts {
             let Some(p) = parts
                 .objects
-                .get(obj as usize)
+                .get(self.part_object(obj).unwrap_or(usize::MAX))
                 .and_then(|o| o.parts.iter().find(|p| p.kind == kind && p.index == index))
             else {
                 continue;
