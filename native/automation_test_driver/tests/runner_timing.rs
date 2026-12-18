@@ -371,7 +371,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g37-layers: + native layer commands host suite.
 // and g37: - five dead host-wrapper smokes (calc, bearing, svgpath, unitformat, macro_plan) now Rust-pinned.
 const REVIEWED_DISPATCH_SHA: &str =
-    "d52e63419d9085dc36da617370a257751afd043789e069584983366ee45fee46";
+    "be55c899d279ef78fe81af5827dcd9c962e689306967242ac65c4ab7034d27e0";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -396,7 +396,22 @@ const REVIEWED_DISPATCH_SHA: &str =
 // g37-layers: + native layer commands host suite (BLENDER_SUITES).
 // launcher-env: + welcome entry release build (the document core's thumbnailer
 // install test runs the built entry).
-const REVIEWED_ADDITIONS: [&str; 153] = [
+// g37: + command-bar text selection live GUI suite (#1028).
+// g37 (#1073): + application-core real-kernel STEP export job against the gate-built geometry core.
+const REVIEWED_ADDITIONS: [&str; 157] = [
+    r#"    run "Rust welcome entry build" cargo +1.95.0 build --release \
+        --manifest-path native/welcome/Cargo.toml --locked --offline
+"#,
+    r#"    spike/test_toolbar_ui_actions.py
+"#,
+    r#"    run "command-bar text selection live" "$PYTHON" spike/test_cmdbar_select_gui.py --launch
+"#,
+    r#"        run "Rust application-core real-kernel STEP export job" env \
+            NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
+            LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --manifest-path native/application_core/Cargo.toml \
+            --target-dir "$PRECLOSE_TEST_DIR/application-step" --offline --locked \
+            --test step_export_job -- --ignored
+"#,
     r#"    spike/test_changedegree.py
 "#,
     r#"    spike/test_changedegree_host.py
