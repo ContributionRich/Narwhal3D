@@ -412,6 +412,17 @@ fn properties_and_unbuilt_panels() {
     });
     let t = texts(&lay(&mut c, &s));
     assert!(t.contains(&"2 objects".to_string()));
+    assert!(!t.contains(&"Geometry".to_string()), "no note, no row");
+    for o in &mut s.selection {
+        o.geometry_note = "faceted legacy geometry".into();
+    }
+    let t = texts(&lay(&mut c, &s));
+    assert!(t.contains(&"faceted legacy geometry".to_string()), "{t:?}");
+    s.selection[1].geometry_note.clear();
+    let t = texts(&lay(&mut c, &s));
+    assert_eq!(t.iter().filter(|x| *x == "(varies)").count(), 3, "{t:?}");
+    s.selection[0].geometry_note.clear();
+    let t = texts(&lay(&mut c, &s));
     assert_eq!(t.iter().filter(|x| *x == "(varies)").count(), 2, "{t:?}");
     assert!(
         t.contains(&"Layer 01".to_string()),

@@ -8805,6 +8805,11 @@ mod host_gaps {
         assert!(what.contains("faceted legacy geometry"), "{what}");
         let exact = a.what(tag(1)).unwrap();
         assert!(!exact.contains("faceted legacy"), "{exact}");
+        assert_eq!(
+            au::geometry_note(a.doc.object(id).unwrap()),
+            Some("faceted legacy geometry")
+        );
+        assert_eq!(au::geometry_note(a.doc.object(tag(1)).unwrap()), None);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

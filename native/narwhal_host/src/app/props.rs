@@ -102,6 +102,9 @@ impl App {
                         s => source_label(s, ""),
                     },
                     print_width: source_label(at.print_width_source, &width_label(at.print_width)),
+                    geometry_note: crate::authority::geometry_note(o)
+                        .unwrap_or_default()
+                        .to_string(),
                 })
             })
             .collect();

@@ -841,14 +841,21 @@ impl Authority {
                 hd::properties::Representation::Other => "not geometry",
             }
         ));
-        // A legacy stand-in: display triangles with no master to be the geometry.
-        if o.master.is_none()
-            && o.geometry.user_string(hd::DOCUMENT_FORM_KEY) == Some("triangulated")
-        {
-            out.push_str("; faceted legacy geometry (a triangulated stand-in, no exact form)");
+        if let Some(note) = geometry_note(o) {
+            out.push_str(&format!(
+                "; {note} (a triangulated stand-in, no exact form)"
+            ));
         }
         Ok(out)
     }
+}
+
+/// A note on what an object's geometry IS when the display is not the whole story:
+/// a legacy stand-in (display triangles with no master to be the geometry) is
+/// "faceted legacy geometry". None for ordinary geometry.
+pub fn geometry_note(o: &hd::Object) -> Option<&'static str> {
+    (o.master.is_none() && o.geometry.user_string(hd::DOCUMENT_FORM_KEY) == Some("triangulated"))
+        .then_some("faceted legacy geometry")
 }
 
 /// The save refusals the user can act on, with the way out (OURS wording).

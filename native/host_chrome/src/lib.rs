@@ -109,6 +109,8 @@ pub struct SelectedObject {
     pub print_color: [u8; 3],
     pub print_color_source: String,
     pub print_width: String,
+    /// What the geometry is when that matters ("faceted legacy geometry"); "" for none.
+    pub geometry_note: String,
 }
 
 /// An editable Properties row.
@@ -1076,6 +1078,28 @@ impl Chrome {
                 }
             }
             top = y0;
+        }
+        // Read-only: what the geometry is, when the selection carries a note.
+        let note = agg(&|o| json!(o.geometry_note));
+        let note = match note.state {
+            AggregateState::Same => note
+                .value
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default(),
+            _ => "(varies)".to_string(),
+        };
+        if !note.is_empty() {
+            let y0 = top - row_h;
+            hits.push(([body[0], y0, body[2], y0 + row_h], Target::Surface));
+            l.text(x, y0 + 8.0 * s, font, 0, rgba(t, "TEXT_MUTED"), b"Geometry")?;
+            l.text(
+                x + m::PROPS_LABEL_W * s,
+                y0 + 8.0 * s,
+                font,
+                0,
+                rgba(t, "TEXT"),
+                note.as_bytes(),
+            )?;
         }
         l.clip_pop()?;
         Ok(())
