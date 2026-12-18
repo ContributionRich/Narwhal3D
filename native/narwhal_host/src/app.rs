@@ -220,6 +220,8 @@ impl App {
                 [last[0], at[1], last[2]],
                 last,
             ],
+            // Every placed segment plus the rubber band to the cursor.
+            ("Polyline", _) => pts.iter().copied().chain([at]).collect(),
             _ => vec![last, at],
         }
     }
@@ -236,6 +238,7 @@ impl App {
         match effect {
             Effect::Point(p) => label(Geometry::Point(p), h, doc, "point"),
             Effect::Line(a, b) => label(Geometry::Curve(line_curve(a, b)), h, doc, "line"),
+            Effect::Polyline(p) => label(Geometry::Curve(geom::polyline(&p)), h, doc, "polyline"),
             Effect::Circle(c, r, [x, y]) => {
                 label(Geometry::Curve(geom::circle(c, r, x, y)), h, doc, "circle")
             }
@@ -832,8 +835,8 @@ mod tests {
         // Unknown names say so; others are refused honestly.
         typed(&mut a, "\u{1b}Qqqzzz\n");
         assert_eq!(last(&a), "Unknown command: Qqqzzz");
-        typed(&mut a, "Polyline\n");
-        assert_eq!(last(&a), "Polyline: not implemented in the native host yet");
+        typed(&mut a, "Lines\n");
+        assert_eq!(last(&a), "Lines: not implemented in the native host yet");
     }
 
     fn cvs(a: &App, k: usize) -> (usize, usize, bool) {
@@ -872,6 +875,44 @@ mod tests {
             a.key(Key::Z, CTRL, "z");
             assert_eq!(a.scene.doc.objects.len(), n);
         }
+    }
+
+    #[test]
+    fn polyline_is_exact_degree_one_with_close_autoclose_preview_and_one_undo() {
+        let mut a = app();
+        typed(&mut a, "Polyline\n0,0,0\n4,0,0\n4,3,0\nClose\n");
+        assert_eq!(last(&a), "Created polyline (4 pts, closed)");
+        let Geometry::Curve(c) = &a.scene.doc.objects[0].geometry else {
+            panic!()
+        };
+        assert_eq!((c.order, c.rational), (2, false));
+        assert_eq!(c.knots, vec![0.0, 4.0, 7.0, 12.0], "chord-length knots");
+        assert_eq!(
+            &c.cvs[12..16],
+            &[0.0, 0.0, 0.0, 1.0],
+            "closed on the exact start"
+        );
+        // Clicks: the preview chains every placed point to the cursor, and clicking the
+        // start again after three points autocloses.
+        typed(&mut a, "Polyline\n");
+        let at = |a: &App, p: P3| snap::project(&a.scene.camera, p).unwrap();
+        for p in [[10.0, 0.0, 0.0], [14.0, 0.0, 0.0], [14.0, 3.0, 0.0]] {
+            let (x, y) = at(&a, p);
+            a.click(x, y);
+        }
+        assert_eq!(a.preview_shape([1.0, 1.0, 0.0]).len(), 4);
+        let (x, y) = at(&a, [10.0, 0.0, 0.0]);
+        a.click(x, y);
+        assert_eq!(last(&a), "Created polyline (4 pts, closed)");
+        assert_eq!(a.runner.active_name(), None);
+        let Geometry::Curve(c) = &a.scene.doc.objects[1].geometry else {
+            panic!()
+        };
+        assert_eq!(c.cvs.len(), 16);
+        assert_eq!(c.cvs[..4], c.cvs[12..16]);
+        // One Undo record each.
+        a.key(Key::Z, CTRL, "z");
+        assert_eq!(a.scene.doc.objects.len(), 1);
     }
 
     #[test]

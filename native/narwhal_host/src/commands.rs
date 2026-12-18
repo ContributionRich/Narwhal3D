@@ -4,9 +4,9 @@
 //! command's protocol (prompts, options, typed coordinates, Enter/Esc). The host only
 //! performs each effect and acknowledges it, exactly as the current runtime does.
 //!
-//! Implemented in this host: Point, Line, Circle, Arc, Rectangle, Box, Delete, Move and
-//! Copy. Every other catalog command answers "<Name>: not implemented in the native
-//! host yet" (Polyline is not a command_core command yet, so it is one of those).
+//! Implemented in this host: Point, Line, Polyline, Circle, Arc, Rectangle, Box, Delete,
+//! Move and Copy. Every other catalog command answers "<Name>: not implemented in the
+//! native host yet".
 
 use narwhal_command_core::catalog::{Catalog, Executor, HostFacts};
 use narwhal_command_core::engine::{
@@ -14,9 +14,10 @@ use narwhal_command_core::engine::{
 };
 use narwhal_command_core::protocol::{CPlane, Context, StepKind};
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 9] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 10] = [
     CommandId::Point,
     CommandId::Line,
+    CommandId::Polyline,
     CommandId::Circle,
     CommandId::Arc,
     CommandId::Rectangle,
@@ -31,6 +32,8 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 9] = [
 pub enum Effect {
     Point([f64; 3]),
     Line([f64; 3], [f64; 3]),
+    /// Ordered vertices; closed when the last repeats the first.
+    Polyline(Vec<[f64; 3]>),
     /// Centre, radius, frame x and y.
     Circle([f64; 3], f64, [[f64; 3]; 2]),
     /// Start, a point on the arc, end.
@@ -85,6 +88,8 @@ impl Runner {
         Self {
             catalog: Catalog::build(&HostFacts {
                 document_adapter: true,
+                // This host performs CreatePolyline (`App::perform`).
+                native_polyline: true,
                 ..Default::default()
             }),
             active: None,
@@ -199,6 +204,7 @@ impl Runner {
                 step.effect = match e.payload {
                     Payload::CreatePoint(p) => Some(Effect::Point(p)),
                     Payload::CreateLine(a, b) => Some(Effect::Line(a, b)),
+                    Payload::CreatePolyline(p) => Some(Effect::Polyline(p)),
                     Payload::CreateCircle(c, r, xy, _) => Some(Effect::Circle(c, r, xy)),
                     Payload::CreateArc(s, m, e) => Some(Effect::Arc(s, m, e)),
                     Payload::CreateRectangle(c, r) => Some(Effect::Rectangle(c, r)),
@@ -346,10 +352,10 @@ mod tests {
             (s.messages, r.active_name()),
             (vec!["Line cancelled".into()], None)
         );
-        let s = r.start("Polyline").unwrap();
+        let s = r.start("Lines").unwrap();
         assert_eq!(
             s.messages,
-            vec!["Polyline: not implemented in the native host yet".to_string()]
+            vec!["Lines: not implemented in the native host yet".to_string()]
         );
         assert!(r.start("Qqqqzz").is_none());
         assert_eq!(r.completions("li", 3)[0], "Line");
