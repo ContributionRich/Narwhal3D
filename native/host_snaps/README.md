@@ -18,7 +18,7 @@ at a solved parameter. No display polyline or tessellation is read.
 | Near | curve | the curve point whose SCREEN projection is closest to the pointer (golden section on exact points); only when no other snap is in range |
 | Perp | curve, needs a previous point | roots of (C - base).C', end feet of open curves excluded |
 | Tan | curve (degree >= 2), needs a previous point | planar: roots of n.((C - base) x C'); else zeros of the cross product |
-| Int | curve pairs | `pure_core::curvex` (the app's `intersect.curve_curve`: span subdivision then Newton on the true curves), tol 1e-6, depth 40; no self-intersections (as the app) |
+| Int | curve pairs and a curve with itself | `pure_core::curvex` (the app's `intersect.curve_curve`: span subdivision then Newton on the true curves), tol 1e-6, depth 40; self-intersections solved separately |
 | Point | point / point cloud | the points |
 | Vertex | mesh vertices | "Snap to a mesh or SubD vertex" |
 
@@ -45,9 +45,26 @@ The marker is the same open square for every mode (ui_core `ui_snap_marker`); dr
 * The app's Knot list is empty for real curves (`bridge.curve_snap_target` passes no
   knots); here Knot snaps to the interior knots, as the help describes.
 * Vertex is implemented (mesh vertices); the app reports it unimplemented.
-* Not implemented (no snap is offered, never a stand-in): oblique-ellipse axis-end
-  Quads, Mid-only segment proximity, control/edit points as Point, curve
-  self-intersections, SmartTrack and one-shot snaps.
+* Not implemented (no snap is offered, never a stand-in): Mid-only segment
+  proximity, edit points other than the ones the host passes as control points.
+
+### Added in round 2
+
+* **Quad on oblique ellipses:** the axis ends (normal feet from the recognised centre)
+  are added after the CPlane extremes, duplicates removed (help: object_snaps, Quad note).
+* **Control/edit points:** `Target::set_control_points` with the points the host
+  displays (PointsOn or selected grips); they are Point snaps (help: Point).
+* **Int on one curve:** a curve crossing itself (grid seeds, Gauss-Newton on the exact
+  curve; a closed seam is not a hit). `Snap::other == Some(self)`.
+* **One-shot snaps:** `Settings::one_shot("end")` (typed name or Shift-click) makes
+  that snap the only one for the next pick; `Settings::picked()` spends it. OURS: it
+  applies even with Disable on; Perp/Tan still never on a first point.
+* **SmartTrack basics** (`SmartTrack`, help options/modeling_aids_smarttrack): hover
+  capture for End/Point/Mid/Cen/Vertex only, Ctrl manual capture, clear, max count
+  dropping the oldest, CPlane-ortho tracking lines and crossings of two smart points'
+  lines (crossing preferred, OURS). Refused by name (`SmartTrack::unsupported()`):
+  OrthoAngle, tan/perp tracking lines, tracking-line x curve intersections, guides,
+  typed distances. Delay and max count have no documented defaults: caller supplies.
 
 ## Wiring into `native/narwhal_host` (not done here; that crate has another owner)
 
