@@ -5005,6 +5005,42 @@ def _subobject_source(geom):
     return "brep", r3.Brep.CreateFromSurface(geom)
 
 
+def _opennurbs_is_valid(geom):
+    """Check openNURBS validity via `IsValidWithLog` or `IsValid` without mutating `geom`."""
+    checker = getattr(geom, "IsValidWithLog", None)
+    if callable(checker):
+        try:
+            res = checker()
+            return bool(res[0] if isinstance(res, tuple) else res)
+        except Exception:  # noqa: BLE001
+            return False
+    val = getattr(geom, "IsValid", None)
+    if val is None:
+        return True
+    try:
+        return bool(val() if callable(val) else val)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def geometry_is_valid(geom):
+    """Return whether `geom` (and any registered OCCT master) passes validity checks."""
+    if geom is None:
+        return False
+    if isinstance(geom, (r3.Brep, r3.Extrusion, r3.Surface)):
+        k = _kernel()
+        master = k.master_of(geom)
+        if k.representation_of(geom) == k.ANALYTIC_MASTER and master is None:
+            return False
+        if master is not None:
+            occt = _occt()
+            if occt is not None and occt.available() and not occt.check_shape_valid(master):
+                return False
+            if k.faceted_in_file(geom):
+                return True
+    return _opennurbs_is_valid(geom)
+
+
 def _brep_face_triangles(brep, face):
     """Hit-test triangles for one rhino3dm brep face (the no-master route). A planar face
     with one loop is ear-clipped INSIDE its trim (a circular cap is a disc, not its square

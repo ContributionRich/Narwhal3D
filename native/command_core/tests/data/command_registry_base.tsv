@@ -88,6 +88,7 @@ selkeyvalue	SelKeyValue	SelKeyValueCmd
 sellayer	SelLayer	SelLayerCmd
 sellast	SelLast	SelLastCmd
 selprev	SelPrev	SelPrevCmd
+selbadobjects	SelBadObjects	SelBadObjectsCmd
 hide	Hide	HideCmd
 show	Show	ShowCmd
 lock	Lock	LockCmd

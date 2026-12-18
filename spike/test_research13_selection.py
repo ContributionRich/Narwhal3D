@@ -259,6 +259,30 @@ check(prop("seldup") == (["E"], "Found 1 duplicate. 1 object added to selection.
       "SelDup selects the unlocked copy only")
 
 
+# #999 SelBadObjects, native: select visible, unlocked objects failing validity check;
+# valid box and valid curves are NOT selected; hidden/locked bad objects excluded.
+ctx = Ctx()
+ctx.model.add_object(bridge.make_box((0, 0, 0), (1, 1, 0), 1), "ValidBox", 0)
+ctx.add("ValidLine", 1)
+bad_brep = r3.Brep()                    # empty brep fails openNURBS IsValid
+ctx.model.add_object(bad_brep, "BadBrep", 0)
+bad_curve = r3.PolylineCurve([r3.Point3d(0, 0, 0), r3.Point3d(0, 0, 0)])
+ctx.model.add_object(bad_curve, "BadCurve", 0)
+bad_mesh = r3.Mesh()
+ctx.model.add_object(bad_mesh, "BadMesh", 0)
+ctx.model.add_object(r3.Brep(), "HiddenBad", 0)
+ctx.model.add_object(r3.Brep(), "LockedBad", 0)
+for fobj in ctx.model.file.Objects:
+    if fobj.Attributes.Name == "HiddenBad":
+        fobj.Attributes.Mode = r3.ObjectMode.Hidden
+    elif fobj.Attributes.Name == "LockedBad":
+        fobj.Attributes.Mode = r3.ObjectMode.Locked
+check(prop("selbadobjects") == (["BadBrep", "BadCurve", "BadMesh"], "3 objects added to selection."),
+      "SelBadObjects selects visible, unlocked invalid brep/curve/mesh and skips valid/hidden/locked")
+check(commands.COMMANDS["selbadobjects"].records_undo is False,
+      "SelBadObjects records no Undo step")
+
+
 failed = [label for ok, label in checks if not ok]
 print(f"\n{len(checks) - len(failed)}/{len(checks)} passed")
 sys.exit(1 if failed else 0)

@@ -1449,6 +1449,23 @@ def is_valid(shape):
         return False
 
 
+def check_shape_valid(shape):
+    """Non-mutating OCCT `BRepCheck_Analyzer` validity check for an exact shape."""
+    if shape is None:
+        return False
+    try:
+        return bool(_shape_facts(shape)[0])
+    except KernelError as exc:
+        if "unavailable" not in str(exc) or not available():
+            return False
+        from OCP.BRepCheck import BRepCheck_Analyzer
+
+        try:
+            return bool(BRepCheck_Analyzer(shape).IsValid())
+        except Exception:  # noqa: BLE001
+            return False
+
+
 def solid_components(shape):
     """Extract exact OCCT solids, validating every connected result before publication.
 
