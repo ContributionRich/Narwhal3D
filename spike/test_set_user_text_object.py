@@ -157,7 +157,7 @@ class PolicyContractTests(unittest.TestCase):
 def _load_command_stack():
     for module_name in (
         "cplane", "bridge", "gumball", "osnap", "coords", "options",
-        "undo", "divide", "project", "extend",
+        "undo", "project", "extend",
         "named_cplanes", "selection_state",
     ):
         _load(f"narwhal3d.{module_name}", f"narwhal3d/{module_name}.py")
