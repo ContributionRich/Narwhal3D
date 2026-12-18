@@ -3198,7 +3198,8 @@
           "schema-1 volume at the default epsilon: schema1_volume_stays_the_frozen_raw_integration RED",
           "schema-1 volume through span_safe_volume: schema1_volume_stays_the_frozen_raw_integration RED",
           "binary format reported as version 3: schema1_volume_format_and_threads RED",
-          "thread pool never bounded: schema1_volume_format_and_threads RED"
+          "thread pool never bounded: schema1_volume_format_and_threads RED",
+          "document worker never bounds geometry_core's pool: test_document_exact_work RED (20 != 2, designserver)"
         ]
       },
       "note": "Parity against OCP: 144 schema-1 volumes (recipe replays, mirrored, scaled and single faces) bit-identical; both kernels report BinTools format 4. document_kernel_binding stays as availability glue (it reports the loaded OCP binding itself); document_clear_cache_flags stays with the BinTools handle I/O it prepares."
