@@ -476,6 +476,109 @@ impl Authority {
         }
         .map_err(err)
     }
+
+    /// Import a file as ONE Undo step: STEP (.step/.stp) as exact OCCT masters on the
+    /// current layer, or another .3dm/.narwhal as loose objects keeping their layer paths
+    /// (host_document's Insert rules). Returns how many objects arrived.
+    pub fn import(&mut self, path: &Path) -> Result<usize, String> {
+        let layer = self.layer()?;
+        let step = has_ext(path, &["step", "stp"]);
+        if !step && !has_ext(path, &["3dm", "narwhal"]) {
+            return Err(format!(
+                "refused: importing {} is not implemented yet (STEP, .3dm and .narwhal are)",
+                path.display()
+            ));
+        }
+        let mut t = self.doc.begin("Import");
+        let made = if step {
+            t.import_step(path, layer)
+        } else {
+            t.insert_file(path, None)
+        };
+        match made {
+            Ok(ids) => {
+                t.commit();
+                Ok(ids.len())
+            }
+            Err(e) => {
+                t.cancel();
+                Err(e.message().to_string())
+            }
+        }
+    }
+
+    /// Insert a .3dm/.narwhal as a new block definition named after the file, with one
+    /// instance at the origin (OURS: Rhino's Insert asks for a point, scale and rotation;
+    /// those prompts are not implemented yet). ONE Undo step. Returns the block name.
+    pub fn insert(&mut self, path: &Path) -> Result<String, String> {
+        if !has_ext(path, &["3dm", "narwhal"]) {
+            return Err(format!(
+                "refused: Insert reads .3dm and .narwhal files, not {}",
+                path.display()
+            ));
+        }
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or("refused: the file name is not text")?
+            .to_string();
+        let identity = [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ];
+        let mut t = self.doc.begin("Insert");
+        match t.insert_file(path, Some((&name, identity))) {
+            Ok(_) => {
+                t.commit();
+                Ok(name)
+            }
+            Err(e) => {
+                t.cancel();
+                Err(e.message().to_string())
+            }
+        }
+    }
+
+    /// Export `ids` by extension: STEP (exact masters only; faceted or master-less objects
+    /// are refused by name) or binary STL (mesh objects only). Nothing else is written.
+    pub fn export(&self, ids: &[hd::Id], path: &Path) -> Result<(), String> {
+        if has_ext(path, &["step", "stp"]) {
+            self.doc.export_step(ids, path).map_err(err)
+        } else if has_ext(path, &["stl"]) {
+            self.doc.export_stl(ids, path).map_err(err)
+        } else {
+            Err(format!(
+                "refused: exporting {} is not implemented yet (STEP and STL are)",
+                path.display()
+            ))
+        }
+    }
+
+    /// Purge unused block definitions, layers, materials and linetypes as ONE Undo step.
+    pub fn purge(&mut self) -> Result<String, String> {
+        let mut t = self.doc.begin("Purge");
+        match t.purge() {
+            Ok(r) => {
+                t.commit();
+                Ok(format!(
+                    "Purged {} block definition(s), {} layer(s), {} material(s), {} linetype(s)",
+                    r.blocks.len(),
+                    r.layers.len(),
+                    r.materials.len(),
+                    r.linetypes.len()
+                ))
+            }
+            Err(e) => {
+                t.cancel();
+                Err(e.message().to_string())
+            }
+        }
+    }
+}
+
+fn has_ext(path: &Path, exts: &[&str]) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| exts.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
 /// `.narwhal` (the app's package: OCCT masters byte for byte) or else `.3dm` (masters

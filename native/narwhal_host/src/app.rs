@@ -228,10 +228,14 @@ pub const HOST_RUN_COMMANDS: [&str; 19] = [
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
-pub const HOST_CHROME_KEYS: [&str; 9] = [
+pub const HOST_CHROME_KEYS: [&str; 13] = [
     "open",
     "save",
     "saveas",
+    "import",
+    "export",
+    "insert",
+    "purge",
     "undo",
     "redo",
     "maxviewport",
@@ -334,7 +338,33 @@ fn clip(cam: &crate::camera::Camera, a: (f64, f64), b: (f64, f64)) -> Option<[(f
 /// a build without the `dialogs` feature.
 #[cfg(feature = "dialogs")]
 fn ask_path(open: bool) -> Option<std::path::PathBuf> {
-    let d = rfd::FileDialog::new().add_filter("Rhino 3D Models", &["3dm"]);
+    ask_file(open, &[("Rhino 3D Models", &["3dm"])])
+}
+
+#[cfg(not(feature = "dialogs"))]
+fn ask_path(_: bool) -> Option<std::path::PathBuf> {
+    None
+}
+
+/// The file filters of each file command's dialog.
+const IMPORT_FILTERS: [(&str, &[&str]); 2] = [
+    ("STEP (*.step, *.stp)", &["step", "stp"]),
+    ("Rhino 3D Models", &["3dm", "narwhal"]),
+];
+const INSERT_FILTERS: [(&str, &[&str]); 1] = [("Rhino 3D Models", &["3dm", "narwhal"])];
+const EXPORT_FILTERS: [(&str, &[&str]); 2] = [
+    ("STEP (*.step, *.stp)", &["step", "stp"]),
+    ("STL binary (*.stl)", &["stl"]),
+];
+
+/// The native file dialog with `filters`. `None` when cancelled or without `dialogs`.
+#[cfg(feature = "dialogs")]
+fn ask_file(open: bool, filters: &[(&str, &[&str])]) -> Option<std::path::PathBuf> {
+    let d = filters
+        .iter()
+        .fold(rfd::FileDialog::new(), |d, (name, exts)| {
+            d.add_filter(*name, exts)
+        });
     if open {
         d.pick_file()
     } else {
@@ -343,7 +373,7 @@ fn ask_path(open: bool) -> Option<std::path::PathBuf> {
 }
 
 #[cfg(not(feature = "dialogs"))]
-fn ask_path(_: bool) -> Option<std::path::PathBuf> {
+fn ask_file(_: bool, _: &[(&str, &[&str])]) -> Option<std::path::PathBuf> {
     None
 }
 
@@ -625,11 +655,65 @@ impl App {
                 return Some(Ok(format!("{word}: cancelled")));
             }
         }
+        let filters: &[(&str, &[&str])] = match word.as_str() {
+            "import" => &IMPORT_FILTERS,
+            "insert" => &INSERT_FILTERS,
+            "export" => &EXPORT_FILTERS,
+            _ => &[],
+        };
+        if path.is_none() && self.dialogs && !filters.is_empty() {
+            path = ask_file(word != "export", filters);
+            if path.is_none() {
+                return Some(Ok(format!("{word}: cancelled")));
+            }
+        }
         Some(match word.as_str() {
             "open" => self.open_file(path),
             "save" | "saveas" => self.save_file(path, word == "saveas"),
+            "import" | "insert" | "export" | "purge" => self.exchange(&word, path),
             _ => return None,
         })
+    }
+
+    /// Import / Insert / Export / Purge through the authoritative document, ONE Undo step
+    /// each (Export changes nothing). A missing path is refused by name (typed runs).
+    fn exchange(&mut self, word: &str, path: Option<std::path::PathBuf>) -> Result<String, String> {
+        let title = format!("{}{}", word[..1].to_ascii_uppercase(), &word[1..]);
+        let path = match (word, path) {
+            ("purge", _) => std::path::PathBuf::new(),
+            (_, Some(p)) => p,
+            (_, None) => return Err(format!("{title}: type \"{title} <path>\"")),
+        };
+        self.ensure_authority()
+            .map_err(|e| format!("{title}: {e}"))?;
+        let ids: Vec<narwhal_host_document::Id> = self
+            .scene
+            .selected
+            .iter()
+            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+            .map(|o| narwhal_host_document::Id(o.id))
+            .collect();
+        let a = self.history.authority.as_mut().expect("set above");
+        let done = match word {
+            "import" => a
+                .import(&path)
+                .map(|n| format!("Imported {n} object(s) from {}", path.display())),
+            "insert" => a
+                .insert(&path)
+                .map(|n| format!("Inserted block \"{n}\" from {}", path.display())),
+            "export" if ids.is_empty() => Err("select objects first".into()),
+            "export" => a
+                .export(&ids, &path)
+                .map(|()| format!("Exported {} object(s) to {}", ids.len(), path.display())),
+            _ => a.purge(),
+        }
+        .map_err(|e| format!("{title}: {e}"))?;
+        if word != "export" {
+            self.history.refresh_all(&mut self.scene.doc)?;
+            self.scene.selected.clear();
+            self.scene.rebuild();
+        }
+        Ok(done)
     }
 
     fn open_file(&mut self, path: Option<std::path::PathBuf>) -> Result<String, String> {
@@ -1779,8 +1863,15 @@ impl App {
             }
             self.hud.cmd.set_last(line.trim());
             self.sync();
-            changed.geometry = true;
-            changed.upload = true;
+            // Export and Save change no geometry: a rebuild would drop the selection.
+            let word = line.trim().split(' ').next().unwrap_or("");
+            let word = word
+                .trim_start_matches(['_', '-', '!'])
+                .to_ascii_lowercase();
+            if !matches!(word.as_str(), "export" | "save" | "saveas") {
+                changed.geometry = true;
+                changed.upload = true;
+            }
             return changed;
         }
         if let Some(result) = self.view_command(line) {
@@ -5976,5 +6067,147 @@ mod typed_selection {
         a.sync();
         typed(&mut a, "SelPrev\n");
         assert_eq!(a.scene.selected, vec![0]);
+    }
+}
+
+#[cfg(test)]
+mod exchange {
+    use super::tests::{app, last, typed};
+    use super::*;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("nw-host-exchange-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(name)
+    }
+
+    fn doc(a: &App) -> &narwhal_host_document::Document {
+        &a.history.authority.as_ref().unwrap().doc
+    }
+
+    /// A saved .3dm holding two lines.
+    fn two_lines_file() -> std::path::PathBuf {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        typed(&mut a, "Line\n0,3,0\n4,3,0\n");
+        let path = scratch("two.3dm");
+        typed(&mut a, &format!("Save {}\n", path.display()));
+        assert!(path.exists(), "{}", last(&a));
+        path
+    }
+
+    /// Import of a .3dm brings its objects loose, Insert brings one block instance, each
+    /// ONE Undo step; Purge then frees the block definition nothing uses (ONE Undo step).
+    #[test]
+    fn import_insert_and_purge_are_one_undo_each() {
+        let src = two_lines_file();
+        let mut a = app();
+        typed(&mut a, &format!("Import {}\n", src.display()));
+        assert_eq!(a.scene.doc.objects.len(), 2, "{}", last(&a));
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 0);
+        typed(&mut a, &format!("Insert {}\n", src.display()));
+        assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
+        assert!(matches!(
+            a.scene.doc.objects[0].geometry,
+            Geometry::Instance(_)
+        ));
+        assert_eq!(doc(&a).blocks().len(), 1);
+        assert_eq!(doc(&a).blocks()[0].name, "two");
+        typed(&mut a, "Undo\n");
+        assert_eq!((a.scene.doc.objects.len(), doc(&a).blocks().len()), (0, 0));
+        typed(&mut a, "Redo\n");
+        // Delete the instance: the definition is unused, so Purge removes it.
+        a.scene.selected = vec![0];
+        typed(&mut a, "Delete\n");
+        assert_eq!(doc(&a).blocks().len(), 1);
+        typed(&mut a, "Purge\n");
+        assert!(
+            last(&a).starts_with("Purged 1 block definition(s)"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(doc(&a).blocks().len(), 0);
+        typed(&mut a, "Undo\n");
+        assert_eq!(doc(&a).blocks().len(), 1);
+    }
+
+    /// The menus' Import..., Export..., Insert... and Purge rows are enabled: the host runs
+    /// their keys.
+    #[test]
+    fn file_menu_rows_are_enabled() {
+        use narwhal_host_chrome::content::{menus, MenuRow};
+        let keys: std::collections::BTreeSet<String> =
+            HOST_CHROME_KEYS.iter().map(|k| k.to_string()).collect();
+        fn find(rows: &[MenuRow], key: &str) -> bool {
+            rows.iter().any(|r| match r {
+                MenuRow::Item {
+                    command, enabled, ..
+                } => *enabled && command.as_deref() == Some(key),
+                MenuRow::Submenu { rows, .. } => find(rows, key),
+                MenuRow::Separator => false,
+            })
+        }
+        let all = menus(&keys).unwrap();
+        for key in ["import", "export", "insert", "purge"] {
+            assert!(all.iter().any(|(_, rows)| find(rows, key)), "{key}");
+        }
+    }
+
+    /// Export writes nothing it cannot carry exactly: lines are not meshes (STL) and have
+    /// no master (STEP); an unknown format and an empty selection are refused by name.
+    #[test]
+    fn export_refuses_by_name() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        let stl = scratch("x.stl");
+        typed(&mut a, &format!("Export {}\n", stl.display()));
+        assert!(last(&a).contains("select objects first"), "{}", last(&a));
+        typed(&mut a, "SelAll\n");
+        typed(&mut a, &format!("Export {}\n", stl.display()));
+        assert!(last(&a).contains("is not a mesh"), "{}", last(&a));
+        let step = scratch("x.step");
+        typed(&mut a, &format!("Export {}\n", step.display()));
+        assert!(last(&a).contains("no exact OCCT master"), "{}", last(&a));
+        let obj = scratch("x.obj");
+        typed(&mut a, &format!("Export {}\n", obj.display()));
+        assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
+        assert!(!stl.exists() && !step.exists() && !obj.exists());
+        typed(&mut a, "Import\n");
+        assert!(last(&a).contains("Import <path>"), "{}", last(&a));
+    }
+
+    /// An exact cylinder exports to STEP with its cylindrical face analytic and imports
+    /// back as ONE exact master (volume pi r^2 h), ONE Undo step.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn step_round_trip_is_exact() {
+        let mut a = app();
+        let recipe = r#"{"kind":"cylinder","radius":2,"height":4}"#;
+        let solid = Geometry::Solid(crate::exact::Source::Recipe(recipe.into()));
+        a.history.add(&mut a.scene.doc, solid).unwrap();
+        typed(&mut a, "SelAll\n");
+        let step = scratch("c.step");
+        typed(&mut a, &format!("Export {}\n", step.display()));
+        let text = std::fs::read_to_string(&step).unwrap_or_else(|_| last(&a));
+        assert!(text.contains("CYLINDRICAL_SURFACE"), "{}", last(&a));
+        let mut b = app();
+        typed(&mut b, &format!("Import {}\n", step.display()));
+        assert_eq!(b.scene.doc.objects.len(), 1, "{}", last(&b));
+        let id = doc(&b).object_ids()[0];
+        let m = doc(&b)
+            .object(id)
+            .unwrap()
+            .master
+            .as_ref()
+            .expect("a master");
+        let v = m.summary["volume"].as_f64().unwrap();
+        let want = std::f64::consts::PI * 4.0 * 4.0;
+        assert!((v - want).abs() < 1e-6 * want, "volume {v}");
+        assert_eq!(m.summary["airtight"], serde_json::Value::Bool(true));
+        typed(&mut b, "Undo\n");
+        assert_eq!(b.scene.doc.objects.len(), 0);
     }
 }
