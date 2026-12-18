@@ -251,8 +251,10 @@ impl Runner {
         if suite == "plan" {
             // Preserve the original driver's integration tests without copying
             // anything except src/manifests into private mutant crates.
+            // Share only this campaign's pristine dependency cache. Cargo keeps
+            // path-distinct producer fingerprints; mutant targets remain separate.
             let original = self.root.join("native/automation_core");
-            let (c, o) = self.cargo(&original, &target.join("full-tests"), "test", None)?;
+            let (c, o) = self.cargo(&original, target, "test", None)?;
             if c != 0 || !positive(&o, true) {
                 return Err(format!("plan full Rust baseline failed: {o}"));
             }
