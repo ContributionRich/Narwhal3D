@@ -102,7 +102,7 @@ class WorkerBoundsTests(unittest.TestCase):
             completion = bundle(output, [shape])
             with ob.document_bounds_context() as state:
                 self.assertTrue(ob.document_accept_bounds(state, output, completion))
-                with patch.object(ob, '_exact_bounds', side_effect=AssertionError('cache miss')):
+                with patch.object(ob, '_native_bounds', side_effect=AssertionError('cache miss')):
                     first = ob.tight_bbox(shape)
                     second = ob.tight_bbox(shape)
                 self.assertEqual(first, native)
@@ -145,7 +145,7 @@ class WorkerBoundsTests(unittest.TestCase):
             with ob.document_bounds_context() as state:
                 self.assertTrue(ob.document_accept_bounds(state,output,completion))
                 fresh=ob.DocumentBoundsFacts(ob._document_bounds_identity())
-                with patch.object(ob,'_exact_bounds',wraps=ob._exact_bounds) as native:
+                with patch.object(ob,'_native_bounds',wraps=ob._native_bounds) as native:
                     ob.document_measure_bounds(shape,fresh)
                     native.assert_called_once()
                 self.assertEqual(state['hits'],0)

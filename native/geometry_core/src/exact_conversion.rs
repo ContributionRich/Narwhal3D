@@ -39,6 +39,12 @@ extern "C" {
         eps: *const f64,
         raw: *mut f64,
     ) -> i32;
+    fn narwhal_occt_adapter_tight_bbox(
+        data: *const u8,
+        length: usize,
+        parallel: u32,
+        out: *mut f64,
+    ) -> i32;
 }
 
 /// Number of `f64` values `narwhal_geometry_core_mass_properties_v1` writes.
@@ -322,6 +328,47 @@ pub unsafe extern "C" fn narwhal_geometry_core_mass_properties_v1(
         }
         let report = mass_report(&raw);
         unsafe { ptr::copy_nonoverlapping(report.as_ptr(), out, MASS_PROPERTIES_LEN) };
+        0
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Bounds of caller-owned BinTools bytes, tight on the surfaces, as
+/// `occt_backend.tight_bbox` computed in Python: OCCT's optimal box without triangulation or
+/// tolerance, and, when any face is not elementary, each side measured as an exact distance
+/// from a far plane. `out` = `[xmin, ymin, zmin, xmax, ymax, zmax]`; `parallel` (0/1) lets the
+/// distance queries use OCCT's caller-bounded thread pool. Returns 0 or a negative error.
+/// # Safety
+/// `data` must be readable for `length` bytes and `out` writable for six f64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_tight_bbox_v1(
+    data: *const u8,
+    length: usize,
+    parallel: u32,
+    out: *mut f64,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if parallel > 1
+        || !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(out.cast_const(), 6)
+        || spans_overlap(data, length, out.cast::<u8>(), 6 * 8)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut bounds = [0f64; 6];
+        let status =
+            unsafe { narwhal_occt_adapter_tight_bbox(data, length, parallel, bounds.as_mut_ptr()) };
+        if status != ADAPTER_OK || bounds.iter().any(|v| !v.is_finite()) {
+            return if status == ADAPTER_OK {
+                ERROR_KERNEL_FAILURE
+            } else {
+                adapter_error(status)
+            };
+        }
+        unsafe { ptr::copy_nonoverlapping(bounds.as_ptr(), out, 6) };
         0
     }))
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
@@ -679,5 +726,78 @@ mod tests {
         assert_eq!((r[0], r[1], r[2]), (2.0, 4.5, 0.5));
         assert_eq!(r[6], 4.5f64.sqrt() * MASS_ERR_FLOOR);
         assert_eq!((r[9], r[10]), (8.0, 8.0 * MASS_ERR_FLOOR));
+    }
+
+    fn bbox(bytes: &[u8], parallel: u32) -> (i64, [f64; 6]) {
+        let mut out = [0f64; 6];
+        let status = unsafe {
+            narwhal_geometry_core_tight_bbox_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                parallel,
+                out.as_mut_ptr(),
+            )
+        };
+        (status, out)
+    }
+
+    fn close(a: &[f64; 6], b: &[f64; 6], tol: f64) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tol)
+    }
+
+    #[test]
+    fn tight_bbox_is_exact_on_curved_and_bspline_solids() {
+        let (status, b) = bbox(&replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#), 0);
+        assert_eq!(status, 0);
+        assert!(close(&b, &[-3., -3., 0., 3., 3., 5.], 1e-12), "{b:?}");
+        // A NURBS-converted sphere: the optimal box alone falls inside at the seam, so every
+        // side is measured; both the serial and the parallel query reach the true extremes.
+        let sphere = replayed(r#"{"kind":"sphere","radius":2}"#);
+        let mut out = vec![0; 1];
+        let mut required = 0usize;
+        let n = unsafe {
+            narwhal_geometry_core_nurbs_convert_seam_safe_v1(
+                sphere.as_ptr(),
+                sphere.len(),
+                ptr::null_mut(),
+                0,
+            )
+        };
+        assert!(n > 0);
+        out.resize(n as usize, 0);
+        let written = unsafe {
+            narwhal_geometry_core_nurbs_convert_seam_safe_v1(
+                sphere.as_ptr(),
+                sphere.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        required += written as usize;
+        assert_eq!(required, out.len());
+        for parallel in [0, 1] {
+            let (status, b) = bbox(&out, parallel);
+            assert_eq!(status, 0);
+            assert!(
+                close(&b, &[-2., -2., -2., 2., 2., 2.], 1e-6),
+                "{parallel}: {b:?}"
+            );
+        }
+        // An ellipsoid is one B-spline face: the optimal box pads it by the 1e-7 edge
+        // tolerance (MEASURED), and only the measured sides reach the true extremes.
+        let ellipsoid = replayed(
+            r#"{"kind":"sphere","radius":1,"xform":[2,0,0,0, 0,3,0,0, 0,0,4,0, 0,0,0,1]}"#,
+        );
+        for parallel in [0, 1] {
+            let (status, b) = bbox(&ellipsoid, parallel);
+            assert_eq!(status, 0);
+            assert!(
+                close(&b, &[-2., -3., -4., 2., 3., 4.], 1e-9),
+                "{parallel}: {b:?}"
+            );
+        }
+        let a = box_bytes(1., 1., 1.);
+        assert_eq!(bbox(&a[..8], 0).0, ERROR_MALFORMED_BREP);
+        assert_eq!(bbox(&a, 2).0, ERROR_INVALID_ARGUMENT);
     }
 }

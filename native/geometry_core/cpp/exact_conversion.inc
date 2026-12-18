@@ -444,3 +444,95 @@ extern "C" std::int32_t narwhal_occt_adapter_mass_properties(
     return kUnexpectedFailure;
   }
 }
+
+// occt_backend.tight_bbox: bounds tight on the surfaces. AddOptimal without triangulation or
+// shape tolerance (zero gap) is exact on elementary faces (MEASURED); when any face is not
+// elementary each of the six sides is instead MEASURED as the exact distance from a plane
+// placed a full span outside the first estimate. A side whose distance query fails keeps the
+// estimate. `parallel` lets BRepExtrema use OCCT's (caller-bounded) thread pool.
+// out = {xmin, ymin, zmin, xmax, ymax, zmax}.
+extern "C" std::int32_t narwhal_occt_adapter_tight_bbox(const std::uint8_t* data,
+                                                        std::size_t length,
+                                                        std::uint32_t parallel,
+                                                        double* out) noexcept {
+  if (data == nullptr || length == 0 || out == nullptr || parallel > 1U) return kInvalidArgument;
+  TopoDS_Shape shape;
+  try {
+    shape = deserialize_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    Bnd_Box box;
+    box.SetGap(0.0);
+    BRepBndLib::AddOptimal(shape, box, false, false);
+    if (box.IsVoid()) return kKernelFailure;
+    const gp_Pnt a = box.CornerMin();
+    const gp_Pnt b = box.CornerMax();
+    double lo[3] = {a.X(), a.Y(), a.Z()};
+    double hi[3] = {b.X(), b.Y(), b.Z()};
+    bool elementary = true;
+    for (TopExp_Explorer it(shape, TopAbs_FACE); elementary && it.More(); it.Next()) {
+      switch (BRepAdaptor_Surface(TopoDS::Face(it.Current())).GetType()) {
+        case GeomAbs_Plane: case GeomAbs_Cylinder: case GeomAbs_Cone: case GeomAbs_Sphere:
+        case GeomAbs_Torus: break;
+        default: elementary = false; break;
+      }
+    }
+    double out_lo[3] = {lo[0], lo[1], lo[2]};
+    double out_hi[3] = {hi[0], hi[1], hi[2]};
+    if (!elementary) {
+      const double span =
+          std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]}) + 1.0;
+      const double mid[3] = {(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0,
+                             (lo[2] + hi[2]) / 2.0};
+      BRepExtrema_DistShapeShape shared;
+      if (parallel != 0U) {
+        shared.SetMultiThread(true);
+        shared.LoadS1(shape);
+      }
+      for (int ax = 0; ax < 3; ++ax) {
+        for (const double sign : {-1.0, 1.0}) {
+          const double base = (sign < 0 ? lo : hi)[ax] + sign * span;
+          double origin[3] = {mid[0], mid[1], mid[2]};
+          origin[ax] = base;
+          double normal[3] = {0.0, 0.0, 0.0};
+          normal[ax] = 1.0;
+          const TopoDS_Face face =
+              BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(origin[0], origin[1], origin[2]),
+                                             gp_Dir(normal[0], normal[1], normal[2])),
+                                      -4 * span, 4 * span, -4 * span, 4 * span)
+                  .Face();
+          bool done = false;
+          double value = 0.0;
+          if (parallel != 0U) {
+            shared.LoadS2(face);
+            shared.Perform();
+            done = shared.IsDone();
+            if (done) value = shared.Value();
+          } else {
+            BRepExtrema_DistShapeShape ext(shape, face);
+            if (!ext.IsDone()) ext.Perform();
+            done = ext.IsDone();
+            if (done) value = ext.Value();
+          }
+          if (!done) continue;
+          if (sign < 0) {
+            out_lo[ax] = base + value;
+          } else {
+            out_hi[ax] = base - value;
+          }
+        }
+      }
+    }
+    for (int k = 0; k < 3; ++k) {
+      out[k] = out_lo[k];
+      out[3 + k] = out_hi[k];
+    }
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}

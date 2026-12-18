@@ -4185,70 +4185,37 @@ def tight_bbox(shape, *, parallel=False):
     gives the extreme point on that side. Elementary-only shapes keep the fast path, which
     was measured exact for them. ``parallel`` opts into native distance-query
     threading only; callers must first bound OCCT's worker pool. The default
-    remains serial and both paths measure the same six extrema.
+    remains serial and both paths measure the same six extrema. NATIVE
+    (`narwhal_geometry_core_tight_bbox_v1`); Python only serializes the shape.
     """
     reused = _document_bounds_lookup(shape)
     if reused is not None:
         return reused
+    return _native_bounds(shape, parallel=parallel)
+
+
+def _native_bounds(shape, *, parallel=False):
+    """Host glue for `narwhal_geometry_core_tight_bbox_v1`: serialize, measure, read back."""
+    import ctypes
+    from .. import native_geometry
+
     _need()
-    from OCP.Bnd import Bnd_Box
-    from OCP.BRepBndLib import BRepBndLib
-
-    bb = Bnd_Box()
-    bb.SetGap(0.0)
-    BRepBndLib.AddOptimal_s(shape, bb, False, False)
-    a, b = bb.CornerMin(), bb.CornerMax()
-    lo, hi = [a.X(), a.Y(), a.Z()], [b.X(), b.Y(), b.Z()]
-    if set(face_types(shape)) <= set(ELEMENTARY_FACE_TYPES):
-        return tuple(lo), tuple(hi)
-    return _exact_bounds(shape, lo, hi, parallel=parallel)
-
-
-#: Face types whose `AddOptimal_s` box is exact (MEASURED, see `tight_bbox`).
-ELEMENTARY_FACE_TYPES = ("PLANE", "CYLINDER", "CONE", "SPHERE", "TORUS")
-
-
-def _exact_bounds(shape, lo, hi, *, parallel=False):
-    """The six bounds of `shape`, each the exact distance to a far plane (see `tight_bbox`).
-    `lo`/`hi` is a first estimate; the planes are placed a full span beyond it, so an
-    estimate that is short (the defect being fixed) cannot put a plane inside the shape."""
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-    from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
-
-    # The document worker explicitly opts in after bounding OCCT's native pool.
-    # Reuse only this invocation's loaded source; each plane is still solved exactly.
-    if parallel:
-        distance = BRepExtrema_DistShapeShape()
-        distance.SetMultiThread(True)
-        distance.LoadS1(shape)
-    span = max(h - l for l, h in zip(lo, hi)) + 1.0
-    mid = [(l + h) / 2.0 for l, h in zip(lo, hi)]
-    out_lo, out_hi = list(lo), list(hi)
-    for ax in range(3):
-        for sign in (-1.0, 1.0):
-            base = (lo if sign < 0 else hi)[ax] + sign * span
-            origin = list(mid)
-            origin[ax] = base
-            normal = [0.0, 0.0, 0.0]
-            normal[ax] = 1.0
-            face = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(*origin), gp_Dir(*normal)),
-                                           -4 * span, 4 * span, -4 * span, 4 * span).Face()
-            if parallel:
-                distance.LoadS2(face)
-                distance.Perform()
-                ext = distance
-            else:
-                ext = BRepExtrema_DistShapeShape(shape, face)
-            if not ext.IsDone():
-                ext.Perform()
-            if not ext.IsDone():
-                continue                     # keep the estimate for this side
-            if sign < 0:
-                out_lo[ax] = base + ext.Value()
-            else:
-                out_hi[ax] = base - ext.Value()
-    return tuple(out_lo), tuple(out_hi)
+    data = bytes(shape_to_bytes(shape, triangles=False))
+    if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("bounding box input exceeds transport budget")
+    out = (ctypes.c_double * 6)()
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None or not hasattr(binding.library, "narwhal_geometry_core_tight_bbox_v1"):
+            raise KernelError("native tight bounding box unavailable")
+        fn = binding.library.narwhal_geometry_core_tight_bbox_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32,
+                       ctypes.POINTER(ctypes.c_double)]
+        fn.restype = ctypes.c_int64
+        status = int(fn(data, len(data), 1 if parallel else 0, out))
+    if status:
+        raise KernelError(f"native tight bounding box refused ({status})")
+    return tuple(out[0:3]), tuple(out[3:6])
 
 
 def bevel_affected_edges(shape, size, indices, chamfer=False):

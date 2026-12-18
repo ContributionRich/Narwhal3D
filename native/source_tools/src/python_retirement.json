@@ -2309,6 +2309,34 @@
       "note": "Parity with the retired Python on 12 real shapes x solid/area-only (box, cylinder, sphere, cone, torus, drilled box, box-union-cylinder, NURBS-converted cylinder, B-spline prism and revolution faces, prism over a NURBS circle, ellipsoid): values within 1e-9 relative. Native integrations are span-safe."
     },
     {
+      "id": "occt-python-tight-bbox",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_exact_bounds",
+        "ELEMENTARY_FACE_TYPES"
+      ],
+      "bytes": 2567,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_tight_bbox_v1 (zero-gap optimal box, and six exact far-plane distances when any face is not elementary, serial or on OCCT's bounded pool); occt_backend.tight_bbox keeps only the document bounds cache and _native_bounds serialization",
+      "status": "retired",
+      "reachable": "none: every tight_bbox caller runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs",
+          "spike/test_document_exact_work.py",
+          "spike/test_document_worker_bounds.py"
+        ],
+        "mutants": [
+          "exact_conversion.inc never measure sides: tight_bbox_is_exact_on_curved_and_bspline_solids RED (ellipsoid padded 1e-7)",
+          "exact_conversion.inc low side reversed: Rust tight_bbox test RED",
+          "exact_conversion.inc parallel query measures the wrong operand: Rust tight_bbox test RED",
+          "exact_conversion.inc distance results dropped: Rust tight_bbox test RED"
+        ]
+      },
+      "issue": null,
+      "note": "Parity with the retired Python on 12 real shapes, serial and parallel: bit-identical bounds. Python tests that patched OCP BRepExtrema internals (one source, six planes, serial default, single Perform) were replaced by the Rust test; cache tests now patch _native_bounds."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [
