@@ -128,6 +128,48 @@ pub fn replay(json: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// geometry_core's `bevel_edge_targets`: for `{"a": operand, "edges": [ids]}`, the
+/// `edge_targets` signatures and `edge_endpoints` (start first) a variable fillet needs.
+#[cfg(feature = "exact")]
+pub fn bevel_edge_targets(query: &str) -> Result<serde_json::Value, String> {
+    extern "C" {
+        fn narwhal_geometry_core_bevel_edge_targets_v1(
+            input: *const u8,
+            len: usize,
+            output: *mut u8,
+            capacity: usize,
+            detail: *mut u8,
+            detail_capacity: usize,
+        ) -> i64;
+    }
+    let mut detail = [0u8; 2048];
+    let mut call = |out: *mut u8, cap: usize| unsafe {
+        narwhal_geometry_core_bevel_edge_targets_v1(
+            query.as_ptr(),
+            query.len(),
+            out,
+            cap,
+            detail.as_mut_ptr(),
+            detail.len(),
+        )
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n <= 0 || n > 64 * 1024 * 1024 {
+        let why = String::from_utf8_lossy(&detail);
+        return Err(why.trim_end_matches('\0').to_string());
+    }
+    let mut bytes = vec![0; n as usize];
+    if call(bytes.as_mut_ptr(), bytes.len()) != n {
+        return Err("the edge-target query changed size".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn bevel_edge_targets(_query: &str) -> Result<serde_json::Value, String> {
+    Err("exact OCCT solids need a native host built with the `exact` feature".into())
+}
+
 #[cfg(not(feature = "exact"))]
 pub fn replay(_json: &str) -> Result<Vec<u8>, String> {
     Err("exact OCCT solids need a native host built with the `exact` feature".into())

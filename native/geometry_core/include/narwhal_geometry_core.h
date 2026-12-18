@@ -177,6 +177,9 @@ int64_t narwhal_geometry_core_shape_section_v1(const uint8_t*, size_t, uint8_t*,
 int64_t narwhal_geometry_core_split_face_v1(const uint8_t*, size_t, const uint8_t* const*, const size_t*, size_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_bevel_affected_edges_v1(const uint8_t*, size_t, uint32_t, double, const uint64_t*, size_t, uint64_t*, size_t);
 int64_t narwhal_geometry_core_bevel_sections_v1(const uint8_t*, size_t, uint8_t*, size_t, uint8_t*, size_t);
+/* Variable-fillet inputs: {"a": recipe, "edges": [ids]} -> JSON {"edge_targets": [...],
+ * "edge_endpoints": [[[x,y,z],[x,y,z]], ...]}, aligned with edges. Two-pass, detail on refusal. */
+int64_t narwhal_geometry_core_bevel_edge_targets_v1(const uint8_t*, size_t, uint8_t*, size_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_recipe_replay_v1(const uint8_t *recipe_json, size_t length,
                                                uint32_t flags, uint8_t *output, size_t capacity,
                                                uint8_t *detail, size_t detail_capacity);

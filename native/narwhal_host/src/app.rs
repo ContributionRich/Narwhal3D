@@ -1729,20 +1729,32 @@ impl App {
                 };
                 let a: serde_json::Value = serde_json::from_str(j).map_err(|e| e.to_string())?;
                 let edges: Vec<u64> = bevel.edges.iter().map(|e| e.0).collect();
-                // A variable law needs edge_endpoints, which the effect does not carry yet:
-                // only one constant radius shared by every edge is published, as `size`.
+                // One constant radius on every edge is the plain recipe (`size`). Anything
+                // else is a fillet law per edge, which geometry_core replays only with each
+                // edge's target signature and end points (bridge.py _build_bevel_recipe).
+                // OURS: r0 is the radius at the edge's start vertex (OCCT's first vertex).
                 let size = bevel.edges.first().map_or(bevel.default_size, |e| e.1);
-                if bevel.edges.iter().any(|e| e.1 != size || e.2 != size) {
-                    return Err(format!(
-                        "{kind}: variable or per-edge radii are not implemented in the native \
-                         host yet"
-                    ));
-                }
-                let made = exact_solid(
-                    kind,
+                let constant = bevel.edges.iter().all(|e| e.1 == size && e.2 == size);
+                let recipe = if constant {
                     serde_json::json!({"kind": kind, "a": a, "size": size,
-                        "edges": edges, "trim_and_join": bevel.trim_and_join}),
-                )?;
+                        "edges": edges, "trim_and_join": bevel.trim_and_join})
+                } else if chamfer {
+                    return Err(
+                        "chamfer: a different distance per edge is not implemented yet (the \
+                         geometry kernel takes one chamfer distance)"
+                            .into(),
+                    );
+                } else {
+                    let q = serde_json::json!({"a": a, "edges": edges}).to_string();
+                    let t =
+                        crate::exact::bevel_edge_targets(&q).map_err(|e| format!("{kind}: {e}"))?;
+                    let radii: Vec<[f64; 2]> = bevel.edges.iter().map(|e| [e.1, e.2]).collect();
+                    serde_json::json!({"kind": kind, "a": a, "size": bevel.default_size,
+                        "edges": edges, "edge_targets": t["edge_targets"],
+                        "edge_radii": radii, "edge_endpoints": t["edge_endpoints"],
+                        "trim_and_join": bevel.trim_and_join})
+                };
+                let made = exact_solid(kind, recipe)?;
                 let remove = if bevel.replace_input {
                     vec![bevel.owner_name.clone()]
                 } else {
@@ -5788,6 +5800,69 @@ mod exact_solids {
         let (v, faces) = bevel_top_edge("ChamferEdge\n");
         assert_eq!(v["kind"], "chamfer");
         assert_eq!(faces, 4);
+    }
+
+    /// A fillet whose radius runs 0.5 -> 1.5 along one box edge: the recipe carries the
+    /// edge's target signature and end points (or geometry_core refuses it), and replays
+    /// to 7 exact faces. Different chamfer distances per edge are refused by name.
+    #[test]
+    fn filletedge_variable_radius_carries_targets() {
+        use narwhal_command_core::engine::{
+            BEVEL_OP_SET_BOTH, BEVEL_OP_SET_END, BEVEL_OP_SET_START,
+        };
+        // `ops`: (edge pick 0 or 1, op, value); edge 1 is the top edge on x = 0.
+        let run = |cmd: &str, ops: &[(usize, i32, f64)]| {
+            let mut a = super::tests::four_views();
+            let boxr = r#"{"kind":"box","dx":10,"dy":10,"dz":10}"#;
+            let solid = Geometry::Solid(crate::exact::Source::Recipe(boxr.into()));
+            a.history.add(&mut a.scene.doc, solid).unwrap();
+            a.scene.rebuild();
+            let cam = a.scene.views[3].camera;
+            typed(&mut a, cmd);
+            let mut picked = Vec::new();
+            let wanted = if ops.iter().any(|o| o.0 == 1) { 2 } else { 1 };
+            for p in [[5.0, 0.0, 10.0], [0.0, 5.0, 10.0]].iter().take(wanted) {
+                let (x, y) = snap::project(&cam, *p).unwrap();
+                let (_, edge) = a.edge_at(x, y).expect("an edge under the cursor");
+                a.click(x, y);
+                picked.push(edge);
+            }
+            typed(&mut a, "\n");
+            for &(k, op, v) in ops {
+                let step = a
+                    .runner
+                    .feed(Input::Point([picked[k] as f64, op as f64, v]));
+                a.log(step);
+            }
+            typed(&mut a, "\n");
+            a
+        };
+        let a = run(
+            "FilletEdge\n",
+            &[(0, BEVEL_OP_SET_START, 0.5), (0, BEVEL_OP_SET_END, 1.5)],
+        );
+        let (v, faces) = solid(&a);
+        assert_eq!(v["kind"], "fillet", "{:?}", a.hud.cmd.transcript());
+        assert_eq!(v["edge_radii"], serde_json::json!([[0.5, 1.5]]));
+        assert_eq!(v["edge_targets"].as_array().map(Vec::len), Some(1));
+        assert_eq!(v["edge_endpoints"].as_array().map(Vec::len), Some(1));
+        assert_eq!(faces, 7);
+        let a = run("ChamferEdge\n", &[(0, BEVEL_OP_SET_BOTH, 0.5)]);
+        let (v, _) = solid(&a);
+        assert_eq!(v["kind"], "chamfer", "{:?}", a.hud.cmd.transcript());
+        assert_eq!(v["size"], 0.5);
+        assert!(v.get("edge_radii").is_none());
+        let a = run(
+            "ChamferEdge\n",
+            &[(0, BEVEL_OP_SET_BOTH, 0.5), (1, BEVEL_OP_SET_BOTH, 1.0)],
+        );
+        let (v, _) = solid(&a);
+        assert_eq!(v["kind"], "box", "the box is left unchanged");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(
+            t.contains("different distance per edge is not implemented"),
+            "{t}"
+        );
     }
 
     /// Pipe along a line, radius 1, flat caps: 3 exact faces.
