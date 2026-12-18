@@ -24,6 +24,15 @@ extern "C" {
         capacity: usize,
         required: *mut usize,
     ) -> i32;
+    fn narwhal_occt_adapter_brep_from_nhf2(
+        input: *const u8,
+        length: usize,
+        tolerance: f64,
+        format: u32,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_faces_from_nurbs(
         input: *const u8,
         length: usize,
@@ -143,6 +152,54 @@ pub unsafe extern "C" fn narwhal_geometry_core_transform_brep_v1(
                 capacity,
                 &mut required,
             )
+        };
+        if status == ADAPTER_OK || (status == ADAPTER_BUFFER_TOO_SMALL && capacity == 0) {
+            if required > MAX_BUFFER_BYTES {
+                ERROR_LIMIT_EXCEEDED
+            } else {
+                required as i64
+            }
+        } else if status == ADAPTER_BUFFER_TOO_SMALL {
+            ERROR_BUFFER_TOO_SMALL
+        } else {
+            adapter_error(status)
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// An openNURBS brep with its topology ("NHF2", written by native/host_document) built
+/// EXACTLY as one OCCT shape for export: shared exact 3-D edge curves, the faces' own
+/// surfaces, pcurves made same-parameter within `tolerance` (OURS: only pcurves may be
+/// refitted); a closed shell becomes a solid.
+/// BRepCheck failure is refused (-7), never repaired. Malformed input is -5. Two-pass
+/// buffer contract as `cap_exact_v1`.
+/// # Safety
+/// `input` readable for `length`; `output` writable for `capacity`.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_brep_from_nhf2_v1(
+    input: *const u8,
+    length: usize,
+    tolerance: f64,
+    format: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(input, length)
+        || (capacity != 0 && !span_metadata_is_valid(output, capacity))
+        || spans_overlap(input, length, output, capacity)
+        || !(1..=4).contains(&format)
+        || !(tolerance > 0.0 && tolerance.is_finite())
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut required = 0;
+        let status = unsafe {
+            narwhal_occt_adapter_brep_from_nhf2(input, length, tolerance, format, output, capacity, &mut required)
         };
         if status == ADAPTER_OK || (status == ADAPTER_BUFFER_TOO_SMALL && capacity == 0) {
             if required > MAX_BUFFER_BYTES {

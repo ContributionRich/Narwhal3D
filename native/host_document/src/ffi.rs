@@ -24,7 +24,7 @@ mod sys {
             size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_brep_flip(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char)
             -> *mut u8;
-        pub fn nhd_brep_nhf(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char)
+        pub fn nhd_brep_nhf(bytes: *const u8, n: usize, topo: i32, size: *mut usize, error: *mut *mut c_char)
             -> *mut u8;
         pub fn nhd_brep_signed_volume(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char)
             -> *mut u8;
@@ -149,7 +149,11 @@ mod imp {
         call!(nhd_brep_flip(bytes.as_ptr(), bytes.len()))
     }
     pub fn nhf(bytes: &[u8]) -> Result<Vec<u8>, Error> {
-        call!(nhd_brep_nhf(bytes.as_ptr(), bytes.len()))
+        call!(nhd_brep_nhf(bytes.as_ptr(), bytes.len(), 0))
+    }
+    /// The brep with its topology ("NHF2") for geometry_core's exact export build.
+    pub fn nhf_topology(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_brep_nhf(bytes.as_ptr(), bytes.len(), 1))
     }
     pub fn signed_volume(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_brep_signed_volume(bytes.as_ptr(), bytes.len()))
@@ -244,6 +248,7 @@ mod imp {
     pub fn transform(_: &[u8], _: &[f64; 16]) -> Result<Vec<u8>, Error> { no() }
     pub fn flip(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn nhf(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
+    pub fn nhf_topology(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn signed_volume(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn nurbs_curve(_: i32, _: bool, _: i32, _: i32, _: &[f64], _: &[f64]) -> Result<Vec<u8>, Error> { no() }
     pub fn nurbs_surface(_: bool, _: [i32; 2], _: [i32; 2], _: &[f64], _: &[f64], _: &[f64])

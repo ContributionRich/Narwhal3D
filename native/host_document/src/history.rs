@@ -765,17 +765,40 @@ impl<'a> Transaction<'a> {
     /// a new block definition named `name` with one instance placed by row-major `xform`.
     /// OURS (our documented rule): objects keep their layers by full path (missing layers
     /// are created with the file's settings); groups are not carried; a material or
-    /// linetype this document does not hold falls back to "by layer"; files holding block
-    /// instances are refused by name (not implemented yet). Exact masters travel with
-    /// their objects (re-keyed). Returns the new objects, or the one instance.
+    /// linetype this document does not hold falls back to "by layer". The file's block
+    /// definitions come along re-keyed (members and nested instances remapped); a definition
+    /// whose name this document already uses is renamed to the first free "<name> (2)",
+    /// "<name> (3)", ...; the existing definition is never replaced. Exact masters travel
+    /// with their objects (re-keyed). Returns the new top-level objects, or the one instance.
     pub fn insert_file(&mut self, path: &std::path::Path, as_block: Option<(&str, [f64; 16])>) -> Result<Vec<Id>> {
         let other = crate::io::open_any(path)?;
         if other.object_ids().is_empty() {
             return Err(Error::new("refused: the file holds no objects to insert"));
         }
-        if other.objects().any(|o| o.geometry.instance.is_some() || o.attributes.mode == MODE_BLOCK_MEMBER) {
-            return Err(Error::new("refused: inserting a file that holds blocks is not implemented yet"));
+        // the file's block definitions, re-keyed; a name this document already uses takes
+        // the first free "<name> (2)", "<name> (3)", ... (OURS)
+        let mut definitions: std::collections::HashMap<Id, Id> = std::collections::HashMap::new();
+        let mut taken: std::collections::HashSet<String> = self.doc.blocks.iter().map(|b| b.name.clone()).collect();
+        let mut new_blocks = Vec::new();
+        for b in other.blocks() {
+            let name = if taken.contains(&b.name) {
+                (2..).map(|n| format!("{} ({n})", b.name)).find(|n| !taken.contains(n)).expect("a free name")
+            } else {
+                b.name.clone()
+            };
+            taken.insert(name.clone());
+            let id = Id::new_random();
+            definitions.insert(b.id, id);
+            new_blocks.push(crate::BlockDefinition { id, name, members: Vec::new() });
         }
+        if !new_blocks.is_empty() {
+            let added = new_blocks.clone();
+            self.change_tables(|t| {
+                t.blocks.extend(added);
+                Ok(())
+            })?;
+        }
+        let mut objects: std::collections::HashMap<Id, Id> = std::collections::HashMap::new();
         let mut made = Vec::new();
         for id in other.object_ids().to_vec() {
             let o = other.object(id).ok_or_else(|| Error::new("no such object"))?;
@@ -792,7 +815,36 @@ impl<'a> Transaction<'a> {
                 copy.attributes.linetype = Id::NIL;
                 copy.attributes.linetype_source = crate::SOURCE_LAYER;
             }
-            made.push(self.add_object(copy)?);
+            if let Some(i) = &o.geometry.instance {
+                let definition = *definitions.get(&i.definition)
+                    .ok_or_else(|| Error::new("the file's block instance names a missing definition"))?;
+                let mut bytes: std::sync::Arc<[u8]> = crate::ffi::build_instance(&definition.0, &i.xform)?.into();
+                for (k, v) in &o.geometry.user_strings {
+                    bytes = crate::ffi::set_user_string(&bytes, k, Some(v))?.into();
+                }
+                copy.geometry = crate::geometry_from(bytes)?;
+            }
+            let new = self.add_object(copy)?;
+            objects.insert(id, new);
+            if o.attributes.mode != MODE_BLOCK_MEMBER {
+                made.push(new);
+            }
+        }
+        if !new_blocks.is_empty() {
+            let members: Vec<(Id, Vec<Id>)> = other.blocks().iter()
+                .map(|b| (definitions[&b.id], b.members.iter().filter_map(|m| objects.get(m).copied()).collect()))
+                .collect();
+            self.change_tables(|t| {
+                for (id, list) in members {
+                    if let Some(b) = t.blocks.iter_mut().find(|b| b.id == id) {
+                        b.members = list;
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        if made.is_empty() {
+            return Err(Error::new("refused: the file holds only block definitions, no objects to insert"));
         }
         let Some((name, xform)) = as_block else { return Ok(made) };
         let (_, instance) = self.create_block(name, [0.0; 3], &made)?;

@@ -6231,8 +6231,8 @@ mod exchange {
         }
     }
 
-    /// Export writes nothing it cannot carry exactly: lines are not meshes (STL) and have
-    /// no master (STEP); an unknown format and an empty selection are refused by name.
+    /// Export writes nothing it cannot carry exactly: lines are not meshes (STL) and STEP
+    /// of a bare curve is not implemented; an unknown format and an empty selection are refused by name.
     #[test]
     fn export_refuses_by_name() {
         let mut a = app();
@@ -6245,7 +6245,11 @@ mod exchange {
         assert!(last(&a).contains("is not a mesh"), "{}", last(&a));
         let step = scratch("x.step");
         typed(&mut a, &format!("Export {}\n", step.display()));
-        assert!(last(&a).contains("no exact OCCT master"), "{}", last(&a));
+        assert!(
+            last(&a).contains("STEP export of") && last(&a).contains("is not implemented yet"),
+            "{}",
+            last(&a)
+        );
         let obj = scratch("x.obj");
         typed(&mut a, &format!("Export {}\n", obj.display()));
         assert!(last(&a).contains("not implemented yet"), "{}", last(&a));

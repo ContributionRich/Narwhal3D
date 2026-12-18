@@ -141,6 +141,9 @@ int64_t narwhal_geometry_core_cap_exact_v1(const uint8_t*, size_t, double, uint8
 int32_t narwhal_geometry_core_shape_summary_v1(const uint8_t*, size_t, double*);
 int64_t narwhal_geometry_core_transform_brep_v1(const uint8_t*, size_t, const double*, uint32_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_faces_from_nurbs_v1(const uint8_t*, size_t, uint32_t, uint8_t*, size_t);
+/* openNURBS brep with topology ("NHF2") as one exact OCCT shape for export; tolerance, format.
+ * OURS: only pcurves may be refitted (same-parameter); surfaces and 3-D edge curves stay exact. */
+int64_t narwhal_geometry_core_brep_from_nhf2_v1(const uint8_t*, size_t, double, uint32_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_brep_description_v1(const uint8_t*, size_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_document_proxy_mesh_v1(const uint8_t*, size_t, uint32_t, uint8_t*, size_t);
 /* Rebuilt source must match snapshot, and closure must reproduce frozen result. */
