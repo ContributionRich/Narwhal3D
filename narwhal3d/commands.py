@@ -9604,6 +9604,7 @@ def _offset_input_key(geom):
 
 #: Revert switch: "1" puts Offset back on its Python protocol (native/command_core otherwise).
 PYTHON_OFFSET_ENV = "NARWHAL_PYTHON_OFFSET"
+PYTHON_JOIN_ENV = "NARWHAL_PYTHON_JOIN"
 _OFFSET_CORNERS = ("Sharp", "Round", "Smooth", "Chamfer")
 _OFFSET_CAPS = ("None", "Flat", "Round")
 
@@ -13736,8 +13737,74 @@ class JoinCmd(Command):
             if model.before_change is before_insert:
                 model.before_change = previous_hook
 
+    # Native by default (revert: NARWHAL_PYTHON_JOIN=1): command_core owns the selection step,
+    # its preselection, the empty-confirm cancel and the two-object refusal
+    # (native/command_core/src/join.rs). The host keeps the exact joins (curves through Rust
+    # joinchain, surfaces through the native exact sewing join) and publishing in one Undo
+    # record. JoinCopy stays on this protocol.
+    _native = None
+    _native_prompt = None
+    _native_names = None
+
+    @property
+    def prompt(self) -> str:
+        return self._native_prompt if self._native is not None else super().prompt
+
+    def _native_selection(self, ctx):
+        try:
+            return self._ordered_selection(ctx)
+        except Exception:  # noqa: BLE001  (no UI: headless callers select nothing)
+            return []
+
+    def begin(self, ctx):
+        if self._keep_inputs or os.environ.get(PYTHON_JOIN_ENV) == "1":
+            return super().begin(ctx)
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        names = self._native_selection(ctx)
+        if names:
+            self.args = [list(names)]      # mirror the consumed set-step for the UI
+        self._native = native_command.Session(
+            native_command.COMMAND_JOIN, _registry_revision(ctx), self._active_cplane(ctx),
+            coords.MODEL_UNIT, names)
+        reply = self._native.first
+        return self._recorded(ctx, lambda: self._native_reply(ctx, reply))
+
+    def _native_reply(self, ctx, reply):
+        self._native_prompt = reply.prompt
+        if reply.transition == native_command.PROMPT:
+            return reply.message, False
+        if reply.transition != native_command.EFFECT:
+            self._native = None
+            return reply.message, True
+        if reply.effect_kind != native_command.EFFECT_JOIN_CURVES:
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        session, self._native = self._native, None
+        session.claim(reply, _registry_revision(ctx))
+        self._native_names = list(session.effect_names(reply))
+        self.args = [list(self._native_names)]
+        try:
+            message, _done = self.execute(ctx)
+        finally:
+            self._native_names = None
+        if not (message or "").startswith(("Joined ", "Joined copies ")):
+            return session.resolve(reply, native_command.FAILED_OUTCOME, reply.effect_revision,
+                                   message or "Join failed").message, True
+        return session.resolve(reply, native_command.APPLIED, _published_revision(ctx),
+                               message).message, True
+
+    def _feed(self, text, ctx):
+        if self._native is None:
+            return super()._feed(text, ctx)
+        reply = self._native.feed(native_command.INPUT_TEXT, text or "", _registry_revision(ctx),
+                                  self._active_cplane(ctx), coords.MODEL_UNIT,
+                                  self._native_selection(ctx))
+        return self._native_reply(ctx, reply)
+
     def execute(self, ctx: NarwhalContext):
-        names = self._ordered_selection(ctx)
+        names = (list(self._native_names) if self._native_names is not None
+                 else self._ordered_selection(ctx))
         if len(names) < 2:
             return f"{self.name}: select at least two objects to join", True
 

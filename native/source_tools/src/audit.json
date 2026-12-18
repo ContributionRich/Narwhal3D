@@ -2386,7 +2386,9 @@
       "native/host_scene/build.rs",
       "native/host_scene/cpp/scene.cpp",
       "native/host_scene/src/lib.rs",
-      "native/host_scene/tests/consumer.rs"
+      "native/host_scene/tests/consumer.rs",
+      "native/command_core/src/join.rs",
+      "native/command_core/tests/join.rs"
     ]
   },
   "FORBIDDEN_EXACT": {

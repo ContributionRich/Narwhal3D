@@ -26,6 +26,7 @@ use crate::divide;
 use crate::ellipse;
 use crate::extend;
 use crate::extrude;
+use crate::join;
 use crate::offset;
 use crate::pipe;
 use crate::polygon::{self, PolygonState};
@@ -105,6 +106,7 @@ pub enum CommandId {
     Curvature = 45,
     /// Report minimum and maximum deviation between two curves, with markers.
     CrvDeviation = 46,
+    Join = 42,
 }
 
 impl CommandId {
@@ -159,6 +161,7 @@ impl CommandId {
             44 => Some(Self::Offset),
             45 => Some(Self::Curvature),
             46 => Some(Self::CrvDeviation),
+            42 => Some(Self::Join),
             _ => None,
         }
     }
@@ -750,6 +753,7 @@ impl CommandId {
             Self::Extend => extend::descriptor(),
             // MEASURED: commands.py OffsetCmd; `offset::OffsetState` owns the hooks.
             Self::Offset => offset::descriptor(),
+            Self::Join => join::descriptor(),
             // MEASURED: commands.py SplitCmd; `split::SplitState` owns the steps.
             Self::Split => split::descriptor(),
             // MEASURED: commands.py TrimCmd; `trim::TrimState` owns the picks.
@@ -1018,14 +1022,11 @@ pub enum Transition {
 /// NOT implemented: `CommandId::from_raw` refuses each one, so `nc_session_create` answers
 /// `NC_UNSUPPORTED`. A PR that implements a family adds the variant with exactly this value and
 /// moves its row out of these tables; the numbering is written down in the crate README.
-pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[(40, "FILLET"), (41, "CHAMFER"), (42, "JOIN")];
+pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[(40, "FILLET"), (41, "CHAMFER")];
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
-pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
-    (39, "CREATE_FILLET_CURVES"),
-    (40, "CREATE_CHAMFER_CURVES"),
-    (41, "JOIN_CURVES"),
-];
+pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] =
+    &[(39, "CREATE_FILLET_CURVES"), (40, "CREATE_CHAMFER_CURVES")];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -1172,6 +1173,7 @@ pub enum EffectKind {
     CreateOffsetCurve = 43,
     /// Add point + curvature circle(s) for `Curvature` with `MarkCurvature=Yes` (#978).
     MarkCurvature = 44,
+    JoinCurves = 41,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1365,6 +1367,8 @@ pub enum Payload {
         circles: Vec<narwhal_pure_core::curvature::CurvatureCircle>,
         report: String,
     },
+    /// Join: the selected names in selection order.
+    JoinCurves(Vec<String>),
     Execute(Vec<Arg>),
 }
 
@@ -1423,6 +1427,7 @@ impl Effect {
             Payload::TrimCurves(_) => EffectKind::TrimCurves,
             Payload::CreateOffsetCurve(_) => EffectKind::CreateOffsetCurve,
             Payload::MarkCurvature { .. } => EffectKind::MarkCurvature,
+            Payload::JoinCurves(_) => EffectKind::JoinCurves,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -2526,6 +2531,19 @@ impl Session {
                             }
                         }
                     }
+                    Some(CommandId::Join) => match join::payload(&self.protocol) {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
                     Some(CommandId::Offset) => {
                         match self.offset.payload(&self.protocol, self.cplane.z) {
                             Ok(payload) => payload,
@@ -5945,6 +5963,7 @@ impl Session {
             Payload::CreateArrayLinear(request) => &request.names,
             Payload::TrimCurves(request) => &request.names,
             Payload::CreateOffsetCurve(request) => std::slice::from_ref(&request.name),
+            Payload::JoinCurves(names) => names,
             _ => &[],
         })
     }
@@ -6732,6 +6751,14 @@ impl Session {
                     _ => text.to_owned(),
                 };
                 (Transition::Done, message)
+            }
+            (Payload::JoinCurves(_), Outcome::Failed { revision, reason }) => {
+                // MEASURED `JoinCmd.execute`: its refusals are complete sentences and every
+                // input is kept (no partial join).
+                if revision != pending.base_revision || !valid_text(reason) || reason.is_empty() {
+                    return Err(Error::Malformed);
+                }
+                (Transition::Failed, reason.to_owned())
             }
             (Payload::CreateOffsetCurve(_), Outcome::Failed { revision, reason }) => {
                 // MEASURED `OffsetCmd.execute`: its refusals are complete sentences.
