@@ -2464,6 +2464,30 @@
       "note": "Deleted the OCP BRepAdaptor/Geom2dHatch/UIso body of extrusion_crease_curves; extrusion_kink_parameters stays for the versioned profile split. Parity with the retired Python on 15 shapes (open and closed kinked profiles, a stationary cubic cusp, drilled, notched and cut solids, a moved solid, a compound, a filleted box and a cylinder; 28 crease curves): identical records, and the same KernelError for a profile with an undefined tangent."
     },
     {
+      "id": "occt-python-visible-outlines",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "visible_outlines"
+      ],
+      "inline": true,
+      "bytes": 1796,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_visible_outlines_v1 (exact HLRBRep_Algo hidden-line removal of every compound child together, visible, outline and tangent edges as exact world-space NURBS records); Python keeps the wrapper visible_outlines, which packs the shapes into one compound and splits the records per shape",
+      "status": "retired",
+      "reachable": "Make2D visible outline curves now run native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc world x read from the screen-up coordinate: visible_outlines_hide_children_together_in_world_space RED",
+          "exact_conversion.inc every curve assigned to the first child: visible_outlines_hide_children_together_in_world_space RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP HLRBRep_Algo/HLRBRep_HLRToShape/BRepLib body of visible_outlines; geometry_core now links TKHLR. Parity with the retired Python on 100 calls (10 shape sets incl. sphere, cylinder, filleted box, torus, drilled box, a moved cylinder hidden with others, extrusion, revolution, NURBS and the empty list; 5 views incl. an oblique one; tangent edges on and off): identical records."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

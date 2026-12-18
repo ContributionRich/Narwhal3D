@@ -12,6 +12,10 @@
 #include <Geom_SurfaceOfLinearExtrusion.hxx>
 #include <HatchGen_Domain.hxx>
 #include <TopoDS_Compound.hxx>
+#include <BRepLib.hxx>
+#include <HLRAlgo_Projector.hxx>
+#include <HLRBRep_Algo.hxx>
+#include <HLRBRep_HLRToShape.hxx>
 #include <array>
 #include <cstring>
 #include <list>
@@ -792,6 +796,101 @@ extern "C" std::int32_t narwhal_occt_adapter_extrusion_creases(const std::uint8_
       }
     }
     const std::vector<double> records = edge_curve_records(creases);
+    *required = records.size();
+    if (capacity < records.size()) return kBufferTooSmall;
+    if (!records.empty()) std::memcpy(out, records.data(), records.size() * sizeof(double));
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// occt_backend.visible_outlines: OCCT's EXACT hidden-line removal (HLRBRep_Algo) of every
+// child of the caller's compound, hidden TOGETHER, seen along -normal with `xaxis` the
+// screen's right (frame = normal xyz, xaxis xyz). Per child, in order: visible sharp edges,
+// silhouette outlines and (when `tangent`) tangent edges, each edge in explorer order with
+// its 3-D curve rebuilt on the projection plane, converted exactly to a B-spline, reversed
+// when the edge is REVERSED and mapped affinely back to world. Seam lines are not returned.
+// Records as edge_curves writes them with the child's 1-based position as the index.
+extern "C" std::int32_t narwhal_occt_adapter_visible_outlines(
+    const std::uint8_t* data, std::size_t length, const double* frame, std::uint32_t tangent,
+    double* out, std::size_t capacity, std::size_t* required) noexcept {
+  if (data == nullptr || length == 0 || frame == nullptr || tangent > 1 || required == nullptr ||
+      (capacity != 0 && out == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape packed;
+  try {
+    packed = deserialize_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  if (packed.ShapeType() != TopAbs_COMPOUND) return kInvalidArgument;
+  gp_Ax2 ax;
+  try {
+    ax = gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(frame[0], frame[1], frame[2]),
+                gp_Dir(frame[3], frame[4], frame[5]));
+  } catch (...) {
+    return kInvalidArgument;
+  }
+  try {
+    std::vector<TopoDS_Shape> shapes;
+    for (TopoDS_Iterator it(packed); it.More(); it.Next()) shapes.push_back(it.Value());
+    const gp_Dir X = ax.XDirection(), Y = ax.YDirection(), Z = ax.Direction();
+    Handle(HLRBRep_Algo) algo = new HLRBRep_Algo();
+    for (const TopoDS_Shape& shape : shapes) algo->Add(shape);
+    algo->Projector(HLRAlgo_Projector(ax));
+    algo->Update();
+    algo->Hide();
+    HLRBRep_HLRToShape hlr(algo);
+    std::vector<double> records;
+    for (std::size_t i = 0; i < shapes.size(); ++i) {
+      std::vector<TopoDS_Shape> kinds = {hlr.VCompound(shapes[i]),
+                                         hlr.OutLineVCompound(shapes[i])};
+      if (tangent != 0) kinds.push_back(hlr.Rg1LineVCompound(shapes[i]));
+      for (const TopoDS_Shape& comp : kinds) {
+        if (comp.IsNull()) continue;
+        // HLR edges are 2-D curves on the projection plane with no 3-D curve; on a plane
+        // the 3-D curve is the pcurve mapped through it -- exact.
+        BRepLib::BuildCurves3d(comp);
+        for (TopExp_Explorer it(comp, TopAbs_EDGE); it.More(); it.Next()) {
+          const TopoDS_Edge edge = TopoDS::Edge(it.Current());
+          const BRepAdaptor_Curve adaptor(edge);
+          const double first = adaptor.FirstParameter();
+          const double last = adaptor.LastParameter();
+          double f = first, l = last;
+          const Handle(Geom_Curve) curve = BRep_Tool::Curve(edge, f, l);
+          if (curve.IsNull()) return kKernelFailure;
+          const Handle(Geom_BSplineCurve) bs =
+              GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(curve, first, last));
+          if (edge.Orientation() == TopAbs_REVERSED) bs->Reverse();
+          const int n = bs->NbPoles();
+          std::vector<double> knots;
+          for (int k = 1; k <= bs->NbKnots(); ++k) {
+            for (int m = 0; m < bs->Multiplicity(k); ++m) knots.push_back(bs->Knot(k));
+          }
+          if (static_cast<int>(knots.size()) == n + bs->Degree() + 1) {
+            knots.erase(knots.begin());
+            knots.pop_back();
+          }
+          records.insert(records.end(), {static_cast<double>(i + 1),
+                                         static_cast<double>(bs->Degree()),
+                                         static_cast<double>(n),
+                                         static_cast<double>(knots.size())});
+          for (int p = 1; p <= n; ++p) {
+            const gp_Pnt q = bs->Pole(p);
+            const double a = q.X(), b = q.Y(), c = q.Z();
+            records.insert(records.end(), {X.X() * a + Y.X() * b + Z.X() * c,
+                                           X.Y() * a + Y.Y() * b + Z.Y() * c,
+                                           X.Z() * a + Y.Z() * b + Z.Z() * c});
+          }
+          for (int p = 1; p <= n; ++p) records.push_back(bs->Weight(p));
+          records.insert(records.end(), knots.begin(), knots.end());
+        }
+      }
+    }
     *required = records.size();
     if (capacity < records.size()) return kBufferTooSmall;
     if (!records.empty()) std::memcpy(out, records.data(), records.size() * sizeof(double));

@@ -3066,7 +3066,7 @@ def visible_outlines(shapes, normal, xaxis, tangent_edges=True):
     """Return what a parallel view shows: each shape's visible
     sharp edges, tangent edges (optional) and silhouette OUTLINES, hidden lines removed.
 
-    `HLRBRep_Algo` (OCCT's EXACT hidden-line removal, not the polygonal `HLRBRep_PolyAlgo`)
+    NATIVE (`narwhal_geometry_core_visible_outlines_v1`). `HLRBRep_Algo` (OCCT's EXACT hidden-line removal, not the polygonal `HLRBRep_PolyAlgo`)
     with an `HLRAlgo_Projector` looking along ``-normal`` (the eye is on the `normal` side;
     `xaxis` is the screen's right, so the screen's up is ``normal x xaxis``). All shapes are
     hidden TOGETHER, so one object hides another, and the result is split per shape.
@@ -3082,53 +3082,46 @@ def visible_outlines(shapes, normal, xaxis, tangent_edges=True):
     says "a single surface cylinder seam will not display". Tangent edges (`Rg1Line`, e.g. a
     fillet's boundary) are a Make2D option and are included by default here.
     """
+    import ctypes
+    import json
+    from OCP.BRep import BRep_Builder
+    from OCP.TopoDS import TopoDS_Compound
+    from .. import native_geometry
+
     _need()
-    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
-    from OCP.HLRAlgo import HLRAlgo_Projector
-    from OCP.HLRBRep import HLRBRep_Algo, HLRBRep_HLRToShape
-    from OCP.TopAbs import TopAbs_EDGE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-
-    n = [float(v) for v in normal]
-    x = [float(v) for v in xaxis]
-    ax = gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(*n), gp_Dir(*x))
-    X, Y, Z = ax.XDirection(), ax.YDirection(), ax.Direction()
-    algo = HLRBRep_Algo()
+    shapes = list(shapes)
+    if not shapes:
+        return []
+    packed, builder = TopoDS_Compound(), BRep_Builder()
+    builder.MakeCompound(packed)
     for s in shapes:
-        algo.Add(s)
-    algo.Projector(HLRAlgo_Projector(ax))
-    algo.Update()
-    algo.Hide()
-    hlr = HLRBRep_HLRToShape(algo)
-
-    def world(d):
-        # the result is in the projector's frame (x, y, 0): poles map affinely to world
-        d["poles"] = [[X.X() * a + Y.X() * b + Z.X() * c, X.Y() * a + Y.Y() * b + Z.Y() * c,
-                       X.Z() * a + Y.Z() * b + Z.Z() * c] for a, b, c in d["poles"]]
-        return d
-
-    from OCP.BRepLib import BRepLib
-
-    out = []
-    for s in shapes:
-        curves = []
-        kinds = [hlr.VCompound(s), hlr.OutLineVCompound(s)]
-        if tangent_edges:
-            kinds.append(hlr.Rg1LineVCompound(s))
-        for comp in kinds:
-            if comp.IsNull():
-                continue
-            # MEASURED: HLR's edges are 2-D curves ON the projection plane with NO 3-D
-            # curve (`BRep_Tool.Curve_s` is None, and reading it crashed the process).
-            # On a plane the 3-D curve is the pcurve mapped through the plane -- exact.
-            BRepLib.BuildCurves3d_s(comp)
-            exp = TopExp_Explorer(comp, TopAbs_EDGE)
-            while exp.More():
-                curves.append(world(_edge_dict(TopoDS.Edge(exp.Current()))))
-                exp.Next()
-        out.append(curves)
-    return out
+        builder.Add(packed, s)
+    data = bytes(shape_to_bytes(packed, triangles=False))
+    if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("visible outline input exceeds transport budget")
+    frame = (ctypes.c_double * 6)(*[float(v) for v in (*normal, *xaxis)])
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        symbol = "narwhal_geometry_core_visible_outlines_v1"
+        if binding is None or not hasattr(binding.library, symbol):
+            raise KernelError("native visible outlines unavailable")
+        fn = getattr(binding.library, symbol)
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_double),
+                       ctypes.c_uint32, ctypes.c_void_p, ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        tangent = 1 if tangent_edges else 0
+        size = int(fn(data, len(data), frame, tangent, None, 0))
+        if size > 0:
+            out = (ctypes.c_ubyte * size)()
+            written = int(fn(data, len(data), frame, tangent, out, size))
+            if written != size:
+                raise KernelError(f"native visible outlines changed size ({written})")
+    if size <= 0:
+        raise KernelError(f"native visible outlines refused ({size})")
+    per = [[] for _ in shapes]
+    for record in json.loads(bytes(out)):
+        per[record.pop("index") - 1].append(record)
+    return per
 
 
 def face_loops(face):

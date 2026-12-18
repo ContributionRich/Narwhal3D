@@ -93,9 +93,16 @@ extern "C" {
         capacity: usize,
         required: *mut usize,
     ) -> i32;
+    fn narwhal_occt_adapter_visible_outlines(
+        data: *const u8,
+        length: usize,
+        frame: *const f64,
+        tangent: u32,
+        out: *mut f64,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
 }
-
-type EdgeRecordAdapter = unsafe extern "C" fn(*const u8, usize, *mut f64, usize, *mut usize) -> i32;
 
 /// The adapter's edge records as the `edge_curves` JSON list: `{"ctype": "nurbs", "degree",
 /// "poles" (euclidean), "weights", "knots" (clamped vector minus its ends), "periodic":
@@ -532,13 +539,9 @@ pub unsafe extern "C" fn narwhal_geometry_core_edge_curves_v1(
     capacity: usize,
 ) -> i64 {
     unsafe {
-        edge_records_json(
-            narwhal_occt_adapter_edge_curves,
-            data,
-            length,
-            output,
-            capacity,
-        )
+        edge_records_json(data, length, output, capacity, |out, room, required| {
+            narwhal_occt_adapter_edge_curves(data, length, out, room, required)
+        })
     }
 }
 
@@ -558,23 +561,55 @@ pub unsafe extern "C" fn narwhal_geometry_core_extrusion_creases_v1(
     capacity: usize,
 ) -> i64 {
     unsafe {
-        edge_records_json(
-            narwhal_occt_adapter_extrusion_creases,
-            data,
-            length,
-            output,
-            capacity,
-        )
+        edge_records_json(data, length, output, capacity, |out, room, required| {
+            narwhal_occt_adapter_extrusion_creases(data, length, out, room, required)
+        })
     }
 }
 
-/// Two-pass edge-curve records from `adapter`, written as `edge_curves_json`.
+/// What a parallel view shows of every child of a caller-owned BinTools COMPOUND, hidden
+/// together by OCCT's exact hidden-line removal, as `occt_backend.visible_outlines`
+/// computed in Python: `frame` = view normal xyz then screen-right xyz; per child, its
+/// visible sharp edges, silhouette outlines and (when `tangent` is 1) tangent edges as
+/// exact world-space NURBS in the plane through the origin perpendicular to the normal.
+/// UTF-8 JSON in the `edge_curves_v1` record format whose `index` is the child's 1-based
+/// position; returns its byte length (writing it when `capacity` suffices) or a negative
+/// error.
+/// # Safety
+/// `data` readable for `length` bytes, `frame` for six f64s, `output` writable for
+/// `capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_visible_outlines_v1(
+    data: *const u8,
+    length: usize,
+    frame: *const f64,
+    tangent: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if tangent > 1
+        || !span_metadata_is_valid(frame, 6)
+        || !unsafe { std::slice::from_raw_parts(frame, 6) }
+            .iter()
+            .all(|c| c.is_finite())
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    unsafe {
+        edge_records_json(data, length, output, capacity, |out, room, required| {
+            narwhal_occt_adapter_visible_outlines(data, length, frame, tangent, out, room, required)
+        })
+    }
+}
+
+/// Two-pass edge-curve records from `adapter(out, capacity, required)`, written as
+/// `edge_curves_json`.
 unsafe fn edge_records_json(
-    adapter: EdgeRecordAdapter,
     data: *const u8,
     length: usize,
     output: *mut u8,
     capacity: usize,
+    adapter: impl Fn(*mut f64, usize, *mut usize) -> i32,
 ) -> i64 {
     if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
         return ERROR_LIMIT_EXCEEDED;
@@ -587,7 +622,7 @@ unsafe fn edge_records_json(
     }
     catch_unwind(AssertUnwindSafe(|| {
         let mut required = 0usize;
-        let status = unsafe { adapter(data, length, ptr::null_mut(), 0, &mut required) };
+        let status = adapter(ptr::null_mut(), 0, &mut required);
         if status != ADAPTER_OK && status != 1 {
             return adapter_error(status);
         }
@@ -595,15 +630,7 @@ unsafe fn edge_records_json(
             return ERROR_LIMIT_EXCEEDED;
         }
         let mut records = vec![0f64; required];
-        let status = unsafe {
-            adapter(
-                data,
-                length,
-                records.as_mut_ptr(),
-                records.len(),
-                &mut required,
-            )
-        };
+        let status = adapter(records.as_mut_ptr(), records.len(), &mut required);
         if status != ADAPTER_OK || required != records.len() {
             return if status == ADAPTER_OK {
                 ERROR_KERNEL_FAILURE
@@ -1322,6 +1349,97 @@ mod tests {
         assert_eq!(found[0]["poles"][0][0], 2.0);
         let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
         assert!(creases(&cylinder).is_empty());
+    }
+
+    fn outlines(bytes: &[u8], frame: [f64; 6], tangent: u32) -> Vec<serde_json::Value> {
+        let call = |out: &mut [u8]| unsafe {
+            let ptr = if out.is_empty() {
+                ptr::null_mut()
+            } else {
+                out.as_mut_ptr()
+            };
+            narwhal_geometry_core_visible_outlines_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                frame.as_ptr(),
+                tangent,
+                ptr,
+                out.len(),
+            )
+        };
+        let n = call(&mut []);
+        assert!(n > 0, "{n}");
+        let mut out = vec![0u8; n as usize];
+        assert_eq!(call(&mut out), n);
+        serde_json::from_slice(&out).expect("outlines are JSON")
+    }
+
+    #[test]
+    fn visible_outlines_hide_children_together_in_world_space() {
+        // Three unit boxes: A at the origin, B beside it (x + 3), C straight behind A (y + 5).
+        // Seen from the front (eye at -y), A and B each show their 4 edges and C none.
+        let shift = |x: f64, y: f64| format!("[1,0,0,{x},0,1,0,{y},0,0,1,0,0,0,0,1]");
+        let unit = r#""kind":"box","dx":1,"dy":1,"dz":1"#;
+        let boxes = replayed(&format!(
+            r#"{{"kind":"boolean","op":"UNION","a":{{"kind":"boolean","op":"UNION","a":{{{unit}}},"b":{{{unit},"xform":{}}}}},"b":{{{unit},"xform":{}}}}}"#,
+            shift(3., 0.),
+            shift(0., 5.)
+        ));
+        let front = [0., -1., 0., 1., 0., 0.];
+        let curves = outlines(&boxes, front, 1);
+        let per = |i: u64| curves.iter().filter(|c| c["index"] == i).count();
+        let mut counts = [per(1), per(2), per(3)];
+        counts.sort_unstable();
+        assert_eq!(counts, [0, 4, 4], "{curves:?}");
+        let mut lows: Vec<f64> = (1..=3)
+            .filter(|i| per(*i) > 0)
+            .map(|i| {
+                curves
+                    .iter()
+                    .filter(|c| c["index"] == i)
+                    .flat_map(|c| c["poles"].as_array().unwrap().iter())
+                    .map(|p| p[0].as_f64().unwrap())
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .collect();
+        lows.sort_by(f64::total_cmp);
+        assert_eq!(
+            lows,
+            [0.0, 3.0],
+            "A and B keep their own world x: {curves:?}"
+        );
+        for curve in &curves {
+            // Every curve stays with its own child: all of one child's curves lie on A or B.
+            let child = curves.iter().filter(|c| c["index"] == curve["index"]);
+            let low = child
+                .flat_map(|c| c["poles"].as_array().unwrap().iter())
+                .map(|p| p[0].as_f64().unwrap())
+                .fold(f64::INFINITY, f64::min);
+            assert!(low == 0.0 || low == 3.0, "{curves:?}");
+            for pole in curve["poles"].as_array().unwrap() {
+                let [x, y, z] = [0, 1, 2].map(|k| pole[k].as_f64().unwrap());
+                assert!(y.abs() < 1e-12, "{curve}");
+                assert!((low - 1e-9..=low + 1.0 + 1e-9).contains(&x), "{curve}");
+                assert!((-1e-9..=1.0 + 1e-9).contains(&z), "{curve}");
+            }
+        }
+        // The input is a list of children: a bare solid is refused, as is a degenerate view.
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        let refused = |bytes: &[u8], frame: [f64; 6]| unsafe {
+            narwhal_geometry_core_visible_outlines_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                frame.as_ptr(),
+                1,
+                ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(refused(&cylinder, front), ERROR_INVALID_ARGUMENT);
+        assert_eq!(
+            refused(&boxes, [0., 1., 0., 0., 1., 0.]),
+            ERROR_INVALID_ARGUMENT
+        );
     }
 
     #[test]
