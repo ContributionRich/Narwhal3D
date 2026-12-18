@@ -374,6 +374,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "narwhal-app-paths"
+version = "0.1.0"
+
+[[package]]
 name = "narwhal-automation"
 version = "0.1.0"
 dependencies = [
@@ -414,6 +418,7 @@ name = "narwhal-host-document"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "narwhal-app-paths",
  "narwhal-document-core",
  "narwhal-pure-core",
  "serde_json",
