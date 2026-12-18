@@ -5,6 +5,7 @@ mod common;
 use common::{require_opennurbs, Scratch};
 use narwhal_host_document::{
     geometry_core_available, geometry_facts, Document, Id, Master, MASTER_DIGEST_KEY, MASTER_KEY, RECIPE_KEY,
+    REPRESENTATION_KEY,
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -164,15 +165,71 @@ fn a_second_move_composes_and_rotation_is_exact() {
 }
 
 #[test]
-fn shear_of_a_master_is_refused_by_name() {
+fn non_uniform_scale_makes_an_exact_elliptic_nurbs_master() {
     if !ready() {
         return;
     }
     let s = Scratch::new("o3");
+    let mut doc = doc(&s);
+    let (r, h) = (5.0_f64, 10.0_f64);
+    let tagged = doc.with_geometry_user_string(oid(4), REPRESENTATION_KEY, Some("analytic-master")).unwrap();
+    let mut tx = doc.begin("Tag");
+    tx.replace_object(tagged).unwrap();
+    tx.commit();
+    let tagged = doc.with_geometry_user_string(oid(4), MASTER_KEY, Some("cyl-1")).unwrap();
+    let mut cyl = tagged;
+    // the fixture's ON_BrepCylinder (a revolution surface) at centre (25,5,0), replayed exactly
+    let at = r#"{"kind":"cylinder","radius":5.0,"height":10.0,"xform":[1,0,0,25,0,1,0,5,0,0,1,0,0,0,0,1]}"#;
+    cyl.master = Some(Master::measure(replay(at)).unwrap());
+    assert_eq!(bounds(cyl.master.as_ref().unwrap()), [20.0, 0.0, 0.0, 30.0, 10.0, 10.0]);
+    let mut tx = doc.begin("Bind");
+    tx.replace_object(cyl).unwrap();
+    tx.commit();
+    // 2x in X about the cylinder's axis (x = 25): a non-similarity
+    let stretch = [2.0, 0.0, 0.0, -25.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+    let scaled = doc.transformed_object(oid(4), &stretch).unwrap();
+    let m = scaled.master.as_ref().unwrap();
+    assert_eq!(m.summary["airtight"], Value::Bool(true), "still a solid");
+    let faces = &m.summary["face_types"];
+    assert_eq!(faces["BSPLINE"].as_u64(), Some(1), "one exact elliptic NURBS face, not facets: {faces}");
+    assert_eq!(faces["PLANE"].as_u64(), Some(2), "{faces}");
+    assert_eq!(faces.as_object().unwrap().len(), 2, "{faces}");
+    let v = m.summary["volume"].as_f64().unwrap();
+    let want = std::f64::consts::PI * r * r * h * 2.0;
+    assert!(((v - want) / want).abs() < 1e-9, "volume {v} vs {want}");
+    let mb = bounds(m);
+    for (got, want) in mb.iter().zip([15.0, 0.0, 0.0, 35.0, 10.0, 10.0]) {
+        assert!((got - want).abs() < 1e-6, "master bounds {mb:?}");
+    }
+    let recipe: Value = serde_json::from_str(scaled.geometry.recipe().unwrap()).unwrap();
+    let x: Vec<f64> = recipe["xform"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert_eq!(x, stretch.to_vec());
+    // the proxy is exact NURBS too, and coherent with the master
+    let mut tx = doc.begin("Scale");
+    tx.replace_object(scaled).unwrap();
+    tx.commit();
+    let proxy = geometry_facts(&doc.geometry_archive(oid(4)).unwrap()).unwrap().0;
+    for (p, q) in proxy.iter().zip(&mb) {
+        assert!((p - q).abs() < 1e-6, "proxy {proxy:?} vs master {mb:?}");
+    }
+    let out = s.file("scaled.narwhal");
+    doc.save_narwhal(&out).unwrap();
+    let again = Document::open_narwhal(&out).unwrap();
+    let (a, b) = (again.object(oid(4)).unwrap().master.as_ref().unwrap(), doc.object(oid(4)).unwrap().master.as_ref().unwrap());
+    assert!(a.sha256 == b.sha256 && a.bintools == b.bintools, "the exact master survives save and reopen");
+    assert_eq!(a.summary["face_types"], b.summary["face_types"]);
+}
+
+#[test]
+fn singular_transform_of_a_master_is_refused_by_name() {
+    if !ready() {
+        return;
+    }
+    let s = Scratch::new("o3s");
     let doc = doc(&s);
-    let err = doc.transformed_object(oid(5), &[2.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0])
-        .unwrap_err();
-    assert!(err.message().contains("not implemented yet"), "{err}");
+    let flat = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+    let err = doc.transformed_object(oid(5), &flat).unwrap_err();
+    assert!(err.message().contains("singular"), "{err}");
 }
 
 #[test]

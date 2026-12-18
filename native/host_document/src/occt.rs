@@ -23,7 +23,8 @@ mod sys {
 
 fn core_error(code: i64) -> Error {
     Error::new(match code {
-        -7 => "not implemented yet: a non-uniform scale or shear of an exact master (needs the gp_GTrsf rebuild)".into(),
+        -1 => "refused: an invalid argument or a singular transform (it would flatten the exact master)".to_string(),
+        -4 => "refused: OCCT could not apply the transform to the exact master (BRepBuilderAPI_GTransform failed)".to_string(),
         -5 => "the master is not readable OCCT BinTools".to_string(),
         -2 => "the master exceeds the geometry-core limits".to_string(),
         c => format!("geometry-core failure {c}"),

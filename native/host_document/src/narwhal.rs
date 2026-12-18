@@ -162,6 +162,7 @@ impl Document {
         }
         let member = contract.0.get("document_member").and_then(Value::as_str).unwrap_or("document.3dm").to_owned();
         self.write_3dm(&scratch.0.join(&member), &overrides)?;
+        self.embed_preview(&scratch.0.join(&member));
         let mut manifest = contract.0.clone();
         manifest.insert("masters".into(), Value::Array(records));
         let mut text = serde_json::to_vec(&Value::Object(manifest)).map_err(|e| io("manifest", e))?;

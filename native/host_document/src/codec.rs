@@ -74,6 +74,7 @@ pub(crate) struct Export {
     pub tolerance: f64,
     pub layers: Vec<Layer>,
     pub objects: Vec<Object>,
+    pub current_layer: Id,
 }
 
 pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
@@ -117,10 +118,11 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
         let geometry = Geometry { class, user_strings: r.strings()?, payload: Payload::Source };
         objects.push(Object { id, attributes, geometry, master: None });
     }
+    let current_layer = r.id()?;
     if r.at != bytes.len() {
         return Err(Error::new("native document export has trailing bytes"));
     }
-    Ok(Export { units, tolerance, layers, objects })
+    Ok(Export { units, tolerance, layers, objects, current_layer })
 }
 
 pub(crate) struct GeometryInfo {

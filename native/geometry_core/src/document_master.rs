@@ -10,6 +10,7 @@ extern "C" {
         input: *const u8,
         length: usize,
         matrix: *const f64,
+        similarity: u32,
         format: u32,
         output: *mut u8,
         capacity: usize,
@@ -69,9 +70,10 @@ pub unsafe extern "C" fn narwhal_geometry_core_shape_summary_v1(
     .unwrap_or(ERROR_UNEXPECTED_FAILURE as i32)
 }
 
-/// The master moved by a row-major 4x4 SIMILARITY with last row (0,0,0,1), written as
-/// BinTools without triangles at `format` (the document's bintools_format). A
-/// non-similarity is refused (-7): it needs the gp_GTrsf rebuild, not implemented here.
+/// The master moved by a row-major 4x4 affine map (last row (0,0,0,1)), written as BinTools
+/// without triangles at `format` (the document's bintools_format). A similarity goes through
+/// gp_Trsf; a non-uniform scale or shear through gp_GTrsf (exact B-spline faces, then the
+/// app's analytic recognition). A singular matrix is refused (-1), an OCCT failure is -4.
 /// Two-pass buffer contract as `cap_exact_v1`.
 /// # Safety
 /// `input` readable for `length`, `matrix` for 16 doubles; `output` writable for `capacity`.
@@ -106,9 +108,12 @@ pub unsafe extern "C" fn narwhal_geometry_core_transform_brep_v1(
     {
         return ERROR_INVALID_ARGUMENT;
     }
-    if !is_similarity(&m) {
-        return ERROR_POLICY_REFUSED;
+    let det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
+        + m[2] * (m[4] * m[9] - m[5] * m[8]);
+    if det.abs() < 1e-15 {
+        return ERROR_INVALID_ARGUMENT;
     }
+    let similarity = u32::from(is_similarity(&m));
     catch_unwind(AssertUnwindSafe(|| {
         let mut required = 0;
         let status = unsafe {
@@ -116,6 +121,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_transform_brep_v1(
                 input,
                 length,
                 m.as_ptr(),
+                similarity,
                 format,
                 output,
                 capacity,
@@ -202,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn rigid_move_and_uniform_scale_follow_exactly_and_shear_is_refused() {
+    fn rigid_move_scale_and_stretch_are_exact_and_singular_is_refused() {
         let b = make_box();
         let moved = transform(
             &b,
@@ -221,12 +227,29 @@ mod tests {
         )
         .unwrap();
         assert!((summary(&scaled)[21] - 192.0).abs() < 1e-9);
+        let stretched = transform(
+            &b,
+            &[
+                2.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ],
+        )
+        .unwrap();
+        let s = summary(&stretched);
+        assert_eq!(
+            s[3], 6.0,
+            "a stretched box is recognised back to six planes"
+        );
+        // the rebuilt faces carry OCCT's 1e-7 vertex tolerance, which tight_bbox includes
+        for (got, want) in s[15..21].iter().zip([0.0, 0.0, 0.0, 4.0, 3.0, 4.0]) {
+            assert!((got - want).abs() <= 2e-7, "{got} vs {want}");
+        }
         assert_eq!(
             transform(
                 &b,
-                &[2.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+                &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
             ),
-            Err(ERROR_POLICY_REFUSED)
+            Err(ERROR_INVALID_ARGUMENT),
+            "a singular map is refused"
         );
     }
 }

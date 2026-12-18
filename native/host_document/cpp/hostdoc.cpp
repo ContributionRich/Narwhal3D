@@ -215,6 +215,13 @@ Bytes export_model(const ONX_Model& m) {
         ++no;
     }
     o.u32(no); o.bytes(objects.b.data(), objects.b.size());
+    // the file's current layer (nil when the file names none)
+    ON_UUID current = m.m_settings.CurrentLayerId();
+    if (current == ON_nil_uuid) {
+        const ON_Layer* l = ON_Layer::Cast(m.LayerFromIndex(m.m_settings.CurrentLayerIndex()).ModelComponent());
+        if (l && m.m_settings.CurrentLayerIndex() >= 0) current = l->Id();
+    }
+    o.id(current);
     return o.b;
 }
 
@@ -363,13 +370,90 @@ uint8_t* nhd_geometry_set_user_string(const uint8_t* bytes, size_t n, const char
 }
 
 // Exact transform (ON_Geometry::Transform on the NURBS/brep itself, never a mesh).
+// A non-uniform scale or shear moves analytic forms (arcs, revolutions, extrusions) off their
+// own definitions, so the geometry is first converted to its EXACT NURBS form (rational where
+// needed; nothing is faceted). A brep face whose NURBS parameterisation differs from the
+// original is accepted only when every trim is an iso line there, which maps exactly.
+static ON_Curve* exact_curve(const ON_Curve* c) {
+    ON_NurbsCurve* n = c->NurbsCurve();
+    if (!n) throw std::runtime_error("not implemented yet: an exact NURBS form of this curve");
+    n->SetDomain(c->Domain()[0], c->Domain()[1]);
+    return n;
+}
+
+static void exact_brep(ON_Brep& b) {
+    for (int si = 0; si < b.m_S.Count(); ++si) {
+        ON_Surface* s = b.m_S[si];
+        if (!s || ON_NurbsSurface::Cast(s)) continue;
+        ON_NurbsSurface* n = ON_NurbsSurface::New();
+        const int rc = s->GetNurbForm(*n);
+        if (rc <= 0) { delete n; throw std::runtime_error("not implemented yet: an exact NURBS form of this surface"); }
+        if (rc == 2) {
+            for (int fi = 0; fi < b.m_F.Count(); ++fi) {
+                if (b.m_F[fi].m_si != si) continue;
+                for (int lk = 0; lk < b.m_F[fi].m_li.Count(); ++lk) for (int tk = 0; tk < b.m_L[b.m_F[fi].m_li[lk]].m_ti.Count(); ++tk) {
+                    const int ti = b.m_L[b.m_F[fi].m_li[lk]].m_ti[tk];
+                    ON_BrepTrim& t = b.m_T[ti];
+                    const ON_Curve* c2 = t.TrimCurveOf();
+                    ON_3dPoint a = t.PointAtStart(), z = t.PointAtEnd();
+                    (void)c2;
+                    const bool iso = t.IsLinear() && (a.x == z.x || a.y == z.y);
+                    if (!iso) { delete n; throw std::runtime_error("not implemented yet: re-parameterising a non-iso trim for an exact NURBS face"); }
+                    double u0, v0, u1, v1;
+                    s->GetNurbFormParameterFromSurfaceParameter(a.x, a.y, &u0, &v0);
+                    s->GetNurbFormParameterFromSurfaceParameter(z.x, z.y, &u1, &v1);
+                    ON_LineCurve* line = new ON_LineCurve(ON_2dPoint(u0, v0), ON_2dPoint(u1, v1));
+                    line->SetDomain(t.ProxyCurveDomain()[0], t.ProxyCurveDomain()[1]);
+                    const int ci = b.AddTrimCurve(line);
+                    t.ChangeTrimCurve(ci);
+                }
+            }
+        }
+        delete s;
+        b.m_S[si] = n;
+    }
+    for (int ci = 0; ci < b.m_C3.Count(); ++ci) {
+        ON_Curve* c = b.m_C3[ci];
+        if (!c || ON_NurbsCurve::Cast(c)) continue;
+        b.m_C3[ci] = exact_curve(c);
+        delete c;
+    }
+    for (int ei = 0; ei < b.m_E.Count(); ++ei) b.m_E[ei].SetProxyCurve(b.m_C3[b.m_E[ei].m_c3i], b.m_E[ei].ProxyCurveDomain());
+    for (int fi = 0; fi < b.m_F.Count(); ++fi) b.m_F[fi].SetProxySurface(b.m_S[b.m_F[fi].m_si]);
+    b.SetTrimBoundingBoxes();
+    b.DestroyMesh(ON::any_mesh);
+}
+
+static std::unique_ptr<ON_Geometry> exact_nurbs_form(std::unique_ptr<ON_Geometry> g) {
+    if (auto e = ON_Extrusion::Cast(g.get())) {
+        std::unique_ptr<ON_Brep> b(e->BrepForm());
+        if (!b) throw std::runtime_error("not implemented yet: an exact brep form of this extrusion");
+        exact_brep(*b);
+        return b;
+    }
+    if (auto b = ON_Brep::Cast(g.get())) { exact_brep(*b); return g; }
+    if (auto c = ON_Curve::Cast(g.get())) {
+        if (ON_NurbsCurve::Cast(c)) return g;
+        return std::unique_ptr<ON_Geometry>(exact_curve(c));
+    }
+    if (auto s = ON_Surface::Cast(g.get())) {
+        if (ON_NurbsSurface::Cast(s)) return g;
+        ON_NurbsSurface* n = s->NurbsSurface();
+        if (!n) throw std::runtime_error("not implemented yet: an exact NURBS form of this surface");
+        return std::unique_ptr<ON_Geometry>(n);
+    }
+    return g;  // points, point clouds and meshes transform exactly as they are
+}
+
 uint8_t* nhd_geometry_transform(const uint8_t* bytes, size_t n, const double* m16, size_t* size, char** error) {
     uint8_t* r = nullptr;
     guard(error, [&] {
         auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
         ON_Xform x;
         for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) x.m_xform[i][j] = m16[4 * i + j];
+        if (x.IsSimilarity() == 0) g = exact_nurbs_form(std::move(g));
         if (!g->Transform(x)) throw std::runtime_error("the geometry refused the transform");
+        if (!g->IsValid()) throw std::runtime_error("the transformed geometry is not valid");
         r = give(archive_of(*g), size);
     });
     return r;
@@ -454,9 +538,15 @@ int nhd_save(void* model, const uint8_t* plan, size_t n, const char* path, char*
             take_layer(in, l);
             if (fresh.AddModelComponent(l, false).IsEmpty()) throw std::runtime_error("openNURBS refused a new layer");
         }
+        // layers of the opened file the plan no longer holds were deleted (the host refuses a
+        // layer that still has objects or children, so nothing is orphaned here)
+        std::vector<ON_UUID> deleted_layers;
         ONX_ModelComponentIterator li(fresh, ON_ModelComponent::Type::Layer);
         for (const ON_ModelComponent* c = li.FirstComponent(); c; c = li.NextComponent())
-            if (!planned_layers.count(c->Id())) throw std::runtime_error("not implemented yet: deleting a layer of the opened file");
+            if (!planned_layers.count(c->Id())) deleted_layers.push_back(c->Id());
+        for (const ON_UUID& id : deleted_layers)
+            if (fresh.RemoveModelComponent(ON_ModelComponent::Type::Layer, id).IsEmpty())
+                throw std::runtime_error("openNURBS refused to delete a layer");
         struct Add { ON_UUID id; std::unique_ptr<ON_Geometry> geom; std::unique_ptr<ON_3dmObjectAttributes> attrs; bool kept = false; };
         std::vector<Add> adds;
         UuidSet kept;
@@ -592,6 +682,7 @@ int nhd_write_fixture(const char* path, char** error) {
         ON_UUID parts_id = ON_nil_uuid; parts_id.Data4[6] = 0xAA; parts_id.Data4[7] = 1;
         const int bolts = layer(L"Bolts", 2, ON_Color(0, 0, 200), parts_id, true);
         const int hidden = layer(L"Hidden", 3, ON_Color(90, 90, 90), ON_nil_uuid, false);
+        model.m_settings.SetCurrentLayerId(ON_Layer::Cast(model.LayerFromIndex(base).ModelComponent())->Id());
         auto add = [&](ON_Geometry* g, uint8_t tag, int li, const wchar_t* name) {
             ON_3dmObjectAttributes a;
             a.m_uuid = ON_nil_uuid; a.m_uuid.Data4[7] = tag;

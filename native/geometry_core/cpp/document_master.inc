@@ -94,27 +94,44 @@ extern "C" std::int32_t narwhal_occt_adapter_shape_summary(
   } catch (...) { return kUnexpectedFailure; }
 }
 
-// occt_backend.transform, similarity path: gp_Trsf from the top three rows of a row-major
-// 4x4, BRepBuilderAPI_Transform(copy), BinTools written without triangles at `format`.
+// occt_backend.transform: a similarity through gp_Trsf + BRepBuilderAPI_Transform; any other
+// affine map (non-uniform scale, shear) through gp_GTrsf + BRepBuilderAPI_GTransform on a
+// copy without display polygons, which converts the faces to EXACT B-splines (a scaled
+// cylinder becomes one elliptic B-spline face, never strips), then the app's face
+// recognition at 1e-9 (a scaled box stays {PLANE: 6}). `similarity` is decided by the
+// caller (occt_backend.is_similarity). BinTools written without triangles at `format`.
 extern "C" std::int32_t narwhal_occt_adapter_transform_shape(
-    const std::uint8_t* input, std::size_t length, const double* m, std::uint32_t format,
-    std::uint8_t* output, std::size_t capacity, std::size_t* required) noexcept {
-  if (input == nullptr || length == 0 || m == nullptr || required == nullptr ||
+    const std::uint8_t* input, std::size_t length, const double* m, std::uint32_t similarity,
+    std::uint32_t format, std::uint8_t* output, std::size_t capacity, std::size_t* required) noexcept {
+  if (input == nullptr || length == 0 || m == nullptr || required == nullptr || similarity > 1 ||
       (capacity != 0 && output == nullptr))
     return kInvalidArgument;
   *required = 0;
   try {
     const TopoDS_Shape shape = deserialize_shape(input, length);
-    gp_Trsf trsf;
-    trsf.SetValues(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11]);
-    BRepBuilderAPI_Transform builder(shape, trsf, true);
-    builder.Build();
-    if (!builder.IsDone()) return kKernelFailure;
+    TopoDS_Shape out;
+    if (similarity == 1) {
+      gp_Trsf trsf;
+      trsf.SetValues(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11]);
+      BRepBuilderAPI_Transform builder(shape, trsf, true);
+      builder.Build();
+      if (!builder.IsDone()) return kKernelFailure;
+      out = builder.Shape();
+    } else {
+      gp_GTrsf g;
+      g.SetVectorialPart(gp_Mat(m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]));
+      g.SetTranslationPart(gp_XYZ(m[3], m[7], m[11]));
+      const TopoDS_Shape clean = BRepBuilderAPI_Copy(shape, true, false).Shape();
+      BRepBuilderAPI_GTransform builder(clean, g, true);
+      builder.Build();
+      if (!builder.IsDone()) return kKernelFailure;
+      out = replay_recognise_faces(builder.Shape(), 1e-9);
+      if (out.IsNull() || !BRepCheck_Analyzer(out).IsValid()) return kKernelFailure;
+    }
     std::ostringstream stream(std::ios::out | std::ios::binary);
-    BinTools::Write(builder.Shape(), stream, false, false, static_cast<BinTools_FormatVersion>(format));
+    BinTools::Write(out, stream, false, false, static_cast<BinTools_FormatVersion>(format));
     if (!stream.good()) return kKernelFailure;
     return copy_serialized(stream.str(), output, capacity, required);
-  } catch (const ExactBudgetExceeded&) { return kLimitExceeded;
   } catch (const std::invalid_argument&) { return kMalformedBrep;
   } catch (const Standard_Failure&) { return kKernelFailure;
   } catch (...) { return kUnexpectedFailure; }

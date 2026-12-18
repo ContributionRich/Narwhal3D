@@ -30,6 +30,7 @@ mod narwhal;
 mod occt;
 mod recipe;
 
+use narwhal_document_core::{png::Rgba, preview};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -212,6 +213,12 @@ pub struct Layer {
 }
 
 /// The document. Mutate only through a [`Transaction`].
+#[derive(Debug, Clone)]
+struct Preview {
+    image: Rgba,
+    tile: bool,
+}
+
 pub struct Document {
     native: ffi::Model,
     path: Option<PathBuf>,
@@ -223,6 +230,11 @@ pub struct Document {
     /// What the opened file holds: compared at save to decide what is unchanged.
     base_objects: HashMap<Id, Attributes>,
     base_layers: HashMap<Id, Layer>,
+    /// The opened file's current layer (Id::NIL when it names none); it cannot be deleted.
+    current_layer: Id,
+    /// The host-rendered file preview written into every save, and why the last one failed.
+    preview: Option<Preview>,
+    preview_error: Option<String>,
     selection: BTreeSet<Id>,
     history: history::History,
     revision: u64,
@@ -261,6 +273,9 @@ impl Document {
             objects: HashMap::new(),
             base_objects: HashMap::new(),
             base_layers: export.layers.iter().map(|l| (l.id, l.clone())).collect(),
+            current_layer: export.current_layer,
+            preview: None,
+            preview_error: None,
             selection: BTreeSet::new(),
             history: history::History::new(1000),
             revision: 0,
@@ -284,9 +299,41 @@ impl Document {
     pub fn save_3dm(&mut self, path: &Path) -> Result<()> {
         let (overrides, _) = self.save_overrides(false)?;
         self.write_3dm(path, &overrides)?;
+        self.embed_preview(path);
         self.path = Some(path.to_path_buf());
         self.modified = false;
         Ok(())
+    }
+
+    /// The file preview (thumbnail) written into every later save, from the host's straight
+    /// (non-premultiplied) RGBA pixels, rows top to bottom. `tile` composites it over the
+    /// Recent-tile background as the app's tile previews are. It is scaled to the openNURBS
+    /// preview size by narwhal-document-core, exactly as the app does.
+    pub fn set_preview(&mut self, width: u32, height: u32, pixels: Vec<u8>, tile: bool) -> Result<()> {
+        if width == 0 || height == 0 {
+            return Err(Error::new("a preview image needs a non-zero size"));
+        }
+        let image = Rgba::new(width, height, pixels).map_err(Error::new)?;
+        self.preview = Some(Preview { image, tile });
+        Ok(())
+    }
+
+    pub fn clear_preview(&mut self) {
+        self.preview = None;
+    }
+
+    /// Why the last save carried no preview, when one was set. A preview never fails a save.
+    pub fn preview_error(&self) -> Option<&str> {
+        self.preview_error.as_deref()
+    }
+
+    pub(crate) fn embed_preview(&mut self, document_3dm: &Path) {
+        self.preview_error = None;
+        let Some(p) = &self.preview else { return };
+        let image = if p.tile { preview::over_tile_background(&p.image) } else { p.image.clone() };
+        if let Err(e) = preview::embed_preview(document_3dm, &image) {
+            self.preview_error = Some(format!("preview image omitted: {e}"));
+        }
     }
 
     /// `overrides`: geometry payloads to write instead of the document's (save-only edits).
@@ -307,6 +354,10 @@ impl Document {
     }
     pub fn layer(&self, id: Id) -> Option<&Layer> {
         self.layers.iter().find(|l| l.id == id)
+    }
+    /// The opened file's current layer (Id::NIL when it names none).
+    pub fn current_layer(&self) -> Id {
+        self.current_layer
     }
     /// Object ids in document order.
     pub fn object_ids(&self) -> &[Id] {
@@ -637,5 +688,29 @@ pub mod testing {
             }
         }
         Ok(Records { settings, tables })
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    /// A preview that cannot be written never fails the save: the save keeps its file and
+    /// the reason is reported.
+    #[test]
+    fn a_failed_preview_is_reported_not_fatal() {
+        if !opennurbs_available() {
+            return;
+        }
+        let mut doc = Document::new().unwrap();
+        doc.set_preview(1, 1, vec![1, 2, 3, 4], false).unwrap();
+        let dir = std::env::temp_dir().join(format!("nhd-preview-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let junk = dir.join("not.3dm");
+        std::fs::write(&junk, b"not a 3dm archive at all").unwrap();
+        doc.embed_preview(&junk);
+        let error = doc.preview_error().map(str::to_owned);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(error.unwrap_or_default().contains("preview image omitted"));
     }
 }
