@@ -810,6 +810,8 @@
       "native/command_core/tests/other_commands_purge_session.rs",
       "native/command_core/src/handle_curve_session_v1.rs",
       "native/command_core/tests/handle_curve_session_v1.rs",
+      "native/command_core/src/other_commands/groups.rs",
+      "native/command_core/tests/other_commands_groups.rs",
       "native/command_core/src/rectangle.rs",
       "native/command_core/src/extract_control_polygon_v1.rs",
       "native/command_core/tests/extract_control_polygon_v1.rs",

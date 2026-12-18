@@ -5465,6 +5465,33 @@
       "note": "Offline V1 foundation for Purge (Layers, Groups, Materials) type-choice session (#728); Linetypes excluded as external route; 0 B retired pending qualified host activation."
     },
     {
+      "id": "group-family-membership-target-resolution",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "AddToGroupCmd",
+        "RemoveFromGroupCmd",
+        "SetGroupNameCmd",
+        "GroupCmd",
+        "UngroupAllCmd",
+        "UngroupCmd"
+      ],
+      "bytes": 23693,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/groups.rs other_commands::groups::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python GroupCmd, AddToGroupCmd, RemoveFromGroupCmd, SetGroupNameCmd, UngroupCmd, and UngroupAllCmd still handle production dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_groups.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/groups.rs connected_group_component returns seeds without traversing overlapping groups: ungroup_all_witness_g0_ab_g1_bc_unrelated_g2_d_seeded_by_a RED at tests/other_commands_groups.rs:173 (missing removal of B and C from G1), restored GREEN"
+        ]
+      },
+      "issue": 721,
+      "note": "Offline V1 foundation for Group/AddToGroup/RemoveFromGroup/SetGroupName/Ungroup/UngroupAll membership and target-resolution planning (#721); 0 B retired pending qualified host activation."
+    },
+    {
       "id": "sphere-preview-inline",
       "python_file": "narwhal3d/preview.py",
       "symbols": [
