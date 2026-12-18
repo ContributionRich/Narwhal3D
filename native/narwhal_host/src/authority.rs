@@ -913,10 +913,45 @@ pub fn annotation(a: &hd::display::Annotation) -> Geometry {
         }
         _ => a.text.clone(),
     };
+    // An open arrowhead at `tip` pointing away from `from`, in the annotation plane.
+    // OURS: 1 unit long, 15 degrees each side (the style's arrow size is not in the
+    // display description yet).
+    let n = {
+        let (x, y) = (a.plane[1], a.plane[2]);
+        [
+            x[1] * y[2] - x[2] * y[1],
+            x[2] * y[0] - x[0] * y[2],
+            x[0] * y[1] - x[1] * y[0],
+        ]
+    };
+    type P3 = crate::tess::P3;
+    let arrow = |tip: P3, from: P3| -> Vec<P3> {
+        let d = [0, 1, 2].map(|i| from[i] - tip[i]);
+        let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        if l < 1e-12 {
+            return Vec::new();
+        }
+        let d = d.map(|v| v / l);
+        let side = [
+            n[1] * d[2] - n[2] * d[1],
+            n[2] * d[0] - n[0] * d[2],
+            n[0] * d[1] - n[1] * d[0],
+        ];
+        let (c, s) = (15f64.to_radians().cos(), 15f64.to_radians().sin());
+        let wing = |k: f64| [0, 1, 2].map(|i| tip[i] + d[i] * c + side[i] * s * k);
+        vec![wing(1.0), tip, wing(-1.0)]
+    };
     let (lines, at) = match a.kind {
+        K::Leader if p.len() >= 2 => (vec![p.clone(), arrow(p[0], p[1])], p.last().copied()),
         K::Leader => (vec![p.clone()], p.last().copied()),
         K::LinearDimension if p.len() >= 6 => (
-            vec![vec![p[0], p[2]], vec![p[1], p[3]], vec![p[2], p[3]]],
+            vec![
+                vec![p[0], p[2]],
+                vec![p[1], p[3]],
+                vec![p[2], p[3]],
+                arrow(p[2], p[3]),
+                arrow(p[3], p[2]),
+            ],
             Some(p[5]),
         ),
         K::Text => (Vec::new(), Some(a.plane[0])),

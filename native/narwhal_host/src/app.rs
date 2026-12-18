@@ -20,6 +20,7 @@ use narwhal_ui_core::grid_render::GridSettings;
 use narwhal_ui_core::routing::Key;
 use std::collections::BTreeSet;
 
+mod annot;
 mod docstate;
 mod insert;
 mod props;
@@ -90,6 +91,8 @@ pub struct App {
     prop_choices: Vec<props::Choice>,
     /// A running Insert (its prompts and preview).
     inserting: Option<insert::Pending>,
+    /// A running annotation command (Text, Leader, Dim*).
+    annotating: Option<annot::Pending>,
     /// The AutoSave settings (None: this run never autosaves, e.g. tests).
     pub autosave_settings: Option<narwhal_host_document::autosave::AutosaveSettings>,
     /// The running autosave: the document generation and path it follows.
@@ -226,7 +229,15 @@ fn exact_solid(what: &str, recipe: serde_json::Value) -> Result<Geometry, String
 pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
 
 /// Catalog commands the host runs itself (structure, control points, selection).
-pub const HOST_RUN_COMMANDS: [&str; 26] = [
+pub const HOST_RUN_COMMANDS: [&str; 34] = [
+    "Text",
+    "Leader",
+    "Dim",
+    "DimAligned",
+    "DimRadius",
+    "DimDiameter",
+    "DimAngle",
+    "Hatch",
     "LayerStateManager",
     "NamedSelections",
     "Audit",
@@ -487,6 +498,7 @@ impl App {
             doc_prompt: None,
             prop_choices: Vec::new(),
             inserting: None,
+            annotating: None,
             autosave_settings: None,
             autosave: None,
             press: None,
@@ -1222,7 +1234,8 @@ impl App {
         self.hud.cmd.active = active
             || self.prop_prompt.is_some()
             || self.doc_prompt.is_some()
-            || self.inserting.is_some();
+            || self.inserting.is_some()
+            || self.annotating.is_some();
         self.hud.prompt = self.runner.prompt().map(str::to_string);
         if !active {
             self.lock = None;
@@ -1995,6 +2008,9 @@ impl App {
         if let Some(c) = self.doc_state_command(line) {
             return c;
         }
+        if let Some(c) = self.annotation_command(word) {
+            return c;
+        }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {
             let v = self.hud.bands(self.width, self.height).viewport;
             self.hud.osnap_popup = Some((
@@ -2676,6 +2692,12 @@ impl App {
                 self.sync();
                 c
             }
+            Action::Run(line) if self.annotating.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.annotation_input(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.inserting.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.insert_input(&line);
@@ -2746,6 +2768,7 @@ impl App {
             }
             Action::Cancel if self.doc_prompt.is_some() => self.doc_prompt_cancel(),
             Action::Cancel if self.inserting.is_some() => self.insert_cancel(),
+            Action::Cancel if self.annotating.is_some() => self.annotation_cancel(),
             Action::Cancel => {
                 if self.runner.active_name().is_some() {
                     let step = self.runner.feed(Input::Cancel);
@@ -3174,6 +3197,11 @@ impl App {
                 }
                 None => Changed::default(),
             },
+            Click::Viewport if self.annotating.is_some() => {
+                let c = self.annotation_click(x, y);
+                self.sync();
+                c
+            }
             Click::Viewport if self.inserting.is_some() => {
                 let p = self.snapped(x, y).map(|s| s.point);
                 let c = match p {
@@ -5801,15 +5829,25 @@ mod structures {
         let Geometry::Annotation { lines, text } = g(&a, 7) else {
             panic!("{:?}", g(&a, 7))
         };
-        assert_eq!(lines.len(), 3, "two extension lines and the dimension line");
+        assert_eq!(
+            lines.len(),
+            5,
+            "two extension lines, the dimension line and its two arrowheads"
+        );
+        // Each arrowhead's tip is an end of the dimension line.
+        assert_eq!(lines[3][1], lines[2][0]);
+        assert_eq!(lines[4][1], lines[2][1]);
         assert_eq!(text.as_ref().unwrap().1, "30.00");
         let Geometry::Annotation { lines, text } = g(&a, 8) else {
             panic!()
         };
         assert_eq!(
-            lines,
-            vec![vec![[0.0; 3], [5.0, 5.0, 0.0], [10.0, 5.0, 0.0]]]
+            lines[0],
+            vec![[0.0; 3], [5.0, 5.0, 0.0], [10.0, 5.0, 0.0]],
+            "the leader"
         );
+        assert_eq!(lines.len(), 2, "and its arrowhead");
+        assert_eq!(lines[1][1], [0.0; 3], "at its first point");
         assert_eq!(text.unwrap(), ([10.0, 5.0, 0.0], "Note".to_string()));
         let Geometry::Annotation { text, .. } = g(&a, 6) else {
             panic!()
@@ -5820,7 +5858,11 @@ mod structures {
         };
         assert_eq!(text.unwrap(), ([5.0, 5.0, 5.0], "Dot".to_string()));
         let k = index(&a, 7).unwrap() as u32;
-        assert_eq!(a.scene.wires.owner.iter().filter(|&&o| o == k).count(), 3);
+        assert_eq!(
+            a.scene.wires.owner.iter().filter(|&&o| o == k).count(),
+            5,
+            "dimension line work and arrowheads are drawn"
+        );
         a.sync();
         let labels: Vec<&str> = a.hud.marks.labels.iter().map(|l| l.2.as_str()).collect();
         for want in ["Hello", "30.00", "Note", "Dot"] {
