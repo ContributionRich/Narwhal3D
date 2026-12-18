@@ -334,3 +334,38 @@ extern "C" std::int32_t narwhal_occt_adapter_planar_polyhedron(
     return kKernelFailure;
   }
 }
+
+// occt_backend.local_continuity_report: the stored continuity class of every edge shared by
+// exactly two distinct faces. counts[0..6] = C0 G1 C1 G2 C2 C3 CN (GeomAbs_Shape order),
+// counts[7] = UNKNOWN (OCCT raised while reading it).
+extern "C" std::int32_t narwhal_occt_adapter_continuity_counts(const std::uint8_t* data,
+                                                               const std::size_t length,
+                                                               std::uint64_t* const counts) noexcept {
+  if (data == nullptr || length == 0 || counts == nullptr) return kInvalidArgument;
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    for (int i = 0; i < 8; ++i) counts[i] = 0;
+    TopTools_IndexedDataMapOfShapeListOfShape ancestors;
+    TopExp::MapShapesAndUniqueAncestors(shape, TopAbs_EDGE, TopAbs_FACE, ancestors);
+    for (int i = 1; i <= ancestors.Extent(); ++i) {
+      const TopTools_ListOfShape& faces = ancestors.FindFromIndex(i);
+      if (faces.Extent() != 2) continue;
+      try {
+        const GeomAbs_Shape order = BRep_Tool::Continuity(
+            TopoDS::Edge(ancestors.FindKey(i)), TopoDS::Face(faces.First()), TopoDS::Face(faces.Last()));
+        const int slot = static_cast<int>(order);
+        ++counts[slot >= 0 && slot < 7 ? slot : 7];
+      } catch (...) {
+        ++counts[7];
+      }
+    }
+    return kOk;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}

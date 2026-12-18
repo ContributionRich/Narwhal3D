@@ -2007,32 +2007,13 @@ def local_continuity_report(shape):
     """Stored OCCT continuity classes for every manifold edge of ``shape``.
 
     This reports topology metadata; it does not claim that a local stretch preserves G1.
-    """
-    from OCP.BRep import BRep_Tool
-    from OCP.TopAbs import TopAbs_EDGE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
 
-    faces = unique_faces(shape)
-    report = {}
-    for edge in _unique_edges(shape):
-        ancestors = []
-        for face in faces:
-            explorer = TopExp_Explorer(face, TopAbs_EDGE)
-            while explorer.More():
-                if TopoDS.Edge(explorer.Current()).IsSame(edge):
-                    ancestors.append(face)
-                    break
-                explorer.Next()
-        if len(ancestors) != 2:
-            continue
-        try:
-            name = str(BRep_Tool.Continuity_s(
-                edge, ancestors[0], ancestors[1])).split("_")[-1]
-        except Exception:  # noqa: BLE001
-            name = "UNKNOWN"
-        report[name] = report.get(name, 0) + 1
-    return dict(sorted(report.items()))
+    NATIVE (`subobject_signature_v1` component 4): every edge shared by exactly two distinct
+    faces, counted by `BRep_Tool::Continuity` class name ("C0", "G1", ...; "UNKNOWN" where
+    OCCT raised).
+    """
+    _need()
+    return dict(sorted(_native_subobject_json(shape, 4, 0).items()))
 
 
 def surface_centroid(shape):

@@ -2975,6 +2975,31 @@
       "note": "Parity before deletion: 30 recipe shapes, every face/edge/vertex signature plus tolerances, 555 identical values and 90 matching out-of-range refusals, 0 differences. Deleted helpers: _local_shape_index, _local_edge_vertices, _local_curve_type, _local_part_type, _local_signature_adjacency, _local_part_measure. test_bug104 now measures the face area with _surface_properties at the same 1e-10 epsilon the deleted _local_part_measure used."
     },
     {
+      "id": "occt-python-local-continuity-report",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "local_continuity_report"
+      ],
+      "inline": true,
+      "bytes": 891,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/cpp/display_mesh.inc narwhal_occt_adapter_continuity_counts via narwhal_geometry_core_subobject_signature_v1 component 4 (recipe_bevels.rs)",
+      "status": "retired",
+      "reachable": "Local B-rep move continuity reporting (local_brep_move oracle checks)",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe_bevels.rs",
+          "spike/test_local_brep_move_oracle.py"
+        ],
+        "mutants": [
+          "G1/C1 names swapped: test_local_brep_move_oracle RED (6 checks)",
+          "edges with one face (seams) counted: test_local_brep_move_oracle RED (8 checks)"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP TopExp_Explorer ancestor scan and BRep_Tool.Continuity_s loop. Parity before deletion: 30 recipe shapes, identical reports. Ancestors now come from TopExp::MapShapesAndUniqueAncestors (distinct faces, as the Python IsSame scan counted)."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

@@ -23,6 +23,11 @@ use std::ptr;
 const ANALYTIC_RECOGNITION_TOL: f64 = 1e-9;
 
 extern "C" {
+    fn narwhal_occt_adapter_continuity_counts(
+        data: *const u8,
+        length: usize,
+        counts: *mut u64,
+    ) -> i32;
     fn narwhal_occt_adapter_replay_bevel_sections(
         context: *mut c_void,
         chosen: *const u64,
@@ -2143,6 +2148,11 @@ pub unsafe extern "C" fn narwhal_geometry_core_bevel_sections_v1(
     .unwrap_or(crate::ERROR_UNEXPECTED_FAILURE)
 }
 
+/// Component 4 of [`subobject_signature_json`]: `occt_backend.local_continuity_report`.
+const CONTINUITY: u32 = 4;
+/// `GeomAbs_Shape` order, then the class OCCT could not read.
+const CONTINUITY_NAMES: [&str; 8] = ["C0", "G1", "C1", "G2", "C2", "C3", "CN", "UNKNOWN"];
+
 /// `occt_backend.local_subobject_signature` (components 1 face, 2 edge, 3 vertex, 1-based
 /// `index` in `TopExp::MapShapes` order) or, for component 0, `_local_tolerances` -- as
 /// UTF-8 JSON measured on exact BinTools bytes.
@@ -2151,6 +2161,25 @@ pub fn subobject_signature_json(
     component: u32,
     index: u64,
 ) -> Result<Vec<u8>, Refusal> {
+    if component == CONTINUITY {
+        let mut counts = [0u64; 8];
+        let status = unsafe {
+            narwhal_occt_adapter_continuity_counts(brep.as_ptr(), brep.len(), counts.as_mut_ptr())
+        };
+        if status != 0 {
+            return Err(refuse(format!(
+                "continuity report could not read the shape ({status})"
+            )));
+        }
+        let mut report = Map::new();
+        for (name, n) in CONTINUITY_NAMES.iter().zip(counts) {
+            if n > 0 {
+                report.insert((*name).to_string(), json!(n));
+            }
+        }
+        return serde_json::to_vec(&Value::Object(report))
+            .map_err(|_| refuse("continuity report could not be encoded"));
+    }
     if component > VERTEX {
         return Err(refuse(format!(
             "local move target signature: unsupported kind {component}"
@@ -2638,7 +2667,12 @@ mod tests {
             err.detail
         );
         assert!(subobject_signature_json(&brep, FACE, 0).is_err());
-        assert!(subobject_signature_json(&brep, 4, 1).is_err());
+        assert!(subobject_signature_json(&brep, 5, 1).is_err());
+        // A box: 12 edges, each between two planes with no stored regularity -> C0.
+        let continuity: Value =
+            serde_json::from_slice(&subobject_signature_json(&brep, CONTINUITY, 0).unwrap())
+                .unwrap();
+        assert_eq!(continuity, json!({"C0": 12}));
     }
 
     #[test]
