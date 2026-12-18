@@ -480,6 +480,14 @@ impl Catalog {
         }
     }
 
+    /// Metadata availability is independent of whether the current host can execute it.
+    pub fn descriptor(&self, entry: &Entry) -> Option<std::sync::Arc<crate::protocol::Descriptor>> {
+        NATIVE
+            .iter()
+            .find(|(provider, key, _)| *provider == entry.provider && *key == entry.key)
+            .map(|(_, _, id)| id.descriptor())
+    }
+
     /// Entries in registry (dict insertion) order.
     pub fn entries(&self) -> &[Entry] {
         &self.entries

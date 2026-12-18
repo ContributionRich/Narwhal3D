@@ -417,6 +417,18 @@ impl ServerHandler for Server {
                 Ok(tool_error(code, modern))
             };
         }
+        if request.name == "narwhal.commands" {
+            return Ok(match narwhal_automation::command_catalog::read(&args) {
+                Ok(value) => {
+                    let mut result =
+                        CallToolResult::success(vec![ContentBlock::text(value.to_string())]);
+                    result.structured_content = Some(value);
+                    result.meta = response_meta(modern);
+                    result.into()
+                }
+                Err(code) => tool_error(code, modern),
+            });
+        }
         if request.name == "narwhal.operations" {
             let value = actions::operations();
             let mut result = CallToolResult::success(vec![ContentBlock::text(value.to_string())]);
@@ -527,6 +539,32 @@ async fn run() -> Result<(), &'static str> {
 mod tests {
     use super::*;
     #[test]
+    fn command_catalog_is_metadata_only_with_shared_schema_and_validation() {
+        let tools = tool_list();
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name == "narwhal.commands")
+            .unwrap();
+        let encoded = serde_json::to_value(tool).unwrap();
+        assert_eq!(
+            encoded["inputSchema"],
+            narwhal_automation::command_catalog::schema()
+        );
+        assert_eq!(encoded["annotations"]["readOnlyHint"], true);
+        assert_eq!(encoded["annotations"]["destructiveHint"], false);
+        for args in [
+            json!({"limit":32}),
+            json!({"limit":33}),
+            json!({"limit":1,"cursor":"unknown"}),
+        ] {
+            let args = args.as_object().unwrap();
+            assert_eq!(
+                validate_arguments("narwhal.commands", args),
+                narwhal_automation::command_catalog::validate(args)
+            );
+        }
+    }
+    #[test]
     fn only_read_tools_and_exact_arguments() {
         for (name, _, _) in catalog::READS.iter().take(3) {
             assert!(validate_arguments(name, &JsonObject::new()).is_ok());
@@ -555,7 +593,7 @@ mod tests {
             )
             .is_ok()
         );
-        assert_eq!(tool_list().len(), 12);
+        assert_eq!(tool_list().len(), 13);
         assert!(validate_arguments("narwhal.capabilities", &JsonObject::new()).is_ok());
         assert!(
             validate_arguments(

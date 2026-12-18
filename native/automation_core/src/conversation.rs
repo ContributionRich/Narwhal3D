@@ -1990,6 +1990,11 @@ impl Conversation {
             return Ok(json!({"kind":"result","output":self.receipt_timeline()}));
         }
         let tool = catalog::canonical(&call.name).ok_or("unsupported_tool")?;
+        if tool == "narwhal.commands" {
+            return Ok(
+                json!({"kind":"result","output":crate::command_catalog::read(&call.arguments)?}),
+            );
+        }
         if tool == "narwhal.operations" {
             return Ok(json!({"kind":"result","output":crate::actions::agent_operations()}));
         }
@@ -3718,6 +3723,23 @@ mod tests {
         )
         .unwrap()
     }
+    #[test]
+    fn command_catalog_resolves_locally_without_host_or_execution() {
+        let mut c = Conversation::new(7, binding()).unwrap();
+        let token = begin(&mut c);
+        let raw = json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"commands1","type":"function","function":{"name":"narwhal_commands","arguments":"{\"limit\":32}"}}]}}]}).to_string();
+        assert_eq!(
+            c.complete(token.clone(), binding(), Some(raw), None)["status"],
+            "tool_calls"
+        );
+        let resolved = c.resolve_call(&token, binding(), "commands1").unwrap();
+        assert_eq!(resolved["kind"], "result");
+        assert_eq!(
+            resolved["output"],
+            crate::command_catalog::read(json!({"limit":32}).as_object().unwrap()).unwrap()
+        );
+        assert_eq!(resolved["output"]["execution_available"], false);
+    }
     const TEXT: &str = r#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"answer"}}]}"#;
     #[test]
     fn v8_display_projection_preserves_canonical_reply_and_unicode_boundary() {
@@ -4456,7 +4478,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 42);
+        assert_eq!(tools.len(), 43);
         assert!(
             tools
                 .iter()

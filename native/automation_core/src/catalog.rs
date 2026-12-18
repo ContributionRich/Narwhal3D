@@ -5,7 +5,7 @@ use crate::{
 };
 use serde_json::{Map, Value, json};
 
-pub const READS: [(&str, &str, &str); 11] = [
+pub const READS: [(&str, &str, &str); 12] = [
     (
         "narwhal.application_info",
         "narwhal_application_info",
@@ -55,6 +55,11 @@ pub const READS: [(&str, &str, &str); 11] = [
         "narwhal.context_pack",
         "narwhal_context_pack",
         "Build a bounded, deterministic context pack over explicitly requested object UUIDs and read kinds; arguments are a selection only (object_ids/read_kinds/budget_bytes), never facts. The host gathers current trusted reads for those IDs; mandatory identity first, optional detail evicted and marked explicitly.",
+    ),
+    (
+        "narwhal.commands",
+        "narwhal_commands",
+        "Read the portable command registry and available native typed options; unavailable metadata is null. Not execution support.",
     ),
     (
         "narwhal.operations",
@@ -180,6 +185,7 @@ pub const SUBSET_ONLY_TOOLS: &[&str] = &[
     "narwhal_context_pack",
     // #881: the model schema already embeds the complete operation schemas.
     "narwhal_operations",
+    "narwhal_commands",
 ];
 
 /// Current agent surface. Legacy Box/proposal/plan schemas remain available to
@@ -230,7 +236,7 @@ pub fn agent_definition(name: &str) -> Option<ToolDefinition> {
 #[test]
 fn current_agent_uses_general_batches_not_legacy_planner_gates() {
     let tools = agent_definitions();
-    assert_eq!(tools.len(), 34);
+    assert_eq!(tools.len(), 35);
     assert!(tools.iter().any(|t| t.name == "narwhal_pinned_read"));
     assert!(tools.iter().any(|t| t.name == "narwhal_capabilities"));
     assert!(tools.iter().any(|t| t.name == "narwhal_groups"));
@@ -293,6 +299,9 @@ fn current_agent_uses_general_batches_not_legacy_planner_gates() {
 }
 
 pub fn schema(name: &str) -> Value {
+    if name == "narwhal.commands" {
+        return crate::command_catalog::schema();
+    }
     match name {
         "narwhal.object_summary" => {
             json!({"type":"object","properties":{"object_id":{"type":"string","format":"uuid","minLength":36,"maxLength":36}},"required":["object_id"],"additionalProperties":false})
@@ -322,6 +331,9 @@ pub fn uuid(id: &str) -> bool {
 pub fn validate_read(name: &str, args: &Map<String, Value>) -> Result<(), &'static str> {
     if !READS.iter().any(|(n, _, _)| *n == name) {
         return Err("tool_not_allowed");
+    }
+    if name == "narwhal.commands" {
+        return crate::command_catalog::validate(args);
     }
     let valid = match name {
         "narwhal.object_summary" => {
@@ -513,8 +525,8 @@ mod tests {
     fn aliases_schemas_and_permissions_are_unambiguous() {
         let names: std::collections::HashSet<_> = READS.iter().map(|(n, _, _)| n).collect();
         let aliases: std::collections::HashSet<_> = READS.iter().map(|(_, a, _)| a).collect();
-        assert_eq!(names.len(), 11);
-        assert_eq!(aliases.len(), 11);
+        assert_eq!(names.len(), 12);
+        assert_eq!(aliases.len(), 12);
         assert!(
             validate_read(
                 "narwhal.objects",
