@@ -54,6 +54,8 @@ def launch():
     parser.add_argument('--focus', default='', help='object to frame (as ZS did), e.g. Copy396')
     parser.add_argument('--jitter', default='0,0',
                         help='DX,DY pixels the hand moves between press and release (bug #1031)')
+    parser.add_argument('--alt', action='store_true',
+                        help='hold Alt: every drag must be a window/crossing, never a pick')
     args = parser.parse_args()
     out = Path(tempfile.mkdtemp(prefix='pick-replay-gui-'))
     if args.synthetic:
@@ -92,7 +94,7 @@ def launch():
         folder.mkdir()
         env[key] = str(folder)
     env.update(PICK_REPLAY_OUTPUT=str(out), PICK_REPLAY_FILE=str(model), PICK_REPLAY_FOCUS=args.focus,
-               PICK_REPLAY_JITTER=args.jitter,
+               PICK_REPLAY_JITTER=args.jitter, PICK_REPLAY_ALT='1' if args.alt else '',
                PYTHONDONTWRITEBYTECODE='1', NARWHAL3D_SETTINGS_FILE=str(out / 'preferences.json'),
                NARWHAL3D_NO_DIALOGS='1', NARWHAL3D_DEFER_FIRST_PRESENT='1',
                NARWHAL3D_STATUSBAR_HEIGHT='37', PYTHONPATH=str(ROOT / 'vendor/occt'))
@@ -168,7 +170,7 @@ def window():
 
 
 def event(kind, value, point):
-    window().event_simulate(type=kind, value=value, x=round(point[0]), y=round(point[1]))
+    window().event_simulate(type=kind, value=value, x=round(point[0]), y=round(point[1]), alt=ALT)
 
 
 class _Open:
@@ -298,6 +300,7 @@ def run():
                   and area.spaces.active == space, 'sample pane is still live')
             ui.selection_menu.close()
             ui.apply_selection([])
+            ends = len(ENDS)
             points.append((name, point, depth))
             event('MOUSEMOVE', 'NOTHING', point)
             yield .1
@@ -330,6 +333,13 @@ def run():
                 yield .25
             got = sorted(ui.selection_names())
             RESULT['clicks'].append({'object': name, 'point': point, 'selected': got})
+            if ALT:
+                # Alt + drag must be a window/crossing (inside one face it encloses nothing),
+                # never a pick of the object under the press.
+                mode = ENDS[ends] if len(ENDS) > ends else 'no gesture end'
+                if mode not in ('window', 'crossing') or got:
+                    misses.append((name, round(depth, 6), {'mode': mode, 'selected': got}))
+                continue
             if got != [name]:
                 # Depth of each selected object along the same ray: equal to the expected depth
                 # means coincident surfaces (an ambiguous click), farther means a wrong pick.
@@ -355,6 +365,14 @@ def run():
                 RESULT['clicks'][-1]['depths'] = depths
     print('PICK_REPLAY sampling', {k: v for k, v in DEBUG.items() if k != 'hidden_by'}, flush=True)
     check(len(points) >= MIN_CLICKS, f'{len(points)} visible face-interior samples (need {MIN_CLICKS})')
+    if ALT:
+        RESULT['summary'] = {'clicks': len(points), 'alt_not_rectangle': len(misses),
+                             'presses': len(PRESSES), 'alt_presses': sum(PRESSES)}
+        check(sum(PRESSES) == len(points), 'every Alt press reaches the selection gesture with Alt')
+        print('PICK_REPLAY summary', RESULT['summary'], flush=True)
+        check(JITTER != (0.0, 0.0) and not misses,
+              f'every Alt drag on an object is a rectangle ({len(misses)} were not: {misses[:8]})')
+        return
     empty = [m for m in misses if not m[2]]
     other = [m for m in misses if m[2]]
     RESULT['summary'] = {'clicks': len(points), 'empty': len(empty), 'other_object': len(other)}
@@ -389,6 +407,22 @@ try:
     from mathutils import Euler, Vector
     from narwhal3d import ui, filedialog, file_commands
     check(not bpy.app.background, 'real window required')
+    ALT = os.environ.get('PICK_REPLAY_ALT') == '1'
+    PRESSES = []
+    _begin = ui._sel_drag_begin
+
+    def _recorded_begin(*args, **kwargs):
+        PRESSES.append(bool(kwargs.get('alt')))
+        return _begin(*args, **kwargs)
+    ui._sel_drag_begin = _recorded_begin
+    ENDS = []
+    _end = ui._sel_drag_end
+
+    def _recorded_end(*args, **kwargs):
+        result = _end(*args, **kwargs)
+        ENDS.append(result[1])  # the rectangle mode, None for a click
+        return result
+    ui._sel_drag_end = _recorded_end
     JITTER = tuple(float(v) for v in os.environ.get('PICK_REPLAY_JITTER', '0,0').split(','))
     STEPS = run()
     bpy.app.timers.register(tick, first_interval=.1)
