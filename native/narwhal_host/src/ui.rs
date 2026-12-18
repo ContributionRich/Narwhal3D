@@ -17,6 +17,7 @@ use crate::render::Gpu;
 use narwhal_ui_core::cmdbar::{self, CmdbarSnapshot, LayoutParams, SegmentInput};
 use narwhal_ui_core::completion::{self, CompletionEntryInput, CompletionLayoutParams};
 use narwhal_ui_core::draw_list::{DrawList, DrawListError};
+use narwhal_ui_core::layer_popup;
 use narwhal_ui_core::routing::Key;
 use narwhal_ui_core::statusbar;
 use narwhal_ui_core::theme::{token_rgb, ThemeId};
@@ -100,6 +101,18 @@ pub enum Click {
     Completion(String),
     /// The AI approval card: Allow (`true`) or Deny.
     Review(bool),
+    /// A colour swatch of the layer colour picker: layer row, colour.
+    LayerColor(u64, [u8; 3]),
+    /// A layer context-menu entry: layer row, entry.
+    LayerMenu(u64, layer_popup::MenuItem),
+}
+
+/// An open Layers-panel popup: the colour picker or the context menu of `row`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerPopup {
+    pub row: u64,
+    pub menu: bool,
+    pub at: [f64; 2],
 }
 
 /// Display-only marks over the viewport, in frame pixels (y down).
@@ -167,6 +180,8 @@ pub struct HostUi {
     pub chrome_state: ChromeState,
     /// The pending AI batch's approval card text, if one waits for the person.
     pub review: Option<String>,
+    /// The open layer colour picker or layer context menu.
+    pub layer_popup: Option<LayerPopup>,
 }
 
 impl Default for HostUi {
@@ -196,6 +211,7 @@ impl HostUi {
             chrome: None,
             chrome_state: ChromeState::default(),
             review: None,
+            layer_popup: None,
         }
     }
 
@@ -329,6 +345,17 @@ impl HostUi {
             if inside(card) {
                 return Click::Band;
             }
+        }
+        if let Some(p) = self.layer_popup.take() {
+            if p.menu {
+                if let Some(item) = layer_popup::menu_hit(p.at, x, y) {
+                    return Click::LayerMenu(p.row, item);
+                }
+            } else if let Some(k) = layer_popup::color_hit(p.at, x, y) {
+                return Click::LayerColor(p.row, layer_popup::PALETTE[k]);
+            }
+            // Any other click closes the popup and does nothing else.
+            return Click::Band;
         }
         let b = self.bands(width, height);
         let ly = height as f64 - y;
@@ -636,6 +663,35 @@ impl HostUi {
                     token("CONSOLE_INPUT"),
                     label.as_bytes(),
                 )?;
+            }
+        }
+        // The open layer popup.
+        if let Some(p) = self.layer_popup {
+            let r = |q: [f64; 4]| flip([q[0], q[1], q[0] + q[2], q[1] + q[3]]);
+            if p.menu {
+                l.rect(r(layer_popup::menu_frame(p.at)), token("CONSOLE_BG"))?;
+                for (k, (_, label)) in layer_popup::MENU.iter().enumerate() {
+                    let q = layer_popup::menu_row(p.at, k);
+                    l.text(
+                        q[0] + 10.0,
+                        h - (q[1] + 16.0),
+                        FONT_PX,
+                        0,
+                        token("CONSOLE_TEXT"),
+                        label.as_bytes(),
+                    )?;
+                }
+            } else {
+                l.rect(r(layer_popup::color_frame(p.at)), token("CONSOLE_BG"))?;
+                for (k, c) in layer_popup::PALETTE.iter().enumerate() {
+                    let rgba = [
+                        c[0] as f64 / 255.0,
+                        c[1] as f64 / 255.0,
+                        c[2] as f64 / 255.0,
+                        1.0,
+                    ];
+                    l.rect(r(layer_popup::swatch_rect(p.at, k)), rgba)?;
+                }
             }
         }
         // The chrome last, so its dropdowns cover everything else.

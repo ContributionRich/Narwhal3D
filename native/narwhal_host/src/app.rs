@@ -69,6 +69,8 @@ pub struct App {
     pub clipboard: Box<dyn Clipboard>,
     cursor: Option<(f64, f64)>,
     lock: Option<P3>,
+    /// The layer whose new name the next command line is (layer menu Rename).
+    renaming: Option<narwhal_host_document::Id>,
 }
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
@@ -211,6 +213,7 @@ impl App {
             clipboard: Box::new(MemoryClipboard::default()),
             cursor: None,
             lock: None,
+            renaming: None,
         };
         app.width = (app.scene.area[0] + app.scene.area[2]) as u32;
         app.sync();
@@ -295,10 +298,16 @@ impl App {
                     let visible = matches!(a, ChromeAction::ToggleLayerVisible(_));
                     self.toggle_layer(row, visible)
                 }
-                ChromeAction::PickLayerColor(_) | ChromeAction::OpenLayerMenu(_) => {
-                    self.hud.cmd.message(
-                        "Layer colour and layer menu: not implemented in the native host yet",
-                    );
+                ChromeAction::PickLayerColor(row) | ChromeAction::OpenLayerMenu(row) => {
+                    let menu = matches!(a, ChromeAction::OpenLayerMenu(_));
+                    if self.layer_of(row).is_some() {
+                        let v = self.hud.bands(self.width, self.height).viewport;
+                        self.hud.layer_popup = Some(crate::ui::LayerPopup {
+                            row,
+                            menu,
+                            at: [v[0] + 20.0, v[1] + 40.0],
+                        });
+                    }
                     Changed::default()
                 }
                 ChromeAction::MenuOpened(_)
@@ -586,6 +595,66 @@ impl App {
         if let Err(e) = all {
             self.hud.cmd.message(format!("Layers: {e}"));
         }
+        Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        }
+    }
+
+    /// A layer colour swatch: sets the layer's colour as ONE Undo step.
+    fn set_layer_color(&mut self, row: u64, rgb: [u8; 3]) -> Changed {
+        let Some(id) = self.layer_of(row) else {
+            return Changed::default();
+        };
+        let a = self.history.authority.as_mut().expect("layer_of found one");
+        let mut l = a.doc.layer(id).expect("listed").clone();
+        l.color = [rgb[0], rgb[1], rgb[2], l.color[3]];
+        let done = a.edit_layer(l);
+        self.after_layer_edit(done.map(|_| String::new()))
+    }
+
+    /// A layer context-menu entry, each ONE Undo step.
+    fn layer_menu(&mut self, row: u64, item: narwhal_ui_core::layer_popup::MenuItem) -> Changed {
+        use narwhal_ui_core::layer_popup::MenuItem;
+        let Some(id) = self.layer_of(row) else {
+            return Changed::default();
+        };
+        let a = self.history.authority.as_mut().expect("layer_of found one");
+        let done = match item {
+            MenuItem::NewLayer => a
+                .new_layer(narwhal_host_document::Id::NIL)
+                .map(|n| format!("Created layer {:?}", a.doc.layer(n).unwrap().name)),
+            MenuItem::NewSublayer => a
+                .new_layer(id)
+                .map(|n| format!("Created layer {:?}", a.doc.layer(n).unwrap().name)),
+            // The document authority has no layer deletion yet: refused by name.
+            MenuItem::Delete => Err("Delete layer: not implemented in the native host yet".into()),
+            MenuItem::Rename => {
+                let old = a.doc.layer(id).expect("listed").name.clone();
+                self.renaming = Some(id);
+                self.hud
+                    .cmd
+                    .message(format!("New name for layer {old:?} (Enter to keep it)"));
+                return Changed {
+                    redraw: true,
+                    ..Default::default()
+                };
+            }
+        };
+        self.after_layer_edit(done)
+    }
+
+    /// Redisplays after a layer edit and reports it.
+    fn after_layer_edit(&mut self, done: Result<String, String>) -> Changed {
+        let all = done.and_then(|m| self.history.refresh_all(&mut self.scene.doc).map(|_| m));
+        self.scene.rebuild();
+        match all {
+            Ok(m) if !m.is_empty() => self.hud.cmd.message(m),
+            Ok(_) => {}
+            Err(e) => self.hud.cmd.message(format!("Layers: {e}")),
+        }
+        self.sync();
         Changed {
             redraw: true,
             upload: true,
@@ -1109,6 +1178,18 @@ impl App {
                 redraw: true,
                 ..Default::default()
             },
+            Action::Run(line) if self.renaming.is_some() => {
+                let id = self.renaming.take().expect("checked");
+                let done = match self.history.authority.as_mut() {
+                    Some(_) if line.trim().is_empty() => Ok(String::new()),
+                    Some(a) => a
+                        .rename_layer(id, &line)
+                        .map(|_| format!("Renamed layer to {:?}", line.trim())),
+                    None => Err("no document".into()),
+                };
+                self.hud.cmd.clear();
+                self.after_layer_edit(done)
+            }
             Action::Run(line) => {
                 if self.runner.active_name().is_some() {
                     let default = line.is_empty().then(|| self.enter_default()).flatten();
@@ -1328,6 +1409,8 @@ impl App {
                 self.log(step)
             }
             Click::Review(allow) => return self.decide_review(allow),
+            Click::LayerColor(row, rgb) => return self.set_layer_color(row, rgb),
+            Click::LayerMenu(row, item) => return self.layer_menu(row, item),
             Click::Completion(name) => {
                 self.hud.cmd.clear();
                 self.hud.cmd.message(format!("> {name}"));
@@ -2487,6 +2570,96 @@ mod tests {
             doc.object(last).unwrap().attributes.layer,
             doc.layers()[other as usize - 1].id
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The colour swatch opens the picker; the layer menu adds layers, sublayers and
+    /// renames, each ONE Undo step; Delete is refused by name.
+    #[test]
+    fn layer_colour_picker_and_layer_menu_are_transactions() {
+        use narwhal_host_chrome::Target;
+        use narwhal_host_document as hd;
+        use narwhal_ui_core::layer_popup::{self, MenuItem, MENU, PALETTE};
+        use narwhal_ui_core::layers_panel::{COL_COLOR, COL_MENU};
+        let dir = std::env::temp_dir().join(format!("nw-host-layermenu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("layers.3dm");
+        hd::testing::write_fixture(&src).unwrap();
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        typed(&mut a, &format!("Open {}\n", src.display()));
+        let cell = |a: &mut App, column| {
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let t = Target::LayerCell { id: 1, column };
+            let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(&t).unwrap();
+            a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+        };
+        let at = |a: &App| a.hud.layer_popup.expect("a popup is open").at;
+        let lay = |a: &App| a.history.authority.as_ref().unwrap().doc.layers().to_vec();
+        let uc = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        let first = lay(&a)[0].clone();
+        let undos = uc(&a);
+        // Colour: the swatch opens the picker; a click outside it closes it unchanged.
+        a.scene.selected = vec![0];
+        cell(&mut a, COL_COLOR);
+        assert!(!a.hud.layer_popup.expect("picker open").menu);
+        let v = a.hud.bands(w, h).viewport;
+        a.click(v[0] + v[2] - 3.0, v[1] + v[2].min(v[3]) - 3.0);
+        assert!(a.hud.layer_popup.is_none());
+        assert_eq!(a.scene.selected, vec![0], "the closing click only closes");
+        assert_eq!(lay(&a)[0], first);
+        cell(&mut a, COL_COLOR);
+        let k = PALETTE
+            .iter()
+            .position(|c| c[..] != first.color[..3])
+            .unwrap();
+        let r = layer_popup::swatch_rect(at(&a), k);
+        a.click(r[0] + 2.0, r[1] + 2.0);
+        assert!(a.hud.layer_popup.is_none());
+        assert_eq!(lay(&a)[0].color[..3], PALETTE[k]);
+        assert_eq!(a.hud.chrome_state.layers[0].color, PALETTE[k]);
+        assert_eq!(uc(&a), undos + 1);
+        typed(&mut a, "Undo\n");
+        assert_eq!(lay(&a)[0], first);
+        let menu = |a: &mut App, item: MenuItem| {
+            cell(a, COL_MENU);
+            assert!(a.hud.layer_popup.unwrap().menu);
+            let k = MENU.iter().position(|m| m.0 == item).unwrap();
+            let r = layer_popup::menu_row(at(a), k);
+            a.click(r[0] + 5.0, r[1] + 5.0);
+        };
+        // New Layer (top level) and New Sublayer (under row 1), unique names.
+        let n = lay(&a).len();
+        menu(&mut a, MenuItem::NewLayer);
+        menu(&mut a, MenuItem::NewSublayer);
+        let d = lay(&a);
+        assert_eq!(d.len(), n + 2);
+        let (top, sub) = (&d[n], &d[n + 1]);
+        assert_eq!(top.parent, hd::Id::NIL);
+        assert_eq!(sub.parent, first.id);
+        assert_ne!(top.name.to_lowercase(), sub.name.to_lowercase());
+        assert!(top.name.starts_with("Layer ") && sub.name.starts_with("Layer "));
+        assert_eq!(a.hud.chrome_state.layers.len(), n + 2);
+        typed(&mut a, "Undo\n");
+        assert_eq!(lay(&a).len(), n + 1);
+        // Rename: the next command line is the name; a duplicate name is refused.
+        menu(&mut a, MenuItem::Rename);
+        typed(&mut a, "Walls\n");
+        assert_eq!(lay(&a)[0].name, "Walls");
+        assert_eq!(a.hud.chrome_state.layers[0].name, "Walls");
+        let other = lay(&a)[1].name.clone();
+        menu(&mut a, MenuItem::Rename);
+        typed(&mut a, &format!("{}\n", other.to_uppercase()));
+        assert_eq!(lay(&a)[0].name, "Walls");
+        assert!(last(&a).contains("already exists"), "{}", last(&a));
+        // Delete: no layer deletion in the document yet, so it says so.
+        let n = lay(&a).len();
+        menu(&mut a, MenuItem::Delete);
+        assert_eq!(lay(&a).len(), n);
+        assert!(last(&a).contains("not implemented"), "{}", last(&a));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

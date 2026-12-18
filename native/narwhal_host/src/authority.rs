@@ -114,6 +114,62 @@ impl Authority {
         Ok(())
     }
 
+    /// Replaces a layer's record (colour, name) as ONE Undo step.
+    pub fn edit_layer(&mut self, layer: hd::Layer) -> Result<(), String> {
+        let mut t = self.doc.begin("Layer");
+        t.set_layer(layer).map_err(err)?;
+        t.commit();
+        Ok(())
+    }
+
+    /// Adds a layer named `Layer NN` (the first unused number, case-insensitive;
+    /// MEASURED from the Python app's `new_layer`) under `parent` (NIL = top level),
+    /// black, on and unlocked, as ONE Undo step.
+    pub fn new_layer(&mut self, parent: hd::Id) -> Result<hd::Id, String> {
+        let names: std::collections::BTreeSet<String> = self
+            .doc
+            .layers()
+            .iter()
+            .map(|l| l.name.to_lowercase())
+            .collect();
+        let k = (1..)
+            .find(|k| !names.contains(&format!("layer {k:02}")))
+            .unwrap();
+        let layer = hd::Layer {
+            id: hd::Id::new_random(),
+            name: format!("Layer {k:02}"),
+            parent,
+            color: [0, 0, 0, 255],
+            visible: true,
+            locked: false,
+        };
+        let mut t = self.doc.begin("Layer");
+        let id = t.add_layer(layer).map_err(err)?;
+        t.commit();
+        Ok(id)
+    }
+
+    /// Renames a layer as ONE Undo step; names are unique, case-insensitive.
+    pub fn rename_layer(&mut self, id: hd::Id, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("a layer name cannot be empty".into());
+        }
+        if self
+            .doc
+            .layers()
+            .iter()
+            .any(|l| l.id != id && l.name.to_lowercase() == name.to_lowercase())
+        {
+            return Err(format!(
+                "a layer named {name:?} already exists (names must be unique)"
+            ));
+        }
+        let mut layer = self.doc.layer(id).ok_or("no such layer")?.clone();
+        layer.name = name.to_string();
+        self.edit_layer(layer)
+    }
+
     /// Applies one edit record (objects out, objects in) as ONE authority transaction.
     /// An object that is both removed and added (same id) is a modification. Nothing
     /// changes on failure.

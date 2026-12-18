@@ -35,6 +35,7 @@ pub mod keymap_policy;
 mod keymap_policy_ffi;
 #[cfg(test)]
 mod keymap_policy_tests;
+pub mod layer_popup;
 pub mod layers_panel;
 mod layers_panel_ffi;
 #[cfg(test)]
