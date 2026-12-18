@@ -8758,6 +8758,40 @@
       },
       "issue": 664,
       "note": "Offline V1 foundation for A1 read IO native-load manifest admission and source-identity ownership (#664); 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "transform-family-python-protocol",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "_TransformCmd._compute",
+        "_TransformCmd.live_xform",
+        "_FromToTransformCmd.live_xform",
+        "_AngleCmd._compute",
+        "_ScaleBase._compute",
+        "Scale2DCmd._build",
+        "Scale1DCmd._compute",
+        "Rotate3DCmd._axis_and_origin"
+      ],
+      "bytes": 0,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs Session::transform and Session::transform_preview (nc_session_transform_preview)",
+      "status": "twin",
+      "reachable": "Native is the default for Move, Copy, Rotate, Rotate3D, Scale, Scale1D, Scale2D and Mirror; the Python protocol, matrices and live preview remain reachable only through the revert switch NARWHAL_PYTHON_TRANSFORMS=1 and through the host hand-offs (Rotate3D SurfaceNormal / remembered UseLastAxis, Move Normal surface, Circle-style Unsupported replays).",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs",
+          "spike/test_native_document_adapter_host.py",
+          "spike/test_typed_object_sets.py"
+        ],
+        "mutants": [
+          "Scale2D planar distance -> full distance: scale2d_scale1d_rotate3d_matrices_are_pythons_exactly RED; restored GREEN",
+          "preview awaiting-second answer pushed as an arg: transform_preview_is_the_matrix_the_pick_would_apply RED; restored GREEN",
+          "live_xform returning None in native mode: host 'Rotate3D: the native preview is the reference-point rotation' RED; restored GREEN",
+          "revert switch ignored: host 'revert switch: Scale1D runs its Python protocol' RED; restored GREEN"
+        ]
+      },
+      "issue": 200,
+      "note": "Retire after one gate qualifies the native default: remove the revert switch and the symbols above together."
     }
   ],
   "tooling_entries": [

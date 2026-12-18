@@ -5326,7 +5326,7 @@ fn reserved_command_ids_and_effect_kinds_are_refused_and_never_collide() {
     // Defined and reserved values together cover 1..=N with no gap and no overlap, so an
     // implemented family keeps its reserved number and nobody can claim a reserved one.
     for (table, used, last) in [
-        (RESERVED_COMMAND_IDS, &commands, 35),
+        (RESERVED_COMMAND_IDS, &commands, 38),
         (RESERVED_EFFECT_KINDS, &effects, 37),
     ] {
         let mut all: Vec<u32> = used.clone();
@@ -8452,4 +8452,117 @@ fn scale1d_direction_step_rotate3d_modes_and_copies_match_python() {
     );
     nc_session_destroy(s);
     nc_session_destroy(t);
+}
+
+fn transform_preview(s: SessionHandle, cursor: [f64; 3]) -> Result<Option<Vec<[f64; 3]>>, i32> {
+    let mut out = [[f64::NAN; 3]; 4];
+    let mut present = u32::MAX;
+    let status = unsafe { nc_session_transform_preview(s, &cursor, &mut out, &mut present) };
+    if status != OK {
+        return Err(status);
+    }
+    Ok((present == 1).then(|| out.to_vec()))
+}
+
+/// The live preview is the matrix the command would apply for that cursor: feeding the
+/// cursor as the pick produces an effect whose matrix is bitwise the previewed one.
+#[test]
+fn transform_preview_is_the_matrix_the_pick_would_apply() {
+    let selected = ["P"];
+    let r = refs(&selected);
+    let ctx = top(&r);
+    let bits = |v: &[[f64; 3]]| v.iter().flatten().map(|x| x.to_bits()).collect::<Vec<_>>();
+    for (command, lines, cursor) in [
+        (7, &["1,1,0"][..], [3.0, -2.0, 1.5]),
+        (10, &["1,1,0", "2,1,0"][..], [1.0, 3.0, 0.0]),
+        (11, &["1,2,0", "3,2,0"][..], [6.0, 2.5, 0.0]),
+        (12, &["0.3,0.7,0"][..], [2.1, -1.9, 0.0]),
+        (36, &["1,2,0", "3,2,5"][..], [1.0, 5.0, 9.0]),
+        (37, &["1,2,0", "2.5"][..], [4.0, 6.0, 1.0]),
+        (37, &["1,2,0", "3,2,0"][..], [6.0, 7.0, 1.0]),
+        (38, &["1,1,0", "2,3,4", "5,0,0"][..], [0.0, 5.0, 1.0]),
+    ] {
+        let (s, last) = transform(command, lines);
+        assert_eq!(last.transition, 1, "{command} {lines:?}");
+        let preview = transform_preview(s, cursor)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{command} {lines:?}: a preview"));
+        let n = lines.len() as u64 + 1;
+        let e = feed(s, &with_context(point(n, 3, cursor), &ctx)).unwrap();
+        if command == 7 {
+            // Move's TRANSLATE_OBJECTS carries the vector; the preview is its translation.
+            assert_eq!((e.transition, e.effect_kind), (2, 7));
+            assert_eq!(bits(&[e.point]), bits(&preview[3..]));
+            assert_eq!(
+                bits(&preview[..3]),
+                bits(&[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+            );
+            nc_session_destroy(s);
+            continue;
+        }
+        let kind = if command == 12 { 11 } else { 10 }; // Mirror copies by default
+        assert_eq!(
+            (e.transition, e.effect_kind),
+            (2, kind),
+            "{command} {lines:?}"
+        );
+        let applied = effect_points(s, e.request, e.effect).unwrap();
+        assert_eq!(
+            transform_preview(s, cursor).unwrap(),
+            None,
+            "no preview while the effect is pending"
+        );
+        assert_eq!(bits(&applied[..4]), bits(&preview), "{command} {lines:?}");
+        nc_session_destroy(s);
+    }
+    // Copy previews the translation from the FROM point at every TO pick.
+    let (s, _) = transform(9, &["1,1,0"]);
+    assert_eq!(
+        transform_preview(s, [4.0, 5.0, 6.0]).unwrap().unwrap()[3],
+        [3.0, 4.0, 6.0]
+    );
+    feed(s, &with_context(text(2, 3, "2,2,0"), &ctx)).unwrap();
+    assert_eq!(
+        transform_preview(s, [4.0, 5.0, 6.0]).unwrap().unwrap()[3],
+        [3.0, 4.0, 6.0],
+        "still from the FROM point after a placed copy"
+    );
+    let e = feed(s, &input(3, 3, INPUT_ENTER)).unwrap();
+    assert_eq!(e.transition, 2);
+    assert_eq!(
+        transform_preview(s, [4.0, 5.0, 6.0]).unwrap(),
+        None,
+        "no preview while Copy's effect is pending"
+    );
+    nc_session_destroy(s);
+    // Nothing to preview: an anchor step, a first reference point, the axis end, a
+    // refused answer (the reference at the base), and a pending option value.
+    for (command, lines, cursor) in [
+        (10, &[][..], [1.0, 1.0, 0.0]),
+        (10, &["1,1,0"][..], [3.0, 1.0, 0.0]),
+        (38, &["1,1,0"][..], [2.0, 3.0, 4.0]),
+        (11, &["1,2,0", "3,2,0"][..], [1.0, 2.0, 0.0]),
+        (7, &[][..], [1.0, 1.0, 0.0]),
+    ] {
+        let (s, _) = if lines.is_empty() {
+            create_command(command, 3, &ctx)
+        } else {
+            transform(command, lines)
+        };
+        assert_eq!(
+            transform_preview(s, cursor).unwrap(),
+            None,
+            "{command} {lines:?}"
+        );
+        nc_session_destroy(s);
+    }
+    // Not a transform command; a non-finite cursor; a finished session.
+    let (s, _) = create_command(8, 3, &ctx);
+    assert_eq!(transform_preview(s, [0.0; 3]), Err(UNSUPPORTED));
+    nc_session_destroy(s);
+    let (s, _) = transform(10, &["1,1,0"]);
+    assert_eq!(transform_preview(s, [f64::NAN, 0.0, 0.0]), Err(MALFORMED));
+    feed(s, &input(2, 3, INPUT_CANCEL)).unwrap();
+    assert_eq!(transform_preview(s, [0.0; 3]), Err(CLOSED));
+    nc_session_destroy(s);
 }

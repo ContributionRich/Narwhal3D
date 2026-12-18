@@ -780,6 +780,11 @@ int32_t nc_session_array_linear_state(NcSession session, NcArrayLinearState *out
 int32_t nc_session_array_linear_preview(NcSession session, const double cursor[3],
                                         double (*out)[3], size_t capacity, size_t *count);
 int32_t nc_session_divide_state(NcSession session, NcDivideState *out);
+/* Transform family (Move, Copy, Rotate, Scale, Scale2D, Scale1D, Rotate3D, Mirror): the live-preview
+ * matrix, four COLUMNS as in TRANSFORM_OBJECTS, for a WORLD cursor answering the current point step.
+ * *present = 0: nothing to preview now. NC_UNSUPPORTED for other commands, NC_CLOSED once finished. */
+int32_t nc_session_transform_preview(NcSession session, const double cursor[3], double out[4][3],
+                                     uint32_t *present);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);

@@ -10197,6 +10197,101 @@ def _is_point(v):
     return isinstance(v, tuple) and len(v) == 3
 
 
+#: Revert switch: "1" puts Move, Copy, Rotate, Rotate3D, Scale, Scale1D, Scale2D and Mirror
+#: back on their Python protocol. Otherwise their protocol, matrix and live preview run in
+#: native/command_core by default; the effect goes to native/document_adapter when it is
+#: configured and through bridge.transform_geometry (`NotNative`) when it is not.
+PYTHON_TRANSFORMS_ENV = "NARWHAL_PYTHON_TRANSFORMS"
+
+
+class _HostTransformExecutor:
+    """The adapter stand-in when NARWHAL_DOCUMENT_ADAPTER is not configured: every entry
+    point declines, so the transform family performs the claimed effect through its
+    existing exact Python path (masters, recipes and frames move together)."""
+
+    class NotNative(Exception):
+        pass
+
+    class AdapterError(Exception):
+        pass
+
+    def __getattr__(self, name):
+        if name.startswith("apply_"):
+            def decline(*_args, **_kwargs):
+                raise self.NotNative("no native document adapter configured")
+            return decline
+        raise AttributeError(name)
+
+
+_HOST_TRANSFORM_EXECUTOR = _HostTransformExecutor()
+
+
+def _columns_xform(columns):
+    """An r3.Transform from four matrix COLUMNS (command_core's TRANSFORM_OBJECTS layout)."""
+    xform = r3.Transform(1.0)
+    for c, column in enumerate(columns[:4]):
+        for r in range(3):
+            setattr(xform, f"M{r}{c}", column[r])
+    return xform
+
+
+class _NativeTransformFamily:
+    """Native by default (revert: NARWHAL_PYTHON_TRANSFORMS=1), with the live preview from
+    command_core (`nc_session_transform_preview`); Python only draws it."""
+
+    def _native_enabled(self):
+        return (self._native_command_id is not None
+                and os.environ.get(PYTHON_TRANSFORMS_ENV) != "1")
+
+    def _native_adapter(self):
+        if native_document_adapter.configured():
+            return native_document_adapter.load(native_command.library_path())
+        return _HOST_TRANSFORM_EXECUTOR, None
+
+    def _native_step(self, ctx, reply):
+        result = super()._native_step(ctx, reply)
+        self._project_native_args()
+        return result
+
+    def _project_native_args(self):
+        """The rubber bands (`preview.segments`) read `args`: project command_core's
+        collected points into it -- display only; the native session stays the authority."""
+        session = self._native
+        if session is None:
+            return
+        try:
+            points = session.preview_points()
+        except native_command.CommandError:
+            return
+        self.args = [[]] + [tuple(p) for p in points]
+
+    def feed(self, text, ctx):
+        # BH-0003 (as `Command._feed_set`): a typed name selects exactly that object and an
+        # unknown one is refused by name at the confirming Enter, the command staying put.
+        if self._native is not None and self._native_prompt.startswith("Select objects"):
+            stripped = (text or "").strip()
+            typed = getattr(self, "_native_typed_set", [])
+            if stripped and opts.match(stripped, self.options).status == opts.NONE:
+                self._native_typed_set = typed + [stripped]
+            elif not stripped and typed:
+                self._native_typed_set = []
+                refusal = self._refuse_unknown_names(typed, ctx)
+                if refusal is not None:
+                    self._native.close()
+                    self._native = None
+                    self.begin(ctx)
+                    return refusal, False
+        return super().feed(text, ctx)
+
+    def live_xform(self, cursor):
+        if self._native is None:
+            return super().live_xform(cursor)
+        if cursor is None:
+            return None
+        columns = self._native.transform_preview(tuple(float(c) for c in cursor))
+        return None if columns is None else _columns_xform(columns)
+
+
 class _NativeEffectCommand:
     """#234 (opt-in, NARWHAL_DOCUMENT_ADAPTER): a command whose protocol runs in
     native/command_core and whose document effect runs in native/document_adapter.
@@ -10228,6 +10323,10 @@ class _NativeEffectCommand:
             return [ob.name for ob in ctx.selected_objects()]
         except Exception:  # noqa: BLE001  (no UI: headless callers select nothing)
             return []
+
+    def _native_adapter(self):
+        """`(module, adapter)` that executes the claimed effect."""
+        return native_document_adapter.load(native_command.library_path())
 
     def _native_begin(self, ctx):
         model = getattr(ctx, "model", None)
@@ -10290,7 +10389,9 @@ class _NativeEffectCommand:
         names = []
         try:
             names = session.effect_names(reply)
-            module, adapter = native_document_adapter.load(native_command.library_path())
+            loader = getattr(self, "_native_adapter", None)   # callers borrow this method
+            module, adapter = (loader() if loader is not None
+                               else native_document_adapter.load(native_command.library_path()))
             ctx.note_change(self.name)          # Undo snapshot BEFORE the document changes
             try:
                 done = self._native_execute(module, adapter, ctx, session, reply, names)
@@ -10545,7 +10646,7 @@ class _NativeCircleCmd(_NativeEffectCommand, CircleCmd):
         return _keeping_last_created(ctx, lambda: super(_NativeCircleCmd, self)._apply_native(ctx, reply))
 
 
-class _NativeTransformCmd(_NativeEffectCommand):
+class _NativeTransformCmd(_NativeTransformFamily, _NativeEffectCommand):
     """#225 Rotate, #226 Scale, #227 Mirror (opt-in, NARWHAL_DOCUMENT_ADAPTER): the protocol and
     its affine matrix run in native/command_core; untagged, ungrouped points and curves are
     transformed (Rotate, Scale: TRANSFORM_OBJECTS) or copied (Mirror: COPY_TRANSFORMED) in
@@ -10593,6 +10694,7 @@ class _NativeTransformCmd(_NativeEffectCommand):
         except native_command.Unsupported:
             self._native.close()
             self._native = None
+            self.args = []                       # drop the native rubber-band projection
             super(_NativeTransformCmd, self).begin(ctx)
             for line in self._typed:
                 self.feed(line, ctx)
@@ -10620,10 +10722,7 @@ class _NativeTransformCmd(_NativeEffectCommand):
 
     def _native_execute(self, module, adapter, ctx, session, reply, names):
         points = session.effect_points(reply)
-        xform = r3.Transform(1.0)
-        for c, column in enumerate(points[:4]):
-            for r in range(3):
-                setattr(xform, f"M{r}{c}", column[r])
+        xform = _columns_xform(points)
         self._xform, self._defining = xform, points[4:]
         owner = ctx.model.object_registry_revision()["owner"]
         if not self._native_rigid:
@@ -11012,7 +11111,7 @@ def _surface_normal_at_point(geom, point, name, tol=None):
     return tuple(float(c) for c in foot_point), unit_normal, axis_end, None
 
 
-class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
+class MoveCmd(_NativeTransformFamily, _NativeEffectCommand, _FromToTransformCmd):
     """`Move` -- the command behavior. `Vertical` built ("Moves objects perpendicular
     to the current construction plane"; the TO point is projected onto the normal through
     the FROM point, or a distance is typed); `Normal` built (moves along a picked
@@ -11131,11 +11230,11 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
                 self.args[2] = origin
         return msg, done
 
-    # #234 transform slice (opt-in, NARWHAL_DOCUMENT_ADAPTER). Untagged geometry moves
-    # in native/document_adapter; geometry with a master, recipe or tag is refused there
-    # (NotNative) and moves through bridge.transform_geometry below, exactly as before.
-    # Not projected in the native mode yet: the live drag preview (`live_xform`) and the
-    # Vertical axis snap, which read Python step state -- no preview shows, never a wrong one.
+    # #234 transform slice (native by default, `_NativeTransformFamily`). Untagged geometry
+    # moves in native/document_adapter when it is configured; anything else (or no adapter)
+    # moves through bridge.transform_geometry below, exactly as before. The live drag preview
+    # comes from command_core; not projected in the native mode yet: the Vertical axis snap,
+    # which reads Python step state -- no snap shows, never a wrong one.
     _native_command_id = native_command.COMMAND_MOVE
     _native_effect = native_command.EFFECT_TRANSLATE_OBJECTS
     _native_apply = "apply_translate_objects"
@@ -11193,6 +11292,7 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
             # recorded step-0 selection inputs instead of replaying "" onto the FROM step.
             self._native.close()
             self._native = None
+            self.args = []                       # drop the native rubber-band projection
             super(_NativeEffectCommand, self).begin(ctx)
             for from_select, line in self._typed:
                 if from_select and self.step_index > 0:
@@ -12109,7 +12209,7 @@ def _group_copies(ctx: NarwhalContext, pairs):
     return len(mapping)
 
 
-class CopyCmd(_NativeEffectCommand, _FromToTransformCmd):
+class CopyCmd(_NativeTransformFamily, _NativeEffectCommand, _FromToTransformCmd):
     name = "Copy"
     description = ("Copy selected objects: a point to copy from, then a point to "
                    "copy to -- for EACH copy. Press Enter to end the command.")

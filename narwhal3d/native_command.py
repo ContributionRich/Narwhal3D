@@ -421,6 +421,10 @@ def _lib():
                 ctypes.POINTER(ctypes.c_size_t)]
             lib.nc_session_array_linear_preview.restype = ctypes.c_int32
             lib.nc_session_preview_points.restype = ctypes.c_int32
+            lib.nc_session_transform_preview.argtypes = [
+                _Session, ctypes.POINTER(ctypes.c_double * 3),
+                ctypes.POINTER((ctypes.c_double * 3) * 4), ctypes.POINTER(ctypes.c_uint32)]
+            lib.nc_session_transform_preview.restype = ctypes.c_int32
             lib.nc_session_rectangle_state.argtypes = [_Session, ctypes.POINTER(_RectangleState)]
             lib.nc_session_rectangle_state.restype = ctypes.c_int32
             for name, record in (("nc_session_extrude_state", _ExtrudeState),
@@ -631,6 +635,16 @@ class Session:
         """The world points collected so far in this session (read-only, for host preview, #322)."""
         return self._read_points(_lib().nc_session_preview_points, 0, 0,
                                  "nc_session_preview_points")
+
+    def transform_preview(self, cursor):
+        """The transform family's live-preview matrix for the WORLD cursor: four COLUMNS
+        (as TRANSFORM_OBJECTS), or None when this step previews nothing."""
+        point, out, present = (ctypes.c_double * 3)(*cursor), ((ctypes.c_double * 3) * 4)(), ctypes.c_uint32(0)
+        status = _lib().nc_session_transform_preview(self._handle, ctypes.byref(point), ctypes.byref(out),
+                                                     ctypes.byref(present))
+        if status:
+            raise CommandError(f"nc_session_transform_preview failed ({status})")
+        return tuple(tuple(c) for c in out) if present.value else None
 
     def _read_points(self, fn, request, effect, label):
         capacity = 16

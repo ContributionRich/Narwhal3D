@@ -2018,6 +2018,42 @@ pub extern "C" fn nc_session_set_preview_cursor(
     })
 }
 
+/// The transform family's live-preview matrix (four COLUMNS) for a WORLD cursor;
+/// `*present` is 0 when there is nothing to preview at this step.
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_transform_preview(
+    session: SessionHandle,
+    cursor: *const [f64; 3],
+    out: *mut [[f64; 3]; 4],
+    present: *mut u32,
+) -> i32 {
+    let (Some(cursor), Some(out), Some(present)) =
+        (cursor.as_ref().copied(), out.as_mut(), present.as_mut())
+    else {
+        return MALFORMED;
+    };
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        match entry.session.transform_preview(cursor) {
+            Ok(Some(m)) => {
+                *out = m;
+                *present = 1;
+                OK
+            }
+            Ok(None) => {
+                *present = 0;
+                OK
+            }
+            Err(error) => code(error),
+        }
+    })
+}
+
 /// Read-only world points collected so far in an active session (#322, host preview).
 ///
 /// # Safety

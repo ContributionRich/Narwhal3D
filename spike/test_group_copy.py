@@ -241,7 +241,10 @@ def mirror_command():
     groups_before = len(ctx.model.file.Groups)
     before = doc_names(ctx)
     cmd = commands.MirrorCmd()
-    assert cmd._native is None and not cmd._native_enabled(), "the Python Mirror is under test"
+    # Mirror's protocol is native by default; without the document adapter the copies are
+    # made by the Python copy path (`_copy_set`), which is what this suite tests.
+    assert cmd._native is None and not commands.native_document_adapter.configured(), \
+        "the Python copy path is under test"
     cmd.begin(ctx)
     cmd.feed("0,-10,0", ctx)
     message, done = cmd.feed("1,-10,0", ctx)     # the mirror plane y = -10

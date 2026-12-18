@@ -5767,6 +5767,63 @@ impl Session {
         Ok(next)
     }
 
+    /// The live-preview matrix (COLUMNS, as the TRANSFORM_OBJECTS effect) the transform
+    /// family would apply if the WORLD `cursor` answered the current point step: Move and
+    /// Copy at the TO step, Rotate/Scale/Scale2D/Scale1D/Rotate3D/Mirror once every anchor
+    /// is in. MEASURED `_TransformCmd.live_xform` / `_FromToTransformCmd.live_xform`: the
+    /// cursor is appended to the answers so far; anything incomplete or refused (a zero
+    /// factor, a point on the axis) previews nothing. `Ok(None)`: no preview now.
+    pub fn transform_preview(&self, cursor: [f64; 3]) -> Result<Option<[[f64; 3]; 4]>, Error> {
+        if !cursor.iter().all(|v| v.is_finite()) {
+            return Err(Error::Malformed);
+        }
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        let command = self.command.ok_or(Error::Unsupported)?;
+        let translation =
+            |d: [f64; 3]| Some([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], d]);
+        if self.state != State::Active {
+            return Ok(None);
+        }
+        let last = self.protocol.steps().len().saturating_sub(1);
+        let at_last = self.protocol.step_index == last && self.protocol.args.len() == last;
+        Ok(match command {
+            CommandId::Move => {
+                if !at_last || last < 2 {
+                    return Ok(None);
+                }
+                let mut probe = self.clone();
+                probe.protocol.args.push(Arg::Point(cursor));
+                probe.move_vector().and_then(translation)
+            }
+            CommandId::Copy => match self.protocol.args.get(1) {
+                Some(Arg::Point(from)) => translation(sub(cursor, *from)),
+                _ => None,
+            },
+            CommandId::Rotate
+            | CommandId::Scale
+            | CommandId::Mirror
+            | CommandId::Scale2D
+            | CommandId::Scale1D
+            | CommandId::Rotate3D => {
+                let mut probe = self.clone();
+                if self.awaiting_second {
+                    probe.second = Some(Arg::Point(cursor));
+                } else if self.protocol.step_index >= 1 && at_last {
+                    probe.protocol.args.push(Arg::Point(cursor));
+                } else {
+                    return Ok(None);
+                }
+                match probe.transform(command) {
+                    Ok(Some((m, _))) => Some(m),
+                    _ => None,
+                }
+            }
+            _ => return Err(Error::Unsupported),
+        })
+    }
+
     /// The world points collected so far in this session (read-only, for host preview).
     pub fn preview_points(&self) -> Result<Vec<[f64; 3]>, Error> {
         if self.state == State::Finished {
