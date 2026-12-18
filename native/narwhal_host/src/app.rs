@@ -28,8 +28,10 @@ mod effects_curves;
 mod gumball_menu;
 mod input;
 mod insert;
+mod intersect;
 mod measure;
 mod parts;
+mod project;
 mod props;
 mod unsaved;
 mod viewmenu;
@@ -295,7 +297,7 @@ fn closed_planar(c: &crate::document::NurbsCurve) -> bool {
 pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
 
 /// Catalog commands the host runs itself (structure, control points, selection).
-pub const HOST_RUN_COMMANDS: [&str; 48] = [
+pub const HOST_RUN_COMMANDS: [&str; 50] = [
     "Text",
     "Leader",
     "Dim",
@@ -344,6 +346,8 @@ pub const HOST_RUN_COMMANDS: [&str; 48] = [
     "UngroupAll",
     "ChangeDegree",
     "Rebuild",
+    "Intersect",
+    "Project",
 ];
 
 /// Chrome command keys the host runs itself (view commands and history), besides the

@@ -38,9 +38,11 @@ pub(super) enum Tool {
     UngroupAll,
     ChangeDegree,
     Rebuild,
+    Intersect,
+    Project,
 }
 
-const NAMES: [(&str, Tool); 14] = [
+const NAMES: [(&str, Tool); 16] = [
     ("Length", Tool::Length),
     ("Area", Tool::Area),
     ("Volume", Tool::Volume),
@@ -55,6 +57,8 @@ const NAMES: [(&str, Tool); 14] = [
     ("UngroupAll", Tool::UngroupAll),
     ("ChangeDegree", Tool::ChangeDegree),
     ("Rebuild", Tool::Rebuild),
+    ("Intersect", Tool::Intersect),
+    ("Project", Tool::Project),
 ];
 
 /// A running tool.
@@ -80,6 +84,9 @@ pub(super) struct Pending {
     typed: Vec<String>,
     /// Rebuild's options.
     rebuild: RebuildOptions,
+    /// Project `Direction=View` (sticky) and `DeleteInput`.
+    view: bool,
+    delete_input: bool,
 }
 
 /// Rebuild's options (Python RebuildCmd.options; not sticky).
@@ -121,6 +128,7 @@ impl Tool {
                 | Tool::RemoveFromGroup
                 | Tool::SetGroupName
                 | Tool::ChangeDegree
+                | Tool::Intersect
         )
     }
 }
@@ -140,6 +148,8 @@ impl Pending {
             two_objects: false,
             typed: Vec::new(),
             rebuild: RebuildOptions::default(),
+            view: super::project::VIEW_DIRECTION.with(|v| v.get()),
+            delete_input: false,
         }
     }
 }
@@ -626,6 +636,8 @@ impl App {
             | Tool::AreaCentroid
             | Tool::VolumeCentroid
             | Tool::BoundingBox
+            | Tool::Intersect
+            | Tool::Project
                 if !ids.is_empty() =>
             {
                 p.objects = ids;
@@ -675,6 +687,8 @@ impl App {
             Tool::Rebuild => "Select curves or surfaces to rebuild:",
             Tool::ChangeDegree if p.second => "Degree:",
             Tool::ChangeDegree => "Select the objects:",
+            Tool::Intersect => "Select objects to intersect:",
+            Tool::Project => "Object:",
         };
         self.sync();
         self.hud.cmd.message(text.to_string());
@@ -856,6 +870,76 @@ impl App {
                 self.ask_tool();
                 return quiet();
             }
+            (Tool::Intersect, _) if option_parts(&text).0.eq_ignore_ascii_case("InfinitePlane") => {
+                // `copy` carries InfinitePlane (a toggle, default No).
+                p.copy = match option_parts(&text).1.map(|v| v.to_ascii_lowercase()) {
+                    Some(v) => matches!(v.as_str(), "yes" | "true" | "on"),
+                    None => !p.copy,
+                };
+                self.ask_tool();
+                return quiet();
+            }
+            (Tool::Project, _) if !text.is_empty() => {
+                let (o, v) = option_parts(&text);
+                let v = v.unwrap_or_default().to_ascii_lowercase();
+                let yes = matches!(v.as_str(), "yes" | "true" | "on");
+                let msg = match o.to_ascii_lowercase().as_str() {
+                    "direction" if v == "cplanez" => {
+                        p.view = false;
+                        None
+                    }
+                    "direction" if v == "view" => {
+                        p.view = true;
+                        None
+                    }
+                    "direction" => Some(format!(
+                        "Project: Direction must be CPlaneZ or View (got '{}')",
+                        option_parts(&text).1.unwrap_or_default()
+                    )),
+                    "deleteinput" => {
+                        p.delete_input = if v.is_empty() { !p.delete_input } else { yes };
+                        None
+                    }
+                    "loose" if yes => Some(
+                        "Project: Loose=Yes (projecting onto a target surface) is not \
+                         implemented yet in the native host"
+                            .to_string(),
+                    ),
+                    "loose" => None,
+                    "outputlayer" if v == "current" => None,
+                    "outputlayer" => Some(format!(
+                        "Project: OutputLayer={} is not implemented yet in the native host",
+                        option_parts(&text).1.unwrap_or_default()
+                    )),
+                    _ => {
+                        // Python: a typed object name is the object, run at once.
+                        return match self.object_named(&text) {
+                            Some((_, id)) => {
+                                let mut p = self.tooling.take().expect("running");
+                                p.objects = vec![id];
+                                self.tool_finish(p)
+                            }
+                            None => {
+                                self.tooling = None;
+                                self.hud.cmd.message(format!("No object named '{text}'"));
+                                self.sync();
+                                quiet()
+                            }
+                        };
+                    }
+                };
+                if let Some(m) = msg {
+                    self.hud.cmd.message(m);
+                }
+                self.ask_tool();
+                return quiet();
+            }
+            (Tool::Intersect, _) if option_parts(&text).0.eq_ignore_ascii_case("SubCrv") => {
+                self.hud
+                    .cmd
+                    .message("Intersect: SubCrv is not implemented yet".to_string());
+                return quiet();
+            }
             (Tool::Rebuild, _) if rebuild_option(&text).is_some() => {
                 let m = rebuild_option(&text).expect("checked");
                 let msg = apply_rebuild_option(&mut p.rebuild, &m.0, m.1.as_deref());
@@ -1028,7 +1112,7 @@ impl App {
         quiet()
     }
 
-    fn label_of(&self, id: hd::Id) -> String {
+    pub(super) fn label_of(&self, id: hd::Id) -> String {
         let a = self.history.authority.as_ref().expect("ensured");
         match a.doc.object(id) {
             Some(o) if !o.attributes.name.is_empty() => o.attributes.name.clone(),
@@ -1041,7 +1125,7 @@ impl App {
         }
     }
 
-    fn geometry_of(&self, id: hd::Id) -> Option<Geometry> {
+    pub(super) fn geometry_of(&self, id: hd::Id) -> Option<Geometry> {
         self.scene
             .doc
             .objects
@@ -1185,6 +1269,8 @@ impl App {
             }
             Tool::BoundingBox => return self.bounding_box(&p),
             Tool::Rebuild => return self.rebuild(&p),
+            Tool::Intersect => return self.intersect(&p.objects, p.copy),
+            Tool::Project => return self.project(p.objects[0], p.view, p.delete_input),
             Tool::AddToGroup
             | Tool::RemoveFromGroup
             | Tool::SetGroupName
