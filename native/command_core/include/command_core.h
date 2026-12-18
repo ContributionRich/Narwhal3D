@@ -64,6 +64,7 @@ extern "C" {
 #define NC_COMMAND_RECTANGLE 26u /* #320: corners, length/width, Center, 3Point, Vertical, EdgeMidpoint, AroundCurve, Rounded in active CPlane */
 #define NC_COMMAND_PLANE 27u /* #713: Rectangle's corner machine (no Center/Rounded) -> one exact planar surface */
 #define NC_COMMAND_PIPE 28u /* #231: rails, Cap/Thick/Diameter/ShapeBlending/Multiple, radius steps and stations */
+#define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -214,6 +215,21 @@ extern "C" {
 #define NC_PIPE_HAS_START 16u
 #define NC_PIPE_HAS_END 32u
 #define NC_PIPE_OUTPUT_SUBD 64u
+/* Exact surfaces of revolution (#52): nc_session_effect_names = the profile;
+ * nc_session_effect_points = axis start, axis end, {start, end, revolution} in degrees,
+ * {NC_REVOLVE_EFFECT_*, 0, 0}. APPLIED revision > effect_revision, text = the created display
+ * name. At an angle step the host answers a pick with NC_INPUT_CURVE_POINT: point = the picked
+ * point, text = "x,y,z" = the angle's zero direction (axis toward the profile). A bare
+ * NC_INPUT_POINT there is UNSUPPORTED. */
+#define NC_EFFECT_CREATE_REVOLVE 31u
+#define NC_REVOLVE_EFFECT_SPLIT_AT_TANGENTS 1u
+#define NC_REVOLVE_EFFECT_DELETE_INPUT 2u
+#define NC_REVOLVE_FULL_CIRCLE 1u
+#define NC_REVOLVE_DELETE_INPUT 2u
+#define NC_REVOLVE_SPLIT_AT_TANGENTS 4u
+#define NC_REVOLVE_HAS_AXIS_START 8u
+#define NC_REVOLVE_HAS_AXIS_END 16u
+#define NC_REVOLVE_HAS_START_ANGLE 32u
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
 #define NC_POLYGON_FLAG_EDGE 2u
@@ -325,6 +341,18 @@ typedef struct {
     double start_radius, end_radius; /* entered sizes as radii (0: none or not positive) */
     uint8_t *names; size_t names_capacity, names_len; /* chosen rails, NUL-separated UTF-8 */
 } NcPipeState;
+
+/* Revolve (#52). step_index: 0 curve, 1 axis start, 2 axis end, 3 start angle, 4 revolution. */
+typedef struct {
+    uint32_t version, size;
+    uint32_t step_index, step_count;
+    uint32_t pending_option; /* 1-based option whose value is being asked, 0: none */
+    uint32_t flags;          /* NC_REVOLVE_* */
+    uint32_t name_count;
+    uint32_t reserved;       /* zero */
+    double axis_start[3], axis_end[3], start_angle; /* valid with the NC_REVOLVE_HAS_* flags */
+    uint8_t *names; size_t names_capacity, names_len; /* the profile, NUL-separated UTF-8 */
+} NcRevolveState;
 
 /* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE/CREATE_BOX/CREATE_CYLINDER/CREATE_ELLIPSE/CREATE_RECTANGLE/CREATE_PLANAR_SURFACE revision > effect_revision, text = display name.
  * HIDE/LOCK/SHOW/UNLOCK/TRANSLATE text = changed count in canonical decimal
@@ -537,6 +565,7 @@ int32_t nc_session_extrude_state(NcSession session, NcExtrudeState *out);
  * name_count/names_len and leaves the buffer untouched. */
 int32_t nc_session_loft_state(NcSession session, NcLoftState *out);
 int32_t nc_session_pipe_state(NcSession session, NcPipeState *out);
+int32_t nc_session_revolve_state(NcSession session, NcRevolveState *out);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);

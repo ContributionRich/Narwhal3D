@@ -21,6 +21,7 @@ COMMAND_ELLIPSE = 17
 COMMAND_RECTANGLE = 26
 COMMAND_PLANE = 27
 COMMAND_PIPE = 28
+COMMAND_REVOLVE = 29
 COMMAND_BOOLEAN_UNION, COMMAND_BOOLEAN_DIFFERENCE, COMMAND_BOOLEAN_INTERSECTION = 20, 21, 22
 COMMAND_FILLET_EDGE, COMMAND_CHAMFER_EDGE = 24, 25
 COMMAND_EXTRUDE_CRV = 18
@@ -66,6 +67,11 @@ PIPE_THICK, PIPE_DIAMETER, PIPE_MULTIPLE, PIPE_ESCAPE_COMMITS = 1, 2, 4, 8
 PIPE_HAS_START, PIPE_HAS_END, PIPE_OUTPUT_SUBD = 16, 32, 64
 PIPE_EFFECT_THICK, PIPE_EFFECT_TAPERED = 1, 2
 PIPE_CAPS, PIPE_BLENDS = ("None", "Flat", "Round"), ("Local", "Global")
+EFFECT_CREATE_REVOLVE = 31
+# NcRevolveState (#52) flags and the effect's flag row.
+REVOLVE_FULL_CIRCLE, REVOLVE_DELETE_INPUT, REVOLVE_SPLIT_AT_TANGENTS = 1, 2, 4
+REVOLVE_HAS_AXIS_START, REVOLVE_HAS_AXIS_END, REVOLVE_HAS_START_ANGLE = 8, 16, 32
+REVOLVE_EFFECT_SPLIT_AT_TANGENTS, REVOLVE_EFFECT_DELETE_INPUT = 1, 2
 RECT_MODE_DEFAULT, RECT_MODE_CENTER, RECT_MODE_3POINT, RECT_MODE_VERTICAL = 0, 1, 2, 3
 RECT_MODE_EDGE_MIDPOINT, RECT_MODE_AROUND_CURVE = 4, 5
 (RECT_STEP_FIRST_CORNER, RECT_STEP_OTHER_OR_LENGTH, RECT_STEP_WIDTH,
@@ -144,6 +150,20 @@ class _PipeState(ctypes.Structure):
         "cap", "blend", "station_count", "name_count", "reserved")] + [
         ("start_radius", ctypes.c_double), ("end_radius", ctypes.c_double),
         ("names", _Bytes), ("names_capacity", ctypes.c_size_t), ("names_len", ctypes.c_size_t)]
+
+
+class _RevolveState(ctypes.Structure):
+    _fields_ = [(n, ctypes.c_uint32) for n in (
+        "version", "size", "step_index", "step_count", "pending_option", "flags", "name_count",
+        "reserved")] + [
+        ("axis_start", ctypes.c_double * 3), ("axis_end", ctypes.c_double * 3),
+        ("start_angle", ctypes.c_double),
+        ("names", _Bytes), ("names_capacity", ctypes.c_size_t), ("names_len", ctypes.c_size_t)]
+
+
+RevolveState = collections.namedtuple(
+    "RevolveState", "step_index step_count pending_option flags axis_start axis_end start_angle "
+    "names")
 
 
 PipeState = collections.namedtuple(
@@ -286,7 +306,9 @@ def _lib():
             lib.nc_session_rectangle_state.restype = ctypes.c_int32
             for name, record in (("nc_session_extrude_state", _ExtrudeState),
                                  ("nc_session_loft_state", _LoftState),
-                                 ("nc_session_pipe_state", _PipeState), ("nc_session_claim", _Claim)):
+                                 ("nc_session_pipe_state", _PipeState),
+                                 ("nc_session_revolve_state", _RevolveState),
+                                 ("nc_session_claim", _Claim)):
                 fn = getattr(lib, name)
                 fn.argtypes, fn.restype = [_Session, ctypes.POINTER(record)], ctypes.c_int32
             lib.nc_session_destroy.argtypes = [_Session]
@@ -559,6 +581,25 @@ class Session:
             record.role, record.step_index, record.step_count, record.pending_option,
             record.flags, PIPE_CAPS[record.cap], PIPE_BLENDS[record.blend], record.station_count,
             float(record.start_radius), float(record.end_radius),
+            tuple(text.split("\0")) if record.name_count else ())
+
+    def revolve_state(self):
+        """Read-only Revolve session state for the host's angle query and preview (#52)."""
+        size = 256
+        for _attempt in range(2):
+            names = (ctypes.c_uint8 * size)()
+            record = _RevolveState(version=ABI, size=ctypes.sizeof(_RevolveState),
+                                   names=ctypes.cast(names, _Bytes), names_capacity=size)
+            status = _lib().nc_session_revolve_state(self._handle, ctypes.byref(record))
+            if status != CAPACITY:
+                break
+            size = max(record.names_len, 1)
+        if status:
+            raise CommandError(f"nc_session_revolve_state failed ({status})")
+        text = bytes(names[:record.names_len]).decode("utf-8")
+        return RevolveState(
+            record.step_index, record.step_count, record.pending_option, record.flags,
+            tuple(record.axis_start), tuple(record.axis_end), float(record.start_angle),
             tuple(text.split("\0")) if record.name_count else ())
 
     def loft_state(self):

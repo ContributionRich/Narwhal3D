@@ -281,8 +281,9 @@ family adds its variant with exactly this value and removes its rows from
 | Rectangle (#320, implemented) | 26 `RECTANGLE` | 28 `CREATE_RECTANGLE` |
 | Plane (#713, implemented) | 27 `PLANE` | 29 `CREATE_PLANAR_SURFACE` |
 | Pipe (#231, implemented) | 28 `PIPE` | 30 `CREATE_PIPE` |
+| Revolve (#52, implemented) | 29 `REVOLVE` | 31 `CREATE_REVOLVE` |
 
-The next free values are command 29 and effect kind 31.
+The next free values are command 30 and effect kind 32.
 
 ## `Pipe` (#231)
 
@@ -297,6 +298,18 @@ that loop builds the pipe (`NC_PIPE_ESCAPE_COMMITS`). `FitRail`, `ChainEdges`, `
 and Thick with stations are refused by name, adding nothing. Validation is
 `narwhal_pure_core::pipe_options`; the host builds each rail with the exact OCCT pipe
 (a line rail is one cylinder face, an arc rail one torus face) and never a faceted fallback.
+
+## `Revolve` (#52)
+
+`Revolve` owns the profile, the axis (Enter at its end steps one unit along the active CPlane
+Z), the start angle (Enter 0) and revolution angle (Enter 360; zero or beyond one turn
+re-prompts), `FullCircle` (commits as soon as the axis exists, keeping an entered start),
+`DeleteInput`, `SplitAtTangents` and the refused `Output=SubD` / `Deformable=Yes`. A pick at
+an angle step is fed as `NC_INPUT_CURVE_POINT` with the angle's zero direction (axis toward the
+profile) as its vector; the angle about the axis, measured from the start angle for the
+revolution, is computed here. The host builds the exact OCCT surface of revolution (a line
+parallel to the axis is one cylinder face, an offset circle a full turn one torus face) and
+publishes it, with `DeleteInput`'s removal, in one Undo record.
 
 ## Mode families: `nc_mode_plan` (#729, #730)
 

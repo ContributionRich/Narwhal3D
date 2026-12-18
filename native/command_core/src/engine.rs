@@ -26,6 +26,7 @@ use crate::protocol::{
     OptionSpec, Protocol, Step, StepKind, Value,
 };
 use crate::rectangle::{self, RectangleState};
+use crate::revolve;
 use crate::text;
 use narwhal_pure_core::bevel_options;
 use std::sync::{Arc, OnceLock};
@@ -64,6 +65,8 @@ pub enum CommandId {
     Plane = 27,
     /// #231: exact constant, tapered, thick or station-radius pipes along rail curves.
     Pipe = 28,
+    /// #52: an exact surface of revolution of a profile curve about an axis.
+    Revolve = 29,
 }
 
 impl CommandId {
@@ -97,6 +100,7 @@ impl CommandId {
             26 => Some(Self::Rectangle),
             27 => Some(Self::Plane),
             28 => Some(Self::Pipe),
+            29 => Some(Self::Revolve),
             _ => None,
         }
     }
@@ -608,6 +612,8 @@ impl CommandId {
             Self::Ellipse => ellipse::descriptor(),
             // MEASURED: commands.py PipeCmd (#231); `pipe::PipeState` owns the dynamic steps.
             Self::Pipe => pipe::descriptor(),
+            // MEASURED: commands.py RevolveCmd (#52); `revolve::RevolveState` owns the hooks.
+            Self::Revolve => revolve::descriptor(),
             // MEASURED: commands.py RectangleCmd (#320). Dynamic steps/modes are owned by
             // `rectangle::RectangleState`; the descriptor supplies the canonical option list
             // and initial steps.
@@ -962,6 +968,11 @@ pub enum EffectKind {
     /// outer_end, inner_start]`, `[inner_end, station_count, 0]`, then `[t, radius, 0]` per
     /// station (`pipe::PipeRequest::rows`). APPLIED text = the display names joined by ", ".
     CreatePipe = 30,
+    /// An exact surface of revolution (#52): `nc_session_effect_names` gives the profile;
+    /// `nc_session_effect_points` gives the axis start, the axis end, `[start, end,
+    /// revolution]` in degrees and `[flags, 0, 0]` (`revolve::RevolveRequest::rows`).
+    /// APPLIED text = the created display name.
+    CreateRevolve = 31,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1129,6 +1140,8 @@ pub enum Payload {
     CreatePlanarSurface([[f64; 3]; 4]),
     /// Validated rails, plan and stations of exact pipes (#231).
     CreatePipe(pipe::PipeRequest),
+    /// Validated profile, axis, angles and flags of one revolve (#52).
+    CreateRevolve(revolve::RevolveRequest),
     Execute(Vec<Arg>),
 }
 
@@ -1176,6 +1189,7 @@ impl Effect {
             Payload::CreateRectangle(..) => EffectKind::CreateRectangle,
             Payload::CreatePlanarSurface(_) => EffectKind::CreatePlanarSurface,
             Payload::CreatePipe(_) => EffectKind::CreatePipe,
+            Payload::CreateRevolve(_) => EffectKind::CreateRevolve,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -1400,6 +1414,8 @@ pub struct Session {
     extrude: extrude::ExtrudeState,
     /// `Pipe` options, steps and radius stations (#231).
     pipe: pipe::PipeState,
+    /// `Revolve`'s FullCircle commitment (#52).
+    revolve: revolve::RevolveState,
 }
 
 fn cylinder_descriptor(diameter: bool) -> Arc<Descriptor> {
@@ -1534,6 +1550,7 @@ impl Session {
             line_mode: None,
             extrude: extrude::ExtrudeState::new(extrude_distance),
             pipe: pipe::PipeState::default(),
+            revolve: revolve::RevolveState::default(),
         };
         session.after(0, step)
     }
@@ -1945,6 +1962,19 @@ impl Session {
                         Err(reason) => {
                             // MEASURED `CylinderCmd.execute`: "Radius and height must be positive"
                             // ENDS the command (done=True) rather than re-prompting.
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(CommandId::Revolve) => match self.revolve.payload(&self.protocol) {
+                        Ok(payload) => payload,
+                        Err(reason) => {
                             self.state = State::Finished;
                             let reply = self.reply(
                                 request,
@@ -3027,6 +3057,17 @@ impl Session {
         Ok(self.pipe.snapshot(&self.protocol))
     }
 
+    /// Read-only `Revolve` session state for the host's angle query, options and preview.
+    pub fn revolve_state(&self) -> Result<revolve::RevolveSnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if self.command != Some(CommandId::Revolve) {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.revolve.snapshot(&self.protocol))
+    }
+
     pub fn remembered_extrude_distance(&self) -> Option<f64> {
         self.extrude.remembered()
     }
@@ -3873,7 +3914,10 @@ impl Session {
             }
             Input::CurvePoint(p, t)
                 if (self.rectangle.is_none()
-                    && !matches!(self.command, Some(CommandId::ExtrudeCrv | CommandId::Pipe)))
+                    && !matches!(
+                        self.command,
+                        Some(CommandId::ExtrudeCrv | CommandId::Pipe | CommandId::Revolve)
+                    ))
                     || !p.iter().chain(t.iter()).all(|v| v.is_finite()) =>
             {
                 return Err(Error::Malformed)
@@ -3904,6 +3948,10 @@ impl Session {
         }
         if self.command == Some(CommandId::Pipe) {
             let step = next.pipe.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Revolve) {
+            let step = next.revolve.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::Polygon) {
@@ -4523,6 +4571,7 @@ impl Session {
             Payload::ExtrudeCrv(extrude::ExtrudeRequest { names, .. }) => names,
             Payload::CreateLoft { names, .. } => names,
             Payload::CreatePipe(request) => &request.names,
+            Payload::CreateRevolve(request) => std::slice::from_ref(&request.name),
             _ => &[],
         })
     }
@@ -4636,6 +4685,7 @@ impl Session {
             }
             Payload::CreatePlanarSurface(corners) => corners.to_vec(),
             Payload::CreatePipe(ref request) => request.rows(),
+            Payload::CreateRevolve(ref request) => request.rows(),
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
                 if let Some(r) = radius {
@@ -4809,6 +4859,19 @@ impl Session {
                     }
                     _ => format!("Created {made} copy(ies): {text}"),
                 };
+                (Transition::Done, message)
+            }
+            (_, Outcome::Applied { revision, text })
+                if pending.kind() == EffectKind::CreateRevolve =>
+            {
+                let Payload::CreateRevolve(request) = &pending.payload else {
+                    return Err(Error::Malformed);
+                };
+                if revision <= pending.base_revision || !valid_text(text) {
+                    return Err(Error::Malformed);
+                }
+                let message = revolve::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
                 (Transition::Done, message)
             }
             (_, Outcome::Applied { revision, text })

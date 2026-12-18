@@ -49,7 +49,6 @@ from . import native_extrude_plan
 from . import native_metadata
 from . import native_primitive_modes
 from . import native_project
-from . import native_revolve
 from . import native_transform_normal
 from . import model as _native_model
 from . import options as opts
@@ -9271,32 +9270,21 @@ class OffsetSrfCmd(Command):
 
 
 class RevolveCmd(Command):
+    """`Revolve` -- an EXACT surface of revolution, built by `bridge.make_revolve`: a line
+    parallel to the axis is one CYLINDER face, an offset circle revolved a full turn one TORUS
+    face -- never a faceted approximation.
+
+    #52: command_core owns the profile and axis steps, the Enter defaults (the CPlane Z
+    direction, 0, 360), the angle bounds, the angle measured from a pick, FullCircle,
+    DeleteInput, SplitAtTangents and the refused Output=SubD / Deformable=Yes
+    (`native/command_core/src/revolve.rs`). Python keeps the host glue Rust cannot reach: the
+    angle's zero direction (from the axis toward the profile, through rhino3dm), the exact OCCT
+    build and publishing it -- with DeleteInput's removal -- in one Undo record."""
     name = "Revolve"
     description = "Revolve a curve about an axis: axis start, axis end, start angle, angle."
-    # MEASURED (research_all_13 #126): "Start of revolve axis:", then "End of revolve axis
-    # (Press Enter to use CPlane z-axis direction):", "Start angle <0>" (Enter = 0) and
-    # "Revolution angle <360>" (Enter = 360); the profile is kept.
-    # MEASURED (research_preview_14 P54): the angles take a typed number (30 ADVANCES) or a
-    # click -- a click at "Revolution angle" finishes the command; with start 30 the readout
-    # at the profile's own direction was -30, so a picked revolution angle is measured from
-    # the start angle. Both angle prompts draw the axis and a circle about it through the
-    # cursor (seen edge-on in Top as a line symmetric about the axis).
-    # OURS (#52): declared all five options:
-    # - DeleteInput (default No): deletes input curve in the same single Undo step after
-    #   exact surface creation succeeds.
-    # - FullCircle (mode): commits immediately with 360 deg once the axis is defined
-    #   (using Start angle=0 if not yet entered, or preserving an entered Start angle).
-    # - Output (Surface / SubD, default Surface): SubD is explicitly refused by name.
-    # - SplitAtTangents (default No): Yes keeps tangent joins as joined edges (analytic
-    #   surfaces); No merges tangent joins into one exact NURBS surface (#344).
-    # - Deformable (default No): Yes is explicitly refused by name rather than
-    #   approximating without kernel support.
     steps = [("Curve:", "name"), ("Start of revolve axis:", "point"),
              ("End of revolve axis (Press Enter to use CPlane z-axis direction):", "point"),
              ("Start angle <0>:", DISTANCE), ("Revolution angle <360>:", DISTANCE)]
-    # the reference CAD application selects first, then runs the command; the selection
-    # fallback these commands already tried was unreachable, because an
-    # empty answer at a fixed prompt CANCELS (see Command.feed).
     preselect_names = 1
     options = (
         opts.Option("Output", opts.ENUM, choices=("Surface", "SubD"), default="Surface",
@@ -9310,64 +9298,59 @@ class RevolveCmd(Command):
         opts.Option("Deformable", opts.TOGGLE, default=False,
                     help="Rebuilds the revolved surface as a deformable NURBS surface."),
     )
+    _native = None
+    _native_prompt = None
 
-    def on_option_set(self, option, value, ctx):
-        if option.name in ("Output", "SplitAtTangents", "Deformable"):
-            try:
-                native_revolve.validate_options(
-                    output_mode=self.opt.get("Output", "Surface"),
-                    split_at_tangents=bool(self.opt.get("SplitAtTangents", False)),
-                    deformable=bool(self.opt.get("Deformable", False)),
-                )
-            except ValueError as exc:
-                if option.name == "Output":
-                    self.opt["Output"] = "Surface"
-                elif option.name == "SplitAtTangents":
-                    self.opt["SplitAtTangents"] = False
-                elif option.name == "Deformable":
-                    self.opt["Deformable"] = False
-                return str(exc), False
-        return super().on_option_set(option, value, ctx)
+    @property
+    def prompt(self) -> str:
+        return self._native_prompt if self._native is not None else super().prompt
 
-    def on_mode(self, name, ctx):
-        if name == "FullCircle":
-            self._full_circle = True
-            if self.step_index >= 4 and len(self.args) >= 4:
-                start_deg, _end_deg, rev_deg = native_revolve.resolve_angles(
-                    full_circle=True, start_deg=float(self.args[3])
-                )
-                self.args[3] = start_deg
-                self.args.append(rev_deg)
-                self.step_index = len(self.steps)
-                return self.execute(ctx)
-            if self.step_index == 3 and len(self.args) == 3:
-                start_deg, _end_deg, rev_deg = native_revolve.resolve_angles(
-                    full_circle=True
-                )
-                self.args.extend([start_deg, rev_deg])
-                self.step_index = len(self.steps)
-                return self.execute(ctx)
-            return "Revolve: FullCircle mode (360 deg once axis is defined)", False
-        return super().on_mode(name, ctx)
+    def _state(self):
+        try:
+            return self._native.revolve_state() if self._native is not None else None
+        except native_command.CommandError:
+            return None                 # the session is over
 
-    def _feed(self, text, ctx):
-        res = super()._feed(text, ctx)
-        if (
-            getattr(self, "_full_circle", False)
-            and not res[1]
-            and self.step_index == 3
-            and len(self.args) == 3
-        ):
-            start_deg, _end_deg, rev_deg = native_revolve.resolve_angles(
-                full_circle=True
-            )
-            self.args.extend([start_deg, rev_deg])
-            self.step_index = len(self.steps)
-            return self.execute(ctx)
-        return res
+    def _accept(self, ctx, reply):
+        """Mirror the session for the UI: prompt, step, option values and the answers so far
+        (the preview draws the axis from `args`)."""
+        if reply.transition == native_command.EFFECT:
+            self._native.claim(reply, _registry_revision(ctx))
+        self._native_prompt = reply.prompt
+        state = self._state()
+        if state is None:
+            return
+        flags = state.flags
+        self.opt.update({
+            "Output": "Surface", "Deformable": False,
+            "DeleteInput": bool(flags & native_command.REVOLVE_DELETE_INPUT),
+            "SplitAtTangents": bool(flags & native_command.REVOLVE_SPLIT_AT_TANGENTS)})
+        args = [state.names[0] if state.names else ""]
+        for bit, value in ((native_command.REVOLVE_HAS_AXIS_START, state.axis_start),
+                           (native_command.REVOLVE_HAS_AXIS_END, state.axis_end),
+                           (native_command.REVOLVE_HAS_START_ANGLE, state.start_angle)):
+            if not flags & bit:
+                break
+            args.append(value)
+        self.args = args
+        self.step_index = state.step_index
+        self.pending_option = (self.options[state.pending_option - 1]
+                               if state.pending_option else None)
 
-    def _distance_base(self):
-        return None if self.step_index >= 3 else super()._distance_base()
+    def begin(self, ctx):
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        getter = getattr(ctx, "selected_objects", None)
+        names = [o.name for o in (getter() or [])] if callable(getter) else []
+        self._native = native_command.Session(
+            native_command.COMMAND_REVOLVE, _registry_revision(ctx), self._active_cplane(ctx),
+            coords.MODEL_UNIT, names[:1])
+        reply = self._native.first
+        self._accept(ctx, reply)
+        if reply.transition == native_command.PROMPT:
+            return None, False
+        return self._recorded(ctx, lambda: self._complete(ctx, reply))
 
     def angle_frame(self, resolve, plane):
         """``(origin, axis, ref)`` unit vectors for picking an angle about the axis, or None.
@@ -9405,104 +9388,67 @@ class RevolveCmd(Command):
                 return origin, axis, ref
         return None
 
-    def pick_angle(self, resolve, plane, point):
-        """The angle (degrees, right-handed about the axis) of `point` from the zero
-        direction, or None when it lies on the axis."""
-        frame = self.angle_frame(resolve, plane)
-        if frame is None:
-            return None
-        origin, axis, ref = frame
-        v = _sub3(point, origin)
-        k = cplane.dot(v, axis)
-        v = (v[0] - k * axis[0], v[1] - k * axis[1], v[2] - k * axis[2])
-        if cplane.dot(v, v) <= 1e-18:
-            return None
-        return math.degrees(math.atan2(cplane.dot(cplane.cross(ref, v), axis),
-                                       cplane.dot(ref, v)))
-
-    def _parse_distance(self, text, ctx):
-        stripped = (text or "").strip()
-        try:
-            value = parse_number(stripped)
-        except ValueError:
-            value = None
-        if value is not None:
-            if self.step_index == 3:
-                native_revolve.resolve_angles(start_deg=value)
-            elif self.step_index == 4:
-                native_revolve.resolve_angles(revolution_deg=value)
-            return value
+    def _feed(self, text, ctx):
+        session, state = self._native, self._state()
+        if session is None or state is None:
+            return f"{self.name} cancelled", True
         plane = self._active_cplane(ctx)
-        point = parse_point(stripped, plane, self._last_point())
-        angle = self.pick_angle(getattr(ctx, "geom_by_name", None), plane, point)
-        if angle is None:
-            raise ValueError("Revolve: that point is on the axis -- pick off it")
-        if self.step_index == 4:
-            angle -= float(self.args[3])
-            if abs(angle) < 1e-9:
-                raise ValueError("Revolve: the revolution angle must not be 0")
-            native_revolve.resolve_angles(revolution_deg=angle)
-        return angle
+        stripped = (text or "").strip()
+        kind, line, point = native_command.INPUT_TEXT, text or "", (0.0, 0.0, 0.0)
+        if (stripped and not state.pending_option and state.step_index >= 3
+                and opts.match(stripped, self.options, self.opt).status == opts.NONE):
+            try:
+                parse_number(stripped)
+            except ValueError:
+                # The host's one geometry query: the angle's zero direction.
+                try:
+                    point = tuple(parse_point(stripped, plane, state.axis_end))
+                except ValueError as exc:
+                    return str(exc), False
+                frame = self.angle_frame(getattr(ctx, "geom_by_name", None), plane)
+                if frame is None:
+                    return "Revolve: that point is on the axis -- pick off it", False
+                kind, line = native_command.INPUT_CURVE_POINT, ",".join(map(repr, frame[2]))
+        reply = session.feed(kind, line, _registry_revision(ctx), plane, coords.MODEL_UNIT,
+                             point=point)
+        self._accept(ctx, reply)
+        if reply.transition == native_command.PROMPT:
+            return reply.message, False
+        return self._complete(ctx, reply)
 
-    def _enter_default(self, ctx):
-        if self.step_index == 2 and len(self.args) == 2:
-            z = self._active_cplane(ctx).zaxis
-            return tuple(self.args[1][i] + float(z[i]) for i in range(3))
-        if self.step_index == 3:
-            return 0.0
-        if self.step_index == 4:
-            return 360.0
-        return None
+    def _complete(self, ctx, reply):
+        if reply.transition != native_command.EFFECT:
+            return reply.message, True
+        if reply.effect_kind != native_command.EFFECT_CREATE_REVOLVE:
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        return self._publish(ctx, reply), True
 
-    def execute(self, ctx: NarwhalContext):
-        try:
-            native_revolve.validate_options(
-                output_mode=self.opt.get("Output", "Surface"),
-                split_at_tangents=bool(self.opt.get("SplitAtTangents", False)),
-                deformable=bool(self.opt.get("Deformable", False)),
-            )
-        except ValueError as exc:
-            return str(exc), True
+    def _refuse(self, reply, refusal):
+        self._native.resolve(reply, native_command.FAILED_OUTCOME, reply.effect_revision,
+                             refusal)
+        return refusal
 
-        name, a1, a2, start, angle = self.args
-        if not name and ctx.selected_objects():
-            name = ctx.selected_objects()[0].name
+    def _publish(self, ctx, reply):
+        session = self._native
+        (name,) = session.effect_names(reply)
+        a1, a2, (start_deg, end_deg, _rev), (flags, _, _) = session.effect_points(reply)
         geom = ctx.geom_by_name(name)
         if geom is None or not isinstance(geom, r3.Curve):
-            return f"No curve named {name!r}", True
+            return self._refuse(reply, f"No curve named {name!r}")
+        settings = getattr(getattr(ctx.model, "file", None), "Settings", None)
+        tol = getattr(settings, "ModelAngleToleranceRadians", None)
         try:
-            start_deg, end_deg, rev_deg = native_revolve.resolve_angles(
-                full_circle=bool(getattr(self, "_full_circle", False)),
-                start_deg=float(start),
-                revolution_deg=float(angle),
-            )
-            split_at_tangents = bool(self.opt.get("SplitAtTangents", False))
-            angle_tol_rad = None
-            model_file = getattr(ctx.model, "file", None)
-            settings = getattr(model_file, "Settings", None)
-            if settings is not None:
-                tol = getattr(settings, "ModelAngleToleranceRadians", None)
-                if tol is not None:
-                    angle_tol_rad = float(tol)
             solid = bridge.make_revolve(
-                geom,
-                a1,
-                a2,
-                start_deg,
-                end_deg,
-                split_at_tangents=split_at_tangents,
-                angle_tolerance_rad=angle_tol_rad,
-            )
+                geom, a1, a2, start_deg, end_deg,
+                split_at_tangents=bool(int(flags) & native_command.REVOLVE_EFFECT_SPLIT_AT_TANGENTS),
+                angle_tolerance_rad=None if tol is None else float(tol))
         except ValueError as e:
-            return str(e), True
+            return self._refuse(reply, str(e))
 
-        delete_input = bool(self.opt.get("DeleteInput"))
+        delete_input = bool(int(flags) & native_command.REVOLVE_EFFECT_DELETE_INPUT)
         source_id = ctx.model.object_id_by_name(name) if delete_input else None
-        source_display = (
-            ctx.object_by_name(name)
-            if delete_input and hasattr(ctx, "object_by_name")
-            else None
-        )
+        getter = getattr(ctx, "object_by_name", None)
+        source_display = getter(name) if delete_input and callable(getter) else None
         if delete_input:
             # Capture the before-snapshot before add_geometry/removal so the
             # revolved result and deleted profile undo together in one step.
@@ -9513,7 +9459,11 @@ class RevolveCmd(Command):
                 _remove_object_from_scene(source_display)
             if source_id is not None:
                 ctx.model.remove_object(source_id)
-        return f"Created {display_name} ({rev_deg:g} deg)", True
+        return session.resolve(reply, native_command.APPLIED, _published_revision(ctx),
+                               display_name).message
+
+    def execute(self, ctx: NarwhalContext):
+        raise native_command.CommandError("Revolve executes through its native session")
 
 
 class LoftCmd(_NativeCreationCommand):

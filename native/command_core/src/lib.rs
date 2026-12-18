@@ -17,6 +17,7 @@ pub mod pipe;
 pub mod polygon;
 pub mod protocol;
 pub mod rectangle;
+pub mod revolve;
 pub mod selection;
 pub mod text;
 
@@ -250,6 +251,29 @@ pub struct PipeStateRecord {
     /// The entered start / end size as a radius; 0 when none (see the HAS flags).
     pub start_radius: f64,
     pub end_radius: f64,
+    pub names: *mut u8,
+    pub names_capacity: usize,
+    pub names_len: usize,
+}
+
+/// `NcRevolveState` in include/command_core.h (#52).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RevolveStateRecord {
+    pub version: u32,
+    pub size: u32,
+    pub step_index: u32,
+    pub step_count: u32,
+    /// 1-based option index whose value is being asked, 0 for none.
+    pub pending_option: u32,
+    /// `NC_REVOLVE_*`.
+    pub flags: u32,
+    pub name_count: u32,
+    pub reserved: u32,
+    /// Valid when the matching `NC_REVOLVE_HAS_*` flag is set.
+    pub axis_start: [f64; 3],
+    pub axis_end: [f64; 3],
+    pub start_angle: f64,
     pub names: *mut u8,
     pub names_capacity: usize,
     pub names_len: usize,
@@ -583,6 +607,7 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 engine::Payload::CreateRectangle(corners, _) => corners[0],
                 engine::Payload::CreatePlanarSurface(corners) => corners[0],
                 engine::Payload::CreatePipe(request) => request.rows()[1],
+                engine::Payload::CreateRevolve(request) => request.axis[0],
                 _ => [0.0; 3],
             };
         }
@@ -914,6 +939,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             engine::Payload::CreateRectangle(corners, _) => corners[0],
             engine::Payload::CreatePlanarSurface(corners) => corners[0],
             engine::Payload::CreatePipe(request) => request.rows()[1],
+            engine::Payload::CreateRevolve(request) => request.axis[0],
             engine::Payload::DeleteObjects(_)
             | engine::Payload::HideObjects(_)
             | engine::Payload::LockObjects(_)
@@ -1151,6 +1177,57 @@ pub unsafe extern "C" fn nc_session_pipe_state(
         record.name_count = snap.names.len() as u32;
         record.start_radius = snap.start_radius;
         record.end_radius = snap.end_radius;
+        record.names_len = bytes.len();
+        if bytes.len() > record.names_capacity {
+            return CAPACITY;
+        }
+        if !bytes.is_empty() {
+            // SAFETY: capacity checked above; the caller guarantees the buffer.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), record.names, bytes.len()) };
+        }
+        OK
+    })
+}
+
+/// Read-only `Revolve` state (#52).
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_revolve_state(
+    session: SessionHandle,
+    out: *mut RevolveStateRecord,
+) -> i32 {
+    let Some(record) = out.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<RevolveStateRecord>(),
+    ) {
+        return status;
+    }
+    if record.reserved != 0 || (record.names.is_null() && record.names_capacity != 0) {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.revolve_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        let bytes = snap.names.join("\0").into_bytes();
+        record.step_index = snap.step_index as u32;
+        record.step_count = snap.step_count as u32;
+        record.pending_option = snap.pending_option.map_or(0, |i| i as u32 + 1);
+        record.flags = snap.flags;
+        record.name_count = snap.names.len() as u32;
+        record.axis_start = snap.axis_start;
+        record.axis_end = snap.axis_end;
+        record.start_angle = snap.start_angle;
         record.names_len = bytes.len();
         if bytes.len() > record.names_capacity {
             return CAPACITY;
