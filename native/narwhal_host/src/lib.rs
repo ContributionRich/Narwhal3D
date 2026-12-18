@@ -16,6 +16,7 @@ pub mod edit;
 pub mod exact;
 pub mod geom;
 pub mod gumball;
+pub mod layout;
 pub mod mouse;
 pub mod pick;
 pub mod preview;
@@ -29,7 +30,7 @@ pub mod ui;
 use camera::Camera;
 use document::Document;
 use render::{Gpu, Mode, Renderer};
-use tess::{Shaded, Wires};
+use tess::{Shaded, Wires, P3};
 
 /// A loaded document with its display data and view.
 pub struct Scene {
@@ -49,6 +50,8 @@ pub struct Scene {
     pub selected: Vec<u32>,
     /// Display data of exact OCCT solids at the current view scale.
     pub exact: exact::Cache,
+    /// Each view's rectangle as fractions of the area ([`layout`]), parallel to `views`.
+    pub rects: Vec<layout::Rect>,
     /// A running drag's shaded preview (display only; see [`preview`]).
     pub preview: tess::Shaded,
     /// The preview changed since the renderer last took it.
@@ -101,6 +104,7 @@ impl Scene {
             selected: Vec::new(),
             preview: Default::default(),
             preview_dirty: false,
+            rects: layout::four(),
             exact,
             wire_ppu: 0.0,
         };
@@ -145,24 +149,180 @@ impl Scene {
         self.refresh_wires();
     }
 
-    /// Sizes each view: a 2x2 grid of the area, or the active view filling it.
+    /// Sizes each view from its layout rectangle ([`Scene::rects`]; internal edges leave
+    /// a [`VIEW_GAP`]), or the active view filling the area when maximized.
     pub fn layout_views(&mut self) {
         let [x0, y0, w, h] = self.area;
-        let (hw, hh) = (
-            ((w - VIEW_GAP) / 2.0).max(1.0),
-            ((h - VIEW_GAP) / 2.0).max(1.0),
-        );
+        let g = VIEW_GAP / 2.0;
         for (k, v) in self.views.iter_mut().enumerate() {
             let c = &mut v.camera;
             if self.maximized {
                 (c.x0, c.y0, c.width, c.height) = (x0, y0, w, h);
-            } else {
-                let (col, row) = ((k % 2) as f64, (k / 2) as f64);
-                c.x0 = x0 + col * (hw + VIEW_GAP);
-                c.y0 = y0 + row * (hh + VIEW_GAP);
-                (c.width, c.height) = (hw, hh);
+                continue;
             }
+            let r = self.rects.get(k).copied().unwrap_or([0.0, 0.0, 1.0, 1.0]);
+            let inset = |f: f64, lo: bool| match (f > 1e-9 && f < 1.0 - 1e-9, lo) {
+                (false, _) => 0.0,
+                (true, true) => g,
+                (true, false) => -g,
+            };
+            let (l, t) = (
+                x0 + r[0] * w + inset(r[0], true),
+                y0 + r[1] * h + inset(r[1], true),
+            );
+            let (rr, b) = (
+                x0 + r[2] * w + inset(r[2], false),
+                y0 + r[3] * h + inset(r[3], false),
+            );
+            (c.x0, c.y0, c.width, c.height) = (l, t, (rr - l).max(1.0), (b - t).max(1.0));
         }
+    }
+
+    /// SplitViewportHorizontal (`true`) / SplitViewportVertical: the active view splits;
+    /// the new half is a copy of it (camera and construction plane) and becomes active.
+    pub fn split_view(&mut self, horizontal: bool) -> Result<(), String> {
+        if self.maximized {
+            self.maximize(false);
+        }
+        let k = layout::split(&mut self.rects, self.active, horizontal)?;
+        let copy = self.views[self.active].clone();
+        self.views.push(copy);
+        self.active = k;
+        self.layout_views();
+        self.refresh_wires();
+        Ok(())
+    }
+
+    /// CloseViewport: the active view closes; a neighbour takes its space and becomes
+    /// active.
+    pub fn close_view(&mut self) -> Result<(), String> {
+        if self.maximized {
+            self.maximize(false);
+        }
+        let k = self.active;
+        let before = self.rects.clone();
+        layout::close(&mut self.rects, k)?;
+        self.views.remove(k);
+        // The grown neighbour: the first view whose rectangle changed.
+        let grown = (0..self.rects.len())
+            .find(|&j| self.rects[j] != before[if j < k { j } else { j + 1 }])
+            .unwrap_or(0);
+        self.active = grown;
+        self.layout_views();
+        self.refresh_wires();
+        Ok(())
+    }
+
+    /// The layout as JSON (OURS): each pane's rectangle, camera and construction plane,
+    /// the active pane and whether it is maximized. Saved with the document.
+    pub fn layout_json(&self) -> String {
+        let views: Vec<serde_json::Value> = self
+            .views
+            .iter()
+            .zip(&self.rects)
+            .map(|(v, r)| {
+                let c = &v.camera;
+                serde_json::json!({"name": v.name, "rect": r, "target": c.target,
+                    "rotation": c.rotation, "distance": c.distance, "parallel": c.parallel,
+                    "cplane": c.cplane})
+            })
+            .collect();
+        serde_json::json!({"version": 1, "active": self.active, "maximized": self.maximized,
+            "views": views})
+        .to_string()
+    }
+
+    /// Restores a [`Scene::layout_json`] layout. A malformed one changes nothing.
+    pub fn restore_layout(&mut self, json: &str) -> Result<(), String> {
+        use serde_json::Value;
+        let bad = || "viewport layout: unsupported or malformed".to_string();
+        let l: Value = serde_json::from_str(json).map_err(|e| format!("viewport layout: {e}"))?;
+        let nums = |v: &Value, n: usize| -> Option<Vec<f64>> {
+            let a = v.as_array()?;
+            (a.len() == n).then(|| a.iter().map(Value::as_f64).collect::<Option<Vec<_>>>())?
+        };
+        let p3 = |v: &Value| nums(v, 3).map(|n| [n[0], n[1], n[2]]);
+        struct V {
+            name: String,
+            rect: layout::Rect,
+            target: P3,
+            rotation: [f64; 4],
+            distance: f64,
+            parallel: bool,
+            cplane: [P3; 4],
+        }
+        let parse = |v: &Value| -> Option<V> {
+            let r = nums(&v["rect"], 4)?;
+            let q = nums(&v["rotation"], 4)?;
+            let cp = v["cplane"].as_array().filter(|a| a.len() == 4)?;
+            let rect = [r[0], r[1], r[2], r[3]];
+            let ok = rect.iter().all(|x| (0.0..=1.0).contains(x)) && r[0] < r[2] && r[1] < r[3];
+            let distance = v["distance"].as_f64().filter(|d| *d > 0.0)?;
+            ok.then_some(())?;
+            Some(V {
+                name: v["name"].as_str()?.to_string(),
+                rect,
+                target: p3(&v["target"])?,
+                rotation: [q[0], q[1], q[2], q[3]],
+                distance,
+                parallel: v["parallel"].as_bool()?,
+                cplane: [p3(&cp[0])?, p3(&cp[1])?, p3(&cp[2])?, p3(&cp[3])?],
+            })
+        };
+        if l["version"].as_u64() != Some(1) {
+            return Err(bad());
+        }
+        let views: Vec<V> = l["views"]
+            .as_array()
+            .ok_or_else(bad)?
+            .iter()
+            .map(parse)
+            .collect::<Option<_>>()
+            .ok_or_else(bad)?;
+        let active = l["active"].as_u64().ok_or_else(bad)? as usize;
+        if views.is_empty() || active >= views.len() {
+            return Err(bad());
+        }
+        let l_maximized = l["maximized"].as_bool().unwrap_or(false);
+        let (w, h) = (self.area[2], self.area[3]);
+        self.views = views
+            .iter()
+            .map(|v| {
+                let mut camera = Camera::named("Perspective", w, h).expect("a named view");
+                camera.target = v.target;
+                camera.rotation = v.rotation;
+                camera.distance = v.distance;
+                camera.parallel = v.parallel;
+                camera.cplane = v.cplane;
+                View {
+                    name: v.name.clone(),
+                    camera,
+                }
+            })
+            .collect();
+        self.rects = views.iter().map(|v| v.rect).collect();
+        self.active = active;
+        self.maximized = l_maximized;
+        self.layout_views();
+        self.refresh_wires();
+        Ok(())
+    }
+
+    /// The default four views (4View after splits or closes).
+    pub fn four_views(&mut self) {
+        let (w, h) = (self.area[2], self.area[3]);
+        self.views = FOUR_VIEWS
+            .iter()
+            .map(|n| View {
+                name: n.to_string(),
+                camera: Camera::named(n, w, h).expect("a default named view"),
+            })
+            .collect();
+        self.rects = layout::four();
+        self.active = 1;
+        self.maximized = false;
+        self.layout_views();
+        self.refresh_wires();
     }
 
     /// Finest on-screen scale over the visible views (pixels per world unit).
@@ -309,7 +469,13 @@ impl Scene {
         let mut renderer = Renderer::new(gpu, render::FORMAT);
         renderer.mode = mode;
         self.upload(gpu, &mut renderer);
-        let mut cam = self.views[1].camera;
+        // The first Perspective view (else the active one).
+        let k = self
+            .views
+            .iter()
+            .position(|v| v.name == "Perspective")
+            .unwrap_or(self.active);
+        let mut cam = self.views[k].camera;
         cam.x0 = 0.0;
         cam.y0 = 0.0;
         cam.width = width as f64;

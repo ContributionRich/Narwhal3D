@@ -112,6 +112,7 @@ impl App {
     /// modifiers read as up.
     pub fn focus_lost(&mut self) -> Changed {
         self.press = None;
+        self.divider = None;
         self.hud.sel_rect = None;
         self.gum = None;
         self.gum_alt = None;
@@ -220,5 +221,84 @@ mod tests {
         a.focus_lost();
         assert!(a.press.is_none() && !a.alt && !a.shift);
         assert!(!a.release(1.0, 1.0).redraw);
+    }
+}
+
+/// OURS: how near (pixels) a press must be to a viewport divider to drag it.
+pub const DIVIDER_GRAB_PX: f64 = 4.0;
+
+impl App {
+    /// The viewport divider under window pixel `(x, y)` (not inside any view, not
+    /// maximized): `(vertical line?, its fraction)`.
+    pub(super) fn divider_at(&self, x: f64, y: f64) -> Option<(bool, f64)> {
+        let s = &self.scene;
+        if s.maximized || s.view_at(x, y).is_some() {
+            return None;
+        }
+        let [x0, y0, w, h] = s.area;
+        if x < x0 || y < y0 || x > x0 + w || y > y0 + h {
+            return None;
+        }
+        let tol = [DIVIDER_GRAB_PX / w, DIVIDER_GRAB_PX / h];
+        crate::layout::divider_at(&s.rects, (x - x0) / w, (y - y0) / h, tol)
+    }
+}
+
+#[cfg(test)]
+mod viewports {
+    use super::super::tests::{four_views, typed};
+
+    /// Split, close and a divider drag; the panes (cameras, CPlanes, rectangles) are
+    /// saved with the document and come back on Open.
+    #[test]
+    fn split_close_resize_and_persist() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "SplitViewportVertical\n");
+        assert_eq!(a.scene.views.len(), 5);
+        assert_eq!(a.scene.active, 4);
+        let (l, r) = (a.scene.views[0].camera, a.scene.views[4].camera);
+        assert_eq!(l.rotation, r.rotation, "the new pane copies the view");
+        assert!((l.x0 + l.width) < r.x0 && (r.x0 - l.x0 - l.width) <= crate::VIEW_GAP + 1e-9);
+        // The new pane gets its own construction plane.
+        a.scene.views[4].camera.cplane = crate::camera::CPLANE_FRONT;
+        // Drag the middle divider right by 40 px.
+        let mid = a.scene.views[1].camera.x0 - crate::VIEW_GAP / 2.0;
+        let y = a.scene.views[1].camera.y0 + 20.0;
+        let w1 = a.scene.views[1].camera.width;
+        a.press_with(mid, y, false, false);
+        a.cursor(mid + 40.0, y);
+        a.release(mid + 40.0, y);
+        assert!((a.scene.views[1].camera.width - (w1 - 40.0)).abs() < 1e-6);
+        // Save, scramble, reopen: the five panes return as saved.
+        let dir = std::env::temp_dir().join(format!("nw-viewports-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("v.3dm");
+        let saved = a.scene.layout_json();
+        typed(&mut a, &format!("Save {}\n", f.display()));
+        assert!(!a.is_dirty(), "view changes do not make the document dirty");
+        typed(&mut a, "4View\n");
+        assert_eq!(a.scene.views.len(), 4);
+        typed(&mut a, &format!("Open {}\n", f.display()));
+        assert_eq!(a.scene.views.len(), 5, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(a.scene.layout_json(), saved);
+        assert_eq!(a.scene.views[4].camera.cplane, crate::camera::CPLANE_FRONT);
+        // Close the active pane: its neighbour takes the space; the last cannot close.
+        typed(&mut a, "CloseViewport\n");
+        assert_eq!(a.scene.views.len(), 4);
+        let area: f64 = a
+            .scene
+            .rects
+            .iter()
+            .map(|r| (r[2] - r[0]) * (r[3] - r[1]))
+            .sum();
+        assert!((area - 1.0).abs() < 1e-12);
+        for _ in 0..3 {
+            typed(&mut a, "CloseViewport\n");
+        }
+        assert_eq!(a.scene.views.len(), 1);
+        typed(&mut a, "CloseViewport\n");
+        assert!(super::super::tests::last(&a).contains("last viewport"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

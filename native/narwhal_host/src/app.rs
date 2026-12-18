@@ -127,6 +127,8 @@ pub struct App {
     pub shift: bool,
     /// A running Gumball drag.
     gum: Option<GumDrag>,
+    /// A viewport divider being dragged: (vertical line?, its current fraction).
+    divider: Option<(bool, f64)>,
     /// A clicked Gumball handle waiting for its typed value.
     gum_typed: Option<(
         narwhal_host_gumball::Mode,
@@ -315,7 +317,7 @@ pub const HOST_RUN_COMMANDS: [&str; 34] = [
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
-pub const HOST_CHROME_KEYS: [&str; 16] = [
+pub const HOST_CHROME_KEYS: [&str; 19] = [
     "new",
     "open",
     "save",
@@ -332,6 +334,9 @@ pub const HOST_CHROME_KEYS: [&str; 16] = [
     "4view",
     "setview",
     "setdisplaymode",
+    "splitviewporthorizontal",
+    "splitviewportvertical",
+    "closeviewport",
 ];
 
 /// One copy of every named object per transform, in transform-major order, as ONE
@@ -523,7 +528,24 @@ impl App {
             app.scene.rebuild();
         }
         app.mark_clean();
+        app.restore_saved_layout();
         app
+    }
+
+    /// The opened file's saved viewports, if it has them (a malformed layout is reported
+    /// and the current views stay).
+    fn restore_saved_layout(&mut self) {
+        let saved = self
+            .history
+            .authority
+            .as_ref()
+            .and_then(|a| a.doc.viewport_layout().map(str::to_string));
+        if let Some(j) = saved {
+            if let Err(e) = self.scene.restore_layout(&j) {
+                self.hud.cmd.message(e);
+            }
+            self.sync();
+        }
     }
 
     /// The startup document is what the user started from: nothing is unsaved yet.
@@ -576,6 +598,7 @@ impl App {
             gum: None,
             gum_typed: None,
             gum_alt: None,
+            divider: None,
         };
         app.width = (app.scene.area[0] + app.scene.area[2]) as u32;
         app.sync();
@@ -703,8 +726,20 @@ impl App {
             s.maximize(!s.maximized);
             return Some(Ok(()));
         }
+        // MEASURED (help: viewport_arrangement): the active viewport splits or closes.
+        if name.eq_ignore_ascii_case("SplitViewportHorizontal") {
+            return Some(s.split_view(true));
+        }
+        if name.eq_ignore_ascii_case("SplitViewportVertical") {
+            return Some(s.split_view(false));
+        }
+        if name.eq_ignore_ascii_case("CloseViewport") {
+            return Some(s.close_view().map_err(|e| format!("CloseViewport: {e}")));
+        }
         if name.eq_ignore_ascii_case("4View") {
-            if s.maximized {
+            if s.views.len() != 4 || s.rects != crate::layout::four() {
+                s.four_views();
+            } else if s.maximized {
                 s.maximize(false);
             } else {
                 for (v, n) in s.views.iter_mut().zip(crate::FOUR_VIEWS) {
@@ -840,6 +875,7 @@ impl App {
         self.scene.selected.clear();
         self.history = History::with_authority(authority);
         self.generation += 1;
+        self.restore_saved_layout();
         Ok(format!("Opened {} ({n} objects)", path.display()))
     }
 
@@ -877,6 +913,8 @@ impl App {
             Some(Err(e)) => note = format!(" (no preview image: {e})"),
             None => {}
         }
+        // The panes (cameras, construction planes, layout) are saved with the document.
+        a.doc.set_viewport_layout(&self.scene.layout_json());
         a.save(&path).map_err(|e| format!("Save: {e}"))?;
         if let Some(e) = a.doc.preview_error() {
             note = format!(" ({e})");
@@ -2958,6 +2996,19 @@ impl App {
     pub fn cursor(&mut self, x: f64, y: f64) -> Changed {
         let _ = self.chrome_input(ChromeInput::PointerMove { x, y });
         self.cursor = Some((x, y));
+        if let Some((vertical, at)) = self.divider {
+            let [x0, y0, w, h] = self.scene.area;
+            let to = if vertical { (x - x0) / w } else { (y - y0) / h };
+            let reached = crate::layout::move_divider(&mut self.scene.rects, vertical, at, to);
+            self.divider = Some((vertical, reached));
+            self.scene.layout_views();
+            self.sync();
+            return Changed {
+                redraw: true,
+                upload: true,
+                ..Default::default()
+            };
+        }
         if self.gum.is_some() {
             self.gumball_drag(x, y);
         }
@@ -3109,6 +3160,14 @@ impl App {
     /// window (left to right) / crossing (right to left) rectangle.
     pub fn release(&mut self, x: f64, y: f64) -> Changed {
         self.hud.sel_rect = None;
+        if self.divider.take().is_some() {
+            self.scene.refresh_wires();
+            return Changed {
+                redraw: true,
+                upload: true,
+                ..Default::default()
+            };
+        }
         if self.gum.is_some() {
             return self.gumball_release(x, y);
         }
@@ -3185,6 +3244,13 @@ impl App {
     pub fn press_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
         self.cursor = Some((x, y));
         self.press = None;
+        if let Some(d) = self.divider_at(x, y) {
+            self.divider = Some(d);
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         self.activate_at(x, y);
         // An open popup is on top of everything, the chrome included.
         if self.hud.choose_popup.is_some() {
