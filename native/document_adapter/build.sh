@@ -74,9 +74,16 @@ mkdir -p "$OUT"
 LIBRARY="$OUT/_narwhal_document_adapter.so"
 # One bounded compiler job: a PRIVATE lock (never the shared heavy-build/GUI locks,
 # so concurrent project gates are never blocked), 1 GiB/no-swap scope, timeout.
+# The bound: a 1 GiB/no-swap systemd scope where a user manager exists, else an
+# address-space rlimit (containers and sessions without one).
+if systemd-run --user --scope --quiet -p MemoryMax=1024M -p MemorySwapMax=0 true >/dev/null 2>&1; then
+  BOUND=(systemd-run --user --scope --quiet -p MemoryMax=1024M -p MemorySwapMax=0)
+else
+  BOUND=(bash -c 'ulimit -v 2097152; exec "$@"' bound)
+fi
 mkdir -p /var/tmp/nw-document-adapter
 flock -w 300 /var/tmp/nw-document-adapter/compile.lock \
-    systemd-run --user --scope --quiet -p MemoryMax=1024M -p MemorySwapMax=0 \
+    "${BOUND[@]}" \
     timeout --kill-after=5s 240s \
     g++ -std=c++17 -O2 -fPIC -shared -fvisibility=hidden -Wall -Wextra -Wno-unused-parameter \
         -Wl,--exclude-libs,ALL "${DEFINE[@]}" \
