@@ -94,6 +94,8 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/other_commands_plane.rs",
     "native/command_core/src/other_commands/tube.rs",
     "native/command_core/tests/other_commands_tube.rs",
+    "native/command_core/src/other_commands/volume_moments.rs",
+    "native/command_core/tests/other_commands_volume_moments.rs",
     "native/command_core/src/extrude.rs",
     "native/command_core/src/polygon.rs",
     "native/command_core/tests/polygon.rs",
@@ -545,6 +547,8 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
 
             "native/pure_core/src/plane_fit.rs",
             "native/pure_core/src/surface_mass.rs",
+    "native/pure_core/src/volume_moments.rs",
+    "native/pure_core/tests/volume_moments.rs",
             "native/pure_core/src/pointdisplay.rs",
             "native/pure_core/src/polyline_helpers.rs",
             "native/pure_core/src/preview_compute_polycurve_stitch.rs",
