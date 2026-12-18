@@ -8026,6 +8026,29 @@
       },
       "issue": null,
       "note": "Removed the rgb_to_aci route and its ctypes binding slot; _load now returns (library, widths)."
+    },
+    {
+      "id": "attribute-usertext-session-plans",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "SetUserTextCmd.execute",
+        "GetUserTextCmd"
+      ],
+      "bytes": 2754,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/attribute_usertext.rs other_commands::attribute_usertext::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python SetUserTextCmd and GetUserTextCmd still handle production attribute user-text dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_attribute_usertext.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/attribute_usertext.rs route_set_execution AttachToV1::Object routed into AttachToV1::Attributes patch branch: witness_attach_to_object_emits_excluded_route_with_zero_attribute_patches RED (session.is_closed() failed after AwaitSetService instead of terminal ObjectAttachRouteExcluded refusal), restored GREEN"
+        ]
+      },
+      "issue": 725,
+      "note": "Offline V1 foundation for SetUserText (AttachTo=Attributes) and GetUserText (#725); AST segment bytes SetUserTextCmd.execute=1119 + GetUserTextCmd=1635 = 2754 B; 0 B retired pending qualified host activation."
     }
   ],
   "tooling_entries": [
