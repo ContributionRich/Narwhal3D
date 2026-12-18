@@ -11,6 +11,7 @@ pub mod cage_session;
 pub mod check;
 pub mod dir_plan;
 pub mod document_usertext;
+pub mod dxf_import;
 pub mod edgesrf;
 pub mod ellipsoid;
 pub mod groups;

@@ -177,6 +177,7 @@
       "preview_compute_trim_loop_display",
       "divide_golden",
       "crv_deviation_golden",
+      "dxf_import_cases",
       "sweep_frames",
       "conics_net",
       "dxf_export_plan",
@@ -539,7 +540,8 @@
       "native/pure_core/tests/volume_moments.rs",
       "native/pure_core/tests/show_edges.rs",
       "native/pure_core/tests/hydrostatics_golden.rs",
-      "native/pure_core/tests/obj_import.rs"
+      "native/pure_core/tests/obj_import.rs",
+      "native/pure_core/tests/dxf_import_cases.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -592,7 +594,8 @@
       "native/pure_core/src/show_edges.rs",
       "native/pure_core/src/hydrostatics.rs",
       "native/pure_core/src/stl_import.rs",
-      "native/pure_core/src/obj_import.rs"
+      "native/pure_core/src/obj_import.rs",
+      "native/pure_core/src/dxf_import.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {

@@ -58,6 +58,7 @@ pub mod divide_chord;
 pub mod dxf;
 pub mod dxf_approx;
 pub mod dxf_export_plan;
+pub mod dxf_import;
 pub mod earclip;
 pub mod edgepick;
 pub mod ellipse_around_curve;
