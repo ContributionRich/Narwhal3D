@@ -107,6 +107,10 @@ pub enum CommandId {
     Curvature = 45,
     /// Report minimum and maximum deviation between two curves, with markers.
     CrvDeviation = 46,
+    /// `Orient`: two reference points onto two target points (Scale No/1D/3D).
+    Orient = 71,
+    /// `Orient3Pt`: a reference frame of three points onto a target frame.
+    Orient3Pt = 72,
     Join = 42,
     /// `Fillet` (curves): a tangent arc of a radius between two curves, trimming them.
     Fillet = 40,
@@ -168,6 +172,8 @@ impl CommandId {
             44 => Some(Self::Offset),
             45 => Some(Self::Curvature),
             46 => Some(Self::CrvDeviation),
+            71 => Some(Self::Orient),
+            72 => Some(Self::Orient3Pt),
             42 => Some(Self::Join),
             _ => None,
         }
@@ -190,6 +196,8 @@ impl CommandId {
         static SCALE2D: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static SCALE1D: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static ROTATE3D: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static ORIENT: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static ORIENT3PT: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static CIRCLE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static FILLET_EDGE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static CHAMFER_EDGE: OnceLock<Arc<Descriptor>> = OnceLock::new();
@@ -561,6 +569,47 @@ impl CommandId {
                 })
                 .clone(),
             // MEASURED: commands.py Rotate3DCmd (steps and options in order).
+            // MEASURED: commands.py OrientCmd (steps and options in order; Scale No/1D/3D).
+            Self::Orient => ORIENT
+                .get_or_init(|| {
+                    let mut d = (*transform(
+                        "Orient",
+                        &[
+                            ("Select objects to orient:", StepKind::ObjectsMulti),
+                            ("Reference point 1:", StepKind::Point),
+                            ("Reference point 2:", StepKind::Point),
+                            ("Target point 1 <Reference point 1>:", StepKind::Point),
+                            ("Target point 2:", StepKind::Point),
+                        ],
+                        &[("Copy", Some(false))],
+                    ))
+                    .clone();
+                    d.options.push(OptionSpec {
+                        name: "Scale".into(),
+                        kind: OptionKind::Enum(vec!["No".into(), "1D".into(), "3D".into()]),
+                        default: Some(Value::Text("No".into())),
+                    });
+                    Arc::new(d)
+                })
+                .clone(),
+            // MEASURED: commands.py Orient3PtCmd (steps and options in order).
+            Self::Orient3Pt => ORIENT3PT
+                .get_or_init(|| {
+                    transform(
+                        "Orient3Pt",
+                        &[
+                            ("Select objects to orient:", StepKind::ObjectsMulti),
+                            ("Reference point 1:", StepKind::Point),
+                            ("Reference point 2:", StepKind::Point),
+                            ("Reference point 3:", StepKind::Point),
+                            ("Target point 1:", StepKind::Point),
+                            ("Target point 2:", StepKind::Point),
+                            ("Target point 3:", StepKind::Point),
+                        ],
+                        &[("Copy", Some(false)), ("Scale", Some(false))],
+                    )
+                })
+                .clone(),
             Self::Rotate3D => ROTATE3D
                 .get_or_init(|| {
                     transform(
@@ -1032,7 +1081,34 @@ pub enum Transition {
 /// NOT implemented: `CommandId::from_raw` refuses each one, so `nc_session_create` answers
 /// `NC_UNSUPPORTED`. A PR that implements a family adds the variant with exactly this value and
 /// moves its row out of these tables; the numbering is written down in the crate README.
-pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[];
+/// 47-70: the parallel native-parity ranges (workers A and B, branches g38-parity-*);
+/// each branch that implements one removes its rows.
+pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
+    (47, "parity worker A range"),
+    (48, "parity worker A range"),
+    (49, "parity worker A range"),
+    (50, "parity worker A range"),
+    (51, "parity worker A range"),
+    (52, "parity worker A range"),
+    (53, "parity worker A range"),
+    (54, "parity worker A range"),
+    (55, "parity worker A range"),
+    (56, "parity worker A range"),
+    (57, "parity worker B range"),
+    (58, "parity worker B range"),
+    (59, "parity worker B range"),
+    (60, "parity worker B range"),
+    (61, "parity worker B range"),
+    (62, "parity worker B range"),
+    (63, "parity worker B range"),
+    (64, "parity worker B range"),
+    (65, "parity worker B range"),
+    (66, "parity worker B range"),
+    (67, "parity worker B range"),
+    (68, "parity worker B range"),
+    (69, "parity worker B range"),
+    (70, "parity worker B range"),
+];
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
 pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[];
@@ -2660,7 +2736,9 @@ impl Session {
                         | CommandId::Mirror
                         | CommandId::Scale2D
                         | CommandId::Scale1D
-                        | CommandId::Rotate3D),
+                        | CommandId::Rotate3D
+                        | CommandId::Orient
+                        | CommandId::Orient3Pt),
                     ) => {
                         match self.transform(c) {
                             Ok(Some((m, defining))) => {
@@ -3079,6 +3157,14 @@ impl Session {
                     _ => unreachable!("Rotate3D's angle is a number or two points"),
                 };
                 (affine(rotation(axis, angle), start), vec![start, end])
+            }
+            CommandId::Orient | CommandId::Orient3Pt => {
+                let pts: Vec<[f64; 3]> = (1..self.protocol.args.len()).map(point).collect();
+                let scale = self.protocol.option_value("Scale");
+                match orient_matrix(command, &pts, scale, false)? {
+                    Some(m) => (m, Vec::new()),
+                    None => return Ok(None),
+                }
             }
             _ => unreachable!("not a transform command"),
         };
@@ -5417,6 +5503,14 @@ impl Session {
             let step = next.protocol.feed_text("1", ctx);
             return Ok(next.after(request, step));
         }
+        // MEASURED `OrientCmd._enter_default` (research_all_13 #097): Enter at
+        // "Target point 1 <Reference point 1>" takes reference point 1.
+        if self.command == Some(CommandId::Orient) && self.protocol.step_index == 3 && blank {
+            if let Some(Arg::Point(r1)) = self.protocol.args.get(1).cloned() {
+                let step = next.protocol.feed_point(r1).ok_or(Error::Unsupported)?;
+                return Ok(next.after(request, step));
+            }
+        }
         // MEASURED (research_all_13 #035, research_preview_14 P03): Enter at the
         // default Radius step (not Diameter) or the End step accepts the sticky value.
         if self.command == Some(CommandId::Cylinder) && blank {
@@ -6339,6 +6433,23 @@ impl Session {
                     _ => None,
                 }
             }
+            // MEASURED `OrientCmd/Orient3PtCmd._compute(live=True)`: the cursor answers the
+            // current point step.
+            CommandId::Orient | CommandId::Orient3Pt => {
+                if self.protocol.step_index == 0 {
+                    return Ok(None);
+                }
+                let mut pts: Vec<[f64; 3]> = self.protocol.args[1..]
+                    .iter()
+                    .filter_map(|a| match a {
+                        Arg::Point(p) => Some(*p),
+                        _ => None,
+                    })
+                    .collect();
+                pts.push(cursor);
+                let scale = self.protocol.option_value("Scale");
+                orient_matrix(command, &pts, scale, true).ok().flatten()
+            }
             _ => return Err(Error::Unsupported),
         })
     }
@@ -6516,6 +6627,12 @@ impl Session {
                     }
                     (EffectKind::CopyTransformed, Some(CommandId::Rotate3D)) => {
                         format!("Rotated {made} copy(ies): {text}")
+                    }
+                    (
+                        EffectKind::CopyTransformed,
+                        Some(CommandId::Orient | CommandId::Orient3Pt),
+                    ) => {
+                        format!("Oriented {made} copy(ies): {text}")
                     }
                     (EffectKind::CopyTransformed, Some(c)) if c.is_scale_family() => {
                         format!("Scaled {made} copy(ies): {text}")
@@ -6728,6 +6845,9 @@ impl Session {
                     // MEASURED `_TransformCmd._commit`: "<verb> <n> object(s)".
                     (_, Some(CommandId::Rotate)) => format!("Rotated {changed} object(s)"),
                     (_, Some(CommandId::Rotate3D)) => format!("Rotated {changed} object(s)"),
+                    (_, Some(CommandId::Orient | CommandId::Orient3Pt)) => {
+                        format!("Oriented {changed} object(s)")
+                    }
                     (_, Some(c)) if c.is_scale_family() => format!("Scaled {changed} object(s)"),
                     (_, Some(CommandId::Mirror)) => format!("Mirrored {changed} object(s)"),
                     _ => mode_message(pending.kind(), changed),
@@ -6948,6 +7068,137 @@ fn rotation(axis: [f64; 3], angle: f64) -> [[f64; 3]; 3] {
         [y * x * k + z * s, c + y * y * k, y * z * k - x * s],
         [z * x * k - y * s, z * y * k + x * s, c + z * z * k],
     ]
+}
+
+/// `commands._align_m3`: the rotation taking unit `a` onto unit `b` (about a x b; any
+/// perpendicular when they are opposite).
+fn align_m3(a: [f64; 3], b: [f64; 3]) -> [[f64; 3]; 3] {
+    let axis = cross(a, b);
+    let s = dot(axis, axis).sqrt();
+    let c = dot(a, b).clamp(-1.0, 1.0);
+    if s <= 1e-15 {
+        if c > 0.0 {
+            return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        }
+        let seed = if a[0].abs() < 0.9 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let perp = normalize_cplane(cross(a, seed)).unwrap_or([0.0, 0.0, 1.0]);
+        return rotation(perp, std::f64::consts::PI);
+    }
+    rotation([axis[0] / s, axis[1] / s, axis[2] / s], s.datan2(c))
+}
+
+/// `x -> t1 + m3 (x - r1)` as COLUMNS (`_compose_translation(_affine(m3, r1), t1 - r1)`).
+fn affine_to(m3: [[f64; 3]; 3], r1: [f64; 3], t1: [f64; 3]) -> [[f64; 3]; 4] {
+    let mut m = affine(m3, r1);
+    for i in 0..3 {
+        m[3][i] += t1[i] - r1[i];
+    }
+    m
+}
+
+fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let d = sub(b, a);
+    dot(d, d).sqrt()
+}
+
+/// `OrientCmd._compute` / `Orient3PtCmd._compute` over the picked points (references then
+/// targets). `Ok(None)`: not enough points yet (or, live, nothing to show).
+fn orient_matrix(
+    command: CommandId,
+    pts: &[[f64; 3]],
+    scale: Option<&Value>,
+    live: bool,
+) -> Result<Option<[[f64; 3]; 4]>, String> {
+    if command == CommandId::Orient {
+        if pts.len() < 4 {
+            return Ok(None);
+        }
+        let (r1, r2, t1, t2) = (pts[0], pts[1], pts[2], pts[3]);
+        let (Some(a), Some(b)) = (normalize_cplane(sub(r2, r1)), normalize_cplane(sub(t2, t1)))
+        else {
+            return if live {
+                Ok(None)
+            } else {
+                Err("two reference (or target) points coincide".into())
+            };
+        };
+        let mut m3 = align_m3(a, b);
+        let mode = match scale {
+            Some(Value::Text(t)) => t.as_str(),
+            _ => "No",
+        };
+        if mode != "No" {
+            let f = distance(t1, t2) / distance(r1, r2);
+            let s: [[f64; 3]; 3] = if mode.eq_ignore_ascii_case("3D") {
+                [[f, 0.0, 0.0], [0.0, f, 0.0], [0.0, 0.0, f]]
+            } else {
+                let mut s = [[0.0; 3]; 3];
+                for (r, row) in s.iter_mut().enumerate() {
+                    for (c, v) in row.iter_mut().enumerate() {
+                        *v = (if r == c { 1.0 } else { 0.0 }) + (f - 1.0) * b[r] * b[c];
+                    }
+                }
+                s
+            };
+            let mut out = [[0.0; 3]; 3];
+            for r in 0..3 {
+                for c in 0..3 {
+                    out[r][c] = (0..3).map(|k| s[r][k] * m3[k][c]).sum();
+                }
+            }
+            m3 = out;
+        }
+        return Ok(Some(affine_to(m3, r1, t1)));
+    }
+    if pts.len() < 4 {
+        return Ok(None);
+    }
+    let (r1, r2, r3, t1) = (pts[0], pts[1], pts[2], pts[3]);
+    if pts.len() == 4 {
+        return Ok(live.then(|| {
+            let d = sub(t1, r1);
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], d]
+        }));
+    }
+    if pts.len() == 5 {
+        if !live {
+            return Ok(None);
+        }
+        let (Some(a), Some(b)) = (
+            normalize_cplane(sub(r2, r1)),
+            normalize_cplane(sub(pts[4], t1)),
+        ) else {
+            return Ok(None);
+        };
+        return Ok(Some(affine_to(align_m3(a, b), r1, t1)));
+    }
+    let frame = |o: [f64; 3], p: [f64; 3], q: [f64; 3]| {
+        let x = normalize_cplane(sub(p, o))?;
+        let z = normalize_cplane(cross(x, sub(q, o)))?;
+        Some([x, cross(z, x), z])
+    };
+    let (Some(fr), Some(ft)) = (frame(r1, r2, r3), frame(t1, pts[4], pts[5])) else {
+        return if live {
+            Ok(None)
+        } else {
+            Err("three reference (or target) points are in a line".into())
+        };
+    };
+    let mut m3 = [[0.0; 3]; 3];
+    for r in 0..3 {
+        for c in 0..3 {
+            m3[r][c] = (0..3).map(|k| ft[k][r] * fr[k][c]).sum();
+        }
+    }
+    if matches!(scale, Some(Value::Bool(true))) {
+        let f = distance(t1, pts[4]) / distance(r1, r2);
+        m3 = m3.map(|row| row.map(|v| v * f));
+    }
+    Ok(Some(affine_to(m3, r1, t1)))
 }
 
 /// `commands._affine`: x -> m3 (x - origin) + origin, as matrix COLUMNS. The translation is
@@ -7328,5 +7579,99 @@ impl StickyStore {
             self.values.retain(|(c, n, _)| (*c, *n) != (command, name));
             self.values.push((command, name, value));
         }
+    }
+}
+
+#[cfg(test)]
+mod orient_tests {
+    use super::*;
+
+    /// ROWS of the Python matrix -> COLUMNS as `orient_matrix` returns them.
+    fn columns(rows: [[f64; 4]; 3]) -> [[f64; 3]; 4] {
+        let mut c = [[0.0; 3]; 4];
+        for (r, row) in rows.iter().enumerate() {
+            for (k, v) in row.iter().enumerate() {
+                c[k][r] = *v;
+            }
+        }
+        c
+    }
+
+    fn close(a: [[f64; 3]; 4], b: [[f64; 3]; 4]) {
+        for k in 0..4 {
+            for r in 0..3 {
+                assert!((a[k][r] - b[k][r]).abs() < 1e-12, "{a:?} != {b:?}");
+            }
+        }
+    }
+
+    /// Orient / Orient3Pt matrices equal the Python commands' `_compute` (OrientCmd and
+    /// Orient3PtCmd with commands._align_m3 / _directional_scale_m3, evaluated in CPython).
+    #[test]
+    fn orient_matrices_match_python() {
+        let pts = [[1.0, 2.0, 3.0], [4.0, 6.0, 3.0], [0.0; 3], [0.0, 0.0, 10.0]];
+        let cases = [
+            (
+                "No",
+                [
+                    [0.64, -0.48, -0.6, 2.12],
+                    [-0.48, 0.36, -0.8, 2.16],
+                    [0.6, 0.8, 0.0, -2.2],
+                ],
+            ),
+            (
+                "1D",
+                [
+                    [0.64, -0.48, -0.6, 2.12],
+                    [-0.48, 0.36, -0.8, 2.16],
+                    [1.2, 1.6, 0.0, -4.4],
+                ],
+            ),
+            (
+                "3D",
+                [
+                    [1.28, -0.96, -1.2, 4.24],
+                    [-0.96, 0.72, -1.6, 4.32],
+                    [1.2, 1.6, 0.0, -4.4],
+                ],
+            ),
+        ];
+        for (mode, rows) in cases {
+            let v = Value::Text(mode.into());
+            let m = orient_matrix(CommandId::Orient, &pts, Some(&v), false)
+                .unwrap()
+                .unwrap();
+            close(m, columns(rows));
+        }
+        let p3 = [
+            [0.0; 3],
+            [2.0, 0.0, 0.0],
+            [0.0, 3.0, 0.0],
+            [5.0, 5.0, 5.0],
+            [5.0, 5.0, 9.0],
+            [5.0, 7.0, 5.0],
+        ];
+        let m = orient_matrix(CommandId::Orient3Pt, &p3, Some(&Value::Bool(true)), false)
+            .unwrap()
+            .unwrap();
+        close(
+            m,
+            columns([
+                [0.0, 0.0, -2.0, 5.0],
+                [0.0, 2.0, 0.0, 5.0],
+                [2.0, 0.0, 0.0, 5.0],
+            ]),
+        );
+        assert_eq!(
+            orient_matrix(CommandId::Orient, &[[0.0; 3]; 4], None, false),
+            Err("two reference (or target) points coincide".into())
+        );
+        // Live: Orient3Pt previews a translation at the 4th point.
+        assert_eq!(
+            orient_matrix(CommandId::Orient3Pt, &p3[..4], None, true)
+                .unwrap()
+                .unwrap()[3],
+            [5.0, 5.0, 5.0]
+        );
     }
 }

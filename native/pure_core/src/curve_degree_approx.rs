@@ -1652,3 +1652,160 @@ mod tests {
         assert_eq!(rc_tol, ERR_TOLERANCE);
     }
 }
+
+/// Exact degree elevation of an openNURBS NURBS curve (`ON_NurbsCurve::IncreaseDegree`):
+/// the curve is made piecewise Bezier (each interior knot inserted to full multiplicity)
+/// and every span is elevated in homogeneous coordinates, so the geometry and its
+/// parameterization are unchanged and the interior knots end at multiplicity
+/// `new_degree`. `cvs` are homogeneous `[x*w, y*w, z*w, w]`; knots are openNURBS'
+/// (`cv_count + order - 2`). Returns `(knots, cvs)` at order `new_degree + 1`, or `None`
+/// for an invalid curve, a target below the current degree, or unclamped (periodic) ends.
+pub fn increase_degree(
+    order: usize,
+    knots: &[f64],
+    cvs: &[f64],
+    new_degree: usize,
+) -> Option<(Vec<f64>, Vec<f64>)> {
+    let p = order.checked_sub(1)?;
+    if p < 1 || new_degree < p || new_degree > MAX_ORDER - 1 || !cvs.len().is_multiple_of(4) {
+        return None;
+    }
+    let n = cvs.len() / 4;
+    if n < order || knots.len() != n + order - 2 {
+        return None;
+    }
+    // Clamped ends: the first and last p knots are equal.
+    if knots[..p].iter().any(|k| *k != knots[0])
+        || knots[knots.len() - p..]
+            .iter()
+            .any(|k| *k != knots[knots.len() - 1])
+    {
+        return None;
+    }
+    // Full knot vector (one extra end knot each side).
+    let mut u: Vec<f64> = Vec::with_capacity(knots.len() + 2);
+    u.push(knots[0]);
+    u.extend_from_slice(knots);
+    u.push(knots[knots.len() - 1]);
+    let mut pts: Vec<[f64; 4]> = cvs
+        .chunks_exact(4)
+        .map(|c| [c[0], c[1], c[2], c[3]])
+        .collect();
+    // Insert every interior knot up to multiplicity p (Boehm).
+    let (lo, hi) = (u[0], u[u.len() - 1]);
+    let mut values: Vec<f64> = u.iter().copied().filter(|k| *k > lo && *k < hi).collect();
+    values.dedup();
+    for v in values {
+        loop {
+            let s = u.iter().filter(|k| **k == v).count();
+            if s >= p {
+                break;
+            }
+            let k = u.iter().rposition(|x| *x <= v)?;
+            let mut q = pts.clone();
+            q.insert(k - s, [0.0; 4]);
+            for i in (k + 1 - p)..=(k - s) {
+                let a = (v - u[i]) / (u[i + p] - u[i]);
+                q[i] = std::array::from_fn(|c| a * pts[i][c] + (1.0 - a) * pts[i - 1][c]);
+            }
+            let len = q.len();
+            q[(k - s + 1)..].copy_from_slice(&pts[(k - s)..(len - 1)]);
+            pts = q;
+            u.insert(k + 1, v);
+        }
+    }
+    if !(pts.len() - 1).is_multiple_of(p) {
+        return None;
+    }
+    let segments = (pts.len() - 1) / p;
+    let mut out: Vec<[f64; 4]> = Vec::with_capacity(segments * new_degree + 1);
+    for s in 0..segments {
+        let mut b: Vec<[f64; 4]> = pts[s * p..=s * p + p].to_vec();
+        while b.len() - 1 < new_degree {
+            let d = b.len() - 1; // current degree
+            let mut e = Vec::with_capacity(d + 2);
+            e.push(b[0]);
+            for i in 1..=d {
+                let a = i as f64 / (d + 1) as f64;
+                e.push(std::array::from_fn(|c| {
+                    a * b[i - 1][c] + (1.0 - a) * b[i][c]
+                }));
+            }
+            e.push(b[d]);
+            b = e;
+        }
+        out.extend_from_slice(if s == 0 { &b[..] } else { &b[1..] });
+    }
+    let mut distinct: Vec<f64> = u.clone();
+    distinct.dedup();
+    let mut k = Vec::with_capacity(out.len() + new_degree - 1);
+    for v in distinct {
+        k.extend(std::iter::repeat_n(v, new_degree));
+    }
+    if k.len() != out.len() + new_degree - 1 {
+        return None;
+    }
+    Some((k, out.into_iter().flatten().collect()))
+}
+
+#[cfg(test)]
+mod increase_degree_tests {
+    use super::*;
+
+    /// de Boor evaluation in homogeneous coordinates, projected.
+    fn eval(order: usize, knots: &[f64], cvs: &[f64], t: f64) -> [f64; 3] {
+        let p = order - 1;
+        let mut u = vec![knots[0]];
+        u.extend_from_slice(knots);
+        u.push(knots[knots.len() - 1]);
+        let n = cvs.len() / 4;
+        let k = (p..n).rev().find(|&k| u[k] <= t).unwrap_or(p);
+        let mut d: Vec<[f64; 4]> = (0..=p)
+            .map(|j| {
+                let c = &cvs[(j + k - p) * 4..][..4];
+                [c[0], c[1], c[2], c[3]]
+            })
+            .collect();
+        for r in 1..=p {
+            for j in (r..=p).rev() {
+                let i = j + k - p;
+                let a = (t - u[i]) / (u[i + p + 1 - r] - u[i]);
+                d[j] = std::array::from_fn(|c| (1.0 - a) * d[j - 1][c] + a * d[j][c]);
+            }
+        }
+        [d[p][0] / d[p][3], d[p][1] / d[p][3], d[p][2] / d[p][3]]
+    }
+
+    /// A rational quadratic circle quarter-split curve and a cubic with interior knots keep
+    /// every point when raised, and the interior knots end at full multiplicity.
+    #[test]
+    fn raising_keeps_the_curve() {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        // Half circle, degree 2, rational, two spans.
+        let knots = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0];
+        let cvs = [
+            1.0, 0.0, 0.0, 1.0, w, w, 0.0, w, 0.0, 1.0, 0.0, 1.0, -w, w, 0.0, w, -1.0, 0.0, 0.0,
+            1.0,
+        ];
+        let cubic_k = [0.0, 0.0, 0.0, 0.5, 1.5, 3.0, 3.0, 3.0];
+        let cubic_c = [
+            0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 0.0, 1.0, 2.0, -1.0, 1.0, 1.0, 3.0, 3.0, 0.0, 1.0, 4.0,
+            0.0, 2.0, 1.0, 5.0, 1.0, 0.0, 1.0,
+        ];
+        for (order, k, c, to, dom) in [
+            (3, &knots[..], &cvs[..], 5, 2.0),
+            (4, &cubic_k[..], &cubic_c[..], 5, 3.0),
+        ] {
+            let (nk, nc) = increase_degree(order, k, c, to).unwrap();
+            assert_eq!(nk.len(), nc.len() / 4 + to - 1);
+            for i in 0..=50 {
+                let t = dom * i as f64 / 50.0;
+                let (a, b) = (eval(order, k, c, t), eval(to + 1, &nk, &nc, t));
+                for j in 0..3 {
+                    assert!((a[j] - b[j]).abs() < 1e-12, "t={t} {a:?} {b:?}");
+                }
+            }
+        }
+        assert!(increase_degree(4, &cubic_k, &cubic_c, 2).is_none());
+    }
+}

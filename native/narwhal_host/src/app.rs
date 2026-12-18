@@ -32,6 +32,7 @@ mod gumball_menu;
 mod input;
 mod insert;
 mod library;
+mod measure;
 mod parts;
 mod picture;
 pub use ai_panel::service_ai_capture;
@@ -123,6 +124,7 @@ pub struct App {
     capture: Option<std::path::PathBuf>,
     /// A running annotation command (Text, Leader, Dim*).
     annotating: Option<annot::Pending>,
+    tooling: Option<measure::Pending>,
     /// The AutoSave settings (None: this run never autosaves, e.g. tests).
     pub autosave_settings: Option<narwhal_host_document::autosave::AutosaveSettings>,
     /// The preferences file a real session keeps its settings in (None: tests,
@@ -327,7 +329,7 @@ fn closed_planar(c: &crate::document::NurbsCurve) -> bool {
 pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
 
 /// Catalog commands the host runs itself (structure, control points, selection).
-pub const HOST_RUN_COMMANDS: [&str; 34] = [
+pub const HOST_RUN_COMMANDS: [&str; 47] = [
     "Text",
     "Leader",
     "Dim",
@@ -362,6 +364,19 @@ pub const HOST_RUN_COMMANDS: [&str; 34] = [
     "SelCrossing",
     "SelLast",
     "SelPrev",
+    "Length",
+    "Area",
+    "Volume",
+    "AreaCentroid",
+    "VolumeCentroid",
+    "BoundingBox",
+    "Distance",
+    "Angle",
+    "AddToGroup",
+    "RemoveFromGroup",
+    "SetGroupName",
+    "UngroupAll",
+    "ChangeDegree",
 ];
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
@@ -642,6 +657,7 @@ impl App {
             dialog_purpose: None,
             capture: None,
             annotating: None,
+            tooling: None,
             autosave_settings: None,
             prefs_path: None,
             prefs_seen: None,
@@ -1570,7 +1586,8 @@ impl App {
             || self.inserting.is_some()
             || self.picturing.is_some()
             || self.picture_wait
-            || self.annotating.is_some();
+            || self.annotating.is_some()
+            || self.tooling.is_some();
         self.hud.prompt = self.runner.prompt().map(str::to_string);
         if !active {
             self.lock = None;
@@ -2370,6 +2387,9 @@ impl App {
         if let Some(c) = self.annotation_command(word) {
             return c;
         }
+        if let Some(c) = self.tool_command(word) {
+            return c;
+        }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {
             let v = self.hud.bands(self.width, self.height).viewport;
             self.hud.osnap_popup = Some((
@@ -2538,6 +2558,32 @@ impl App {
                     }
                     remove.push(o.id_string());
                 }
+                // A master solid or an openNURBS polysurface: each face of its exact OCCT
+                // shape as its own exact face (geometry_core `face` over the exact bytes).
+                Geometry::Solid(crate::exact::Source::Master(_)) | Geometry::Brep { .. } => {
+                    let n = match &o.geometry {
+                        Geometry::Brep { faces, .. } => faces.len(),
+                        _ => self.scene.exact.get(&o.id).map_or(0, |d| d.faces.len()),
+                    };
+                    let bytes = self
+                        .history
+                        .authority
+                        .as_ref()
+                        .and_then(|a| a.doc.exact_shape_of(*id).ok());
+                    let (true, Some(bytes)) = (n >= 2, bytes) else {
+                        refused += 1;
+                        continue;
+                    };
+                    use base64::Engine as _;
+                    let data = base64::engine::general_purpose::STANDARD.encode(&bytes[..]);
+                    let a = serde_json::json!({"kind": "native_master", "data": data});
+                    for k in 1..=n {
+                        let f = serde_json::json!({"kind": "face", "a": a, "index": k});
+                        let face = crate::exact::replay(&f.to_string())?;
+                        made.push(Geometry::Solid(crate::exact::Source::Master(face)));
+                    }
+                    remove.push(o.id_string());
+                }
                 Geometry::Curve(c) if c.order == 2 && c.cvs.len() / 4 > 2 => {
                     let p: Vec<P3> = c
                         .cvs
@@ -2575,7 +2621,7 @@ impl App {
         if refused > 0 {
             done.push(format!(
                 "Explode: {refused} object(s) not exploded (single curves and surfaces, \
-                 meshes and openNURBS polysurfaces are not implemented in the native host yet)"
+                 and meshes are not implemented in the native host yet)"
             ));
         }
         Ok(done.join("; "))
@@ -3072,6 +3118,12 @@ impl App {
                 self.sync();
                 c
             }
+            Action::Run(line) if self.tooling.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.tool_input(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.annotating.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.annotation_input(&line);
@@ -3165,6 +3217,7 @@ impl App {
                 self.picture_cancel()
             }
             Action::Cancel if self.annotating.is_some() => self.annotation_cancel(),
+            Action::Cancel if self.tooling.is_some() => self.tool_cancel(),
             Action::Cancel if self.gum_menu.strength_prompt => {
                 self.gum_menu.strength_prompt = false;
                 self.hud.cmd.message("Gumball: drag strength unchanged");
@@ -3711,6 +3764,11 @@ impl App {
                 }
                 None => Changed::default(),
             },
+            Click::Viewport if self.tooling.is_some() => {
+                let c = self.tool_click(x, y);
+                self.sync();
+                c
+            }
             Click::Viewport if self.annotating.is_some() => {
                 let c = self.annotation_click(x, y);
                 self.sync();
@@ -7942,6 +8000,40 @@ mod exact_solids {
                 1
             );
         }
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+    }
+
+    /// Explode splits an exact OCCT MASTER (no recipe) into its exact faces: a box master,
+    /// 6 exact planar faces totalling the box's area, as one Undo step.
+    #[test]
+    fn explode_splits_a_master_solid_into_exact_faces() {
+        let mut a = app();
+        let bytes = crate::exact::replay(r#"{"kind":"box","dx":1,"dy":2,"dz":3}"#).unwrap();
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Master(bytes)),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "Explode\n");
+        assert_eq!(a.scene.doc.objects.len(), 6, "{:?}", a.hud.cmd.transcript());
+        for o in &a.scene.doc.objects {
+            let Geometry::Solid(s @ crate::exact::Source::Master(_)) = &o.geometry else {
+                panic!("{:?}", o.geometry)
+            };
+            let d = crate::exact::tessellate("f", s, 0.1).unwrap();
+            assert_eq!(d.faces.len(), 1);
+            assert_eq!(d.faces[0].surface_type, 0, "a planar face");
+        }
+        a.scene.selected = (0..6).collect();
+        a.sync();
+        typed(&mut a, "Area\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("Cumulative Area = 22 "), "{t}");
         typed(&mut a, "Undo\n");
         assert_eq!(a.scene.doc.objects.len(), 1);
     }

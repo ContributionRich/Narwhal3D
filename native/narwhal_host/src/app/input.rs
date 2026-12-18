@@ -43,6 +43,7 @@ impl App {
             || self.picturing.is_some()
             || self.picture_wait
             || self.annotating.is_some()
+            || self.tooling.is_some()
             || self.gum_typed.is_some()
             || self.gum_menu.strength_prompt
             || self.sel_rect_cmd.is_some();
