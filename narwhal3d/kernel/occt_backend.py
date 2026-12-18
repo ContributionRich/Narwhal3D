@@ -525,9 +525,9 @@ def planar_regions(loops):
                 continue
             boundary_i = _boundary(faces[i])
             boundary_j = _boundary(faces[j])
-            if all(distance_to_shape(boundary_j, p) <= distance_tol for p in samples[i]) \
-                    and all(distance_to_shape(boundary_i, p) <= distance_tol
-                            for p in samples[j]):
+            if all(d <= distance_tol for d in distances_to_shape(boundary_j, samples[i])) \
+                    and all(d <= distance_tol
+                            for d in distances_to_shape(boundary_i, samples[j])):
                 duplicate = True
                 break
         if not duplicate:
@@ -543,8 +543,8 @@ def planar_regions(loops):
     def inside(i, j):            # loop i wholly within loop j's region
         if areas[i] >= areas[j]:
             return False
-        return all(distance_to_shape(faces[j], p) <= 1e-9 for p in samples[i]) and \
-            not any(distance_to_shape(_boundary(faces[j]), p) <= 1e-9 for p in samples[i])
+        return all(d <= 1e-9 for d in distances_to_shape(faces[j], samples[i])) and \
+            not any(d <= 1e-9 for d in distances_to_shape(_boundary(faces[j]), samples[i]))
 
     parent = []
     for i in range(n):
@@ -3420,7 +3420,7 @@ def curve_tools_on_face(face, curves, tol=1e-7):
         for k in range(33):
             p = a.Value(t0 + (t1 - t0) * k / 32)
             pts.append((p.X(), p.Y(), p.Z()))
-        if all(distance_to_shape(face, p) <= tol for p in pts):
+        if all(d <= tol for d in distances_to_shape(face, pts)):
             tools.append(w)
             report.append("on the surface")
             continue

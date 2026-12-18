@@ -59,8 +59,7 @@ def _edge_at(operand, point, tol):
     problem. Acting on the wrong edge of a part is a silent, expensive mistake.
     """
     occt = bridge._occt()
-    near = min((occt.distance_to_shape(e, point)
-                for e in occt._unique_edges(operand)), default=math.inf)
+    near = min(occt.part_distances(operand, "edge", [point])[0], default=math.inf)
     where = tuple(round(c, 4) for c in point)
     if near > tol:
         raise ValueError(f"the pick {where} is not on an edge of the solid "
