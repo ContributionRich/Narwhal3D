@@ -461,6 +461,12 @@ run "Rust UI authored content and registry equivalence" cargo +1.95.0 test \
 run "Rust UI content producer mutations" cargo +1.95.0 test \
     --manifest-path native/ui_core/Cargo.toml --target-dir "$UI_CORE_TARGET" --locked --offline \
     --test content13_mutations -- --ignored --nocapture
+UI_PAINT_WGPU_TARGET="$RUN_SCRATCH/ui-paint-wgpu"
+run "Rust UI wgpu painter format" cargo +1.95.0 fmt --manifest-path native/ui_paint_wgpu/Cargo.toml --check
+run "Rust UI wgpu painter Clippy" cargo +1.95.0 clippy --manifest-path native/ui_paint_wgpu/Cargo.toml \
+    --target-dir "$UI_PAINT_WGPU_TARGET" --all-targets --offline --locked -- -D warnings
+run "Rust UI wgpu painter ops and golden (offscreen)" cargo +1.95.0 test \
+    --manifest-path native/ui_paint_wgpu/Cargo.toml --target-dir "$UI_PAINT_WGPU_TARGET" --offline --locked
 gate_group desktop-startup --after ui-core,observer
 run "desktop native startup/preflight" "$PYTHON" -B spike/test_desktop_native_startup.py
 run "native admission and cache ownership" "$PYTHON" -B spike/test_native_admission_owned.py
