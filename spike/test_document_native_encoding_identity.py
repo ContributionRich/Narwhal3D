@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest.mock import patch
 
@@ -108,7 +109,11 @@ class IdentityTests(unittest.TestCase):
                         kwargs['format_version'] = 1
                         return serialize(item, **kwargs)
                     return b'not the validated native bytes'
-                with patch.object(ob, 'shape_to_bytes', side_effect=wrong_witness):
+                # Only the document's own serialization is wrong; the kernel's native
+                # checks (validity, bounds) keep serializing for real.
+                witness_view = types.SimpleNamespace(**vars(ob))
+                witness_view.shape_to_bytes = wrong_witness
+                with patch.object(doc, 'occt_backend', witness_view):
                     candidate = doc.load_model(target)
                 self.assertEqual(len(candidate._native_master_bindings), 1)
                 self.assertEqual(encoded(candidate._native_master_bindings[0][1]), decoded)
