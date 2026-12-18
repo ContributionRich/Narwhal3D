@@ -104,6 +104,17 @@ impl Authority {
         ))
     }
 
+    /// The authority over an already-read document (e.g. a recovery file).
+    pub fn from_document(doc: hd::Document) -> Self {
+        Self {
+            doc,
+            pending_xform: None,
+            pending_copies: Vec::new(),
+            pending_archive: None,
+            current_layer: None,
+        }
+    }
+
     /// The current layer (where new objects go).
     pub fn layer(&self) -> Result<hd::Id, String> {
         self.current_layer
@@ -566,6 +577,28 @@ impl Authority {
                     r.materials.len(),
                     r.linetypes.len()
                 ))
+            }
+            Err(e) => {
+                t.cancel();
+                Err(e.message().to_string())
+            }
+        }
+    }
+}
+
+impl Authority {
+    /// Runs `f` as ONE Undo step named `title`: committed when it succeeds, cancelled
+    /// (nothing recorded) when it fails.
+    pub fn step<T>(
+        &mut self,
+        title: &str,
+        f: impl FnOnce(&mut hd::Transaction<'_>) -> hd::Result<T>,
+    ) -> Result<T, String> {
+        let mut t = self.doc.begin(title);
+        match f(&mut t) {
+            Ok(v) => {
+                t.commit();
+                Ok(v)
             }
             Err(e) => {
                 t.cancel();

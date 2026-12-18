@@ -20,6 +20,8 @@ use narwhal_ui_core::grid_render::GridSettings;
 use narwhal_ui_core::routing::Key;
 use std::collections::BTreeSet;
 
+mod docstate;
+
 /// Where copied text goes. The window uses the system clipboard when it can.
 pub trait Clipboard {
     fn get(&mut self) -> Option<String>;
@@ -80,6 +82,16 @@ pub struct App {
     renaming: Option<narwhal_host_document::Id>,
     /// SetObjectName / ChangeLayer waiting for their typed answer.
     prop_prompt: Option<&'static str>,
+    /// LayerStateManager / NamedSelections / the recovery offer waiting for typed input.
+    doc_prompt: Option<docstate::DocPrompt>,
+    /// The AutoSave settings (None: this run never autosaves, e.g. tests).
+    pub autosave_settings: Option<narwhal_host_document::autosave::AutosaveSettings>,
+    /// The running autosave: the document generation and path it follows.
+    autosave: Option<(
+        u64,
+        Option<std::path::PathBuf>,
+        narwhal_host_document::autosave::Autosave,
+    )>,
     /// A left press in an idle viewport, waiting for its release (pick or rectangle).
     press: Option<([f64; 2], narwhal_host_select::Mods)>,
     /// Objects hidden by the last Isolate (Unisolate shows them again).
@@ -206,7 +218,10 @@ fn exact_solid(what: &str, recipe: serde_json::Value) -> Result<Geometry, String
 pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
 
 /// Catalog commands the host runs itself (structure, control points, selection).
-pub const HOST_RUN_COMMANDS: [&str; 23] = [
+pub const HOST_RUN_COMMANDS: [&str; 26] = [
+    "LayerStateManager",
+    "NamedSelections",
+    "Audit",
     "What",
     "SetObjectName",
     "ChangeLayer",
@@ -461,6 +476,9 @@ impl App {
             lock: None,
             renaming: None,
             prop_prompt: None,
+            doc_prompt: None,
+            autosave_settings: None,
+            autosave: None,
             press: None,
             choosing: None,
             isolated: Vec::new(),
@@ -1186,7 +1204,7 @@ impl App {
         }
         let active = self.runner.active_name().is_some();
         // A typed answer (a name or layer path) may hold spaces.
-        self.hud.cmd.active = active || self.prop_prompt.is_some();
+        self.hud.cmd.active = active || self.prop_prompt.is_some() || self.doc_prompt.is_some();
         self.hud.prompt = self.runner.prompt().map(str::to_string);
         if !active {
             self.lock = None;
@@ -1936,6 +1954,9 @@ impl App {
         if let Some(c) = self.property_command(word) {
             return c;
         }
+        if let Some(c) = self.doc_state_command(line) {
+            return c;
+        }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {
             let v = self.hud.bands(self.width, self.height).viewport;
             self.hud.osnap_popup = Some((
@@ -2572,6 +2593,10 @@ impl App {
                 self.sync();
                 c
             }
+            Action::Run(line) if self.doc_prompt.is_some() => {
+                self.hud.cmd.clear();
+                self.doc_prompt_input(&line)
+            }
             Action::Run(line) if self.prop_prompt.is_some() => {
                 let which = self.prop_prompt.take().expect("checked");
                 self.hud.cmd.clear();
@@ -2630,6 +2655,7 @@ impl App {
                     self.run_name(&line)
                 }
             }
+            Action::Cancel if self.doc_prompt.is_some() => self.doc_prompt_cancel(),
             Action::Cancel => {
                 if self.runner.active_name().is_some() {
                     let step = self.runner.feed(Input::Cancel);

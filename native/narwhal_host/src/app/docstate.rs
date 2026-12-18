@@ -1,0 +1,532 @@
+//! Document-state commands the host runs itself: LayerStateManager and NamedSelections
+//! (their command-line forms), Audit, autosave in the idle loop and the startup offer to
+//! reopen a recovery file.
+//!
+//! MEASURED (help: NamedSelections) options List, Save, Select, Delete; (help: layer.htm
+//! LayerStateManager) Save and Restore a named layer configuration. The prompts follow the
+//! app's LayerStateManagerCmd ("Layer state name:"). OURS: Audit with no file audits the
+//! open document (the reference CAD application asks for a file; `Audit <path>` does that);
+//! Rename is not implemented yet and says so.
+use super::{App, Changed};
+use narwhal_host_document as hd;
+use narwhal_host_document::autosave::{pending_recoveries, Autosave, AutosaveSettings, Recovery};
+
+/// A document-state command waiting for typed input.
+#[derive(Clone, Debug)]
+pub(super) enum DocPrompt {
+    /// `LayerStateManager` (false) / `NamedSelections` (true): the option, then a name.
+    States {
+        selections: bool,
+        option: Option<String>,
+    },
+    /// Reopen a recovery file? (Yes/No)
+    Recover(Recovery),
+}
+
+const LAYER_OPTIONS: [&str; 4] = ["List", "Save", "Restore", "Delete"];
+const SELECTION_OPTIONS: [&str; 4] = ["List", "Save", "Select", "Delete"];
+
+fn quiet() -> Changed {
+    Changed {
+        redraw: true,
+        ..Default::default()
+    }
+}
+
+impl App {
+    /// LayerStateManager / NamedSelections / Audit, typed with or without their answers
+    /// ("NamedSelections Save Top").
+    pub(super) fn doc_state_command(&mut self, line: &str) -> Option<Changed> {
+        let mut words = line.split_whitespace();
+        let word = words.next()?.trim_start_matches(['_', '-']);
+        let rest: Vec<&str> = words.collect();
+        if word.eq_ignore_ascii_case("Audit") {
+            return Some(self.audit(&rest.join(" ")));
+        }
+        let selections = if word.eq_ignore_ascii_case("NamedSelections") {
+            true
+        } else if word.eq_ignore_ascii_case("LayerStateManager") {
+            false
+        } else {
+            return None;
+        };
+        self.hud.cmd.set_last(word);
+        self.doc_prompt = Some(DocPrompt::States {
+            selections,
+            option: None,
+        });
+        if rest.is_empty() {
+            self.ask_states();
+            return Some(quiet());
+        }
+        let mut c = self.doc_prompt_input(rest[0]);
+        if rest.len() > 1 && self.doc_prompt.is_some() {
+            c = self.doc_prompt_input(&rest[1..].join(" "));
+        }
+        Some(c)
+    }
+
+    fn ask_states(&mut self) {
+        let text = match &self.doc_prompt {
+            Some(DocPrompt::States {
+                selections,
+                option: None,
+            }) => {
+                let (cmd, opts) = if *selections {
+                    ("NamedSelections", SELECTION_OPTIONS)
+                } else {
+                    ("LayerStateManager", LAYER_OPTIONS)
+                };
+                format!("{cmd}: choose {}", opts.join(", "))
+            }
+            Some(DocPrompt::States {
+                selections: true, ..
+            }) => "Selection set name:".into(),
+            Some(DocPrompt::States { .. }) => "Layer state name:".into(),
+            Some(DocPrompt::Recover(r)) => format!(
+                "A previous session left unsaved work ({}). Reopen it? (Yes/No)",
+                r.original
+                    .as_ref()
+                    .map_or_else(|| r.file.display().to_string(), |p| p.display().to_string())
+            ),
+            None => return,
+        };
+        self.sync();
+        self.hud.cmd.message(text);
+    }
+
+    /// Esc on a waiting document-state prompt.
+    pub(super) fn doc_prompt_cancel(&mut self) -> Changed {
+        let was = self.doc_prompt.take();
+        let what = match was {
+            Some(DocPrompt::Recover(r)) => format!("Recovery file kept: {}", r.file.display()),
+            _ => "Cancelled".into(),
+        };
+        self.hud.cmd.message(what);
+        self.sync();
+        quiet()
+    }
+
+    /// The typed answer to the waiting document-state prompt.
+    pub(super) fn doc_prompt_input(&mut self, line: &str) -> Changed {
+        let line = line.trim().trim_matches('"');
+        let Some(prompt) = self.doc_prompt.take() else {
+            return Changed::default();
+        };
+        match prompt {
+            DocPrompt::Recover(r) => {
+                if line.is_empty()
+                    || line.eq_ignore_ascii_case("no")
+                    || line.eq_ignore_ascii_case("n")
+                {
+                    self.doc_prompt = Some(DocPrompt::Recover(r));
+                    return self.doc_prompt_cancel();
+                }
+                let msg = self
+                    .reopen_recovery(&r)
+                    .unwrap_or_else(|e| format!("Recover: {e}"));
+                self.hud.cmd.message(msg);
+                self.sync();
+                Changed {
+                    redraw: true,
+                    geometry: true,
+                    upload: true,
+                }
+            }
+            DocPrompt::States {
+                selections,
+                option: None,
+            } => {
+                if line.is_empty() {
+                    return self.doc_prompt_cancel();
+                }
+                let opts = if selections {
+                    SELECTION_OPTIONS
+                } else {
+                    LAYER_OPTIONS
+                };
+                let Some(opt) = opts.iter().find(|o| o.eq_ignore_ascii_case(line)) else {
+                    self.doc_prompt = Some(DocPrompt::States {
+                        selections,
+                        option: None,
+                    });
+                    self.hud.cmd.message(format!("Unknown option \"{line}\""));
+                    self.ask_states();
+                    return quiet();
+                };
+                if *opt == "List" {
+                    self.list_states(selections);
+                    self.sync();
+                    return quiet();
+                }
+                self.doc_prompt = Some(DocPrompt::States {
+                    selections,
+                    option: Some(opt.to_string()),
+                });
+                self.ask_states();
+                quiet()
+            }
+            DocPrompt::States {
+                selections,
+                option: Some(opt),
+            } => {
+                if line.is_empty() {
+                    return self.doc_prompt_cancel();
+                }
+                self.states_action(selections, &opt, line)
+            }
+        }
+    }
+
+    fn list_states(&mut self, selections: bool) {
+        let Some(a) = self.history.authority.as_ref() else {
+            self.hud.cmd.message("no document".to_string());
+            return;
+        };
+        let names: Vec<String> = if selections {
+            a.doc
+                .named_selections()
+                .into_iter()
+                .map(|s| format!("{} ({} objects)", s.name, s.objects.len()))
+                .collect()
+        } else {
+            a.doc.layer_states().into_iter().map(|s| s.name).collect()
+        };
+        let what = if selections {
+            "selection sets"
+        } else {
+            "layer states"
+        };
+        if names.is_empty() {
+            self.hud.cmd.message(format!("No {what}"));
+        }
+        for n in names {
+            self.hud.cmd.message(n);
+        }
+    }
+
+    fn states_action(&mut self, selections: bool, opt: &str, name: &str) -> Changed {
+        let ids = self.selected_ids();
+        let Some(a) = self.history.authority.as_mut() else {
+            self.hud.cmd.message("no document".to_string());
+            return quiet();
+        };
+        let cmd = if selections {
+            "NamedSelections"
+        } else {
+            "LayerStateManager"
+        };
+        if selections && opt == "Select" {
+            let found = a
+                .doc
+                .named_selections()
+                .into_iter()
+                .find(|s| s.name == name);
+            let msg = match found {
+                None => format!("{cmd}: no named selection \"{name}\""),
+                Some(set) => {
+                    let mut sel: Vec<u32> = (0..self.scene.doc.objects.len() as u32)
+                        .filter(|&k| {
+                            set.objects
+                                .iter()
+                                .any(|i| i.0 == self.scene.doc.objects[k as usize].id)
+                        })
+                        .collect();
+                    sel.sort_unstable();
+                    let n = sel.len();
+                    self.scene.selected = sel;
+                    format!("Selected {n} object(s) from \"{name}\"")
+                }
+            };
+            self.hud.cmd.message(msg);
+            self.sync();
+            return Changed {
+                redraw: true,
+                upload: true,
+                ..Default::default()
+            };
+        }
+        let done = match (selections, opt) {
+            (true, "Save") => {
+                a.doc.clear_selection();
+                for id in &ids {
+                    a.doc.select(*id, true);
+                }
+                let r = a.step("NamedSelections", |t| t.save_named_selection(name));
+                a.doc.clear_selection();
+                r.map(|()| format!("Saved selection set \"{name}\" ({} objects)", ids.len()))
+            }
+            (true, _) => a
+                .step("NamedSelections", |t| t.delete_named_selection(name))
+                .map(|()| format!("Deleted selection set \"{name}\"")),
+            (false, "Save") => a
+                .step("LayerStateManager", |t| t.save_layer_state(name))
+                .map(|()| format!("Saved layer state \"{name}\"")),
+            (false, "Restore") => a
+                .step("LayerStateManager", |t| t.restore_layer_state(name))
+                .map(|n| format!("Restored layer state \"{name}\" ({n} layer(s) changed)")),
+            (false, _) => a
+                .step("LayerStateManager", |t| t.delete_layer_state(name))
+                .map(|()| format!("Deleted layer state \"{name}\"")),
+        };
+        let done = done.map_err(|e| format!("{cmd}: {e}"));
+        if selections {
+            self.hud.cmd.message(done.unwrap_or_else(|e| e));
+            self.sync();
+            quiet()
+        } else {
+            self.keep_selection_after_edit(done)
+        }
+    }
+
+    /// Audit: the open document, or `path` (read without opening it). Read-only.
+    fn audit(&mut self, path: &str) -> Changed {
+        self.hud.cmd.set_last("Audit");
+        let path = path.trim().trim_matches('"');
+        let report = if path.is_empty() {
+            match self.history.authority.as_ref() {
+                Some(a) => a.doc.audit().map_err(|e| e.message().to_string()),
+                None => Err("no document".into()),
+            }
+        } else {
+            // The file is read, never displayed: a broken file is what Audit is for.
+            let p = std::path::Path::new(path);
+            let narwhal = p
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("narwhal"));
+            if narwhal {
+                hd::Document::open_narwhal(p)
+            } else {
+                hd::Document::open_3dm(p)
+            }
+            .and_then(|d| d.audit())
+            .map_err(|e| e.message().to_string())
+        };
+        match report {
+            Err(e) => self.hud.cmd.message(format!("Audit: {e}")),
+            Ok(issues) if issues.is_empty() => {
+                self.hud.cmd.message("Audit: no problems found".to_string())
+            }
+            Ok(issues) => {
+                self.hud
+                    .cmd
+                    .message(format!("Audit: {} problem(s) found", issues.len()));
+                for i in issues {
+                    self.hud.cmd.message(i.message);
+                }
+            }
+        }
+        self.sync();
+        quiet()
+    }
+
+    // ---- autosave and recovery ------------------------------------------------------
+
+    /// The idle loop's autosave tick. Follows the document: a replaced document (Open,
+    /// recovery) finishes the old recovery file; a save under a new path moves it.
+    /// `settings` None (tests, headless runs) never writes.
+    pub fn autosave_tick(&mut self, now: std::time::Instant) -> Result<bool, String> {
+        let Some(settings) = self.autosave_settings.clone() else {
+            return Ok(false);
+        };
+        let Some(a) = self.history.authority.as_ref() else {
+            return Ok(false);
+        };
+        let path = a.doc.path().map(|p| p.to_path_buf());
+        let stale = self
+            .autosave
+            .as_ref()
+            .is_some_and(|(g, _, _)| *g != self.generation);
+        if stale {
+            if let Some((_, _, old)) = self.autosave.take() {
+                old.finish().map_err(|e| e.message().to_string())?;
+            }
+        }
+        match &mut self.autosave {
+            None => {
+                let s = Autosave::new(settings, &a.doc).map_err(|e| e.message().to_string())?;
+                self.autosave = Some((self.generation, path, s));
+            }
+            Some((_, seen, s)) if *seen != path => {
+                s.document_saved(&a.doc)
+                    .map_err(|e| e.message().to_string())?;
+                *seen = path;
+            }
+            Some(_) => {}
+        }
+        let (_, _, s) = self.autosave.as_mut().expect("set above");
+        s.tick(&a.doc, now).map_err(|e| e.message().to_string())
+    }
+
+    /// A clean exit: any running autosave finishes and the recovery file is deleted.
+    pub fn autosave_finish(&mut self) -> Result<(), String> {
+        match self.autosave.take() {
+            Some((_, _, s)) => s.finish().map_err(|e| e.message().to_string()),
+            None => Ok(()),
+        }
+    }
+
+    /// Startup: when a previous session left a recovery file in the AutoSave folder,
+    /// offer to reopen the newest one. Returns whether it asked.
+    pub fn offer_recovery(&mut self, settings: &AutosaveSettings) -> bool {
+        let newest = pending_recoveries(&settings.folder)
+            .ok()
+            .and_then(|v| v.into_iter().next());
+        let Some(r) = newest else { return false };
+        self.doc_prompt = Some(DocPrompt::Recover(r));
+        self.ask_states();
+        true
+    }
+
+    fn reopen_recovery(&mut self, r: &Recovery) -> Result<String, String> {
+        let doc = hd::Document::open_recovery(r).map_err(|e| e.message().to_string())?;
+        let shown = crate::authority::display_cache(&doc)?;
+        let authority = crate::authority::Authority::from_document(doc);
+        let n = shown.objects.len();
+        self.scene.doc = shown;
+        self.scene.selected.clear();
+        self.history = crate::edit::History::with_authority(authority);
+        self.generation += 1;
+        self.scene.rebuild();
+        // The recovered work now autosaves to its own file; the old one goes.
+        std::fs::remove_file(&r.file).ok();
+        let mut origin = r.file.as_os_str().to_owned();
+        origin.push(".origin");
+        std::fs::remove_file(origin).ok();
+        Ok(format!("Recovered {n} object(s); save to keep them"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{app, last, typed};
+    use super::*;
+    use narwhal_ui_core::routing::Key;
+
+    fn doc(a: &App) -> &hd::Document {
+        &a.history.authority.as_ref().unwrap().doc
+    }
+
+    fn scratch() -> std::path::PathBuf {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("nw-host-docstate-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// LayerStateManager Save / Restore / Delete are one Undo step each and restore the
+    /// layers' visibility; the command line asks option then name.
+    #[test]
+    fn layer_states_save_restore_delete() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        let layer = doc(&a).layers()[0].id;
+        let undo = |a: &App| doc(a).undo_count();
+        let n0 = undo(&a);
+        typed(&mut a, "LayerStateManager\n");
+        assert!(
+            last(&a).contains("choose List, Save, Restore, Delete"),
+            "{}",
+            last(&a)
+        );
+        typed(&mut a, "Save\n");
+        assert_eq!(last(&a), "Layer state name:");
+        typed(&mut a, "Before\n");
+        assert_eq!(undo(&a), n0 + 1, "{}", last(&a));
+        a.history
+            .authority
+            .as_mut()
+            .unwrap()
+            .set_layer_flags(layer, Some(false), None)
+            .unwrap();
+        assert!(!doc(&a).layer(layer).unwrap().visible);
+        let n1 = undo(&a);
+        typed(&mut a, "LayerStateManager Restore Before\n");
+        assert!(doc(&a).layer(layer).unwrap().visible, "{}", last(&a));
+        assert_eq!(undo(&a), n1 + 1);
+        typed(&mut a, "LayerStateManager List\n");
+        assert_eq!(last(&a), "Before");
+        typed(&mut a, "LayerStateManager Delete Before\n");
+        assert!(doc(&a).layer_states().is_empty(), "{}", last(&a));
+        typed(&mut a, "Undo\n");
+        assert_eq!(doc(&a).layer_states().len(), 1);
+        typed(&mut a, "LayerStateManager Restore Nope\n");
+        assert!(last(&a).contains("no layer state \"Nope\""), "{}", last(&a));
+        // Esc leaves the prompt; the next line is a command again.
+        typed(&mut a, "LayerStateManager\n");
+        a.key(Key::Esc, 0, "");
+        assert!(a.doc_prompt.is_none());
+    }
+
+    /// NamedSelections Save stores the selection (one Undo step), Select re-selects it,
+    /// Delete removes the set.
+    #[test]
+    fn named_selections_save_select_delete() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        typed(&mut a, "Line\n0,3,0\n4,3,0\n");
+        a.scene.selected = vec![1];
+        let n0 = doc(&a).undo_count();
+        typed(&mut a, "NamedSelections\nSave\nTop\n");
+        assert_eq!(doc(&a).undo_count(), n0 + 1, "{}", last(&a));
+        assert_eq!(doc(&a).named_selections()[0].objects.len(), 1);
+        a.scene.selected.clear();
+        typed(&mut a, "NamedSelections Select Top\n");
+        assert_eq!(a.scene.selected, vec![1], "{}", last(&a));
+        typed(&mut a, "NamedSelections Delete Top\n");
+        assert!(doc(&a).named_selections().is_empty(), "{}", last(&a));
+        a.scene.selected.clear();
+        typed(&mut a, "NamedSelections Save Empty\n");
+        assert!(last(&a).contains("nothing is selected"), "{}", last(&a));
+    }
+
+    /// Audit reports a clean document as clean and refuses an unreadable file by name.
+    #[test]
+    fn audit_reports() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        typed(&mut a, "Audit\n");
+        assert_eq!(last(&a), "Audit: no problems found");
+        // A file with an invalid curve and a dangling block instance: both reported.
+        let f = scratch().join("audit.3dm");
+        hd::testing::write_audit_fixture(&f).unwrap();
+        typed(&mut a, &format!("Audit {}\n", f.display()));
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("Audit: 2 problem(s) found"), "{t}");
+        assert!(t.to_lowercase().contains("knot"), "{t}");
+        typed(&mut a, "Audit /nonexistent/x.3dm\n");
+        assert!(last(&a).starts_with("Audit: "), "{}", last(&a));
+        assert_ne!(last(&a), "Audit: no problems found");
+    }
+
+    /// The idle tick writes a recovery file after an edit; a new session offers it and
+    /// Yes reopens the work; a clean exit deletes the file.
+    #[test]
+    fn autosave_and_recovery() {
+        let dir = scratch();
+        let settings = AutosaveSettings::resolve(None, &dir, Some("0.000001"));
+        let mut a = app();
+        a.autosave_settings = Some(settings.clone());
+        assert!(
+            !a.autosave_tick(std::time::Instant::now()).unwrap(),
+            "nothing changed yet"
+        );
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(a.autosave_tick(std::time::Instant::now()).unwrap());
+        a.autosave.as_mut().unwrap().2.wait().unwrap();
+        // Crash: the file stays. A new session offers it.
+        let mut b = app();
+        assert!(b.offer_recovery(&settings));
+        assert!(last(&b).contains("Reopen it? (Yes/No)"), "{}", last(&b));
+        typed(&mut b, "Yes\n");
+        assert_eq!(b.scene.doc.objects.len(), 1, "{}", last(&b));
+        assert!(doc(&b).is_modified());
+        assert!(pending_recoveries(&settings.folder).unwrap().is_empty());
+        // A clean exit leaves nothing behind.
+        a.autosave_finish().unwrap();
+        assert!(!b.offer_recovery(&settings));
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
