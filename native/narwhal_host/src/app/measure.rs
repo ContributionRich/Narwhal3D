@@ -40,9 +40,12 @@ pub(super) enum Tool {
     Rebuild,
     Intersect,
     Project,
+    CrvStart,
+    CrvEnd,
+    ExtractControlPolygon,
 }
 
-const NAMES: [(&str, Tool); 16] = [
+const NAMES: [(&str, Tool); 19] = [
     ("Length", Tool::Length),
     ("Area", Tool::Area),
     ("Volume", Tool::Volume),
@@ -59,6 +62,9 @@ const NAMES: [(&str, Tool); 16] = [
     ("Rebuild", Tool::Rebuild),
     ("Intersect", Tool::Intersect),
     ("Project", Tool::Project),
+    ("CrvStart", Tool::CrvStart),
+    ("CrvEnd", Tool::CrvEnd),
+    ("ExtractControlPolygon", Tool::ExtractControlPolygon),
 ];
 
 /// A running tool.
@@ -129,6 +135,9 @@ impl Tool {
                 | Tool::SetGroupName
                 | Tool::ChangeDegree
                 | Tool::Intersect
+                | Tool::CrvStart
+                | Tool::CrvEnd
+                | Tool::ExtractControlPolygon
         )
     }
 }
@@ -638,6 +647,9 @@ impl App {
             | Tool::BoundingBox
             | Tool::Intersect
             | Tool::Project
+            | Tool::CrvStart
+            | Tool::CrvEnd
+            | Tool::ExtractControlPolygon
                 if !ids.is_empty() =>
             {
                 p.objects = ids;
@@ -689,6 +701,8 @@ impl App {
             Tool::ChangeDegree => "Select the objects:",
             Tool::Intersect => "Select objects to intersect:",
             Tool::Project => "Object:",
+            Tool::CrvStart | Tool::CrvEnd => "Select curves:",
+            Tool::ExtractControlPolygon => "Select curves or surfaces:",
         };
         self.sync();
         self.hud.cmd.message(text.to_string());
@@ -927,6 +941,27 @@ impl App {
                             }
                         };
                     }
+                };
+                if let Some(m) = msg {
+                    self.hud.cmd.message(m);
+                }
+                self.ask_tool();
+                return quiet();
+            }
+            (Tool::ExtractControlPolygon, _)
+                if option_parts(&text).0.eq_ignore_ascii_case("OutputLayer") =>
+            {
+                let v = option_parts(&text).1.unwrap_or_default();
+                let msg = match v.as_str() {
+                    "Current" => None,
+                    "Input" => Some(
+                        "ExtractControlPolygon: OutputLayer=Input is not implemented yet in the \
+                         native host"
+                            .to_string(),
+                    ),
+                    _ => Some(format!(
+                        "ExtractControlPolygon: OutputLayer must be Current or Input (got '{v}')"
+                    )),
                 };
                 if let Some(m) = msg {
                     self.hud.cmd.message(m);
@@ -1271,6 +1306,9 @@ impl App {
             Tool::Rebuild => return self.rebuild(&p),
             Tool::Intersect => return self.intersect(&p.objects, p.copy),
             Tool::Project => return self.project(p.objects[0], p.view, p.delete_input),
+            Tool::CrvStart => return self.curve_ends(&p.objects, false),
+            Tool::CrvEnd => return self.curve_ends(&p.objects, true),
+            Tool::ExtractControlPolygon => return self.extract_control_polygon(&p.objects),
             Tool::AddToGroup
             | Tool::RemoveFromGroup
             | Tool::SetGroupName
