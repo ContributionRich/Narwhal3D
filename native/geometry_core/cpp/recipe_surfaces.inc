@@ -1411,3 +1411,248 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_shrink_top(void* const conte
     return kOk;
   });
 }
+
+// ---------------------------------------------------------------------------------------
+// loft. Rust (recipe_surfaces.rs) validates the options, plans the V rows and computes the
+// exact control net; this half only reads the exact section curves and builds OCCT faces.
+// No step samples or approximates: Profiler compatibility is degree elevation,
+// reparametrisation and knot insertion (exact), and the net goes into OCCT verbatim.
+
+#include <GeomFill_Profiler.hxx>
+
+namespace {
+
+// One exact B-spline per section wire: a single edge converts directly, a multi-edge wire
+// (polyline, polycurve) is joined edge by edge in wire order. Never periodic, so every
+// section shares one clamped U parametrisation after Profiler.
+Handle(Geom_BSplineCurve) loft_section_bspline(const TopoDS_Wire& wire) {
+  std::optional<GeomConvert_CompCurveToBSplineCurve> joiner;
+  for (BRepTools_WireExplorer we(wire); we.More(); we.Next()) {
+    const TopoDS_Edge& edge = we.Current();
+    double first = 0.0, last = 0.0;
+    const Handle(Geom_Curve) c = BRep_Tool::Curve(edge, first, last);
+    if (c.IsNull()) throw SurfaceRefusal{};
+    Handle(Geom_BSplineCurve) bs = GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(c, first, last));
+    if (bs->IsPeriodic()) {
+      bs->SetNotPeriodic();
+    }
+    if (edge.Orientation() == TopAbs_REVERSED) bs->Reverse();
+    if (!joiner) {
+      joiner.emplace(bs);
+    } else if (!joiner->Add(bs, 1e-7, true)) {
+      throw SurfaceRefusal{};
+    }
+  }
+  if (!joiner) throw SurfaceRefusal{};
+  Handle(Geom_BSplineCurve) out = joiner->BSplineCurve();
+  if (out->IsPeriodic()) out->SetNotPeriodic();
+  return out;
+}
+
+std::vector<Handle(Geom_BSplineCurve)> loft_compatible(const RecipeReplay& replay, const std::size_t count) {
+  if (count == 0 || replay.wires.size() < count) throw std::invalid_argument("loft sections");
+  GeomFill_Profiler profiler;
+  for (std::size_t i = replay.wires.size() - count; i < replay.wires.size(); ++i) {
+    profiler.AddCurve(loft_section_bspline(replay.wires[i]));
+  }
+  profiler.Perform(1e-12);
+  std::vector<Handle(Geom_BSplineCurve)> out;
+  for (int i = 1; i <= static_cast<int>(count); ++i) {
+    // Profiler's curves are the compatible copies; read them back through the poles API.
+    const Handle(Geom_BSplineCurve) c = Handle(Geom_BSplineCurve)::DownCast(profiler.Curve(i));
+    if (c.IsNull()) throw SurfaceKernelFailure{};
+    out.push_back(c);
+  }
+  return out;
+}
+
+void loft_flat_to_knots(const double* flat, const std::size_t n, NCollection_Array1<double>*& knots,
+                        NCollection_Array1<int>*& mults) {
+  std::vector<double> k;
+  std::vector<int> m;
+  for (std::size_t i = 0; i < n; ++i) {
+    if (!std::isfinite(flat[i])) throw std::invalid_argument("knot");
+    if (!k.empty() && flat[i] < k.back()) throw std::invalid_argument("knot order");
+    if (!k.empty() && flat[i] == k.back()) {
+      ++m.back();
+    } else {
+      k.push_back(flat[i]);
+      m.push_back(1);
+    }
+  }
+  knots = new NCollection_Array1<double>(1, static_cast<int>(k.size()));
+  mults = new NCollection_Array1<int>(1, static_cast<int>(m.size()));
+  for (std::size_t i = 0; i < k.size(); ++i) {
+    knots->SetValue(static_cast<int>(i + 1), k[i]);
+    mults->SetValue(static_cast<int>(i + 1), m[i]);
+  }
+}
+
+// A shell (or face) that bounds a region becomes a solid; anything else is refused.
+TopoDS_Shape loft_solid_from_closed(const TopoDS_Shape& shape) {
+  TopoDS_Shell shell;
+  TopExp_Explorer shells(shape, TopAbs_SHELL);
+  if (shells.More()) {
+    shell = TopoDS::Shell(shells.Current());
+  } else {
+    // Sewing one face that closes on itself returns the face, not a shell.
+    BRep_Builder builder;
+    builder.MakeShell(shell);
+    for (TopExp_Explorer f(shape, TopAbs_FACE); f.More(); f.Next()) builder.Add(shell, f.Current());
+    shell.Closed(BRep_Tool::IsClosed(shell));
+  }
+  BRepBuilderAPI_MakeSolid make(shell);
+  if (!make.IsDone()) throw SurfaceKernelFailure{};
+  TopoDS_Shape solid = make.Solid();
+  BRepLib::OrientClosedSolid(TopoDS::Solid(solid));
+  return solid;
+}
+
+}  // namespace
+
+// Reads (does not pop) the last `count` section wires and writes them compatible:
+// info = [degree, poles per section, flat U knots, closed flags bitwise-AND, rational].
+// poles = section-major (x, y, z, w) Euclidean with weights; knots = flat U knots.
+// When a capacity is too small only `info` is written (the caller sizes and calls again).
+extern "C" std::int32_t narwhal_occt_adapter_loft_sections(
+    void* const context, const std::size_t count, std::uint64_t* const info, double* const poles,
+    const std::size_t pole_capacity, double* const knots, const std::size_t knot_capacity,
+    std::uint8_t* const closed) noexcept {
+  if (info == nullptr || closed == nullptr) return kInvalidArgument;
+  return surface_guard(context, [&](RecipeReplay& replay) {
+    const std::vector<Handle(Geom_BSplineCurve)> curves = loft_compatible(replay, count);
+    const int np = curves[0]->NbPoles();
+    const NCollection_Array1<double>& flat = curves[0]->KnotSequence();
+    bool rational = false;
+    for (const auto& c : curves) {
+      if (c->NbPoles() != np || c->Degree() != curves[0]->Degree()) throw SurfaceKernelFailure{};
+      rational = rational || c->IsRational();
+    }
+    info[0] = static_cast<std::uint64_t>(curves[0]->Degree());
+    info[1] = static_cast<std::uint64_t>(np);
+    info[2] = static_cast<std::uint64_t>(flat.Length());
+    info[3] = 0;
+    info[4] = rational ? 1U : 0U;
+    for (std::size_t i = 0; i < count; ++i) {
+      closed[i] = BRep_Tool::IsClosed(replay.wires[replay.wires.size() - count + i]) ? 1U : 0U;
+    }
+    const std::size_t need = count * static_cast<std::size_t>(np) * 4;
+    if (poles == nullptr || knots == nullptr || pole_capacity < need ||
+        knot_capacity < static_cast<std::size_t>(flat.Length())) {
+      return kOk;
+    }
+    // The U knot vectors must agree EXACTLY or one surface cannot carry all sections.
+    for (const auto& c : curves) {
+      const NCollection_Array1<double>& other = c->KnotSequence();
+      if (other.Length() != flat.Length()) throw SurfaceKernelFailure{};
+      for (int i = other.Lower(); i <= other.Upper(); ++i) {
+        if (std::abs(other(i) - flat(i)) > 1e-12) throw SurfaceKernelFailure{};
+      }
+    }
+    for (int i = flat.Lower(); i <= flat.Upper(); ++i) knots[i - flat.Lower()] = flat(i);
+    std::size_t k = 0;
+    for (const auto& c : curves) {
+      for (int i = 1; i <= np; ++i) {
+        const gp_Pnt p = c->Pole(i);
+        poles[k++] = p.X();
+        poles[k++] = p.Y();
+        poles[k++] = p.Z();
+        poles[k++] = c->Weight(i);
+      }
+    }
+    info[3] = 1;  // data written
+    return kOk;
+  });
+}
+
+// Builds the lofted face from a net computed in Rust and pops the `count` section wires.
+// poles: nu * nv points, U-major ((i * nv + j) * 4 = x, y, z, w; Euclidean x, y, z).
+// A Closed=Yes net wraps in V, so OCCT's MakeFace already joins its V ends with a seam
+// (MEASURED: sewing them as well changed nothing); cap: make a solid.
+extern "C" std::int32_t narwhal_occt_adapter_replay_loft_net(
+    void* const context, const std::size_t count, const std::uint32_t degree_u,
+    const std::uint32_t degree_v, const std::size_t nu, const std::size_t nv,
+    const double* const poles, const double* const flat_u, const std::size_t n_flat_u,
+    const double* const flat_v, const std::size_t n_flat_v, const std::uint32_t cap) noexcept {
+  if (poles == nullptr || flat_u == nullptr || flat_v == nullptr || nu < 2 || nv < 2 ||
+      degree_u < 1 || degree_v < 1 || nu > 100000 || nv > 100000 || nu * nv > 4000000) {
+    return kInvalidArgument;
+  }
+  return surface_guard(context, [&](RecipeReplay& replay) {
+    if (replay.wires.size() < count) return kInvalidArgument;
+    NCollection_Array2<gp_Pnt> pts(1, static_cast<int>(nu), 1, static_cast<int>(nv));
+    NCollection_Array2<double> ws(1, static_cast<int>(nu), 1, static_cast<int>(nv));
+    bool rational = false;
+    for (std::size_t i = 0; i < nu; ++i) {
+      for (std::size_t j = 0; j < nv; ++j) {
+        const double* p = poles + (i * nv + j) * 4;
+        if (!(std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]) && p[3] > 0.0)) {
+          return kInvalidArgument;
+        }
+        pts.SetValue(static_cast<int>(i + 1), static_cast<int>(j + 1), gp_Pnt(p[0], p[1], p[2]));
+        ws.SetValue(static_cast<int>(i + 1), static_cast<int>(j + 1), p[3]);
+        rational = rational || p[3] != 1.0;
+      }
+    }
+    NCollection_Array1<double>* uk = nullptr;
+    NCollection_Array1<int>* um = nullptr;
+    NCollection_Array1<double>* vk = nullptr;
+    NCollection_Array1<int>* vm = nullptr;
+    loft_flat_to_knots(flat_u, n_flat_u, uk, um);
+    const std::unique_ptr<NCollection_Array1<double>> uk_own(uk);
+    const std::unique_ptr<NCollection_Array1<int>> um_own(um);
+    loft_flat_to_knots(flat_v, n_flat_v, vk, vm);
+    const std::unique_ptr<NCollection_Array1<double>> vk_own(vk);
+    const std::unique_ptr<NCollection_Array1<int>> vm_own(vm);
+    if (n_flat_u != nu + degree_u + 1 || n_flat_v != nv + degree_v + 1) return kInvalidArgument;
+    Handle(Geom_BSplineSurface) surface =
+        rational ? new Geom_BSplineSurface(pts, ws, *uk, *vk, *um, *vm, static_cast<int>(degree_u),
+                                           static_cast<int>(degree_v), false, false)
+                 : new Geom_BSplineSurface(pts, *uk, *vk, *um, *vm, static_cast<int>(degree_u),
+                                           static_cast<int>(degree_v), false, false);
+    BRepBuilderAPI_MakeFace make(surface, 1e-7);
+    if (!make.IsDone()) throw SurfaceKernelFailure{};
+    TopoDS_Shape out = make.Face();
+    if (cap != 0U) {
+      ShapeAnalysis_FreeBounds bounds(out);
+      const bool open = TopExp_Explorer(bounds.GetClosedWires(), TopAbs_WIRE).More() ||
+                        TopExp_Explorer(bounds.GetOpenWires(), TopAbs_WIRE).More();
+      out = open ? cap_exact_candidate(out, 1e-6) : loft_solid_from_closed(out);
+    }
+    if (!replay_valid(out)) throw SurfaceRefusal{};
+    if (cap != 0U && (!replay_airtight(out) || replay_volume(out) <= 0.0)) throw SurfaceRefusal{};
+    replay.wires.resize(replay.wires.size() - count);
+    replay.stack.push_back(out);
+    return kOk;
+  });
+}
+
+// Straight: BRepOffsetAPI_ThruSections(ruled) through the popped wires (exact ruled faces;
+// coaxial circles give OCCT's own cylinder/cone). close repeats the first section at the end;
+// a non-null start/end point adds an apex vertex; cap asks ThruSections for a solid.
+extern "C" std::int32_t narwhal_occt_adapter_replay_loft_ruled(
+    void* const context, const std::size_t count, const std::uint32_t close,
+    const std::uint32_t cap, const double* const start, const double* const end) noexcept {
+  return surface_guard(context, [&](RecipeReplay& replay) {
+    if (count == 0 || replay.wires.size() < count) return kInvalidArgument;
+    BRepOffsetAPI_ThruSections maker(cap != 0U, /*ruled=*/true, 1e-6);
+    maker.CheckCompatibility(false);
+    const std::size_t first = replay.wires.size() - count;
+    if (start != nullptr) maker.AddVertex(BRepBuilderAPI_MakeVertex(gp_Pnt(start[0], start[1], start[2])).Vertex());
+    for (std::size_t i = first; i < replay.wires.size(); ++i) maker.AddWire(replay.wires[i]);
+    if (close != 0U) maker.AddWire(replay.wires[first]);
+    if (end != nullptr) maker.AddVertex(BRepBuilderAPI_MakeVertex(gp_Pnt(end[0], end[1], end[2])).Vertex());
+    maker.Build();
+    if (!maker.IsDone()) throw SurfaceKernelFailure{};
+    TopoDS_Shape out = maker.Shape();
+    if (cap != 0U) {
+      if (replay_count(out, TopAbs_SOLID) != 1) throw SurfaceRefusal{};
+      if (replay_volume(out) < 0.0) out = out.Reversed();
+      if (!replay_airtight(out)) throw SurfaceRefusal{};
+    }
+    if (!replay_valid(out)) throw SurfaceRefusal{};
+    replay.wires.resize(first);
+    replay.stack.push_back(out);
+    return kOk;
+  });
+}

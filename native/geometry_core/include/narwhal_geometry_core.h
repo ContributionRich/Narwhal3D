@@ -208,6 +208,18 @@ int64_t narwhal_geometry_core_resolve_edge_targets_v1(
     uint64_t *output, size_t capacity,
     uint8_t *detail, size_t detail_capacity);
 
+/* Display edge -> recipe edge. For each edge of the `display` BinTools master in
+ * TopExp::MapShapes order (display topology index i), writes the 1-based `edges` id of the
+ * same edge in the replay of `operand_json` (the recipe a fillet/chamfer carries as 'a'),
+ * matched by end vertices and curve midpoint within 1e-6; 0 = degenerated or no unique
+ * match. Returns the display edge count (writing only when `capacity` holds it) or a
+ * negative status with a NUL-terminated message in `detail`. */
+int64_t narwhal_geometry_core_display_edge_ids_v1(
+    const uint8_t *display, size_t display_length,
+    const uint8_t *operand_json, size_t operand_length,
+    uint64_t *output, size_t capacity,
+    uint8_t *detail, size_t detail_capacity);
+
 int64_t narwhal_geometry_core_join_exact_v1(
     const uint8_t *input, size_t length, double tolerance,
     uint8_t *output, size_t capacity);
