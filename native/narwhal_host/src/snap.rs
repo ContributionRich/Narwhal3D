@@ -10,7 +10,7 @@
 
 use crate::camera::Camera;
 use crate::document::{Document, Geometry, NurbsCurve};
-use crate::tess::P3;
+use crate::tess::{Shaded, P3};
 
 /// OURS: object snap pick radius in pixels.
 pub const OSNAP_RADIUS_PX: f64 = 10.0;
@@ -79,6 +79,28 @@ fn curve_ends(c: &NurbsCurve) -> [P3; 2] {
     [p(0), p(c.cvs.len() / 4 - 1)]
 }
 
+/// OURS: a snap point counts as visible when no shaded face is nearer the eye along its
+/// ray than this fraction of its distance (points ON a face stay visible).
+pub const VISIBLE_TOLERANCE: f64 = 1e-4;
+
+/// Depth test against the shaded display mesh (`None`: wireframe, everything visible).
+pub fn visible(camera: &Camera, occluder: Option<&Shaded>, p: P3) -> bool {
+    let Some(shaded) = occluder else {
+        return true;
+    };
+    let e = camera.eye();
+    let d = [p[0] - e[0], p[1] - e[1], p[2] - e[2]];
+    let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if dist < 1e-12 {
+        return true;
+    }
+    let u = d.map(|c| c / dist);
+    match crate::pick::first_hit(shaded, e, u) {
+        Some((_, t)) => t >= dist * (1.0 - VISIBLE_TOLERANCE),
+        None => true,
+    }
+}
+
 /// Object snap candidates: point objects and curve / brep edge end points.
 pub fn candidates(doc: &Document) -> Vec<(P3, SnapKind)> {
     let mut out = Vec::new();
@@ -104,15 +126,16 @@ pub fn candidates(doc: &Document) -> Vec<(P3, SnapKind)> {
 pub fn snap(
     camera: &Camera,
     doc: &Document,
+    occluder: Option<&Shaded>,
     x: f64,
     y: f64,
     modes: Modes,
-    from: Option<P3>,
-    lock: Option<P3>,
+    (from, lock): (Option<P3>, Option<P3>),
 ) -> Option<Snapped> {
     if modes.osnap {
         let best = candidates(doc)
             .into_iter()
+            .filter(|(p, _)| visible(camera, occluder, *p))
             .filter_map(|(p, k)| {
                 let (sx, sy) = project(camera, p)?;
                 let d = ((sx - x).powi(2) + (sy - y).powi(2)).sqrt();
@@ -194,17 +217,17 @@ mod tests {
     fn object_snaps_win_within_the_radius() {
         let c = camera();
         let (x, y) = project(&c, [4.0, 1.0, 0.0]).unwrap();
-        let s = snap(&c, &doc(), x + 6.0, y - 5.0, ALL, None, None).unwrap();
+        let s = snap(&c, &doc(), None, x + 6.0, y - 5.0, ALL, (None, None)).unwrap();
         assert_eq!((s.point, s.kind), ([4.0, 1.0, 0.0], Some(SnapKind::End)));
         let (x, y) = project(&c, [-3.0, 2.0, 0.0]).unwrap();
-        let s = snap(&c, &doc(), x + 3.0, y, ALL, None, None).unwrap();
+        let s = snap(&c, &doc(), None, x + 3.0, y, ALL, (None, None)).unwrap();
         assert_eq!(s.kind, Some(SnapKind::Point));
         // Osnap off: the grid point instead.
         let off = Modes {
             osnap: false,
             ..ALL
         };
-        let s = snap(&c, &doc(), x + 3.0, y, off, None, None).unwrap();
+        let s = snap(&c, &doc(), None, x + 3.0, y, off, (None, None)).unwrap();
         assert_eq!(s.kind, None);
     }
 
@@ -217,24 +240,36 @@ mod tests {
             ..ALL
         };
         assert_eq!(
-            snap(&c, &doc(), x, y, grid, None, None).unwrap().point,
+            snap(&c, &doc(), None, x, y, grid, (None, None))
+                .unwrap()
+                .point,
             [2.0, 6.0, 0.0]
         );
         let free = Modes::default();
-        let p = snap(&c, &doc(), x, y, free, None, None).unwrap().point;
+        let p = snap(&c, &doc(), None, x, y, free, (None, None))
+            .unwrap()
+            .point;
         assert!((p[0] - 2.3).abs() < 1e-6 && (p[1] - 5.6).abs() < 1e-6);
         let ortho = Modes {
             ortho: true,
             ..free
         };
-        let p = snap(&c, &doc(), x, y, ortho, Some([2.0, 0.0, 0.0]), None)
+        let p = snap(&c, &doc(), None, x, y, ortho, (Some([2.0, 0.0, 0.0]), None))
             .unwrap()
             .point;
         assert!(p[0] == 2.0 && (p[1] - 5.6).abs() < 1e-6, "{p:?}");
         let s = 0.5f64.sqrt();
-        let p = snap(&c, &doc(), x, y, free, Some([0.0; 3]), Some([s, s, 0.0]))
-            .unwrap()
-            .point;
+        let p = snap(
+            &c,
+            &doc(),
+            None,
+            x,
+            y,
+            free,
+            (Some([0.0; 3]), Some([s, s, 0.0])),
+        )
+        .unwrap()
+        .point;
         assert!(
             (p[0] - p[1]).abs() < 1e-9 && (p[0] - 3.95).abs() < 1e-6,
             "{p:?}"

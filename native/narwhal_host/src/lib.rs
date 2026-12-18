@@ -10,6 +10,7 @@ pub mod cmdline;
 pub mod commands;
 pub mod document;
 pub mod edit;
+pub mod geom;
 pub mod pick;
 pub mod render;
 pub mod snap;
@@ -27,7 +28,8 @@ pub struct Scene {
     pub shaded: Shaded,
     pub wires: Wires,
     pub camera: Camera,
-    pub selected: Option<u32>,
+    /// Selected object indices (sorted, unique).
+    pub selected: Vec<u32>,
     wire_ppu: f64,
 }
 
@@ -49,7 +51,7 @@ impl Scene {
             doc,
             shaded,
             camera,
-            selected: None,
+            selected: Vec::new(),
             wire_ppu: ppu,
         }
     }
@@ -60,12 +62,8 @@ impl Scene {
         let ppu = self.camera.pixels_per_unit();
         self.wires = tess::wires(&self.doc, ppu);
         self.wire_ppu = ppu;
-        if self
-            .selected
-            .is_some_and(|k| k as usize >= self.doc.objects.len())
-        {
-            self.selected = None;
-        }
+        // Edits reorder objects (a modified object is re-appended): clear it.
+        self.selected.clear();
     }
 
     /// Re-samples wires if the view scale moved enough; true when rebuilt.
@@ -94,7 +92,7 @@ impl Scene {
             .iter()
             .enumerate()
             .map(|(k, o)| {
-                if self.selected == Some(k as u32) {
+                if self.selected.contains(&(k as u32)) {
                     return render::SELECTED;
                 }
                 let c = o.color.map(|v| v as f32 / 255.0);

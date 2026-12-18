@@ -6,12 +6,14 @@ use crate::cmdline::PROMPT;
 use crate::commands::{Effect, Runner, Step};
 use crate::document::Geometry;
 use crate::edit::{line_curve, History};
+use crate::geom;
 use crate::render::Mode;
 use crate::snap::{self, Modes, Snapped};
 use crate::tess::P3;
 use crate::ui::{self, Action, Click, HostUi, Marks};
 use crate::Scene;
 use narwhal_command_core::engine::Input;
+use narwhal_command_core::protocol::StepKind;
 use narwhal_ui_core::grid_render::GridSettings;
 use narwhal_ui_core::routing::Key;
 
@@ -127,11 +129,11 @@ impl App {
         snap::snap(
             &self.scene.camera,
             &self.scene.doc,
+            (self.mode == Mode::Shaded).then_some(&self.scene.shaded),
             x,
             y,
             self.modes(),
-            from,
-            lock,
+            (from, lock),
         )
     }
 
@@ -154,11 +156,15 @@ impl App {
             self.hud.completions = completions;
         }
         let cam = &self.scene.camera;
+        let occluder = (self.mode == Mode::Shaded).then_some(&self.scene.shaded);
         let mut marks = Marks::default();
         for (k, o) in self.scene.doc.objects.iter().enumerate() {
             if let Geometry::Point(p) = o.geometry {
+                if !snap::visible(cam, occluder, p) {
+                    continue;
+                }
                 if let Some(s) = snap::project(cam, p).filter(|s| s.1 < cam.height) {
-                    let c = if self.scene.selected == Some(k as u32) {
+                    let c = if self.scene.selected.contains(&(k as u32)) {
                         crate::render::SELECTED.map(|v| v as f64)
                     } else {
                         o.color.map(|v| v as f64 / 255.0)
@@ -176,9 +182,9 @@ impl App {
                         marks.snap = Some((p, k.label()));
                     }
                 }
-                if let Some(from) = self.from() {
-                    if let (Some(a), Some(b)) =
-                        (snap::project(cam, from), snap::project(cam, s.point))
+                let shape = self.preview_shape(s.point);
+                for w in shape.windows(2) {
+                    if let (Some(a), Some(b)) = (snap::project(cam, w[0]), snap::project(cam, w[1]))
                     {
                         marks.preview.push([a, b]);
                     }
@@ -186,6 +192,93 @@ impl App {
             }
         }
         self.hud.marks = marks;
+    }
+
+    /// World polyline previewing the running command with the cursor at `at`:
+    /// Circle's radius step a circle, Rectangle/Box's second corner the rectangle,
+    /// otherwise the rubber band from the previous point.
+    fn preview_shape(&self, at: P3) -> Vec<P3> {
+        let pts = self.runner.preview_points();
+        let Some(&last) = pts.last() else {
+            return Vec::new();
+        };
+        let name = self.runner.active_name().unwrap_or("");
+        match (name, pts.len()) {
+            ("Circle", 1) => {
+                let r = ((at[0] - last[0]).powi(2) + (at[1] - last[1]).powi(2)).sqrt();
+                (0..=64)
+                    .map(|i| {
+                        let t = std::f64::consts::TAU * i as f64 / 64.0;
+                        [last[0] + r * t.cos(), last[1] + r * t.sin(), last[2]]
+                    })
+                    .collect()
+            }
+            ("Rectangle" | "Box", 1) => vec![
+                last,
+                [at[0], last[1], last[2]],
+                [at[0], at[1], last[2]],
+                [last[0], at[1], last[2]],
+                last,
+            ],
+            _ => vec![last, at],
+        }
+    }
+
+    /// Performs a command effect on the document (one Undo record) and returns the
+    /// APPLIED text, whether the document changed, or the reason it was refused.
+    fn perform(&mut self, effect: Effect) -> Result<(String, bool), String> {
+        let doc = &mut self.scene.doc;
+        let h = &mut self.history;
+        let label = |g: Geometry, h: &mut History, doc: &mut crate::document::Document, l: &str| {
+            h.add(doc, g);
+            Ok((l.to_string(), true))
+        };
+        match effect {
+            Effect::Point(p) => label(Geometry::Point(p), h, doc, "point"),
+            Effect::Line(a, b) => label(Geometry::Curve(line_curve(a, b)), h, doc, "line"),
+            Effect::Circle(c, r, [x, y]) => {
+                label(Geometry::Curve(geom::circle(c, r, x, y)), h, doc, "circle")
+            }
+            Effect::Arc(a, m, b) => match geom::arc3(a, m, b) {
+                Some(c) => label(Geometry::Curve(c), h, doc, "arc"),
+                None => Err("the arc points are collinear".into()),
+            },
+            Effect::Rectangle(c, None) => {
+                label(Geometry::Curve(geom::rectangle(c)), h, doc, "rectangle")
+            }
+            Effect::Rectangle(_, Some(_)) => {
+                Err("Rounded rectangles are not implemented in the native host yet".into())
+            }
+            Effect::Box(a, b, height, p) => match geom::boxed(a, b, height, p.x, p.y, p.z) {
+                Some(g) => label(g, h, doc, "box"),
+                None => Err("the box has no volume".into()),
+            },
+            Effect::Delete(names) => {
+                let n = h.delete(doc, &names);
+                Ok((n.to_string(), n > 0))
+            }
+            Effect::Move(names, v) => {
+                let n = h.modify(doc, &names, |g| geom::translate(g, v));
+                Ok((n.to_string(), n > 0))
+            }
+            Effect::Copy(names, vectors) => {
+                let originals = History::geometry_of(doc, &names);
+                let mut copies = Vec::new();
+                for v in &vectors {
+                    for (g, _) in &originals {
+                        let mut g = g.clone();
+                        geom::translate(&mut g, *v);
+                        copies.push(g);
+                    }
+                }
+                let color = originals
+                    .first()
+                    .map_or(crate::edit::DEFAULT_COLOR, |o| o.1);
+                let made = h.add_all(doc, copies, color);
+                let changed = !made.is_empty();
+                Ok((made.join(", "), changed))
+            }
+        }
     }
 
     fn log(&mut self, step: Step) -> Changed {
@@ -197,13 +290,13 @@ impl App {
             self.hud.cmd.message(m);
         }
         if let Some(effect) = step.effect {
-            let (geometry, label) = match effect {
-                Effect::Point(p) => (Geometry::Point(p), "point"),
-                Effect::Line(a, b) => (Geometry::Curve(line_curve(a, b)), "line"),
+            let next = match self.perform(effect) {
+                Ok((text, doc_changed)) => {
+                    changed.geometry |= doc_changed;
+                    self.runner.applied(&text, doc_changed)
+                }
+                Err(reason) => self.runner.failed(&reason),
             };
-            self.history.add(&mut self.scene.doc, geometry);
-            changed.geometry = true;
-            let next = self.runner.applied(label);
             let more = self.log(next);
             changed.upload |= more.upload;
         }
@@ -230,6 +323,7 @@ impl App {
         if word.eq_ignore_ascii_case("undo") || word.eq_ignore_ascii_case("redo") {
             return self.undo(word.eq_ignore_ascii_case("redo"));
         }
+        self.runner.selection = self.selection_names();
         match self.runner.start(line) {
             Some(step) => {
                 if let Some(name) = self.runner.active_name().map(str::to_string) {
@@ -269,7 +363,7 @@ impl App {
             (true, false) => "Nothing to redo",
         };
         self.hud.cmd.message(msg);
-        self.scene.selected = None;
+        self.scene.selected.clear();
         Changed {
             redraw: true,
             geometry: done,
@@ -288,10 +382,11 @@ impl App {
             },
             Action::Run(line) => {
                 if self.runner.active_name().is_some() {
-                    let input = if line.is_empty() {
-                        Input::Enter
-                    } else {
-                        Input::Text(&line)
+                    let default = line.is_empty().then(|| self.enter_default()).flatten();
+                    let input = match default {
+                        Some(p) => Input::Point(p),
+                        None if line.is_empty() => Input::Enter,
+                        None => Input::Text(&line),
                     };
                     let step = self.runner.feed(input);
                     self.log(step)
@@ -319,7 +414,7 @@ impl App {
                     let step = self.runner.feed(Input::Cancel);
                     self.log(step)
                 } else {
-                    self.scene.selected = None;
+                    self.scene.selected.clear();
                     Changed {
                         redraw: true,
                         upload: true,
@@ -407,6 +502,75 @@ impl App {
 
     /// Left click at frame pixel (x, y).
     pub fn click(&mut self, x: f64, y: f64) -> Changed {
+        self.click_with(x, y, false, false)
+    }
+
+    /// The object under viewport pixel (x, y): a visible point object within the
+    /// curve pick radius first (OURS: points as curves), then wires and faces.
+    pub fn pick_object(&self, x: f64, y: f64) -> Option<u32> {
+        let cam = &self.scene.camera;
+        let occluder = (self.mode == Mode::Shaded).then_some(&self.scene.shaded);
+        let point = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .enumerate()
+            .filter_map(|(k, o)| match o.geometry {
+                Geometry::Point(p) if snap::visible(cam, occluder, p) => {
+                    let (sx, sy) = snap::project(cam, p)?;
+                    let d = (sx - x).hypot(sy - y);
+                    (d <= crate::pick::CURVE_PICK_PX).then_some((d, k as u32))
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, k)) = point {
+            return Some(k);
+        }
+        let hit = if self.mode == Mode::Wireframe {
+            crate::pick::pick(cam, &Default::default(), &self.scene.wires, x, y)
+        } else {
+            self.scene.pick(x, y)
+        };
+        hit.map(|p| p.object)
+    }
+
+    /// Names of the selected objects.
+    pub fn selection_names(&self) -> Vec<String> {
+        self.scene
+            .selected
+            .iter()
+            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+            .map(|o| o.id_string())
+            .collect()
+    }
+
+    /// MEASURED (command_core README, Move/Copy): Enter at the FROM step means the
+    /// selection's bounding-box centre, supplied by the host as a picked point.
+    fn enter_default(&self) -> Option<P3> {
+        let prompt = self.runner.prompt()?;
+        if !(prompt.starts_with("Point to move from") || prompt.starts_with("Point to copy from")) {
+            return None;
+        }
+        let boxes: Vec<(P3, P3)> = self
+            .scene
+            .selected
+            .iter()
+            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+            .filter_map(|o| geom::bounds(&o.geometry))
+            .collect();
+        let (lo, hi) = boxes.into_iter().reduce(|(a, b), (c, d)| {
+            (
+                [0, 1, 2].map(|i| a[i].min(c[i])),
+                [0, 1, 2].map(|i| b[i].max(d[i])),
+            )
+        })?;
+        Some([0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0))
+    }
+
+    /// Left click with Shift (add to selection) / Ctrl (remove from selection).
+    pub fn click_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
         self.cursor = Some((x, y));
         let mut changed = match self.hud.click(x, y, self.height) {
             Click::Band => Changed {
@@ -422,6 +586,27 @@ impl App {
                 self.hud.cmd.message(format!("> {name}"));
                 self.run_name(&name)
             }
+            Click::Viewport
+                if matches!(
+                    self.runner.step_kind(),
+                    Some(StepKind::Objects | StepKind::ObjectsMulti)
+                ) =>
+            {
+                match self.pick_object(x, y) {
+                    Some(k) => {
+                        if !self.scene.selected.contains(&k) {
+                            self.scene.selected.push(k);
+                            self.scene.selected.sort_unstable();
+                        }
+                        let name = self.scene.doc.objects[k as usize].id_string();
+                        let step = self.runner.feed(Input::Text(&name));
+                        let mut c = self.log(step);
+                        c.upload = true;
+                        c
+                    }
+                    None => Changed::default(),
+                }
+            }
             Click::Viewport if self.runner.active_name().is_some() => match self.snapped(x, y) {
                 Some(s) => {
                     let step = self.runner.feed(Input::Point(s.point));
@@ -430,18 +615,22 @@ impl App {
                 None => Changed::default(),
             },
             Click::Viewport => {
-                let hit = if self.mode == Mode::Wireframe {
-                    crate::pick::pick(
-                        &self.scene.camera,
-                        &Default::default(),
-                        &self.scene.wires,
-                        x,
-                        y,
-                    )
-                } else {
-                    self.scene.pick(x, y)
-                };
-                self.scene.selected = hit.map(|p| p.object);
+                let hit = self.pick_object(x, y);
+                // MEASURED (Rhino help, selecting objects): a click selects, Shift+click
+                // adds, Ctrl+click removes; a click on nothing clears the selection.
+                let sel = &mut self.scene.selected;
+                match (hit, shift, ctrl) {
+                    (Some(k), _, true) => sel.retain(|&s| s != k),
+                    (Some(k), true, _) => {
+                        if !sel.contains(&k) {
+                            sel.push(k);
+                        }
+                    }
+                    (Some(k), false, false) => *sel = vec![k],
+                    (None, false, false) => sel.clear(),
+                    (None, _, _) => {}
+                }
+                sel.sort_unstable();
                 Changed {
                     redraw: true,
                     upload: true,
@@ -643,7 +832,123 @@ mod tests {
         // Unknown names say so; others are refused honestly.
         typed(&mut a, "\u{1b}Qqqzzz\n");
         assert_eq!(last(&a), "Unknown command: Qqqzzz");
-        typed(&mut a, "Circle\n");
-        assert_eq!(last(&a), "Circle: not implemented in the native host yet");
+        typed(&mut a, "Polyline\n");
+        assert_eq!(last(&a), "Polyline: not implemented in the native host yet");
+    }
+
+    fn cvs(a: &App, k: usize) -> (usize, usize, bool) {
+        match &a.scene.doc.objects[k].geometry {
+            Geometry::Curve(c) => (c.order, c.cvs.len() / 4, c.rational),
+            g => panic!("not a curve: {g:?}"),
+        }
+    }
+
+    #[test]
+    fn circle_arc_rectangle_and_box_are_exact() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        assert_eq!(cvs(&a, 0), (3, 9, true));
+        assert_eq!(last(&a), "Created circle (r=2)");
+        typed(&mut a, "Arc\n0,0,0\n2,0,0\n0,2,0\n");
+        assert_eq!(
+            cvs(&a, 1),
+            (3, 3, true),
+            "a quarter arc is one rational segment"
+        );
+        typed(&mut a, "Rectangle\n0,0,0\n3,2,0\n");
+        assert_eq!(cvs(&a, 2), (2, 5, false));
+        typed(&mut a, "Box\n0,0,0\n3,2,0\n4\n");
+        match &a.scene.doc.objects[3].geometry {
+            Geometry::Brep { faces, edges } => assert_eq!((faces.len(), edges.len()), (6, 12)),
+            g => panic!("{g:?}"),
+        }
+        assert_eq!(
+            geom::bounds(&a.scene.doc.objects[3].geometry),
+            Some(([0.0; 3], [3.0, 2.0, 4.0]))
+        );
+        assert!(!a.scene.shaded.triangles.is_empty(), "the box is displayed");
+        // Each was one Undo record.
+        for n in (0..4).rev() {
+            a.key(Key::Z, CTRL, "z");
+            assert_eq!(a.scene.doc.objects.len(), n);
+        }
+    }
+
+    #[test]
+    fn point_picking_and_selection_modifiers() {
+        let mut a = app();
+        typed(&mut a, "Point\n1,1,0\nPoint\n-4,3,0\n");
+        let at = |a: &App, p: P3| snap::project(&a.scene.camera, p).unwrap();
+        let (x, y) = at(&a, [1.0, 1.0, 0.0]);
+        a.click(x + 3.0, y - 2.0);
+        assert_eq!(a.scene.selected, vec![0]);
+        assert_eq!(
+            a.hud.marks.points[0].1,
+            crate::render::SELECTED.map(|v| v as f64)
+        );
+        let (x2, y2) = at(&a, [-4.0, 3.0, 0.0]);
+        a.click_with(x2, y2, true, false);
+        assert_eq!(a.scene.selected, vec![0, 1]);
+        a.click_with(x, y, false, true);
+        assert_eq!(a.scene.selected, vec![1]);
+        let (ex, ey) = at(&a, [8.0, -8.0, 0.0]);
+        a.click(ex, ey);
+        assert!(a.scene.selected.is_empty());
+    }
+
+    #[test]
+    fn delete_move_and_copy_with_exact_transforms_and_one_undo_each() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n2,0,0\n");
+        let (x, y) = snap::project(&a.scene.camera, [1.0, 0.0, 0.0]).unwrap();
+        a.click(x, y);
+        assert_eq!(a.scene.selected, vec![0]);
+        // Move: Enter at FROM uses the bounding-box centre (1,0,0).
+        typed(&mut a, "Move\n\n4,3,0\n");
+        assert_eq!(last(&a), "Moved 1 object(s)");
+        assert_eq!(line_of(&a, 0), ([3.0, 3.0, 0.0], [5.0, 3.0, 0.0]));
+        a.key(Key::Z, CTRL, "z");
+        assert_eq!(line_of(&a, 0), ([0.0; 3], [2.0, 0.0, 0.0]));
+        // Copy twice, one record.
+        a.click(x, y);
+        typed(&mut a, "Copy\n0,0,0\n0,1,0\n0,2,0\n\n");
+        assert_eq!(a.scene.doc.objects.len(), 3);
+        assert!(
+            last(&a).starts_with("Created 2 copy(ies): "),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(line_of(&a, 2), ([0.0, 2.0, 0.0], [2.0, 2.0, 0.0]));
+        a.key(Key::Z, CTRL, "z");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        // Delete by picking inside the command, then Enter.
+        typed(&mut a, "Delete\n");
+        assert!(a.prompt().starts_with("Select objects to delete"));
+        a.click(x, y);
+        typed(&mut a, "\n");
+        assert_eq!(last(&a), "Deleted 1 object(s)");
+        assert!(a.scene.doc.objects.is_empty());
+        a.key(Key::Z, CTRL, "z");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        // Delete with a preselection acts at once.
+        a.click(x, y);
+        typed(&mut a, "Delete\n");
+        assert!(a.scene.doc.objects.is_empty());
+    }
+
+    #[test]
+    fn snap_markers_and_point_marks_are_depth_tested_in_shaded_mode() {
+        let mut a = app();
+        typed(&mut a, "Point\n0,0,5\nBox\n-6,-6,0\n6,6,0\n10\n");
+        a.hud.toggle("osnap");
+        typed(&mut a, "Line\n");
+        let (x, y) = snap::project(&a.scene.camera, [0.0, 0.0, 5.0]).unwrap();
+        a.cursor(x, y);
+        assert_eq!(a.hud.marks.snap, None, "the point inside the box is hidden");
+        assert!(a.hud.marks.points.is_empty());
+        typed(&mut a, "\u{1b}SetDisplayMode Wireframe\nLine\n");
+        a.cursor(x, y);
+        assert_eq!(a.hud.marks.snap.map(|s| s.1), Some("Point"));
+        assert_eq!(a.hud.marks.points.len(), 1);
     }
 }

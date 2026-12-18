@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Document edits made by commands, with one Undo record per applied command effect.
-//! Geometry is exact: a point is a point, a line is a degree-1 NURBS curve with the
-//! openNURBS knot convention (`order + count - 2` knots, domain = its length, as
-//! Rhino's line curves). Only additions exist so far, so a record is the objects it
-//! appended; Undo removes them from the end, Redo appends them again.
+//! Document edits made by commands, with exactly one Undo record per applied command
+//! effect. A record is the objects it removed and the objects it added (a move removes
+//! the original and adds the moved object under the same id), so Undo and Redo are
+//! the same swap in opposite directions. Geometry is exact (see `geom`).
 
 use crate::document::{Document, Geometry, NurbsCurve, Object};
 use crate::tess::P3;
@@ -11,21 +10,26 @@ use crate::tess::P3;
 /// OURS: new objects take the default layer colour (black).
 pub const DEFAULT_COLOR: [u8; 4] = [0, 0, 0, 255];
 
+#[derive(Clone, Debug, Default)]
+struct Record {
+    removed: Vec<Object>,
+    added: Vec<Object>,
+}
+
 #[derive(Default)]
 pub struct History {
-    undo: Vec<Vec<Object>>,
-    redo: Vec<Vec<Object>>,
+    undo: Vec<Record>,
+    redo: Vec<Record>,
     next_id: u64,
 }
 
 pub fn line_curve(a: P3, b: P3) -> NurbsCurve {
-    let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
-    NurbsCurve {
-        order: 2,
-        knots: vec![0.0, len],
-        cvs: vec![a[0], a[1], a[2], 1.0, b[0], b[1], b[2], 1.0],
-        rational: false,
-    }
+    crate::geom::polyline(&[a, b])
+}
+
+fn swap(doc: &mut Document, out: &[Object], back: &[Object]) {
+    doc.objects.retain(|o| !out.iter().any(|r| r.id == o.id));
+    doc.objects.extend(back.iter().cloned());
 }
 
 impl History {
@@ -39,18 +43,98 @@ impl History {
         id
     }
 
-    /// Appends `geometry` as one new object and one Undo record.
-    pub fn add(&mut self, doc: &mut Document, geometry: Geometry) -> String {
-        let object = Object {
-            id: self.id(),
-            color: DEFAULT_COLOR,
-            geometry,
-        };
-        let name = object.id_string();
-        doc.objects.push(object.clone());
-        self.undo.push(vec![object]);
+    fn commit(&mut self, doc: &mut Document, record: Record) {
+        swap(doc, &record.removed, &record.added);
+        self.undo.push(record);
         self.redo.clear();
-        name
+    }
+
+    /// Appends new objects as one Undo record; returns their names.
+    pub fn add_all(
+        &mut self,
+        doc: &mut Document,
+        geometry: Vec<Geometry>,
+        color: [u8; 4],
+    ) -> Vec<String> {
+        let added: Vec<Object> = geometry
+            .into_iter()
+            .map(|geometry| Object {
+                id: self.id(),
+                color,
+                geometry,
+            })
+            .collect();
+        let names = added.iter().map(Object::id_string).collect();
+        self.commit(
+            doc,
+            Record {
+                removed: Vec::new(),
+                added,
+            },
+        );
+        names
+    }
+
+    pub fn add(&mut self, doc: &mut Document, geometry: Geometry) -> String {
+        self.add_all(doc, vec![geometry], DEFAULT_COLOR).remove(0)
+    }
+
+    /// Removes the named objects as one record; returns how many were removed.
+    pub fn delete(&mut self, doc: &mut Document, names: &[String]) -> usize {
+        let removed: Vec<Object> = doc
+            .objects
+            .iter()
+            .filter(|o| names.contains(&o.id_string()))
+            .cloned()
+            .collect();
+        let n = removed.len();
+        if n > 0 {
+            self.commit(
+                doc,
+                Record {
+                    removed,
+                    added: Vec::new(),
+                },
+            );
+        }
+        n
+    }
+
+    /// Replaces each named object by `edit(object)` (same id) as one record.
+    pub fn modify(
+        &mut self,
+        doc: &mut Document,
+        names: &[String],
+        edit: impl Fn(&mut Geometry),
+    ) -> usize {
+        let removed: Vec<Object> = doc
+            .objects
+            .iter()
+            .filter(|o| names.contains(&o.id_string()))
+            .cloned()
+            .collect();
+        let added = removed
+            .iter()
+            .map(|o| {
+                let mut o = o.clone();
+                edit(&mut o.geometry);
+                o
+            })
+            .collect::<Vec<_>>();
+        let n = added.len();
+        if n > 0 {
+            self.commit(doc, Record { removed, added });
+        }
+        n
+    }
+
+    /// The named objects' geometry, in document order.
+    pub fn geometry_of(doc: &Document, names: &[String]) -> Vec<(Geometry, [u8; 4])> {
+        doc.objects
+            .iter()
+            .filter(|o| names.contains(&o.id_string()))
+            .map(|o| (o.geometry.clone(), o.color))
+            .collect()
     }
 
     pub fn can_undo(&self) -> bool {
@@ -62,22 +146,20 @@ impl History {
     }
 
     pub fn undo(&mut self, doc: &mut Document) -> bool {
-        let Some(record) = self.undo.pop() else {
+        let Some(r) = self.undo.pop() else {
             return false;
         };
-        let keep = doc.objects.len() - record.len();
-        debug_assert!(doc.objects[keep..] == record[..]);
-        doc.objects.truncate(keep);
-        self.redo.push(record);
+        swap(doc, &r.added, &r.removed);
+        self.redo.push(r);
         true
     }
 
     pub fn redo(&mut self, doc: &mut Document) -> bool {
-        let Some(record) = self.redo.pop() else {
+        let Some(r) = self.redo.pop() else {
             return false;
         };
-        doc.objects.extend(record.iter().cloned());
-        self.undo.push(record);
+        swap(doc, &r.removed, &r.added);
+        self.undo.push(r);
         true
     }
 }
@@ -87,21 +169,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_record_per_add_and_redo_cleared_by_a_new_edit() {
+    fn one_record_per_edit_and_redo_cleared_by_a_new_edit() {
         let mut doc = Document::default();
         let mut h = History::default();
-        h.add(&mut doc, Geometry::Point([1.0, 2.0, 3.0]));
+        let p = h.add(&mut doc, Geometry::Point([1.0, 2.0, 3.0]));
         h.add(
             &mut doc,
             Geometry::Curve(line_curve([0.0; 3], [3.0, 4.0, 0.0])),
         );
         assert_eq!(doc.objects.len(), 2);
+        assert_eq!(
+            h.modify(&mut doc, std::slice::from_ref(&p), |g| {
+                crate::geom::translate(g, [1.0, 0.0, 0.0])
+            }),
+            1
+        );
+        let moved = |d: &Document| {
+            d.objects
+                .iter()
+                .any(|o| o.geometry == Geometry::Point([2.0, 2.0, 3.0]))
+        };
+        assert!(moved(&doc));
         assert!(h.undo(&mut doc));
+        assert!(!moved(&doc) && doc.objects.len() == 2);
+        assert!(h.redo(&mut doc) && moved(&doc));
+        assert_eq!(h.delete(&mut doc, &[p]), 1);
         assert_eq!(doc.objects.len(), 1);
-        assert!(h.redo(&mut doc));
-        assert_eq!(doc.objects.len(), 2);
-        assert!(h.undo(&mut doc) && h.undo(&mut doc));
-        assert!(doc.objects.is_empty() && !h.undo(&mut doc));
+        assert!(h.undo(&mut doc) && doc.objects.len() == 2 && moved(&doc));
         h.add(&mut doc, Geometry::Point([0.0; 3]));
         assert!(!h.can_redo());
     }

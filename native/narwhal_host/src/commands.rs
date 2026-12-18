@@ -4,22 +4,44 @@
 //! command's protocol (prompts, options, typed coordinates, Enter/Esc). The host only
 //! performs each effect and acknowledges it, exactly as the current runtime does.
 //!
-//! Implemented in this host: Point and Line (their CreatePoint / CreateLine effects).
-//! Every other catalog command answers "<Name>: not implemented in the native host yet".
+//! Implemented in this host: Point, Line, Circle, Arc, Rectangle, Box, Delete, Move and
+//! Copy. Every other catalog command answers "<Name>: not implemented in the native
+//! host yet" (Polyline is not a command_core command yet, so it is one of those).
 
 use narwhal_command_core::catalog::{Catalog, Executor, HostFacts};
 use narwhal_command_core::engine::{
     CommandId, Error, Input, Outcome, Payload, Reply, Session, Transition,
 };
-use narwhal_command_core::protocol::Context;
+use narwhal_command_core::protocol::{CPlane, Context, StepKind};
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 2] = [CommandId::Point, CommandId::Line];
+pub const NATIVE_HOST_COMMANDS: [CommandId; 9] = [
+    CommandId::Point,
+    CommandId::Line,
+    CommandId::Circle,
+    CommandId::Arc,
+    CommandId::Rectangle,
+    CommandId::Box,
+    CommandId::Delete,
+    CommandId::Move,
+    CommandId::Copy,
+];
 
 /// A document change the host must make, then acknowledge with [`Runner::applied`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     Point([f64; 3]),
     Line([f64; 3], [f64; 3]),
+    /// Centre, radius, frame x and y.
+    Circle([f64; 3], f64, [[f64; 3]; 2]),
+    /// Start, a point on the arc, end.
+    Arc([f64; 3], [f64; 3], [f64; 3]),
+    /// Four corners and the Rounded radius (if any).
+    Rectangle([[f64; 3]; 4], Option<f64>),
+    /// Base corners, height and the CPlane the height was given in.
+    Box([f64; 3], [f64; 3], f64, CPlane),
+    Delete(Vec<String>),
+    Move(Vec<String>, [f64; 3]),
+    Copy(Vec<String>, Vec<[f64; 3]>),
 }
 
 /// What happened, for the transcript and the caller.
@@ -41,6 +63,8 @@ pub struct Runner {
     active: Option<Active>,
     request: u64,
     pub revision: u64,
+    /// The document selection (object names), offered to commands that preselect.
+    pub selection: Vec<String>,
 }
 
 impl Default for Runner {
@@ -66,6 +90,7 @@ impl Runner {
             active: None,
             request: 0,
             revision: 1,
+            selection: Vec::new(),
         }
     }
 
@@ -80,6 +105,13 @@ impl Runner {
     /// The running command's prompt, or `None` when idle.
     pub fn prompt(&self) -> Option<&str> {
         self.active.as_ref().map(|a| a.prompt.as_str())
+    }
+
+    /// The kind of input the running command is prompting for.
+    pub fn step_kind(&self) -> Option<StepKind> {
+        self.active
+            .as_ref()
+            .and_then(|a| a.session.protocol().current_kind())
     }
 
     /// Points the running command has collected (rubber-band preview).
@@ -134,7 +166,12 @@ impl Runner {
                 return Some(step);
             }
         };
-        let (session, reply) = Session::new(id, self.revision, &Context::default());
+        let selection = self.selection.clone();
+        let ctx = Context {
+            selection: &selection,
+            ..Default::default()
+        };
+        let (session, reply) = Session::new(id, self.revision, &ctx);
         self.active = Some(Active {
             name: entry.name.clone(),
             session,
@@ -162,6 +199,13 @@ impl Runner {
                 step.effect = match e.payload {
                     Payload::CreatePoint(p) => Some(Effect::Point(p)),
                     Payload::CreateLine(a, b) => Some(Effect::Line(a, b)),
+                    Payload::CreateCircle(c, r, xy, _) => Some(Effect::Circle(c, r, xy)),
+                    Payload::CreateArc(s, m, e) => Some(Effect::Arc(s, m, e)),
+                    Payload::CreateRectangle(c, r) => Some(Effect::Rectangle(c, r)),
+                    Payload::CreateBox(a, b, h, p) => Some(Effect::Box(a, b, h, p)),
+                    Payload::DeleteObjects(n) => Some(Effect::Delete(n)),
+                    Payload::TranslateObjects(n, v) => Some(Effect::Move(n, v)),
+                    Payload::CopyObjects(n, v) => Some(Effect::Copy(n, v)),
                     _ => None,
                 };
                 if step.effect.is_none() {
@@ -201,21 +245,30 @@ impl Runner {
         }
     }
 
-    /// The host published the pending effect (one new object, one Undo record).
-    pub fn applied(&mut self, label: &str) -> Step {
+    /// The host published the pending effect (`changed`: the document revision
+    /// advanced; a Delete that removed nothing does not). `text` is the effect's
+    /// APPLIED text: a label, a count (Delete/Move) or the copies' names (Copy).
+    pub fn applied(&mut self, text: &str, changed: bool) -> Step {
         let mut step = Step {
             messages: Vec::new(),
             effect: None,
         };
-        self.revision += 1;
+        if changed {
+            self.revision += 1;
+        }
         let revision = self.revision;
-        self.ack(
-            Outcome::Applied {
-                revision,
-                text: label,
-            },
-            &mut step,
-        );
+        self.ack(Outcome::Applied { revision, text }, &mut step);
+        step
+    }
+
+    /// The host could not publish the pending effect; nothing changed.
+    pub fn failed(&mut self, reason: &str) -> Step {
+        let mut step = Step {
+            messages: Vec::new(),
+            effect: None,
+        };
+        let revision = self.revision;
+        self.ack(Outcome::Failed { revision, reason }, &mut step);
         step
     }
 
@@ -229,10 +282,15 @@ impl Runner {
             return step;
         };
         self.request += 1;
-        match a
-            .session
-            .feed(self.request, self.revision, input, &Context::default())
-        {
+        match a.session.feed(
+            self.request,
+            self.revision,
+            input,
+            &Context {
+                selection: &self.selection,
+                ..Default::default()
+            },
+        ) {
             Ok((session, reply)) => {
                 if let Some(a) = self.active.as_mut() {
                     a.session = session;
@@ -270,7 +328,7 @@ mod tests {
         assert_eq!(r.preview_points(), vec![[0.0; 3]]);
         let s = r.feed(Input::Text("3,4,0"));
         assert_eq!(s.effect, Some(Effect::Line([0.0; 3], [3.0, 4.0, 0.0])));
-        let s = r.applied("line");
+        let s = r.applied("line", true);
         assert_eq!(s.messages, vec!["Created line".to_string()]);
         assert_eq!((r.active_name(), r.revision), (None, 2));
     }
@@ -288,10 +346,10 @@ mod tests {
             (s.messages, r.active_name()),
             (vec!["Line cancelled".into()], None)
         );
-        let s = r.start("Circle").unwrap();
+        let s = r.start("Polyline").unwrap();
         assert_eq!(
             s.messages,
-            vec!["Circle: not implemented in the native host yet".to_string()]
+            vec!["Polyline: not implemented in the native host yet".to_string()]
         );
         assert!(r.start("Qqqqzz").is_none());
         assert_eq!(r.completions("li", 3)[0], "Line");

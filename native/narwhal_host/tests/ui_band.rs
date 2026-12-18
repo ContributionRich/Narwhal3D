@@ -232,3 +232,27 @@ fn a_typed_line_is_drawn_and_undo_removes_it() {
         "undo restores the view"
     );
 }
+
+#[test]
+fn a_typed_box_is_shaded_and_a_typed_delete_removes_it() {
+    let fx = Fixture::new("box");
+    let (scene, base) = fx.viewport(Mode::Shaded);
+    let f = fx.frame(&["--type", "Box\\n-15,0,0\\n-5,10,0\\n8\\n"]);
+    let (bx, by) = narwhal_host::snap::project(&scene.camera, [-10.0, 5.0, 8.0]).unwrap();
+    let c = px(&f, bx as u32, by as u32);
+    assert!(
+        c != px(&base, bx as u32, by as u32) && c[0] > 100 && c[0].abs_diff(c[2]) < 6,
+        "the box top is shaded (neutral grey): {c:?}"
+    );
+    // Select the box by clicking its top, Delete: the viewport is the original again.
+    let click = format!("{},{}", bx as u32, by as u32);
+    let g = fx.frame(&[
+        "--type",
+        "Box\\n-15,0,0\\n-5,10,0\\n8\\n",
+        "--click",
+        &click,
+        "--type",
+        "Delete\\n",
+    ]);
+    assert!(above_band(&g) == above_band(&base), "deleted");
+}

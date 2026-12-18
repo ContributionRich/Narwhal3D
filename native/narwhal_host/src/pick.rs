@@ -57,7 +57,7 @@ pub fn pick_face(cam: &Camera, shaded: &Shaded, x: f64, y: f64) -> Option<(u32, 
     first_hit(shaded, o, d)
 }
 
-fn first_hit(shaded: &Shaded, o: P3, d: P3) -> Option<(u32, f64)> {
+pub fn first_hit(shaded: &Shaded, o: P3, d: P3) -> Option<(u32, f64)> {
     let mut best: Option<(u32, f64)> = None;
     for (k, t) in shaded.triangles.iter().enumerate() {
         let [a, b, c] = t.map(|i| shaded.positions[i as usize]);
