@@ -22,7 +22,9 @@ mod sys {
         pub fn nhd_geometry_info(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_geometry_set_user_string(bytes: *const u8, n: usize, key: *const c_char, value: *const c_char,
             size: *mut usize, error: *mut *mut c_char) -> *mut u8;
-        pub fn nhd_brep_orient_outward(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char)
+        pub fn nhd_brep_flip(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char)
+            -> *mut u8;
+        pub fn nhd_brep_nhf(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char)
             -> *mut u8;
         pub fn nhd_brep_signed_volume(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char)
             -> *mut u8;
@@ -36,7 +38,24 @@ mod sys {
         pub fn nhd_save(model: *mut c_void, plan: *const u8, n: usize, path: *const c_char,
             error: *mut *mut c_char) -> c_int;
         pub fn nhd_records(path: *const c_char, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_testing_cylinder(radius: f64, height: f64, t0: f64, t1: f64, transposed: c_int,
+            size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_write_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
+        pub fn nhd_unit_scale(from: u32, to: u32) -> f64;
+        pub fn nhd_write_structures_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
+        pub fn nhd_display(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_build_point(xyz: *const f64, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_build_box(corners: *const f64, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_build_surface_brep(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_build_planar_face(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_brep_from_description(text: *const c_char, n: usize, size: *mut usize,
+            error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_build_instance(id16: *const u8, m16: *const f64, size: *mut usize, error: *mut *mut c_char)
+            -> *mut u8;
+        pub fn nhd_build_mesh_proxy(verts: *const f64, nv: u32, tris: *const u32, nt: u32, size: *mut usize,
+            error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_build_extrusion(bytes: *const u8, n: usize, height: f64, size: *mut usize,
+            error: *mut *mut c_char) -> *mut u8;
     }
 }
 
@@ -126,8 +145,11 @@ mod imp {
         let vp = v.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
         call!(nhd_geometry_set_user_string(bytes.as_ptr(), bytes.len(), k.as_ptr(), vp))
     }
-    pub fn orient_outward(bytes: &[u8]) -> Result<Vec<u8>, Error> {
-        call!(nhd_brep_orient_outward(bytes.as_ptr(), bytes.len()))
+    pub fn flip(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_brep_flip(bytes.as_ptr(), bytes.len()))
+    }
+    pub fn nhf(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_brep_nhf(bytes.as_ptr(), bytes.len()))
     }
     pub fn signed_volume(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_brep_signed_volume(bytes.as_ptr(), bytes.len()))
@@ -145,14 +167,55 @@ mod imp {
         call!(nhd_nurbs_surface(rational as i32, order[0], order[1], count[0], count[1], cv.as_ptr(),
             ku.as_ptr(), kv.as_ptr()))
     }
+    pub fn display(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_display(bytes.as_ptr(), bytes.len()))
+    }
+    pub fn build_point(p: &[f64; 3]) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_point(p.as_ptr()))
+    }
+    pub fn build_box(c: &[f64; 24]) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_box(c.as_ptr()))
+    }
+    pub fn build_surface_brep(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_surface_brep(bytes.as_ptr(), bytes.len()))
+    }
+    pub fn build_planar_face(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_planar_face(bytes.as_ptr(), bytes.len()))
+    }
+    pub fn brep_from_description(text: &str) -> Result<Vec<u8>, Error> {
+        call!(nhd_brep_from_description(text.as_ptr().cast(), text.len()))
+    }
+    pub fn unit_scale(from: u32, to: u32) -> f64 {
+        unsafe { sys::nhd_unit_scale(from, to) }
+    }
+    pub fn build_instance(id: &[u8; 16], m: &[f64; 16]) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_instance(id.as_ptr(), m.as_ptr()))
+    }
+    pub fn build_mesh_proxy(verts: &[f64], tris: &[u32]) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_mesh_proxy(verts.as_ptr(), (verts.len() / 3) as u32, tris.as_ptr(), (tris.len() / 3) as u32))
+    }
+    pub fn build_extrusion(bytes: &[u8], height: f64) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_extrusion(bytes.as_ptr(), bytes.len(), height))
+    }
     pub fn records(path: &Path) -> Result<Vec<u8>, Error> {
         let p = cpath(path)?;
         call!(nhd_records(p.as_ptr()))
+    }
+    pub fn testing_cylinder(radius: f64, height: f64, t: [f64; 2], transposed: bool) -> Result<Vec<u8>, Error> {
+        call!(nhd_testing_cylinder(radius, height, t[0], t[1], transposed as std::os::raw::c_int))
     }
     pub fn write_fixture(path: &Path) -> Result<(), Error> {
         let p = cpath(path)?;
         let mut error: *mut c_char = std::ptr::null_mut();
         match unsafe { sys::nhd_write_fixture(p.as_ptr(), &mut error) } {
+            0 => Ok(()),
+            _ => Err(unsafe { take_error(error) }),
+        }
+    }
+    pub fn write_structures_fixture(path: &Path) -> Result<(), Error> {
+        let p = cpath(path)?;
+        let mut error: *mut c_char = std::ptr::null_mut();
+        match unsafe { sys::nhd_write_structures_fixture(p.as_ptr(), &mut error) } {
             0 => Ok(()),
             _ => Err(unsafe { take_error(error) }),
         }
@@ -179,13 +242,26 @@ mod imp {
     pub fn geometry_info(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn set_user_string(_: &[u8], _: &str, _: Option<&str>) -> Result<Vec<u8>, Error> { no() }
     pub fn transform(_: &[u8], _: &[f64; 16]) -> Result<Vec<u8>, Error> { no() }
-    pub fn orient_outward(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
+    pub fn flip(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
+    pub fn nhf(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn signed_volume(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn nurbs_curve(_: i32, _: bool, _: i32, _: i32, _: &[f64], _: &[f64]) -> Result<Vec<u8>, Error> { no() }
     pub fn nurbs_surface(_: bool, _: [i32; 2], _: [i32; 2], _: &[f64], _: &[f64], _: &[f64])
         -> Result<Vec<u8>, Error> { no() }
     pub fn records(_: &Path) -> Result<Vec<u8>, Error> { no() }
+    pub fn display(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
+    pub fn build_point(_: &[f64; 3]) -> Result<Vec<u8>, Error> { no() }
+    pub fn build_box(_: &[f64; 24]) -> Result<Vec<u8>, Error> { no() }
+    pub fn build_surface_brep(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
+    pub fn build_planar_face(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
+    pub fn build_extrusion(_: &[u8], _: f64) -> Result<Vec<u8>, Error> { no() }
+    pub fn build_mesh_proxy(_: &[f64], _: &[u32]) -> Result<Vec<u8>, Error> { no() }
+    pub fn build_instance(_: &[u8; 16], _: &[f64; 16]) -> Result<Vec<u8>, Error> { no() }
+    pub fn unit_scale(_: u32, _: u32) -> f64 { 0.0 }
+    pub fn brep_from_description(_: &str) -> Result<Vec<u8>, Error> { no() }
     pub fn write_fixture(_: &Path) -> Result<(), Error> { no() }
+    pub fn write_structures_fixture(_: &Path) -> Result<(), Error> { no() }
+    pub fn testing_cylinder(_: f64, _: f64, _: [f64; 2], _: bool) -> Result<Vec<u8>, Error> { no() }
 }
 
 pub(crate) use imp::*;

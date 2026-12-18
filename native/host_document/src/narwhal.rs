@@ -7,7 +7,6 @@
 use crate::{Document, Error, Id, Master, Result, ANALYTIC_MASTER, MASTER_DIGEST_KEY, REPRESENTATION_KEY};
 use narwhal_document_core::{container, sha256 as sha};
 use serde_json::{Map, Value};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -23,6 +22,10 @@ pub struct NarwhalContract(pub Map<String, Value>);
 
 pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
     sha::digest(bytes)
+}
+
+pub(crate) fn hex(bytes: &[u8; 32]) -> String {
+    hex_sha(bytes)
 }
 
 fn hex_sha(bytes: &[u8; 32]) -> String {
@@ -113,6 +116,7 @@ impl Document {
             if object.master.is_some() {
                 return Err(Error::new(format!("object {object_id} has two masters")));
             }
+            doc.ref_bytes.insert(digest.clone(), bytes.clone());
             object.master = Some(Master { bintools: bytes, sha256: sha, summary: Arc::new(record) });
         }
         doc.contract = Some(NarwhalContract(manifest));
@@ -121,12 +125,14 @@ impl Document {
     }
 
     /// Save a `.narwhal`. Refuses (by name, writing nothing) an object whose representation
-    /// tag and master disagree, and any document without the opened file's OCCT contract.
+    /// tag and master disagree. A document not opened from a `.narwhal` gets the contract the
+    /// app writes with the bundled kernel (OCCT 8.0.1, BinTools format 4, schema1-v1).
     pub fn save_narwhal(&mut self, path: &Path) -> Result<()> {
-        let contract = self.contract.clone().ok_or_else(|| Error::new(
-            "not implemented yet: a .narwhal needs the OCCT format contract of an opened .narwhal"))?;
+        let mut contract = self.contract.clone().unwrap_or_else(default_contract);
         let mut records = Vec::new();
-        let mut overrides = HashMap::new();
+        let (overrides, refs_kept) = self.save_overrides(true)?;
+        // narwhal_document: schema 2 only when a native_master_ref is actually kept.
+        contract.0.insert("schema".into(), Value::from(if refs_kept > 0 { 2 } else { 1 }));
         let scratch = Scratch::path("save")?;
         std::fs::create_dir_all(scratch.0.join("masters")).map_err(|e| io("staging", e))?;
         for object in self.objects() {
@@ -148,10 +154,6 @@ impl Document {
             let member = format!("masters/{uuid}.brep");
             std::fs::write(scratch.0.join(&member), &master.bintools).map_err(|e| io("staging a master", e))?;
             let digest = hex_sha(&master.sha256);
-            if object.geometry.user_string(MASTER_DIGEST_KEY) != Some(digest.as_str()) {
-                let bytes = crate::ffi::set_user_string(&self.geometry_archive(object.id)?, MASTER_DIGEST_KEY, Some(&digest))?;
-                overrides.insert(object.id, Arc::<[u8]>::from(bytes));
-            }
             let mut record = (*master.summary).clone();
             record.insert("object_id".into(), Value::String(uuid));
             record.insert("member".into(), Value::String(member));
@@ -160,6 +162,7 @@ impl Document {
         }
         let member = contract.0.get("document_member").and_then(Value::as_str).unwrap_or("document.3dm").to_owned();
         self.write_3dm(&scratch.0.join(&member), &overrides)?;
+        self.embed_preview(&scratch.0.join(&member));
         let mut manifest = contract.0.clone();
         manifest.insert("masters".into(), Value::Array(records));
         let mut text = serde_json::to_vec(&Value::Object(manifest)).map_err(|e| io("manifest", e))?;
@@ -171,6 +174,7 @@ impl Document {
         container::pack(&scratch.0, path).map_err(|e| io("the container cannot be written", e))?;
         self.path = Some(path.to_path_buf());
         self.modified = false;
+        self.contract = Some(contract);
         Ok(())
     }
 
@@ -178,4 +182,17 @@ impl Document {
     pub fn set_narwhal_contract(&mut self, contract: NarwhalContract) {
         self.contract = Some(contract);
     }
+}
+
+/// The manifest fields the app writes with the bundled kernel (MEASURED in its own saves).
+pub fn default_contract() -> NarwhalContract {
+    let mut m = Map::new();
+    m.insert("format".into(), Value::from(FORMAT));
+    m.insert("schema".into(), Value::from(1));
+    m.insert("summary_codec".into(), Value::from("schema1-v1"));
+    m.insert("document_member".into(), Value::from("document.3dm"));
+    m.insert("master_encoding".into(), Value::from(MASTER_ENCODING));
+    m.insert("occt_version".into(), Value::from("8.0.1.0"));
+    m.insert("bintools_format".into(), Value::from(crate::occt::DEFAULT_BINTOOLS_FORMAT));
+    NarwhalContract(m)
 }

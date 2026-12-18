@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Exact OCCT master operations through native/geometry_core's C ABI: the similarity
+//! transform a moved master needs and the `.narwhal` schema-1 summary of a master.
+//! Without geometry_core linked every call fails by name.
+#![allow(unsafe_code)]
+use crate::{Error, Result};
+use serde_json::{Map, Value};
+
+#[cfg_attr(has_geometry_core, allow(dead_code))]
+const NOT_BUILT: &str = "geometry_core not linked (set NARWHAL_GEOMETRY_CORE_DIR)";
+
+/// The BinTools encoding the app writes (document_compat.writer_bintools_format, OCCT 8.0.1).
+pub const DEFAULT_BINTOOLS_FORMAT: u32 = 4;
+
+#[cfg(has_geometry_core)]
+mod sys {
+    extern "C" {
+        pub fn narwhal_geometry_core_shape_summary_v1(input: *const u8, length: usize, output: *mut f64) -> i32;
+        pub fn narwhal_geometry_core_transform_brep_v1(input: *const u8, length: usize, matrix: *const f64,
+            format: u32, output: *mut u8, capacity: usize) -> i64;
+        pub fn narwhal_geometry_core_document_proxy_mesh_v1(input: *const u8, length: usize, codec: u32,
+            output: *mut u8, capacity: usize) -> i64;
+        pub fn narwhal_geometry_core_brep_description_v1(input: *const u8, length: usize, output: *mut u8,
+            capacity: usize) -> i64;
+        pub fn narwhal_geometry_core_faces_from_nurbs_v1(input: *const u8, length: usize, format: u32,
+            output: *mut u8, capacity: usize) -> i64;
+        pub fn narwhal_geometry_core_volume_properties_v1(input: *const u8, length: usize, eps: f64,
+            only_closed: u32, output: *mut f64) -> i32;
+    }
+}
+
+fn core_error(code: i64) -> Error {
+    Error::new(match code {
+        -1 => "refused: an invalid argument or a singular transform (it would flatten the exact master)".to_string(),
+        -4 => "refused: OCCT could not apply the transform to the exact master (BRepBuilderAPI_GTransform failed)".to_string(),
+        -5 => "the master is not readable OCCT BinTools".to_string(),
+        -2 => "the master exceeds the geometry-core limits".to_string(),
+        c => format!("geometry-core failure {c}"),
+    })
+}
+
+pub fn available() -> bool {
+    cfg!(has_geometry_core)
+}
+
+#[cfg(has_geometry_core)]
+fn raw_summary(bytes: &[u8]) -> Result<[f64; 24]> {
+    let mut out = [0.0f64; 24];
+    let status = unsafe { sys::narwhal_geometry_core_shape_summary_v1(bytes.as_ptr(), bytes.len(), out.as_mut_ptr()) };
+    if status != 0 {
+        return Err(core_error(status as i64));
+    }
+    Ok(out)
+}
+#[cfg(not(has_geometry_core))]
+fn raw_summary(_: &[u8]) -> Result<[f64; 24]> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// The master moved by a row-major 4x4 similarity, BinTools at `format`.
+#[cfg(has_geometry_core)]
+pub fn transform(bytes: &[u8], m: &[f64; 16], format: u32) -> Result<Vec<u8>> {
+    let n = unsafe {
+        sys::narwhal_geometry_core_transform_brep_v1(bytes.as_ptr(), bytes.len(), m.as_ptr(), format, std::ptr::null_mut(), 0)
+    };
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    let mut out = vec![0u8; n as usize];
+    let k = unsafe {
+        sys::narwhal_geometry_core_transform_brep_v1(bytes.as_ptr(), bytes.len(), m.as_ptr(), format, out.as_mut_ptr(), out.len())
+    };
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    Ok(out)
+}
+#[cfg(not(has_geometry_core))]
+pub fn transform(_: &[u8], _: &[f64; 16], _: u32) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// Signed volume of openNURBS faces ("NHF1" from the host's openNURBS glue) imported
+/// exactly into OCCT: BRepGProp over every face with its orientation (OnlyClosed = false),
+/// adaptive to 1e-12. Positive = outward faces.
+#[cfg(has_geometry_core)]
+pub fn faces_signed_volume(nhf: &[u8]) -> Result<f64> {
+    let n = unsafe {
+        sys::narwhal_geometry_core_faces_from_nurbs_v1(nhf.as_ptr(), nhf.len(), DEFAULT_BINTOOLS_FORMAT, std::ptr::null_mut(), 0)
+    };
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    let mut shape = vec![0u8; n as usize];
+    let k = unsafe {
+        sys::narwhal_geometry_core_faces_from_nurbs_v1(nhf.as_ptr(), nhf.len(), DEFAULT_BINTOOLS_FORMAT, shape.as_mut_ptr(), shape.len())
+    };
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    let mut out = [0.0f64; 5];
+    let status = unsafe {
+        sys::narwhal_geometry_core_volume_properties_v1(shape.as_ptr(), shape.len(), 1e-12, 0, out.as_mut_ptr())
+    };
+    if status != 0 {
+        return Err(core_error(status as i64));
+    }
+    if !out[0].is_finite() {
+        return Err(Error::new("OCCT measured no finite volume for the faces"));
+    }
+    Ok(out[0])
+}
+#[cfg(not(has_geometry_core))]
+pub fn faces_signed_volume(_: &[u8]) -> Result<f64> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// The app's display proxy mesh of a master by schema-1 document proxy `codec` (1..=4):
+/// flat vertices and triangles, reversed faces' winding flipped. `Ok(None)` when OCCT
+/// produced no triangles (the app then retries the coarser codec).
+#[cfg(has_geometry_core)]
+pub fn document_proxy_mesh(bytes: &[u8], codec: u32) -> Result<Option<(Vec<f64>, Vec<u32>)>> {
+    let n = unsafe {
+        sys::narwhal_geometry_core_document_proxy_mesh_v1(bytes.as_ptr(), bytes.len(), codec, std::ptr::null_mut(), 0)
+    };
+    if n == -4 {
+        return Ok(None);
+    }
+    if n < 8 {
+        return Err(core_error(n.min(-6)));
+    }
+    let mut out = vec![0u8; n as usize];
+    let k = unsafe {
+        sys::narwhal_geometry_core_document_proxy_mesh_v1(bytes.as_ptr(), bytes.len(), codec, out.as_mut_ptr(), out.len())
+    };
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    let word = |at: usize| u32::from_le_bytes(out[at..at + 4].try_into().unwrap()) as usize;
+    let (nv, nt) = (word(0), word(4));
+    if out.len() != 8 + nv * 24 + nt * 12 {
+        return Err(Error::new("geometry-core returned a malformed display mesh"));
+    }
+    let verts = (0..nv * 3).map(|i| f64::from_le_bytes(out[8 + i * 8..16 + i * 8].try_into().unwrap())).collect();
+    let base = 8 + nv * 24;
+    let tris = (0..nt * 3).map(|i| word(base + i * 4) as u32).collect();
+    Ok(Some((verts, tris)))
+}
+#[cfg(not(has_geometry_core))]
+pub fn document_proxy_mesh(_: &[u8], _: u32) -> Result<Option<(Vec<f64>, Vec<u32>)>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// The master as brep_writer's "ONBREP 1" text (occt_backend.brep_description).
+#[cfg(has_geometry_core)]
+pub fn brep_description(bytes: &[u8]) -> Result<String> {
+    let n = unsafe { sys::narwhal_geometry_core_brep_description_v1(bytes.as_ptr(), bytes.len(), std::ptr::null_mut(), 0) };
+    if n <= 0 {
+        return Err(core_error(n.min(-6)));
+    }
+    let mut out = vec![0u8; n as usize];
+    let k = unsafe { sys::narwhal_geometry_core_brep_description_v1(bytes.as_ptr(), bytes.len(), out.as_mut_ptr(), out.len()) };
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    String::from_utf8(out).map_err(|_| Error::new("the brep description is not text"))
+}
+#[cfg(not(has_geometry_core))]
+pub fn brep_description(_: &[u8]) -> Result<String> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// GeomAbs_SurfaceType value -> the name occt_backend.face_types reports.
+const FACE_NAMES: [&str; 9] = ["PLANE", "CYLINDER", "CONE", "SPHERE", "TORUS", "BEZIER", "BSPLINE", "REVOLUTION", "EXTRUSION"];
+
+/// The schema-1 summary the app records for a master (narwhal_document._shape_record),
+/// without object_id/member/sha256. `wrapper_type` is what a BinTools read yields
+/// ("TopoDS_Shape"), as the app's own moved masters record.
+pub fn summary(bytes: &[u8]) -> Result<Map<String, Value>> {
+    let s = raw_summary(bytes)?;
+    if s[1] == 0.0 {
+        return Err(Error::new("the master is an invalid exact OCCT shape"));
+    }
+    let mut faces = Map::new();
+    for (i, count) in s[3..15].iter().enumerate() {
+        if *count == 0.0 {
+            continue;
+        }
+        let name = FACE_NAMES.get(i).ok_or_else(|| {
+            Error::new("not implemented yet: a master with offset or other surface faces cannot be summarized")
+        })?;
+        faces.insert((*name).into(), Value::from(*count as u64));
+    }
+    let bounds: Vec<Value> = s[15..21].iter().map(|v| Value::from(*v)).collect();
+    if s[15..21].iter().any(|v| !v.is_finite()) {
+        return Err(Error::new("the master has non-finite exact bounds"));
+    }
+    let airtight = s[2] != 0.0;
+    let volume = if airtight { Value::from(s[21]) } else { Value::Null };
+    if airtight && !s[21].is_finite() {
+        return Err(Error::new("the master has a non-finite exact volume"));
+    }
+    let mut m = Map::new();
+    m.insert("wrapper_type".into(), Value::from("TopoDS_Shape"));
+    m.insert("shape_enum".into(), Value::from(s[0] as u64));
+    m.insert("airtight".into(), Value::from(airtight));
+    m.insert("face_types".into(), Value::Object(faces));
+    m.insert("bounds".into(), Value::Array(bounds));
+    m.insert("volume".into(), volume);
+    Ok(m)
+}
