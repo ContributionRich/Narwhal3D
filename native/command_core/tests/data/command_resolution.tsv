@@ -658,7 +658,7 @@ yb	-
 yc	copytoclipboard
 yd	-
 ye	-
-yf	selpolysrf
+yf	-
 yg	-
 yh	-
 yi	-
@@ -925,8 +925,8 @@ slr	-
 selsr	selsrf
 slsrf	-
 selpolysr	selpolysrf
-slpolysrf	selpolysrf
-sloyr	selpolysrf
+slpolysrf	-
+sloyr	-
 selp	selpolysrf
 slpt	-
 slt	-

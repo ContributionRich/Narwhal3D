@@ -177,6 +177,7 @@ projectosnap	ProjectOsnap	ProjectOsnapCmd	commands
 snaptolocked	SnapToLocked	SnapToLockedCmd	commands
 selclosedsrf	SelClosedSrf	SelClosedSrfCmd	commands
 selopensrf	SelOpenSrf	SelOpenSrfCmd	commands
+selclosedpolysrf	SelClosedPolysrf	SelClosedPolysrfCmd	commands
 import	Import	ImportCmd	import_commands
 filletedge	FilletEdge	FilletEdgeCmd	solid_commands
 chamferedge	ChamferEdge	ChamferEdgeCmd	solid_commands

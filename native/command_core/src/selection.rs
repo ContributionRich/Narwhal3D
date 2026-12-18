@@ -45,9 +45,15 @@ pub const SELECT_ID: u32 = 20;
 pub const SELECT_CLOSED_SURFACES: u32 = 21;
 /// SelOpenSrf (#1012).
 pub const SELECT_OPEN_SURFACES: u32 = 22;
+/// SelClosedPolysrf (#1002).
+pub const SELECT_CLOSED_POLYSURFACES: u32 = 23;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
-const TYPE_FILTERS: &[u32] = &[SELECT_CLOSED_SURFACES, SELECT_OPEN_SURFACES];
+const TYPE_FILTERS: &[u32] = &[
+    SELECT_CLOSED_SURFACES,
+    SELECT_OPEN_SURFACES,
+    SELECT_CLOSED_POLYSURFACES,
+];
 
 /// Object kinds the host reports (the rhino3dm geometry class).
 pub const OBJECT_OTHER: u32 = 0;
@@ -127,6 +133,9 @@ impl ObjectFacts {
         (self.kind == OBJECT_BREP && self.flags & OBJECT_CLOSED_UNKNOWN == 0)
             .then_some(self.flags & OBJECT_CLOSED != 0)
     }
+    fn polysurface(&self) -> bool {
+        self.kind == OBJECT_BREP && self.faces > 1
+    }
     fn surface(&self) -> bool {
         self.kind == OBJECT_BREP && self.faces == 1
     }
@@ -141,6 +150,7 @@ impl ObjectFacts {
             SELECT_OPEN_CURVES => self.known_closed() == Some(false),
             SELECT_CLOSED_SURFACES => self.surface() && self.known_solid() == Some(true),
             SELECT_OPEN_SURFACES => self.surface() && self.known_solid() == Some(false),
+            SELECT_CLOSED_POLYSURFACES => self.polysurface() && self.known_solid() == Some(true),
             _ => false,
         }
     }

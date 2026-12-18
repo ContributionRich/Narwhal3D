@@ -90,6 +90,7 @@ pub const BASE: &[&str] = &[
     "Pipe", "Osnap", "DisableOsnap", "ProjectOsnap", "SnapToLocked",
     "SelClosedSrf",
     "SelOpenSrf",
+    "SelClosedPolysrf",
 ];
 
 /// Late registrations (`PROVIDED` tuples), in the order the host imports them:
