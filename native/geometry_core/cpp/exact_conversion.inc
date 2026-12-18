@@ -13,6 +13,9 @@
 #include <HatchGen_Domain.hxx>
 #include <TopoDS_Compound.hxx>
 #include <BRepLib.hxx>
+#include <GeomAPI_ProjectPointOnSurf.hxx>
+#include <ShapeAnalysis_Surface.hxx>
+#include <IntTools_FClass2d.hxx>
 #include <HLRAlgo_Projector.hxx>
 #include <HLRBRep_Algo.hxx>
 #include <HLRBRep_HLRToShape.hxx>
@@ -1248,6 +1251,377 @@ extern "C" std::int32_t narwhal_occt_adapter_minimum_distance(const std::uint8_t
     BRepExtrema_DistShapeShape query(left, right);
     query.Perform();
     *out = query.IsDone() ? query.Value() : std::numeric_limits<double>::infinity();
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// occt_backend.face_edge_descriptors: the edges of the face_index-th unique face of a copy of
+// `shape` with BRepLib::EncodeRegularity applied, in that face's TopExp_Explorer order.
+// out[0] = unique face count, out[1] = unique edge count, then (edge id, flags) per edge with
+// flags bit 0 = seam or degenerate, bit 1 = G1-or-better continuity between two distinct
+// faces. *required = edge rows (0 when face_index is out of range; the header still says
+// why); kBufferTooSmall when capacity < 2 + 2 * rows.
+extern "C" std::int32_t narwhal_occt_adapter_face_edge_descriptors(
+    const std::uint8_t* data, std::size_t length, std::uint32_t face_index, std::int64_t* out,
+    std::size_t capacity, std::size_t* required) noexcept {
+  if (data == nullptr || length == 0 || required == nullptr || (capacity != 0 && out == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    const TopoDS_Shape copied = BRepBuilderAPI_Copy(shape, true).Shape();
+    BRepLib::EncodeRegularity(copied);
+    ShapeMap faces, edges;
+    map_shapes(copied, TopAbs_FACE, faces);
+    map_shapes(copied, TopAbs_EDGE, edges);
+    TopTools_IndexedDataMapOfShapeListOfShape ancestors;
+    TopExp::MapShapesAndAncestors(copied, TopAbs_EDGE, TopAbs_FACE, ancestors);
+    std::vector<std::int64_t> rows{faces.Extent(), edges.Extent()};
+    if (face_index >= 1 && face_index <= static_cast<std::uint32_t>(faces.Extent())) {
+      const TopoDS_Face face = TopoDS::Face(faces.FindKey(static_cast<int>(face_index)));
+      for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
+        const TopoDS_Edge edge = TopoDS::Edge(it.Current());
+        const int id = edges.FindIndex(edge);
+        if (id < 1) continue;
+        std::vector<TopoDS_Face> adjacent;
+        if (ancestors.Contains(edge)) {
+          for (const TopoDS_Shape& f : ancestors.FindFromKey(edge)) adjacent.push_back(TopoDS::Face(f));
+        }
+        bool seam = BRep_Tool::Degenerated(edge);
+        for (const TopoDS_Face& f : adjacent) seam = seam || BRep_Tool::IsClosed(edge, f);
+        std::vector<TopoDS_Face> distinct;
+        for (const TopoDS_Face& f : adjacent) {
+          bool seen = false;
+          for (const TopoDS_Face& d : distinct) seen = seen || f.IsSame(d);
+          if (!seen) distinct.push_back(f);
+        }
+        bool tangent = false;
+        if (distinct.size() == 2) {
+          switch (BRep_Tool::Continuity(edge, distinct[0], distinct[1])) {
+            case GeomAbs_G1: case GeomAbs_G2: case GeomAbs_C1: case GeomAbs_C2:
+            case GeomAbs_C3: case GeomAbs_CN: tangent = true; break;
+            default: break;
+          }
+        }
+        rows.push_back(id);
+        rows.push_back((seam ? 1 : 0) | (tangent ? 2 : 0));
+      }
+    }
+    *required = (rows.size() - 2) / 2;
+    if (capacity < rows.size()) return kBufferTooSmall;
+    std::memcpy(out, rows.data(), rows.size() * sizeof(std::int64_t));
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// The nearest face of `shape` to a point, the queries occt_backend made face by face through
+// OCP: every unique face (unique_faces order) measured by its own BRepExtrema query from a
+// vertex at `point`. *found = 0 when no face query completes. Modes:
+//  0 nearest_face_radius: out = kind code, distance, foot[3], radius (NaN: none or a cone's
+//    section, which is |foot - center|; +inf for a plane), center[3], axis[3], extras (0 none, 1 center + axis, 2 center only). Ties
+//    within 1e-7 of the best prefer the first CURVED face.
+//  1 nearest_face_frame: out = point[3], du[3], dv[3], normal[3] at ShapeAnalysis_Surface's
+//    (u, v) of the foot on the first strictly nearest face; normal reversed on a REVERSED face.
+//  2 closest_point_and_normal_on_shape: out = distance, foot[3], unit normal[3]; a strictly
+//    nearer face replaces the best only if its foot projects onto the surface and its
+//    normal is non-degenerate.
+namespace {
+struct FaceFoot {
+  double distance;
+  TopoDS_Face face;
+  gp_Pnt foot;
+};
+}  // namespace
+
+extern "C" std::int32_t narwhal_occt_adapter_nearest_face(const std::uint8_t* data,
+                                                          std::size_t length, std::uint32_t mode,
+                                                          const double* point, double* out,
+                                                          std::int32_t* found) noexcept {
+  if (data == nullptr || length == 0 || mode > 2 || point == nullptr || out == nullptr ||
+      found == nullptr) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    *found = 0;
+    const TopoDS_Vertex vertex =
+        BRepBuilderAPI_MakeVertex(gp_Pnt(point[0], point[1], point[2])).Vertex();
+    ShapeMap faces;
+    map_shapes(shape, TopAbs_FACE, faces);
+    std::vector<FaceFoot> feet;
+    for (int i = 1; i <= faces.Extent(); ++i) {
+      const TopoDS_Face face = TopoDS::Face(faces.FindKey(i));
+      BRepExtrema_DistShapeShape ext(vertex, face);
+      if (!ext.IsDone() || ext.NbSolution() < 1) continue;
+      feet.push_back({ext.Value(), face, ext.PointOnShape2(1)});
+    }
+    if (mode == 0) {
+      if (feet.empty()) return kOk;
+      double best = feet.front().distance;
+      for (const FaceFoot& f : feet) best = std::min(best, f.distance);
+      const FaceFoot* pick = nullptr;
+      for (const FaceFoot& f : feet) {
+        if (f.distance <= best + 1e-7 &&
+            BRepAdaptor_Surface(f.face).GetType() != GeomAbs_Plane) {
+          pick = &f;
+          break;
+        }
+      }
+      if (pick == nullptr) {
+        for (const FaceFoot& f : feet) {
+          if (f.distance <= best + 1e-7) {
+            pick = &f;
+            break;
+          }
+        }
+      }
+      const BRepAdaptor_Surface surf(pick->face);
+      const gp_Pnt& q = pick->foot;
+      std::fill(out, out + 13, 0.0);
+      out[0] = static_cast<double>(surface_type_code(pick->face));
+      out[1] = pick->distance;
+      out[2] = q.X(); out[3] = q.Y(); out[4] = q.Z();
+      out[5] = std::numeric_limits<double>::quiet_NaN();
+      // The foot's projection onto an axis, computed as the Python glue did.
+      auto on_axis = [&](const gp_Ax1& ax) {
+        const gp_Pnt o = ax.Location();
+        const gp_Dir u = ax.Direction();
+        const double s = (q.X() - o.X()) * u.X() + (q.Y() - o.Y()) * u.Y() +
+                         (q.Z() - o.Z()) * u.Z();
+        out[6] = o.X() + s * u.X(); out[7] = o.Y() + s * u.Y(); out[8] = o.Z() + s * u.Z();
+        out[9] = u.X(); out[10] = u.Y(); out[11] = u.Z();
+        out[12] = 1;
+      };
+      switch (surf.GetType()) {
+        case GeomAbs_Plane:
+          out[5] = std::numeric_limits<double>::infinity();
+          break;
+        case GeomAbs_Cylinder:
+          on_axis(surf.Cylinder().Axis());
+          out[5] = surf.Cylinder().Radius();
+          break;
+        case GeomAbs_Cone: {
+          // radius: the foot's distance from the axis, measured by the caller (NaN here)
+          on_axis(surf.Cone().Axis());
+          break;
+        }
+        case GeomAbs_Sphere: {
+          const gp_Pnt c = surf.Sphere().Location();
+          out[5] = surf.Sphere().Radius();
+          out[6] = c.X(); out[7] = c.Y(); out[8] = c.Z();
+          out[12] = 2;
+          break;
+        }
+        default:
+          break;
+      }
+      *found = 1;
+      return kOk;
+    }
+    if (mode == 1) {
+      const FaceFoot* best = nullptr;
+      for (const FaceFoot& f : feet) {
+        if (best == nullptr || f.distance < best->distance) best = &f;
+      }
+      if (best == nullptr) return kOk;
+      const double tol = std::max(BRep_Tool::Tolerance(best->face), 1e-7);
+      const gp_Pnt2d uv = ShapeAnalysis_Surface(BRep_Tool::Surface(best->face))
+                              .ValueOfUV(best->foot, tol);
+      gp_Pnt p;
+      gp_Vec du, dv;
+      BRepAdaptor_Surface(best->face).D1(uv.X(), uv.Y(), p, du, dv);
+      gp_Vec n = du.Crossed(dv);
+      if (best->face.Orientation() == TopAbs_REVERSED) n.Reverse();
+      const double values[12] = {p.X(),  p.Y(),  p.Z(),  du.X(), du.Y(), du.Z(),
+                                 dv.X(), dv.Y(), dv.Z(), n.X(),  n.Y(),  n.Z()};
+      std::memcpy(out, values, sizeof(values));
+      *found = 1;
+      return kOk;
+    }
+    bool have = false;
+    double best = 0.0;
+    for (const FaceFoot& f : feet) {
+      if (have && f.distance >= best) continue;
+      const BRepAdaptor_Surface surf(f.face);
+      const TopLoc_Location loc = f.face.Location();
+      const gp_Pnt local =
+          loc.IsIdentity() ? f.foot : f.foot.Transformed(loc.Transformation().Inverted());
+      GeomAPI_ProjectPointOnSurf projection(local, surf.Surface().Surface());
+      if (projection.NbPoints() < 1) continue;
+      double u = 0.0, v = 0.0;
+      projection.LowerDistanceParameters(u, v);
+      gp_Pnt p;
+      gp_Vec du, dv;
+      surf.D1(u, v, p, du, dv);
+      gp_Vec n = du.Crossed(dv);
+      if (n.Magnitude() <= 1e-12) continue;
+      n.Normalize();
+      if (f.face.Orientation() == TopAbs_REVERSED) n.Reverse();
+      have = true;
+      best = f.distance;
+      const double values[7] = {f.distance, f.foot.X(), f.foot.Y(), f.foot.Z(),
+                                n.X(),      n.Y(),      n.Z()};
+      std::memcpy(out, values, sizeof(values));
+    }
+    *found = have ? 1 : 0;
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// occt_backend.face_normal_samples (Dir): every unique face evaluated on its exact surface
+// (BRepAdaptor_Surface::D1) at the grid u_fractions x v_fractions of its UV bounds. Samples
+// outside the trims (IntTools_FClass2d at 1e-9, IN or ON kept) or with a degenerate normal
+// are dropped; a REVERSED face's unit normal is reversed. out = face count F, then F row
+// counts, then per row point[3], normal[3]. *required = 1 + F + 6 * rows (in f64s);
+// kBufferTooSmall when capacity is less.
+extern "C" std::int32_t narwhal_occt_adapter_face_normal_samples(
+    const std::uint8_t* data, std::size_t length, const double* u_fractions, std::size_t nu,
+    const double* v_fractions, std::size_t nv, double* out, std::size_t capacity,
+    std::size_t* required) noexcept {
+  if (data == nullptr || length == 0 || required == nullptr || (nu != 0 && u_fractions == nullptr) ||
+      (nv != 0 && v_fractions == nullptr) || (capacity != 0 && out == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap faces;
+    map_shapes(shape, TopAbs_FACE, faces);
+    std::vector<double> counts, rows;
+    for (int i = 1; i <= faces.Extent(); ++i) {
+      const TopoDS_Face face = TopoDS::Face(faces.FindKey(i));
+      double u0, u1, v0, v1;
+      BRepTools::UVBounds(face, u0, u1, v0, v1);
+      const BRepAdaptor_Surface surf(face);
+      IntTools_FClass2d classifier(face, 1e-9);
+      const bool reversed = face.Orientation() == TopAbs_REVERSED;
+      std::size_t kept = 0;
+      for (std::size_t a = 0; a < nu; ++a) {
+        for (std::size_t b = 0; b < nv; ++b) {
+          const double u = u0 + (u1 - u0) * u_fractions[a];
+          const double v = v0 + (v1 - v0) * v_fractions[b];
+          const TopAbs_State state = classifier.Perform(gp_Pnt2d(u, v));
+          if (state != TopAbs_IN && state != TopAbs_ON) continue;
+          gp_Pnt p;
+          gp_Vec du, dv;
+          surf.D1(u, v, p, du, dv);
+          gp_Vec n = du.Crossed(dv);
+          if (n.Magnitude() <= 1e-12) continue;
+          n.Normalize();
+          if (reversed) n.Reverse();
+          rows.insert(rows.end(), {p.X(), p.Y(), p.Z(), n.X(), n.Y(), n.Z()});
+          ++kept;
+        }
+      }
+      counts.push_back(static_cast<double>(kept));
+    }
+    *required = 1 + counts.size() + rows.size();
+    if (capacity < *required) return kBufferTooSmall;
+    out[0] = static_cast<double>(counts.size());
+    std::copy(counts.begin(), counts.end(), out + 1);
+    std::copy(rows.begin(), rows.end(), out + 1 + counts.size());
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// occt_backend.edge_chain's per-edge facts, in the unique-edge map order (edge k = row k-1):
+// 15 values per edge = flags (1: seam or degenerate -- then the rest is zero), first and last
+// vertex indices in the unique-vertex map (0 when absent), the curve's first and last points,
+// and unit D1 tangents there ((0,0,0) when |D1| <= 1e-12). *required = edge count;
+// kBufferTooSmall when capacity < 15 * count.
+extern "C" std::int32_t narwhal_occt_adapter_edge_chain_records(
+    const std::uint8_t* data, std::size_t length, double* out, std::size_t capacity,
+    std::size_t* required) noexcept {
+  if (data == nullptr || length == 0 || required == nullptr || (capacity != 0 && out == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap edges, vertices;
+    map_shapes(shape, TopAbs_EDGE, edges);
+    map_shapes(shape, TopAbs_VERTEX, vertices);
+    TopTools_IndexedDataMapOfShapeListOfShape ancestors;
+    TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, ancestors);
+    const std::size_t count = static_cast<std::size_t>(edges.Extent());
+    *required = count;
+    if (capacity < 15 * count) return kBufferTooSmall;
+    auto unit_tangent = [](const BRepAdaptor_Curve& curve, double u, double* t) {
+      gp_Pnt p;
+      gp_Vec d1;
+      curve.D1(u, p, d1);
+      const double n = d1.Magnitude();
+      if (n <= 1e-12) {
+        t[0] = t[1] = t[2] = 0.0;
+      } else {
+        t[0] = d1.X() / n;
+        t[1] = d1.Y() / n;
+        t[2] = d1.Z() / n;
+      }
+    };
+    for (std::size_t k = 0; k < count; ++k) {
+      double* row = out + 15 * k;
+      std::fill(row, row + 15, 0.0);
+      const TopoDS_Edge edge = TopoDS::Edge(edges.FindKey(static_cast<int>(k) + 1));
+      bool seam = BRep_Tool::Degenerated(edge);
+      if (!seam && ancestors.Contains(edge)) {
+        for (const TopoDS_Shape& f : ancestors.FindFromKey(edge)) {
+          if (BRep_Tool::IsClosed(edge, TopoDS::Face(f))) {
+            seam = true;
+            break;
+          }
+        }
+      }
+      if (seam) {
+        row[0] = 1;
+        continue;
+      }
+      const BRepAdaptor_Curve curve(edge);
+      const double u0 = curve.FirstParameter(), u1 = curve.LastParameter();
+      const TopoDS_Vertex v0 = TopExp::FirstVertex(edge, false);
+      const TopoDS_Vertex v1 = TopExp::LastVertex(edge, false);
+      row[1] = (!v0.IsNull() && vertices.Contains(v0)) ? vertices.FindIndex(v0) : 0;
+      row[2] = (!v1.IsNull() && vertices.Contains(v1)) ? vertices.FindIndex(v1) : 0;
+      const gp_Pnt p0 = curve.Value(u0), p1 = curve.Value(u1);
+      row[3] = p0.X(); row[4] = p0.Y(); row[5] = p0.Z();
+      row[6] = p1.X(); row[7] = p1.Y(); row[8] = p1.Z();
+      unit_tangent(curve, u0, row + 9);
+      unit_tangent(curve, u1, row + 12);
+    }
     return kOk;
   } catch (const Standard_Failure&) {
     return kKernelFailure;

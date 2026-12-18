@@ -1,0 +1,795 @@
+//! DISPLAY tessellation of an exact shape (`occt_backend.tessellate`,
+//! `tessellate_with_edges`, `document_proxy_tessellation`). The mesh only draws, snaps and
+//! hit-tests; it is never document geometry and is computed on a mesh-free copy, so the
+//! exact master is untouched.
+use crate::recipe::{write_detail, Refusal};
+use crate::*;
+use std::ffi::c_void;
+use std::sync::Mutex;
+
+extern "C" {
+    fn narwhal_occt_adapter_display_mesh(
+        data: *const u8,
+        length: usize,
+        deflection: f64,
+        angle: f64,
+        want_edges: u32,
+        codec: u32,
+        sink_context: *mut c_void,
+        sink: unsafe extern "C" fn(*mut c_void, *const f64, usize),
+    ) -> i32;
+    fn narwhal_occt_adapter_subobject_topology(
+        data: *const u8,
+        length: usize,
+        deflection: f64,
+        angle: f64,
+        sink_context: *mut c_void,
+        sink: unsafe extern "C" fn(*mut c_void, *const f64, usize),
+    ) -> i32;
+}
+
+/// Header values written before the mesh by [`narwhal_geometry_core_display_mesh_v1`].
+pub const DISPLAY_MESH_HEADER: usize = 3;
+
+/// Relative tolerance for a node lying on a boundary row (`occt_backend.RULED_ROW_TOL`).
+const RULED_ROW_TOL: f64 = 1e-7;
+
+/// A display mesh: vertices, 0-based triangles (outward winding) and the vertex pairs on
+/// the shape's visible B-Rep edges.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DisplayMesh {
+    pub vertices: Vec<[f64; 3]>,
+    pub triangles: Vec<[usize; 3]>,
+    pub edges: Vec<[usize; 2]>,
+}
+
+unsafe extern "C" fn collect(context: *mut c_void, values: *const f64, count: usize) {
+    if context.is_null() || values.is_null() {
+        return;
+    }
+    let sink = unsafe { &mut *context.cast::<Vec<f64>>() };
+    sink.extend_from_slice(unsafe { std::slice::from_raw_parts(values, count) });
+}
+
+/// Python's float `sum` (Neumaier compensated, CPython >= 3.12).
+fn py_sum(values: [f64; 3]) -> f64 {
+    let (mut s, mut c) = (0.0f64, 0.0f64);
+    for x in values {
+        let t = s + x;
+        if s.abs() >= x.abs() {
+            c += (s - t) + x;
+        } else {
+            c += (x - t) + s;
+        }
+        s = t;
+    }
+    if c != 0.0 && c.is_finite() {
+        s + c
+    } else {
+        s
+    }
+}
+
+fn normal_sum(triangles: &[[usize; 3]], nodes: &[[f64; 3]]) -> [f64; 3] {
+    let (mut sx, mut sy, mut sz) = (0.0, 0.0, 0.0);
+    for &[a, b, c] in triangles {
+        let (pa, pb, pc) = (nodes[a - 1], nodes[b - 1], nodes[c - 1]);
+        let (ux, uy, uz) = (pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]);
+        let (vx, vy, vz) = (pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]);
+        sx += uy * vz - uz * vy;
+        sy += uz * vx - ux * vz;
+        sz += ux * vy - uy * vx;
+    }
+    [sx, sy, sz]
+}
+
+/// Re-triangulate an extrusion WALL (ruled along parameter `d`) as a strip of rungs between
+/// its two boundary rows, or `None` to keep OCCT's triangles (`occt_backend._ruled_strip`).
+///
+/// OCCT can mesh a thin ruled wall with skewed fans whose neighbouring triangles crease, so
+/// the viewport draws false lines across the wall (82 of 153 walls in a representative
+/// model). A wall straight along its rulings IS the ruled surface between its boundary
+/// rows, so the row nodes alone (OCCT's own, shared with the caps) are zipped in parameter
+/// order. Display only. Triangles are 1-based, as OCCT's.
+fn ruled_strip(
+    d: usize,
+    uv: &[[f64; 2]],
+    nodes: &[[f64; 3]],
+    occt: &[[usize; 3]],
+) -> Option<Vec<[usize; 3]>> {
+    let along: Vec<f64> = uv.iter().map(|p| p[1 - d]).collect();
+    let across: Vec<f64> = uv.iter().map(|p| p[d]).collect();
+    let lo = across.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = across.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let span = hi - lo;
+    if span.is_nan() || span <= 0.0 {
+        return None;
+    }
+    let tol = RULED_ROW_TOL * 1f64.max(lo.abs()).max(hi.abs()) + 1e-9 * span;
+    let mut row0: Vec<usize> = (0..uv.len())
+        .filter(|&i| (across[i] - lo).abs() <= tol)
+        .collect();
+    let mut row1: Vec<usize> = (0..uv.len())
+        .filter(|&i| (across[i] - hi).abs() <= tol)
+        .collect();
+    if row0.len() < 2 || row1.len() < 2 {
+        return None; // not a two-row wall (trimmed): keep OCCT's
+    }
+    row0.sort_by(|&a, &b| along[a].total_cmp(&along[b]));
+    row1.sort_by(|&a, &b| along[a].total_cmp(&along[b]));
+    let (a0, a1) = (along[row0[0]], along[row0[row0.len() - 1]]);
+    let (b0, b1) = (along[row1[0]], along[row1[row1.len() - 1]]);
+    if (a0 - b0).abs().max((a1 - b1).abs()) > 1e-6 * 1f64.max((a1 - a0).abs()) {
+        return None; // the rows do not span the same profile range
+    }
+    let mut out = Vec::with_capacity(row0.len() + row1.len());
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < row0.len() - 1 || j < row1.len() - 1 {
+        if j >= row1.len() - 1 || (i < row0.len() - 1 && along[row0[i + 1]] <= along[row1[j + 1]]) {
+            out.push([row0[i] + 1, row0[i + 1] + 1, row1[j] + 1]);
+            i += 1;
+        } else {
+            out.push([row1[j] + 1, row0[i] + 1, row1[j + 1] + 1]);
+            j += 1;
+        }
+    }
+    let (old, new) = (normal_sum(occt, nodes), normal_sum(&out, nodes));
+    if py_sum([old[0] * new[0], old[1] * new[1], old[2] * new[2]]) < 0.0 {
+        for t in &mut out {
+            t.swap(1, 2); // keep OCCT's winding (face side)
+        }
+    }
+    Some(out)
+}
+
+fn take(stream: &[f64], at: &mut usize, n: usize) -> Result<std::ops::Range<usize>, Refusal> {
+    let start = *at;
+    let end = start
+        .checked_add(n)
+        .filter(|&e| e <= stream.len())
+        .ok_or_else(|| Refusal {
+            code: ERROR_KERNEL_FAILURE,
+            detail: "the display mesh record is truncated".into(),
+        })?;
+    *at = end;
+    Ok(start..end)
+}
+
+fn count(value: f64) -> Result<usize, Refusal> {
+    if value.is_finite() && value >= 0.0 && value.fract() == 0.0 && value < 9.0e15 {
+        Ok(value as usize)
+    } else {
+        Err(Refusal {
+            code: ERROR_KERNEL_FAILURE,
+            detail: "the display mesh record has an invalid count".into(),
+        })
+    }
+}
+
+/// Assemble the adapter's per-face records into one mesh (`occt_backend._tessellate`).
+fn assemble(stream: &[f64], want_edges: bool) -> Result<DisplayMesh, Refusal> {
+    let mut mesh = DisplayMesh::default();
+    let mut at = 0usize;
+    while at < stream.len() {
+        let head = take(stream, &mut at, 6)?;
+        let h = &stream[head];
+        let (n, nt, has_uv, ruled, reversed, polygons) = (
+            count(h[0])?,
+            count(h[1])?,
+            h[2] == 1.0,
+            h[3],
+            h[4] == 1.0,
+            count(h[5])?,
+        );
+        let base = mesh.vertices.len();
+        let xyz = take(stream, &mut at, n.saturating_mul(3))?;
+        let nodes: Vec<[f64; 3]> = stream[xyz]
+            .chunks_exact(3)
+            .map(|p| [p[0], p[1], p[2]])
+            .collect();
+        let uv: Vec<[f64; 2]> = if has_uv {
+            let r = take(stream, &mut at, n.saturating_mul(2))?;
+            stream[r].chunks_exact(2).map(|p| [p[0], p[1]]).collect()
+        } else {
+            Vec::new()
+        };
+        let tr = take(stream, &mut at, nt.saturating_mul(3))?;
+        let mut tris = Vec::with_capacity(nt);
+        for t in stream[tr].chunks_exact(3) {
+            let t = [count(t[0])?, count(t[1])?, count(t[2])?];
+            if t.iter().any(|&k| k == 0 || k > n) {
+                return Err(Refusal {
+                    code: ERROR_KERNEL_FAILURE,
+                    detail: "the display mesh names a node it does not have".into(),
+                });
+            }
+            tris.push(t);
+        }
+        if want_edges && has_uv && (ruled == 0.0 || ruled == 1.0) {
+            if let Some(zipped) = ruled_strip(ruled as usize, &uv, &nodes, &tris) {
+                tris = zipped;
+            }
+        }
+        for [a, b, c] in tris {
+            let (a, c) = if reversed { (c, a) } else { (a, c) };
+            mesh.triangles
+                .push([base + a - 1, base + b - 1, base + c - 1]);
+        }
+        for _ in 0..polygons {
+            let len = take(stream, &mut at, 1)?;
+            let len = count(stream[len.start])?;
+            let ids = take(stream, &mut at, len)?;
+            let ids: Vec<usize> = stream[ids]
+                .iter()
+                .map(|&v| count(v))
+                .collect::<Result<_, _>>()?;
+            if ids.iter().any(|&k| k == 0 || k > n) {
+                return Err(Refusal {
+                    code: ERROR_KERNEL_FAILURE,
+                    detail: "the display mesh names a node it does not have".into(),
+                });
+            }
+            mesh.edges
+                .extend(ids.windows(2).map(|w| [base + w[0] - 1, base + w[1] - 1]));
+        }
+        mesh.vertices.extend(nodes);
+    }
+    if mesh.triangles.is_empty() {
+        return Err(Refusal {
+            code: ERROR_KERNEL_FAILURE,
+            detail: "tessellation produced no triangles".into(),
+        });
+    }
+    Ok(mesh)
+}
+
+/// The display mesh of `shape` (BinTools). `codec` 0 meshes for the live viewport at
+/// `deflection` / `angle`; 1-4 are the frozen document proxy codecs (`deflection`/`angle`
+/// ignored). `want_edges` adds the visible B-Rep edge pairs and zips extrusion walls.
+pub fn display_mesh(
+    shape: &[u8],
+    deflection: f64,
+    angle: f64,
+    want_edges: bool,
+    codec: u32,
+) -> Result<DisplayMesh, Refusal> {
+    if codec > 4
+        || (codec == 0
+            && !(deflection.is_finite() && deflection > 0.0 && angle.is_finite() && angle > 0.0))
+    {
+        return Err(Refusal {
+            code: ERROR_INVALID_ARGUMENT,
+            detail: format!("unsupported display mesh request (codec {codec})"),
+        });
+    }
+    let mut stream: Vec<f64> = Vec::new();
+    let status = unsafe {
+        narwhal_occt_adapter_display_mesh(
+            shape.as_ptr(),
+            shape.len(),
+            deflection,
+            angle,
+            u32::from(want_edges),
+            codec,
+            (&mut stream as *mut Vec<f64>).cast(),
+            collect,
+        )
+    };
+    if status != ADAPTER_OK {
+        return Err(Refusal {
+            code: adapter_error(status),
+            detail: "the display mesher failed".into(),
+        });
+    }
+    assemble(&stream, want_edges)
+}
+
+fn flatten(mesh: &DisplayMesh) -> Vec<f64> {
+    let mut out = Vec::with_capacity(
+        DISPLAY_MESH_HEADER
+            + 3 * mesh.vertices.len()
+            + 3 * mesh.triangles.len()
+            + 2 * mesh.edges.len(),
+    );
+    out.push(mesh.vertices.len() as f64);
+    out.push(mesh.triangles.len() as f64);
+    out.push(mesh.edges.len() as f64);
+    out.extend(mesh.vertices.iter().flatten());
+    out.extend(mesh.triangles.iter().flatten().map(|&k| k as f64));
+    out.extend(mesh.edges.iter().flatten().map(|&k| k as f64));
+    out
+}
+
+type CachedMesh = (Vec<u8>, Result<Vec<f64>, Refusal>);
+static LAST_MESH: Mutex<Option<CachedMesh>> = Mutex::new(None);
+
+/// Display mesh of `input` (BinTools; see [`display_mesh`]) as f64s:
+/// `[vertex_count, triangle_count, edge_count, xyz * vertices, abc * triangles (0-based),
+/// ab * edges (0-based)]`. Returns the value count, copying only when `capacity` holds it (a
+/// short capacity keeps the result for an immediate identical call); negative error + NUL
+/// detail. `flags` bit 0 = want edges. Never document geometry.
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for `capacity` f64s,
+/// `detail` for `detail_capacity` bytes.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_geometry_core_display_mesh_v1(
+    input: *const u8,
+    input_length: usize,
+    deflection: f64,
+    angle: f64,
+    flags: u32,
+    codec: u32,
+    output: *mut f64,
+    capacity: usize,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        write_detail(detail, detail_capacity, "");
+        if input_length == 0
+            || flags > 1
+            || codec > 4
+            || !span_metadata_is_valid(input, input_length)
+            || (capacity != 0 && !span_metadata_is_valid(output.cast_const(), capacity))
+        {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let shape = unsafe { std::slice::from_raw_parts(input, input_length) };
+        let mut key = shape.to_vec();
+        key.extend_from_slice(&deflection.to_le_bytes());
+        key.extend_from_slice(&angle.to_le_bytes());
+        key.extend_from_slice(&flags.to_le_bytes());
+        key.extend_from_slice(&codec.to_le_bytes());
+        let mut last = match LAST_MESH.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if !matches!(&*last, Some((cached, _)) if *cached == key) {
+            let result = display_mesh(shape, deflection, angle, flags == 1, codec)
+                .map(|mesh| flatten(&mesh));
+            *last = Some((key, result));
+        }
+        let Some((_, result)) = &*last else {
+            return ERROR_UNEXPECTED_FAILURE;
+        };
+        match result {
+            Err(refusal) => {
+                write_detail(detail, detail_capacity, &refusal.detail);
+                let code = refusal.code;
+                *last = None;
+                code
+            }
+            Ok(values) => {
+                let n = values.len() as i64;
+                if capacity >= values.len() {
+                    unsafe { ptr::copy_nonoverlapping(values.as_ptr(), output, values.len()) };
+                    *last = None;
+                }
+                n
+            }
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Pickable parts of a shape (`occt_backend.subobject_topology`), ids 1-based in the
+/// unique-shape map order. Face triangles are display-mesh corner points (hit-testing
+/// only); edge points sample the exact curves; degenerated edges are absent.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Subobjects {
+    pub faces: Vec<Vec<[[f64; 3]; 3]>>,
+    pub edges: Vec<(usize, Vec<[f64; 3]>)>,
+    pub vertices: Vec<[f64; 3]>,
+}
+
+pub fn subobject_topology(
+    shape: &[u8],
+    deflection: f64,
+    angle: f64,
+) -> Result<Subobjects, Refusal> {
+    if !(deflection.is_finite() && deflection > 0.0 && angle.is_finite() && angle > 0.0) {
+        return Err(Refusal {
+            code: ERROR_INVALID_ARGUMENT,
+            detail: "the pick mesh needs a positive deflection and angle".into(),
+        });
+    }
+    let mut stream: Vec<f64> = Vec::new();
+    let status = unsafe {
+        narwhal_occt_adapter_subobject_topology(
+            shape.as_ptr(),
+            shape.len(),
+            deflection,
+            angle,
+            (&mut stream as *mut Vec<f64>).cast(),
+            collect,
+        )
+    };
+    if status != ADAPTER_OK {
+        return Err(Refusal {
+            code: adapter_error(status),
+            detail: "the pick topology could not be built".into(),
+        });
+    }
+    let mut at = 0usize;
+    let head = take(&stream, &mut at, 3)?;
+    let (nf, ne, nv) = (
+        count(stream[head.start])?,
+        count(stream[head.start + 1])?,
+        count(stream[head.start + 2])?,
+    );
+    let mut out = Subobjects::default();
+    for _ in 0..nf {
+        let h = take(&stream, &mut at, 2)?;
+        let (n, nt) = (count(stream[h.start])?, count(stream[h.start + 1])?);
+        let xyz = take(&stream, &mut at, n.saturating_mul(3))?;
+        let nodes: Vec<[f64; 3]> = stream[xyz]
+            .chunks_exact(3)
+            .map(|p| [p[0], p[1], p[2]])
+            .collect();
+        let tr = take(&stream, &mut at, nt.saturating_mul(3))?;
+        let mut tris = Vec::with_capacity(nt);
+        for t in stream[tr].chunks_exact(3) {
+            let mut corner = [[0.0; 3]; 3];
+            for (k, v) in t.iter().enumerate() {
+                let i = count(*v)?;
+                if i == 0 || i > n {
+                    return Err(Refusal {
+                        code: ERROR_KERNEL_FAILURE,
+                        detail: "the pick mesh names a node it does not have".into(),
+                    });
+                }
+                corner[k] = nodes[i - 1];
+            }
+            tris.push(corner);
+        }
+        out.faces.push(tris);
+    }
+    for id in 1..=ne {
+        let h = take(&stream, &mut at, 2)?;
+        let (degenerated, np) = (stream[h.start] == 1.0, count(stream[h.start + 1])?);
+        let r = take(&stream, &mut at, np.saturating_mul(3))?;
+        if !degenerated {
+            out.edges.push((
+                id,
+                stream[r]
+                    .chunks_exact(3)
+                    .map(|p| [p[0], p[1], p[2]])
+                    .collect(),
+            ));
+        }
+    }
+    let r = take(&stream, &mut at, nv.saturating_mul(3))?;
+    out.vertices = stream[r]
+        .chunks_exact(3)
+        .map(|p| [p[0], p[1], p[2]])
+        .collect();
+    if at != stream.len() {
+        return Err(Refusal {
+            code: ERROR_KERNEL_FAILURE,
+            detail: "the pick topology record has trailing values".into(),
+        });
+    }
+    Ok(out)
+}
+
+fn flatten_subobjects(parts: &Subobjects) -> Vec<f64> {
+    let mut out = vec![
+        parts.faces.len() as f64,
+        parts.edges.len() as f64,
+        parts.vertices.len() as f64,
+    ];
+    for tris in &parts.faces {
+        out.push(tris.len() as f64);
+        out.extend(tris.iter().flatten().flatten());
+    }
+    for (id, points) in &parts.edges {
+        out.push(*id as f64);
+        out.push(points.len() as f64);
+        out.extend(points.iter().flatten());
+    }
+    out.extend(parts.vertices.iter().flatten());
+    out
+}
+
+static LAST_SUBOBJECTS: Mutex<Option<CachedMesh>> = Mutex::new(None);
+
+/// [`subobject_topology`] of `input` (BinTools) as f64s: `[faces, kept_edges, vertices,
+/// per face (id = position): triangles, 9 * triangles corner coordinates, per kept edge:
+/// id, points, 3 * points, 3 * vertices]`. Returns the value count, copying only when
+/// `capacity` holds it (a short capacity keeps the result for an immediate identical call);
+/// negative error + NUL detail.
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for `capacity` f64s,
+/// `detail` for `detail_capacity` bytes.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_geometry_core_subobject_topology_v1(
+    input: *const u8,
+    input_length: usize,
+    deflection: f64,
+    angle: f64,
+    output: *mut f64,
+    capacity: usize,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        write_detail(detail, detail_capacity, "");
+        if input_length == 0
+            || !span_metadata_is_valid(input, input_length)
+            || (capacity != 0 && !span_metadata_is_valid(output.cast_const(), capacity))
+        {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let shape = unsafe { std::slice::from_raw_parts(input, input_length) };
+        let mut key = shape.to_vec();
+        key.extend_from_slice(&deflection.to_le_bytes());
+        key.extend_from_slice(&angle.to_le_bytes());
+        let mut last = match LAST_SUBOBJECTS.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if !matches!(&*last, Some((cached, _)) if *cached == key) {
+            let result =
+                subobject_topology(shape, deflection, angle).map(|p| flatten_subobjects(&p));
+            *last = Some((key, result));
+        }
+        let Some((_, result)) = &*last else {
+            return ERROR_UNEXPECTED_FAILURE;
+        };
+        match result {
+            Err(refusal) => {
+                write_detail(detail, detail_capacity, &refusal.detail);
+                let code = refusal.code;
+                *last = None;
+                code
+            }
+            Ok(values) => {
+                let n = values.len() as i64;
+                if capacity >= values.len() {
+                    unsafe { ptr::copy_nonoverlapping(values.as_ptr(), output, values.len()) };
+                    *last = None;
+                }
+                n
+            }
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn replayed(json: &str) -> Vec<u8> {
+        crate::recipe::replay_recipe(json.as_bytes(), 0).expect("the recipe replays")
+    }
+
+    fn signed_volume(mesh: &DisplayMesh, o: [f64; 3]) -> f64 {
+        mesh.triangles
+            .iter()
+            .map(|&[a, b, c]| {
+                let [p, q, r] = [a, b, c].map(|k| {
+                    let v = mesh.vertices[k];
+                    [v[0] - o[0], v[1] - o[1], v[2] - o[2]]
+                });
+                (p[0] * (q[1] * r[2] - q[2] * r[1]) - p[1] * (q[0] * r[2] - q[2] * r[0])
+                    + p[2] * (q[0] * r[1] - q[1] * r[0]))
+                    / 6.0
+            })
+            .sum()
+    }
+
+    #[test]
+    fn located_faces_are_meshed_where_their_location_puts_them() {
+        // Surface-family fixture 281: a radius-2, height-6 cylinder on axis (1, 2, 3) from
+        // (3, -2, 1), MOVED by (20, -5, 11) through its TopLoc_Location.
+        let (mut required, mut selected) = (0usize, 0u64);
+        let mut bytes = Vec::new();
+        for _ in 0..2 {
+            bytes.resize(required, 0);
+            let status = unsafe {
+                crate::narwhal_occt_adapter_make_surface_family_fixture(
+                    281,
+                    bytes.as_mut_ptr(),
+                    bytes.len(),
+                    &mut required,
+                    &mut selected,
+                )
+            };
+            if status == ADAPTER_OK && required == bytes.len() {
+                break;
+            }
+        }
+        assert_eq!(bytes.len(), required);
+        let mesh = display_mesh(&bytes, 0.02, 0.3, true, 0).expect("meshes");
+        let n = 14f64.sqrt();
+        let axis = [1.0 / n, 2.0 / n, 3.0 / n];
+        for v in &mesh.vertices {
+            let d = [v[0] - 23.0, v[1] + 7.0, v[2] - 12.0];
+            let t = d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2];
+            let r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] - t * t;
+            assert!((-1e-6..=6.0 + 1e-6).contains(&t), "node not moved: {v:?}");
+            assert!(r2.sqrt() < 2.0 + 1e-6, "node off the cylinder: {v:?}");
+        }
+    }
+
+    #[test]
+    fn cylinder_mesh_is_closed_outward_and_draws_only_real_edges() {
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        let mesh = display_mesh(&cylinder, 0.02, 0.3, true, 0).expect("meshes");
+        assert!(!mesh.triangles.is_empty());
+        // Outward winding: the signed volume, taken about a point OUTSIDE the solid so every
+        // face counts, is close to pi r^2 h (an unflipped REVERSED face cancels its part).
+        let volume = signed_volume(&mesh, [-7.0, 2.0, -3.0]);
+        let exact = std::f64::consts::PI * 9.0 * 5.0;
+        assert!((volume - exact).abs() < 0.01 * exact, "{volume} vs {exact}");
+        // Only the two circles are drawn: every edge pair lies on one rim (z = 0 or 5); the
+        // vertical periodic seam (z 0 -> 5) is hidden.
+        assert!(!mesh.edges.is_empty());
+        for &[a, b] in &mesh.edges {
+            let (za, zb) = (mesh.vertices[a][2], mesh.vertices[b][2]);
+            assert!((za - zb).abs() < 1e-9, "seam drawn: z {za} -> {zb}");
+            assert!(
+                za.abs() < 1e-9 || (za - 5.0).abs() < 1e-9,
+                "edge off the rims at z={za}"
+            );
+        }
+        // Without edges: same triangles count source, no edge pairs.
+        let plain = display_mesh(&cylinder, 0.02, 0.3, false, 0).unwrap();
+        assert!(plain.edges.is_empty());
+        // Coarser deflection gives a coarser mesh (no stale triangulation reuse); a large
+        // radius so the deflection, not the angle, decides.
+        let big = replayed(r#"{"kind":"cylinder","radius":300,"height":5}"#);
+        let fine = display_mesh(&big, 0.02, 0.3, false, 0).unwrap();
+        let coarse = display_mesh(&big, 0.5, 0.3, false, 0).unwrap();
+        assert!(coarse.vertices.len() < fine.vertices.len());
+    }
+
+    #[test]
+    fn subobjects_follow_the_unique_maps_and_skip_degenerated_edges() {
+        // A cone to a point: 2 faces (side, base); 3 edges, the first the degenerated apex.
+        let cone = replayed(r#"{"kind":"cone","radius":4,"height":6}"#);
+        let parts = subobject_topology(&cone, 0.02, 0.3).expect("parts");
+        let facts = {
+            let mut f = [0u64; 15];
+            let s = unsafe {
+                crate::exact_conversion::narwhal_geometry_core_shape_facts_v1(
+                    cone.as_ptr(),
+                    cone.len(),
+                    f.as_mut_ptr(),
+                )
+            };
+            assert_eq!(s, 0);
+            f
+        };
+        assert_eq!(parts.faces.len() as u64, facts[3]);
+        assert!(parts.faces.iter().all(|t| !t.is_empty()));
+        // Edge ids are positions in the edge map; the degenerated apex is absent, the ids of
+        // the rest do not shift.
+        let ids: Vec<usize> = parts.edges.iter().map(|e| e.0).collect();
+        assert_eq!(ids, vec![2, 3], "edge 1 is the degenerated apex");
+        // The base circle is sampled densely enough to follow the curve exactly.
+        let rim = parts
+            .edges
+            .iter()
+            .find(|(_, pts)| pts.len() > 8)
+            .expect("a sampled circle");
+        for p in &rim.1 {
+            assert!(((p[0] * p[0] + p[1] * p[1]).sqrt() - 4.0).abs() < 1e-9 && p[2].abs() < 1e-9);
+        }
+        // The deflection drives the sampling when the angle is loose: 0.002 on r = 4 needs
+        // ~100 points around the circle.
+        let fine = subobject_topology(&cone, 0.002, 3.0).unwrap();
+        let most = fine.edges.iter().map(|e| e.1.len()).max().unwrap();
+        assert!(most > 50, "{most} points: the deflection is not applied");
+        // Outward triangles: about a point outside, the signed volume ~ pi r^2 h / 3.
+        let mesh = DisplayMesh {
+            vertices: parts.faces.iter().flatten().flatten().copied().collect(),
+            triangles: (0..parts.faces.iter().map(Vec::len).sum::<usize>())
+                .map(|t| [3 * t, 3 * t + 1, 3 * t + 2])
+                .collect(),
+            edges: Vec::new(),
+        };
+        let exact = std::f64::consts::PI * 16.0 * 6.0 / 3.0;
+        let v = signed_volume(&mesh, [-9.0, 3.0, -2.0]);
+        assert!((v - exact).abs() < 0.01 * exact, "{v} vs {exact}");
+        // Vertices: the apex and the base seam vertex.
+        assert_eq!(parts.vertices.len(), 2);
+        assert!(parts.vertices.iter().any(|p| (p[2] - 6.0).abs() < 1e-9));
+    }
+
+    #[test]
+    fn ruled_wall_is_zipped_into_rungs_between_its_rows() {
+        // A unit-square wall ruled in v (d = 1): rows at v = 0 and v = 1 plus one interior
+        // node that OCCT fanned to. The strip drops the interior node and alternates rows.
+        let uv = [
+            [0.0, 0.0],
+            [0.5, 0.0],
+            [1.0, 0.0],
+            [0.0, 1.0],
+            [1.0, 1.0],
+            [0.5, 0.5],
+        ];
+        let nodes: Vec<[f64; 3]> = uv.iter().map(|p| [p[0], 0.0, p[1]]).collect();
+        let occt = [[1, 2, 6], [2, 3, 6], [3, 5, 6], [5, 4, 6], [4, 1, 6]];
+        let zipped = ruled_strip(1, &uv, &nodes, &occt).expect("a two-row wall");
+        assert_eq!(zipped, vec![[1, 2, 4], [2, 3, 4], [4, 3, 5]]);
+        // Same side as OCCT's triangles.
+        let (o, z) = (normal_sum(&occt, &nodes), normal_sum(&zipped, &nodes));
+        assert!(o[1] * z[1] > 0.0);
+        // A trimmed wall (one row has a single node) keeps OCCT's triangles.
+        let trimmed = [[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]];
+        let tn: Vec<[f64; 3]> = trimmed.iter().map(|p| [p[0], 0.0, p[1]]).collect();
+        assert!(ruled_strip(1, &trimmed, &tn, &[[1, 2, 3]]).is_none());
+        // Rows spanning different profile ranges keep OCCT's triangles.
+        let skew = [[0.0, 0.0], [1.0, 0.0], [0.2, 1.0], [1.0, 1.0]];
+        let sn: Vec<[f64; 3]> = skew.iter().map(|p| [p[0], 0.0, p[1]]).collect();
+        assert!(ruled_strip(1, &skew, &sn, &[[1, 2, 4], [1, 4, 3]]).is_none());
+    }
+
+    #[test]
+    fn document_codecs_are_frozen_and_a_bad_request_is_refused() {
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        let c1 = display_mesh(&cylinder, 123.0, 9.0, false, 1).unwrap();
+        let live = display_mesh(&cylinder, 0.02, 0.3, false, 0).unwrap();
+        assert_eq!(
+            c1, live,
+            "codec 1 is the 0.02 / 0.3 mesher whatever is passed"
+        );
+        let big = replayed(r#"{"kind":"cylinder","radius":300,"height":5}"#);
+        let b1 = display_mesh(&big, 0.0, 0.0, false, 1).unwrap();
+        let b3 = display_mesh(&big, 0.0, 0.0, false, 3).unwrap();
+        assert!(
+            b3.vertices.len() < b1.vertices.len(),
+            "codec 3 meshes at 0.08"
+        );
+        assert_eq!(
+            display_mesh(&cylinder, 0.02, 0.3, false, 5)
+                .unwrap_err()
+                .code,
+            ERROR_INVALID_ARGUMENT
+        );
+        let mut detail = [0u8; 64];
+        let n = unsafe {
+            narwhal_geometry_core_display_mesh_v1(
+                cylinder.as_ptr(),
+                cylinder.len(),
+                0.02,
+                0.3,
+                1,
+                0,
+                ptr::null_mut(),
+                0,
+                detail.as_mut_ptr(),
+                detail.len(),
+            )
+        };
+        assert!(n > DISPLAY_MESH_HEADER as i64);
+        let mut out = vec![0f64; n as usize];
+        let again = unsafe {
+            narwhal_geometry_core_display_mesh_v1(
+                cylinder.as_ptr(),
+                cylinder.len(),
+                0.02,
+                0.3,
+                1,
+                0,
+                out.as_mut_ptr(),
+                out.len(),
+                detail.as_mut_ptr(),
+                detail.len(),
+            )
+        };
+        assert_eq!(again, n);
+        let full = display_mesh(&cylinder, 0.02, 0.3, true, 0).unwrap();
+        assert_eq!(out, flatten(&full));
+    }
+}

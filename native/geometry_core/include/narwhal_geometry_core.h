@@ -110,6 +110,38 @@ int64_t narwhal_geometry_core_document_differences_v1(const uint8_t*, size_t, co
 int64_t narwhal_geometry_core_face_covers_translated_v1(const uint8_t*, size_t, const uint8_t*, size_t, const double*, int32_t*);
 int64_t narwhal_geometry_core_shape_facts_v1(const uint8_t*, size_t, uint64_t*);
 int64_t narwhal_geometry_core_face_summaries_v1(const uint8_t*, size_t, double*, size_t);
+int64_t narwhal_geometry_core_face_edge_descriptors_v1(const uint8_t*, size_t, uint32_t, int64_t*, size_t);
+int64_t narwhal_geometry_core_nearest_face_v1(const uint8_t*, size_t, uint32_t, const double*, double*);
+int64_t narwhal_geometry_core_edge_chain_records_v1(const uint8_t*, size_t, double*, size_t);
+/* DISPLAY mesh of exact BinTools bytes (never document geometry; a mesh-free copy is meshed).
+ * (input, len, deflection, angle, flags bit0 = visible B-Rep edge pairs, codec 0 = live
+ * viewport / 1-4 = frozen document proxy codecs, out, capacity f64s, detail, detail_cap).
+ * out = [vertices, triangles, edges, xyz..., abc... (0-based), ab... (0-based)]. Returns the
+ * value count (two-pass: a short capacity keeps the result for the next identical call);
+ * negative error + NUL detail ("tessellation produced no triangles"). */
+int64_t narwhal_geometry_core_display_mesh_v1(const uint8_t*, size_t, double, double, uint32_t, uint32_t, double*, size_t, char*, size_t);
+/* Pickable parts (occt_backend.subobject_topology): (input, len, deflection, angle, out,
+ * capacity f64s, detail, detail_cap). out = [faces, kept_edges, vertices, per face (id =
+ * position): triangles, 9 * triangles corner xyz (display mesh, outward), per kept edge: id,
+ * points, 3 * points (exact curve samples; degenerated edges absent), 3 * vertices]. Two-pass;
+ * negative error + NUL detail. */
+int64_t narwhal_geometry_core_subobject_topology_v1(const uint8_t*, size_t, double, double, double*, size_t, char*, size_t);
+/* How each split curve meets a ONE-face surface: UTF-8 JSON {"a": recipe, "curves":
+ * [[curve, normal|null], ...]} -> one code per curve into out (0 on the surface, 1 projected
+ * along its plane normal, 2 pulled by closest points, 3 misses). Returns the curve count
+ * (codes written when capacity holds them); negative error + NUL detail. */
+int64_t narwhal_geometry_core_split_curve_report_v1(const uint8_t*, size_t, uint8_t*, size_t, char*, size_t);
+int64_t narwhal_geometry_core_face_normal_samples_v1(const uint8_t*, size_t, const double*, size_t, const double*, size_t, double*, size_t);
+/* occt_backend.shape_from_brep_data: foreign B-Rep JSON -> exact BinTools bytes. Returns the
+ * byte count (two-pass: a short capacity keeps the result for the next identical call);
+ * report[0] airtight solid, report[1] collapsed edges; negative error + NUL detail. */
+int64_t narwhal_geometry_core_shape_from_brep_data_v1(const uint8_t*, size_t, double, double, uint8_t*, size_t, double*, uint8_t*, size_t);
+/* occt_backend.wire_from_curve (joined 0: one curve dict JSON) / wire_from_curves (joined 1:
+ * a list) -> exact BinTools wire bytes; byte count, negative error + NUL detail. */
+int64_t narwhal_geometry_core_wire_from_curve_v1(const uint8_t*, size_t, uint32_t, uint8_t*, size_t, uint8_t*, size_t);
+/* occt_backend.transform, non-similarity path: BinTools in, row-major 4x4, recognise (0/1)
+ * -> GTransform'd exact BinTools; byte count (two-pass cached), negative error + NUL detail. */
+int64_t narwhal_geometry_core_general_transform_v1(const uint8_t*, size_t, const double*, uint32_t, uint8_t*, size_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_mass_properties_v1(const uint8_t*, size_t, uint32_t, double*);
 int64_t narwhal_geometry_core_tight_bbox_v1(const uint8_t*, size_t, uint32_t, double*);
 int64_t narwhal_geometry_core_edge_curves_v1(const uint8_t*, size_t, uint8_t*, size_t);

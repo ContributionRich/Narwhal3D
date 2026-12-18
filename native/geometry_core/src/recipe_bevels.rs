@@ -122,7 +122,11 @@ extern "C" {
         loop_count: usize,
         reversed: u32,
     ) -> i32;
-    fn narwhal_occt_adapter_brep_data_finish(build: *mut c_void, context: *mut c_void) -> i32;
+    fn narwhal_occt_adapter_brep_data_finish(
+        build: *mut c_void,
+        context: *mut c_void,
+        airtight: *mut i32,
+    ) -> i32;
 }
 
 const FACE: u32 = 1;
@@ -1108,16 +1112,144 @@ fn knots(v: Option<&Value>, what: &str) -> Result<(Vec<f64>, Vec<i32>), Refusal>
     knot_arrays(&flat).map_err(|r| brep_refuse(r.detail))
 }
 
-/// `occt_backend.shape_from_brep_data` (sew tolerance default 1e-6).
-fn brep_data(replay: &Replay, recipe: &Map<String, Value>) -> Result<(), Refusal> {
-    let kind = "brep_data";
-    let data = need(recipe, kind, "data")?
-        .as_object()
-        .ok_or_else(|| brep_refuse("'data' must be a dict of edges and faces"))?;
-    let tolerance = match recipe.get("tolerance") {
-        None => 1e-6,
-        Some(v) => brep_f64(v, "tolerance")?,
+/// Python's float `sum()` (3.12+: Neumaier-compensated), so a tolerance comparison decides
+/// exactly as `occt_backend._curve_within` did.
+fn py_fsum(values: impl IntoIterator<Item = f64>) -> f64 {
+    let (mut s, mut c) = (0.0f64, 0.0f64);
+    for x in values {
+        let t = s + x;
+        if s.abs() >= x.abs() {
+            c += (s - t) + x;
+        } else {
+            c += (x - t) + s;
+        }
+        s = t;
+    }
+    if c != 0.0 && c.is_finite() {
+        s + c
+    } else {
+        s
+    }
+}
+
+/// True when every pole lies in an axis box whose diagonal is below `tol`. Weights are
+/// positive, so a NURBS curve stays inside its poles' convex hull: such a curve is a point
+/// at `tol` (`_curve_within`).
+fn curve_within(poles: &[[f64; 3]], tol: f64) -> bool {
+    let extent = |k: usize| {
+        let lo = poles.iter().map(|p| p[k]).fold(f64::INFINITY, f64::min);
+        let hi = poles.iter().map(|p| p[k]).fold(f64::NEG_INFINITY, f64::max);
+        (hi - lo) * (hi - lo)
     };
+    py_fsum((0..3).map(extent)) < tol * tol
+}
+
+/// One edge as serialized: EUCLIDEAN poles, weights, rhino3dm's flat knots, degree.
+#[derive(Clone)]
+struct BrepCurve {
+    poles: Vec<[f64; 3]>,
+    weights: Vec<f64>,
+    knots: Vec<f64>,
+    degree: i32,
+    periodic: bool,
+}
+
+/// `curve` with an end piece that is a point (its poles inside a box below `tol`) cut off
+/// at the full-multiplicity knot where it meets the rest; the remaining span is unchanged
+/// pole for pole. None when nothing was cut (`_without_degenerate_ends`).
+fn without_degenerate_ends(curve: &BrepCurve, tol: f64) -> Option<BrepCurve> {
+    if curve.periodic {
+        return None;
+    }
+    let deg = usize::try_from(curve.degree).unwrap_or(0);
+    let (mut poles, mut weights, mut knots) = (
+        curve.poles.clone(),
+        curve.weights.clone(),
+        curve.knots.clone(),
+    );
+    let mut cut = true;
+    while cut {
+        cut = false;
+        // a break of multiplicity `deg` at knots[m .. m + deg] passes through poles[m]
+        for m in 1..poles.len().saturating_sub(1) {
+            if m + deg > knots.len() || deg == 0 || knots[m..m + deg].iter().any(|k| *k != knots[m])
+            {
+                continue;
+            }
+            if curve_within(&poles[m..], tol) {
+                poles.truncate(m + 1);
+                weights.truncate(m + 1);
+                knots.truncate(m + deg);
+            } else if curve_within(&poles[..=m], tol) {
+                poles.drain(..m);
+                weights.drain(..m.min(weights.len()));
+                knots.drain(..m);
+            } else {
+                continue;
+            }
+            cut = true;
+            break;
+        }
+    }
+    (poles.len() != curve.poles.len()).then(|| BrepCurve {
+        poles,
+        weights,
+        knots,
+        ..curve.clone()
+    })
+}
+
+/// True when the collapse pass would change this edge (`_collapsible`).
+fn collapsible(curve: &BrepCurve, tol: f64) -> bool {
+    curve_within(&curve.poles, tol) || without_degenerate_ends(curve, tol).is_some()
+}
+
+fn brep_curve(i: usize, edge: &Value) -> Result<BrepCurve, Refusal> {
+    let edge = edge
+        .as_object()
+        .ok_or_else(|| brep_refuse(format!("edge {i} is not a curve dict")))?;
+    let poles: Vec<[f64; 3]> = edge
+        .get("poles")
+        .and_then(Value::as_array)
+        .ok_or_else(|| brep_refuse(format!("edge {i} has no poles")))?
+        .iter()
+        .map(|p| brep_point(p, "an edge pole"))
+        .collect::<Result<_, _>>()?;
+    // `d.get("weights") or [1.0] * n`, then zip(poles, weights).
+    let weights = match edge.get("weights") {
+        Some(w) if truthy(Some(w), false) => brep_floats(Some(w), "edge weights")?,
+        _ => vec![1.0; poles.len()],
+    };
+    if weights.len() < poles.len() || poles.is_empty() {
+        return Err(brep_refuse(format!(
+            "edge {i} has fewer weights than poles; refused rather than guessed"
+        )));
+    }
+    Ok(BrepCurve {
+        knots: brep_floats(edge.get("knots"), "edge knots")?,
+        degree: brep_degree(edge.get("degree"), "degree")?,
+        periodic: truthy(edge.get("periodic"), false),
+        poles,
+        weights,
+    })
+}
+
+/// How one brep_data build ended.
+struct BrepOutcome {
+    airtight: bool,
+    collapsed: usize,
+}
+
+/// `occt_backend.shape_from_brep_data` (sew tolerance default 1e-6), one build pushed on
+/// the replay stack. `collapse` treats every edge whose whole curve lies inside a box below
+/// `tolerance` as the point it is, and first cuts point-sized end pieces off the others.
+fn brep_data_build(
+    replay: &Replay,
+    data: &Map<String, Value>,
+    tolerance: f64,
+    analytic_tolerance: f64,
+    collapse: bool,
+) -> Result<BrepOutcome, Refusal> {
     let edges = data
         .get("edges")
         .ok_or_else(|| refuse("the \"brep_data\" recipe is missing 'edges'"))?
@@ -1135,43 +1267,37 @@ fn brep_data(replay: &Replay, recipe: &Map<String, Value>) -> Result<(), Refusal
             detail: "native brep_data context allocation failed".into(),
         });
     }
+    // built[i]: the adapter's index of edge i, None for an edge collapsed to a point.
+    let mut built: Vec<Option<u64>> = Vec::with_capacity(edges.len());
+    let mut collapsed = 0usize;
     for (i, edge) in edges.iter().enumerate() {
-        let edge = edge
-            .as_object()
-            .ok_or_else(|| brep_refuse(format!("edge {i} is not a curve dict")))?;
-        let poles: Vec<[f64; 3]> = edge
-            .get("poles")
-            .and_then(Value::as_array)
-            .ok_or_else(|| brep_refuse(format!("edge {i} has no poles")))?
-            .iter()
-            .map(|p| brep_point(p, "an edge pole"))
-            .collect::<Result<_, _>>()?;
-        // `d.get("weights") or [1.0] * n`, then zip(poles, weights).
-        let weights = match edge.get("weights") {
-            Some(w) if truthy(Some(w), false) => brep_floats(Some(w), "edge weights")?,
-            _ => vec![1.0; poles.len()],
-        };
-        if weights.len() < poles.len() || poles.is_empty() {
-            return Err(brep_refuse(format!(
-                "edge {i} has fewer weights than poles; refused rather than guessed"
-            )));
+        let mut curve = brep_curve(i, edge)?;
+        if collapse {
+            if let Some(cut) = without_degenerate_ends(&curve, tolerance) {
+                curve = cut;
+            }
+            if curve_within(&curve.poles, tolerance) {
+                built.push(None);
+                collapsed += 1;
+                continue;
+            }
         }
-        let (k, m) = knots(edge.get("knots"), "edge knots")?;
-        let degree = brep_degree(edge.get("degree"), "degree")?;
-        let flat: Vec<f64> = poles.iter().flatten().copied().collect();
+        let (k, m) = knot_arrays(&curve.knots).map_err(|r| brep_refuse(r.detail))?;
+        let flat: Vec<f64> = curve.poles.iter().flatten().copied().collect();
         let status = unsafe {
             narwhal_occt_adapter_brep_data_edge(
                 build.0,
                 flat.as_ptr(),
-                weights.as_ptr(),
-                poles.len(),
+                curve.weights.as_ptr(),
+                curve.poles.len(),
                 k.as_ptr(),
                 m.as_ptr(),
                 k.len(),
-                degree,
+                curve.degree,
             )
         };
         replay.check(status, &format!("brep_data edge {i}"))?;
+        built.push(Some(built.iter().flatten().count() as u64));
     }
     for (fi, face) in faces.iter().enumerate() {
         let face = face
@@ -1218,9 +1344,6 @@ fn brep_data(replay: &Replay, recipe: &Map<String, Value>) -> Result<(), Refusal
             .get("loops")
             .and_then(Value::as_array)
             .ok_or_else(|| brep_refuse(format!("face {fi} has no loop list")))?;
-        if loops.is_empty() {
-            return Err(brep_refuse(format!("face {fi} has no loop")));
-        }
         let mut trims: Vec<u64> = Vec::new();
         let mut sizes: Vec<usize> = Vec::new();
         let mut outer: Vec<u32> = Vec::new();
@@ -1232,6 +1355,10 @@ fn brep_data(replay: &Replay, recipe: &Map<String, Value>) -> Result<(), Refusal
                 .get("trims")
                 .and_then(Value::as_array)
                 .ok_or_else(|| brep_refuse(format!("face {fi} has a loop without trims")))?;
+            let flag = lp
+                .get("outer")
+                .ok_or_else(|| brep_refuse(format!("face {fi} has a loop without 'outer'")))?;
+            let is_outer = truthy(Some(flag), false);
             let mut count = 0usize;
             for trim in list {
                 let pair = trim
@@ -1249,20 +1376,31 @@ fn brep_data(replay: &Replay, recipe: &Map<String, Value>) -> Result<(), Refusal
                 if ei < 0 {
                     continue; // a singular trim (a pole)
                 }
-                if ei as usize >= edges.len() {
+                let Some(slot) = built.get(ei as usize) else {
                     return Err(brep_refuse(format!(
                         "face {fi} could not be built: trim edge {ei} is out of range"
                     )));
-                }
-                trims.push(ei as u64);
+                };
+                let Some(index) = slot else {
+                    continue; // an edge collapsed to a point
+                };
+                trims.push(*index);
                 trims.push(u64::from(truthy(Some(&pair[1]), false)));
                 count += 1;
             }
+            if count == 0 {
+                if is_outer {
+                    return Err(brep_refuse(format!(
+                        "face {fi}'s outer loop is smaller than the tolerance"
+                    )));
+                }
+                continue; // a hole made only of poles and points bounds nothing
+            }
             sizes.push(count);
-            let flag = lp
-                .get("outer")
-                .ok_or_else(|| brep_refuse(format!("face {fi} has a loop without 'outer'")))?;
-            outer.push(u32::from(truthy(Some(flag), false)));
+            outer.push(u32::from(is_outer));
+        }
+        if sizes.is_empty() {
+            return Err(brep_refuse(format!("face {fi} has no loop")));
         }
         let reversed = u32::from(truthy(face.get("reversed"), false));
         let status = unsafe {
@@ -1280,12 +1418,8 @@ fn brep_data(replay: &Replay, recipe: &Map<String, Value>) -> Result<(), Refusal
                 kv.len(),
                 degree_u,
                 degree_v,
-                ANALYTIC_RECOGNITION_TOL,
-                if trims.is_empty() {
-                    ptr::null()
-                } else {
-                    trims.as_ptr()
-                },
+                analytic_tolerance,
+                trims.as_ptr(),
                 sizes.as_ptr(),
                 outer.as_ptr(),
                 sizes.len(),
@@ -1297,8 +1431,194 @@ fn brep_data(replay: &Replay, recipe: &Map<String, Value>) -> Result<(), Refusal
     if faces.is_empty() {
         return Err(brep_refuse("the brep has no faces"));
     }
-    let status = unsafe { narwhal_occt_adapter_brep_data_finish(build.0, replay.context()) };
-    replay.check(status, kind)
+    let mut airtight = 0i32;
+    let status =
+        unsafe { narwhal_occt_adapter_brep_data_finish(build.0, replay.context(), &mut airtight) };
+    replay.check(status, "brep_data")?;
+    Ok(BrepOutcome {
+        airtight: airtight == 1,
+        collapsed,
+    })
+}
+
+/// The `brep_data` recipe: one build at the recipe's `tolerance` (default 1e-6).
+fn brep_data(replay: &Replay, recipe: &Map<String, Value>) -> Result<(), Refusal> {
+    let data = need(recipe, "brep_data", "data")?
+        .as_object()
+        .ok_or_else(|| brep_refuse("'data' must be a dict of edges and faces"))?;
+    let tolerance = match recipe.get("tolerance") {
+        None => 1e-6,
+        Some(v) => brep_f64(v, "tolerance")?,
+    };
+    brep_data_build(replay, data, tolerance, ANALYTIC_RECOGNITION_TOL, false).map(|_| ())
+}
+
+/// A finished foreign-brep conversion: exact BinTools bytes and its report.
+pub struct BrepConversion {
+    pub bytes: Vec<u8>,
+    pub airtight: bool,
+    pub collapsed_edges: usize,
+}
+
+fn convert_once(
+    data: &Map<String, Value>,
+    tolerance: f64,
+    analytic_tolerance: f64,
+    collapse: bool,
+) -> Result<BrepConversion, Refusal> {
+    let replay = Replay::new(false)?;
+    let outcome = brep_data_build(&replay, data, tolerance, analytic_tolerance, collapse)?;
+    Ok(BrepConversion {
+        bytes: crate::recipe::serialize_top(&replay)?,
+        airtight: outcome.airtight,
+        collapsed_edges: outcome.collapsed,
+    })
+}
+
+/// `occt_backend.shape_from_brep_data`: build a foreign B-Rep (`bridge.brep_data`'s edges,
+/// faces and loops) at `tolerance`. Sub-tolerance edges are collapsed only when the brep
+/// cannot be built airtight with them: the collapsed build is kept only if the plain one
+/// failed or it is airtight; when both fail the plain build's refusal is reported.
+pub fn shape_from_brep_data(
+    json: &[u8],
+    tolerance: f64,
+    analytic_tolerance: f64,
+) -> Result<BrepConversion, Refusal> {
+    let value: Value = serde_json::from_slice(json)
+        .map_err(|e| refuse(format!("the brep data is not valid JSON: {e}")))?;
+    let data = value
+        .as_object()
+        .ok_or_else(|| brep_refuse("'data' must be a dict of edges and faces"))?;
+    let any_collapsible = || -> Result<bool, Refusal> {
+        let edges = data
+            .get("edges")
+            .and_then(Value::as_array)
+            .ok_or_else(|| brep_refuse("'edges' must be a list"))?;
+        for (i, edge) in edges.iter().enumerate() {
+            if collapsible(&brep_curve(i, edge)?, tolerance) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let (plain, failed) = match convert_once(data, tolerance, analytic_tolerance, false) {
+        Err(e) => {
+            if !any_collapsible()? {
+                return Err(e);
+            }
+            (None, Some(e))
+        }
+        Ok(first) => {
+            if first.airtight || !any_collapsible()? {
+                return Ok(first);
+            }
+            (Some(first), None)
+        }
+    };
+    match (
+        convert_once(data, tolerance, analytic_tolerance, true),
+        plain,
+        failed,
+    ) {
+        (Ok(second), _, Some(_)) => Ok(second),
+        (Ok(second), Some(_), None) if second.airtight => Ok(second),
+        (Ok(_), Some(first), None) | (Err(_), Some(first), _) => Ok(first),
+        (Err(_), None, Some(e)) => Err(e),
+        (_, None, None) => unreachable!("one of the plain build or its refusal exists"),
+    }
+}
+
+type CachedConversion = (Vec<u8>, Result<BrepConversion, Refusal>);
+/// The last conversion, kept between the size probe and the copy of a two-pass call.
+static LAST_CONVERSION: std::sync::Mutex<Option<CachedConversion>> = std::sync::Mutex::new(None);
+
+/// `occt_backend.shape_from_brep_data`: a foreign B-Rep (UTF-8 JSON of
+/// `{"edges": [curve...], "faces": [{"surface", "reversed", "loops"}...]}`, the shape
+/// `bridge.brep_data` serializes) converted at the file's `tolerance`, each face's NURBS
+/// recognised as the analytic surface it is within `analytic_tolerance`.
+///
+/// Returns the BinTools byte count (> 0), copying the bytes only when `capacity` holds
+/// them; a smaller `capacity` keeps the result for an immediate second call with the same
+/// input. `report[0]` = 1.0 when the result is the solid checked airtight here,
+/// `report[1]` = edges collapsed to a point. On failure a negative error and a
+/// NUL-terminated `detail` message.
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for `capacity` bytes,
+/// `report` writable for 2 f64s, `detail` writable for `detail_capacity` bytes.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_geometry_core_shape_from_brep_data_v1(
+    input: *const u8,
+    input_length: usize,
+    tolerance: f64,
+    analytic_tolerance: f64,
+    output: *mut u8,
+    capacity: usize,
+    report: *mut f64,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        write_detail(detail, detail_capacity, "");
+        if input_length == 0
+            || !span_metadata_is_valid(input, input_length)
+            || !span_metadata_is_valid(report.cast_const(), 2)
+            || !crate::output_metadata_is_valid(output, capacity)
+            || !tolerance.is_finite()
+            || tolerance <= 0.0
+            || !analytic_tolerance.is_finite()
+            || analytic_tolerance <= 0.0
+        {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let json = unsafe { std::slice::from_raw_parts(input, input_length) };
+        let mut key = json.to_vec();
+        key.extend_from_slice(&tolerance.to_le_bytes());
+        key.extend_from_slice(&analytic_tolerance.to_le_bytes());
+        let mut last = match LAST_CONVERSION.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if !matches!(&*last, Some((cached, _)) if *cached == key) {
+            *last = Some((
+                key,
+                shape_from_brep_data(json, tolerance, analytic_tolerance),
+            ));
+        }
+        let Some((_, result)) = &*last else {
+            return ERROR_UNEXPECTED_FAILURE;
+        };
+        match result {
+            Err(refusal) => {
+                write_detail(detail, detail_capacity, &refusal.detail);
+                let code = refusal.code;
+                *last = None;
+                code
+            }
+            Ok(done) if done.bytes.len() > MAX_BUFFER_BYTES => {
+                *last = None;
+                ERROR_LIMIT_EXCEEDED
+            }
+            Ok(done) => {
+                let n = done.bytes.len() as i64;
+                unsafe {
+                    report.write(f64::from(u8::from(done.airtight)));
+                    report.add(1).write(done.collapsed_edges as f64);
+                }
+                if capacity >= done.bytes.len() {
+                    unsafe {
+                        ptr::copy_nonoverlapping(done.bytes.as_ptr(), output, done.bytes.len())
+                    };
+                    *last = None;
+                }
+                n
+            }
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
 
 /// The operand-modifying kinds. Returns Ok(false) when `kind` is not one of them.
@@ -2260,5 +2580,249 @@ mod tests {
         let err =
             resolve_edge_targets_in(&twins, &tol(), &[json!(1)], &[target(10.0)]).unwrap_err();
         assert!(err.detail.contains("resolved to 2 edges"), "{}", err.detail);
+    }
+}
+
+#[cfg(test)]
+mod brep_conversion_tests {
+    use super::*;
+
+    const V: [(char, [f64; 3]); 8] = [
+        ('a', [0., 0., 0.]),
+        ('b', [1., 0., 0.]),
+        ('c', [1., 1., 0.]),
+        ('d', [0., 1., 0.]),
+        ('e', [0., 0., 1.]),
+        ('f', [1., 0., 1.]),
+        ('g', [1., 1., 1.]),
+        ('h', [0., 1., 1.]),
+    ];
+    const FACES: [&str; 6] = ["adcb", "efgh", "abfe", "bcgf", "cdhg", "daeh"];
+
+    fn v(n: char) -> [f64; 3] {
+        V.iter().find(|(c, _)| *c == n).unwrap().1
+    }
+
+    fn line(p: [f64; 3], q: [f64; 3], knots: [f64; 2]) -> Value {
+        json!({"degree": 1, "poles": [p, q], "weights": [1.0, 1.0], "knots": knots,
+               "periodic": false})
+    }
+
+    /// The unit cube as raw brep data (bilinear planar faces); `micro` is inserted at the
+    /// end of box edge a->b, in both faces that share it (spike/test_adopt_degenerate_edges).
+    fn cube(micro: Option<Value>, skip_top: bool) -> Value {
+        let mut edges: Vec<Value> = Vec::new();
+        let mut index: Vec<((char, char), usize)> = Vec::new();
+        let micro_index = micro.map(|m| {
+            edges.push(m);
+            0usize
+        });
+        let mut faces = Vec::new();
+        for quad in FACES {
+            if skip_top && quad == "efgh" {
+                continue;
+            }
+            let q: Vec<char> = quad.chars().collect();
+            let mut trims: Vec<Value> = Vec::new();
+            for k in 0..4 {
+                let (p, r) = (q[k], q[(k + 1) % 4]);
+                let key = if p < r { (p, r) } else { (r, p) };
+                let ei = match index.iter().find(|(k2, _)| *k2 == key) {
+                    Some((_, i)) => *i,
+                    None => {
+                        edges.push(line(v(key.0), v(key.1), [0., 1.]));
+                        index.push((key, edges.len() - 1));
+                        edges.len() - 1
+                    }
+                };
+                trims.push(json!([ei, (p, r) != key]));
+                if let Some(mi) = micro_index {
+                    if key == ('a', 'b') && r == 'b' {
+                        trims.push(json!([mi, false]));
+                    } else if key == ('a', 'b') && p == 'b' {
+                        let at = trims.len() - 1;
+                        trims.insert(at, json!([mi, true]));
+                    }
+                }
+            }
+            let (p0, p1, p2, p3) = (v(q[0]), v(q[1]), v(q[2]), v(q[3]));
+            faces.push(json!({"surface": {"degree_u": 1, "degree_v": 1,
+                "poles": [[p0, p3], [p1, p2]], "weights": [[1.0, 1.0], [1.0, 1.0]],
+                "knots_u": [0.0, 1.0], "knots_v": [0.0, 1.0]},
+                "reversed": false, "loops": [{"outer": true, "trims": trims}]}));
+        }
+        json!({"edges": edges, "faces": faces})
+    }
+
+    fn convert(data: &Value, tol: f64) -> Result<BrepConversion, Refusal> {
+        shape_from_brep_data(data.to_string().as_bytes(), tol, ANALYTIC_RECOGNITION_TOL)
+    }
+
+    fn exact_unit_cube(done: &BrepConversion) {
+        let mut facts = [0u64; 15];
+        let status = unsafe {
+            crate::exact_conversion::narwhal_geometry_core_shape_facts_v1(
+                done.bytes.as_ptr(),
+                done.bytes.len(),
+                facts.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status, 0);
+        // valid, one solid, airtight, 6 faces, all PLANE
+        assert_eq!(&facts[..5], &[1, 1, 1, 6, 6], "{facts:?}");
+        assert!(done.airtight);
+    }
+
+    /// The unit cube mapped to `origin + x*ex + y*ey + z*ez`: every face a bilinear patch.
+    fn parallelepiped(origin: [f64; 3], ex: [f64; 3], ey: [f64; 3], ez: [f64; 3]) -> Value {
+        let map = |p: [f64; 3]| -> [f64; 3] {
+            std::array::from_fn(|i| origin[i] + p[0] * ex[i] + p[1] * ey[i] + p[2] * ez[i])
+        };
+        let mut data = cube(None, false);
+        for edge in data["edges"].as_array_mut().unwrap() {
+            for pole in edge["poles"].as_array_mut().unwrap() {
+                let p: [f64; 3] = serde_json::from_value(pole.clone()).unwrap();
+                *pole = json!(map(p));
+            }
+        }
+        for face in data["faces"].as_array_mut().unwrap() {
+            for row in face["surface"]["poles"].as_array_mut().unwrap() {
+                for pole in row.as_array_mut().unwrap() {
+                    let p: [f64; 3] = serde_json::from_value(pole.clone()).unwrap();
+                    *pole = json!(map(p));
+                }
+            }
+        }
+        data
+    }
+
+    #[test]
+    fn planar_patch_declined_at_the_tolerance_is_still_recognised_within_it() {
+        // MEASURED (a sheared real brep): ConvertToAnalytical(1e-9) declines this planar
+        // bilinear patch although its deviation is 2.2e-15; it accepts it at 1e-8.
+        let p11 = [8.006_504_585_212_623, -0.157_852_180_202_296_55, 2.246_371_507_755_903];
+        let p12 = [7.717_873_715_456_456, -0.499_300_625_670_667_7, 2.074_583_901_464_684];
+        let p21 = [8.313_472_293_320_258, -0.294_912_098_066_711_15, 2.261_071_200_359_463_5];
+        let ex: [f64; 3] = std::array::from_fn(|i| p12[i] - p11[i]);
+        let ey: [f64; 3] = std::array::from_fn(|i| p21[i] - p11[i]);
+        let n = [
+            ex[1] * ey[2] - ex[2] * ey[1],
+            ex[2] * ey[0] - ex[0] * ey[2],
+            ex[0] * ey[1] - ex[1] * ey[0],
+        ];
+        let done = convert(&parallelepiped(p11, ex, ey, n), 1e-6).expect("converts");
+        exact_unit_cube(&done);
+    }
+
+    #[test]
+    fn the_retry_never_recognises_a_patch_beyond_the_tolerance() {
+        // One corner of the top face 5e-9 out of plane: a deviation between 1e-9 and the
+        // 1e-8 retry, so that face must stay a B-spline (5 planes, not 6).
+        let mut data = cube(None, false);
+        let top = data["faces"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["surface"]["poles"][0][0] == json!(v('e')))
+            .unwrap();
+        top["surface"]["poles"][1][1] = json!([1.0, 1.0, 1.0 + 5e-9]);
+        let done = convert(&data, 1e-6).expect("converts");
+        let mut facts = [0u64; 15];
+        let status = unsafe {
+            crate::exact_conversion::narwhal_geometry_core_shape_facts_v1(
+                done.bytes.as_ptr(),
+                done.bytes.len(),
+                facts.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status, 0);
+        assert_eq!(&facts[3..5], &[6, 5], "{facts:?}");
+    }
+
+    #[test]
+    fn plain_cube_converts_exactly_without_collapsing() {
+        let done = convert(&cube(None, false), 1e-3).expect("converts");
+        exact_unit_cube(&done);
+        assert_eq!(done.collapsed_edges, 0);
+    }
+
+    #[test]
+    fn zero_span_micro_edge_collapses_to_a_point() {
+        let b = v('b');
+        let t = 0.157_079_632_679_492_8;
+        let micro = line(b, b, [t, t + 1.9e-15]);
+        let done = convert(&cube(Some(micro), false), 1e-3).expect("collapsed and closed");
+        exact_unit_cube(&done);
+        assert_eq!(done.collapsed_edges, 1);
+    }
+
+    #[test]
+    fn an_edge_longer_than_the_tolerance_is_never_collapsed() {
+        // 4e-3 long at tol 1e-3: it sews open, yet it is real geometry.
+        let long = line(v('b'), [1.0, 0.0, 4e-3], [0., 1.]);
+        // It cannot close the cube (refused); collapsing it would have "closed" it.
+        let result = convert(&cube(Some(long), false), 1e-3);
+        assert!(
+            result.as_ref().map_or(true, |d| d.collapsed_edges == 0),
+            "{:?}",
+            result.as_ref().map(|d| d.collapsed_edges)
+        );
+    }
+
+    #[test]
+    fn point_sized_knot_tail_is_cut_not_collapsed() {
+        let mut data = cube(None, false);
+        let edges = data["edges"].as_array_mut().unwrap();
+        let bc = edges
+            .iter()
+            .position(|e| e["poles"] == json!([v('b'), v('c')]))
+            .unwrap();
+        let (b, c) = (v('b'), v('c'));
+        edges[bc] = json!({"degree": 2, "poles": [b, [1.0, 0.5, 0.0], c, c, c],
+            "weights": [1.0, 1.0, 1.0, 1.0, 1.0], "periodic": false,
+            "knots": [0.0, 0.0, 1.0, 1.0, 1.0 + 1e-16, 1.0 + 2.2e-16]});
+        let done = convert(&data, 1e-3).expect("the tail is cut");
+        exact_unit_cube(&done);
+        assert_eq!(done.collapsed_edges, 0);
+    }
+
+    #[test]
+    fn open_shell_keeps_its_micro_edge_and_full_outer_loop_collapse_is_refused() {
+        // A 1e-5 arc that sews apart at tol 0.01: the open box gains nothing from
+        // collapsing, so the plain build is kept.
+        let (k0, k1) = (63.000_004_489_731_495, 63.000_009_010_567_27);
+        let short = json!({"degree": 2, "poles": [[1., 0., 0.], [1., 0., 5e-6], [1., 0., 1e-5]],
+            "weights": [1.0, 1.0, 1.0], "knots": [k0, k0, k1, k1], "periodic": false});
+        let open = convert(&cube(Some(short.clone()), true), 1e-2).expect("an open shell");
+        assert!(!open.airtight);
+        assert_eq!(open.collapsed_edges, 0);
+        let closed = convert(&cube(Some(short), false), 1e-2).expect("closes when collapsed");
+        exact_unit_cube(&closed);
+        assert_eq!(closed.collapsed_edges, 1);
+        // A whole face below the tolerance keeps its loop (the plain build is kept); its
+        // collapsed build alone would lose the outer loop and is refused by name.
+        let s = 5e-4;
+        let corners = [[0., 0., 0.], [s, 0., 0.], [s, s, 0.], [0., s, 0.]];
+        let edges: Vec<Value> = (0..4)
+            .map(|i| line(corners[i], corners[(i + 1) % 4], [0., 1.]))
+            .collect();
+        let tiny = json!({"edges": edges,
+            "faces": [{"surface": {"degree_u": 1, "degree_v": 1,
+                "poles": [[corners[0], corners[3]], [corners[1], corners[2]]],
+                "weights": [[1.0, 1.0], [1.0, 1.0]], "knots_u": [0.0, 1.0], "knots_v": [0.0, 1.0]},
+                "reversed": false, "loops": [{"outer": true,
+                    "trims": [[0, false], [1, false], [2, false], [3, false]]}]}]});
+        let kept = convert(&tiny, 1e-3).expect("the tiny face converts as it is");
+        assert_eq!((kept.airtight, kept.collapsed_edges), (false, 0));
+        let data = tiny.as_object().unwrap();
+        let err = convert_once(data, 1e-3, ANALYTIC_RECOGNITION_TOL, true)
+            .err()
+            .expect("refused");
+        assert!(
+            err.detail
+                .contains("outer loop is smaller than the tolerance"),
+            "{}",
+            err.detail
+        );
     }
 }

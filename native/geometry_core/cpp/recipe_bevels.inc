@@ -867,11 +867,9 @@ extern "C" std::int32_t narwhal_occt_adapter_brep_data_face(
         new Geom_BSplineSurface(pa, wa, ku, kv, mu, mv, degree_u, degree_v, false, false);
     // occt_backend._recognise_surface (no plane re-axing here).
     Handle(Geom_Surface) surface = bs;
-    try {
-      const Handle(Geom_Surface) ana =
-          GeomConvert_SurfToAnaSurf(bs).ConvertToAnalytical(analytic_tolerance);
+    {
+      const Handle(Geom_Surface) ana = recognise_analytic(bs, analytic_tolerance);
       if (!ana.IsNull()) surface = ana;
-    } catch (...) {
     }
     std::vector<std::pair<bool, TopoDS_Wire>> wires;
     std::size_t at = 0;
@@ -917,9 +915,12 @@ extern "C" std::int32_t narwhal_occt_adapter_brep_data_face(
 }
 
 // Sew, close into an airtight solid when possible, push the result on the replay stack.
+// *airtight (optional) = 1 exactly when the pushed result is the solid checked airtight here.
 extern "C" std::int32_t narwhal_occt_adapter_brep_data_finish(void* const build,
-                                                              void* const context) noexcept {
+                                                              void* const context,
+                                                              std::int32_t* const airtight) noexcept {
   if (build == nullptr) return kInvalidArgument;
+  if (airtight != nullptr) *airtight = 0;
   return replay_guard(context, [&](RecipeReplay& replay) {
     BrepDataBuild& data = *static_cast<BrepDataBuild*>(build);
     if (data.faces == 0) return kInvalidArgument;
@@ -943,6 +944,7 @@ extern "C" std::int32_t narwhal_occt_adapter_brep_data_finish(void* const build,
         const TopoDS_Shape out = fs.Solid();
         if (replay_airtight(out)) {
           replay.stack.push_back(out);
+          if (airtight != nullptr) *airtight = 1;
           return kOk;
         }
       } catch (...) {

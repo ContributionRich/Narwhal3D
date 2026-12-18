@@ -1184,3 +1184,14 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_extrude_to_point(
     return kOk;
   });
 }
+
+// occt_backend.wire_from_curve / wire_from_curves: the profile wire just built becomes the
+// replay's result (moved from the wire stack to the shape stack).
+extern "C" std::int32_t narwhal_occt_adapter_replay_promote_wire(void* const context) noexcept {
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    if (replay.wires.size() != 1 || !replay.stack.empty()) return kInvalidArgument;
+    replay.stack.push_back(replay.wires.back());
+    replay.wires.pop_back();
+    return kOk;
+  });
+}

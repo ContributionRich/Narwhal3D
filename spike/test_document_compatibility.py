@@ -81,15 +81,17 @@ with tempfile.TemporaryDirectory(prefix="narwhal-compat-") as temporary:
           "extrusion retains its analytic side and two caps, not a replacement mesh")
 
     # Viewport quality is not a file-format decoder. Historical codecs are independent.
-    original_display = occt._display_mesh
+    original_tessellate = occt._tessellate
     try:
-        def forbidden_display(*_args, **_kwargs):
-            raise AssertionError("file validation called the live viewport mesher")
-        occt._display_mesh = forbidden_display
+        def no_live_display(*args, document_codec=None, **kwargs):
+            if document_codec is None:
+                raise AssertionError("file validation called the live viewport mesher")
+            return original_tessellate(*args, document_codec=document_codec, **kwargs)
+        occt._tessellate = no_live_display
         check(document_proxy.matches_master(cylinder, cylinder_master),
               "historical proxy validation does not call the live viewport mesher")
     finally:
-        occt._display_mesh = original_display
+        occt._tessellate = original_tessellate
 
     check(document_compat.writer_bintools_format(999) == 4,
           "a newer kernel must still write a tested historical wire encoding")

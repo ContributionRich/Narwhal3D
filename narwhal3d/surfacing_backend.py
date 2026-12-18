@@ -102,6 +102,9 @@ def sweep1_freeform_approx(rail, sections, parameters, *, reverse=None, toleranc
     for curve in [rail] + list(sections):
         if not isinstance(curve, dict) or curve.get("closed") or curve.get("periodic"):
             raise KernelError("closed/periodic curves and seam adjustment are unsupported")
+    # Refuse by capability BEFORE serializing: the exact wires are built natively too.
+    if not native_geometry.sweep1_freeform_available():
+        raise KernelError("native multi-section Freeform capability unavailable")
     data = occt.freeform_inputs_bytes(rail, sections)
     result, report = native_geometry.sweep1_freeform_approx(data, parameters, reverse, tolerance)
     if not result.ok:
@@ -189,6 +192,8 @@ def prepare_freeform(rail, sections, *, source_ids, station_points=None,
     recipes = [bridge.curve_recipe(curve) for curve in copies]
     if any(recipe is None for recipe in recipes):
         raise KernelError("source curve has no exact serialization")
+    if not native_geometry.prepare_freeform_available():
+        raise KernelError("native Freeform preparation capability unavailable")
     payload = occt.freeform_inputs_bytes(recipes[0], recipes[1:])
     outcome, report = native_geometry.prepare_freeform_stations(payload, points, reverse, tolerance)
     if not outcome.ok:

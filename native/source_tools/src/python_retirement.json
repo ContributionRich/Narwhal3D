@@ -2676,6 +2676,271 @@
       "note": "Deleted the OCP map/explorer/GeomConvert body of brep_description and its _fmt, _flat_knots, _curve_text and _surface_text helpers. Parity with the retired Python on 33 shapes (cylinder, cone, sphere, torus, filleted and drilled boxes, B-spline, kinked and moved extrusions, revolution, Bezier, offset and NURBS faces, compounds, booleans; 179846 bytes of text): byte-identical."
     },
     {
+      "id": "occt-python-face-edge-descriptors",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "face_edge_descriptors"
+      ],
+      "inline": true,
+      "bytes": 1452,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_face_edge_descriptors_v1 (EncodeRegularity on a copy, unique face/edge maps, per-edge seam/degenerate and G1-or-better continuity flags in one pass); Python keeps the serialization wrapper face_edge_descriptors",
+      "status": "retired",
+      "reachable": "every face_edge_descriptors caller (bridge FaceEdges / native bevel options) now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc tangent never set: face_edge_descriptors_flag_seams_and_tangent_fillet_edges RED",
+          "exact_conversion.inc seam bit dropped: face_edge_descriptors_flag_seams_and_tangent_fillet_edges RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP BRepBuilderAPI_Copy/EncodeRegularity/TopExp map/ancestor/BRep_Tool.Continuity body of face_edge_descriptors. Parity with the retired Python on 16 shapes (every face index plus 0 and n+1, incl. filleted box, cylinder seams, cone, sphere, torus, drilled and fused booleans, B-spline extrusion, revolution, located and rotated solids, a reversed face): identical edge ids, flags, valid edges and out-of-range messages."
+    },
+    {
+      "id": "occt-python-nearest-face",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "nearest_face_radius",
+        "nearest_face_frame",
+        "closest_point_and_normal_on_shape"
+      ],
+      "inline": true,
+      "bytes": 4461,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_nearest_face_v1 (per-face BRepExtrema from a vertex over unique faces; mode 0 analytic radius/center/axis with curved-face tie preference, mode 1 ShapeAnalysis_Surface ValueOfUV + D1 frame, mode 2 projected unit normal); Python keeps the wrappers and the cone section radius",
+      "status": "retired",
+      "reachable": "Radius, CPlane/face-frame picks, Flip/normal transforms and the audit now run native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc no curved-face tie preference: nearest_face_reads_exact_radius_frame_and_normal RED",
+          "exact_conversion.inc cylinder radius doubled: nearest_face_reads_exact_radius_frame_and_normal RED",
+          "exact_conversion.inc mode 1 REVERSED flip dropped: nearest_face_reads_exact_radius_frame_and_normal RED",
+          "exact_conversion.inc mode 2 REVERSED flip dropped: nearest_face_reads_exact_radius_frame_and_normal RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP per-face BRepExtrema/BRepAdaptor_Surface/ShapeAnalysis_Surface/GeomAPI_ProjectPointOnSurf bodies of nearest_face_radius, nearest_face_frame and closest_point_and_normal_on_shape. Parity with the retired Python: 864 queries (18 points x 16 shapes x 3 functions) identical except one rotated-cone center 1 ULP apart (Python's compensated sum() vs a plain dot product)."
+    },
+    {
+      "id": "occt-python-face-normal-samples",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "face_normal_samples"
+      ],
+      "inline": true,
+      "bytes": 385,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_face_normal_samples_v1 (per unique face: UV-bound grid, IntTools_FClass2d trim test, BRepAdaptor_Surface D1 unit normal, REVERSED flip; one pass); Python keeps the serialization wrapper face_normal_samples",
+      "status": "retired",
+      "reachable": "Dir's exact normal display now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc trim classification ignored: face_normal_samples_are_exact_outward_and_trimmed RED",
+          "exact_conversion.inc REVERSED flip dropped: face_normal_samples_are_exact_outward_and_trimmed RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP BRepTools.UVBounds/IntTools_FClass2d/BRepAdaptor_Surface.D1 loop of face_normal_samples. Parity with the retired Python on 16 shapes x 3 fraction grids (incl. empty): 45 results identical, signed zeros included."
+    },
+    {
+      "id": "occt-python-shape-from-brep-data",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_shape_from_brep_data",
+        "_bspline_curve",
+        "_bspline_surface",
+        "_curve_within",
+        "_collapsible",
+        "_without_degenerate_ends"
+      ],
+      "bytes": 10004,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe_bevels.rs narwhal_geometry_core_shape_from_brep_data_v1 (foreign B-Rep JSON -> exact BinTools: edge collapse and point-sized end cuts in Rust, shared-edge wires, analytic recognition, ShapeFix_Face/Shape repair, sewing and the airtight solid in cpp/recipe_bevels.inc; the plain/collapsed two-pass choice in Rust); Python keeps the transport wrapper shape_from_brep_data",
+      "status": "retired",
+      "reachable": "every shape_from_brep_data caller (adoption, document worker, narwhal_document, Cap, booleans on foreign breps) now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe_bevels.rs",
+          "spike/test_adopt_degenerate_edges.py"
+        ],
+        "mutants": [
+          "recipe_bevels.rs collapse never applied: zero_span_micro_edge_collapses_to_a_point RED",
+          "recipe_bevels.rs end cut disabled: point_sized_knot_tail_is_cut_not_collapsed RED",
+          "recipe_bevels.rs non-airtight collapsed build kept: open_shell_keeps_its_micro_edge_and_full_outer_loop_collapse_is_refused RED",
+          "recipe_bevels.rs empty outer loop not refused: open_shell_keeps_its_micro_edge_and_full_outer_loop_collapse_is_refused RED",
+          "recipe_bevels.rs curve box compared with tol instead of tol^2: an_edge_longer_than_the_tolerance_is_never_collapsed RED",
+          "recipe_bevels.inc airtight never reported: all brep_conversion_tests RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP build of shape_from_brep_data and its helpers. Parity with the retired Python on 402 real breps from the owner's files (PineappleClock, Manu o Ku, Complex Setting, Flow Ring) at each file's tolerance: identical airtight/collapsed reports, shape types, face types, airtightness and BinTools length for all 402; 61 BinTools images differ only in last-mantissa bytes (worst face-area relative difference 9.7e-16, tight boxes identical), the known Python-OCP vs native OCCT build difference. spike/test_adopt_degenerate_edges.py 29/29 through the native path."
+    },
+    {
+      "id": "occt-python-wire-from-curve",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "wire_from_curve",
+        "wire_from_curves"
+      ],
+      "inline": true,
+      "bytes": 5622,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe_profiles.rs narwhal_geometry_core_wire_from_curve_v1 (the recipe replay's own push_curve / push_joined profile builders: Geom_Circle, trimmed arc, polygon, polycurve segments, exact B-spline with versioned extrusion kinks; the wire promoted to the replay result and serialized); _knot_arrays deleted with it",
+      "status": "retired",
+      "reachable": "every wire_from_curve / wire_from_curves caller (document worker, narwhal_document, bridge, AI modeling, edge chains, curve recipes) now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe_profiles.rs"
+        ],
+        "mutants": [
+          "recipe_profiles.rs extrusion_kinks ignored: profiles_build_the_exact_wires_the_python_built RED",
+          "recipe_profiles.rs closing polyline point kept: equivalent (OCCT MakePolygon skips the coincident point); not a test gap"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP bodies of wire_from_curve and wire_from_curves and the _knot_arrays helper. Parity with the retired Python on 5,603 curves from the owner's files plus synthetic circle/arc/line/polyline/nurbs/kinked/polycurve/refused cases and 3 joined lists: identical shape types, edge counts, byte lengths and the same 8 refusals (messages reworded by the native builder); 918 wires differ only in BinTools bits: edge types, orientations and parameter ranges identical, worst sampled point 3.2e-14."
+    },
+    {
+      "id": "occt-python-general-transform",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_aligned_plane",
+        "_recognise_faces",
+        "_recognise_surface",
+        "_inner_wires"
+      ],
+      "bytes": 4425,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe.rs narwhal_geometry_core_general_transform_v1 (the replay's own GTransform on a mesh-free copy + replay_recognise_faces / replay_aligned_plane in cpp/recipe_adapter.inc); Python keeps the transport wrapper _general_transform, called by transform for non-similarity matrices",
+      "status": "retired",
+      "reachable": "every non-similarity occt_backend.transform (Scale1D/2D, non-uniform scale, shear) now runs native; similarity transforms keep the mesh-preserving gp_Trsf path",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe.rs"
+        ],
+        "mutants": [
+          "recipe.rs recognition flag dropped: non_uniform_scale_stays_exact_and_recognises_analytic_faces RED",
+          "recipe.rs singular matrix not refused: non_uniform_scale_stays_exact_and_recognises_analytic_faces RED",
+          "recipe_adapter.inc plane re-axing dropped: non_uniform_scale_stays_exact_and_recognises_analytic_faces RED (untrimmed plane poles outside the face)"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP bodies of _general_transform, _recognise_faces, _aligned_plane, _recognise_surface and _inner_wires. Parity with the retired Python on 48 shapes (primitives, filleted and drilled solids, 41 real breps) x 5 matrices (stretch, mirror-stretch, shear, mixed scale, singular) x recognise on/off = 480 cases: 479 identical in result type, face types, airtightness and refusals (messages shortened), areas within 2e-15 relative. One sheared real brep differed: ConvertToAnalytical(1e-9) declined a bilinear planar patch whose Gap is 2.2e-15. recognise_analytic now retries once at 10x and accepts only a Gap within the requested tolerance, so that case is {PLANE:2, BSPLINE:2}, airtight; on 402 imported breps 106 more B-spline faces are recognised as planes, airtight count unchanged (391)."
+    },
+    {
+      "id": "occt-python-edge-chain-records",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "edge_chain"
+      ],
+      "inline": true,
+      "bytes": 1227,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_edge_chain_records_v1 (per unique edge: seam/degenerate flag, unique-vertex ends, exact end points and unit D1 tangents, one pass); the walk stays in pure_core plan_edge_chain; Python keeps option validation and the record transport",
+      "status": "retired",
+      "reachable": "FilletEdge/ChamferEdge ChainEdges selection (solid_commands) now reads native records",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc seam not detected: edge_chain_records_carry_exact_ends_vertices_tangents_and_seams RED",
+          "exact_conversion.inc tangent not normalized: edge_chain_records_carry_exact_ends_vertices_tangents_and_seams RED",
+          "exact_conversion.inc last vertex reported as first: edge_chain_records_carry_exact_ends_vertices_tangents_and_seams RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP map/ancestor/BRepAdaptor_Curve record loop of edge_chain. Parity with the retired Python on 48 shapes (primitives, filleted and drilled solids, 41 real breps) x every start edge up to 40 plus 0 and n+1 x 3 option sets = 1,575 cases: identical chains, branch points and refusals."
+    },
+    {
+      "id": "occt-python-display-tessellation",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_tessellate"
+      ],
+      "inline": true,
+      "bytes": 10313,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_display_mesh_v1 + cpp/display_mesh.inc (OCCT meshes a mesh-free copy, extrusion faces first; REVERSED faces flipped; visible B-Rep edge polygons with periodic seams hidden; extrusion walls zipped into rungs in Rust; frozen document proxy codecs 1-4); Python keeps the ctypes transport and the retry wrapper",
+      "status": "retired",
+      "reachable": "every viewport display mesh (tessellate / tessellate_with_edges via bridge), document proxy validation (document_proxy_tessellation) and Mesh export",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs",
+          "spike/test_meshed_master_transform.py"
+        ],
+        "mutants": [
+          "display_mesh.rs REVERSED faces not flipped: cylinder_mesh_is_closed_outward_and_draws_only_real_edges RED",
+          "display_mesh.inc periodic seam drawn: cylinder_mesh_is_closed_outward_and_draws_only_real_edges RED",
+          "display_mesh.inc face location ignored: located_faces_are_meshed_where_their_location_puts_them RED",
+          "display_mesh.rs rung order < instead of <=: ruled_wall_is_zipped_into_rungs_between_its_rows RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP bodies of _tessellate, _edge_visibility, _ruled_direction, _ruled_strip and _document_proxy_mesh (RULED_ROW_TOL moved to Rust). _display_mesh/_premesh_extrusion_faces stay for subobject_topology. Parity with the retired Python on 106 shapes (5 primitives, 101 real breps) x {tessellate, tessellate_with_edges, codecs 1-4} = 636 cases: 619 identical vertices, triangles and edges; 17 (3 shapes) have identical vertices and edges and differ only in a few planar triangle diagonals (the native OCCT build's floating point; document_proxy compares display surfaces, not diagonals). The master is no longer left carrying a display triangulation (test_meshed_master_transform now meshes explicitly for its hazard and asserts tessellate_with_edges leaves the master unmeshed). The BRepTools::Clean of the Python path is redundant on the mesh-free copy (equivalent mutant) and was dropped."
+    },
+    {
+      "id": "occt-python-split-curve-tools",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "curve_report"
+      ],
+      "inline": true,
+      "bytes": 1679,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe_surfaces.rs narwhal_geometry_core_split_curve_report_v1 + cpp/recipe_surfaces.inc surface_curve_tools (the same C++ that builds split_piece's cutting tools now also reports how each curve was used); Python keeps the ctypes transport",
+      "status": "retired",
+      "reachable": "Split on a non-planar surface (bridge.split_surface) reads the native report",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe_surfaces.rs"
+        ],
+        "mutants": [
+          "recipe_surfaces.inc projected/pulled codes swapped: split_curve_report_names_how_each_curve_meets_the_face RED",
+          "recipe_surfaces.inc on-surface reported as pulled: split_curve_report_names_how_each_curve_meets_the_face RED",
+          "recipe_surfaces.inc a miss reported as projected: split_curve_report_names_how_each_curve_meets_the_face RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP body of curve_tools_on_face (sampling, BRepProj_Projection, BRepOffsetAPI_NormalProjection) and PULL_TOLERANCE; the tools it built were only counted, because split_piece already rebuilt them natively. Parity with the retired Python on 22 non-planar faces (cylinder, sphere, cone, torus and 14 real B-rep faces) x 11 curves (on-surface rings, planar curves with and without normals, lines, a 3-D polyline, misses), each alone and in groups of up to 3 = 462 cases: 450 identical reports and tool counts; the other 12 raised in both (a raw Standard_ConstructionError before, a named KernelError now)."
+    },
+    {
+      "id": "occt-python-subobject-topology",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "subobject_topology"
+      ],
+      "inline": true,
+      "bytes": 3123,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_subobject_topology_v1 + cpp/display_mesh.inc (unique-map face display triangles on a mesh-free copy, outward; exact edge samples via GCPnts_TangentialDeflection with degenerated edges absent; vertices); Python keeps the ctypes transport",
+      "status": "retired",
+      "reachable": "sub-object picking (bridge pick topology for faces/edges/vertices)",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs",
+          "spike/test_meshed_master_transform.py"
+        ],
+        "mutants": [
+          "display_mesh.inc REVERSED faces not flipped: subobjects_follow_the_unique_maps_and_skip_degenerated_edges RED",
+          "display_mesh.inc degenerated apex kept: subobjects_follow_the_unique_maps_and_skip_degenerated_edges RED",
+          "display_mesh.inc edge deflection x1000: subobjects_follow_the_unique_maps_and_skip_degenerated_edges RED",
+          "occt_backend.subobject_topology meshing the master in place: test_native_meshers_leave_the_master_unmeshed RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP bodies of subobject_topology, _sample_edge, _display_mesh and _premesh_extrusion_faces (and EXTRUSION_INTERIOR_*; the C++ display mesher holds them). Parity with the retired Python on 106 shapes x 2 deflection/angle pairs = 212 cases: 207 identical; 5 differ in one face's triangle diagonals only (same nodes and triangle count; edges and vertices identical). Masters are no longer triangulated in place by any production mesher; test_meshed_master_transform keeps the meshed-master hazard covered with a test-local in-place mesher."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [
