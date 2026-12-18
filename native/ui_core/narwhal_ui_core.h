@@ -1200,6 +1200,17 @@ uint32_t narwhal_ui_print_dialog_abi(void);
 uint32_t narwhal_ui_print_dialog_call(
     uint32_t op, const uint8_t *input, size_t input_len, uint8_t *out, size_t out_cap,
     size_t *required_out);
+/* AI Settings Popup ABI 1 (A4 #4): AI settings popup layout, open-list placement, hit
+ * test, list keys, Tab order, field scroll offset and ensure-visible scroll. `op` 0
+ * layout, 1 dropdown, 2 hit, 3 menu move, 4 tab, 5 field offset, 6 ensure visible;
+ * UTF-8 JSON in and out. `measure` (op 0 only) returns the width of UTF-32 text at the
+ * popup's small-text size. Status: 0 OK, 1 ERR_ARG (bad op/pointer/JSON/schema,
+ * number out of range or failed measure; nothing written), 3 ERR_SHORT (needed bytes
+ * written to *required_out only). */
+uint32_t narwhal_ui_ai_settings_popup_abi(void);
+uint32_t narwhal_ui_ai_settings_popup_call(
+    uint32_t op, const uint8_t *input, size_t input_len, NarwhalTextMeasure measure,
+    void *user_data, uint8_t *out, size_t out_cap, size_t *required_out);
 /* BRep Preview ABI 1 (#827): the display-only prospective wireframe of one BRep
  * part whose subobject (kind 0 vertex, 1 edge, 2 face; `index`) is dragged by
  * `delta`. Edges and faces are grouped by `count + 1` offsets (faces: nine values

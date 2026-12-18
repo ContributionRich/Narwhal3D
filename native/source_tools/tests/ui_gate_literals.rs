@@ -86,7 +86,7 @@ fn identity_scalars_are_written_out() {
 
 /// The gate's export set and the C header's function declarations must be the SAME
 /// set: an export missing from the header, or a header function the gate does not
-/// require, both fail (176 since main's brep_preview / right_dock / gumball_widget /
+/// require, both fail (178 since main's brep_preview / right_dock / gumball_widget /
 /// display_panel_layout and later additions).
 #[test]
 fn export_set_equals_the_shipped_header() {
@@ -101,7 +101,7 @@ fn export_set_equals_the_shipped_header() {
         .map(|c| c[1].to_string())
         .collect();
     let exports = ui_core_exports();
-    assert_eq!(exports.len(), 176);
+    assert_eq!(exports.len(), 178);
     let unique: BTreeSet<String> = exports.iter().cloned().collect();
     assert_eq!(unique.len(), exports.len(), "duplicate export");
     let missing: Vec<_> = unique.difference(&declared).collect();
@@ -145,9 +145,9 @@ fn written_out_inputs() -> Map<String, Value> {
 fn fixture_inventory_matches_written_out_hashes() {
     let s = Scratch::new("inventory");
     let (root, _) = fixture(&s);
-    assert_eq!(ui_core_required_source().len(), 159);
+    assert_eq!(ui_core_required_source().len(), 162);
     let actual = source_inventory(&root).unwrap();
-    assert_eq!(actual.len(), 160);
+    assert_eq!(actual.len(), 163);
     assert_eq!(json!(actual), Value::Object(written_out_inputs()));
 }
 

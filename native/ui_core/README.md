@@ -281,6 +281,10 @@ Right-dock band/tab boxes, Display panel boxes and their hit tests add `narwhal_
 Print dialog layout, open-list placement, hit test, notes box, page sheet and preview
 polylines add `narwhal_ui_print_dialog_abi`, `narwhal_ui_print_dialog_call` (print-dialog
 ABI1, A4 #3; the Python twin in `printdialog.py` is retired).
+AI settings popup layout, open-list placement, hit test, list keys, Tab order, field scroll
+offset and ensure-visible scroll add `narwhal_ui_ai_settings_popup_abi`,
+`narwhal_ui_ai_settings_popup_call` (AI-settings-popup ABI1, A4 #4; the Python twin in
+`ai_settings_popup.py` is retired).
 The Gumball subobject drag's prospective BRep wireframe adds `narwhal_ui_brep_preview_abi`,
 `narwhal_ui_brep_preview_wireframe` (BRep preview ABI1, `#827`; the Python twin
 `ui._brep_preview_wireframe` is retired).
