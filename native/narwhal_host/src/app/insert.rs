@@ -1,0 +1,345 @@
+//! Insert's prompts: insertion point, scale and rotation, previewed live.
+//!
+//! MEASURED (help: Insert) a block is inserted at a picked point, then scaled and rotated.
+//! Typed answers or clicks: the scale by a number or by a point's distance from the
+//! insertion point; the rotation by an angle in degrees or a point. Enter takes the
+//! default (scale 1, angle 0). Rotation is about the active CPlane's normal through the
+//! insertion point (OURS). The preview draws the file's own wires (exact display
+//! tessellation) under the transform at the cursor.
+use super::{App, Changed};
+use crate::tess::P3;
+
+/// A running Insert.
+pub(super) struct Pending {
+    path: std::path::PathBuf,
+    /// The file's wires (its display), polylines in file coordinates.
+    wires: Vec<Vec<P3>>,
+    point: Option<P3>,
+    scale: Option<f64>,
+    normal: P3,
+}
+
+fn quiet() -> Changed {
+    Changed {
+        redraw: true,
+        ..Default::default()
+    }
+}
+
+fn sub(a: P3, b: P3) -> P3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// Row-major `T(p) R(n, angle) S(s)`.
+pub(crate) fn insert_xform(p: P3, s: f64, n: P3, degrees: f64) -> [f64; 16] {
+    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    let [x, y, z] = if len > 0.0 {
+        [n[0] / len, n[1] / len, n[2] / len]
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    let (sn, c) = degrees.to_radians().sin_cos();
+    let t = 1.0 - c;
+    let r = [
+        [t * x * x + c, t * x * y - sn * z, t * x * z + sn * y],
+        [t * x * y + sn * z, t * y * y + c, t * y * z - sn * x],
+        [t * x * z - sn * y, t * y * z + sn * x, t * z * z + c],
+    ];
+    let mut m = [0.0; 16];
+    for i in 0..3 {
+        for j in 0..3 {
+            m[i * 4 + j] = r[i][j] * s;
+        }
+        m[i * 4 + 3] = p[i];
+    }
+    m[15] = 1.0;
+    m
+}
+
+fn apply(m: &[f64; 16], q: P3) -> P3 {
+    let row = |i: usize| m[i * 4] * q[0] + m[i * 4 + 1] * q[1] + m[i * 4 + 2] * q[2] + m[i * 4 + 3];
+    [row(0), row(1), row(2)]
+}
+
+/// The angle of `q` about `p` in the plane of normal `n` (degrees, from the world X axis
+/// projected, or Y when X is along the normal).
+fn angle_in_plane(p: P3, q: P3, n: P3) -> f64 {
+    let d = sub(q, p);
+    let ax = if n[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let dot = |a: P3, b: P3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: P3, b: P3| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let u = sub(ax, n.map(|c| c * dot(ax, n)));
+    let v = cross(n, u);
+    dot(d, v).atan2(dot(d, u)).to_degrees()
+}
+
+impl App {
+    /// `Insert <path>`: read the file and ask for the insertion point.
+    pub(super) fn begin_insert(&mut self, path: std::path::PathBuf) -> Result<String, String> {
+        let (_, shown) =
+            crate::authority::Authority::open(&path).map_err(|e| format!("Insert: {e}"))?;
+        let scene = crate::Scene::new(shown, 1.0, 1.0);
+        let w = &scene.wires;
+        let wires = (0..w.offsets.len())
+            .map(|k| {
+                let a = w.offsets[k] as usize;
+                let b = w.offsets.get(k + 1).map_or(w.points.len(), |&e| e as usize);
+                w.points[a..b].to_vec()
+            })
+            .collect();
+        let normal = self.scene.views[self.scene.active].camera.cplane[3];
+        self.inserting = Some(Pending {
+            path,
+            wires,
+            point: None,
+            scale: None,
+            normal,
+        });
+        self.hud.cmd.set_last("Insert");
+        Ok("Insertion point:".into())
+    }
+
+    /// The transform the running Insert would apply with the cursor at `at`.
+    fn insert_preview_xform(&self, at: P3) -> Option<[f64; 16]> {
+        let i = self.inserting.as_ref()?;
+        Some(match (i.point, i.scale) {
+            (None, _) => insert_xform(at, 1.0, i.normal, 0.0),
+            (Some(p), None) => {
+                let d = sub(at, p);
+                let s = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                insert_xform(p, if s > 0.0 { s } else { 1.0 }, i.normal, 0.0)
+            }
+            (Some(p), Some(s)) => insert_xform(p, s, i.normal, angle_in_plane(p, at, i.normal)),
+        })
+    }
+
+    /// The preview: the file's wires under the transform at the cursor, in world space.
+    pub(super) fn insert_preview(&self, at: P3) -> Vec<Vec<P3>> {
+        let (Some(i), Some(m)) = (self.inserting.as_ref(), self.insert_preview_xform(at)) else {
+            return Vec::new();
+        };
+        i.wires
+            .iter()
+            .map(|l| l.iter().map(|q| apply(&m, *q)).collect())
+            .collect()
+    }
+
+    /// A picked point for the running Insert.
+    pub(super) fn insert_point(&mut self, q: P3) -> Changed {
+        let Some(i) = self.inserting.as_mut() else {
+            return Changed::default();
+        };
+        match (i.point, i.scale) {
+            (None, _) => {
+                i.point = Some(q);
+                self.hud.cmd.message("Scale <1>:".to_string());
+                quiet()
+            }
+            (Some(p), None) => {
+                let d = sub(q, p);
+                let s = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                self.insert_scale(s)
+            }
+            (Some(p), Some(_)) => {
+                let n = i.normal;
+                self.insert_finish(angle_in_plane(p, q, n))
+            }
+        }
+    }
+
+    fn insert_scale(&mut self, s: f64) -> Changed {
+        if !(s.is_finite() && s > 0.0) {
+            self.hud
+                .cmd
+                .message("Scale must be a positive number".to_string());
+            return quiet();
+        }
+        if let Some(i) = self.inserting.as_mut() {
+            i.scale = Some(s);
+        }
+        self.hud.cmd.message("Rotation angle <0>:".to_string());
+        quiet()
+    }
+
+    /// A typed answer: a point (x,y[,z]) or a number; Enter takes the default.
+    pub(super) fn insert_input(&mut self, line: &str) -> Changed {
+        let line = line.trim();
+        let Some(i) = self.inserting.as_ref() else {
+            return Changed::default();
+        };
+        let v: Vec<f64> = line
+            .split(',')
+            .filter_map(|t| t.trim().parse().ok())
+            .collect();
+        let n = line.split(',').count();
+        if v.len() == n && (n == 2 || n == 3) {
+            return self.insert_point([v[0], v[1], v.get(2).copied().unwrap_or(0.0)]);
+        }
+        let number = (v.len() == 1 && n == 1).then(|| v[0]);
+        match (i.point, i.scale, number) {
+            (None, _, _) => {
+                self.hud
+                    .cmd
+                    .message("Insertion point: type x,y,z or click".to_string());
+                quiet()
+            }
+            (Some(_), None, Some(s)) => self.insert_scale(s),
+            (Some(_), None, None) if line.is_empty() => self.insert_scale(1.0),
+            (Some(_), Some(_), Some(a)) => self.insert_finish(a),
+            (Some(_), Some(_), None) if line.is_empty() => self.insert_finish(0.0),
+            _ => {
+                self.hud.cmd.message(format!("Unknown answer \"{line}\""));
+                quiet()
+            }
+        }
+    }
+
+    pub(super) fn insert_cancel(&mut self) -> Changed {
+        self.inserting = None;
+        self.hud.cmd.message("Insert: cancelled".to_string());
+        self.sync();
+        quiet()
+    }
+
+    fn insert_finish(&mut self, degrees: f64) -> Changed {
+        let Some(i) = self.inserting.take() else {
+            return Changed::default();
+        };
+        let (Some(p), Some(s)) = (i.point, i.scale) else {
+            return Changed::default();
+        };
+        let xform = insert_xform(p, s, i.normal, degrees);
+        let done = self.ensure_authority().and_then(|()| {
+            let a = self.history.authority.as_mut().expect("set above");
+            a.insert(&i.path, xform)
+        });
+        let done = done
+            .and_then(|n| self.history.refresh_all(&mut self.scene.doc).map(|_| n))
+            .map(|n| format!("Inserted block \"{n}\" from {}", i.path.display()));
+        self.scene.selected.clear();
+        self.scene.rebuild();
+        self.hud
+            .cmd
+            .message(done.unwrap_or_else(|e| format!("Insert: {e}")));
+        self.sync();
+        Changed {
+            redraw: true,
+            geometry: true,
+            upload: true,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{app, last, typed};
+    use super::*;
+    use crate::document::Geometry;
+
+    fn two_lines_file() -> std::path::PathBuf {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        typed(&mut a, "Line\n0,3,0\n4,3,0\n");
+        let dir = std::env::temp_dir().join(format!("nw-host-insert-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("part.3dm");
+        typed(&mut a, &format!("Save {}\n", path.display()));
+        path
+    }
+
+    fn lines(a: &App) -> Vec<(P3, P3)> {
+        let Geometry::Instance(members) = &a.scene.doc.objects[0].geometry else {
+            panic!("not an instance")
+        };
+        let mut lines: Vec<(P3, P3)> = members
+            .iter()
+            .filter_map(|(g, _)| match g {
+                Geometry::Curve(c) => {
+                    let p = |k: usize| {
+                        [
+                            c.cvs[k] / c.cvs[k + 3],
+                            c.cvs[k + 1] / c.cvs[k + 3],
+                            c.cvs[k + 2] / c.cvs[k + 3],
+                        ]
+                    };
+                    Some((p(0), p(4)))
+                }
+                _ => None,
+            })
+            .collect();
+        lines.sort_by(|x, y| x.0[0].partial_cmp(&y.0[0]).unwrap());
+        lines
+    }
+    fn has(a: &App, p: P3, q: P3) -> bool {
+        lines(a).iter().any(|(x, y)| near(*x, p) && near(*y, q))
+    }
+
+    fn near(a: P3, b: P3) -> bool {
+        (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9)
+    }
+
+    /// Insert asks for the point, scale and rotation; the instance carries exactly that
+    /// transform; ONE Undo step; the preview follows the cursor; Esc inserts nothing.
+    #[test]
+    fn insert_point_scale_rotation() {
+        let src = two_lines_file();
+        let mut a = app();
+        typed(&mut a, &format!("Insert {}\n", src.display()));
+        assert_eq!(last(&a), "Insertion point:");
+        // The preview is the file's wires at the cursor.
+        let (x, y) = crate::snap::project(a.scene.camera(), [2.0, 2.0, 0.0]).unwrap();
+        a.cursor(x, y);
+        assert!(!a.hud.marks.preview.is_empty(), "previewed");
+        let at = a.insert_preview([5.0, 0.0, 0.0]);
+        assert!(
+            at.iter().flatten().any(|p| near(*p, [9.0, 0.0, 0.0])),
+            "moved to the cursor"
+        );
+        typed(&mut a, "10,0,0\n");
+        assert_eq!(last(&a), "Scale <1>:");
+        typed(&mut a, "2\n");
+        assert_eq!(last(&a), "Rotation angle <0>:");
+        let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+        typed(&mut a, "90\n");
+        assert!(
+            last(&a).starts_with("Inserted block \"part\""),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            n + 1
+        );
+        // Scaled 2, turned 90 degrees, moved to (10,0): (0,0)-(4,0) is (10,0)-(10,8) and
+        // (0,3)-(4,3) is (4,0)-(4,8).
+        assert!(
+            has(&a, [10.0, 0.0, 0.0], [10.0, 8.0, 0.0]),
+            "{:?}",
+            lines(&a)
+        );
+        assert!(has(&a, [4.0, 0.0, 0.0], [4.0, 8.0, 0.0]), "{:?}", lines(&a));
+        typed(&mut a, "Undo\n");
+        assert!(a.scene.doc.objects.is_empty());
+        // Defaults: Enter keeps scale 1 and angle 0.
+        typed(&mut a, &format!("Insert {}\n1,2,3\n\n\n", src.display()));
+        assert!(has(&a, [1.0, 5.0, 3.0], [5.0, 5.0, 3.0]), "{:?}", lines(&a));
+        // Esc cancels.
+        let k = a.scene.doc.objects.len();
+        typed(&mut a, &format!("Insert {}\n5,5,0\n", src.display()));
+        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+        assert!(a.inserting.is_none());
+        assert_eq!(a.scene.doc.objects.len(), k);
+        typed(&mut a, "Insert /nonexistent/x.3dm\n");
+        assert!(last(&a).starts_with("Insert: "), "{}", last(&a));
+    }
+}

@@ -519,9 +519,9 @@ impl Authority {
     }
 
     /// Insert a .3dm/.narwhal as a new block definition named after the file, with one
-    /// instance at the origin (OURS: Rhino's Insert asks for a point, scale and rotation;
-    /// those prompts are not implemented yet). ONE Undo step. Returns the block name.
-    pub fn insert(&mut self, path: &Path) -> Result<String, String> {
+    /// instance placed by `xform` (row-major 4x4: the Insert prompts' point, scale and
+    /// rotation). ONE Undo step. Returns the block name.
+    pub fn insert(&mut self, path: &Path, xform: [f64; 16]) -> Result<String, String> {
         if !has_ext(path, &["3dm", "narwhal"]) {
             return Err(format!(
                 "refused: Insert reads .3dm and .narwhal files, not {}",
@@ -533,11 +533,8 @@ impl Authority {
             .and_then(|s| s.to_str())
             .ok_or("refused: the file name is not text")?
             .to_string();
-        let identity = [
-            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-        ];
         let mut t = self.doc.begin("Insert");
-        match t.insert_file(path, Some((&name, identity))) {
+        match t.insert_file(path, Some((&name, xform))) {
             Ok(_) => {
                 t.commit();
                 Ok(name)

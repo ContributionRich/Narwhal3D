@@ -21,6 +21,7 @@ use narwhal_ui_core::routing::Key;
 use std::collections::BTreeSet;
 
 mod docstate;
+mod insert;
 mod props;
 
 /// Where copied text goes. The window uses the system clipboard when it can.
@@ -87,6 +88,8 @@ pub struct App {
     doc_prompt: Option<docstate::DocPrompt>,
     /// The open Properties picker's edits, row by row.
     prop_choices: Vec<props::Choice>,
+    /// A running Insert (its prompts and preview).
+    inserting: Option<insert::Pending>,
     /// The AutoSave settings (None: this run never autosaves, e.g. tests).
     pub autosave_settings: Option<narwhal_host_document::autosave::AutosaveSettings>,
     /// The running autosave: the document generation and path it follows.
@@ -481,6 +484,7 @@ impl App {
             prop_prompt: None,
             doc_prompt: None,
             prop_choices: Vec::new(),
+            inserting: None,
             autosave_settings: None,
             autosave: None,
             press: None,
@@ -700,7 +704,11 @@ impl App {
         Some(match word.as_str() {
             "open" => self.open_file(path),
             "save" | "saveas" => self.save_file(path, word == "saveas"),
-            "import" | "insert" | "export" | "purge" => self.exchange(&word, path),
+            "insert" => match path {
+                Some(p) => self.begin_insert(p),
+                None => Err("Insert: type \"Insert <path>\"".into()),
+            },
+            "import" | "export" | "purge" => self.exchange(&word, path),
             _ => return None,
         })
     }
@@ -728,9 +736,6 @@ impl App {
             "import" => a
                 .import(&path)
                 .map(|n| format!("Imported {n} object(s) from {}", path.display())),
-            "insert" => a
-                .insert(&path)
-                .map(|n| format!("Inserted block \"{n}\" from {}", path.display())),
             "export" if ids.is_empty() => Err("select objects first".into()),
             "export" => a
                 .export(&ids, &path)
@@ -1210,7 +1215,10 @@ impl App {
         }
         let active = self.runner.active_name().is_some();
         // A typed answer (a name or layer path) may hold spaces.
-        self.hud.cmd.active = active || self.prop_prompt.is_some() || self.doc_prompt.is_some();
+        self.hud.cmd.active = active
+            || self.prop_prompt.is_some()
+            || self.doc_prompt.is_some()
+            || self.inserting.is_some();
         self.hud.prompt = self.runner.prompt().map(str::to_string);
         if !active {
             self.lock = None;
@@ -1323,6 +1331,22 @@ impl App {
                 let shape = self.preview_shape(s.point);
                 for cam in &cams {
                     for w in shape.windows(2) {
+                        if let (Some(a), Some(b)) =
+                            (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                        {
+                            if let Some(seg) = clip(cam, a, b) {
+                                marks.preview.push(seg);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // A running Insert previews the file at the cursor, in every view.
+        if let Some(s) = snapped.filter(|_| self.inserting.is_some()) {
+            for line in self.insert_preview(s.point) {
+                for cam in &cams {
+                    for w in line.windows(2) {
                         if let (Some(a), Some(b)) =
                             (snap::project(cam, w[0]), snap::project(cam, w[1]))
                         {
@@ -2599,6 +2623,12 @@ impl App {
                 self.sync();
                 c
             }
+            Action::Run(line) if self.inserting.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.insert_input(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.doc_prompt.is_some() => {
                 self.hud.cmd.clear();
                 self.doc_prompt_input(&line)
@@ -2662,6 +2692,7 @@ impl App {
                 }
             }
             Action::Cancel if self.doc_prompt.is_some() => self.doc_prompt_cancel(),
+            Action::Cancel if self.inserting.is_some() => self.insert_cancel(),
             Action::Cancel => {
                 if self.runner.active_name().is_some() {
                     let step = self.runner.feed(Input::Cancel);
@@ -3083,6 +3114,15 @@ impl App {
                 }
                 None => Changed::default(),
             },
+            Click::Viewport if self.inserting.is_some() => {
+                let p = self.snapped(x, y).map(|s| s.point);
+                let c = match p {
+                    Some(p) => self.insert_point(p),
+                    None => Changed::default(),
+                };
+                self.sync();
+                c
+            }
             Click::Viewport if self.sel_rect_cmd.is_some() => {
                 let cam = self.scene.views[self.scene.active].camera;
                 match snap::plane_point(&cam, x, y) {
@@ -6389,7 +6429,7 @@ mod exchange {
         assert_eq!(a.scene.doc.objects.len(), 2, "{}", last(&a));
         typed(&mut a, "Undo\n");
         assert_eq!(a.scene.doc.objects.len(), 0);
-        typed(&mut a, &format!("Insert {}\n", src.display()));
+        typed(&mut a, &format!("Insert {}\n0,0,0\n\n\n", src.display()));
         assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
         assert!(matches!(
             a.scene.doc.objects[0].geometry,
