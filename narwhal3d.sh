@@ -28,11 +28,20 @@ esac
 # preflight below and the runtime see the same environment.
 WELCOME="${ROOT}/artifacts/welcome/${runtime_platform}-${runtime_arch}/narwhal-welcome"
 [ -x "$WELCOME" ] || WELCOME="${ROOT}/runtime/${runtime_platform}-${runtime_arch}/bin/narwhal-welcome"
+require_brep_writer=--require-brep-writer
+[[ "${1:-}" != --install && "${1:-}" != --uninstall ]] || require_brep_writer=
+if [[ "${NARWHAL3D_LAUNCHER_TEST:-}" == native-paths ]]; then
+  # Test report: the libraries, exact-save helper and OCCT folder the runtime would see.
+  if [[ ! -x "$WELCOME" ]]; then
+    echo "[narwhal3d] native startup entry not found at $WELCOME; it resolves the native paths." >&2
+    exit 2
+  fi
+  exec "$WELCOME" --native-paths --root "$ROOT" --platform "$runtime_platform" \
+    --arch "$runtime_arch" --launcher-test $require_brep_writer
+fi
 if [ -x "$WELCOME" ]; then
   # It also exports the development exact-save helper and, for a launch, refuses with
   # BrepWriterMissing (exit 2) when no helper is available.
-  require_brep_writer=--require-brep-writer
-  [[ "${1:-}" != --install && "${1:-}" != --uninstall ]] || require_brep_writer=
   native_paths="$("$WELCOME" --native-paths --root "$ROOT" --platform "$runtime_platform" \
     --arch "$runtime_arch" --launch-env $require_brep_writer)" || exit 2
   while IFS='=' read -r native_name native_path; do
@@ -57,25 +66,6 @@ if [ -x "$WELCOME" ]; then
   done <<<"$native_paths"
 fi
 
-if [[ "${NARWHAL3D_LAUNCHER_TEST:-}" == native-paths ]]; then
-  if [[ ! -x "$WELCOME" ]]; then
-    echo "[narwhal3d] native startup entry not found at $WELCOME; it resolves the native paths." >&2
-    exit 2
-  fi
-  printf 'NARWHAL_PURE_CORE=%s\n' "${NARWHAL_PURE_CORE:-}"
-  printf 'NARWHAL_SELECTION_CORE=%s\n' "${NARWHAL_SELECTION_CORE:-}"
-  printf 'NARWHAL_CDR_CORE=%s\n' "${NARWHAL_CDR_CORE:-}"
-  printf 'NARWHAL_GEOMETRY_CORE=%s\n' "${NARWHAL_GEOMETRY_CORE:-}"
-  printf 'NARWHAL_PLATFORM_CORE=%s\n' "${NARWHAL_PLATFORM_CORE:-}"
-  printf 'NARWHAL3D_BREP_WRITER=%s\n' "${NARWHAL3D_BREP_WRITER:-}"
-  # The geometry core resolves its OCCT dependencies through this path (exact recipe replay).
-  if [[ -n "${OCCT_LIBRARY_DIR:-}" && -d "$OCCT_LIBRARY_DIR" ]]; then
-    printf 'LD_LIBRARY_PATH=%s\n' "$OCCT_LIBRARY_DIR"
-  else
-    printf 'LD_LIBRARY_PATH=\n'
-  fi
-  exit 0
-fi
 BOOTSTRAP="${ROOT}/launch/bootstrap.py"
 # A mounted AppImage is temporary, so it must not install a desktop entry that points
 # inside its mount. Desktop environments may integrate the AppImage itself.

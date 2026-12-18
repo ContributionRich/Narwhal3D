@@ -148,16 +148,46 @@ pub fn brep_writer_available(
         || executable(&shipped.with_file_name(format!("brep_writer-{platform}-{arch}.exe")))
 }
 
+/// The launcher test report (`NARWHAL3D_LAUNCHER_TEST=native-paths`): every
+/// library and the exact-save helper as the runtime would see them (resolved,
+/// else inherited, else empty), then `LD_LIBRARY_PATH=` naming the OCCT folder
+/// the geometry core loads from, or empty when that folder does not exist.
+pub fn launcher_test_report(
+    root: &Path,
+    platform: &str,
+    arch: &str,
+    env: &impl Fn(&str) -> Option<String>,
+) -> String {
+    let mut lines = library_lines(root, platform, arch, env);
+    let brep = dev_brep_writer(root, platform, arch, env)
+        .map(|p| p.to_string_lossy().into_owned())
+        .or_else(|| env("NARWHAL3D_BREP_WRITER"))
+        .unwrap_or_default();
+    lines.push(("NARWHAL3D_BREP_WRITER".into(), brep));
+    // Off Linux no OCCT folder is resolved; an inherited one is reported as before.
+    let occt = crate::launch_env::lines(root, platform, arch, env)
+        .into_iter()
+        .find(|(k, _)| k == "OCCT_LIBRARY_DIR")
+        .map(|(_, v)| v)
+        .or_else(|| env("OCCT_LIBRARY_DIR"))
+        .filter(|v| !v.is_empty() && Path::new(v).is_dir())
+        .unwrap_or_default();
+    lines.push(("LD_LIBRARY_PATH".into(), occt));
+    lines.iter().map(|(k, v)| format!("{k}={v}\n")).collect()
+}
+
 /// `--native-paths --root R [--platform P --arch A] [--require-brep-writer]
-/// [--launch-env]`: print the library lines and the development exact-save
-/// helper, if any; with `--launch-env`, then the runtime and its environment
-/// (`launch_env::lines`). Platform and arch default to this build's own.
+/// [--launch-env | --launcher-test]`: print the library lines and the development
+/// exact-save helper, if any; with `--launch-env`, then the runtime and its
+/// environment (`launch_env::lines`); with `--launcher-test`, the launcher test
+/// report instead. Platform and arch default to this build's own.
 pub fn run(args: &[String]) -> Result<String, String> {
     let mut root = None;
     let mut platform = None;
     let mut arch = None;
     let mut require_brep_writer = false;
     let mut launch_env = false;
+    let mut launcher_test = false;
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
         if flag == "--require-brep-writer" {
@@ -166,6 +196,10 @@ pub fn run(args: &[String]) -> Result<String, String> {
         }
         if flag == "--launch-env" {
             launch_env = true;
+            continue;
+        }
+        if flag == "--launcher-test" {
+            launcher_test = true;
             continue;
         }
         let value = rest.next().ok_or(format!("{flag} needs a value"))?;
@@ -196,6 +230,9 @@ pub fn run(args: &[String]) -> Result<String, String> {
         && !brep_writer_available(&root, &platform, &arch, configured.as_deref(), &env)
     {
         return Err(BREP_WRITER_MISSING.to_string());
+    }
+    if launcher_test {
+        return Ok(launcher_test_report(&root, &platform, &arch, &env));
     }
     if let Some(dev) = dev {
         lines.push((
@@ -389,5 +426,65 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         assert!(run(&half).is_err());
+    }
+
+    #[test]
+    fn launcher_test_report_shows_resolved_inherited_and_occt_values() {
+        let t = tree("launcher test");
+        let r = &t.0;
+        let rs = r.to_str().unwrap();
+        let inherited = |k: &str| match k {
+            "NARWHAL_CDR_CORE" => Some("/inherited/cdr.so".to_string()),
+            "NARWHAL3D_BREP_WRITER" => Some("/inherited/brep".to_string()),
+            "OCCT_LIBRARY_DIR" => Some(rs.to_string()),
+            _ => None,
+        };
+        let pure = put(r.join("narwhal3d/native/libnarwhal_pure_core.so"));
+        let report = launcher_test_report(r, "linux", "x86_64", &inherited);
+        let expected = format!(
+            "NARWHAL_PURE_CORE={}\nNARWHAL_SELECTION_CORE=\nNARWHAL_CDR_CORE=/inherited/cdr.so\n\
+             NARWHAL_GEOMETRY_CORE=\nNARWHAL_PLATFORM_CORE=\n\
+             NARWHAL3D_BREP_WRITER=/inherited/brep\nLD_LIBRARY_PATH=\n",
+            pure.display()
+        );
+        // On Linux the chosen runtime's OCCT folder wins over an inherited one; absent, empty.
+        assert_eq!(report, expected);
+        let occt = r
+            .join("tools/blender-5.2.2-linux-x64")
+            .join(crate::launch_env::OCCT_LIB_RELATIVE);
+        fs::create_dir_all(&occt).unwrap();
+        let none = |_: &str| None;
+        let dev = exec(r.join("artifacts/brep-writer/linux-x86_64/brep_writer-linux-x86_64"));
+        let report = launcher_test_report(r, "linux", "x86_64", &none);
+        assert!(
+            report.ends_with(&format!(
+                "NARWHAL3D_BREP_WRITER={}\nLD_LIBRARY_PATH={}\n",
+                dev.display(),
+                occt.display()
+            )),
+            "{report}"
+        );
+        // Elsewhere an inherited existing folder is reported.
+        let report = launcher_test_report(r, "windows", "x86_64", &inherited);
+        assert!(
+            report.ends_with(&format!("LD_LIBRARY_PATH={rs}\n")),
+            "{report}"
+        );
+        // Through run(): the brep refusal still comes first.
+        let args: Vec<String> = [
+            "--root",
+            rs,
+            "--platform",
+            "linux",
+            "--arch",
+            "x86_64",
+            "--launcher-test",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert!(run(&args)
+            .unwrap()
+            .ends_with(&format!("LD_LIBRARY_PATH={}\n", occt.display())));
     }
 }

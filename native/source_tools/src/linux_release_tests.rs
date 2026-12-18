@@ -2256,7 +2256,9 @@ fn repo_launcher_exports_native_boundaries_and_confines_occt() {
         "--native-paths --root \"$ROOT\"",
         "--launch-env",
         "BLENDER|OCCT_LIBRARY_DIR)",
-        "printf 'LD_LIBRARY_PATH=%s\\n' \"$OCCT_LIBRARY_DIR\"",
+        // The test report itself (libraries, helper, OCCT folder) is printed by
+        // the welcome entry: native_paths::launcher_test_report.
+        "--launcher-test",
         "NARWHAL3D_LAUNCHER_TEST:-",
         "native-paths",
         "narwhal-welcome",
