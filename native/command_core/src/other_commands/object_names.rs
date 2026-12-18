@@ -1682,6 +1682,12 @@ pub mod v1 {
                     false,
                 ));
             }
+            check_staged_envelope_records(
+                next_count,
+                staged_names.len(),
+                self.current_actions().len(),
+                correlation,
+            )?;
             staged_ids.extend(unique_new);
             self.last_request_id = correlation.request_id;
             self.phase = Phase::AwaitSelection {
@@ -1840,23 +1846,12 @@ pub mod v1 {
                         false,
                     )
                 })?;
-            let action_records = self.current_actions().len();
-            let envelope_records = checked_sum(
-                &[next_id_count, next_name_count, action_records],
-                Some(correlation),
-                FamilyFieldV1::Selection,
+            check_staged_envelope_records(
+                next_id_count,
+                next_name_count,
+                self.current_actions().len(),
+                correlation,
             )?;
-            if envelope_records > MAX_TOTAL_RECORDS {
-                return Err(make_error(
-                    ErrorCodeV1::LimitExceeded,
-                    Some(correlation),
-                    FamilyFieldV1::Selection,
-                    format!(
-                        "staged selection envelope record count {envelope_records} exceeds V1 limit {MAX_TOTAL_RECORDS}"
-                    ),
-                    false,
-                ));
-            }
             let mut staged_payload_bytes: usize = 0;
             for existing in staged_names.iter().chain(normalized.iter()) {
                 validate_text_field(
@@ -2512,6 +2507,31 @@ pub mod v1 {
             }
         }
         Ok(names)
+    }
+
+    fn check_staged_envelope_records(
+        id_count: usize,
+        name_count: usize,
+        action_count: usize,
+        correlation: CorrelationV1,
+    ) -> Result<(), ErrorV1> {
+        let envelope_records = checked_sum(
+            &[id_count, name_count, action_count],
+            Some(correlation),
+            FamilyFieldV1::Selection,
+        )?;
+        if envelope_records > MAX_TOTAL_RECORDS {
+            return Err(make_error(
+                ErrorCodeV1::LimitExceeded,
+                Some(correlation),
+                FamilyFieldV1::Selection,
+                format!(
+                    "staged selection envelope record count {envelope_records} exceeds V1 limit {MAX_TOTAL_RECORDS}"
+                ),
+                false,
+            ));
+        }
+        Ok(())
     }
 
     fn bounded_name_preview(name: &str) -> String {

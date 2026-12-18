@@ -1814,4 +1814,38 @@ fn staged_names_envelope_limits_and_combined_plan_payload_precheck() {
         ErrorCodeV1::LimitExceeded
     );
     assert_eq!(s_stage.last_accepted_request_id(), 2);
+
+    // 3. Staging Ids after Names at the 65,536-record envelope boundary returns LimitExceeded
+    //    and preserves prior state and request watermark.
+    let (mut s_env, _) = Session::begin(make_input(
+        SESSION_S,
+        ObjectNameOperationV1::SetObjectName,
+        vec![fact(ID_A, 1, "Alpha"), fact(ID_B, 2, "Beta")],
+        Vec::new(),
+        false,
+    ))
+    .expect("begin envelope boundary test");
+    // 1 resolved ID + 65,532 names + 3 actions = 65,536 (exact MAX_TOTAL_RECORDS).
+    let names_at_boundary = vec!["Alpha".to_string(); MAX_TOTAL_RECORDS - 4];
+    assert!(s_env
+        .feed(parsed_event(
+            SESSION_S,
+            2,
+            ParsedInputV1::ObjectSelection(ObjectSelectionV1::Names(names_at_boundary)),
+        ))
+        .is_ok());
+    let snapshot_before_ids = s_env.clone();
+    assert_eq!(
+        s_env
+            .feed(parsed_event(
+                SESSION_S,
+                3,
+                ParsedInputV1::ObjectSelection(ObjectSelectionV1::Ids(vec![ID_B])),
+            ))
+            .expect_err("staging Ids past 65,536 envelope records must fail")
+            .code,
+        ErrorCodeV1::LimitExceeded
+    );
+    assert_eq!(s_env, snapshot_before_ids);
+    assert_eq!(s_env.last_accepted_request_id(), 2);
 }
