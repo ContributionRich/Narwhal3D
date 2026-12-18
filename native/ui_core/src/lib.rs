@@ -12,6 +12,8 @@ mod cmdbar_tests;
 mod completion;
 mod completion_ffi;
 #[cfg(test)]
+mod completion_overlay_tests;
+#[cfg(test)]
 mod completion_tests;
 mod content;
 mod curve_pass;

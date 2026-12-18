@@ -244,7 +244,8 @@ Exact host-substring text metrics/layout adds
 `narwhal_ui_text_caret_xy`, `narwhal_ui_text_index_at`,
 `narwhal_ui_text_selection_rects` (text layout ABI1), and bounded completion popup layout
 & immutable revisioned draw/hit-test snapshots add `narwhal_ui_completion_abi`,
-`narwhal_ui_completion_apply`, `narwhal_ui_completion_read`, `narwhal_ui_completion_hit`
+`narwhal_ui_completion_apply`, `narwhal_ui_completion_read`, `narwhal_ui_completion_hit`,
+`narwhal_ui_completion_step` (arrow-key highlight walk over the drawn rows, #362)
 (completion ABI1, `#212`), interface scale/DPI/sRGB/theme computation adds
 `narwhal_ui_theme_abi`, `narwhal_ui_scale_compute`, `narwhal_ui_color_convert`,
 `narwhal_ui_theme_query` (theme ABI1, `#386`), keymap/shortcut-competition policy adds

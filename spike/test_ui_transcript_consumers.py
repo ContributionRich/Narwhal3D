@@ -108,16 +108,50 @@ class ConsumerTests(unittest.TestCase):
         st.history.append_many([f'line{i}' for i in range(220)])
         self.assertEqual(cmdbar.visible_history(st.history, 3), ['line217', 'line218', 'line219'])
         self.assertEqual(cmdbar.visible_history(st.history, 0), [])
-        ns = dict(cmdbar=cmdbar, _completion_names_for=lambda st: ['Line', 'Loft'],
-                  _completion_is_divider=lambda name: False)
-        completion = function(ROOT / 'narwhal3d/ui.py', '_completion_rows_for', ns)
-        self.assertEqual(completion(st, 120), cmdbar.completion_rows_for_bar(['Line', 'Loft'], 120, 220))
         ns = dict(app_state=st, selected_display_names=lambda: [], active_pane_area=lambda: None,
                   _view3d_areas=lambda: [], _ROOT=str(ROOT), build_label=lambda: 'test-build', bpy=types.SimpleNamespace(context=types.SimpleNamespace(window=None)))
         context = function(ROOT / 'narwhal3d/ui.py', '_bug_context', ns)
         rows, _ = context()
         self.assertEqual(dict(rows)['Build'], 'test-build')
         self.assertEqual(dict(rows)['Recent command line (oldest first)'], [f'line{i}' for i in range(205, 220)])
+
+    def test_completion_overlay_drives_the_native_snapshot(self):
+        """#362: the real ui.py overlay functions over the Rust completion snapshot."""
+        layout_mod = importlib.import_module('narwhal3d.native_completion_layout')
+        names = ['Circle', 'Cone', None, 'Cylinder', None]
+        geom = [(100, 900, 260, 16 * 8)]
+        ns = dict(app_state=self.st, cmdbar=types.SimpleNamespace(LINE_H=16),
+                  native_completion_layout=layout_mod, COMPLETION_OVERLAY_MAX_ROWS=12,
+                  _completion_names_for=lambda st: list(names),
+                  _completion_overlay_geometry=lambda: geom[0],
+                  _completion_draw_layout=None, _completion_key_layout=None,
+                  _completion_index=0, _completion_overlay_snap=None)
+        for name in ('_publish_completion_overlay', '_completion_layouts', '_completion_rows_now',
+                     '_selected_completion', 'completion_overlay_at', 'completion_overlay_in_box'):
+            function(ROOT / 'narwhal3d/ui.py', name, ns)
+        self.assertEqual(ns['_selected_completion'](self.st), 'Circle')
+        snap = ns['_completion_rows_now'](self.st)
+        self.assertEqual(snap.visible_rows, 4)          # trailing divider trimmed in Rust
+        self.assertEqual(snap.step(0, 1), 1)
+        self.assertEqual(snap.step(1, 1), 3)            # Down steps over the divider
+        self.assertEqual(snap.step(3, 1), 3)            # and stops at the end
+        ns['_completion_index'] = 2                     # a stored index on the divider
+        self.assertEqual(ns['_selected_completion'](self.st), 'Cylinder')
+        ns['_completion_overlay_snap'] = ns['_publish_completion_overlay'](ns['_completion_layouts']()[0], self.st)
+        at, box = ns['completion_overlay_at'], ns['completion_overlay_in_box']
+        self.assertEqual(at(150, 900 - 16 * 2 + 1), 'Cone')
+        self.assertIsNone(at(150, 900 - 16 * 3 + 1))   # the divider row
+        self.assertTrue(box(150, 900 - 16 * 3 + 1))
+        self.assertIsNone(at(361, 899))
+        self.assertFalse(box(361, 899))
+        # a key-press publish must not invalidate the drawn revision clicks read
+        ns['_completion_rows_now'](self.st)
+        self.assertEqual(at(150, 899), 'Circle')
+        geom[0] = (100, 900, 260, 16 * 2)               # a short pane: two rows fit
+        self.assertEqual(ns['_completion_rows_now'](self.st).visible_rows, 2)
+        names[:] = []
+        self.assertIsNone(ns['_completion_rows_now'](self.st))
+        self.assertIsNone(ns['_selected_completion'](self.st))
 
     def test_unchanged_recall_body_and_direct_ui_edge_append(self):
         st = self.st

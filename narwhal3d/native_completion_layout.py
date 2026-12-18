@@ -185,6 +185,14 @@ def library():
             C.c_size_t,
         ]
         lib.narwhal_ui_completion_hit.restype = C.c_uint32
+        lib.narwhal_ui_completion_step.argtypes = [
+            C.c_uint64,
+            C.c_uint64,
+            C.c_int64,
+            C.c_int64,
+            C.POINTER(C.c_int64),
+        ]
+        lib.narwhal_ui_completion_step.restype = C.c_uint32
     except (AttributeError, RuntimeError) as exc:
         raise RuntimeError("UI core lacks supported completion popup layout ABI 1") from exc
     _bound = lib
@@ -356,6 +364,15 @@ class CompletionSnapshot:
             }
             for it in buf
         )
+
+    def step(self, from_index: int, delta: int) -> int:
+        """One arrow-key highlight step over this snapshot's drawn rows (Rust)."""
+        out = C.c_int64(0)
+        rc = self._lib.narwhal_ui_completion_step(
+            self._handle, self._revision, int(from_index), int(delta), C.byref(out)
+        )
+        _check_status(rc, "step")
+        return int(out.value)
 
     def hit(self, x: float, y: float):
         """Hit-test `(x, y)` against this exact immutable snapshot revision."""

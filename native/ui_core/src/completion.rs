@@ -404,6 +404,50 @@ pub fn build_snapshot(
 }
 
 impl CompletionSnapshot {
+    /// The highlight after one arrow-key step of `delta` rows from entry `from`.
+    ///
+    /// Walks the drawn `ITEM_ROW`s one at a time and steps over dividers, so the keys
+    /// visit exactly the rows that are drawn. Running off either end keeps `from`
+    /// (no wrap). A `from` that is not a drawn clickable row starts at the resolved
+    /// highlight; an empty popup returns `-1`; `delta == 0` returns `from` unchanged.
+    pub fn step(&self, from: i64, delta: i64) -> i64 {
+        let rows: Vec<&CompletionDrawItem> =
+            self.items.iter().filter(|it| it.kind == ITEM_ROW).collect();
+        if rows.is_empty() {
+            return -1;
+        }
+        let start = match rows
+            .iter()
+            .position(|r| r.index == from && r.flags & ITEM_FLAG_CLICKABLE != 0)
+        {
+            Some(pos) => pos,
+            None => match rows.iter().position(|r| r.index == self.highlighted_index) {
+                Some(pos) => pos,
+                None => return self.highlighted_index,
+            },
+        };
+        let origin = rows[start].index;
+        if delta == 0 {
+            return origin;
+        }
+        let dir: i64 = if delta < 0 { -1 } else { 1 };
+        let mut pos = start as i64;
+        let mut left = delta.unsigned_abs();
+        let mut landed = origin;
+        while left > 0 {
+            pos += dir;
+            if pos < 0 || pos >= rows.len() as i64 {
+                return landed;
+            }
+            let row = rows[pos as usize];
+            if row.flags & ITEM_FLAG_CLICKABLE != 0 {
+                landed = row.index;
+                left -= 1;
+            }
+        }
+        landed
+    }
+
     /// Hit-test `(x, y)` directly against the immutable `items` in this snapshot.
     ///
     /// Priority matches `completion_overlay_at` + backdrop consumption in `ui.py`:

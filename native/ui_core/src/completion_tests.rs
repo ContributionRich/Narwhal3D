@@ -684,3 +684,34 @@ fn highlight_resolves_against_surviving_clipped_rows_and_sub_unit_max_width_cap(
 
     destroy_ok(r1.handle);
 }
+
+#[test]
+fn step_export_is_revision_checked_and_fail_closed() {
+    let mut req = base_req(OP_CREATE, 0.0, 400.0);
+    req.bounds_width = 260.0;
+    req.bounds_height = 400.0;
+    let ents = [entry(10.0, true), entry(0.0, false), entry(10.0, true)];
+    let (handle, revision) = {
+        let r = apply_ok(0, &req, &ents);
+        (r.handle, r.revision)
+    };
+    let mut out = 0i64;
+    assert_eq!(
+        unsafe { narwhal_ui_completion_step(handle, revision, 0, 1, &mut out) },
+        0
+    );
+    assert_eq!(out, 2);
+    assert_eq!(
+        unsafe { narwhal_ui_completion_step(handle, revision + 1, 0, 1, &mut out) },
+        2
+    );
+    assert_eq!(
+        unsafe { narwhal_ui_completion_step(handle, revision, 0, 1, std::ptr::null_mut()) },
+        1
+    );
+    destroy_ok(handle);
+    assert_eq!(
+        unsafe { narwhal_ui_completion_step(handle, revision, 0, 1, &mut out) },
+        2
+    );
+}

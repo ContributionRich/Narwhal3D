@@ -5,6 +5,7 @@
 //! - `narwhal_ui_completion_apply` (op 0 = create+publish, 1 = publish, 2 = destroy)
 //! - `narwhal_ui_completion_read` (revision-checked immutable draw items)
 //! - `narwhal_ui_completion_hit` (revision-checked hit test against the exact same snapshot)
+//! - `narwhal_ui_completion_step` (revision-checked arrow-key highlight step on that snapshot)
 //!
 //! Status codes:
 //! - 0: success
@@ -385,5 +386,38 @@ pub unsafe extern "C" fn narwhal_ui_completion_hit(
         Arc::clone(&entry.snapshot)
     };
     output.write(snap.hit(x, y));
+    0
+}
+
+/// One arrow-key step of the highlight against the exact same snapshot revision that
+/// was drawn (`CompletionSnapshot::step`): dividers are skipped and the walk stops at
+/// either end instead of wrapping.
+///
+/// # Safety
+/// `output` must be valid for one aligned `i64` write.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_ui_completion_step(
+    handle: u64,
+    revision: u64,
+    from_index: i64,
+    delta: i64,
+    output: *mut i64,
+) -> u32 {
+    if !raw_span_is_valid(output.cast_const(), 1) || output.is_null() {
+        return 1;
+    }
+    let snap = {
+        let Ok(reg) = registry().lock() else {
+            return 4;
+        };
+        let Some(entry) = reg.entries.get(&handle) else {
+            return 2;
+        };
+        if entry.revision != revision {
+            return 2;
+        }
+        Arc::clone(&entry.snapshot)
+    };
+    output.write(snap.step(from_index, delta));
     0
 }
