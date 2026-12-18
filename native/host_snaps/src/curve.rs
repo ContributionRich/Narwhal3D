@@ -715,7 +715,7 @@ impl Curve {
 }
 
 impl Curve {
-    /// Int on ONE curve (Rhino: intersections of curves include a curve crossing
+    /// Int on ONE curve (reference application: intersections of curves include a curve crossing
     /// itself). Seeds: local minima of |C(s) - C(t)| over a sample grid away from the
     /// diagonal; refined by Gauss-Newton on the exact curve; kept when the residual is
     /// <= 1e-10 x size and the two parameters are distinct (a closed seam is not a hit).

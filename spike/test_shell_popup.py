@@ -57,6 +57,10 @@ class PopupTests(unittest.TestCase):
         bpy_stub = patch.dict(sys.modules, {'bpy': NS(types=NS())})
         bpy_stub.start()
         self.addCleanup(bpy_stub.stop)
+        # Host-painter adapter unless a test opts into the native painter.
+        native = patch.object(popup, '_native', lambda: False)
+        native.start()
+        self.addCleanup(native.stop)
         self.calls = []
         self.rows = [{'label': 'Wireframe', 'action': 'Wireframe', 'checked': True},
                      {'separator': True},
@@ -81,8 +85,6 @@ class PopupTests(unittest.TestCase):
         box = self.model.panels[0].rect
         self.assertEqual(box[0], 120)
         self.assertEqual(box[3], 647)
-        self.assertEqual(popup.region_rect(box, (100, 200)),
-                         (20, box[1] - 200, box[2] - 100, 447))
         self.assertEqual(self.model.hit_test(*row_point(self.model)), (0, 0))
         self.assertEqual(box, self.model.panels[0].rect)
 
@@ -355,9 +357,11 @@ class PopupTests(unittest.TestCase):
     def test_draw_adapter_translates_clips_and_restores_state(self):
         rounded, texts, clips, blends, clipping = [], [], [], [], []
         design = NS(CHIP_RADIUS=4, rgb01=lambda value: value)
-        for name in ['MENU_BG', 'BORDER_STRONG', 'BORDER', 'TEXT_MUTED',
-                     'ACCENT', 'TEXT_DISABLED', 'BAR_TEXT_STRONG', 'TEXT']:
-            setattr(design, name, name)
+        names = ['MENU_BG', 'BORDER_STRONG', 'BORDER', 'TEXT_MUTED',
+                 'ACCENT', 'TEXT_DISABLED', 'BAR_TEXT_STRONG', 'TEXT']
+        ink = {name: (i / 10, 0.5, 0.25, 1.0) for i, name in enumerate(names)}
+        for name in names:
+            setattr(design, name, ink[name])
         shader = NS(bind=lambda: None)
         ui = NS(_DEFAULT_FONT_ID=0, _uniform_color_shader=lambda: shader,
                 _draw_round_rect=lambda *a, **kw: rounded.append((a, kw)),
@@ -383,13 +387,13 @@ class PopupTests(unittest.TestCase):
                 args, kwargs = rounded[0]
                 self.assertEqual(args[1:5], (box[0] - 200, box[1] - 500,
                                              box[2] - 200, box[3] - 500))
-                self.assertEqual(args[5:], (4, 'MENU_BG'))
-                self.assertEqual(kwargs, {'border': 'BORDER_STRONG', 'border_width': 1})
+                self.assertEqual(args[5:], (4, ink['MENU_BG']))
+                self.assertEqual(kwargs, {'border': ink['BORDER_STRONG'], 'border_width': 1})
                 wire = next(t for t in texts if t[2] == 'Wireframe')
                 self.assertEqual(wire[0], 120 + 28 - 200)
-                self.assertEqual(wire[3:], (12, 'BAR_TEXT_STRONG'))
+                self.assertEqual(wire[3:], (12, ink['BAR_TEXT_STRONG']))
                 unavailable = next(t for t in texts if t[2] == 'Unavailable')
-                self.assertEqual(unavailable[4], 'TEXT_DISABLED')
+                self.assertEqual(unavailable[4], ink['TEXT_DISABLED'])
                 self.assertIn('✓', [t[2] for t in texts])
                 for font, x0, y0, x1, y1 in clips:
                     self.assertTrue(0 <= x0 < x1 <= region.width)
@@ -407,6 +411,43 @@ class PopupTests(unittest.TestCase):
                 popup.draw(NS(window=owner, region=NS(type='HEADER')))
                 popup.draw(NS(window=NS(width=900), region=region))
                 self.assertEqual(rounded, [])
+        finally:
+            popup.unregister()
+
+    def test_native_painter_publishes_the_rust_list(self):
+        published = []
+        design = NS(CHIP_RADIUS=4, rgb01=lambda value: value)
+        for name in ['MENU_BG', 'BORDER_STRONG', 'BORDER', 'TEXT_MUTED',
+                     'ACCENT', 'TEXT_DISABLED', 'BAR_TEXT_STRONG', 'TEXT']:
+            setattr(design, name, (0.2, 0.3, 0.4, 1.0))
+        painter = NS(enabled=lambda: True,
+                     publish=lambda window, layer, data: published.append((window, layer, data)))
+        package = ModuleType('_popup_native_stubs')
+        package.ui = NS(_DEFAULT_FONT_ID=0, _text_width=lambda text, size: len(text) * size * .6)
+        package.design, package.native_painter = design, painter
+        owner = NS(width=1000, height=800, screen=NS(areas=[]))
+        second = popup._make_model((1000, 800)).open(
+            self.rows, (120, 650), 'Perspective', lambda *a: None)
+        try:
+            with patch.object(popup, '__package__', package.__name__), patch.dict(
+                    sys.modules, {package.__name__: package}), patch.object(
+                    popup, '_native', lambda: True):
+                popup._model, popup._window = self.model, owner
+                popup._redraw()
+                self.assertEqual(len(published), 1, 'the open popup publishes one list')
+                window, layer, data = published[-1]
+                self.assertIs(window, owner)
+                self.assertEqual((layer, popup.PAINTER_LAYER), (3, 3))
+                self.assertEqual(data[:4], b'NWDL')
+                self.assertEqual(data, self.model.draw_list(popup._theme(), (1000, 800), 1, 0))
+                self.assertIn(b'Wireframe', data)
+                self.assertTrue(popup.handle_event(event('ESC'), NS(window=owner)))
+                self.assertEqual(published[-1], (owner, 3, None))
+                popup._model = second
+                popup._redraw()
+                self.assertIsNotNone(published[-1][2])
+                popup.unregister()
+                self.assertEqual(published[-1], (owner, 3, None))
         finally:
             popup.unregister()
 
@@ -431,10 +472,13 @@ def mutations():
     probes = [
         # Core event/layout mutants moved to test_ui_core_popup_mutations.py.
         # This harness only mutates the remaining Python draw integration.
-        ('region translation', 'return _native_popup_paint.region_rect(rect, origin)',
-         'return rect', 'test_anchor_and_region_translation'),
-        ('draw region origin', 'bounds = (region.x, region.y,',
-         'bounds = (0, 0,', 'test_draw_adapter_translates_clips_and_restores_state'),
+        ('draw region origin', 'items = model.paint_items(_theme(), (region.x, region.y,',
+         'items = model.paint_items(_theme(), (0, 0,',
+         'test_draw_adapter_translates_clips_and_restores_state'),
+        ('native list not published', 'native_painter.publish(_window, PAINTER_LAYER, data)',
+         'pass', 'test_native_painter_publishes_the_rust_list'),
+        ('native layer', 'PAINTER_LAYER, PAINTER_STAGE = 3, 1',
+         'PAINTER_LAYER, PAINTER_STAGE = 2, 1', 'test_native_painter_publishes_the_rust_list'),
         ('text clipping released', 'blf.disable(font, blf.CLIPPING)',
          'pass', 'test_draw_adapter_translates_clips_and_restores_state'),
         ('GPU state restoration', 'gpu.state.blend_set(previous)',

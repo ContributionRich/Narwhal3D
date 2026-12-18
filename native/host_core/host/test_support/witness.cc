@@ -7,6 +7,9 @@
 #include <cstring>
 #include <cassert>
 #include <cstdio>
+#include <chrono>
+#include <string>
+#include <thread>
 using namespace blender;
 static void set_env(const char *name, const char *value)
 {
@@ -351,6 +354,144 @@ static void input_registration_case(bContext &c)
   assert(narwhal_host_core_input_release(h2) == NH_CLOSED);
   std::fprintf(stderr, "input_reg calls %u captured %u\n", input_reg_calls, input_reg_captured);
 }
+// Fake Blender halves of the native hooks (wm_narwhal_hooks.cc is compiled only in the
+// real tree): a fixed region map, an in-memory clipboard and a recorded attach.
+static std::string fake_clipboard[2];
+static const NhHostApi *attached_api = nullptr;
+static unsigned attach_calls = 0;
+void blender::WM_narwhal_hooks_region(const wmWindow *win, const int xy[2],
+                                      NarwhalRegionHit &out) noexcept
+{
+  out = NarwhalRegionHit{};
+  if (win && xy[0] >= 10 && xy[1] >= 20 && xy[0] < 110 && xy[1] < 70) {
+    out = {NH_AREA_INFO, 2, NH_REGION_MAIN, xy[0] - 10, xy[1] - 20, 100, 50};
+  }
+}
+int32_t blender::WM_narwhal_hooks_clipboard_get(bool primary, uint8_t *buffer, uint32_t capacity,
+                                                uint32_t *length) noexcept
+{
+  const std::string &text = fake_clipboard[primary ? 1 : 0];
+  *length = uint32_t(text.size());
+  if (text.size() > capacity) { return NH_CAPACITY; }
+  if (!text.empty()) { std::memcpy(buffer, text.data(), text.size()); }
+  return NH_OK;
+}
+int32_t blender::WM_narwhal_hooks_clipboard_set(bool primary, const uint8_t *utf8,
+                                                uint32_t length) noexcept
+{
+  if (std::memchr(utf8, 0, length)) { return NH_MALFORMED; }
+  fake_clipboard[primary ? 1 : 0].assign(reinterpret_cast<const char *>(utf8), length);
+  return NH_OK;
+}
+unsigned blender::WM_narwhal_hooks_attach(const void *api) noexcept
+{
+  ++attach_calls;
+  attached_api = static_cast<const NhHostApi *>(api);
+  return 1;
+}
+static NhRegionPaintCallback fake_region_painter = nullptr;
+extern "C" int32_t WM_narwhal_hooks_region_painter_set(NhRegionPaintCallback callback,
+                                                       uintptr_t) noexcept
+{
+  fake_region_painter = callback;
+  return NH_OK;
+}
+static NhInputEvent hooked_event{};
+extern "C" uint32_t hooks_input(uintptr_t userdata, NhInputEvent event) noexcept
+{
+  assert(userdata == 31);
+  hooked_event = event;
+  return NH_INPUT_PASS;
+}
+static unsigned hooks_timer_calls = 0;
+extern "C" uint32_t hooks_timer(uintptr_t userdata, NhTimerHandle, uint64_t fired) noexcept
+{
+  assert(userdata == 32 && test_main_thread && fired == hooks_timer_calls + 1);
+  ++hooks_timer_calls;
+  return fired == 3 ? NH_TIMER_STOP : NH_TIMER_CONTINUE;
+}
+// R1-R3: attach hands the services table over once; clipboard, timers and region-aware
+// input all work through that table alone.
+static void hooks_case(bContext &c)
+{
+  unsetenv("NARWHAL_HOST_CORE_PILOT");
+  WM_narwhal_host_core_tick(&c);
+  WM_narwhal_host_core_tick(&c);
+  assert(attach_calls == 1 && attached_api != nullptr);
+  const NhHostApi &api = *attached_api;
+  assert(api.version == NH_HOST_API_VERSION && api.size == sizeof(NhHostApi));
+  assert(api.region_painter_set == WM_narwhal_hooks_region_painter_set);
+  // Clipboard: round trip, capacity report, refusals.
+  const uint8_t text[] = "copy \xE2\x82\xAC";
+  assert(api.clipboard_set(NH_CLIPBOARD_SYSTEM, text, sizeof(text) - 1) == NH_OK);
+  uint8_t buffer[32];
+  uint32_t length = 99;
+  assert(api.clipboard_get(NH_CLIPBOARD_SYSTEM, buffer, sizeof(buffer), &length) == NH_OK);
+  assert(length == sizeof(text) - 1 && std::memcmp(buffer, text, length) == 0);
+  assert(api.clipboard_get(NH_CLIPBOARD_SYSTEM, buffer, 3, &length) == NH_CAPACITY);
+  assert(length == sizeof(text) - 1);
+  assert(api.clipboard_get(NH_CLIPBOARD_PRIMARY, buffer, sizeof(buffer), &length) == NH_OK);
+  assert(length == 0);
+  assert(api.clipboard_get(2, buffer, sizeof(buffer), &length) == NH_MALFORMED);
+  assert(api.clipboard_get(NH_CLIPBOARD_SYSTEM, nullptr, 4, &length) == NH_MALFORMED);
+  assert(api.clipboard_get(NH_CLIPBOARD_SYSTEM, buffer, 4, nullptr) == NH_MALFORMED);
+  const uint8_t nul[] = {'a', 0, 'b'};
+  assert(api.clipboard_set(NH_CLIPBOARD_SYSTEM, nul, 3) == NH_MALFORMED);
+  assert(api.clipboard_set(NH_CLIPBOARD_SYSTEM, nullptr, 2) == NH_MALFORMED);
+  assert(api.clipboard_set(NH_CLIPBOARD_SYSTEM, nullptr, 0) == NH_OK);
+  test_main_thread = false;
+  assert(api.clipboard_set(NH_CLIPBOARD_SYSTEM, text, 1) == NH_BUSY);
+  assert(api.clipboard_get(NH_CLIPBOARD_SYSTEM, buffer, sizeof(buffer), &length) == NH_BUSY);
+  test_main_thread = true;
+  assert(WM_narwhal_host_core_invalidate_begin());
+  assert(api.clipboard_set(NH_CLIPBOARD_SYSTEM, text, 1) == NH_BUSY);
+  WM_narwhal_host_core_invalidate_end();
+  // Input: region-local coordinates reach a receiver registered through the table.
+  NhCallbackHandle receiver{};
+  assert(api.input_register(hooks_input, 31, &receiver) == NH_OK);
+  WM_narwhal_host_core_tick(&c);
+  wmEvent press = make_event(LEFTMOUSE, KM_PRESS);
+  press.xy[0] = 25;
+  press.xy[1] = 33;
+  WM_narwhal_host_core_input(&c, c.win, &press);
+  assert(hooked_event.kind == NH_INPUT_BUTTON && hooked_event.x == 25);
+  assert(hooked_event.area == NH_AREA_INFO && hooked_event.area_index == 2);
+  assert(hooked_event.region == NH_REGION_MAIN && hooked_event.region_x == 15 &&
+         hooked_event.region_y == 13 && hooked_event.region_width == 100);
+  press.xy[0] = 500;
+  WM_narwhal_host_core_input(&c, c.win, &press);
+  assert(hooked_event.region == NH_REGION_NONE && hooked_event.area == NH_AREA_NONE);
+  // Timers: repeat on the tick pump with the real clock, stop on request, cancel.
+  NhTimerHandle timer{};
+  assert(api.timer_schedule(1, hooks_timer, 32, nullptr) == NH_MALFORMED);
+  assert(api.timer_schedule(0, hooks_timer, 32, &timer) == NH_MALFORMED);
+  assert(api.timer_schedule(1, hooks_timer, 32, &timer) == NH_OK && timer.slot != 0);
+  for (int i = 0; i < 200 && hooks_timer_calls < 3; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    WM_narwhal_host_core_tick(&c);
+  }
+  assert(hooks_timer_calls == 3);
+  assert(api.timer_cancel(timer) == NH_STALE);  // it stopped itself
+  NhTimerHandle slow{};
+  assert(api.timer_schedule(60000, hooks_timer, 32, &slow) == NH_OK);
+  assert(api.timer_cancel(slow) == NH_OK && api.timer_cancel(slow) == NH_STALE);
+  // Redraw: coalesced into one native notifier on the next tick.
+  const unsigned redraws_before = redraw_calls;
+  assert(api.redraw_request() == NH_OK && api.redraw_request() == NH_OK);
+  assert(redraw_calls == redraws_before);
+  WM_narwhal_host_core_tick(&c);
+  assert(redraw_calls == redraws_before + 1);
+  WM_narwhal_host_core_tick(&c);
+  assert(redraw_calls == redraws_before + 1);
+  test_main_thread = false;
+  assert(api.timer_schedule(5, hooks_timer, 32, &slow) == NH_FAILED);
+  test_main_thread = true;
+  assert(WM_narwhal_host_core_exit());
+  assert(api.timer_schedule(5, hooks_timer, 32, &slow) == NH_CLOSED);
+  assert(api.clipboard_set(NH_CLIPBOARD_SYSTEM, text, 1) == NH_CLOSED);
+  assert(attach_calls == 1);
+  std::fprintf(stderr, "hooks ok timer %u\n", hooks_timer_calls);
+}
 static unsigned service_ticks = 0, service_other = 0;
 extern "C" void service_callback(uintptr_t userdata, NhEvent event) noexcept
 {
@@ -483,6 +624,10 @@ int main(int argc, char **argv) {
   }
   if (argc == 2 && std::strcmp(argv[1], "service") == 0) {
     service_case(c);
+    return 0;
+  }
+  if (argc == 2 && std::strcmp(argv[1], "hooks") == 0) {
+    hooks_case(c);
     return 0;
   }
   if (argc == 2 && std::strcmp(argv[1], "input_reg") == 0) {

@@ -10,7 +10,7 @@
 //!
 //! Behaviour is MEASURED from the current app (`narwhal3d/osnap.py`,
 //! `narwhal3d/bridge.py` snap targets, `native/selection_core` static/dynamic snap
-//! survivors) and Rhino's help page `user_interface/object_snaps`. Items marked OURS
+//! survivors) and the reference application's help page `user_interface/object_snaps`. Items marked OURS
 //! are the app's own choices, kept so the native host behaves like the app.
 // `!(x > 0.)` is deliberate: it also rejects NaN.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]

@@ -291,8 +291,7 @@
           "native/pure_core/tests/offset_fit_host_cases.rs",
           "native/pure_core/tests/fixtures/offset_fit_random_linux.txt",
           "spike/test_offset_fit.py",
-          "spike/test_offset_compact.py",
-          "spike/test_offset_fit_native.py"
+          "native/pure_core/tests/curve_offset.rs"
         ],
         "mutants": [
           "native/pure_core/src/offset.rs tangent_at l'Hopital branch removed: a_zero_first_derivative_takes_the_lhopital_tangent RED, and frozen random-curve row 254 RED",
@@ -1584,7 +1583,6 @@
         "end_arc",
         "end_segment",
         "plan_extend_output",
-        "native_extend (whole module)",
         "ExtendCmd._feed",
         "ExtendCmd._length_to_boundary",
         "ExtendCmd._extend_one",
@@ -2675,6 +2673,397 @@
       },
       "issue": null,
       "note": "Deleted the OCP map/explorer/GeomConvert body of brep_description and its _fmt, _flat_knots, _curve_text and _surface_text helpers. Parity with the retired Python on 33 shapes (cylinder, cone, sphere, torus, filleted and drilled boxes, B-spline, kinked and moved extrusions, revolution, Bezier, offset and NURBS faces, compounds, booleans; 179846 bytes of text): byte-identical."
+    },
+    {
+      "id": "occt-python-face-edge-descriptors",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "face_edge_descriptors"
+      ],
+      "inline": true,
+      "bytes": 1452,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_face_edge_descriptors_v1 (EncodeRegularity on a copy, unique face/edge maps, per-edge seam/degenerate and G1-or-better continuity flags in one pass); Python keeps the serialization wrapper face_edge_descriptors",
+      "status": "retired",
+      "reachable": "every face_edge_descriptors caller (bridge FaceEdges / native bevel options) now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc tangent never set: face_edge_descriptors_flag_seams_and_tangent_fillet_edges RED",
+          "exact_conversion.inc seam bit dropped: face_edge_descriptors_flag_seams_and_tangent_fillet_edges RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP BRepBuilderAPI_Copy/EncodeRegularity/TopExp map/ancestor/BRep_Tool.Continuity body of face_edge_descriptors. Parity with the retired Python on 16 shapes (every face index plus 0 and n+1, incl. filleted box, cylinder seams, cone, sphere, torus, drilled and fused booleans, B-spline extrusion, revolution, located and rotated solids, a reversed face): identical edge ids, flags, valid edges and out-of-range messages."
+    },
+    {
+      "id": "occt-python-nearest-face",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "nearest_face_radius",
+        "nearest_face_frame",
+        "closest_point_and_normal_on_shape"
+      ],
+      "inline": true,
+      "bytes": 4461,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_nearest_face_v1 (per-face BRepExtrema from a vertex over unique faces; mode 0 analytic radius/center/axis with curved-face tie preference, mode 1 ShapeAnalysis_Surface ValueOfUV + D1 frame, mode 2 projected unit normal); Python keeps the wrappers and the cone section radius",
+      "status": "retired",
+      "reachable": "Radius, CPlane/face-frame picks, Flip/normal transforms and the audit now run native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc no curved-face tie preference: nearest_face_reads_exact_radius_frame_and_normal RED",
+          "exact_conversion.inc cylinder radius doubled: nearest_face_reads_exact_radius_frame_and_normal RED",
+          "exact_conversion.inc mode 1 REVERSED flip dropped: nearest_face_reads_exact_radius_frame_and_normal RED",
+          "exact_conversion.inc mode 2 REVERSED flip dropped: nearest_face_reads_exact_radius_frame_and_normal RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP per-face BRepExtrema/BRepAdaptor_Surface/ShapeAnalysis_Surface/GeomAPI_ProjectPointOnSurf bodies of nearest_face_radius, nearest_face_frame and closest_point_and_normal_on_shape. Parity with the retired Python: 864 queries (18 points x 16 shapes x 3 functions) identical except one rotated-cone center 1 ULP apart (Python's compensated sum() vs a plain dot product)."
+    },
+    {
+      "id": "occt-python-face-normal-samples",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "face_normal_samples"
+      ],
+      "inline": true,
+      "bytes": 385,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_face_normal_samples_v1 (per unique face: UV-bound grid, IntTools_FClass2d trim test, BRepAdaptor_Surface D1 unit normal, REVERSED flip; one pass); Python keeps the serialization wrapper face_normal_samples",
+      "status": "retired",
+      "reachable": "Dir's exact normal display now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc trim classification ignored: face_normal_samples_are_exact_outward_and_trimmed RED",
+          "exact_conversion.inc REVERSED flip dropped: face_normal_samples_are_exact_outward_and_trimmed RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP BRepTools.UVBounds/IntTools_FClass2d/BRepAdaptor_Surface.D1 loop of face_normal_samples. Parity with the retired Python on 16 shapes x 3 fraction grids (incl. empty): 45 results identical, signed zeros included."
+    },
+    {
+      "id": "occt-python-shape-from-brep-data",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_shape_from_brep_data",
+        "_bspline_curve",
+        "_bspline_surface",
+        "_curve_within",
+        "_collapsible",
+        "_without_degenerate_ends"
+      ],
+      "bytes": 10004,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe_bevels.rs narwhal_geometry_core_shape_from_brep_data_v1 (foreign B-Rep JSON -> exact BinTools: edge collapse and point-sized end cuts in Rust, shared-edge wires, analytic recognition, ShapeFix_Face/Shape repair, sewing and the airtight solid in cpp/recipe_bevels.inc; the plain/collapsed two-pass choice in Rust); Python keeps the transport wrapper shape_from_brep_data",
+      "status": "retired",
+      "reachable": "every shape_from_brep_data caller (adoption, document worker, narwhal_document, Cap, booleans on foreign breps) now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe_bevels.rs",
+          "spike/test_adopt_degenerate_edges.py"
+        ],
+        "mutants": [
+          "recipe_bevels.rs collapse never applied: zero_span_micro_edge_collapses_to_a_point RED",
+          "recipe_bevels.rs end cut disabled: point_sized_knot_tail_is_cut_not_collapsed RED",
+          "recipe_bevels.rs non-airtight collapsed build kept: open_shell_keeps_its_micro_edge_and_full_outer_loop_collapse_is_refused RED",
+          "recipe_bevels.rs empty outer loop not refused: open_shell_keeps_its_micro_edge_and_full_outer_loop_collapse_is_refused RED",
+          "recipe_bevels.rs curve box compared with tol instead of tol^2: an_edge_longer_than_the_tolerance_is_never_collapsed RED",
+          "recipe_bevels.inc airtight never reported: all brep_conversion_tests RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP build of shape_from_brep_data and its helpers. Parity with the retired Python on 402 real breps from the owner's files (PineappleClock, Manu o Ku, Complex Setting, Flow Ring) at each file's tolerance: identical airtight/collapsed reports, shape types, face types, airtightness and BinTools length for all 402; 61 BinTools images differ only in last-mantissa bytes (worst face-area relative difference 9.7e-16, tight boxes identical), the known Python-OCP vs native OCCT build difference. spike/test_adopt_degenerate_edges.py 29/29 through the native path."
+    },
+    {
+      "id": "occt-python-wire-from-curve",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "wire_from_curve",
+        "wire_from_curves"
+      ],
+      "inline": true,
+      "bytes": 5622,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe_profiles.rs narwhal_geometry_core_wire_from_curve_v1 (the recipe replay's own push_curve / push_joined profile builders: Geom_Circle, trimmed arc, polygon, polycurve segments, exact B-spline with versioned extrusion kinks; the wire promoted to the replay result and serialized); _knot_arrays deleted with it",
+      "status": "retired",
+      "reachable": "every wire_from_curve / wire_from_curves caller (document worker, narwhal_document, bridge, AI modeling, edge chains, curve recipes) now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe_profiles.rs"
+        ],
+        "mutants": [
+          "recipe_profiles.rs extrusion_kinks ignored: profiles_build_the_exact_wires_the_python_built RED",
+          "recipe_profiles.rs closing polyline point kept: equivalent (OCCT MakePolygon skips the coincident point); not a test gap"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP bodies of wire_from_curve and wire_from_curves and the _knot_arrays helper. Parity with the retired Python on 5,603 curves from the owner's files plus synthetic circle/arc/line/polyline/nurbs/kinked/polycurve/refused cases and 3 joined lists: identical shape types, edge counts, byte lengths and the same 8 refusals (messages reworded by the native builder); 918 wires differ only in BinTools bits: edge types, orientations and parameter ranges identical, worst sampled point 3.2e-14."
+    },
+    {
+      "id": "occt-python-general-transform",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_aligned_plane",
+        "_recognise_faces",
+        "_recognise_surface",
+        "_inner_wires"
+      ],
+      "bytes": 4425,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe.rs narwhal_geometry_core_general_transform_v1 (the replay's own GTransform on a mesh-free copy + replay_recognise_faces / replay_aligned_plane in cpp/recipe_adapter.inc); Python keeps the transport wrapper _general_transform, called by transform for non-similarity matrices",
+      "status": "retired",
+      "reachable": "every non-similarity occt_backend.transform (Scale1D/2D, non-uniform scale, shear) now runs native; similarity transforms keep the mesh-preserving gp_Trsf path",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe.rs"
+        ],
+        "mutants": [
+          "recipe.rs recognition flag dropped: non_uniform_scale_stays_exact_and_recognises_analytic_faces RED",
+          "recipe.rs singular matrix not refused: non_uniform_scale_stays_exact_and_recognises_analytic_faces RED",
+          "recipe_adapter.inc plane re-axing dropped: non_uniform_scale_stays_exact_and_recognises_analytic_faces RED (untrimmed plane poles outside the face)"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP bodies of _general_transform, _recognise_faces, _aligned_plane, _recognise_surface and _inner_wires. Parity with the retired Python on 48 shapes (primitives, filleted and drilled solids, 41 real breps) x 5 matrices (stretch, mirror-stretch, shear, mixed scale, singular) x recognise on/off = 480 cases: 479 identical in result type, face types, airtightness and refusals (messages shortened), areas within 2e-15 relative. One sheared real brep differed: ConvertToAnalytical(1e-9) declined a bilinear planar patch whose Gap is 2.2e-15. recognise_analytic now retries once at 10x and accepts only a Gap within the requested tolerance, so that case is {PLANE:2, BSPLINE:2}, airtight; on 402 imported breps 106 more B-spline faces are recognised as planes, airtight count unchanged (391)."
+    },
+    {
+      "id": "occt-python-edge-chain-records",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "edge_chain"
+      ],
+      "inline": true,
+      "bytes": 1227,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_edge_chain_records_v1 (per unique edge: seam/degenerate flag, unique-vertex ends, exact end points and unit D1 tangents, one pass); the walk stays in pure_core plan_edge_chain; Python keeps option validation and the record transport",
+      "status": "retired",
+      "reachable": "FilletEdge/ChamferEdge ChainEdges selection (solid_commands) now reads native records",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc seam not detected: edge_chain_records_carry_exact_ends_vertices_tangents_and_seams RED",
+          "exact_conversion.inc tangent not normalized: edge_chain_records_carry_exact_ends_vertices_tangents_and_seams RED",
+          "exact_conversion.inc last vertex reported as first: edge_chain_records_carry_exact_ends_vertices_tangents_and_seams RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP map/ancestor/BRepAdaptor_Curve record loop of edge_chain. Parity with the retired Python on 48 shapes (primitives, filleted and drilled solids, 41 real breps) x every start edge up to 40 plus 0 and n+1 x 3 option sets = 1,575 cases: identical chains, branch points and refusals."
+    },
+    {
+      "id": "occt-python-display-tessellation",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_tessellate"
+      ],
+      "inline": true,
+      "bytes": 10313,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_display_mesh_v1 + cpp/display_mesh.inc (OCCT meshes a mesh-free copy, extrusion faces first; REVERSED faces flipped; visible B-Rep edge polygons with periodic seams hidden; extrusion walls zipped into rungs in Rust; frozen document proxy codecs 1-4); Python keeps the ctypes transport and the retry wrapper",
+      "status": "retired",
+      "reachable": "every viewport display mesh (tessellate / tessellate_with_edges via bridge), document proxy validation (document_proxy_tessellation) and Mesh export",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs",
+          "spike/test_meshed_master_transform.py"
+        ],
+        "mutants": [
+          "display_mesh.rs REVERSED faces not flipped: cylinder_mesh_is_closed_outward_and_draws_only_real_edges RED",
+          "display_mesh.inc periodic seam drawn: cylinder_mesh_is_closed_outward_and_draws_only_real_edges RED",
+          "display_mesh.inc face location ignored: located_faces_are_meshed_where_their_location_puts_them RED",
+          "display_mesh.rs rung order < instead of <=: ruled_wall_is_zipped_into_rungs_between_its_rows RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP bodies of _tessellate, _edge_visibility, _ruled_direction, _ruled_strip and _document_proxy_mesh (RULED_ROW_TOL moved to Rust). _display_mesh/_premesh_extrusion_faces stay for subobject_topology. Parity with the retired Python on 106 shapes (5 primitives, 101 real breps) x {tessellate, tessellate_with_edges, codecs 1-4} = 636 cases: 619 identical vertices, triangles and edges; 17 (3 shapes) have identical vertices and edges and differ only in a few planar triangle diagonals (the native OCCT build's floating point; document_proxy compares display surfaces, not diagonals). The master is no longer left carrying a display triangulation (test_meshed_master_transform now meshes explicitly for its hazard and asserts tessellate_with_edges leaves the master unmeshed). The BRepTools::Clean of the Python path is redundant on the mesh-free copy (equivalent mutant) and was dropped."
+    },
+    {
+      "id": "occt-python-split-curve-tools",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "curve_report"
+      ],
+      "inline": true,
+      "bytes": 1679,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe_surfaces.rs narwhal_geometry_core_split_curve_report_v1 + cpp/recipe_surfaces.inc surface_curve_tools (the same C++ that builds split_piece's cutting tools now also reports how each curve was used); Python keeps the ctypes transport",
+      "status": "retired",
+      "reachable": "Split on a non-planar surface (bridge.split_surface) reads the native report",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe_surfaces.rs"
+        ],
+        "mutants": [
+          "recipe_surfaces.inc projected/pulled codes swapped: split_curve_report_names_how_each_curve_meets_the_face RED",
+          "recipe_surfaces.inc on-surface reported as pulled: split_curve_report_names_how_each_curve_meets_the_face RED",
+          "recipe_surfaces.inc a miss reported as projected: split_curve_report_names_how_each_curve_meets_the_face RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP body of curve_tools_on_face (sampling, BRepProj_Projection, BRepOffsetAPI_NormalProjection) and PULL_TOLERANCE; the tools it built were only counted, because split_piece already rebuilt them natively. Parity with the retired Python on 22 non-planar faces (cylinder, sphere, cone, torus and 14 real B-rep faces) x 11 curves (on-surface rings, planar curves with and without normals, lines, a 3-D polyline, misses), each alone and in groups of up to 3 = 462 cases: 450 identical reports and tool counts; the other 12 raised in both (a raw Standard_ConstructionError before, a named KernelError now)."
+    },
+    {
+      "id": "occt-python-subobject-topology",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "subobject_topology"
+      ],
+      "inline": true,
+      "bytes": 3123,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_subobject_topology_v1 + cpp/display_mesh.inc (unique-map face display triangles on a mesh-free copy, outward; exact edge samples via GCPnts_TangentialDeflection with degenerated edges absent; vertices); Python keeps the ctypes transport",
+      "status": "retired",
+      "reachable": "sub-object picking (bridge pick topology for faces/edges/vertices)",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs",
+          "spike/test_meshed_master_transform.py"
+        ],
+        "mutants": [
+          "display_mesh.inc REVERSED faces not flipped: subobjects_follow_the_unique_maps_and_skip_degenerated_edges RED",
+          "display_mesh.inc degenerated apex kept: subobjects_follow_the_unique_maps_and_skip_degenerated_edges RED",
+          "display_mesh.inc edge deflection x1000: subobjects_follow_the_unique_maps_and_skip_degenerated_edges RED",
+          "occt_backend.subobject_topology meshing the master in place: test_native_meshers_leave_the_master_unmeshed RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP bodies of subobject_topology, _sample_edge, _display_mesh and _premesh_extrusion_faces (and EXTRUSION_INTERIOR_*; the C++ display mesher holds them). Parity with the retired Python on 106 shapes x 2 deflection/angle pairs = 212 cases: 207 identical; 5 differ in one face's triangle diagonals only (same nodes and triangle count; edges and vertices identical). Masters are no longer triangulated in place by any production mesher; test_meshed_master_transform keeps the meshed-master hazard covered with a test-local in-place mesher."
+    },
+    {
+      "id": "occt-python-compound-packing",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "compound_bytes"
+      ],
+      "inline": true,
+      "bytes": 1418,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_compound_v1 + cpp/exact_conversion.inc narwhal_occt_adapter_compound; compound, join_pack, freeform_inputs_bytes and visible_outlines pack through it",
+      "status": "retired",
+      "reachable": "Make2D (visible_outlines), Join (join_pack), Freeform/Sweep inputs, multi-solid STEP export (compound)",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc last part dropped: compound_holds_every_part_exactly RED",
+          "exact_conversion.inc zero-length part accepted: compound_holds_every_part_exactly RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP BRep_Builder/TopoDS_Compound packing from compound, join_pack, freeform_inputs_bytes and visible_outlines (freeform wires now go straight from native wire bytes). Parity on 22 groups of 3 shapes (primitives and real breps): visible_outlines from two views identical in all 44 cases; freeform input bytes identical; join_pack/compound bytes identical in 12 of 22 groups, the rest differ in 1-16 bytes of the same length (BinTools re-normalizing unit directions once more on the native decode; same face types, total area difference 0.0)."
+    },
+    {
+      "id": "occt-python-planar-polyhedron",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "planar_polyhedron"
+      ],
+      "inline": true,
+      "bytes": 1014,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_planar_polyhedron_v1 + cpp/display_mesh.inc (unique-map vertices, straight edges, outward BRepTools_WireExplorer loops with holes; refusals by name); Python keeps the ctypes transport",
+      "status": "retired",
+      "reachable": "polyhedron editing and solid volume (bridge planar_polyhedron callers), primitives pentagon/pyramid tests",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs"
+        ],
+        "mutants": [
+          "display_mesh.inc loops reversed: planar_polyhedron_walks_outward_loops_and_refuses_curves_by_name RED",
+          "display_mesh.inc holes dropped: planar_polyhedron_walks_outward_loops_and_refuses_curves_by_name RED",
+          "display_mesh.inc airtight check removed: planar_polyhedron_walks_outward_loops_and_refuses_curves_by_name RED",
+          "display_mesh.inc curved-edge check removed: planar_polyhedron_walks_outward_loops_and_refuses_curves_by_name RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP body of planar_polyhedron. Parity with the retired Python on 60 shapes (boxes, wedges, holed/notched/fused/drilled solids, each rotated, mirrored and negatively scaled, a lone face, a twisted brep, 41 real breps): 60/60 identical results and refusal messages. The curved-face and fewer-than-three-corners refusals are kept but no constructible input reaches them (straight-edged solids here always have planar faces); they are not mutation-covered."
+    },
+    {
+      "id": "occt-python-step-export",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "export_step"
+      ],
+      "inline": true,
+      "bytes": 464,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/step.rs narwhal_geometry_core_step_export_v1 (STEPControl_AsIs, unit statics set and restored in C++); occt_backend.export_step only validates the unit name and writes the returned bytes",
+      "status": "retired",
+      "reachable": "Export STEP (export_commands._export_step) and every caller of occt_backend.export_step",
+      "evidence": {
+        "tests": [
+          "spike/test_native_recipe_replay.py",
+          "native/geometry_core/src/step.rs"
+        ],
+        "mutants": [
+          "occt_backend.export_step writing a truncated payload: test_native_recipe_replay step-export subtests RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP STEPControl_Writer/Interface_Static twin. test_native_recipe_replay already proved the retired Python and the native writer byte-identical after timestamp normalization for 7 shapes x 3 units; it now checks that the written file holds exactly the native bytes. An unknown unit is still refused by name before the native call."
+    },
+    {
+      "id": "occt-python-local-subobject-signature",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "local_subobject_signature",
+        "_local_tolerances"
+      ],
+      "inline": true,
+      "bytes": 8218,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe_bevels.rs narwhal_geometry_core_subobject_signature_v1 (recipe_bevels.inc bevel_signatures + tolerances_from, the measurement the persisted edge_targets resolver already matched against)",
+      "status": "retired",
+      "reachable": "Local face/edge/vertex move targets (bridge local move), bevel edge_targets recording, and the local B-rep move oracle tolerances",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe_bevels.rs",
+          "spike/test_local_brep_move_oracle.py",
+          "spike/test_bug104_subobject_move.py"
+        ],
+        "mutants": [
+          "index taken 0-based (parts.get(position)): test_local_brep_move_oracle RED (sphere pole boundary)",
+          "build/compare tolerances swapped: test_local_brep_move_oracle RED (ordered compare/build/sew, 3 checks)"
+        ]
+      },
+      "issue": null,
+      "note": "Parity before deletion: 30 recipe shapes, every face/edge/vertex signature plus tolerances, 555 identical values and 90 matching out-of-range refusals, 0 differences. Deleted helpers: _local_shape_index, _local_edge_vertices, _local_curve_type, _local_part_type, _local_signature_adjacency, _local_part_measure. test_bug104 now measures the face area with _surface_properties at the same 1e-10 epsilon the deleted _local_part_measure used."
+    },
+    {
+      "id": "occt-python-local-continuity-report",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "local_continuity_report"
+      ],
+      "inline": true,
+      "bytes": 891,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/cpp/display_mesh.inc narwhal_occt_adapter_continuity_counts via narwhal_geometry_core_subobject_signature_v1 component 4 (recipe_bevels.rs)",
+      "status": "retired",
+      "reachable": "Local B-rep move continuity reporting (local_brep_move oracle checks)",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe_bevels.rs",
+          "spike/test_local_brep_move_oracle.py"
+        ],
+        "mutants": [
+          "G1/C1 names swapped: test_local_brep_move_oracle RED (6 checks)",
+          "edges with one face (seams) counted: test_local_brep_move_oracle RED (8 checks)"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP TopExp_Explorer ancestor scan and BRep_Tool.Continuity_s loop. Parity before deletion: 30 recipe shapes, identical reports. Ancestors now come from TopExp::MapShapesAndUniqueAncestors (distinct faces, as the Python IsSame scan counted)."
     },
     {
       "id": "document-worker-dead-exclusive-volume",
@@ -4897,7 +5286,6 @@
       "python_file": "narwhal3d/shell_popup.py",
       "symbols": [
         "_intersection",
-        "region_rect",
         "draw"
       ],
       "inline": true,
@@ -4905,7 +5293,7 @@
       "native_adapter": "narwhal3d/native_popup_paint.py",
       "native_replacement": "native/ui_core/src/ui_popup_paint_workspace_snapshot.rs narwhal_ui_popup_paint_snapshot, narwhal_ui_popup_rect_intersect, narwhal_ui_popup_region_rect",
       "status": "retired",
-      "reachable": "none: _intersection, region_rect, and draw delegate all clipping, coordinate translation, and decoration placement to ui_core Popup Paint ABI 1 via narwhal3d/native_popup_paint.py with no Python fallback; Python retains only Blender RNA reads, BLF string width measurement, and GPU/BLF draw dispatch",
+      "reachable": "none: _intersection and draw delegate all clipping, coordinate translation, and decoration placement to ui_core Popup Paint ABI 1 via narwhal3d/native_popup_paint.py with no Python fallback; Python retains only Blender RNA reads, BLF string width measurement, and GPU/BLF draw dispatch",
       "evidence": {
         "tests": [
           "native/ui_core/tests/ui_popup_paint_workspace_snapshot.rs",
@@ -7023,6 +7411,36 @@
       "note": "Gate 33 A4 #3, split from print-dialog-layout-hit (whose host names stay as adapters). bytes MEASURED as the two deleted definitions at fca292da."
     },
     {
+      "id": "shell-popup-paint-marshalling",
+      "python_file": "narwhal3d/native_popup_paint.py",
+      "symbols": [
+        "popup_paint_snapshot",
+        "_encode_theme_colors",
+        "_PaintRequest",
+        "_PaintPanel"
+      ],
+      "bytes": 2844,
+      "native_adapter": "narwhal3d/native_popup_paint.py",
+      "native_replacement": "native/ui_core/src/popup_ffi.rs narwhal_popup_present, narwhal_popup_draw_list, narwhal_popup_paint_items; native/ui_core/src/ui_popup_paint_workspace_snapshot.rs popup_window_draw_list, round_rect_tris, PopupPaintSnapshot::encode_draw_list",
+      "status": "retired",
+      "reachable": "none: the popup's labels are handed to Rust once per open; with the native painter Rust encodes the whole open popup as one Draw-list ABI 4 list that shell_popup only publishes (window layer 3), and hosts without it read items straight from the popup handle. Python no longer marshals panels, rows or theme sentinels per frame, and region_rect had no caller",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/popup_tests.rs",
+          "spike/test_shell_popup.py"
+        ],
+        "mutants": [
+          "popup_ffi.rs open keeps the previous labels: popup_window_draw_list_is_painted_from_rust_state RED",
+          "popup_ffi.rs presented row count unchecked: popup_window_draw_list_is_painted_from_rust_state RED",
+          "encode_draw_list panel border fan dropped / text_raw for text / final blend dropped: popup_window_draw_list_is_painted_from_rust_state RED",
+          "encode_draw_list clip per text run / inner radius not inset / empty runs recorded: popup_encoding_matches_the_recorded_host_sequence RED",
+          "shell_popup publish removed / painter layer 3 -> 2: spike/test_shell_popup.py --mutations RED"
+        ]
+      },
+      "issue": 829,
+      "note": "Parity before deletion: 2000 random popups (nested trees, separators, disabled/danger/checked rows, scales 0.75-2, window sizes 300-3840, hover/keys/wheel/click/resize steps) recorded through the old Python draw loop and the native recorder, compared byte for byte with the Rust list: identical in every frame. bytes MEASURED as native_popup_paint.py 10430 -> 7753 plus the 167-byte region_rect."
+    },
+    {
       "id": "shell-popup-layout-constants",
       "python_file": "narwhal3d/shell_popup.py",
       "symbols": [
@@ -8758,6 +9176,365 @@
       },
       "issue": 664,
       "note": "Offline V1 foundation for A1 read IO native-load manifest admission and source-identity ownership (#664); 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "transform-family-python-protocol",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "_TransformCmd._compute",
+        "_TransformCmd.live_xform",
+        "_FromToTransformCmd.live_xform",
+        "_AngleCmd._compute",
+        "_ScaleBase._compute",
+        "Scale2DCmd._build",
+        "Scale1DCmd._compute",
+        "Rotate3DCmd._axis_and_origin"
+      ],
+      "bytes": 0,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs Session::transform and Session::transform_preview (nc_session_transform_preview)",
+      "status": "twin",
+      "reachable": "Native is the default for Move, Copy, Rotate, Rotate3D, Scale, Scale1D, Scale2D and Mirror; the Python protocol, matrices and live preview remain reachable only through the revert switch NARWHAL_PYTHON_TRANSFORMS=1 and through the host hand-offs (Rotate3D SurfaceNormal / remembered UseLastAxis, Move Normal surface, Circle-style Unsupported replays).",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs",
+          "spike/test_native_document_adapter_host.py",
+          "spike/test_typed_object_sets.py"
+        ],
+        "mutants": [
+          "Scale2D planar distance -> full distance: scale2d_scale1d_rotate3d_matrices_are_pythons_exactly RED; restored GREEN",
+          "preview awaiting-second answer pushed as an arg: transform_preview_is_the_matrix_the_pick_would_apply RED; restored GREEN",
+          "live_xform returning None in native mode: host 'Rotate3D: the native preview is the reference-point rotation' RED; restored GREEN",
+          "revert switch ignored: host 'revert switch: Scale1D runs its Python protocol' RED; restored GREEN"
+        ]
+      },
+      "issue": 200,
+      "note": "Retire after one gate qualifies the native default: remove the revert switch and the symbols above together."
+    },
+    {
+      "id": "trim-curves-python-protocol",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "TrimCmd.execute",
+        "TrimCmd.on_option_set",
+        "_trim_evidence"
+      ],
+      "bytes": 0,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/trim.rs (CommandId 43 Trim, EffectKind 42 TrimCurves, Transition::Continue)",
+      "status": "twin",
+      "reachable": "Native is the default for Trim; the Python protocol, cut planning and piece choice remain reachable only through the revert switch NARWHAL_PYTHON_TRIM=1 and through suites that call TrimCmd.execute directly.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/trim.rs",
+          "spike/test_trim_split_once.py"
+        ],
+        "mutants": [
+          "closed-curve kept spans not joined: a_closed_curve_keeps_one_curve_joined_across_the_seam RED; restored GREEN",
+          "seam rule piece count (one cut of a closed curve trims): one_crossing_of_a_closed_curve_is_not_a_trim RED; restored GREEN",
+          "APPLIED resolves with Done instead of Continue: a_middle_pick_keeps_both_outer_spans_and_the_session_continues RED; restored GREEN",
+          "trimmed cutter not replaced by its pieces: a_trimmed_cutter_keeps_cutting_as_its_pieces RED; restored GREEN",
+          "host seam join dropped: 'native: a closed curve keeps one exact arc curve' RED; restored GREEN",
+          "revert switch ignored: host 'revert switch: NARWHAL_PYTHON_TRIM=1 runs the Python protocol' RED; restored GREEN"
+        ]
+      },
+      "issue": 200,
+      "note": "Retire after one gate qualifies the native default: remove the revert switch and the symbols above together (the surface trim, host picking and _native_trim_pieces stay as host glue)."
+    },
+    {
+      "id": "offset-curve-python-protocol",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "OffsetCmd.on_option_set",
+        "OffsetCmd._python_feed",
+        "OffsetCmd._parse_distance"
+      ],
+      "bytes": 0,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/offset.rs (CommandId 44 Offset, EffectKind 43 CREATE_OFFSET_CURVE)",
+      "status": "twin",
+      "reachable": "Native is the default for Offset; the Python protocol remains reachable only through the revert switch NARWHAL_PYTHON_OFFSET=1 and the SubCrv hand-off (the sub-curve is picked on the host's curve).",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/offset.rs",
+          "spike/test_offset_native_host.py"
+        ],
+        "mutants": [
+          "typed number at the side prompt not setting Distance: a_number_at_the_side_prompt_sets_distance_and_keeps_the_prompt RED; restored GREEN",
+          "SubCrv not handed off: subcrv_hands_the_command_to_the_host RED; restored GREEN",
+          "BothSides flag from Loose: options_reach_the_effect RED; restored GREEN"
+        ]
+      },
+      "issue": 200,
+      "note": "Retire after one gate qualifies the native default, together with the revert switch. The offset geometry, the side rule and the result line are Rust (entry offset-curve-dispatch); both protocols only convert and publish."
+    },
+    {
+      "id": "join-chain-assembly",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_build_polyline_chain",
+        "_build_polycurve_chain"
+      ],
+      "bytes": 2621,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/curve_join.rs narwhal_pure_core_join_chain_v1",
+      "status": "retired",
+      "reachable": "none: bridge.join_curves builds every chain through native_nearest.join_chain; a missing library raises",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/curve_join.rs",
+          "spike/test_join.py"
+        ],
+        "mutants": [
+          "curve_join.rs straight-run merge disabled: a_mixed_chain_merges_consecutive_straight_members_and_keeps_curves_exact RED",
+          "curve_join.rs joint-within-tolerance merge disabled: 3 curve_join tests RED",
+          "curve_join.rs reversed curve member kept forward: a_mixed_chain... RED",
+          "curve_join.rs reversed straight member kept forward: lines_join_into_one_polyline... RED",
+          "native_nearest.py reverse flag dropped: spike/test_join.py RED",
+          "native_nearest.py polycurve member not flattened: spike/test_join.py RED"
+        ]
+      },
+      "issue": 200,
+      "note": "OURS: whether a member is straight is decided from its exact NURBS data (curve_offset::whole: degree-1 or collinear exact spans), not rhino3dm IsPolyline; bridge._polyline_vertices stays for its other callers."
+    },
+    {
+      "id": "join-python-protocol",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "JoinCmd._ordered_selection"
+      ],
+      "bytes": 0,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/join.rs (CommandId 42 Join, EffectKind 41 JOIN_CURVES)",
+      "status": "twin",
+      "reachable": "Native is the default for Join; the Python protocol remains reachable through the revert switch NARWHAL_PYTHON_JOIN=1 and for JoinCopy.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/join.rs",
+          "spike/test_join.py"
+        ],
+        "mutants": [
+          "join.rs duplicate names kept: an_empty_confirm_cancels_and_one_object_is_refused RED",
+          "join.rs one object accepted: an_empty_confirm_cancels_and_one_object_is_refused RED",
+          "join.rs cancel_on_empty_set false: an_empty_confirm_cancels_and_one_object_is_refused RED",
+          "engine.rs Join left in RESERVED_COMMAND_IDS: join_is_implemented_not_reserved_and_in_the_catalog RED",
+          "engine.rs JoinCurves failure reason rewritten: applied_text_and_failed_reasons_are_the_hosts_sentences RED",
+          "commands.py Join always on the Python protocol: spike/test_join.py native-session check RED",
+          "commands.py JoinCopy taken native: spike/test_join.py protocol check RED"
+        ]
+      },
+      "issue": 200,
+      "note": "The joins themselves were already native (curves: pure_core joinchain.rs; surfaces: the geometry_core exact sewing join with masters and recipes). Retire the Python selection protocol after one gate qualifies the native default, together with the revert switch."
+    },
+    {
+      "id": "offset-curve-dispatch",
+      "python_file": "narwhal3d/offset.py",
+      "symbols": [
+        "_offset_circle",
+        "_offset_arc",
+        "_signed_radius",
+        "_offset_line",
+        "_native_offset_corners",
+        "_segment_to_curve",
+        "_build_curve_from_segments",
+        "cap_offset_pair",
+        "_offset_loose",
+        "_offset_polyline",
+        "_offset_line_arc_polycurve",
+        "_offset_free_form_approx",
+        "_offset_control_polygon_approx",
+        "_compact_offset",
+        "_offset_deviation",
+        "_native_deviation",
+        "_offset_point",
+        "_is_linear",
+        "_polyline_verts",
+        "_line_arc_polycurve_segments",
+        "_dist_point_to_curve"
+      ],
+      "bytes": 21815,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/curve_offset.rs narwhal_pure_core_curve_offset_v1",
+      "status": "retired",
+      "reachable": "none: offset.curve_offset, bridge.offset_curve, the Offset preview and OffsetCmd.execute (native default and the NARWHAL_PYTHON_OFFSET revert) all call the one Rust export; a missing library raises",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/curve_offset.rs",
+          "native/pure_core/tests/offset_fit_host_cases.rs",
+          "spike/test_offset_fit.py",
+          "spike/test_offset_native_host.py"
+        ],
+        "mutants": [
+          "curve_offset.rs same-circle arc merge disabled: 4 curve_offset tests RED",
+          "curve_offset.rs closed-curve outward sign flip dropped: 2 tests RED",
+          "curve_offset.rs concentric scale off by 1e-7: circles_and_arcs_offset_concentrically_and_exactly RED",
+          "curve_offset.rs end cap dropped: caps_close_an_open_offset_and_refuse_a_closed_curve RED",
+          "curve_offset.rs no split at full-multiplicity knots: 9 tests RED",
+          "curve_offset.rs ABI SIGNED mode ignored / result trailer dropped: the_abi_serializes_the_objects_and_the_result_line RED",
+          "native_nearest.py room refetch removed: spike/test_offset_fit.py RED",
+          "native_nearest.py joined object split into segments: spike/test_offset_fit.py 3 checks RED",
+          "native_nearest.py polyline class hint lost: spike/test_offset_fit.py RED",
+          "commands.py side point not passed: spike/test_offset_fit.py RED",
+          "commands.py preview memo disabled: spike/test_offset_fit.py RED"
+        ]
+      },
+      "issue": 200,
+      "note": "The whole Python curve Offset dispatch moved to Rust (classification by exact sampling, concentric arcs/circles, lines, Sharp/Chamfer/Round/Smooth corners through offset_corners.rs, caps, Loose, the free-form fit through offset.rs route plus the control-polygon fallback, the closed-curve side rule and the result line). Also retired: narwhal3d/native_offset_corners.py (15840 bytes), bridge.cap_offset_curves and the Python plane/side logic of bridge.offset_curve, native_nearest.offset_fit, and the suites spike/test_offset_options.py, test_offset_compact.py, test_offset_fit_native.py and test_offset_report127.py (their cases are in native/pure_core/tests/curve_offset.rs and offset_fit_host_cases.rs). Behaviour change: a NURBS whose spans are exact lines or arcs takes the exact route (a degree-3 curve with collinear pieces offsets as an exact polyline)."
+    },
+    {
+      "id": "trim-curves-python-protocol-bridge",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "trim_split_pieces",
+        "trim_curve"
+      ],
+      "bytes": 0,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/trim.rs (CommandId 43 Trim, EffectKind 42 TrimCurves, Transition::Continue)",
+      "status": "twin",
+      "reachable": "Native is the default for Trim; the Python protocol, cut planning and piece choice remain reachable only through the revert switch NARWHAL_PYTHON_TRIM=1 and through suites that call TrimCmd.execute directly.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/trim.rs",
+          "spike/test_trim_split_once.py"
+        ],
+        "mutants": [
+          "closed-curve kept spans not joined: a_closed_curve_keeps_one_curve_joined_across_the_seam RED; restored GREEN",
+          "seam rule piece count (one cut of a closed curve trims): one_crossing_of_a_closed_curve_is_not_a_trim RED; restored GREEN",
+          "APPLIED resolves with Done instead of Continue: a_middle_pick_keeps_both_outer_spans_and_the_session_continues RED; restored GREEN",
+          "trimmed cutter not replaced by its pieces: a_trimmed_cutter_keeps_cutting_as_its_pieces RED; restored GREEN",
+          "host seam join dropped: 'native: a closed curve keeps one exact arc curve' RED; restored GREEN",
+          "revert switch ignored: host 'revert switch: NARWHAL_PYTHON_TRIM=1 runs the Python protocol' RED; restored GREEN"
+        ]
+      },
+      "issue": 200,
+      "note": "Retire after one gate qualifies the native default: remove the revert switch and the symbols above together (the surface trim, host picking and _native_trim_pieces stay as host glue)."
+    },
+    {
+      "id": "fillet-chamfer-curves-python-protocol",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "FilletCmd.execute",
+        "FilletCmd.on_option_set",
+        "FilletCmd._picked_segment",
+        "FilletCmd._rejoin",
+        "FilletCmd._fillet_one_curve",
+        "ChamferCmd.execute",
+        "ChamferCmd.on_option_set",
+        "ChamferCmd.on_mode",
+        "ChamferCmd._enter_default",
+        "_TwoCurveCmd._feed_objects_step",
+        "_TwoCurveCmd._curves",
+        "_TwoCurveCmd._commit"
+      ],
+      "bytes": 0,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/fillet.rs (CommandId 40 Fillet / 41 Chamfer, EffectKind 39 CreateFilletCurves / 40 CreateChamferCurves); native/pure_core/src/nurbs_trim.rs trimmed/reversed",
+      "status": "twin",
+      "reachable": "Native is the default for Fillet and Chamfer; the Python protocol, routing, trims, extensions, joins and segment picking remain reachable only through the revert switch NARWHAL_PYTHON_FILLET=1 and through suites that call fillet.py directly.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/fillet.rs",
+          "spike/test_curve_tools.py"
+        ],
+        "mutants": [
+          "trimmed line built tan->far instead of in its own direction: a_line_corner_fillet_is_an_exact_arc_and_trims_both_lines_in_their_own_direction RED; restored GREEN",
+          "Join=Yes second chain not turned to start at the corner: join_makes_one_chain_end_to_end_and_deletes_the_second_curve RED; restored GREEN",
+          "trimmed pieces lose their class (always NURBS): a_picked_segment_of_a_joined_curve_is_filleted_and_the_curve_rebuilt_around_it RED; restored GREEN",
+          "a pick on a joined curve ignores its segment: a_picked_segment_of_a_joined_curve_is_filleted_and_the_curve_rebuilt_around_it RED; restored GREEN",
+          "chamfer distances swapped: chamfer_asks_both_distances_and_cuts_the_first_on_the_first_curve RED; restored GREEN",
+          "Enter reuses an already-chosen curve: enter_takes_the_first_selected_curve_not_already_chosen RED; restored GREEN",
+          "a refused radius is kept: a_radius_that_is_not_positive_is_refused_and_the_old_one_kept RED; restored GREEN",
+          "a free-form piece is the whole curve: a_free_form_curve_is_trimmed_as_an_exact_piece_of_itself RED; restored GREEN",
+          "nurbs_trim::trimmed returns the whole curve: trimmed_and_reversed_keep_the_exact_curve RED; restored GREEN",
+          "revert switch ignored: host 'revert switch: NARWHAL_PYTHON_FILLET=1 runs the Python protocol' RED; restored GREEN",
+          "host PolyCurve join of a group's pieces dropped: host 'native Join=Yes: ONE curve of length 16 + pi' RED; restored GREEN",
+          "joined curve's segments not fed: host 'native: two picks on one polyline round its corner' RED; restored GREEN"
+        ]
+      },
+      "issue": 200,
+      "note": "Retire after one gate qualifies the native default: remove the revert switch and the symbols above together (native_fillet.py's solver bindings go with them; _flat_segments and the host apply stay as host glue)."
+    },
+    {
+      "id": "fillet-chamfer-curves-python-protocol-kernel",
+      "python_file": "narwhal3d/fillet.py",
+      "symbols": [
+        "fillet_curves",
+        "chamfer_curves",
+        "_fillet_general",
+        "_chamfer_general",
+        "_trim_at_point",
+        "_trim_at_point_keep_end",
+        "_trim_or_extend_input",
+        "_trim_input",
+        "_join_extension",
+        "_apply_smooth_trim",
+        "segment_near",
+        "corner_for_picks",
+        "fillet_adjacent_segments"
+      ],
+      "bytes": 0,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/fillet.rs (CommandId 40 Fillet / 41 Chamfer, EffectKind 39 CreateFilletCurves / 40 CreateChamferCurves); native/pure_core/src/nurbs_trim.rs trimmed/reversed",
+      "status": "twin",
+      "reachable": "Native is the default for Fillet and Chamfer; the Python protocol, routing, trims, extensions, joins and segment picking remain reachable only through the revert switch NARWHAL_PYTHON_FILLET=1 and through suites that call fillet.py directly.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/fillet.rs",
+          "spike/test_curve_tools.py"
+        ],
+        "mutants": [
+          "trimmed line built tan->far instead of in its own direction: a_line_corner_fillet_is_an_exact_arc_and_trims_both_lines_in_their_own_direction RED; restored GREEN",
+          "Join=Yes second chain not turned to start at the corner: join_makes_one_chain_end_to_end_and_deletes_the_second_curve RED; restored GREEN",
+          "trimmed pieces lose their class (always NURBS): a_picked_segment_of_a_joined_curve_is_filleted_and_the_curve_rebuilt_around_it RED; restored GREEN",
+          "a pick on a joined curve ignores its segment: a_picked_segment_of_a_joined_curve_is_filleted_and_the_curve_rebuilt_around_it RED; restored GREEN",
+          "chamfer distances swapped: chamfer_asks_both_distances_and_cuts_the_first_on_the_first_curve RED; restored GREEN",
+          "Enter reuses an already-chosen curve: enter_takes_the_first_selected_curve_not_already_chosen RED; restored GREEN",
+          "a refused radius is kept: a_radius_that_is_not_positive_is_refused_and_the_old_one_kept RED; restored GREEN",
+          "a free-form piece is the whole curve: a_free_form_curve_is_trimmed_as_an_exact_piece_of_itself RED; restored GREEN",
+          "nurbs_trim::trimmed returns the whole curve: trimmed_and_reversed_keep_the_exact_curve RED; restored GREEN",
+          "revert switch ignored: host 'revert switch: NARWHAL_PYTHON_FILLET=1 runs the Python protocol' RED; restored GREEN",
+          "host PolyCurve join of a group's pieces dropped: host 'native Join=Yes: ONE curve of length 16 + pi' RED; restored GREEN",
+          "joined curve's segments not fed: host 'native: two picks on one polyline round its corner' RED; restored GREEN"
+        ]
+      },
+      "issue": 200,
+      "note": "Retire after one gate qualifies the native default: remove the revert switch and the symbols above together (native_fillet.py's solver bindings go with them; _flat_segments and the host apply stay as host glue)."
+    },
+    {
+      "id": "fillet-chamfer-curves-python-protocol-bridge",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "fillet_curves",
+        "chamfer_curves"
+      ],
+      "bytes": 0,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/fillet.rs (CommandId 40 Fillet / 41 Chamfer, EffectKind 39 CreateFilletCurves / 40 CreateChamferCurves); native/pure_core/src/nurbs_trim.rs trimmed/reversed",
+      "status": "twin",
+      "reachable": "Native is the default for Fillet and Chamfer; the Python protocol, routing, trims, extensions, joins and segment picking remain reachable only through the revert switch NARWHAL_PYTHON_FILLET=1 and through suites that call fillet.py directly.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/fillet.rs",
+          "spike/test_curve_tools.py"
+        ],
+        "mutants": [
+          "trimmed line built tan->far instead of in its own direction: a_line_corner_fillet_is_an_exact_arc_and_trims_both_lines_in_their_own_direction RED; restored GREEN",
+          "Join=Yes second chain not turned to start at the corner: join_makes_one_chain_end_to_end_and_deletes_the_second_curve RED; restored GREEN",
+          "trimmed pieces lose their class (always NURBS): a_picked_segment_of_a_joined_curve_is_filleted_and_the_curve_rebuilt_around_it RED; restored GREEN",
+          "a pick on a joined curve ignores its segment: a_picked_segment_of_a_joined_curve_is_filleted_and_the_curve_rebuilt_around_it RED; restored GREEN",
+          "chamfer distances swapped: chamfer_asks_both_distances_and_cuts_the_first_on_the_first_curve RED; restored GREEN",
+          "Enter reuses an already-chosen curve: enter_takes_the_first_selected_curve_not_already_chosen RED; restored GREEN",
+          "a refused radius is kept: a_radius_that_is_not_positive_is_refused_and_the_old_one_kept RED; restored GREEN",
+          "a free-form piece is the whole curve: a_free_form_curve_is_trimmed_as_an_exact_piece_of_itself RED; restored GREEN",
+          "nurbs_trim::trimmed returns the whole curve: trimmed_and_reversed_keep_the_exact_curve RED; restored GREEN",
+          "revert switch ignored: host 'revert switch: NARWHAL_PYTHON_FILLET=1 runs the Python protocol' RED; restored GREEN",
+          "host PolyCurve join of a group's pieces dropped: host 'native Join=Yes: ONE curve of length 16 + pi' RED; restored GREEN",
+          "joined curve's segments not fed: host 'native: two picks on one polyline round its corner' RED; restored GREEN"
+        ]
+      },
+      "issue": 200,
+      "note": "Retire after one gate qualifies the native default: remove the revert switch and the symbols above together (native_fillet.py's solver bindings go with them; _flat_segments and the host apply stay as host glue)."
     }
   ],
   "tooling_entries": [

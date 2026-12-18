@@ -586,95 +586,32 @@ def curve_curve_intersections(a, b, tol: float = 1e-6):
     return intersect.curve_curve(a, b, tol)
 
 
+def _offset():
+    try:
+        from . import offset
+    except ImportError:  # support direct-file loading outside the package
+        import offset
+    return offset
+
+
 def curve_offset(curve, distance, normal=(0.0, 0.0, 1.0), corner="Sharp",
                  tolerance=1e-3, *, loose=False, trim=True, cap="None"):
-    """Thin wrapper over `offset.curve_offset`.
-
-    rhino3dm has no `Curve.Offset`. The pure module offsets a planar curve in the
-    plane with the given `normal`: exact for lines/circles/arcs/polylines, a
-    fitted approximation (with reported deviation) for general NURBS. Returns an
-    `offset.OffsetResult`. Command wiring (Distance/Corner/BothSides/... options,
-    quoted in `offset.py`) is the command layer's, in commands.py.
-    """
-    try:
-        from . import offset as _offset
-    except ImportError:  # support direct-file loading outside the package
-        import offset as _offset
-    return _offset.curve_offset(curve, distance, normal, corner, tolerance,
-                                loose=loose, trim=trim, cap=cap)
-
-
-def cap_offset_curves(first_curve, second_curve, cap="Flat"):
-    """Close two open offset curves into one closed exact ``PolyCurve``."""
-    try:
-        from . import offset as _offset
-    except ImportError:  # support direct-file loading outside the package
-        import offset as _offset
-    return _offset.cap_offset_pair(first_curve, second_curve, cap=cap)
+    """`offset.curve_offset`: the Rust offset in the plane of `normal` (an `OffsetResult`)."""
+    return _offset().curve_offset(curve, distance, normal, corner, tolerance,
+                                  loose=loose, trim=trim, cap=cap)
 
 
 def offset_curve(curve, distance, plane_normal=None, corner="Sharp", tolerance=1e-3,
                  *, loose=False, trim=True, cap="None"):
-    """THE curve offset for the Offset command -- exact wherever an exact offset
-    exists. Returns an `offset.OffsetResult` (`.curve`, `.exact`, `.max_deviation`,
-    `.warning`). Raises ValueError, naming the reason, when there is no offset (an inward
-    offset past a radius, or an unbuilt corner style).
-
-    Compared at distance 1 with the previous sampled-and-fitted route
-    (`sample_curve_offset` plus a fit through 65 points):
-
-        input            old route max dev   this
-        line             2e-16               0 (exact)
-        L polyline       0.645               0 (exact; Sharp corner)
-        closed rectangle 1.0                 2e-15 (exact)
-        arc r5           4.5e-4              3e-15 (exact: a concentric rational arc)
-        S-curve          0.948               4.6e-4 (approx, within tolerance)
-
-    The old route's offset direction was `FrameAt.YAxis`. That is undefined at a polyline
-    corner, and on a free-form curve it follows the CURVATURE, so it FLIPPED SIDE at an
-    inflection (the S-curve went right, then left).
-
-    * exact for lines, arcs, circles and polylines (`offset.curve_offset`); APPROXIMATE only
-      for a free-form curve (`offset._offset_free_form_approx`, which says why). Then
-      `.exact` is False and `.warning` starts with "approx";
-    * the offset lies in the curve's own plane: `plane_normal` defaults to that plane's
-      normal, turned to face world +Z (a curve in a vertical plane: +Y, then +X), and to
-      world Z for a non-planar curve. the reference CAD application's InCPlane passes the CPlane normal;
-    * SIDE, (the reference CAD application picks it with the mouse): a positive distance is to the LEFT of
-      travel seen from +normal. For a CLOSED planar curve it is OUTWARD whichever way the
-      curve runs, as the old command treated a circle.
-    """
-    # rhino3dm has no `TryGetPlane`; `analysis.curve_plane` is Newell's normal of
-    # points ON the curve -- exact for a planar curve, and its sign is the curve's winding.
-    winding = _analysis().curve_plane(curve)
-    if plane_normal is not None:
-        n = [float(c) for c in plane_normal]
-    elif winding is not None:
-        n = list(winding[1])
-        for k in (2, 1, 0):
-            if abs(n[k]) > 1e-12:
-                if n[k] < 0:
-                    n = [-c for c in n]
-                break
-    else:
-        n = [0.0, 0.0, 1.0]               # a straight line, or a non-planar curve
-    d = float(distance)
-    if bool(curve.IsClosed) and winding is not None \
-            and sum(a * b for a, b in zip(winding[1], n)) > 0.0:
-        d = -d                            # counter-clockwise about n: left is INSIDE
-    res = curve_offset(curve, d, tuple(n), corner, tolerance,
-                       loose=loose, trim=trim, cap=cap)
-    if res.curve is None:
-        raise ValueError(res.warning or "the offset is degenerate")
-    if not res.exact:
-        if loose:
-            res.warning = (f"loose: edit-point offset (degree and knots preserved; "
-                           f"measured max deviation {res.max_deviation:.2e})")
-        else:
-            res.warning = ("approx: a free-form curve has no exact offset curve; fitted to "
-                           f"max deviation {res.max_deviation:.2e}"
-                           + (f" ({res.warning})" if res.warning else ""))
-    return res
+    """THE curve offset for the Offset command (`offset.offset_curve`, all in Rust): exact for
+    lines, arcs, circles, polylines and line/arc polycurves; a free-form curve is fitted and
+    `.exact` is False with a `.warning` starting "approx" (Loose: "loose"). The offset lies in
+    the curve's own plane (its normal turned to face +Z, then +Y, then +X; world Z for a
+    straight or non-planar curve) or in `plane_normal`'s (InCPlane); positive is LEFT of
+    travel seen from the normal, OUTWARD for a closed planar curve. Raises ValueError naming
+    the reason when there is no offset."""
+    return _offset().offset_curve(curve, distance, plane_normal, corner, tolerance,
+                                  loose=loose, trim=trim, cap=cap)
 
 
 def split_curve(curve, cutters, tol: float = 1e-6):
@@ -8122,7 +8059,7 @@ def split_surface(geom, cutters, direction=None, shrink=False):
     """the reference CAD application's Split on ANY single-face surface: the pieces the `cutters` (curves) make,
     each EXACT (; a planar surface keeps 's route).
 
-    How each curve meets the surface follows the command behavior (`occt_backend.curve_tools_on_face`):
+    How each curve meets the surface follows the command behavior (`occt_backend.curve_report`):
     on the surface -> as is; planar -> projected along its plane normal; a line (no unique
     plane) -> along `direction` (the command passes the active CPlane Z -- the plan-view
     case); 3-D -> pulled by closest points. Returns ``(pieces, report)``; one piece (the
@@ -8146,8 +8083,8 @@ def split_surface(geom, cutters, direction=None, shrink=False):
         else:
             n = _true_plane_normal(c)
         curves.append([d, list(n) if n is not None else None])
-    tools, report = occt.curve_tools_on_face(face, [(d, n) for d, n in curves])
-    if not tools:
+    report = occt.curve_report(face, [(d, n) for d, n in curves])
+    if all(how == "misses the surface" for how in report):
         return [geom], report
     # NATIVE: split + periodic-seam merge run in one `split_piece` replay ("*" = all pieces),
     # the same C++ that rebuilds each piece from its recipe.
@@ -11016,78 +10953,6 @@ def _polyline_vertices(geom):
         return None
 
 
-def _build_polyline_chain(members, geoms, tolerance):
-    """A PolylineCurve for a chain of straight runs, or None if any isn't straight."""
-    verts = []
-    for key, reverse in members:
-        run = _polyline_vertices(geoms[key])
-        if run is None:
-            return None
-        if reverse:
-            run = list(reversed(run))
-        if verts and math.dist(verts[-1], run[0]) <= tolerance:
-            run = run[1:]          # the shared joint is one vertex, not two
-        verts.extend(run)
-    if len(verts) < 2:
-        return None
-    return r3.PolylineCurve([r3.Point3d(*v) for v in verts])
-
-
-def _build_polycurve_chain(members, geoms, tolerance=None):
-    """A PolyCurve for a chain, reversing the members that need it.
-
-    Every member is `Duplicate`d first: `Reverse` mutates in place,
-    and the originals still belong to the document until the command decides the
-    join succeeded.
-
-    MEASURED (Research13 #78): joining two end-to-end lines and a free curve gave
-    the reference CAD application's "Open polycurve with 2 curve segments" -- segment 1 an open POLYLINE
-    with 3 points (the two lines merged), segment 2 the NURBS curve. So a run of
-    two or more consecutive straight members becomes ONE polyline segment here,
-    built by the same vertex merge as `_build_polyline_chain`.
-
-    `RemoveNesting` is called at the end because appending a PolyCurve into a
-    PolyCurve NESTS it -- two curves of 1 and 2 segments append to
-    `SegmentCount == 2` with `IsNested == True`, and flatten to 3 afterwards.
-    """
-    out = r3.PolyCurve()
-    run = []
-
-    def flush():
-        if not run:
-            return True
-        if len(run) >= 2 and tolerance is not None:
-            piece = _build_polyline_chain(list(run), geoms, tolerance)
-            if piece is not None:
-                run.clear()
-                return out.Append(piece)
-        for key, reverse in run:
-            piece = geoms[key].Duplicate()
-            if reverse and not piece.Reverse():
-                return False
-            if not out.Append(piece):
-                return False
-        run.clear()
-        return True
-
-    for key, reverse in members:
-        if _polyline_vertices(geoms[key]) is not None:
-            run.append((key, reverse))
-            continue
-        if not flush():
-            return None
-        piece = geoms[key].Duplicate()
-        if reverse and not piece.Reverse():
-            return None
-        if not out.Append(piece):
-            return None
-    if not flush():
-        return None
-    if out.IsNested:
-        out.RemoveNesting()
-    return out
-
-
 def join_breps(items, tolerance):
     """Exact Join candidate: [(name, Brep)] -> [(names, new Brep, closed)].
 
@@ -11192,11 +11057,12 @@ def join_curves(items, tolerance):
         segs.append((key, ends[0], ends[1]))
         geoms[key] = geom
 
+    from . import native_nearest
+
     out = []
     for chain in joinchain.joinable(segs, tolerance):
-        geom = _build_polyline_chain(chain.members, geoms, tolerance)
-        if geom is None:
-            geom = _build_polycurve_chain(chain.members, geoms, tolerance)
+        geom = native_nearest.join_chain(
+            [(geoms[key], reverse) for key, reverse in chain.members], tolerance)
         if geom is not None:
             out.append((chain.keys, geom, chain.closed))
     return out

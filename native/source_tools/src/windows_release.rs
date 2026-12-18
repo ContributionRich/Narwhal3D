@@ -37,7 +37,7 @@ pub const FORBIDDEN_SUFFIXES: [&str; 5] = [".pyc", ".pyo", ".pdb", ".lib", ".exp
 pub const FORBIDDEN_RUNTIME_TOOLS: [&str; 3] = ["datatoc.exe", "makesdna.exe", "makesrna.exe"];
 pub const APPLICATION_CORE_ABI: u64 = 1;
 pub const APPLICATION_CORE_HISTORY_ABI: u64 = 1;
-pub const APPLICATION_CORE_EXPORTS: [&str; 46] = [
+pub const APPLICATION_CORE_EXPORTS: [&str; 47] = [
     "narwhal_history_abi",
     "narwhal_history_json",
     "narwhal_session_abi",
@@ -89,6 +89,8 @@ pub const APPLICATION_CORE_EXPORTS: [&str; 46] = [
     "nc_dir_plan",
     // Layer commands.
     "nc_layer_plan",
+    // Curvature (#978).
+    "nc_session_set_curvature_target",
 ];
 pub const APPLICATION_CORE_REGISTRY_ABI: u64 = 1;
 pub const APPLICATION_CORE_OBSERVATION_ABI: u64 = 1;

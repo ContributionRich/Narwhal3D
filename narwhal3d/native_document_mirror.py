@@ -472,8 +472,9 @@ def shadow_capture(path, version=8):
             return
         scratch = _scratch(path)
         with _SHADOW_LOCK:
-            replaced = list(_shadow_queue)
-            _shadow_queue[:] = [(scratch, _job_env(library, sdk))]
+            replaced = [job for job in _shadow_queue if job[2] == "shadow"]
+            _shadow_queue[:] = [job for job in _shadow_queue if job[2] != "shadow"]
+            _shadow_queue.append((scratch, _job_env(library, sdk), "shadow"))
             scratch = None                              # the job owns it now
             if _shadow_thread[0] is None or not _shadow_thread[0].is_alive():
                 _shadow_thread[0] = threading.Thread(target=_shadow_worker, name="narwhal-mirror-shadow",
@@ -494,6 +495,32 @@ def shadow_capture(path, version=8):
         _count("capture_seconds", round(time.perf_counter() - began, 6))
 
 
+def _keep_after_failed_check(scratch, outcome, stage, reason):
+    """A native file already in a save failed its check after the save: keep rhino3dm's
+    own file of that save (the last good file) beside the ledger, and say so on the next
+    save and on stderr -- never silently."""
+    import shutil
+    import time
+    kept = shadow_dir() / "kept"
+    target = None
+    try:
+        kept.mkdir(parents=True, exist_ok=True)
+        target = kept / time.strftime("save-%Y%m%dT%H%M%SZ.3dm", time.gmtime())
+        n = 1
+        while target.exists():
+            target = kept / f"{target.stem.split('.')[0]}-{n}.3dm"
+            n += 1
+        shutil.copyfile(Path(scratch) / "rhino3dm.3dm", target)
+    except OSError as exc:
+        target = f"(not kept: {exc})"
+    warning = (f"the native document writer's check of an earlier save reported {outcome.replace('_', ' ')} "
+            f"at {stage}; rhino3dm's own copy of that save was kept as {target}. "
+               "Set document_writer = rhino3dm to stop using the native writer")
+    with _SHADOW_LOCK:
+        _notices.append(warning)
+    print(f"[narwhal3d] NATIVE SAVE CHECK FAILED: {warning} ({reason or ''})", file=sys.stderr)
+
+
 def _shadow_worker():
     import time
     while True:
@@ -502,11 +529,17 @@ def _shadow_worker():
                 _shadow_wake.wait()
             job = _shadow_running[0] = _shadow_queue.pop(0)
         began = time.perf_counter()
+        scratch, env, mode = job
+        ledger_mode = "write" if mode == "verify" else "shadow"
         try:
-            outcome, stage, reason, report = _run_job("shadow", *job)
-            _record("shadow", outcome, stage, reason, report, time.perf_counter() - began, job[0])
+            outcome, stage, reason, report = _run_job(mode, scratch, env)
+            if mode == "verify" and outcome != "written":
+                _keep_after_failed_check(scratch, outcome, stage, reason)
+            _record(ledger_mode, outcome, stage, reason, report, time.perf_counter() - began, scratch)
         except Exception as exc:  # noqa: BLE001
-            _record("shadow", "failed", "launch", f"{type(exc).__name__}: {exc}")
+            if mode == "verify":
+                _keep_after_failed_check(scratch, "failed", "launch", f"{type(exc).__name__}: {exc}")
+            _record(ledger_mode, "failed", "launch", f"{type(exc).__name__}: {exc}")
         finally:
             _remove(job[0])
             with _SHADOW_LOCK:
@@ -515,9 +548,13 @@ def _shadow_worker():
 
 
 def native_write(document):
-    """S4: replace the staged rhino3dm `document` (version 8) with the native writer's file,
-    verified by a native record compare AND a rhino3dm read-back. Returns None when the
-    native file replaced it, else the named refusal (the save then keeps rhino3dm's file)."""
+    """S4: replace the staged rhino3dm `document` (version 8) with the native writer's file.
+    Blocking: the native writer writes the document it reads from rhino3dm's file and the
+    counts are read back; the save then uses the native file. After the save, a queued
+    `verify` job makes the full record compare and the rhino3dm read-back; a failure keeps
+    rhino3dm's file of that save and is reported (`_keep_after_failed_check`). Returns
+    None when the native file replaced `document`, else the named refusal (the save then
+    keeps rhino3dm's file)."""
     import hashlib
     import time
     began = time.perf_counter()
@@ -525,7 +562,8 @@ def native_write(document):
     try:
         library, sdk = job_setup()
         scratch = _scratch(document)
-        outcome, stage, reason, report = _run_job("write", scratch, _job_env(library, sdk))
+        env = _job_env(library, sdk)
+        outcome, stage, reason, report = _run_job("write", scratch, env)
         if outcome == "written":
             native = Path(document).with_name(Path(document).name + ".native")
             import shutil
@@ -534,12 +572,20 @@ def native_write(document):
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
             if digest != report.get("sha256"):
                 native.unlink()
-                outcome, stage, reason = "refused", "handover", "the native file changed after it was verified"
+                outcome, stage, reason = "refused", "handover", "the native file changed after it was written"
             else:
                 os.replace(native, document)
+                with _SHADOW_LOCK:            # verified after the save, never superseded
+                    _shadow_queue.append((scratch, env, "verify"))
+                    scratch = None            # the verify job owns it now
+                    if _shadow_thread[0] is None or not _shadow_thread[0].is_alive():
+                        _shadow_thread[0] = threading.Thread(target=_shadow_worker,
+                                                             name="narwhal-mirror-shadow", daemon=True)
+                        _shadow_thread[0].start()
+                    _shadow_wake.notify_all()
+                _count("blocking_write_seconds", round(time.perf_counter() - began, 6))
+                return None
         _record("write", outcome, stage, reason, report, time.perf_counter() - began, scratch)
-        if outcome == "written":
-            return None
         return f"{outcome.replace('_', ' ')} at {stage}: {reason or 'no reason given'}"
     except MirrorUnavailable as exc:
         _record("write", "unavailable", "setup", str(exc))
@@ -570,6 +616,8 @@ def _shadow_exit():
     with _SHADOW_LOCK:
         left, _shadow_queue[:] = list(_shadow_queue), []
     for job in left:
+        if job[2] == "verify":
+            _record("write", "superseded", "exit", "the app exited before this save's native check ran")
         _remove(job[0])
 
 

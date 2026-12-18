@@ -62,13 +62,19 @@ void blob(Bytes& out, const void* data, size_t size) {
 
 class WitnessArchive : public ON_Write3dmBufferArchive {
 public:
-    WitnessArchive(bool canonical, bool fast_crc)
-        : ON_Write3dmBufferArchive(0, max_object, 80, ON::Version()),
-          skip_crc(canonical && fast_crc) {}
+    WitnessArchive(bool canonical, bool fast_crc, size_t limit = max_object)
+        : ON_Write3dmBufferArchive(0, limit, 80, ON::Version()),
+          skip_crc(canonical && fast_crc), limit(limit) {}
     std::vector<std::pair<size_t, size_t>> bookkeeping;
     const bool skip_crc;
+    const size_t limit;
+    bool over_limit = false;   // the archive outgrew `limit` (not any other failure)
 protected:
     size_t Internal_WriteOverride(size_t count, const void* data) override {
+        if (CurrentPosition() > limit || count > limit - CurrentPosition()) {
+            over_limit = true;
+            return 0;
+        }
         // Pinned SDK WriteBuffer calls UpdateCRC AFTER this virtual write. A
         // witness already zeroes those words below, so avoid computing them.
         // Chunk framing/limits and every payload byte remain unchanged; raw
@@ -141,8 +147,18 @@ struct CompactBudget {
     std::chrono::steady_clock::time_point end;
     explicit CompactBudget(unsigned milliseconds)
         : end(std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds)) {}
+#ifdef NARWHAL_COMPACT_TEST
+    std::chrono::milliseconds skew{0};   // test clock: simulated time already spent
+#endif
+    std::chrono::steady_clock::time_point now() const {
+#ifdef NARWHAL_COMPACT_TEST
+        return std::chrono::steady_clock::now() + skew;
+#else
+        return std::chrono::steady_clock::now();
+#endif
+    }
     void check() {
-        if (std::chrono::steady_clock::now() >= end)
+        if (now() >= end)
             throw std::runtime_error("compact observation deadline");
         if (PyErr_CheckSignals() != 0)
             throw std::runtime_error("compact observation cancelled");
@@ -516,11 +532,62 @@ std::string master_key(const ON_Object& geometry) {
     return {};
 }
 
-void archive(Bytes& out, const ON_Object& object, bool raw, bool fast_crc) {
+// NWOBS02 (only when the pinned runtime-hash capsule is supplied, then always): each
+// canonical geometry/attribute witness is either its exact bytes (u32 length, bytes) or
+// a DIGEST FIELD -- u32 0xFFFFFFFF, u8 kind (1 = SHA-256), u64 length, 32-byte SHA-256
+// over every final canonical byte (the same bytes an exact field would carry), never
+// geometry. A field is exact while it fits max_object AND the batch's exact-byte budget;
+// otherwise it is digested through the compact private spool (bounded memory window,
+// unnamed private file beyond it). Rust fingerprints every NWOBS02 row from the fields'
+// lengths and SHA-256s, so the chosen form never changes a row's fingerprint.
+constexpr uint32_t digest_field_marker = 0xFFFFFFFFu;
+constexpr unsigned char digest_kind_sha256 = 1;
+constexpr size_t exact_budget = 64 * 1024 * 1024;
+constexpr unsigned field_deadline_ms = 120000;
+struct LargeFields {
+    const RuntimeHashV1& provider;
+    CompactBudget budget;
+    std::unique_ptr<CompactSpool> spool;
+    size_t exact_left = exact_budget;
+    const unsigned deadline_ms;
+#ifdef NARWHAL_COMPACT_TEST
+    unsigned test_field_cost_ms = 0;   // simulated duration of each digested field
+#endif
+    LargeFields(const RuntimeHashV1& p, unsigned milliseconds)
+        : provider(p), budget(milliseconds), deadline_ms(milliseconds) {}
+};
+thread_local LargeFields* large_fields = nullptr;   // set only for one GIL-held observe call
+
+void digest_field(Bytes& out, const ON_Object& object) {
+    if (!large_fields)
+        throw std::runtime_error("observation field over 16 MiB needs the pinned runtime hash (not supplied)");
+    auto& large = *large_fields;
+    // The cooperative deadline bounds each digested field (one SDK duplicate, one
+    // serialization, one hash), not the whole document: a document of several
+    // multi-million-vertex meshes exceeded a single 120 s window on a loaded host.
+    large.budget.end = large.budget.now() + std::chrono::milliseconds(large.deadline_ms);
+    if (!large.spool) large.spool = std::make_unique<CompactSpool>(large.budget);
+    else large.spool->reset();
+    const uint64_t length = compact_archive(*large.spool, 0, object);
+#ifdef NARWHAL_COMPACT_TEST
+    large.budget.skew += std::chrono::milliseconds(large.test_field_cost_ms);
+#endif
+    const auto digest = large.spool->hash(large.provider);
+    u32(out, digest_field_marker);
+    append(out, &digest_kind_sha256, 1);
+    compact_u64(out, length);
+    append(out, digest.data(), digest.size());
+}
+
+// Returns false only when a canonical archive outgrew `limit`; the caller then releases
+// this attempt's duplicate and buffer before the digest pass.
+bool exact_archive(Bytes& out, const ON_Object& object, bool raw, bool fast_crc, size_t limit) {
     auto copy = witness_copy(object);
-    WitnessArchive buffer(!raw, fast_crc);
-    if (!buffer.WriteObject(*copy))
+    WitnessArchive buffer(!raw, fast_crc, limit);
+    if (!buffer.WriteObject(*copy)) {
+        if (!raw && buffer.over_limit) return false;
         throw std::runtime_error("native observation serialization failed or exceeded limit");
+    }
     if (raw) {
         blob(out, buffer.Buffer(), buffer.SizeOfArchive());
     } else {
@@ -536,15 +603,29 @@ void archive(Bytes& out, const ON_Object& object, bool raw, bool fast_crc) {
         // counters and redundant CRC words are not document state; all payload bytes
         // remain. The raw test interface verifies actual archive round trips separately.
         blob(out, canonical, size);
+        if (large_fields) large_fields->exact_left -= size;
     }
+    return true;
+}
+
+void archive(Bytes& out, const ON_Object& object, bool raw, bool fast_crc) {
+    const size_t limit = large_fields && !raw ? std::min(max_object, large_fields->exact_left) : max_object;
+    if (!exact_archive(out, object, raw, fast_crc, limit)) digest_field(out, object);
 }
 
 #ifdef NARWHAL_COMPACT_TEST
 #include "test_compact_fixture.h"
 #endif
 
-PyObject* observe_impl(PyObject* obj, bool full, bool raw = false, bool fast_crc = true) {
+PyObject* observe_impl(PyObject* obj, bool full, bool raw = false, bool fast_crc = true,
+                       PyObject* capsule = nullptr) {
     try {
+        std::unique_ptr<LargeFields> large;
+        if (capsule && full && !raw) large = std::make_unique<LargeFields>(compact_provider(capsule), field_deadline_ms);
+        struct Scope {
+            explicit Scope(LargeFields* l) { large_fields = l; }
+            ~Scope() { large_fields = nullptr; }
+        } scope(large.get());
         // The GIL stays held. The borrowed pointer never escapes this call and no
         // geometry or attributes are changed. The loader must additionally pin the
         // rhino3dm build: conduit ABI/type checking is not source-layout provenance.
@@ -568,7 +649,7 @@ PyObject* observe_impl(PyObject* obj, bool full, bool raw = false, bool fast_crc
         static size_t last_size[3] = {0, 0, 0};
         const int kind = raw ? 0 : full ? 1 : 2;
         output.reserve(std::min(max_batch, last_size[kind] + last_size[kind] / 8 + 4096));
-        const char* magic = raw ? "NWRAW01\0" : full ? "NWOBS01\0" : "NWIDX02\0";
+        const char* magic = raw ? "NWRAW01\0" : large ? "NWOBS02\0" : full ? "NWOBS01\0" : "NWIDX02\0";
         append(output, magic, 8);
         u32(output, count);
         ONX_ModelComponentIterator iterator(*model, ON_ModelComponent::Type::ModelGeometry);
@@ -628,7 +709,11 @@ PyObject* object_count(PyObject*, PyObject* obj) {
     }
 }
 
-PyObject* observe(PyObject*, PyObject* obj) { return observe_impl(obj, true); }
+PyObject* observe(PyObject*, PyObject* args) {
+    PyObject *obj, *capsule = nullptr;
+    if (!PyArg_ParseTuple(args, "O|O", &obj, &capsule)) return nullptr;
+    return observe_impl(obj, true, false, true, capsule == Py_None ? nullptr : capsule);
+}
 PyObject* index(PyObject*, PyObject* obj) { return observe_impl(obj, false); }
 PyObject* raw_observe(PyObject*, PyObject* obj) { return observe_impl(obj, true, true); }
 PyObject* observe_reference(PyObject*, PyObject* obj) { return observe_impl(obj, true, false, false); }
@@ -1036,13 +1121,14 @@ PyMethodDef methods[] = {
     {"observe_compact", observe_compact, METH_VARARGS, "Explicit NWWIT01 producer; requires pinned native runtime-hash capsule v1."},
 #ifdef NARWHAL_COMPACT_TEST
     {"compact_fixture", compact_fixture, METH_VARARGS, "Qualification-only native SDK fixture."},
+    {"digest_deadline_fixture", digest_deadline_fixture, METH_VARARGS, "Qualification-only NWOBS02 per-field deadline seam."},
 #endif
     {"observe_reference", observe_reference, METH_O, "Test-only original CRC-enabled witness writer; byte parity oracle."},
     {"object_count", object_count, METH_O, "Count the object rows an observation lists (model geometry; render lights are not rows)."},
     {"index", index, METH_O, "Read the NWIDX02 UUID/name/master-key index; does not serialize geometry."},
     {"masters", masters, METH_VARARGS, "NWIDX02 witness of the named objects (master keys); does not serialize geometry."},
     {"copy_attributes", copy_attributes, METH_VARARGS, "Copy complete attributes into a private native holder."},
-    {"observe", observe, METH_O, "Read a bounded NWOBS01 host observation; does not certify registry authority."},
+    {"observe", observe, METH_VARARGS, "Read a bounded NWOBS01/NWOBS02 host observation; does not certify registry authority."},
     {nullptr, nullptr, 0, nullptr}
 };
 PyModuleDef module = {PyModuleDef_HEAD_INIT, "_narwhal_document_observer", nullptr, -1, methods};

@@ -223,6 +223,8 @@ class Observer:
         self._evidence = evidence
         self._digest = digest
         self._compact_provider = None
+        self._digest_provider = None   # legacy route: digests only fields past 16 MiB
+        self._digest_refusal = 'no application core bound'
         self._observe: Callable[[r3.File3dm], bytes] = module.observe
         self._index: Callable[[r3.File3dm], bytes] = module.index
         self._masters = module.masters
@@ -248,6 +250,17 @@ class Observer:
         SDK duplication/deadlines remain cooperative, not allocator/latency quotas.
         """
         if not compact_requested():
+            # Legacy NWOBS01 carries every field's bytes up to 16 MiB. A longer field is
+            # carried as NWOBS02 length + SHA-256, which needs the same pinned runtime hash
+            # and the same qualified pair proof as compact. Without them only such a field
+            # refuses, by name, at observe(); the reason is kept for digest_status().
+            if self._digest_provider is None:
+                try:
+                    if _platform_tag() != 'linux-x86_64':
+                        raise ObservationUnavailable('runtime-hash spool NOT_QUALIFIED on this platform')
+                    self._digest_provider = self._admit_provider(library)
+                except ObservationUnavailable as error:
+                    self._digest_refusal = str(error)
             return
         if self._compact_provider is not None:
             if self._compact_provider.library is not library:
@@ -257,6 +270,10 @@ class Observer:
             raise ObservationUnavailable('compact observation NOT_QUALIFIED on this platform')
         if os.environ.get('NARWHAL_DOCUMENT_MIRROR'):
             raise ObservationUnavailable('compact observation/document mirror pair NOT_QUALIFIED')
+        self._compact_provider = self._admit_provider(library)
+
+    def _admit_provider(self, library):
+        """The pinned runtime-hash provider of a source- or package-qualified pair."""
         proof = (self._evidence or {}).get('compact')
         root = Path(__file__).resolve().parents[1]
         # A checkout carries native/ sources and must prove them; a release package
@@ -277,10 +294,14 @@ class Observer:
                     if packaged else
                     proof.get('sources') == {path: _sha(root / path) for path in compact_sources(root)}):
                 raise ObservationUnavailable(refusal)
-            provider = _CompactProvider(library)
+            return _CompactProvider(library)
         except (OSError, AttributeError, TypeError, ValueError) as error:
             raise ObservationUnavailable(refusal) from error
-        self._compact_provider = provider
+
+    def digest_status(self):
+        return {'available': self._digest_provider is not None,
+                'reason': ('fields past 16 MiB carried as NWOBS02 SHA-256' if self._digest_provider
+                           else f'NOT_AVAILABLE: {self._digest_refusal}; a field past 16 MiB refuses')}
 
     def compact_status(self):
         return {'available': self._compact_provider is not None,
@@ -340,9 +361,10 @@ class Observer:
                     or data[:8] != b'NWWIT01\0'):
                 raise ObservationUnavailable('malformed native compact observation reply')
             return data  # Failure never retries legacy serialization.
-        data = self._observe(file)
+        digest = self._digest_provider
+        data = self._observe(file, digest.capsule) if digest is not None else self._observe(file)
         if (type(data) is not bytes or not 12 <= len(data) <= 128 * 1024 * 1024
-                or data[:8] != b'NWOBS01\0'):
+                or data[:8] not in (b'NWOBS01\0', b'NWOBS02\0')):
             raise ObservationUnavailable('malformed native observation reply')
         # Structural/UUID/archive-field validation belongs to the Rust decoder.
         return data

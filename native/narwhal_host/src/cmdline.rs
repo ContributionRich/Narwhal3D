@@ -3,7 +3,7 @@
 //! the last command. Keys are routed by ui_core's `routing::console_route`, the same
 //! policy the current runtime uses, so this module only executes the routed action.
 //!
-//! MEASURED (Rhino help, commands/repeat): Enter or Space on an empty prompt repeats the
+//! MEASURED (help `commands/repeat`): Enter or Space on an empty prompt repeats the
 //! previous command. MEASURED (the app, ui.py UP/DOWN branches): Up recalls the last
 //! entered command into the line; Down clears it. Esc cancels the typed text; on an
 //! empty line it clears the selection (the host's earlier Esc behaviour).

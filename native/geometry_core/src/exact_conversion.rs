@@ -1,6 +1,7 @@
 //! SDK conversion boundary: exact elementary support construction at shifted U seams.
 //! Raw BinTools callers must isolate untrusted decoding; live SDK handles are serialized by the caller.
 use crate::*;
+use narwhal_detmath::DetMath;
 
 extern "C" {
     fn narwhal_occt_adapter_nurbs_convert_seam_safe(
@@ -71,6 +72,48 @@ extern "C" {
         out: *mut f64,
         capacity: usize,
         required: *mut usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_face_edge_descriptors(
+        data: *const u8,
+        length: usize,
+        face_index: u32,
+        out: *mut i64,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_face_normal_samples(
+        data: *const u8,
+        length: usize,
+        u_fractions: *const f64,
+        nu: usize,
+        v_fractions: *const f64,
+        nv: usize,
+        out: *mut f64,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_compound(
+        blobs: *const *const u8,
+        lengths: *const usize,
+        count: usize,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_edge_chain_records(
+        data: *const u8,
+        length: usize,
+        out: *mut f64,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_nearest_face(
+        data: *const u8,
+        length: usize,
+        mode: u32,
+        point: *const f64,
+        out: *mut f64,
+        found: *mut i32,
     ) -> i32;
     fn narwhal_occt_adapter_minimum_distance(
         a: *const u8,
@@ -951,6 +994,342 @@ pub unsafe extern "C" fn narwhal_geometry_core_minimum_distance_v1(
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
 
+/// `occt_backend.face_edge_descriptors`: the edges of the `face_index`-th (1-based) unique
+/// face of caller-owned BinTools bytes, after `BRepLib::EncodeRegularity` on a copy.
+/// `out` = `[face count, edge count, (edge id, flags)...]`, flags bit 0 seam/degenerate,
+/// bit 1 tangent (G1 or better between two distinct faces). Returns the edge row count
+/// (0 for an out-of-range face), writing `out` only when `capacity >= 2 + 2 * rows`.
+/// # Safety
+/// `data` readable for `length` bytes, `out` writable for `capacity` i64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_face_edge_descriptors_v1(
+    data: *const u8,
+    length: usize,
+    face_index: u32,
+    out: *mut i64,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(data, length)
+        || (capacity != 0 && !span_metadata_is_valid(out.cast_const(), capacity))
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut rows = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_face_edge_descriptors(
+                data,
+                length,
+                face_index,
+                ptr::null_mut(),
+                0,
+                &mut rows,
+            )
+        };
+        if status != ADAPTER_OK && status != 1 {
+            return adapter_error(status);
+        }
+        let needed = 2 + 2 * rows;
+        if capacity < needed {
+            return rows as i64;
+        }
+        let mut values = vec![0i64; needed];
+        let mut again = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_face_edge_descriptors(
+                data,
+                length,
+                face_index,
+                values.as_mut_ptr(),
+                values.len(),
+                &mut again,
+            )
+        };
+        if status != ADAPTER_OK || again != rows {
+            return if status == ADAPTER_OK {
+                ERROR_KERNEL_FAILURE
+            } else {
+                adapter_error(status)
+            };
+        }
+        unsafe { ptr::copy_nonoverlapping(values.as_ptr(), out, needed) };
+        rows as i64
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Values written by [`narwhal_geometry_core_nearest_face_v1`].
+pub const NEAREST_FACE_VALUES: usize = 13;
+
+/// The face of caller-owned BinTools bytes nearest `point` (exact per-face BRepExtrema), as
+/// `occt_backend` reads it: `mode` 0 `nearest_face_radius`, 1 `nearest_face_frame`,
+/// 2 `closest_point_and_normal_on_shape` (layouts in `exact_conversion.inc`). Returns 1 with
+/// `out` written, 0 when no face query completes, or a negative error.
+/// # Safety
+/// `data` readable for `length` bytes, `point` for 3 f64s, `out` writable for
+/// [`NEAREST_FACE_VALUES`] f64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_nearest_face_v1(
+    data: *const u8,
+    length: usize,
+    mode: u32,
+    point: *const f64,
+    out: *mut f64,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if mode > 2
+        || !span_metadata_is_valid(data, length)
+        || !points_are_valid(point, 1)
+        || !span_metadata_is_valid(out.cast_const(), NEAREST_FACE_VALUES)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut values = [0f64; NEAREST_FACE_VALUES];
+        let mut found = 0i32;
+        let status = unsafe {
+            narwhal_occt_adapter_nearest_face(
+                data,
+                length,
+                mode,
+                point,
+                values.as_mut_ptr(),
+                &mut found,
+            )
+        };
+        if status != ADAPTER_OK {
+            return adapter_error(status);
+        }
+        if found == 1 {
+            unsafe { ptr::copy_nonoverlapping(values.as_ptr(), out, NEAREST_FACE_VALUES) };
+        }
+        i64::from(found == 1)
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Most fractions along one parameter direction for [`narwhal_geometry_core_face_normal_samples_v1`].
+pub const MAX_SAMPLE_FRACTIONS: usize = 1024;
+
+/// `occt_backend.face_normal_samples` (Dir): exact points and outward unit normals on every
+/// unique face of caller-owned BinTools bytes, at the `u_fractions` x `v_fractions` grid of
+/// each face's UV bounds, untrimmed samples dropped. `out` = `[F, F row counts, (point[3],
+/// normal[3])...]`. Returns the f64 count needed, writing `out` only when `capacity` holds it.
+/// # Safety
+/// `data` readable for `length` bytes, the fraction arrays for `nu` / `nv` f64s, `out`
+/// writable for `capacity` f64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_face_normal_samples_v1(
+    data: *const u8,
+    length: usize,
+    u_fractions: *const f64,
+    nu: usize,
+    v_fractions: *const f64,
+    nv: usize,
+    out: *mut f64,
+    capacity: usize,
+) -> i64 {
+    if length == 0
+        || length > MAX_BUFFER_BYTES
+        || nu > MAX_SAMPLE_FRACTIONS
+        || nv > MAX_SAMPLE_FRACTIONS
+    {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    let finite = |p: *const f64, n: usize| {
+        n == 0
+            || (span_metadata_is_valid(p, n)
+                && unsafe { std::slice::from_raw_parts(p, n) }
+                    .iter()
+                    .all(|c| c.is_finite()))
+    };
+    if !span_metadata_is_valid(data, length)
+        || !finite(u_fractions, nu)
+        || !finite(v_fractions, nv)
+        || (capacity != 0 && !span_metadata_is_valid(out.cast_const(), capacity))
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut needed = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_face_normal_samples(
+                data,
+                length,
+                u_fractions,
+                nu,
+                v_fractions,
+                nv,
+                ptr::null_mut(),
+                0,
+                &mut needed,
+            )
+        };
+        if status != ADAPTER_OK && status != 1 {
+            return adapter_error(status);
+        }
+        if capacity < needed {
+            return needed as i64;
+        }
+        let mut values = vec![0f64; needed];
+        let mut again = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_face_normal_samples(
+                data,
+                length,
+                u_fractions,
+                nu,
+                v_fractions,
+                nv,
+                values.as_mut_ptr(),
+                values.len(),
+                &mut again,
+            )
+        };
+        if status != ADAPTER_OK || again != needed {
+            return if status == ADAPTER_OK {
+                ERROR_KERNEL_FAILURE
+            } else {
+                adapter_error(status)
+            };
+        }
+        unsafe { ptr::copy_nonoverlapping(values.as_ptr(), out, needed) };
+        needed as i64
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Most shapes one [`narwhal_geometry_core_compound_v1`] call packs.
+pub const MAX_COMPOUND_PARTS: usize = 1 << 20;
+
+/// BinTools bytes of one compound holding the BinTools shapes in `input`, in order:
+/// `input` is a sequence of `[u64 little-endian length][that many BinTools bytes]`. The parts
+/// are decoded independently (they share no sub-shapes). Returns the byte count, copying only
+/// when `capacity` holds it, or a negative error.
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for `capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_compound_v1(
+    input: *const u8,
+    input_length: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if input_length == 0 || input_length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(input, input_length)
+        || (capacity != 0 && !span_metadata_is_valid(output.cast_const(), capacity))
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let bytes = unsafe { std::slice::from_raw_parts(input, input_length) };
+        let (mut blobs, mut lengths) = (Vec::new(), Vec::new());
+        let mut at = 0usize;
+        while at < bytes.len() {
+            let Some(head) = bytes.get(at..at + 8) else {
+                return ERROR_INVALID_ARGUMENT;
+            };
+            let n = u64::from_le_bytes(head.try_into().unwrap_or([0; 8])) as usize;
+            at += 8;
+            if n > bytes.len() - at || blobs.len() == MAX_COMPOUND_PARTS {
+                return ERROR_INVALID_ARGUMENT;
+            }
+            blobs.push(bytes[at..].as_ptr());
+            lengths.push(n);
+            at += n;
+        }
+        let mut required = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_compound(
+                blobs.as_ptr(),
+                lengths.as_ptr(),
+                blobs.len(),
+                if capacity == 0 {
+                    ptr::null_mut()
+                } else {
+                    output
+                },
+                capacity,
+                &mut required,
+            )
+        };
+        match status {
+            ADAPTER_OK => required as i64,
+            ADAPTER_BUFFER_TOO_SMALL => required as i64,
+            other => adapter_error(other),
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Values per edge written by [`narwhal_geometry_core_edge_chain_records_v1`].
+pub const EDGE_CHAIN_RECORD: usize = 15;
+
+/// `occt_backend.edge_chain`'s exact per-edge facts for the pure-core chain planner, one row
+/// of [`EDGE_CHAIN_RECORD`] f64s per unique edge in map order: flags (1 = seam or degenerate,
+/// rest zero), first/last unique-vertex index (0 when absent), first/last curve point, unit D1
+/// tangents there ((0,0,0) when numerically zero). Returns the edge count, writing `out` only
+/// when `capacity >= 15 * count`, or a negative error.
+/// # Safety
+/// `data` readable for `length` bytes, `out` writable for `capacity` f64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_edge_chain_records_v1(
+    data: *const u8,
+    length: usize,
+    out: *mut f64,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(data, length)
+        || (capacity != 0 && !span_metadata_is_valid(out.cast_const(), capacity))
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut count = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_edge_chain_records(data, length, ptr::null_mut(), 0, &mut count)
+        };
+        if status != ADAPTER_OK && status != 1 {
+            return adapter_error(status);
+        }
+        let needed = EDGE_CHAIN_RECORD * count;
+        if capacity < needed || needed == 0 {
+            return count as i64;
+        }
+        let mut values = vec![0f64; needed];
+        let mut again = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_edge_chain_records(
+                data,
+                length,
+                values.as_mut_ptr(),
+                values.len(),
+                &mut again,
+            )
+        };
+        if status != ADAPTER_OK || again != count {
+            return if status == ADAPTER_OK {
+                ERROR_KERNEL_FAILURE
+            } else {
+                adapter_error(status)
+            };
+        }
+        unsafe { ptr::copy_nonoverlapping(values.as_ptr(), out, needed) };
+        count as i64
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1827,5 +2206,350 @@ mod tests {
             },
             ERROR_INVALID_ARGUMENT
         );
+    }
+
+    fn face_edges(bytes: &[u8], face: u32) -> (i64, Vec<i64>) {
+        let n = unsafe {
+            narwhal_geometry_core_face_edge_descriptors_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                face,
+                ptr::null_mut(),
+                0,
+            )
+        };
+        assert!(n >= 0, "{n}");
+        let mut out = vec![-9i64; 2 + 2 * n as usize];
+        let again = unsafe {
+            narwhal_geometry_core_face_edge_descriptors_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                face,
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(again, n);
+        (n, out)
+    }
+
+    #[test]
+    fn face_edge_descriptors_flag_seams_and_tangent_fillet_edges() {
+        // A cylinder's wall carries its seam (flag 1); its rim edges meet the caps at 90 deg.
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        let mut wall = None;
+        for face in 1..=3 {
+            let (n, out) = face_edges(&cylinder, face);
+            assert_eq!(&out[..2], &[3, 3]);
+            let flags: Vec<i64> = out[3..].iter().step_by(2).copied().collect();
+            if n == 4 {
+                wall = Some(flags);
+            } else {
+                assert_eq!((n, flags), (1, vec![0]));
+            }
+        }
+        let mut wall = wall.expect("the wall lists rim, seam, rim, seam");
+        wall.sort();
+        assert_eq!(wall, [0, 0, 1, 1]);
+        // Out of range: no rows, but the header still says how many faces there are.
+        for face in [0, 4] {
+            let (n, out) = face_edges(&cylinder, face);
+            assert_eq!((n, out), (0, vec![3, 3]));
+        }
+        // Every edge between a fillet and its neighbours is tangent (flag 2).
+        let filleted = replayed(
+            r#"{"kind":"fillet","size":1.0,"edges":[1],"a":{"kind":"box","dx":10,"dy":8,"dz":6}}"#,
+        );
+        let (faces, tangent) =
+            (1..=7u32)
+                .map(|f| face_edges(&filleted, f).1)
+                .fold((0, 0), |(_, tangent), out| {
+                    let t = out[3..].iter().step_by(2).filter(|f| **f & 2 != 0).count();
+                    (out[0], tangent + t)
+                });
+        assert_eq!(faces, 7);
+        assert_eq!(
+            tangent, 4,
+            "the fillet face's two long edges, seen from both sides"
+        );
+        let short = unsafe {
+            narwhal_geometry_core_face_edge_descriptors_v1(
+                cylinder.as_ptr(),
+                0,
+                1,
+                ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(short, ERROR_LIMIT_EXCEEDED);
+    }
+
+    fn nearest(bytes: &[u8], mode: u32, p: [f64; 3]) -> (i64, [f64; NEAREST_FACE_VALUES]) {
+        let mut out = [0f64; NEAREST_FACE_VALUES];
+        let status = unsafe {
+            narwhal_geometry_core_nearest_face_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                mode,
+                p.as_ptr(),
+                out.as_mut_ptr(),
+            )
+        };
+        (status, out)
+    }
+
+    fn near_eq(got: &[f64], want: &[f64]) -> bool {
+        got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9)
+    }
+
+    #[test]
+    fn nearest_face_reads_exact_radius_frame_and_normal() {
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        // Radius: the wall's own analytic radius and the axis through the foot.
+        let (found, r) = nearest(&cylinder, 0, [5., 0., 2.5]);
+        assert_eq!((found, r[0], r[12]), (1, 1., 1.));
+        assert!(
+            near_eq(&r[1..9], &[2., 3., 0., 2.5, 3., 0., 0., 2.5]),
+            "{r:?}"
+        );
+        assert!(near_eq(&[r[11].abs()], &[1.]), "{r:?}");
+        // On the rim the wall and the cap tie: the CURVED face wins.
+        let (_, rim) = nearest(&cylinder, 0, [4., 0., 6.]);
+        assert_eq!((rim[0], rim[5]), (1., 3.));
+        // A drilled box lists its planar faces first; a pick exactly on the hole's rim
+        // still reads the hole's radius.
+        let drilled = replayed(
+            r#"{"kind":"boolean","op":"DIFFERENCE","a":{"kind":"box","dx":10,"dy":10,"dz":4},"b":{"kind":"cylinder","radius":2,"height":10,"xform":[1,0,0,5, 0,1,0,5, 0,0,1,-3, 0,0,0,1]}}"#,
+        );
+        let (_, hole) = nearest(&drilled, 0, [7., 5., 4.]);
+        assert_eq!((hole[0], hole[5]), (1., 2.), "{hole:?}");
+        // A plane reads an infinite radius.
+        let (_, cap) = nearest(&cylinder, 0, [0.5, 0., 9.]);
+        assert_eq!((cap[0], cap[5], cap[12]), (0., f64::INFINITY, 0.));
+        let sphere = replayed(r#"{"kind":"sphere","radius":2}"#);
+        let (_, s) = nearest(&sphere, 0, [0., 0., 7.]);
+        assert_eq!((s[0], s[12]), (3., 2.));
+        assert!(near_eq(&s[5..9], &[2., 0., 0., 0.]), "{s:?}");
+        // Frame: outward normal on the wall at the foot.
+        let (found, f) = nearest(&cylinder, 1, [5., 0., 2.5]);
+        assert_eq!(found, 1);
+        assert!(near_eq(&f[..3], &[3., 0., 2.5]), "{f:?}");
+        assert!(
+            f[9] > 0. && f[10].abs() < 1e-9 && f[11].abs() < 1e-9,
+            "{f:?}"
+        );
+        let (_, base) = nearest(&cylinder, 1, [0.5, 0.5, -4.]);
+        assert!(
+            near_eq(&base[..3], &[0.5, 0.5, 0.]) && base[11] < 0.,
+            "{base:?}"
+        );
+        // Closest point and unit normal; the cap below points down.
+        let (found, c) = nearest(&cylinder, 2, [5., 0., 2.5]);
+        assert_eq!(found, 1);
+        assert!(near_eq(&c[..7], &[2., 3., 0., 2.5, 1., 0., 0.]), "{c:?}");
+        let (_, below) = nearest(&cylinder, 2, [0.5, 0.5, -4.]);
+        assert!(
+            near_eq(&below[..7], &[4., 0.5, 0.5, 0., 0., 0., -1.]),
+            "{below:?}"
+        );
+        let (bad, _) = nearest(&cylinder, 3, [0., 0., 0.]);
+        assert_eq!(bad, ERROR_INVALID_ARGUMENT);
+        let (nan, _) = nearest(&cylinder, 0, [f64::NAN, 0., 0.]);
+        assert_eq!(nan, ERROR_INVALID_ARGUMENT);
+    }
+
+    fn normal_samples(bytes: &[u8], u: &[f64], v: &[f64]) -> Vec<Vec<[f64; 6]>> {
+        let call = |out: *mut f64, capacity: usize| unsafe {
+            narwhal_geometry_core_face_normal_samples_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                u.as_ptr(),
+                u.len(),
+                v.as_ptr(),
+                v.len(),
+                out,
+                capacity,
+            )
+        };
+        let n = call(ptr::null_mut(), 0);
+        assert!(n > 0, "{n}");
+        let mut out = vec![0f64; n as usize];
+        assert_eq!(call(out.as_mut_ptr(), out.len()), n);
+        let faces = out[0] as usize;
+        let mut rows = out[1 + faces..].chunks(6);
+        out[1..=faces]
+            .iter()
+            .map(|c| {
+                (0..*c as usize)
+                    .map(|_| rows.next().unwrap().try_into().unwrap())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn face_normal_samples_are_exact_outward_and_trimmed() {
+        // Every wall sample of an r=3 cylinder lies at radius 3 with its radial normal;
+        // every cap sample points away from the solid.
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        let fr = [0.0, 0.3, 0.7, 1.0];
+        let faces = normal_samples(&cylinder, &fr, &fr);
+        assert_eq!(faces.len(), 3);
+        let mut seen = [0usize; 3];
+        for rows in &faces {
+            assert!(!rows.is_empty());
+            for r in rows {
+                let radial = r[0].dhypot(r[1]);
+                if r[5].abs() < 1e-12 {
+                    assert!((radial - 3.).abs() < 1e-12, "{r:?}");
+                    assert!(near_eq(&[r[3] * 3., r[4] * 3.], &r[..2]), "{r:?}");
+                    seen[0] += 1;
+                } else if r[5] > 0. {
+                    assert!((r[2] - 5.).abs() < 1e-12 && radial <= 3. + 1e-9, "{r:?}");
+                    seen[1] += 1;
+                } else {
+                    assert!(r[2].abs() < 1e-12 && r[5] == -1., "{r:?}");
+                    seen[2] += 1;
+                }
+            }
+        }
+        assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+        // The drilled box's top face: no sample inside the hole survives the trim.
+        let drilled = replayed(
+            r#"{"kind":"boolean","op":"DIFFERENCE","a":{"kind":"box","dx":10,"dy":10,"dz":4},"b":{"kind":"cylinder","radius":2,"height":10,"xform":[1,0,0,5, 0,1,0,5, 0,0,1,-3, 0,0,0,1]}}"#,
+        );
+        let grid: Vec<f64> = (0..=10).map(|i| f64::from(i) / 10.).collect();
+        let top: Vec<_> = normal_samples(&drilled, &grid, &grid)
+            .into_iter()
+            .flatten()
+            .filter(|r| (r[2] - 4.).abs() < 1e-12 && r[5] == 1.)
+            .collect();
+        assert_eq!(
+            top.len(),
+            121 - 9,
+            "the 3x3 grid points inside r=2 are dropped"
+        );
+        let big = [0.5; MAX_SAMPLE_FRACTIONS + 1];
+        let refused = unsafe {
+            narwhal_geometry_core_face_normal_samples_v1(
+                cylinder.as_ptr(),
+                cylinder.len(),
+                big.as_ptr(),
+                big.len(),
+                fr.as_ptr(),
+                1,
+                ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(refused, ERROR_LIMIT_EXCEEDED);
+    }
+
+    fn packed(parts: &[&[u8]]) -> Vec<u8> {
+        let mut input = Vec::new();
+        for p in parts {
+            input.extend_from_slice(&(p.len() as u64).to_le_bytes());
+            input.extend_from_slice(p);
+        }
+        let n = unsafe {
+            narwhal_geometry_core_compound_v1(input.as_ptr(), input.len(), ptr::null_mut(), 0)
+        };
+        assert!(n > 0, "{n}");
+        let mut out = vec![0u8; n as usize];
+        let again = unsafe {
+            narwhal_geometry_core_compound_v1(
+                input.as_ptr(),
+                input.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(again, n);
+        out
+    }
+
+    #[test]
+    fn compound_holds_every_part_exactly() {
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        let cube = replayed(r#"{"kind":"box","dx":1,"dy":1,"dz":1}"#);
+        let both = packed(&[&cylinder, &cube]);
+        // [valid, solids, airtight, faces, plane, cylinder, ...]
+        let (_, f) = facts(&both);
+        assert_eq!((f[0], f[1], f[3], f[4], f[5]), (1, 2, 9, 8, 1), "{f:?}");
+        let one = packed(&[&cube]);
+        assert_eq!(&facts(&one).1[..5], &[1, 1, 1, 6, 6]);
+        // Truncated or zero-length parts are refused.
+        let mut bad = (cube.len() as u64 + 1).to_le_bytes().to_vec();
+        bad.extend_from_slice(&cube);
+        let r = unsafe {
+            narwhal_geometry_core_compound_v1(bad.as_ptr(), bad.len(), ptr::null_mut(), 0)
+        };
+        assert_eq!(r, ERROR_INVALID_ARGUMENT);
+        let zero = 0u64.to_le_bytes();
+        let r = unsafe { narwhal_geometry_core_compound_v1(zero.as_ptr(), 8, ptr::null_mut(), 0) };
+        assert_eq!(r, ERROR_INVALID_ARGUMENT);
+    }
+
+    fn chain_records(bytes: &[u8]) -> Vec<[f64; EDGE_CHAIN_RECORD]> {
+        let n = unsafe {
+            narwhal_geometry_core_edge_chain_records_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                ptr::null_mut(),
+                0,
+            )
+        };
+        assert!(n > 0, "{n}");
+        let mut out = vec![0f64; EDGE_CHAIN_RECORD * n as usize];
+        let again = unsafe {
+            narwhal_geometry_core_edge_chain_records_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(again, n);
+        out.chunks(EDGE_CHAIN_RECORD)
+            .map(|r| r.try_into().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn edge_chain_records_carry_exact_ends_vertices_tangents_and_seams() {
+        // A box: 12 straight edges between 8 vertices; each unit tangent is the chord.
+        let rows = chain_records(&box_bytes(1., 2., 3.));
+        assert_eq!(rows.len(), 12);
+        for r in &rows {
+            assert_eq!(r[0], 0.);
+            assert!(
+                r[1] >= 1. && r[1] <= 8. && r[2] >= 1. && r[2] <= 8. && r[1] != r[2],
+                "{r:?}"
+            );
+            let chord = [r[6] - r[3], r[7] - r[4], r[8] - r[5]];
+            let len = (chord[0] * chord[0] + chord[1] * chord[1] + chord[2] * chord[2]).sqrt();
+            for k in 0..3 {
+                assert!((r[9 + k] - chord[k] / len).abs() < 1e-12, "{r:?}");
+                assert!((r[12 + k] - chord[k] / len).abs() < 1e-12, "{r:?}");
+            }
+        }
+        // A cylinder: one seam (flag 1, nothing else) and two closed circles, each starting
+        // and ending on its single vertex with a unit tangent.
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        let rows = chain_records(&cylinder);
+        assert_eq!(rows.len(), 3);
+        let seams: Vec<_> = rows.iter().filter(|r| r[0] == 1.).collect();
+        assert_eq!(seams.len(), 1);
+        assert!(seams[0][1..].iter().all(|v| *v == 0.), "{:?}", seams[0]);
+        for r in rows.iter().filter(|r| r[0] == 0.) {
+            assert!(r[1] >= 1. && r[1] == r[2], "{r:?}");
+            assert!(near_eq(&r[3..6], &r[6..9]), "{r:?}");
+            assert!(
+                ((r[3] * r[3] + r[4] * r[4]).sqrt() - 3.).abs() < 1e-12,
+                "{r:?}"
+            );
+            let t = (r[9] * r[9] + r[10] * r[10] + r[11] * r[11]).sqrt();
+            assert!((t - 1.).abs() < 1e-12, "{r:?}");
+        }
     }
 }

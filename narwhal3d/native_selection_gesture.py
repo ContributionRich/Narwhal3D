@@ -25,6 +25,8 @@ SEL_FLAG_WAS_ACTIVE = 1 << 2
 SEL_FLAG_IS_ALIGNING = 1 << 3
 SEL_FLAG_HAS_PICK_EDGE = 1 << 4
 SEL_FLAG_HAS_GRIPS_VISIBLE = 1 << 5
+SEL_FLAG_PRESS_ON_OBJECT = 1 << 6
+SEL_FLAG_FORCE_RECT = 1 << 7
 
 OUTCOME_NONE = 0
 OUTCOME_ALIGN_CLICK = 1
@@ -140,8 +142,10 @@ def _flags(*pairs):
     return sum(flag for flag, on in pairs if on)
 
 
-def selection_drag_update(start_x, start_y, now_x, now_y, shift=False, ctrl=False):
-    flags = _flags((SEL_FLAG_SHIFT, shift), (SEL_FLAG_CTRL, ctrl))
+def selection_drag_update(start_x, start_y, now_x, now_y, shift=False, ctrl=False,
+                          press_on_object=False, force_rect=False):
+    flags = _flags((SEL_FLAG_SHIFT, shift), (SEL_FLAG_CTRL, ctrl),
+                   (SEL_FLAG_PRESS_ON_OBJECT, press_on_object), (SEL_FLAG_FORCE_RECT, force_rect))
     out = _drag("update", float(start_x), float(start_y), float(now_x), float(now_y),
                 OP_SEL_UPDATE, flags)
     return bool(out.active)
@@ -159,11 +163,13 @@ def selection_drag_end(
     start_x, start_y, now_x, now_y,
     *, shift=False, ctrl=False, was_active=False,
     is_aligning=False, has_pick_edge=False, has_grips_visible=False,
+    press_on_object=False, force_rect=False,
 ):
     flags = _flags(
         (SEL_FLAG_SHIFT, shift), (SEL_FLAG_CTRL, ctrl), (SEL_FLAG_WAS_ACTIVE, was_active),
         (SEL_FLAG_IS_ALIGNING, is_aligning), (SEL_FLAG_HAS_PICK_EDGE, has_pick_edge),
         (SEL_FLAG_HAS_GRIPS_VISIBLE, has_grips_visible),
+        (SEL_FLAG_PRESS_ON_OBJECT, press_on_object), (SEL_FLAG_FORCE_RECT, force_rect),
     )
     out = _drag("end", float(start_x), float(start_y), float(now_x), float(now_y), OP_SEL_END, flags)
     return (

@@ -46,6 +46,10 @@ commands = _load("narwhal3d.commands", "narwhal3d/commands.py")
 bridge.set_matrix_world = lambda ob, matrix: setattr(ob, "matrix_world", matrix)
 from narwhal3d import kernel  # noqa: E402
 from narwhal3d.kernel import occt_backend as ob  # noqa: E402
+import os as _os_transforms  # noqa: E402
+# The transform family is native by default; this suite drives the Python protocol (the
+# NARWHAL_PYTHON_TRANSFORMS=1 revert path) because its fake context has no Undo/document.
+_os_transforms.environ.setdefault("NARWHAL_PYTHON_TRANSFORMS", "1")
 
 checks = 0
 failures = []

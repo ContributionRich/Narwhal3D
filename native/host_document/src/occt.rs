@@ -84,6 +84,38 @@ mod sys {
             output: *mut u8,
             capacity: usize,
         ) -> i64;
+        pub fn narwhal_geometry_core_surface_split_v1(
+            input: *const u8,
+            length: usize,
+            tools: *const u8,
+            tools_length: usize,
+            pick: *const f64,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_compound_part_v1(
+            input: *const u8,
+            length: usize,
+            index: u32,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_compound_v1(
+            input: *const u8,
+            input_length: usize,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_join_mapped_v1(
+            input: *const u8,
+            length: usize,
+            tolerance: f64,
+            output: *mut u8,
+            capacity: usize,
+            report: *mut super::JoinReport,
+        ) -> i64;
         pub fn narwhal_geometry_core_delete_faces_v1(
             input: *const u8,
             length: usize,
@@ -189,6 +221,147 @@ pub fn transform(bytes: &[u8], m: &[f64; 16], format: u32) -> Result<Vec<u8>> {
 }
 #[cfg(not(has_geometry_core))]
 pub fn transform(_: &[u8], _: &[f64; 16], _: u32) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// Join groups: each group's input indices and whether it is closed.
+pub type JoinGroups = Vec<(Vec<u32>, bool)>;
+
+/// geometry_core's `JoinReport` (join_mapped_v1): groups of input indices, closed flags.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct JoinReport {
+    pub struct_size: u32,
+    pub version: u32,
+    pub status: i32,
+    pub input_count: u32,
+    pub group_count: u32,
+    pub offsets: [u32; 257],
+    pub members: [u32; 256],
+    pub closed: [u32; 256],
+}
+
+/// One BinTools compound of `parts`, in order.
+#[cfg(has_geometry_core)]
+pub fn compound(parts: &[&[u8]]) -> Result<Vec<u8>> {
+    let mut input = Vec::new();
+    for p in parts {
+        input.extend_from_slice(&(p.len() as u64).to_le_bytes());
+        input.extend_from_slice(p);
+    }
+    two_pass("compound", |o, c| unsafe {
+        sys::narwhal_geometry_core_compound_v1(input.as_ptr(), input.len(), o, c)
+    })
+}
+#[cfg(not(has_geometry_core))]
+pub fn compound(_: &[&[u8]]) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// Every child of the BinTools compound `bytes`, each alone at `format`.
+#[cfg(has_geometry_core)]
+pub fn compound_parts(bytes: &[u8], format: u32) -> Result<Vec<Vec<u8>>> {
+    let mut out = Vec::new();
+    for index in 0u32.. {
+        let call = |o: *mut u8, c: usize| unsafe {
+            sys::narwhal_geometry_core_compound_part_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                index,
+                format,
+                o,
+                c,
+            )
+        };
+        if call(std::ptr::null_mut(), 0) == -7 {
+            break;
+        }
+        out.push(two_pass("compound part", call)?);
+    }
+    Ok(out)
+}
+#[cfg(not(has_geometry_core))]
+pub fn compound_parts(_: &[u8], _: u32) -> Result<Vec<Vec<u8>>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// One surface (a one-face shape) split exactly by the shapes in the compound `tools`
+/// (OCCT BRepAlgoAPI_Splitter); with `pick`, the piece nearest it is dropped (Trim). The
+/// pieces as one-face shells. Cutters that do not separate it, or a polysurface, are
+/// refused by name.
+#[cfg(has_geometry_core)]
+pub fn surface_split(
+    bytes: &[u8],
+    tools: &[u8],
+    pick: Option<[f64; 3]>,
+    format: u32,
+) -> Result<Vec<Vec<u8>>> {
+    let p = pick.map(|p| p.to_vec());
+    let call = |o: *mut u8, c: usize| unsafe {
+        sys::narwhal_geometry_core_surface_split_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            tools.as_ptr(),
+            tools.len(),
+            p.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
+            format,
+            o,
+            c,
+        )
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n == -7 {
+        return Err(Error::new(
+            "refused: the cutting objects do not separate the surface exactly \
+             (or it is a polysurface, which is not split yet)",
+        ));
+    }
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    compound_parts(&two_pass("surface split", call)?, format)
+}
+#[cfg(not(has_geometry_core))]
+pub fn surface_split(_: &[u8], _: &[u8], _: Option<[f64; 3]>, _: u32) -> Result<Vec<Vec<u8>>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// Exact Join (geometry_core join_mapped_v1: sewing existing boundaries only) of the
+/// shapes packed in the compound `input`: the group compound and each group's input
+/// indices and closed flag.
+#[cfg(has_geometry_core)]
+pub fn join_mapped(input: &[u8], tolerance: f64) -> Result<(Vec<u8>, JoinGroups)> {
+    let mut report = std::mem::MaybeUninit::<JoinReport>::zeroed();
+    let call = |o: *mut u8, c: usize, r: *mut JoinReport| unsafe {
+        sys::narwhal_geometry_core_join_mapped_v1(input.as_ptr(), input.len(), tolerance, o, c, r)
+    };
+    let n = call(std::ptr::null_mut(), 0, report.as_mut_ptr());
+    if n == -7 {
+        return Err(Error::new(
+            "refused: exact Join refused the surfaces (unsupported topology, orientation, \
+             trims or tolerance); nothing was approximated",
+        ));
+    }
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    let mut out = vec![0u8; n as usize];
+    let k = call(out.as_mut_ptr(), out.len(), report.as_mut_ptr());
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    // SAFETY: zero-initialised and written by the call above.
+    let r = unsafe { report.assume_init() };
+    let groups = (0..r.group_count.min(256) as usize)
+        .map(|g| {
+            let (a, b) = (r.offsets[g] as usize, r.offsets[g + 1] as usize);
+            (r.members[a.min(256)..b.min(256)].to_vec(), r.closed[g] != 0)
+        })
+        .collect();
+    Ok((out, groups))
+}
+#[cfg(not(has_geometry_core))]
+pub fn join_mapped(_: &[u8], _: f64) -> Result<(Vec<u8>, JoinGroups)> {
     Err(Error::new(NOT_BUILT))
 }
 

@@ -26,7 +26,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 35] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 46] = [
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -62,6 +62,17 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 35] = [
     CommandId::Loft,
     CommandId::FilletEdge,
     CommandId::ChamferEdge,
+    CommandId::Scale2D,
+    CommandId::Scale1D,
+    CommandId::Rotate3D,
+    CommandId::Fillet,
+    CommandId::Chamfer,
+    CommandId::Join,
+    CommandId::Offset,
+    CommandId::Split,
+    CommandId::Trim,
+    CommandId::Curvature,
+    CommandId::CrvDeviation,
 ];
 
 /// A regular polygon's closed vertex loop. MEASURED (bridge.make_polygon and the
@@ -98,7 +109,7 @@ pub fn polygon_vertices(
     out
 }
 
-/// OURS: Rhino's default absolute tolerance (model units) until the document has one.
+/// OURS: the reference application's default absolute tolerance (model units) until the document has one.
 pub const DOCUMENT_TOLERANCE: f64 = 0.001;
 
 /// A document change the host must make, then acknowledge with [`Runner::applied`].
@@ -117,6 +128,25 @@ pub enum Effect {
     /// Base corners, height and the CPlane the height was given in.
     Box([f64; 3], [f64; 3], f64, CPlane),
     Delete(Vec<String>),
+    /// Fillet / Chamfer between two curves: command_core's exact output curves.
+    /// Join the named curves end to end (selection order).
+    Join(Vec<String>),
+    /// Offset one curve (command_core's request; pure_core computes it exactly).
+    Offset(narwhal_command_core::offset::OffsetRequest),
+    /// Cut curves at command_core's planned intervals.
+    Split(narwhal_command_core::split::SplitRequest),
+    /// Keep command_core's spans of the picked curve.
+    Trim(narwhal_command_core::trim::TrimRequest),
+    /// Curvature's MarkCurvature: the evaluated point and its curvature circles.
+    MarkCurvature {
+        point: [f64; 3],
+        circles: Vec<narwhal_pure_core::curvature::CurvatureCircle>,
+        report: String,
+    },
+    Corner {
+        chamfer: bool,
+        request: narwhal_command_core::fillet::CornerRequest,
+    },
     /// Object mode for the named objects (1 hidden, 2 locked).
     SetMode(Vec<String>, u8),
     /// Every object in mode `.0` back to normal (Show: 1, Unlock: 2).
@@ -307,7 +337,7 @@ impl Runner {
         };
         let (mut session, reply) = Session::new(id, self.revision, &ctx);
         if id == CommandId::Extend {
-            // OURS until the document reports one: Rhino's default absolute tolerance.
+            // OURS until the document reports one: the reference application's default absolute tolerance.
             if let Ok(s) = session.set_document_tolerance(DOCUMENT_TOLERANCE) {
                 session = s;
             }
@@ -330,7 +360,7 @@ impl Runner {
             return;
         };
         match reply.transition {
-            Transition::Prompt => a.prompt = reply.prompt,
+            Transition::Prompt | Transition::Continue => a.prompt = reply.prompt,
             Transition::Effect => {
                 let e = reply
                     .effect
@@ -416,6 +446,27 @@ impl Runner {
                     Payload::CreateCylinder(c, r, h, xy) => Some(Effect::Cylinder(c, r, h, xy)),
                     Payload::CreateDivide(r) => Some(Effect::Divide(r)),
                     Payload::CreateExtend(r) => Some(Effect::Extend(r)),
+                    Payload::JoinCurves(names) => Some(Effect::Join(names)),
+                    Payload::CreateOffsetCurve(request) => Some(Effect::Offset(request)),
+                    Payload::CreateSplit(request) => Some(Effect::Split(request)),
+                    Payload::TrimCurves(request) => Some(Effect::Trim(request)),
+                    Payload::MarkCurvature {
+                        point,
+                        circles,
+                        report,
+                    } => Some(Effect::MarkCurvature {
+                        point,
+                        circles,
+                        report,
+                    }),
+                    Payload::CreateFilletCurves(request) => Some(Effect::Corner {
+                        chamfer: false,
+                        request,
+                    }),
+                    Payload::CreateChamferCurves(request) => Some(Effect::Corner {
+                        chamfer: true,
+                        request,
+                    }),
                     Payload::ExtrudeCrv(r) => Some(Effect::ExtrudeCrv(r)),
                     Payload::CreateRevolve(r) => Some(Effect::Revolve(r)),
                     Payload::CreatePipe(r) => Some(Effect::Pipe(r)),
@@ -545,6 +596,58 @@ impl Runner {
         (st.role == narwhal_command_core::divide::ROLE_CURVES)
             .then(|| st.names.get(st.curve_count).cloned())
             .flatten()
+    }
+
+    /// Trim's pick, when the session waits for the host to name the object under it
+    /// (`trim::ROLE_TARGET`).
+    pub fn wanted_target(&self) -> Option<[f64; 3]> {
+        let a = self.active.as_ref()?;
+        if a.effect.is_some() || self.active_name() != Some("Trim") {
+            return None;
+        }
+        let st = a.session.divide_state().ok()?;
+        (st.role == narwhal_command_core::trim::ROLE_TARGET)
+            .then(|| a.session.preview_points().ok()?.last().copied())
+            .flatten()
+    }
+
+    /// CrvDeviation's next curve to feed as exact data, if it waits for one.
+    pub fn wanted_deviation_curve(&self) -> Option<String> {
+        let a = self.active.as_ref()?;
+        if a.effect.is_some() {
+            return None;
+        }
+        let st = a.session.crv_deviation_state().ok()?;
+        (st.role == narwhal_command_core::crv_deviation::ROLE_CURVES)
+            .then(|| st.names.get(st.curve_count).cloned())
+            .flatten()
+    }
+
+    /// Curvature's chosen object while it has no exact target yet.
+    pub fn wanted_curvature_target(&self) -> Option<String> {
+        let a = self.active.as_ref()?;
+        let st = a.session.curvature_state().ok()?;
+        if st.target.is_some() {
+            return None;
+        }
+        st.selected_name.clone()
+    }
+
+    /// Attaches the exact curve Curvature measures; false when the session refuses it.
+    pub fn set_curvature_target(
+        &mut self,
+        target: narwhal_command_core::curvature::CurvatureTarget,
+    ) -> bool {
+        let Some(a) = self.active.as_mut() else {
+            return false;
+        };
+        match a.session.set_curvature_target(target) {
+            Ok(session) => {
+                a.session = session;
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     /// Feeds the exact curve [`Runner::wanted_curve`] asked for.

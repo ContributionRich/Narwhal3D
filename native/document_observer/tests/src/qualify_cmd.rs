@@ -150,6 +150,30 @@ pub const MUTATIONS: &[ObserverMutation] = &[
         case: "test_render_light_is_not_an_object_row",
     },
     ObserverMutation {
+        label: "digest-budget-ignored",
+        old: "std::min(max_object, large_fields->exact_left)",
+        new: "max_object",
+        case: "test_fields_past_16_mib_are_carried_as_sha256",
+    },
+    ObserverMutation {
+        label: "digest-field-refused",
+        old: "if (!exact_archive(out, object, raw, fast_crc, limit)) digest_field(out, object);",
+        new: "if (!exact_archive(out, object, raw, fast_crc, limit)) throw std::runtime_error(\"observation batch limit\");",
+        case: "test_fields_past_16_mib_are_carried_as_sha256",
+    },
+    ObserverMutation {
+        label: "digest-length-wrong",
+        old: "compact_u64(out, length);",
+        new: "compact_u64(out, length + 1);",
+        case: "test_fields_past_16_mib_are_carried_as_sha256",
+    },
+    ObserverMutation {
+        label: "digest-copy-kept",
+        old: "    if (!exact_archive(out, object, raw, fast_crc, limit)) digest_field(out, object);",
+        new: "    auto held = witness_copy(object);\n    if (!exact_archive(out, object, raw, fast_crc, limit)) digest_field(out, object);",
+        case: "test_fields_past_16_mib_are_carried_as_sha256",
+    },
+    ObserverMutation {
         label: "name-limit",
         old: "\n            if (name_length > max_name)",
         new: "if (false)",

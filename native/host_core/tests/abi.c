@@ -10,10 +10,18 @@ _Static_assert(sizeof(NhTaskReceipt) == 8 && sizeof(NhPumpResult) == 8, "task re
 _Static_assert(sizeof(NhDocumentHandle) == 8 && sizeof(NhWindowHandle) == 8, "typed handle ABI");
 _Static_assert(sizeof(NhDocumentResult) == 12 && sizeof(NhWindowResult) == 12, "typed result ABI");
 _Static_assert(sizeof(NhRedrawResult) == 8, "redraw result ABI");
-_Static_assert(sizeof(NhInputEvent) == 64 && offsetof(NhInputEvent, window) == 8 &&
+_Static_assert(sizeof(NhInputEvent) == 92 && offsetof(NhInputEvent, window) == 8 &&
                offsetof(NhInputEvent, flags) == 36 && offsetof(NhInputEvent, x) == 40 &&
-               offsetof(NhInputEvent, text) == 52 && offsetof(NhInputEvent, reserved) == 60,
+               offsetof(NhInputEvent, text) == 52 && offsetof(NhInputEvent, area) == 60 &&
+               offsetof(NhInputEvent, region) == 68 && offsetof(NhInputEvent, region_x) == 72 &&
+               offsetof(NhInputEvent, region_height) == 84 && offsetof(NhInputEvent, reserved) == 88,
                "input event ABI");
+_Static_assert(sizeof(NhTimerHandle) == 8 && sizeof(NhTimerResult) == 12 &&
+               offsetof(NhTimerResult, handle) == 4, "timer ABI");
+_Static_assert(sizeof(NhHostApi) == 8 + 10 * sizeof(void *) &&
+               offsetof(NhHostApi, input_register) == 8, "host api table ABI");
+_Static_assert(sizeof(NhRegionPaintRequest) == 32 && offsetof(NhRegionPaintRequest, area) == 8 &&
+               offsetof(NhRegionPaintRequest, height) == 24, "region paint request ABI");
 _Static_assert(sizeof(NhInputResult) == 12, "input result ABI");
 _Static_assert(sizeof(NhStartupProfile) == 32 && offsetof(NhStartupProfile, length_unit) == 16 &&
                offsetof(NhStartupProfile, marker_name) == 24, "startup profile ABI");
@@ -47,7 +55,12 @@ static uint32_t input(uintptr_t data, NhInputEvent event) {
     ++inputs;
     return NH_INPUT_HANDLED;
 }
-static unsigned calls, redraws;
+static unsigned calls, redraws, ticks;
+static uint32_t tick(uintptr_t data, NhTimerHandle timer, uint64_t fired) {
+    assert(data == 5 && timer.slot != 0 && fired == ticks + 1);
+    ++ticks;
+    return fired == 2 ? NH_TIMER_STOP : NH_TIMER_CONTINUE;
+}
 static int32_t redraw(uintptr_t data, NhWindowHandle window) {
     assert(data == 71 && window.slot != 0);
     ++redraws;
@@ -224,4 +237,14 @@ int main(void) {
     NhSceneRender still = {NH_ABI_VERSION, sizeof(NhSceneRender), "Scene",
                            NH_SCENE_RENDER_WRITE_STILL, 0};
     assert(nh_scene_render_check(&still) == NH_OK);
+    NhSessionResult timed = nh_session_create(config);
+    assert(timed.status == NH_OK);
+    NhTimerResult timer = nh_timer_schedule(timed.handle, 10, tick, 5, 100);
+    assert(timer.status == NH_OK && nh_timers_live(timed.handle) == 1);
+    assert(nh_timers_pump(timed.handle, 109).completed == 0);
+    assert(nh_timers_pump(timed.handle, 110).completed == 1 && ticks == 1);
+    assert(nh_timers_pump(timed.handle, 120).completed == 1 && ticks == 2);
+    assert(nh_timers_live(timed.handle) == 0);
+    assert(nh_timer_cancel(timed.handle, timer.handle) == NH_STALE);
+    assert(nh_session_destroy(timed.handle) == NH_OK);
 }

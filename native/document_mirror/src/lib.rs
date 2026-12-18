@@ -418,13 +418,46 @@ impl Cache {
     }
 }
 
-/// NWOBS01 rows (id, name, geometry witness, attribute witness) against cached digests.
+/// The record field digest of one NWOBS02 witness field. An exact field is hashed as its
+/// bytes. A digest field (u32 0xFFFFFFFF, u8 kind 1, u64 length, SHA-256 of every byte)
+/// already IS that hash for a field up to MAX_FIELD; past it, mirror.cpp `field()` carries
+/// the large-field tag followed by that SHA-256, so the tagged form is hashed. Unknown
+/// kinds are refused.
+fn witness_field(reader: &mut Reader<'_>) -> Result<[u8; 32], String> {
+    let marker = reader.u32()?;
+    if marker != u32::MAX {
+        let len = marker as usize;
+        if len > MAX_FIELD {
+            return Err("record field limit".into());
+        }
+        return Ok(sha(reader.take(len)?));
+    }
+    if reader.u8()? != 1 {
+        return Err("unknown witness field kind".into());
+    }
+    let b = reader.take(8)?;
+    let len = u64::from_le_bytes(b.try_into().expect("eight bytes"));
+    let digest: [u8; 32] = reader.take(32)?.try_into().expect("32 bytes");
+    if len <= MAX_FIELD as u64 {
+        return Ok(digest);
+    }
+    let mut carried = LARGE_FIELD_TAG.to_vec();
+    carried.extend_from_slice(&digest);
+    Ok(sha(&carried))
+}
+
+/// mirror.cpp `large_field_tag`: a record field past MAX_FIELD carries this tag + SHA-256.
+const LARGE_FIELD_TAG: &[u8] = b"NWM-SHA256\0";
+
+/// NWOBS01/NWOBS02 rows (id, name, geometry witness, attribute witness) against cached digests.
 /// MEASURED: the mirror's canonical archives are byte-identical to the observer's witness.
 fn witness_compare(witness: &[u8], objects: &[Record]) -> Result<Option<String>, String> {
     let mut reader = Reader { data: witness, at: 0 };
-    if reader.take(8)? != b"NWOBS01\0" {
-        return Err("not an NWOBS01 witness".into());
-    }
+    let version2 = match reader.take(8)? {
+        b"NWOBS01\0" => false,
+        b"NWOBS02\0" => true,
+        _ => return Err("not an NWOBS01/NWOBS02 witness".into()),
+    };
     let count = reader.u32()? as usize;
     let mut ids = Vec::with_capacity(count.min(objects.len() + 1));
     let mut rows = Vec::new();
@@ -434,9 +467,14 @@ fn witness_compare(witness: &[u8], objects: &[Record]) -> Result<Option<String>,
             return Err("invalid witness id".into());
         }
         let id = std::str::from_utf8(id).map_err(|_| "invalid witness id")?;
-        let (name, geometry, attributes) = (reader.blob()?, reader.blob()?, reader.blob()?);
+        let name = sha(reader.blob()?);
+        let (geometry, attributes) = if version2 {
+            (witness_field(&mut reader)?, witness_field(&mut reader)?)
+        } else {
+            (sha(reader.blob()?), sha(reader.blob()?))
+        };
         ids.push(id);
-        rows.push((sha(name), sha(geometry), sha(attributes)));
+        rows.push((name, geometry, attributes));
     }
     if reader.at != witness.len() {
         return Err("trailing bytes after witness".into());

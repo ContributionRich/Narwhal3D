@@ -37,6 +37,9 @@ auto.decide(&mut doc, &facts, allow)?;
 | EXTENSION `undo`/`redo`/`delete`/`command` ops in `narwhal.model` | issues #1038, #1037, #1044 |
 | EXTENSION `narwhal.save`, `narwhal.save_result` | issue #1047 (save to current path only) |
 | EXTENSION `update_layer` (#1039), `mirror`/`array` (#1041) ops in `narwhal.model` | single-step batches, one Undo record each |
+| `narwhal.groups` | `automation_core::groups::discover_groups` over host_document's group table |
+| `create_group` op in `narwhal.model` | `automation_core::group_state::creation` (the Blender path's `validate_create_group`): one group + memberships in one Undo record, members verified |
+| EXTENSION (OURS) `ungroup` op in `narwhal.model` | `{op:"ungroup", sources:[uuid...]}`: locked or ungrouped objects refused before review; the card lists each object's groups; one Undo record |
 | EXTENSION `narwhal.view` (#1046), `narwhal.show_panel` + `narwhal.ui_state` (#1049) | view-only: queued `HostAction`s, no Undo |
 
 The host drains `auto.take_actions()` every frame and performs each `HostAction`
@@ -49,10 +52,9 @@ are refused (`native_curve_edit_unavailable`): command_core has no such session 
 
 Differences, all refused by name:
 
-* `blender_version` is `""`; `narwhal.groups` is `read_failed` (host_document has no group
-  table yet); `object_summary.revision_token` is `null`.
+* `blender_version` is `""`; `object_summary.revision_token` is `null`.
 * Not built here, refused before review: `point` (`native_point_object_unavailable`),
-  interpolated `curve` (`native_interpolated_curve_unavailable`), `create_group`, and every
+  interpolated `curve` (`native_interpolated_curve_unavailable`), and every
   kernel op (`extrude`, `boolean`, `loft`, `revolve`, `pipe`, `bevel`, ...:
   `native_kernel_operation_unavailable`); solids without a producer
   (`native_solid_kernel_unavailable`); transforming an object with an OCCT master
@@ -65,4 +67,4 @@ Differences, all refused by name:
 
 `cargo +1.95.0 test` with `NARWHAL_OPENNURBS_TREE`/`NARWHAL_OPENNURBS_BUILD` (see
 run_tests.sh). `tests/e2e.rs` frames real MCP requests through `host_service::Service`.
-`./mutate.sh`: 20 mutants, each must go RED.
+`./mutate.sh`: every mutant, each must go RED.

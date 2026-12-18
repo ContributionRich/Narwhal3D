@@ -70,3 +70,37 @@ PyObject* compact_fixture(PyObject*, PyObject* args) {
         return nullptr;
     }
 }
+
+// NWOBS02 deadline seam: `rows` clouds of 750000 points (each canonical archive past
+// 16 MiB) are digested with a `deadline_ms` budget while every digested field advances
+// the test clock by `cost_ms`. A per-field deadline passes whenever cost < deadline; a
+// whole-observation deadline fails once the fields' summed cost passes it.
+PyObject* digest_deadline_fixture(PyObject*, PyObject* args) {
+    PyObject* capsule;
+    unsigned rows, deadline_ms, cost_ms;
+    if (!PyArg_ParseTuple(args, "OIII", &capsule, &rows, &deadline_ms, &cost_ms)) return nullptr;
+    try {
+        if (!rows || rows > 4 || !deadline_ms || deadline_ms > 120000)
+            throw std::runtime_error("digest deadline fixture bound");
+        LargeFields large(compact_provider(capsule), deadline_ms);
+        large.test_field_cost_ms = cost_ms;
+        large.exact_left = 0;   // every field is digested
+        struct Scope {
+            explicit Scope(LargeFields* l) { large_fields = l; }
+            ~Scope() { large_fields = nullptr; }
+        } scope(&large);
+        Bytes out;
+        unsigned digested = 0;
+        for (unsigned row = 0; row < rows; ++row) {
+            ON_PointCloud cloud;
+            cloud.m_P.SetCount(0);
+            for (unsigned i = 0; i < 750000; ++i) cloud.m_P.Append(ON_3dPoint(i, row, i % 31));
+            archive(out, cloud, false, true);
+            ++digested;
+        }
+        return PyLong_FromUnsignedLong(digested);
+    } catch (const std::exception& error) {
+        if (!PyErr_Occurred()) PyErr_SetString(PyExc_RuntimeError, error.what());
+        return nullptr;
+    }
+}

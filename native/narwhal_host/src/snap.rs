@@ -3,7 +3,7 @@
 //! world XY construction plane, Ortho and a Tab direction lock relative to the
 //! previous point.
 //!
-//! MEASURED (Rhino help user_interface/rhino_window): the Grid Snap pane toggles grid
+//! MEASURED (help `user_interface`): the Grid Snap pane toggles grid
 //! snap; Ortho constrains to the construction-plane axes from the last point. OURS:
 //! the 10 px object-snap radius, End/Point being the only object snaps implemented so
 //! far, and object snaps winning over Grid Snap.

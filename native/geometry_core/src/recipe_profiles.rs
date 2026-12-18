@@ -9,6 +9,7 @@ use std::ffi::c_void;
 pub const CURVE_TYPES: &[&str] = &["circle", "arc", "line", "polyline", "nurbs", "polycurve"];
 
 extern "C" {
+    fn narwhal_occt_adapter_replay_promote_wire(context: *mut c_void) -> i32;
     #[allow(clippy::too_many_arguments)]
     fn narwhal_occt_adapter_split_face(
         face: *const u8,
@@ -374,6 +375,71 @@ pub(crate) fn push_joined(replay: &Replay, curves: &[Value]) -> Result<(), Refus
     }
     let status = unsafe { narwhal_occt_adapter_replay_wire_join(replay.context(), curves.len()) };
     replay.check(status, "joined boundary")
+}
+
+/// `occt_backend.wire_from_curve` (`joined` 0: one serialized curve dict) and
+/// `wire_from_curves` (`joined` 1: a list of them, joined in order) as exact BinTools bytes.
+pub fn wire_bytes(json: &[u8], joined: bool) -> Result<Vec<u8>, Refusal> {
+    let value: Value = serde_json::from_slice(json)
+        .map_err(|e| refuse(format!("the curve is not valid JSON: {e}")))?;
+    let replay = Replay::new(false)?;
+    if joined {
+        let curves = value
+            .as_array()
+            .ok_or_else(|| refuse("joined curves must be a list"))?;
+        push_joined(&replay, curves)?;
+    } else {
+        push_curve(&replay, &value)?;
+    }
+    let status = unsafe { narwhal_occt_adapter_replay_promote_wire(replay.context()) };
+    replay.check(status, "wire")?;
+    crate::recipe::serialize_top(&replay)
+}
+
+/// Exact BinTools bytes of the wire for a serialized curve (`joined` = 0, a CURVE_TYPES
+/// dict as UTF-8 JSON) or for a list of them joined in order (`joined` = 1). Returns the byte
+/// count, copying only when `capacity` holds it (the wire is rebuilt per call: it is cheap
+/// and exact); a negative error with a NUL-terminated `detail` naming the refusal.
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for `capacity` bytes,
+/// `detail` writable for `detail_capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_wire_from_curve_v1(
+    input: *const u8,
+    input_length: usize,
+    joined: u32,
+    output: *mut u8,
+    capacity: usize,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::recipe::write_detail(detail, detail_capacity, "");
+        if input_length == 0
+            || joined > 1
+            || !crate::span_metadata_is_valid(input, input_length)
+            || !crate::output_metadata_is_valid(output, capacity)
+        {
+            return crate::ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > crate::MAX_BUFFER_BYTES {
+            return crate::ERROR_LIMIT_EXCEEDED;
+        }
+        let json = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match wire_bytes(json, joined == 1) {
+            Err(refusal) => {
+                crate::recipe::write_detail(detail, detail_capacity, &refusal.detail);
+                refusal.code
+            }
+            Ok(bytes) => {
+                if capacity >= bytes.len() {
+                    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()) };
+                }
+                bytes.len() as i64
+            }
+        }
+    }))
+    .unwrap_or(crate::ERROR_UNEXPECTED_FAILURE)
 }
 
 /// The curve-driven kinds. Returns Ok(false) when `kind` is not one of them.
@@ -1596,5 +1662,77 @@ mod shape_section_tests {
         };
         assert!(need > 8);
         assert!(out.iter().all(|&b| b == 0xAA));
+    }
+}
+
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+
+    /// (degree of each edge) of the wire built for `json`, in unique-edge order.
+    fn edges(json: &str, joined: bool) -> Vec<u64> {
+        let bytes = wire_bytes(json.as_bytes(), joined).expect("builds");
+        let n = unsafe {
+            crate::exact_conversion::narwhal_geometry_core_edge_curves_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert!(n > 0, "{n}");
+        let mut out = vec![0u8; n as usize];
+        unsafe {
+            crate::exact_conversion::narwhal_geometry_core_edge_curves_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        let records: Vec<Value> = serde_json::from_slice(&out).unwrap();
+        records
+            .iter()
+            .map(|r| r["degree"].as_u64().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn profiles_build_the_exact_wires_the_python_built() {
+        // A circle is one exact conic edge (degree 2 as NURBS), never a polygon.
+        let circle = r#"{"ctype":"circle","center":[1,2,3],"normal":[0,0,1],"radius":5}"#;
+        assert_eq!(edges(circle, false), [2]);
+        // A closed polyline repeats its first point; OCCT closes it: 3 edges, not 4.
+        let tri = r#"{"ctype":"polyline","points":[[0,0,0],[1,0,0],[1,1,0],[0,0,0]]}"#;
+        assert_eq!(edges(tri, false), [1, 1, 1]);
+        // extrusion_kinks 1 splits a degree-1 corner into two exact pieces.
+        let kinked = r#"{"ctype":"nurbs","degree":1,"poles":[[0,0,0],[1,0,0],[1,1,0]],"knots":[0,1,2],"extrusion_kinks":1}"#;
+        assert_eq!(edges(kinked, false), [1, 1]);
+        let plain =
+            r#"{"ctype":"nurbs","degree":1,"poles":[[0,0,0],[1,0,0],[1,1,0]],"knots":[0,1,2]}"#;
+        assert_eq!(edges(plain, false), [1]);
+        let poly = r#"{"ctype":"polycurve","segments":[{"ctype":"line","a":[0,0,0],"b":[1,0,0]},{"ctype":"arc","center":[1,1,0],"normal":[0,0,1],"xaxis":[0,-1,0],"radius":1,"start":0,"end":1.5707963267948966}]}"#;
+        assert_eq!(edges(poly, false), [1, 2]);
+        let joined = r#"[{"ctype":"line","a":[0,0,0],"b":[1,0,0]},{"ctype":"line","a":[1,0,0],"b":[1,1,0]}]"#;
+        assert_eq!(edges(joined, true), [1, 1]);
+        let refused = wire_bytes(br#"{"ctype":"spiral"}"#, false).unwrap_err();
+        assert!(
+            refused.detail.contains("no OCCT builder"),
+            "{}",
+            refused.detail
+        );
+        let detail = &mut [0u8; 64];
+        let n = unsafe {
+            narwhal_geometry_core_wire_from_curve_v1(
+                circle.as_ptr(),
+                circle.len(),
+                2,
+                std::ptr::null_mut(),
+                0,
+                detail.as_mut_ptr(),
+                detail.len(),
+            )
+        };
+        assert_eq!(n, crate::ERROR_INVALID_ARGUMENT);
     }
 }

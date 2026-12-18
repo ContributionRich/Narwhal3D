@@ -109,6 +109,10 @@ fn cpp_shim_real_rust_abi() {
     assert!(service.status.success(), "{service_log}");
     assert!(service_log.contains("\"phase\":\"service_register\""), "{service_log}");
     assert!(service_log.contains("service ticks 4 other"), "{service_log}");
+    let hooks = Command::new(&executable).arg("hooks").output().unwrap();
+    let hooks_log = String::from_utf8(hooks.stderr).unwrap();
+    assert!(hooks.status.success(), "{hooks_log}");
+    assert!(hooks_log.contains("hooks ok timer 3"), "{hooks_log}");
     let input_reg = Command::new(&executable).arg("input_reg").output().unwrap();
     let input_reg_log = String::from_utf8(input_reg.stderr).unwrap();
     assert!(input_reg.status.success(), "{input_reg_log}");

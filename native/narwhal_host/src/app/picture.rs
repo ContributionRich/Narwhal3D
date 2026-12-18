@@ -13,7 +13,7 @@
 //! options and Ctrl+V from the clipboard.
 //!
 //! `ViewCaptureToFile <path>` writes the active viewport as a PNG of its own size
-//! (OURS: none of Rhino's options -- width, height, scale, transparent background --
+//! (OURS: none of the reference Picture options -- width, height, scale, transparent background --
 //! yet). The host renders it offscreen when the frame is serviced ([`App::take_capture`]).
 use super::{App, Changed};
 

@@ -107,6 +107,26 @@ bool replay_unify_may_approximate(const TopoDS_Shape& shape) {
   return false;
 }
 
+// `bs` as the analytic surface it already is within `tol`, else null.
+// MEASURED: GeomConvert_SurfToAnaSurf::ConvertToAnalytical(1e-9) declines some bilinear
+// planar patches whose deviation (Gap) is 2.2e-15 -- a sheared real brep kept a B-spline
+// face that the same call accepts at 1e-8. One retry at 10x is therefore made, and its
+// result is accepted ONLY when the measured Gap is still within `tol`: no surface is
+// recognised that deviates further than the requested tolerance.
+Handle(Geom_Surface) recognise_analytic(const Handle(Geom_BSplineSurface)& bs, const double tol) {
+  for (const double attempt : {tol, tol * 10.0}) {
+    try {
+      GeomConvert_SurfToAnaSurf converter(bs);
+      const Handle(Geom_Surface) ana = converter.ConvertToAnalytical(attempt);
+      if (!ana.IsNull() && ana != bs && converter.Gap() >= 0.0 && converter.Gap() <= tol) {
+        return ana;
+      }
+    } catch (...) {
+    }
+  }
+  return Handle(Geom_Surface)();
+}
+
 // occt_backend._aligned_plane: re-axe a recognised plane along the B-spline's u direction.
 Handle(Geom_Surface) replay_aligned_plane(const Handle(Geom_Surface)& ana,
                                           const Handle(Geom_BSplineSurface)& bs) {
@@ -145,13 +165,8 @@ TopoDS_Shape replay_recognise_faces(const TopoDS_Shape& shape, const double tol)
       if (bs.IsNull()) {
         continue;
       }
-      Handle(Geom_Surface) ana;
-      try {
-        ana = GeomConvert_SurfToAnaSurf(bs).ConvertToAnalytical(tol);
-      } catch (...) {
-        ana.Nullify();
-      }
-      if (ana.IsNull() || ana == bs) {
+      Handle(Geom_Surface) ana = recognise_analytic(bs, tol);
+      if (ana.IsNull()) {
         continue;
       }
       ana = replay_aligned_plane(ana, bs);

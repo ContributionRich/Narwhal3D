@@ -1195,23 +1195,25 @@ fn audit_path_globs_are_compiled_per_policy_not_per_entry() {
 
 #[test]
 fn framed_console_publishes_the_qualified_native_field_measurements() {
-    let source = fs::read_to_string(root().join("narwhal3d/ui.py")).unwrap();
-    let draw = source
-        .split_once("def draw_command_bar(")
-        .unwrap()
-        .1
-        .split_once("\ndef ")
-        .unwrap()
-        .0;
+    // Native hooks R4: the UI core paints the framed console; the application keeps no
+    // painter, and the field's caret and selection come from the qualified text layout.
+    let ui = fs::read_to_string(root().join("narwhal3d/ui.py")).unwrap();
+    assert!(!ui.contains("def draw_command_bar("));
+    assert!(!ui.contains("field.text[:field.caret]"));
+    let paint = fs::read_to_string(root().join("native/ui_core/src/cmdbar_paint.rs")).unwrap();
     assert_eq!(
-        draw.matches("caret_x, sel_range = _command_field_layout.layout_field(")
+        paint
+            .matches("try_caret_xy(&spans, &input, state.caret")
             .count(),
         1
     );
-    assert!(draw.contains("selection_range=sel_range,"));
-    assert!(draw.contains("caret_x=caret_x,"));
-    assert!(!draw.contains("field.text[:field.caret]"));
-    assert!(!draw.contains("field.text[:selected["));
+    assert_eq!(
+        paint
+            .matches("try_selection_rects(&spans, &input, sel")
+            .count(),
+        1
+    );
+    assert!(paint.contains("selection_x0: sel_x0,") && paint.contains("caret_x,"));
 }
 
 // Transferred from scripts/test_release_ui_core.py (gate 32, B8): the UI host

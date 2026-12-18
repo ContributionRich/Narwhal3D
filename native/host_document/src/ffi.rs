@@ -214,6 +214,12 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_build_poly_curve(
+            curves: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_build_point(
             xyz: *const f64,
             size: *mut usize,
@@ -569,6 +575,9 @@ mod imp {
     pub fn display(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_display(bytes.as_ptr(), bytes.len()))
     }
+    pub fn build_poly_curve(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_poly_curve(bytes.as_ptr(), bytes.len()))
+    }
     pub fn build_point(p: &[f64; 3]) -> Result<Vec<u8>, Error> {
         call!(nhd_build_point(p.as_ptr()))
     }
@@ -777,6 +786,9 @@ mod imp {
         no()
     }
     pub fn display(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn build_poly_curve(_: &[u8]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn build_point(_: &[f64; 3]) -> Result<Vec<u8>, Error> {

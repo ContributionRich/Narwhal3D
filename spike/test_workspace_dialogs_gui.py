@@ -155,12 +155,13 @@ def centre_of_pane(area):
 
 
 def shot(label):
+    from spike.gate_capture import screenshot as gate_screenshot
     path = OUT / f'{label}.png'
     OUT.mkdir(parents=True, exist_ok=True)
     yield .3
     for area in ui._view3d_areas():
         area.tag_redraw()
-    result = bpy.ops.screen.screenshot(filepath=str(path))
+    result = gate_screenshot(bpy, filepath=str(path))
     ok = 'FINISHED' in result and path.is_file() and path.stat().st_size > 0
     RESULT['shots'][label] = str(path)
     check(ok, f'screenshot {label} written')

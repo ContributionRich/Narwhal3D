@@ -250,10 +250,6 @@ check(
 )
 check(cmd_spec.records_undo is True, "ChangeDegree records Undo")
 check(
-    occt_backend.RECIPE_KINDS.get("degree") == ("a", "degree"),
-    f"RECIPE_KINDS declares 'degree': ('a', 'degree') (got {occt_backend.RECIPE_KINDS.get('degree')!r})",
-)
-check(
     "has no degree change" not in (commands._degree_refusal.__doc__ or ""),
     "_degree_refusal docstring no longer claims OCCT has no degree change",
 )

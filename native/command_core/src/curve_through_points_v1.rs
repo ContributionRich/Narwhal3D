@@ -950,7 +950,7 @@ impl Session {
                 }
                 let step = next.protocol.feed_text("", context);
                 Ok(match step.next {
-                    Next::Finish => next.finish_cancelled(
+                    Next::Finish | Next::Done => next.finish_cancelled(
                         request,
                         revision,
                         step.message
@@ -1028,7 +1028,7 @@ impl Session {
                 }
                 let step = next.protocol.feed_text(&raw, context);
                 Ok(match step.next {
-                    Next::Finish => next.finish_cancelled(
+                    Next::Finish | Next::Done => next.finish_cancelled(
                         request,
                         revision,
                         step.message

@@ -79,7 +79,7 @@ def _():
 
 @check("missing export, rejected report, malformed payloads, surrogates, >1 MiB bound")
 def _():
-    with patch.object(nm, "_load", return_value=(None, None, None)):
+    with patch.object(nm, "_load", return_value=(None, None)):
         try:
             read_widths(_write("0.13\n"))
             raise AssertionError("expected RuntimeError for missing export")
@@ -87,9 +87,9 @@ def _():
             assert "native export unavailable" in str(e)
 
     real = nm._load
-    library, rgb, widths = real(os.environ.get("NARWHAL_PURE_CORE") or nm._PACKAGED_LIBRARY)
+    library, widths = real(os.environ.get("NARWHAL_PURE_CORE") or nm._PACKAGED_LIBRARY)
     assert widths is not None
-    with patch.object(nm, "_load", return_value=(library, rgb, lambda *a: 1)):
+    with patch.object(nm, "_load", return_value=(library, lambda *a: 1)):
         try:
             read_widths(_write("0.13\n"))
             raise AssertionError("expected RuntimeError for rejected native report")
@@ -106,7 +106,7 @@ def _():
             ctypes.memmove(output, p, len(p))
             ctypes.cast(needed, ctypes.POINTER(ctypes.c_size_t))[0] = len(p)
             return 0
-        with patch.object(nm, "_bindings", return_value=(None, None, broken)):
+        with patch.object(nm, "_bindings", return_value=(None, broken)):
             assert nm.widths_from_text("abc") is None
 
     assert nm.widths_from_text("\ud800") is None

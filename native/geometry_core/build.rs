@@ -54,6 +54,7 @@ const REQUIRED_LIBRARIES: &[&str] = &[
     "TKDE",
     "TKBool",
     "TKHLR",
+    "TKMesh",
     "TKBO",
     "TKMesh",
     "TKShHealing",
@@ -962,6 +963,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/delete_faces.inc");
     println!("cargo:rerun-if-changed=cpp/part_transform.inc");
     println!("cargo:rerun-if-changed=cpp/face_points.inc");
+    println!("cargo:rerun-if-changed=cpp/surface_split.inc");
     println!("cargo:rerun-if-changed=cpp/cap_adapter.inc");
     println!("cargo:rerun-if-changed=cpp/exact_budget.inc");
     println!("cargo:rerun-if-changed=cpp/exact_conversion.inc");
@@ -971,6 +973,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/step_adapter.inc");
     println!("cargo:rerun-if-changed=cpp/recipe_surfaces.inc");
     println!("cargo:rerun-if-changed=cpp/recipe_bevels.inc");
+    println!("cargo:rerun-if-changed=cpp/display_mesh.inc");
     println!("cargo:rerun-if-changed=cpp/document_master.inc");
     println!("cargo:rerun-if-changed=include/narwhal_geometry_core.h");
     println!("cargo:rerun-if-env-changed=NARWHAL_OCCT_SOURCE_DIR");

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Exact geometry for command effects, in openNURBS conventions (homogeneous CVs,
-//! `order + count - 2` knots, curve domains = arc length as Rhino makes them):
+//! `order + count - 2` knots, curve domains = arc length as the reference application makes them):
 //!
-//! * circle: rational degree 2, 9 CVs, corner weights sqrt(2)/2 (as Rhino);
+//! * circle: rational degree 2, 9 CVs, corner weights sqrt(2)/2 (as the reference application);
 //! * arc: rational degree 2, one quadratic segment per <= 90 degrees;
 //! * rectangle: closed degree-1 curve, 5 CVs;
 //! * box: a closed brep of 6 planar bilinear faces with 12 line edges.

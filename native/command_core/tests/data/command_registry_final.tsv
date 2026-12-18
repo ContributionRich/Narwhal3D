@@ -146,6 +146,7 @@ changedegree	ChangeDegree	ChangeDegreeCmd	commands
 insertknot	InsertKnot	InsertKnotCmd	commands
 crvstart	CrvStart	CrvStartCmd	commands
 crvend	CrvEnd	CrvEndCmd	commands
+crvdeviation	CrvDeviation	CrvDeviationCmd	commands
 extractpt	ExtractPt	ExtractPtCmd	commands
 extractcontrolpolygon	ExtractControlPolygon	ExtractControlPolygonCmd	commands
 fillet	Fillet	FilletCmd	commands
@@ -190,6 +191,7 @@ seltrimmedsrf	SelTrimmedSrf	SelTrimmedSrfCmd	commands
 seluntrimmedsrf	SelUntrimmedSrf	SelUntrimmedSrfCmd	commands
 selshortcrv	SelShortCrv	SelShortCrvCmd	commands
 selsmall	SelSmall	SelSmallCmd	commands
+curvature	Curvature	CurvatureCmd	commands
 import	Import	ImportCmd	import_commands
 filletedge	FilletEdge	FilletEdgeCmd	solid_commands
 chamferedge	ChamferEdge	ChamferEdgeCmd	solid_commands

@@ -10,6 +10,7 @@
 # 2026-12-17: mh, my re-derived with MatchLayer registered (its name joins the prefix/fuzzy candidates).
 # 2026-12-17: nb, sllayer, slru, yu re-derived with SelLayerNumber registered (its name joins the prefix/fuzzy candidates).
 # 2026-12-17: yy re-derived with CopyToLayer registered (its name joins the prefix/fuzzy candidates).
+# 2026-12-18: cr and vv re-derived with CrvDeviation registered (alphabetically first cr prefix; vv joins CrvDeviation fuzzy match).
 a	addtogroup
 b	blendcrv
 c	-
@@ -105,10 +106,10 @@ cn	-
 co	cone
 cp	cplane
 cq	-
-cr	crvend
+cr	crvdeviation
 cs	-
 ct	-
-cu	curve
+cu	curvature
 cv	-
 cw	-
 cx	-
@@ -603,7 +604,7 @@ vr	-
 vs	-
 vt	-
 vu	-
-vv	revolve
+vv	-
 vw	-
 vx	-
 vy	curvethroughpolyline
@@ -758,7 +759,7 @@ plln	-
 line	line
 lnes	-
 lns	-
-curv	curve
+curv	curvature
 crve	crvend
 cre	-
 handlecurv	handlecurve

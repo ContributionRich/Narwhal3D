@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Rhino's Picture: an exact planar rectangle with a "Picture" material whose bitmap
+//! The Picture command: an exact planar rectangle with a "Picture" material whose bitmap
 //! texture names an image embedded in the document; placement, material and image bytes
 //! survive .3dm and .narwhal save and reopen exactly, as one Undo step.
 mod common;

@@ -259,8 +259,10 @@ const PREFLIGHTS: [(&str, &str); 3] = [
 // argument and suite-array entry in order, including reviewed PRs256-269/271.
 // B8b: base re-pinned after the unsupported platform native build contracts suite was removed.
 // B8c: base re-pinned after the unsupported platform source-build suite was removed.
+// g38: base re-pinned for the detmath (format, Clippy, rounding+lint), UI wgpu painter and
+// native host (host_document, narwhal_host, host_automation after geometry_core) suites.
 const REVIEWED_BASE_DISPATCH_SHA: &str =
-    "2ebc929d15aed1ad10e611d10e9d8d300ae7e757a1b561309f4c551d63f3eb7d";
+    "8c948e2ff4bd6ce41cbedfb8f67105f3c96dc4be858647452dea346ddce9877a";
 // The mirror host suites run under the installed snapshot SDK (the only host the mirror
 // admits): its install, the disposable app copy with its SDK-qualified observer, the adapter
 // qualification under that SDK and the hook-mutation SDK options are additions; the four
@@ -370,8 +372,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the plain-Python copy-set rollback suite (spike/test_copy_set_rollback.py, #493).
 // and g37-layers: + native layer commands host suite.
 // and g37: - five dead host-wrapper smokes (calc, bearing, svgpath, unitformat, macro_plan) now Rust-pinned.
+// and g37-offset: + native curve Offset Blender host suite; - the retired Python Offset dispatch suites.
+// and g37-hooks: native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
 const REVIEWED_DISPATCH_SHA: &str =
-    "be55c899d279ef78fe81af5827dcd9c962e689306967242ac65c4ab7034d27e0";
+    "1b915452b6ca45f3f8ba5302abaa9d7e1f9e6e6b3d327129e0af5caefd63f268";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -398,7 +402,8 @@ const REVIEWED_DISPATCH_SHA: &str =
 // install test runs the built entry).
 // g37: + command-bar text selection live GUI suite (#1028).
 // g37 (#1073): + application-core real-kernel STEP export job against the gate-built geometry core.
-const REVIEWED_ADDITIONS: [&str; 157] = [
+// g37-hooks: + native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
+const REVIEWED_ADDITIONS: [&str; 159] = [
     r#"    run "Rust welcome entry build" cargo +1.95.0 build --release \
         --manifest-path native/welcome/Cargo.toml --locked --offline
 "#,
@@ -415,6 +420,8 @@ const REVIEWED_ADDITIONS: [&str; 157] = [
     r#"    spike/test_changedegree.py
 "#,
     r#"    spike/test_changedegree_host.py
+"#,
+    r#"    spike/test_offset_native_host.py
 "#,
     r#"run "document observer qualification against the snapshot SDK (disposable copy)" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
     "$RUN_SCRATCH/compact-tools/debug/observer-qualify" --root "$MIRROR_APP" --sdist "$OBSERVER_WORK/rhino3dm-8.35.0.tar.gz" \
@@ -692,8 +699,6 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    spike/test_project_cmd.py
 "#,
-    r#"    spike/test_offset_options.py
-"#,
     r#"    spike/test_extrude_plan_options.py
 "#,
     r#"    spike/test_extrude_options.py
@@ -846,10 +851,31 @@ fi
         run "Rust platform-host tests" cargo +1.95.0 test \
             --manifest-path native/platform_host/Cargo.toml --locked --offline
 "#,
+    r#"run "Rust host-core native hooks harness compilation" rustc +1.95.0 --edition=2024 --test \
+    native/host_core/host/actual_hooks.rs -o "$HOST_CORE_TEST_DIR/actual-hooks"
+run "Rust host-core native hooks trace admission" "$HOST_CORE_TEST_DIR/actual-hooks"
+if [[ -n "${NARWHAL_HOOKS_BLENDER:-}" ]]; then
+    # Needs NARWHAL_HOOKS_RESOURCES, NARWHAL_UI_CORE_LIBRARY and a private display + bus.
+    run "Native hooks (clipboard, region input, timers) in the owned runtime" \
+        "$HOST_CORE_TEST_DIR/actual-hooks" --ignored --exact actual_runtime_hooks --nocapture
+fi
+"#,
+    r#"    run "Command bar painted by the UI core (R4)" "$PYTHON" spike/test_cmdbar_native_paint_gui.py --launch
+"#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 48] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 50] = [
+    // g37-offset: the retired Python Offset dispatch suites (now Rust-pinned in
+    // native/pure_core/tests/curve_offset.rs) are removed from the pure-suite array.
+    (
+        "    spike/test_line_samples.py\n",
+        "    spike/test_offset_fit_native.py\n    spike/test_line_samples.py\n",
+    ),
+    (
+        "    spike/test_surface_display_params.py\n    spike/test_report121_124.py\n",
+        "    spike/test_surface_display_params.py\n    spike/test_offset_compact.py\n    spike/test_offset_report127.py\n    spike/test_report121_124.py\n",
+    ),
     // launcher-env: the document core waits for the welcome entry it runs.
     (
         "gate_group document-core --after native-products,ui-core,observer,welcome\n",

@@ -161,6 +161,7 @@ RESULT = dict(status='running', mode=MODE, checks=[], events=[], states=[], geom
 FINISH_LOCK = threading.Lock()
 POSITION = (0, 0)
 PAINT = deque(maxlen=8)
+PAINT_SERIAL = None
 
 
 def check(ok, label):
@@ -239,31 +240,29 @@ def type_text(text, submit=True):
         yield from tap('RET')
 
 
-def observe_text(x, y, text, *args, **kwargs):
-    result = ORIGINAL_DRAW(x, y, text, *args, **kwargs)
-    frame = sys._getframe(1)
-    item = frame.f_locals.get('it', {})
-    if (frame.f_code is ui.draw_command_bar.__code__
-            and item.get('kind') == ui.native_cmdbar.ITEM_TEXT_SEGMENT):
-        if item['index'] == 0:
-            PAINT.append([])
-        if PAINT:
-            PAINT[-1].append(str(text))
-    return result
+def observe_text():
+    """Record the prompt text the UI core painted, if it painted since last asked."""
+    global PAINT_SERIAL
+    info = ui.native_cmdbar.paint_info()
+    if info['serial'] != PAINT_SERIAL:
+        PAINT_SERIAL = info['serial']
+        PAINT.append([t for t, *_ in info['prompt']])
 
 
 def painted(label, expected=None, shot=False):
+    from spike.gate_capture import screenshot as gate_screenshot
     PAINT.clear()
     ui.redraw_cmdbar()
     ui._tag_redraw_viewports()
     yield .35
+    observe_text()
     text = ''.join(PAINT[-1]) if PAINT else ''
     check(bool(text) and (expected is None or expected in text), 'visible command bar: '+label)
     RESULT['states'].append(dict(label=label, painted_prompt=text, input=st.input_buffer,
         command=getattr(st.active_command, 'name', None), object_count=st.model.object_count()))
     if shot:
         path = OUT/(label.replace(' ', '_').replace(':', '')+'.png')
-        check(bpy.ops.screen.screenshot(filepath=str(path)) == {'FINISHED'}, label+' screenshot')
+        check(gate_screenshot(bpy, filepath=str(path)) == {'FINISHED'}, label+' screenshot')
         RESULT['captures'].append(str(path))
 
 
@@ -475,8 +474,6 @@ try:
           'test precedes actual bootstrap')
     sys.path.insert(0, str(ROOT))
     from narwhal3d import ui, commands, bridge
-    ORIGINAL_DRAW = ui._draw_text
-    ui._draw_text = observe_text  # Passive draw observer forwards every real draw.
     STEPS = run()
     threading.Thread(target=lambda: (time.sleep(170), finish('170s GUI watchdog')), daemon=True).start()
     bpy.app.timers.register(tick, first_interval=.1)

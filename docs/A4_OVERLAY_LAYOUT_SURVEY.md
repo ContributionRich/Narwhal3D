@@ -93,5 +93,8 @@ for porting and not touched.
    popup layout, open list, hit test, list keys, Tab order and scroll ported in gate 36
    (`ui_ai_settings_popup.rs`, AI-settings-popup ABI 1). `shell_popup.py` was
    measured in gate 36: its layout, hit test, keys and scroll are already native
-   (`popup.rs`); only Blender event routing and BLF/GPU painting remain. Item done.**
+   (`popup.rs`). Gate 37: its paint is native too: Rust encodes the open popup as one
+   Draw-list ABI 4 list (`narwhal_popup_draw_list`) published to painter window layer 3;
+   Python keeps event routing, BLF shortcut measurement and the non-painter host path.
+   Item done.**
 7. **Left band / command bar drawing residue** after #571 lands.

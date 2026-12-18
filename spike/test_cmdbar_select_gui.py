@@ -12,6 +12,8 @@ that span and Ctrl+C puts exactly it on the real window-manager clipboard; a dra
 row clamps to its end; a double
 click selects one word, a triple click the whole row; a drag that ends over a viewport
 swallows its release (no document selection, no drag left live); a click elsewhere clears.
+Since native hooks R4 the bar is painted by the UI core and the selection lives there
+(cmdbar_paint_select.rs); rows and columns come from what it painted.
 Launcher follows test_selection_menu_gui.py: fresh HOME/settings, shared GUI lock,
 3G/no swap, 150s timeout. Only the history fixture lines and one box use APIs; every
 press, move, release and key is a real event.
@@ -164,20 +166,22 @@ def ctrl_c():
     yield .3
 
 
+def _region():
+    return next(r for r in ui._cmdbar_area().regions if r.type == 'WINDOW')
+
+
 def rows():
-    """{history index: window rect} for the drawn rows holding the fixture lines."""
-    region = next(r for r in ui._cmdbar_area().regions if r.type == 'WINDOW')
-    _inp, drawn = ui._cmdbar_text_items()
+    """{history index: window rect} for the rows the UI core painted (R4 painter)."""
+    region = _region()
     return {i: (region.x + r[0], region.y + r[1], region.x + r[2], region.y + r[3])
-            for i, r in drawn}
+            for i, r in ui._cmdbar_painted().get('history_rows', ())}
 
 
 def column_x(index, rect, col):
-    """Window x of the glyph boundary before `col` of history row `index`."""
-    xs = ui._cmdbar_history_layout.line_span_x(
-        st.history[index], 0, col, size=ui._cmdbar_history_font(), dpi_scale=ui._ui_scale(),
-        font_id=ui._DEFAULT_FONT_ID)
-    return round(rect[0]) + (xs[1] if xs else 0.0)
+    """Window x of the glyph boundary before `col` of painted history row `index`."""
+    x = native_cmdbar.select_column_x(index, col)
+    check(x is not None, 'row %d is painted' % index)
+    return _region().x + x
 
 
 def mid_y(rect):
@@ -222,7 +226,7 @@ def run():
         yield from move((column_x(row, r, col), mid_y(r)))
     event('LEFTMOUSE', 'RELEASE')
     yield .2
-    check(ui._cmdbar_sel['drag'] is None, 'release ends the drag')
+    check(not ui.cmdbar_selection_dragging(), 'release ends the drag')
     yield from ctrl_c()
     check(wm.clipboard == text[:10], 'drag copies the dragged span %r (got %r)' % (text[:10], wm.clipboard))
 
@@ -271,7 +275,7 @@ def run():
     yield from move((target[0] + 1, target[1]))
     event('LEFTMOUSE', 'RELEASE')
     yield .4
-    check(ui._cmdbar_sel['drag'] is None, 'release over a viewport ends the text drag')
+    check(not ui.cmdbar_selection_dragging(), 'release over a viewport ends the text drag')
     check(box not in ui.selection_names(), 'release over the box does not select it')
     check(ui.cmdbar_history_copy_text() != '', 'the dragged text stays selected after the release')
     # 7. the same drag while Line waits for its first point: the release enters no point.
@@ -316,7 +320,7 @@ try:
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(ROOT))
     import bpy
-    from narwhal3d import ui, bridge
+    from narwhal3d import ui, bridge, native_cmdbar
     check(not bpy.app.background, 'real window required')
     mutation = RESULT['mutation']
     if mutation == 'no_drag':
@@ -324,11 +328,9 @@ try:
     elif mutation == 'no_copy':
         ui.cmdbar_history_copy_text = lambda: ''
     elif mutation == 'no_multi':
-        _press = ui._cmdbar_text_press
-        def _spaced(rx, ry):  # every press looks like a fresh single click
-            ui._cmdbar_sel['history'] = None
-            return _press(rx, ry)
-        ui._cmdbar_text_press = _spaced
+        _spaced = iter(range(10 ** 9, 10 ** 12, 10 ** 6))
+        # every press looks like a fresh single click (far beyond the multi-click interval)
+        ui._cmdbar_now_ms = lambda: float(next(_spaced))
     STEPS = run()
     bpy.app.timers.register(tick, first_interval=.1)
 except BaseException:

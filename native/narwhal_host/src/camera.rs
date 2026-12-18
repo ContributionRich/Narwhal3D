@@ -63,7 +63,7 @@ pub struct NamedView {
 }
 
 /// The default named views. Rotations and distances MEASURED (views.py); each parallel
-/// view's construction plane faces it (Rhino's world Top/Front/Right CPlanes), and
+/// view's construction plane faces it (the reference application's world Top/Front/Right CPlanes), and
 /// Perspective uses the world Top CPlane.
 pub const NAMED_VIEWS: [NamedView; 4] = [
     NamedView {

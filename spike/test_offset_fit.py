@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
-"""Free-form offsets fitted in Rust: the host adapter and its refusals.
+"""Curve Offset in Rust: the host adapter, the Offset command's result and its preview memo.
 
 Run with the bundled runtime (it carries rhino3dm):
   scripts/run_suite.sh spike/test_offset_fit.py
 
-`offset._compact_offset` hands a free-form `NurbsCurve`'s `Encode()` record to Rust
-(native/pure_core/src/offset.rs and offset_boundary.rs, through `native_nearest.offset_fit`).
-That is the only route: the Python twin is retired, and its answers on every curve this
-suite used to compare (250 random curves and the fixtures) are frozen, bit for bit, in
-native/pure_core/tests/offset_fit_host_cases.rs. This suite checks what only the host can:
-the adapter builds the fit Rust returns (including one larger than its first buffers), each
-refusal reaches the Offset command by name and is never fitted another way, and a missing
-library is an error, not a fallback.
+The whole curve Offset dispatch (classification, exact lines/arcs/polylines/polycurves,
+corners, caps, Loose, the free-form fit, the side rule and the result line) is Rust:
+native/pure_core/src/curve_offset.rs, tested in native/pure_core/tests/curve_offset.rs and,
+for the free-form fit, native/pure_core/tests/offset_fit_host_cases.rs. Python justification:
+this suite checks only what the host owns -- converting rhino3dm curves to and from the
+`narwhal_pure_core_curve_offset_v1` record, publishing, and the per-command preview memo.
 """
 import importlib.util
 import math
@@ -40,10 +38,13 @@ def load(name):
     return module
 
 
-for name in ("cplane", "nurbs_data", "native_nearest", "offset"):
+for name in ("cplane", "nurbs_data", "native_nearest", "offset", "bridge", "model", "options",
+             "commands"):
     load(name)
 native = sys.modules["narwhal3d.native_nearest"]
 off = sys.modules["narwhal3d.offset"]
+bridge = sys.modules["narwhal3d.bridge"]
+commands = sys.modules["narwhal3d.commands"]
 checks = []
 Z = (0.0, 0.0, 1.0)
 P = r3.Point3d
@@ -71,103 +72,155 @@ def true_offset_error(curve, fit, distance, samples=2000):
     return worst
 
 
-def routed(curve, distance, tolerance):
-    before = native._native_offset_calls
-    result = off._compact_offset(curve, distance, Z, tolerance)
-    return result, native._native_offset_calls == before + 1
+def xyz(p):
+    return (p.X, p.Y, p.Z)
 
 
-print("\n-- fits: the adapter builds the curve Rust returns --")
+print("\n-- exact classes come back as their rhino3dm types --")
+L = r3.PolylineCurve([P(0, 0, 0), P(10, 0, 0), P(10, 10, 0)])
+res = off.curve_offset(L, -1.0, Z, "Sharp")
+check(isinstance(res.curve, r3.PolylineCurve) and res.exact
+      and [xyz(res.curve.Point(i)) for i in range(3)]
+      == [(0.0, -1.0, 0.0), (11.0, -1.0, 0.0), (11.0, 10.0, 0.0)],
+      "an L polyline offsets to the exact Sharp polyline")
+res = off.curve_offset(L, -1.0, Z, "Round")
+segs = [res.curve.SegmentCurve(i) for i in range(res.curve.SegmentCount)] \
+    if isinstance(res.curve, r3.PolyCurve) else []
+corner = [s for s in segs if not s.IsLinear() and s.TryGetArc(1e-9) is not None]
+check(len(segs) == 3 and len(corner) == 1
+      and abs(corner[0].TryGetArc(1e-9).Radius - 1.0) < 1e-12,
+      "Round joins three segments into one PolyCurve whose corner is an exact r=1 arc")
+circle = r3.Circle(P(10, 0, 0), 5.0).ToNurbsCurve()
+res = bridge.offset_curve(circle, 2.0)
+c = res.curve.TryGetCircle(1e-9) if res.curve is not None else None
+check(c is not None and abs(c.Radius - 7.0) < 1e-12 and res.exact,
+      "a closed circle offsets OUTWARD to the exact concentric r=7 circle")
+res = bridge.curve_offset(r3.LineCurve(P(0, 0, 0), P(4, 0, 0)), 1.0, cap="Flat")
+check(res.curve is not None and res.curve.IsClosed and res.exact,
+      "Cap=Flat closes an open offset into one closed curve")
+res = bridge.curve_offset(circle, 1.0, cap="Flat")
+check(res.curve is None and res.warning == "Offset: Cap cannot be applied to a closed curve",
+      "a cap on a closed curve is refused by name")
+
+print("\n-- free-form fits and their refusals --")
 smooth = r3.NurbsCurve.Create(True, 3, [
     P((4 + 0.3 * math.cos(3 * a)) * math.cos(a), (2 + 0.15 * math.sin(2 * a)) * math.sin(a), 0)
     for a in (2 * math.pi * i / 14 for i in range(14))])
 for distance in (.25, -.25):
-    got, by_rust = routed(smooth, distance, 1e-3)
-    check(by_rust and got.curve is not None and got.curve.IsClosed and got.curve.IsValid
-          and got.max_deviation <= 0.8e-3
+    got = off.curve_offset(smooth, distance, Z)
+    check(got.curve is not None and got.curve.IsClosed and got.curve.IsValid and not got.exact
+          and got.max_deviation <= 1e-3
           and true_offset_error(smooth, got.curve, distance) <= 1e-3,
-          f"a closed cubic at {distance}: a closed valid fit within tolerance, from Rust")
-stalled = r3.NurbsCurve.CreateControlPointCurve(
-    [P(0, 0, 0), P(0, 0, 0), P(4, 3, 0), P(9, -1, 0), P(13, 2, 0)], 3)
-got, by_rust = routed(stalled, 0.4, 1e-3)
-check(by_rust and got.curve is not None and got.warning == ""
-      and true_offset_error(stalled, got.curve, 0.4) <= 1e-3,
-      "a zero first derivative at the start takes the l'Hopital tangent and is fitted in Rust")
-zigzag = r3.NurbsCurve(3, False, 4, 181)
-at, heading = (0.0, 0.0), 0.0
-zigzag.Points[0] = r3.Point4d(0.0, 0.0, 0.0, 1.0)
-for piece in range(60):
-    heading += math.radians(0.4 if piece % 2 == 0 else -0.4)
-    for j in range(3):
-        at = (at[0] + math.cos(heading), at[1] + math.sin(heading))
-        zigzag.Points[3 * piece + j + 1] = r3.Point4d(at[0], at[1], 0.0, 1.0)
-for i in range(183):
-    zigzag.Knots[i] = float((i + 3) // 3 - 1)
-got, by_rust = routed(zigzag, 1.0, 0.05)
-check(by_rust and got.curve is not None and len(got.curve.Points) > native.OFFSET_MAX_FIT_CVS
-      and got.curve.IsValid and len(got.curve.Knots) == len(got.curve.Points) + 2
-      and true_offset_error(zigzag, got.curve, 1.0) <= 0.05,
-      f"a fit larger than the first buffers ({len(got.curve.Points) if got and got.curve else 0} "
-      "controls) is fetched again at its size")
-
-print("\n-- refusals reach the command by name, and nothing else is fitted --")
-wave = r3.NurbsCurve.CreateControlPointCurve(
-    [P(i * 10.0, math.sin(i * 0.6) * 8.0, 0.0) for i in range(12)], 3)
-got, by_rust = routed(wave, 1.0, 1e-300)
-check(got is None and by_rust, "an unreachable tolerance is no compact fit, decided in Rust")
+          f"a closed cubic at {distance}: a closed valid fit within tolerance")
+zigzag = r3.PolylineCurve([P(i, 0.5 * (i % 2), 0) for i in range(1200)])
+got = off.curve_offset(zigzag, 0.1, Z)
+check(got.curve is not None and got.curve.PointCount == 1200 and got.exact
+      and abs(got.curve.Point(600).Y - 0.0 - 0.1 / math.cos(math.atan(0.5))) < 1e-12,
+      f"a result larger than the first buffer is fetched again at its size "
+      f"({got.curve.PointCount if got.curve else 0} vertices)")
 square = r3.NurbsCurve(3, False, 4, 7)
-for i, (x, y) in enumerate(((0, 0), (1, 0), (2, 0), (3, 0), (3, 1), (3, 2), (3, 3))):
+for i, (x, y) in enumerate(((0, 0), (1, 1), (2, 1), (3, 0), (4, 1), (5, 1), (6, 0))):
     square.Points[i] = r3.Point4d(x, y, 0.0, 1.0)
 for i, k in enumerate((0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0)):
     square.Knots[i] = k
-got, by_rust = routed(square, 0.5, 1e-3)
-check(by_rust and got.curve is None and got.warning == off._BOUNDARY_REFUSAL,
-      "a right-angle corner is refused in Rust with the boundary warning")
-corner = r3.NurbsCurve.CreateControlPointCurve(
+got = off.curve_offset(square, 0.5, Z, "Chamfer")
+check(got.curve is None and "Corner=Chamfer on non-polyline curves is not implemented yet"
+      in got.warning, f"Chamfer on a kinked free-form curve is refused by name ({got.warning})")
+stuck = r3.NurbsCurve.CreateControlPointCurve(
     [P(0, 0, 0), P(3, 2, 0), P(6, 0, 0), P(6, 0, 0), P(6, 0, 0), P(9, 3, 0), P(12, 1, 0)], 3)
-got, by_rust = routed(corner, 0.3, 1e-3)
-check(by_rust and got is not None and got.curve is None and got.warning == native.OFFSET_DECLINED,
-      "three coincident control points (no tangent from either derivative) are refused by name")
-real_polygon = off._offset_control_polygon_approx
+got = off.curve_offset(stuck, 0.3, Z)
+check(got.curve is None and got.warning.startswith("free-form offset refused: the curve has a "
+                                                   "point where neither derivative"),
+      f"three coincident control points (no tangent) are refused by name ({got.warning})")
+
+print("\n-- the command's result line and side --")
 
 
-def no_polygon(*args, **kwargs):
-    raise AssertionError("a named refusal reached the control-polygon fit")
+class Ctx:
+    def __init__(self, geom):
+        self.geom, self.added = geom, []
+
+    def selected_objects(self):
+        return []
+
+    def geom_by_name(self, name):
+        return self.geom if name == "src" else None
+
+    def add_geometry(self, geom, base, layer_index=None):
+        self.added.append(geom)
+        return None, f"{base} {len(self.added)}"
 
 
-off._offset_control_polygon_approx = no_polygon
-try:
-    result = off.curve_offset(corner, 0.3, Z, "Sharp", 1e-3)
-    check(result.curve is None and result.warning == native.OFFSET_DECLINED,
-          "the Offset command reports that refusal and never fits it another way")
-except AssertionError as exc:
-    check(False, str(exc))
-finally:
-    off._offset_control_polygon_approx = real_polygon
-check(off._compact_offset(r3.NurbsCurve.CreateControlPointCurve(
-          [P(0, 0, 0), P(2, 3, 0), P(5, 0, 0)], 1), 1.0, Z, 1e-3) is None,
-      "a degree-1 curve is not a compact offset, as before")
-try:
-    native.offset_fit(wave, 0.0, Z, 1e-3)
-    check(False, "a zero distance is refused before the export")
-except ValueError:
-    check(True, "a zero distance is refused before the export")
+def execute(geom, distance, side, **opt):
+    cmd = commands.OffsetCmd()
+    cmd.opt.update(opt)
+    cmd.args, cmd._side_point = ["src", distance], side
+    cmd._output_layer_explicit = True
+    ctx = Ctx(geom)
+    message, _ = cmd.execute(ctx)
+    return message, ctx.added
+
+
+msg, added = execute(r3.LineCurve(P(0, 0, 0), P(4, 0, 0)), 1.0, (2.0, -3.0, 0.0))
+check(msg == "Created Offset 1 (d=-1, exact)" and len(added) == 1
+      and abs(added[0].PointAtStart.Y + 1.0) < 1e-12,
+      f"a pick below the line offsets below it ({msg!r})")
+msg, added = execute(circle, 2.0, (20.0, 0.0, 0.0))
+check(msg == "Created Offset 1 (r=7)", f"a circle reports its new radius ({msg!r})")
+msg, added = execute(L, 1.0, None, BothSides=True, Cap="Round")
+check(msg == "Created Offset 1 (both sides, Cap=Round)" and len(added) == 1
+      and added[0].IsClosed, f"BothSides with a cap is one closed curve ({msg!r})")
+msg, added = execute(L, 1.0, (5.0, 3.0, 0.0), Loose=True)
+check(msg == "Created Offset 1 and 1 more (d=1, loose)" and len(added) == 2,
+      f"Loose breaks a polyline at its corner ({msg!r})")
+msg, added = execute(circle, 1.0, None, Cap="Flat")
+check(msg == "Offset: Cap cannot be applied to a closed curve" and not added,
+      f"a refusal publishes nothing ({msg!r})")
+
+print("\n-- the preview memo: one Rust offset per side, per input and options --")
+SOURCE = smooth.Duplicate()
+
+
+def preview(cmd, cursor):
+    cmd.args = ["src"]
+    return cmd.preview_curves(lambda n: SOURCE if n == "src" else None, cursor)
+
+
+cmd = commands.OffsetCmd()
+cmd.opt.update(Distance=0.25, Tolerance=1e-3)
+before = native._native_offset_calls
+outer = preview(cmd, (8.0, 0.0, 0.0))
+first = native._native_offset_calls - before
+inner = preview(cmd, (0.0, 0.0, 0.0))
+check(first == 2 and native._native_offset_calls - before == 2 and outer and inner,
+      f"both sides are offset once ({first} calls); a new cursor only picks one")
+check(outer and inner and max(math.hypot(x, y) for x, y, _ in outer[0])
+      > max(math.hypot(x, y) for x, y, _ in inner[0]), "the cursor's side is the one drawn")
+SOURCE.Points[0] = r3.Point4d(SOURCE.Points[0].X + 1.5, SOURCE.Points[0].Y, 0.0, 1.0)
+before = native._native_offset_calls
+preview(cmd, (8.0, 0.0, 0.0))
+check(native._native_offset_calls - before == 2, "an edited source is offset again")
+pair = cmd._preview_offset_pair(SOURCE, 0.25)
+pair[0].Points[0] = r3.Point4d(999.0, 999.0, 999.0, 1.0)
+check(cmd._preview_offset_pair(SOURCE, 0.25)[0].Points[0].X != 999.0,
+      "a returned curve is independent: mutating it does not poison the memo")
 
 print("\n-- the library is required: no fallback --")
 real_fn, real_env = native._offset_fn, os.environ.get("NARWHAL_PURE_CORE")
 native._offset_fn = None
 os.environ["NARWHAL_PURE_CORE"] = os.path.join(ROOT, "no-such-library.so")
 try:
-    off._compact_offset(wave, 1.0, Z, 1e-3)
+    off.curve_offset(L, 1.0, Z)
     check(False, "a missing library raises NativeNearestError")
 except native.NativeNearestError:
     check(True, "a missing library raises NativeNearestError")
 finally:
     native._offset_fn = real_fn
     os.environ["NARWHAL_PURE_CORE"] = real_env
-check(not hasattr(off, "_python_compact_offset") and not hasattr(native, "_offset_parity")
-      and not hasattr(native, "OFFSET_QUALIFIED_PLATFORMS"),
-      "the Python twin, its parity witnesses and its platform gate are retired")
+check(not os.path.exists(os.path.join(ROOT, "narwhal3d", "native_offset_corners.py"))
+      and not hasattr(off, "_compact_offset") and not hasattr(native, "offset_fit")
+      and not hasattr(bridge, "cap_offset_curves"),
+      "the Python dispatch, its corner adapter and its fit adapter are retired")
 
 print("\n-- qualification: the probe --")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))

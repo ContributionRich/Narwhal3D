@@ -784,38 +784,47 @@ pub struct Criterion {
     pub measured: String,
 }
 
-/// The S4 flip criteria over the evidence of ONE mirror library: the library of the newest
-/// compared save from the application window. Evidence resets whenever that library changes.
-pub fn evaluate(entries: &[Entry]) -> (bool, Vec<Criterion>) {
+/// The compared saves from the application window made with ONE mirror library: the
+/// library of the newest such save. Evidence resets whenever that library changes.
+fn evidence(entries: &[Entry]) -> (Option<String>, Vec<&Entry>) {
     let library = entries
         .iter()
         .rev()
         .find(|e| e.interactive && e.compared() && e.library != "-")
         .map(|e| e.library.clone());
-    let evidence: Vec<&Entry> = entries
+    let evidence = entries
         .iter()
-        .filter(|e| e.interactive && e.compared() && Some(&e.library) == library.as_ref())
+        // A job stopped or crashed before it named its library ("-") is evidence AGAINST
+        // the current library: excluding it hid a timed-out campaign save from the
+        // zero-failure criterion (MEASURED: "0 timed out" beside a timed_out ledger line).
+        .filter(|e| {
+            e.interactive
+                && e.compared()
+                && (Some(&e.library) == library.as_ref() || e.library == "-")
+        })
         .collect();
-    let days: BTreeSet<&str> = evidence.iter().map(|e| e.day()).collect();
+    (library, evidence)
+}
+
+/// The criteria every evidence mode shares: nothing differed, refused, failed or ran long.
+fn clean_criteria(evidence: &[&Entry]) -> Vec<Criterion> {
     let bad = |outcome: &str| evidence.iter().filter(|e| e.outcome == outcome).count();
     let slowest = evidence
         .iter()
         .filter_map(|e| e.seconds)
         .fold(0.0_f64, f64::max);
     let untimed = evidence.iter().filter(|e| e.seconds.is_none()).count();
-    let criteria = vec![
+    vec![
         Criterion {
-            name: format!("at least {MIN_COMPARED_SAVES} saves from the application window compared with one mirror library"),
-            met: evidence.len() >= MIN_COMPARED_SAVES,
-            measured: format!("{} (library {})", evidence.len(), library.as_deref().unwrap_or("none")),
+            name: "zero mismatches".into(),
+            met: bad("mismatch") == 0,
+            measured: bad("mismatch").to_string(),
         },
         Criterion {
-            name: format!("those saves fall on at least {MIN_DISTINCT_DAYS} distinct days"),
-            met: days.len() >= MIN_DISTINCT_DAYS,
-            measured: days.len().to_string(),
+            name: "zero refusals".into(),
+            met: bad("refused") == 0,
+            measured: bad("refused").to_string(),
         },
-        Criterion { name: "zero mismatches".into(), met: bad("mismatch") == 0, measured: bad("mismatch").to_string() },
-        Criterion { name: "zero refusals".into(), met: bad("refused") == 0, measured: bad("refused").to_string() },
         Criterion {
             name: "zero failed or timed-out native jobs".into(),
             met: bad("failed") + bad("timed_out") == 0,
@@ -826,7 +835,162 @@ pub fn evaluate(entries: &[Entry]) -> (bool, Vec<Criterion>) {
             met: !evidence.is_empty() && untimed == 0 && slowest <= MAX_JOB_SECONDS,
             measured: format!("slowest {slowest:.2} s, {untimed} untimed"),
         },
+    ]
+}
+
+/// The S4 flip criteria over the evidence of ONE mirror library: the library of the newest
+/// compared save from the application window. Evidence resets whenever that library changes.
+pub fn evaluate(entries: &[Entry]) -> (bool, Vec<Criterion>) {
+    let (library, evidence) = evidence(entries);
+    let days: BTreeSet<&str> = evidence.iter().map(|e| e.day()).collect();
+    let mut criteria = vec![
+        Criterion {
+            name: format!("at least {MIN_COMPARED_SAVES} saves from the application window compared with one mirror library"),
+            met: evidence.len() >= MIN_COMPARED_SAVES,
+            measured: format!("{} (library {})", evidence.len(), library.as_deref().unwrap_or("none")),
+        },
+        Criterion {
+            name: format!("those saves fall on at least {MIN_DISTINCT_DAYS} distinct days"),
+            met: days.len() >= MIN_DISTINCT_DAYS,
+            measured: days.len().to_string(),
+        },
     ];
+    criteria.extend(clean_criteria(&evidence));
+    (criteria.iter().all(|c| c.met), criteria)
+}
+
+// ------------------------------------------------------------------- automated campaign
+
+/// Campaign evidence mode (OURS): instead of saves spread over days, an automated campaign
+/// drives the application's own save paths in a window through every object kind, a
+/// document corpus and edit, save and reopen cycles.
+pub const MIN_CAMPAIGN_SAVES: usize = 500;
+pub const MIN_CAMPAIGN_DOCUMENTS: usize = 100;
+/// Saves the native writer itself made (mode `write`), not only shadow compares.
+pub const MIN_CAMPAIGN_WRITER_SAVES: usize = 50;
+/// A `large` document is at least this big on disk.
+pub const LARGE_DOCUMENT_BYTES: u64 = 100 * 1024 * 1024;
+/// Every object-kind class the campaign must have saved at least once.
+pub const CAMPAIGN_KINDS: [&str; 22] = [
+    "curve",
+    "nurbs-surface",
+    "extrusion",
+    "box",
+    "cylinder",
+    "cone",
+    "sphere",
+    "torus",
+    "boolean",
+    "fillet",
+    "chamfer",
+    "pipe",
+    "loft",
+    "mesh",
+    "text",
+    "block",
+    "layer",
+    "material",
+    "user-text",
+    "embedded-file",
+    "large",
+    "corpus",
+];
+
+/// One campaign manifest row: the ledger line it produced (time, mode, outcome), an opaque
+/// document key, the object-kind classes the saved document held, and its size in bytes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CampaignSave {
+    pub time: String,
+    pub mode: String,
+    pub outcome: String,
+    pub document: String,
+    pub kinds: BTreeSet<String>,
+    pub bytes: u64,
+}
+
+/// Parse a campaign manifest (TSV: time, mode, outcome, document, comma-separated kinds,
+/// bytes; further columns ignored). A malformed line refuses the whole manifest.
+pub fn parse_campaign(text: &str) -> Result<Vec<CampaignSave>, String> {
+    let mut rows = Vec::new();
+    for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.is_empty()) {
+        let cols: Vec<&str> = line.split('\t').collect();
+        let bad = || format!("campaign manifest line {} is malformed", n + 1);
+        if cols.len() < 6 || cols[3].is_empty() {
+            return Err(bad());
+        }
+        rows.push(CampaignSave {
+            time: cols[0].to_string(),
+            mode: cols[1].to_string(),
+            outcome: cols[2].to_string(),
+            document: cols[3].to_string(),
+            kinds: cols[4]
+                .split(',')
+                .filter(|k| !k.is_empty())
+                .map(str::to_string)
+                .collect(),
+            bytes: cols[5].parse().map_err(|_| bad())?,
+        });
+    }
+    Ok(rows)
+}
+
+/// The S4 criteria in campaign mode: the evidence must be exactly the campaign's saves, in
+/// order, and cover enough saves, documents, native-writer saves and every kind class.
+pub fn evaluate_campaign(entries: &[Entry], campaign: &[CampaignSave]) -> (bool, Vec<Criterion>) {
+    let (library, evidence) = evidence(entries);
+    let accounted = evidence.len() == campaign.len()
+        && evidence
+            .iter()
+            .zip(campaign)
+            .all(|(e, c)| e.time == c.time && e.mode == c.mode && e.outcome == c.outcome);
+    let documents: BTreeSet<&str> = campaign.iter().map(|c| c.document.as_str()).collect();
+    let writer = evidence.iter().filter(|e| e.mode == "write").count();
+    let covered: BTreeSet<&str> = campaign
+        .iter()
+        .flat_map(|c| {
+            c.kinds
+                .iter()
+                .map(String::as_str)
+                .filter(move |k| *k != "large" || c.bytes >= LARGE_DOCUMENT_BYTES)
+        })
+        .collect();
+    let missing: Vec<&str> = CAMPAIGN_KINDS
+        .iter()
+        .copied()
+        .filter(|k| !covered.contains(k))
+        .collect();
+    let mut criteria = vec![
+        Criterion {
+            name: format!("at least {MIN_CAMPAIGN_SAVES} saves from the application window compared with one mirror library"),
+            met: evidence.len() >= MIN_CAMPAIGN_SAVES,
+            measured: format!("{} (library {})", evidence.len(), library.as_deref().unwrap_or("none")),
+        },
+        Criterion {
+            name: "every compared save is a campaign save, in order".into(),
+            met: accounted,
+            measured: format!("{} compared, {} in the campaign manifest", evidence.len(), campaign.len()),
+        },
+        Criterion {
+            name: format!("at least {MIN_CAMPAIGN_DOCUMENTS} distinct documents"),
+            met: documents.len() >= MIN_CAMPAIGN_DOCUMENTS,
+            measured: documents.len().to_string(),
+        },
+        Criterion {
+            name: format!("at least {MIN_CAMPAIGN_WRITER_SAVES} saves written by the native writer"),
+            met: writer >= MIN_CAMPAIGN_WRITER_SAVES,
+            measured: writer.to_string(),
+        },
+        Criterion {
+            name: "every object-kind class saved".into(),
+            met: missing.is_empty(),
+            measured: if missing.is_empty() {
+                format!("all {}", CAMPAIGN_KINDS.len())
+            } else {
+                format!("missing {}", missing.join(","))
+            },
+        },
+    ];
+    criteria.extend(clean_criteria(&evidence));
     (criteria.iter().all(|c| c.met), criteria)
 }
 
@@ -845,7 +1009,7 @@ pub fn evaluation_report(met: bool, criteria: &[Criterion]) -> String {
         out,
         "S4 ledger criteria: {}",
         if met {
-            "MET (the gate, corpus and owner criteria in docs/NATIVE_DOCUMENT_RUNTIME_PLAN.md still apply)"
+            "MET (the gate, corpus and maintainer approval criteria in docs/NATIVE_DOCUMENT_RUNTIME_PLAN.md still apply)"
         } else {
             "NOT MET -- keep the rhino3dm writer"
         }
@@ -1080,6 +1244,141 @@ mod tests {
             evaluate(&entries(&lines)).0,
             "not-compared saves are neither evidence nor failures"
         );
+    }
+
+    #[test]
+    fn a_job_stopped_before_naming_its_library_still_fails_the_evidence() {
+        for outcome in ["timed_out", "failed"] {
+            let mut lines = passing();
+            lines.push(line(9, outcome, true, "-", "120.0"));
+            let (met, criteria) = evaluate(&entries(&lines));
+            assert!(!met, "{outcome} without a library must fail");
+            assert!(
+                criteria
+                    .iter()
+                    .any(|c| !c.met && c.name.contains("failed or timed-out")),
+                "{outcome}"
+            );
+        }
+    }
+
+    /// A clean campaign: every kind class, enough documents and native-writer saves,
+    /// all on ONE day (the campaign mode has no distinct-day criterion).
+    fn campaign() -> (Vec<String>, Vec<CampaignSave>) {
+        let mut lines = Vec::new();
+        let mut rows = Vec::new();
+        for n in 0..MIN_CAMPAIGN_SAVES {
+            let mode = if n < MIN_CAMPAIGN_WRITER_SAVES {
+                "write"
+            } else {
+                "shadow"
+            };
+            let outcome = if mode == "write" {
+                "written"
+            } else {
+                "matched"
+            };
+            let time = format!(
+                "2026-12-17T{:02}:{:02}:{:02}Z",
+                n / 3600,
+                n / 60 % 60,
+                n % 60
+            );
+            lines.push(format!(
+                "NWSH1\t{time}\t{mode}\t{outcome}\tcompare\t1\tlib1\t5\t5\t0\t2.5\t-\t\t"
+            ));
+            let kind = CAMPAIGN_KINDS[n % CAMPAIGN_KINDS.len()];
+            let bytes = if kind == "large" {
+                LARGE_DOCUMENT_BYTES
+            } else {
+                1000
+            };
+            rows.push(format!(
+                "{time}\t{mode}\t{outcome}\tdoc{}\t{kind},layer\t{bytes}\tsave",
+                n % MIN_CAMPAIGN_DOCUMENTS
+            ));
+        }
+        let rows = parse_campaign(&rows.join("\n")).unwrap();
+        (lines, rows)
+    }
+
+    #[test]
+    fn campaign_criteria_met_on_a_clean_complete_campaign() {
+        let (lines, rows) = campaign();
+        let (met, criteria) = evaluate_campaign(&entries(&lines), &rows);
+        assert!(met, "{}", evaluation_report(met, &criteria));
+        assert!(
+            !evaluate(&entries(&lines)).0,
+            "one day of saves never meets the window-save mode"
+        );
+    }
+
+    #[test]
+    fn each_campaign_criterion_can_fail() {
+        let (lines, rows) = campaign();
+        let fails = |lines: &[String], rows: &[CampaignSave], why: &str| {
+            assert!(!evaluate_campaign(&entries(lines), rows).0, "{why}");
+        };
+        let last = lines.len() - 1; // a shadow save: only the count criterion can fail
+        fails(&lines[..last], &rows[..last], "too few saves");
+        fails(
+            &lines,
+            &rows[1..],
+            "a compared save missing from the manifest",
+        );
+        let mut swapped = rows.clone();
+        swapped[7].outcome = "mismatch".into();
+        fails(
+            &lines,
+            &swapped,
+            "a manifest row that is not the ledger's line",
+        );
+        let mut one_doc = rows.clone();
+        one_doc.iter_mut().for_each(|r| r.document = "same".into());
+        fails(&lines, &one_doc, "too few documents");
+        let shadow_only: Vec<String> = lines
+            .iter()
+            .map(|l| l.replace("\twrite\twritten\t", "\tshadow\tmatched\t"))
+            .collect();
+        let mut shadow_rows = rows.clone();
+        shadow_rows.iter_mut().for_each(|r| {
+            r.mode = "shadow".into();
+            r.outcome = "matched".into();
+        });
+        fails(&shadow_only, &shadow_rows, "no native-writer saves");
+        for kind in CAMPAIGN_KINDS {
+            let mut without = rows.clone();
+            without.iter_mut().for_each(|r| {
+                r.kinds.remove(kind);
+            });
+            fails(&lines, &without, kind);
+        }
+        let mut small = rows.clone();
+        small
+            .iter_mut()
+            .for_each(|r| r.bytes = LARGE_DOCUMENT_BYTES - 1);
+        fails(&lines, &small, "a 'large' document under the size floor");
+        for outcome in ["mismatch", "refused", "failed", "timed_out"] {
+            let mut bad_lines = lines.clone();
+            bad_lines[60] = bad_lines[60].replace("\tmatched\t", &format!("\t{outcome}\t"));
+            let mut bad_rows = rows.clone();
+            bad_rows[60].outcome = outcome.into();
+            fails(&bad_lines, &bad_rows, outcome);
+        }
+        let mut slow = lines.clone();
+        slow[61] = slow[61].replace("\t2.5\t", "\t61\t");
+        fails(&slow, &rows, "a slow job");
+    }
+
+    #[test]
+    fn malformed_campaign_manifests_are_refused() {
+        for bad in [
+            "t\tshadow\tmatched\tdoc\tcurve",
+            "t\tshadow\tmatched\t\tcurve\t1",
+            "t\tshadow\tmatched\tdoc\tcurve\tbig",
+        ] {
+            assert!(parse_campaign(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

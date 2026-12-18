@@ -82,7 +82,7 @@ pub const BASE: &[&str] = &[
     "OptionsExport", "BooleanUnion", "BooleanDifference", "BooleanIntersection", "Length",
     "Area", "Volume", "Distance", "BoundingBox", "Angle", "Radius", "Diameter", "AreaCentroid",
     "VolumeCentroid", "EvaluatePt", "Flip", "Dir", "MatchCrvDir", "What", "ChangeDegree", "InsertKnot",
-    "CrvStart", "CrvEnd", "ExtractPt", "ExtractControlPolygon", "Fillet", "Chamfer", "Split",
+    "CrvStart", "CrvEnd", "CrvDeviation", "ExtractPt", "ExtractControlPolygon", "Fillet", "Chamfer", "Split",
     "Trim", "Intersect", "SetUserText", "GetUserText", "SetDocumentUserText",
     "GetDocumentUserText", "Grid", "SnapSize", "Units", "Picture", "TracePicture", "BlendCrv",
     "Rebuild", "PlanarSrf", "EdgeSrf", "ExtrudeSrf", "ExtrudeCrvTapered", "ExtrudeCrvToPoint",
@@ -102,6 +102,7 @@ pub const BASE: &[&str] = &[
     "SelUntrimmedSrf",
     "SelShortCrv",
     "SelSmall",
+    "Curvature",
 ];
 
 /// Late registrations (`PROVIDED` tuples), in the order the host imports them:
@@ -207,6 +208,16 @@ pub const NATIVE: &[(Provider, &str, CommandId)] = &[
     (Provider::Commands, "divide", CommandId::Divide),
     (Provider::Commands, "extend", CommandId::Extend),
     (Provider::Commands, "split", CommandId::Split),
+    (Provider::Commands, "scale2d", CommandId::Scale2D),
+    (Provider::Commands, "scale1d", CommandId::Scale1D),
+    (Provider::Commands, "rotate3d", CommandId::Rotate3D),
+    (Provider::Commands, "trim", CommandId::Trim),
+    (Provider::Commands, "offset", CommandId::Offset),
+    (Provider::Commands, "curvature", CommandId::Curvature),
+    (Provider::Commands, "crvdeviation", CommandId::CrvDeviation),
+    (Provider::Commands, "join", CommandId::Join),
+    (Provider::Commands, "fillet", CommandId::Fillet),
+    (Provider::Commands, "chamfer", CommandId::Chamfer),
 ];
 
 /// `alias_table._MACROS`, verbatim and in source order.

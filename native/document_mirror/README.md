@@ -319,8 +319,8 @@ until a save (`test_rdk_entry_is_derived_state`).
 ## Publication checks
 
 `publish(mirror, file, changed, witness=None, full=False)`: incremental (tables and object
-order in full, records of the changed ids only), witness (the registry's committed NWOBS01
-bytes prove every object without serializing), or full. Incremental alone cannot see a
+order in full, records of the changed ids only), witness (the registry's committed NWOBS01/NWOBS02
+bytes -- a field past 16 MiB as the same SHA-256 the record carries -- prove every object without serializing), or full. Incremental alone cannot see a
 missed publication of an unchanged-marked id; the witness and the periodic full check can.
 
 ## Threads and the GIL

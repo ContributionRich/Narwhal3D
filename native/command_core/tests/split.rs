@@ -115,7 +115,14 @@ fn request(reply: &Reply) -> SplitRequest {
 }
 
 fn params(req: &SplitRequest, item: usize) -> Vec<f64> {
-    req.items[item].rows.iter().map(|r| r[0]).collect()
+    let rows = &req.items[item].rows;
+    if rows.first().is_some_and(|r| r[2] == 1.0) {
+        let mut cuts = vec![rows[0][1], rows[0][0]];
+        cuts.sort_by(f64::total_cmp);
+        cuts
+    } else {
+        rows.iter().skip(1).map(|r| r[0]).collect()
+    }
 }
 
 fn resolve(d: &mut Drive, reply: &Reply, outcome: Outcome) -> Reply {
@@ -195,7 +202,15 @@ fn a_circle_is_cut_at_both_crossings_of_a_diameter() {
     d.line("D");
     d.line("");
     let r = d.curve(line_curve("D", [-8.0, -8.0, 0.0], [8.0, 8.0, 0.0]));
-    let t = params(&request(&r), 0);
+    let req = request(&r);
+    assert_eq!(
+        req.items[0].rows.len(),
+        2,
+        "closed off-seam diameter must make two pieces"
+    );
+    assert_eq!(req.items[0].rows[0][2], 1.0);
+    assert_eq!(req.rows()[1], [ITEM_CURVE as f64, 2.0, 2.0]);
+    let t = params(&req, 0);
     assert_eq!(t.len(), 2, "{t:?}");
     // 45 and 225 degrees on the rational circle: the knot parameters pi/4 maps to are not
     // the angle, so check the points through the end (cos, sin) of the curve instead.

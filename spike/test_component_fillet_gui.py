@@ -269,6 +269,7 @@ def smooth_master(geom, anchors, radii):
 
 
 def run():
+    from spike.gate_capture import screenshot as gate_screenshot
     global AREA, REGION, SPACE, st
     yield from wait_for(lambda: os.environ.get('NARWHAL3D_UI_READY') == '1'
                        and not ui._viewports_in_progress and ui._viewport_count() == 4
@@ -359,7 +360,7 @@ def run():
     anchors, radii = cmd._edge_endpoints[edge], cmd._edge_radii[edge]
     volume = smooth_master(cmd._candidate, anchors, radii)
     OUT.mkdir(exist_ok=True)
-    check(bpy.ops.screen.screenshot(filepath=str(OUT / 'fillet_handles.png')) == {'FINISHED'}, 'endpoint screenshot saved')
+    check(gate_screenshot(bpy, filepath=str(OUT / 'fillet_handles.png')) == {'FINISHED'}, 'endpoint screenshot saved')
     yield from tap('RET')
     changed = set(document())-set(before)
     check(st.active_command is None and len(changed) == 1 and len(st.ctx.undo.undo_names()) == len(history)+1,

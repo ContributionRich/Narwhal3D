@@ -18,6 +18,7 @@ panic = "abort"
 strip = "symbols"
 
 [dependencies]
+narwhal-detmath = { path = "../detmath" }
 base64 = "0.22.1"
 serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
 narwhal-pure-core = { path = "../pure_core", default-features = false }

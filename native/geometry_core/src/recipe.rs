@@ -730,6 +730,119 @@ fn apply_transform(replay: &Replay, kind: &str, value: &Value) -> Result<(), Ref
     replay.check(status, kind)
 }
 
+/// `occt_backend.transform` for a NON-similarity affine map (non-uniform scale, shear):
+/// `BRepBuilderAPI_GTransform` on a mesh-free copy (every face becomes an exact B-spline),
+/// then, when `recognise`, each face that IS still a plane / cylinder / cone / sphere /
+/// torus rebuilt as that surface (`ANALYTIC_RECOGNITION_TOL`). A singular matrix is refused.
+pub fn general_transform(shape: &[u8], m: &[f64; 16], recognise: bool) -> Result<Vec<u8>, Refusal> {
+    if m.iter().any(|v| !v.is_finite()) {
+        return Err(refuse("a transform matrix must be finite"));
+    }
+    if determinant(m).abs() < 1e-15 {
+        return Err(refuse(
+            "the transform flattens the solid (its matrix is singular) -- a zero scale cannot be applied to a solid",
+        ));
+    }
+    let replay = Replay::new(false)?;
+    let status =
+        unsafe { narwhal_occt_adapter_replay_bytes(replay.0, shape.as_ptr(), shape.len()) };
+    if status != ADAPTER_OK {
+        return Err(Refusal {
+            code: adapter_error(status),
+            detail: "the shape to transform could not be read".into(),
+        });
+    }
+    let status = unsafe {
+        narwhal_occt_adapter_replay_transform(
+            replay.0,
+            m.as_ptr(),
+            0,
+            u32::from(recognise),
+            ANALYTIC_RECOGNITION_TOL,
+        )
+    };
+    if status != ADAPTER_OK {
+        return Err(Refusal {
+            code: adapter_error(status),
+            detail: "could not apply the non-uniform transform".into(),
+        });
+    }
+    serialize_top(&replay)
+}
+
+type CachedTransform = (Vec<u8>, Result<Vec<u8>, Refusal>);
+static LAST_TRANSFORM: Mutex<Option<CachedTransform>> = Mutex::new(None);
+
+/// Exact BinTools bytes of `input` (BinTools) under the row-major affine 4x4 `matrix`
+/// through `BRepBuilderAPI_GTransform` (`recognise` 1: faces that are still analytic are
+/// rebuilt as such). Returns the byte count, copying only when `capacity` holds it (a short
+/// capacity keeps the result for an immediate identical call); negative error + NUL detail.
+/// # Safety
+/// `input` readable for `input_length` bytes, `matrix` for 16 f64s, `output` writable for
+/// `capacity` bytes, `detail` for `detail_capacity` bytes.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_geometry_core_general_transform_v1(
+    input: *const u8,
+    input_length: usize,
+    matrix: *const f64,
+    recognise: u32,
+    output: *mut u8,
+    capacity: usize,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        write_detail(detail, detail_capacity, "");
+        if input_length == 0
+            || recognise > 1
+            || !span_metadata_is_valid(input, input_length)
+            || !span_metadata_is_valid(matrix, 16)
+            || !output_metadata_is_valid(output, capacity)
+        {
+            return crate::ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let shape = unsafe { std::slice::from_raw_parts(input, input_length) };
+        let mut m = [0f64; 16];
+        m.copy_from_slice(unsafe { std::slice::from_raw_parts(matrix, 16) });
+        let mut key = shape.to_vec();
+        for v in m {
+            key.extend_from_slice(&v.to_le_bytes());
+        }
+        key.push(recognise as u8);
+        let mut last = match LAST_TRANSFORM.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if !matches!(&*last, Some((cached, _)) if *cached == key) {
+            *last = Some((key, general_transform(shape, &m, recognise == 1)));
+        }
+        let Some((_, result)) = &*last else {
+            return ERROR_UNEXPECTED_FAILURE;
+        };
+        match result {
+            Err(refusal) => {
+                write_detail(detail, detail_capacity, &refusal.detail);
+                let code = refusal.code;
+                *last = None;
+                code
+            }
+            Ok(bytes) => {
+                let n = bytes.len() as i64;
+                if capacity >= bytes.len() {
+                    unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()) };
+                    *last = None;
+                }
+                n
+            }
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
 pub(crate) fn eval(replay: &Replay, value: &Value, depth: usize) -> Result<(), Refusal> {
     if depth > MAX_RECIPE_DEPTH {
         return Err(refuse(format!(
@@ -993,6 +1106,11 @@ fn replay(json: &[u8], flags: u32, beside_others: bool) -> Result<Vec<u8>, Refus
         });
     }
     built?;
+    serialize_top(&replay)
+}
+
+/// The replay stack's result as exact BinTools bytes (no triangulation).
+pub(crate) fn serialize_top(replay: &Replay) -> Result<Vec<u8>, Refusal> {
     let mut required = 0usize;
     let status =
         unsafe { narwhal_occt_adapter_replay_finish(replay.0, ptr::null_mut(), 0, &mut required) };
@@ -1145,6 +1263,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_recipe_replay_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use narwhal_detmath::DetMath;
 
     fn refusal(json: &str) -> Refusal {
         replay_recipe(json.as_bytes(), 0).expect_err("must refuse")
@@ -1241,9 +1360,9 @@ mod tests {
     fn wavy_bezier_loop(n: usize) -> String {
         let point = |k: usize| {
             let t = std::f64::consts::TAU * k as f64 / n as f64;
-            let r = 20.0 + 3.0 * (7.0 * t).sin();
-            let dr = 21.0 * (7.0 * t).cos();
-            let (s, c) = t.sin_cos();
+            let r = 20.0 + 3.0 * (7.0 * t).dsin();
+            let dr = 21.0 * (7.0 * t).dcos();
+            let (s, c) = t.dsin_cos();
             ([r * c, r * s], [dr * c - r * s, dr * s + r * c])
         };
         let h = std::f64::consts::TAU / n as f64 / 3.0;
@@ -1663,7 +1782,7 @@ mod tests {
         };
         let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let dist = |a: [f64; 3], b: [f64; 3]| {
-            ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+            ((a[0] - b[0]).dpowi(2) + (a[1] - b[1]).dpowi(2) + (a[2] - b[2]).dpowi(2)).sqrt()
         };
 
         let open_arc = r#"{"kind":"extrusion","profile":{"ctype":"arc","center":[0,0,0],"normal":[0,0,1],"xaxis":[1,0,0],"radius":4.0,"start":0.0,"end":1.5707963267948966},"dir":[0,0,4],"solid":false}"#;
@@ -1871,7 +1990,7 @@ mod tests {
 
     fn worst_distance(a: &Edge, b: &Edge) -> f64 {
         let gap = |(p, q): (&[f64; 3], &[f64; 3])| {
-            ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
+            ((p[0] - q[0]).dpowi(2) + (p[1] - q[1]).dpowi(2) + (p[2] - q[2]).dpowi(2)).sqrt()
         };
         a.points.iter().zip(&b.points).map(gap).fold(0.0, f64::max)
     }
@@ -1950,7 +2069,7 @@ mod tests {
         let after = inspect_edge(&replay);
         assert_eq!(after.degree, 5);
         for p in &after.points {
-            let radius = ((p[0] - 1.0).powi(2) + (p[1] - 2.0).powi(2)).sqrt();
+            let radius = ((p[0] - 1.0).dpowi(2) + (p[1] - 2.0).dpowi(2)).sqrt();
             assert!(
                 (radius - 4.0).abs() <= 1e-12 && (p[2] - 3.0).abs() <= 1e-12,
                 "{p:?}"
@@ -1994,5 +2113,109 @@ mod tests {
                 r.detail
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod general_transform_tests {
+    use super::*;
+
+    /// [valid, solids, airtight, faces, plane, cylinder, cone, sphere, torus, bezier, bspline, ...]
+    fn facts(bytes: &[u8]) -> [u64; 15] {
+        let mut out = [0u64; 15];
+        let status = unsafe {
+            crate::exact_conversion::narwhal_geometry_core_shape_facts_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status, 0);
+        out
+    }
+
+    const STRETCH: [f64; 16] = [
+        2., 0., 0., 1., 0., 1., 0., 2., 0., 0., 1., 3., 0., 0., 0., 1.,
+    ];
+
+    #[test]
+    fn non_uniform_scale_stays_exact_and_recognises_analytic_faces() {
+        let cube = replay_recipe(br#"{"kind":"box","dx":4,"dy":4,"dz":4}"#, 0).unwrap();
+        // GTransform alone: six exact B-spline faces, still an airtight solid.
+        let raw = facts(&general_transform(&cube, &STRETCH, false).unwrap());
+        assert_eq!(&raw[..4], &[1, 1, 1, 6]);
+        assert_eq!((raw[4], raw[10]), (0, 6), "{raw:?}");
+        // Recognised: a stretched box is still {PLANE: 6}.
+        let box6 = facts(&general_transform(&cube, &STRETCH, true).unwrap());
+        assert_eq!(&box6[..5], &[1, 1, 1, 6, 6], "{box6:?}");
+        // Each recognised plane is re-axed along its B-spline's own u, so the UNTRIMMED
+        // surface the .3dm stores is the face itself, never a rotated square around it.
+        let stretched = general_transform(&cube, &STRETCH, true).unwrap();
+        let n = unsafe {
+            crate::exact_conversion::narwhal_geometry_core_brep_description_v1(
+                stretched.as_ptr(),
+                stretched.len(),
+                ptr::null_mut(),
+                0,
+            )
+        };
+        assert!(n > 0, "{n}");
+        let mut text = vec![0u8; n as usize];
+        unsafe {
+            crate::exact_conversion::narwhal_geometry_core_brep_description_v1(
+                stretched.as_ptr(),
+                stretched.len(),
+                text.as_mut_ptr(),
+                text.len(),
+            )
+        };
+        let text = String::from_utf8(text).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        let at = lines.iter().position(|l| l.starts_with("faces ")).unwrap();
+        let (lo, hi) = ([1., 2., 3.], [9., 6., 7.]);
+        let mut surfaces = 0;
+        for line in &lines[at + 1..] {
+            let t: Vec<f64> = line.split(' ').filter_map(|w| w.parse().ok()).collect();
+            // a surface line: flag, degrees, pole counts, poles..., knots
+            if t.len() < 5 + 12 || t[3] < 2. || t[4] < 2. || 5. + 3. * t[3] * t[4] > t.len() as f64
+            {
+                continue;
+            }
+            surfaces += 1;
+            let poles = (t[3] * t[4]) as usize;
+            for p in t[5..5 + 3 * poles].chunks(3) {
+                for k in 0..3 {
+                    assert!(
+                        p[k] >= lo[k] - 1e-9 && p[k] <= hi[k] + 1e-9,
+                        "untrimmed plane pole {p:?} outside the face: {line}"
+                    );
+                }
+            }
+        }
+        assert_eq!(surfaces, 6, "{text}");
+        // A stretched cylinder: two planar caps and ONE smooth elliptic wall, never strips.
+        let cylinder = replay_recipe(br#"{"kind":"cylinder","radius":3,"height":5}"#, 0).unwrap();
+        let ell = facts(&general_transform(&cylinder, &STRETCH, true).unwrap());
+        assert_eq!(&ell[..5], &[1, 1, 1, 3, 2], "{ell:?}");
+        assert_eq!(ell[10], 1, "{ell:?}");
+        // A singular matrix is refused by name.
+        let mut flat = STRETCH;
+        flat[5] = 0.;
+        let err = general_transform(&cube, &flat, true).unwrap_err();
+        assert!(err.detail.contains("flattens the solid"), "{}", err.detail);
+        let mut detail = [0u8; 8];
+        let bad = unsafe {
+            narwhal_geometry_core_general_transform_v1(
+                cube.as_ptr(),
+                cube.len(),
+                STRETCH.as_ptr(),
+                2,
+                ptr::null_mut(),
+                0,
+                detail.as_mut_ptr(),
+                detail.len(),
+            )
+        };
+        assert_eq!(bad, crate::ERROR_INVALID_ARGUMENT);
     }
 }
