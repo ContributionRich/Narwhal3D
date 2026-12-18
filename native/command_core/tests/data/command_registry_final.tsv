@@ -182,6 +182,7 @@ selopenpolysrf	SelOpenPolysrf	SelOpenPolysrfCmd	commands
 selextrusion	SelExtrusion	SelExtrusionCmd	commands
 selmesh	SelMesh	SelMeshCmd	commands
 selline	SelLine	SelLineCmd	commands
+selpolyline	SelPolyline	SelPolylineCmd	commands
 import	Import	ImportCmd	import_commands
 filletedge	FilletEdge	FilletEdgeCmd	solid_commands
 chamferedge	ChamferEdge	ChamferEdgeCmd	solid_commands

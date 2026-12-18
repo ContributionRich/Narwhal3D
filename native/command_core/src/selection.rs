@@ -55,6 +55,8 @@ pub const SELECT_EXTRUSIONS: u32 = 25;
 pub const SELECT_MESHES: u32 = 26;
 /// SelLine (#1007).
 pub const SELECT_LINES: u32 = 27;
+/// SelPolyline (#1015).
+pub const SELECT_POLYLINES: u32 = 28;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
@@ -65,6 +67,7 @@ const TYPE_FILTERS: &[u32] = &[
     SELECT_EXTRUSIONS,
     SELECT_MESHES,
     SELECT_LINES,
+    SELECT_POLYLINES,
 ];
 
 /// Object kinds the host reports (the rhino3dm geometry class).
@@ -171,6 +174,11 @@ impl ObjectFacts {
             SELECT_EXTRUSIONS => self.kind == OBJECT_EXTRUSION,
             SELECT_MESHES => self.kind == OBJECT_MESH,
             SELECT_LINES => self.curve() && self.shape(OBJECT_LINEAR) == Some(true),
+            SELECT_POLYLINES => {
+                self.curve()
+                    && self.shape(OBJECT_POLYLINE) == Some(true)
+                    && self.shape(OBJECT_LINEAR) == Some(false)
+            }
             _ => false,
         }
     }
