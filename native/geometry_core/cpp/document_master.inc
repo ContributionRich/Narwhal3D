@@ -330,7 +330,7 @@ extern "C" std::int32_t narwhal_occt_adapter_faces_from_nurbs(
 // then the NHF1 face list where every trim, after its singular byte, carries i32 edge
 // (-1: singular, then u32 vertex) and u8 reversed-against-the-edge. Faces share their
 // edges (the brep's own 3-D edge curves, never fitted); a seam edge carries both pcurves.
-// Each pcurve's knots are mapped affinely onto its edge's range, then made same-parameter
+// OURS (our rule, not measured): each pcurve's knots are mapped affinely onto its edge's range, then made same-parameter
 // within `tolerance` (BRepLib; ShapeFix_Edge when BRepLib's approximation throws). Only
 // pcurves may be refitted: an edge whose exact 3-D curve did not survive is refused, and
 // surfaces are never touched. A closed shell becomes a solid with outward

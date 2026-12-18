@@ -284,7 +284,7 @@ pub fn step_import(_: &[u8], _: &str) -> Result<Vec<Vec<u8>>> {
 
 /// An openNURBS brep with its topology ("NHF2") as one exact OCCT shape for export
 /// (geometry_core brep_from_nhf2_v1): the faces' own surfaces and the brep's own 3-D edge
-/// curves, shared between faces; pcurves same-parameter within `tolerance`; closed -> solid.
+/// curves, shared between faces; OURS: only pcurves may be refitted (same-parameter within `tolerance`); closed -> solid.
 #[cfg(has_geometry_core)]
 pub fn exact_shape_from_nhf2(nhf2: &[u8], tolerance: f64) -> Result<Vec<u8>> {
     two_pass("exact brep", |o, c| unsafe {

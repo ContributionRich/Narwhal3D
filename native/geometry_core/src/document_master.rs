@@ -177,7 +177,8 @@ pub unsafe extern "C" fn narwhal_geometry_core_transform_brep_v1(
 
 /// An openNURBS brep with its topology ("NHF2", written by native/host_document) built
 /// EXACTLY as one OCCT shape for export: shared exact 3-D edge curves, the faces' own
-/// surfaces, pcurves made same-parameter within `tolerance`; a closed shell becomes a solid.
+/// surfaces, pcurves made same-parameter within `tolerance` (OURS: only pcurves may be
+/// refitted); a closed shell becomes a solid.
 /// BRepCheck failure is refused (-7), never repaired. Malformed input is -5. Two-pass
 /// buffer contract as `cap_exact_v1`.
 /// # Safety

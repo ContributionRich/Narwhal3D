@@ -40,7 +40,7 @@ impl Document {
     /// OCCT master writes the master. Plain openNURBS breps, extrusions and surfaces go through
     /// the exact conversion path: each face's own NURBS/revolution surface and trims are built
     /// in OCCT unchanged (an inexact NURBS form is refused), sharing the brep's own exact 3-D
-    /// edge curves (pcurves same-parameter within the document's tolerance; closed -> solid). Refused by name, writing nothing: a mesh-derived (faceted)
+    /// edge curves (OURS: only pcurves may be refitted, same-parameter within the document's tolerance; closed -> solid). Refused by name, writing nothing: a mesh-derived (faceted)
     /// object, a mesh, an object whose exact master is missing, and anything else (curves,
     /// points, annotations: not implemented yet). Nothing is ever faceted for STEP.
     pub fn export_step(&self, ids: &[Id], path: &Path) -> Result<()> {
