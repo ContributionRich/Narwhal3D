@@ -848,3 +848,43 @@ extern "C" std::int32_t narwhal_occt_adapter_validation_threads(const std::int32
     return kUnexpectedFailure;
   }
 }
+
+// occt_backend.extrusion_kink_parameters: the exact interior G1 breaks (extrusion_kinks, the
+// same one-degree rule extrusion_crease_curves uses) of the 3D curve of the ONE edge in
+// `data` -- none when that curve is not a B-spline. Writes up to `capacity` parameters and
+// returns their count in *count (kBufferTooSmall when more). kPolicyRefused: an undefined
+// one-sided tangent; kInvalidArgument: `data` does not hold exactly one edge.
+extern "C" std::int32_t narwhal_occt_adapter_kink_parameters(const std::uint8_t* data,
+                                                             const std::size_t length,
+                                                             double* const out,
+                                                             const std::size_t capacity,
+                                                             std::size_t* const count) noexcept {
+  if (data == nullptr || length == 0 || count == nullptr || (out == nullptr && capacity != 0)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap edges;
+    map_shapes(shape, TopAbs_EDGE, edges);
+    if (edges.Extent() != 1) return kInvalidArgument;
+    double first = 0.0;
+    double last = 0.0;
+    const Handle(Geom_Curve) curve = BRep_Tool::Curve(TopoDS::Edge(edges.FindKey(1)), first, last);
+    if (curve.IsNull()) return kInvalidArgument;
+    std::vector<double> kinks;
+    if (!extrusion_kinks(curve, kinks)) return kPolicyRefused;
+    *count = kinks.size();
+    if (kinks.size() > capacity) return kBufferTooSmall;
+    std::copy(kinks.begin(), kinks.end(), out);
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}

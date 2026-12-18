@@ -3204,6 +3204,33 @@
       "note": "Parity against OCP: 144 schema-1 volumes (recipe replays, mirrored, scaled and single faces) bit-identical; both kernels report BinTools format 4. document_kernel_binding stays as availability glue (it reports the loaded OCP binding itself); document_clear_cache_flags stays with the BinTools handle I/O it prepares."
     },
     {
+      "id": "occt-python-extrusion-kink-parameters",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "extrusion_kink_parameters"
+      ],
+      "inline": true,
+      "bytes": 1358,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_kink_parameters_v1 (exact_conversion extrusion_kinks, the rule extrusion_crease_curves already applies natively), on ONE edge instead of an OCP Geom_BSplineCurve handle",
+      "status": "retired",
+      "reachable": "Only the extrusion crease and display-mesh suites call it; production creases and kink splits were already native, so this oracle now reads the production rule",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs",
+          "spike/test_extrusion_creases.py",
+          "spike/test_extrusion_display_mesh.py"
+        ],
+        "mutants": [
+          "first derivative only: test_extrusion_creases stationary tangents RED",
+          "left one-sided tangent never reversed: test_extrusion_creases stationary tangents RED",
+          "only near-reversals count as breaks: kink_parameters_find_the_exact_g1_breaks_of_one_edge RED",
+          "support knots outside the active domain kept: test_extrusion_creases support-knot check RED"
+        ]
+      },
+      "note": "Randomized parity against the OCP implementation (degrees 1-4, repeated poles, mixed multiplicities): 477 identical results with 532 breaks and 123 identical undefined-tangent refusals, 0 differences. The test's Python-source TANGENT_MUTATION hooks (first-only, left-sign) became the native mutants above."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

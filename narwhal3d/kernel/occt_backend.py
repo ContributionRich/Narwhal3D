@@ -217,42 +217,32 @@ MAX_RECIPE_DEPTH = 64
 CURVE_TYPES = ("circle", "arc", "line", "polyline", "nurbs", "polycurve")
 
 
-def extrusion_kink_parameters(curve, angle_radians=math.pi / 180.0):
-    """Exact interior G1 breaks, including stationary knot parametrizations.
+def extrusion_kink_parameters(edge):
+    """Exact interior G1 breaks of the 3D curve of ONE edge (none unless a B-spline).
 
     MEASURED reference API Curve.GetNextDiscontinuity: default G1 angle is one
     degree. OCCT evaluates each one-sided derivative at the knot itself. If D1
     vanishes, the first nonzero Dk defines the limiting tangent; on the LEFT its
     sign is (-1) ** (k - 1). No nearby samples or angular tolerance changes.
+    NATIVE (`narwhal_geometry_core_kink_parameters_v1`): the rule `extrusion_crease_curves`
+    applies, so this reports exactly the breaks production creases follow.
     """
-    from OCP.Geom import Geom_BSplineCurve
+    import ctypes
+    from .. import native_geometry
 
-    if not isinstance(curve, Geom_BSplineCurve):
-        return []
-
-    def one_sided_tangent(u, first, last, left_side):
-        for order in range(1, curve.Degree() + 1):
-            tangent = curve.LocalDN(u, first, last, order)
-            if tangent.Magnitude() > 0.0:
-                if left_side and order % 2 == 0:
-                    tangent.Reverse()
-                return tangent
-        raise KernelError(f"extrusion profile has an undefined tangent at {u:g}")
-
-    out = []
-    for i in range(2, curve.NbKnots()):
-        u = curve.Knot(i)
-        # Wrapped/unclamped splines have support knots outside their active
-        # domain. Those are not profile joins and cannot bound native edges.
-        if not curve.FirstParameter() < u < curve.LastParameter():
-            continue
-        # Even a C1 knot can be a geometric cusp when its first derivative is
-        # zero; multiplicity alone cannot establish G1 continuity there.
-        left = one_sided_tangent(u, i - 1, i, True)
-        right = one_sided_tangent(u, i, i + 1, False)
-        if left.Angle(right) >= angle_radians:
-            out.append(u)
-    return out
+    data = _distance_bytes(edge)
+    out = (ctypes.c_double * 16)()
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "kink_parameters")
+        count = int(fn(data, len(data), out, len(out)))
+        if count > len(out):
+            out = (ctypes.c_double * count)()
+            count = int(fn(data, len(data), out, len(out)))
+    if count == -7:
+        raise KernelError("extrusion profile has an undefined tangent")
+    if count < 0:
+        raise KernelError(f"native kink query failed ({count})")
+    return list(out[:count])
 
 
 def extrusion_crease_curves(shape):
@@ -2729,6 +2719,7 @@ def _native_distance_fn(native_geometry, name):
                                ctypes.c_char_p, sz],
         "face_plane": [ctypes.c_char_p, sz, dp],
         "schema1_volume": [ctypes.c_char_p, sz, dp],
+        "kink_parameters": [ctypes.c_char_p, sz, dp, sz],
         "binary_format": [],
         "validation_threads": [ctypes.c_uint32],
         "part_info": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.c_uint64, dp,

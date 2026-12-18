@@ -24,6 +24,13 @@ extern "C" {
         sink_context: *mut c_void,
         sink: unsafe extern "C" fn(*mut c_void, *const f64, usize),
     ) -> i32;
+    fn narwhal_occt_adapter_kink_parameters(
+        data: *const u8,
+        length: usize,
+        out: *mut f64,
+        capacity: usize,
+        count: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_schema1_volume(data: *const u8, length: usize, out: *mut f64) -> i32;
     fn narwhal_occt_adapter_binary_format() -> i32;
     fn narwhal_occt_adapter_validation_threads(threads: i32) -> i32;
@@ -870,6 +877,70 @@ pub unsafe extern "C" fn narwhal_geometry_core_part_info_v1(
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
 
+/// The exact interior G1 breaks of the ONE edge in `brep` (the one-degree rule
+/// `extrusion_crease_curves` uses); empty when its 3D curve is not a B-spline.
+/// `ERROR_POLICY_REFUSED` for an undefined one-sided tangent; `ERROR_INVALID_ARGUMENT` when
+/// `brep` does not hold exactly one edge.
+pub fn kink_parameters(brep: &[u8]) -> Result<Vec<f64>, i64> {
+    let mut out = vec![0.0f64; 16];
+    loop {
+        let mut count = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_kink_parameters(
+                brep.as_ptr(),
+                brep.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut count,
+            )
+        };
+        if status == ADAPTER_BUFFER_TOO_SMALL && count > out.len() {
+            out.resize(count, 0.0);
+            continue;
+        }
+        if status != ADAPTER_OK {
+            return Err(adapter_error(status));
+        }
+        out.truncate(count);
+        return Ok(out);
+    }
+}
+
+/// [`kink_parameters`]: returns the break count, writing them when it fits `output_capacity`
+/// (query with capacity 0), or a negative error.
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for `output_capacity` f64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_kink_parameters_v1(
+    input: *const u8,
+    input_length: usize,
+    output: *mut f64,
+    output_capacity: usize,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if input_length == 0
+            || (output.is_null() && output_capacity != 0)
+            || !span_metadata_is_valid(input, input_length)
+        {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let brep = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match kink_parameters(brep) {
+            Ok(kinks) => {
+                if kinks.len() <= output_capacity {
+                    unsafe { ptr::copy_nonoverlapping(kinks.as_ptr(), output, kinks.len()) };
+                }
+                kinks.len() as i64
+            }
+            Err(code) => code,
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
 /// The FROZEN schema-1 summary volume: plain `BRepGProp::VolumeProperties` at 1e-13,
 /// deliberately not the span-safe measurement (saved documents recorded this algorithm).
 pub fn schema1_volume(brep: &[u8]) -> Result<f64, i64> {
@@ -1580,6 +1651,36 @@ mod tests {
                 (v(&poles[0]), v(poles.last().unwrap()))
             }
         }
+    }
+
+    #[test]
+    fn kink_parameters_find_the_exact_g1_breaks_of_one_edge() {
+        let wire = |json: &str| crate::recipe_profiles::wire_bytes(json.as_bytes(), false).unwrap();
+        // A degree-1 corner at knot 1, a 45-degree bend at 2 and a straight knot at 3.
+        let corner = wire(
+            r#"{"ctype":"nurbs","degree":1,"poles":[[0,0,0],[1,0,0],[1,1,0],[2,2,0],[3,3,0]],"knots":[0,1,2,3,4]}"#,
+        );
+        assert_eq!(kink_parameters(&corner).unwrap(), vec![1.0, 2.0]);
+        // A smooth quadratic has no break; a circle is not a B-spline.
+        let smooth = wire(
+            r#"{"ctype":"nurbs","degree":2,"poles":[[0,0,0],[1,0,0],[2,1,0],[3,3,0]],"knots":[0,0,1,2,2]}"#,
+        );
+        assert_eq!(kink_parameters(&smooth).unwrap(), Vec::<f64>::new());
+        let circle = wire(r#"{"ctype":"circle","center":[0,0,0],"normal":[0,0,1],"radius":2}"#);
+        assert_eq!(kink_parameters(&circle).unwrap(), Vec::<f64>::new());
+        // A whole box is not ONE edge.
+        let cube = replayed(r#"{"kind":"box","dx":1,"dy":1,"dz":1}"#);
+        assert_eq!(kink_parameters(&cube), Err(ERROR_INVALID_ARGUMENT));
+        let mut none = [0.0f64; 0];
+        let count = unsafe {
+            narwhal_geometry_core_kink_parameters_v1(
+                corner.as_ptr(),
+                corner.len(),
+                none.as_mut_ptr(),
+                0,
+            )
+        };
+        assert_eq!(count, 2);
     }
 
     #[test]
