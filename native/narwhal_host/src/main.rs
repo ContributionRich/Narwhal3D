@@ -538,6 +538,16 @@ mod window {
                     Instant::now() + std::time::Duration::from_secs(30),
                 ));
             }
+            if self.app.ai_busy() {
+                // A turn in flight: its reply is taken within 50 ms (OURS) of arriving.
+                let c = self.app.ai_frame();
+                self.apply(c);
+                if self.app.ai_busy() {
+                    el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
+                        Instant::now() + std::time::Duration::from_millis(50),
+                    ));
+                }
+            }
             if let Err(e) = self.app.autosave_tick(Instant::now()) {
                 self.app.hud.cmd.message(format!("AutoSave: {e}"));
             }

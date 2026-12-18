@@ -20,6 +20,7 @@ use narwhal_ui_core::grid_render::GridSettings;
 use narwhal_ui_core::routing::Key;
 use std::collections::BTreeSet;
 
+mod ai_panel;
 mod annot;
 mod clipboard;
 mod ctxmenu;
@@ -126,6 +127,11 @@ pub struct App {
     /// headless runs) and the preferences last loaded or saved there.
     prefs_path: Option<std::path::PathBuf>,
     prefs_seen: Option<crate::prefs::Prefs>,
+    /// The AI Assistant: its settings, its conversation (started on first Send) and
+    /// the transport (None: the native HTTP transport; tests give a fake).
+    pub ai_config: crate::ai::AiConfig,
+    assistant: Option<crate::ai::Assistant>,
+    pub ai_transport: Option<std::sync::Arc<dyn crate::ai::Transport>>,
     /// The running autosave: the document generation and path it follows.
     autosave: Option<(
         u64,
@@ -631,6 +637,9 @@ impl App {
             autosave_settings: None,
             prefs_path: None,
             prefs_seen: None,
+            ai_config: Default::default(),
+            assistant: None,
+            ai_transport: None,
             autosave: None,
             press: None,
             choosing: None,
@@ -708,6 +717,11 @@ impl App {
                 changed.upload |= c.upload;
                 continue;
             }
+            if let Some(c) = self.ai_action(&a) {
+                changed.geometry |= c.geometry;
+                changed.upload |= c.upload;
+                continue;
+            }
             if let Some(c) = self.report_action(&a) {
                 changed.geometry |= c.geometry;
                 changed.upload |= c.upload;
@@ -779,6 +793,13 @@ impl App {
                 | ChromeAction::ReportFocus(_)
                 | ChromeAction::ReportToggle(_)
                 | ChromeAction::ReportSubmit
+                | ChromeAction::AiFocus(_)
+                | ChromeAction::AiToggleSettings
+                | ChromeAction::AiNextProvider
+                | ChromeAction::AiToggleConsent
+                | ChromeAction::AiSaveSettings
+                | ChromeAction::AiSend
+                | ChromeAction::AiDecide(_)
                 | ChromeAction::MenuOpened(_)
                 | ChromeAction::MenuClosed
                 | ChromeAction::Redraw
@@ -1481,6 +1502,7 @@ impl App {
         self.osnap.disabled = p.osnap_disabled;
         self.osnap.project = p.osnap_project;
         self.prefs_seen = Some(p);
+        self.load_ai_prefs(&path);
         self.prefs_path = Some(path);
         self.sync();
     }
@@ -3025,6 +3047,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.report_key(key, text) {
+            return c;
+        }
+        if let Some(c) = self.ai_key(key, text) {
             return c;
         }
         if self.picture_wait && key == Key::V && mods & crate::camera::MOD_CTRL != 0 {

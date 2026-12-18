@@ -33,6 +33,7 @@ use narwhal_ui_core::layers_panel::{self, LayersMetrics};
 use narwhal_ui_core::object_properties::{aggregate_values, AggregateState};
 use narwhal_ui_core::theme::{token_rgb, ThemeId};
 use narwhal_ui_core::{toolbar, ui_right_dock};
+pub use panels::ai::{AiField, AiPanel};
 pub use panels::dialog::{Answer, Dialog, DialogInput, DialogKey, Outcome};
 pub use panels::display::DisplayPanel;
 pub use panels::library::{LibraryAsset, LibraryPanel};
@@ -93,6 +94,7 @@ impl DockTab {
                 | DockTab::Display
                 | DockTab::BugReport
                 | DockTab::Library
+                | DockTab::AiAssistant
         )
     }
 }
@@ -152,6 +154,7 @@ pub struct ChromeState {
     pub display: DisplayPanel,
     pub report: ReportPanel,
     pub library: LibraryPanel,
+    pub ai: AiPanel,
 }
 
 impl Default for ChromeState {
@@ -167,6 +170,7 @@ impl Default for ChromeState {
             display: DisplayPanel::default(),
             report: ReportPanel::default(),
             library: LibraryPanel::default(),
+            ai: AiPanel::default(),
         }
     }
 }
@@ -219,6 +223,15 @@ pub enum Target {
     LibraryCategory,
     LibraryAdd,
     LibraryAsset(String),
+    /// AI Assistant panel: Settings, Provider, a text field, the consent check, Save
+    /// settings, Send, Approve (true) / Decline (false).
+    AiSettings,
+    AiProvider,
+    AiField(AiField),
+    AiConsent,
+    AiSave,
+    AiSend,
+    AiDecide(bool),
     /// Any other chrome surface (panel backgrounds, headers): consumes clicks.
     Surface,
 }
@@ -283,6 +296,16 @@ pub enum Action {
     LibraryAddCurrent,
     /// Library: insert this asset (by id) into the document.
     LibraryInsert(String),
+    /// AI panel (applied by [`AiPanel::apply`]): focus a field (None: none), open or
+    /// close the settings, the next provider, toggle the document consent.
+    AiFocus(Option<AiField>),
+    AiToggleSettings,
+    AiNextProvider,
+    AiToggleConsent,
+    /// AI panel (the host's): save the settings, send the message, decide the change.
+    AiSaveSettings,
+    AiSend,
+    AiDecide(bool),
     /// Chrome-only state changed (hover, open submenu): repaint.
     Redraw,
     /// The chrome took the input and nothing else happens.
@@ -861,24 +884,7 @@ impl Chrome {
             DockTab::Display => self.draw_display(l, content, state, hits)?,
             DockTab::BugReport => self.draw_report(l, content, state, measure, hits)?,
             DockTab::Library => self.draw_library(l, content, state, measure, hits)?,
-            other => {
-                let msg = format!("{}: not implemented in the native host yet", other.name());
-                l.clip_push(
-                    content[0] as i32,
-                    content[1] as i32,
-                    (content[2] - content[0]) as i32,
-                    (content[3] - content[1]).max(0.0) as i32,
-                )?;
-                l.text(
-                    content[0] + m::HEADER_TEXT_X * s,
-                    content[3] - 20.0 * s,
-                    11.0 * s,
-                    0,
-                    rgba(t, "TEXT_MUTED"),
-                    msg.as_bytes(),
-                )?;
-                l.clip_pop()?;
-            }
+            DockTab::AiAssistant => self.draw_ai(l, content, state, measure, hits)?,
         }
         Ok(())
     }
@@ -1494,6 +1500,17 @@ impl Chrome {
                 if button == PointerButton::Left =>
             {
                 Self::library_click(t)
+            }
+            t @ (Target::AiSettings
+            | Target::AiProvider
+            | Target::AiField(_)
+            | Target::AiConsent
+            | Target::AiSave
+            | Target::AiSend
+            | Target::AiDecide(_))
+                if button == PointerButton::Left =>
+            {
+                Self::ai_click(t)
             }
             _ => vec![Action::Consumed],
         }

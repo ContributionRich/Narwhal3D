@@ -428,9 +428,99 @@ fn properties_and_unbuilt_panels() {
         t.contains(&"Layer 01".to_string()),
         "a shared value is shown"
     );
+}
+
+/// The AI Assistant panel: the conversation, the message box and Send, the approval
+/// card, the settings; panel-only actions apply to the state, typing edits the field.
+#[test]
+fn ai_panel_converses_and_asks_before_changes() {
+    use narwhal_host_chrome::panels::ai::AiKey;
+    use narwhal_host_chrome::panels::dialog::DialogKey;
+    use narwhal_host_chrome::AiField;
+    let mut c = Chrome::new(&registry()).unwrap();
+    let mut s = state();
     s.dock_tab = DockTab::AiAssistant;
-    assert!(texts(&lay(&mut c, &s))
-        .contains(&"AI Assistant: not implemented in the native host yet".to_string()));
+    s.ai.lines = vec![
+        ("user".into(), "make a box".into()),
+        ("assistant".into(), "Building it.".into()),
+    ];
+    let t = texts(&lay(&mut c, &s));
+    for want in ["Settings", "You: make a box", "AI: Building it.", "Send"] {
+        assert!(t.contains(&want.to_string()), "{want} in {t:?}");
+    }
+    assert!(
+        !t.iter().any(|x| x == "Approve"),
+        "no card without a change"
+    );
+    let f = c.frame().clone();
+    let r = |f: &narwhal_host_chrome::Frame, t: Target| f.rect_of(&t).expect("drawn");
+    assert_eq!(
+        click(
+            &mut c,
+            r(&f, Target::AiField(AiField::Message)),
+            PointerButton::Left
+        ),
+        [Action::AiFocus(Some(AiField::Message)), Action::Redraw]
+    );
+    assert_eq!(
+        click(&mut c, r(&f, Target::AiSend), PointerButton::Left),
+        [Action::AiSend, Action::Redraw]
+    );
+    // Typing: ignored without focus; Enter in the message box asks to send.
+    assert_eq!(s.ai.key(&DialogKey::Char('x')), AiKey::Ignored);
+    assert!(s.ai.apply(&Action::AiFocus(Some(AiField::Message))));
+    for k in ['h', 'i', 'x'] {
+        assert_eq!(s.ai.key(&DialogKey::Char(k)), AiKey::Used);
+    }
+    s.ai.key(&DialogKey::Backspace);
+    assert_eq!(s.ai.message, "hi");
+    assert_eq!(s.ai.key(&DialogKey::Enter), AiKey::Send);
+    // The approval card.
+    s.ai.review = Some("Approve AI change: Box (box Box)".into());
+    let t = texts(&lay(&mut c, &s));
+    for want in ["Approve", "Decline"] {
+        assert!(t.contains(&want.to_string()), "{want} in {t:?}");
+    }
+    assert!(
+        t.iter().any(|x| x.starts_with("Approve AI change")),
+        "the card (wrapped to the dock): {t:?}"
+    );
+    let f = c.frame().clone();
+    for allow in [true, false] {
+        assert_eq!(
+            click(&mut c, r(&f, Target::AiDecide(allow)), PointerButton::Left),
+            [Action::AiDecide(allow), Action::Redraw]
+        );
+    }
+    // Settings: provider cycles, fields edit, consent toggles, Save is the host's.
+    s.ai.providers = vec![("a".into(), "Alpha".into()), ("b".into(), "Beta".into())];
+    assert!(s.ai.apply(&Action::AiToggleSettings));
+    let t = texts(&lay(&mut c, &s));
+    for want in ["Provider: Alpha", "Model: ", "API key: variable not set"] {
+        assert!(t.contains(&want.to_string()), "{want} in {t:?}");
+    }
+    let f = c.frame().clone();
+    for (target, want) in [
+        (Target::AiProvider, Action::AiNextProvider),
+        (Target::AiConsent, Action::AiToggleConsent),
+        (Target::AiSave, Action::AiSaveSettings),
+        (
+            Target::AiField(AiField::Model),
+            Action::AiFocus(Some(AiField::Model)),
+        ),
+    ] {
+        assert_eq!(
+            click(&mut c, r(&f, target.clone()), PointerButton::Left),
+            [want.clone(), Action::Redraw],
+            "{target:?}"
+        );
+        s.ai.apply(&want);
+    }
+    assert_eq!(s.ai.provider, 1);
+    assert!(s.ai.include_document);
+    s.ai.key(&DialogKey::Char('m'));
+    assert_eq!(s.ai.model, "m");
+    assert!(!s.ai.apply(&Action::AiSaveSettings), "Save is the host's");
 }
 
 /// The Display panel marks the active viewport's mode (or with All the shared one),
