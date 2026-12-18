@@ -61,6 +61,9 @@ pub struct Display {
 pub fn tessellate(id: &str, source: &Source, units_per_pixel: f64) -> Result<Display, String> {
     use narwhal_host_scene::{Master, Scene, View};
     let master = match source {
+        Source::Recipe(json) if crate::supervised::needs_supervision(json) => {
+            Master::from_bytes(id, &crate::supervised::replay(json)?)
+        }
         Source::Recipe(json) => Master::from_recipe(id, json.as_bytes()),
         Source::Master(bytes) => Master::from_bytes(id, bytes),
     }
@@ -93,9 +96,20 @@ pub fn tessellate(id: &str, source: &Source, units_per_pixel: f64) -> Result<Dis
     })
 }
 
-/// Replays a recipe tree to its exact OCCT BinTools bytes (no triangulation).
+/// Replays a recipe tree to its exact OCCT BinTools bytes (no triangulation). A tree that
+/// geometry_core builds only under supervision runs in the supervised worker.
 #[cfg(feature = "exact")]
 pub fn replay(json: &str) -> Result<Vec<u8>, String> {
+    if crate::supervised::needs_supervision(json) {
+        return crate::supervised::replay(json);
+    }
+    replay_flags(json, 0)
+}
+
+/// [`replay`] in this process with geometry_core replay `flags` (the worker passes
+/// `REPLAY_FLAG_SUPERVISED`; nothing else may).
+#[cfg(feature = "exact")]
+pub fn replay_flags(json: &str, flags: u32) -> Result<Vec<u8>, String> {
     extern "C" {
         fn narwhal_geometry_core_recipe_replay_v1(
             input: *const u8,
@@ -112,7 +126,7 @@ pub fn replay(json: &str) -> Result<Vec<u8>, String> {
         narwhal_geometry_core_recipe_replay_v1(
             json.as_ptr(),
             json.len(),
-            0,
+            flags,
             out,
             cap,
             detail.as_mut_ptr(),
@@ -325,6 +339,11 @@ pub fn bevel_edge_targets(_query: &str) -> Result<serde_json::Value, String> {
 /// Without the exact kernel nothing can be checked: false (the master wins).
 pub fn rebuilds(recipe: &str, bintools: &[u8]) -> bool {
     replay(recipe).is_ok_and(|b| b == bintools)
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn replay_flags(_json: &str, _flags: u32) -> Result<Vec<u8>, String> {
+    Err("exact OCCT solids need a native host built with the `exact` feature".into())
 }
 
 #[cfg(not(feature = "exact"))]

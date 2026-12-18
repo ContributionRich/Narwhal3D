@@ -3,7 +3,7 @@
 //! Cap, ExtrudeSrf, ExtrudeCrvToPoint, ExtrudeCrvTapered, Sweep1 and OffsetSrf. Every result
 //! is an exact geometry_core recipe replayed through OCCT (never faceted) and published as
 //! ONE Undo record; anything the recipe cannot carry is refused by name and changes nothing.
-use super::{curve_profile, exact_solid, profile_of, App};
+use super::{curve_profile, exact_solid, App};
 use crate::document::{Document, Geometry, NurbsCurve};
 use narwhal_command_core::engine::CommandId;
 use narwhal_command_core::other_commands::planarsrf_plan as psp;
@@ -89,6 +89,44 @@ pub(super) fn plane_normal(c: &NurbsCurve) -> Option<P3> {
     p.iter()
         .all(|q| dot(sub(*q, o), n).abs() <= 1e-7 * size.max(1.0))
         .then_some(n)
+}
+
+/// MEASURED `bridge.curve_recipe`: a profile travels BY TYPE, because the type decides
+/// what OCCT builds -- a circle as `circle` (a disc extrudes to {CYLINDER:1, PLANE:2}; as a
+/// B-spline it is a SURFACEOFEXTRUSION), a degree-1 curve as `polyline`, else `nurbs`.
+pub(super) fn typed_profile(c: &NurbsCurve) -> Value {
+    if c.order == 2 {
+        let pts: Vec<P3> = c
+            .cvs
+            .chunks_exact(4)
+            .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+            .collect();
+        return json!({"ctype": "polyline", "points": pts});
+    }
+    if closed(c) {
+        if let Some(n) = plane_normal(c) {
+            let p = crate::tess::sample_curve(c, 0.0);
+            let (a, b, q) = (p[0], p[p.len() / 3], p[2 * p.len() / 3]);
+            // Circumcentre of three samples.
+            let (ab, aq) = (sub(b, a), sub(q, a));
+            let w = cross(ab, aq);
+            let ww = dot(w, w);
+            if ww > 0.0 {
+                let t1 = cross(w, ab).map(|v| v * dot(aq, aq));
+                let t2 = cross(aq, w).map(|v| v * dot(ab, ab));
+                let o = [0, 1, 2].map(|k| a[k] + (t1[k] + t2[k]) / (2.0 * ww));
+                let r = dot(sub(a, o), sub(a, o)).sqrt();
+                if r > 0.0
+                    && p.iter().all(|x| {
+                        (dot(sub(*x, o), sub(*x, o)).sqrt() - r).abs() <= 1e-9 * r.max(1.0)
+                    })
+                {
+                    return json!({"ctype": "circle", "radius": r, "center": o, "normal": n});
+                }
+            }
+        }
+    }
+    curve_profile(c)
 }
 
 /// Whether `pt` lies inside the closed polygon `poly`, both projected onto the plane `n`.
@@ -178,7 +216,7 @@ impl App {
                     .map(|f| {
                         let loops: Vec<Value> = f
                             .iter()
-                            .map(|i| json!([curve_profile(curves[*i])]))
+                            .map(|i| json!([typed_profile(curves[*i])]))
                             .collect();
                         exact_solid("PlanarSrf", json!({"kind": "planar_face", "loops": loops}))
                     })
@@ -195,7 +233,7 @@ impl App {
                 let mut curves: Vec<Value> = r
                     .names
                     .iter()
-                    .map(|n| profile_of(doc, n))
+                    .map(|n| curve_named(doc, n).map(typed_profile))
                     .collect::<Result<_, _>>()?;
                 if curves.len() == 2 {
                     // MEASURED `bridge.make_edge_srf`: two curves are closed with straight
@@ -219,24 +257,12 @@ impl App {
                 )?]
             }
             CommandId::Cap => {
-                // OURS: geometry_core's general `cap` recipe needs the supervised exact worker,
-                // which the native host does not run yet. An open extrusion, surface prism or
-                // extrusion to a point is capped exactly by replaying its own recipe with
-                // `solid` set (the same OCCT build with planar caps, airtight); anything else
-                // is refused by name and nothing changes.
+                // MEASURED `bridge.cap_planar_holes_occt`: geometry_core's exact `cap` closure,
+                // replayed in the supervised worker (`crate::supervised`), never in the host.
                 let mut out = Vec::new();
                 for n in &r.names {
-                    let mut a = recipe_named(doc, n)?;
-                    let kind = a.get("kind").and_then(Value::as_str).unwrap_or("");
-                    let open = a.get("solid") == Some(&Value::Bool(false));
-                    if !(open && ["extrusion", "prism", "extrude_to_point"].contains(&kind)) {
-                        return Err(format!(
-                            "Cap: {n}: capping this object needs the supervised exact Cap \
-                             worker, which is not implemented in the native host yet"
-                        ));
-                    }
-                    a["solid"] = Value::Bool(true);
-                    out.push(exact_solid("Cap", a)?);
+                    let a = recipe_named(doc, n)?;
+                    out.push(exact_solid("Cap", json!({"kind": "cap", "a": a}))?);
                     remove.push(n.clone());
                 }
                 out
@@ -253,11 +279,20 @@ impl App {
                         r.cplane_z,
                     )
                     .map_err(|_| "ExtrudeSrf: the extrusion direction is not finite")?;
-                    out.push(exact_solid(
-                        "ExtrudeSrf",
-                        json!({"kind": "prism", "a": a, "dir": d.map(|v| v * r.distance),
-                            "both": r.flag(sc::SURFACE_BOTH_SIDES), "solid": r.flag(sc::SURFACE_SOLID)}),
-                    )?);
+                    let dir = d.map(|v| v * r.distance);
+                    let (both, solid) = (r.flag(sc::SURFACE_BOTH_SIDES), r.flag(sc::SURFACE_SOLID));
+                    // A region with one boundary extrudes through ExtrudeCrv's `extrusion`
+                    // recipe, so a disc gives {CYLINDER:1, PLANE:2}; a region with holes stays
+                    // the exact `prism` of the face (MEASURED `bridge.make_extrude_srf`).
+                    let loops = a["loops"].as_array().map_or(0, Vec::len);
+                    let single = a["loops"][0].as_array().filter(|l| l.len() == 1);
+                    let recipe = match single {
+                        Some(l) if loops == 1 => json!({"kind": "extrusion", "profile": l[0],
+                            "dir": dir, "both": both, "solid": solid}),
+                        _ => json!({"kind": "prism", "a": a, "dir": dir, "both": both,
+                            "solid": solid}),
+                    };
+                    out.push(exact_solid("ExtrudeSrf", recipe)?);
                 }
                 if r.flag(sc::SURFACE_DELETE_INPUT) {
                     remove = r.names.clone();
@@ -265,7 +300,7 @@ impl App {
                 out
             }
             CommandId::ExtrudeCrvToPoint => {
-                let profile = profile_of(doc, &r.names[0])?;
+                let profile = curve_named(doc, &r.names[0]).map(typed_profile)?;
                 if r.flag(sc::SURFACE_DELETE_INPUT) {
                     remove = r.names.clone();
                 }
@@ -276,18 +311,32 @@ impl App {
                 )?]
             }
             CommandId::ExtrudeCrvTapered => {
-                // MEASURED: geometry_core replays a drafted `extrusion` only in the supervised
-                // exact worker (recipe_composite); the native host does not run one yet, so it
-                // refuses by name rather than publish anything unchecked.
-                return Err(
-                    "ExtrudeCrvTapered: a tapered extrusion needs the supervised exact \
-                            worker, which is not implemented in the native host yet"
-                        .into(),
-                );
+                // MEASURED `ExtrudeCrvTaperedCmd`: `bridge.extrude_curve(.., draft_deg=..)`'s
+                // `extrusion` recipe with draft/corners/flip (replayed supervised).
+                let mut out = Vec::new();
+                for n in &r.names {
+                    let c = curve_named(doc, n)?;
+                    let d = narwhal_pure_core::extrude_plan::default_direction(
+                        plane_normal(c),
+                        r.cplane_z,
+                    )
+                    .map_err(|_| "ExtrudeCrvTapered: the extrusion direction is not finite")?;
+                    out.push(exact_solid(
+                        "ExtrudeCrvTapered",
+                        json!({"kind": "extrusion", "profile": typed_profile(c),
+                            "dir": d.map(|v| v * r.distance), "both": false,
+                            "solid": r.flag(sc::SURFACE_SOLID), "draft": r.draft_deg,
+                            "corners": r.corners, "flip": r.flag(sc::SURFACE_FLIP_ANGLE)}),
+                    )?);
+                }
+                if r.flag(sc::SURFACE_DELETE_INPUT) {
+                    remove = r.names.clone();
+                }
+                out
             }
             CommandId::Sweep1 => {
-                let rail = profile_of(doc, &r.names[0])?;
-                let section = profile_of(doc, &r.sections[0])?;
+                let rail = curve_named(doc, &r.names[0]).map(typed_profile)?;
+                let section = curve_named(doc, &r.sections[0]).map(typed_profile)?;
                 vec![exact_solid(
                     "Sweep1",
                     json!({"kind": "sweep1", "rail": rail, "section": section}),
@@ -331,6 +380,11 @@ fn face_normal(a: &Value) -> Option<P3> {
         return None;
     }
     let first = a.get("loops")?.get(0)?.get(0)?;
+    if first.get("ctype")?.as_str()? == "circle" {
+        let n: P3 = serde_json::from_value(first.get("normal")?.clone()).ok()?;
+        let l = dot(n, n).sqrt();
+        return (l > 0.0).then(|| n.map(|v| v / l));
+    }
     let pts: Vec<P3> = match first.get("ctype")?.as_str()? {
         "polyline" => serde_json::from_value(first.get("points")?.clone()).ok()?,
         "nurbs" => serde_json::from_value(first.get("poles")?.clone()).ok()?,
@@ -466,17 +520,23 @@ mod tests {
     }
 
     #[test]
-    fn extrudecrvtapered_refuses_by_name_and_changes_nothing() {
+    fn extrudecrvtapered_is_an_airtight_drafted_solid_along_the_curve_normal() {
         let mut a = app();
+        // A front-plane square: its plane normal is Y, not the Top CPlane's Z.
         typed(&mut a, "Polyline\n0,0,0\n4,0,0\n4,0,4\n0,0,4\nC\n");
         let c = name(&a, 0);
         typed(&mut a, &format!("ExtrudeCrvTapered\n{c}\n2\n"));
-        assert_eq!(a.scene.doc.objects.len(), 1);
+        let (v, i) = last_solid(&a);
+        assert_eq!(v["kind"], "extrusion", "{}", last(&a));
+        assert_eq!(v["draft"], 5.0);
+        let d = &v["dir"];
         assert!(
-            last(&a).contains("not implemented in the native host yet"),
-            "{}",
-            last(&a)
+            d[1].as_f64().unwrap().abs() == 2.0 && d[2].as_f64().unwrap() == 0.0,
+            "{d}"
         );
+        assert_eq!((i.airtight, i.face_count, planes(&i)), (1, 6, 6), "{i:?}");
+        // Positive DraftAngle tapers inward: less than the straight prism's 32.
+        assert!(i.volume < 32.0 && i.volume > 25.0, "{}", i.volume);
     }
 
     #[test]
@@ -488,9 +548,13 @@ mod tests {
         let s = name(&a, 1);
         typed(&mut a, &format!("ExtrudeSrf\n{s}\nSolid=Yes\n3\n"));
         let (v, i) = last_solid(&a);
-        assert_eq!(v["kind"], "prism", "{}", last(&a));
-        // MEASURED: a prism of a disc is 2 planes + 1 exact extrusion surface (never facets).
-        assert_eq!((i.airtight, i.face_count, planes(&i)), (1, 3, 2), "{i:?}");
+        assert_eq!(v["kind"], "extrusion", "{}", last(&a));
+        // A disc extrudes to {CYLINDER:1, PLANE:2}, airtight.
+        assert_eq!(
+            (i.airtight, i.face_count, planes(&i), i.kinds[1]),
+            (1, 3, 2, 1),
+            "{i:?}"
+        );
         let cyl = std::f64::consts::PI * 4.0 * 3.0;
         assert!((i.volume - cyl).abs() < 1e-6 * cyl, "{}", i.volume);
         // Open tube (no Solid) then Cap: an airtight cylinder.
@@ -501,7 +565,7 @@ mod tests {
         let count = a.scene.doc.objects.len();
         typed(&mut a, &format!("Cap\n{tube}\n\n"));
         let (v, i) = last_solid(&a);
-        assert_eq!(v["solid"], true, "{}", last(&a));
+        assert_eq!(v["kind"], "cap", "{}", last(&a));
         assert_eq!(i.airtight, 1, "{i:?}");
         assert!((i.volume - cyl).abs() < 1e-6 * cyl, "{}", i.volume);
         assert_eq!(

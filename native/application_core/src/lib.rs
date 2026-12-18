@@ -56,6 +56,7 @@ mod validation_shards;
 mod wire;
 mod worker_lease;
 pub use user_settings::{narwhal_user_settings_abi, narwhal_user_settings_json};
+pub use worker_lease::run_leased;
 
 use serde::Serialize;
 use session::{Registry, Reply, Request};
