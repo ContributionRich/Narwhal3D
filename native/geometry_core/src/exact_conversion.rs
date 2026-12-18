@@ -32,6 +32,16 @@ extern "C" {
         covers: *mut i32,
     ) -> i32;
     fn narwhal_occt_adapter_shape_facts(data: *const u8, length: usize, out: *mut u64) -> i32;
+    fn narwhal_occt_adapter_face_summaries(
+        data: *const u8,
+        length: usize,
+        max_faces: u64,
+        max_edges: u64,
+        max_vertices: u64,
+        out: *mut f64,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_mass_properties(
         data: *const u8,
         length: usize,
@@ -349,6 +359,67 @@ pub unsafe extern "C" fn narwhal_geometry_core_shape_facts_v1(
         }
         unsafe { ptr::copy_nonoverlapping(facts.as_ptr(), out, SHAPE_FACTS_LEN) };
         0
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Per face occurrence of caller-owned BinTools bytes, as `occt_backend.face_summary_list`
+/// computed it in Python: `out[2i]` the surface type code (the `shape_facts` order: plane,
+/// cylinder, cone, sphere, torus, bezier, bspline, revolution, extrusion, offset, other) and
+/// `out[2i + 1]` the face's span-safe area at eps 1e-9, 0 where it cannot be measured.
+/// Returns the face count `n`, writing `out` only when `capacity >= 2n`, or a negative error.
+/// # Safety
+/// `data` readable for `length` bytes, `out` writable for `capacity` f64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_face_summaries_v1(
+    data: *const u8,
+    length: usize,
+    out: *mut f64,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(data, length)
+        || (capacity != 0
+            && (!span_metadata_is_valid(out.cast_const(), capacity)
+                || spans_overlap(data, length, out.cast::<u8>(), capacity * 8)))
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let call = |buffer: *mut f64, room: usize, faces: &mut usize| unsafe {
+            narwhal_occt_adapter_face_summaries(
+                data,
+                length,
+                MAX_DECODED_FACES,
+                MAX_DECODED_EDGES,
+                MAX_DECODED_VERTICES,
+                buffer,
+                room,
+                faces,
+            )
+        };
+        let mut faces = 0usize;
+        let status = call(ptr::null_mut(), 0, &mut faces);
+        if status != ADAPTER_OK && status != ADAPTER_BUFFER_TOO_SMALL {
+            return adapter_error(status);
+        }
+        let needed = 2 * faces;
+        if needed == 0 || capacity < needed {
+            return faces as i64;
+        }
+        let mut rows = vec![0f64; needed];
+        let mut again = 0usize;
+        let status = call(rows.as_mut_ptr(), needed, &mut again);
+        if status != ADAPTER_OK {
+            return adapter_error(status);
+        }
+        if again != faces {
+            return ERROR_KERNEL_FAILURE;
+        }
+        unsafe { ptr::copy_nonoverlapping(rows.as_ptr(), out, needed) };
+        faces as i64
     }))
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
@@ -931,6 +1002,48 @@ mod tests {
         let sphere = replayed(r#"{"kind":"sphere","radius":2}"#);
         let (status, out) = facts(&sphere);
         assert_eq!((status, out[2], out[7]), (0, 1, 1));
+    }
+
+    fn face_summaries(bytes: &[u8]) -> Vec<(u32, f64)> {
+        let n = unsafe {
+            narwhal_geometry_core_face_summaries_v1(bytes.as_ptr(), bytes.len(), ptr::null_mut(), 0)
+        };
+        assert!(n >= 0, "{n}");
+        let mut out = vec![0f64; 2 * n as usize];
+        let again = unsafe {
+            narwhal_geometry_core_face_summaries_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(again, n);
+        out.chunks(2).map(|r| (r[0] as u32, r[1])).collect()
+    }
+
+    #[test]
+    fn face_summaries_name_each_face_with_its_exact_area() {
+        // r=3 h=5 cylinder: two 9pi discs and one 30pi wall, still a CYLINDER.
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        let mut rows = face_summaries(&cylinder);
+        rows.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), [0, 0, 1]);
+        let pi = std::f64::consts::PI;
+        for (row, want) in rows.iter().zip([9.0 * pi, 9.0 * pi, 30.0 * pi]) {
+            assert!((row.1 - want).abs() < 1e-9, "{rows:?}");
+        }
+        let block = face_summaries(&box_bytes(1., 2., 3.));
+        let mut areas: Vec<f64> = block.iter().map(|r| r.1).collect();
+        areas.sort_by(f64::total_cmp);
+        for (got, want) in areas.iter().zip([2.0, 2.0, 3.0, 3.0, 6.0, 6.0]) {
+            assert!((got - want).abs() < 1e-12, "{areas:?}");
+        }
+        assert!(block.iter().all(|r| r.0 == 0));
+        let short = unsafe {
+            narwhal_geometry_core_face_summaries_v1(cylinder.as_ptr(), 0, ptr::null_mut(), 0)
+        };
+        assert_eq!(short, ERROR_LIMIT_EXCEEDED);
     }
 
     #[test]

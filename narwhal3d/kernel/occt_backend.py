@@ -653,28 +653,43 @@ def edge_curves(shape):
 def face_summary_list(shape):
     """``[(surface_type, area)]`` per face -- what `Explode` can honestly report.
 
-    Areas use an explicit tolerance: `BRepGProp` at its DEFAULT tolerance is ~0.2 % wrong on
-    a B-spline face, and a tool for verifying geometry must
-    not quote a number that is quietly wrong. They are integrated natively, exact across the
-    knots of an extrusion's basis curve (#404).
+    NATIVE (`narwhal_geometry_core_face_summaries_v1`), one pass over the faces. Areas use an
+    explicit tolerance (1e-9): `BRepGProp` at its DEFAULT tolerance is ~0.2 % wrong on a
+    B-spline face, and a tool for verifying geometry must not quote a number that is quietly
+    wrong. They are exact across the knots of an extrusion's basis curve (#404). A face whose
+    area cannot be measured reads 0.0.
     """
-    _need()
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
+    import ctypes
+    from .. import native_geometry
 
-    out = []
-    exp = TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE)
-    while exp.More():
-        face = TopoDS.Face(exp.Current())
-        exp.Next()
-        name = str(BRepAdaptor_Surface(face).GetType()).split("_")[-1].upper()
-        try:
-            out.append((name, _surface_properties(face, 1e-9)[0]))
-        except Exception:  # noqa: BLE001
-            out.append((name, 0.0))
-    return out
+    _need()
+    data = bytes(shape_to_bytes(shape, triangles=False))
+    if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("face summary input exceeds transport budget")
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        symbol = "narwhal_geometry_core_face_summaries_v1"
+        if binding is None or not hasattr(binding.library, symbol):
+            raise KernelError("native face summaries unavailable")
+        fn = getattr(binding.library, symbol)
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_double),
+                       ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        faces = int(fn(data, len(data), None, 0))
+        if faces > 0:
+            out = (ctypes.c_double * (2 * faces))()
+            again = int(fn(data, len(data), out, 2 * faces))
+            if again != faces:
+                raise KernelError(f"native face summaries changed ({again})")
+    if faces < 0:
+        raise KernelError(f"native face summaries refused ({faces})")
+    return [(_SUMMARY_FACE_TYPES[int(out[2 * i])], out[2 * i + 1]) for i in range(faces)]
+
+
+#: `face_summary_list` names, in the native surface type code order (OCCT's GeomAbs names).
+_SUMMARY_FACE_TYPES = ("PLANE", "CYLINDER", "CONE", "SPHERE", "TORUS", "BEZIERSURFACE",
+                       "BSPLINESURFACE", "SURFACEOFREVOLUTION", "SURFACEOFEXTRUSION",
+                       "OFFSETSURFACE", "OTHERSURFACE")
 
 
 def _cap_native_binding():

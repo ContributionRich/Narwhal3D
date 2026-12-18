@@ -324,6 +324,73 @@ extern "C" std::int32_t narwhal_occt_adapter_face_covers_translated(
   }
 }
 
+// Surface type code of a face: plane, cylinder, cone, sphere, torus, bezier, bspline,
+// revolution, extrusion, offset, other = 0..10 (shape facts and face summaries).
+namespace {
+std::size_t surface_type_code(const TopoDS_Face& face) {
+  switch (BRepAdaptor_Surface(face).GetType()) {
+    case GeomAbs_Plane: return 0;
+    case GeomAbs_Cylinder: return 1;
+    case GeomAbs_Cone: return 2;
+    case GeomAbs_Sphere: return 3;
+    case GeomAbs_Torus: return 4;
+    case GeomAbs_BezierSurface: return 5;
+    case GeomAbs_BSplineSurface: return 6;
+    case GeomAbs_SurfaceOfRevolution: return 7;
+    case GeomAbs_SurfaceOfExtrusion: return 8;
+    case GeomAbs_OffsetSurface: return 9;
+    default: return 10;
+  }
+}
+}  // namespace
+
+// occt_backend.face_summary_list: per face occurrence (TopExp_Explorer order),
+// out[2i] = surface type code, out[2i + 1] = area at eps 1e-9, span-safe as
+// narwhal_occt_adapter_surface_properties measures one face. A face whose area cannot be
+// measured (over the resource caps, a kernel failure, a non-finite result) reads 0, as the
+// Python loop recorded it. *required = face count; kBufferTooSmall when capacity < 2 * n.
+extern "C" std::int32_t narwhal_occt_adapter_face_summaries(
+    const std::uint8_t* data, std::size_t length, std::uint64_t max_faces,
+    std::uint64_t max_edges, std::uint64_t max_vertices, double* out, std::size_t capacity,
+    std::size_t* required) noexcept {
+  if (data == nullptr || length == 0 || required == nullptr || (capacity != 0 && out == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = deserialize_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    std::vector<double> rows;
+    for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
+      const TopoDS_Face face = TopoDS::Face(it.Current());
+      double area = 0.0;
+      try {
+        if (within_resource_caps(face, max_faces, max_edges, max_vertices)) {
+          GProp_GProps properties;
+          const double error = span_safe_surface(face, properties, 1e-9);
+          const double mass = properties.Mass();
+          if (std::isfinite(mass) && std::isfinite(error)) area = mass;
+        }
+      } catch (...) {
+        area = 0.0;
+      }
+      rows.push_back(static_cast<double>(surface_type_code(face)));
+      rows.push_back(area);
+    }
+    *required = rows.size() / 2;
+    if (capacity < rows.size()) return kBufferTooSmall;
+    if (!rows.empty()) std::memcpy(out, rows.data(), rows.size() * sizeof(double));
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
 // occt_backend.is_valid / solid_count / face_count / is_airtight / face_types in one pass.
 // out[0] valid (BRepCheck_Analyzer with geometry controls), out[1] solid occurrences
 // (TopExp_Explorer, so a compound repeating a solid counts it twice), out[2] airtight
@@ -365,21 +432,7 @@ extern "C" std::int32_t narwhal_occt_adapter_shape_facts(const std::uint8_t* dat
     facts[2] = airtight ? 1U : 0U;
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
       ++facts[3];
-      std::size_t slot = 14;
-      switch (BRepAdaptor_Surface(TopoDS::Face(it.Current())).GetType()) {
-        case GeomAbs_Plane: slot = 4; break;
-        case GeomAbs_Cylinder: slot = 5; break;
-        case GeomAbs_Cone: slot = 6; break;
-        case GeomAbs_Sphere: slot = 7; break;
-        case GeomAbs_Torus: slot = 8; break;
-        case GeomAbs_BezierSurface: slot = 9; break;
-        case GeomAbs_BSplineSurface: slot = 10; break;
-        case GeomAbs_SurfaceOfRevolution: slot = 11; break;
-        case GeomAbs_SurfaceOfExtrusion: slot = 12; break;
-        case GeomAbs_OffsetSurface: slot = 13; break;
-        default: break;
-      }
-      ++facts[slot];
+      ++facts[4 + surface_type_code(TopoDS::Face(it.Current()))];
     }
     std::memcpy(out, facts, sizeof facts);
     return kOk;

@@ -2416,6 +2416,30 @@
       "note": "Deleted the OCP BRepExtrema bodies of distance_to_shape and minimum_distance. Parity with the retired Python: 1545 distances (60 points x 10 shapes incl. cylinder, torus, NURBS, edge; per-face and per-edge rows; 45 shape pairs) bit-identical."
     },
     {
+      "id": "occt-python-face-summaries",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "face_summary_list"
+      ],
+      "inline": true,
+      "bytes": 1033,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_face_summaries_v1 (surface type code and span-safe area at eps 1e-9 per face occurrence, one pass); Python keeps the serialization wrapper face_summary_list",
+      "status": "retired",
+      "reachable": "every face_summary_list caller now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc every area written as 1: face_summaries_name_each_face_with_its_exact_area RED",
+          "exact_conversion.inc cylinder coded as plane: face_summaries_name_each_face_with_its_exact_area RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP explorer/BRepAdaptor_Surface/per-face _surface_properties loop of face_summary_list. Parity with the retired Python on 13 shapes (57 faces: filleted box, cylinder {PLANE:2, CYLINDER:1}, cone, sphere, torus, B-spline and kinked extrusions, revolution, Bezier, offset, NURBS-converted cylinder, drilled box, compound repeating a solid): identical type names and bit-identical areas."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [
