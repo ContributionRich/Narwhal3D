@@ -1492,3 +1492,55 @@ fn test_26_case_inventory_is_complete_and_pinned() {
     assert_eq!(v["passed"].as_u64(), Some(EARCLIP_CHECKS as u64));
     assert_eq!(v["failures"], json!([]));
 }
+
+/// Every `narwhal3d` module the startup preflight imports must exist, or the
+/// app refuses to start when a retired Python module is still named there.
+fn startup_imports(source: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut rest = source;
+    while let Some(at) = rest.find("from narwhal3d") {
+        rest = &rest[at + "from narwhal3d".len()..];
+        if let Some(dotted) = rest.strip_prefix('.') {
+            let end = dotted
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(dotted.len());
+            names.push(dotted[..end].to_owned());
+            continue;
+        }
+        let Some(list) = rest.trim_start().strip_prefix("import") else {
+            continue;
+        };
+        let list = list.trim_start();
+        let body = match list.strip_prefix('(') {
+            Some(inner) => &inner[..inner.find(')').unwrap_or(inner.len())],
+            None => &list[..list.find('\n').unwrap_or(list.len())],
+        };
+        for item in body.split(',') {
+            let name = item.split_whitespace().next().unwrap_or("");
+            if !name.is_empty() {
+                names.push(name.to_owned());
+            }
+        }
+    }
+    names
+}
+
+#[test]
+fn startup_preflight_imports_only_existing_modules() {
+    let source = fs::read_to_string(root().join("launch/check_native.py")).unwrap();
+    let names = startup_imports(&source);
+    assert!(names.iter().any(|n| n == "native_pure"), "{names:?}");
+    let missing: Vec<_> = names
+        .iter()
+        .filter(|n| {
+            !root().join(format!("narwhal3d/{n}.py")).is_file()
+                && !root().join(format!("narwhal3d/{n}")).is_dir()
+        })
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "preflight imports retired modules: {missing:?}"
+    );
+    let broken = format!("{source}\n    from narwhal3d import divide as divide_mod\n");
+    assert!(startup_imports(&broken).iter().any(|n| n == "divide"));
+}

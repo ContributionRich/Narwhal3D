@@ -106,9 +106,6 @@ PROTOCOL_EXPORTS.update({name: owner for name, owner in REQUIRED_PURE_EXPORTS.it
 
 REQUIRED_PURE_EXPORTS['narwhal_pure_core_remove_join_cv_v1'] = 'joint'
 PROTOCOL_EXPORTS['narwhal_pure_core_remove_join_cv_v1'] = 'joint'
-REQUIRED_PURE_EXPORTS['narwhal_pure_core_divide_abi_version'] = 'divide'
-REQUIRED_PURE_EXPORTS['narwhal_pure_core_divide_polyline_v1'] = 'divide'
-PROTOCOL_EXPORTS['narwhal_pure_core_divide_polyline_v1'] = 'divide'
 
 REQUIRED_PURE_EXPORTS['narwhal_pure_core_conic_net_v1'] = 'conics'
 PROTOCOL_EXPORTS['narwhal_pure_core_conic_net_v1'] = 'conics'
@@ -352,7 +349,7 @@ class DesktopNativeStartup(unittest.TestCase):
                  'earclip':'earclip', 'control preview':'control_preview',
                  'preview':'preview', 'DXF reader':'dxf_reader',
                  'nearest':'nearest', 'options':'option_framework', 'joint':'joint',
-                 'sweep_frames':'sweep_frames', 'conics':'conics', 'divide':'divide'}
+                 'sweep_frames':'sweep_frames', 'conics':'conics'}
         for symbol,owner in REQUIRED_PURE_EXPORTS.items():
             with self.subTest(symbol=symbol):
                 marker = "('"+owner+"', "+names[owner]+")"
