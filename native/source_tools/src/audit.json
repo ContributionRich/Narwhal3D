@@ -2397,7 +2397,8 @@
       "native/host_scene/src/lib.rs",
       "native/host_scene/tests/consumer.rs",
       "native/command_core/src/join.rs",
-      "native/command_core/tests/join.rs"
+      "native/command_core/tests/join.rs",
+      "spike/test_cmdbar_native_paint_gui.py"
     ]
   },
   "FORBIDDEN_EXACT": {
