@@ -391,15 +391,12 @@ def _loop_samples(loop, per=8):
     """`per` points per curve of `loop`, at the midpoints of equal composite-parameter steps.
     NATIVE (`narwhal_geometry_core_wire_samples_v1`, BRepAdaptor_CompCurve)."""
     import ctypes
-    from .. import native_geometry
 
     pts = []
     out = (ctypes.c_double * (3 * per))()
     for d in loop:
         data = _distance_bytes(wire_from_curve(d))
-        with native_geometry._lock:
-            status = int(_native_distance_fn(native_geometry, "wire_samples")(
-                data, len(data), per, out))
+        status = _native("wire_samples", data, len(data), per, out)
         if status != 0:
             raise KernelError(f"native wire samples failed ({status})")
         pts.extend((out[3 * k], out[3 * k + 1], out[3 * k + 2]) for k in range(per))
@@ -1039,10 +1036,7 @@ def document_kernel_binding():
 def document_validation_threads():
     """Bound exact validation's native parallel work to two threads in its worker. NATIVE:
     validation runs in geometry_core's kernel, so that is the pool bounded."""
-    from .. import native_geometry
-
-    with native_geometry._lock:
-        status = int(_native_distance_fn(native_geometry, "validation_threads")(2))
+    status = _native("validation_threads", 2)
     if status != 2:
         raise KernelError(f"native validation thread bound failed ({status})")
 
@@ -1107,10 +1101,7 @@ def document_clear_cache_flags(shape):
 
 def document_current_binary_format():
     """Current kernel binary encoding; admission/writer policy lives in document_compat."""
-    from .. import native_geometry
-
-    with native_geometry._lock:
-        return int(_native_distance_fn(native_geometry, "binary_format")())
+    return _native("binary_format")
 
 
 def document_schema1_volume(shape):
@@ -1122,13 +1113,10 @@ def document_schema1_volume(shape):
     NATIVE (`narwhal_geometry_core_schema1_volume_v1`): the same plain BRepGProp call.
     """
     import ctypes
-    from .. import native_geometry
 
     data = _distance_bytes(shape)
     out = ctypes.c_double(0.0)
-    with native_geometry._lock:
-        status = int(_native_distance_fn(native_geometry, "schema1_volume")(
-            data, len(data), ctypes.byref(out)))
+    status = _native("schema1_volume", data, len(data), ctypes.byref(out))
     if status != 0:
         raise KernelError(f"native schema-1 volume failed ({status})")
     return out.value
@@ -1754,14 +1742,12 @@ def _part_info(shape, kind, index):
     part `index` of `kind` (1 face, 2 edge, 3 vertex), or ``(None, part count)`` when
     `index` is out of range."""
     import ctypes
-    from .. import native_geometry
 
     data = _distance_bytes(shape)
     out = (ctypes.c_double * 5)()
     count = ctypes.c_uint64(0)
-    with native_geometry._lock:
-        fn = _native_distance_fn(native_geometry, "part_info")
-        status = int(fn(data, len(data), kind, max(0, int(index)), out, ctypes.byref(count)))
+    status = _native("part_info", data, len(data), kind, max(0, int(index)), out,
+                     ctypes.byref(count))
     if status == -1:
         return None, int(count.value)
     if status != 0:
@@ -2699,6 +2685,14 @@ def minimum_distance(left, right):
 _DISTANCE_FNS = {}
 
 
+def _native(name, *args):
+    """One `narwhal_geometry_core_<name>_v1` call under the library lock: its int status."""
+    from .. import native_geometry
+
+    with native_geometry._lock:
+        return int(_native_distance_fn(native_geometry, name)(*args))
+
+
 def _native_distance_fn(native_geometry, name):
     """The native `narwhal_geometry_core_<name>_v1`, its ctypes signature set once per
     loaded library (setting argtypes on every call cost more than a cached query)."""
@@ -3174,7 +3168,6 @@ def bevel_edge_endpoints(shape, indices):
     own orientation.
     """
     import ctypes
-    from .. import native_geometry
 
     data = _distance_bytes(shape)
     out = (ctypes.c_double * 6)()
@@ -3182,9 +3175,7 @@ def bevel_edge_endpoints(shape, indices):
     result = {}
     for index in indices:
         i = int(index)
-        with native_geometry._lock:
-            fn = _native_distance_fn(native_geometry, "edge_ends")
-            status = int(fn(data, len(data), max(0, i), out, ctypes.byref(count)))
+        status = _native("edge_ends", data, len(data), max(0, i), out, ctypes.byref(count))
         if i != index or status == -1:
             edges = int(count.value) if status == -1 else len(_unique_edges(shape))
             raise KernelError(f"invalid bevel edge index {index}; expected 1..{edges}")
