@@ -2,7 +2,7 @@
 //! #76/#134/#136/#138/#150 and `spike/test_research13_*`), not this crate's source.
 use narwhal_command_core::selection::*;
 use narwhal_command_core::{TextRef, ABI_VERSION, CAPACITY, MALFORMED, OK};
-use std::mem::size_of;
+use std::mem::{size_of, MaybeUninit};
 use std::ptr;
 
 fn obj(name: &str, kind: u32, flags: u32, faces: u32) -> ObjectFacts {
@@ -15,6 +15,7 @@ fn obj(name: &str, kind: u32, flags: u32, faces: u32) -> ObjectFacts {
         user_text: Vec::new(),
         layer: 0,
         fingerprint: None,
+        visible_pixels: 0,
     }
 }
 
@@ -178,6 +179,8 @@ fn the_c_abi_returns_rows_and_the_report() {
             user_text_count: 0,
             fingerprint: ptr::null(),
             fingerprint_len: 0,
+            visible_pixels: 0,
+            reserved: 0,
         })
         .collect();
     let (mut out, mut text) = ([9u32; 4], [0u8; 64]);
@@ -209,7 +212,7 @@ fn the_c_abi_returns_rows_and_the_report() {
     let mut r = request(77, &rows, &mut out, &mut text);
     assert_eq!(unsafe { nc_selection_compute(&mut r) }, MALFORMED);
     let mut bad = rows.clone();
-    bad[0].flags = 32; // past the defined flag bits
+    bad[0].flags = 64; // past the defined flag bits
     let mut r = request(SELECT_ALL, &bad, &mut out, &mut text);
     assert_eq!(unsafe { nc_selection_compute(&mut r) }, MALFORMED);
     let wanted = [7u32];
@@ -664,4 +667,299 @@ fn selid_refuses_unknown_malformed_empty_hidden_and_locked_by_name() {
             ))
         );
     }
+}
+
+// ---- SelVisible (#1020)
+
+fn vis_obj(name: &str, kind: u32, flags: u32, faces: u32, visible_pixels: u32) -> ObjectFacts {
+    ObjectFacts {
+        visible_pixels,
+        ..obj(name, kind, flags, faces)
+    }
+}
+
+#[test]
+fn selvisible_selects_unoccluded_surfaces_and_meshes_in_crossing_window() {
+    let cw = OBJECT_IN_CROSSING_WINDOW;
+    let f = vec![
+        vis_obj("Srf", OBJECT_BREP, cw, 1, 24),
+        vis_obj("Polysrf", OBJECT_BREP, cw, 6, 1),
+        vis_obj("Ext", OBJECT_EXTRUSION, cw, 0, 5),
+        vis_obj("Mesh", OBJECT_MESH, cw, 0, 100),
+        // Excluded: occluded (visible_pixels == 0)
+        vis_obj("OccludedSrf", OBJECT_BREP, cw, 1, 0),
+        vis_obj("OccludedMesh", OBJECT_MESH, cw, 0, 0),
+        // Excluded: outside crossing window even with visible_pixels > 0
+        vis_obj("OutsideSrf", OBJECT_BREP, 0, 1, 40),
+        vis_obj("OutsideMesh", OBJECT_MESH, 0, 0, 40),
+        // Excluded: curves, points, and other non-surface/non-mesh types
+        vis_obj("Crv", OBJECT_CURVE, cw, 0, 15),
+        vis_obj("Pt", OBJECT_POINT, cw, 0, 10),
+        vis_obj("Other", OBJECT_OTHER, cw, 0, 10),
+        // Excluded: hidden or locked
+        vis_obj("HiddenSrf", OBJECT_BREP, cw | OBJECT_HIDDEN, 1, 10),
+        vis_obj("LockedMesh", OBJECT_MESH, cw | OBJECT_LOCKED, 0, 10),
+    ];
+    let (rows, apply) = select(SELECT_VISIBLE, &f, &[]).unwrap();
+    assert_eq!(apply, APPLY_DOCUMENT);
+    let selected: Vec<&str> = rows.iter().map(|&i| f[i].name.as_str()).collect();
+    assert_eq!(selected, ["Srf", "Polysrf", "Ext", "Mesh"]);
+    assert_eq!(
+        report(SELECT_VISIBLE, &f, &[], &rows, &[]).as_deref(),
+        Some("4 objects added to selection.")
+    );
+    assert_eq!(
+        report(SELECT_VISIBLE, &f, &["srf", "polysrf", "ext"], &rows, &[]).as_deref(),
+        Some("1 mesh added to selection.")
+    );
+    // Single-surface and empty reports
+    let only_srf = vec![vis_obj("S1", OBJECT_BREP, cw, 1, 3)];
+    let (s_rows, _) = select(SELECT_VISIBLE, &only_srf, &[]).unwrap();
+    assert_eq!(
+        report(SELECT_VISIBLE, &only_srf, &[], &s_rows, &[]).as_deref(),
+        Some("1 surface added to selection.")
+    );
+    let all_occluded = vec![vis_obj("Occ", OBJECT_MESH, cw, 0, 0)];
+    let (occ_rows, _) = select(SELECT_VISIBLE, &all_occluded, &[]).unwrap();
+    assert!(occ_rows.is_empty());
+    assert_eq!(
+        report(SELECT_VISIBLE, &all_occluded, &[], &occ_rows, &[]).as_deref(),
+        Some("No objects added to selection.")
+    );
+}
+
+#[test]
+fn selvisible_c_abi_reads_visible_pixels_and_crossing_flag() {
+    let raw_names = ["S1", "Occ", "M1", "Out"];
+    let rows = [
+        SelectionObject {
+            name: raw_names[0].as_ptr(),
+            name_len: raw_names[0].len(),
+            kind: OBJECT_BREP,
+            flags: OBJECT_IN_CROSSING_WINDOW,
+            faces: 1,
+            layer: 0,
+            groups: ptr::null(),
+            group_count: 0,
+            user_text: ptr::null(),
+            user_text_count: 0,
+            fingerprint: ptr::null(),
+            fingerprint_len: 0,
+            visible_pixels: 7,
+            reserved: 0,
+        },
+        SelectionObject {
+            name: raw_names[1].as_ptr(),
+            name_len: raw_names[1].len(),
+            kind: OBJECT_BREP,
+            flags: OBJECT_IN_CROSSING_WINDOW,
+            faces: 6,
+            layer: 0,
+            groups: ptr::null(),
+            group_count: 0,
+            user_text: ptr::null(),
+            user_text_count: 0,
+            fingerprint: ptr::null(),
+            fingerprint_len: 0,
+            visible_pixels: 0,
+            reserved: 0,
+        },
+        SelectionObject {
+            name: raw_names[2].as_ptr(),
+            name_len: raw_names[2].len(),
+            kind: OBJECT_MESH,
+            flags: OBJECT_IN_CROSSING_WINDOW,
+            faces: 0,
+            layer: 0,
+            groups: ptr::null(),
+            group_count: 0,
+            user_text: ptr::null(),
+            user_text_count: 0,
+            fingerprint: ptr::null(),
+            fingerprint_len: 0,
+            visible_pixels: 19,
+            reserved: 0,
+        },
+        SelectionObject {
+            name: raw_names[3].as_ptr(),
+            name_len: raw_names[3].len(),
+            kind: OBJECT_MESH,
+            flags: 0,
+            faces: 0,
+            layer: 0,
+            groups: ptr::null(),
+            group_count: 0,
+            user_text: ptr::null(),
+            user_text_count: 0,
+            fingerprint: ptr::null(),
+            fingerprint_len: 0,
+            visible_pixels: 10,
+            reserved: 0,
+        },
+    ];
+    let mut out = [0u32; 4];
+    let mut text = [0u8; 64];
+    let mut r = request(SELECT_VISIBLE, &rows, &mut out, &mut text);
+    assert_eq!(unsafe { nc_selection_compute(&mut r) }, OK);
+    assert_eq!((&out[..r.rows_len], r.apply), (&[0, 2][..], APPLY_DOCUMENT));
+    r.wanted = out.as_ptr();
+    r.wanted_count = r.rows_len;
+    assert_eq!(unsafe { nc_selection_report(&mut r) }, OK);
+    assert_eq!(
+        (&text[..r.report_len], r.has_report),
+        (&b"2 objects added to selection."[..], 1)
+    );
+}
+
+#[test]
+fn ffi_maybe_uninit_capacity_ok_overlap_and_wrap_checks() {
+    let raw_names = ["S1", "M1"];
+    let rows: Vec<SelectionObject> = raw_names
+        .iter()
+        .map(|n| SelectionObject {
+            name: n.as_ptr(),
+            name_len: n.len(),
+            kind: OBJECT_MESH,
+            flags: OBJECT_IN_CROSSING_WINDOW,
+            faces: 0,
+            layer: 0,
+            groups: ptr::null(),
+            group_count: 0,
+            user_text: ptr::null(),
+            user_text_count: 0,
+            fingerprint: ptr::null(),
+            fingerprint_len: 0,
+            visible_pixels: 5,
+            reserved: 0,
+        })
+        .collect();
+
+    // 1. MaybeUninit CAPACITY then OK on nc_selection_compute
+    let mut uninit_rows = [MaybeUninit::<u32>::uninit(); 1];
+    let mut uninit_rep = [MaybeUninit::<u8>::uninit(); 8];
+    let mut r = SelectionRequest {
+        version: ABI_VERSION,
+        size: size_of::<SelectionRequest>() as u32,
+        command: SELECT_VISIBLE,
+        apply: 0,
+        objects: rows.as_ptr(),
+        object_count: rows.len(),
+        before: ptr::null(),
+        before_count: 0,
+        wanted: ptr::null(),
+        wanted_count: 0,
+        found: ptr::null(),
+        found_count: 0,
+        rows: uninit_rows.as_mut_ptr().cast::<u32>(),
+        rows_capacity: uninit_rows.len(),
+        rows_len: 0,
+        report: uninit_rep.as_mut_ptr().cast::<u8>(),
+        report_capacity: uninit_rep.len(),
+        report_len: 0,
+        has_report: 0,
+        reserved: 0,
+        groups: ptr::null(),
+        group_count: 0,
+        arguments: ptr::null(),
+        argument_count: 0,
+    };
+    assert_eq!(unsafe { nc_selection_compute(&mut r) }, CAPACITY);
+    assert_eq!(r.rows_len, 2);
+
+    let mut uninit_rows_ok = [MaybeUninit::<u32>::uninit(); 4];
+    r.rows = uninit_rows_ok.as_mut_ptr().cast::<u32>();
+    r.rows_capacity = uninit_rows_ok.len();
+    assert_eq!(unsafe { nc_selection_compute(&mut r) }, OK);
+    assert_eq!(r.rows_len, 2);
+    let written = unsafe {
+        [
+            uninit_rows_ok[0].assume_init(),
+            uninit_rows_ok[1].assume_init(),
+        ]
+    };
+    assert_eq!(written, [0, 1]);
+
+    // 2. MaybeUninit CAPACITY then OK on nc_selection_report
+    r.wanted = uninit_rows_ok.as_ptr().cast::<u32>();
+    r.wanted_count = r.rows_len;
+    assert_eq!(unsafe { nc_selection_report(&mut r) }, CAPACITY);
+    assert_eq!(r.report_len, "2 meshes added to selection.".len());
+
+    let mut uninit_rep_ok = [MaybeUninit::<u8>::uninit(); 64];
+    r.report = uninit_rep_ok.as_mut_ptr().cast::<u8>();
+    r.report_capacity = uninit_rep_ok.len();
+    assert_eq!(unsafe { nc_selection_report(&mut r) }, OK);
+    assert_eq!(r.has_report, 1);
+    let msg: Vec<u8> = uninit_rep_ok[..r.report_len]
+        .iter()
+        .map(|b| unsafe { b.assume_init() })
+        .collect();
+    assert_eq!(&msg, b"2 meshes added to selection.");
+
+    // 3. Pairwise overlap checks: rows/report aliasing, output aliasing input, output aliasing request
+    let mut shared = [0u32; 8];
+    let mut r_alias = SelectionRequest {
+        version: ABI_VERSION,
+        size: size_of::<SelectionRequest>() as u32,
+        command: SELECT_VISIBLE,
+        apply: 0,
+        objects: rows.as_ptr(),
+        object_count: rows.len(),
+        before: ptr::null(),
+        before_count: 0,
+        wanted: ptr::null(),
+        wanted_count: 0,
+        found: ptr::null(),
+        found_count: 0,
+        rows: shared.as_mut_ptr(),
+        rows_capacity: 4,
+        rows_len: 0,
+        report: shared.as_mut_ptr().cast::<u8>(),
+        report_capacity: 16,
+        report_len: 0,
+        has_report: 0,
+        reserved: 0,
+        groups: ptr::null(),
+        group_count: 0,
+        arguments: ptr::null(),
+        argument_count: 0,
+    };
+    assert_eq!(unsafe { nc_selection_compute(&mut r_alias) }, MALFORMED);
+
+    // rows overlaps objects input
+    let mut obj_buf = rows.clone();
+    let mut text = [0u8; 64];
+    let mut r_in_overlap = request(SELECT_VISIBLE, &obj_buf, &mut shared, &mut text);
+    r_in_overlap.rows = obj_buf.as_mut_ptr().cast::<u32>();
+    r_in_overlap.rows_capacity = 2;
+    assert_eq!(
+        unsafe { nc_selection_compute(&mut r_in_overlap) },
+        MALFORMED
+    );
+
+    // report overlaps request
+    let mut r_req_overlap = request(SELECT_VISIBLE, &rows, &mut shared, &mut text);
+    r_req_overlap.report = (&raw mut r_req_overlap).cast::<u8>();
+    r_req_overlap.report_capacity = 8;
+    assert_eq!(
+        unsafe { nc_selection_compute(&mut r_req_overlap) },
+        MALFORMED
+    );
+
+    // 4. Address-space wrap and misalignment and non-zero reserved
+    let mut r_wrap = request(SELECT_VISIBLE, &rows, &mut shared, &mut text);
+    r_wrap.rows = (usize::MAX - 3) as *mut u32;
+    r_wrap.rows_capacity = 4;
+    assert_eq!(unsafe { nc_selection_compute(&mut r_wrap) }, MALFORMED);
+
+    let mut aligned = [0u32; 8];
+    let mut r_align = request(SELECT_VISIBLE, &rows, &mut shared, &mut text);
+    r_align.rows = unsafe { aligned.as_mut_ptr().cast::<u8>().add(1).cast::<u32>() };
+    r_align.rows_capacity = 2;
+    assert_eq!(unsafe { nc_selection_compute(&mut r_align) }, MALFORMED);
+
+    let mut bad_res = rows.clone();
+    bad_res[0].reserved = 1;
+    let mut r_res = request(SELECT_VISIBLE, &bad_res, &mut shared, &mut text);
+    assert_eq!(unsafe { nc_selection_compute(&mut r_res) }, MALFORMED);
 }

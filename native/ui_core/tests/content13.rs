@@ -289,3 +289,38 @@ fn registered_incremental_save_drops_the_unavailable_suffix_only_when_registered
         Some("Save Small (Not implemented)")
     );
 }
+
+fn find_menu_label(rows: &Value, command: &str) -> Option<String> {
+    for row in rows.as_array()? {
+        let items = row["v"].as_array()?;
+        match items.first()?.as_str()? {
+            "item" if items.len() == 4 && items[3] == command => {
+                return items[1].as_str().map(str::to_owned);
+            }
+            "popup" if items.len() == 5 => {
+                if let Some(found) = find_menu_label(&items[3]["v"], command) {
+                    return Some(found);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+#[test]
+fn registered_selvisible_adds_edit_select_menu_item_only_when_registered() {
+    let edit_label = |registered: &[&str]| -> Option<String> {
+        let menus = invoke(2, json!({ "registered": registered }));
+        let edit = menus["v"]
+            .as_array()?
+            .iter()
+            .find(|m| m["v"][0] == "Edit")?;
+        find_menu_label(&edit["v"][1]["v"], "selvisible")
+    };
+    assert_eq!(edit_label(&["selall"]), None);
+    assert_eq!(
+        edit_label(&["selall", "selvisible"]).as_deref(),
+        Some("Select Visible Objects")
+    );
+}

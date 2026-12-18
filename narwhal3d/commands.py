@@ -22424,15 +22424,16 @@ class PointsOffCmd(Command):
         return None, True
 
 
-def _selection_facts(fobj, selector=0):
-    """`(name, kind, flags, faces, groups, user text, layer, fingerprint)` of one document
-    object for the native selection commands (#223): host facts only -- every decision is
-    native. Groups and user text are read for the property commands (10-14), the
-    geometry fingerprint for SelDup (18)."""
+def _selection_facts(fobj, selector=0, *, in_crossing_window=False, visible_pixels=0):
+    """`(name, kind, flags, faces, groups, user text, layer, fingerprint, visible_pixels)`
+    of one document object for the native selection commands (#223/#1020): host facts only
+    -- every decision is native. Groups and user text are read for the property commands
+    (10-14), the geometry fingerprint for SelDup (18)."""
     rich = 10 <= selector <= 14
     geom, attrs, modes = fobj.Geometry, fobj.Attributes, r3.ObjectMode
     flags = ((attrs.Mode == modes.Hidden) | (attrs.Mode == modes.Locked) << 1
-             | (attrs.Mode not in (modes.Normal, modes.Hidden, modes.Locked)) << 4)
+             | (attrs.Mode not in (modes.Normal, modes.Hidden, modes.Locked)) << 4
+             | (native_command.OBJECT_IN_CROSSING_WINDOW if in_crossing_window else 0))
     kind = next((k for k, cls in enumerate((r3.Curve, r3.Point, r3.Brep, r3.Extrusion, r3.Mesh), 1)
                  if isinstance(geom, cls)), 0)
     faces = 0
@@ -22464,7 +22465,8 @@ def _selection_facts(fobj, selector=0):
     mark = None if mark is None else repr(_zero_signs(mark))
     if selector == 20:      # SelID: the text slot carries the object's ID
         mark = str(attrs.Id)
-    return attrs.Name, kind, flags, faces, groups, user, int(attrs.LayerIndex), mark
+    return (attrs.Name, kind, flags, faces, groups, user, int(attrs.LayerIndex), mark,
+            int(visible_pixels))
 
 
 def _zero_signs(value):
@@ -22496,10 +22498,13 @@ class _NativeSelectCmd(Command):
             return line, True
         return (line if line is not None else report(found)), True
 
+    def _facts(self, ctx, file):
+        return [_selection_facts(f, self.selector) for f in file.Objects if f.Attributes.Name]
+
     def _native(self, ctx, arguments):
         """Compute natively, apply the rows; `(apply, line, names, found, report(found))`."""
         file = ctx.model.file
-        rows = [_selection_facts(f, self.selector) for f in file.Objects if f.Attributes.Name]
+        rows = self._facts(ctx, file)
         before = [ob.name for ob in ctx.selected_objects()]
         apply, wanted, line = native_command.select_objects(
             self.selector, rows, before, self.table(file), arguments)
@@ -22634,6 +22639,174 @@ class SelIDCmd(_NativeSelectCmd):
 
     name, description, selector = "SelID", "Select an object by its object ID.", 20
     steps = [("Object ID:", TEXT)]
+
+
+def _depth_visible_pixels(ui, pick_candidates, region, rv3d, rect):
+    """Count unoccluded depth-buffer pixels inside screen `rect` per visible object."""
+    candidates = [c for c in pick_candidates.collect(ui, "object")[0]
+                  if c.triangles and c.key[1] in ("Object", "Occluder")]
+    if not candidates:
+        return {}
+    w, h = int(region.width), int(region.height)
+    x0 = max(0, min(w, int(math.floor(rect[0]))))
+    y0 = max(0, min(h, int(math.floor(rect[1]))))
+    x1 = max(0, min(w, int(math.ceil(rect[2]))))
+    y1 = max(0, min(h, int(math.ceil(rect[3]))))
+    if x1 <= x0 or y1 <= y0:
+        return {}
+    try:
+        import gpu
+        from gpu_extras.batch import batch_for_shader
+        off = gpu.types.GPUOffScreen(w, h)
+        try:
+            with off.bind():
+                old_depth = gpu.state.depth_test_get()
+                old_mask = gpu.state.depth_mask_get()
+                old_blend = gpu.state.blend_get()
+                try:
+                    fb = gpu.state.active_framebuffer_get()
+                    fb.clear(color=(0.0, 0.0, 0.0, 0.0), depth=1.0)
+                    gpu.state.depth_test_set("LESS")
+                    gpu.state.depth_mask_set(True)
+                    gpu.state.blend_set("NONE")
+                    gpu.matrix.push_projection()
+                    try:
+                        gpu.matrix.push()
+                        try:
+                            gpu.matrix.load_projection_matrix(rv3d.perspective_matrix)
+                            gpu.matrix.load_identity()
+                            shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+                            for idx, cand in enumerate(candidates, 1):
+                                pts = [p for tri in cand.triangles for p in tri]
+                                batch = batch_for_shader(shader, "TRIS", {"pos": pts})
+                                r = (idx & 255) / 255.0
+                                g = ((idx >> 8) & 255) / 255.0
+                                b = ((idx >> 16) & 255) / 255.0
+                                shader.uniform_float("color", (r, g, b, 1.0))
+                                batch.draw(shader)
+                            buf = fb.read_color(x0, y0, x1 - x0, y1 - y0, 4, 0, "UBYTE")
+                        finally:
+                            gpu.matrix.pop()
+                    finally:
+                        gpu.matrix.pop_projection()
+                finally:
+                    gpu.state.blend_set(old_blend)
+                    gpu.state.depth_mask_set(old_mask)
+                    gpu.state.depth_test_set(old_depth)
+            counts = {}
+            for row in buf:
+                for px in row:
+                    cid = int(px[0]) | (int(px[1]) << 8) | (int(px[2]) << 16)
+                    if 1 <= cid <= len(candidates):
+                        name = candidates[cid - 1].key[0]
+                        counts[name] = counts.get(name, 0) + 1
+            return counts
+        finally:
+            off.free()
+    except Exception:  # noqa: BLE001 -- headless without GPU falls back to BVH depth rays
+        pass
+    inv = rv3d.perspective_matrix.inverted()
+    rw, rh = x1 - x0, y1 - y0
+    step_x = max(1, (rw + 63) // 64)
+    step_y = max(1, (rh + 63) // 64)
+    counts = {}
+    for py in range(y0, y1, step_y):
+        for px in range(x0, x1, step_x):
+            origin, direction, limit = pick_candidates._view_ray(inv, region, (px + 0.5, py + 0.5))
+            best_dist = limit
+            best_name = None
+            for cand in candidates:
+                if cand.tree is None:
+                    continue
+                hit, _n, _i, dist = cand.tree.ray_cast(origin, direction, best_dist)
+                if hit is not None and dist < best_dist:
+                    best_dist = dist
+                    best_name = cand.key[0]
+            if best_name is not None:
+                counts[best_name] = counts.get(best_name, 0) + 1
+    return counts
+
+
+def _viewport_visible_crossing_facts(p0, p1):
+    """Gather host crossing-window and depth-pass `visible_pixels` facts from active view."""
+    try:
+        from . import pick_candidates, select, ui
+    except Exception:  # noqa: BLE001
+        return None, None, "SelVisible: no viewport session"
+    area = ui.active_pane_area()
+    if area is None:
+        try:
+            import bpy
+            screen = getattr(bpy.context, "screen", None)
+            areas = [a for a in screen.areas if a.type == "VIEW_3D"] if screen is not None else []
+            area = areas[0] if areas else None
+        except Exception:  # noqa: BLE001
+            area = None
+    if area is None:
+        return None, None, "SelVisible: no viewport session"
+    space = area.spaces.active if getattr(area, "spaces", None) else None
+    rv3d = getattr(space, "region_3d", None)
+    region = next((r for r in getattr(area, "regions", ()) if getattr(r, "type", None) == "WINDOW"), None)
+    if rv3d is None or region is None or not region.width or not region.height:
+        return None, None, "SelVisible: no viewport session"
+    c0, c1 = ui._project_2d(region, rv3d, p0), ui._project_2d(region, rv3d, p1)
+    if c0 is None or c1 is None:
+        return None, None, "SelVisible: crossing window corners are outside the view"
+    rect = (min(c0[0], c1[0]), min(c0[1], c1[1]), max(c0[0], c1[0]), max(c0[1], c1[1]))
+    _, projection = ui._selection_projection_entry(region, rv3d)
+    crossing = set(ui._object_rectangle_hits(area, space, region, rv3d, projection, rect, select.CROSSING))
+    visible = _depth_visible_pixels(ui, pick_candidates, region, rv3d, rect)
+    return crossing, visible, None
+
+
+class SelVisibleCmd(_NativeSelectCmd):
+    """`SelVisible` -- select unoccluded surfaces and meshes in a crossing window (#1020).
+
+    OURS: prompts for two corners of a crossing window in the active view; the host
+    supplies crossing membership and depth-pass `visible_pixels`, and Rust decides."""
+
+    name = "SelVisible"
+    description = ("Select surfaces and meshes that are not hidden behind other objects "
+                   "inside a crossing window.")
+    selector = native_command.SELECT_VISIBLE
+    steps = [("First corner of crossing window:", POINT),
+             ("Other corner of crossing window:", POINT)]
+    records_undo = False
+
+    def on_cancel(self):
+        return f"{self.name} cancelled", True
+
+    def _facts(self, ctx, file):
+        crossing, visible = self._host_facts
+        return [
+            _selection_facts(
+                f,
+                self.selector,
+                in_crossing_window=f.Attributes.Name in crossing,
+                visible_pixels=visible.get(f.Attributes.Name, 0),
+            )
+            for f in file.Objects
+            if f.Attributes.Name
+        ]
+
+    def execute(self, ctx: NarwhalContext):
+        hook = getattr(ctx, "visible_crossing_facts", None)
+        if callable(hook):
+            p0 = self.args[0] if len(self.args) > 0 else None
+            p1 = self.args[1] if len(self.args) > 1 else None
+            res = hook(p0, p1)
+            if res is None:
+                return "SelVisible: no viewport session", True
+            crossing, visible = res
+            crossing, visible, refusal = set(crossing), dict(visible), None
+        elif len(self.args) < 2:
+            return "SelVisible: specify two corners of a crossing window", True
+        else:
+            crossing, visible, refusal = _viewport_visible_crossing_facts(self.args[0], self.args[1])
+        if refusal is not None:
+            return refusal, True
+        self._host_facts = (crossing, visible)
+        return super().execute(ctx)
 
 
 class SetObjectNameCmd(Command):
@@ -25120,7 +25293,7 @@ def _build_registry():
                 UndoCmd, RedoCmd, ClearUndoCmd, PointsOnCmd, PointsOffCmd,
                 SelAllCmd, SelNoneCmd, InvertCmd,
                 SelCrvCmd, SelSrfCmd, SelPolysrfCmd, SelPtCmd,
-                SelClosedCrvCmd, SelOpenCrvCmd, SelDupCmd, SelNameCmd, SelIDCmd, SetObjectNameCmd,
+                SelClosedCrvCmd, SelOpenCrvCmd, SelDupCmd, SelNameCmd, SelIDCmd, SelVisibleCmd, SetObjectNameCmd,
                 SelGroupCmd, SelKeyCmd, SelValueCmd, SelKeyValueCmd, SelLayerCmd,
                 SelLastCmd, SelPrevCmd,
                 HideCmd, ShowCmd, LockCmd, UnlockCmd,

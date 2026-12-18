@@ -841,8 +841,10 @@ int32_t nc_controller_report(const NcControllerOutcome *outcome, NcControllerAct
 #define NC_SELECT_PREVIOUS 17u
 #define NC_SELECT_DUPLICATES 18u
 #define NC_SELECT_WORD 19u      /* one answer at Select's prompt; NC_APPLY_NONE + no report = Enter ends */
+#define NC_SELECT_ID 20u        /* arguments[0] = typed ID; fingerprint carries object ID text */
+#define NC_SELECT_VISIBLE 21u   /* unoccluded surfaces/meshes inside the dragged crossing window */
 /* 15-19 return their report from nc_selection_compute; rows past object_count +
- * before_count are arguments[]. */
+ * before_count are arguments[]. 20-21 report through nc_selection_report. */
 #define NC_OBJECT_OTHER 0u      /* kind: the rhino3dm geometry class */
 #define NC_OBJECT_CURVE 1u
 #define NC_OBJECT_POINT 2u
@@ -854,6 +856,7 @@ int32_t nc_controller_report(const NcControllerOutcome *outcome, NcControllerAct
 #define NC_OBJECT_CLOSED 4u
 #define NC_OBJECT_CLOSED_UNKNOWN 8u
 #define NC_OBJECT_ABNORMAL 16u  /* mode is not Normal, Hidden or Locked */
+#define NC_OBJECT_IN_CROSSING_WINDOW 32u /* object lies inside or crosses the dragged crossing window */
 #define NC_APPLY_VIEWPORT 1u    /* apply through the viewport session (refuse without one) */
 #define NC_APPLY_DOCUMENT 2u    /* apply on the document context */
 #define NC_APPLY_ADD 3u         /* apply on the document context; rows >= object_count are before[] */
@@ -870,6 +873,8 @@ typedef struct {
     size_t user_text_count;
     const uint8_t *fingerprint; /* SelDup: the host's shape+position fingerprint; NULL unreadable */
     size_t fingerprint_len;
+    uint32_t visible_pixels;    /* SelVisible: unoccluded depth-buffer pixels in active view */
+    uint32_t reserved;          /* must be zero */
 } NcSelectionObject;
 
 typedef struct {

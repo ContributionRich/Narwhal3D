@@ -41,6 +41,10 @@ pub const SELECT_WORD: u32 = 19;
 /// SelID: `arguments[0]` = the typed object ID; each row's `fingerprint` carries that object's
 /// `Attributes.Id` text. Adds to the selection like SelName.
 pub const SELECT_ID: u32 = 20;
+/// SelVisible: visible, unlocked surfaces/breps/extrusions/meshes inside the dragged
+/// crossing window (`OBJECT_IN_CROSSING_WINDOW`) with at least one unoccluded
+/// depth-buffer pixel (`visible_pixels > 0`) in the active view.
+pub const SELECT_VISIBLE: u32 = 21;
 
 /// Object kinds the host reports (the rhino3dm geometry class).
 pub const OBJECT_OTHER: u32 = 0;
@@ -58,6 +62,15 @@ pub const OBJECT_CLOSED: u32 = 4;
 pub const OBJECT_CLOSED_UNKNOWN: u32 = 8;
 /// Mode is neither Normal, Hidden nor Locked (property commands take Normal only).
 pub const OBJECT_ABNORMAL: u32 = 16;
+/// Object is inside or crosses the host's dragged crossing window.
+pub const OBJECT_IN_CROSSING_WINDOW: u32 = 32;
+
+const VALID_OBJECT_FLAGS: u32 = OBJECT_HIDDEN
+    | OBJECT_LOCKED
+    | OBJECT_CLOSED
+    | OBJECT_CLOSED_UNKNOWN
+    | OBJECT_ABNORMAL
+    | OBJECT_IN_CROSSING_WINDOW;
 
 /// How the host applies the selection: through the viewport session (refusing
 /// without one, as `SelAll` always has) or straight on the document context.
@@ -86,6 +99,8 @@ pub struct ObjectFacts {
     /// A host text fact: SelDup's shape-and-position fingerprint, or SelID's object ID text;
     /// `None` when unreadable (or not asked for).
     pub fingerprint: Option<String>,
+    /// Number of unoccluded depth-buffer pixels in the active view (host depth pass).
+    pub visible_pixels: u32,
 }
 
 impl ObjectFacts {
@@ -111,6 +126,11 @@ impl ObjectFacts {
             SELECT_POINTS => self.kind == OBJECT_POINT,
             SELECT_CLOSED_CURVES => self.known_closed() == Some(true),
             SELECT_OPEN_CURVES => self.known_closed() == Some(false),
+            SELECT_VISIBLE => {
+                matches!(self.kind, OBJECT_BREP | OBJECT_EXTRUSION | OBJECT_MESH)
+                    && (self.flags & OBJECT_IN_CROSSING_WINDOW != 0)
+                    && self.visible_pixels > 0
+            }
             _ => false,
         }
     }
@@ -155,7 +175,7 @@ pub fn select(
             distinct(&|o| o.selectable() && !selected.contains(&o.name.as_str())),
             APPLY_VIEWPORT,
         ),
-        SELECT_CURVES..=SELECT_OPEN_CURVES => (
+        SELECT_CURVES..=SELECT_OPEN_CURVES | SELECT_VISIBLE => (
             (0..objects.len())
                 .filter(|&i| objects[i].selectable() && objects[i].matches(command))
                 .collect(),
@@ -645,6 +665,9 @@ pub struct SelectionObject {
     /// SelDup's geometry fingerprint; null means unreadable.
     pub fingerprint: *const u8,
     pub fingerprint_len: usize,
+    /// SelVisible: unoccluded depth-buffer pixels in the active view.
+    pub visible_pixels: u32,
+    pub reserved: u32,
 }
 
 /// In: command, object rows, names (selection before), and for the report the
@@ -683,41 +706,124 @@ pub struct SelectionRequest {
     pub argument_count: usize,
 }
 
-unsafe fn slice<'a, T>(ptr: *const T, len: usize) -> Result<&'a [T], i32> {
-    match (ptr.is_null(), len) {
-        (_, 0) => Ok(&[]),
-        (true, _) => Err(MALFORMED),
-        _ => Ok(std::slice::from_raw_parts(ptr, len)),
+const MAX_SELECTION_ITEMS: usize = 1 << 20;
+const MAX_SELECTION_TEXT: usize = 16 * 1024 * 1024;
+const MAX_OUTPUT_ROWS: usize = MAX_SELECTION_ITEMS * 3;
+const MAX_OUTPUT_REPORT: usize = MAX_SELECTION_TEXT * 2;
+
+#[derive(Clone, Copy)]
+struct Span {
+    start: usize,
+    len: usize,
+}
+
+impl Span {
+    fn of<T>(ptr: *const T, count: usize, max_count: usize) -> Result<Self, i32> {
+        if count > max_count {
+            return Err(MALFORMED);
+        }
+        if count == 0 {
+            return Ok(Self { start: 0, len: 0 });
+        }
+        if ptr.is_null() {
+            return Err(MALFORMED);
+        }
+        if !(ptr as usize).is_multiple_of(std::mem::align_of::<T>()) {
+            return Err(MALFORMED);
+        }
+        let bytes = count
+            .checked_mul(std::mem::size_of::<T>())
+            .ok_or(MALFORMED)?;
+        if bytes > isize::MAX as usize {
+            return Err(MALFORMED);
+        }
+        let start = ptr as usize;
+        if start.checked_add(bytes).is_none() {
+            return Err(MALFORMED);
+        }
+        Ok(Self { start, len: bytes })
+    }
+
+    fn overlaps(self, other: Self) -> bool {
+        if self.len == 0 || other.len == 0 {
+            return false;
+        }
+        let a_end = self.start + self.len;
+        let b_end = other.start + other.len;
+        self.start < b_end && other.start < a_end
     }
 }
 
-unsafe fn text<'a>(ptr: *const u8, len: usize) -> Result<&'a str, i32> {
-    std::str::from_utf8(slice(ptr, len)?).map_err(|_| MALFORMED)
-}
-
-unsafe fn names<'a>(refs: &[crate::TextRef]) -> Result<Vec<&'a str>, i32> {
-    refs.iter().map(|r| text(r.text, r.len)).collect()
-}
-
-unsafe fn objects(rows: &[SelectionObject]) -> Result<Vec<ObjectFacts>, i32> {
-    rows.iter()
-        .map(|r| {
-            if r.kind > OBJECT_MESH || r.flags > 31 || r.user_text_count % 2 != 0 {
+fn check_disjoint(mut_spans: &[Span], input_spans: &[Span]) -> Result<(), i32> {
+    for (i, &a) in mut_spans.iter().enumerate() {
+        for &b in &mut_spans[i + 1..] {
+            if a.overlaps(b) {
                 return Err(MALFORMED);
             }
-            let user = names(slice(r.user_text, r.user_text_count)?)?;
+        }
+        for &b in input_spans {
+            if a.overlaps(b) {
+                return Err(MALFORMED);
+            }
+        }
+    }
+    Ok(())
+}
+
+unsafe fn slice<'a, T>(
+    ptr: *const T,
+    len: usize,
+    max_count: usize,
+    spans: &mut Vec<Span>,
+) -> Result<&'a [T], i32> {
+    let span = Span::of(ptr, len, max_count)?;
+    if len == 0 {
+        return Ok(&[]);
+    }
+    spans.push(span);
+    Ok(std::slice::from_raw_parts(ptr, len))
+}
+
+unsafe fn text<'a>(ptr: *const u8, len: usize, spans: &mut Vec<Span>) -> Result<&'a str, i32> {
+    std::str::from_utf8(slice(ptr, len, MAX_SELECTION_TEXT, spans)?).map_err(|_| MALFORMED)
+}
+
+unsafe fn names<'a>(refs: &[crate::TextRef], spans: &mut Vec<Span>) -> Result<Vec<&'a str>, i32> {
+    refs.iter().map(|r| text(r.text, r.len, spans)).collect()
+}
+
+unsafe fn objects(
+    rows: &[SelectionObject],
+    spans: &mut Vec<Span>,
+) -> Result<Vec<ObjectFacts>, i32> {
+    rows.iter()
+        .map(|r| {
+            if r.kind > OBJECT_MESH
+                || (r.flags & !VALID_OBJECT_FLAGS) != 0
+                || r.reserved != 0
+                || r.user_text_count % 2 != 0
+                || (r.fingerprint.is_null() && r.fingerprint_len != 0)
+            {
+                return Err(MALFORMED);
+            }
+            let user_refs = slice(r.user_text, r.user_text_count, MAX_SELECTION_ITEMS, spans)?;
+            let user = names(user_refs, spans)?;
+            let name = text(r.name, r.name_len, spans)?.to_owned();
+            let fingerprint = if r.fingerprint.is_null() {
+                None
+            } else {
+                Some(text(r.fingerprint, r.fingerprint_len, spans)?.to_owned())
+            };
+            let groups = slice(r.groups, r.group_count, MAX_SELECTION_ITEMS, spans)?.to_vec();
             Ok(ObjectFacts {
-                name: text(r.name, r.name_len)?.to_owned(),
+                name,
                 kind: r.kind,
                 flags: r.flags,
                 faces: r.faces,
                 layer: r.layer,
-                fingerprint: if r.fingerprint.is_null() {
-                    None
-                } else {
-                    Some(text(r.fingerprint, r.fingerprint_len)?.to_owned())
-                },
-                groups: slice(r.groups, r.group_count)?.to_vec(),
+                fingerprint,
+                visible_pixels: r.visible_pixels,
+                groups,
                 user_text: user
                     .chunks(2)
                     .map(|kv| (kv[0].to_owned(), kv[1].to_owned()))
@@ -727,6 +833,18 @@ unsafe fn objects(rows: &[SelectionObject]) -> Result<Vec<ObjectFacts>, i32> {
         .collect()
 }
 
+unsafe fn validate_request<'a>(
+    request: *mut SelectionRequest,
+) -> Result<(&'a SelectionRequest, Span), i32> {
+    let req_span = Span::of(request, 1, 1)?;
+    let r = &*request;
+    header_ok(r.version, r.size, std::mem::size_of::<SelectionRequest>())?;
+    if r.reserved != 0 {
+        return Err(MALFORMED);
+    }
+    Ok((r, req_span))
+}
+
 fn guarded(f: impl FnOnce() -> Result<i32, i32>) -> i32 {
     catch_unwind(AssertUnwindSafe(|| f().unwrap_or_else(|status| status))).unwrap_or(crate::FAILED)
 }
@@ -734,44 +852,78 @@ fn guarded(f: impl FnOnce() -> Result<i32, i32>) -> i32 {
 /// Rows to select for `command` (replacing the selection) and the apply mode.
 ///
 /// # Safety
-/// `request` must be null or a valid record whose spans are readable/writable.
+/// `request` must be null or a valid record whose spans are readable/writable and disjoint.
 #[no_mangle]
 pub unsafe extern "C" fn nc_selection_compute(request: *mut SelectionRequest) -> i32 {
     guarded(|| {
-        let r = request.as_mut().ok_or(MALFORMED)?;
-        header_ok(r.version, r.size, std::mem::size_of::<SelectionRequest>())?;
-        let objects = objects(slice(r.objects, r.object_count)?)?;
-        let before = names(slice(r.before, r.before_count)?)?;
-        let groups = names(slice(r.groups, r.group_count)?)?;
-        let args = names(slice(r.arguments, r.argument_count)?)?;
-        let (rows, apply, refusal) = match select(r.command, &objects, &before) {
+        let (r_ref, req_span) = validate_request(request)?;
+        let rows_span = Span::of(r_ref.rows, r_ref.rows_capacity, MAX_OUTPUT_ROWS)?;
+        let report_span = Span::of(r_ref.report, r_ref.report_capacity, MAX_OUTPUT_REPORT)?;
+        let mut input_spans = Vec::new();
+        let obj_slice = slice(
+            r_ref.objects,
+            r_ref.object_count,
+            MAX_SELECTION_ITEMS,
+            &mut input_spans,
+        )?;
+        let before_slice = slice(
+            r_ref.before,
+            r_ref.before_count,
+            MAX_SELECTION_ITEMS,
+            &mut input_spans,
+        )?;
+        let group_slice = slice(
+            r_ref.groups,
+            r_ref.group_count,
+            MAX_SELECTION_ITEMS,
+            &mut input_spans,
+        )?;
+        let arg_slice = slice(
+            r_ref.arguments,
+            r_ref.argument_count,
+            MAX_SELECTION_ITEMS,
+            &mut input_spans,
+        )?;
+        let objects = objects(obj_slice, &mut input_spans)?;
+        let before = names(before_slice, &mut input_spans)?;
+        let groups = names(group_slice, &mut input_spans)?;
+        let args = names(arg_slice, &mut input_spans)?;
+        check_disjoint(&[req_span, rows_span, report_span], &input_spans)?;
+
+        let (rows, apply, refusal) = match select(r_ref.command, &objects, &before) {
             Some((rows, apply)) => (rows, apply, None),
-            None => match select_property(r.command, &objects, &before, &groups, &args) {
+            None => match select_property(r_ref.command, &objects, &before, &groups, &args) {
                 Some(Ok(rows)) => (rows, APPLY_ADD, None),
                 Some(Err(line)) => (Vec::new(), APPLY_NONE, Some(line)),
-                None => {
-                    select_more(r.command, &objects, &before, &groups, &args).ok_or(MALFORMED)?
-                }
+                None => select_more(r_ref.command, &objects, &before, &groups, &args)
+                    .ok_or(MALFORMED)?,
             },
         };
-        // a refusal, or the report of a command whose line needs no apply result
-        if let Some(line) = refusal {
-            r.report_len = line.len();
-            if line.len() > r.report_capacity {
-                return Ok(CAPACITY);
+        let report_bytes = refusal.as_deref().unwrap_or("").as_bytes();
+        let rows_fit = rows.len() <= r_ref.rows_capacity;
+        let report_fit = refusal.is_none() || report_bytes.len() <= r_ref.report_capacity;
+
+        let r = &mut *request;
+        if !rows_fit || !report_fit {
+            r.rows_len = rows.len();
+            if refusal.is_some() {
+                r.report_len = report_bytes.len();
             }
-            std::ptr::copy_nonoverlapping(line.as_ptr(), r.report, line.len());
-            r.has_report = 1;
-        }
-        r.rows_len = rows.len();
-        if rows.len() > r.rows_capacity {
             return Ok(CAPACITY);
         }
-        if !rows.is_empty() {
-            let out = std::slice::from_raw_parts_mut(r.rows, rows.len());
-            for (slot, row) in out.iter_mut().zip(&rows) {
-                *slot = *row as u32;
+        for (i, &row) in rows.iter().enumerate() {
+            std::ptr::write(r.rows.add(i), row as u32);
+        }
+        r.rows_len = rows.len();
+        if refusal.is_some() {
+            if !report_bytes.is_empty() {
+                std::ptr::copy_nonoverlapping(report_bytes.as_ptr(), r.report, report_bytes.len());
             }
+            r.report_len = report_bytes.len();
+            r.has_report = 1;
+        } else {
+            r.report_len = 0;
+            r.has_report = 0;
         }
         r.apply = apply;
         Ok(OK)
@@ -785,23 +937,50 @@ pub unsafe extern "C" fn nc_selection_compute(request: *mut SelectionRequest) ->
 #[no_mangle]
 pub unsafe extern "C" fn nc_selection_report(request: *mut SelectionRequest) -> i32 {
     guarded(|| {
-        let r = request.as_mut().ok_or(MALFORMED)?;
-        header_ok(r.version, r.size, std::mem::size_of::<SelectionRequest>())?;
-        let objects = objects(slice(r.objects, r.object_count)?)?;
-        let before = names(slice(r.before, r.before_count)?)?;
-        let found = names(slice(r.found, r.found_count)?)?;
-        let wanted: Vec<usize> = slice(r.wanted, r.wanted_count)?
-            .iter()
-            .map(|&i| i as usize)
-            .collect();
+        let (r_ref, req_span) = validate_request(request)?;
+        let report_span = Span::of(r_ref.report, r_ref.report_capacity, MAX_OUTPUT_REPORT)?;
+        let mut input_spans = Vec::new();
+        let obj_slice = slice(
+            r_ref.objects,
+            r_ref.object_count,
+            MAX_SELECTION_ITEMS,
+            &mut input_spans,
+        )?;
+        let before_slice = slice(
+            r_ref.before,
+            r_ref.before_count,
+            MAX_SELECTION_ITEMS,
+            &mut input_spans,
+        )?;
+        let found_slice = slice(
+            r_ref.found,
+            r_ref.found_count,
+            MAX_SELECTION_ITEMS,
+            &mut input_spans,
+        )?;
+        let wanted_slice = slice(
+            r_ref.wanted,
+            r_ref.wanted_count,
+            MAX_SELECTION_ITEMS,
+            &mut input_spans,
+        )?;
+        let objects = objects(obj_slice, &mut input_spans)?;
+        let before = names(before_slice, &mut input_spans)?;
+        let found = names(found_slice, &mut input_spans)?;
+        let wanted: Vec<usize> = wanted_slice.iter().map(|&i| i as usize).collect();
+        check_disjoint(&[req_span, report_span], &input_spans)?;
+
         if wanted.iter().any(|&i| i >= objects.len() + before.len())
-            || !((SELECT_ALL..=SELECT_KEY_VALUE).contains(&r.command) || r.command == SELECT_ID)
+            || !((SELECT_ALL..=SELECT_KEY_VALUE).contains(&r_ref.command)
+                || r_ref.command == SELECT_ID
+                || r_ref.command == SELECT_VISIBLE)
         // later ids report from compute
         {
             return Err(MALFORMED);
         }
-        let line = report(r.command, &objects, &before, &wanted, &found);
+        let line = report(r_ref.command, &objects, &before, &wanted, &found);
         let bytes = line.as_deref().unwrap_or("").as_bytes();
+        let r = &mut *request;
         r.report_len = bytes.len();
         if bytes.len() > r.report_capacity {
             return Ok(CAPACITY);

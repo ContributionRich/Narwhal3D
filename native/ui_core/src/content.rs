@@ -419,6 +419,48 @@ impl Content {
                     }
                 }
             }
+            if menu == "Edit" && registered.contains("selvisible") {
+                for row in &mut rows {
+                    let is_select = row
+                        .get("v")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| a.len() == 5 && a[0] == "popup" && a[1] == "Select");
+                    if is_select {
+                        if let Some(sub_rows) = row
+                            .get_mut("v")
+                            .and_then(Value::as_array_mut)
+                            .and_then(|a| a.get_mut(3))
+                            .and_then(|c| c.get_mut("v"))
+                            .and_then(Value::as_array_mut)
+                        {
+                            for sub in sub_rows {
+                                let is_general =
+                                    sub.get("v").and_then(Value::as_array).is_some_and(|a| {
+                                        a.len() == 5 && a[0] == "popup" && a[1] == "General"
+                                    });
+                                if is_general {
+                                    if let Some(children) = sub
+                                        .get_mut("v")
+                                        .and_then(Value::as_array_mut)
+                                        .and_then(|a| a.get_mut(3))
+                                        .and_then(|c| c.get_mut("v"))
+                                        .and_then(Value::as_array_mut)
+                                    {
+                                        children.push(tup(vec![
+                                            json!("item"),
+                                            json!("Select Visible Objects"),
+                                            json!(""),
+                                            json!("selvisible"),
+                                        ]));
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
             if menu == "File" && registered.contains("incrementalsave") {
                 // The frozen File menu predates the IncrementalSave command (#535): its row
                 // still carries the unavailable suffix. Drop it only once the command is

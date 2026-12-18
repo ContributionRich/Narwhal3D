@@ -870,11 +870,14 @@ def controller(kind, text, rest=None, active=False):
 
 
 # Selection family (#223): the host reports one row per named object; Rust decides.
-APPLY_NONE, APPLY_VIEWPORT = 0, 1
+APPLY_NONE, APPLY_VIEWPORT, APPLY_DOCUMENT = 0, 1, 2
+SELECT_VISIBLE = 21
+OBJECT_IN_CROSSING_WINDOW = 32
 _SelObject = type("_SelObject", (ctypes.Structure,), {"_fields_": [
     ("name", ctypes.c_void_p), ("name_len", _SIZE)] + [(n, _U32) for n in ("kind", "flags", "faces", "layer")] + [
     (f"{n}{s}", t) for n in ("groups", "user_text", "fingerprint") for s, t in (("", ctypes.c_void_p),
-                                                                              ("_count", _SIZE))]})
+                                                                              ("_count", _SIZE))] + [
+    ("visible_pixels", _U32), ("reserved", _U32)]})
 _SelRequest = type("_SelRequest", (ctypes.Structure,), {"_fields_": [
     (n, _U32) for n in ("version", "size", "command", "apply")] + [
     (f"{n}{s}", t) for n in ("objects", "before", "wanted", "found") for s, t in (("", ctypes.c_void_p),
@@ -892,31 +895,36 @@ def _texts(names):
 
 
 def _selection(fn, command, rows, before, wanted=(), found=(), groups=(), args=()):
-    """Call `fn` with `rows` = [(name, kind, flags, faces, groups, user_text, layer, fingerprint)],
+    """Call `fn` with `rows` = [(name, kind, flags, faces, groups, user_text, layer, fingerprint[, visible_pixels])],
     retrying once on CAPACITY."""
     keep, objects = [], []
-    for name, kind, flags, faces, member, user, layer, print_ in rows:
+    for row in rows:
+        name, kind, flags, faces, member, user, layer, print_ = row[:8]
+        visible_pixels = int(row[8]) if len(row) > 8 else 0
         (data, length), ids = _buffer(name), (_U32 * max(len(member), 1))(*member)
-        pairs = _texts([text for row in user for text in row])
+        pairs = _texts([text for kv in user for text in kv])
         mark = _buffer(print_) if print_ is not None else (None, 0)
         keep += [data, ids, pairs, mark]
         objects.append(_SelObject(ctypes.cast(data, ctypes.c_void_p), length, kind, flags, faces, layer,
                                   ctypes.addressof(ids), len(member), pairs[1], pairs[2],
-                                  mark[0] is not None and ctypes.addressof(mark[0]) or None, mark[1]))
+                                  mark[0] is not None and ctypes.addressof(mark[0]) or None, mark[1],
+                                  visible_pixels, 0))
     table = (_SelObject * max(len(objects), 1))(*objects)
     texts = [_texts(before), _texts(found), _texts(groups), _texts(args)]
     order = (_U32 * max(len(wanted), 1))(*wanted)
-    size = max(len(rows) + len(before), 256)
+    rows_cap = max(len(rows) + len(before), 256)
+    report_cap = 256
     for _attempt in range(2):
-        rows_out, report = (_U32 * size)(), (ctypes.c_uint8 * size)()
+        rows_out, report = (_U32 * rows_cap)(), (ctypes.c_uint8 * report_cap)()
         record = _SelRequest(ABI, ctypes.sizeof(_SelRequest), command, 0, ctypes.addressof(table), len(rows),
                              *texts[0][1:], ctypes.addressof(order), len(wanted), *texts[1][1:],
-                             ctypes.addressof(rows_out), size, 0, ctypes.addressof(report), size, 0, 0, 0,
+                             ctypes.addressof(rows_out), rows_cap, 0, ctypes.addressof(report), report_cap, 0, 0, 0,
                              *texts[2][1:], *texts[3][1:])
         status = fn(ctypes.byref(record))
         if status != CAPACITY:
             break
-        size = max(record.rows_len, record.report_len, 1)
+        rows_cap = max(record.rows_len, rows_cap, 1)
+        report_cap = max(record.report_len, report_cap, 1)
     if status:
         raise CommandError(f"native selection failed ({status})")
     line = bytes(report[:record.report_len]).decode("utf-8") if record.has_report else None

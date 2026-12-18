@@ -259,6 +259,55 @@ check(prop("seldup") == (["E"], "Found 1 duplicate. 1 object added to selection.
       "SelDup selects the unlocked copy only")
 
 
+# #1020 SelVisible: native occlusion predicate + crossing window, two corner prompts,
+# clean cancel at every prompt, and zero Undo records.
+import ctypes as _ctypes
+check(_ctypes.sizeof(commands.native_command._SelObject) == 88,
+      "_SelObject ctypes layout matches 88-byte NcSelectionObject")
+
+ctx = fixture()
+ctx.model.add_object(bridge.make_box((0, 0, 0), (2, 2, 0), 2), "FrontBox", 0)
+ctx.model.add_object(bridge.make_box((0, 0, -4), (2, 2, 0), 2), "BackBox", 0)
+ctx.model.add_object(bridge.make_box((10, 10, 0), (12, 12, 0), 2), "OutsideBox", 0)
+ctx.model.add_object(bridge.make_box((0, 0, 0), (1, 1, 0), 1), "HiddenBox", 0)
+for fobj in ctx.model.file.Objects:
+    if fobj.Attributes.Name == "HiddenBox":
+        fobj.Attributes.Mode = r3.ObjectMode.Hidden
+
+def _facts(p0, p1):
+    return ({"L1", "FrontBox", "BackBox", "HiddenBox"}, {"L1": 5, "FrontBox": 42, "BackBox": 0, "HiddenBox": 9})
+
+ctx.visible_crossing_facts = _facts
+ctx.selected = ["L1"]
+cmd = commands.COMMANDS["selvisible"].__class__()
+msg, done = cmd.begin(ctx)
+check(not done and cmd.prompt == "First corner of crossing window:",
+      f"SelVisible prompt 1 ({cmd.prompt!r})")
+# Cancel at step 0 leaves selection unchanged and records no Undo.
+msg_c0, done_c0 = cmd.feed("", ctx)
+check(done_c0 and msg_c0 == "SelVisible cancelled" and ctx.selected == ["L1"],
+      f"SelVisible cancels cleanly at step 0 ({msg_c0!r}, {ctx.selected})")
+
+# Cancel at step 1 leaves selection unchanged and records no Undo.
+cmd = commands.COMMANDS["selvisible"].__class__()
+cmd.begin(ctx)
+msg1, done1 = cmd.feed("0,0,0", ctx)
+check(not done1 and cmd.prompt == "Other corner of crossing window:",
+      f"SelVisible prompt 2 ({cmd.prompt!r})")
+msg_c1, done_c1 = cmd.feed("", ctx)
+check(done_c1 and msg_c1 == "SelVisible cancelled" and ctx.selected == ["L1"],
+      f"SelVisible cancels cleanly at step 1 ({msg_c1!r}, {ctx.selected})")
+
+# Complete two corners -> selects only unoccluded surface/mesh inside crossing window.
+cmd = commands.COMMANDS["selvisible"].__class__()
+cmd.begin(ctx)
+cmd.feed("0,0,0", ctx)
+msg2, done2 = cmd.feed("5,5,0", ctx)
+check(done2 and ctx.selected == ["FrontBox"] and msg2 == "1 polysurface added to selection.",
+      f"SelVisible selects unoccluded polysurface only ({ctx.selected}, {msg2!r})")
+check(commands.COMMANDS["selvisible"].records_undo is False, "SelVisible records no Undo step")
+
+
 failed = [label for ok, label in checks if not ok]
 print(f"\n{len(checks) - len(failed)}/{len(checks)} passed")
 sys.exit(1 if failed else 0)
