@@ -27,6 +27,7 @@ pub mod display;
 mod ffi;
 mod history;
 mod io;
+pub mod autosave;
 pub mod properties;
 pub use io::{step_unit, MESH_DERIVED, STL_HEADER};
 pub use properties::{GeometryFacts, Representation, WhatReport};
@@ -792,6 +793,19 @@ impl Document {
         std::mem::take(&mut self.changed).into_iter().collect()
     }
     /// Changed since open/save?
+    /// Write a `.narwhal` copy (recovery, export) leaving the document's own path, dirty
+    /// flag and Undo history exactly as they were.
+    pub fn save_copy_narwhal(&mut self, path: &Path) -> Result<()> {
+        let (own_path, modified) = (self.path.clone(), self.modified);
+        let result = self.save_narwhal(path);
+        self.path = own_path;
+        self.modified = modified;
+        result
+    }
+    pub(crate) fn set_recovered(&mut self, original: Option<PathBuf>) {
+        self.path = original;
+        self.modified = true;
+    }
     pub fn is_modified(&self) -> bool {
         self.modified
     }

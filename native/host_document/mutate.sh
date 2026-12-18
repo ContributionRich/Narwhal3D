@@ -227,4 +227,11 @@ mutant object-linetype-unchecked src/history.rs 's/if linetype != Id::NIL && !se
 mutant what-degree-is-order cpp/hostdoc.cpp 's/if \(c->GetNurbForm\(nc\) >= 1\) \{ deg\[0\] = nc\.Degree\(\);/if (c->GetNurbForm(nc) >= 1) { deg[0] = nc.Order();/'
 mutant what-missing-master-looks-exact src/properties.rs 's/\} else if tag == Some\(crate::ANALYTIC_MASTER\) \{/} else if tag == Some("none") {/'
 mutant what-master-not-first src/properties.rs 's/let representation = if o\.master\.is_some\(\) \{/let representation = if false {/'
+mutant recovery-clears-dirty src/lib.rs 's/        self\.path = own_path;\n        self\.modified = modified;\n/        self.path = own_path;\n        let _ = modified;\n/'
+mutant recovery-moves-path src/lib.rs 's/        self\.path = own_path;\n        self\.modified = modified;\n/        let _ = own_path;\n        self.modified = modified;\n/'
+mutant autosave-ignores-interval src/autosave.rs 's/now\.saturating_duration_since\(since\) < self\.interval \|\|/now.saturating_duration_since(since) < Duration::ZERO ||/'
+mutant autosave-ignores-changes src/autosave.rs 's/ \|\| self\.saved_revision == Some\(doc\.revision\(\)\) \{/ {/'
+mutant autosave-finish-keeps-file src/autosave.rs 's/    pub fn finish\(mut self\) -> Result<\(\)> \{\n        self\.discard\(\)/    pub fn finish(self) -> Result<()> {\n        Ok(())/'
+mutant autosave-origin-lost src/autosave.rs 's/std::fs::write\(origin_file\(&self\.file\), origin\)/std::fs::write(origin_file(\&self.file), String::new() + "" + \&origin[..0])/'
+mutant recovery-not-marked-modified src/lib.rs 's/        self\.path = original;\n        self\.modified = true;/        self.path = original;/'
 exit $fail
