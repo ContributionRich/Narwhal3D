@@ -6442,6 +6442,63 @@ impl Session {
     }
 
     /// The world points collected so far in this session (read-only, for host preview).
+    /// MEASURED `preview.preview_cylinder`: the base circle (radius from the cursor until
+    /// typed) and the radius line, then the base and top circles and four side lines.
+    fn cylinder_preview(&self, cursor: [f64; 3]) -> Vec<Vec<[f64; 3]>> {
+        use narwhal_pure_core::preview_primitives::sample;
+        const N: usize = crate::primitives::PREVIEW_SEGMENTS;
+        let a = &self.protocol.args;
+        let Some(Arg::Point(c)) = a.first() else {
+            return Vec::new();
+        };
+        let c = *c;
+        let (x, y, z) = (self.cplane.x, self.cplane.y, self.cplane.z);
+        let radius = match a.get(1) {
+            Some(Arg::Number(v)) => self.cylinder_size.radius_from(*v),
+            _ => text::dist(c, cursor),
+        };
+        let circle = |o: [f64; 3]| {
+            let d = [o[0], o[1], o[2], x[0], x[1], x[2], y[0], y[1], y[2], radius];
+            sample(1, &d, N, 0)
+                .ok()
+                .and_then(|mut r| r.pop())
+                .unwrap_or_default()
+        };
+        let base = circle(c);
+        if base.is_empty() {
+            return Vec::new();
+        }
+        if a.len() == 1 {
+            return vec![base, vec![c, cursor]];
+        }
+        let h = text::dist(c, cursor);
+        if h <= 0.0 {
+            return vec![base];
+        }
+        let top = circle([c[0] + z[0] * h, c[1] + z[1] * h, c[2] + z[2] * h]);
+        let mut out = Vec::new();
+        for i in [0, N / 4, N / 2, 3 * N / 4] {
+            if let (Some(&b), Some(&t)) = (base.get(i), top.get(i)) {
+                out.push(vec![b, t]);
+            }
+        }
+        let mut wires = vec![base, top];
+        wires.extend(out);
+        wires
+    }
+
+    /// A solid primitive's display-only wireframe at `cursor` (`None`: not one of them).
+    pub fn primitive_preview(&self, cursor: [f64; 3]) -> Option<Vec<Vec<[f64; 3]>>> {
+        if self.state != State::Active {
+            return None;
+        }
+        if self.command == Some(CommandId::Cylinder) {
+            return Some(self.cylinder_preview(cursor));
+        }
+        let c = self.command.filter(|c| crate::primitives::owns(*c))?;
+        self.prims.preview(c, &self.protocol, cursor, &self.cplane)
+    }
+
     pub fn preview_points(&self) -> Result<Vec<[f64; 3]>, Error> {
         if self.state == State::Finished {
             return Err(Error::Closed);

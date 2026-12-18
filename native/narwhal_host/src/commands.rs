@@ -298,6 +298,11 @@ impl Runner {
             .and_then(|a| a.session.protocol().current_kind())
     }
 
+    /// A solid primitive's (or Cylinder's) display-only wireframe at the cursor.
+    pub fn primitive_preview(&self, at: [f64; 3]) -> Option<Vec<Vec<[f64; 3]>>> {
+        self.active.as_ref()?.session.primitive_preview(at)
+    }
+
     /// Points the running command has collected (rubber-band preview).
     pub fn preview_points(&self) -> Vec<[f64; 3]> {
         self.active

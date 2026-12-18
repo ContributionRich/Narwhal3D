@@ -1201,3 +1201,133 @@ impl PrimState {
         Ok(r)
     }
 }
+
+/// MEASURED `preview.CIRCLE_SEGMENTS`.
+pub const PREVIEW_SEGMENTS: usize = 64;
+
+impl PrimState {
+    /// The display-only wireframe the Python command draws with the cursor at `cursor`
+    /// (MEASURED `preview.preview_<cmd>` -> the same pure_core packets). `None`: the
+    /// command has no dedicated preview (the host draws its rubber band).
+    pub fn preview(
+        &self,
+        cmd: CommandId,
+        protocol: &Protocol,
+        cursor: [f64; 3],
+        cplane: &CPlane,
+    ) -> Option<Vec<Vec<[f64; 3]>>> {
+        use narwhal_pure_core::{
+            preview_compute_cone as cone, preview_compute_pyramid as pyr,
+            preview_compute_sphere as sph, preview_compute_torus as tor,
+            preview_compute_truncatedcone as tcone, preview_compute_tube as tube,
+            preview_primitives as prim,
+        };
+        let a = &protocol.args;
+        let n = PREVIEW_SEGMENTS;
+        let (x, y, z) = (cplane.x, cplane.y, cplane.z);
+        let c = a.iter().find_map(|v| match v {
+            Arg::Point(p) => Some(*p),
+            _ => None,
+        })?;
+        // Python's args hold a DISTANCE step's value as a float.
+        let num = |i: usize| match a.get(i) {
+            Some(Arg::Number(v)) => Some(*v),
+            Some(Arg::Point(p)) => Some(text::dist(c, *p)),
+            _ => None,
+        };
+        let is_num = |i: usize| matches!(a.get(i), Some(Arg::Number(_)));
+        let cat = |parts: &[&[f64]]| parts.concat();
+        let stage = a.len().min(3) as u32;
+        let rows = match cmd {
+            CommandId::Sphere => {
+                let r = if a.len() >= 2 && is_num(1) {
+                    num(1)?
+                } else {
+                    0.0
+                };
+                let data = cat(&[&c, &cursor, &x, &y, &z, &[r]]);
+                sph::compute_sphere_preview(&data, n, u32::from(r != 0.0 && is_num(1)))
+            }
+            CommandId::Cone => {
+                let explicit = a.len() >= 2 && is_num(1);
+                let r = if explicit { num(1)? } else { 0.0 };
+                let data = cat(&[&c, &x, &y, &z, &cursor, &[r]]);
+                let st = if a.len() == 1 { 1 } else { 2 };
+                cone::compute_cone(&data, n, st, u32::from(explicit && st == 2))
+            }
+            CommandId::Torus => {
+                let data = cat(&[
+                    &c,
+                    &cursor,
+                    &x,
+                    &y,
+                    &z,
+                    &[num(1).unwrap_or(0.0), num(2).unwrap_or(0.0)],
+                ]);
+                tor::compute_torus_rows(&data, n, stage)
+            }
+            CommandId::Tube => {
+                let data = cat(&[
+                    &c,
+                    &x,
+                    &y,
+                    &z,
+                    &cursor,
+                    &[num(1).unwrap_or(0.0), num(2).unwrap_or(0.0)],
+                ]);
+                tube::tube_preview(&data, n, stage)
+            }
+            CommandId::TruncatedCone => {
+                let data = cat(&[
+                    &c,
+                    &cursor,
+                    &x,
+                    &y,
+                    &z,
+                    &[num(1).unwrap_or(0.0), num(2).unwrap_or(0.0)],
+                ]);
+                tcone::compute(stage, &data, n)
+            }
+            CommandId::Ellipsoid => {
+                if a.len() == 1 {
+                    return Some(vec![vec![c, cursor]]);
+                }
+                let axis = match a.get(1) {
+                    Some(Arg::Point(p)) => *p,
+                    _ => c,
+                };
+                let data = cat(&[&c, &axis, &cursor, &z, &[num(2).unwrap_or(0.0)]]);
+                let rows = prim::sample(5, &data, n, stage);
+                if let Ok(r) = &rows {
+                    if r.len() == 1 && r[0].len() == 2 {
+                        return Some(vec![vec![c, axis]]);
+                    }
+                }
+                rows
+            }
+            CommandId::Pyramid => {
+                let corner = self.corner.or(match a.get(1) {
+                    Some(Arg::Point(p)) => Some(*p),
+                    _ => None,
+                });
+                let (st, radius) = if a.len() == 1 {
+                    (1, self.locked_radius)
+                } else {
+                    (if a.len() > 2 { 3 } else { 2 }, num(1))
+                };
+                let mut flags = u32::from(self.inscribed);
+                if st == 1 && radius.is_some() {
+                    flags |= 2;
+                }
+                if corner.is_some() && st > 1 {
+                    flags |= 4;
+                }
+                let k = corner.filter(|_| st > 1).unwrap_or([0.0; 3]);
+                let data = cat(&[&c, &x, &y, &z, &cursor, &k, &[radius.unwrap_or(0.0)]]);
+                pyr::compute_pyramid_preview(st, self.sides as usize, flags, &data)
+            }
+            _ => return None,
+        };
+        Some(rows.unwrap_or_default())
+    }
+}

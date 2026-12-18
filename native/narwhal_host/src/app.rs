@@ -1629,9 +1629,12 @@ impl App {
                     }
                 }
                 // The dynamic preview is drawn in every view, clipped to it.
-                let shape = self.preview_shape(s.point);
+                let wires = self
+                    .runner
+                    .primitive_preview(s.point)
+                    .unwrap_or_else(|| vec![self.preview_shape(s.point)]);
                 for cam in &cams {
-                    for w in shape.windows(2) {
+                    for w in wires.iter().flat_map(|w| w.windows(2)) {
                         if let (Some(a), Some(b)) =
                             (snap::project(cam, w[0]), snap::project(cam, w[1]))
                         {
