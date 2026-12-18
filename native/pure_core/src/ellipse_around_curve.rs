@@ -497,6 +497,93 @@ mod tests {
         assert!((solved.semi_b - expected_b).abs() < 1.0e-12);
     }
 
+    // Ported from spike/test_ellipse_around_curve.py: four off-plane cases
+    // (one scalar distance) against an independent projection oracle.
+    #[test]
+    fn solve_matches_independent_projection_oracle() {
+        fn d(a: Vec3, b: Vec3) -> f64 {
+            a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+        }
+        fn s(a: Vec3, b: Vec3) -> Vec3 {
+            [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+        }
+        fn k(a: Vec3, f: f64) -> Vec3 {
+            [a[0] * f, a[1] * f, a[2] * f]
+        }
+        type Case = (Vec3, Vec3, Vec3, Option<Vec3>, Option<f64>);
+        let cases: [Case; 5] = [
+            (
+                [0.0; 3],
+                [1.0, 0.0, 0.0],
+                [0.0, 4.0, 0.0],
+                Some([0.0, 0.0, 2.0]),
+                None,
+            ),
+            (
+                [2.0, 3.0, 4.0],
+                [2.0, 2.0, 2.0],
+                [10.0, 5.0, 9.0],
+                Some([4.0, 3.0, 3.0]),
+                None,
+            ),
+            (
+                [1.0, -2.0, 5.0],
+                [0.0, 0.0, -4.0],
+                [4.0, -2.0, 9.0],
+                None,
+                Some(3.25),
+            ),
+            (
+                [1.0, 2.0, 3.0],
+                [3.0, -4.0, 12.0],
+                [1.0, 7.0, 3.0],
+                Some([-2.0, 2.0, -5.0]),
+                None,
+            ),
+            (
+                [0.0; 3],
+                [1.0, 0.0, 0.0],
+                [0.0, 4.0, 0.0],
+                Some([0.0, 0.0, -2.0]),
+                None,
+            ),
+        ];
+        for (c, t, p1, p2, dist) in cases {
+            let n = k(t, 1.0 / d(t, t).sqrt());
+            let d1 = s(p1, c);
+            let d1p = s(d1, k(n, d(d1, n)));
+            let a = d(d1p, d1p).sqrt();
+            let u = k(d1p, 1.0 / a);
+            let v = [
+                n[1] * u[2] - n[2] * u[1],
+                n[2] * u[0] - n[0] * u[2],
+                n[0] * u[1] - n[1] * u[0],
+            ];
+            let (bs, b) = match (p2, dist) {
+                (Some(p), _) => {
+                    let x = d(s(p, c), v);
+                    (x, x.abs())
+                }
+                (None, Some(x)) => (x, x),
+                _ => unreachable!(),
+            };
+            let sol = solve_ellipse_around_curve(c, t, None, p1, p2, dist).unwrap();
+            let want_a1 = [c[0] + a * u[0], c[1] + a * u[1], c[2] + a * u[2]];
+            let want_a2 = [c[0] + bs * v[0], c[1] + bs * v[1], c[2] + bs * v[2]];
+            for (got, want) in [
+                (sol.center, c),
+                (sol.axis1, want_a1),
+                (sol.axis2, want_a2),
+                (sol.normal, n),
+            ] {
+                for i in 0..3 {
+                    assert!((got[i] - want[i]).abs() < 1e-12, "{got:?} vs {want:?}");
+                }
+            }
+            assert!((sol.semi_a - a).abs() < 1e-12 && (sol.semi_b - b).abs() < 1e-12);
+        }
+    }
+
     #[test]
     fn solve_supports_axis2_scalar_distance() {
         let solved = solve_ellipse_around_curve(
