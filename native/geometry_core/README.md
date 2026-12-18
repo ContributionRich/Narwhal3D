@@ -570,3 +570,16 @@ int64_t narwhal_geometry_core_document_proxy_mesh_v1(
   `u32` triangle indices. A REVERSED face's winding is flipped. When OCCT produces no
   triangles the call returns -4. This needs `TKMesh`, which is now in `REQUIRED_LIBRARIES`.
   It is display only and never the geometry.
+
+```c
+int64_t narwhal_geometry_core_brep_description_v1(
+    const uint8_t* brep, size_t brep_len, uint8_t* out, size_t capacity);
+```
+
+* `brep_description_v1` writes the master as brep_writer's `ONBREP 1` text, the same as
+  `occt_backend.brep_description`. It runs after the seam-safe exact NURBS conversion,
+  and numbers are written with 17 significant digits, so they parse to the app's
+  `repr(float)` values.
+* `native/host_document` builds the EXACT openNURBS document form from this text, in
+  process. It uses brep_writer's own parser and validation (`native/brep_writer/main.cpp`,
+  compiled unchanged), with the same Two-pass buffer contract as the other calls here.

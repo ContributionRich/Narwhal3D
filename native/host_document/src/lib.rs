@@ -69,6 +69,28 @@ pub const ANALYTIC_MASTER: &str = "analytic-master";
 pub const DOCUMENT_FORM_KEY: &str = "Narwhal3D:DocumentForm";
 /// bridge.PROXY_WELD_TOL: the proxy mesh weld.
 const PROXY_WELD_TOL: f64 = 1e-7;
+
+/// onbrep.exact_brep: the exact openNURBS brep of a master, or the reason it was declined
+/// (the helper's message, whitespace-stripped as the app strips it).
+fn exact_document_form(bintools: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    let text = occt::brep_description(bintools).map_err(|e| e.message().to_string())?;
+    testing::exact_form_from_description(&text)
+}
+
+/// bridge._triangulated_proxy: the master's schema-1 document-proxy mesh (codec 2 = the
+/// viewport policy, codec 4 = the app's coarser retry when OCCT emits no triangles),
+/// welded at 1e-7 by the app's own weld, as an `ON_BrepFromMesh` brep with
+/// single-precision vertices exactly as rhino3dm's `Brep.CreateFromMesh`. Display only.
+fn triangulated_proxy(bintools: &[u8]) -> Result<Vec<u8>> {
+    let (verts, tris) = match occt::document_proxy_mesh(bintools, 2)? {
+        Some(mesh) => mesh,
+        None => occt::document_proxy_mesh(bintools, 4)?
+            .ok_or_else(|| Error::new("OCCT produced no display triangles for the master"))?,
+    };
+    let welded = narwhal_pure_core::weld::weld_mesh(&verts, &tris, PROXY_WELD_TOL)
+        .ok_or_else(|| Error::new("the display mesh could not be welded"))?;
+    ffi::build_mesh_proxy(&welded.verts, &welded.tris)
+}
 pub const MASTER_DIGEST_KEY: &str = "Narwhal3D:NativeMasterSHA256";
 
 /// Is native/geometry_core (exact OCCT master transform and summaries) linked?
@@ -426,26 +448,39 @@ impl Document {
     }
 
     /// A new object (fresh id) on `layer` from an exact geometry archive.
-    /// A new object for an exact OCCT `master` (e.g. a boolean result), with the display
-    /// proxy the app writes next to a master (bridge._proxy_from_occt, triangulated form):
-    /// the master's schema-1 document-proxy mesh (codec 2 = the viewport policy, codec 4
-    /// = the app's coarser retry when OCCT emits no triangles), welded at 1e-7 by the app's
-    /// own weld, as an `ON_BrepFromMesh` brep with single-precision vertices exactly as
-    /// rhino3dm's `Brep.CreateFromMesh`. Tagged as `register_master` tags: KernelShape =
-    /// a fresh `m-<hex>` key, Representation = analytic-master, plus DocumentForm =
-    /// triangulated and the recipe when given. The proxy only draws; the master is the
-    /// geometry (and is what .narwhal saves).
+    /// A new object for an exact OCCT `master` (e.g. a boolean result), with the document
+    /// object the app writes for it (bridge._proxy_from_occt):
+    /// * first the EXACT openNURBS polysurface (onbrep.exact_brep: the master's
+    ///   brep_writer description, built by brep_writer's own parser and validation, in
+    ///   process), DocumentForm = exact;
+    /// * only if that fails, the triangulated display proxy (DocumentForm = triangulated)
+    ///   with the reason recorded, exactly as the app records onbrep.last_error();
+    /// then tagged as `register_master` tags: KernelShape = a fresh `m-<hex>` key,
+    /// Representation = analytic-master, plus the recipe when given. Either way the
+    /// master is the geometry (and is what .narwhal saves).
     pub fn object_from_master(&self, master: Master, layer: Id, recipe: Option<&str>) -> Result<Object> {
-        let (verts, tris) = match occt::document_proxy_mesh(&master.bintools, 2)? {
-            Some(mesh) => mesh,
-            None => occt::document_proxy_mesh(&master.bintools, 4)?
-                .ok_or_else(|| Error::new("OCCT produced no display triangles for the master"))?,
+        Ok(self.object_from_master_reported(master, layer, recipe)?.0)
+    }
+
+    /// `object_from_master` plus why the exact form was declined (`None` = exact), the
+    /// app's `bridge.last_document_form()`.
+    pub fn object_from_master_reported(&self, master: Master, layer: Id, recipe: Option<&str>)
+        -> Result<(Object, Option<String>)> {
+        self.object_from_master_form(master, layer, recipe, true)
+    }
+
+    /// `exact == false` skips straight to the triangulated fallback (testing only).
+    pub(crate) fn object_from_master_form(&self, master: Master, layer: Id, recipe: Option<&str>, exact: bool)
+        -> Result<(Object, Option<String>)> {
+        let attempt = if exact { exact_document_form(&master.bintools) } else { Err("exact form not attempted".into()) };
+        let (mut bytes, reason): (Arc<[u8]>, Option<String>) = match attempt {
+            Ok(exact) => (ffi::set_user_string(&exact, DOCUMENT_FORM_KEY, Some("exact"))?.into(), None),
+            Err(why) => {
+                let proxy = triangulated_proxy(&master.bintools)?;
+                (ffi::set_user_string(&proxy, DOCUMENT_FORM_KEY, Some("triangulated"))?.into(), Some(why))
+            }
         };
-        let welded = narwhal_pure_core::weld::weld_mesh(&verts, &tris, PROXY_WELD_TOL)
-            .ok_or_else(|| Error::new("the display mesh could not be welded"))?;
-        let mut bytes: Arc<[u8]> = ffi::build_mesh_proxy(&welded.verts, &welded.tris)?.into();
         let key = format!("m-{}", Id::new_random().to_uuid_string().replace('-', ""));
-        bytes = ffi::set_user_string(&bytes, DOCUMENT_FORM_KEY, Some("triangulated"))?.into();
         bytes = ffi::set_user_string(&bytes, MASTER_KEY, Some(&key))?.into();
         bytes = ffi::set_user_string(&bytes, REPRESENTATION_KEY, Some(ANALYTIC_MASTER))?.into();
         if let Some(recipe) = recipe {
@@ -453,7 +488,7 @@ impl Document {
         }
         let mut object = self.new_object(bytes, layer)?;
         object.master = Some(master);
-        Ok(object)
+        Ok((object, reason))
     }
 
     pub fn new_object(&self, geometry: Arc<[u8]>, layer: Id) -> Result<Object> {
@@ -734,6 +769,21 @@ pub mod testing {
     /// optionally transposed): exercises the exact revolution parameter map.
     pub fn revolution_cylinder(radius: f64, height: f64, t: [f64; 2], transposed: bool) -> Result<std::sync::Arc<[u8]>> {
         Ok(ffi::testing_cylinder(radius, height, t, transposed)?.into())
+    }
+    /// The app's triangulated fallback document object for a master (what
+    /// `Document::object_from_master` writes when the exact form is declined).
+    pub fn object_from_master_triangulated(doc: &super::Document, master: super::Master, layer: Id,
+        recipe: Option<&str>) -> Result<super::Object> {
+        Ok(doc.object_from_master_form(master, layer, recipe, false)?.0)
+    }
+    /// A master's brep_writer "ONBREP 1" description (occt_backend.brep_description).
+    pub fn brep_description(bintools: &[u8]) -> Result<String> {
+        super::occt::brep_description(bintools)
+    }
+    /// The exact document form built from a description, or the reason the app would
+    /// record (the helper's message, whitespace-stripped).
+    pub fn exact_form_from_description(text: &str) -> std::result::Result<Vec<u8>, String> {
+        ffi::brep_from_description(text).map_err(|e| e.message().trim().to_string())
     }
     /// SHA-256 hex of bytes (as the app's master digests).
     pub fn sha256_hex(bytes: &[u8]) -> String {

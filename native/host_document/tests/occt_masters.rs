@@ -321,7 +321,7 @@ fn master_refs_are_kept_or_embedded() {
 /// interpreter that can import the app) in the app's own .narwhal Open, where
 /// kernel.honesty_problem must find nothing on any object.
 #[test]
-fn object_from_a_boolean_master_round_trips_with_the_apps_proxy() {
+fn triangulated_fallback_round_trips_with_the_apps_proxy() {
     if !ready() {
         return;
     }
@@ -329,7 +329,7 @@ fn object_from_a_boolean_master_round_trips_with_the_apps_proxy() {
     let master = Master::measure(replay(recipe)).unwrap();
     assert_eq!(master.summary["airtight"], Value::Bool(true));
     let mut doc = Document::new().unwrap();
-    let object = doc.object_from_master(master.clone(), doc.layers()[0].id, Some(recipe)).unwrap();
+    let object = narwhal_host_document::testing::object_from_master_triangulated(&doc, master.clone(), doc.layers()[0].id, Some(recipe)).unwrap();
     let g = &object.geometry;
     assert_eq!(g.class, "ON_Brep");
     assert_eq!(g.user_string(REPRESENTATION_KEY), Some("analytic-master"));

@@ -20,6 +20,8 @@ mod sys {
             format: u32, output: *mut u8, capacity: usize) -> i64;
         pub fn narwhal_geometry_core_document_proxy_mesh_v1(input: *const u8, length: usize, codec: u32,
             output: *mut u8, capacity: usize) -> i64;
+        pub fn narwhal_geometry_core_brep_description_v1(input: *const u8, length: usize, output: *mut u8,
+            capacity: usize) -> i64;
         pub fn narwhal_geometry_core_faces_from_nurbs_v1(input: *const u8, length: usize, format: u32,
             output: *mut u8, capacity: usize) -> i64;
         pub fn narwhal_geometry_core_volume_properties_v1(input: *const u8, length: usize, eps: f64,
@@ -146,6 +148,25 @@ pub fn document_proxy_mesh(bytes: &[u8], codec: u32) -> Result<Option<(Vec<f64>,
 }
 #[cfg(not(has_geometry_core))]
 pub fn document_proxy_mesh(_: &[u8], _: u32) -> Result<Option<(Vec<f64>, Vec<u32>)>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// The master as brep_writer's "ONBREP 1" text (occt_backend.brep_description).
+#[cfg(has_geometry_core)]
+pub fn brep_description(bytes: &[u8]) -> Result<String> {
+    let n = unsafe { sys::narwhal_geometry_core_brep_description_v1(bytes.as_ptr(), bytes.len(), std::ptr::null_mut(), 0) };
+    if n <= 0 {
+        return Err(core_error(n.min(-6)));
+    }
+    let mut out = vec![0u8; n as usize];
+    let k = unsafe { sys::narwhal_geometry_core_brep_description_v1(bytes.as_ptr(), bytes.len(), out.as_mut_ptr(), out.len()) };
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    String::from_utf8(out).map_err(|_| Error::new("the brep description is not text"))
+}
+#[cfg(not(has_geometry_core))]
+pub fn brep_description(_: &[u8]) -> Result<String> {
     Err(Error::new(NOT_BUILT))
 }
 
