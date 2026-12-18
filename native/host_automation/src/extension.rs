@@ -9,6 +9,11 @@
 //!   because only an in-app turn can set the Gate's undo intent).
 //! * `delete` (#1037): `{op:"delete", sources:[uuid,...]}` 1-64 distinct non-nil UUIDs,
 //!   publish=false, replace=null. Locked objects (object or effective layer) refused by name.
+//! * `ungroup` (OURS, Rhino's Ungroup): `{op:"ungroup", sources:[uuid,...]}` 1-64 distinct
+//!   objects, publish=false, replace=null. Each leaves every group it is in, in one Undo
+//!   record; locked objects (`object_locked`) and objects in no group (`object_not_grouped`)
+//!   are refused before review. Groups left empty stay in the table (as Rhino keeps them
+//!   until purged). Local approval: the card lists every object and the groups it leaves.
 //! * `command` (#1044): `{op:"command", name, options:{}, points:[[x,y,z]...], objects:[uuid...]}`
 //!   runs an allowlisted command through the SAME command_core session engine the host's
 //!   command line runs, inside one Undo record. Any prompt typed input does not answer aborts
@@ -114,6 +119,7 @@ pub(crate) enum Ext {
     /// #1051 ops this host cannot perform exactly yet: refused by name before review.
     Unavailable(&'static str),
     Delete(Vec<Id>),
+    Ungroup(Vec<Id>),
     Command {
         id: CommandId,
         name: String,
@@ -216,6 +222,7 @@ pub(crate) fn parse(args: &Map<String, Value>) -> Result<Option<ExtBatch>, &'sta
                         "undo"
                             | "redo"
                             | "delete"
+                            | "ungroup"
                             | "command"
                             | "update_layer"
                             | "mirror"
@@ -389,6 +396,9 @@ pub(crate) fn parse(args: &Map<String, Value>) -> Result<Option<ExtBatch>, &'sta
         "delete" if !publish && action.len() == 2 && only(&["op", "sources"]) => {
             Ext::Delete(uuids(&action["sources"], 1)?)
         }
+        "ungroup" if !publish && action.len() == 2 && only(&["op", "sources"]) => {
+            Ext::Ungroup(uuids(&action["sources"], 1)?)
+        }
         "command"
             if publish
                 && only(&["op", "name", "options", "points", "objects"])
@@ -497,6 +507,7 @@ impl HostAutomation {
             Ext::Undo => self.undo_allowed(doc).err(),
             Ext::Redo => self.redo_allowed(doc).err(),
             Ext::Delete(ids) => ids.iter().find_map(|id| deletable(doc, *id).err()),
+            Ext::Ungroup(ids) => ids.iter().find_map(|id| ungroupable(doc, *id).err()),
             Ext::Command { objects, .. } => objects
                 .iter()
                 .find_map(|id| doc.object(*id).is_none().then_some("object_not_found")),
@@ -526,6 +537,12 @@ impl HostAutomation {
             // #1037: the card lists every object that will be deleted.
             Ext::Delete(ids) => json!({"op":"delete","objects":ids.iter().map(|id| json!({
                 "object_id":id.to_uuid_string(),"name":doc.object(*id).map(|o| o.attributes.name.clone())})).collect::<Vec<_>>()}),
+            // the card lists every object and the groups it leaves
+            Ext::Ungroup(ids) => json!({"op":"ungroup","objects":ids.iter().map(|id| {
+                let o = doc.object(*id);
+                json!({"object_id":id.to_uuid_string(),"name":o.map(|o| o.attributes.name.clone()),
+                    "groups":o.map(|o| o.attributes.groups.iter().map(|g| json!({"group_id":g.to_uuid_string(),
+                        "name":doc.group(*g).map(|g| g.name.clone())})).collect::<Vec<_>>())})}).collect::<Vec<_>>()}),
             Ext::Command {
                 name,
                 options,
@@ -615,6 +632,9 @@ fn ext_json(e: &Ext) -> Value {
         Ext::Delete(ids) => {
             json!({"delete": ids.iter().map(Id::to_uuid_string).collect::<Vec<_>>()})
         }
+        Ext::Ungroup(ids) => {
+            json!({"ungroup": ids.iter().map(Id::to_uuid_string).collect::<Vec<_>>()})
+        }
         Ext::Command { name, .. } => json!({"command": name}),
         Ext::UpdateLayer { .. } => json!("update_layer"),
         Ext::Mirror { .. } => json!("mirror"),
@@ -695,6 +715,7 @@ pub(crate) fn decide(
             json!({"applied":true,"objects":[],"redo_performed":true,"label":format!("Redo {name}")})
         }),
         Ext::Delete(ids) => delete(doc, &ids, &label).inspect(|_| auto.note_published(doc)),
+        Ext::Ungroup(ids) => ungroup(doc, &ids, &label).inspect(|_| auto.note_published(doc)),
         Ext::Command { id, name, options, points, objects } => {
             run_command(auto, doc, facts, id, &name, &options, &points, &objects, &label)
                 .inspect(|_| auto.note_published(doc))
@@ -726,6 +747,32 @@ pub(crate) fn decide(
         ),
     };
     Ok(json!({"status":"modeling_recorded","result":result}))
+}
+
+/// Ungroup refuses what Delete refuses (locked) and objects in no group.
+fn ungroupable(doc: &Document, id: Id) -> Result<(), &'static str> {
+    deletable(doc, id)?;
+    if doc.object(id).is_some_and(|o| o.attributes.groups.is_empty()) {
+        return Err("object_not_grouped");
+    }
+    Ok(())
+}
+
+fn ungroup(doc: &mut Document, ids: &[Id], label: &str) -> Result<Value, &'static str> {
+    for id in ids {
+        ungroupable(doc, *id)?;
+    }
+    let mut tx = doc.begin(&format!("AI {label}"));
+    let mut left = Vec::new();
+    for id in ids {
+        let mut o = tx.document().object(*id).ok_or("object_not_found")?.clone();
+        left.push(json!({"object_id":id.to_uuid_string(),
+            "left_groups":o.attributes.groups.iter().map(Id::to_uuid_string).collect::<Vec<_>>()}));
+        o.attributes.groups.clear();
+        tx.replace_object(o).map_err(|_| "modeling_publication_failed")?;
+    }
+    tx.commit();
+    Ok(json!({"applied":true,"objects":[],"ungrouped":left,"undo":format!("AI {label}")}))
 }
 
 fn delete(doc: &mut Document, ids: &[Id], label: &str) -> Result<Value, &'static str> {
