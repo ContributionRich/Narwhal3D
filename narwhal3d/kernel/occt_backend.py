@@ -623,11 +623,12 @@ def transform(shape, matrix, *, recognise=True):
     fourth row must be (0, 0, 0, 1). A non-affine matrix is REFUSED rather than silently
     truncated, because a silently dropped row would place the master somewhere the user
     cannot see.
+
+    NATIVE (`narwhal_geometry_core_general_transform_v1`): a similarity goes through
+    `BRepBuilderAPI_Transform` (every surface kept as it is), any other affine map through
+    `BRepBuilderAPI_GTransform` (see `_general_transform`).
     """
     _need()
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
-    from OCP.gp import gp_Trsf
-
     m = list(matrix)
     if len(m) == 4 and all(hasattr(r, "__len__") for r in m):
         m = [float(v) for row in m for v in row]
@@ -640,22 +641,7 @@ def transform(shape, matrix, *, recognise=True):
         raise KernelError(
             f"only affine transforms can be applied to a solid; this matrix's last row "
             f"is {tuple(last)}, not (0, 0, 0, 1)")
-    if not is_similarity(m):
-        return _general_transform(shape, m, recognise=recognise)
-    trsf = gp_Trsf()
-    trsf.SetValues(m[0], m[1], m[2], m[3],
-                   m[4], m[5], m[6], m[7],
-                   m[8], m[9], m[10], m[11])
-    try:
-        builder = BRepBuilderAPI_Transform(shape, trsf, True)
-        builder.Build()
-        if not builder.IsDone():
-            raise KernelError("the transform did not complete")
-        return builder.Shape()
-    except KernelError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"could not transform the solid: {e}") from e
+    return _general_transform(shape, m, recognise=recognise)
 
 
 def reverse(shape):

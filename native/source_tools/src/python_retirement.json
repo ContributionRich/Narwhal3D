@@ -3087,6 +3087,32 @@
       "note": "Parity before deletion: face_uv on every face of 30 recipe shapes and their mirrored+translated copies, UV bounds, periods and 4 random points at two tolerances each: 2286 identical, 0 differences; planar types on 30 shapes, their NURBS conversions and rotated copies at 3 tolerances: 270 identical. Not mutation-covered: the surface's location (BRep_Tool::Surface of a located face) -- no producer here makes a located face (transform and recipe xforms bake the geometry), so dropping the location is equivalent on every reachable input; Python used the same located overload."
     },
     {
+      "id": "occt-python-similarity-transform",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "transform"
+      ],
+      "inline": true,
+      "bytes": 713,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe.rs general_transform / narwhal_geometry_core_general_transform_v1: a similarity now takes the same BRepBuilderAPI_Transform (copy) path recipe xforms use; non-similarities keep GTransform",
+      "status": "retired",
+      "reachable": "bridge.transform_geometry master moves, subobject-replay deltas and every occt_backend.transform caller",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe.rs",
+          "spike/test_meshed_master_transform.py",
+          "spike/test_local_brep_move_oracle.py"
+        ],
+        "mutants": [
+          "similarity routed through GTransform: recipe.rs general_transform test RED (cylinder no longer a CYLINDER)",
+          "similarity left unmoved in occt_backend.transform: test_meshed_master_transform RED (4) and test_local_brep_move_oracle RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP gp_Trsf/BRepBuilderAPI_Transform body; the affine/size validation stays in Python ahead of the native call. Parity before deletion: 30 recipe shapes x 5 matrices (rotation+translation, rotation+uniform scale, mirror, identity, non-uniform scale): 33 byte-identical, 117 identical in face types, tight bbox (1e-9) and area (1e-8), 0 differences; byte differences are BinTools direction renormalization as in the compound packing. MEASURED cost: about 2.5x the in-process OCP call (0.26 ms vs 0.09 ms on the drilled box, 0.94 vs 0.38 ms on a 26-face filleted box) for the BinTools round trip; callers are commit-time moves, not per-frame drags. The result carries no render mesh, as with the general path."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [
