@@ -15,6 +15,7 @@
 //! * Binary and ASCII STL byte streams are produced via `crate::stl` with the
 //!   model unit label recorded in the header comment.
 
+use crate::detmath::DetMath;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::{PI, TAU};
 use std::fmt;
@@ -875,7 +876,7 @@ fn sphere_max_edge_len(
         max_edge = max_edge.max(dist(a, b)).max(dist(b, c)).max(dist(c, a));
     }
     let half_chord = (max_edge / (2.0 * radius)).clamp(0.0, 1.0);
-    let max_angle_deg = (2.0 * half_chord.asin()).to_degrees();
+    let max_angle_deg = (2.0 * half_chord.dasin()).to_degrees();
     Ok((max_edge, max_angle_deg))
 }
 
@@ -900,7 +901,7 @@ fn tessellate_sphere(
     }
 
     // Regular icosahedron edge central angle = acos(1 / sqrt(5)).
-    let alpha_0 = (1.0_f64 / 5.0_f64.sqrt()).acos();
+    let alpha_0 = (1.0_f64 / 5.0_f64.sqrt()).dacos();
     let min_floor_k = options
         .min_edge_length
         .map(|min_e| ((radius * alpha_0) / min_e).floor().max(1.0) as usize);
@@ -1074,7 +1075,7 @@ fn tessellate_box(
             let mut changed = false;
             if let Some(max_e) = options.max_edge_length {
                 for (da, db, axis_flag) in [(dx, dy, 0usize), (dy, dz, 1usize), (dz, dx, 2usize)] {
-                    if da.hypot(db) > max_e {
+                    if da.dhypot(db) > max_e {
                         let split_first = da >= db;
                         match (axis_flag, split_first) {
                             (0, true) | (2, false) if can_grow(nx, size[0]) => {
@@ -1097,7 +1098,7 @@ fn tessellate_box(
             if let Some(max_ar) = options.max_aspect_ratio {
                 let check_pair = |da: f64, db: f64| -> bool {
                     let short = da.min(db);
-                    short > 1e-15 && (da.hypot(db) / short) > max_ar
+                    short > 1e-15 && (da.dhypot(db) / short) > max_ar
                 };
                 if check_pair(dx, dy) {
                     if dx >= dy && can_grow(nx, size[0]) {
@@ -1345,7 +1346,7 @@ fn tessellate_cylinder(
     });
 
     let sin_q = (options.tolerance / (2.0 * radius)).min(1.0).sqrt();
-    let dtheta = 4.0 * sin_q.asin();
+    let dtheta = 4.0 * sin_q.dasin();
     let n_rad_tol_f = if dtheta > 0.0 && dtheta.is_finite() {
         TAU / dtheta
     } else {
@@ -1414,9 +1415,9 @@ fn tessellate_cylinder(
     // Enforce cell diagonal <= max_edge_length as well.
     if let Some(max_e) = options.max_edge_length {
         for _ in 0..MAX_EXPORT_TRIANGLES {
-            let chord_r = 2.0 * radius * (PI / n_rad as f64).sin();
+            let chord_r = 2.0 * radius * (PI / n_rad as f64).dsin();
             let dz = height / n_h as f64;
-            if chord_r.hypot(dz) <= max_e {
+            if chord_r.dhypot(dz) <= max_e {
                 break;
             }
             let can_rad = min_floor_rad.is_none_or(|c| n_rad < c);
@@ -1465,7 +1466,10 @@ fn tessellate_cylinder(
         let ring_center = add(base_center, scale(uz, z));
         for ir in 0..n_rad {
             let ang = TAU * (ir as f64 / n_rad as f64);
-            let radial = add(scale(ux, radius * ang.cos()), scale(uy, radius * ang.sin()));
+            let radial = add(
+                scale(ux, radius * ang.dcos()),
+                scale(uy, radius * ang.dsin()),
+            );
             vertices.push(add(ring_center, radial));
         }
     }
@@ -1554,7 +1558,7 @@ fn tessellate_plane_patch(
         for _ in 0..MAX_EXPORT_TRIANGLES {
             let du = len_u / nu as f64;
             let dv = len_v / nv as f64;
-            if du.hypot(dv) <= max_e {
+            if du.dhypot(dv) <= max_e {
                 break;
             }
             let can_u = floor_for(len_u).is_none_or(|c| nu < c);
@@ -1585,7 +1589,7 @@ fn tessellate_plane_patch(
             let du = len_u / nu as f64;
             let dv = len_v / nv as f64;
             let short = du.min(dv);
-            if short <= 1e-15 || (du.hypot(dv) / short) <= max_ar {
+            if short <= 1e-15 || (du.dhypot(dv) / short) <= max_ar {
                 break;
             }
             let can_u = floor_for(len_u).is_none_or(|c| nu < c);
@@ -1951,7 +1955,7 @@ fn tessellate_parametric(
                     let n11 = *nrms
                         .get(idx11)
                         .ok_or(StlExportError::InvalidGeometry("n11"))?;
-                    let cos_lim = max_rad.cos();
+                    let cos_lim = max_rad.dcos();
                     let angle_exceeded = |na: P3, nb: P3| -> bool {
                         norm_sq(na) > 1e-24 && norm_sq(nb) > 1e-24 && dot(na, nb) < cos_lim
                     };

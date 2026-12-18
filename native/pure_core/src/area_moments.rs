@@ -17,6 +17,7 @@
 //! parallel-axis theorem so objects translated far from the world origin retain full
 //! floating-point precision in centroidal moments, principal axes, and radii of gyration.
 
+use crate::detmath::DetMath;
 use crate::nearest::{basis, region, separate, Nurbs, MAX_ORDER};
 use crate::nurbs_record::{read, read_surface, SurfaceRecord, MAX_SURFACE_CVS};
 use crate::nurbs_trim::span_index;
@@ -768,13 +769,13 @@ fn finalize_area_moments(parts: &[LocalMoments]) -> Result<AreaMoments, AreaMome
     let (principal_moments, principal_axes) = jacobi_symmetric_3x3(j_c);
 
     // Weyl/Frobenius eigenvalue perturbation bound: |Δλ_k| <= ||ΔJ_c||_F.
-    let frob_err = (centroid_moments_err[0].powi(2)
-        + centroid_moments_err[1].powi(2)
-        + centroid_moments_err[2].powi(2)
+    let frob_err = (centroid_moments_err[0].dpowi(2)
+        + centroid_moments_err[1].dpowi(2)
+        + centroid_moments_err[2].dpowi(2)
         + 2.0
-            * (centroid_products_err[0].powi(2)
-                + centroid_products_err[1].powi(2)
-                + centroid_products_err[2].powi(2)))
+            * (centroid_products_err[0].dpowi(2)
+                + centroid_products_err[1].dpowi(2)
+                + centroid_products_err[2].dpowi(2)))
     .sqrt();
     let principal_moments_err = [
         frob_err.max(principal_moments[0] * 1e-14),

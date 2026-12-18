@@ -14,6 +14,7 @@
 //! - `PolylineStyle` (`Line` `l` vs `Curve` degree-1 `curv`)
 //! - `weld_vertices` coincident-vertex deduplication with index remapping
 
+use crate::detmath::DetMath;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -1161,7 +1162,7 @@ fn sample_nurbs_curve_3d_adaptive(
     angle_deg: f64,
 ) -> Result<Vec<[f64; 3]>, ObjExportError> {
     let tol_sq = tol * tol;
-    let min_cos = angle_deg.to_radians().cos();
+    let min_cos = angle_deg.to_radians().dcos();
     let seeds = seed_params_from_knots(&curve.knots, curve.domain);
     if seeds.len() > MAX_MESH_VERTICES {
         return Err(ObjExportError::LimitExceeded(
@@ -1699,7 +1700,7 @@ fn tessellate_nurbs_surface(
     angle_deg: f64,
 ) -> Result<MeshData, ObjExportError> {
     let tol_sq = tol * tol;
-    let min_cos = angle_deg.to_radians().cos();
+    let min_cos = angle_deg.to_radians().dcos();
     let max_samples = MAX_TESS_STEPS_PER_AXIS + 1;
 
     let mut u_params = seed_params_from_knots(&surf.knots_u, surf.domain_u);

@@ -3,6 +3,7 @@
 //! Integration, exact-topology, Zoom/Mark, refusal, and transactional C ABI
 //! tests for `narwhal_pure_core::show_edges`.
 
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::show_edges::{
     analyze_brep_objects, classify_edge_faces, narwhal_pure_core_show_edges_classify_v1,
     DisplayProxyMesh, EdgeClassification, EdgeCounts, EdgeFilterMode, ExactBrepObjectSpec,
@@ -107,7 +108,7 @@ fn exact_cylinder_with_dense_proxy(id: [u8; 16], seam_via_flag_only: bool) -> Ex
     let mut top_ring = Vec::with_capacity(segs + 1);
     for i in 0..=segs {
         let angle = TAU * (i as f64) / (segs as f64);
-        let (s, c) = angle.sin_cos();
+        let (s, c) = angle.dsin_cos();
         bottom_ring.push([c, s, 0.0]);
         top_ring.push([c, s, 2.0]);
     }

@@ -23,6 +23,7 @@
 //! * ACI 7 resolves to `[0, 0, 0]` on light viewport backgrounds and
 //!   `[255, 255, 255]` on dark viewport backgrounds via `aci_colors`.
 
+use crate::detmath::DetMath;
 use std::collections::{HashMap, HashSet};
 
 use crate::aci_colors::{aci_to_rgb, AciError, Value as AciValue};
@@ -725,7 +726,7 @@ fn eval_arc_point(
     y_axis: [f64; 3],
     angle_rad: f64,
 ) -> [f64; 3] {
-    let (s, c) = angle_rad.sin_cos();
+    let (s, c) = angle_rad.dsin_cos();
     [
         center[0] + radius * (c * x_axis[0] + s * y_axis[0]),
         center[1] + radius * (c * x_axis[1] + s * y_axis[1]),
@@ -816,7 +817,7 @@ fn bulge_segment_arc(
         .ok_or("segment end overflows model scale")?;
     let dx = p1_ocs[0] - p0_ocs[0];
     let dy = p1_ocs[1] - p0_ocs[1];
-    let chord = dx.hypot(dy);
+    let chord = dx.dhypot(dy);
     let scaled_chord = chord * scale;
     if bulge.abs() <= GEOM_EPS {
         return Ok(PolycurveSegment::Line {
@@ -827,7 +828,7 @@ fn bulge_segment_arc(
     if !chord.is_finite() || !scaled_chord.is_finite() || scaled_chord <= GEOM_EPS {
         return Err("bulge segment has zero-length chord");
     }
-    let theta = 4.0 * bulge.atan();
+    let theta = 4.0 * bulge.datan();
     let radius_ocs = chord * (1.0 + bulge * bulge) / (4.0 * bulge.abs());
     let radius = radius_ocs * scale;
     if !radius.is_finite() || radius <= 0.0 {
@@ -848,7 +849,7 @@ fn bulge_segment_arc(
     ];
     let center = ocs_point_to_wcs(center_ocs, x_axis, y_axis, normal, scale)
         .ok_or("bulge arc center overflows model scale")?;
-    let start_rad = (p0_ocs[1] - center_ocs[1]).atan2(p0_ocs[0] - center_ocs[0]);
+    let start_rad = (p0_ocs[1] - center_ocs[1]).datan2(p0_ocs[0] - center_ocs[0]);
     let end_rad = start_rad + theta;
     let mid_point = eval_arc_point(center, radius, x_axis, y_axis, start_rad + 0.5 * theta);
     let arc = ArcData {
@@ -1420,7 +1421,7 @@ fn finalize_polyline_geometry(
                         ];
                         let rx = d[0] * arc.x_axis[0] + d[1] * arc.x_axis[1] + d[2] * arc.x_axis[2];
                         let ry = d[0] * arc.y_axis[0] + d[1] * arc.y_axis[1] + d[2] * arc.y_axis[2];
-                        let len = rx.hypot(ry);
+                        let len = rx.dhypot(ry);
                         if len > GEOM_EPS {
                             (rx / len, ry / len)
                         } else {
@@ -1432,7 +1433,7 @@ fn finalize_polyline_geometry(
                 PolycurveSegment::Line { .. } => {
                     let dx = v1.point[0] - v0.point[0];
                     let dy = v1.point[1] - v0.point[1];
-                    let len = dx.hypot(dy);
+                    let len = dx.dhypot(dy);
                     let n = if len > GEOM_EPS {
                         (-dy / len, dx / len)
                     } else {

@@ -3,6 +3,7 @@
 //! Integration tests for exact-geometry STL tessellation, closedness checks,
 //! unit header comments, and binary/ASCII STL round-trips (#973).
 
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::stl::{narwhal_pure_core_stl_decode, narwhal_pure_core_stl_decode_size};
 use narwhal_pure_core::stl_export::{
     analyze_mesh_closedness, export_stl, extract_stl_header_comment, measure_exact_deviation,
@@ -480,7 +481,7 @@ fn large_coordinate_nurbs_duplicate_facets_aspect_ratio_and_f32_collapse_are_han
         let b = ar_mesh.vertices[ib as usize];
         let c = ar_mesh.vertices[ic as usize];
         let d = |p: [f64; 3], q: [f64; 3]| -> f64 {
-            ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
+            ((p[0] - q[0]).dpowi(2) + (p[1] - q[1]).dpowi(2) + (p[2] - q[2]).dpowi(2)).sqrt()
         };
         let e0 = d(a, b);
         let e1 = d(b, c);

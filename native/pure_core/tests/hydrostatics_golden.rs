@@ -6,6 +6,7 @@
 //! rational sphere), rotated/tilted hulls, `Longitude=X|Y` axes, fully submerged and
 //! dry cases, and encoded openNURBS surface record refusal behavior.
 
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::hydrostatics::{
     compute_hydrostatics, compute_hydrostatics_from_records, HydrostaticOptions, HydrostaticsError,
     LongitudeAxis, NurbsSurfaceInput,
@@ -64,7 +65,7 @@ fn box_faces(
 }
 
 fn rotate_y(p: P3, theta: f64) -> P3 {
-    let (s, c) = theta.sin_cos();
+    let (s, c) = theta.dsin_cos();
     [c * p[0] + s * p[2], p[1], -s * p[0] + c * p[2]]
 }
 
@@ -274,8 +275,8 @@ fn pitched_prism_box_exact_diagonal_waterline_cut() {
     )
     .expect("valid tilted cube");
 
-    let expected_len = 2.0 / theta.cos();
-    let expected_wp = 4.0 / theta.cos();
+    let expected_len = 2.0 / theta.dcos();
+    let expected_wp = 4.0 / theta.dcos();
     assert!((res.displacement - 4.0).abs() < 1e-11);
     assert!((res.wetted_surface_area - 12.0).abs() < 1e-11);
     assert!((res.waterplane_area - expected_wp).abs() < 1e-11);
@@ -488,7 +489,7 @@ fn tiny_domain_translated_elevation_distinct_knots_and_non_monotonic_graph() {
 fn unresolved_interior_contour_fails_closed() {
     // z(u,v) = (u - 1/3)^2 + (v - 1/3)^2 - 1e-10 on [0, 1]^2 has a tiny interior
     // disk < 0 that never crosses cell edges down to depth 12.
-    let f = |u: f64, v: f64| (u - 1.0 / 3.0).powi(2) + (v - 1.0 / 3.0).powi(2) - 1e-10;
+    let f = |u: f64, v: f64| (u - 1.0 / 3.0).dpowi(2) + (v - 1.0 / 3.0).dpowi(2) - 1e-10;
     // Quadratic Bernstein representation on [0, 1]^2:
     // z(s, t) = sum_{i,j in 0..=2} b_{ij} B_i^2(s) B_j^2(t)
     // For g(u) = (u - c)^2 = c^2 (1-u)^2 + 2*(c^2 - c) u(1-u) + (1-c)^2 u^2

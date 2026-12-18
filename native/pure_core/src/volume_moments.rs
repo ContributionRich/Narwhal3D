@@ -41,6 +41,7 @@
 //! principal axes `[e_0, e_1, e_2]` are computed via symmetric 3x3 Jacobi iteration.
 //! Principal radii of gyration are `k_i = sqrt(I_i / V)`.
 
+use crate::detmath::DetMath;
 use crate::nearest::{region, separate};
 use crate::nurbs_record::SurfaceRecord;
 use crate::planar_area::gauss_legendre;
@@ -539,7 +540,7 @@ fn finalize_anchored(
     }
     let signed_vol = acc.val.signed_volume;
     let abs_vol = signed_vol.abs();
-    let min_vol = 1e-15 * scale.powi(3);
+    let min_vol = 1e-15 * scale.dpowi(3);
     if !abs_vol.is_finite() || abs_vol <= min_vol {
         return Err(VolumeMomentsError::ZeroOrDegenerateVolume);
     }
@@ -566,7 +567,7 @@ fn finalize_anchored(
     // Local centroid offset d = c - anchor = M_a / V
     let d = [m1_a[0] / v, m1_a[1] / v, m1_a[2] / v];
     let centroid = add3(anchor, d);
-    let size = v.cbrt();
+    let size = det_cbrt(v);
     let centroid_err = [
         ((acc.mom1_err[0] + d[0].abs() * v_err) / v).max(size * 1e-13),
         ((acc.mom1_err[1] + d[1].abs() * v_err) / v).max(size * 1e-13),
@@ -1689,7 +1690,7 @@ fn integrate_mesh_shell(
     {
         return Err(VolumeMomentsError::NonFinite);
     }
-    let min_vol = 1e-15 * extent.powi(3);
+    let min_vol = 1e-15 * extent.dpowi(3);
     let abs_vol = acc.val.signed_volume.abs();
     if abs_vol <= min_vol {
         return Err(VolumeMomentsError::ZeroOrDegenerateVolume);
@@ -1710,7 +1711,7 @@ fn integrate_mesh_shell(
         acc.val.mom2[5] - sv * d[1] * d[2],
     ];
     let v_err = abs_vol * 1e-14;
-    let size = abs_vol.cbrt();
+    let size = det_cbrt(abs_vol);
     let centroid_err = [size * 1e-13; 3];
     let j_c_err = [
         j_c[0].abs() * 1e-14,
@@ -1750,7 +1751,7 @@ fn combine_mesh_shells(shells: &[ShellMoments]) -> Result<VolumeMomentsResult, V
             max_extent = s.extent;
         }
     }
-    let min_vol = (1e-15 * max_extent.powi(3)).max(1e-15 * sum_abs_vol);
+    let min_vol = (1e-15 * max_extent.dpowi(3)).max(1e-15 * sum_abs_vol);
     if !total_signed_vol.is_finite() || total_signed_vol.abs() <= min_vol {
         return Err(VolumeMomentsError::ZeroOrDegenerateVolume);
     }
@@ -1785,7 +1786,7 @@ fn combine_mesh_shells(shells: &[ShellMoments]) -> Result<VolumeMomentsResult, V
             let offset = (s.anchor[axis] - ref_anchor[axis]) - delta[axis] + s.d[axis];
             num += s.signed_vol.abs() * s.centroid_err[axis] + offset.abs() * s.vol_err;
         }
-        *cerr = (num / total_v).max(total_v.cbrt() * 1e-13);
+        *cerr = (num / total_v).max(det_cbrt(total_v) * 1e-13);
     }
 
     let mut j_c = [0.0_f64; 6];
@@ -1951,7 +1952,7 @@ pub fn combine_volume_moments(
             let offset = (part.centroid[axis] - origin[axis]) - delta[axis];
             num += part.volume * part.centroid_err[axis] + offset.abs() * part.volume_err;
         }
-        *cerr = (num / total_v).max(total_v.cbrt() * 1e-13);
+        *cerr = (num / total_v).max(det_cbrt(total_v) * 1e-13);
     }
 
     let mut j_c = [0.0_f64; 6];
@@ -2357,4 +2358,13 @@ mod tests {
         assert_eq!(rc_open, ERR_OPEN);
         assert!(out_open.iter().all(|&x| x == 7.0));
     }
+}
+
+/// OURS: real cube root through detmath (the determinism lint forbids `f64::cbrt`). Used only
+/// for the error-floor length scale, so the 1-ulp-level difference from `cbrt` is immaterial.
+fn det_cbrt(x: f64) -> f64 {
+    if x == 0.0 || !x.is_finite() {
+        return x;
+    }
+    x.signum() * x.abs().dpowf(1.0 / 3.0)
 }

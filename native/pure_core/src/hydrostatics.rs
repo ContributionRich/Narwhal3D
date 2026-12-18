@@ -17,6 +17,7 @@
 //! to full floating-point precision, while simultaneously integrating the exact
 //! waterplane boundary curve via Green's theorem.
 
+use crate::detmath::DetMath;
 use crate::nurbs_record::{read_surface, SurfaceRecord, MAX_SURFACE_CVS};
 use crate::offset::knot_vector_is_valid;
 use crate::planar_area::gauss_legendre;
@@ -2034,7 +2035,7 @@ mod tests {
                 cvs.extend_from_slice(&[
                     i as f64 * 1.5,
                     j as f64 * 2.0,
-                    ((i as f64) * 0.7).sin() + ((j as f64) * 0.9).cos(),
+                    ((i as f64) * 0.7).dsin() + ((j as f64) * 0.9).dcos(),
                 ]);
             }
         }

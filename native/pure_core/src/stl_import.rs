@@ -23,6 +23,7 @@
 //!   `weld_angle_deg == 180.0` welds all coincident positions into one vertex per
 //!   unique position.
 
+use crate::detmath::DetMath;
 use crate::numparse::UNIT_SYSTEM_MM;
 use std::collections::HashMap;
 
@@ -715,7 +716,7 @@ fn normals_within_angle(ni: [f64; 3], nj: [f64; 3], max_rad: f64) -> bool {
     let cy = ni[2] * nj[0] - ni[0] * nj[2];
     let cz = ni[0] * nj[1] - ni[1] * nj[0];
     let cross_mag = (cx * cx + cy * cy + cz * cz).sqrt();
-    cross_mag.atan2(dot) <= max_rad + 1e-12
+    cross_mag.datan2(dot) <= max_rad + 1e-12
 }
 
 fn filter_non_repeated_position_facets(

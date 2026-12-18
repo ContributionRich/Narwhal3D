@@ -8,6 +8,7 @@
 //! evaluate or mask exact geometry validity; it participates only in
 //! master/proxy identity coherence verification.
 
+use crate::detmath::DetMath;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
@@ -413,7 +414,7 @@ fn dist2(a: [f64; 2], b: [f64; 2]) -> Option<f64> {
     }
     let dx = a[0] - b[0];
     let dy = a[1] - b[1];
-    let d = dx.hypot(dy);
+    let d = dx.dhypot(dy);
     d.is_finite().then_some(d)
 }
 

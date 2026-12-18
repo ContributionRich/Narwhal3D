@@ -3,6 +3,7 @@
 //! Integration tests for exact volume moments of inertia, products of inertia,
 //! principal moments/axes, and radii of gyration (`narwhal_pure_core::volume_moments`).
 
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::volume_moments::{
     combine_volume_moments, mesh_volume_moments, narwhal_pure_core_mesh_volume_moments_v1,
     nurbs_solid_volume_moments, NurbsFaceInput, VolumeMomentsError, MAX_TOTAL_RECORDS, RESULT_LEN,
@@ -49,7 +50,7 @@ fn cross(a: P3, b: P3) -> P3 {
 }
 
 fn rot_z(p: P3, theta: f64) -> P3 {
-    let (s, c) = theta.sin_cos();
+    let (s, c) = theta.dsin_cos();
     [c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]]
 }
 

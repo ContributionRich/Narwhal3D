@@ -12,6 +12,7 @@ use narwhal_pure_core::area_moments::{
     surfaces_area_moments, AreaMoments, AreaMomentsError, NurbsCurveSpec, NurbsSurfaceSpec,
     ERR_INPUT, ERR_NULL, MAX_TOTAL_RECORDS, NO_REGION, OK, P3, RESULT_LEN,
 };
+use narwhal_pure_core::detmath::DetMath;
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 use std::mem::MaybeUninit;
 
@@ -266,7 +267,7 @@ fn cylinder_wall_moments_compare_closed_form_within_1e_9() {
     }
     // World moments via parallel-axis shift for centroid = (0, 0, h/2):
     // Ixx_w = Ixx_c + A * (h/2)^2, Izz_w = Izz_c.
-    let expected_ixx_w = exact_ixx_c + exact_area * (0.5 * h).powi(2);
+    let expected_ixx_w = exact_ixx_c + exact_area * (0.5 * h).dpowi(2);
     assert!((m.world_moments[0] - expected_ixx_w).abs() <= 1e-9);
     assert!((m.world_moments[2] - exact_izz_c).abs() <= 1e-9);
 }
@@ -282,12 +283,12 @@ fn translated_rotated_rectangle_preserves_precision_and_principal_axes() {
     let shift = [100_000.0, -50_000.0, 25_000.0];
 
     let xform = |u: f64, v: f64| -> P3 {
-        let xr = u * theta.cos() - v * theta.sin();
-        let yr = u * theta.sin() + v * theta.cos();
+        let xr = u * theta.dcos() - v * theta.dsin();
+        let yr = u * theta.dsin() + v * theta.dcos();
         [
             shift[0] + xr,
-            shift[1] + yr * phi.cos(),
-            shift[2] + yr * phi.sin(),
+            shift[1] + yr * phi.dcos(),
+            shift[2] + yr * phi.dsin(),
         ]
     };
 
@@ -309,8 +310,8 @@ fn translated_rotated_rectangle_preserves_precision_and_principal_axes() {
     }
 
     // Principal moments of a x b rectangle: a*b^3/12, b*a^3/12, a*b*(a^2+b^2)/12.
-    let i1 = a * b.powi(3) / 12.0;
-    let i2 = b * a.powi(3) / 12.0;
+    let i1 = a * b.dpowi(3) / 12.0;
+    let i2 = b * a.dpowi(3) / 12.0;
     let i3 = i1 + i2;
     assert!((m.principal_moments[0] - i1).abs() < 1e-9);
     assert!((m.principal_moments[1] - i2).abs() < 1e-9);
@@ -571,8 +572,8 @@ fn small_scale_large_shift_warped_rational_and_short_span_edge_cases() {
     let theta = PI / 4.0;
     let rot = |x: f64, y: f64| -> P3 {
         [
-            x * theta.cos() - y * theta.sin(),
-            x * theta.sin() + y * theta.cos(),
+            x * theta.dcos() - y * theta.dsin(),
+            x * theta.dsin() + y * theta.dcos(),
             0.0,
         ]
     };
@@ -590,7 +591,7 @@ fn small_scale_large_shift_warped_rational_and_short_span_edge_cases() {
     assert!((ms.principal_moments[1] - i2_want).abs() <= i2_want * 1e-9);
     assert!(ms.principal_axes_err[0] < 1e-6);
     assert!(ms.principal_axes_err[1] < 1e-6);
-    assert!(dot(ms.principal_axes[0], [theta.cos(), theta.sin(), 0.0]).abs() > 1.0 - 1e-9);
+    assert!(dot(ms.principal_axes[0], [theta.dcos(), theta.dsin(), 0.0]).abs() > 1.0 - 1e-9);
 
     // 2. Large translation T = 2^52 keeps triangle & two-face parallel-axis moments exact.
     let big = (1u64 << 52) as f64;

@@ -3,6 +3,7 @@
 //! Integration tests for the offline `ShowEdges` V1 session (`other_commands::show_edges`).
 
 use narwhal_command_core::other_commands::show_edges::v1::*;
+use narwhal_detmath::DetMath;
 use narwhal_pure_core::show_edges::{
     DisplayProxyMesh, EdgeCounts, EdgeFilterMode, ExactBrepObjectSpec, ExactEdgeSpec, Point3,
     ZoomTarget,
@@ -112,7 +113,7 @@ fn exact_cylinder_with_dense_proxy(id: ObjectIdV1) -> ExactBrepObjectSpec {
     let mut top_ring = Vec::with_capacity(segs + 1);
     for i in 0..=segs {
         let angle = TAU * (i as f64) / (segs as f64);
-        let (s, c) = angle.sin_cos();
+        let (s, c) = angle.dsin_cos();
         bottom_ring.push([c, s, 0.0]);
         top_ring.push([c, s, 2.0]);
     }
