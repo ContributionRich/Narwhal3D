@@ -7161,6 +7161,28 @@
       },
       "issue": 496,
       "note": "Only a redundant 25-line transport wrapper retired; no new geometry algorithm, speedup, C++ change or completion of all issue acceptance criteria claimed. Existing Rust prism tests cover planar fast-path/full-check selection, self-intersection and invalid hole loops. Existing host/SDK coverage retained; only tests calling the deleted wrapper or wrapping that symbol were rewired. Cache suite unchanged because it already counts from_recipe."
+    },
+    {
+      "id": "closecrv-offline-v1-foundation",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "CloseCrvCmd"
+      ],
+      "bytes": 6150,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/close_curves_command_v1.rs close_curves_command_v1::CloseCurvesSession",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python CloseCrvCmd still handles production CloseCrv dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/close_curves_command_v1.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/close_curves_command_v1.rs evaluate_close_batch invert !close_wide_gaps_with_line -> close_wide_gaps_with_line: literal_witness_tolerance_001_wide_gap_no_leaves_curve_open_and_history_unchanged RED (left: Effect, right: Done) and literal_witness_tolerance_001_wide_gap_yes_adds_closing_line_with_exact_perimeter RED (left: Done, right: Effect), restored GREEN"
+        ]
+      },
+      "issue": 696,
+      "note": "Offline V1 foundation for CloseCrv endpoint-versus-line policy and batch packet (#696); 0 B retired pending qualified exact SDK consumer and actual-host Undo/reload activation."
     }
   ],
   "tooling_entries": [
