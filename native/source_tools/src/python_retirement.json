@@ -1514,13 +1514,110 @@
       "evidence": {
         "tests": [
           "native/pure_core/tests/divide_golden.rs",
-          "spike/test_divide.py"
+          "spike/test_divide_split_equal_chord.py"
         ],
         "mutants": [
           "divide_by_count target total*k/n -> total*k/(n+1): divide_golden 3 RED, spike/test_divide.py 1 RED; restored GREEN"
         ]
       },
       "issue": 299
+    },
+    {
+      "id": "divide-sampled-placement-adapter",
+      "python_file": "narwhal3d/divide.py",
+      "symbols": [
+        "by_count",
+        "by_length",
+        "by_chord",
+        "_call_native",
+        "_pack_points",
+        "_bindings"
+      ],
+      "bytes": 8760,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/arclength.rs narwhal_pure_core_parameters_at_lengths (exact stations) + native/pure_core/src/divide_chord.rs (exact chord walk)",
+      "status": "retired",
+      "reachable": "none: DivideCmd places its points at the exact Rust-solved stations on the curve itself; the 64-sample polyline route and its module are deleted",
+      "evidence": {
+        "tests": [
+          "spike/test_divide_split_equal_chord.py",
+          "spike/test_t117.py"
+        ],
+        "mutants": [
+          "sampled 64-point polyline placement restored: circle point 0.005 inside r=10, RED",
+          "arc-length stations solved to the model tolerance instead of 1e-12*length: angle off 4.7e-7, RED"
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "divide-python-stations",
+      "python_file": "narwhal3d/native_divide_chord.py",
+      "symbols": [
+        "equal_chord_params",
+        "equal_chord_params_for_curve",
+        "_binding",
+        "DivideCmd._stations",
+        "DivideCmd._split_params",
+        "DivideCmd._point_positions",
+        "DivideCmd.on_mode",
+        "DivideCmd.on_option_set",
+        "DivideCmd._subcrv_preflight",
+        "DivideCmd.execute"
+      ],
+      "bytes": 5658,
+      "native_adapter": "narwhal3d/commands.py DivideCmd (SubCrv picker, curve feed, point/split/group publication only)",
+      "native_replacement": "native/command_core/src/divide.rs (CommandId Divide=32, EffectKind CreateDivide=34) over native/command_core/src/curve_input.rs (NC_INPUT_NURBS_CURVE), native/pure_core/src/arclength.rs ArcLengthTable and native/pure_core/src/divide_chord.rs solve_equal_chord_params",
+      "status": "retired",
+      "reachable": "none: Divide runs through its native session; steps, modes, options, refusals, arc-length and chord stations, cut parameters and MarkEnds are Rust on the exact fed curve, and the ctypes binding module is deleted",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/divide.rs",
+          "native/command_core/tests/curve_input.rs",
+          "spike/test_divide_split_equal_chord.py",
+          "spike/test_t117.py",
+          "spike/test_research13_commands.py"
+        ],
+        "mutants": [
+          "parameter-uniform stations instead of arc-length inversion: divide.rs circle trace RED",
+          "MarkEnds duplicate check off, or no seam cut on a closed curve: divide.rs closed-curve trace RED",
+          "non-whole segment count accepted: divide.rs refusals RED",
+          "host ignoring delete_last, host not sending the closed flag, SubCrv picker not started: test_divide_split_equal_chord RED"
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "array-polar-python-session",
+      "python_file": "narwhal3d/native_array_polar.py",
+      "symbols": [
+        "compute_polar_steps",
+        "step_angle_deg",
+        "_bindings",
+        "_raise_rc",
+        "ArrayPolarCmd._enter_default",
+        "ArrayPolarCmd._feed",
+        "ArrayPolarCmd.execute"
+      ],
+      "bytes": 6532,
+      "native_adapter": "narwhal3d/commands.py ArrayPolarCmd (host copy glue only)",
+      "native_replacement": "native/command_core/src/array_polar.rs (CommandId ArrayPolar=31, EffectKind CreateArrayPolar=33) over native/pure_core/src/array_polar_spec.rs compute_polar_steps",
+      "status": "retired",
+      "reachable": "none: ArrayPolar runs through its native session; the centre/count/fill/accept steps, refusals and copy transforms are Rust, and the ctypes binding module is deleted",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/array_polar.rs",
+          "spike/test_array_polar_partial_fill.py",
+          "spike/test_research13_commands.py"
+        ],
+        "mutants": [
+          "axis read from CPlane Y instead of the normal: 3 array_polar.rs traces RED",
+          "count < 2 accepted and non-whole count accepted: count_refusals_and_retries RED",
+          "host transposing the copy rotation: 3 test_array_polar_partial_fill RED",
+          "adapter dropping the centre from args: preview mirror test RED"
+        ]
+      },
+      "issue": 705
     },
     {
       "id": "osnap-uncalled-helpers",

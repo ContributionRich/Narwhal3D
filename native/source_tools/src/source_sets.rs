@@ -699,7 +699,6 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_array_polar_partial_fill.py",
             "spike/test_subcrv_input.py",
             "spike/test_split_isocurve_pick_gui.py",
-            "spike/test_divide.py",
             "spike/test_extend_curve.py",
             "spike/test_split_isocurve_shrink.py",
             "spike/test_units_custom_and_layer_state_import.py",

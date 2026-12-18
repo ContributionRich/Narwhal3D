@@ -40,6 +40,14 @@ snapshots are still Python-owned.
   parsed natively), or a host-resolved WORLD point (exactly what a viewport pick
   feeds). An optional `NcContext` supplies the active CPlane, model unit and current
   selection; it is copied before the call returns.
+- **Exact curve input.** `nc_session_feed_curve` feeds one named document curve as its
+  NURBS form (`NcCurveInput`, kind `NC_INPUT_NURBS_CURVE`): degree 1..31, rational flag,
+  openNURBS knots and homogeneous control points, at most 65,536 of them. The record is
+  validated in full before any session sees it; a malformed one returns `NC_MALFORMED`
+  with its refusal by name in the reply message. A non-curve or a curve with no NURBS
+  form is reported by flag with no arrays. Only a session whose state asks for curves
+  accepts it; anywhere else it is `NC_UNSUPPORTED`. Measurement then happens on the exact
+  curve in Rust, never on host samples.
 - **Request and revision binding.** Request IDs are nonzero and strictly increasing per
   session: a repeat is `NC_DUPLICATE` and a lower ID is `NC_OUT_OF_ORDER`. An input
   older than a document revision the session has already seen is `NC_STALE`; a newer
@@ -289,8 +297,68 @@ family adds its variant with exactly this value and removes its rows from
 | Fillet/Chamfer | 24 `FILLET_EDGE`, 25 `CHAMFER_EDGE` | 26 `FILLET_EDGES`, 27 `CHAMFER_EDGES` |
 | Rectangle (#320, implemented) | 26 `RECTANGLE` | 28 `CREATE_RECTANGLE` |
 | Plane (#713, implemented) | 27 `PLANE` | 29 `CREATE_PLANAR_SURFACE` |
+| Pipe (#231, implemented) | 28 `PIPE` | 30 `CREATE_PIPE` |
+| Revolve (#52, implemented) | 29 `REVOLVE` | 31 `CREATE_REVOLVE` |
+| Array (#006, implemented) | 30 `ARRAY` | 32 `CREATE_ARRAY` |
+| ArrayPolar (#705, implemented) | 31 `ARRAY_POLAR` | 33 `CREATE_ARRAY_POLAR` |
+| Divide (implemented) | 32 `DIVIDE` | 34 `CREATE_DIVIDE` |
 
-The next free values are command 28 and effect kind 30.
+The next free values are command 33 and effect kind 35.
+
+## `Pipe` (#231)
+
+`Pipe` owns its rails (`Multiple` turns the single pick into a set), `Cap` (default Flat),
+`Thick` (two walls; settable only before the radii), `Diameter/Radius` (switching rescales the
+sizes already entered so their physical size is kept), `ShapeBlending`, the start/end radius
+steps with their Enter defaults (start 1, or 2 as a diameter; end = start; Thick's second start
+= half the first) and the loop "Point for next radius. Press Enter for none:". A point there is
+projected on the first rail by the host (`NC_INPUT_CURVE_POINT`, text `"t,d,0"`), then its size
+is asked; stations sort along the rail and a duplicate or rail-end station is refused. Esc at
+that loop builds the pipe (`NC_PIPE_ESCAPE_COMMITS`). `FitRail`, `ChainEdges`, `Output=SubD`
+and Thick with stations are refused by name, adding nothing. Validation is
+`narwhal_pure_core::pipe_options`; the host builds each rail with the exact OCCT pipe
+(a line rail is one cylinder face, an arc rail one torus face) and never a faceted fallback.
+
+## `Array` (#006)
+
+`Array` owns the X/Y/Z counts (Enter = the last counts, kept by the session registry across
+sessions), the spacing steps they imply ("Unit cell or X spacing" when X and Y both repeat),
+the unit cell from two corners or a typed length, the Y/Z Enter defaults, "Press Enter to
+accept", the zero-spacing, 1 x 1 x 1 and Z-level refusals and the exact offset of every copy
+along the active CPlane axes. The host copies the objects to those offsets in one Undo record.
+
+## `ArrayPolar` (#705)
+
+`ArrayPolar` owns the centre (Enter = the CPlane origin), the item count (a non-whole count is
+asked again silently, below 2 is refused by message), the fill angle (Enter = 360), "Press Enter
+to accept", the zero-fill refusal and the exact rigid transform of every copy about the active
+CPlane normal (`narwhal_pure_core::array_polar_spec`). The host copies the objects in one Undo
+record.
+
+## `Divide`
+
+`Divide` owns the curve selection, the number (segment count, or a length / chord length after
+the `Length` / `EqualChordLength` modes, which relabel the prompt), `Split`, `DeleteRemainder`,
+`MarkEnds`, `GroupOutput`, the Split-with-SubCrv refusal and every refusal of the number. Once
+the number is in, the session asks for curves (`NC_DIVIDE_ROLE_CURVES`): the host feeds each
+selected object's exact NURBS form with `nc_session_feed_curve`, and Rust solves the stations on
+it -- arc-length inversion (`ArcLengthTable`) or the equal-chord walk, to 1e-12 of the length --
+plus the cut parameters (a closed curve is also cut at its seam), the shorter last piece to drop
+and the MarkEnds duplicate check. At `NC_DIVIDE_ROLE_SUBCRV` the host runs the shared sub-curve
+picker and feeds the source curve's name. The host adds the points, splits the curves at the
+given parameters and groups the output in one Undo record.
+
+## `Revolve` (#52)
+
+`Revolve` owns the profile, the axis (Enter at its end steps one unit along the active CPlane
+Z), the start angle (Enter 0) and revolution angle (Enter 360; zero or beyond one turn
+re-prompts), `FullCircle` (commits as soon as the axis exists, keeping an entered start),
+`DeleteInput`, `SplitAtTangents` and the refused `Output=SubD` / `Deformable=Yes`. A pick at
+an angle step is fed as `NC_INPUT_CURVE_POINT` with the angle's zero direction (axis toward the
+profile) as its vector; the angle about the axis, measured from the start angle for the
+revolution, is computed here. The host builds the exact OCCT surface of revolution (a line
+parallel to the axis is one cylinder face, an offset circle a full turn one torus face) and
+publishes it, with `DeleteInput`'s removal, in one Undo record.
 
 ## Mode families: `nc_mode_plan` (#729, #730)
 

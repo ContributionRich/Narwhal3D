@@ -1,20 +1,17 @@
-"""Pipe remaining options tests: Rust DLL parity, command wiring, refusals, and OCCT exactness.
+"""Pipe host tests: the native session's wiring, refusals, Undo and OCCT exactness (#231).
 
 Covers:
-  * Rust `native/pure_core/src/pipe_options.rs` via `narwhal3d/native_pipe.py`
-    (Diameter/Radius halving, Thick wall ordering and equal-wall refusal, Cap
-    modes, ShapeBlending, and no-fallback enforcement when `NARWHAL_PURE_CORE`
-    is invalid).
-  * `PipeCmd` prompt/option/Undo orchestration for `Diameter/Radius`, `Cap=Round`,
-    `Thick`, `Multiple`, and explicit named refusals (`FitRail`, `Output=SubD`,
-    `ChainEdges`, and intermediate radius-at-a-point).
+  * `PipeCmd` driving the native `command_core` session (`native/command_core/src/pipe.rs`,
+    whose step/option traces live in `native/command_core/tests/pipe.rs`): Diameter/Radius,
+    Cap=Round, Thick, Multiple, radius stations resolved on a real rail, the named refusals
+    (`FitRail`, `Output=SubD`, `ChainEdges`, Thick with stations), one Undo record per build
+    and rollback of a failed multi-rail publication.
   * Real OCCT exact geometry + recipe rebuild checks when `rhino3dm` and `OCP`
     are available (Linux CI gate).
 """
 from __future__ import annotations
 
 import math
-import os
 from pathlib import Path
 import sys
 import types
@@ -23,128 +20,6 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-
-from narwhal3d import native_pipe
-
-
-def _resolve_pure_core_dll() -> Path | None:
-    env_path = os.environ.get("NARWHAL_PURE_CORE")
-    if env_path:
-        p = Path(env_path)
-        if p.is_file():
-            return p
-    name = (
-        "narwhal_pure_core.dll"
-        if sys.platform == "win32"
-        else ("libnarwhal_pure_core.so")
-    )
-    candidates = [
-        ROOT / "native" / "pure_core" / "target" / "release" / name,
-        ROOT / "narwhal3d" / "native" / name,
-    ]
-    for cand in candidates:
-        if cand.is_file():
-            return cand
-    return None
-
-
-_DLL = _resolve_pure_core_dll()
-if _DLL is not None and not os.environ.get("NARWHAL_PURE_CORE"):
-    os.environ["NARWHAL_PURE_CORE"] = str(_DLL)
-
-
-class NativePipeDllTests(unittest.TestCase):
-    """Direct Rust DLL parity and refusal tests for `narwhal3d.native_pipe`."""
-
-    def test_diameter_halves_to_exact_radius(self):
-        self.assertAlmostEqual(
-            native_pipe.radius_from_input(4.0, is_diameter=True), 2.0, places=12
-        )
-        self.assertAlmostEqual(
-            native_pipe.radius_from_input(2.5, is_diameter=False), 2.5, places=12
-        )
-        for bad in (0.0, -1.0, float("nan"), float("inf")):
-            with self.assertRaises(ValueError):
-                native_pipe.radius_from_input(bad, is_diameter=True)
-
-    def test_plan_pipe_diameter_round_cap_and_thick_ordering(self):
-        # OURS: Thick accepts inner/outer in either order and normalizes to (min, max).
-        plan = native_pipe.plan_pipe(
-            cap="Round",
-            size_mode="Diameter",
-            blend="Global",
-            thick=True,
-            start_value=6.0,
-            end_value=8.0,
-            second_start_value=2.0,
-            second_end_value=4.0,
-        )
-        self.assertEqual(plan.cap, "Round")
-        self.assertEqual(plan.blend, "Global")
-        self.assertTrue(plan.thick)
-        self.assertTrue(plan.tapered)
-        self.assertAlmostEqual(plan.inner_start, 1.0, places=12)
-        self.assertAlmostEqual(plan.outer_start, 3.0, places=12)
-        self.assertAlmostEqual(plan.inner_end, 2.0, places=12)
-        self.assertAlmostEqual(plan.outer_end, 4.0, places=12)
-
-    def test_plan_pipe_refuses_equal_thick_walls_and_invalid_modes(self):
-        with self.assertRaisesRegex(ValueError, "Thick"):
-            native_pipe.plan_pipe(
-                cap="Flat",
-                size_mode="Radius",
-                blend="Local",
-                thick=True,
-                start_value=2.0,
-                end_value=2.0,
-                second_start_value=2.0,
-                second_end_value=2.0,
-            )
-        with self.assertRaisesRegex(ValueError, "Cap"):
-            native_pipe.plan_pipe(cap="Bevel", start_value=1.0, end_value=1.0)
-        with self.assertRaisesRegex(ValueError, "Diameter/Radius"):
-            native_pipe.plan_pipe(size_mode="Width", start_value=1.0, end_value=1.0)
-        with self.assertRaisesRegex(ValueError, "ShapeBlending"):
-            native_pipe.plan_pipe(blend="Cubic", start_value=1.0, end_value=1.0)
-
-    def test_empty_env_var_refuses_silent_fallback(self):
-        old_env = os.environ.get("NARWHAL_PURE_CORE")
-        old_cache = native_pipe._cache
-        try:
-            native_pipe._cache = None
-            os.environ["NARWHAL_PURE_CORE"] = ""
-            with self.assertRaises(native_pipe.NativePipeError):
-                native_pipe.radius_from_input(2.0, is_diameter=False)
-        finally:
-            native_pipe._cache = old_cache
-            if old_env is None:
-                os.environ.pop("NARWHAL_PURE_CORE", None)
-            else:
-                os.environ["NARWHAL_PURE_CORE"] = old_env
-
-    def test_normalize_stations_sorts_converts_and_refuses_duplicates_and_thick(self):
-        sorted_st = native_pipe.normalize_stations(
-            [(0.75, 6.0), (0.25, 4.0)], is_diameter=True, thick=False
-        )
-        self.assertEqual(len(sorted_st), 2)
-        self.assertAlmostEqual(sorted_st[0][0], 0.25, places=12)
-        self.assertAlmostEqual(sorted_st[0][1], 2.0, places=12)
-        self.assertAlmostEqual(sorted_st[1][0], 0.75, places=12)
-        self.assertAlmostEqual(sorted_st[1][1], 3.0, places=12)
-
-        self.assertEqual(native_pipe.normalize_stations([], is_diameter=False, thick=True), [])
-        with self.assertRaisesRegex(ValueError, "duplicate"):
-            native_pipe.normalize_stations([(0.5, 2.0), (0.5, 3.0)])
-        with self.assertRaisesRegex(ValueError, "duplicate"):
-            native_pipe.normalize_stations([(0.0, 2.0)])
-        with self.assertRaisesRegex(ValueError, "duplicate"):
-            native_pipe.normalize_stations([(1.0, 2.0)])
-        with self.assertRaisesRegex(ValueError, "between 0 and 1"):
-            native_pipe.normalize_stations([(-0.1, 2.0)])
-        with self.assertRaisesRegex(ValueError, "positive"):
-            native_pipe.normalize_stations([(0.5, 0.0)])
-        with self.assertRaisesRegex(ValueError, "Thick=Yes"):
-            native_pipe.normalize_stations([(0.5, 2.0)], thick=True)
 
 
 class _FakeCurve:
@@ -160,6 +35,10 @@ class _FakeModel:
     def __init__(self):
         self.objects: dict[str, tuple[object, str]] = {}
         self.removed_ids: list[str] = []
+        self.revision = 0
+
+    def object_registry_revision(self):
+        return {"revision": self.revision}
 
     def remove_object(self, obj_id) -> bool:
         key = str(obj_id)
@@ -229,6 +108,7 @@ class _FakeCtx:
         obj_id = f"uuid-{idx}"
         display = f"{label}_{idx}"
         self.model.objects[obj_id] = (geom, display)
+        self.model.revision += 1
         self._display_store.by_name[display] = types.SimpleNamespace(
             name=display, data=None
         )
@@ -610,7 +490,7 @@ class PipeCmdWiringTests(unittest.TestCase):
             ctx3 = _FakeCtx({"R1": r1}, selected=["R1"])
             cmd3, _msg3, done3 = self._drive(PipeCmd, ["Thick=Yes", "4"], ctx3)
             self.assertFalse(done3)
-            self.assertIn("<2.000>", cmd3.steps[2][0])
+            self.assertIn("<2.000>", cmd3.prompt)
 
             # 4) Batch publication failure on 2nd rail rolls back 1st rail cleanly
             #    via real `model.remove_object(obj_id)` and display removal by `display_name`.
@@ -642,11 +522,6 @@ class PipeCmdWiringTests(unittest.TestCase):
             finally:
                 if orig_remove is not None:
                     active_commands._remove_object_from_scene = orig_remove
-
-            # 5) _preview_radius handles non-positive values without raising
-            cmd5 = PipeCmd()
-            self.assertEqual(cmd5._preview_radius(0.0), 0.0)
-            self.assertEqual(cmd5._preview_radius(-2.0), 0.0)
 
         self._run_with_mocked_host(body)
 

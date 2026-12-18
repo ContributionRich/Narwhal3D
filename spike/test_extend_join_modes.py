@@ -404,7 +404,7 @@ print("-- 3. ExtendCmd + UndoStack integration (Merge, Yes, No) --")
 
 # Stub lightweight sibling modules so commands.py can be imported without bpy.
 for _stub_name in (
-    "bpy", "mathutils", "narwhal3d.bridge", "narwhal3d.cplane", "narwhal3d.divide",
+    "bpy", "mathutils", "narwhal3d.bridge", "narwhal3d.cplane",
     "narwhal3d.project", "narwhal3d.named_cplanes", "narwhal3d.layers", "narwhal3d.display",
     "narwhal3d.dimensions", "narwhal3d.block", "narwhal3d.fillet", "narwhal3d.offset",
     "narwhal3d.join", "narwhal3d.trim", "narwhal3d.loft", "narwhal3d.sweep",
@@ -416,7 +416,7 @@ for _stub_name in (
     "narwhal3d.native_solid_constraints", "narwhal3d.native_purge_groups",
     "narwhal3d.native_unit_ops", "narwhal3d.native_units_layer_states",
     "narwhal3d.native_cplane_ops", "narwhal3d.native_project",
-    "narwhal3d.native_split_isocurve", "narwhal3d.native_pipe",
+    "narwhal3d.native_split_isocurve",
     "narwhal3d.native_revolve", "narwhal3d.native_sweep_options",
     "narwhal3d.native_gumball_extrude", "narwhal3d.native_gumball_frame",
     "narwhal3d.native_line_modes", "narwhal3d.native_circle_modes",

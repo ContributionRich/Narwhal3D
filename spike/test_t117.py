@@ -67,7 +67,6 @@ _load("narwhal3d.osnap", "osnap.py")
 _load("narwhal3d.coords", "coords.py")
 _load("narwhal3d.gumball", "gumball.py")
 _load("narwhal3d.undo", "undo.py")
-_load("narwhal3d.divide", "divide.py")
 _load("narwhal3d.named_cplanes", "named_cplanes.py")
 model = _load("narwhal3d.model", "model.py")
 commands = _load("narwhal3d.commands", "commands.py")
@@ -304,14 +303,14 @@ msg, done = cmd.feed("4", ctx)                        # 4 segments -> 5 points
 check(done is True, f"Divide: finishes after the count ({msg!r})")
 check(len(ctx.added) == 5, f"Divide: n=4 -> 5 point objects ({len(ctx.added)})")
 
-# Divide's Length option still relabels the NUMBER step (found by kind, not index)
+# Divide's Length option relabels the number prompt (the native session owns the label)
 cmd = fresh("divide")
 ctx = FakeCtx()
 ctx.add_input(a_line((0, 0, 0), (10, 0, 0)), "L1")
 cmd.begin(ctx)
 cmd.feed("Length", ctx)
-check(any(p == "Length:" for p, _k in cmd.steps),
-      f"Divide: the Length option relabels the number step ({[p for p, _ in cmd.steps]})")
+check(cmd.prompt.startswith("Length") and cmd.steps[cmd.step_index][1] == "number",
+      f"Divide: the Length option relabels the number prompt ({cmd.prompt!r})")
 msg, done = cmd.feed("2.5", ctx)
 check(done is True and len(ctx.added) == 5,
       f"Divide: Length=2.5 on a 10-unit line -> 5 points ({len(ctx.added)})")

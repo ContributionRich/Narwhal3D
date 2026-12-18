@@ -20,6 +20,11 @@ COMMAND_CIRCLE, COMMAND_BOX, COMMAND_CYLINDER, COMMAND_ARC, COMMAND_POLYGON = 13
 COMMAND_ELLIPSE = 17
 COMMAND_RECTANGLE = 26
 COMMAND_PLANE = 27
+COMMAND_PIPE = 28
+COMMAND_REVOLVE = 29
+COMMAND_ARRAY = 30
+COMMAND_ARRAY_POLAR = 31
+COMMAND_DIVIDE = 32
 COMMAND_BOOLEAN_UNION, COMMAND_BOOLEAN_DIFFERENCE, COMMAND_BOOLEAN_INTERSECTION = 20, 21, 22
 COMMAND_FILLET_EDGE, COMMAND_CHAMFER_EDGE = 24, 25
 COMMAND_EXTRUDE_CRV = 18
@@ -27,6 +32,8 @@ COMMAND_LOFT = 23
 INPUT_ENTER, INPUT_CANCEL, INPUT_TEXT, INPUT_POINT, INPUT_TEXT_CURSOR = 1, 2, 3, 4, 6
 INPUT_CURVE_POINT = 7  # point on a curve + a vector: Rectangle's tangent, ExtrudeCrv's plane normal
 INPUT_UNKNOWN_NAMES = 8  # Loft: unknown typed document names
+INPUT_NURBS_CURVE = 9  # nc_session_feed_curve: one named curve's exact NURBS data
+CURVE_CLOSED, CURVE_NOT_A_CURVE, CURVE_NO_NURBS = 1, 2, 4
 PROMPT, EFFECT, DONE, CANCELLED, FAILED = 1, 2, 3, 4, 5
 EFFECT_CREATE_POINT, EFFECT_DELETE_OBJECTS = 1, 2
 EFFECT_HIDE_OBJECTS, EFFECT_LOCK_OBJECTS, EFFECT_SHOW_HIDDEN, EFFECT_UNLOCK_LOCKED = 3, 4, 5, 6
@@ -57,6 +64,30 @@ LINE_ARG_NONE, LINE_ARG_POINT, LINE_ARG_NUMBER = 0, 1, 2
 REPLY_CLEAR_SELECTION = 1
 EFFECT_CREATE_RECTANGLE = 28
 EFFECT_CREATE_PLANAR_SURFACE = 29
+EFFECT_CREATE_PIPE = 30
+# NcPipeState (#231): role, flags and the effect's cap/blend numbering.
+PIPE_ROLE_SELECT, PIPE_ROLE_START, PIPE_ROLE_SECOND_START, PIPE_ROLE_END = 0, 1, 2, 3
+PIPE_ROLE_SECOND_END, PIPE_ROLE_STATION_POINT, PIPE_ROLE_STATION_SIZE = 4, 5, 6
+PIPE_THICK, PIPE_DIAMETER, PIPE_MULTIPLE, PIPE_ESCAPE_COMMITS = 1, 2, 4, 8
+PIPE_HAS_START, PIPE_HAS_END, PIPE_OUTPUT_SUBD = 16, 32, 64
+PIPE_EFFECT_THICK, PIPE_EFFECT_TAPERED = 1, 2
+PIPE_CAPS, PIPE_BLENDS = ("None", "Flat", "Round"), ("Local", "Global")
+EFFECT_CREATE_REVOLVE = 31
+# NcRevolveState (#52) flags and the effect's flag row.
+REVOLVE_FULL_CIRCLE, REVOLVE_DELETE_INPUT, REVOLVE_SPLIT_AT_TANGENTS = 1, 2, 4
+REVOLVE_HAS_AXIS_START, REVOLVE_HAS_AXIS_END, REVOLVE_HAS_START_ANGLE = 8, 16, 32
+REVOLVE_EFFECT_SPLIT_AT_TANGENTS, REVOLVE_EFFECT_DELETE_INPUT = 1, 2
+EFFECT_CREATE_ARRAY = 32
+# NcArrayState (#006): the accept role and the flags.
+ARRAY_ROLE_ACCEPT = 9
+ARRAY_HAS_CORNER, ARRAY_HAS_X, ARRAY_HAS_Y, ARRAY_HAS_Z = 1, 2, 4, 8
+EFFECT_CREATE_ARRAY_POLAR = 33
+ARRAY_POLAR_HAS_CENTER, ARRAY_POLAR_HAS_COUNT, ARRAY_POLAR_HAS_FILL = 1, 2, 4
+EFFECT_CREATE_DIVIDE = 34
+DIVIDE_ROLE_SELECT, DIVIDE_ROLE_VALUE, DIVIDE_ROLE_CURVES, DIVIDE_ROLE_SUBCRV = 0, 1, 2, 3
+(DIVIDE_LENGTH, DIVIDE_CHORD, DIVIDE_SPLIT, DIVIDE_DELETE_REMAINDER, DIVIDE_MARK_ENDS,
+ DIVIDE_GROUP_OUTPUT, DIVIDE_SUBCRV) = 1, 2, 4, 8, 16, 32, 64
+DIVIDE_EFFECT_SPLIT, DIVIDE_EFFECT_GROUP = 1, 2
 RECT_MODE_DEFAULT, RECT_MODE_CENTER, RECT_MODE_3POINT, RECT_MODE_VERTICAL = 0, 1, 2, 3
 RECT_MODE_EDGE_MIDPOINT, RECT_MODE_AROUND_CURVE = 4, 5
 (RECT_STEP_FIRST_CORNER, RECT_STEP_OTHER_OR_LENGTH, RECT_STEP_WIDTH,
@@ -70,7 +101,7 @@ RECT_FLAG_HAS_TYPED_LENGTH, RECT_FLAG_HAS_VERT_HEIGHT, RECT_FLAG_STEP_OBJECTS = 
 RectangleState = collections.namedtuple("RectangleState",
                                         "mode step flags scalar points step_index steps")
 APPLIED, FAILED_OUTCOME, CANCELLED_OUTCOME = 1, 2, 3
-CAPACITY, UNSUPPORTED = 3, 10
+MALFORMED, CAPACITY, UNSUPPORTED = 1, 3, 10
 _TEXT = 4096
 _Bytes = ctypes.POINTER(ctypes.c_uint8)
 
@@ -127,6 +158,69 @@ class _ExtrudeState(ctypes.Structure):
                 ("reserved", ctypes.c_uint32 * 2), ("default_distance", ctypes.c_double),
                 ("names", _Bytes), ("names_capacity", ctypes.c_size_t), ("names_len", ctypes.c_size_t),
                 ("points", ctypes.POINTER(ctypes.c_double * 3)), ("points_capacity", ctypes.c_size_t)]
+
+
+class _PipeState(ctypes.Structure):
+    _fields_ = [(n, ctypes.c_uint32) for n in (
+        "version", "size", "role", "step_index", "step_count", "pending_option", "flags",
+        "cap", "blend", "station_count", "name_count", "reserved")] + [
+        ("start_radius", ctypes.c_double), ("end_radius", ctypes.c_double),
+        ("names", _Bytes), ("names_capacity", ctypes.c_size_t), ("names_len", ctypes.c_size_t)]
+
+
+class _ArrayState(ctypes.Structure):
+    _fields_ = [(n, ctypes.c_uint32) for n in (
+        "version", "size", "role", "step_index", "step_count", "flags")] + [
+        ("counts", ctypes.c_uint32 * 3), ("name_count", ctypes.c_uint32),
+        ("spacings", ctypes.c_double * 3), ("corner", ctypes.c_double * 3),
+        ("names", _Bytes), ("names_capacity", ctypes.c_size_t), ("names_len", ctypes.c_size_t)]
+
+
+ArrayState = collections.namedtuple(
+    "ArrayState", "role step_index step_count flags counts spacings corner names")
+
+
+class _ArrayPolarState(ctypes.Structure):
+    _fields_ = [(n, ctypes.c_uint32) for n in (
+        "version", "size", "step_index", "step_count", "flags", "count", "name_count",
+        "reserved")] + [
+        ("center", ctypes.c_double * 3), ("fill", ctypes.c_double),
+        ("names", _Bytes), ("names_capacity", ctypes.c_size_t), ("names_len", ctypes.c_size_t)]
+
+
+ArrayPolarState = collections.namedtuple(
+    "ArrayPolarState", "step_index step_count flags count center fill names")
+
+
+class _DivideState(ctypes.Structure):
+    _fields_ = [(n, ctypes.c_uint32) for n in (
+        "version", "size", "step_index", "step_count", "role", "flags", "name_count",
+        "curve_count")] + [
+        ("value", ctypes.c_double),
+        ("names", _Bytes), ("names_capacity", ctypes.c_size_t), ("names_len", ctypes.c_size_t)]
+
+
+DivideState = collections.namedtuple(
+    "DivideState", "step_index step_count role flags curve_count value names")
+
+
+class _RevolveState(ctypes.Structure):
+    _fields_ = [(n, ctypes.c_uint32) for n in (
+        "version", "size", "step_index", "step_count", "pending_option", "flags", "name_count",
+        "reserved")] + [
+        ("axis_start", ctypes.c_double * 3), ("axis_end", ctypes.c_double * 3),
+        ("start_angle", ctypes.c_double),
+        ("names", _Bytes), ("names_capacity", ctypes.c_size_t), ("names_len", ctypes.c_size_t)]
+
+
+RevolveState = collections.namedtuple(
+    "RevolveState", "step_index step_count pending_option flags axis_start axis_end start_angle "
+    "names")
+
+
+PipeState = collections.namedtuple(
+    "PipeState", "role step_index step_count pending_option flags cap blend station_count "
+    "start_radius end_radius names")
 
 
 ExtrudeState = collections.namedtuple(
@@ -202,6 +296,16 @@ class _Input(ctypes.Structure):
                 ("context", ctypes.POINTER(_Context))]
 
 
+class _CurveInput(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("size", ctypes.c_uint32),
+                ("request", ctypes.c_uint64), ("document_revision", ctypes.c_uint64)] + [
+        (n, ctypes.c_uint32) for n in ("kind", "flags", "degree", "rational")] + [
+        ("name", _Bytes), ("name_len", ctypes.c_size_t),
+        ("knots", ctypes.POINTER(ctypes.c_double)), ("knot_count", ctypes.c_size_t),
+        ("cvs", ctypes.POINTER(ctypes.c_double)), ("cv_count", ctypes.c_size_t),
+        ("context", ctypes.POINTER(_Context))]
+
+
 class _Outcome(ctypes.Structure):
     _fields_ = [("version", ctypes.c_uint32), ("size", ctypes.c_uint32),
                 ("request", ctypes.c_uint64), ("effect", ctypes.c_uint64),
@@ -241,7 +345,8 @@ def _lib():
                 raise CommandError("command-session ABI must be 1")
             lib.nc_session_create.argtypes = [ctypes.POINTER(_Config), ctypes.POINTER(_Reply)]
             lib.nc_session_create.restype = _Result
-            for name, record in (("nc_session_feed", _Input), ("nc_session_resolve", _Outcome)):
+            for name, record in (("nc_session_feed", _Input), ("nc_session_resolve", _Outcome),
+                                 ("nc_session_feed_curve", _CurveInput)):
                 fn = getattr(lib, name)
                 fn.argtypes = [_Session, ctypes.POINTER(record), ctypes.POINTER(_Reply)]
                 fn.restype = ctypes.c_int32
@@ -263,7 +368,13 @@ def _lib():
             lib.nc_session_rectangle_state.argtypes = [_Session, ctypes.POINTER(_RectangleState)]
             lib.nc_session_rectangle_state.restype = ctypes.c_int32
             for name, record in (("nc_session_extrude_state", _ExtrudeState),
-                                 ("nc_session_loft_state", _LoftState), ("nc_session_claim", _Claim)):
+                                 ("nc_session_loft_state", _LoftState),
+                                 ("nc_session_pipe_state", _PipeState),
+                                 ("nc_session_revolve_state", _RevolveState),
+                                 ("nc_session_array_state", _ArrayState),
+                                 ("nc_session_array_polar_state", _ArrayPolarState),
+                                 ("nc_session_divide_state", _DivideState),
+                                 ("nc_session_claim", _Claim)):
                 fn = getattr(lib, name)
                 fn.argtypes, fn.restype = [_Session, ctypes.POINTER(record)], ctypes.c_int32
             lib.nc_session_destroy.argtypes = [_Session]
@@ -359,6 +470,37 @@ class Session:
                         ctypes.cast(data, _Bytes) if length else None, length, ctypes.pointer(context))
         return _reply(*_call(_lib().nc_session_feed, _Reply, self._handle, ctypes.byref(record)),
                       "nc_session_feed")
+
+    def feed_curve(self, name, revision, nurbs=None, flags=0):
+        """One named curve's exact NURBS data: `nurbs` is `nurbs_data.arrays(curve)`, or None
+        with `flags` CURVE_NOT_A_CURVE / CURVE_NO_NURBS. A malformed record is refused by name."""
+        self._request += 1
+        data, length = _buffer(name)
+        order, rational, knots, cvs = nurbs if nurbs is not None else (1, False, (), ())
+        knots = (ctypes.c_double * max(len(knots), 1))(*knots)
+        cvs = (ctypes.c_double * max(len(cvs), 1))(*cvs)
+        count = len(cvs) // 4 if nurbs is not None else 0
+        record = _CurveInput(ABI, ctypes.sizeof(_CurveInput), self._request, revision,
+                             INPUT_NURBS_CURVE, flags, order - 1, int(bool(rational)),
+                             ctypes.cast(data, _Bytes), length,
+                             knots if nurbs is not None else None,
+                             len(knots) if nurbs is not None else 0,
+                             cvs if nurbs is not None else None, count, None)
+        status, out, texts = _call(_lib().nc_session_feed_curve, _Reply, self._handle,
+                                   ctypes.byref(record))
+        if status == MALFORMED and texts[1]:
+            raise CommandError(texts[1])
+        return _reply(status, out, texts, "nc_session_feed_curve")
+
+    def divide_state(self):
+        """Read-only Divide session state: role, option flags and the curves to feed."""
+        status, record, (text,) = _call(_lib().nc_session_divide_state, _DivideState,
+                                        self._handle)
+        if status:
+            raise CommandError(f"nc_session_divide_state failed ({status})")
+        return DivideState(record.step_index, record.step_count, record.role, record.flags,
+                           record.curve_count, record.value,
+                           tuple(text.split("\0")) if record.name_count else ())
 
     def resolve(self, effect, outcome, revision, text=""):
         # Native text is bounded and NUL-free; keep a valid UTF-8 prefix of the reason.
@@ -517,6 +659,82 @@ class Session:
             record.direction_index, record.base_index, record.default_distance,
             tuple(text.split("\0")) if record.name_count else (),
             tuple(tuple(points[i]) for i in range(record.point_count)))
+
+    def pipe_state(self):
+        """Read-only Pipe session state for the host's prompt, preview and Esc (#231)."""
+        size = 256
+        for _attempt in range(2):
+            names = (ctypes.c_uint8 * size)()
+            record = _PipeState(version=ABI, size=ctypes.sizeof(_PipeState),
+                                names=ctypes.cast(names, _Bytes), names_capacity=size)
+            status = _lib().nc_session_pipe_state(self._handle, ctypes.byref(record))
+            if status != CAPACITY:
+                break
+            size = max(record.names_len, 1)
+        if status:
+            raise CommandError(f"nc_session_pipe_state failed ({status})")
+        text = bytes(names[:record.names_len]).decode("utf-8")
+        return PipeState(
+            record.role, record.step_index, record.step_count, record.pending_option,
+            record.flags, PIPE_CAPS[record.cap], PIPE_BLENDS[record.blend], record.station_count,
+            float(record.start_radius), float(record.end_radius),
+            tuple(text.split("\0")) if record.name_count else ())
+
+    def array_state(self):
+        """Read-only Array session state for the prompt mirror and preview (#006)."""
+        size = 256
+        for _attempt in range(2):
+            names = (ctypes.c_uint8 * size)()
+            record = _ArrayState(version=ABI, size=ctypes.sizeof(_ArrayState),
+                                 names=ctypes.cast(names, _Bytes), names_capacity=size)
+            status = _lib().nc_session_array_state(self._handle, ctypes.byref(record))
+            if status != CAPACITY:
+                break
+            size = max(record.names_len, 1)
+        if status:
+            raise CommandError(f"nc_session_array_state failed ({status})")
+        text = bytes(names[:record.names_len]).decode("utf-8")
+        return ArrayState(
+            record.role, record.step_index, record.step_count, record.flags,
+            tuple(record.counts), tuple(record.spacings), tuple(record.corner),
+            tuple(text.split("\0")) if record.name_count else ())
+
+    def array_polar_state(self):
+        """Read-only ArrayPolar session state for the prompt mirror and preview (#705)."""
+        size = 256
+        for _attempt in range(2):
+            names = (ctypes.c_uint8 * size)()
+            record = _ArrayPolarState(version=ABI, size=ctypes.sizeof(_ArrayPolarState),
+                                      names=ctypes.cast(names, _Bytes), names_capacity=size)
+            status = _lib().nc_session_array_polar_state(self._handle, ctypes.byref(record))
+            if status != CAPACITY:
+                break
+            size = max(record.names_len, 1)
+        if status:
+            raise CommandError(f"nc_session_array_polar_state failed ({status})")
+        text = bytes(names[:record.names_len]).decode("utf-8")
+        return ArrayPolarState(
+            record.step_index, record.step_count, record.flags, record.count,
+            tuple(record.center), record.fill, tuple(text.split("\0")) if record.name_count else ())
+
+    def revolve_state(self):
+        """Read-only Revolve session state for the host's angle query and preview (#52)."""
+        size = 256
+        for _attempt in range(2):
+            names = (ctypes.c_uint8 * size)()
+            record = _RevolveState(version=ABI, size=ctypes.sizeof(_RevolveState),
+                                   names=ctypes.cast(names, _Bytes), names_capacity=size)
+            status = _lib().nc_session_revolve_state(self._handle, ctypes.byref(record))
+            if status != CAPACITY:
+                break
+            size = max(record.names_len, 1)
+        if status:
+            raise CommandError(f"nc_session_revolve_state failed ({status})")
+        text = bytes(names[:record.names_len]).decode("utf-8")
+        return RevolveState(
+            record.step_index, record.step_count, record.pending_option, record.flags,
+            tuple(record.axis_start), tuple(record.axis_end), float(record.start_angle),
+            tuple(text.split("\0")) if record.name_count else ())
 
     def loft_state(self):
         """Read-only Loft session state for the host's prompt, options and picks (#230)."""

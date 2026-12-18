@@ -63,6 +63,11 @@ extern "C" {
 #define NC_COMMAND_LOFT 23u /* #230: curves, Style/Closed/Point options -> CREATE_LOFT */
 #define NC_COMMAND_RECTANGLE 26u /* #320: corners, length/width, Center, 3Point, Vertical, EdgeMidpoint, AroundCurve, Rounded in active CPlane */
 #define NC_COMMAND_PLANE 27u /* #713: Rectangle's corner machine (no Center/Rounded) -> one exact planar surface */
+#define NC_COMMAND_PIPE 28u /* #231: rails, Cap/Thick/Diameter/ShapeBlending/Multiple, radius steps and stations */
+#define NC_COMMAND_ARRAY 30u /* #006: X/Y/Z counts, spacings or unit cell in the active CPlane */
+#define NC_COMMAND_ARRAY_POLAR 31u /* #705: centre, count, fill angle about the active CPlane normal */
+#define NC_COMMAND_DIVIDE 32u /* curves, count/Length/EqualChordLength, Split/DeleteRemainder/MarkEnds/GroupOutput/SubCrv */
+#define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -74,6 +79,12 @@ extern "C" {
 #define NC_INPUT_UNKNOWN_NAMES 8u /* the context's selection lists typed operand names that are not in the
                                   * document: refused by name, the typed set dropped, still prompting.
                                   * Only at Loft's curve step and only names nc_session_loft_state gave. */
+#define NC_INPUT_NURBS_CURVE 9u /* NcCurveInput.kind, fed through nc_session_feed_curve only */
+#define NC_CURVE_CLOSED 1u      /* the curve's start meets its end */
+#define NC_CURVE_NOT_A_CURVE 2u /* the named object is not a curve: degree, rational and arrays zero */
+#define NC_CURVE_NO_NURBS 4u    /* a curve with no NURBS form: degree, rational and arrays zero */
+#define NC_CURVE_MAX_DEGREE 31u
+#define NC_CURVE_MAX_CVS 65536u
 
 #define NC_TRANSITION_PROMPT 1u
 #define NC_TRANSITION_EFFECT 2u
@@ -191,6 +202,83 @@ extern "C" {
  * boundary into ONE planar face. APPLIED as CREATE_POINT; the message is
  * "Created <name> (planar surface, area <%g>)". */
 #define NC_EFFECT_CREATE_PLANAR_SURFACE 29u
+/* Exact pipes (#231): nc_session_effect_names = the rails in order; nc_session_effect_points =
+ * {cap, blend, NC_PIPE_EFFECT_*}, {outer_start, outer_end, inner_start},
+ * {inner_end, station_count, 0}, then {t, radius, 0} per station (t: normalized arc length).
+ * APPLIED revision > effect_revision, text = the created display names joined by ", " (one per
+ * rail). The host answers one query with NC_INPUT_CURVE_POINT at a radius or station step:
+ * point = the closest point on the first rail, text = "t,d,0" (t its normalized arc-length
+ * position, d the picked point's distance from the rail). A bare NC_INPUT_POINT is UNSUPPORTED. */
+#define NC_EFFECT_CREATE_PIPE 30u
+#define NC_PIPE_EFFECT_THICK 1u
+#define NC_PIPE_EFFECT_TAPERED 2u
+#define NC_PIPE_CAP_NONE 0u
+#define NC_PIPE_CAP_FLAT 1u
+#define NC_PIPE_CAP_ROUND 2u
+#define NC_PIPE_BLEND_LOCAL 0u
+#define NC_PIPE_BLEND_GLOBAL 1u
+#define NC_PIPE_THICK 1u
+#define NC_PIPE_DIAMETER 2u
+#define NC_PIPE_MULTIPLE 4u
+#define NC_PIPE_ESCAPE_COMMITS 8u /* Esc at this prompt builds the pipe: feed NC_INPUT_ENTER */
+#define NC_PIPE_HAS_START 16u
+#define NC_PIPE_HAS_END 32u
+#define NC_PIPE_OUTPUT_SUBD 64u
+/* Exact surfaces of revolution (#52): nc_session_effect_names = the profile;
+ * nc_session_effect_points = axis start, axis end, {start, end, revolution} in degrees,
+ * {NC_REVOLVE_EFFECT_*, 0, 0}. APPLIED revision > effect_revision, text = the created display
+ * name. At an angle step the host answers a pick with NC_INPUT_CURVE_POINT: point = the picked
+ * point, text = "x,y,z" = the angle's zero direction (axis toward the profile). A bare
+ * NC_INPUT_POINT there is UNSUPPORTED. */
+#define NC_EFFECT_CREATE_REVOLVE 31u
+#define NC_REVOLVE_EFFECT_SPLIT_AT_TANGENTS 1u
+#define NC_REVOLVE_EFFECT_DELETE_INPUT 2u
+#define NC_REVOLVE_FULL_CIRCLE 1u
+#define NC_REVOLVE_DELETE_INPUT 2u
+#define NC_REVOLVE_SPLIT_AT_TANGENTS 4u
+#define NC_REVOLVE_HAS_AXIS_START 8u
+#define NC_REVOLVE_HAS_AXIS_END 16u
+#define NC_REVOLVE_HAS_START_ANGLE 32u
+/* Rectangular arrays (#006): nc_session_effect_names = the objects; nc_session_effect_points =
+ * the translation of every copy (original excluded). APPLIED revision > effect_revision,
+ * text = the created copy count in canonical decimal. A click is accepted at the unit-cell
+ * corner steps. */
+#define NC_EFFECT_CREATE_ARRAY 32u
+#define NC_ARRAY_HAS_CORNER 1u
+#define NC_ARRAY_HAS_X 2u
+#define NC_ARRAY_HAS_Y 4u
+#define NC_ARRAY_HAS_Z 8u
+/* Polar arrays (#705): nc_session_effect_names = the objects; nc_session_effect_points = four
+ * rows per copy (original excluded): the three rows of its rotation, then its translation.
+ * APPLIED revision > effect_revision, text = the created copy count in canonical decimal. */
+#define NC_EFFECT_CREATE_ARRAY_POLAR 33u
+#define NC_ARRAY_POLAR_HAS_CENTER 1u
+#define NC_ARRAY_POLAR_HAS_COUNT 2u
+#define NC_ARRAY_POLAR_HAS_FILL 4u
+/* Divide: once the number is entered the role is NC_DIVIDE_ROLE_CURVES and the host feeds every
+ * selected object, in NcDivideState.names order, with nc_session_feed_curve (a non-curve by
+ * NC_CURVE_NOT_A_CURVE); the last one yields the effect. At NC_DIVIDE_ROLE_SUBCRV the host's
+ * sub-curve picker runs: feed the source curve's name as text when it finishes (the fed curve
+ * is then the picked part), Enter when it gave up. Effect: nc_session_effect_names = the divided
+ * curves; nc_session_effect_points = [curves, NC_DIVIDE_EFFECT_* flags, 0], then per curve
+ * [items, marks, delete_last], its items (points, or [t, 0, 0] cut parameters on the fed
+ * curve when splitting) and its end marks. APPLIED revision > effect_revision, text =
+ * "<pieces made>" or "<pieces made> <group name>" (group only with NC_DIVIDE_EFFECT_GROUP). */
+#define NC_EFFECT_CREATE_DIVIDE 34u
+#define NC_DIVIDE_ROLE_SELECT 0u
+#define NC_DIVIDE_ROLE_VALUE 1u
+#define NC_DIVIDE_ROLE_CURVES 2u
+#define NC_DIVIDE_ROLE_SUBCRV 3u
+#define NC_DIVIDE_LENGTH 1u
+#define NC_DIVIDE_CHORD 2u
+#define NC_DIVIDE_SPLIT 4u
+#define NC_DIVIDE_DELETE_REMAINDER 8u
+#define NC_DIVIDE_MARK_ENDS 16u
+#define NC_DIVIDE_GROUP_OUTPUT 32u
+#define NC_DIVIDE_SUBCRV 64u
+#define NC_DIVIDE_HAS_VALUE 128u
+#define NC_DIVIDE_EFFECT_SPLIT 1u
+#define NC_DIVIDE_EFFECT_GROUP 2u
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
 #define NC_POLYGON_FLAG_EDGE 2u
@@ -289,6 +377,67 @@ typedef struct {
     uint8_t *names; size_t names_capacity, names_len; /* curve names typed so far, NUL-separated UTF-8 */
 } NcLoftState;
 
+/* Pipe (#231). role: 0 rails, 1 start, 2 second start, 3 end, 4 second end, 5 station point,
+ * 6 station size. */
+typedef struct {
+    uint32_t version, size;
+    uint32_t role, step_index, step_count;
+    uint32_t pending_option; /* 1-based option whose value is being asked, 0: none */
+    uint32_t flags;          /* NC_PIPE_* */
+    uint32_t cap, blend;     /* NC_PIPE_CAP_*, NC_PIPE_BLEND_* */
+    uint32_t station_count, name_count;
+    uint32_t reserved;       /* zero */
+    double start_radius, end_radius; /* entered sizes as radii (0: none or not positive) */
+    uint8_t *names; size_t names_capacity, names_len; /* chosen rails, NUL-separated UTF-8 */
+} NcPipeState;
+
+/* Array (#006). role: 0 objects, 1-3 X/Y/Z count, 4 unit cell or X spacing, 5 other corner,
+ * 6 X spacing, 7 Y spacing, 8 Z spacing, 9 accept. */
+typedef struct {
+    uint32_t version, size;
+    uint32_t role, step_index, step_count;
+    uint32_t flags;          /* NC_ARRAY_* */
+    uint32_t counts[3];      /* zero until all three are entered */
+    uint32_t name_count;
+    double spacings[3], corner[3];
+    uint8_t *names; size_t names_capacity, names_len; /* the objects, NUL-separated UTF-8 */
+} NcArrayState;
+
+/* ArrayPolar (#705). step_index: 0 objects, 1 centre, 2 count, 3 fill angle, 4 accept. */
+typedef struct {
+    uint32_t version, size;
+    uint32_t step_index, step_count;
+    uint32_t flags;          /* NC_ARRAY_POLAR_* */
+    uint32_t count;          /* zero until entered */
+    uint32_t name_count, reserved;
+    double center[3], fill;  /* fill in degrees */
+    uint8_t *names; size_t names_capacity, names_len; /* the objects, NUL-separated UTF-8 */
+} NcArrayPolarState;
+
+/* Divide. step_index: 0 curves, 1 number. */
+typedef struct {
+    uint32_t version, size;
+    uint32_t step_index, step_count;
+    uint32_t role;           /* NC_DIVIDE_ROLE_* */
+    uint32_t flags;          /* NC_DIVIDE_* */
+    uint32_t name_count;
+    uint32_t curve_count;    /* curves fed so far */
+    double value;            /* the count, length or chord length; zero until entered */
+    uint8_t *names; size_t names_capacity, names_len; /* the objects, NUL-separated UTF-8 */
+} NcDivideState;
+
+/* Revolve (#52). step_index: 0 curve, 1 axis start, 2 axis end, 3 start angle, 4 revolution. */
+typedef struct {
+    uint32_t version, size;
+    uint32_t step_index, step_count;
+    uint32_t pending_option; /* 1-based option whose value is being asked, 0: none */
+    uint32_t flags;          /* NC_REVOLVE_* */
+    uint32_t name_count;
+    uint32_t reserved;       /* zero */
+    double axis_start[3], axis_end[3], start_angle; /* valid with the NC_REVOLVE_HAS_* flags */
+    uint8_t *names; size_t names_capacity, names_len; /* the profile, NUL-separated UTF-8 */
+} NcRevolveState;
+
 /* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE/CREATE_BOX/CREATE_CYLINDER/CREATE_ELLIPSE/CREATE_RECTANGLE/CREATE_PLANAR_SURFACE revision > effect_revision, text = display name.
  * HIDE/LOCK/SHOW/UNLOCK/TRANSLATE text = changed count in canonical decimal
  * (HIDE/LOCK/TRANSLATE: no more than the name count); revision >= effect_revision (an attribute edit is journalled
@@ -337,6 +486,24 @@ typedef struct {
     size_t text_len;
     const NcContext *context;
 } NcInput;
+
+/* One named curve's exact NURBS data (#curve-input). degree 1..NC_CURVE_MAX_DEGREE, rational 0/1,
+ * knot_count = cv_count + degree - 1 (openNURBS form, non-decreasing, finite, increasing domain),
+ * cvs = 4 doubles per control point (x*w, y*w, z*w, w; w > 0, exactly 1 when non-rational),
+ * cv_count <= NC_CURVE_MAX_CVS. A malformed record returns NC_MALFORMED and, when it fits, its
+ * refusal by name in out->message ("curve <name>: <reason>", message_len set either way).
+ * Accepted only by a session whose state asks for curves; elsewhere NC_UNSUPPORTED. */
+typedef struct {
+    uint32_t version, size;
+    uint64_t request, document_revision;
+    uint32_t kind;            /* NC_INPUT_NURBS_CURVE */
+    uint32_t flags;           /* NC_CURVE_* */
+    uint32_t degree, rational;
+    const uint8_t *name; size_t name_len; /* the document object, UTF-8, non-empty */
+    const double *knots; size_t knot_count;
+    const double *cvs; size_t cv_count;
+    const NcContext *context;
+} NcCurveInput;
 
 /* Reports the outcome of the pending effect named by {request, effect}. */
 typedef struct {
@@ -464,6 +631,7 @@ NcSessionResult nc_session_create(const NcSessionConfig *config, NcReply *out);
  * more input (feeds, including Cancel, return NC_BUSY meanwhile). The host must
  * not publish anything for a session it destroys with an effect pending. */
 int32_t nc_session_feed(NcSession session, const NcInput *input, NcReply *out);
+int32_t nc_session_feed_curve(NcSession session, const NcCurveInput *input, NcReply *out);
 int32_t nc_session_resolve(NcSession session, const NcEffectResult *result, NcReply *out);
 /* Claim the pending effect BEFORE touching the document, so a repeated or stale
  * delivery is refused before publication. NC_DUPLICATE if already claimed or
@@ -499,6 +667,11 @@ int32_t nc_session_extrude_state(NcSession session, NcExtrudeState *out);
 /* Read-only snapshot of an active/awaiting Loft session (#230). NC_CAPACITY reports
  * name_count/names_len and leaves the buffer untouched. */
 int32_t nc_session_loft_state(NcSession session, NcLoftState *out);
+int32_t nc_session_pipe_state(NcSession session, NcPipeState *out);
+int32_t nc_session_revolve_state(NcSession session, NcRevolveState *out);
+int32_t nc_session_array_state(NcSession session, NcArrayState *out);
+int32_t nc_session_array_polar_state(NcSession session, NcArrayPolarState *out);
+int32_t nc_session_divide_state(NcSession session, NcDivideState *out);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);

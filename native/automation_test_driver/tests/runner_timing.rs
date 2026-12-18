@@ -369,7 +369,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and issue #338 (document-observer build, qualification, staging, and contract tests to Rust).
 // and the plain-Python copy-set rollback suite (spike/test_copy_set_rollback.py, #493).
 const REVIEWED_DISPATCH_SHA: &str =
-    "bb8474f6702b9e06bcf15d52c5fc6c9c53b5f1fe976a90657c94434df785a055";
+    "d52e63419d9085dc36da617370a257751afd043789e069584983366ee45fee46";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -386,7 +386,8 @@ const REVIEWED_DISPATCH_SHA: &str =
 // #484: the custom-unit suite runs after the document core it needs is built.
 // #565: + OffsetSrf BothSides host suite (BLENDER_SUITES).
 // #617: + native Loft command host suite (BLENDER_SUITES).
-const REVIEWED_ADDITIONS: [&str; 154] = [
+// Divide exact stations: - the sampled-polyline divide adapter suite (adapter deleted).
+const REVIEWED_ADDITIONS: [&str; 153] = [
     r#"    spike/test_changedegree.py
 "#,
     r#"    spike/test_changedegree_host.py
@@ -795,8 +796,6 @@ fi
     r#"    spike/test_arc_native.py
 "#,
     r#"    spike/test_ellipse_native.py
-"#,
-    r#"    spike/test_divide.py
 "#,
     r#"    run "Plan parallel CPlane view live" "$PYTHON" spike/test_plan_gui.py --launch
 "#,

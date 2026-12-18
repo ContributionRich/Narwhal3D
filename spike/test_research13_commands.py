@@ -422,8 +422,6 @@ check(done and centres == [(0.0, 3.0), (2.0, 0.0), (2.0, 3.0), (4.0, 0.0), (4.0,
 c = type(commands.COMMANDS["array"])()
 c.begin(ctx)
 check(c.prompt == "Number in X direction <3>:", f"the counts default to the last values ({c.prompt!r})")
-ArrayDefault = commands.ArrayLinearCmd._last_counts
-ArrayDefault[:] = [2, 1, 1]
 
 # --- 136 / 150 Sel* filters: the measured report -----------------------------------
 print("-- Sel* filter reports --")

@@ -98,11 +98,16 @@ class _StubModel:
         self.objects = {}
         self._next = 1
         self.current_layer_index = 0
+        self.revision = 0
+
+    def object_registry_revision(self):
+        return {"revision": self.revision}
 
     def add_object(self, geom, name, layer_index=None):
         oid = f"id-{self._next}"
         self._next += 1
         self.objects[oid] = {"name": name, "geom": geom, "layer": layer_index or 0}
+        self.revision += 1
         return oid, None
 
     def object_id_by_name(self, name):
@@ -113,6 +118,7 @@ class _StubModel:
         return None
 
     def remove_object(self, oid):
+        self.revision += 1
         return self.objects.pop(oid, None) is not None
 
     def snapshot(self):
@@ -266,23 +272,6 @@ class RevolveNativeTests(unittest.TestCase):
     def tearDown(self):
         native_revolve._reset_for_tests()
 
-    def test_validate_options_and_explicit_refusals(self):
-        before = native_revolve._native_calls
-        native_revolve.validate_options("Surface", False, False)
-        native_revolve.validate_options("Surface", True, False)
-        self.assertEqual(native_revolve._native_calls, before + 2)
-
-        with self.assertRaisesRegex(ValueError, "Output=SubD is not implemented yet"):
-            native_revolve.validate_options("SubD", False, False)
-        with self.assertRaisesRegex(ValueError, "Output=SubD is not implemented yet"):
-            native_revolve.validate_options("SubD", True, False)
-        with self.assertRaisesRegex(ValueError, "Deformable option is not implemented yet"):
-            native_revolve.validate_options("Surface", False, True)
-        with self.assertRaisesRegex(ValueError, "Deformable option is not implemented yet"):
-            native_revolve.validate_options("Surface", True, True)
-        with self.assertRaisesRegex(ValueError, "Mesh"):
-            native_revolve.validate_options("Mesh", False, False)
-
     def test_plan_tangent_merges_and_c_abi_sentinels(self):
         tol = math.radians(1.0)
         joins = [
@@ -307,8 +296,7 @@ class RevolveNativeTests(unittest.TestCase):
                 native_revolve.plan_tangent_merges(joins, angle_tolerance_rad=bad_tol)
 
         # Raw C ABI contract & sentinel checks.
-        native_revolve._bindings()
-        plan_fn = native_revolve._cache[4]
+        plan_fn, _ = native_revolve._bindings()
         raw_t = (ctypes.c_double * 12)(0, 0, 1, 0, 0, 1, 0, 0, 1, 1, 0, 0)
         out_short = (ctypes.c_uint8 * 1)(77)
         out_len = ctypes.c_size_t(99)
@@ -325,56 +313,15 @@ class RevolveNativeTests(unittest.TestCase):
         self.assertEqual(out_len.value, 99)
         self.assertEqual(list(out_buf), [55, 66])
 
-    def test_resolve_angles_defaults_full_circle_and_bounds(self):
-        self.assertEqual(native_revolve.resolve_angles(), (0.0, 360.0, 360.0))
-        self.assertEqual(
-            native_revolve.resolve_angles(full_circle=True), (0.0, 360.0, 360.0)
-        )
-        self.assertEqual(
-            native_revolve.resolve_angles(full_circle=True, start_deg=35.0, revolution_deg=45.0),
-            (35.0, 395.0, 360.0),
-        )
-        self.assertEqual(
-            native_revolve.resolve_angles(full_circle=False, start_deg=90.0, revolution_deg=-120.0),
-            (90.0, -30.0, -120.0),
-        )
-        for bad in (0.0, -0.0, 360.001, -360.001, math.nan, math.inf, -math.inf):
-            with self.assertRaises(ValueError):
-                native_revolve.resolve_angles(revolution_deg=bad)
-        for bad_start in (math.nan, math.inf):
-            with self.assertRaises(ValueError):
-                native_revolve.resolve_angles(start_deg=bad_start, revolution_deg=90.0)
-
-    def test_raw_c_abi_contract_and_sentinels(self):
-        native_revolve._bindings()
-        lib = native_revolve._cache[3]
-        self.assertEqual(lib.narwhal_pure_core_revolve_options_abi(), 1)
-
-        validate_fn = native_revolve._cache[1]
-        angles_fn = native_revolve._cache[2]
-        self.assertEqual(validate_fn(None, 1, 0, 0), -1)
-        self.assertEqual(validate_fn((ctypes.c_uint8 * 7)(*b"Surface"), 7, 2, 0), -1)
-
-        out_angles = (ctypes.c_double * 3)(11.0, 22.0, 33.0)
-        out_len = ctypes.c_size_t(99)
-        self.assertEqual(angles_fn(0, 0, 0.0, 1, 90.0, out_angles, 2, ctypes.byref(out_len)), 1)
-        self.assertEqual(out_len.value, 3)
-        self.assertEqual(list(out_angles), [11.0, 22.0, 33.0])
-
-        out_len = ctypes.c_size_t(99)
-        self.assertEqual(angles_fn(0, 0, 0.0, 1, 0.0, out_angles, 3, ctypes.byref(out_len)), 2)
-        self.assertEqual(out_len.value, 99)
-        self.assertEqual(list(out_angles), [11.0, 22.0, 33.0])
-
     def test_missing_or_empty_env_refuses_without_fallback(self):
         with patch.dict(os.environ, {"NARWHAL_PURE_CORE": ""}):
             native_revolve._reset_for_tests()
             with self.assertRaises(native_revolve.NativeRevolveError):
-                native_revolve.validate_options("Surface", False, False)
+                native_revolve.plan_tangent_merges([])
         with patch.dict(os.environ, {"NARWHAL_PURE_CORE": str(ROOT / "missing_revolve.dll")}):
             native_revolve._reset_for_tests()
             with self.assertRaises(native_revolve.NativeRevolveError):
-                native_revolve.resolve_angles()
+                native_revolve.clear_pole_merges([True], [(0, 0, 0)], (0, 0, 0), (0, 0, 1))
 
     def test_preview_revolve_native_ctypes_route_and_protocol_guards(self):
         cplane = _load_pkg_module("cplane", "narwhal3d/cplane.py")
@@ -653,7 +600,7 @@ class RevolveCommandMockTests(unittest.TestCase):
             cmd1, msg1, done1 = self._drive(["FullCircle", "0,0,0", "0,0,1"], ctx1, select=["Prof"])
             self.assertTrue(done1, msg1)
             self.assertEqual(calls[-1][2:4], (0.0, 360.0))
-            self.assertEqual(len(cmd1.args), 5)
+            self.assertEqual(calls[-1][:2], ((0.0, 0.0, 0.0), (0.0, 0.0, 1.0)))
 
             # FullCircle at Start angle <0> commits immediately with (0, 360).
             ctx2 = _StubCtx(self.cplane.WORLD_TOP)
@@ -757,21 +704,6 @@ class RevolveCommandMockTests(unittest.TestCase):
         self.assertEqual(ctx.undo.undo_names(), [])
         self.assertEqual(len(ctx.model.objects), 1)
 
-        # Direct option mutation before execute() is also refused without side effects.
-        for key, bad_val, expected in (
-            ("Output", "SubD", "Output=SubD"),
-            ("Deformable", True, "Deformable"),
-        ):
-            bad_cmd = type(self.commands.COMMANDS["revolve"])()
-            bad_cmd.begin(ctx)
-            bad_cmd.args = ["Prof", (0, 0, 0), (0, 0, 1), 0.0, 90.0]
-            bad_cmd.opt[key] = bad_val
-            msg, done = bad_cmd.execute(ctx)
-            self.assertTrue(done)
-            self.assertIn("not implemented yet", msg)
-            self.assertIn(expected, msg)
-            self.assertEqual(len(ctx.model.objects), 1)
-
     def test_invalid_revolution_angle_reprompts_without_mutation(self):
         ctx = _StubCtx(self.cplane.WORLD_TOP)
         ctx.model.add_object(self._make_line((1, 0, 0), (2, 0, 0)), "Prof")
@@ -866,6 +798,39 @@ class RevolveExactKernelTests(unittest.TestCase):
         want_cone_area = math.pi * (1.0 + 3.0) * math.hypot(2.0, 4.0)
         got_cone_area = self.ob.mass_properties(cone_master, solid=False)["area"]
         self.assertLess(abs(got_cone_area - want_cone_area), 1e-9)
+
+    def test_offset_circle_full_turn_is_one_torus_face(self):
+        # Circle r=1 centred 5 from the Z axis in the XZ plane, revolved 360 deg -> one TORUS
+        # face (closed, no seam faces), area 4*pi^2*R*r, never faceted.
+        ctx = self._new_ctx()
+        circle = self.bridge.make_circle((5, 0, 0), 1.0, plane=self.cplane.WORLD_FRONT)
+        ctx.model.add_object(circle, "Ring", 0)
+        _cmd, msg, done = self._drive(["0,0,0", "0,0,1", "", ""], ctx, select=["Ring"])
+        self.assertTrue(done, msg)
+        self.assertEqual(msg, "Created Revolved1 (360 deg)")
+        master = self.kernel.master_of(ctx.geom_by_name("Revolved1"))
+        self.assertIsNotNone(master)
+        self.assertEqual(self.ob.face_types(master), {"TORUS": 1})
+        want = 4.0 * math.pi * math.pi * 5.0 * 1.0
+        got = self.ob.mass_properties(master, solid=False)["area"]
+        self.assertLess(abs(got - want) / want, 1e-9)
+
+    def test_picked_angles_use_the_profile_zero_direction(self):
+        # Profile on +X: a pick on +Y is a start of 90; a pick on -X then revolves 90 more.
+        ctx = self._new_ctx()
+        ctx.model.add_object(self.bridge.make_line((2, 0, 0), (2, 0, 5)), "CylProf", 0)
+        cmd, msg, done = self._drive(["0,0,0", "0,0,1", "0,3,0"], ctx, select=["CylProf"])
+        self.assertFalse(done, msg)
+        self.assertEqual(cmd.args[3], 90.0)
+        msg, done = cmd.feed("0,0,7", ctx)
+        self.assertEqual((msg, done), ("Revolve: that point is on the axis -- pick off it", False))
+        msg, done = cmd.feed("-4,0,0", ctx)
+        self.assertTrue(done, msg)
+        self.assertEqual(msg, "Created Revolved1 (90 deg)")
+        master = self.kernel.master_of(ctx.geom_by_name("Revolved1"))
+        self.assertEqual(self.ob.face_types(master), {"CYLINDER": 1})
+        want = 0.25 * 2.0 * math.pi * 2.0 * 5.0
+        self.assertLess(abs(self.ob.mass_properties(master, solid=False)["area"] - want), 1e-9)
 
     def test_closed_profile_solid_recipe_delete_input_and_single_undo(self):
         ctx = self._new_ctx()

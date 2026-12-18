@@ -246,6 +246,9 @@ class _FakeModel:
     def object_id_by_name(self, name):
         return self._ctx._ids.get(name)
 
+    def object_registry_revision(self):
+        return {"revision": self._ctx._next_id}
+
     def snapshot(self):
         return {
             "geoms": {k: copy.deepcopy(v) for k, v in self._ctx._geoms.items()},
@@ -336,10 +339,8 @@ class TestArrayLinearSpacingNativeAndCmd(unittest.TestCase):
         self.commands, self.r3 = _load_commands_module(self)
         self.cplane = sys.modules["narwhal3d.cplane"]
         self.undo = sys.modules["narwhal3d.undo"]
-        self.commands.ArrayLinearCmd._last_counts[:] = [2, 1, 1]
 
     def tearDown(self):
-        self.commands.ArrayLinearCmd._last_counts[:] = [2, 1, 1]
         native_array_linear._reset_for_tests()
 
     def test_native_protocol_is_source_bound(self):
@@ -521,11 +522,11 @@ class TestArrayLinearSpacingNativeAndCmd(unittest.TestCase):
         native_array_linear._reset_for_tests()
         with patch.dict(os.environ, {"NARWHAL_PURE_CORE": ""}):
             with self.assertRaises(native_array_linear.NativeArrayLinearError):
-                native_array_linear.validate_spacing(5.0)
+                native_array_linear.linear_offsets(2, 1, 1, 5.0, 0.0, 0.0, (1, 0, 0), (0, 1, 0), (0, 0, 1))
         native_array_linear._reset_for_tests()
         with patch.dict(os.environ, {"NARWHAL_PURE_CORE": "/nonexistent/libnarwhal_pure_core.dll"}):
             with self.assertRaises(native_array_linear.NativeArrayLinearError):
-                native_array_linear.validate_spacing(5.0)
+                native_array_linear.linear_offsets(2, 1, 1, 5.0, 0.0, 0.0, (1, 0, 0), (0, 1, 0), (0, 0, 1))
 
     def test_07_other_corner_typed_length_and_boundary(self):
         # 1) Picked first corner -> typed positive length 5 + Enter at Y (uses width 5)
