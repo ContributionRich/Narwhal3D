@@ -41,6 +41,7 @@ mod sys {
         pub fn nhd_testing_cylinder(radius: f64, height: f64, t0: f64, t1: f64, transposed: c_int,
             size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_write_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
+        pub fn nhd_write_structures_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
         pub fn nhd_display(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_build_point(xyz: *const f64, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_build_box(corners: *const f64, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
@@ -48,6 +49,8 @@ mod sys {
         pub fn nhd_build_planar_face(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_brep_from_description(text: *const c_char, n: usize, size: *mut usize,
             error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_build_instance(id16: *const u8, m16: *const f64, size: *mut usize, error: *mut *mut c_char)
+            -> *mut u8;
         pub fn nhd_build_mesh_proxy(verts: *const f64, nv: u32, tris: *const u32, nt: u32, size: *mut usize,
             error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_build_extrusion(bytes: *const u8, n: usize, height: f64, size: *mut usize,
@@ -181,6 +184,9 @@ mod imp {
     pub fn brep_from_description(text: &str) -> Result<Vec<u8>, Error> {
         call!(nhd_brep_from_description(text.as_ptr().cast(), text.len()))
     }
+    pub fn build_instance(id: &[u8; 16], m: &[f64; 16]) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_instance(id.as_ptr(), m.as_ptr()))
+    }
     pub fn build_mesh_proxy(verts: &[f64], tris: &[u32]) -> Result<Vec<u8>, Error> {
         call!(nhd_build_mesh_proxy(verts.as_ptr(), (verts.len() / 3) as u32, tris.as_ptr(), (tris.len() / 3) as u32))
     }
@@ -198,6 +204,14 @@ mod imp {
         let p = cpath(path)?;
         let mut error: *mut c_char = std::ptr::null_mut();
         match unsafe { sys::nhd_write_fixture(p.as_ptr(), &mut error) } {
+            0 => Ok(()),
+            _ => Err(unsafe { take_error(error) }),
+        }
+    }
+    pub fn write_structures_fixture(path: &Path) -> Result<(), Error> {
+        let p = cpath(path)?;
+        let mut error: *mut c_char = std::ptr::null_mut();
+        match unsafe { sys::nhd_write_structures_fixture(p.as_ptr(), &mut error) } {
             0 => Ok(()),
             _ => Err(unsafe { take_error(error) }),
         }
@@ -238,8 +252,10 @@ mod imp {
     pub fn build_planar_face(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn build_extrusion(_: &[u8], _: f64) -> Result<Vec<u8>, Error> { no() }
     pub fn build_mesh_proxy(_: &[f64], _: &[u32]) -> Result<Vec<u8>, Error> { no() }
+    pub fn build_instance(_: &[u8; 16], _: &[f64; 16]) -> Result<Vec<u8>, Error> { no() }
     pub fn brep_from_description(_: &str) -> Result<Vec<u8>, Error> { no() }
     pub fn write_fixture(_: &Path) -> Result<(), Error> { no() }
+    pub fn write_structures_fixture(_: &Path) -> Result<(), Error> { no() }
     pub fn testing_cylinder(_: f64, _: f64, _: [f64; 2], _: bool) -> Result<Vec<u8>, Error> { no() }
 }
 

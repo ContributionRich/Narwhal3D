@@ -3,13 +3,14 @@
 //! as they are made (so a command sees its own edits), commit pushes exactly one record
 //! (none when nothing changed) and clears Redo; cancel -- or dropping the transaction --
 //! reverts every change in reverse order and records nothing.
-use crate::{Document, Error, Id, Layer, Object, Result};
+use crate::{Document, Error, Group, Id, Layer, Object, Result, MODE_BLOCK_MEMBER};
 
 #[derive(Clone, Debug)]
 pub(crate) enum Change {
     /// `before`: the object and its position in document order.
     Object { id: Id, before: Option<(usize, Object)>, after: Option<(usize, Object)> },
     Layer { before: Option<(usize, Layer)>, after: Option<(usize, Layer)> },
+    Group { before: Option<(usize, Group)>, after: Option<(usize, Group)> },
 }
 
 /// One Undo record: one command.
@@ -94,6 +95,17 @@ fn apply(doc: &mut Document, change: &Change, forward: bool) {
             }
             doc.changed.insert(id);
         }
+        Change::Group { before, after } => {
+            let (from, to) = if forward { (before, after) } else { (after, before) };
+            let id = from.as_ref().or(to.as_ref()).map(|(_, g)| g.id).unwrap_or_default();
+            if from.is_some() {
+                doc.groups.retain(|g| g.id != id);
+            }
+            if let Some((at, group)) = to {
+                doc.groups.insert((*at).min(doc.groups.len()), group.clone());
+            }
+            doc.changed.insert(id);
+        }
     }
 }
 
@@ -145,6 +157,18 @@ impl<'a> Transaction<'a> {
     fn check_object(&self, object: &Object) -> Result<()> {
         if self.doc.layer(object.attributes.layer).is_none() {
             return Err(Error::new("the object names a layer the document does not hold"));
+        }
+        if let Some(g) = object.attributes.groups.iter().find(|g| self.doc.group(**g).is_none()) {
+            return Err(Error::new(format!("the object names group {g:?}, which the document does not hold")));
+        }
+        let m = object.attributes.material;
+        if m != Id::NIL && !self.doc.materials.iter().any(|x| x.id == m) {
+            return Err(Error::new("the object names a material the document does not hold"));
+        }
+        if let Some(i) = &object.geometry.instance {
+            if self.doc.block(i.definition).is_none() {
+                return Err(Error::new("the instance names a block definition the document does not hold"));
+            }
         }
         if let Some(m) = &object.master {
             if crate::narwhal::sha256(&m.bintools) != m.sha256 {
@@ -242,6 +266,68 @@ impl<'a> Transaction<'a> {
         let before = self.doc.layers[at].clone();
         self.record(Change::Layer { before: Some((at, before)), after: None });
         Ok(())
+    }
+
+    /// Add a group (membership is set on objects' attributes).
+    pub fn add_group(&mut self, name: &str) -> Result<Id> {
+        let id = Id::new_random();
+        let at = self.doc.groups.len();
+        self.record(Change::Group { before: None, after: Some((at, Group { id, name: name.to_owned() })) });
+        Ok(id)
+    }
+
+    pub fn rename_group(&mut self, id: Id, name: &str) -> Result<()> {
+        let at = self.doc.groups.iter().position(|g| g.id == id).ok_or_else(|| Error::new("no such group"))?;
+        let before = self.doc.groups[at].clone();
+        if before.name == name {
+            return Ok(());
+        }
+        let after = Group { id, name: name.to_owned() };
+        self.record(Change::Group { before: Some((at, before)), after: Some((at, after)) });
+        Ok(())
+    }
+
+    /// Delete a group. Refused while any object (block members included) is in it:
+    /// ungroup first, in the same transaction.
+    pub fn delete_group(&mut self, id: Id) -> Result<()> {
+        let at = self.doc.groups.iter().position(|g| g.id == id).ok_or_else(|| Error::new("no such group"))?;
+        let held = self.doc.objects.values().filter(|o| o.attributes.groups.contains(&id)).count();
+        if held > 0 {
+            return Err(Error::new(format!("refused: group \"{}\" still holds {held} object(s)", self.doc.groups[at].name)));
+        }
+        let before = self.doc.groups[at].clone();
+        self.record(Change::Group { before: Some((at, before)), after: None });
+        Ok(())
+    }
+
+    /// Explode a block instance one level (as Rhino's Explode): each definition member,
+    /// moved by the instance placement, becomes a new object on its own layer with the
+    /// member's attributes (mode normal, a colour/material "by parent" taking the
+    /// instance's). The instance is deleted. Returns the new objects' ids.
+    pub fn explode(&mut self, id: Id) -> Result<Vec<Id>> {
+        let instance = self.doc.object(id).ok_or_else(|| Error::new("no such object"))?.clone();
+        let placement = instance.geometry.instance.clone().ok_or_else(|| Error::new("not a block instance"))?;
+        let block = self.doc.block(placement.definition).ok_or_else(|| Error::new("the block definition is missing"))?.clone();
+        let mut made = Vec::new();
+        for member in &block.members {
+            let mut piece = self.doc.transformed_object(*member, &placement.xform)?;
+            let copy = self.doc.duplicate_from(&piece)?;
+            piece = copy;
+            if piece.attributes.mode == MODE_BLOCK_MEMBER {
+                piece.attributes.mode = crate::MODE_NORMAL;
+            }
+            if piece.attributes.color_source == crate::SOURCE_PARENT {
+                piece.attributes.color_source = instance.attributes.color_source;
+                piece.attributes.color = instance.attributes.color;
+            }
+            if piece.attributes.material_source == crate::SOURCE_PARENT {
+                piece.attributes.material_source = instance.attributes.material_source;
+                piece.attributes.material = instance.attributes.material;
+            }
+            made.push(self.add_object(piece)?);
+        }
+        self.delete_object(id)?;
+        Ok(made)
     }
 
     /// Commit: one Undo record, or none when nothing changed. Returns whether one was made.

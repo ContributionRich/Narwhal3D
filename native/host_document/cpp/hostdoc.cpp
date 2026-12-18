@@ -13,6 +13,7 @@
 #include "opennurbs_extensions.h"
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -136,7 +137,24 @@ void put_strings(Out& o, const ON_Object& object) {
 }
 
 // Attribute fields the host edits; everything else in the attributes is kept as it was.
-void put_attributes(Out& o, const ON_3dmObjectAttributes& a) {
+// A block instance's definition and transform (u8 0 for any other geometry).
+void put_instance(Out& o, const ON_Geometry& geom) {
+    if (const ON_InstanceRef* iref = ON_InstanceRef::Cast(&geom)) {
+        o.u8(1);
+        o.id(iref->m_instance_definition_uuid);
+        for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) o.f64(iref->m_xform.m_xform[i][j]);
+    } else {
+        o.u8(0);
+    }
+}
+
+ON_UUID component_id(const ONX_Model& m, ON_ModelComponent::Type type, int index) {
+    if (index < 0) return ON_nil_uuid;
+    const ON_ModelComponent* c = m.ComponentFromIndex(type, index).ModelComponent();
+    return c ? c->Id() : ON_nil_uuid;
+}
+
+void put_attributes(Out& o, const ON_3dmObjectAttributes& a, const ONX_Model& m) {
     o.i32(a.m_layer_index);
     o.str(a.m_name);
     o.u8(static_cast<uint8_t>(a.Mode()));
@@ -144,6 +162,13 @@ void put_attributes(Out& o, const ON_3dmObjectAttributes& a) {
     o.u8(static_cast<uint8_t>(a.ColorSource()));
     o.color(a.m_color);
     put_strings(o, a);
+    // groups (by id), material source and material (by id)
+    ON_SimpleArray<int> groups;
+    a.GetGroupList(groups);
+    o.u32(static_cast<uint32_t>(groups.Count()));
+    for (int i = 0; i < groups.Count(); ++i) o.id(component_id(m, ON_ModelComponent::Type::Group, groups[i]));
+    o.u8(static_cast<uint8_t>(a.MaterialSource()));
+    o.id(component_id(m, ON_ModelComponent::Type::RenderMaterial, a.m_material_index));
 }
 
 void take_attributes(In& in, ON_3dmObjectAttributes& a, const ONX_Model& model) {
@@ -152,8 +177,11 @@ void take_attributes(In& in, ON_3dmObjectAttributes& a, const ONX_Model& model) 
     if (!l) throw std::runtime_error("an object names a layer the document does not hold");
     a.m_layer_index = l->Index();
     a.m_name = in.str();
-    a.SetMode(ON::ObjectMode(in.u8()));
+    // openNURBS couples the two (SetMode sets visibility, SetVisible sets the mode): the
+    // visibility first, then the mode, so the mode the plan names is the one written.
+    const ON::object_mode mode = ON::ObjectMode(in.u8());
     a.SetVisible(in.u8() != 0);
+    a.SetMode(mode);
     a.SetColorSource(ON::ObjectColorSource(in.u8()));
     a.m_color = in.color();
     const uint32_t count = in.u32();
@@ -164,6 +192,22 @@ void take_attributes(In& in, ON_3dmObjectAttributes& a, const ONX_Model& model) 
     for (uint32_t i = 0; i < count; ++i) {
         const ON_wString k = in.str(), v = in.str();
         if (!a.SetUserString(k, v)) throw std::runtime_error("attribute user string refused");
+    }
+    a.RemoveFromAllGroups();
+    const uint32_t ng = in.u32();
+    for (uint32_t i = 0; i < ng; ++i) {
+        const ON_ModelComponent* g = model.ComponentFromId(ON_ModelComponent::Type::Group, in.id()).ModelComponent();
+        if (!g) throw std::runtime_error("an object names a group the document does not hold");
+        a.AddToGroup(g->Index());
+    }
+    a.SetMaterialSource(ON::ObjectMaterialSource(in.u8()));
+    const ON_UUID material = in.id();
+    if (material == ON_nil_uuid) {
+        a.m_material_index = -1;
+    } else {
+        const ON_ModelComponent* m = model.ComponentFromId(ON_ModelComponent::Type::RenderMaterial, material).ModelComponent();
+        if (!m) throw std::runtime_error("an object names a material the document does not hold");
+        a.m_material_index = m->Index();
     }
 }
 
@@ -210,8 +254,9 @@ Bytes export_model(const ONX_Model& m) {
         if (!geom || !a) continue;
         objects.id(a->m_uuid);
         objects.str(ON_wString(geom->ClassId()->ClassName()));
-        put_attributes(objects, *a);
+        put_attributes(objects, *a, m);
         put_strings(objects, *geom);
+        put_instance(objects, *geom);
         ++no;
     }
     o.u32(no); o.bytes(objects.b.data(), objects.b.size());
@@ -222,6 +267,41 @@ Bytes export_model(const ONX_Model& m) {
         if (l && m.m_settings.CurrentLayerIndex() >= 0) current = l->Id();
     }
     o.id(current);
+    // groups: id, name
+    Out groups; uint32_t ng = 0;
+    ONX_ModelComponentIterator gri(m, ON_ModelComponent::Type::Group);
+    for (const ON_ModelComponent* c = gri.FirstComponent(); c; c = gri.NextComponent()) {
+        groups.id(c->Id()); groups.str(c->Name()); ++ng;
+    }
+    o.u32(ng); o.bytes(groups.b.data(), groups.b.size());
+    // render materials: id, name, diffuse colour
+    Out mats; uint32_t nm = 0;
+    ONX_ModelComponentIterator mi(m, ON_ModelComponent::Type::RenderMaterial);
+    for (const ON_ModelComponent* c = mi.FirstComponent(); c; c = mi.NextComponent())
+        if (const ON_Material* mat = ON_Material::Cast(c)) {
+            mats.id(mat->Id()); mats.str(mat->Name()); mats.color(mat->Diffuse()); ++nm;
+        }
+    o.u32(nm); o.bytes(mats.b.data(), mats.b.size());
+    // each layer's render material (nil for none)
+    Out lmats; uint32_t nlm = 0;
+    ONX_ModelComponentIterator lmi(m, ON_ModelComponent::Type::Layer);
+    for (const ON_ModelComponent* c = lmi.FirstComponent(); c; c = lmi.NextComponent())
+        if (const ON_Layer* l = ON_Layer::Cast(c)) {
+            lmats.id(l->Id()); lmats.id(component_id(m, ON_ModelComponent::Type::RenderMaterial, l->RenderMaterialIndex())); ++nlm;
+        }
+    o.u32(nlm); o.bytes(lmats.b.data(), lmats.b.size());
+    // block definitions: id, name, member object ids
+    Out defs; uint32_t nd = 0;
+    ONX_ModelComponentIterator di(m, ON_ModelComponent::Type::InstanceDefinition);
+    for (const ON_ModelComponent* c = di.FirstComponent(); c; c = di.NextComponent())
+        if (const ON_InstanceDefinition* d = ON_InstanceDefinition::Cast(c)) {
+            defs.id(d->Id()); defs.str(d->Name());
+            const ON_SimpleArray<ON_UUID>& members = d->InstanceGeometryIdList();
+            defs.u32(static_cast<uint32_t>(members.Count()));
+            for (int i = 0; i < members.Count(); ++i) defs.id(members[i]);
+            ++nd;
+        }
+    o.u32(nd); o.bytes(defs.b.data(), defs.b.size());
     return o.b;
 }
 
@@ -350,6 +430,7 @@ uint8_t* nhd_geometry_info(const uint8_t* bytes, size_t n, size_t* size, char** 
         for (int i = 0; i < 3; ++i) o.f64(box.m_max[i]);
         if (const ON_Brep* brep = ON_Brep::Cast(g.get())) { o.u32(brep->m_F.Count()); o.u8(brep->IsSolid() ? 1 : 0); }
         else { o.u32(0); o.u8(0); }
+        put_instance(o, *g);
         r = give(o.b, size);
     });
     return r;
@@ -707,6 +788,38 @@ int nhd_save(void* model, const uint8_t* plan, size_t n, const char* path, char*
         for (const ON_UUID& id : deleted_layers)
             if (fresh.RemoveModelComponent(ON_ModelComponent::Type::Layer, id).IsEmpty())
                 throw std::runtime_error("openNURBS refused to delete a layer");
+        // groups: [id, flag 0 keep / 1 rename / 2 new, name]; groups absent were deleted
+        const uint32_t ngroups = in.u32();
+        UuidSet planned_groups;
+        for (uint32_t i = 0; i < ngroups; ++i) {
+            const ON_UUID id = in.id();
+            planned_groups.insert(id);
+            const uint8_t flag = in.u8();
+            if (flag == 0) {
+                if (fresh.ComponentFromId(ON_ModelComponent::Type::Group, id).IsEmpty())
+                    throw std::runtime_error("a kept group is not in the opened file");
+                continue;
+            }
+            const ON_wString name = in.str();
+            if (flag == 1) {
+                ON_ModelComponentReference ref = fresh.ComponentFromId(ON_ModelComponent::Type::Group, id);
+                ON_Group* g = const_cast<ON_Group*>(ON_Group::Cast(ref.ModelComponent()));
+                if (!g) throw std::runtime_error("a renamed group is not in the opened file");
+                g->SetName(name);
+                continue;
+            }
+            ON_Group g;
+            g.SetId(id);
+            g.SetName(name);
+            if (fresh.AddModelComponent(g, false).IsEmpty()) throw std::runtime_error("openNURBS refused a new group");
+        }
+        std::vector<ON_UUID> deleted_groups;
+        ONX_ModelComponentIterator gri(fresh, ON_ModelComponent::Type::Group);
+        for (const ON_ModelComponent* c = gri.FirstComponent(); c; c = gri.NextComponent())
+            if (!planned_groups.count(c->Id())) deleted_groups.push_back(c->Id());
+        for (const ON_UUID& id : deleted_groups)
+            if (fresh.RemoveModelComponent(ON_ModelComponent::Type::Group, id).IsEmpty())
+                throw std::runtime_error("openNURBS refused to delete a group");
         struct Add { ON_UUID id; std::unique_ptr<ON_Geometry> geom; std::unique_ptr<ON_3dmObjectAttributes> attrs; bool kept = false; };
         std::vector<Add> adds;
         UuidSet kept;
@@ -900,3 +1013,80 @@ int nhd_write_fixture(const char* path, char** error) {
 
 }  // extern "C"
 #include "display.inc"
+
+// The structures fixture: a render material, two groups, hidden and locked
+// objects, a nested block (Outer holds a curve and an instance of Inner), two instances, and
+// one of each annotation class (text, linear dimension, leader, text dot). Ids are fixed:
+// objects 00..00tt, groups ..BB tt, materials ..CC tt, blocks ..DD tt.
+extern "C" int nhd_write_structures_fixture(const char* path, char** error) {
+    return guard(error, [&] {
+        ONX_Model model;
+        model.m_settings.m_ModelUnitsAndTolerances.m_unit_system.SetUnitSystem(ON::LengthUnitSystem::Millimeters);
+        model.m_settings.m_ModelUnitsAndTolerances.m_absolute_tolerance = 0.001;
+        const int base = model.AddDefaultLayer(L"Default", ON_Color(0, 128, 0));
+        model.m_settings.SetCurrentLayerId(ON_Layer::Cast(model.LayerFromIndex(base).ModelComponent())->Id());
+        auto tagged = [](uint8_t kind, uint8_t tag) { ON_UUID id = ON_nil_uuid; if (kind) id.Data4[6] = kind; id.Data4[7] = tag; return id; };
+        ON_Material red; red.SetId(tagged(0xCC, 1)); red.SetName(L"Red"); red.SetDiffuse(ON_Color(200, 10, 10));
+        const int red_index = ON_Material::Cast(model.AddModelComponent(red, false).ModelComponent())->Index();
+        auto group = [&](uint8_t tag, const wchar_t* name) {
+            ON_Group g; g.SetId(tagged(0xBB, tag)); g.SetName(name);
+            return ON_Group::Cast(model.AddModelComponent(g, false).ModelComponent())->Index();
+        };
+        const int pair = group(1, L"Pair");
+        const int solo = group(2, L"Solo");
+        auto add = [&](ON_Geometry* g, uint8_t tag, const std::function<void(ON_3dmObjectAttributes&)>& set) {
+            ON_3dmObjectAttributes a;
+            a.m_uuid = tagged(0, tag); a.m_layer_index = base;
+            set(a);
+            model.AddModelGeometryComponent(g, &a);
+            delete g;
+        };
+        add(new ON_Point(ON_3dPoint(1, 0, 0)), 1, [&](ON_3dmObjectAttributes& a) {
+            a.AddToGroup(pair); a.SetMaterialSource(ON::material_from_object); a.m_material_index = red_index;
+            a.SetColorSource(ON::color_from_material);
+        });
+        add(new ON_Point(ON_3dPoint(2, 0, 0)), 2, [&](ON_3dmObjectAttributes& a) { a.AddToGroup(pair); a.SetMode(ON::hidden_object); });
+        add(new ON_Point(ON_3dPoint(3, 0, 0)), 3, [&](ON_3dmObjectAttributes& a) { a.SetMode(ON::locked_object); a.AddToGroup(solo); });
+        auto member = [&](ON_Geometry* g, uint8_t tag, bool by_parent) {
+            add(g, tag, [&](ON_3dmObjectAttributes& a) {
+                a.SetMode(ON::idef_object);
+                if (by_parent) { a.SetColorSource(ON::color_from_parent); a.SetMaterialSource(ON::material_from_parent); }
+            });
+        };
+        auto block = [&](uint8_t tag, const wchar_t* name, std::initializer_list<uint8_t> members) {
+            ON_InstanceDefinition d; d.SetId(tagged(0xDD, tag)); d.SetName(name);
+            ON_SimpleArray<ON_UUID> ids; for (uint8_t m : members) ids.Append(tagged(0, m));
+            d.SetInstanceGeometryIdList(ids);
+            model.AddModelComponent(d, false);
+        };
+        auto instance = [&](uint8_t def, const ON_Xform& x) {
+            ON_InstanceRef* r = new ON_InstanceRef(); r->m_instance_definition_uuid = tagged(0xDD, def); r->m_xform = x; return r;
+        };
+        member(new ON_LineCurve(ON_3dPoint(0, 0, 0), ON_3dPoint(1, 0, 0)), 0x10, true);
+        block(1, L"Inner", {0x10});
+        member(new ON_LineCurve(ON_3dPoint(0, 0, 0), ON_3dPoint(0, 1, 0)), 0x11, false);
+        member(instance(1, ON_Xform::TranslationTransformation(1, 0, 0)), 0x12, true);
+        block(2, L"Outer", {0x11, 0x12});
+        add(instance(2, ON_Xform::TranslationTransformation(100, 0, 0)), 4, [&](ON_3dmObjectAttributes& a) {
+            a.SetColorSource(ON::color_from_object); a.m_color = ON_Color(1, 2, 3);
+            a.SetMaterialSource(ON::material_from_object); a.m_material_index = red_index;
+        });
+        add(instance(1, ON_Xform::DiagonalTransformation(2.0)), 5, [](ON_3dmObjectAttributes&) {});
+        const ON_DimStyle* style = &ON_DimStyle::Default;
+        ON_Text* text = new ON_Text();
+        if (!text->Create(L"Hello", style, ON_Plane(ON_3dPoint(0, 0, 50), ON_3dVector::ZAxis))) throw std::runtime_error("text");
+        add(text, 6, [](ON_3dmObjectAttributes&) {});
+        ON_DimLinear* dim = ON_DimLinear::CreateAligned(ON_3dPoint(0, 0, 0), ON_3dPoint(30, 0, 0), ON_3dPoint(15, 5, 0),
+                                                        ON_3dVector::ZAxis, style->Id(), nullptr);
+        if (!dim) throw std::runtime_error("dimension");
+        add(dim, 7, [](ON_3dmObjectAttributes&) {});
+        ON_Leader* leader = new ON_Leader();
+        const ON_3dPoint lp[3] = {ON_3dPoint(0, 0, 0), ON_3dPoint(5, 5, 0), ON_3dPoint(10, 5, 0)};
+        if (!leader->Create(L"Note", style, 3, lp, ON_Plane::World_xy, false, 0.0)) throw std::runtime_error("leader");
+        add(leader, 8, [](ON_3dmObjectAttributes&) {});
+        ON_TextDot* dot = new ON_TextDot(); dot->SetCenterPoint(ON_3dPoint(5, 5, 5)); dot->SetPrimaryText(L"Dot");
+        add(dot, 9, [](ON_3dmObjectAttributes&) {});
+        ON_wString log_text; ON_TextLog log(log_text);
+        if (!model.Write(path, 8, &log)) throw std::runtime_error("fixture write failed: " + log_string(log_text));
+    });
+}

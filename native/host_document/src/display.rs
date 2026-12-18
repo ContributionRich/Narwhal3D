@@ -74,8 +74,37 @@ pub enum DisplayGeometry {
     Mesh { vertices: Vec<[f64; 3]>, triangles: Vec<[u32; 3]> },
     Point([f64; 3]),
     Points(Vec<[f64; 3]>),
+    /// Text, a leader, a dimension or a text dot: its text and placement.
+    Annotation(Annotation),
     /// Not displayable yet; named by its openNURBS class (never silently dropped).
     Unsupported(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnnotationKind {
+    Text,
+    Leader,
+    /// Aligned or rotated: `points` are the two definition points, the two arrow points,
+    /// the dimension-line point and the text point.
+    LinearDimension,
+    /// Angular, radial, ordinate or centre mark: `points` is the text point only.
+    OtherDimension,
+    TextDot,
+}
+
+/// An annotation's text and placement, in world coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Annotation {
+    pub kind: AnnotationKind,
+    /// Plain text (rich-text formatting removed). A dimension's text may be the "<>"
+    /// placeholder for its measurement.
+    pub text: String,
+    /// The annotation plane: origin, x axis, y axis.
+    pub plane: [[f64; 3]; 3],
+    /// A dimension's measured value.
+    pub measurement: Option<f64>,
+    /// A leader's points; see [`AnnotationKind`] for dimensions; a text dot's centre.
+    pub points: Vec<[f64; 3]>,
 }
 
 struct R<'a> {
@@ -203,6 +232,23 @@ pub fn decode(archive: &[u8]) -> Result<DisplayGeometry> {
         5 => {
             let n = r.count(24)?;
             DisplayGeometry::Points((0..n).map(|_| r.p3()).collect::<Result<Vec<_>>>()?)
+        }
+        7 => {
+            let kind = match r.u8()? {
+                1 => AnnotationKind::Text,
+                2 => AnnotationKind::Leader,
+                3 => AnnotationKind::LinearDimension,
+                4 => AnnotationKind::OtherDimension,
+                5 => AnnotationKind::TextDot,
+                _ => return Err(bad()),
+            };
+            let n = r.count(1)?;
+            let text = String::from_utf8(r.take(n)?.to_vec()).map_err(|_| bad())?;
+            let plane = [r.p3()?, r.p3()?, r.p3()?];
+            let m = r.f64()?;
+            let n = r.count(24)?;
+            let points = (0..n).map(|_| r.p3()).collect::<Result<Vec<_>>>()?;
+            DisplayGeometry::Annotation(Annotation { kind, text, plane, measurement: (!m.is_nan()).then_some(m), points })
         }
         0 => {
             let n = r.count(1)?;

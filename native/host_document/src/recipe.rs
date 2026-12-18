@@ -53,7 +53,7 @@ fn parse(raw: &str) -> Result<Map<String, Value>> {
     }
 }
 
-fn mat_mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
+pub(crate) fn mat_mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
     let mut out = [0.0; 16];
     for r in 0..4 {
         for c in 0..4 {
