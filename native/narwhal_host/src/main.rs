@@ -120,6 +120,8 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
     scene.upload(&gpu, &mut renderer);
     let target = Offscreen::new(&gpu, args.size.0, args.size.1);
     renderer.draw(&gpu, &scene.camera, &target.color_view, &target.depth_view);
+    let mut overlay = narwhal_host::ui::Overlay::new(&gpu, narwhal_host::render::FORMAT)?;
+    overlay.paint(&gpu, &target.color_view, args.size.0, args.size.1)?;
     let pixels = target.read(&gpu);
     println!(
         "first_frame_ms={:.1}",
@@ -162,6 +164,7 @@ mod window {
         config: wgpu::SurfaceConfiguration,
         gpu: Gpu,
         renderer: Renderer,
+        overlay: narwhal_host::ui::Overlay,
         depth: wgpu::TextureView,
     }
 
@@ -210,6 +213,10 @@ mod window {
                 let view = frame.texture.create_view(&Default::default());
                 live.renderer
                     .draw(&live.gpu, &self.scene.camera, &view, &live.depth);
+                let (w, h) = (live.config.width, live.config.height);
+                if let Err(e) = live.overlay.paint(&live.gpu, &view, w, h) {
+                    self.error.get_or_insert(e);
+                }
                 live.gpu.queue.present(frame);
             }
         }
@@ -273,12 +280,21 @@ mod window {
             self.scene.camera.height = config.height as f64;
             self.scene.upload(&gpu, &mut renderer);
             let depth = depth_view(&gpu, config.width, config.height);
+            let overlay = match narwhal_host::ui::Overlay::new(&gpu, format) {
+                Ok(o) => o,
+                Err(e) => {
+                    self.error = Some(e);
+                    el.exit();
+                    return;
+                }
+            };
             self.live = Some(Live {
                 window,
                 surface,
                 config,
                 gpu,
                 renderer,
+                overlay,
                 depth,
             });
         }

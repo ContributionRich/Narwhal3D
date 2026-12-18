@@ -21,6 +21,7 @@ narwhal-document-core = { path = "../document_core" }
 narwhal-pure-core = { path = "../pure_core" }
 narwhal-selection-core = { path = "../selection_core" }
 narwhal_ui_core = { path = "../ui_core" }
+narwhal-ui-paint-wgpu = { path = "../ui_paint_wgpu" }
 pollster = "=0.4.0"
 wgpu = "=30.0.1"
 winit = "=0.30.13"

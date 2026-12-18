@@ -9,6 +9,7 @@ pub mod document;
 pub mod pick;
 pub mod render;
 pub mod tess;
+pub mod ui;
 
 use camera::Camera;
 use document::Document;

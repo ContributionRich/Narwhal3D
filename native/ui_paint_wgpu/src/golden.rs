@@ -77,33 +77,56 @@ pub fn shapes() -> Result<GoldenList, DrawListError> {
 /// a chip, separators between cells, 11 px text. Dark bar palette.
 pub fn statusbar_bar() -> Result<GoldenList, DrawListError> {
     let theme = ThemeId::Dark;
+    let cells = statusbar_cells()?;
+    let (w, h) = (1200u32, 26u32);
+    let mut l = DrawList::new(w, h, 1)?;
+    draw_statusbar(&mut l, theme, &cells, w as f64, 0.0, h as f64)?;
+    Ok(GoldenList {
+        name: "statusbar",
+        width: w,
+        height: h,
+        bytes: l.finish()?,
+        has_text: true,
+    })
+}
+
+/// Status bar cells from ui_core's model at the canonical screenshot state.
+pub fn statusbar_cells() -> Result<Vec<serde_json::Value>, DrawListError> {
     let state = statusbar::screenshot_state();
     let state = state.as_object().expect("state object");
     let unimplemented: BTreeSet<String> = statusbar::STATUSBAR_UNIMPLEMENTED
         .iter()
         .map(|s| s.to_string())
         .collect();
-    let cells = statusbar::layout_cells(
+    statusbar::layout_cells(
         state,
         200.0,
         statusbar::STATUSBAR_UNITS_PER_CHAR,
         &unimplemented,
     )
-    .map_err(|_| DrawListError::BadArg)?;
-    let (w, h) = (1200u32, 26u32);
-    let mut l = DrawList::new(w, h, 1)?;
-    l.rect([0.0, 0.0, w as f64, h as f64], token(theme, "STATUS_BG"))?;
-    l.rect(
-        [0.0, h as f64 - 1.0, w as f64, h as f64],
-        token(theme, "BAR_BORDER"),
-    )?;
+    .map_err(|_| DrawListError::BadArg)
+}
+
+/// Draws the status bar band `w` x `h` with its bottom edge at `y0` (bottom-left list
+/// coordinates): background, top border, one cell per pane. Shared by the golden list
+/// and the native host.
+pub fn draw_statusbar(
+    l: &mut DrawList,
+    theme: ThemeId,
+    cells: &[serde_json::Value],
+    w: f64,
+    y0: f64,
+    h: f64,
+) -> Result<(), DrawListError> {
+    l.rect([0.0, y0, w, y0 + h], token(theme, "STATUS_BG"))?;
+    l.rect([0.0, y0 + h - 1.0, w, y0 + h], token(theme, "BAR_BORDER"))?;
     let mut x = 4.0f64;
-    for cell in &cells {
+    for cell in cells {
         let width = (cell["ui_units_x"].as_f64().unwrap_or(1.0) * 20.0).round();
         let active = cell["active"].as_bool().unwrap_or(true);
         if cell["depress"].as_bool().unwrap_or(false) {
             l.rect(
-                [x + 1.0, 3.0, x + width - 1.0, h as f64 - 4.0],
+                [x + 1.0, y0 + 3.0, x + width - 1.0, y0 + h - 4.0],
                 token(theme, "BAR_CHIP"),
             )?;
         }
@@ -114,25 +137,24 @@ pub fn statusbar_bar() -> Result<GoldenList, DrawListError> {
         };
         let text = cell["text"].as_str().unwrap_or("");
         if cell["clip"].as_bool().unwrap_or(false) {
-            l.clip_push(x as i32, 0, width as i32, h as i32)?;
-            l.text(x + 6.0, 8.0, 11.0, 0, colour, text.as_bytes())?;
+            l.clip_push(x as i32, y0 as i32, width as i32, h as i32)?;
+            l.text(x + 6.0, y0 + 8.0, 11.0, 0, colour, text.as_bytes())?;
             l.clip_pop()?;
         } else {
-            l.text(x + 6.0, 8.0, 11.0, 0, colour, text.as_bytes())?;
+            l.text(x + 6.0, y0 + 8.0, 11.0, 0, colour, text.as_bytes())?;
         }
         x += width;
         l.lines(
-            &[x as f32 - 0.5, 5.0, x as f32 - 0.5, h as f32 - 6.0],
+            &[
+                x as f32 - 0.5,
+                (y0 + 5.0) as f32,
+                x as f32 - 0.5,
+                (y0 + h - 6.0) as f32,
+            ],
             token(theme, "BAR_BORDER"),
         )?;
     }
-    Ok(GoldenList {
-        name: "statusbar",
-        width: w,
-        height: h,
-        bytes: l.finish()?,
-        has_text: true,
-    })
+    Ok(())
 }
 
 /// Sample strings at 11, 12 and 13 px, dark-on-light and light-on-dark: the text
