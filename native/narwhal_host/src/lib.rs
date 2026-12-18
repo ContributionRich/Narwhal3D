@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod authority;
+pub mod automation;
 pub mod camera;
 pub mod cmdline;
 pub mod commands;

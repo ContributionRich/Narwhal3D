@@ -47,7 +47,10 @@ impl History {
 
     fn commit(&mut self, doc: &mut Document, record: Record) -> Result<(), String> {
         if let Some(a) = self.authority.as_mut() {
+            // The authority keeps the Undo history (App::undo steps it).
             a.apply(&record.removed, &record.added)?;
+            swap(doc, &record.removed, &record.added);
+            return Ok(());
         }
         swap(doc, &record.removed, &record.added);
         self.undo.push(record);
@@ -185,12 +188,6 @@ impl History {
         let Some(r) = self.undo.pop() else {
             return false;
         };
-        if let Some(a) = self.authority.as_mut() {
-            if a.doc.undo().is_err() {
-                self.undo.push(r);
-                return false;
-            }
-        }
         swap(doc, &r.added, &r.removed);
         self.redo.push(r);
         true
@@ -200,12 +197,6 @@ impl History {
         let Some(r) = self.redo.pop() else {
             return false;
         };
-        if let Some(a) = self.authority.as_mut() {
-            if a.doc.redo().is_err() {
-                self.redo.push(r);
-                return false;
-            }
-        }
         swap(doc, &r.removed, &r.added);
         self.undo.push(r);
         true

@@ -57,6 +57,10 @@ pub struct App {
     pub mode: Mode,
     pub height: u32,
     pub width: u32,
+    /// The AI/MCP link, when the launcher handed one over.
+    pub automation: Option<crate::automation::Automation>,
+    /// Changes when Open replaces the document (revokes an automation session).
+    pub generation: u64,
     pub clipboard: Box<dyn Clipboard>,
     cursor: Option<(f64, f64)>,
     lock: Option<P3>,
@@ -140,6 +144,8 @@ impl App {
             mode,
             height,
             width: 0,
+            automation: None,
+            generation: 0,
             clipboard: Box::new(MemoryClipboard::default()),
             cursor: None,
             lock: None,
@@ -321,6 +327,7 @@ impl App {
         self.scene.selected.clear();
         self.history = History::default();
         self.history.authority = Some(authority);
+        self.generation += 1;
         Ok(format!("Opened {} ({n} objects)", path.display()))
     }
 
@@ -345,16 +352,198 @@ impl App {
                     .into())
             }
         };
-        if self.history.authority.is_none() {
-            // Store the host's objects in a new document as ONE step before the first save.
-            let mut a = crate::authority::Authority::new()?;
-            a.apply(&[], &self.scene.doc.objects)
-                .map_err(|e| format!("Save: {e}"))?;
-            self.history.authority = Some(a);
-        }
+        self.ensure_authority().map_err(|e| format!("Save: {e}"))?;
         let a = self.history.authority.as_mut().expect("set above");
         a.save(&path).map_err(|e| format!("Save: {e}"))?;
         Ok(format!("Saved {}", path.display()))
+    }
+
+    /// Makes the host's objects authoritative (a new document holding them as one step)
+    /// if no document is yet; what cannot be stored exactly is refused.
+    pub fn ensure_authority(&mut self) -> Result<(), String> {
+        if self.history.authority.is_none() {
+            let mut a = crate::authority::Authority::new()?;
+            a.apply(&[], &self.scene.doc.objects)?;
+            self.history.authority = Some(a);
+        }
+        Ok(())
+    }
+
+    /// Re-reads the display cache from the authority (after Undo/Redo or an AI batch).
+    /// Exact OCCT solids the authority does not hold (given on the command line) stay.
+    pub fn refresh_display(&mut self) -> Result<(), String> {
+        let Some(a) = self.history.authority.as_ref() else {
+            return Ok(());
+        };
+        let mut shown = crate::authority::display_cache(&a.doc)?;
+        shown.objects.extend(
+            self.scene
+                .doc
+                .objects
+                .iter()
+                .filter(|o| {
+                    matches!(o.geometry, Geometry::Solid(_))
+                        && a.doc.object(narwhal_host_document::Id(o.id)).is_none()
+                })
+                .cloned(),
+        );
+        self.scene.doc = shown;
+        self.scene.selected.clear();
+        self.scene.rebuild();
+        Ok(())
+    }
+
+    /// What the AI link may know about the host this frame.
+    pub fn host_facts(&self) -> crate::automation::HostFacts {
+        use crate::automation::{Panel, ViewFact};
+        let a = self.history.authority.as_ref();
+        let cam = self.scene.camera();
+        let [origin, xaxis, yaxis, zaxis] = cam.cplane;
+        let st = &self.hud.chrome_state;
+        crate::automation::HostFacts {
+            ui_ready: true,
+            document_generation: self.generation,
+            title: a
+                .and_then(|a| a.doc.path())
+                .and_then(|p| p.file_name())
+                .map_or("Untitled".into(), |n| n.to_string_lossy().into_owned()),
+            current_layer: a.and_then(|a| a.doc.layers().first().map(|l| l.id)),
+            active_command: self.runner.active_name().map(str::to_string),
+            command_phase: None,
+            cplane: Some(narwhal_host_automation::Frame {
+                origin,
+                xaxis,
+                yaxis,
+                zaxis,
+            }),
+            view: Some(ViewFact {
+                name: self.scene.views[self.scene.active].name.clone(),
+                projection: if cam.parallel { "ORTHO" } else { "PERSP" },
+            }),
+            named_views: crate::camera::NAMED_VIEWS
+                .iter()
+                .map(|v| v.name.to_string())
+                .collect(),
+            display_modes: vec!["Wireframe".into(), "Shaded".into()],
+            panels: narwhal_host_chrome::DockTab::ALL
+                .iter()
+                .map(|t| Panel {
+                    id: t.name().to_ascii_lowercase().replace(' ', "_"),
+                    open: self.hud.chrome.is_some() && st.dock_tab == *t,
+                    tabs: vec![t.name().to_string()],
+                    active_tab: (st.dock_tab == *t).then(|| t.name().to_string()),
+                })
+                .collect(),
+            prompt: self.runner.prompt().map(str::to_string),
+            prompt_options: Vec::new(),
+            history: self
+                .hud
+                .cmd
+                .transcript()
+                .iter()
+                .rev()
+                .take(20)
+                .rev()
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// One frame of the AI link: facts, pump, document changes, queued actions, card.
+    pub fn automation_frame(&mut self) -> Changed {
+        let mut changed = Changed::default();
+        if self.automation.is_none() {
+            return changed;
+        }
+        if let Err(e) = self.ensure_authority() {
+            self.hud.cmd.message(format!("AI link: {e}"));
+            self.automation = None;
+            changed.redraw = true;
+            return changed;
+        }
+        let facts = self.host_facts();
+        let (Some(link), Some(a)) = (self.automation.as_mut(), self.history.authority.as_mut())
+        else {
+            return changed;
+        };
+        link.pump(&mut a.doc, &facts);
+        let edited = !a.doc.take_changed().is_empty();
+        let actions = link.auto.take_actions();
+        let card = link.auto.pending_review().map(crate::automation::card_text);
+        if edited && self.refresh_display().is_ok() {
+            changed.geometry = false;
+            changed.upload = true;
+            changed.redraw = true;
+        }
+        for action in actions {
+            self.host_action(action);
+            changed.redraw = true;
+            changed.upload = true;
+        }
+        if self.hud.review != card {
+            self.hud.review = card;
+            changed.redraw = true;
+        }
+        if changed.redraw {
+            self.sync();
+        }
+        changed
+    }
+
+    /// Performs one queued view/panel/layer action from the AI link.
+    fn host_action(&mut self, action: crate::automation::HostAction) {
+        use crate::automation::HostAction as A;
+        match action {
+            A::StandardView(n) | A::NamedView(n) => {
+                let line = format!("SetView World {n}");
+                if let Some(Err(msg)) = self.view_command(&line) {
+                    self.hud.cmd.message(msg);
+                }
+            }
+            A::Projection(p) => self.scene.camera_mut().parallel = p == "parallel",
+            A::DisplayMode(m) => match m.to_ascii_lowercase().as_str() {
+                "wireframe" => self.mode = Mode::Wireframe,
+                "shaded" => self.mode = Mode::Shaded,
+                other => self
+                    .hud
+                    .cmd
+                    .message(format!("{other}: not implemented in the native host yet")),
+            },
+            A::ShowPanel(id) => {
+                match narwhal_host_chrome::DockTab::ALL
+                    .iter()
+                    .find(|t| t.name().to_ascii_lowercase().replace(' ', "_") == id)
+                {
+                    Some(t) => self.hud.chrome_state.dock_tab = *t,
+                    None => self.hud.cmd.message(format!("{id}: no such panel")),
+                }
+            }
+            A::SetCurrentLayer(_) => self
+                .hud
+                .cmd
+                .message("Layers: not implemented in the native host yet"),
+        }
+    }
+
+    /// The approval card's buttons: runs (or declines) the pending AI batch.
+    pub fn decide_review(&mut self, allow: bool) -> Changed {
+        let facts = self.host_facts();
+        if let (Some(link), Some(a)) = (self.automation.as_mut(), self.history.authority.as_mut()) {
+            let msg = match link.auto.decide(&mut a.doc, &facts, allow) {
+                Ok(_) if allow => "AI request approved".to_string(),
+                Ok(_) => "AI request declined".to_string(),
+                Err(e) => format!("AI request: {e}"),
+            };
+            self.hud.cmd.message(msg);
+        }
+        self.hud.review = None;
+        let _ = self.refresh_display();
+        self.sync();
+        Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        }
     }
 
     /// The camera of the visible view under window pixel `(x, y)`, if any.
@@ -739,7 +928,11 @@ impl App {
                 ..Default::default()
             };
         }
-        let done = if redo {
+        let done = if let Some(a) = self.history.authority.as_mut() {
+            // The authoritative document's one history (also holds AI batches).
+            let ok = if redo { a.doc.redo() } else { a.doc.undo() }.is_ok();
+            ok && self.refresh_display().is_ok()
+        } else if redo {
             self.history.redo(&mut self.scene.doc)
         } else {
             self.history.undo(&mut self.scene.doc)
@@ -998,6 +1191,7 @@ impl App {
                 let step = self.runner.feed(Input::Text(&tok));
                 self.log(step)
             }
+            Click::Review(allow) => return self.decide_review(allow),
             Click::Completion(name) => {
                 self.hud.cmd.clear();
                 self.hud.cmd.message(format!("> {name}"));
@@ -1866,5 +2060,106 @@ mod tests {
         let back = facts(&saved, brep.id).0;
         assert!((0..6).all(|k| (back[k] - before.0[k]).abs() < 1e-9));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The AI link end to end on the host: the service answers through the host's
+    /// frame, a view request moves the active view, a modeling batch waits on the
+    /// approval card, Allow on the card builds an exact closed box in the displayed
+    /// document, and one Undo removes it.
+    #[test]
+    fn ai_requests_drive_views_and_the_approval_card() {
+        use narwhal_automation::host_service::{Channel, READY_PREFIX};
+        use serde_json::{json, Value};
+        use std::cell::RefCell;
+        use std::collections::VecDeque;
+        use std::rc::Rc;
+        #[derive(Default)]
+        struct Pipe {
+            incoming: VecDeque<u8>,
+            sent: Vec<u8>,
+        }
+        #[derive(Clone, Default)]
+        struct Fake(Rc<RefCell<Pipe>>);
+        impl Channel for Fake {
+            fn recv(&mut self, buf: &mut [u8]) -> std::io::Result<Option<usize>> {
+                let mut p = self.0.borrow_mut();
+                let n = buf.len().min(p.incoming.len());
+                if n == 0 {
+                    return Ok(None);
+                }
+                for slot in buf.iter_mut().take(n) {
+                    *slot = p.incoming.pop_front().unwrap();
+                }
+                Ok(Some(n))
+            }
+            fn send(&mut self, buf: &[u8]) -> std::io::Result<Option<usize>> {
+                self.0.borrow_mut().sent.extend_from_slice(buf);
+                Ok(Some(buf.len()))
+            }
+            fn eof(&mut self) -> std::io::Result<bool> {
+                Ok(false)
+            }
+        }
+        const S: &str = "0123456789abcdef0123456789abcdef";
+        let pipe = Fake::default();
+        let mut a = app();
+        a.width = W;
+        a.automation = Some(
+            crate::automation::Automation::new(Box::new(pipe.clone()), S, "0.37-test", true)
+                .unwrap(),
+        );
+        a.automation_frame();
+        let ready = std::mem::take(&mut pipe.0.borrow_mut().sent);
+        assert_eq!(ready, format!("{READY_PREFIX}{S}\n").as_bytes());
+        let mut seq = 0;
+        let mut call = |a: &mut App, tool: &str, args: Value| -> Value {
+            seq += 1;
+            let line = json!({"session":S,"seq":seq,"tool":tool,"arguments":args}).to_string();
+            pipe.0
+                .borrow_mut()
+                .incoming
+                .extend((line + "\n").as_bytes());
+            for _ in 0..64 {
+                a.automation_frame();
+                if pipe.0.borrow().sent.ends_with(b"\n") {
+                    break;
+                }
+            }
+            let sent = std::mem::take(&mut pipe.0.borrow_mut().sent);
+            serde_json::from_slice(&sent).unwrap()
+        };
+        let r = call(&mut a, "narwhal.view", json!({"standard_view":"front"}));
+        assert_eq!(r["result"]["status"], "queued", "{r}");
+        a.automation_frame();
+        assert_eq!(a.scene.views[a.scene.active].name, "Front");
+        assert!(a.scene.camera().parallel);
+
+        let batch = json!({"label":"Box","steps":[{"id":"b","name":"Box","publish":true,
+            "replace":null,"action":{"op":"box","origin":[1,2,3],"size":[2,3,4]}}]});
+        let r = call(
+            &mut a,
+            "narwhal.model",
+            json!({"request_id":"r1","batch":batch}),
+        );
+        assert_eq!(r["result"]["status"], "awaiting_local_review", "{r}");
+        a.automation_frame();
+        assert!(a.hud.review.as_deref().unwrap().contains("r1"));
+        assert!(a.scene.doc.objects.is_empty(), "nothing before approval");
+        let [_, allow, _] = a.hud.review_rects(W, H);
+        a.click(allow[0] + 5.0, allow[1] + 5.0);
+        assert!(a.hud.review.is_none());
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        let Geometry::Brep { faces, .. } = &a.scene.doc.objects[0].geometry else {
+            panic!("a brep box")
+        };
+        assert_eq!(faces.len(), 6);
+        assert!(faces.iter().all(|f| f.planar), "every box face is planar");
+        let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let (bbox, n, closed) =
+            narwhal_host_document::geometry_facts(&doc.geometry_archive(id).unwrap()).unwrap();
+        assert_eq!((bbox, n, closed), ([1.0, 2.0, 3.0, 3.0, 5.0, 7.0], 6, true));
+        typed(&mut a, "Undo\n");
+        assert!(a.scene.doc.objects.is_empty());
     }
 }

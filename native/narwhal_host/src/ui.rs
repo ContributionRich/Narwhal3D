@@ -98,6 +98,8 @@ pub enum Click {
     Option(String),
     /// A completion row: run this command.
     Completion(String),
+    /// The AI approval card: Allow (`true`) or Deny.
+    Review(bool),
 }
 
 /// Display-only marks over the viewport, in frame pixels (y down).
@@ -117,6 +119,10 @@ pub struct Marks {
 
 /// OURS: viewport title inset from the view's top-left corner.
 pub const VIEW_TITLE_INSET: f64 = 6.0;
+/// OURS: the AI approval card.
+pub const CARD_W: f64 = 420.0;
+pub const CARD_H: f64 = 84.0;
+pub const BUTTON_W: f64 = 80.0;
 
 /// One prompt piece: its text and, for an option field, the token a click feeds.
 pub fn prompt_segments(prompt: &str) -> Vec<(String, Option<String>)> {
@@ -159,6 +165,8 @@ pub struct HostUi {
     /// The application chrome (menus, toolbars, side panels); `None` = the bare band.
     pub chrome: Option<Box<Chrome>>,
     pub chrome_state: ChromeState,
+    /// The pending AI batch's approval card text, if one waits for the person.
+    pub review: Option<String>,
 }
 
 impl Default for HostUi {
@@ -187,6 +195,7 @@ impl HostUi {
             layout: None,
             chrome: None,
             chrome_state: ChromeState::default(),
+            review: None,
         }
     }
 
@@ -297,7 +306,30 @@ impl HostUi {
     }
 
     /// Left click at frame pixel (x, y) in a `height` px frame.
+    /// The approval card and its Allow / Deny buttons, window rects `[x, y, w, h]`
+    /// (OURS: centred near the top of the viewports).
+    pub fn review_rects(&self, width: u32, height: u32) -> [[f64; 4]; 3] {
+        let v = self.bands(width, height).viewport;
+        let (w, h) = (CARD_W.min(v[2]), CARD_H);
+        let (x, y) = (v[0] + (v[2] - w) / 2.0, v[1] + 40.0);
+        let b = |k: f64| [x + w - k * (BUTTON_W + 10.0), y + h - 34.0, BUTTON_W, 24.0];
+        [[x, y, w, h], b(2.0), b(1.0)]
+    }
+
     pub fn click(&mut self, x: f64, y: f64, width: u32, height: u32) -> Click {
+        if self.review.is_some() {
+            let [card, allow, deny] = self.review_rects(width, height);
+            let inside = |r: [f64; 4]| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3];
+            if inside(allow) {
+                return Click::Review(true);
+            }
+            if inside(deny) {
+                return Click::Review(false);
+            }
+            if inside(card) {
+                return Click::Band;
+            }
+        }
         let b = self.bands(width, height);
         let ly = height as f64 - y;
         let popup_y = if self.chrome.is_some() { ly } else { y };
@@ -579,6 +611,33 @@ impl HostUi {
             options,
             popup,
         });
+        // The AI approval card over the viewports.
+        if let Some(text) = &self.review {
+            let [card, allow, deny] = self.review_rects(width, height);
+            let r = |q: [f64; 4]| flip([q[0], q[1], q[0] + q[2], q[1] + q[3]]);
+            l.rect(r(card), token("CONSOLE_BG"))?;
+            let base = h - (card[1] + 22.0);
+            l.text(
+                card[0] + 12.0,
+                base,
+                FONT_PX,
+                0,
+                token("CONSOLE_TEXT"),
+                text.as_bytes(),
+            )?;
+            for (q, label, tok) in [(allow, "Allow", "ACCENT"), (deny, "Deny", "CONSOLE_BORDER")] {
+                l.rect(r(q), token(tok))?;
+                let tx = q[0] + (q[2] - measure(label, FONT_PX)) / 2.0;
+                l.text(
+                    tx,
+                    h - (q[1] + 17.0),
+                    FONT_PX,
+                    0,
+                    token("CONSOLE_INPUT"),
+                    label.as_bytes(),
+                )?;
+            }
+        }
         // The chrome last, so its dropdowns cover everything else.
         if let Some(c) = self.chrome.as_mut() {
             c.layout(width, height, &self.chrome_state, measure, &mut l)?;

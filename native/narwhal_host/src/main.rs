@@ -429,6 +429,18 @@ mod window {
     }
 
     impl ApplicationHandler for Win {
+        /// The AI link is serviced every loop turn; while one is attached the loop wakes
+        /// at least every 50 ms (OURS) so requests are answered without input events.
+        fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+            if self.app.automation.is_some() {
+                let c = self.app.automation_frame();
+                self.apply(c);
+                el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
+                    Instant::now() + std::time::Duration::from_millis(50),
+                ));
+            }
+        }
+
         fn resumed(&mut self, el: &ActiveEventLoop) {
             if self.live.is_some() {
                 return;
@@ -631,6 +643,13 @@ mod window {
         let mut app = App::new(scene, args.mode, args.size.1);
         if !args.bare {
             app.enable_chrome()?;
+        }
+        let version = std::env::var("NARWHAL3D_VERSION")
+            .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string());
+        match narwhal_host::automation::Automation::from_env(&version) {
+            Some(Ok(link)) => app.automation = Some(link),
+            Some(Err(e)) => eprintln!("narwhal automation: {e}"),
+            None => {}
         }
         app.clipboard = Box::new(SystemClipboard {
             system: arboard::Clipboard::new().ok(),
