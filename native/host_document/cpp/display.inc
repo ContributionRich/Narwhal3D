@@ -5,7 +5,9 @@
 // the renderer samples these for display only.
 namespace {
 
-enum DisplayKind : uint32_t { D_NONE = 0, D_CURVE = 1, D_BREP = 2, D_MESH = 3, D_POINT = 4, D_POINTS = 5, D_SURFACE = 6 };
+enum DisplayKind : uint32_t { D_NONE = 0, D_CURVE = 1, D_BREP = 2, D_MESH = 3, D_POINT = 4, D_POINTS = 5, D_SURFACE = 6, D_ANNOTATION = 7 };
+// Annotation kinds in a D_ANNOTATION record.
+enum AnnotationKind : uint8_t { A_TEXT = 1, A_LEADER = 2, A_LINEAR_DIMENSION = 3, A_OTHER_DIMENSION = 4, A_TEXT_DOT = 5 };
 
 bool put_nurbs_curve(Out& o, const ON_Curve* curve, bool reverse) {
     ON_NurbsCurve nc;
@@ -65,6 +67,20 @@ void put_display_brep(Out& o, const ON_Brep& brep) {
         if (!put_nurbs_curve(o, &brep.m_E[ei], false)) throw std::runtime_error("a brep edge has no NURBS form");
 }
 
+// An annotation's text and placement: plain text, plane (origin, x, y), the measured value
+// of a dimension (NaN otherwise) and its defining 3-D points: a leader's points; a linear
+// dimension's two definition points, arrow points, dimension-line point and text point;
+// another dimension's text point; a text dot's centre.
+void put_annotation(Out& o, uint8_t kind, const ON_wString& text, const ON_Plane& plane,
+                    double measurement, const ON_SimpleArray<ON_3dPoint>& points) {
+    o.u8(kind);
+    o.str(text);
+    for (const ON_3dPoint& p : {plane.origin, ON_3dPoint(plane.xaxis), ON_3dPoint(plane.yaxis)}) { o.f64(p.x); o.f64(p.y); o.f64(p.z); }
+    o.f64(measurement);
+    o.u32(static_cast<uint32_t>(points.Count()));
+    for (int i = 0; i < points.Count(); ++i) { o.f64(points[i].x); o.f64(points[i].y); o.f64(points[i].z); }
+}
+
 Bytes display_of(const ON_Geometry& g) {
     Out o;
     o.bytes("NHG1", 4);
@@ -93,6 +109,36 @@ Bytes display_of(const ON_Geometry& g) {
     } else if (const ON_Surface* s = ON_Surface::Cast(&g); s && !ON_Extrusion::Cast(&g)) {
         o.u32(D_SURFACE);
         if (!put_nurbs_surface(o, s)) throw std::runtime_error("the surface has no NURBS form");
+    } else if (const ON_TextDot* dot = ON_TextDot::Cast(&g)) {
+        o.u32(D_ANNOTATION);
+        ON_Plane plane = ON_Plane::World_xy; plane.SetOrigin(dot->CenterPoint());
+        ON_SimpleArray<ON_3dPoint> pts; pts.Append(dot->CenterPoint());
+        put_annotation(o, A_TEXT_DOT, ON_wString(dot->PrimaryText()), plane, ON_DBL_QNAN, pts);
+    } else if (const ON_Annotation* an = ON_Annotation::Cast(&g)) {
+        o.u32(D_ANNOTATION);
+        ON_SimpleArray<ON_3dPoint> pts;
+        double measurement = ON_DBL_QNAN;
+        uint8_t kind = A_TEXT;
+        if (const ON_Leader* leader = ON_Leader::Cast(an)) {
+            kind = A_LEADER;
+            for (int i = 0; i < static_cast<int>(leader->PointCount()); ++i) {
+                ON_3dPoint p; if (!leader->Point3d(i, p)) throw std::runtime_error("the leader point cannot be read");
+                pts.Append(p);
+            }
+        } else if (const ON_DimLinear* lin = ON_DimLinear::Cast(an)) {
+            kind = A_LINEAR_DIMENSION;
+            ON_3dPoint p[6];
+            if (!lin->Get3dPoints(&p[0], &p[1], &p[2], &p[3], &p[4], &p[5])) throw std::runtime_error("the dimension points cannot be read");
+            pts.Append(6, p);
+            measurement = lin->Measurement();
+        } else if (const ON_Dimension* dim = ON_Dimension::Cast(an)) {
+            kind = A_OTHER_DIMENSION;
+            pts.Append(an->Plane().PointAt(dim->TextPoint().x, dim->TextPoint().y));
+            measurement = dim->Measurement();
+        } else if (!ON_Text::Cast(an)) {
+            throw std::runtime_error("unknown annotation class " + std::string(ON_String(ON_wString(g.ClassId()->ClassName())).Array()));
+        }
+        put_annotation(o, kind, an->PlainText(), an->Plane(), measurement, pts);
     } else if (g.HasBrepForm()) {
         // Extrusions, SubD and other brep-capable objects: their exact brep form.
         std::unique_ptr<ON_Brep> form(g.BrepForm(nullptr));
@@ -282,6 +328,19 @@ extern "C" uint8_t* nhd_build_mesh_proxy(const double* verts, uint32_t nv, const
         if (!b || b->m_F.Count() == 0)
             throw std::runtime_error("ON_BrepFromMesh refused the welded display mesh");
         r = give(archive_of(*b), size);
+    });
+    return r;
+}
+
+// A block instance (ON_InstanceRef) of definition `id16` placed by row-major `m16`.
+extern "C" uint8_t* nhd_build_instance(const uint8_t* id16, const double* m16, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        ON_InstanceRef iref;
+        std::memcpy(&iref.m_instance_definition_uuid, id16, 16);
+        for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) iref.m_xform.m_xform[i][j] = m16[4 * i + j];
+        if (!iref.IsValid()) throw std::runtime_error("the block placement is not a valid instance transform");
+        r = give(archive_of(iref), size);
     });
     return r;
 }

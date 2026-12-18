@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The byte formats crossing to cpp/hostdoc.cpp (little-endian, length-prefixed UTF-8).
-use crate::{Attributes, Document, Error, Geometry, Id, Layer, Object, Payload, Result};
+use crate::{Attributes, BlockDefinition, Document, Error, Geometry, Group, Id, Instance, Layer, Material, Object, Payload, Result};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -31,6 +31,17 @@ impl<'a> Reader<'a> {
     }
     fn id(&mut self) -> Result<Id> {
         Ok(Id(self.take(16)?.try_into().unwrap()))
+    }
+    fn instance(&mut self) -> Result<Option<Instance>> {
+        if self.u8()? == 0 {
+            return Ok(None);
+        }
+        let definition = self.id()?;
+        let mut xform = [0.0; 16];
+        for v in &mut xform {
+            *v = self.f64()?;
+        }
+        Ok(Some(Instance { definition, xform }))
     }
     fn str(&mut self) -> Result<String> {
         let n = self.u32()? as usize;
@@ -75,6 +86,10 @@ pub(crate) struct Export {
     pub layers: Vec<Layer>,
     pub objects: Vec<Object>,
     pub current_layer: Id,
+    pub groups: Vec<Group>,
+    pub materials: Vec<Material>,
+    pub layer_materials: HashMap<Id, Id>,
+    pub blocks: Vec<BlockDefinition>,
 }
 
 pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
@@ -113,16 +128,41 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
             color_source: r.u8()?,
             color: r.color()?,
             user_strings: r.strings()?,
+            groups: (0..r.u32()?).map(|_| r.id()).collect::<Result<_>>()?,
+            material_source: r.u8()?,
+            material: r.id()?,
             base: Payload::Source,
         };
-        let geometry = Geometry { class, user_strings: r.strings()?, payload: Payload::Source };
+        let user_strings = r.strings()?;
+        let instance = r.instance()?;
+        let geometry = Geometry { class, user_strings, payload: Payload::Source, instance };
         objects.push(Object { id, attributes, geometry, master: None });
     }
     let current_layer = r.id()?;
+    let mut groups = Vec::new();
+    for _ in 0..r.u32()? {
+        groups.push(Group { id: r.id()?, name: r.str()? });
+    }
+    let mut materials = Vec::new();
+    for _ in 0..r.u32()? {
+        materials.push(Material { id: r.id()?, name: r.str()?, diffuse: r.color()? });
+    }
+    let mut layer_materials = HashMap::new();
+    for _ in 0..r.u32()? {
+        let layer = r.id()?;
+        layer_materials.insert(layer, r.id()?);
+    }
+    let mut blocks = Vec::new();
+    for _ in 0..r.u32()? {
+        let id = r.id()?;
+        let name = r.str()?;
+        let members = (0..r.u32()?).map(|_| r.id()).collect::<Result<_>>()?;
+        blocks.push(BlockDefinition { id, name, members });
+    }
     if r.at != bytes.len() {
         return Err(Error::new("native document export has trailing bytes"));
     }
-    Ok(Export { units, tolerance, layers, objects, current_layer })
+    Ok(Export { units, tolerance, layers, objects, current_layer, groups, materials, layer_materials, blocks })
 }
 
 pub(crate) struct GeometryInfo {
@@ -134,6 +174,7 @@ pub(crate) struct GeometryInfo {
     pub brep_faces: u32,
     #[allow(dead_code)]
     pub brep_solid: bool,
+    pub instance: Option<Instance>,
 }
 
 pub(crate) fn parse_geometry_info(bytes: &[u8]) -> Result<GeometryInfo> {
@@ -144,7 +185,9 @@ pub(crate) fn parse_geometry_info(bytes: &[u8]) -> Result<GeometryInfo> {
     for v in &mut bbox {
         *v = r.f64()?;
     }
-    Ok(GeometryInfo { class, user_strings, bbox, brep_faces: r.u32()?, brep_solid: r.u8()? != 0 })
+    let brep_faces = r.u32()?;
+    let brep_solid = r.u8()? != 0;
+    Ok(GeometryInfo { class, user_strings, bbox, brep_faces, brep_solid, instance: r.instance()? })
 }
 
 /// Exact facts about an archive (bounding box, brep face count, closed solid).
@@ -174,6 +217,19 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
         w.0.extend_from_slice(&layer.color);
         w.u8(layer.visible as u8);
         w.u8(layer.locked as u8);
+    }
+    w.u32(doc.groups.len() as u32);
+    for group in &doc.groups {
+        w.id(group.id);
+        match doc.base_groups.get(&group.id) {
+            Some(base) if base == group => {
+                w.u8(0);
+                continue;
+            }
+            Some(_) => w.u8(1),
+            None => w.u8(2),
+        }
+        w.str(&group.name);
     }
     w.u32(doc.order.len() as u32);
     for id in &doc.order {
@@ -208,6 +264,12 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
                 w.str(k);
                 w.str(v);
             }
+            w.u32(a.groups.len() as u32);
+            for g in &a.groups {
+                w.id(*g);
+            }
+            w.u8(a.material_source);
+            w.id(a.material);
         }
     }
     w.0

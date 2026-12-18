@@ -187,13 +187,85 @@ pub struct Attributes {
     pub name: String,
     /// ON::object_mode (0 normal, 1 hidden, 2 locked, ...).
     pub mode: u8,
+    /// Mirrors the mode (openNURBS couples them: a hidden object is not visible); the mode
+    /// is what saves.
     pub visible: bool,
     /// ON::object_color_source (0 layer, 1 object, ...).
     pub color_source: u8,
     pub color: Color,
     pub user_strings: Vec<(String, String)>,
+    /// Group membership (ids into `Document::groups`).
+    pub groups: Vec<Id>,
+    /// ON::object_material_source (0 layer, 1 object, 3 parent).
+    pub material_source: u8,
+    /// The object's own render material (Id::NIL for none), one of `Document::materials`
+    /// (the material table itself is carried as read).
+    pub material: Id,
     /// The attribute record the edited fields above are applied onto.
     pub base: Payload,
+}
+
+/// ON::object_mode values.
+pub const MODE_NORMAL: u8 = 0;
+pub const MODE_HIDDEN: u8 = 1;
+pub const MODE_LOCKED: u8 = 2;
+/// An object that belongs to a block definition (not drawn on its own).
+pub const MODE_BLOCK_MEMBER: u8 = 3;
+/// ON::object_color_source / object_material_source values.
+pub const SOURCE_LAYER: u8 = 0;
+pub const SOURCE_OBJECT: u8 = 1;
+pub const COLOR_SOURCE_MATERIAL: u8 = 2;
+pub const SOURCE_PARENT: u8 = 3;
+
+impl Attributes {
+    pub fn hidden(&self) -> bool {
+        self.mode == MODE_HIDDEN
+    }
+    pub fn locked(&self) -> bool {
+        self.mode == MODE_LOCKED
+    }
+    /// Hide or show (a block member cannot be hidden on its own: refused).
+    pub fn set_hidden(&mut self, on: bool) -> Result<()> {
+        self.set_mode(MODE_HIDDEN, on)
+    }
+    /// Lock or unlock (refused for a block member). Hidden and locked are one mode, as in
+    /// openNURBS: locking a hidden object shows it locked; clearing a flag the object does
+    /// not have changes nothing.
+    pub fn set_locked(&mut self, on: bool) -> Result<()> {
+        self.set_mode(MODE_LOCKED, on)
+    }
+    fn set_mode(&mut self, flag: u8, on: bool) -> Result<()> {
+        if self.mode == MODE_BLOCK_MEMBER {
+            return Err(Error::new("refused: a block definition member's mode belongs to its block"));
+        }
+        if on {
+            self.mode = flag;
+        } else if self.mode == flag {
+            self.mode = MODE_NORMAL;
+        }
+        self.visible = self.mode != MODE_HIDDEN;
+        Ok(())
+    }
+    /// Colour by source: SOURCE_LAYER, SOURCE_OBJECT (with `color`), COLOR_SOURCE_MATERIAL
+    /// or SOURCE_PARENT.
+    pub fn set_color(&mut self, source: u8, color: Option<Color>) -> Result<()> {
+        if ![SOURCE_LAYER, SOURCE_OBJECT, COLOR_SOURCE_MATERIAL, SOURCE_PARENT].contains(&source) {
+            return Err(Error::new("unknown colour source"));
+        }
+        self.color_source = source;
+        if let Some(c) = color {
+            self.color = c;
+        }
+        Ok(())
+    }
+    /// Material by source: SOURCE_LAYER, SOURCE_OBJECT or SOURCE_PARENT.
+    pub fn set_material_source(&mut self, source: u8) -> Result<()> {
+        if ![SOURCE_LAYER, SOURCE_OBJECT, SOURCE_PARENT].contains(&source) {
+            return Err(Error::new("unknown material source"));
+        }
+        self.material_source = source;
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -203,7 +275,39 @@ pub struct Geometry {
     /// Geometry user strings (recipe, master key, representation tag ...), as in the payload.
     pub user_strings: Vec<(String, String)>,
     pub payload: Payload,
+    /// A block instance: its definition and placement.
+    pub instance: Option<Instance>,
 }
+/// A block instance's definition and row-major 4x4 placement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Instance {
+    pub definition: Id,
+    pub xform: [f64; 16],
+}
+
+/// A group (membership lives on each object's attributes).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    pub id: Id,
+    pub name: String,
+}
+
+/// A render material of the file (read-only).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Material {
+    pub id: Id,
+    pub name: String,
+    pub diffuse: Color,
+}
+
+/// A block definition of the file: its member objects (mode MODE_BLOCK_MEMBER).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlockDefinition {
+    pub id: Id,
+    pub name: String,
+    pub members: Vec<Id>,
+}
+
 impl Geometry {
     pub fn user_string(&self, key: &str) -> Option<&str> {
         self.user_strings.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
@@ -275,6 +379,11 @@ pub struct Document {
     /// What the opened file holds: compared at save to decide what is unchanged.
     base_objects: HashMap<Id, Attributes>,
     base_layers: HashMap<Id, Layer>,
+    groups: Vec<Group>,
+    base_groups: HashMap<Id, Group>,
+    materials: Vec<Material>,
+    layer_materials: HashMap<Id, Id>,
+    blocks: Vec<BlockDefinition>,
     /// The opened file's current layer (Id::NIL when it names none); it cannot be deleted.
     current_layer: Id,
     /// The host-rendered file preview written into every save, and why the last one failed.
@@ -297,6 +406,7 @@ impl Document {
         let native = ffi::Model::new()?;
         let mut doc = Self::from_native(native, None)?;
         doc.base_layers.clear();   // nothing is on disk yet: every layer is new at save
+        doc.base_groups.clear();
         Ok(doc)
     }
 
@@ -319,6 +429,11 @@ impl Document {
             base_objects: HashMap::new(),
             base_layers: export.layers.iter().map(|l| (l.id, l.clone())).collect(),
             current_layer: export.current_layer,
+            groups: export.groups.clone(),
+            base_groups: export.groups.iter().map(|g| (g.id, g.clone())).collect(),
+            materials: export.materials.clone(),
+            layer_materials: export.layer_materials.clone(),
+            blocks: export.blocks.clone(),
             preview: None,
             preview_error: None,
             selection: BTreeSet::new(),
@@ -506,15 +621,117 @@ impl Document {
                 color_source: 0,
                 color: [0, 0, 0, 255],
                 user_strings: Vec::new(),
+                groups: Vec::new(),
+                material_source: SOURCE_LAYER,
+                material: Id::NIL,
                 base: Payload::Archive(ffi::default_attributes()?.into()),
             },
-            geometry: Geometry { class: info.class, user_strings: info.user_strings, payload: Payload::Archive(geometry) },
+            geometry: Geometry { class: info.class, user_strings: info.user_strings, payload: Payload::Archive(geometry), instance: info.instance },
             master: None,
         })
     }
 
     /// An exact copy with a fresh id (Copy, Paste). A master is copied byte for byte and
     /// re-keyed: a key resolves to one master only (narwhal3d/kernel: stale keys).
+    /// `o` (e.g. a transformed copy of a document object) as a NEW object: a fresh id and
+    /// the source object's attribute record as its base.
+    pub(crate) fn duplicate_from(&self, o: &Object) -> Result<Object> {
+        let mut copy = o.clone();
+        copy.attributes.base = Payload::Archive(self.attributes_archive(o.id)?);
+        copy.id = Id::new_random();
+        Ok(copy)
+    }
+
+    // ---- groups, materials, blocks ---------------------------------------------------
+    pub fn groups(&self) -> &[Group] {
+        &self.groups
+    }
+    pub fn group(&self, id: Id) -> Option<&Group> {
+        self.groups.iter().find(|g| g.id == id)
+    }
+    /// Objects in a group, in document order.
+    pub fn group_members(&self, id: Id) -> Vec<Id> {
+        self.order.iter().copied().filter(|o| self.objects[o].attributes.groups.contains(&id)).collect()
+    }
+    pub fn materials(&self) -> &[Material] {
+        &self.materials
+    }
+    pub fn blocks(&self) -> &[BlockDefinition] {
+        &self.blocks
+    }
+    pub fn block(&self, id: Id) -> Option<&BlockDefinition> {
+        self.blocks.iter().find(|b| b.id == id)
+    }
+
+    /// The colour an object draws in, by its colour source (layer, object, material,
+    /// parent). `parent`: the block instance it is drawn through, if any ("by parent"
+    /// outside a block draws by layer, as Rhino does).
+    pub fn object_color(&self, id: Id, parent: Option<Id>) -> Result<Color> {
+        let o = self.objects.get(&id).ok_or_else(|| Error::new("no such object"))?;
+        let a = &o.attributes;
+        Ok(match a.color_source {
+            SOURCE_OBJECT => a.color,
+            COLOR_SOURCE_MATERIAL => match self.object_material(id, parent)? {
+                Some(m) => m.diffuse,
+                None => self.layer(a.layer).map(|l| l.color).unwrap_or([0, 0, 0, 255]),
+            },
+            SOURCE_PARENT if parent.is_some() => self.object_color(parent.unwrap(), None)?,
+            _ => self.layer(a.layer).ok_or_else(|| Error::new("the object's layer is missing"))?.color,
+        })
+    }
+
+    /// The render material an object uses, by its material source (layer, object,
+    /// parent); `None` for the default material.
+    pub fn object_material(&self, id: Id, parent: Option<Id>) -> Result<Option<&Material>> {
+        let o = self.objects.get(&id).ok_or_else(|| Error::new("no such object"))?;
+        let a = &o.attributes;
+        let material = match a.material_source {
+            SOURCE_OBJECT => a.material,
+            SOURCE_PARENT if parent.is_some() => return self.object_material(parent.unwrap(), None),
+            _ => self.layer_materials.get(&a.layer).copied().unwrap_or(Id::NIL),
+        };
+        Ok(self.materials.iter().find(|m| m.id == material && material != Id::NIL))
+    }
+
+    /// A new block instance of `definition` placed by row-major `xform` (Rhino's Insert);
+    /// add it with `Transaction::add_object`.
+    pub fn new_instance(&self, definition: Id, xform: &[f64; 16], layer: Id) -> Result<Object> {
+        if self.block(definition).is_none() {
+            return Err(Error::new("no such block definition"));
+        }
+        self.new_object(ffi::build_instance(&definition.0, xform)?.into(), layer)
+    }
+
+    /// What a block instance draws: every definition member's display geometry with the
+    /// placement that carries it to the instance (nested instances flattened, depth
+    /// limited), and the colour it draws in.
+    pub fn instance_display(&self, id: Id) -> Result<Vec<([f64; 16], display::DisplayGeometry, Color)>> {
+        let mut out = Vec::new();
+        let identity = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        self.instance_parts(id, &identity, id, 0, &mut out)?;
+        Ok(out)
+    }
+
+    fn instance_parts(&self, id: Id, outer: &[f64; 16], top: Id, depth: usize,
+                      out: &mut Vec<([f64; 16], display::DisplayGeometry, Color)>) -> Result<()> {
+        if depth > 32 {
+            return Err(Error::new("block instances nest deeper than 32 levels (a cycle?)"));
+        }
+        let o = self.objects.get(&id).ok_or_else(|| Error::new("no such object"))?;
+        let placement = o.geometry.instance.clone().ok_or_else(|| Error::new("not a block instance"))?;
+        let block = self.block(placement.definition).ok_or_else(|| Error::new("the block definition is missing"))?;
+        let xform = recipe::mat_mul(outer, &placement.xform);
+        for member in &block.members {
+            let m = self.objects.get(member).ok_or_else(|| Error::new("a block member is missing"))?;
+            if m.geometry.instance.is_some() {
+                self.instance_parts(*member, &xform, top, depth + 1, out)?;
+            } else {
+                out.push((xform, self.display(*member)?, self.object_color(*member, Some(top))?));
+            }
+        }
+        Ok(())
+    }
+
     pub fn duplicate_object(&self, id: Id) -> Result<Object> {
         let source = self.objects.get(&id).ok_or_else(|| Error::new("no such object"))?;
         let mut copy = source.clone();
@@ -685,7 +902,7 @@ impl Document {
 
 pub(crate) fn geometry_from(bytes: Arc<[u8]>) -> Result<Geometry> {
     let info = codec::parse_geometry_info(&ffi::geometry_info(&bytes)?)?;
-    Ok(Geometry { class: info.class, user_strings: info.user_strings, payload: Payload::Archive(bytes) })
+    Ok(Geometry { class: info.class, user_strings: info.user_strings, payload: Payload::Archive(bytes), instance: info.instance })
 }
 
 /// Exact geometry builders (openNURBS objects, archived).
@@ -764,6 +981,11 @@ pub mod testing {
     /// recipe and master keys).
     pub fn write_fixture(path: &Path) -> Result<()> {
         ffi::write_fixture(path)
+    }
+    /// Write the structures fixture `.3dm`: a material, groups, hidden and locked objects,
+    /// a nested block with instances, and text, a linear dimension, a leader and a text dot.
+    pub fn write_structures_fixture(path: &Path) -> Result<()> {
+        ffi::write_structures_fixture(path)
     }
     /// A capped cylinder on an ON_RevSurface whose angle parameter spans `t` (and is
     /// optionally transposed): exercises the exact revolution parameter map.
