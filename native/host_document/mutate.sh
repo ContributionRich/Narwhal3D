@@ -244,4 +244,9 @@ mutant autosave-env-ignored src/autosave.rs 's/let minutes = env_minutes\.and_th
 mutant autosave-off-ignored src/autosave.rs 's/let Some\(interval\) = self\.settings\.interval\(\) else \{ return Ok\(false\) \};/let interval = self.settings.interval().unwrap_or(Duration::ZERO);/'
 mutant autosave-app-name-changed src/autosave.rs 's/format!\("\{stem\}_autosave\.\{RECOVERY_EXTENSION\}"\)/format!("{stem}-autosave.{RECOVERY_EXTENSION}")/'
 mutant autosave-preferences-ignored src/autosave.rs 's/\.or_else\(from_file\)\.unwrap_or\(DEFAULT_MINUTES\)/.unwrap_or(DEFAULT_MINUTES)/'
+mutant audit-validity-ignored cpp/hostdoc.cpp 's/if \(!g->IsValid\(&log\)\) \{ text = "1"/if (false \&\& !g->IsValid(\&log)) { text = "1"/'
+mutant audit-missing-master-ignored src/audit.rs 's/\(None, true\) => issue\(AuditKind::MissingMaster/(None, false) => issue(AuditKind::MissingMaster/'
+mutant audit-missing-definition-ignored src/audit.rs 's/if self\.block\(i\.definition\)\.is_none\(\) \{/if false {/'
+mutant audit-missing-member-ignored src/audit.rs 's/                    None => issue\(AuditKind::BrokenBlockMember, None, Some\(b\.id\),/                    None if false => issue(AuditKind::BrokenBlockMember, None, Some(b.id),/'
+mutant audit-orphan-ignored src/audit.rs 's/if o\.attributes\.mode == MODE_BLOCK_MEMBER && !listed\.contains\(id\) \{/if false \&\& !listed.contains(id) {/'
 exit $fail

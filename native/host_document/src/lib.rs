@@ -27,10 +27,12 @@ pub mod display;
 mod ffi;
 mod history;
 mod io;
+pub mod audit;
 pub mod states;
 pub mod autosave;
 pub mod properties;
 pub use io::{step_unit, MESH_DERIVED, STL_HEADER};
+pub use audit::{AuditIssue, AuditKind};
 pub use properties::{GeometryFacts, Representation, WhatReport};
 mod narwhal;
 mod occt;
@@ -1311,6 +1313,11 @@ pub mod testing {
     /// a nested block with instances, and text, a linear dimension, a leader and a text dot.
     pub fn write_structures_fixture(path: &Path) -> Result<()> {
         ffi::write_structures_fixture(path)
+    }
+    /// Write the audit fixture `.3dm`: a valid line (tag 1), an invalid NURBS curve (tag 2)
+    /// and an instance of a missing block definition (tag 3).
+    pub fn write_audit_fixture(path: &Path) -> Result<()> {
+        ffi::write_audit_fixture(path)
     }
     /// A capped cylinder on an ON_RevSurface whose angle parameter spans `t` (and is
     /// optionally transposed): exercises the exact revolution parameter map.
