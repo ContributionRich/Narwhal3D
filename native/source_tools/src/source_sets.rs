@@ -834,6 +834,14 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "the public allowlist includes the native STL/OBJ mesh export job worker and its tests",
+        &[
+            "native/application_core/src/mesh_export_job.rs",
+            "native/application_core/include/narwhal_mesh_export_job.h",
+            "native/application_core/tests/mesh_export_job.rs",
+        ],
+    ),
+    (
         "the public allowlist includes the stage-S2 native document save shadow suite",
         &["spike/test_native_document_mirror_shadow.py"],
     ),

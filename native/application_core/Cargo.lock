@@ -122,6 +122,7 @@ dependencies = [
  "base64",
  "flate2",
  "narwhal-platform-host",
+ "narwhal-pure-core",
  "narwhal-startup",
  "narwhal_command_core",
  "serde",

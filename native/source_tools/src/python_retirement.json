@@ -5544,6 +5544,30 @@
       "note": "Offline V1 foundation for CageEdit captive/recipe/binding admission (#732); 0 B retired pending qualified host activation."
     },
     {
+      "id": "mesh-export-job-worker",
+      "python_file": "narwhal3d/export_commands.py",
+      "symbols": [
+        "_export_meshes",
+        "_mesh_message"
+      ],
+      "bytes": 2288,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/mesh_export_job.rs narwhal_mesh_export_job_start_v1 / poll_v1 / cancel_v1 / read_v1 / release_v1",
+      "status": "twin",
+      "reachable": "runtime activation and exact-solid tessellation remain pending; Python _export_meshes and _mesh_message still handle live ExportCmd STL/OBJ dispatch",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/mesh_export_job.rs",
+          "native/application_core/src/mesh_export_job.rs"
+        ],
+        "mutants": [
+          "native/application_core/src/mesh_export_job.rs triangulate_mesh emitting only first quad triangle: quad_stl_binary_and_ascii_and_obj_produce_literal_triangles and source_arrays_can_be_mutated_and_dropped_immediately_after_admission RED (left 1 != right 2), restored GREEN"
+        ]
+      },
+      "issue": 678,
+      "note": "Offline v1 foundation for native STL/OBJ mesh job admission and file worker over owned Mesh records (#678); exact-solid requests refuse by UUID leaving KEEP; 0 B retired pending qualified native exact-solid tessellation and host activation."
+    },
+    {
       "id": "sphere-preview-inline",
       "python_file": "narwhal3d/preview.py",
       "symbols": [

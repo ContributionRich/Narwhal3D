@@ -21,6 +21,8 @@ sha2 = "=0.10.9"
 narwhal_command_core = { path = "../command_core" }
 # Shared recent-files (MRU) contract (#519), also linked directly by native/welcome.
 narwhal-startup = { path = "../startup" }
+# Pure STL/OBJ file codecs (#678); c-abi disabled to avoid duplicate C exports.
+narwhal-pure-core = { path = "../pure_core", default-features = false }
 
 [profile.dev]
 debug = 0
