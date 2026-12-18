@@ -768,6 +768,84 @@ mod tests {
         );
     }
 
+    /// MEASURED (reference BlendCrv continuity matrix): per-end continuity k
+    /// (Position=0 .. G4=4) gives (k0+1)+(k1+1) control points and degree = points-1,
+    /// one Bezier span. Every one of the 25 pairs is checked: the point count, both end
+    /// points, every matched derivative (scaled by lam^j), and that derivative k0+1 is NOT
+    /// forced to match (generic input) -- so an over- or under-degree solve fails.
+    #[test]
+    fn all_25_continuity_pairs_follow_the_measured_point_count_rule() {
+        // Generic, non-degenerate derivative stacks up to order 4 at each end.
+        let a_full: [f64; 15] = [
+            10.0, 0.0, 0.0, 3.0, 0.5, 0.2, -1.0, 2.0, 0.3, 0.7, -0.4, 1.1, 0.9, 0.6, -0.8,
+        ];
+        let b_full: [f64; 15] = [
+            15.0, 5.0, 0.0, 0.4, 2.5, -0.3, 1.5, -0.6, 0.2, -0.5, 0.8, 0.4, 0.3, -1.2, 0.7,
+        ];
+        for k0 in 0..=4usize {
+            for k1 in 0..=4usize {
+                let raw0 = &a_full[..3 * (k0 + 1)];
+                let raw1 = &b_full[..3 * (k1 + 1)];
+                let (flat, needed, lam0, lam1) =
+                    solve_blend_pure(raw0, raw1, k0, k1, 1.0, 1.0).unwrap();
+                let n_pts = (k0 + 1) + (k1 + 1);
+                assert_eq!(needed, 3 * n_pts, "pair ({k0},{k1})");
+                let pts: Vec<[f64; 3]> = (0..n_pts)
+                    .map(|i| [flat[i * 3], flat[i * 3 + 1], flat[i * 3 + 2]])
+                    .collect();
+                let degree = pts.len() - 1;
+                assert_eq!(degree, k0 + k1 + 1, "pair ({k0},{k1})");
+                for (end, k, full, lam, t) in
+                    [(0, k0, &a_full, lam0, 0.0), (1, k1, &b_full, lam1, 1.0)]
+                {
+                    for j in 0..=k {
+                        let d = if j == 0 {
+                            eval_bezier(&pts, t)
+                        } else {
+                            eval_bezier(&bezier_deriv(&pts, j), t)
+                        };
+                        let s = lam.powi(j as i32);
+                        for c in 0..3 {
+                            let want = full[j * 3 + c] * s;
+                            assert!(
+                                (d[c] - want).abs() <= 1e-8 * (1.0 + want.abs()),
+                                "pair ({k0},{k1}) end {end} derivative {j}"
+                            );
+                        }
+                    }
+                }
+                // Derivative k0+1 at the start is free: with generic input it differs.
+                if k0 < 4 {
+                    let j = k0 + 1;
+                    let d = eval_bezier(&bezier_deriv(&pts, j), 0.0);
+                    let s = lam0.powi(j as i32);
+                    let off: f64 = (0..3).map(|c| (d[c] - a_full[j * 3 + c] * s).abs()).sum();
+                    assert!(off > 1e-6, "pair ({k0},{k1}) over-constrained start");
+                }
+            }
+        }
+    }
+
+    /// MEASURED fixture: line A ends at (10,0,0) heading +X, line B starts at (15,5,0)
+    /// heading +Y. Curvature/Curvature -> degree 5, 6 points; the first 3 points sit on
+    /// A's line and the last 3 on B's line; Position/Position is the 2-point chord.
+    #[test]
+    fn measured_line_fixture_degrees_and_collinear_control_points() {
+        let a = [10.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let b = [15.0, 5.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0];
+        let (flat, needed, _, _) = solve_blend_pure(&a, &b, 2, 2, 1.0, 1.0).unwrap();
+        assert_eq!(needed, 18);
+        for i in 0..3 {
+            assert!(flat[i * 3 + 1].abs() < 1e-12 && flat[i * 3 + 2].abs() < 1e-12);
+        }
+        for i in 3..6 {
+            assert!((flat[i * 3] - 15.0).abs() < 1e-12 && flat[i * 3 + 2].abs() < 1e-12);
+        }
+        let (flat, needed, _, _) = solve_blend_pure(&a[..3], &b[..3], 0, 0, 1.0, 1.0).unwrap();
+        assert_eq!(needed, 6);
+        assert_eq!(&flat[..6], &[10.0, 0.0, 0.0, 15.0, 5.0, 0.0]);
+    }
+
     #[test]
     fn ffi_maybe_uninit_outputs_and_error_contracts() {
         // 1. plan_pick with MaybeUninit outputs (facing other_pt at x=-5 from x=7).

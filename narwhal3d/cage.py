@@ -18,6 +18,13 @@ import rhino3dm as r3
 from . import native_cage
 
 CAGE_KEY = "Narwhal3D:Cage"
+#: Set on every cage-deformed captive. The route moves the captive's own control points
+#: (weights, degree and knots kept), so the result is a real NURBS -- never facets -- and
+#: it is EXACT when the cage move is affine (a rational circle stays an exact ellipse).
+#: For a non-affine cage move it is an APPROXIMATION of the true deformed shape (the
+#: control points are mapped, not the surface), so `kernel.describe` says "approx".
+CAGE_DEFORM_KEY = "Narwhal3D:CageDeformation"
+CAGE_DEFORM_VALUE = "control-point"
 
 
 class CageError(ValueError):
@@ -101,7 +108,17 @@ def _unsupported(geom):
 
 def deformed(rest_geom, mapper):
     """A deformed copy of `rest_geom`: every control point passed through `mapper`
-    (list of xyz -> list of xyz), weights, degrees and knots unchanged."""
+    (list of xyz -> list of xyz), weights, degrees and knots unchanged.
+
+    approx: exact for an affine cage move only; a non-affine move maps the control
+    points, which approximates the true deformed shape. The copy is tagged with
+    `CAGE_DEFORM_KEY` so `kernel.describe` reports that."""
+    out = _deformed(rest_geom, mapper)
+    out.SetUserString(CAGE_DEFORM_KEY, CAGE_DEFORM_VALUE)
+    return out
+
+
+def _deformed(rest_geom, mapper):
     if isinstance(rest_geom, r3.Point):
         (x, y, z), = mapper(captive_points(rest_geom))
         return r3.Point(r3.Point3d(x, y, z))

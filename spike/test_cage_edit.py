@@ -195,6 +195,12 @@ check(isinstance(top, r3.NurbsCurve) and top.Degree == 2 and len(top.Points) == 
       and top.IsRational and top.IsClosed,
       "the deformed circle is still an exact closed rational degree-2 NURBS with 9 points")
 
+from narwhal3d import kernel as _kernel  # noqa: E402
+check(top.GetUserString(cage.CAGE_DEFORM_KEY) == cage.CAGE_DEFORM_VALUE
+      and "approx" in _kernel.describe(top),
+      f"a cage-deformed captive is described as approx ({_kernel.describe(top)!r})")
+check("approx" not in _kernel.describe(lifted), "an undeformed curve is not described as approx")
+
 print("\n-- edits never accumulate: moving the corner back restores the captive --")
 edit_cage(ctx, "Cage_1", {7: (0.0, 0.0, -3.0)})
 restored = euclid(ctx.geom_by_name("top"))

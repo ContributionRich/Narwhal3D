@@ -19956,8 +19956,13 @@ class BlendCrvCmd(Command):
         opts.Option("ShowCurvature", opts.MODE, help="Displays the curvature graph."),
     )
 
+    #: MEASURED: the per-end continuity choice is sticky across runs -- the next run
+    #: starts from the last values a COMMITTED blend used (a cancelled run keeps none).
+    _sticky: dict = {}
+
     def __init__(self):
         super().__init__()
+        self.opt.update(BlendCrvCmd._sticky)
         self._point_mode = False
 
     @property
@@ -20024,6 +20029,14 @@ class BlendCrvCmd(Command):
         return [display for _, display in staged]
 
     def execute(self, ctx: NarwhalContext):
+        msg, done = self._execute_blend(ctx)
+        # Every committed blend reports "... -> <name>"; failures never do.
+        if " -> " in msg:
+            BlendCrvCmd._sticky.update(
+                {k: self.opt[k] for k in ("Continuity1", "Continuity2") if k in self.opt})
+        return msg, done
+
+    def _execute_blend(self, ctx: NarwhalContext):
         from . import blend, native_blend_crv, nearest
 
         blend_start = self.opt.get("BlendStart", "CurveEnd")

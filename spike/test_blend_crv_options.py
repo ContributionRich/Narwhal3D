@@ -460,6 +460,35 @@ def check_mock_blendcrv_command():
             f"CurveEnd + Trim=Yes still builds blend without trimming inputs: {m_exec!r}",
         )
 
+        # 2a. MEASURED defaults (Curvature both ends, Trim/Join off) and continuity
+        # stickiness: a committed blend's per-end choice seeds the next run; a run that
+        # never commits does not.
+        commands.BlendCrvCmd._sticky.clear()
+        fresh = commands.BlendCrvCmd()
+        check(
+            (fresh.opt["Continuity1"], fresh.opt["Continuity2"], fresh.opt["Trim"],
+             fresh.opt["Join"]) == ("Curvature", "Curvature", False, False),
+            f"BlendCrv fresh defaults Curvature/Curvature, Trim/Join off: {fresh.opt!r}",
+        )
+        ctx_st = FakeCtx({"Curve_1": l_a, "Curve_2": l_b})
+        cmd_st = commands.BlendCrvCmd()
+        cmd_st.begin(ctx_st)
+        cmd_st.feed("Continuity1=Tangency", ctx_st)
+        cmd_st.feed("Continuity2=Position", ctx_st)
+        cmd_st.feed("9,0,0", ctx_st)
+        m_st, d_st = cmd_st.feed("16,5,0", ctx_st)
+        check(d_st and "degree-2 blend" in m_st,
+              f"Tangency/Position blend is degree 2 (3 points): {m_st!r}")
+        nxt = commands.BlendCrvCmd()
+        check((nxt.opt["Continuity1"], nxt.opt["Continuity2"]) == ("Tangency", "Position"),
+              f"committed continuity is sticky into the next run: {nxt.opt!r}")
+        nxt.begin(ctx_st)
+        nxt.feed("Continuity1=G4", ctx_st)      # abandoned: never commits
+        again = commands.BlendCrvCmd()
+        check(again.opt["Continuity1"] == "Tangency",
+              f"an uncommitted run does not change the sticky value: {again.opt!r}")
+        commands.BlendCrvCmd._sticky.clear()
+
         # 2b. Retired Python twin check + independent-value CurveEnd verification (G1 cubic).
         check(
             not hasattr(blend, "end_derivatives"),
