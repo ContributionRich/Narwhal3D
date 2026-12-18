@@ -441,6 +441,37 @@ impl Content {
                     }
                 }
             }
+            if menu == "Edit" && registered.contains("selbadobjects") {
+                for row in &mut rows {
+                    let is_select = row
+                        .get("v")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| a.len() == 5 && a[0] == "popup" && a[1] == "Select");
+                    if is_select {
+                        if let Some(children) = row
+                            .get_mut("v")
+                            .and_then(Value::as_array_mut)
+                            .and_then(|a| a.get_mut(3))
+                            .and_then(|c| c.get_mut("v"))
+                            .and_then(Value::as_array_mut)
+                        {
+                            let already = children.iter().any(|c| {
+                                tuple(c).ok().and_then(|t| t.get(3)).and_then(Value::as_str)
+                                    == Some("selbadobjects")
+                            });
+                            if !already {
+                                children.push(tup(vec![
+                                    json!("item"),
+                                    json!("Select Bad Objects"),
+                                    json!(""),
+                                    json!("selbadobjects"),
+                                ]));
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
             if menu == "Transform" && registered.contains("distribute") {
                 rows.push(tup(vec![
                     json!("item"),

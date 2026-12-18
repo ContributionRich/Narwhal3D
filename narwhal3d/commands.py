@@ -22459,6 +22459,8 @@ def _selection_facts(fobj, selector=0):
             except (TypeError, ValueError):
                 continue
             user.append((str(key), str(value)))
+    if selector == native_command.SELECT_BAD_OBJECTS and not bridge.geometry_is_valid(geom):
+        flags |= native_command.OBJECT_INVALID
     mark = _geometry_fingerprint(geom) if selector == 18 else None
     # repr is exact for the fingerprint's floats; +0.0 folds -0.0, which compares equal
     mark = None if mark is None else repr(_zero_signs(mark))
@@ -22634,6 +22636,14 @@ class SelIDCmd(_NativeSelectCmd):
 
     name, description, selector = "SelID", "Select an object by its object ID.", 20
     steps = [("Object ID:", TEXT)]
+
+
+class SelBadObjectsCmd(_NativeSelectCmd):
+    """`SelBadObjects` -- select visible, unlocked objects failing validity (#999)."""
+
+    name = "SelBadObjects"
+    description = "Select objects that fail the validity check."
+    selector = native_command.SELECT_BAD_OBJECTS
 
 
 class SetObjectNameCmd(Command):
@@ -25122,7 +25132,7 @@ def _build_registry():
                 SelCrvCmd, SelSrfCmd, SelPolysrfCmd, SelPtCmd,
                 SelClosedCrvCmd, SelOpenCrvCmd, SelDupCmd, SelNameCmd, SelIDCmd, SetObjectNameCmd,
                 SelGroupCmd, SelKeyCmd, SelValueCmd, SelKeyValueCmd, SelLayerCmd,
-                SelLastCmd, SelPrevCmd,
+                SelLastCmd, SelPrevCmd, SelBadObjectsCmd,
                 HideCmd, ShowCmd, LockCmd, UnlockCmd,
                 ShowSelectedCmd, UnlockSelectedCmd, HideSwapCmd, LockSwapCmd,
                 IsolateCmd, UnisolateCmd, AddToGroupCmd, RemoveFromGroupCmd,

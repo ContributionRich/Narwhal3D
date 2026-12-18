@@ -88,6 +88,7 @@ selkeyvalue	SelKeyValue	SelKeyValueCmd	commands
 sellayer	SelLayer	SelLayerCmd	commands
 sellast	SelLast	SelLastCmd	commands
 selprev	SelPrev	SelPrevCmd	commands
+selbadobjects	SelBadObjects	SelBadObjectsCmd	commands
 hide	Hide	HideCmd	commands
 show	Show	ShowCmd	commands
 lock	Lock	LockCmd	commands

@@ -41,6 +41,8 @@ pub const SELECT_WORD: u32 = 19;
 /// SelID: `arguments[0]` = the typed object ID; each row's `fingerprint` carries that object's
 /// `Attributes.Id` text. Adds to the selection like SelName.
 pub const SELECT_ID: u32 = 20;
+/// SelBadObjects (#999): select visible, unlocked objects that fail the validity check.
+pub const SELECT_BAD_OBJECTS: u32 = 21;
 
 /// Object kinds the host reports (the rhino3dm geometry class).
 pub const OBJECT_OTHER: u32 = 0;
@@ -58,6 +60,14 @@ pub const OBJECT_CLOSED: u32 = 4;
 pub const OBJECT_CLOSED_UNKNOWN: u32 = 8;
 /// Mode is neither Normal, Hidden nor Locked (property commands take Normal only).
 pub const OBJECT_ABNORMAL: u32 = 16;
+/// Object failed the kernel/openNURBS validity check (`SelBadObjects`).
+pub const OBJECT_INVALID: u32 = 32;
+const DEFINED_OBJECT_FLAGS: u32 = OBJECT_HIDDEN
+    | OBJECT_LOCKED
+    | OBJECT_CLOSED
+    | OBJECT_CLOSED_UNKNOWN
+    | OBJECT_ABNORMAL
+    | OBJECT_INVALID;
 
 /// How the host applies the selection: through the viewport session (refusing
 /// without one, as `SelAll` always has) or straight on the document context.
@@ -111,6 +121,7 @@ impl ObjectFacts {
             SELECT_POINTS => self.kind == OBJECT_POINT,
             SELECT_CLOSED_CURVES => self.known_closed() == Some(true),
             SELECT_OPEN_CURVES => self.known_closed() == Some(false),
+            SELECT_BAD_OBJECTS => self.flags & OBJECT_INVALID != 0,
             _ => false,
         }
     }
@@ -155,7 +166,7 @@ pub fn select(
             distinct(&|o| o.selectable() && !selected.contains(&o.name.as_str())),
             APPLY_VIEWPORT,
         ),
-        SELECT_CURVES..=SELECT_OPEN_CURVES => (
+        SELECT_CURVES..=SELECT_OPEN_CURVES | SELECT_BAD_OBJECTS => (
             (0..objects.len())
                 .filter(|&i| objects[i].selectable() && objects[i].matches(command))
                 .collect(),
@@ -180,10 +191,11 @@ pub fn report(
         SELECT_ALL | SELECT_INVERT => found.to_vec(),
         _ => wanted
             .iter()
-            .map(|&i| {
+            .filter_map(|&i| {
                 objects
                     .get(i)
-                    .map_or_else(|| before[i - objects.len()], |o| o.name.as_str())
+                    .map(|o| o.name.as_str())
+                    .or_else(|| before.get(i.saturating_sub(objects.len())).copied())
             })
             .collect(),
     };
@@ -650,6 +662,7 @@ pub struct SelectionObject {
 /// In: command, object rows, names (selection before), and for the report the
 /// wanted rows and found names. Out: rows to select, apply mode, report text.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct SelectionRequest {
     pub version: u32,
     pub size: u32,
@@ -683,41 +696,101 @@ pub struct SelectionRequest {
     pub argument_count: usize,
 }
 
-unsafe fn slice<'a, T>(ptr: *const T, len: usize) -> Result<&'a [T], i32> {
-    match (ptr.is_null(), len) {
-        (_, 0) => Ok(&[]),
-        (true, _) => Err(MALFORMED),
-        _ => Ok(std::slice::from_raw_parts(ptr, len)),
+const MAX_SLICE_LEN: usize = 1 << 20;
+
+#[derive(Clone, Copy)]
+struct Span {
+    start: usize,
+    end: usize,
+}
+
+impl Span {
+    fn overlaps(self, other: Self) -> bool {
+        self.start < other.end && other.start < self.end
     }
 }
 
-unsafe fn text<'a>(ptr: *const u8, len: usize) -> Result<&'a str, i32> {
-    std::str::from_utf8(slice(ptr, len)?).map_err(|_| MALFORMED)
+fn validate_span<T>(
+    ptr: *const T,
+    len: usize,
+    max_len: Option<usize>,
+) -> Result<Option<Span>, i32> {
+    if let Some(limit) = max_len {
+        if len > limit {
+            return Err(MALFORMED);
+        }
+    }
+    if len == 0 {
+        return Ok(None);
+    }
+    if ptr.is_null() {
+        return Err(MALFORMED);
+    }
+    let addr = ptr as usize;
+    let align = std::mem::align_of::<T>();
+    if align > 1 && !addr.is_multiple_of(align) {
+        return Err(MALFORMED);
+    }
+    let bytes = len
+        .checked_mul(std::mem::size_of::<T>())
+        .filter(|&b| b <= isize::MAX as usize)
+        .ok_or(MALFORMED)?;
+    let end = addr.checked_add(bytes).ok_or(MALFORMED)?;
+    Ok(Some(Span { start: addr, end }))
 }
 
-unsafe fn names<'a>(refs: &[crate::TextRef]) -> Result<Vec<&'a str>, i32> {
-    refs.iter().map(|r| text(r.text, r.len)).collect()
+fn validate_disjoint(mutable: &[Span], input: Option<Span>) -> Result<(), i32> {
+    if let Some(span) = input {
+        if mutable.iter().any(|m| m.overlaps(span)) {
+            return Err(MALFORMED);
+        }
+    }
+    Ok(())
 }
 
-unsafe fn objects(rows: &[SelectionObject]) -> Result<Vec<ObjectFacts>, i32> {
+unsafe fn slice<'a, T>(ptr: *const T, len: usize, mutable: &[Span]) -> Result<&'a [T], i32> {
+    let span = validate_span(ptr, len, Some(MAX_SLICE_LEN))?;
+    validate_disjoint(mutable, span)?;
+    match span {
+        None => Ok(&[]),
+        Some(_) => Ok(std::slice::from_raw_parts(ptr, len)),
+    }
+}
+
+unsafe fn text<'a>(ptr: *const u8, len: usize, mutable: &[Span]) -> Result<&'a str, i32> {
+    std::str::from_utf8(slice(ptr, len, mutable)?).map_err(|_| MALFORMED)
+}
+
+unsafe fn names<'a>(refs: &[crate::TextRef], mutable: &[Span]) -> Result<Vec<&'a str>, i32> {
+    refs.iter().map(|r| text(r.text, r.len, mutable)).collect()
+}
+
+unsafe fn objects(rows: &[SelectionObject], mutable: &[Span]) -> Result<Vec<ObjectFacts>, i32> {
     rows.iter()
         .map(|r| {
-            if r.kind > OBJECT_MESH || r.flags > 31 || r.user_text_count % 2 != 0 {
+            if r.kind > OBJECT_MESH
+                || (r.flags & !DEFINED_OBJECT_FLAGS) != 0
+                || r.user_text_count % 2 != 0
+            {
                 return Err(MALFORMED);
             }
-            let user = names(slice(r.user_text, r.user_text_count)?)?;
+            let user = names(slice(r.user_text, r.user_text_count, mutable)?, mutable)?;
+            let fingerprint = if r.fingerprint.is_null() {
+                if r.fingerprint_len != 0 {
+                    return Err(MALFORMED);
+                }
+                None
+            } else {
+                Some(text(r.fingerprint, r.fingerprint_len, mutable)?.to_owned())
+            };
             Ok(ObjectFacts {
-                name: text(r.name, r.name_len)?.to_owned(),
+                name: text(r.name, r.name_len, mutable)?.to_owned(),
                 kind: r.kind,
                 flags: r.flags,
                 faces: r.faces,
                 layer: r.layer,
-                fingerprint: if r.fingerprint.is_null() {
-                    None
-                } else {
-                    Some(text(r.fingerprint, r.fingerprint_len)?.to_owned())
-                },
-                groups: slice(r.groups, r.group_count)?.to_vec(),
+                fingerprint,
+                groups: slice(r.groups, r.group_count, mutable)?.to_vec(),
                 user_text: user
                     .chunks(2)
                     .map(|kv| (kv[0].to_owned(), kv[1].to_owned()))
@@ -725,6 +798,51 @@ unsafe fn objects(rows: &[SelectionObject]) -> Result<Vec<ObjectFacts>, i32> {
             })
         })
         .collect()
+}
+
+unsafe fn read_request(
+    request: *mut SelectionRequest,
+    need_rows: bool,
+) -> Result<(SelectionRequest, Vec<Span>), i32> {
+    let req_span = validate_span(request as *const SelectionRequest, 1, None)?.ok_or(MALFORMED)?;
+    let req = std::ptr::read(request);
+    header_ok(
+        req.version,
+        req.size,
+        std::mem::size_of::<SelectionRequest>(),
+    )?;
+    if req.reserved != 0 {
+        return Err(MALFORMED);
+    }
+    let rows_span = if need_rows {
+        validate_span(req.rows as *const u32, req.rows_capacity, None)?
+    } else {
+        None
+    };
+    let report_span = validate_span(req.report as *const u8, req.report_capacity, None)?;
+    if let (Some(a), Some(b)) = (rows_span, report_span) {
+        if a.overlaps(b) {
+            return Err(MALFORMED);
+        }
+    }
+    if let Some(a) = rows_span {
+        if req_span.overlaps(a) {
+            return Err(MALFORMED);
+        }
+    }
+    if let Some(b) = report_span {
+        if req_span.overlaps(b) {
+            return Err(MALFORMED);
+        }
+    }
+    let mut mutable = vec![req_span];
+    if let Some(s) = rows_span {
+        mutable.push(s);
+    }
+    if let Some(s) = report_span {
+        mutable.push(s);
+    }
+    Ok((req, mutable))
 }
 
 fn guarded(f: impl FnOnce() -> Result<i32, i32>) -> i32 {
@@ -738,12 +856,11 @@ fn guarded(f: impl FnOnce() -> Result<i32, i32>) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn nc_selection_compute(request: *mut SelectionRequest) -> i32 {
     guarded(|| {
-        let r = request.as_mut().ok_or(MALFORMED)?;
-        header_ok(r.version, r.size, std::mem::size_of::<SelectionRequest>())?;
-        let objects = objects(slice(r.objects, r.object_count)?)?;
-        let before = names(slice(r.before, r.before_count)?)?;
-        let groups = names(slice(r.groups, r.group_count)?)?;
-        let args = names(slice(r.arguments, r.argument_count)?)?;
+        let (r, mutable) = read_request(request, true)?;
+        let objects = objects(slice(r.objects, r.object_count, &mutable)?, &mutable)?;
+        let before = names(slice(r.before, r.before_count, &mutable)?, &mutable)?;
+        let groups = names(slice(r.groups, r.group_count, &mutable)?, &mutable)?;
+        let args = names(slice(r.arguments, r.argument_count, &mutable)?, &mutable)?;
         let (rows, apply, refusal) = match select(r.command, &objects, &before) {
             Some((rows, apply)) => (rows, apply, None),
             None => match select_property(r.command, &objects, &before, &groups, &args) {
@@ -754,26 +871,34 @@ pub unsafe extern "C" fn nc_selection_compute(request: *mut SelectionRequest) ->
                 }
             },
         };
-        // a refusal, or the report of a command whose line needs no apply result
-        if let Some(line) = refusal {
-            r.report_len = line.len();
-            if line.len() > r.report_capacity {
-                return Ok(CAPACITY);
-            }
-            std::ptr::copy_nonoverlapping(line.as_ptr(), r.report, line.len());
-            r.has_report = 1;
+        if rows.len() > u32::MAX as usize {
+            return Err(MALFORMED);
         }
-        r.rows_len = rows.len();
-        if rows.len() > r.rows_capacity {
+        let has_report = refusal.is_some();
+        let report_bytes = refusal.as_deref().unwrap_or("").as_bytes();
+        // Check BOTH output buffer capacities before mutating either buffer.
+        if (has_report && report_bytes.len() > r.report_capacity) || rows.len() > r.rows_capacity {
+            if has_report {
+                (*request).report_len = report_bytes.len();
+            }
+            (*request).rows_len = rows.len();
             return Ok(CAPACITY);
         }
-        if !rows.is_empty() {
-            let out = std::slice::from_raw_parts_mut(r.rows, rows.len());
-            for (slot, row) in out.iter_mut().zip(&rows) {
-                *slot = *row as u32;
+        if has_report {
+            if !report_bytes.is_empty() {
+                std::ptr::copy_nonoverlapping(report_bytes.as_ptr(), r.report, report_bytes.len());
             }
+            (*request).report_len = report_bytes.len();
+            (*request).has_report = 1;
+        } else {
+            (*request).report_len = 0;
+            (*request).has_report = 0;
         }
-        r.apply = apply;
+        for (i, &row) in rows.iter().enumerate() {
+            std::ptr::write(r.rows.add(i), row as u32);
+        }
+        (*request).rows_len = rows.len();
+        (*request).apply = apply;
         Ok(OK)
     })
 }
@@ -785,31 +910,33 @@ pub unsafe extern "C" fn nc_selection_compute(request: *mut SelectionRequest) ->
 #[no_mangle]
 pub unsafe extern "C" fn nc_selection_report(request: *mut SelectionRequest) -> i32 {
     guarded(|| {
-        let r = request.as_mut().ok_or(MALFORMED)?;
-        header_ok(r.version, r.size, std::mem::size_of::<SelectionRequest>())?;
-        let objects = objects(slice(r.objects, r.object_count)?)?;
-        let before = names(slice(r.before, r.before_count)?)?;
-        let found = names(slice(r.found, r.found_count)?)?;
-        let wanted: Vec<usize> = slice(r.wanted, r.wanted_count)?
+        let (r, mutable) = read_request(request, false)?;
+        let objects = objects(slice(r.objects, r.object_count, &mutable)?, &mutable)?;
+        let before = names(slice(r.before, r.before_count, &mutable)?, &mutable)?;
+        let found = names(slice(r.found, r.found_count, &mutable)?, &mutable)?;
+        let wanted: Vec<usize> = slice(r.wanted, r.wanted_count, &mutable)?
             .iter()
             .map(|&i| i as usize)
             .collect();
         if wanted.iter().any(|&i| i >= objects.len() + before.len())
-            || !((SELECT_ALL..=SELECT_KEY_VALUE).contains(&r.command) || r.command == SELECT_ID)
+            || !((SELECT_ALL..=SELECT_KEY_VALUE).contains(&r.command)
+                || r.command == SELECT_ID
+                || r.command == SELECT_BAD_OBJECTS)
         // later ids report from compute
         {
             return Err(MALFORMED);
         }
         let line = report(r.command, &objects, &before, &wanted, &found);
         let bytes = line.as_deref().unwrap_or("").as_bytes();
-        r.report_len = bytes.len();
-        if bytes.len() > r.report_capacity {
+        if line.is_some() && bytes.len() > r.report_capacity {
+            (*request).report_len = bytes.len();
             return Ok(CAPACITY);
         }
         if !bytes.is_empty() {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), r.report, bytes.len());
         }
-        r.has_report = u32::from(line.is_some());
+        (*request).report_len = bytes.len();
+        (*request).has_report = u32::from(line.is_some());
         Ok(OK)
     })
 }
