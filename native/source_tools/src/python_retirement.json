@@ -8792,6 +8792,33 @@
       },
       "issue": 200,
       "note": "Retire after one gate qualifies the native default: remove the revert switch and the symbols above together."
+    },
+    {
+      "id": "offset-curve-python-protocol",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "OffsetCmd.on_option_set",
+        "OffsetCmd._python_feed",
+        "OffsetCmd._parse_distance"
+      ],
+      "bytes": 0,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/offset.rs (CommandId 44 Offset, EffectKind 43 CREATE_OFFSET_CURVE)",
+      "status": "twin",
+      "reachable": "Native is the default for Offset; the Python protocol remains reachable only through the revert switch NARWHAL_PYTHON_OFFSET=1 and the SubCrv hand-off (the sub-curve is picked on the host's curve).",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/offset.rs",
+          "spike/test_offset_native_host.py"
+        ],
+        "mutants": [
+          "typed number at the side prompt not setting Distance: a_number_at_the_side_prompt_sets_distance_and_keeps_the_prompt RED; restored GREEN",
+          "SubCrv not handed off: subcrv_hands_the_command_to_the_host RED; restored GREEN",
+          "BothSides flag from Loose: options_reach_the_effect RED; restored GREEN"
+        ]
+      },
+      "issue": 200,
+      "note": "Retire after one gate qualifies the native default, together with the revert switch. The offset geometry (offset.py on the Rust offset cores) and the preview drawn from it stay host-side until the curve geometry is reachable from Rust."
     }
   ],
   "tooling_entries": [

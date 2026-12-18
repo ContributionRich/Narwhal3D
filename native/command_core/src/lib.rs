@@ -29,6 +29,7 @@ pub mod extrude;
 pub mod handle_curve_session_v1;
 pub mod layer_commands;
 pub mod match_curve_direction_v1;
+pub mod offset;
 pub mod other_commands;
 pub mod pipe;
 pub mod polygon;
@@ -1217,6 +1218,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             engine::Payload::CreateArrayLinear(request) => {
                 request.offsets.first().copied().unwrap_or([0.0; 3])
             }
+            engine::Payload::CreateOffsetCurve(request) => request.side,
             engine::Payload::CreateArray(request) => {
                 request.offsets.first().copied().unwrap_or([0.0; 3])
             }

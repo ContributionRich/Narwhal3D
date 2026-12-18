@@ -24,6 +24,7 @@ use crate::divide;
 use crate::ellipse;
 use crate::extend;
 use crate::extrude;
+use crate::offset;
 use crate::pipe;
 use crate::polygon::{self, PolygonState};
 use crate::protocol::{
@@ -91,6 +92,8 @@ pub enum CommandId {
     Scale1D = 37,
     /// `Rotate3D`: rotation about an axis through two picked points.
     Rotate3D = 38,
+    /// `Offset`: one curve offset to a picked side by Distance.
+    Offset = 44,
 }
 
 impl CommandId {
@@ -140,6 +143,7 @@ impl CommandId {
             36 => Some(Self::Scale2D),
             37 => Some(Self::Scale1D),
             38 => Some(Self::Rotate3D),
+            44 => Some(Self::Offset),
             _ => None,
         }
     }
@@ -728,6 +732,8 @@ impl CommandId {
             Self::Divide => divide::descriptor(),
             // MEASURED: commands.py ExtendCmd; `extend::ExtendState` owns the phases.
             Self::Extend => extend::descriptor(),
+            // MEASURED: commands.py OffsetCmd; `offset::OffsetState` owns the hooks.
+            Self::Offset => offset::descriptor(),
             // MEASURED: commands.py SplitCmd; `split::SplitState` owns the steps.
             Self::Split => split::descriptor(),
             // MEASURED round 08 R29; `array_linear::ArrayLinearState` owns the steps.
@@ -988,10 +994,22 @@ pub enum Transition {
 /// NOT implemented: `CommandId::from_raw` refuses each one, so `nc_session_create` answers
 /// `NC_UNSUPPORTED`. A PR that implements a family adds the variant with exactly this value and
 /// moves its row out of these tables; the numbering is written down in the crate README.
-pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[];
+pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
+    (39, "Polyline"),
+    (40, "Fillet"),
+    (41, "Chamfer"),
+    (42, "Join"),
+    (43, "Trim"),
+];
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
-pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[];
+pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
+    (38, "CreatePolyline"),
+    (39, "CreateFilletCurves"),
+    (40, "CreateChamferCurves"),
+    (41, "JoinCurves"),
+    (42, "TrimCurves"),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -1120,6 +1138,11 @@ pub enum EffectKind {
     /// `nc_session_effect_points` gives the translation of every copy (original excluded).
     /// APPLIED text = the number of created copies in canonical decimal.
     CreateArrayLinear = 37,
+    /// Offset: `nc_session_effect_names` gives the curve; `nc_session_effect_points` gives the
+    /// side point, `[distance, tolerance, flags]`, `[corner, cap, 0]` and the InCPlane normal
+    /// (`offset::OffsetRequest::rows`). APPLIED text = the host's result line; FAILED reason
+    /// is reported verbatim.
+    CreateOffsetCurve = 43,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1301,6 +1324,8 @@ pub enum Payload {
     CreateSplit(split::SplitRequest),
     /// The objects and copy offsets of one linear array.
     CreateArrayLinear(array_linear::ArrayLinearRequest),
+    /// The validated curve, side, distance and options of one Offset.
+    CreateOffsetCurve(offset::OffsetRequest),
     Execute(Vec<Arg>),
 }
 
@@ -1355,6 +1380,7 @@ impl Effect {
             Payload::CreateExtend(_) => EffectKind::CreateExtend,
             Payload::CreateSplit(_) => EffectKind::CreateSplit,
             Payload::CreateArrayLinear(_) => EffectKind::CreateArrayLinear,
+            Payload::CreateOffsetCurve(_) => EffectKind::CreateOffsetCurve,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -1596,6 +1622,8 @@ pub struct Session {
     divide: divide::DivideState,
     /// `Extend` phase, boundaries, curves and fed data.
     extend: extend::ExtendState,
+    /// `Offset`'s OutputLayer bookkeeping.
+    offset: offset::OffsetState,
     /// `Split` mode, chosen objects and fed curves.
     split: split::SplitState,
     /// The live viewport cursor for `preview_curves` (Rectangle, Plane, Box; display only).
@@ -1765,6 +1793,7 @@ impl Session {
             array_polar: array_polar::ArrayPolarState,
             divide: divide::DivideState::default(),
             extend: extend::ExtendState::default(),
+            offset: offset::OffsetState::default(),
             split: split::SplitState::default(),
             preview_cursor: None,
             array_linear: array_linear::ArrayLinearState::default(),
@@ -2339,6 +2368,21 @@ impl Session {
                     },
                     Some(CommandId::ArrayPolar) => {
                         match self.array_polar.payload(&self.protocol, self.cplane.z) {
+                            Ok(payload) => payload,
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
+                    Some(CommandId::Offset) => {
+                        match self.offset.payload(&self.protocol, self.cplane.z) {
                             Ok(payload) => payload,
                             Err(reason) => {
                                 self.state = State::Finished;
@@ -3754,6 +3798,19 @@ impl Session {
         if self.command == Some(CommandId::Split) {
             return Ok(self.split.snapshot(&self.protocol));
         }
+        if self.command == Some(CommandId::Offset) {
+            // Offset shares the record: role = pending option + 1, flags, Distance, the curve.
+            let (role, flags, value, names) = self.offset.snapshot(&self.protocol);
+            return Ok(divide::DivideSnapshot {
+                step_index: self.protocol.step_index,
+                step_count: self.protocol.active_steps().len(),
+                role,
+                flags,
+                curve_count: 0,
+                value,
+                names,
+            });
+        }
         if self.command != Some(CommandId::Divide) {
             return Err(Error::Unsupported);
         }
@@ -4787,6 +4844,10 @@ impl Session {
             let step = next.array.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::Offset) {
+            let step = next.offset.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::Revolve) {
             let step = next.revolve.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
@@ -5528,6 +5589,7 @@ impl Session {
             Payload::CreateExtend(request) => &request.names,
             Payload::CreateSplit(request) => &request.names,
             Payload::CreateArrayLinear(request) => &request.names,
+            Payload::CreateOffsetCurve(request) => std::slice::from_ref(&request.name),
             _ => &[],
         })
     }
@@ -5648,6 +5710,7 @@ impl Session {
             Payload::CreateExtend(ref request) => request.rows(),
             Payload::CreateSplit(ref request) => request.rows(),
             Payload::CreateArrayLinear(ref request) => request.offsets.clone(),
+            Payload::CreateOffsetCurve(ref request) => request.rows(),
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
                 if let Some(r) = radius {
@@ -6265,6 +6328,13 @@ impl Session {
                     _ => text.to_owned(),
                 };
                 (Transition::Done, message)
+            }
+            (Payload::CreateOffsetCurve(_), Outcome::Failed { revision, reason }) => {
+                // MEASURED `OffsetCmd.execute`: its refusals are complete sentences.
+                if revision != pending.base_revision || !valid_text(reason) || reason.is_empty() {
+                    return Err(Error::Malformed);
+                }
+                (Transition::Failed, reason.to_owned())
             }
             (_, Outcome::Failed { revision, reason }) => {
                 // No partial publication: a failed effect leaves the base revision.

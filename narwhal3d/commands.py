@@ -9597,6 +9597,12 @@ def _offset_input_key(geom):
         return None
 
 
+#: Revert switch: "1" puts Offset back on its Python protocol (native/command_core otherwise).
+PYTHON_OFFSET_ENV = "NARWHAL_PYTHON_OFFSET"
+_OFFSET_CORNERS = ("Sharp", "Round", "Smooth", "Chamfer")
+_OFFSET_CAPS = ("None", "Flat", "Round")
+
+
 class OffsetCmd(Command):
     name = "Offset"
     description = "Offset a curve by a distance."
@@ -9695,7 +9701,128 @@ class OffsetCmd(Command):
 
     accepts_subcrv = True
 
+    # Native by default (revert: NARWHAL_PYTHON_OFFSET=1): command_core owns the steps,
+    # the options, the typed Distance and the side pick (native/command_core/src/offset.rs).
+    # The host keeps what Rust cannot reach yet: the exact offset geometry (rhino3dm curves,
+    # `bridge.offset_curve`), the live preview drawn from it, SubCrv's sub-curve pick, and
+    # publishing in one Undo record.
+    _native = None
+    _native_prompt = None
+
+    @property
+    def prompt(self) -> str:
+        return self._native_prompt if self._native is not None else super().prompt
+
+    def begin(self, ctx):
+        if os.environ.get(PYTHON_OFFSET_ENV) == "1":
+            return super().begin(ctx)
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        self._typed = []
+        plane = self._active_cplane(ctx)
+        self._native = native_command.Session(
+            native_command.COMMAND_OFFSET, _registry_revision(ctx), plane, coords.MODEL_UNIT,
+            self._selection_names(ctx)[:1])
+        reply = self._native.first
+        sticky = OffsetCmd._sticky_distance[0]
+        if reply.transition == native_command.PROMPT and self._native.divide_state().value != sticky:
+            reply = self._native.feed(native_command.INPUT_TEXT, f"Distance={sticky!r}",
+                                      _registry_revision(ctx), plane, coords.MODEL_UNIT)
+            reply.message = None
+        self._accept(ctx, reply)
+        if reply.transition == native_command.PROMPT:
+            return None, False
+        self._native = None
+        return reply.message, True
+
+    @staticmethod
+    def _selection_names(ctx):
+        getter = getattr(ctx, "selected_objects", None)
+        try:
+            return [o.name for o in (getter() or [])] if callable(getter) else []
+        except Exception:  # noqa: BLE001  (no UI: headless callers select nothing)
+            return []
+
+    def _accept(self, ctx, reply):
+        """Mirror the session for the UI and the preview: prompt, step, options, the curve."""
+        if reply.transition == native_command.EFFECT:
+            self._native.claim(reply, _registry_revision(ctx))
+        self._native_prompt = reply.prompt
+        try:
+            state = self._native.divide_state()
+        except native_command.CommandError:
+            return                      # the session is over
+        flags = state.flags
+        self.opt.update({
+            "Distance": state.value,
+            "Loose": bool(flags & native_command.OFFSET_LOOSE),
+            "Trim": bool(flags & native_command.OFFSET_TRIM),
+            "BothSides": bool(flags & native_command.OFFSET_BOTH_SIDES),
+            "InCPlane": bool(flags & native_command.OFFSET_IN_CPLANE),
+            "OutputLayer": ("Input" if flags & native_command.OFFSET_OUTPUT_LAYER_INPUT
+                            else "Current")})
+        OffsetCmd._sticky_distance[0] = state.value
+        self._output_layer_explicit = bool(flags & native_command.OFFSET_OUTPUT_LAYER_EXPLICIT)
+        self.args = list(state.names)
+        self.step_index = state.step_index
+        self.pending_option = self.options[state.role - 1] if state.role else None
+
     def _feed(self, text, ctx):
+        if self._native is None:
+            return self._python_feed(text, ctx)
+        session = self._native
+        try:
+            reply = session.feed(native_command.INPUT_TEXT, text or "", _registry_revision(ctx),
+                                 self._active_cplane(ctx), coords.MODEL_UNIT,
+                                 self._selection_names(ctx))
+        except native_command.Unsupported:
+            return self._hand_off(text, ctx)
+        self._typed.append(text)
+        self._accept(ctx, reply)
+        if reply.transition == native_command.PROMPT:
+            return reply.message, False
+        if reply.transition != native_command.EFFECT:
+            self._native = None
+            return reply.message, True
+        if reply.effect_kind != native_command.EFFECT_CREATE_OFFSET_CURVE:
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        return self._publish(ctx, reply), True
+
+    def _hand_off(self, text, ctx):
+        """SubCrv: replay the lines typed so far on the compatibility path."""
+        distance = OffsetCmd._sticky_distance[0]
+        self._native.close()
+        self._native = None
+        self.args, self.step_index, self.pending_option = [], 0, None
+        self.opt = {o.name: o.default for o in self.options if o.default is not None}
+        self.opt["Distance"] = distance
+        self._output_layer_explicit = False
+        Command.begin(self, ctx)
+        for line in self._typed:
+            self._python_feed(line, ctx)
+        return self._python_feed(text, ctx)
+
+    def _publish(self, ctx, reply):
+        """Build the claimed offset with the exact route and publish it (one Undo record)."""
+        session = self._native
+        self._native = None
+        (name,) = session.effect_names(reply)
+        side, (dist, tol, flags), (corner, cap, _), normal = session.effect_points(reply)
+        flags = int(flags)
+        self.opt.update({"Corner": _OFFSET_CORNERS[int(corner)], "Cap": _OFFSET_CAPS[int(cap)],
+                         "Tolerance": tol})
+        self._side_point = tuple(side)
+        self._native_normal = list(normal) if flags & native_command.OFFSET_IN_CPLANE else None
+        self.args = [name, dist]
+        message, _done = self.execute(ctx)
+        if not (message or "").startswith("Created "):     # every refusal returns before adding
+            return session.resolve(reply, native_command.FAILED_OUTCOME, reply.effect_revision,
+                                   message or "Offset failed").message
+        return session.resolve(reply, native_command.APPLIED, _published_revision(ctx),
+                               message).message
+
+    def _python_feed(self, text, ctx):
         raw = (text or "").strip()
         if (self.step_index == 1 and raw and self.pending_option is None
                 and getattr(self, "_subcrv_state", None) is None):
@@ -9794,6 +9921,8 @@ class OffsetCmd(Command):
         plane (the bridge default)."""
         if not self.opt.get("InCPlane"):
             return None
+        if getattr(self, "_native_normal", None) is not None:
+            return self._native_normal          # the CPlane the native effect captured
         return list(self._active_cplane(ctx).normal)
 
     def execute(self, ctx: NarwhalContext):

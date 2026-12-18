@@ -311,8 +311,12 @@ family adds its variant with exactly this value and removes its rows from
 | Extend (implemented) | 33 `EXTEND` | 35 `CREATE_EXTEND` |
 | Split (implemented) | 34 `SPLIT` | 36 `CREATE_SPLIT` |
 | ArrayLinear (implemented) | 35 `ARRAY_LINEAR` | 37 `CREATE_ARRAY_LINEAR` |
+| Scale2D, Scale1D, Rotate3D (implemented) | 36, 37, 38 | the transform effects |
+| Polyline (reserved) | 39 | 38 `CREATE_POLYLINE` |
+| Fillet, Chamfer, Join, Trim (reserved) | 40, 41, 42, 43 | 39-42 |
+| Offset (implemented) | 44 `OFFSET` | 43 `CREATE_OFFSET_CURVE` |
 
-The next free values are command 36 and effect kind 38.
+The next free values are command 45 and effect kind 44.
 
 ## `Pipe` (#231)
 

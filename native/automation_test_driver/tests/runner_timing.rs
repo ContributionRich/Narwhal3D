@@ -370,8 +370,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the plain-Python copy-set rollback suite (spike/test_copy_set_rollback.py, #493).
 // and g37-layers: + native layer commands host suite.
 // and g37: - five dead host-wrapper smokes (calc, bearing, svgpath, unitformat, macro_plan) now Rust-pinned.
+// and g37-offset: + native curve Offset Blender host suite.
 const REVIEWED_DISPATCH_SHA: &str =
-    "be55c899d279ef78fe81af5827dcd9c962e689306967242ac65c4ab7034d27e0";
+    "16f0335a657faad555a32202b011baf61ab41049edfc9b18a416a65b8bed8fc7";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -398,7 +399,7 @@ const REVIEWED_DISPATCH_SHA: &str =
 // install test runs the built entry).
 // g37: + command-bar text selection live GUI suite (#1028).
 // g37 (#1073): + application-core real-kernel STEP export job against the gate-built geometry core.
-const REVIEWED_ADDITIONS: [&str; 157] = [
+const REVIEWED_ADDITIONS: [&str; 158] = [
     r#"    run "Rust welcome entry build" cargo +1.95.0 build --release \
         --manifest-path native/welcome/Cargo.toml --locked --offline
 "#,
@@ -415,6 +416,8 @@ const REVIEWED_ADDITIONS: [&str; 157] = [
     r#"    spike/test_changedegree.py
 "#,
     r#"    spike/test_changedegree_host.py
+"#,
+    r#"    spike/test_offset_native_host.py
 "#,
     r#"run "document observer qualification against the snapshot SDK (disposable copy)" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
     "$RUN_SCRATCH/compact-tools/debug/observer-qualify" --root "$MIRROR_APP" --sdist "$OBSERVER_WORK/rhino3dm-8.35.0.tar.gz" \

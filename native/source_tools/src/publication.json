@@ -507,6 +507,7 @@
       "spike/test_t117.py",
       "spike/test_divide_split_equal_chord.py",
       "spike/test_extend_host_session.py",
+      "spike/test_offset_native_host.py",
       "spike/test_research13_commands.py",
       "spike/test_blend_crv_options.py",
       "spike/test_handlecurve.py",
