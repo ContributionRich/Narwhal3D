@@ -423,6 +423,32 @@ impl Protocol {
         self.advance(arg)
     }
 
+    /// This instance's active steps (the descriptor's, or an override such as
+    /// `Move Normal`'s replaced tail).
+    pub fn steps(&self) -> &[(String, StepKind)] {
+        self.active_steps()
+    }
+
+    /// Replace steps from `from` onward (e.g. `Move Normal` replacing `steps[1:]`).
+    pub fn replace_steps_from(&mut self, from: usize, tail: Vec<(String, StepKind)>) {
+        let mut steps = self.active_steps().to_vec();
+        steps.truncate(from);
+        steps.extend(tail);
+        self.set_steps(steps);
+    }
+
+    /// If `line` is handled by option matching (pending option value, toggle/value set,
+    /// mode branch, ambiguity, or option error), apply it and return `Some(step)`.
+    pub fn try_feed_option(&mut self, line: &str, ctx: &Context) -> Option<Step> {
+        let text = strip(line);
+        let handled = self.pending_option.is_some()
+            || (!self.desc.options.is_empty()
+                && !text.is_empty()
+                && !self.numeric_input_wins(text, ctx)
+                && !matches!(self.match_option(text), OptionHit::None));
+        handled.then(|| self.feed_text(line, ctx))
+    }
+
     pub fn option_value(&self, name: &str) -> Option<&Value> {
         let i = self.desc.options.iter().position(|o| o.name == name)?;
         self.values[i].as_ref()
