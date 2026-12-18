@@ -279,6 +279,15 @@ pub const OPTION_INPUT_SLOTS: usize = 12;
 /// reserved flags.
 pub const OPTION_OUTPUT_SLOTS: usize = 16;
 
+/// A record slot that must be an exact non-negative integer no larger than `limit`.
+fn slot_index(value: f64, limit: u32) -> Option<u32> {
+    if value >= 0.0 && value <= f64::from(limit) && value.fract() == 0.0 {
+        Some(value as u32)
+    } else {
+        None
+    }
+}
+
 fn options_from_slots(slots: &[f64]) -> Result<FilletOptions, i32> {
     if slots.len() != OPTION_INPUT_SLOTS {
         return Err(FIL_ERR_INPUT);
@@ -289,20 +298,18 @@ fn options_from_slots(slots: &[f64]) -> Result<FilletOptions, i32> {
     let flag = |value: f64| value != 0.0;
     Ok(FilletOptions {
         radius: slots[0],
-        continuity: if (1.0..=2.0).contains(&slots[1]) && slots[1].fract() == 0.0 {
-            slots[1] as u32
-        } else {
-            return Err(FIL_ERR_CONTINUITY);
-        },
+        continuity: slot_index(slots[1], 2)
+            .filter(|code| *code >= 1)
+            .ok_or(FIL_ERR_CONTINUITY)?,
         sharpness: if slots[2] < 0.0 { None } else { Some(slots[2]) },
-        output: slots[3] as u32,
-        trim: slots[4] as u32,
+        output: slot_index(slots[3], 1).ok_or(FIL_ERR_OUTPUT)?,
+        trim: slot_index(slots[4], 2).ok_or(FIL_ERR_TRIM)?,
         start: EndCondition {
-            kind: slots[5] as u32,
+            kind: slot_index(slots[5], 2).ok_or(FIL_ERR_END)?,
             distance: slots[6],
         },
         end: EndCondition {
-            kind: slots[7] as u32,
+            kind: slot_index(slots[7], 2).ok_or(FIL_ERR_END)?,
             distance: slots[8],
         },
         chain: flag(slots[9]),
@@ -349,7 +356,14 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 }
 
 fn norm(a: [f64; 3]) -> f64 {
-    dot(a, a).sqrt()
+    // Scale before squaring: a raw dot product overflows for coordinates near
+    // the float limit and underflows for tiny ones.
+    let largest = a[0].abs().max(a[1].abs()).max(a[2].abs());
+    if largest == 0.0 || !largest.is_finite() {
+        return largest;
+    }
+    let scaled = [a[0] / largest, a[1] / largest, a[2] / largest];
+    largest * dot(scaled, scaled).sqrt()
 }
 
 fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -726,6 +740,16 @@ fn order_chain(pairs: &[PairInput], gap_tolerance: f64) -> Result<ChainOrder, i3
             path.push(edge);
             vertex = other;
         }
+        // A branched junction can end a walk early; every remaining edge of
+        // the component still gets a deterministic position.
+        for edge in &component {
+            if !local_used.contains(edge) {
+                local_used.insert(*edge);
+                order.component[cross[*edge]] = component_index as i64;
+                order.position[cross[*edge]] = path.len() as i64;
+                path.push(*edge);
+            }
+        }
         debug_assert_eq!(path.len(), component.len());
         component_edges.push(path);
         component_index += 1;
@@ -1095,14 +1119,21 @@ pub fn conic_section(
     let u = sub(p0, p1);
     let v = sub(p2, p1);
     let (lu, lv) = (norm(u), norm(v));
+    if !lu.is_finite() || !lv.is_finite() {
+        return Err(FIL_ERR_INPUT);
+    }
     if lu <= 0.0 || lv <= 0.0 {
         return Err(FIL_ERR_GEOMETRY);
     }
-    let sine = norm(cross(u, v)) / (lu * lv);
-    if sine <= 1.0e-12 {
+    // Work with unit tangents: raw coordinates near the float limit would
+    // overflow the cross product and turn the collinearity test into NaN.
+    let un = [u[0] / lu, u[1] / lu, u[2] / lu];
+    let vn = [v[0] / lv, v[1] / lv, v[2] / lv];
+    let sine = norm(cross(un, vn));
+    if !sine.is_finite() || sine <= 1.0e-12 {
         return Err(FIL_ERR_GEOMETRY);
     }
-    let cosine = (dot(u, v) / (lu * lv)).clamp(-1.0, 1.0);
+    let cosine = dot(un, vn).clamp(-1.0, 1.0);
     let half_angle = cosine.acos() * 0.5;
     let circular = half_angle.cos();
     let (weight, kind) = match sharpness {
@@ -2609,5 +2640,74 @@ mod tests {
         assert_eq!(out_g1_components, [0, 0, 1]);
         assert_eq!(out_pairs[PAIR_REPORT_SLOTS + 5], 0.0);
         assert_eq!(out_pairs[2 * PAIR_REPORT_SLOTS + 5], 1.0);
+    }
+
+    #[test]
+    fn options_abi_refuses_non_integer_enum_slots() {
+        let base = [2.0, 1.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.01];
+        for (slot, expected) in [
+            (1, FIL_ERR_CONTINUITY),
+            (3, FIL_ERR_OUTPUT),
+            (4, FIL_ERR_TRIM),
+            (5, FIL_ERR_END),
+            (7, FIL_ERR_END),
+        ] {
+            let mut input = base;
+            input[slot] = 1.5;
+            let mut out = [99.0f64; OPTION_OUTPUT_SLOTS];
+            let code = unsafe {
+                narwhal_pure_core_surface_fillet_options_v1(
+                    input.as_ptr(),
+                    input.len(),
+                    out.as_mut_ptr(),
+                    out.len(),
+                )
+            };
+            assert_eq!(code, expected, "slot {slot}");
+            assert_eq!(
+                out, [99.0; OPTION_OUTPUT_SLOTS],
+                "slot {slot} must not write"
+            );
+        }
+    }
+
+    #[test]
+    fn a_branched_chain_still_orders_every_segment() {
+        let ids = vec![1, 2];
+        let pairs = vec![
+            pair(0, 1, 1, [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]),
+            pair(0, 1, 1, [[1.0, 0.0, 0.0], [2.0, 0.0, 0.0]]),
+            pair(0, 1, 1, [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]]),
+        ];
+        let samples = vec![sample([0.0; 3], [0.0, 0.0, 1.0], [0.0; 3], [0.0, 1.0, 0.0])];
+        let (_, _, _, summary) =
+            validate_chain(1, 1, &ids, &pairs, &samples, 1.0, 1e-6).expect("valid input");
+        assert_eq!(summary.branches, 1);
+        assert_eq!(summary.chain_length, 3, "a branch must not drop segments");
+        assert_eq!(summary.chain_components, 1);
+        assert!(!summary.closed_chain);
+    }
+
+    #[test]
+    fn conic_scale_extremes_do_not_overflow() {
+        // Huge but finite tangents are normalized before the cross product.
+        let section = conic_section([1e308, 0.0, 0.0], [0.0; 3], [0.0, 1e308, 0.0], None)
+            .expect("scaled corner");
+        assert!((section.weight - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
+        // Collinear at the same scale is still refused.
+        assert_eq!(
+            conic_section([1e308, 0.0, 0.0], [0.0; 3], [5e307, 0.0, 0.0], None),
+            Err(FIL_ERR_GEOMETRY)
+        );
+        // An overflowing tangent length is refused as input.
+        assert_eq!(
+            conic_section([f64::MAX, f64::MAX, 0.0], [0.0; 3], [0.0, 1.0, 0.0], None),
+            Err(FIL_ERR_INPUT)
+        );
+    }
+
+    #[test]
+    fn spans_refuse_a_constant_knot_vector() {
+        assert_eq!(bezier_spans(&[1.0, 1.0, 1.0, 1.0], 2), Err(FIL_ERR_INPUT));
     }
 }
