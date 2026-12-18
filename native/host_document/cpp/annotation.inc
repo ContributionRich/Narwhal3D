@@ -152,8 +152,9 @@ uint8_t* nhd_edit_text(const uint8_t* bytes, size_t nb, double text_height, doub
         auto o = object_from(Bytes(bytes, bytes + nb));
         ON_Annotation* a = ON_Annotation::Cast(o.get());
         if (ON_Dimension* d = ON_Dimension::Cast(a)) {
-            // A dimension's text: "<>" stands for the measurement.
-            const ON_wString t = nhd_text(text, n);
+            // A dimension's text: "<>" stands for the measurement; RTF-escaped like a text's
+            // (MEASURED: "{x} <>" displayed as "x 12.00").
+            const ON_wString t = nhd_plain(text, n);
             d->SetUserText(static_cast<const wchar_t*>(t));
             r = nhd_give_annotation(*d, size);
             return;
@@ -229,13 +230,13 @@ uint8_t* nhd_edit_hatch(const void* model, const uint8_t* bytes, size_t nb, cons
 // kind u8 (1 text, 2 leader, 3 linear, 4 aligned, 5 radius, 6 diameter, 7 angular,
 // 8 hatch); plain text; style id; measurement; horizontal and vertical alignment (u8);
 // hatch: pattern id, rotation, scale, loop count, then per loop the curve class name.
-uint8_t* nhd_annotation_info(const void* model, const uint8_t* bytes, size_t nb, size_t* size, char** error) {
+uint8_t* nhd_annotation_info(const void* model, const uint8_t* bytes, size_t nb, uint32_t units, size_t* size, char** error) {
     uint8_t* r = nullptr;
     guard(error, [&] {
         auto o = object_from(Bytes(bytes, bytes + nb));
         Out out;
         if (const ON_Hatch* h = ON_Hatch::Cast(o.get())) {
-            out.u8(8); out.str(L""); out.id(ON_nil_uuid); out.f64(0.0); out.u8(0); out.u8(0); out.f64(0.0);
+            out.u8(8); out.str(L""); out.str(L""); out.id(ON_nil_uuid); out.f64(0.0); out.u8(0); out.u8(0); out.f64(0.0);
             out.id(nhd_pattern_id(static_cast<const Model*>(model)->model, h->PatternIndex()));
             out.f64(h->PatternRotation()); out.f64(h->PatternScale());
             out.u32(static_cast<uint32_t>(h->LoopCount()));
@@ -264,7 +265,23 @@ uint8_t* nhd_annotation_info(const void* model, const uint8_t* bytes, size_t nb,
         ON::TextHorizontalAlignment hz; ON::TextVerticalAlignment vt;
         a->GetAlignment(hz, vt);
         const ON_Dimension* dim = ON_Dimension::Cast(a);
-        out.u8(kind); out.str(dim ? ON_wString(dim->UserText()) : a->PlainText()); out.id(a->DimensionStyleId()); out.f64(measure);
+        ON_wString shown = a->PlainText();
+        if (dim) {  // the dimension's own text, unescaped
+            const ON_wString raw(dim->UserText());
+            shown = ON_wString();
+            for (int i = 0; i < raw.Length(); ++i) {
+                if (raw[i] == L'\\' && i + 1 < raw.Length() && (raw[i + 1] == L'\\' || raw[i + 1] == L'{' || raw[i + 1] == L'}')) ++i;
+                shown += raw[i];
+            }
+        }
+        // The text as displayed (a dimension's rebuilt in its document units; the parent
+        // style is openNURBS' default carrying the annotation's style id).
+        if (dim) {
+            ON_DimStyle parent(ON_DimStyle::Default);
+            parent.SetId(a->DimensionStyleId());
+            dim->UpdateDimensionText(ON::LengthUnitSystemFromUnsigned(units), &a->DimensionStyle(parent));
+        }
+        out.u8(kind); out.str(shown); out.str(a->PlainText()); out.id(a->DimensionStyleId()); out.f64(measure);
         out.u8(static_cast<uint8_t>(hz)); out.u8(static_cast<uint8_t>(vt));
         out.f64(a->HasDimensionStyleOverrides() ? a->DimensionStyle(ON_DimStyle::Default).TextHeight() : 0.0);
         r = give(out.b, size);

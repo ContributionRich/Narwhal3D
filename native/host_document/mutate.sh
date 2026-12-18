@@ -267,4 +267,5 @@ mutant annotation-rtf-unescaped cpp/annotation.inc 's/    return out;\n/    retu
 mutant override-parent-not-listed cpp/hostdoc.cpp 's/if \(annotation && annotation->DimensionStyleId\(\) != ON_nil_uuid\) list_style/if (false) list_style/'
 mutant text-height-ignored cpp/annotation.inc 's/if \(height > 0\.0 && height != style\.TextHeight\(\)\) a\.SetTextHeight/if (false) a.SetTextHeight/'
 mutant text-height-unchecked src/annotation.rs 's/if height\.is_some_and\(\|h\| !\(h > 0\.0 && h\.is_finite\(\)\)\) \{/if false {/'
+mutant dimension-text-unescaped cpp/annotation.inc 's/const ON_wString t = nhd_plain\(text, n\);\n(\s*)d->SetUserText/const ON_wString t = nhd_text(text, n);\n$1d->SetUserText/'
 exit $fail

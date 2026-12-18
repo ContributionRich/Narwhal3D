@@ -97,6 +97,8 @@ pub struct AnnotationInfo {
     /// Plain text of a text or leader; a dimension's own text, where "<>" stands for
     /// the measurement (a new dimension's text is "<>").
     pub text: String,
+    /// The text as displayed (a dimension's with its measurement in document units).
+    pub display_text: String,
     pub dim_style: Id,
     /// A dimension's measured value: a length, or an angle in radians (0 for others).
     pub measurement: f64,
@@ -155,7 +157,7 @@ impl crate::Document {
     /// Describe a text, leader, dimension or hatch object.
     pub fn annotation_info(&self, id: Id) -> Result<AnnotationInfo> {
         let bytes = self.geometry_archive(id)?;
-        let raw = self.native.annotation_info(&bytes)?;
+        let raw = self.native.annotation_info(&bytes, self.units)?;
         let mut r = Reader(&raw, 0);
         let kind = match r.u8()? {
             1 => AnnotationKind::Text,
@@ -169,6 +171,7 @@ impl crate::Document {
             k => return Err(Error::new(format!("unknown annotation kind {k}"))),
         };
         let text = r.str()?;
+        let display_text = r.str()?;
         let dim_style = r.id()?;
         let measurement = r.f64()?;
         let alignment = (r.u8()?, r.u8()?);
@@ -188,6 +191,7 @@ impl crate::Document {
         Ok(AnnotationInfo {
             kind,
             text,
+            display_text,
             dim_style,
             measurement,
             alignment,

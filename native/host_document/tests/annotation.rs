@@ -466,3 +466,29 @@ fn a_text_keeps_its_own_height_through_save_edit_and_undo() {
     assert!(t.add_text("x", Some(0.0), &p).is_err());
     assert!(t.add_text("x", Some(f64::NAN), &p).is_err());
 }
+
+#[test]
+fn dimension_text_starting_with_a_brace_is_kept() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("ann-dimbrace");
+    let mut doc = Document::new().unwrap();
+    let pts = [[0.0; 3], [12.0, 0.0, 0.0], [6.0, 3.0, 0.0], [0.0; 3]];
+    let d = one(&mut doc, "Dim", |t| {
+        t.add_dimension(DimensionKind::Linear, &pts, &AnnotationPlane::WORLD_XY)
+            .unwrap()
+    });
+    one(&mut doc, "EditText", |t| {
+        t.set_annotation_text(d, "{x} <>").unwrap();
+        d
+    });
+    let again = reopen(&mut doc, &s, "dimbrace.3dm");
+    let info = again.annotation_info(d).unwrap();
+    assert_eq!(info.text, "{x} <>");
+    assert!(
+        info.display_text.starts_with("{x} 12"),
+        "shown as typed: {:?}",
+        info.display_text
+    );
+}

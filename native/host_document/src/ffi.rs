@@ -82,6 +82,7 @@ mod sys {
             model: crate::read_only_model::ReadOnly,
             bytes: *const u8,
             nb: usize,
+            units: u32,
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
@@ -387,11 +388,12 @@ mod imp {
                 scale
             ))
         }
-        pub fn annotation_info(&self, bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        pub fn annotation_info(&self, bytes: &[u8], units: u32) -> Result<Vec<u8>, Error> {
             call!(nhd_annotation_info(
                 self.read(),
                 bytes.as_ptr(),
-                bytes.len()
+                bytes.len(),
+                units
             ))
         }
         pub fn save(&self, plan: &[u8], path: &Path) -> Result<(), Error> {
@@ -681,7 +683,7 @@ mod imp {
         pub fn edit_hatch(&self, _: &[u8], _: &[u8; 16], _: f64, _: f64) -> Result<Vec<u8>, Error> {
             no()
         }
-        pub fn annotation_info(&self, _: &[u8]) -> Result<Vec<u8>, Error> {
+        pub fn annotation_info(&self, _: &[u8], _: u32) -> Result<Vec<u8>, Error> {
             no()
         }
     }
