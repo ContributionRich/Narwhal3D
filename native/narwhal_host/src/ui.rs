@@ -58,6 +58,8 @@ pub const ACTIVE_CONTROL_POINT: [f64; 4] = [1.0, 0.85, 0.1, 1.0];
 /// MEASURED narwhal3d/ui.py SNAP_MARKER_COLOR (= SNAP_LABEL_COLOR) and SNAP_MARKER_PX.
 pub const SNAP_MARKER_COLOR: [f64; 4] = [0.80, 0.10, 0.40, 1.0];
 pub const SNAP_MARKER_PX: f64 = 7.0;
+/// MEASURED narwhal3d/ui.py HOVER_PICK_COLOR: the object a selection step would take.
+pub const HOVER_PICK_COLOR: [f64; 4] = [1.0, 0.55, 0.15, 1.0];
 /// MEASURED narwhal3d/ui.py WINDOW_RECT_COLOR, CROSSING_RECT_COLOR,
 /// SELECTION_RECT_FILL_ALPHA and SELECTION_RECT_STROKE_PX.
 pub const WINDOW_RECT_COLOR: [f64; 4] = [0.20, 0.45, 0.95, 1.0];
@@ -182,6 +184,8 @@ pub struct Marks {
     pub part_points: Vec<(f64, f64)>,
     /// Annotation text: anchor (window pixels), colour, text.
     pub labels: Vec<((f64, f64), Rgba, String)>,
+    /// The object a selection step would take, outlined (window pixels).
+    pub hover: Vec<[(f64, f64); 2]>,
     /// The active object snap: position and its name.
     pub snap: Option<((f64, f64), &'static str)>,
     /// Visible viewports: window rect `[x0, y0, width, height]` and title.
@@ -706,6 +710,12 @@ impl HostUi {
                 )?;
             }
             l.line_width(1.0)?;
+        }
+        for [(x0, y0), (x1, y1)] in &self.marks.hover {
+            l.lines(
+                &[*x0 as f32, (h - y0) as f32, *x1 as f32, (h - y1) as f32],
+                HOVER_PICK_COLOR,
+            )?;
         }
         // MEASURED narwhal3d/ui.py snap marker: SNAP_MARKER_COLOR box of half-width
         // SNAP_MARKER_PX at 1 px, the label in SNAP_LABEL_COLOR at

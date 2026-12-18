@@ -1725,6 +1725,7 @@ impl App {
         }
         self.part_marks(&mut marks, &cams);
         self.gumball_marks(&mut marks);
+        self.hover_marks(&mut marks);
         self.hud.marks = marks;
     }
 
@@ -4540,6 +4541,39 @@ impl App {
             let held = now.duration_since(t).as_secs_f64() * 1000.0;
             if narwhal_host_gumball::alt_release_ends_copy(held) {
                 g.copy = !g.copy;
+            }
+        }
+    }
+
+    /// MEASURED narwhal3d/ui.py `_update_hover_pick` / `_hover_target` /
+    /// `draw_hover_pick`: while the running command waits for objects (or a name), the
+    /// object under the cursor is outlined in HOVER_PICK_COLOR in the view under the
+    /// cursor (ui_core `ui_hover_highlight_snapshot`: 1 px lines). OURS: a solid
+    /// outlines its display wires (edges and isocurves), where the Blender host draws
+    /// its edges only.
+    fn hover_marks(&self, marks: &mut Marks) {
+        if !matches!(
+            self.runner.step_kind(),
+            Some(StepKind::Objects | StepKind::ObjectsMulti | StepKind::Name)
+        ) {
+            return;
+        }
+        let Some((x, y)) = self.cursor else { return };
+        let (Some(k), Some(cam)) = (self.pick_object(x, y), self.view_camera(x, y)) else {
+            return;
+        };
+        let w = &self.scene.wires;
+        for (i, owner) in w.owner.iter().enumerate() {
+            if *owner != k {
+                continue;
+            }
+            let (a, b) = (w.offsets[i] as usize, w.offsets[i + 1] as usize);
+            for s in w.points[a..b].windows(2) {
+                if let (Some(p), Some(q)) = (snap::project(cam, s[0]), snap::project(cam, s[1])) {
+                    if let Some(seg) = clip(cam, p, q) {
+                        marks.hover.push(seg);
+                    }
+                }
             }
         }
     }
@@ -8319,6 +8353,39 @@ mod control_points {
             "white centre {:?}",
             &px[k..k + 4]
         );
+    }
+
+    /// MEASURED narwhal3d/ui.py `_hover_target` / `draw_hover_pick`: while a command
+    /// waits for objects, the object under the cursor is outlined in HOVER_PICK_COLOR
+    /// (1, 0.55, 0.15); with no command, or off the object, nothing is.
+    #[test]
+    fn a_selection_step_outlines_the_object_under_the_cursor() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n0,0,0\n8,0,0\n");
+        a.scene.selected.clear();
+        let (x, y) = at(&a, [4.0, 0.0, 0.0]);
+        a.cursor(x, y);
+        assert!(a.hud.marks.hover.is_empty(), "idle: no hover outline");
+        typed(&mut a, "Delete\n");
+        assert!(a.prompt().starts_with("Select objects"));
+        a.cursor(x, y + 40.0);
+        assert!(a.hud.marks.hover.is_empty(), "off the line");
+        a.cursor(x, y);
+        assert!(!a.hud.marks.hover.is_empty(), "the line under the cursor");
+        let hp = crate::ui::HOVER_PICK_COLOR;
+        assert_eq!(hp, [1.0, 0.55, 0.15, 1.0]);
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let t = crate::render::Offscreen::new(&gpu, W, H);
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, W, H).unwrap();
+        let px = t.read(&gpu);
+        let (qx, qy) = at(&a, [6.0, 0.0, 0.0]);
+        let orange = (-1i32..=1).any(|dy| {
+            let k = (((qy as i32 + dy) as u32) * W + qx as u32) as usize * 4;
+            (0..3).all(|i| (px[k + i] as f64 - hp[i] * 255.0).abs() < 12.0)
+        });
+        assert!(orange, "outlined in HOVER_PICK_COLOR");
     }
 
     /// The HUD marks in the Blender host's colours and sizes (MEASURED narwhal3d/ui.py):
