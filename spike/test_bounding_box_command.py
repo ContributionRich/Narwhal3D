@@ -235,45 +235,20 @@ class BoundingBoxNativeTests(unittest.TestCase):
         self.assertEqual(bounding_boxes._native_calls, before + 1)
         self.assertEqual(len(rects), 6)
 
+        # Exact corners and areas, flat XY/XZ/YZ boxes and rotated-CPlane alignment are
+        # Rust tests in native/pure_core/src/bounding_box.rs. Here: the adapter returns
+        # closed 5-point loops of box corners without invoking frame callbacks.
         box_corners = set(bounding_boxes.corners((0.0, 0.0, 0.0), (10.0, 4.0, 2.0)))
-        areas = []
         for rect in rects:
             self.assertEqual(len(rect), 5)
             self.assertEqual(rect[0], rect[4])
             for pt in rect:
                 self.assertIn(pt, box_corners)
-            e1 = tuple(rect[1][i] - rect[0][i] for i in range(3))
-            e2 = tuple(rect[3][i] - rect[0][i] for i in range(3))
-            cx = e1[1] * e2[2] - e1[2] * e2[1]
-            cy = e1[2] * e2[0] - e1[0] * e2[2]
-            cz = e1[0] * e2[1] - e1[1] * e2[0]
-            areas.append(math.sqrt(cx * cx + cy * cy + cz * cz))
-        areas.sort()
-        for got, want in zip(areas, (8.0, 8.0, 20.0, 20.0, 40.0, 40.0)):
-            self.assertAlmostEqual(got, want, delta=1e-12)
-
-        # Flat 6x6 in XY at z=0 -> 1 closed rectangle
-        flat_xy = bounding_boxes.face_rectangles(((-3.0, -3.0, 0.0), (3.0, 3.0, 0.0)), world)
-        self.assertEqual(len(flat_xy), 1)
-        self.assertEqual(flat_xy[0][0], flat_xy[0][4])
-        for pt in flat_xy[0]:
-            self.assertAlmostEqual(pt[2], 0.0, delta=1e-12)
-
-        # Flat in XZ and YZ -> 1 closed rectangle each
-        self.assertEqual(
-            len(bounding_boxes.face_rectangles(((0.0, 2.0, 0.0), (4.0, 2.0, 5.0)), world)), 1)
-        self.assertEqual(
-            len(bounding_boxes.face_rectangles(((1.0, 0.0, 0.0), (1.0, 3.0, 5.0)), world)), 1)
-
-        # Rotated CPlane without host callbacks
-        s = math.sqrt(0.5)
-        rot = cplane.CPlane(origin=(1.0, 2.0, 0.0), xaxis=(s, s, 0.0), yaxis=(-s, s, 0.0))
+        rot = cplane.CPlane(origin=(1.0, 2.0, 0.0), xaxis=(math.sqrt(0.5), math.sqrt(0.5), 0.0),
+                            yaxis=(-math.sqrt(0.5), math.sqrt(0.5), 0.0))
 
         class GuardedFrame:
-            origin = rot.origin
-            xaxis = rot.xaxis
-            yaxis = rot.yaxis
-            zaxis = rot.zaxis
+            origin, xaxis, yaxis, zaxis = rot.origin, rot.xaxis, rot.yaxis, rot.zaxis
 
             def from_world(self, _point):
                 raise AssertionError("from_world callback must not be called")
@@ -281,16 +256,10 @@ class BoundingBoxNativeTests(unittest.TestCase):
             def to_world(self, *_args):
                 raise AssertionError("to_world callback must not be called")
 
-        rot_rects = bounding_boxes.face_rectangles(((0.0, 0.0, 0.0), (4.0, 2.0, 3.0)), GuardedFrame())
-        self.assertEqual(len(rot_rects), 6)
-        for rect in rot_rects:
-            self.assertEqual(rect[0], rect[4])
-            for pt in rect:
-                u, v, w = rot.from_world(pt)
-                self.assertTrue(abs(u - 0.0) <= 1e-12 or abs(u - 4.0) <= 1e-12)
-                self.assertTrue(abs(v - 0.0) <= 1e-12 or abs(v - 2.0) <= 1e-12)
-                self.assertTrue(abs(w - 0.0) <= 1e-12 or abs(w - 3.0) <= 1e-12)
-
+        self.assertEqual(
+            len(bounding_boxes.face_rectangles(((0.0, 0.0, 0.0), (4.0, 2.0, 3.0)), GuardedFrame())), 6)
+        self.assertEqual(
+            len(bounding_boxes.face_rectangles(((-3.0, -3.0, 0.0), (3.0, 3.0, 0.0)), world)), 1)
         # Degenerate line and point -> 0 rectangles
         self.assertEqual(
             bounding_boxes.face_rectangles(((0.0, 0.0, 0.0), (5.0, 0.0, 0.0)), world), ())
