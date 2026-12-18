@@ -871,7 +871,7 @@ int32_t nc_controller_report(const NcControllerOutcome *outcome, NcControllerAct
 #define NC_OBJECT_PLANAR 128u   /* curve IsPlanar() / single-face brep Faces[0].IsPlanar() */
 #define NC_OBJECT_TRIMMED 256u  /* single-face brep whose IsSurface is false */
 #define NC_OBJECT_SHAPE_UNKNOWN 512u /* the four shape facts above were unreadable */
-/* NC_OBJECT_CLOSED / _UNKNOWN also carry a brep's IsSolid. */
+/* NC_OBJECT_CLOSED / _UNKNOWN also carry a brep or extrusion IsSolid. */
 #define NC_APPLY_VIEWPORT 1u    /* apply through the viewport session (refuse without one) */
 #define NC_APPLY_DOCUMENT 2u    /* apply on the document context */
 #define NC_APPLY_ADD 3u         /* apply on the document context; rows >= object_count are before[] */

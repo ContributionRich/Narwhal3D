@@ -684,7 +684,10 @@ fn shapes() -> Vec<ObjectFacts> {
         obj("badpoly", OBJECT_BREP, OBJECT_CLOSED_UNKNOWN, 4),
         obj("hidsrf", OBJECT_BREP, OBJECT_HIDDEN | OBJECT_CLOSED, 1),
         obj("lockbox", OBJECT_BREP, OBJECT_LOCKED | OBJECT_CLOSED, 6),
-        obj("ext", OBJECT_EXTRUSION, OBJECT_CLOSED, 0),
+        // capped cylinder extrusion: brep form 3 faces, solid
+        obj("ext", OBJECT_EXTRUSION, OBJECT_CLOSED, 3),
+        // uncapped cylinder extrusion: one untrimmed face, closed in one direction only
+        obj("openext", OBJECT_EXTRUSION, 0, 1),
         obj("hidext", OBJECT_EXTRUSION, OBJECT_HIDDEN, 0),
         obj("mesh", OBJECT_MESH, 0, 0),
         obj("lockmesh", OBJECT_MESH, OBJECT_LOCKED, 0),
@@ -774,7 +777,8 @@ fn brep_closed_and_shape_facts_do_not_leak_into_the_curve_filters() {
         names(&shapes(), SELECT_OPEN_CURVES, &[]),
         ["line", "pline", "helix", "oddcrv"]
     );
-    assert_eq!(names(&shapes(), SELECT_SURFACES, &[]).len(), 4);
+    // sphere, patch, rect, badsrf (no IsSolid needed) and the uncapped extrusion
+    assert_eq!(names(&shapes(), SELECT_SURFACES, &[]).len(), 5);
     // the new flag bits pass the C ABI's validation (one past them does not: above)
     assert_eq!(
         abi_filter(SELECT_CLOSED_CURVES),
@@ -804,9 +808,10 @@ fn selclosedsrf_takes_visible_unlocked_single_face_solids_only() {
 #[test]
 fn selopensrf_filter_takes_only_its_visible_unlocked_objects() {
     let (got, apply, fresh, again) = run_filter(SELECT_OPEN_SURFACES);
-    assert_eq!(got, ["patch", "rect"]);
+    // MEASURED: an uncapped extrusion (closed in one direction only) is an open surface
+    assert_eq!(got, ["patch", "rect", "openext"]);
     assert_eq!(apply, APPLY_DOCUMENT);
-    assert_eq!(fresh, "2 surfaces added to selection.");
+    assert_eq!(fresh, "2 surfaces, 1 extrusion added to selection.");
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_OPEN_SURFACES).2, fresh);
 }
@@ -814,9 +819,10 @@ fn selopensrf_filter_takes_only_its_visible_unlocked_objects() {
 #[test]
 fn selclosedpolysrf_filter_takes_only_its_visible_unlocked_objects() {
     let (got, apply, fresh, again) = run_filter(SELECT_CLOSED_POLYSURFACES);
-    assert_eq!(got, ["box"]);
+    // MEASURED: a capped extrusion is a closed polysurface
+    assert_eq!(got, ["box", "ext"]);
     assert_eq!(apply, APPLY_DOCUMENT);
-    assert_eq!(fresh, "1 polysurface added to selection.");
+    assert_eq!(fresh, "1 polysurface, 1 extrusion added to selection.");
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_CLOSED_POLYSURFACES).2, fresh);
 }
@@ -834,9 +840,9 @@ fn selopenpolysrf_filter_takes_only_its_visible_unlocked_objects() {
 #[test]
 fn selextrusion_filter_takes_only_its_visible_unlocked_objects() {
     let (got, apply, fresh, again) = run_filter(SELECT_EXTRUSIONS);
-    assert_eq!(got, ["ext"]);
+    assert_eq!(got, ["ext", "openext"]);
     assert_eq!(apply, APPLY_DOCUMENT);
-    assert_eq!(fresh, "1 extrusion added to selection.");
+    assert_eq!(fresh, "2 extrusions added to selection.");
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_EXTRUSIONS).2, fresh);
 }
@@ -904,9 +910,57 @@ fn seltrimmedsrf_filter_takes_only_its_visible_unlocked_objects() {
 #[test]
 fn seluntrimmedsrf_filter_takes_only_its_visible_unlocked_objects() {
     let (got, apply, fresh, again) = run_filter(SELECT_UNTRIMMED_SURFACES);
-    assert_eq!(got, ["sphere", "rect"]);
+    // OURS: an extrusion's brep form is untrimmed, so the uncapped one is included
+    assert_eq!(got, ["sphere", "rect", "openext"]);
     assert_eq!(apply, APPLY_DOCUMENT);
-    assert_eq!(fresh, "2 surfaces added to selection.");
+    assert_eq!(fresh, "2 surfaces, 1 extrusion added to selection.");
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_UNTRIMMED_SURFACES).2, fresh);
+}
+
+/// MEASURED (reference session, 2026-12-17): a capped cylinder extrusion, a sphere and
+/// an uncapped cylinder extrusion, each filter run from an empty selection.
+#[test]
+fn surface_filters_classify_extrusions_by_their_brep_form_as_measured() {
+    let f = vec![
+        obj("capped", OBJECT_EXTRUSION, OBJECT_CLOSED, 3),
+        obj("sphere", OBJECT_BREP, OBJECT_CLOSED, 1),
+        obj("uncapped", OBJECT_EXTRUSION, 0, 1),
+    ];
+    let run = |command| {
+        let (rows, _) = select(command, &f, &[]).unwrap();
+        let got: Vec<&str> = rows.iter().map(|&i| f[i].name.as_str()).collect();
+        (got, report(command, &f, &[], &rows, &[]).unwrap())
+    };
+    let none = "No objects added to selection.";
+    for (command, want, line) in [
+        (
+            SELECT_CLOSED_SURFACES,
+            vec!["sphere"],
+            "1 surface added to selection.",
+        ),
+        (
+            SELECT_OPEN_SURFACES,
+            vec!["uncapped"],
+            "1 extrusion added to selection.",
+        ),
+        (
+            SELECT_CLOSED_POLYSURFACES,
+            vec!["capped"],
+            "1 extrusion added to selection.",
+        ),
+        (SELECT_OPEN_POLYSURFACES, vec![], none),
+        (
+            SELECT_SURFACES,
+            vec!["sphere", "uncapped"],
+            "1 surface, 1 extrusion added to selection.",
+        ),
+        (
+            SELECT_POLYSURFACES,
+            vec!["capped"],
+            "1 extrusion added to selection.",
+        ),
+    ] {
+        assert_eq!(run(command), (want, line.to_owned()), "command {command}");
+    }
 }

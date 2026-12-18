@@ -22435,22 +22435,24 @@ def _selection_facts(fobj, selector=0):
              | (attrs.Mode not in (modes.Normal, modes.Hidden, modes.Locked)) << 4)
     kind = next((k for k, cls in enumerate((r3.Curve, r3.Point, r3.Brep, r3.Extrusion, r3.Mesh), 1)
                  if isinstance(geom, cls)), 0)
-    faces = 0
+    faces, form = 0, geom
     try:
         if kind == 1:
             flags |= 4 if geom.IsClosed else 0
-        elif kind == 3:
-            faces = len(geom.Faces)
+        elif kind in (3, 4):
+            # An extrusion is classified by its brep form (kinked profiles split).
+            form = geom if kind == 3 else geom.ToBrep(True)
+            faces = len(form.Faces)
             flags |= 4 if geom.IsSolid else 0
     except Exception:  # noqa: BLE001 -- an unreadable object matches no type filter
-        flags |= 8 if kind in (1, 3) else 0
+        flags |= 8 if kind in (1, 3, 4) else 0
     # Shape facts (linear 32, polyline 64, planar 128, trimmed 256; 512 = unreadable).
     # Host glue: the geometry lives in rhino3dm objects only this host can query.
     try:
         if kind == 1:
             flags |= (geom.IsLinear() << 5 | geom.IsPolyline() << 6 | geom.IsPlanar() << 7)
-        elif kind == 3 and faces == 1:
-            flags |= geom.Faces[0].IsPlanar() << 7 | (not geom.IsSurface) << 8
+        elif kind in (3, 4) and faces == 1:
+            flags |= form.Faces[0].IsPlanar() << 7 | (not form.IsSurface) << 8
     except Exception:  # noqa: BLE001 -- unreadable shape: no shape filter matches
         flags |= 512
     groups, user = [], []

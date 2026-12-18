@@ -92,7 +92,7 @@ pub const OBJECT_MESH: u32 = 5;
 
 pub const OBJECT_HIDDEN: u32 = 1;
 pub const OBJECT_LOCKED: u32 = 2;
-/// A curve whose `IsClosed` is true, or a brep whose `IsSolid` is true.
+/// A curve whose `IsClosed` is true, or a brep or extrusion whose `IsSolid` is true.
 pub const OBJECT_CLOSED: u32 = 4;
 /// `IsClosed` / `IsSolid` could not be read: the object is neither open nor closed.
 pub const OBJECT_CLOSED_UNKNOWN: u32 = 8;
@@ -127,7 +127,8 @@ pub struct ObjectFacts {
     pub name: String,
     pub kind: u32,
     pub flags: u32,
-    /// Brep face count (0 when unreadable).
+    /// Brep face count; for an extrusion, the face count of its brep form (0 when
+    /// unreadable).
     pub faces: u32,
     /// Group-table indices this object belongs to (`GetGroupList2`).
     pub groups: Vec<u32>,
@@ -155,27 +156,36 @@ impl ObjectFacts {
         (self.curve() && self.flags & OBJECT_CLOSED_UNKNOWN == 0)
             .then_some(self.flags & OBJECT_CLOSED != 0)
     }
-    /// A brep's `IsSolid`, when readable.
+    /// MEASURED (reference session, 2026-12-17): the surface and polysurface filters
+    /// take light-weight extrusions too, classified by their brep form -- a capped
+    /// cylinder extrusion is a closed polysurface, an uncapped one an open surface.
+    /// OURS: an uncapped extrusion of a kinked profile (several brep-form faces) counts
+    /// as an open polysurface; only the smooth-profile case was measured.
+    fn surface_like(&self) -> bool {
+        self.kind == OBJECT_BREP || self.kind == OBJECT_EXTRUSION
+    }
+    /// `IsSolid`, when readable. MEASURED: "closed" means closed as a solid -- a tube
+    /// closed in one direction only (uncapped cylinder) is OPEN, a sphere is closed.
     fn known_solid(&self) -> Option<bool> {
-        (self.kind == OBJECT_BREP && self.flags & OBJECT_CLOSED_UNKNOWN == 0)
+        (self.surface_like() && self.flags & OBJECT_CLOSED_UNKNOWN == 0)
             .then_some(self.flags & OBJECT_CLOSED != 0)
     }
     fn polysurface(&self) -> bool {
-        self.kind == OBJECT_BREP && self.faces > 1
+        self.surface_like() && self.faces > 1
     }
     /// A shape fact, when the host could read the shape facts.
     fn shape(&self, flag: u32) -> Option<bool> {
         (self.flags & OBJECT_SHAPE_UNKNOWN == 0).then_some(self.flags & flag != 0)
     }
     fn surface(&self) -> bool {
-        self.kind == OBJECT_BREP && self.faces == 1
+        self.surface_like() && self.faces == 1
     }
 
     fn matches(&self, command: u32) -> bool {
         match command {
             SELECT_CURVES => self.curve(),
-            SELECT_SURFACES => self.kind == OBJECT_BREP && self.faces == 1,
-            SELECT_POLYSURFACES => self.kind == OBJECT_BREP && self.faces > 1,
+            SELECT_SURFACES => self.surface(),
+            SELECT_POLYSURFACES => self.polysurface(),
             SELECT_POINTS => self.kind == OBJECT_POINT,
             SELECT_CLOSED_CURVES => self.known_closed() == Some(true),
             SELECT_OPEN_CURVES => self.known_closed() == Some(false),
@@ -278,7 +288,11 @@ pub fn report(
             })
             .collect(),
     };
-    Some(added_line(objects, before, &names))
+    Some(if is_type_filter(command) {
+        added_by_kind(objects, before, &names)
+    } else {
+        added_line(objects, before, &names)
+    })
 }
 
 /// fnmatch-style match of a SelName pattern, both sides lowercased (`fnmatchcase`
@@ -686,8 +700,24 @@ fn pool<'a>(
 
 /// `_added_to_selection(ctx, names, prior)` over named-object facts.
 fn added_line(objects: &[ObjectFacts], prior: &[&str], names: &[&str]) -> String {
+    let nouns = added_nouns(objects, prior, names);
+    match nouns.as_slice() {
+        [] => "No objects added to selection.".to_owned(),
+        [first, rest @ ..] if rest.iter().all(|n| n == first) => {
+            format!(
+                "{} {} added to selection.",
+                nouns.len(),
+                plural(first, nouns.len())
+            )
+        }
+        _ => format!("{} objects added to selection.", nouns.len()),
+    }
+}
+
+/// The noun of each named object not already in `prior`.
+fn added_nouns(objects: &[ObjectFacts], prior: &[&str], names: &[&str]) -> Vec<&'static str> {
     let prior: Vec<String> = prior.iter().map(|n| n.to_lowercase()).collect();
-    let nouns: Vec<&str> = names
+    names
         .iter()
         .filter(|n| !prior.contains(&n.to_lowercase()))
         // `ctx.geom_by_name`: the first object with that name, case-insensitively
@@ -696,18 +726,36 @@ fn added_line(objects: &[ObjectFacts], prior: &[&str], names: &[&str]) -> String
             objects.iter().find(|o| o.name.to_lowercase() == low)
         })
         .map(ObjectFacts::noun)
-        .collect();
-    match nouns.as_slice() {
-        [] => "No objects added to selection.".to_owned(),
-        [first, rest @ ..] if rest.iter().all(|n| n == first) => {
-            let plural = match (nouns.len(), *first) {
-                (1, noun) => noun.to_owned(),
-                (_, "mesh") => "meshes".to_owned(),
-                (_, noun) => format!("{noun}s"),
-            };
-            format!("{} {plural} added to selection.", nouns.len())
+        .collect()
+}
+
+/// MEASURED (reference session, 2026-12-17): a type filter that adds objects of more
+/// than one kind counts each kind, comma-joined ("1 surface, 1 extrusion added to
+/// selection."). OURS: kinds are listed in the order they first appear in `names`.
+fn added_by_kind(objects: &[ObjectFacts], prior: &[&str], names: &[&str]) -> String {
+    let nouns = added_nouns(objects, prior, names);
+    if nouns.is_empty() {
+        return "No objects added to selection.".to_owned();
+    }
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for noun in nouns {
+        match counts.iter_mut().find(|(n, _)| *n == noun) {
+            Some((_, c)) => *c += 1,
+            None => counts.push((noun, 1)),
         }
-        _ => format!("{} objects added to selection.", nouns.len()),
+    }
+    let parts: Vec<String> = counts
+        .iter()
+        .map(|&(noun, c)| format!("{c} {}", plural(noun, c)))
+        .collect();
+    format!("{} added to selection.", parts.join(", "))
+}
+
+fn plural(noun: &str, count: usize) -> String {
+    match (count, noun) {
+        (1, _) => noun.to_owned(),
+        (_, "mesh") => "meshes".to_owned(),
+        _ => format!("{noun}s"),
     }
 }
 
