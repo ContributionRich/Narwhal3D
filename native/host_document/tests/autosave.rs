@@ -1,17 +1,43 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Autosave: recovery copies on an interval without touching Undo, the dirty flag or the
-//! path; a simulated crash leaves a recovery that reopens the work; a clean exit removes it.
+//! Autosave: the app's AutoSave settings and file names; recovery copies written on a worker
+//! thread without touching Undo, the dirty flag or the path; a simulated crash leaves a
+//! recovery that reopens the work; a clean exit removes it; tick stays fast on a large file.
 mod common;
 use common::{require_opennurbs, Scratch};
-use narwhal_host_document::autosave::{pending_recoveries, Autosave};
-use narwhal_host_document::testing::write_structures_fixture;
+use narwhal_host_document::autosave::{pending_recoveries, recovery_file, Autosave, AutosaveSettings};
+use narwhal_host_document::testing::{write_fixture, write_structures_fixture};
 use narwhal_host_document::{Document, Id};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 fn oid(tag: u8) -> Id {
     let mut b = [0u8; 16];
     b[15] = tag;
     Id(b)
+}
+
+#[test]
+fn settings_follow_the_apps_autosave_options() {
+    let s = Scratch::new("autosave-settings");
+    let data = s.file("data");
+    let prefs = s.file("preferences.json");
+    let none = AutosaveSettings::resolve(None, &data, None);
+    assert_eq!((none.minutes, none.folder.clone()), (20.0, data.join("autosave")), "the app's default and folder");
+    std::fs::write(&prefs, r#"{"autosave_minutes": 7, "recent_limit": 10}"#).unwrap();
+    assert_eq!(AutosaveSettings::resolve(Some(&prefs), &data, None).minutes, 7.0);
+    assert_eq!(AutosaveSettings::resolve(Some(&prefs), &data, Some("3")).minutes, 3.0, "the environment wins, as in the app");
+    std::fs::write(&prefs, r#"{"autosave_minutes": "7"}"#).unwrap();
+    assert_eq!(AutosaveSettings::resolve(Some(&prefs), &data, None).minutes, 20.0, "a wrong type is the default");
+    std::fs::write(&prefs, r#"{"autosave_minutes": 0}"#).unwrap();
+    let off = AutosaveSettings::resolve(Some(&prefs), &data, None);
+    assert!(!off.enabled() && off.interval().is_none(), "0 minutes is off");
+    // the app's file names
+    assert_eq!(recovery_file(&data, Some(std::path::Path::new("/w/Part.3dm")), SystemTime::now()), data.join("Part_autosave.narwhal"));
+    let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_766_000_000);
+    assert_eq!(recovery_file(&data, None, t), data.join("Untitled_autosave_20251217-193320.narwhal"));
+}
+
+fn settings(dir: &std::path::Path, minutes: f64) -> AutosaveSettings {
+    AutosaveSettings { minutes, folder: dir.to_path_buf() }
 }
 
 #[test]
@@ -25,44 +51,90 @@ fn autosave_saves_on_interval_and_survives_a_simulated_crash() {
     let dir = s.file("recovery");
     let mut doc = Document::open_3dm(&src).unwrap();
     let t0 = Instant::now();
-    assert!(Autosave::new(&dir, &doc, Duration::ZERO).is_err(), "a zero interval is refused");
-    let mut auto = Autosave::new(&dir, &doc, Duration::from_secs(60)).unwrap();
-    assert!(!auto.tick(&mut doc, t0 + Duration::from_secs(120)).unwrap(), "nothing changed: no save");
+    let mut off = Autosave::new(settings(&dir, 0.0), &doc).unwrap();
+    let mut auto = Autosave::new(settings(&dir, 1.0), &doc).unwrap();
+    assert_eq!(auto.file(), dir.join("part_autosave.narwhal"));
+    assert!(!auto.tick(&doc, t0 + Duration::from_secs(120)).unwrap(), "nothing changed: no save");
     let mut tx = doc.begin("Rename");
     tx.set_object_name(oid(1), "Edited").unwrap();
     tx.commit();
+    assert!(!off.tick(&doc, t0 + Duration::from_secs(9999)).unwrap(), "autosave off never saves");
     let undo = doc.undo_count();
-    assert!(!auto.tick(&mut doc, t0 + Duration::from_secs(30)).unwrap(), "before the interval");
-    assert!(auto.tick(&mut doc, t0 + Duration::from_secs(61)).unwrap());
+    assert!(!auto.tick(&doc, t0 + Duration::from_secs(30)).unwrap(), "before the interval");
+    assert!(auto.tick(&doc, t0 + Duration::from_secs(61)).unwrap());
+    auto.wait().unwrap();
     assert!(auto.file().exists());
     assert_eq!((doc.undo_count(), doc.is_modified(), doc.path()), (undo, true, Some(src.as_path())),
                "Undo, dirty flag and path untouched");
-    assert!(!auto.tick(&mut doc, t0 + Duration::from_secs(500)).unwrap(), "unchanged since the last save");
+    assert!(!auto.tick(&doc, t0 + Duration::from_secs(500)).unwrap(), "unchanged since the last save");
     assert!(std::fs::read_dir(&dir).unwrap().all(|e| !e.unwrap().path().to_string_lossy().ends_with(".tmp")));
-    // the configured interval is the one used
-    auto.set_interval(Duration::from_secs(1000)).unwrap();
+    // a changed interval is the one used
+    auto.set_minutes(1000.0 / 60.0).unwrap();
     let mut tx = doc.begin("Rename");
     tx.set_object_name(oid(1), "Later").unwrap();
     tx.commit();
-    assert!(!auto.tick(&mut doc, t0 + Duration::from_secs(900)).unwrap());
-    assert!(auto.tick(&mut doc, t0 + Duration::from_secs(1062)).unwrap());
+    assert!(!auto.tick(&doc, t0 + Duration::from_secs(900)).unwrap());
+    assert!(auto.tick(&doc, t0 + Duration::from_secs(1062)).unwrap());
+    // the document keeps changing while the worker writes; the copy is the tick's state
+    let mut tx = doc.begin("Rename");
+    tx.set_object_name(oid(1), "After the snapshot").unwrap();
+    tx.commit();
+    auto.wait().unwrap();
     doc.undo().unwrap();
-    assert_eq!(doc.object(oid(1)).unwrap().attributes.name, "Edited", "Undo still works after autosave");
+    assert_eq!(doc.object(oid(1)).unwrap().attributes.name, "Later", "Undo still works after autosave");
     // simulated crash: the session ends without finish()
     drop(auto);
+    drop(off);
     drop(doc);
     let pending = pending_recoveries(&dir).unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].original.as_deref(), Some(src.as_path()));
     assert!(!pending[0].original_is_newer);
     let recovered = Document::open_recovery(&pending[0]).unwrap();
-    assert_eq!(recovered.object(oid(1)).unwrap().attributes.name, "Later", "the last autosaved state");
+    assert_eq!(recovered.object(oid(1)).unwrap().attributes.name, "Later", "the state the tick snapshotted");
     assert_eq!((recovered.path(), recovered.is_modified()), (Some(src.as_path()), true));
     // a clean exit removes the recovery
-    let mut doc = recovered;
-    let mut auto = Autosave::new(&dir, &doc, Duration::from_secs(1)).unwrap();
+    let doc = recovered;
+    let mut auto = Autosave::new(settings(&dir, 1.0), &doc).unwrap();
     assert_eq!(auto.file(), pending[0].file.as_path(), "the same document keeps its recovery file");
-    auto.save_now(&mut doc).unwrap();
+    auto.save_now(&doc).unwrap();
     auto.finish().unwrap();
     assert!(pending_recoveries(&dir).unwrap().is_empty());
+}
+
+#[test]
+fn tick_returns_quickly_on_a_large_document() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("autosave-large");
+    let src = s.file("f.3dm");
+    write_fixture(&src).unwrap();
+    let mut doc = Document::open_3dm(&src).unwrap();
+    let mut tx = doc.begin("Many");
+    tx.delete_object(oid(5)).unwrap(); // a stand-in without its master cannot be saved as .narwhal
+    for _ in 0..400 {
+        for tag in [2u8, 3, 4, 6, 8] {
+            let o = tx.document().duplicate_object(oid(tag)).unwrap();
+            tx.add_object(o).unwrap();
+        }
+    }
+    tx.commit();
+    let dir = s.file("recovery");
+    let mut sync = Autosave::new(settings(&s.file("sync"), 1.0), &doc).unwrap();
+    let t = Instant::now();
+    sync.save_now(&doc).unwrap();
+    let full = t.elapsed();
+    let mut auto = Autosave::new(settings(&dir, 1.0), &doc).unwrap();
+    let mut tx = doc.begin("Rename");
+    tx.set_object_name(oid(1), "x").unwrap();
+    tx.commit();
+    let t = Instant::now();
+    assert!(auto.tick(&doc, Instant::now() + Duration::from_secs(61)).unwrap());
+    let tick = t.elapsed();
+    assert!(auto.busy() || auto.file().exists());
+    auto.wait().unwrap();
+    assert!(auto.file().exists());
+    eprintln!("full save {full:?}, tick {tick:?}");
+    assert!(tick * 4 < full, "the tick only snapshots: {tick:?} vs a full save {full:?}");
 }

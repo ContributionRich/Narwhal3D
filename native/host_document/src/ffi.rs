@@ -100,8 +100,12 @@ mod imp {
     }
 
     pub struct Model(*mut c_void);
-    // SAFETY: the handle is owned by one Document; openNURBS model access is not shared.
+    // SAFETY: the opened model is never mutated after open: every C entry point taking it
+    // (nhd_export, nhd_object_archive, nhd_save) only reads it (nhd_save re-reads the opened
+    // bytes into its own fresh model and copies the settings), so it may be shared with a
+    // background save (Document::narwhal_snapshot).
     unsafe impl Send for Model {}
+    unsafe impl Sync for Model {}
     impl Drop for Model {
         fn drop(&mut self) {
             unsafe { sys::nhd_close(self.0) }

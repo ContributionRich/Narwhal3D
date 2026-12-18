@@ -73,7 +73,7 @@ pub const UNITS_CENTIMETERS: u32 = 3;
 pub const UNITS_METERS: u32 = 4;
 pub const UNITS_INCHES: u32 = 8;
 pub const UNITS_FEET: u32 = 9;
-pub use narwhal::NarwhalContract;
+pub use narwhal::{NarwhalContract, NarwhalSnapshot};
 pub use occt::DEFAULT_BINTOOLS_FORMAT;
 
 /// The app's geometry user-string keys (narwhal3d/kernel/__init__.py, narwhal_document.py).
@@ -519,7 +519,7 @@ struct Preview {
 }
 
 pub struct Document {
-    native: ffi::Model,
+    native: Arc<ffi::Model>,
     path: Option<PathBuf>,
     units: u32,
     tolerance: f64,
@@ -583,7 +583,7 @@ impl Document {
     fn from_native(native: ffi::Model, path: Option<PathBuf>) -> Result<Self> {
         let export = codec::parse_export(&native.export()?)?;
         let mut doc = Document {
-            native,
+            native: Arc::new(native),
             path,
             units: export.units,
             tolerance: export.tolerance,
@@ -676,6 +676,10 @@ impl Document {
         self.preview_error.as_deref()
     }
 
+    /// The preview image as it is embedded (composited over the tile background when asked).
+    pub(crate) fn preview_image(&self) -> Option<Rgba> {
+        self.preview.as_ref().map(|p| if p.tile { preview::over_tile_background(&p.image) } else { p.image.clone() })
+    }
     pub(crate) fn embed_preview(&mut self, document_3dm: &Path) {
         self.preview_error = None;
         let Some(p) = &self.preview else { return };
@@ -798,15 +802,6 @@ impl Document {
         std::mem::take(&mut self.changed).into_iter().collect()
     }
     /// Changed since open/save?
-    /// Write a `.narwhal` copy (recovery, export) leaving the document's own path, dirty
-    /// flag and Undo history exactly as they were.
-    pub fn save_copy_narwhal(&mut self, path: &Path) -> Result<()> {
-        let (own_path, modified) = (self.path.clone(), self.modified);
-        let result = self.save_narwhal(path);
-        self.path = own_path;
-        self.modified = modified;
-        result
-    }
     pub(crate) fn set_recovered(&mut self, original: Option<PathBuf>) {
         self.path = original;
         self.modified = true;

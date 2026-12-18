@@ -128,13 +128,24 @@ impl Document {
     /// tag and master disagree. A document not opened from a `.narwhal` gets the contract the
     /// app writes with the bundled kernel (OCCT 8.0.1, BinTools format 4, schema1-v1).
     pub fn save_narwhal(&mut self, path: &Path) -> Result<()> {
+        let (snapshot, contract) = self.narwhal_snapshot()?;
+        self.preview_error = snapshot.write(path)?;
+        self.path = Some(path.to_path_buf());
+        self.modified = false;
+        self.contract = Some(contract);
+        Ok(())
+    }
+
+    /// Everything a `.narwhal` save needs, taken cheaply on the owning thread: the save plan,
+    /// the masters (shared, not copied), the manifest and the preview. [`NarwhalSnapshot::write`]
+    /// then serialises and writes on any thread while the document keeps changing.
+    pub fn narwhal_snapshot(&self) -> Result<(NarwhalSnapshot, NarwhalContract)> {
         let mut contract = self.contract.clone().unwrap_or_else(default_contract);
         let mut records = Vec::new();
+        let mut masters = Vec::new();
         let (overrides, refs_kept) = self.save_overrides(true)?;
         // narwhal_document: schema 2 only when a native_master_ref is actually kept.
         contract.0.insert("schema".into(), Value::from(if refs_kept > 0 { 2 } else { 1 }));
-        let scratch = Scratch::path("save")?;
-        std::fs::create_dir_all(scratch.0.join("masters")).map_err(|e| io("staging", e))?;
         for object in self.objects() {
             let name = if object.attributes.name.is_empty() { "(unnamed)" } else { &object.attributes.name };
             let declared = object.geometry.user_string(REPRESENTATION_KEY);
@@ -147,22 +158,17 @@ impl Document {
             if declared != Some(ANALYTIC_MASTER) {
                 return Err(Error::new(format!("{name} has an exact master but declares {declared:?}")));
             }
-            if sha256(&master.bintools) != master.sha256 {
-                return Err(Error::new(format!("{name}: master bytes do not match their SHA-256")));
-            }
             let uuid = object.id.to_uuid_string();
             let member = format!("masters/{uuid}.brep");
-            std::fs::write(scratch.0.join(&member), &master.bintools).map_err(|e| io("staging a master", e))?;
             let digest = hex_sha(&master.sha256);
             let mut record = (*master.summary).clone();
             record.insert("object_id".into(), Value::String(uuid));
-            record.insert("member".into(), Value::String(member));
+            record.insert("member".into(), Value::String(member.clone()));
             record.insert("sha256".into(), Value::String(digest));
             records.push(Value::Object(record));
+            masters.push((member, master.bintools.clone(), master.sha256));
         }
         let member = contract.0.get("document_member").and_then(Value::as_str).unwrap_or("document.3dm").to_owned();
-        self.write_3dm(&scratch.0.join(&member), &overrides)?;
-        self.embed_preview(&scratch.0.join(&member));
         let mut manifest = contract.0.clone();
         manifest.insert("masters".into(), Value::Array(records));
         let mut text = serde_json::to_vec(&Value::Object(manifest)).map_err(|e| io("manifest", e))?;
@@ -170,12 +176,15 @@ impl Document {
         if text.len() as u64 > MAX_MANIFEST {
             return Err(Error::new("native document manifest exceeds 16 MiB"));
         }
-        std::fs::write(scratch.0.join("manifest.json"), text).map_err(|e| io("staging the manifest", e))?;
-        container::pack(&scratch.0, path).map_err(|e| io("the container cannot be written", e))?;
-        self.path = Some(path.to_path_buf());
-        self.modified = false;
-        self.contract = Some(contract);
-        Ok(())
+        let snapshot = NarwhalSnapshot {
+            native: self.native.clone(),
+            plan: crate::codec::save_plan(self, &overrides),
+            masters,
+            manifest: text,
+            member,
+            preview: self.preview_image(),
+        };
+        Ok((snapshot, contract))
     }
 
     /// Attach the contract of another `.narwhal` (e.g. to save a document opened as .3dm).
@@ -195,4 +204,41 @@ pub fn default_contract() -> NarwhalContract {
     m.insert("occt_version".into(), Value::from("8.0.1.0"));
     m.insert("bintools_format".into(), Value::from(crate::occt::DEFAULT_BINTOOLS_FORMAT));
     NarwhalContract(m)
+}
+
+/// A `.narwhal` save taken on the document's thread ([`Document::narwhal_snapshot`]); it is
+/// `Send` and writes the file on any thread without touching the document.
+pub struct NarwhalSnapshot {
+    native: Arc<crate::ffi::Model>,
+    plan: Vec<u8>,
+    masters: Vec<(String, Arc<[u8]>, [u8; 32])>,
+    manifest: Vec<u8>,
+    member: String,
+    preview: Option<narwhal_document_core::png::Rgba>,
+}
+
+impl NarwhalSnapshot {
+    /// Serialise and write the container to `path` (temporary staging, then packed). Returns
+    /// a note when the preview image had to be omitted.
+    pub fn write(&self, path: &Path) -> Result<Option<String>> {
+        let scratch = Scratch::path("save")?;
+        std::fs::create_dir_all(scratch.0.join("masters")).map_err(|e| io("staging", e))?;
+        for (member, bytes, digest) in &self.masters {
+            if sha256(bytes) != *digest {
+                return Err(Error::new(format!("{member}: master bytes do not match their SHA-256")));
+            }
+            std::fs::write(scratch.0.join(member), bytes).map_err(|e| io("staging a master", e))?;
+        }
+        let document = scratch.0.join(&self.member);
+        self.native.save(&self.plan, &document)?;
+        let mut note = None;
+        if let Some(image) = &self.preview {
+            if let Err(e) = crate::preview::embed_preview(&document, image) {
+                note = Some(format!("preview image omitted: {e}"));
+            }
+        }
+        std::fs::write(scratch.0.join("manifest.json"), &self.manifest).map_err(|e| io("staging the manifest", e))?;
+        container::pack(&scratch.0, path).map_err(|e| io("the container cannot be written", e))?;
+        Ok(note)
+    }
 }
