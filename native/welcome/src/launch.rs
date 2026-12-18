@@ -2,12 +2,13 @@
 //!
 //! In order: the exact-save refusal (skipped for `--install`/`--uninstall`), the
 //! `NARWHAL3D_LAUNCHER_TEST=native-paths` report, the launch environment applied to
-//! this process, desktop integration, and the application-runtime check. On success
-//! the launcher receives a shell script (assignments, or `exit 0` when the request
-//! is finished) on its own descriptor, so desktop output keeps the real stdout.
+//! this process, desktop integration, the application-runtime check and the native
+//! preflight. Then the entry hands over to itself as the supervising welcome window
+//! (`--runtime R --bootstrap B -- <arguments>`), replacing this process.
 use crate::{desktop, launch_env, native_paths};
+use std::ffi::OsString;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Values the launcher exports only when non-empty; an empty one keeps the inherited value.
 const EXPORT_WHEN_SET: [&str; 6] = [
@@ -26,11 +27,6 @@ const EXPORT_ALWAYS: [&str; 4] = [
     "NARWHAL_DOCUMENT_CORE",
 ];
 
-/// Single-quoted POSIX shell word for any text.
-pub fn quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
 /// The variables to export, in order, from `--native-paths --launch-env` lines.
 pub fn exports(lines: &[(String, String)]) -> Vec<(String, String)> {
     lines
@@ -41,21 +37,6 @@ pub fn exports(lines: &[(String, String)]) -> Vec<(String, String)> {
         })
         .cloned()
         .collect()
-}
-
-/// The launcher script: the runtime and OCCT paths, then every export.
-pub fn script(lines: &[(String, String)]) -> String {
-    let mut out = String::new();
-    // Launcher values: not exported, but an inherited exported one takes the new value.
-    for (k, v) in lines {
-        if k == "BLENDER" || k == "OCCT_LIBRARY_DIR" {
-            out.push_str(&format!("{k}={}\n", quote(v)));
-        }
-    }
-    for (k, v) in exports(lines) {
-        out.push_str(&format!("export {k}={}\n", quote(&v)));
-    }
-    out
 }
 
 /// Desktop action for the launcher's first argument.
@@ -88,19 +69,75 @@ fn parse_lines(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// `--launch --root R [--platform P --arch A] -- <launcher arguments>`. Returns the
-/// exit status; on status 0 the script for the launcher has been written to `script_out`.
-pub fn run(args: &[String], script_out: &mut dyn Write) -> i32 {
-    run_with(args, script_out, &|k: &str| std::env::var(k).ok())
+/// The supervising start `--launch` ends with.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Handover {
+    pub entry: PathBuf,
+    pub runtime: PathBuf,
+    pub bootstrap: PathBuf,
+    pub forwarded: Vec<OsString>,
 }
 
-/// [`run`] with the launcher's inherited environment supplied by the caller.
+/// `--launch --root R [--platform P --arch A] [--entry E] -- <launcher arguments>`:
+/// prepare the launch, then replace this process with `E --runtime .. --bootstrap ..
+/// -- <arguments>` (E defaults to this executable). Returns only with an exit status.
+pub fn run(args: &[String], forwarded: &[OsString]) -> i32 {
+    run_with(
+        args,
+        forwarded,
+        &|k: &str| std::env::var(k).ok(),
+        &mut hand_over,
+    )
+}
+
+#[cfg(unix)]
+fn hand_over(h: Handover) -> i32 {
+    use std::os::unix::process::CommandExt;
+    let error = std::process::Command::new(&h.entry)
+        .arg("--runtime")
+        .arg(&h.runtime)
+        .arg("--bootstrap")
+        .arg(&h.bootstrap)
+        .arg("--")
+        .args(&h.forwarded)
+        .exec();
+    eprintln!(
+        "narwhal-welcome: could not start {}: {error}",
+        h.entry.display()
+    );
+    2
+}
+
+#[cfg(not(unix))]
+fn hand_over(h: Handover) -> i32 {
+    let status = std::process::Command::new(&h.entry)
+        .arg("--runtime")
+        .arg(&h.runtime)
+        .arg("--bootstrap")
+        .arg(&h.bootstrap)
+        .arg("--")
+        .args(&h.forwarded)
+        .status();
+    match status {
+        Ok(s) => s.code().unwrap_or(2),
+        Err(error) => {
+            eprintln!(
+                "narwhal-welcome: could not start {}: {error}",
+                h.entry.display()
+            );
+            2
+        }
+    }
+}
+
+/// [`run`] with the inherited environment and the hand-over supplied by the caller.
 pub fn run_with(
     args: &[String],
-    script_out: &mut dyn Write,
+    forwarded: &[OsString],
     env: &impl Fn(&str) -> Option<String>,
+    handover: &mut dyn FnMut(Handover) -> i32,
 ) -> i32 {
-    match run_inner(args, script_out, env) {
+    match run_inner(args, forwarded, env, handover) {
         Ok(code) => code,
         Err(error) => {
             native_paths::report_error(&error);
@@ -110,13 +147,13 @@ pub fn run_with(
 }
 
 fn run_inner(
-    args: &[String],
-    script_out: &mut dyn Write,
+    own: &[String],
+    forwarded: &[OsString],
     env: &impl Fn(&str) -> Option<String>,
+    handover: &mut dyn FnMut(Handover) -> i32,
 ) -> Result<i32, String> {
-    let split = args.iter().position(|a| a == "--").unwrap_or(args.len());
-    let (own, forwarded) = (&args[..split], args.get(split + 1..).unwrap_or(&[]));
     let mut root = None;
+    let mut entry = None;
     let mut platform = None;
     let mut arch = None;
     let mut rest = own.iter();
@@ -126,6 +163,7 @@ fn run_inner(
             "--root" => root = Some(value.clone()),
             "--platform" => platform = Some(value.clone()),
             "--arch" => arch = Some(value.clone()),
+            "--entry" => entry = Some(PathBuf::from(value)),
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -138,7 +176,7 @@ fn run_inner(
         }
         _ => return Err("--platform and --arch go together".into()),
     };
-    let first = forwarded.first().map(String::as_str);
+    let first = forwarded.first().and_then(|a| a.to_str());
     let action = desktop_action(first);
     let mut paths: Vec<String> = ["--root", &root, "--platform", &platform, "--arch", &arch]
         .iter()
@@ -152,7 +190,7 @@ fn run_inner(
         let report = native_paths::run_with(&paths, env)?;
         print!("{report}");
         let _ = std::io::stdout().flush();
-        return finish(script_out, "exit 0\n");
+        return Ok(0);
     }
     paths.push("--launch-env".into());
     let lines = parse_lines(&native_paths::run_with(&paths, env)?);
@@ -179,18 +217,18 @@ fn run_inner(
                 eprintln!("narwhal-welcome: {error}");
             }
             if install {
-                return finish(script_out, "exit 0\n");
+                return Ok(0);
             }
         } else if install {
             // A mounted AppImage is temporary: the desktop integrates the image itself.
             println!(
                 "[narwhal3d] AppImage desktop integration is managed by the desktop environment"
             );
-            return finish(script_out, "exit 0\n");
+            return Ok(0);
         }
     } else if install {
         println!("[narwhal3d] desktop integration is not implemented for {platform} source builds");
-        return finish(script_out, "exit 0\n");
+        return Ok(0);
     }
     let blender = lines
         .iter()
@@ -201,13 +239,11 @@ fn run_inner(
         eprintln!("[narwhal3d] error: application runtime not found at {blender}");
         return Ok(1);
     }
-    let mut text = script(&lines);
     if platform == "linux" {
         match preflight(Path::new(&root), Path::new(&blender), env) {
             Preflight::HandedToWelcome(python) => {
                 // The AppImage welcome shows preparation/recovery while it runs the check.
                 std::env::set_var(PREFLIGHT_ENV, &python);
-                text.push_str(&format!("export {PREFLIGHT_ENV}={}\n", quote(&python)));
             }
             Preflight::Passed => {}
             Preflight::Failed => {
@@ -216,7 +252,19 @@ fn run_inner(
             }
         }
     }
-    finish(script_out, &text)
+    let entry = match entry {
+        Some(entry) => entry,
+        None => {
+            std::env::current_exe().map_err(|e| format!("cannot locate the welcome entry: {e}"))?
+        }
+    };
+    let _ = std::io::stdout().flush();
+    Ok(handover(Handover {
+        entry,
+        runtime: PathBuf::from(blender),
+        bootstrap: Path::new(&root).join("launch/bootstrap.py"),
+        forwarded: forwarded.to_vec(),
+    }))
 }
 
 const PREFLIGHT_ENV: &str = "NARWHAL3D_WELCOME_PREFLIGHT";
@@ -341,15 +389,6 @@ fn report_startup_failure(env: &impl Fn(&str) -> Option<String>) {
     }
 }
 
-fn finish(script_out: &mut dyn Write, text: &str) -> Result<i32, String> {
-    let _ = std::io::stdout().flush();
-    script_out
-        .write_all(text.as_bytes())
-        .and_then(|()| script_out.flush())
-        .map_err(|e| format!("could not hand the launch script to the launcher: {e}"))?;
-    Ok(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,14 +403,7 @@ mod tests {
     }
 
     #[test]
-    fn quoting_survives_every_shell_character() {
-        assert_eq!(quote("a b"), "'a b'");
-        assert_eq!(quote("it's $HOME \"q\" `x`"), "'it'\\''s $HOME \"q\" `x`'");
-        assert_eq!(quote(""), "''");
-    }
-
-    #[test]
-    fn script_assigns_launcher_values_and_exports_like_the_launcher_loop() {
+    fn exports_follow_the_former_launcher_loop() {
         let lines = pairs(&[
             ("NARWHAL_PURE_CORE", "/p.so"),
             ("NARWHAL_CDR_CORE", ""),
@@ -385,11 +417,14 @@ mod tests {
             ("SOMETHING_ELSE", "x"),
         ]);
         assert_eq!(
-            script(&lines),
-            "BLENDER='/r/blender'\nOCCT_LIBRARY_DIR='/r/occt'\n\
-             export NARWHAL_PURE_CORE='/p.so'\nexport LD_LIBRARY_PATH='/r/occt'\n\
-             export NARWHAL3D_BUNDLED_CXX_DIR='/r/lib/cxx'\nexport PATH=''\n\
-             export NARWHAL_DOCUMENT_CORE='/r/core'\n"
+            exports(&lines),
+            pairs(&[
+                ("NARWHAL_PURE_CORE", "/p.so"),
+                ("LD_LIBRARY_PATH", "/r/occt"),
+                ("NARWHAL3D_BUNDLED_CXX_DIR", "/r/lib/cxx"),
+                ("PATH", ""),
+                ("NARWHAL_DOCUMENT_CORE", "/r/core"),
+            ])
         );
     }
 
@@ -415,7 +450,7 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    fn launch(root: &Path, first: &str) -> (i32, String) {
+    fn launch(root: &Path, first: &str) -> (i32, Option<Handover>) {
         // Off Linux, so no desktop integration touches this machine.
         let args: Vec<String> = [
             "--root",
@@ -424,17 +459,20 @@ mod tests {
             "windows",
             "--arch",
             "x86_64",
-            "--",
-            first,
-            "more",
+            "--entry",
+            "/entry",
         ]
         .iter()
         .map(|s| s.to_string())
         .collect();
-        let mut out = Vec::new();
+        let forwarded = [OsString::from(first), OsString::from("more")];
+        let mut seen = None;
         // Only what the launcher was given: the test process's own variables do not leak in.
-        let code = run_with(&args, &mut out, &|_: &str| None);
-        (code, String::from_utf8(out).unwrap())
+        let code = run_with(&args, &forwarded, &|_: &str| None, &mut |h| {
+            seen = Some(h);
+            7
+        });
+        (code, seen)
     }
 
     #[test]
@@ -444,18 +482,27 @@ mod tests {
         fs::create_dir_all(&t.0).unwrap();
         let r = &t.0;
         // Desktop requests skip the exact-save requirement and finish here.
-        assert_eq!(launch(r, "--install"), (0, "exit 0\n".into()));
-        assert_eq!(launch(r, "--uninstall"), (0, "exit 0\n".into()));
+        assert_eq!(launch(r, "--install"), (0, None));
+        assert_eq!(launch(r, "--uninstall"), (0, None));
         // A launch without an exact-save helper is refused before anything else.
-        assert_eq!(launch(r, "model.3dm"), (2, String::new()));
+        assert_eq!(launch(r, "model.3dm"), (2, None));
         exec(r.join("narwhal3d/kernel/bin/brep_writer-windows-x86_64"));
         // ...then a missing runtime ends it with status 1.
-        assert_eq!(launch(r, "model.3dm"), (1, String::new()));
+        assert_eq!(launch(r, "model.3dm"), (1, None));
         exec(r.join(launch_env::STOCK_RUNTIME));
         let stock = r.join(launch_env::STOCK_RUNTIME);
+        // ...otherwise the entry takes over as the supervisor, with the arguments intact.
         assert_eq!(
             launch(r, "model.3dm"),
-            (0, format!("BLENDER={}\n", quote(stock.to_str().unwrap())))
+            (
+                7,
+                Some(Handover {
+                    entry: "/entry".into(),
+                    runtime: stock,
+                    bootstrap: r.join("launch/bootstrap.py"),
+                    forwarded: vec!["model.3dm".into(), "more".into()],
+                })
+            )
         );
     }
 

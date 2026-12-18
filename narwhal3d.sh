@@ -22,18 +22,15 @@ case "$runtime_arch" in
 esac
 WELCOME="${ROOT}/artifacts/welcome/${runtime_platform}-${runtime_arch}/narwhal-welcome"
 [ -x "$WELCOME" ] || WELCOME="${ROOT}/runtime/${runtime_platform}-${runtime_arch}/bin/narwhal-welcome"
-BOOTSTRAP="${ROOT}/launch/bootstrap.py"
 if [[ -x "$WELCOME" ]]; then
-  # The welcome entry decides everything before the preflight (native/welcome launch.rs):
-  # the BrepWriterMissing refusal, the NARWHAL3D_LAUNCHER_TEST=native-paths report, the
+  # The welcome entry does the whole launch (native/welcome launch.rs): the
+  # BrepWriterMissing refusal, the NARWHAL3D_LAUNCHER_TEST=native-paths report, the
   # libraries, runtime and launch environment, desktop integration (--install,
-  # --uninstall, refresh; not inside an AppImage) and the runtime check. Its script
-  # (assignments, or exit 0 when finished) arrives on descriptor 3; stdout stays ours.
-  exec 4>&1
-  launch_script="$("$WELCOME" --launch --root "$ROOT" --platform "$runtime_platform" \
-    --arch "$runtime_arch" -- "$@" 3>&1 1>&4)" || exit $?
-  exec 4>&-
-  eval "$launch_script"
+  # --uninstall, refresh; not inside an AppImage), the runtime check, the native
+  # preflight with its startup-error.log, and finally it becomes the supervising
+  # welcome window. There is no direct runtime start (docs/NATIVE_STARTUP.md).
+  exec "$WELCOME" --launch --root "$ROOT" --platform "$runtime_platform" \
+    --arch "$runtime_arch" --entry "$WELCOME" -- "$@"
 else
   # Without the entry nothing can start; the preflight below still names what is
   # missing, with the runtime's own interpreter and no launch environment.
@@ -63,8 +60,7 @@ fi
 # Native-only owners must match before the modeling runtime starts. AppImages let
 # the welcome supervisor show preparation/recovery while it runs the same preflight;
 # source and direct launches check here before starting either graphical executable.
-# With the entry, --launch above ran this check (launch.rs preflight).
-if [[ "$runtime_platform" == linux && ! -x "$WELCOME" ]]; then
+if [[ "$runtime_platform" == linux ]]; then
   native_python="$(dirname "$BLENDER")/5.2/python/bin/python3.13"
   if [[ ! -x "$native_python" ]] || ! "$native_python" -I -B "$ROOT/launch/check_native.py"; then
     # No host dialog program: stderr, plus a log a desktop launch can be read from.
@@ -80,12 +76,5 @@ if [[ "$runtime_platform" == linux && ! -x "$WELCOME" ]]; then
   fi
 fi
 
-# The native welcome window is the startup entry. It starts the runtime behind itself,
-# hands over the resolved document and remains as the supervising process after its
-# visible surface fades. There is no direct runtime start: it would skip native admission
-# and launch-file resolution (docs/NATIVE_STARTUP.md).
-if [[ -x "$WELCOME" ]]; then
-  exec "$WELCOME" --runtime "$BLENDER" --bootstrap "$BOOTSTRAP" -- "$@"
-fi
 echo "[narwhal3d] native startup entry not found at $WELCOME; build it with scripts/setup_dev_native.sh. No modeling window was opened." >&2
 exit 2

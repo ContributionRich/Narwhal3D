@@ -257,7 +257,9 @@ for retired in ("use_preferences_save", "show_splash", "bpy.data.objects.remove"
     check(retired not in source, f"bootstrap keeps no Python fallback for native startup: {retired}")
 
 launcher = (ROOT / "narwhal3d.sh").read_text(encoding="utf-8")
-check('exec "$WELCOME" --runtime "$BLENDER" --bootstrap "$BOOTSTRAP" -- "$@"' in launcher,
+launch_rs = (ROOT / "native" / "welcome" / "src" / "launch.rs").read_text(encoding="utf-8")
+check('--entry "$WELCOME" -- "$@"' in launcher and '.arg("--runtime")' in launch_rs
+      and 'join("launch/bootstrap.py")' in launch_rs,
       "launcher delegates child supervision and argument forwarding to the native welcome")
 check('runtime/${runtime_platform}-${runtime_arch}/bin/narwhal-welcome' in launcher,
       "launcher supports a packaged platform-specific welcome binary")

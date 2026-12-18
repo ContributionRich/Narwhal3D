@@ -2255,10 +2255,9 @@ fn repo_launcher_exports_native_boundaries_and_confines_occt() {
         // Library names, the runtime choice, the replacing OCCT library path, the
         // test report and desktop integration are behaviour-tested in the welcome
         // crate (native_paths, launch_env, launch) and end to end below; the
-        // launcher must delegate to it and apply the script it hands back.
-        "--launch --root \"$ROOT\"",
-        "3>&1 1>&4",
-        "eval \"$launch_script\"",
+        // launcher must hand the whole launch to it.
+        "exec \"$WELCOME\" --launch --root \"$ROOT\"",
+        "--entry \"$WELCOME\" -- \"$@\"",
         "NARWHAL3D_LAUNCHER_TEST:-",
         "native-paths",
         "narwhal-welcome",
