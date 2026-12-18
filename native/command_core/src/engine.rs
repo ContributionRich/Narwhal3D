@@ -5503,6 +5503,14 @@ impl Session {
             let step = next.protocol.feed_text("1", ctx);
             return Ok(next.after(request, step));
         }
+        // MEASURED `OrientCmd._enter_default` (research_all_13 #097): Enter at
+        // "Target point 1 <Reference point 1>" takes reference point 1.
+        if self.command == Some(CommandId::Orient) && self.protocol.step_index == 3 && blank {
+            if let Some(Arg::Point(r1)) = self.protocol.args.get(1).cloned() {
+                let step = next.protocol.feed_point(r1).ok_or(Error::Unsupported)?;
+                return Ok(next.after(request, step));
+            }
+        }
         // MEASURED (research_all_13 #035, research_preview_14 P03): Enter at the
         // default Radius step (not Diameter) or the End step accepts the sticky value.
         if self.command == Some(CommandId::Cylinder) && blank {

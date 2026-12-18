@@ -13,11 +13,10 @@
 //! (pure_core `nurbs_curve_length`). A display mesh is never measured.
 //!
 //! OURS (intended differences, reported):
-//! - Area of a closed planar CURVE is refused by name (the Python Green's-theorem route reads
-//!   an openNURBS `Encode()` record the native host does not build yet).
-//! - Area/Volume `Units` option, Length `SubCrv`/`SelChain`, Angle `TwoObjects`/`SubCrv`,
-//!   RemoveFromGroup `Copy=Yes` and BoundingBox `Output=Curves|Meshes` are refused by name.
-//! - Typed object names are not accepted at object prompts (pick or preselect).
+//! - Typed object names match the object's name, else its id string (the native host has no
+//!   Python display names).
+//! - BoundingBox Output=Curves groups its rectangles in a second Undo step after the add.
+//! - Angle `SubCrv` is refused by name (Python declares it, unimplemented).
 use super::{App, Changed};
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
@@ -67,6 +66,80 @@ pub(super) struct Pending {
     /// BoundingBox options.
     world: bool,
     cumulative: bool,
+    /// BoundingBox `Output`: "Solids", "Curves" or "Meshes".
+    output: &'static str,
+    /// RemoveFromGroup `Copy`.
+    copy: bool,
+    /// Angle `TwoObjects`.
+    two_objects: bool,
+}
+
+impl Pending {
+    fn new(tool: Tool) -> Self {
+        Pending {
+            tool,
+            points: Vec::new(),
+            objects: Vec::new(),
+            second: false,
+            typed_group: None,
+            world: false,
+            cumulative: true,
+            output: "Solids",
+            copy: false,
+            two_objects: false,
+        }
+    }
+}
+
+thread_local! {
+    /// Area's sticky `Units` choice (Python `AreaCmd._sticky_units`), on the UI thread.
+    static AREA_UNITS: std::cell::Cell<&'static str> = const { std::cell::Cell::new("ModelUnits") };
+}
+
+/// Area's `Units` choices (Python `AreaCmd.UNIT_CHOICES`) with their plural names and
+/// metres per unit.
+const AREA_UNIT_CHOICES: [(&str, &str, f64); 14] = [
+    ("ModelUnits", "", 0.0),
+    ("Micron", "microns", 1e-6),
+    ("Millimeter", "millimeters", 1e-3),
+    ("Centimeter", "centimeters", 1e-2),
+    ("Liter", "", 0.0),
+    ("Decimeter", "decimeters", 1e-1),
+    ("Meter", "meters", 1.0),
+    ("Kilometer", "kilometers", 1e3),
+    ("Microinch", "microinches", 2.54e-8),
+    ("Mil", "mils", 2.54e-5),
+    ("Inch", "inches", 0.0254),
+    ("Foot", "feet", 0.3048),
+    ("Yard", "yards", 0.9144),
+    ("Mile", "miles", 1609.344),
+];
+
+/// Metres per document unit (openNURBS unit codes), 0 when unknown.
+fn meters_per_unit(code: u32) -> f64 {
+    match code {
+        1 => 1e-6,
+        2 => 1e-3,
+        3 => 1e-2,
+        4 => 1.0,
+        5 => 1e3,
+        6 => 2.54e-8,
+        7 => 2.54e-5,
+        8 => 0.0254,
+        9 => 0.3048,
+        10 => 1609.344,
+        14 => 1e-1,
+        17 => 0.9144,
+        _ => 0.0,
+    }
+}
+
+/// `name=value` or a bare option name, split.
+fn option_parts(text: &str) -> (String, Option<String>) {
+    match text.split_once('=') {
+        Some((n, v)) => (n.trim().to_string(), Some(v.trim().to_string())),
+        None => (text.trim().to_string(), None),
+    }
 }
 
 fn quiet() -> Changed {
@@ -235,50 +308,37 @@ fn dot(a: P3, b: P3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-/// Exact `{value, cx, cy, cz, error}` of an OCCT shape: area (`volume` false) or volume.
+/// `occt_backend.mass_properties` (geometry_core `mass_properties_v1`, the route the Python
+/// commands measure through): `[value, value_err, cx, cy, cz, cx_err, cy_err, cz_err]` of
+/// the area (`volume` false) or the volume.
 #[cfg(feature = "exact")]
-fn mass(bytes: &[u8], volume: bool) -> Result<[f64; 5], String> {
+fn mass(bytes: &[u8], volume: bool) -> Result<[f64; 8], String> {
     extern "C" {
-        fn narwhal_geometry_core_volume_properties_v1(
+        fn narwhal_geometry_core_mass_properties_v1(
             input: *const u8,
             len: usize,
-            eps: f64,
-            only_closed: u32,
+            solid: u32,
             out: *mut f64,
-        ) -> i32;
-        fn narwhal_geometry_core_surface_properties_v1(
-            input: *const u8,
-            len: usize,
-            eps: f64,
-            out: *mut f64,
-        ) -> i32;
+        ) -> i64;
     }
-    let mut out = [0f64; 5];
+    let mut out = [f64::NAN; 17];
     let status = unsafe {
-        if volume {
-            narwhal_geometry_core_volume_properties_v1(
-                bytes.as_ptr(),
-                bytes.len(),
-                1e-9,
-                1,
-                out.as_mut_ptr(),
-            )
-        } else {
-            narwhal_geometry_core_surface_properties_v1(
-                bytes.as_ptr(),
-                bytes.len(),
-                1e-9,
-                out.as_mut_ptr(),
-            )
-        }
+        narwhal_geometry_core_mass_properties_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            u32::from(volume),
+            out.as_mut_ptr(),
+        )
     };
-    if status != 0 || !out[0].is_finite() {
+    let half = if volume { 9 } else { 1 };
+    let row: [f64; 8] = std::array::from_fn(|i| out[half + i]);
+    if status != 0 || !row.iter().all(|v| v.is_finite()) {
         return Err(format!("OCCT could not measure it exactly ({status})"));
     }
-    Ok(out)
+    Ok(row)
 }
 #[cfg(not(feature = "exact"))]
-fn mass(_: &[u8], _: bool) -> Result<[f64; 5], String> {
+fn mass(_: &[u8], _: bool) -> Result<[f64; 8], String> {
     Err("needs the exact (OCCT) build of the native host".into())
 }
 
@@ -309,6 +369,50 @@ fn closed(c: &NurbsCurve) -> bool {
     dot(d, d).sqrt() <= 1e-10
 }
 
+/// Python `AngleCmd._direction`: a line's start->end vector, a single planar surface's
+/// normal, or None.
+fn direction(g: &Geometry) -> Option<P3> {
+    match g {
+        Geometry::Curve(c) => {
+            let p: Vec<P3> = c
+                .cvs
+                .chunks_exact(4)
+                .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+                .collect();
+            let (a, b) = (*p.first()?, *p.last()?);
+            let d = sub(b, a);
+            let len = dot(d, d).sqrt();
+            if len <= 0.0 {
+                return None;
+            }
+            let linear = p.iter().all(|q| {
+                let w = sub(*q, a);
+                let t = dot(w, d) / (len * len);
+                let off = sub(w, d.map(|v| v * t));
+                dot(off, off).sqrt() <= 1e-10 * len.max(1.0)
+            });
+            linear.then_some(d)
+        }
+        Geometry::Brep { faces, .. } if faces.len() == 1 && faces[0].planar => {
+            let s = &faces[0].surface;
+            let cv = |i: usize, j: usize| {
+                let h = &s.cvs[(i * s.count[1] + j) * 4..][..4];
+                [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+            };
+            let o = cv(0, 0);
+            let du = sub(cv(s.count[0] - 1, 0), o);
+            let dv = sub(cv(0, s.count[1] - 1), o);
+            let n = [
+                du[1] * dv[2] - du[2] * dv[1],
+                du[2] * dv[0] - du[0] * dv[2],
+                du[0] * dv[1] - du[1] * dv[0],
+            ];
+            (dot(n, n) > 0.0).then_some(n)
+        }
+        _ => None,
+    }
+}
+
 impl App {
     /// Starts a measuring or group tool by name.
     pub(super) fn tool_command(&mut self, word: &str) -> Option<Changed> {
@@ -322,15 +426,7 @@ impl App {
             return Some(quiet());
         }
         let ids = self.selected_ids();
-        let mut p = Pending {
-            tool,
-            points: Vec::new(),
-            objects: Vec::new(),
-            second: false,
-            typed_group: None,
-            world: false,
-            cumulative: true,
-        };
+        let mut p = Pending::new(tool);
         match tool {
             Tool::Distance | Tool::Angle => {}
             Tool::UngroupAll => return Some(self.ungroup_all(&ids)),
@@ -380,6 +476,9 @@ impl App {
             Tool::BoundingBox => "Select objects:",
             Tool::Distance if n == 0 => "First point for distance:",
             Tool::Distance => "Second point for distance:",
+            Tool::Angle if p.two_objects => {
+                "Select two planar surfaces or lines to measure the angle between them:"
+            }
             Tool::Angle => [
                 "Start of first line:",
                 "End of first line:",
@@ -399,9 +498,24 @@ impl App {
     }
 
     fn wants_points(&self) -> bool {
-        self.tooling
-            .as_ref()
-            .is_some_and(|p| matches!(p.tool, Tool::Distance | Tool::Angle))
+        self.tooling.as_ref().is_some_and(|p| {
+            matches!(p.tool, Tool::Distance) || (p.tool == Tool::Angle && !p.two_objects)
+        })
+    }
+
+    /// The object a typed name answers (its name, else its id string).
+    fn object_named(&self, text: &str) -> Option<(u32, hd::Id)> {
+        let a = self.history.authority.as_ref()?;
+        self.scene
+            .doc
+            .objects
+            .iter()
+            .enumerate()
+            .find_map(|(k, o)| {
+                let id = hd::Id(o.id);
+                let named = a.doc.object(id).is_some_and(|d| d.attributes.name == text);
+                (named || o.id_string() == text).then_some((k as u32, id))
+            })
     }
 
     /// A viewport click: a point (Distance, Angle), a group member (the group steps), or an
@@ -474,7 +588,7 @@ impl App {
             return Changed::default();
         };
         let tool = p.tool;
-        if matches!(tool, Tool::Distance | Tool::Angle) {
+        if matches!(tool, Tool::Distance | Tool::Angle) && !p.two_objects {
             let v: Vec<f64> = text
                 .split(',')
                 .filter_map(|t| t.trim().parse().ok())
@@ -485,16 +599,30 @@ impl App {
             if text.is_empty() {
                 return self.tool_cancel();
             }
-            let msg = if tool == Tool::Angle
-                && ["TwoObjects", "SubCrv"]
-                    .iter()
-                    .any(|o| o.eq_ignore_ascii_case(&text))
-            {
-                format!("Angle: {text} is not implemented in the native host yet")
+            let msg = if tool == Tool::Angle && text.eq_ignore_ascii_case("TwoObjects") {
+                if !p.points.is_empty() {
+                    "Angle: TwoObjects is chosen before the first point -- start the command again"
+                        .to_string()
+                } else {
+                    p.two_objects = true;
+                    self.ask_tool();
+                    return quiet();
+                }
+            } else if tool == Tool::Angle && text.eq_ignore_ascii_case("SubCrv") {
+                "Angle: SubCrv is not implemented yet".to_string()
             } else {
                 format!("Unknown answer \"{text}\"")
             };
             self.hud.cmd.message(msg);
+            return quiet();
+        }
+        if tool == Tool::Angle && p.two_objects && !text.is_empty() {
+            match self.object_named(&text) {
+                Some((k, _)) if !self.scene.selected.contains(&k) => self.scene.selected.push(k),
+                Some(_) => {}
+                None => self.hud.cmd.message(format!("No object named '{text}'")),
+            }
+            self.sync();
             return quiet();
         }
         match (tool, p.second) {
@@ -521,7 +649,7 @@ impl App {
                     0 => Some("Not a group name.".to_string()),
                     1 => None,
                     n => Some(format!(
-                        "SetGroupName: group name {text:?} is ambiguous ({n} matches)"
+                        "SetGroupName: group name '{text}' is ambiguous ({n} matches)"
                     )),
                 };
                 if let Some(msg) = msg {
@@ -536,11 +664,30 @@ impl App {
                 self.ask_tool();
                 return quiet();
             }
-            (Tool::RemoveFromGroup, true) if text.eq_ignore_ascii_case("Copy=Yes") => {
-                self.hud.cmd.message(
-                    "RemoveFromGroup: Copy=Yes is not implemented in the native host yet"
-                        .to_string(),
-                );
+            (Tool::RemoveFromGroup, _) if option_parts(&text).0.eq_ignore_ascii_case("Copy") => {
+                p.copy = match option_parts(&text).1.map(|v| v.to_ascii_lowercase()) {
+                    Some(v) => matches!(v.as_str(), "yes" | "true" | "on"),
+                    None => !p.copy,
+                };
+                self.ask_tool();
+                return quiet();
+            }
+            (Tool::Area, _) if option_parts(&text).0.eq_ignore_ascii_case("Units") => {
+                let v = option_parts(&text).1.unwrap_or_default();
+                match AREA_UNIT_CHOICES
+                    .iter()
+                    .find(|c| c.0.eq_ignore_ascii_case(&v))
+                {
+                    Some(("Liter", ..)) => self
+                        .hud
+                        .cmd
+                        .message("Area: Liter is a volume unit, not an area unit".to_string()),
+                    Some((name, ..)) => {
+                        AREA_UNITS.with(|u| u.set(name));
+                    }
+                    None => self.hud.cmd.message(format!("Unknown answer \"{text}\"")),
+                }
+                self.ask_tool();
                 return quiet();
             }
             (Tool::BoundingBox, _) if !text.is_empty() => {
@@ -550,25 +697,71 @@ impl App {
                     "coordinatesystem=cplane" => p.world = false,
                     "cumulative=yes" => p.cumulative = true,
                     "cumulative=no" => p.cumulative = false,
-                    "output=solids" => {}
-                    "output=curves" | "output=meshes" => {
-                        self.hud.cmd.message(format!(
-                            "BoundingBox: {text} is not implemented in the native host yet"
-                        ));
-                        return quiet();
-                    }
+                    "output=solids" => p.output = "Solids",
+                    "output=curves" => p.output = "Curves",
+                    "output=meshes" => p.output = "Meshes",
                     _ => {
-                        self.hud.cmd.message(format!("Unknown answer \"{text}\""));
-                        return quiet();
+                        // Python: a typed object name runs the command on it at once.
+                        return match self.object_named(&text) {
+                            Some((_, id)) => {
+                                let mut p = self.tooling.take().expect("running");
+                                p.objects = vec![id];
+                                self.tool_finish(p)
+                            }
+                            None => {
+                                self.hud.cmd.message(format!("Unknown answer \"{text}\""));
+                                quiet()
+                            }
+                        };
                     }
                 }
                 self.ask_tool();
                 return quiet();
             }
+            (Tool::Length, _) if !text.is_empty() => {
+                // Python LengthCmd._feed_objects_step: a typed curve is measured at once.
+                let found = self.object_named(&text);
+                return match found.map(|(_, id)| (id, self.geometry_of(id))) {
+                    Some((id, Some(Geometry::Curve(_)))) => {
+                        let mut p = self.tooling.take().expect("running");
+                        p.objects = vec![id];
+                        self.tool_finish(p)
+                    }
+                    _ => {
+                        self.hud
+                            .cmd
+                            .message(format!("{text} is not a curve -- select curves to measure"));
+                        quiet()
+                    }
+                };
+            }
+            (Tool::Volume, _) if !text.is_empty() => {
+                // Python VolumeCmd: the typed name is the solid.
+                return match self.object_named(&text) {
+                    Some((_, id)) => {
+                        let mut p = self.tooling.take().expect("running");
+                        p.objects = vec![id];
+                        self.tool_finish(p)
+                    }
+                    None => {
+                        self.tooling = None;
+                        self.hud.cmd.message(format!("No solid named '{text}'"));
+                        self.sync();
+                        quiet()
+                    }
+                };
+            }
             _ if !text.is_empty() => {
-                self.hud.cmd.message(format!(
-                    "Unknown answer \"{text}\" (typed object names are not accepted here)"
-                ));
+                // A typed object name adds that object to the object step's selection.
+                match self.object_named(&text) {
+                    Some((k, _)) => {
+                        if !self.scene.selected.contains(&k) {
+                            self.scene.selected.push(k);
+                        }
+                    }
+                    None => self.hud.cmd.message(format!("No object named '{text}'")),
+                }
+                self.sync();
                 return quiet();
             }
             _ => {}
@@ -633,17 +826,33 @@ impl App {
             .map_err(|e| e.message().to_string())
     }
 
-    /// `(value, centroid, error, centroid error)` of one object, or why not.
-    fn measure_one(&self, id: hd::Id, volume: bool) -> Result<(f64, P3, f64), String> {
+    /// `[value, value_err, cx, cy, cz, cx_err, cy_err, cz_err]` of one object (the area,
+    /// or the volume of a closed solid), as the Python commands measure it, or why not.
+    /// A closed planar curve: Green's theorem on its exact NURBS (pure_core, the
+    /// `analysis.planar_curve_area_centroid` quadrature).
+    fn measure_one(&self, id: hd::Id, volume: bool) -> Result<[f64; 8], String> {
         match self.geometry_of(id) {
             Some(Geometry::Curve(_)) if volume => return Err("not a solid".into()),
             Some(Geometry::Curve(c)) if closed(&c) => {
-                return Err("closed planar curves are not measured in the native host yet".into())
+                return match narwhal_pure_core::planar_area::nurbs_area_centroid(
+                    c.order, &c.knots, &c.cvs, c.rational,
+                ) {
+                    Ok(Some(mut r)) => {
+                        r[0] = r[0].abs();
+                        Ok(r)
+                    }
+                    _ => Err("not a closed planar curve".into()),
+                }
             }
             Some(Geometry::Curve(_)) => return Err("open curve".into()),
             Some(Geometry::Mesh { .. }) => return Err("meshes are not supported yet".into()),
             Some(Geometry::Point(_) | Geometry::Annotation { .. }) | None => {
-                return Err("not a surface, polysurface or closed planar curve".into())
+                return Err(if volume {
+                    "not a solid"
+                } else {
+                    "not a surface, polysurface or closed planar curve"
+                }
+                .into())
             }
             _ => {}
         }
@@ -654,13 +863,9 @@ impl App {
                 return Err("not a closed solid".into());
             }
         }
-        let m = mass(&bytes, volume)?;
-        // geometry_core mass_report: integration is never claimed exact (MASS_ERR_FLOOR 1e-12).
-        Ok((
-            m[0].abs(),
-            [m[1], m[2], m[3]],
-            m[4].abs().max(m[0].abs() * 1e-12),
-        ))
+        let mut m = mass(&bytes, volume)?;
+        m[0] = m[0].abs();
+        Ok(m)
     }
 
     fn tool_finish(&mut self, p: Pending) -> Changed {
@@ -694,9 +899,30 @@ impl App {
                     f3(xy), f3(el), f3(dx), f3(dy), f3(dz), f3(d)
                 )
             }
-            Tool::Angle => {
-                let u = sub(p.points[1], p.points[0]);
-                let v = sub(p.points[3], p.points[2]);
+            Tool::Angle => 'angle: {
+                let (u, v) = if p.two_objects {
+                    if p.objects.len() != 2 {
+                        break 'angle format!(
+                            "Angle: select exactly two lines or planar surfaces ({} selected)",
+                            p.objects.len()
+                        );
+                    }
+                    let mut dirs = Vec::new();
+                    for id in &p.objects {
+                        match self.geometry_of(*id).as_ref().and_then(direction) {
+                            Some(d) => dirs.push(d),
+                            None => {
+                                break 'angle format!(
+                                    "Angle: {} is not a line or a planar surface",
+                                    self.label_of(*id)
+                                )
+                            }
+                        }
+                    }
+                    (dirs[0], dirs[1])
+                } else {
+                    (sub(p.points[1], p.points[0]), sub(p.points[3], p.points[2]))
+                };
                 let mut deg = 0.0;
                 let s = unsafe {
                     narwhal_pure_core::planar_area::narwhal_pure_core_angle_between_v1(
@@ -712,7 +938,15 @@ impl App {
                 }
             }
             Tool::Length => self.length_report(&p.objects, unit),
-            Tool::Area => self.area_report(&p.objects, unit),
+            Tool::Area => match self.area_report(&p.objects, unit) {
+                Some(m) => m,
+                None => {
+                    self.scene.selected.clear();
+                    self.tooling = Some(Pending::new(Tool::Area));
+                    self.ask_tool();
+                    return quiet();
+                }
+            },
             Tool::Volume => self.volume_report(p.objects[0]),
             Tool::AreaCentroid | Tool::VolumeCentroid => {
                 return self.centroid(&p.objects, p.tool == Tool::VolumeCentroid)
@@ -767,30 +1001,42 @@ impl App {
         head.into_iter().chain(notes).collect::<Vec<_>>().join("\n")
     }
 
-    fn area_report(&self, ids: &[hd::Id], unit: &str) -> String {
+    /// Python AreaCmd.execute; `None`: only open curves (the prompt is asked again).
+    fn area_report(&self, ids: &[hd::Id], unit: &str) -> Option<String> {
         let (mut total, mut err, mut count, mut notes) = (0.0, 0.0, 0, Vec::new());
         for id in ids {
             match self.measure_one(*id, false) {
-                Ok((a, _, e)) => {
-                    total += a;
-                    err += e;
+                Ok(r) => {
+                    total += r[0];
+                    err += r[1];
                     count += 1;
                 }
                 Err(e) if e == "open curve" => {}
+                Err(e) if e == "not a closed planar curve" => notes.push(format!(
+                    "{} is not a planar closed curve",
+                    self.label_of(*id)
+                )),
                 Err(e) => notes.push(format!("{}: {e}", self.label_of(*id))),
             }
         }
         if count == 0 {
-            return if notes.is_empty() {
-                "Area: no closed objects to measure".into()
-            } else {
-                notes.join("\n")
-            };
+            return (!notes.is_empty()).then(|| notes.join("\n"));
         }
-        let u = if unit.is_empty() {
+        // Python `_report_unit`: the sticky Units choice, else the model unit.
+        let choice = AREA_UNITS.with(|u| u.get());
+        let model = {
+            let a = self.history.authority.as_ref().expect("ensured");
+            meters_per_unit(a.doc.units().0)
+        };
+        let (factor, unit_name) = match AREA_UNIT_CHOICES.iter().find(|c| c.0 == choice) {
+            Some((_, name, m)) if *m > 0.0 && model > 0.0 => (model / m, *name),
+            _ => (1.0, unit),
+        };
+        let (total, err) = (total * factor * factor, err * factor * factor);
+        let u = if unit_name.is_empty() {
             String::new()
         } else {
-            format!(" square {unit}")
+            format!(" square {unit_name}")
         };
         let line = if count == 1 {
             measured("Area", total, err) + &u
@@ -800,16 +1046,18 @@ impl App {
                 measured("Cumulative Area", total, err)
             )
         };
-        std::iter::once(line)
-            .chain(notes)
-            .collect::<Vec<_>>()
-            .join("\n")
+        Some(
+            std::iter::once(line)
+                .chain(notes)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
     }
 
     fn volume_report(&self, id: hd::Id) -> String {
         let name = self.label_of(id);
         match self.measure_one(id, true) {
-            Ok((v, _, e)) => measured("Volume", v, e),
+            Ok(r) => measured("Volume", r[0], r[1]),
             Err(e) if e == "not a closed solid" => {
                 match self.exact_shape(id).and_then(|b| mass(&b, false)) {
                     Ok(m) => format!(
@@ -820,203 +1068,298 @@ impl App {
                 }
             }
             Err(e) if e == "not a solid" || e == "open curve" => {
-                format!("No solid named {name:?}")
+                format!("No solid named '{name}'")
             }
             Err(e) => format!("{name}: {e}"),
         }
     }
 
-    /// AreaCentroid / VolumeCentroid: one point at the combined centroid, ONE Undo step.
+    /// AreaCentroid / VolumeCentroid (Python `_CentroidCmd.execute`): one point at the
+    /// (combined, pure_core `combine_centroids`) centroid, ONE Undo step.
     fn centroid(&mut self, ids: &[hd::Id], volume: bool) -> Changed {
         let (label, tag) = if volume {
             ("Volume Centroid", "VolumeCentroid")
         } else {
             ("Area Centroid", "AreaCentroid")
         };
-        let mut rows = Vec::new();
-        let mut notes = Vec::new();
+        let mut rows: Vec<[f64; 8]> = Vec::new();
+        let mut skipped = Vec::new();
+        let mut curves = 0;
         for id in ids {
             match self.measure_one(*id, volume) {
-                Ok(r) => rows.push(r),
-                Err(e) => notes.push(format!("{tag}: {}: {e}", self.label_of(*id))),
+                Ok(r) => {
+                    rows.push(r);
+                    curves +=
+                        usize::from(matches!(self.geometry_of(*id), Some(Geometry::Curve(_))));
+                }
+                Err(e) => skipped.push(format!("{}: {e}", self.label_of(*id))),
             }
         }
-        let total: f64 = rows.iter().map(|r| r.0).sum();
-        if rows.is_empty() || total <= 0.0 {
-            for n in notes {
-                self.hud.cmd.message(n);
+        if rows.is_empty() {
+            if !volume {
+                // MEASURED (Python, research_all_13 #005): nothing measurable -> the
+                // object prompt again.
+                self.scene.selected.clear();
+                self.tooling = Some(Pending::new(Tool::AreaCentroid));
+                self.ask_tool();
+                return quiet();
             }
-            if rows.is_empty() {
-                self.hud.cmd.message(format!("{tag}: nothing to measure"));
-            }
+            self.hud.cmd.message(format!(
+                "{tag}: {}",
+                if skipped.is_empty() {
+                    "nothing to measure".to_string()
+                } else {
+                    skipped.join("; ")
+                }
+            ));
             self.sync();
             return quiet();
         }
-        let c = [0, 1, 2].map(|i| rows.iter().map(|r| r.0 * r.1[i]).sum::<f64>() / total);
-        // OURS: the centroid error is the relative integration error times the extent.
-        let rel: f64 = rows.iter().map(|r| r.2).sum::<f64>() / total;
-        let err = c.map(|v| (v.abs().max(1.0) * rel).max(1e-12));
-        let suffix = if rows.len() == 1 {
-            String::new()
-        } else if volume {
-            format!(" for {} solids", rows.len())
+        let (c, c_err, line_label, suffix) = if rows.len() == 1 {
+            let r = rows[0];
+            (
+                [r[2], r[3], r[4]],
+                [r[5], r[6], r[7]],
+                label.to_string(),
+                String::new(),
+            )
         } else {
-            format!(" for {} objects", rows.len())
+            let flat: Vec<f64> = rows.iter().flatten().copied().collect();
+            let mut out = [0f64; 8];
+            let s = unsafe {
+                narwhal_pure_core::planar_area::narwhal_pure_core_combine_centroids_v1(
+                    flat.as_ptr(),
+                    rows.len(),
+                    out.as_mut_ptr(),
+                )
+            };
+            if s != 0 {
+                self.hud.cmd.message(format!("{tag}: nothing to measure"));
+                self.sync();
+                return quiet();
+            }
+            let objects = rows.len() - curves;
+            let n = |k: usize, one: &str, many: &str| {
+                if k == 1 {
+                    one.to_string()
+                } else {
+                    format!("{k} {many}")
+                }
+            };
+            let suffix = if volume {
+                format!(" for {} solids", rows.len())
+            } else if curves > 0 && objects > 0 {
+                format!(
+                    " for {} and {}",
+                    n(objects, "1 object", "objects"),
+                    n(curves, "1 planar curve", "planar curves")
+                )
+            } else if curves > 0 {
+                format!(" for {curves} planar curves")
+            } else {
+                format!(" for {objects} objects")
+            };
+            (
+                [out[2], out[3], out[4]],
+                [out[5], out[6], out[7]],
+                format!("Cumulative {label}"),
+                suffix,
+            )
         };
-        let prefix = if rows.len() == 1 {
-            label.to_string()
-        } else {
-            format!("Cumulative {label}")
-        };
-        let line = centroid_line(&prefix, c, err, &suffix);
+        let mut line = centroid_line(&line_label, c, c_err, &suffix);
+        if !skipped.is_empty() {
+            line += &format!("  (skipped {})", skipped.join("; "));
+        }
         let done = self.history.add(&mut self.scene.doc, Geometry::Point(c));
         self.scene.rebuild();
         match done {
             Ok(_) => self.hud.cmd.message(line),
             Err(e) => self.hud.cmd.message(format!("{tag}: {e}")),
         }
-        for n in notes {
-            self.hud.cmd.message(n);
-        }
         self.sync();
         edited()
     }
 
-    /// BoundingBox (Output=Solids): the exact world bounds of each object (OCCT), taken
-    /// into the CPlane (or World) frame as `bounding_boxes.frame_bounds` does; one exact
-    /// box recipe per box, a closed rectangle for a flat one. ONE Undo step.
+    /// BoundingBox (Python BoundingBoxCmd.execute): the exact world bounds of each object
+    /// (OCCT), taken into the CPlane (or World) frame and unioned by pure_core's
+    /// `bounding_box` (the Python route); Output=Solids makes one exact box recipe per box (a
+    /// closed rectangle for a flat one), Output=Curves the face rectangles, six grouped for a
+    /// 3D box. ONE Undo step.
     fn bounding_box(&mut self, p: &Pending) -> Changed {
-        let frame: [P3; 4] = if p.world {
+        use narwhal_pure_core::bounding_box as bb;
+        let say = |a: &mut App, m: String| {
+            a.hud.cmd.message(m);
+            a.sync();
+            quiet()
+        };
+        if p.output == "Meshes" {
+            return say(
+                self,
+                "BoundingBox: Output=Meshes is not implemented yet; only Solids and Curves are supported"
+                    .into(),
+            );
+        }
+        let f: [P3; 4] = if p.world {
             [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
         } else {
             self.scene.views[self.scene.active].camera.cplane
         };
-        let mut measured_boxes: Vec<(String, P3, P3)> = Vec::new();
+        let frame = bb::Frame {
+            origin: f[0],
+            xaxis: f[1],
+            yaxis: f[2],
+            zaxis: f[3],
+        };
+        let mut measured_boxes: Vec<[f64; 6]> = Vec::new();
         for id in &p.objects {
             let a = self.history.authority.as_ref().expect("ensured");
             let b = match a.doc.exact_bounds(*id) {
                 Ok(b) => b,
                 Err(e) => {
-                    self.hud.cmd.message(format!(
-                        "BoundingBox: {}: {}",
-                        self.label_of(*id),
-                        e.message()
-                    ));
-                    self.sync();
-                    return quiet();
+                    let m = format!("BoundingBox: {}: {}", self.label_of(*id), e.message());
+                    return say(self, m);
                 }
             };
-            let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-            for k in 0..8 {
-                let w = [
-                    if k & 1 == 0 { b[0] } else { b[3] },
-                    if k & 2 == 0 { b[1] } else { b[4] },
-                    if k & 4 == 0 { b[2] } else { b[5] },
-                ];
-                let d = sub(w, frame[0]);
-                for i in 0..3 {
-                    let t = dot(d, frame[i + 1]);
-                    lo[i] = lo[i].min(t);
-                    hi[i] = hi[i].max(t);
+            match bb::frame_bounds([b[0], b[1], b[2]], [b[3], b[4], b[5]], frame) {
+                Some(fb) => measured_boxes.push(fb),
+                None => {
+                    return say(
+                        self,
+                        "BoundingBox: invalid bounding-box coordinates or frame".into(),
+                    )
                 }
             }
-            measured_boxes.push((self.label_of(*id), lo, hi));
         }
-        let groups: Vec<(P3, P3)> = if p.cumulative {
-            let mut lo = [f64::INFINITY; 3];
-            let mut hi = [f64::NEG_INFINITY; 3];
-            for (_, l, h) in &measured_boxes {
-                for i in 0..3 {
-                    lo[i] = lo[i].min(l[i]);
-                    hi[i] = hi[i].max(h[i]);
-                }
+        let groups: Vec<[f64; 6]> = if p.cumulative {
+            let flat: Vec<f64> = measured_boxes.iter().flatten().copied().collect();
+            match bb::union_bounds(&flat) {
+                Ok(u) => vec![u],
+                Err(_) => return say(self, "BoundingBox: Nothing selected".into()),
             }
-            vec![(lo, hi)]
         } else {
-            measured_boxes.iter().map(|(_, l, h)| (*l, *h)).collect()
+            measured_boxes
         };
+        let lohi = |g: &[f64; 6]| ([g[0], g[1], g[2]], [g[3], g[4], g[5]]);
         let world = |u: f64, v: f64, w: f64| {
-            [0, 1, 2].map(|i| frame[0][i] + u * frame[1][i] + v * frame[2][i] + w * frame[3][i])
+            [0, 1, 2].map(|i| f[0][i] + u * f[1][i] + v * f[2][i] + w * f[3][i])
         };
-        let mut made = Vec::new();
-        for (lo, hi) in &groups {
-            let size = sub(*hi, *lo);
-            let tol = 1e-12 * size.iter().fold(1.0f64, |m, v| m.max(v.abs()));
-            let thin: Vec<usize> = (0..3).filter(|&i| size[i] <= tol).collect();
-            match thin.len() {
-                0 => {
+        let rect = |r: &[[f64; 3]; 5]| {
+            Geometry::Curve(NurbsCurve {
+                order: 2,
+                knots: (0..5).map(f64::from).collect(),
+                cvs: r.iter().flat_map(|p| [p[0], p[1], p[2], 1.0]).collect(),
+                rational: false,
+            })
+        };
+        // (geometry, grouped) per output box.
+        let mut made: Vec<(Vec<Geometry>, [f64; 6])> = Vec::new();
+        for g in &groups {
+            let (lo, hi) = lohi(g);
+            let Some(r) = bb::face_rectangles(lo, hi, frame, 1e-12) else {
+                return say(
+                    self,
+                    "BoundingBox: invalid bounding-box coordinates or frame".into(),
+                );
+            };
+            let rects = &r.rects[..r.count];
+            if p.output == "Curves" {
+                if rects.is_empty() {
+                    return say(
+                        self,
+                        "BoundingBox: Output=Curves requires a non-degenerate planar or 3D bounding box"
+                            .into(),
+                    );
+                }
+                made.push((rects.iter().map(rect).collect(), *g));
+                continue;
+            }
+            match rects.len() {
+                1 => made.push((vec![rect(&rects[0])], *g)),
+                6 => {
+                    let size = sub(hi, lo);
                     let o = world(lo[0], lo[1], lo[2]);
                     let m = [
-                        frame[1][0],
-                        frame[2][0],
-                        frame[3][0],
-                        o[0],
-                        frame[1][1],
-                        frame[2][1],
-                        frame[3][1],
-                        o[1],
-                        frame[1][2],
-                        frame[2][2],
-                        frame[3][2],
-                        o[2],
-                        0.0,
-                        0.0,
-                        0.0,
-                        1.0,
+                        f[1][0], f[2][0], f[3][0], o[0], f[1][1], f[2][1], f[3][1], o[1], f[1][2],
+                        f[2][2], f[3][2], o[2], 0.0, 0.0, 0.0, 1.0,
                     ];
                     let json = serde_json::json!({
                         "kind": "box", "dx": size[0], "dy": size[1], "dz": size[2],
                         "xform": m.to_vec(),
                     });
-                    made.push(Geometry::Solid(crate::exact::Source::Recipe(
-                        json.to_string(),
-                    )));
-                }
-                1 => {
-                    let k = thin[0];
-                    let (i, j) = ((k + 1) % 3, (k + 2) % 3);
-                    let corner = |a: f64, b: f64| {
-                        let mut t = *lo;
-                        t[i] = a;
-                        t[j] = b;
-                        world(t[0], t[1], t[2])
-                    };
-                    let pts = [
-                        corner(lo[i], lo[j]),
-                        corner(hi[i], lo[j]),
-                        corner(hi[i], hi[j]),
-                        corner(lo[i], hi[j]),
-                        corner(lo[i], lo[j]),
-                    ];
-                    made.push(Geometry::Curve(NurbsCurve {
-                        order: 2,
-                        knots: (0..5).map(f64::from).collect(),
-                        cvs: pts.iter().flat_map(|p| [p[0], p[1], p[2], 1.0]).collect(),
-                        rational: false,
-                    }));
+                    made.push((
+                        vec![Geometry::Solid(crate::exact::Source::Recipe(
+                            json.to_string(),
+                        ))],
+                        *g,
+                    ));
                 }
                 _ => {
-                    self.hud.cmd.message(
+                    return say(
+                        self,
                         "BoundingBox: Output=Solids needs a planar or 3D bounding box; \
                          BoundingBox is a line or a point"
-                            .to_string(),
-                    );
-                    self.sync();
-                    return quiet();
+                            .into(),
+                    )
                 }
             }
         }
+        let all: Vec<Geometry> = made.iter().flat_map(|(g, _)| g.clone()).collect();
         let done = self
             .history
-            .add_all(&mut self.scene.doc, made, crate::edit::DEFAULT_COLOR);
+            .add_all(&mut self.scene.doc, all, crate::edit::DEFAULT_COLOR);
         self.scene.rebuild();
-        match done {
-            Ok(names) => {
-                for (n, (lo, hi)) in names.iter().zip(&groups) {
-                    self.hud.cmd.message(bbox_report(n, *lo, *hi));
-                }
+        let names = match done {
+            Ok(n) => n,
+            Err(e) => return say(self, format!("BoundingBox: {e}")),
+        };
+        // Python: several rectangles of one box join a new group "Group<n>" (n from 0),
+        // in the same Undo step.
+        let mut reports = Vec::new();
+        let mut at = 0;
+        for (geoms, g) in &made {
+            let (lo, hi) = lohi(g);
+            let mine = &names[at..at + geoms.len()];
+            at += geoms.len();
+            if mine.len() == 1 {
+                reports.push(bbox_report(&mine[0], lo, hi));
+                continue;
             }
-            Err(e) => self.hud.cmd.message(format!("BoundingBox: {e}")),
+            let ids: Vec<hd::Id> = self
+                .scene
+                .doc
+                .objects
+                .iter()
+                .filter(|o| mine.contains(&o.id_string()))
+                .map(|o| hd::Id(o.id))
+                .collect();
+            let a = self.history.authority.as_mut().expect("ensured");
+            let taken: Vec<String> = a.doc.groups().iter().map(|g| g.name.clone()).collect();
+            let name = (0..)
+                .map(|n| format!("Group{n}"))
+                .find(|n| !taken.contains(n))
+                .expect("unbounded");
+            let objs: Vec<hd::Object> = ids
+                .iter()
+                .filter_map(|id| a.doc.object(*id).cloned())
+                .collect();
+            let grouped = a.step("BoundingBox", |t| {
+                let gid = t.add_group(&name)?;
+                for mut o in objs {
+                    o.attributes.groups.push(gid);
+                    t.replace_object(o)?;
+                }
+                Ok(())
+            });
+            if let Err(e) = grouped {
+                reports.push(format!("BoundingBox: {e}"));
+            }
+            reports.push(bbox_report(&name, lo, hi));
+        }
+        if p.output == "Curves" && made.iter().any(|(g, _)| g.len() > 1) {
+            let _ = self.after_layer_edit(Ok(String::new()));
+        }
+        for r in reports {
+            self.hud.cmd.message(r);
         }
         self.sync();
         edited()
@@ -1051,10 +1394,10 @@ impl App {
                     .collect();
                 match m.len() {
                     0 if tool == Tool::AddToGroup => Ok(None),
-                    0 => Err(format!("{cmd}: group {n:?} was not found")),
+                    0 => Err(format!("{cmd}: group '{n}' was not found")),
                     1 => Ok(Some(m[0])),
                     k => Err(format!(
-                        "{cmd}: group name {n:?} is ambiguous ({k} matches)"
+                        "{cmd}: group name '{n}' is ambiguous ({k} matches)"
                     )),
                 }
             }
@@ -1063,17 +1406,17 @@ impl App {
                 let name = self.label_of(*id);
                 match g.len() {
                     0 if tool == Tool::AddToGroup => {
-                        Err(format!("{cmd}: {name:?} is not in a group"))
+                        Err(format!("{cmd}: '{name}' is not in a group"))
                     }
                     0 => Err(format!(
-                        "{cmd}: {name:?} is not a group or a grouped object"
+                        "{cmd}: '{name}' is not a group or a grouped object"
                     )),
                     1 => Ok(Some(g[0])),
                     k if tool == Tool::AddToGroup => Err(format!(
-                        "{cmd}: {name:?} is in {k} groups -- type the group name"
+                        "{cmd}: '{name}' is in {k} groups -- type the group name"
                     )),
                     k => Err(format!(
-                        "{cmd}: selected target {name:?} is ambiguous ({k} groups)"
+                        "{cmd}: selected target '{name}' is ambiguous ({k} groups)"
                     )),
                 }
             }
@@ -1160,9 +1503,9 @@ impl App {
             let name = self.label_of(p.objects[0]);
             let g = self.groups_of(p.objects[0]).len();
             return self.finish_group_edit(vec![if g == 0 {
-                format!("RemoveFromGroup: {name:?} is not a group or a grouped object")
+                format!("RemoveFromGroup: '{name}' is not a group or a grouped object")
             } else {
-                format!("RemoveFromGroup: selected target {name:?} is ambiguous ({g} groups)")
+                format!("RemoveFromGroup: selected target '{name}' is ambiguous ({g} groups)")
             }]);
         };
         let ids = self.selected_ids();
@@ -1178,14 +1521,23 @@ impl App {
             ]);
         }
         let n = todo.len();
+        let copy = p.copy;
         let done = a.step("RemoveFromGroup", |t| {
             for mut o in todo {
                 o.attributes.groups.retain(|g| *g != group);
-                t.replace_object(o)?;
+                if copy {
+                    // Python `_copy_object`: a copy with the source's properties and its
+                    // other group memberships; the source stays in the group.
+                    o.id = hd::Id::new_random();
+                    t.add_object(o)?;
+                } else {
+                    t.replace_object(o)?;
+                }
             }
             Ok(())
         });
         self.finish_group_edit(vec![match done {
+            Ok(()) if copy => format!("RemoveFromGroup: copied {n} object(s)"),
             Ok(()) => format!("RemoveFromGroup: removed {n} object(s)"),
             Err(e) => format!("RemoveFromGroup: {e}"),
         }])
@@ -1223,14 +1575,14 @@ impl App {
             .collect();
         if matches.len() > 1 {
             return self.finish_group_edit(vec![format!(
-                "SetGroupName: group name {new_name:?} is ambiguous ({} matches)",
+                "SetGroupName: group name '{new_name}' is ambiguous ({} matches)",
                 matches.len()
             )]);
         }
         if let Some(m) = matches.first() {
             if !selected.contains(m) {
                 return self.finish_group_edit(vec![format!(
-                    "SetGroupName: group name {new_name:?} already exists"
+                    "SetGroupName: group name '{new_name}' already exists"
                 )]);
             }
         }
@@ -1242,7 +1594,7 @@ impl App {
                 .any(|g| g.id == survivor && g.name == new_name)
         {
             return self.finish_group_edit(vec![format!(
-                "SetGroupName: group is already named {new_name:?}"
+                "SetGroupName: group is already named '{new_name}'"
             )]);
         }
         let members: Vec<hd::Object> = a
@@ -1266,8 +1618,8 @@ impl App {
             Ok(())
         });
         self.finish_group_edit(vec![match done {
-            Ok(()) if n == 1 => format!("SetGroupName: renamed group to {new_name:?}"),
-            Ok(()) => format!("SetGroupName: combined {n} groups into {new_name:?}"),
+            Ok(()) if n == 1 => format!("SetGroupName: renamed group to '{new_name}'"),
+            Ok(()) => format!("SetGroupName: combined {n} groups into '{new_name}'"),
             Err(e) => format!("SetGroupName: {e}"),
         }])
     }
@@ -1537,7 +1889,7 @@ mod tests {
         assert_eq!(groups(&a, 2), 0);
         select(&mut a, &[0]);
         typed(&mut a, "SetGroupName\nBolts\n");
-        assert!(said(&a, "SetGroupName: renamed group to \"Bolts\""));
+        assert!(said(&a, "SetGroupName: renamed group to 'Bolts'"));
         let names: Vec<String> = a
             .history
             .authority
@@ -1591,5 +1943,140 @@ mod tests {
             "{:?}",
             c.cvs
         );
+    }
+
+    fn number_after(a: &App, prefix: &str) -> f64 {
+        let l = a
+            .hud
+            .cmd
+            .transcript()
+            .iter()
+            .rev()
+            .find(|l| l.starts_with(prefix))
+            .cloned()
+            .unwrap_or_else(|| panic!("{prefix}: {:?}", a.hud.cmd.transcript()));
+        l[prefix.len()..]
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .trim_end_matches(',')
+            .split(',')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    /// Area of a closed planar curve (Green's theorem on the exact NURBS, as Python), its
+    /// Units option, and AreaCentroid placing a point at the circle's centre.
+    #[test]
+    fn closed_curve_area_units_and_centroid() {
+        let mut a = app();
+        typed(&mut a, "Circle\n3,4,0\n2\n");
+        select(&mut a, &[0]);
+        typed(&mut a, "Area\n");
+        let pi = std::f64::consts::PI;
+        assert!((number_after(&a, "Area = ") - 4.0 * pi).abs() < 1e-9);
+        // Units=Inch (a millimetre model): square inches, then back to ModelUnits.
+        a.scene.selected.clear();
+        typed(&mut a, "Area\nUnits=Inch\n");
+        select(&mut a, &[0]);
+        typed(&mut a, "\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("square inches"), "{t}");
+        assert!(
+            (number_after(&a, "Area = ") - 4.0 * pi / 645.16).abs() < 1e-9,
+            "{t}"
+        );
+        a.scene.selected.clear();
+        typed(&mut a, "Area\nUnits=Liter\n");
+        assert!(said(&a, "Area: Liter is a volume unit, not an area unit"));
+        typed(&mut a, "Units=ModelUnits\n");
+        typed(&mut a, "\u{1b}");
+        select(&mut a, &[0]);
+        typed(&mut a, "AreaCentroid\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("Area Centroid = 3,4,0 (+/- "), "{t}");
+        let Geometry::Point(c) = a.scene.doc.objects.last().unwrap().geometry else {
+            panic!("{t}")
+        };
+        assert!(
+            (c[0] - 3.0).abs() < 1e-9 && (c[1] - 4.0).abs() < 1e-9,
+            "{c:?}"
+        );
+    }
+
+    /// Angle TwoObjects (two lines), typed object names, and Orient's Enter default.
+    #[test]
+    fn two_objects_typed_names_and_orient_default() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        typed(&mut a, "Line\n0,0,0\n0,3,0\n");
+        a.scene.selected.clear();
+        a.sync();
+        let n0 = a.scene.doc.objects[0].id_string();
+        let n1 = a.scene.doc.objects[1].id_string();
+        typed(&mut a, &format!("Angle\nTwoObjects\n{n0}\n{n1}\n\n"));
+        assert!(said(&a, "Angle = 90.000"), "{:?}", a.hud.cmd.transcript());
+        select(&mut a, &[]);
+        typed(&mut a, &format!("Length\n{n1}\n"));
+        assert!(said(&a, "Length = 3"), "{:?}", a.hud.cmd.transcript());
+        typed(&mut a, "Length\nnothing\n");
+        assert!(said(
+            &a,
+            "nothing is not a curve -- select curves to measure"
+        ));
+        typed(&mut a, "\u{1b}");
+        // Orient: Enter at "Target point 1 <Reference point 1>" keeps reference point 1.
+        select(&mut a, &[0]);
+        typed(&mut a, "Orient\n0,0,0\n4,0,0\n\n0,4,0\n");
+        let want = [0.0, 0.0, 0.0, 1.0, 0.0, 4.0, 0.0, 1.0];
+        let moved = a.scene.doc.objects.iter().any(|o| {
+            matches!(&o.geometry, Geometry::Curve(c)
+                if c.cvs.iter().zip(want).all(|(x, y)| (x - y).abs() < 1e-12))
+        });
+        assert!(moved, "{:?}", a.hud.cmd.transcript());
+    }
+
+    /// BoundingBox Output=Curves: six face rectangles grouped "Group0"; RemoveFromGroup
+    /// Copy=Yes copies the member out of the group.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn bounding_box_curves_and_remove_copy() {
+        let mut a = app();
+        typed(&mut a, "Cylinder\n0,0,0\n2\n5\n");
+        a.scene.selected.clear();
+        a.sync();
+        let n = a.scene.doc.objects[0].id_string();
+        typed(
+            &mut a,
+            &format!("BoundingBox\nOutput=Curves\nCoordinateSystem=World\n{n}\n"),
+        );
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(
+            t.contains("Group0: min (-2, -2, 0) max (2, 2, 5) size (4 x 4 x 5)"),
+            "{t}"
+        );
+        assert_eq!(a.scene.doc.objects.len(), 7, "{t}");
+        let doc = |a: &App| a.history.authority.as_ref().unwrap().doc.object_ids().len();
+        let before = doc(&a);
+        select(&mut a, &[]);
+        typed(&mut a, "RemoveFromGroup\nGroup0\nCopy=Yes\n");
+        select(&mut a, &[1]);
+        typed(&mut a, "\n");
+        assert!(
+            said(&a, "RemoveFromGroup: copied 1 object(s)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(doc(&a), before + 1);
+        select(&mut a, &[]);
+        typed(&mut a, "BoundingBox\nOutput=Meshes\n");
+        select(&mut a, &[0]);
+        typed(&mut a, "\n");
+        assert!(said(
+            &a,
+            "BoundingBox: Output=Meshes is not implemented yet"
+        ));
     }
 }
