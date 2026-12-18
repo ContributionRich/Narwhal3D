@@ -23,6 +23,7 @@ use std::collections::BTreeSet;
 mod annot;
 mod clipboard;
 mod ctxmenu;
+mod dialogs;
 mod docstate;
 mod effects_curves;
 mod gumball_menu;
@@ -105,6 +106,8 @@ pub struct App {
     inserting: Option<insert::Pending>,
     /// A running Picture (corners being picked).
     picturing: Option<picture::Pending>,
+    /// What the open modal dialog's answer is for.
+    dialog_purpose: Option<dialogs::Purpose>,
     /// A requested view capture (the host renders it: `service_capture`).
     capture: Option<std::path::PathBuf>,
     /// A running annotation command (Text, Leader, Dim*).
@@ -341,7 +344,10 @@ pub const HOST_RUN_COMMANDS: [&str; 34] = [
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
-pub const HOST_CHROME_KEYS: [&str; 19] = [
+pub const HOST_CHROME_KEYS: [&str; 22] = [
+    "units",
+    "picture",
+    "viewcapturetofile",
     "new",
     "open",
     "save",
@@ -610,6 +616,7 @@ impl App {
             prop_choices: Vec::new(),
             inserting: None,
             picturing: None,
+            dialog_purpose: None,
             capture: None,
             annotating: None,
             autosave_settings: None,
@@ -874,6 +881,7 @@ impl App {
                 None => Err("Picture: type \"Picture <path>.png\"".into()),
             },
             "viewcapturetofile" => self.request_capture(path),
+            "units" => self.units_command(),
             "import" | "export" | "purge" => self.exchange(&word, path),
             _ => return None,
         })
@@ -2982,6 +2990,9 @@ impl App {
     }
 
     pub fn key(&mut self, key: Key, mods: u32, text: &str) -> Changed {
+        if let Some(c) = self.dialog_key(key, mods, text) {
+            return c;
+        }
         // Escape closes an open menu first (its submenus one at a time).
         if key == Key::Esc {
             if let Some(c) = self.chrome_input(ChromeInput::Escape) {
@@ -3202,6 +3213,10 @@ impl App {
     }
 
     pub fn cursor(&mut self, x: f64, y: f64) -> Changed {
+        if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Move { x, y }) {
+            self.cursor = Some((x, y));
+            return c;
+        }
         let _ = self.chrome_input(ChromeInput::PointerMove { x, y });
         self.cursor = Some((x, y));
         if let Some((vertical, at)) = self.divider {
@@ -3401,6 +3416,9 @@ impl App {
     /// however the hand moved; Alt forces the rectangle; within 3 px is a click) or a
     /// window (left to right) / crossing (right to left) rectangle.
     pub fn release(&mut self, x: f64, y: f64) -> Changed {
+        if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Up { x, y }) {
+            return c;
+        }
         self.hud.sel_rect = None;
         if self.divider.take().is_some() {
             self.scene.refresh_wires();
@@ -3486,6 +3504,9 @@ impl App {
     pub fn press_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
         self.cursor = Some((x, y));
         self.press = None;
+        if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Down { x, y }) {
+            return c;
+        }
         if let Some(d) = self.divider_at(x, y) {
             self.divider = Some(d);
             return Changed {

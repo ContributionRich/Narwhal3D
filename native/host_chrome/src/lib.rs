@@ -33,6 +33,7 @@ use narwhal_ui_core::layers_panel::{self, LayersMetrics};
 use narwhal_ui_core::object_properties::{aggregate_values, AggregateState};
 use narwhal_ui_core::theme::{token_rgb, ThemeId};
 use narwhal_ui_core::{toolbar, ui_right_dock};
+pub use panels::dialog::{Answer, Dialog, DialogInput, DialogKey, Outcome};
 pub use panels::display::DisplayPanel;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};

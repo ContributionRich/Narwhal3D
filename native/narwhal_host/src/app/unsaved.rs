@@ -106,7 +106,18 @@ impl App {
     fn ask_unsaved(&mut self) {
         let q = self.unsaved_question();
         self.sync();
-        self.hud.cmd.message(q);
+        self.hud.cmd.message(q.clone());
+        // With the window the question is a modal dialog (Y / N / Esc answer it there).
+        if self.hud.chrome.is_some() {
+            let heading = q.trim_end_matches(" (Yes/No/Cancel)");
+            self.open_dialog(
+                narwhal_host_chrome::Dialog::question(
+                    heading,
+                    "Your changes are lost if you don't save them.",
+                ),
+                super::dialogs::Purpose::Unsaved,
+            );
+        }
     }
 
     fn replace_now(&mut self, action: Replace) -> Result<String, String> {

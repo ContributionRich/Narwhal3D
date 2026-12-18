@@ -225,6 +225,8 @@ pub struct HostUi {
     pub choose_popup: Option<([f64; 2], Vec<String>)>,
     /// The open Properties picker: its top-left and rows (label, optional swatch).
     pub prop_popup: Option<PropPopup>,
+    /// The open modal dialog, over everything (see `app::dialogs`).
+    pub dialog: Option<narwhal_host_chrome::Dialog>,
     /// The selection rectangle being dragged (`x0, y0, x1, y1`, window pixels).
     pub sel_rect: Option<[f64; 4]>,
 }
@@ -260,6 +262,7 @@ impl HostUi {
             osnap_popup: None,
             choose_popup: None,
             prop_popup: None,
+            dialog: None,
             sel_rect: None,
         }
     }
@@ -946,6 +949,11 @@ impl HostUi {
                     l.rect(r(layer_popup::swatch_rect(p.at, k)), rgba)?;
                 }
             }
+        }
+        // A modal dialog over everything.
+        let (theme, scale) = (self.chrome_state.theme, self.chrome_state.scale);
+        if let Some(d) = self.dialog.as_mut() {
+            d.paint(&mut l, width, height, theme, scale, measure)?;
         }
         l.finish()
     }
