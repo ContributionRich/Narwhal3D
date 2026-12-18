@@ -751,9 +751,12 @@ fn bevel(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(),
             "the {kind:?} recipe: a bevel size must be finite and positive (got {size})"
         )));
     }
-    if laws_in.is_some() && chamfer {
+    // A chamfer takes one distance per edge (OCCT BRepFilletAPI_MakeChamfer::Add(d, edge));
+    // a distance that changes along an edge has no exact chamfer here.
+    if chamfer && laws_in.iter().flatten().any(|(_, (r0, r1))| r0 != r1) {
         return Err(refuse(
-            "the \"chamfer\" recipe: endpoint radius laws are not supported for chamfers",
+            "the \"chamfer\" recipe: a distance that changes along an edge is not implemented \
+             (one chamfer distance per edge)",
         ));
     }
     let edge_count = part_count(replay, kind, EDGE)?;
@@ -868,7 +871,7 @@ fn bevel(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(),
     let status = unsafe {
         narwhal_occt_adapter_replay_bevel(
             replay.context(),
-            0,
+            u32::from(chamfer),
             size,
             chosen.as_ptr(),
             chosen.len(),
@@ -2507,6 +2510,31 @@ mod tests {
             (d[0] - 0.5 * k).abs() < 1e-3 && (d[1] - 1.5 * k).abs() < 1e-3,
             "{d:?}"
         );
+    }
+
+    /// A chamfer with a different distance per edge replays exactly (one more planar face
+    /// per edge, airtight); a distance that changes along one edge is refused by name.
+    #[test]
+    fn chamfer_takes_one_distance_per_edge() {
+        use serde_json::{json, Value};
+        let boxr = json!({"kind":"box","dx":10,"dy":10,"dz":10});
+        let q = json!({"a": boxr, "edges": [1, 3]}).to_string();
+        let t: Value =
+            serde_json::from_str(&super::bevel_edge_targets(q.as_bytes()).unwrap()).unwrap();
+        let rec = |radii: Value| {
+            json!({"kind":"chamfer","a": boxr, "size": 1.0, "edges": [1, 3],
+                "edge_radii": radii, "edge_endpoints": t["edge_endpoints"],
+                "edge_targets": t["edge_targets"]})
+            .to_string()
+        };
+        let out = crate::recipe::replay_recipe(rec(json!([[0.5, 0.5], [2.0, 2.0]])).as_bytes(), 0)
+            .expect("per-edge distances replay");
+        let same = crate::recipe::replay_recipe(rec(json!([[0.5, 0.5], [0.5, 0.5]])).as_bytes(), 0)
+            .expect("equal distances replay");
+        assert_ne!(out, same, "the second edge's own distance is used");
+        let e = crate::recipe::replay_recipe(rec(json!([[0.5, 1.5], [2.0, 2.0]])).as_bytes(), 0)
+            .unwrap_err();
+        assert!(format!("{e:?}").contains("changes along an edge"), "{e:?}");
     }
 
     /// The reordering scenario: the SAME world edge under a different edge id and the

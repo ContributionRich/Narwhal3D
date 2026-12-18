@@ -23,6 +23,9 @@ pub(super) fn handles(effect: &Effect) -> bool {
             | Effect::Offset(_)
             | Effect::Split(_)
             | Effect::Trim(_)
+            | Effect::Divide(_)
+            | Effect::Extend(_)
+            | Effect::Rigid { .. }
             | Effect::MarkCurvature { .. }
     )
 }
@@ -242,6 +245,21 @@ impl App {
         layer: Option<hd::Id>,
         extra: Vec<hd::Object>,
     ) -> Result<Vec<String>, String> {
+        self.commit_exact_grouped(label, remove, made, layer, extra, false)
+            .map(|(names, _)| names)
+    }
+
+    /// [`Self::commit_exact`]; with `group`, every new object joins ONE new group (named
+    /// as Group does) in the same Undo record. Returns the names and the group's name.
+    fn commit_exact_grouped(
+        &mut self,
+        label: &str,
+        remove: &[String],
+        made: Vec<Made>,
+        layer: Option<hd::Id>,
+        extra: Vec<hd::Object>,
+        group: bool,
+    ) -> Result<(Vec<String>, Option<String>), String> {
         let remove = remove
             .iter()
             .map(|n| self.id_named(n))
@@ -265,17 +283,237 @@ impl App {
         }
         objects.extend(extra);
         let names: Vec<String> = objects.iter().map(|o| name_of(o.id)).collect();
+        let group_name = group.then(|| {
+            let taken: Vec<String> = a
+                .doc
+                .groups()
+                .iter()
+                .map(|g| g.name.to_lowercase())
+                .collect();
+            (1..)
+                .map(|n| format!("Group{n:02}"))
+                .find(|n| !taken.contains(&n.to_lowercase()))
+                .expect("unbounded")
+        });
         let mut tx = a.doc.begin(label);
-        for id in remove {
-            tx.delete_object(id).map_err(|e| e.message().to_string())?;
-        }
-        for o in objects {
-            tx.add_object(o).map_err(|e| e.message().to_string())?;
+        let done = (|| {
+            let g = match &group_name {
+                Some(n) => Some(tx.add_group(n)?),
+                None => None,
+            };
+            for id in remove {
+                tx.delete_object(id)?;
+            }
+            for mut o in objects {
+                if let Some(g) = g {
+                    o.attributes.groups.push(g);
+                }
+                tx.add_object(o)?;
+            }
+            Ok::<_, hd::Error>(())
+        })();
+        if let Err(e) = done {
+            tx.cancel();
+            return Err(e.message().to_string());
         }
         tx.commit();
         self.history.refresh(&mut self.scene.doc)?;
         self.scene.rebuild();
-        Ok(names)
+        Ok((names, group_name))
+    }
+
+    /// Scale Rigid: each object moves (or a copy moves) by `m`'s image of its TIGHT
+    /// bounding-box centre minus that centre, measured by OCCT on its exact shape; its shape
+    /// and size never change. ONE Undo record. APPLIED: the count (moved) or the copies'
+    /// names (copied).
+    fn rigid(
+        &mut self,
+        names: &[String],
+        m: &[f64; 16],
+        copy: bool,
+    ) -> Result<(String, bool), String> {
+        let a = self
+            .history
+            .authority
+            .as_ref()
+            .ok_or("no document: edits need the native document")?;
+        let mut moves = Vec::new();
+        for n in names {
+            let id = self.id_named(n)?;
+            let b = a
+                .doc
+                .exact_bounds(id)
+                .map_err(|e| format!("Scale Rigid: {n}: {}", e.message()))?;
+            let c = [
+                0.5 * (b[0] + b[3]),
+                0.5 * (b[1] + b[4]),
+                0.5 * (b[2] + b[5]),
+            ];
+            // column-major 4x4 (crate::geom::from_columns)
+            let image = |k: usize| m[k] * c[0] + m[4 + k] * c[1] + m[8 + k] * c[2] + m[12 + k];
+            let v = [image(0) - c[0], image(1) - c[1], image(2) - c[2]];
+            // row-major 4x4 (host_document transformed_object)
+            let mut t = [0.0; 16];
+            t[0] = 1.0;
+            t[5] = 1.0;
+            t[10] = 1.0;
+            t[15] = 1.0;
+            t[3] = v[0];
+            t[7] = v[1];
+            t[11] = v[2];
+            let mut o = a
+                .doc
+                .transformed_object(id, &t)
+                .map_err(|e| format!("Scale Rigid: {n}: {}", e.message()))?;
+            if copy {
+                o.id = a
+                    .doc
+                    .duplicate_object(id)
+                    .map_err(|e| e.message().to_string())?
+                    .id;
+            }
+            moves.push(o);
+        }
+        let made: Vec<String> = moves.iter().map(|o| name_of(o.id)).collect();
+        let a = self
+            .history
+            .authority
+            .as_mut()
+            .ok_or("no document: edits need the native document")?;
+        let mut tx = a.doc.begin(if copy { "Scale Copy" } else { "Scale" });
+        let done = (|| {
+            for o in moves {
+                if copy {
+                    tx.add_object(o)?;
+                } else {
+                    tx.replace_object(o)?;
+                }
+            }
+            Ok::<_, hd::Error>(())
+        })();
+        if let Err(e) = done {
+            tx.cancel();
+            return Err(e.message().to_string());
+        }
+        tx.commit();
+        self.history.refresh(&mut self.scene.doc)?;
+        self.scene.rebuild();
+        Ok(if copy {
+            (made.join("\n"), !made.is_empty())
+        } else {
+            (made.len().to_string(), !made.is_empty())
+        })
+    }
+
+    /// Extend: each output curve enters as command_core says -- `NEW` a new curve,
+    /// `MERGE` one longer curve replacing its source, `JOINED` the segments of one
+    /// polycurve per extended curve (a `SOURCE` segment is the source curve itself, exact),
+    /// replacing its source -- all in ONE Undo record. APPLIED: one name per extended curve.
+    fn extend(
+        &mut self,
+        r: narwhal_command_core::extend::ExtendRequest,
+    ) -> Result<(String, bool), String> {
+        use narwhal_command_core::curve_output::{FLAG_SOURCE, JOIN_JOINED};
+        let mut made: Vec<Made> = Vec::new();
+        // the made object for each extended curve (its first output curve)
+        let mut owner: Vec<Option<usize>> = vec![None; r.extended.len()];
+        let mut segments: Vec<Vec<NurbsCurve>> = vec![Vec::new(); r.extended.len()];
+        for c in &r.curves {
+            let g = c.group as usize;
+            let src = r
+                .extended
+                .get(g)
+                .ok_or("an output curve of no extended curve")?;
+            let curve = if c.flags & FLAG_SOURCE != 0 {
+                self.curve_named(&src.name)?.0
+            } else {
+                let Geometry::Curve(k) = curve_of(c)? else {
+                    unreachable!()
+                };
+                k
+            };
+            if c.join == JOIN_JOINED {
+                segments[g].push(curve);
+            } else {
+                owner[g].get_or_insert(made.len());
+                made.push(nurbs(&curve)?);
+            }
+        }
+        for (g, parts) in segments.iter().enumerate() {
+            if !parts.is_empty() {
+                owner[g].get_or_insert(made.len());
+                made.push(joined(parts)?);
+            }
+        }
+        let remove: Vec<String> = r
+            .extended
+            .iter()
+            .filter(|e| e.replace)
+            .map(|e| e.name.clone())
+            .collect();
+        let names = self.commit_exact("Extend", &remove, made, None, Vec::new())?;
+        let lines: Vec<String> = owner
+            .iter()
+            .map(|k| k.map_or_else(String::new, |k| names[k].clone()))
+            .collect();
+        Ok((lines.join("\n"), true))
+    }
+
+    /// Divide: points (Split=No) or the curve's exact pieces (Split=Yes; the shorter
+    /// remainder dropped when asked), plus the end marks, optionally grouped (GroupOutput),
+    /// as ONE Undo record. APPLIED text: `"<pieces> [group]"`.
+    fn divide(
+        &mut self,
+        r: narwhal_command_core::divide::DivideRequest,
+    ) -> Result<(String, bool), String> {
+        let point = |p: [f64; 3]| -> Result<Made, String> {
+            let shown = Geometry::Point(p);
+            let archive = crate::authority::encode(&shown)?;
+            Ok(Made { shown, archive })
+        };
+        let mut made = Vec::new();
+        let mut remove = Vec::new();
+        let mut pieces = 0;
+        for plan in &r.plans {
+            if r.split {
+                let (_, lo, hi) = self.curve_named(&plan.name)?;
+                let mut at = vec![lo];
+                at.extend(
+                    plan.items
+                        .iter()
+                        .map(|p| p[0])
+                        .filter(|&t| t > lo && t < hi),
+                );
+                at.push(hi);
+                let mut rows: Vec<[f64; 3]> = at.windows(2).map(|w| [w[0], w[1], 0.0]).collect();
+                if plan.delete_last && rows.len() > 1 {
+                    rows.pop();
+                }
+                let cut = self.split_curve(&plan.name, &rows)?;
+                pieces += cut.len();
+                made.extend(cut);
+                remove.push(plan.name.clone());
+            } else {
+                for p in &plan.items {
+                    made.push(point(*p)?);
+                }
+            }
+            for p in &plan.marks {
+                made.push(point(*p)?);
+            }
+        }
+        if made.is_empty() {
+            return Ok(("0".into(), false));
+        }
+        let (_, group) =
+            self.commit_exact_grouped("Divide", &remove, made, None, Vec::new(), r.group)?;
+        Ok((
+            match group {
+                Some(g) => format!("{pieces} {g}"),
+                None => pieces.to_string(),
+            },
+            true,
+        ))
     }
 
     /// Applies a curve command's effect as one Undo record; refusals change nothing.
@@ -285,6 +523,9 @@ impl App {
             Effect::Join(names) => self.join(names),
             Effect::Offset(request) => self.offset(request),
             Effect::Split(request) => self.split(request),
+            Effect::Divide(request) => self.divide(request),
+            Effect::Extend(request) => self.extend(request),
+            Effect::Rigid { names, m, copy } => self.rigid(&names, &m, copy),
             Effect::Trim(request) => self.trim(request),
             Effect::MarkCurvature {
                 point,
@@ -512,8 +753,22 @@ impl App {
                     }
                     n
                 })
+            } else if r.flags & split::SPLIT_SHRINK != 0 {
+                Err("Shrink=Yes is not implemented in the native host yet".into())
             } else {
-                Err("splitting along isocurves is not implemented in the native host yet".into())
+                let direction = if r.flags & split::SPLIT_DIRECTION_BOTH != 0 {
+                    2
+                } else if r.flags & split::SPLIT_DIRECTION_V != 0 {
+                    1
+                } else {
+                    0
+                };
+                self.split_isocurve(&item.name, &item.rows, direction)
+                    .map(|pieces| {
+                        let n = pieces.len();
+                        surfaces.extend(pieces);
+                        n
+                    })
             };
             match outcome {
                 Ok(n) if n < 2 => lines.push("0".into()),
@@ -530,6 +785,25 @@ impl App {
         }
         self.commit_exact("Split", &remove, made, None, surfaces)?;
         Ok((text, true))
+    }
+
+    /// Split Isocurve: one surface's exact pieces along its own isocurves through
+    /// `points` (host_document `split_isocurve`; `direction` 0 U, 1 V, 2 both).
+    fn split_isocurve(
+        &self,
+        name: &str,
+        points: &[[f64; 3]],
+        direction: u32,
+    ) -> Result<Vec<hd::Object>, String> {
+        let id = self.id_named(name)?;
+        let a = self
+            .history
+            .authority
+            .as_ref()
+            .ok_or("no document: edits need the native document")?;
+        a.doc
+            .split_isocurve(id, points, direction)
+            .map_err(|e| e.message().to_string())
     }
 
     /// A surface's exact pieces cut by `cutters` through OCCT (host_document
@@ -624,21 +898,66 @@ impl App {
                         closed,
                     },
                 );
+            } else {
+                let faces = self.surface_curvature_targets(&name);
+                if let Some(t) = faces.first() {
+                    self.runner.set_curvature_target(t.clone());
+                }
+                self.runner.curvature_faces = if faces.len() > 1 { faces } else { Vec::new() };
             }
         }
         steps
     }
 
-    /// A single surface whose extents hold `p` (the smallest one), for Trim's pick
+    /// Curvature's exact target for a single surface: its own NURBS surface (the
+    /// untrimmed surface; trims do not change curvature). Polysurfaces have no target here.
+    fn surface_curvature_targets(
+        &self,
+        name: &str,
+    ) -> Vec<narwhal_command_core::curvature::CurvatureTarget> {
+        let Some(o) = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == name)
+        else {
+            return Vec::new();
+        };
+        let Geometry::Brep { faces, .. } = &o.geometry else {
+            return Vec::new();
+        };
+        faces
+            .iter()
+            .filter_map(|f| face_curvature_target(&f.surface))
+            .collect()
+    }
+
+    /// A surface or polysurface (as displayed) whose extents hold `p` (the smallest one),
+    /// for Trim's pick; an exact recipe solid by the box of its OCCT display
     /// (OURS: picking only selects; the cut itself is OCCT's).
     fn surface_under(&self, p: [f64; 3]) -> Option<String> {
         self.scene
             .doc
             .objects
             .iter()
-            .filter(|o| matches!(&o.geometry, Geometry::Brep { faces, .. } if faces.len() == 1))
             .filter_map(|o| {
-                let (lo, hi) = crate::geom::bounds(&o.geometry)?;
+                let (lo, hi) = match &o.geometry {
+                    Geometry::Brep { .. } => crate::geom::bounds(&o.geometry)?,
+                    // An exact recipe solid: the box of its OCCT display.
+                    Geometry::Solid(_) => {
+                        let d = self.scene.exact.get(&o.id)?;
+                        let mut pts = d.faces.iter().flat_map(|f| f.vertices.iter());
+                        let first = *pts.next()?;
+                        pts.fold((first, first), |(lo, hi), q| {
+                            (
+                                [0, 1, 2].map(|i| lo[i].min(q[i])),
+                                [0, 1, 2].map(|i| hi[i].max(q[i])),
+                            )
+                        })
+                    }
+                    _ => return None,
+                };
                 let pad = 1e-6 * (0..3).map(|k| hi[k] - lo[k]).fold(1.0, f64::max);
                 (0..3)
                     .all(|k| p[k] >= lo[k] - pad && p[k] <= hi[k] + pad)
@@ -771,6 +1090,93 @@ impl App {
         };
         Ok((shown.unwrap_or_default(), true))
     }
+}
+
+/// A rounded rectangle as ONE exact closed degree-2 NURBS curve (OURS): each side a
+/// degree-2 line, each corner a rational quarter circle of radius `r` (weight 1/sqrt 2 on
+/// the corner), tangent where they meet. Corners `c` in loop order; parameter = arc length.
+pub(crate) fn rounded_rectangle(
+    c: [[f64; 3]; 4],
+    r: f64,
+) -> Result<crate::document::NurbsCurve, String> {
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let len = |a: [f64; 3]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    let at = |p: [f64; 3], d: [f64; 3], t: f64| [p[0] + d[0] * t, p[1] + d[1] * t, p[2] + d[2] * t];
+    let side = |i: usize| sub(c[(i + 1) % 4], c[i]);
+    let short = (0..4).map(|i| len(side(i))).fold(f64::MAX, f64::min);
+    if r <= 0.0 || !r.is_finite() || r > 0.5 * short + 1e-12 {
+        return Err(format!(
+            "Rounded rectangle: the corner radius {r} does not fit (at most half the shorter side)"
+        ));
+    }
+    let unit = |i: usize| {
+        let d = side(i);
+        let l = len(d);
+        [d[0] / l, d[1] / l, d[2] / l]
+    };
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let mut cvs: Vec<f64> = Vec::new();
+    let mut knots = vec![0.0, 0.0];
+    let mut t = 0.0;
+    let mut push = |p: [f64; 3], wt: f64| cvs.extend([p[0] * wt, p[1] * wt, p[2] * wt, wt]);
+    let start = at(c[0], unit(0), r);
+    push(start, 1.0);
+    for i in 0..4 {
+        let d = unit(i);
+        let a = at(c[i], d, r);
+        let b = at(c[(i + 1) % 4], d, -r);
+        let l = len(sub(b, a));
+        if l > 1e-12 {
+            push(at(a, d, 0.5 * l), 1.0);
+            push(b, 1.0);
+            t += l;
+            knots.extend([t, t]);
+        }
+        // the corner arc at c[i + 1]: from b, through the corner (weighted), to the next side
+        let e = at(c[(i + 1) % 4], unit((i + 1) % 4), r);
+        push(c[(i + 1) % 4], w);
+        push(e, 1.0);
+        t += r * std::f64::consts::FRAC_PI_2;
+        knots.extend([t, t]);
+    }
+    Ok(crate::document::NurbsCurve {
+        order: 3,
+        knots,
+        cvs,
+        rational: true,
+    })
+}
+
+/// Curvature's exact target for one face: its own untrimmed NURBS surface (OURS).
+fn face_curvature_target(
+    s: &crate::document::NurbsSurface,
+) -> Option<narwhal_command_core::curvature::CurvatureTarget> {
+    let cvs: Vec<f64> = if s.rational {
+        s.cvs.clone()
+    } else {
+        s.cvs
+            .chunks_exact(4)
+            .flat_map(|h| [h[0], h[1], h[2]])
+            .collect()
+    };
+    let [nu, nv] = s.count;
+    let at = |i: usize, j: usize| {
+        let h = &s.cvs[(i * nv + j) * 4..][..4];
+        [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+    };
+    let same = |p: [f64; 3], q: [f64; 3]| (0..3).all(|k| (p[k] - q[k]).abs() <= 1e-12);
+    let closed_u = (0..nv).all(|j| same(at(0, j), at(nu - 1, j)));
+    let closed_v = (0..nu).all(|i| same(at(i, 0), at(i, nv - 1)));
+    narwhal_command_core::curvature::CurvatureTarget::nurbs_surface(
+        s.order,
+        s.knots[0].clone(),
+        s.knots[1].clone(),
+        cvs,
+        s.rational,
+        closed_u,
+        closed_v,
+    )
+    .ok()
 }
 
 #[cfg(test)]
@@ -1168,22 +1574,31 @@ mod tests {
     }
 
     #[test]
-    fn join_of_surfaces_is_exact_or_refused_by_name() {
+    fn join_adjacent_surfaces_into_one_polysurface_in_one_undo() {
         let mut a = app();
         typed(&mut a, "Plane\n0,0,0\n5,10,0\n");
         typed(&mut a, "Plane\n5,0,0\n10,10,0\n");
         let n = names(&a);
         typed(&mut a, "SelAll\nJoin\n");
         assert!(
-            a.hud
-                .cmd
-                .transcript()
-                .iter()
-                .any(|m| m.contains("refused: exact Join")),
+            last(&a).contains("Joined 2 objects into 1"),
             "{:?}",
             a.hud.cmd.transcript()
         );
-        assert_eq!(names(&a), n, "a refused Join keeps every input");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        let auth = a.history.authority.as_ref().unwrap();
+        let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+        assert!(
+            auth.doc.object(id).unwrap().master.is_some(),
+            "an exact OCCT master"
+        );
+        let what = auth.what(id).unwrap();
+        assert!(
+            what.starts_with("polysurface") && what.contains("2 faces"),
+            "{what}"
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), n, "one Undo restores both surfaces");
     }
 
     #[test]
@@ -1212,5 +1627,293 @@ mod tests {
         );
         assert_eq!(a.scene.doc.objects.len(), 3, "{:?}", a.hud.cmd.transcript());
         assert_eq!(layer_of(&a, 2), home, "Cap: the input's layer");
+    }
+
+    #[test]
+    fn split_and_trim_a_polysurface_keep_it_one_polysurface() {
+        let mut a = app();
+        typed(&mut a, "Plane\n0,0,0\n5,10,0\n");
+        typed(&mut a, "Plane\n5,0,0\n10,10,0\n");
+        typed(&mut a, "SelAll\nJoin\n");
+        typed(&mut a, "SelNone\n");
+        typed(&mut a, "Line\n7,-1,0\n7,11,0\n");
+        let n = names(&a);
+        typed(&mut a, &format!("Split\n{}\n\n{}\n\n", n[0], n[1]));
+        let faces = |a: &super::App| {
+            let auth = a.history.authority.as_ref().unwrap();
+            let mut f: Vec<usize> = surfaces(a)
+                .iter()
+                .map(|k| {
+                    let id = narwhal_host_document::Id(a.scene.doc.objects[*k].id);
+                    match auth.doc.display(id).unwrap() {
+                        narwhal_host_document::display::DisplayGeometry::Brep { faces, .. } => {
+                            faces.len()
+                        }
+                        g => panic!("{g:?}"),
+                    }
+                })
+                .collect();
+            f.sort();
+            f
+        };
+        assert_eq!(faces(&a), vec![1, 2], "{:?}", a.hud.cmd.transcript());
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), n);
+        typed(&mut a, &format!("Trim\n{}\n\n9,5,0\n\n", n[1]));
+        assert_eq!(faces(&a), vec![2], "{:?}", a.hud.cmd.transcript());
+    }
+
+    #[test]
+    fn trim_finds_a_recipe_solid_under_the_pick() {
+        let mut a = app();
+        typed(&mut a, "Cylinder\n1,2,0\n2\n5\n");
+        assert!(matches!(
+            a.scene.doc.objects[0].geometry,
+            Geometry::Solid(_)
+        ));
+        typed(&mut a, "Line\n-2,2,5\n4,2,5\n");
+        let n = names(&a);
+        typed(&mut a, &format!("Trim\n{}\n\n1,3,5\n\n", n[1]));
+        let t = a.hud.cmd.transcript().join("\n");
+        // The host received the solid: a curve on one face cannot separate it, so the
+        // exact splitter refuses it by name (not "nothing trimmable under the pick").
+        assert!(t.contains("do not separate it exactly"), "{t}");
+        assert_eq!(names(&a), n);
+    }
+
+    #[test]
+    fn split_isocurve_cuts_a_surface_along_its_own_isocurves() {
+        let mut a = app();
+        typed(&mut a, "Plane\n0,0,0\n10,10,0\n");
+        let n = names(&a);
+        typed(
+            &mut a,
+            &format!("Split\n{}\n\nIsocurve\nDirection\nBoth\n4,6,0\n\n", n[0]),
+        );
+        assert_eq!(surfaces(&a).len(), 4, "{:?}", a.hud.cmd.transcript());
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), n);
+        typed(
+            &mut a,
+            &format!("Split\n{}\n\nShrink=Yes\nIsocurve\n4,6,0\n\n", n[0]),
+        );
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("Shrink=Yes is not implemented"), "{t}");
+        assert_eq!(names(&a), n);
+    }
+
+    #[test]
+    fn curvature_on_a_surface_marks_its_exact_principal_circle() {
+        let mut a = app();
+        typed(&mut a, "Plane\n0,0,0\n10,10,0\n");
+        // Its face becomes an exact quarter cylinder of radius 5 about the z axis.
+        let Geometry::Brep { faces, .. } = &mut a.scene.doc.objects[0].geometry else {
+            panic!()
+        };
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let mut cvs = Vec::new();
+        for (p, wt) in [([5.0, 0.0], 1.0), ([5.0, 5.0], w), ([0.0, 5.0], 1.0)] {
+            for z in [0.0, 10.0] {
+                cvs.extend([p[0] * wt, p[1] * wt, z * wt, wt]);
+            }
+        }
+        faces[0].surface = crate::document::NurbsSurface {
+            order: [3, 2],
+            count: [3, 2],
+            knots: [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 1.0]],
+            cvs,
+            rational: true,
+        };
+        faces[0].planar = false;
+        let s = names(&a)[0].clone();
+        typed(
+            &mut a,
+            &format!("Curvature\nMarkCurvature=Yes\n{s}\n5,0,5\n"),
+        );
+        let t = a.hud.cmd.transcript().join("\n");
+        let circles: Vec<_> = (1..a.scene.doc.objects.len())
+            .filter(|&k| matches!(a.scene.doc.objects[k].geometry, Geometry::Curve(_)))
+            .map(|k| curve(&a, k).0)
+            .collect();
+        assert!(
+            circles.iter().any(|c| c.iter().step_by(2).all(|p| {
+                ((p[0] * p[0] + p[1] * p[1]).sqrt() - 5.0).abs() < 1e-9 && (p[2] - 5.0).abs() < 1e-9
+            })),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn rounded_rectangle_is_one_exact_curve_of_lines_and_quarter_circles() {
+        let mut a = app();
+        typed(&mut a, "Rectangle\nRounded\n0,0,0\n10,6,0\n2\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let Geometry::Curve(c) = &a.scene.doc.objects[0].geometry else {
+            panic!("{:?}", a.scene.doc.objects[0].geometry)
+        };
+        assert!(c.rational && c.order == 3);
+        assert_eq!(c.cvs.len() / 4, 17);
+        // Every point of the curve lies on the rounded outline: on a side, or exactly r from
+        // its corner arc's centre.
+        let centres = [[2.0, 2.0], [8.0, 2.0], [8.0, 4.0], [2.0, 4.0]];
+        let pts = crate::tess::sample_curve(c, 1000.0);
+        assert!(pts.len() > 40);
+        for p in pts {
+            let on_side = (p[1].abs() < 1e-9 || (p[1] - 6.0).abs() < 1e-9)
+                && (2.0..=8.0).contains(&p[0])
+                || (p[0].abs() < 1e-9 || (p[0] - 10.0).abs() < 1e-9) && (2.0..=4.0).contains(&p[1]);
+            let on_arc = centres.iter().any(|q| {
+                (((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt() - 2.0).abs() < 1e-9
+            });
+            assert!(on_side || on_arc, "{p:?}");
+        }
+        typed(&mut a, "Rectangle\nRounded\n0,0,0\n10,6,0\n4\n");
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            1,
+            "a radius past half the short side is refused"
+        );
+        let quad = [
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 6.0, 0.0],
+            [0.0, 6.0, 0.0],
+        ];
+        assert!(super::rounded_rectangle(quad, 3.0).is_ok());
+        assert!(super::rounded_rectangle(quad, 3.5).is_err());
+    }
+
+    #[test]
+    fn divide_splits_exactly_and_groups_its_output_in_one_undo() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        let l = names(&a)[0].clone();
+        typed(&mut a, &format!("Divide\nSplit=Yes\n{l}\n\n4\n"));
+        let t = a.hud.cmd.transcript().join("\n");
+        let mut spans: Vec<[i64; 2]> = (0..a.scene.doc.objects.len())
+            .map(|k| {
+                let (p, _) = curve(&a, k);
+                [p[0][0], p.last().unwrap()[0]].map(|x| (x * 1e9).round() as i64)
+            })
+            .collect();
+        spans.sort();
+        let g = 1_000_000_000_i64;
+        let want: Vec<[i64; 2]> = (0..4)
+            .map(|i| [i * 25 * g / 10, (i + 1) * 25 * g / 10])
+            .collect();
+        assert_eq!(spans, want, "{t}");
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), vec![l.clone()], "one Undo record");
+        // GroupOutput: the points join ONE new group.
+        typed(&mut a, &format!("Divide\nGroupOutput=Yes\n{l}\n\n4\n"));
+        let auth = a.history.authority.as_ref().unwrap();
+        let groups = auth.doc.groups().to_vec();
+        assert_eq!(groups.len(), 1, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(auth.doc.group_members(groups[0].id).len(), 5);
+    }
+
+    #[test]
+    fn scale_rigid_moves_by_the_tight_box_centre_and_keeps_the_shape() {
+        let mut a = app();
+        // A 120 degree arc: its control hull reaches y = 2/sqrt 3, its tight box only y = 1,
+        // so the tight centre is (0.25, 0.5).
+        let h = 0.75_f64.sqrt();
+        typed(&mut a, &format!("Arc\n0,0,0\n1,0,0\n-0.5,{h},0\n"));
+        let n = names(&a)[0].clone();
+        let (before, _) = curve(&a, 0);
+        typed(&mut a, &format!("Scale\n{n}\n\nRigid=Yes\n0,0,0\n2\n"));
+        let t = a.hud.cmd.transcript().join("\n");
+        let (after, _) = curve(&a, 0);
+        assert!(near(after[0], [1.25, 0.5, 0.0]), "{after:?}\n{t}");
+        assert!(
+            near(*after.last().unwrap(), [-0.25, 0.5 + h, 0.0]),
+            "{after:?}"
+        );
+        let Geometry::Curve(c) = &a.scene.doc.objects[0].geometry else {
+            panic!()
+        };
+        for p in crate::tess::sample_curve(c, 1000.0) {
+            let r = ((p[0] - 0.25).powi(2) + (p[1] - 0.5).powi(2)).sqrt();
+            assert!(
+                (r - 1.0).abs() < 1e-9 && p[2].abs() < 1e-12,
+                "{p:?}: same radius-1 arc"
+            );
+        }
+        typed(&mut a, "Undo\n");
+        assert!(near(curve(&a, 0).0[0], before[0]), "one Undo record");
+        // Copy=Yes: the copy moves, the source stays.
+        typed(
+            &mut a,
+            &format!("Scale\n{n}\n\nCopy=Yes\nRigid=Yes\n0,0,0\n2\n\n"),
+        );
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+        assert!(near(curve(&a, 0).0[0], before[0]));
+        assert!(near(curve(&a, 1).0[0], [1.25, 0.5, 0.0]));
+    }
+
+    #[test]
+    fn curvature_on_a_polysurface_measures_the_face_nearest_each_pick() {
+        let mut a = app();
+        typed(&mut a, "Plane\n0,0,0\n10,10,0\n");
+        let Geometry::Brep { faces, .. } = &mut a.scene.doc.objects[0].geometry else {
+            panic!()
+        };
+        // A second face: an exact quarter cylinder of radius 5 about the z axis.
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let mut cvs = Vec::new();
+        for (p, wt) in [([5.0, 0.0], 1.0), ([5.0, 5.0], w), ([0.0, 5.0], 1.0)] {
+            for z in [0.0, 10.0] {
+                cvs.extend([p[0] * wt, p[1] * wt, z * wt, wt]);
+            }
+        }
+        let mut f = faces[0].clone();
+        f.surface = crate::document::NurbsSurface {
+            order: [3, 2],
+            count: [3, 2],
+            knots: [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 1.0]],
+            cvs,
+            rational: true,
+        };
+        f.planar = false;
+        faces.push(f);
+        let s = names(&a)[0].clone();
+        typed(
+            &mut a,
+            &format!("Curvature\nMarkCurvature=Yes\n{s}\n8,8,0\n"),
+        );
+        typed(
+            &mut a,
+            &format!("Curvature\nMarkCurvature=Yes\n{s}\n5,0,5\n"),
+        );
+        let t = a.hud.cmd.transcript().join("\n");
+        let circles: Vec<_> = (1..a.scene.doc.objects.len())
+            .filter(|&k| matches!(a.scene.doc.objects[k].geometry, Geometry::Curve(_)))
+            .map(|k| curve(&a, k).0)
+            .collect();
+        // the cylinder pick: its radius-5 circle; the plane pick adds no circle (k = 0)
+        assert!(
+            circles.iter().any(|c| c.iter().step_by(2).all(|p| {
+                ((p[0] * p[0] + p[1] * p[1]).sqrt() - 5.0).abs() < 1e-9 && (p[2] - 5.0).abs() < 1e-9
+            })),
+            "{t}"
+        );
+        let points: Vec<_> = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .filter_map(|o| match o.geometry {
+                Geometry::Point(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            points.iter().any(|p| near(*p, [8.0, 8.0, 0.0])),
+            "{points:?}\n{t}"
+        );
+        assert!(
+            points.iter().any(|p| near(*p, [5.0, 0.0, 5.0])),
+            "{points:?}\n{t}"
+        );
     }
 }

@@ -189,6 +189,9 @@ int64_t narwhal_geometry_core_cap_exact_v1(const uint8_t*, size_t, double, uint8
 int64_t narwhal_geometry_core_delete_faces_v1(const uint8_t*, size_t, const uint32_t*, size_t, uint32_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_surface_split_v1(const uint8_t*, size_t, const uint8_t*, size_t, const double*, uint32_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_compound_part_v1(const uint8_t*, size_t, uint32_t, uint32_t, uint8_t*, size_t);
+/* Split Isocurve (OURS): the one face's own isocurves through points[0..3*count) as a compound of
+ * edges (direction 0 U, 1 V, 2 both), BinTools at format 1..4; a point off the surface is refused (-7). */
+int64_t narwhal_geometry_core_isocurve_tools_v1(const uint8_t*, size_t, const double*, uint32_t, uint32_t, uint32_t, uint8_t*, size_t);
 /* Part transform (OURS): the one solid with parts[0..count) of kind (1 face, 2 edge, 3 vertex;
  * 0-based MapShapes order) moved by a row-major 4x4 similarity (rotate/scale about p:
  * T(p) L T(-p)), adjacent faces re-solved exactly (plane; coaxial cylinder/cone), BinTools at

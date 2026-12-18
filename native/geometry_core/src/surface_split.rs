@@ -19,6 +19,17 @@ extern "C" {
         capacity: usize,
         required: *mut usize,
     ) -> i32;
+    fn narwhal_occt_adapter_isocurve_tools(
+        input: *const u8,
+        length: usize,
+        points: *const f64,
+        count: u32,
+        direction: u32,
+        format: u32,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_compound_part(
         input: *const u8,
         length: usize,
@@ -132,6 +143,61 @@ pub unsafe extern "C" fn narwhal_geometry_core_compound_part_v1(
                 input,
                 length,
                 index,
+                format,
+                output,
+                capacity,
+                &mut required,
+            )
+        };
+        finish(status, required, capacity)
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Split Isocurve's cutters: the one face of `input` and, through each of `count` points
+/// (3 doubles each), the face surface's own exact isocurve (`direction` 0 U, 1 V, 2 both)
+/// over its parameter box, as a BinTools compound of edges at `format`. A point off the
+/// surface, or more than one face, is `ERROR_POLICY_REFUSED`.
+/// # Safety
+/// `input` readable for `length` bytes, `points` for `3 * count` doubles, `output`
+/// writable for `capacity` bytes; spans must not overlap.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_isocurve_tools_v1(
+    input: *const u8,
+    length: usize,
+    points: *const f64,
+    count: u32,
+    direction: u32,
+    format: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES || count > 4096 {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    let n = 3 * count as usize;
+    if count == 0
+        || direction > 2
+        || !span_metadata_is_valid(input, length)
+        || !span_metadata_is_valid(points, n)
+        || (capacity != 0 && !span_metadata_is_valid(output, capacity))
+        || spans_overlap(input, length, output, capacity)
+        || !(1..=4).contains(&format)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    if (0..n).any(|k| !unsafe { *points.add(k) }.is_finite()) {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut required = 0;
+        let status = unsafe {
+            narwhal_occt_adapter_isocurve_tools(
+                input,
+                length,
+                points,
+                count,
+                direction,
                 format,
                 output,
                 capacity,

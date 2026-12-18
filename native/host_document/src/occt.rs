@@ -94,6 +94,16 @@ mod sys {
             output: *mut u8,
             capacity: usize,
         ) -> i64;
+        pub fn narwhal_geometry_core_isocurve_tools_v1(
+            input: *const u8,
+            length: usize,
+            points: *const f64,
+            count: u32,
+            direction: u32,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
         pub fn narwhal_geometry_core_compound_part_v1(
             input: *const u8,
             length: usize,
@@ -285,10 +295,10 @@ pub fn compound_parts(_: &[u8], _: u32) -> Result<Vec<Vec<u8>>> {
     Err(Error::new(NOT_BUILT))
 }
 
-/// One surface (a one-face shape) split exactly by the shapes in the compound `tools`
-/// (OCCT BRepAlgoAPI_Splitter); with `pick`, the piece nearest it is dropped (Trim). The
-/// pieces as one-face shells. Cutters that do not separate it, or a polysurface, are
-/// refused by name.
+/// A surface, polysurface or solid split exactly by the shapes in the compound `tools`
+/// (OCCT BRepAlgoAPI_Splitter on the whole shape); with `pick`, the piece nearest it is
+/// dropped (Trim). Each piece is one shell. Cutters that do not separate it are refused by
+/// name.
 #[cfg(has_geometry_core)]
 pub fn surface_split(
     bytes: &[u8],
@@ -312,8 +322,7 @@ pub fn surface_split(
     let n = call(std::ptr::null_mut(), 0);
     if n == -7 {
         return Err(Error::new(
-            "refused: the cutting objects do not separate the surface exactly \
-             (or it is a polysurface, which is not split yet)",
+            "refused: the cutting objects do not separate it exactly",
         ));
     }
     if n < 0 {
@@ -323,6 +332,46 @@ pub fn surface_split(
 }
 #[cfg(not(has_geometry_core))]
 pub fn surface_split(_: &[u8], _: &[u8], _: Option<[f64; 3]>, _: u32) -> Result<Vec<Vec<u8>>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// Split Isocurve's cutters: the one face's own exact isocurves through `points`
+/// (`direction` 0 U, 1 V, 2 both) as a compound of edges. A point off the surface is
+/// refused by name.
+#[cfg(has_geometry_core)]
+pub fn isocurve_tools(
+    bytes: &[u8],
+    points: &[[f64; 3]],
+    direction: u32,
+    format: u32,
+) -> Result<Vec<u8>> {
+    let flat: Vec<f64> = points.iter().flatten().copied().collect();
+    let count = u32::try_from(points.len()).map_err(|_| Error::new("too many points"))?;
+    let call = |o: *mut u8, c: usize| unsafe {
+        sys::narwhal_geometry_core_isocurve_tools_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            flat.as_ptr(),
+            count,
+            direction,
+            format,
+            o,
+            c,
+        )
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n == -7 {
+        return Err(Error::new(
+            "refused: a split point is not on the surface (or it is not one surface)",
+        ));
+    }
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    two_pass("isocurve tools", call)
+}
+#[cfg(not(has_geometry_core))]
+pub fn isocurve_tools(_: &[u8], _: &[[f64; 3]], _: u32, _: u32) -> Result<Vec<u8>> {
     Err(Error::new(NOT_BUILT))
 }
 

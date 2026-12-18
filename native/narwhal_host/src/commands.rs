@@ -225,6 +225,9 @@ pub struct Runner {
     pub selection: Vec<String>,
     /// The active view's construction plane (typed coordinates are CPlane coordinates).
     pub cplane: CPlane,
+    /// Curvature on a polysurface: every face's exact surface; each picked point measures
+    /// the face whose surface comes nearest it (OURS).
+    pub curvature_faces: Vec<narwhal_command_core::curvature::CurvatureTarget>,
 }
 
 impl Default for Runner {
@@ -254,6 +257,7 @@ impl Runner {
             revision: 1,
             selection: Vec::new(),
             cplane: CPlane::WORLD_TOP,
+            curvature_faces: Vec::new(),
         }
     }
 
@@ -681,6 +685,34 @@ impl Runner {
             messages: Vec::new(),
             effect: None,
         };
+        let at = match &input {
+            Input::Point(p) => Some(*p),
+            // a typed point is in CPlane coordinates
+            Input::Text(t) | Input::TextWithCursor(t, _) => {
+                let v: Vec<f64> = t.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                (v.len() == 3 && t.split(',').count() == 3)
+                    .then(|| self.cplane.to_world(v[0], v[1], v[2]))
+            }
+            _ => None,
+        };
+        let curvature = self
+            .active
+            .as_ref()
+            .is_some_and(|a| a.session.curvature_state().is_ok());
+        if let (Some(p), true) = (at, curvature && self.curvature_faces.len() > 1) {
+            let nearest = self
+                .curvature_faces
+                .iter()
+                .filter_map(|f| {
+                    let q = f.evaluate_nearest(p).ok()?.point();
+                    let d = (0..3).map(|k| (q[k] - p[k]).powi(2)).sum::<f64>();
+                    Some((d, f.clone()))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((_, f)) = nearest {
+                self.set_curvature_target(f);
+            }
+        }
         let Some(a) = self.active.as_ref() else {
             return step;
         };

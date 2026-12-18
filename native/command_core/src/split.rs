@@ -17,7 +17,7 @@
 //! (`Isocurve`, `Direction`, `Shrink`) -- are split by the host's exact surface kernel; Rust
 //! owns their steps, options, refusals and the message.
 
-use crate::curve_input::{CurveData, CURVE_SINGLE_SURFACE};
+use crate::curve_input::{CurveData, CURVE_HOST_SPLITS_EXACT, CURVE_SINGLE_SURFACE};
 use crate::engine::{Error, Input, Payload};
 use crate::protocol::{
     Arg, Context, Descriptor, OptionEvent, OptionKind, OptionSpec, Protocol, Step, StepKind, Value,
@@ -479,7 +479,7 @@ impl SplitState {
                         continue;
                     }
                     if !data.is_curve() {
-                        if data.flags & CURVE_SINGLE_SURFACE == 0 {
+                        if data.flags & (CURVE_SINGLE_SURFACE | CURVE_HOST_SPLITS_EXACT) == 0 {
                             slots.push(Slot::Note(format!("{}{SURFACE_REFUSAL}", data.name)));
                             continue;
                         }

@@ -1376,6 +1376,24 @@ impl Document {
         Ok(out)
     }
 
+    /// The exact bounding box `[xmin, ymin, zmin, xmax, ymax, zmax]` of object `id`,
+    /// measured by OCCT on its exact shape (geometry_core's master summary: optimal box,
+    /// exact far-plane distances for non-elementary faces). Refused when it has no exact
+    /// shape.
+    pub fn exact_bounds(&self, id: Id) -> Result<[f64; 6]> {
+        let m = Master::measure(self.exact_shape_of(id)?)?;
+        let b = m
+            .summary
+            .get("bounds")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| Error::new("no exact bounds"))?;
+        let mut out = [0.0; 6];
+        for (k, v) in b.iter().enumerate().take(6) {
+            out[k] = v.as_f64().ok_or_else(|| Error::new("no exact bounds"))?;
+        }
+        Ok(out)
+    }
+
     /// The exact OCCT shape of object `id`: its master, an exact brep form, or a curve's
     /// exact wire. Refused by name when it has none (never approximated).
     pub fn exact_shape_of(&self, id: Id) -> Result<Arc<[u8]>> {
@@ -1393,21 +1411,17 @@ impl Document {
         Ok(self.exact_master(id)?.bintools)
     }
 
-    /// Split (OURS): surface object `id` cut exactly by `cutters` (curves or surfaces) through
+    /// Split (OURS): surface, polysurface or solid object `id` cut exactly by `cutters` (curves or surfaces) through
     /// OCCT; with `pick`, the piece nearest it is dropped (Trim). The pieces as new objects
     /// with `id`'s attributes (new ids, exact masters, no recipe). Commit with one
     /// transaction (delete `id`, add the pieces) for one Undo. Refused by name when the
-    /// cutters do not separate it, or for a polysurface.
+    /// cutters do not separate it. A polysurface piece stays one polysurface.
     pub fn split_surface(
         &self,
         id: Id,
         cutters: &[Id],
         pick: Option<[f64; 3]>,
     ) -> Result<Vec<Object>> {
-        let source = self
-            .objects
-            .get(&id)
-            .ok_or_else(|| Error::new("no such object"))?;
         if cutters.is_empty() {
             return Err(Error::new("refused: no cutting objects"));
         }
@@ -1418,7 +1432,34 @@ impl Document {
             .collect::<Result<_>>()?;
         let refs: Vec<&[u8]> = tools.iter().map(|t| &t[..]).collect();
         let tools = occt::compound(&refs)?;
-        occt::surface_split(&shape, &tools, pick, self.bintools_format())?
+        self.split_by_tools(id, &shape, &tools, pick)
+    }
+
+    /// Split Isocurve (OURS): the one surface `id` split exactly along its own isocurves
+    /// through `points` (`direction` 0 U, 1 V, 2 both); every piece keeps the surface.
+    pub fn split_isocurve(
+        &self,
+        id: Id,
+        points: &[[f64; 3]],
+        direction: u32,
+    ) -> Result<Vec<Object>> {
+        let shape = self.exact_shape_of(id)?;
+        let tools = occt::isocurve_tools(&shape, points, direction, self.bintools_format())?;
+        self.split_by_tools(id, &shape, &tools, None)
+    }
+
+    fn split_by_tools(
+        &self,
+        id: Id,
+        shape: &[u8],
+        tools: &[u8],
+        pick: Option<[f64; 3]>,
+    ) -> Result<Vec<Object>> {
+        let source = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        occt::surface_split(shape, tools, pick, self.bintools_format())?
             .into_iter()
             .map(|piece| {
                 let mut o = self.object_from_master(

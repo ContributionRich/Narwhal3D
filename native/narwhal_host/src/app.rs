@@ -1811,6 +1811,8 @@ impl App {
             | Effect::Offset(_)
             | Effect::Split(_)
             | Effect::Trim(_)
+            | Effect::Divide(_)
+            | Effect::Extend(_)
             | Effect::MarkCurvature { .. } => Err("a curve effect outside its handler".into()),
             Effect::Point(p) => label(Geometry::Point(p), h, doc, "point"),
             Effect::Line(a, b) => label(Geometry::Curve(line_curve(a, b)), h, doc, "line"),
@@ -1825,8 +1827,9 @@ impl App {
             Effect::Rectangle(c, None) => {
                 label(Geometry::Curve(geom::rectangle(c)), h, doc, "rectangle")
             }
-            Effect::Rectangle(_, Some(_)) => {
-                Err("Rounded rectangles are not implemented in the native host yet".into())
+            Effect::Rectangle(c, Some(r)) => {
+                let g = Geometry::Curve(effects_curves::rounded_rectangle(c, r)?);
+                label(g, h, doc, "rounded rectangle")
             }
             Effect::Box(a, b, height, p) => match geom::boxed(a, b, height, p.x, p.y, p.z) {
                 Some(g) => {
@@ -1937,11 +1940,7 @@ impl App {
                 let n = done?;
                 Ok((n.to_string(), n > 0))
             }
-            // Rigid needs each object's TIGHT bounding-box centre; the host only has the
-            // control-point hull box, so it refuses rather than move by the wrong amount.
-            Effect::Rigid { .. } => {
-                Err("Scale Rigid: not implemented in the native host yet".into())
-            }
+            Effect::Rigid { .. } => Err("a curve effect outside its handler".into()),
             Effect::SetMode(names, mode) => {
                 let a = h.authority.as_mut().ok_or("no document")?;
                 let ids: Vec<_> = names
@@ -1983,65 +1982,6 @@ impl App {
                     );
                 }
                 label(geom::planar_quad(c), h, doc, "plane")
-            }
-            Effect::Divide(r) => {
-                if r.split {
-                    return Err("Divide Split=Yes: not implemented in the native host yet".into());
-                }
-                if r.group {
-                    return Err(
-                        "Divide GroupOutput: groups are not implemented in the native host yet"
-                            .into(),
-                    );
-                }
-                let pts: Vec<Geometry> = r
-                    .plans
-                    .iter()
-                    .flat_map(|p| p.items.iter().chain(&p.marks))
-                    .map(|p| Geometry::Point(*p))
-                    .collect();
-                let made = h.add_all(doc, pts, crate::edit::DEFAULT_COLOR)?;
-                // APPLIED: the pieces count (0 when placing points).
-                Ok(("0".to_string(), !made.is_empty()))
-            }
-            Effect::Extend(r) => {
-                use narwhal_command_core::curve_output::{FLAG_SOURCE, JOIN_NEW};
-                if r.curves
-                    .iter()
-                    .any(|c| c.flags & FLAG_SOURCE != 0 || c.join != JOIN_NEW)
-                {
-                    return Err("Extend Join=Merge/Yes: joining is not implemented in the native host yet (use Join=No)".into());
-                }
-                let mut made = Vec::new();
-                let mut groups = Vec::new();
-                for c in &r.curves {
-                    let d = c.data.as_ref().ok_or("an output curve without data")?;
-                    made.push(Geometry::Curve(crate::document::NurbsCurve {
-                        order: d.degree + 1,
-                        knots: d.knots.clone(),
-                        cvs: d.cvs.clone(),
-                        rational: d.rational,
-                    }));
-                    groups.push(c.group as usize);
-                }
-                let remove: Vec<String> = r
-                    .extended
-                    .iter()
-                    .filter(|e| e.replace)
-                    .map(|e| e.name.clone())
-                    .collect();
-                let color = crate::edit::DEFAULT_COLOR;
-                let names = h.replace(doc, &remove, made, color)?;
-                // APPLIED: one display name per extended curve.
-                let lines: Vec<String> = (0..r.extended.len())
-                    .map(|i| {
-                        groups
-                            .iter()
-                            .position(|g| *g == i)
-                            .map_or_else(String::new, |k| names[k].clone())
-                    })
-                    .collect();
-                Ok((lines.join("\n"), true))
             }
             Effect::ExtrudeCrv(r) => {
                 use narwhal_command_core::extrude as ex;
@@ -2190,13 +2130,9 @@ impl App {
                 let recipe = if constant {
                     serde_json::json!({"kind": kind, "a": a, "size": size,
                         "edges": edges, "trim_and_join": bevel.trim_and_join})
-                } else if chamfer {
-                    return Err(
-                        "chamfer: a different distance per edge is not implemented yet (the \
-                         geometry kernel takes one chamfer distance)"
-                            .into(),
-                    );
                 } else {
+                    // A fillet law per edge, or one chamfer distance per edge (geometry_core
+                    // refuses a chamfer distance that changes along an edge, by name).
                     let q = serde_json::json!({"a": a, "edges": edges}).to_string();
                     let t =
                         crate::exact::bevel_edge_targets(&q).map_err(|e| format!("{kind}: {e}"))?;
@@ -2313,9 +2249,25 @@ impl App {
                     &c.cvs,
                 )
             }
-            Some(Geometry::Brep { faces, .. }) if faces.len() == 1 => CurveData::new(
+            // The host splits and trims surfaces, polysurfaces and solids exactly through
+            // OCCT (effects_curves); only a one-face Brep is a single surface (Isocurve).
+            Some(Geometry::Brep { faces, .. }) => CurveData::new(
                 name,
-                ci::CURVE_NOT_A_CURVE | ci::CURVE_SINGLE_SURFACE,
+                ci::CURVE_NOT_A_CURVE
+                    | ci::CURVE_HOST_SPLITS_EXACT
+                    | if faces.len() == 1 {
+                        ci::CURVE_SINGLE_SURFACE
+                    } else {
+                        0
+                    },
+                0,
+                0,
+                &[],
+                &[],
+            ),
+            Some(Geometry::Solid(_)) => CurveData::new(
+                name,
+                ci::CURVE_NOT_A_CURVE | ci::CURVE_HOST_SPLITS_EXACT,
                 0,
                 0,
                 &[],
@@ -6217,18 +6169,25 @@ mod command_breadth {
             "it continues from the end: {p:?}"
         );
         assert!(p.iter().all(|q| q[1].abs() < 1e-12 && q[2].abs() < 1e-12));
-        // Join=Merge is refused by name, nothing changes.
+        // Join=Merge: one longer exact curve replaces the source, [1, 5].
+        let (mut b, l2) = with_line();
         typed(&mut b, &format!("Extend\nJoin=Merge\n2\n{l2}\n\n"));
+        assert_eq!(b.scene.doc.objects.len(), 1, "{:?}", b.hud.cmd.transcript());
+        let (p, _) = curve(&b, 0);
         assert!(
-            b.hud
-                .cmd
-                .transcript()
-                .iter()
-                .any(|m| m.contains("not implemented")),
-            "{:?}",
-            b.hud.cmd.transcript()
+            near(p[0], [1.0, 0.0, 0.0]) && near(*p.last().unwrap(), [5.0, 0.0, 0.0]),
+            "{p:?}"
         );
-        assert_eq!(b.scene.doc.objects.len(), 2);
+        // Join=Yes: the source and its extension as ONE polycurve replacing the source.
+        let (mut b, l2) = with_line();
+        typed(&mut b, &format!("Extend\nJoin=Yes\n2\n{l2}\n\n"));
+        assert_eq!(b.scene.doc.objects.len(), 1, "{:?}", b.hud.cmd.transcript());
+        assert_ne!(b.scene.doc.objects[0].id_string(), l2);
+        let (p, _) = curve(&b, 0);
+        assert!(
+            near(p[0], [1.0, 0.0, 0.0]) && near(*p.last().unwrap(), [5.0, 0.0, 0.0]),
+            "{p:?}"
+        );
     }
 
     /// Object snaps come from host_snaps on the exact curves (Mid here, which the old
@@ -6324,6 +6283,29 @@ mod command_breadth {
         };
         assert_eq!(faces.len(), 1);
         assert!(faces[0].planar);
+    }
+
+    /// Split/Trim input flags: every Brep and solid is split exactly by this host; only a
+    /// one-face Brep is a single surface (Isocurve), a multi-face one is a polysurface.
+    #[test]
+    fn surfaces_and_polysurfaces_carry_the_exact_split_flags() {
+        use narwhal_command_core::curve_input as ci;
+        let mut a = app();
+        typed(&mut a, "Plane\n0,0,0\n4,3,0\n");
+        let name = a.scene.doc.objects[0].id_string();
+        let one = a.curve_data(&name).flags;
+        assert_eq!(
+            one,
+            ci::CURVE_NOT_A_CURVE | ci::CURVE_HOST_SPLITS_EXACT | ci::CURVE_SINGLE_SURFACE
+        );
+        // An open polysurface: the same face twice is two faces.
+        let Geometry::Brep { faces, .. } = &mut a.scene.doc.objects[0].geometry else {
+            panic!()
+        };
+        let f = faces[0].clone();
+        faces.push(f);
+        let two = a.curve_data(&name).flags;
+        assert_eq!(two, ci::CURVE_NOT_A_CURVE | ci::CURVE_HOST_SPLITS_EXACT);
     }
 
     /// An exact OCCT cylinder recipe in the active CPlane (3 faces in OCCT).
@@ -8119,13 +8101,10 @@ mod exact_solids {
             "ChamferEdge\n",
             &[(0, BEVEL_OP_SET_BOTH, 0.5), (1, BEVEL_OP_SET_BOTH, 1.0)],
         );
+        // A different distance per edge: one exact chamfer recipe with per-edge distances.
         let (v, _) = solid(&a);
-        assert_eq!(v["kind"], "box", "the box is left unchanged");
-        let t = a.hud.cmd.transcript().join("\n");
-        assert!(
-            t.contains("different distance per edge is not implemented"),
-            "{t}"
-        );
+        assert_eq!(v["kind"], "chamfer", "{:?}", a.hud.cmd.transcript());
+        assert_eq!(v["edge_radii"], serde_json::json!([[0.5, 0.5], [1.0, 1.0]]));
     }
 
     /// Pipe along a line, radius 1, flat caps: 3 exact faces.

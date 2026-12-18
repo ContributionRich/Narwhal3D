@@ -3,7 +3,7 @@
 //! of a closed curve), the continuing session, and the measured messages. Expected parameters
 //! are closed forms (line lengths, the circle's quarter knots), never the code under test.
 use narwhal_command_core::curve_input::{
-    CurveData, CURVE_CLOSED, CURVE_NOT_A_CURVE, CURVE_SINGLE_SURFACE,
+    CurveData, CURVE_CLOSED, CURVE_HOST_SPLITS_EXACT, CURVE_NOT_A_CURVE, CURVE_SINGLE_SURFACE,
 };
 use narwhal_command_core::engine::{
     CommandId, EffectKind, Error, Input, Outcome, Payload, Reply, Session, Transition,
@@ -351,6 +351,21 @@ fn refusals_by_name_keep_or_end_the_command_as_trimcmd() {
         r.message,
         "Trim: S is not a curve -- trimming with a surface is not implemented yet"
     );
+}
+
+#[test]
+fn a_picked_polysurface_goes_to_the_host_only_when_it_trims_exactly() {
+    let poly = |flags| CurveData::new("Poly", CURVE_NOT_A_CURVE | flags, 0, 0, &[], &[]).unwrap();
+    let mut d = line_with_two_cutters();
+    let r = d.pick([5.0, 1.0, 0.0], poly(CURVE_HOST_SPLITS_EXACT));
+    let req = request(&r);
+    assert_eq!(req.kind, ITEM_SURFACE);
+    assert_eq!(req.names, vec!["Poly", "C1", "C2"]);
+    // A host without the flag: refused by name, the picks go on.
+    let mut d = line_with_two_cutters();
+    let r = d.pick([5.0, 1.0, 0.0], poly(0));
+    assert!(r.message.contains(SURFACE_TAIL), "{}", r.message);
+    assert_eq!(d.state().0, ROLE_PICK);
 }
 
 #[test]
