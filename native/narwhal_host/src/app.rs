@@ -34,6 +34,7 @@ mod insert;
 mod library;
 mod parts;
 mod picture;
+pub use ai_panel::service_ai_capture;
 pub use picture::service_capture;
 mod props;
 mod report;

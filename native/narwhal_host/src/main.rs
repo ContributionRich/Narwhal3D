@@ -469,10 +469,17 @@ mod window {
                 | (if self.mods.alt_key() { MOD_ALT } else { 0 })
         }
 
-        fn apply(&mut self, c: Changed) {
+        fn apply(&mut self, mut c: Changed) {
             if let Some(live) = &mut self.live {
                 // ViewCaptureToFile: rendered offscreen with the window's GPU.
                 narwhal_host::app::service_capture(&mut self.app, &live.gpu);
+                // An AI viewport image the person allowed: rendered the same way.
+                if let Some(more) = narwhal_host::app::service_ai_capture(&mut self.app, &live.gpu)
+                {
+                    c.redraw |= more.redraw;
+                    c.upload |= more.upload;
+                    c.geometry |= more.geometry;
+                }
                 if std::mem::take(&mut self.app.scene.preview_dirty) {
                     live.renderer
                         .set_preview(&live.gpu, &self.app.scene.preview);
