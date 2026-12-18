@@ -965,15 +965,11 @@ PURE_SUITES=(
     spike/test_native_stl.py
     spike/test_stl_import_boundary.py
     spike/test_numparse_owned.py
-    spike/test_native_calc.py
-    spike/test_native_bearing.py
     spike/test_native_coords.py
     spike/test_native_pickconstraint.py
     spike/test_native_blend.py
     spike/test_native_gridsnap.py
     spike/test_macro.py
-    spike/test_native_macro_plan.py
-    spike/test_native_svgpath.py
     spike/test_svg_import_native.py
     spike/test_native_joinchain.py
     spike/test_interpolate.py

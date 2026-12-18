@@ -593,7 +593,7 @@ fn main() {
     env.remove("SELECTED");
     fs::write(&log, b"").unwrap();
     let mut configured = c.clone();
-    configured["PURE_CORE_PYTESTS"] = json!(["spike/test_native_calc.py"]);
+    configured["PURE_CORE_PYTESTS"] = json!(["spike/test_native_coords.py"]);
     let report=rpc(json!({"op":"pure_gate","action":"run","root":root(),"crate":crate_,"library":library(),"pure_config":configured,"environment":env})).unwrap();
     assert_eq!(report["ok"], true);
     assert_eq!(
@@ -632,7 +632,7 @@ fn main() {
     );
     assert_eq!(
         report["steps"]["adapter"]["manifest"],
-        json!(["spike/test_native_calc.py"])
+        json!(["spike/test_native_coords.py"])
     );
     let order = fs::read_to_string(&log).unwrap();
     let order: Vec<_> = order.lines().collect();
@@ -1033,9 +1033,7 @@ fn pure_core_manifest_is_exactly_the_reviewed_suite_set() {
         "spike/test_macro.py",
         "spike/test_native_admission_owned.py",
         "spike/test_native_arclength.py",
-        "spike/test_native_bearing.py",
         "spike/test_native_blend.py",
-        "spike/test_native_calc.py",
         "spike/test_native_coil_preview.py",
         "spike/test_native_coords.py",
         "spike/test_native_curve_samples.py",
@@ -1044,14 +1042,12 @@ fn pure_core_manifest_is_exactly_the_reviewed_suite_set() {
         "spike/test_native_dxf.py",
         "spike/test_native_intersect.py",
         "spike/test_native_joinchain.py",
-        "spike/test_native_macro_plan.py",
         "spike/test_native_nearest.py",
         "spike/test_native_obj.py",
         "spike/test_native_pickconstraint.py",
         "spike/test_native_rebuild_fit.py",
         "spike/test_native_search02_adapter.py",
         "spike/test_native_stl.py",
-        "spike/test_native_svgpath.py",
         "spike/test_native_tessellate.py",
         "spike/test_native_tween.py",
         "spike/test_native_unit_table.py",
@@ -1074,11 +1070,10 @@ fn pure_core_manifest_is_exactly_the_reviewed_suite_set() {
         "spike/test_surface_offset.py",
         "spike/test_svg_import_native.py",
         "spike/test_unit_ops_owned.py",
-        "spike/test_unitformat_owned.py",
     ]
     .into_iter()
     .collect();
-    assert_eq!(expected.len(), 57);
+    assert_eq!(expected.len(), 52);
     let metadata = rpc(json!({"op":"pure_gate_metadata"})).unwrap();
     // The wire form the Python callers decode: a tuple of suite paths.
     let actual: std::collections::BTreeSet<&str> = metadata["PURE_CORE_PYTESTS"]["$tuple"]

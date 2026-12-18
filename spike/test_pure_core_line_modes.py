@@ -493,7 +493,6 @@ try:
         "narwhal3d.native_document_adapter",
         "narwhal3d.native_coords",
         "narwhal3d.native_unit_ops",
-        "narwhal3d.native_calc",
     ):
         if stub_name not in sys.modules:
             m = types.ModuleType(stub_name)

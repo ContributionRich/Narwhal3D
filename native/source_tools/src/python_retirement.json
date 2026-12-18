@@ -75,7 +75,7 @@
       "reachable": "none: production calc/bearing/coords use the required native_calc/native_bearing/native_coords adapters; the legacy native_pure route had test-only callers",
       "evidence": {
         "tests": [
-          "spike/test_native_calc.py",
+          "native/pure_core/tests/calc_host_cases.rs",
           "native/pure_core/tests/calc_golden.rs",
           "native/pure_core/tests/legacy_v1_cases.rs"
         ],
@@ -105,7 +105,7 @@
       "reachable": "none: production calc/bearing/coords use the required native_calc/native_bearing/native_coords adapters; the legacy native_pure route had test-only callers",
       "evidence": {
         "tests": [
-          "spike/test_native_bearing.py",
+          "native/pure_core/tests/bearing_host_cases.rs",
           "native/pure_core/tests/bearing_golden.rs",
           "native/pure_core/tests/legacy_v1_cases.rs"
         ],
@@ -1072,7 +1072,6 @@
       "reachable": "none: macro_plan.plan_macro calls only the checked planner adapter; the legacy JSON and packed planner routes had test-only callers and no getattr/string dispatch",
       "evidence": {
         "tests": [
-          "spike/test_native_macro_plan.py",
           "native/pure_core/tests/macro_golden.rs",
           "native/pure_core/tests/macro_golden.rs::test_11_fixture_pins_counts_schema_hashes_and_rejects_edits",
           "native/pure_core/tests/macro_golden.rs::test_11_string_planner_literal_prefixes_empty_and_long_rows",
@@ -1116,7 +1115,6 @@
       "reachable": "none: converters for the retired legacy planner routes; plan_macro never called them",
       "evidence": {
         "tests": [
-          "spike/test_native_macro_plan.py",
           "native/pure_core/tests/macro_golden.rs"
         ],
         "mutants": [
@@ -1218,9 +1216,8 @@
       "reachable": "none: the JSON route had test-only callers; Import's packed route required >= 2,000,000 UTF-8 bytes while _native_svgpath_packed refused anything over the 1 MiB structured-input cap, so it could never return a result",
       "evidence": {
         "tests": [
-          "spike/test_native_svgpath.py",
-          "spike/test_import.py",
-          "native/pure_core/tests/svgpath_golden.rs"
+          "native/pure_core/tests/svgpath_golden.rs",
+          "spike/test_import.py"
         ],
         "mutants": [
           "native/pure_core/src/svgpath.rs line_cubic first handle (x1 - x0) / 3.0 -> / 3.1: svgpath_golden RED (2 tests)",
@@ -1243,7 +1240,7 @@
       "reachable": "none: public forwarders used only by the retired compatibility tests; parse_path converts inside native_svgpath",
       "evidence": {
         "tests": [
-          "spike/test_native_svgpath.py"
+          "native/pure_core/tests/svgpath_golden.rs"
         ],
         "mutants": [
           "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
@@ -1264,7 +1261,7 @@
       "reachable": "none: converted the retired legacy JSON route's output; the owned ABI is packed",
       "evidence": {
         "tests": [
-          "spike/test_native_svgpath.py"
+          "native/pure_core/tests/svgpath_golden.rs"
         ],
         "mutants": [
           "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
@@ -7866,6 +7863,120 @@
       },
       "issue": null,
       "note": "The old SplitCmd class was 11594 B; the native adapter that replaces it is smaller (repository -2.4 kB net). Cut parameters are parity-tested against oracle data generated from the retired intersect.split_curve_by and the Point route (17 cutting and 9 point cases, piece ends within 1e-12). Surface splitting (by curves and Isocurve) stays on the host exact kernel by design."
+    },
+    {
+      "id": "dead-host-wrapper-calc",
+      "python_file": "narwhal3d/calc.py",
+      "symbols": [
+        "evaluate"
+      ],
+      "bytes": 8181,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/calc_owned.rs narwhal_pure_core_calc_v2",
+      "status": "retired",
+      "reachable": "none: no module under narwhal3d/ or launch/ imported narwhal3d/calc.py or narwhal3d/native_calc.py (AST import and dynamic import-string scan); only their own spike tests did",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/calc_host_cases.rs",
+          "native/pure_core/tests/calc_golden.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/calc_owned.rs term product v * r -> v + r: calc_host_cases RED (3 tests, incl. retired_python_host_smoke_values_at_the_abi) and the deleted spike/test_native_calc.py RED (2 failures)"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted narwhal3d/calc.py, narwhal3d/native_calc.py and their host-adapter spike test (19375 bytes in all, 8181 of them in narwhal3d/). The values that test asserted through the wrapper are pinned at the C ABI in the Rust tests named here; the Rust export is kept for the pure-core ABI manifest."
+    },
+    {
+      "id": "dead-host-wrapper-bearing",
+      "python_file": "narwhal3d/bearing.py",
+      "symbols": [
+        "bearing_angle",
+        "parse_surveyor"
+      ],
+      "bytes": 6477,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/bearing_owned.rs narwhal_pure_core_bearing_v2",
+      "status": "retired",
+      "reachable": "none: no module under narwhal3d/ or launch/ imported narwhal3d/bearing.py or narwhal3d/native_bearing.py (AST import and dynamic import-string scan); only their own spike tests did",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/bearing_host_cases.rs",
+          "native/pure_core/tests/bearing_golden.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/bearing_owned.rs quadrant limit value > 90.0 -> > 100.0: bearing_host_cases RED and the deleted spike/test_native_bearing.py RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted narwhal3d/bearing.py, narwhal3d/native_bearing.py and their host-adapter spike test (15551 bytes in all, 6477 of them in narwhal3d/). The values that test asserted through the wrapper are pinned at the C ABI in the Rust tests named here; the Rust export is kept for the pure-core ABI manifest."
+    },
+    {
+      "id": "dead-host-wrapper-svgpath",
+      "python_file": "narwhal3d/svgpath.py",
+      "symbols": [
+        "parse_path"
+      ],
+      "bytes": 8848,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/svgpath.rs narwhal_pure_core_svgpath_owned",
+      "status": "retired",
+      "reachable": "none: no module under narwhal3d/ or launch/ imported narwhal3d/svgpath.py or narwhal3d/native_svgpath.py (AST import and dynamic import-string scan); only their own spike tests did",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/svgpath_golden.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/svgpath.rs float-conversion error kind 4 -> 1: svgpath_golden RED (2 tests, incl. retired_python_host_smoke_values_at_the_abi) and the deleted spike/test_native_svgpath.py RED (1 check)"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted narwhal3d/svgpath.py, narwhal3d/native_svgpath.py and their host-adapter spike test (19728 bytes in all, 8848 of them in narwhal3d/). The values that test asserted through the wrapper are pinned at the C ABI in the Rust tests named here; the Rust export is kept for the pure-core ABI manifest."
+    },
+    {
+      "id": "dead-host-wrapper-unitformat",
+      "python_file": "narwhal3d/unitformat.py",
+      "symbols": [
+        "format_length"
+      ],
+      "bytes": 14843,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/unitformat.rs narwhal_pure_core_unitformat_format",
+      "status": "retired",
+      "reachable": "none: no module under narwhal3d/ or launch/ imported narwhal3d/unitformat.py or narwhal3d/native_unitformat.py (AST import and dynamic import-string scan); only their own spike tests did",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/unitformat_golden.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/unitformat.rs fractional gcd(rem, denom) -> 1: unitformat_golden RED (2 tests) and the deleted spike/test_unitformat_owned.py RED (1 check)"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted narwhal3d/unitformat.py, narwhal3d/native_unitformat.py and their host-adapter spike test (26186 bytes in all, 14843 of them in narwhal3d/). The values that test asserted through the wrapper are pinned at the C ABI in the Rust tests named here; the Rust export is kept for the pure-core ABI manifest."
+    },
+    {
+      "id": "dead-host-wrapper-macro-plan",
+      "python_file": "narwhal3d/macro_plan.py",
+      "symbols": [
+        "plan_macro",
+        "plan"
+      ],
+      "bytes": 19303,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/macro_plan.rs narwhal_pure_core_macro_plan_checked",
+      "status": "retired",
+      "reachable": "none: no module under narwhal3d/ or launch/ imported narwhal3d/macro_plan.py or narwhal3d/native_macro_plan.py (AST import and dynamic import-string scan); only their own spike tests did",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/macro_golden.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/macro_plan.rs checked planner non-nestable return PLAN_ERR_NON_NESTABLE -> -6: macro_golden RED (5 tests) and the deleted spike/test_native_macro_plan.py RED (1 check)"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted narwhal3d/macro_plan.py, narwhal3d/native_macro_plan.py and their host-adapter spike test (28388 bytes in all, 19303 of them in narwhal3d/). The values that test asserted through the wrapper are pinned at the C ABI in the Rust tests named here; the Rust export is kept for the pure-core ABI manifest."
     }
   ],
   "tooling_entries": [

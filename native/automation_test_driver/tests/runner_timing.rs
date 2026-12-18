@@ -369,6 +369,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and issue #338 (document-observer build, qualification, staging, and contract tests to Rust).
 // and the plain-Python copy-set rollback suite (spike/test_copy_set_rollback.py, #493).
 // and g37-layers: + native layer commands host suite.
+// and g37: - five dead host-wrapper smokes (calc, bearing, svgpath, unitformat, macro_plan) now Rust-pinned.
 const REVIEWED_DISPATCH_SHA: &str =
     "d52e63419d9085dc36da617370a257751afd043789e069584983366ee45fee46";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
@@ -945,9 +946,7 @@ gate_group source-tools"#,
 "#,
     ),
     (
-        r#"    spike/test_native_macro_plan.py
-    spike/test_native_svgpath.py
-    spike/test_native_joinchain.py
+        r#"    spike/test_native_joinchain.py
     spike/test_interpolate.py
     spike/test_native_vector_export.py
 "#,
@@ -1131,8 +1130,6 @@ done
     (
         r#"    spike/test_stl_import_boundary.py
     spike/test_numparse_owned.py
-    spike/test_native_calc.py
-    spike/test_native_bearing.py
     spike/test_native_coords.py
     spike/test_native_pickconstraint.py
 "#,

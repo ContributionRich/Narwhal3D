@@ -8,8 +8,10 @@ Rust handles success **and rejection**; native failure never triggers Python rep
 
 `calc_owned.rs` owns tokenization, precedence, functions, angle/length units,
 feet/inches, exact numeric literals and rejection/error ordering. The ABI returns
-native error identities and original code-point spans; `native_calc.py` only
-frames UTF-32 input and renders Python repr/error strings. `calc.py` is a thin host.
+native error identities and original code-point spans. The Python host wrappers were
+deleted once nothing in the application called them; the coordinate parser reaches the
+same engine through its own export, and the calculator's values are pinned at the C ABI
+in `native/pure_core/tests/calc_host_cases.rs`.
 
 Inputs are bounded to 4096 code points and 64 nested primary expressions. Results
 must be finite. Existing native exports used by the coordinate parser remain for
@@ -20,7 +22,8 @@ ABI compatibility; they do not resurrect the retired Python expression engine.
 `bearing_owned.rs` owns Unicode decimal/DMS grammar, quadrant arithmetic, capture
 spans, and classification. Case-insensitive N/S admits the documented Python
 regex-compatible long-s spelling. Outer whitespace, trailing-newline anchors and
-surveyor captures retain the measured contract. `bearing.py` is a thin host.
+surveyor captures retain the measured contract. The unused Python host wrapper was
+deleted; `bearing_host_cases.rs` pins the values at the C ABI.
 Input is bounded to 4096 code points and finite numbers.
 
 Both owned parser adapters require bundled CPython 3.13 / Unicode 15.1 plus core
@@ -34,17 +37,10 @@ refusal in token order**. A non-nestable transparent command includes its origin
 name; an empty option name has its own code. The string path is native at every
 supported size, with no Python tokenizer/planner replay on errors.
 
-Native admission checks caller spans/alignment and bounded output sizes. Short
-buffers are not partially written. The host requires the shared response schema,
-validates all lengths/statuses and permits only one bounded retry. Typed public
-`NonNestableCommandError` / `MacroPlanError` behavior remains intact. Casefolded
-nestable spellings such as long-s and sharp-s forms match the independent baseline.
-
-The **distinct public `build_plan(tokens)` API remains Python**: it validates
-hand-built Python token dictionaries and has no equivalent native input API yet.
-It is no longer a fallback for string planning. JSON/packed ABI converters are
-host data conversion, not duplicate planners. Do not delete that compatibility
-API until its separate contract is replaced and tested.
+Nothing in the application planned macros through a Python wrapper, so the
+`macro_plan.py` host and its adapter were deleted. The planner's values, refusal
+order and casefolded nestable spellings stay pinned at the C ABI in
+`native/pure_core/tests/macro_golden.rs`.
 
 ## Qualification and retirement
 

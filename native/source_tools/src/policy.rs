@@ -56,9 +56,7 @@ pub fn inputs(root: &Path, name: &str) -> Result<Vec<String>, String> {
             .iter()
             .map(|(n, _)| format!("narwhal3d/{n}.py"))
             .collect(),
-        "string_planner_does_not_replay_public_token_builder" => {
-            vec!["narwhal3d/macro_plan.py".into()]
-        }
+        "string_planner_does_not_replay_public_token_builder" => Vec::new(),
         "admission_cannot_return_optional_backend" => [
             "native_document_session",
             "native_history",
@@ -322,6 +320,12 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             }
         }
         "width_format_macro_python_engines_are_retired" => {
+            for module in DELETED_HOST_WRAPPERS {
+                check(
+                    !root.join(format!("narwhal3d/{module}.py")).exists(),
+                    &format!("deleted host wrapper stays absent: {module}"),
+                );
+            }
             for (module, names) in FORBIDDEN_ENGINES {
                 let p = format!("narwhal3d/{module}.py");
                 let t = tree(root, files, &p)?;
@@ -340,35 +344,13 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             }
         }
         "string_planner_does_not_replay_public_token_builder" => {
-            let t = tree(root, files, "narwhal3d/macro_plan.py")?;
-            check(
-                named(&t, "FunctionDef", "_native_macro_plan").is_err(),
-                "no alternate macro planner",
-            );
-            let f = named(&t, "FunctionDef", "plan_macro")?;
-            check(
-                !nodes(f).iter().any(|n| {
-                    n["_type"] == "Name"
-                        && ["tokenize", "build_plan", "_native_macro_plan"]
-                            .contains(&n["id"].as_str().unwrap_or(""))
-                }),
-                "string planner does not replay token builder",
-            );
-            check(
-                !t["body"].as_array().unwrap().iter().any(|n| {
-                    n["_type"] == "Assign"
-                        && n["targets"].as_array().is_some_and(|a| {
-                            a.iter().any(|n| {
-                                n["_type"] == "Name"
-                                    && n["id"]
-                                        .as_str()
-                                        .unwrap_or("")
-                                        .starts_with("NATIVE_MACRO_PLAN_")
-                            })
-                        })
-                }),
-                "no retired planner thresholds",
-            );
+            // The macro_plan host wrapper is deleted; nothing in the app planned through it.
+            for module in ["macro_plan", "native_macro_plan"] {
+                check(
+                    !root.join(format!("narwhal3d/{module}.py")).exists(),
+                    &format!("deleted host wrapper stays absent: {module}"),
+                );
+            }
         }
         "admission_cannot_return_optional_backend" => {
             for (module, functions) in [
