@@ -21,6 +21,7 @@ use crate::array;
 use crate::array_polar;
 use crate::divide;
 use crate::ellipse;
+use crate::extend;
 use crate::extrude;
 use crate::pipe;
 use crate::polygon::{self, PolygonState};
@@ -76,6 +77,8 @@ pub enum CommandId {
     ArrayPolar = 31,
     /// Points along curves, or the curves split, at exact stations.
     Divide = 32,
+    /// Curves lengthened to boundaries, by a length or dynamically, exactly.
+    Extend = 33,
 }
 
 impl CommandId {
@@ -113,6 +116,7 @@ impl CommandId {
             30 => Some(Self::Array),
             31 => Some(Self::ArrayPolar),
             32 => Some(Self::Divide),
+            33 => Some(Self::Extend),
             _ => None,
         }
     }
@@ -630,6 +634,8 @@ impl CommandId {
             Self::ArrayPolar => array_polar::descriptor(),
             // MEASURED: commands.py DivideCmd; `divide::DivideState` owns the steps.
             Self::Divide => divide::descriptor(),
+            // MEASURED: commands.py ExtendCmd; `extend::ExtendState` owns the phases.
+            Self::Extend => extend::descriptor(),
             // MEASURED: commands.py RectangleCmd (#320). Dynamic steps/modes are owned by
             // `rectangle::RectangleState`; the descriptor supplies the canonical option list
             // and initial steps.
@@ -1003,6 +1009,11 @@ pub enum EffectKind {
     /// (or `[t, 0, 0]` cut parameters on the fed curve when splitting) and its end marks.
     /// APPLIED text = `"<pieces>"` or `"<pieces> <group>"`.
     CreateDivide = 34,
+    /// Extend: `nc_session_effect_names` gives the extended curves; `nc_session_effect_points`
+    /// gives `[replace, length, 0]` per curve; `nc_session_effect_curve` the exact output
+    /// curves (group = index of the extended curve). APPLIED text = the added objects' display
+    /// names, one line per extended curve.
+    CreateExtend = 35,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1178,6 +1189,8 @@ pub enum Payload {
     CreateArrayPolar(array_polar::ArrayPolarRequest),
     /// The exact stations of one Divide run.
     CreateDivide(divide::DivideRequest),
+    /// The exact output curves of one Extend run.
+    CreateExtend(extend::ExtendRequest),
     Execute(Vec<Arg>),
 }
 
@@ -1229,6 +1242,7 @@ impl Effect {
             Payload::CreateArray(_) => EffectKind::CreateArray,
             Payload::CreateArrayPolar(_) => EffectKind::CreateArrayPolar,
             Payload::CreateDivide(_) => EffectKind::CreateDivide,
+            Payload::CreateExtend(_) => EffectKind::CreateExtend,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -1468,6 +1482,8 @@ pub struct Session {
     array_polar: array_polar::ArrayPolarState,
     /// `Divide` mode, value, SubCrv and fed curves.
     divide: divide::DivideState,
+    /// `Extend` phase, boundaries, curves and fed data.
+    extend: extend::ExtendState,
 }
 
 fn cylinder_descriptor(diameter: bool) -> Arc<Descriptor> {
@@ -1611,6 +1627,7 @@ impl Session {
             array: array::ArrayState::default(),
             array_polar: array_polar::ArrayPolarState,
             divide: divide::DivideState::default(),
+            extend: extend::ExtendState::default(),
         };
         if command == Some(CommandId::Array) {
             session.array.sync(&mut session.protocol);
@@ -1637,6 +1654,22 @@ impl Session {
             cylinder_sticky: (radius, height),
             ..self.clone()
         })
+    }
+
+    /// The document's absolute tolerance for a session that measures with it (Extend).
+    pub fn set_document_tolerance(&self, tolerance: f64) -> Result<Self, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if let State::Awaiting(_) = self.state {
+            return Err(Error::Busy);
+        }
+        if self.command != Some(CommandId::Extend) {
+            return Err(Error::Unsupported);
+        }
+        let mut next = self.clone();
+        next.extend.set_tolerance(tolerance)?;
+        Ok(next)
     }
 
     pub fn command(&self) -> Option<CommandId> {
@@ -1711,6 +1744,15 @@ impl Session {
         curve: crate::curve_input::CurveData,
     ) -> Result<(Self, Reply), Error> {
         self.admit(request, revision)?;
+        if self.command == Some(CommandId::Extend) {
+            let mut next = Self {
+                last_request: request,
+                revision,
+                ..self.clone()
+            };
+            let step = next.extend.feed_curve(&mut next.protocol, curve)?;
+            return Ok(next.after(request, step));
+        }
         if self.command != Some(CommandId::Divide) {
             return Err(Error::Unsupported);
         }
@@ -1850,6 +1892,11 @@ impl Session {
                     Some(&polygon::SHOWN_OPTIONS),
                 )
             } else if let Some(p) = self.bevel_pending_prompt() {
+                p
+            } else if let Some(p) = (self.command == Some(CommandId::Extend))
+                .then(|| self.extend.prompt(&self.protocol))
+                .flatten()
+            {
                 p
             } else {
                 let dynamic = if self.command == Some(CommandId::ExtrudeCrv) {
@@ -2061,6 +2108,19 @@ impl Session {
                         &self.protocol,
                         [self.cplane.x, self.cplane.y, self.cplane.z],
                     ) {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(CommandId::Extend) => match self.extend.payload() {
                         Ok(payload) => payload,
                         Err(reason) => {
                             self.state = State::Finished;
@@ -3285,6 +3345,18 @@ impl Session {
         if self.state == State::Finished {
             return Err(Error::Closed);
         }
+        if self.command == Some(CommandId::Extend) {
+            // Extend shares the record: role, the step, and the one name to feed.
+            return Ok(divide::DivideSnapshot {
+                step_index: self.protocol.step_index,
+                step_count: self.protocol.active_steps().len(),
+                role: self.extend.role(),
+                flags: 0,
+                curve_count: 0,
+                value: 0.0,
+                names: self.extend.names(),
+            });
+        }
         if self.command != Some(CommandId::Divide) {
             return Err(Error::Unsupported);
         }
@@ -4181,11 +4253,15 @@ impl Session {
             }
             _ => {}
         }
-        // OURS: only Box and ExtrudeCrv read the live cursor; every other family sees the
+        // OURS: only Box, ExtrudeCrv and Extend (the pick point of an object answer) read the
+        // live cursor; every other family sees the
         // typed line.
         let input = match input {
             Input::TextWithCursor(t, _)
-                if !matches!(self.command, Some(CommandId::Box | CommandId::ExtrudeCrv)) =>
+                if !matches!(
+                    self.command,
+                    Some(CommandId::Box | CommandId::ExtrudeCrv | CommandId::Extend)
+                ) =>
             {
                 Input::Text(t)
             }
@@ -4209,6 +4285,10 @@ impl Session {
         }
         if self.command == Some(CommandId::Divide) {
             let step = next.divide.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Extend) {
+            let step = next.extend.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::ArrayPolar) {
@@ -4951,6 +5031,7 @@ impl Session {
             Payload::CreateArray(request) => &request.names,
             Payload::CreateArrayPolar(request) => &request.names,
             Payload::CreateDivide(request) => &request.names,
+            Payload::CreateExtend(request) => &request.names,
             _ => &[],
         })
     }
@@ -5068,6 +5149,7 @@ impl Session {
             Payload::CreateArray(ref request) => request.offsets.clone(),
             Payload::CreateArrayPolar(ref request) => request.rows(),
             Payload::CreateDivide(ref request) => request.rows(),
+            Payload::CreateExtend(ref request) => request.rows(),
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
                 if let Some(r) = radius {
@@ -5095,8 +5177,10 @@ impl Session {
         if effect != pending.id || request != pending.request {
             return Err(Error::Stale);
         }
-        let _ = &pending.payload;
-        Ok(Vec::new())
+        Ok(match &pending.payload {
+            Payload::CreateExtend(request) => request.curves.clone(),
+            _ => Vec::new(),
+        })
     }
 
     /// The session's live preview curves for the last cursor input (display only; empty when
@@ -5279,6 +5363,19 @@ impl Session {
                     return Err(Error::Malformed);
                 }
                 let message = array::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                (Transition::Done, message)
+            }
+            (_, Outcome::Applied { revision, text })
+                if pending.kind() == EffectKind::CreateExtend =>
+            {
+                let Payload::CreateExtend(request) = &pending.payload else {
+                    return Err(Error::Malformed);
+                };
+                if revision <= pending.base_revision {
+                    return Err(Error::Malformed);
+                }
+                let message = extend::applied_message(request, text).ok_or(Error::Malformed)?;
                 next.revision = revision;
                 (Transition::Done, message)
             }

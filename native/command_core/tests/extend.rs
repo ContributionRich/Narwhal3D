@@ -1,0 +1,353 @@
+//! Independent traces for the native `Extend`: the phases, prompts, Undo and refusals of the
+//! retired `ExtendCmd`, and the exact output curves. Expected geometry is closed form (a
+//! line's far end, a quarter circle's widened arc), never the code under test.
+use narwhal_command_core::curve_input::{
+    CurveData, CURVE_KIND_ARC, CURVE_KIND_POLYLINE, CURVE_MISSING, CURVE_NOT_A_CURVE,
+};
+use narwhal_command_core::curve_output::{
+    OutputCurve, FLAG_SOURCE, JOIN_JOINED, JOIN_MERGE, JOIN_NEW, KIND_LINE, KIND_NURBS,
+};
+use narwhal_command_core::engine::{
+    CommandId, EffectKind, Error, Input, Outcome, Reply, Session, Transition,
+};
+use narwhal_command_core::extend::{ROLE_ANSWER, ROLE_CURVES};
+use narwhal_command_core::protocol::{CPlane, Context};
+use std::f64::consts::FRAC_1_SQRT_2;
+
+struct Drive {
+    session: Session,
+    request: u64,
+}
+
+fn ctx() -> Context<'static> {
+    Context {
+        cplane: CPlane::WORLD_TOP,
+        model_unit: "Millimeters",
+        selection: &[],
+    }
+}
+
+impl Drive {
+    fn new() -> (Self, Reply) {
+        let (session, reply) = Session::new(CommandId::Extend, 0, &ctx());
+        let session = session.set_document_tolerance(0.001).unwrap();
+        (
+            Self {
+                session,
+                request: 0,
+            },
+            reply,
+        )
+    }
+
+    fn input(&mut self, input: Input) -> Result<Reply, Error> {
+        self.request += 1;
+        let (next, reply) = self.session.feed(self.request, 0, input, &ctx())?;
+        self.session = next;
+        Ok(reply)
+    }
+
+    fn line(&mut self, text: &str) -> Reply {
+        self.input(Input::Text(text)).unwrap()
+    }
+
+    /// An object answer and its curve, as the host sends them.
+    fn pick(&mut self, curve: CurveData, at: Option<[f64; 3]>) -> Reply {
+        let name = curve.name.clone();
+        let r = match at {
+            Some(p) => self.input(Input::TextWithCursor(&name, p)).unwrap(),
+            None => self.line(&name),
+        };
+        assert_eq!(r.transition, Transition::Prompt);
+        let state = self.session.divide_state().unwrap();
+        assert_eq!((state.role, state.names.clone()), (ROLE_CURVES, vec![name]));
+        self.request += 1;
+        let (next, reply) = self.session.feed_curve(self.request, 0, curve).unwrap();
+        self.session = next;
+        reply
+    }
+
+    fn curves(&self, r: &Reply) -> Vec<OutputCurve> {
+        let e = r.effect.as_ref().unwrap();
+        self.session.effect_curves(r.request, e.id).unwrap()
+    }
+
+    fn apply(&mut self, r: &Reply, shown: &str) -> Reply {
+        let e = r.effect.as_ref().unwrap();
+        let (next, done) = self
+            .session
+            .resolve(
+                r.request,
+                e.id,
+                Outcome::Applied {
+                    revision: 1,
+                    text: shown,
+                },
+            )
+            .unwrap();
+        self.session = next;
+        done
+    }
+}
+
+fn line_curve(name: &str, a: [f64; 3], b: [f64; 3]) -> CurveData {
+    let cvs = [a[0], a[1], a[2], 1.0, b[0], b[1], b[2], 1.0];
+    let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
+    CurveData::new(name, CURVE_KIND_POLYLINE, 1, 0, &[0.0, len], &cvs).unwrap()
+}
+
+/// The quarter circle of radius 1 about the origin from (1,0,0) to (0,1,0), as
+/// `CreateFromArc` makes it (knots are the angles).
+fn quarter(name: &str) -> CurveData {
+    let w = FRAC_1_SQRT_2;
+    let h = std::f64::consts::FRAC_PI_2;
+    let cvs = [1.0, 0.0, 0.0, 1.0, w, w, 0.0, w, 0.0, 1.0, 0.0, 1.0];
+    CurveData::new(name, CURVE_KIND_ARC, 2, 1, &[0.0, 0.0, h, h], &cvs).unwrap()
+}
+
+fn missing(name: &str) -> CurveData {
+    CurveData::new(name, CURVE_MISSING, 0, 0, &[], &[]).unwrap()
+}
+
+fn point_of(c: &OutputCurve, i: usize) -> [f64; 3] {
+    let v = &c.cvs()[4 * i..4 * i + 4];
+    [v[0] / v[3], v[1] / v[3], v[2] / v[3]]
+}
+
+fn near(a: [f64; 3], b: [f64; 3]) -> bool {
+    (0..3).all(|k| (a[k] - b[k]).abs() <= 1e-12)
+}
+
+#[test]
+fn prompts_follow_the_phases_with_length_targets_and_undo() {
+    let (mut d, first) = Drive::new();
+    assert!(first.prompt.starts_with(
+        "Select boundary objects or enter extension length. Press Enter for dynamic extend"
+    ));
+    assert!(first.prompt.contains("Type=Natural") && first.prompt.contains("Join=Merge"));
+    let r = d.line("2");
+    assert!(
+        r.prompt.starts_with("Select curve to extend"),
+        "{}",
+        r.prompt
+    );
+    assert!(r.prompt.ends_with("  ExtensionLength=2 ):"), "{}", r.prompt);
+    let r = d.pick(line_curve("L", [0.0; 3], [10.0, 0.0, 0.0]), None);
+    assert!(r
+        .prompt
+        .starts_with("Select curve to extend. Press Enter when done"));
+    assert!(
+        r.prompt.ends_with("  ExtensionLength=2  Undo ):"),
+        "{}",
+        r.prompt
+    );
+    // Undo drops the last curve; the prompt goes back.
+    let r = d.line("Undo");
+    assert!(
+        !r.prompt.contains("Undo") && !r.prompt.contains("when done"),
+        "{}",
+        r.prompt
+    );
+    // Enter with no curves cancels: nothing changes.
+    let r = d.line("");
+    assert_eq!(
+        (r.transition, r.message.as_str()),
+        (Transition::Cancelled, "Extend cancelled")
+    );
+    assert!(r.effect.is_none());
+}
+
+#[test]
+fn a_typed_length_merges_a_line_and_widens_an_arc_in_one_effect() {
+    let (mut d, _) = Drive::new();
+    d.line("2");
+    d.pick(
+        line_curve("L", [0.0; 3], [10.0, 0.0, 0.0]),
+        Some([9.0, 0.1, 0.0]),
+    );
+    d.pick(quarter("A"), Some([0.9, 0.1, 0.0]));
+    let r = d.line("");
+    assert_eq!(r.transition, Transition::Effect);
+    assert_eq!(r.effect.as_ref().unwrap().kind(), EffectKind::CreateExtend);
+    let out = d.curves(&r);
+    assert_eq!(out.len(), 2);
+    assert_eq!(
+        (out[0].kind, out[0].join, out[0].group),
+        (KIND_LINE, JOIN_MERGE, 0)
+    );
+    assert!(near(point_of(&out[0], 0), [0.0; 3]) && near(point_of(&out[0], 1), [12.0, 0.0, 0.0]));
+    // The arc's start was picked: it grows backwards by 2 radians on the same circle.
+    assert_eq!(
+        (out[1].kind, out[1].join, out[1].group),
+        (KIND_NURBS, JOIN_MERGE, 1)
+    );
+    let start = point_of(&out[1], 0);
+    let end = point_of(&out[1], out[1].cvs().len() / 4 - 1);
+    assert!(
+        near(start, [2.0f64.cos(), -(2.0f64.sin()), 0.0]),
+        "{start:?}"
+    );
+    assert!(near(end, [0.0, 1.0, 0.0]), "{end:?}");
+    let done = d.apply(&r, "Line 1\nCurve 2");
+    assert_eq!(
+        done.message,
+        "Extended L by 2 (Type=Natural, Join=Merge) -> Line 1 (input replaced)\n\
+         Extended A by 2 (Type=Natural, Join=Merge) -> Curve 2 (input replaced)"
+    );
+}
+
+#[test]
+fn join_yes_orders_the_source_and_join_no_keeps_it() {
+    for (join, order_source_first, kind) in [("Yes", false, JOIN_JOINED), ("No", false, JOIN_NEW)] {
+        let (mut d, _) = Drive::new();
+        d.line("Join");
+        d.line(join);
+        d.line("5");
+        d.pick(
+            line_curve("L", [0.0; 3], [10.0, 0.0, 0.0]),
+            Some([0.2, 0.0, 0.0]),
+        );
+        let r = d.line("");
+        let out = d.curves(&r);
+        let rows = d
+            .session
+            .effect_points(r.request, r.effect.as_ref().unwrap().id)
+            .unwrap();
+        assert_eq!(rows, vec![[if join == "No" { 0.0 } else { 1.0 }, 5.0, 0.0]]);
+        if join == "Yes" {
+            // Start end: the extension comes first, then the untouched source.
+            assert_eq!(out.len(), 2);
+            assert_eq!(out[1].flags & FLAG_SOURCE != 0, !order_source_first);
+            assert!(out.iter().all(|o| o.join == kind));
+        } else {
+            assert_eq!((out.len(), out[0].join), (1, kind));
+        }
+        let ext = out.iter().find(|o| o.flags & FLAG_SOURCE == 0).unwrap();
+        assert!(near(point_of(ext, 0), [-5.0, 0.0, 0.0]) && near(point_of(ext, 1), [0.0; 3]));
+    }
+}
+
+#[test]
+fn boundaries_set_the_length_and_refusals_name_the_curve() {
+    let (mut d, _) = Drive::new();
+    d.pick(line_curve("B", [7.0, -5.0, 0.0], [7.0, 5.0, 0.0]), None);
+    let r = d.line("");
+    assert!(r.prompt.starts_with("Select curve to extend"));
+    d.pick(
+        line_curve("L", [0.0; 3], [4.0, 0.0, 0.0]),
+        Some([4.0, 0.0, 0.0]),
+    );
+    d.pick(
+        line_curve("Far", [0.0, 50.0, 0.0], [0.0, 60.0, 0.0]),
+        Some([0.0, 60.0, 0.0]),
+    );
+    d.pick(
+        CurveData::new("Srf", CURVE_NOT_A_CURVE, 0, 0, &[], &[]).unwrap(),
+        None,
+    );
+    let r = d.line("");
+    let out = d.curves(&r);
+    assert_eq!(out.len(), 1);
+    assert!(near(point_of(&out[0], 1), [7.0, 0.0, 0.0]));
+    let done = d.apply(&r, "Line 1");
+    assert_eq!(
+        done.message,
+        "Extended L by 3 (Type=Natural, Join=Merge) -> Line 1 (input replaced)\n\
+         Extend: Far: the curve does not reach any boundary\n\
+         Extend: 'Srf' is not a curve (extending a point, surface or edge is not implemented yet)"
+    );
+}
+
+#[test]
+fn when_nothing_extends_there_is_no_effect() {
+    let (mut d, _) = Drive::new();
+    d.line("Type");
+    d.line("Smooth");
+    d.line("1");
+    d.pick(quarter("A"), None);
+    let r = d.line("");
+    assert_eq!(r.transition, Transition::Cancelled);
+    assert!(r.effect.is_none());
+    assert!(
+        r.message
+            .starts_with("Extend Type=Smooth is not implemented yet"),
+        "{}",
+        r.message
+    );
+}
+
+#[test]
+fn an_unknown_name_is_refused_and_the_prompt_stays() {
+    let (mut d, _) = Drive::new();
+    d.line("1");
+    let r = d.pick(missing("nope"), None);
+    assert_eq!(
+        (r.transition, r.message.as_str()),
+        (Transition::Prompt, "No object named 'nope'")
+    );
+    assert_eq!(d.session.divide_state().unwrap().role, ROLE_ANSWER);
+}
+
+#[test]
+fn dynamic_extend_by_a_typed_length_or_a_picked_point() {
+    // typed length
+    let (mut d, _) = Drive::new();
+    d.line("");
+    d.pick(
+        line_curve("L", [0.0; 3], [10.0, 0.0, 0.0]),
+        Some([9.0, 0.0, 0.0]),
+    );
+    let r = d.line("");
+    assert_eq!(r.transition, Transition::Cancelled); // Enter at the end point: cancelled
+    let (mut d, _) = Drive::new();
+    d.line("");
+    let r = d.pick(
+        line_curve("L", [0.0; 3], [10.0, 0.0, 0.0]),
+        Some([9.0, 0.0, 0.0]),
+    );
+    assert!(r
+        .prompt
+        .starts_with("Pick the end of the extension or type a length"));
+    let r = d.line("2.5");
+    assert!(near(point_of(&d.curves(&r)[0], 1), [12.5, 0.0, 0.0]));
+    // a picked point: projected on the end tangent
+    let (mut d, _) = Drive::new();
+    d.line("");
+    d.pick(
+        line_curve("L", [0.0; 3], [10.0, 0.0, 0.0]),
+        Some([1.0, 0.0, 0.0]),
+    );
+    let r = d.input(Input::Point([-4.0, 3.0, 0.0])).unwrap();
+    let out = d.curves(&r);
+    assert!(near(point_of(&out[0], 0), [-4.0, 0.0, 0.0]), "{out:?}");
+    // a closed curve is refused at selection
+    let (mut d, _) = Drive::new();
+    d.line("");
+    let closed = CurveData::new(
+        "C",
+        narwhal_command_core::curve_input::CURVE_CLOSED,
+        1,
+        0,
+        &[0.0, 1.0, 2.0, 3.0],
+        &[
+            0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0,
+        ],
+    )
+    .unwrap();
+    let r = d.pick(closed, None);
+    assert_eq!(r.message, "Extend: a closed curve has no end to extend");
+}
+
+#[test]
+fn esc_at_any_phase_cancels_without_an_effect() {
+    let (mut d, _) = Drive::new();
+    d.line("3");
+    d.pick(line_curve("L", [0.0; 3], [1.0, 0.0, 0.0]), None);
+    let r = d.input(Input::Cancel).unwrap();
+    assert_eq!(
+        (r.transition, r.message.as_str()),
+        (Transition::Cancelled, "Extend cancelled")
+    );
+    assert!(r.effect.is_none());
+    assert_eq!(d.input(Input::Enter).unwrap_err(), Error::Closed);
+}

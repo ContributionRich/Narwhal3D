@@ -2215,6 +2215,107 @@ pub unsafe extern "C" fn narwhal_pure_core_curve_curve_record_hits(
     write_hits(&a, &b, tol, max_depth, out_hits, capacity, out_count)
 }
 
+/// One NURBS curve in openNURBS form for the safe Rust entry points: `order`, the
+/// `cv_count + order - 2` knots and four homogeneous doubles per control point.
+#[derive(Clone, Copy, Debug)]
+pub struct NurbsView<'a> {
+    pub order: usize,
+    pub knots: &'a [f64],
+    pub cvs: &'a [f64],
+    pub rational: bool,
+}
+
+/// One point crossing of two curves: the point and the parameter on each.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CurveHit {
+    pub point: [f64; 3],
+    pub t_a: f64,
+    pub t_b: f64,
+}
+
+/// `narwhal_pure_core_curve_curve_hits` for Rust callers: the point crossings of two
+/// NURBS curves at `tol`, or `None` for a curve or tolerance it refuses.
+pub fn curve_curve_hits(
+    a: NurbsView<'_>,
+    b: NurbsView<'_>,
+    tol: f64,
+    max_depth: usize,
+) -> Option<Vec<CurveHit>> {
+    if !tol.is_finite() || max_depth > MAX_DEPTH {
+        return None;
+    }
+    let read = |c: NurbsView<'_>| {
+        let cv_count = c.cvs.len() / S;
+        let ok = (2..=MAX_ORDER).contains(&c.order)
+            && cv_count <= MAX_CVS
+            && cv_count >= c.order
+            && c.cvs.len() == cv_count * S
+            && c.knots.len() + 2 == c.order + cv_count;
+        if !ok {
+            return None;
+        }
+        curve_from(c.order, cv_count, c.rational, c.knots, c.cvs).ok()
+    };
+    let (a, b) = (read(a)?, read(b)?);
+    let hits = point_hits(&Shape::Nurbs(a), &Shape::Nurbs(b), tol, max_depth)?;
+    Some(
+        hits.into_iter()
+            .map(|h| CurveHit {
+                point: h.point,
+                t_a: h.t_a,
+                t_b: h.t_b,
+            })
+            .collect(),
+    )
+}
+
+/// `NurbsCurve.CreateFromArc` (`ON_Arc::GetNurbForm`) of the arc on the plane
+/// `origin`/`xaxis`/`yaxis` (orthonormal) with `radius` over the angle interval `angle`:
+/// `(knots, homogeneous control points)`, degree 2, rational; the knots are the angles. `None`
+/// where the arc is not valid (a full circle included: this is for arcs only).
+pub fn arc_nurbs(
+    origin: [f64; 3],
+    xaxis: [f64; 3],
+    yaxis: [f64; 3],
+    radius: f64,
+    angle: (f64, f64),
+) -> Option<(Vec<f64>, Vec<f64>)> {
+    let zaxis = [
+        xaxis[1] * yaxis[2] - xaxis[2] * yaxis[1],
+        xaxis[2] * yaxis[0] - xaxis[0] * yaxis[2],
+        xaxis[0] * yaxis[1] - xaxis[1] * yaxis[0],
+    ];
+    let d = -(zaxis[0] * origin[0] + zaxis[1] * origin[1] + zaxis[2] * origin[2]);
+    let arc = Arc {
+        origin,
+        xaxis,
+        yaxis,
+        zaxis,
+        equation: [zaxis[0], zaxis[1], zaxis[2], d],
+        radius,
+        angle,
+        t: angle,
+    };
+    if arc_is_circle(&arc) {
+        return None;
+    }
+    let cvs = arc_nurb_cvs(&arc)?;
+    let (a0, a1) = angle;
+    let span = a1 - a0;
+    let inner: &[f64] = match cvs.len() {
+        3 => &[],
+        5 => &[0.5],
+        _ => &[0.25, 0.5, 0.75],
+    };
+    let mut knots = vec![a0, a0];
+    for f in inner {
+        let k = a0 + f * span;
+        knots.extend([k, k]);
+    }
+    knots.extend([a1, a1]);
+    Some((knots, cvs.into_iter().flatten().collect()))
+}
+
 #[cfg(test)]
 #[path = "curvex_polyline_cases.rs"]
 mod polyline_cases;

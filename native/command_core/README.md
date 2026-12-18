@@ -308,8 +308,9 @@ family adds its variant with exactly this value and removes its rows from
 | Array (#006, implemented) | 30 `ARRAY` | 32 `CREATE_ARRAY` |
 | ArrayPolar (#705, implemented) | 31 `ARRAY_POLAR` | 33 `CREATE_ARRAY_POLAR` |
 | Divide (implemented) | 32 `DIVIDE` | 34 `CREATE_DIVIDE` |
+| Extend (implemented) | 33 `EXTEND` | 35 `CREATE_EXTEND` |
 
-The next free values are command 33 and effect kind 35.
+The next free values are command 34 and effect kind 36.
 
 ## `Pipe` (#231)
 
@@ -353,6 +354,22 @@ plus the cut parameters (a closed curve is also cut at its seam), the shorter la
 and the MarkEnds duplicate check. At `NC_DIVIDE_ROLE_SUBCRV` the host runs the shared sub-curve
 picker and feeds the source curve's name. The host adds the points, splits the curves at the
 given parameters and groups the output in one Undo record.
+
+## `Extend`
+
+`Extend` owns the phases (boundary objects or a typed length, then the curves until Enter, each
+extended at the end nearest its pick; Enter with no boundary starts dynamic extend), `Type`,
+`Join`, Undo of the last curve, and every refusal. Each object answer (its pick sent as
+`INPUT_TEXT_CURSOR`) is followed by `NC_EXTEND_ROLE_CURVES`: the host feeds a polycurve's first
+and last segments (`NC_CURVE_SEGMENT_*`) and then the whole curve, with the `NC_CURVE_KIND_*`
+class hints (`NC_CURVE_MISSING` for an unknown name). Rust builds the extension on that data --
+a merged line or polyline, a same-radius arc on the same circle (`ON_Arc::GetNurbForm` exactly),
+or a tangent line or arc joined beside the curve -- and solves a boundary length on the exact
+tangent line or circle with `pure_core::curvex::curve_curve_hits`. `Type=Smooth` and `Natural`
+on a free-form end are refused by name. The effect's exact curves come from
+`nc_session_effect_curve`; the host rebuilds, joins and replaces them in one Undo record. When
+nothing extends there is no effect. `nc_session_set_document_tolerance` gives the session the
+document tolerance first.
 
 ## `Revolve` (#52)
 

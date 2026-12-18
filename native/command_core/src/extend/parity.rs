@@ -1,0 +1,203 @@
+//! Parity with the retired Python Extend: every output curve and refusal of
+//! `extend.extend_curve`, and every `_length_to_boundary` length, on lines, polylines, arcs,
+//! a free-form NURBS curve and polycurves ending in a line or an arc, for Type
+//! Natural/Line/Arc/Smooth, Join Merge/Yes/No, both ends (`oracle_data.rs`, MEASURED).
+
+use super::*;
+use crate::curve_input::{CURVE_CLOSED, CURVE_KIND_ARC, CURVE_KIND_POLYLINE};
+use crate::curve_output::FLAG_SOURCE;
+
+pub struct C {
+    degree: u32,
+    rational: bool,
+    knots: &'static [f64],
+    cvs: &'static [f64],
+}
+
+pub struct F {
+    whole: C,
+    kind: u32,
+    closed: bool,
+    segments: &'static [(C, u32)],
+}
+
+pub enum Len {
+    By(f64),
+}
+
+pub struct Case {
+    curve: &'static str,
+    end: &'static str,
+    style: &'static str,
+    join: &'static str,
+    length: Len,
+    result: Result<(&'static str, &'static [(&'static str, C)]), &'static str>,
+}
+
+pub struct B {
+    curve: &'static str,
+    end: &'static str,
+    style: &'static str,
+    bounds: &'static [&'static str],
+    length: Result<f64, &'static str>,
+}
+
+include!("oracle_data.rs");
+
+const TOL: f64 = 0.001;
+
+fn hint(kind: u32) -> u32 {
+    match kind {
+        1 => CURVE_KIND_POLYLINE,
+        2 => CURVE_KIND_ARC,
+        _ => 0,
+    }
+}
+
+fn data(name: &str, c: &C, flags: u32) -> CurveData {
+    CurveData::new(name, flags, c.degree, u32::from(c.rational), c.knots, c.cvs).unwrap()
+}
+
+fn fed(name: &str) -> Fed {
+    let (_, f) = FED.iter().find(|(n, _)| *n == name).unwrap();
+    let flags = hint(f.kind) | if f.closed { CURVE_CLOSED } else { 0 };
+    let seg = |i: usize| f.segments.get(i).map(|(c, k)| data(name, c, hint(*k)));
+    Fed {
+        whole: data(name, &f.whole, flags),
+        first: seg(0),
+        last: seg(1),
+    }
+}
+
+fn close(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| (x - y).abs() <= 1e-12 * x.abs().max(1.0))
+}
+
+fn kind_of(class: &str) -> u32 {
+    match class {
+        "LineCurve" => KIND_LINE,
+        "PolylineCurve" => KIND_POLYLINE,
+        _ => KIND_NURBS,
+    }
+}
+
+/// `out` is the exact curve of class `class` with data `c` (a line/polyline by its points).
+fn same(out: &OutputCurve, class: &str, c: &C) -> bool {
+    if out.kind != kind_of(class) || out.flags & FLAG_SOURCE != 0 {
+        return false;
+    }
+    if out.kind == KIND_NURBS {
+        return out.degree() == c.degree
+            && out.rational() == c.rational
+            && close(out.knots(), c.knots)
+            && close(out.cvs(), c.cvs);
+    }
+    close(out.cvs(), c.cvs)
+}
+
+fn run_case(case: &Case) -> Result<Vec<OutputCurve>, String> {
+    let Len::By(length) = case.length;
+    let end = if case.end == "Start" {
+        END_START
+    } else {
+        END_END
+    };
+    extend_curve(
+        &fed(case.curve),
+        end,
+        length,
+        style_of(case.style),
+        join_of(case.join),
+        TOL,
+        0,
+    )
+}
+
+fn check_case(case: &Case) -> Result<(), String> {
+    let got = run_case(case);
+    let label = format!("{} {} {} {}", case.curve, case.end, case.style, case.join);
+    match (&case.result, got) {
+        (Err(want), Err(got)) if *want == got => Ok(()),
+        (Ok((class, segs)), Ok(out)) => {
+            let good = match *class {
+                "PolyCurve" => {
+                    let src_first = out.first().is_some_and(|o| o.flags & FLAG_SOURCE != 0);
+                    let (ext, (ext_class, ext_c)) = if src_first {
+                        (&out[1], segs.last().map(|(k, c)| (*k, c)).unwrap())
+                    } else {
+                        (&out[0], segs.first().map(|(k, c)| (*k, c)).unwrap())
+                    };
+                    out.len() == 2
+                        && out.iter().all(|o| o.join == JOIN_JOINED)
+                        && out.iter().filter(|o| o.flags & FLAG_SOURCE != 0).count() == 1
+                        && same(ext, ext_class, ext_c)
+                }
+                _ => {
+                    let want_join = if case.join == "No" {
+                        JOIN_NEW
+                    } else {
+                        JOIN_MERGE
+                    };
+                    out.len() == 1
+                        && segs.len() == 1
+                        && out[0].join == want_join
+                        && same(&out[0], class, &segs[0].1)
+                }
+            };
+            good.then_some(())
+                .ok_or(format!("{label}: outputs differ: {out:?}"))
+        }
+        (want, got) => Err(format!(
+            "{label}: wanted {:?}, got {:?}",
+            want.as_ref().map(|(c, _)| *c),
+            got.map(|o| o.len())
+        )),
+    }
+}
+
+#[test]
+fn every_extension_matches_the_python_extend_exactly() {
+    let failures: Vec<String> = CASES.iter().filter_map(|c| check_case(c).err()).collect();
+    assert!(
+        failures.is_empty(),
+        "{} of {}:\n{}",
+        failures.len(),
+        CASES.len(),
+        failures.join("\n")
+    );
+    // The data covers every output class and both joined orders.
+    for class in ["LineCurve", "PolylineCurve", "NurbsCurve", "PolyCurve"] {
+        assert!(
+            CASES
+                .iter()
+                .any(|c| matches!(c.result, Ok((k, _)) if k == class)),
+            "{class}"
+        );
+    }
+}
+
+#[test]
+fn every_boundary_length_matches_the_python_extend() {
+    let mut failures = Vec::new();
+    for b in BOUNDARY_CASES {
+        let bounds: Vec<Fed> = b.bounds.iter().map(|n| fed(n)).collect();
+        let end = if b.end == "Start" { END_START } else { END_END };
+        let got = length_to_boundary(&fed(b.curve), end, style_of(b.style), &bounds, TOL);
+        let ok = match (&b.length, &got) {
+            (Ok(want), Ok(got)) => (want - got).abs() <= 1e-12 * want.abs().max(1.0),
+            (Err(want), Err(got)) => want == got,
+            _ => false,
+        };
+        if !ok {
+            failures.push(format!(
+                "{} {} {} {:?}: want {:?} got {got:?}",
+                b.curve, b.end, b.style, b.bounds, b.length
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(BOUNDARY_CASES.iter().filter(|b| b.length.is_ok()).count() >= 60);
+}

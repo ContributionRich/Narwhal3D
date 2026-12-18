@@ -67,6 +67,7 @@ extern "C" {
 #define NC_COMMAND_ARRAY 30u /* #006: X/Y/Z counts, spacings or unit cell in the active CPlane */
 #define NC_COMMAND_ARRAY_POLAR 31u /* #705: centre, count, fill angle about the active CPlane normal */
 #define NC_COMMAND_DIVIDE 32u /* curves, count/Length/EqualChordLength, Split/DeleteRemainder/MarkEnds/GroupOutput/SubCrv */
+#define NC_COMMAND_EXTEND 33u /* boundaries or a length, curves near an end; or dynamic; Type/Join */
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
 
 #define NC_INPUT_ENTER 1u
@@ -83,6 +84,11 @@ extern "C" {
 #define NC_CURVE_CLOSED 1u      /* the curve's start meets its end */
 #define NC_CURVE_NOT_A_CURVE 2u /* the named object is not a curve: degree, rational and arrays zero */
 #define NC_CURVE_NO_NURBS 4u    /* a curve with no NURBS form: degree, rational and arrays zero */
+#define NC_CURVE_MISSING 8u     /* no object has that name: degree, rational and arrays zero */
+#define NC_CURVE_KIND_POLYLINE 16u /* hint: the host reads a line or polyline */
+#define NC_CURVE_KIND_ARC 32u   /* hint: the host reads an arc */
+#define NC_CURVE_SEGMENT_START 64u /* the first segment of the polycurve fed next, same name */
+#define NC_CURVE_SEGMENT_END 128u  /* the last segment of the polycurve fed next, same name */
 #define NC_CURVE_MAX_DEGREE 31u
 #define NC_CURVE_MAX_CVS 65536u
 
@@ -265,6 +271,18 @@ extern "C" {
  * curve when splitting) and its end marks. APPLIED revision > effect_revision, text =
  * "<pieces made>" or "<pieces made> <group name>" (group only with NC_DIVIDE_EFFECT_GROUP). */
 #define NC_EFFECT_CREATE_DIVIDE 34u
+/* Extend: every object answer (a name, with the pick as INPUT_TEXT_CURSOR) is followed by
+ * NcDivideState role NC_EXTEND_ROLE_CURVES and names = {that name}: feed its segments (a
+ * polycurve's first and last, NC_CURVE_SEGMENT_*) and then the whole curve, with the
+ * NC_CURVE_KIND_* hints (NC_CURVE_MISSING for an unknown name). The effect:
+ * nc_session_effect_names = the extended curves; nc_session_effect_points = per curve
+ * [replace, length, 0]; nc_session_effect_curve = the exact outputs, group = the curve's index
+ * (NC_OUT_JOIN_MERGE replaces it, NC_OUT_JOIN_JOINED with NC_OUT_CURVE_SOURCE joins with it,
+ * NC_OUT_JOIN_NEW adds beside it). APPLIED text = the added objects' display names, one line
+ * per extended curve. When nothing extends there is no effect. */
+#define NC_EFFECT_CREATE_EXTEND 35u
+#define NC_EXTEND_ROLE_ANSWER 0u
+#define NC_EXTEND_ROLE_CURVES 2u
 #define NC_DIVIDE_ROLE_SELECT 0u
 #define NC_DIVIDE_ROLE_VALUE 1u
 #define NC_DIVIDE_ROLE_CURVES 2u
@@ -685,6 +703,9 @@ int32_t nc_session_bevel_state(NcSession session, NcBevelState *out);
  * unknown handles, NC_UNSUPPORTED for non-Cylinder sessions, NC_BUSY while an
  * effect is pending, NC_CLOSED if finished. */
 int32_t nc_session_set_cylinder_sticky(NcSession session, double radius, double height);
+/* The document's absolute tolerance (finite, positive) for a session that measures with it
+ * (Extend; before the first answer). NC_UNSUPPORTED for other commands. */
+int32_t nc_session_set_document_tolerance(NcSession session, double tolerance);
 /* Read-only world points collected so far in an active session (#322, for host preview).
  * request and effect must be zero; NC_CLOSED once finished. */
 int32_t nc_session_preview_points(NcSession session, NcEffectPoints *points);

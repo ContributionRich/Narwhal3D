@@ -17,6 +17,7 @@ pub mod curve_output;
 pub mod divide;
 pub mod ellipse;
 pub mod engine;
+pub mod extend;
 pub mod extract_control_polygon_v1;
 pub mod extrude;
 pub mod other_commands;
@@ -1166,6 +1167,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
                 request.rows().get(3).copied().unwrap_or([0.0; 3])
             }
             engine::Payload::CreateDivide(request) => request.rows()[0],
+            engine::Payload::CreateExtend(request) => request.rows()[0],
             engine::Payload::CreateArray(request) => {
                 request.offsets.first().copied().unwrap_or([0.0; 3])
             }
@@ -1831,6 +1833,23 @@ pub extern "C" fn nc_session_set_cylinder_sticky(
             return STALE;
         };
         match entry.session.set_cylinder_sticky(radius, height) {
+            Ok(next) => {
+                entry.session = next;
+                OK
+            }
+            Err(error) => code(error),
+        }
+    })
+}
+
+/// Set the document's absolute tolerance for a session that measures with it (Extend).
+#[no_mangle]
+pub extern "C" fn nc_session_set_document_tolerance(session: SessionHandle, tolerance: f64) -> i32 {
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        match entry.session.set_document_tolerance(tolerance) {
             Ok(next) => {
                 entry.session = next;
                 OK

@@ -17,7 +17,24 @@ pub const CURVE_CLOSED: u32 = 1;
 pub const CURVE_NOT_A_CURVE: u32 = 2;
 /// `NC_CURVE_NO_NURBS`: the object is a curve with no NURBS form (no arrays).
 pub const CURVE_NO_NURBS: u32 = 4;
-const KNOWN_FLAGS: u32 = CURVE_CLOSED | CURVE_NOT_A_CURVE | CURVE_NO_NURBS;
+/// `NC_CURVE_MISSING`: no object has that name (no arrays). Extend refuses it by name.
+pub const CURVE_MISSING: u32 = 8;
+/// `NC_CURVE_KIND_POLYLINE` / `NC_CURVE_KIND_ARC`: the host's class read of the curve (a line
+/// or polyline; an arc). Only a hint: Extend still reads every value from the NURBS data.
+pub const CURVE_KIND_POLYLINE: u32 = 16;
+pub const CURVE_KIND_ARC: u32 = 32;
+/// `NC_CURVE_SEGMENT_START` / `NC_CURVE_SEGMENT_END`: the first or last segment of the
+/// polycurve fed next under the same name (Extend: the end segment decides Natural).
+pub const CURVE_SEGMENT_START: u32 = 64;
+pub const CURVE_SEGMENT_END: u32 = 128;
+const KNOWN_FLAGS: u32 = CURVE_CLOSED
+    | CURVE_NOT_A_CURVE
+    | CURVE_NO_NURBS
+    | CURVE_MISSING
+    | CURVE_KIND_POLYLINE
+    | CURVE_KIND_ARC
+    | CURVE_SEGMENT_START
+    | CURVE_SEGMENT_END;
 
 /// Highest accepted degree (openNURBS order 32).
 pub const MAX_DEGREE: u32 = 31;
@@ -93,7 +110,7 @@ impl CurveData {
         if flags & !KNOWN_FLAGS != 0 {
             return Err(CurveRefusal::UnknownFlags);
         }
-        if flags & (CURVE_NOT_A_CURVE | CURVE_NO_NURBS) != 0 {
+        if flags & (CURVE_NOT_A_CURVE | CURVE_NO_NURBS | CURVE_MISSING) != 0 {
             if degree != 0 || rational != 0 || !knots.is_empty() || !cvs.is_empty() {
                 return Err(CurveRefusal::UnexpectedData);
             }
@@ -165,7 +182,11 @@ impl CurveData {
     }
 
     pub fn is_curve(&self) -> bool {
-        self.flags & CURVE_NOT_A_CURVE == 0
+        self.flags & (CURVE_NOT_A_CURVE | CURVE_MISSING) == 0
+    }
+
+    pub fn exists(&self) -> bool {
+        self.flags & CURVE_MISSING == 0
     }
 
     pub fn closed(&self) -> bool {

@@ -49,7 +49,10 @@ fn every_malformed_record_is_refused_by_name() {
         CurveData::new(name, flags, degree, rational, k, c).unwrap_err()
     };
     assert_eq!(bad("", 0, 2, 1, &knots, &cvs), CurveRefusal::EmptyName);
-    assert_eq!(bad("a", 64, 2, 1, &knots, &cvs), CurveRefusal::UnknownFlags);
+    assert_eq!(
+        bad("a", 256, 2, 1, &knots, &cvs),
+        CurveRefusal::UnknownFlags
+    );
     assert_eq!(
         bad("a", CURVE_NOT_A_CURVE, 2, 1, &knots, &cvs),
         CurveRefusal::UnexpectedData
