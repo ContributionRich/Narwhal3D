@@ -4,6 +4,8 @@ All notable public changes will be recorded here. Narwhal 3D is an extremely ear
 
 ## Unreleased
 
+- **View cube navigation (Rust core):** the orientation cube's projection, 3x3 cell hit test, target view quaternion, pointer-plan claim and complete panel draw list (face fills, grid, hover cell and labels, with theme colours) live in `ui_core`. A host paints only the returned draw-list bytes and calls its own axis-view operator for a face-centre click; the native wgpu host wiring is a follow-up. The feature is off until View options enables it.
+
 ## 0.4.15 — 2026-11-28
 
 Changes since the published 0.4.14 packages:
