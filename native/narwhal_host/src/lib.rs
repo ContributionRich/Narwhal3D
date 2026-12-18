@@ -64,6 +64,25 @@ pub struct Scene {
 pub struct View {
     pub name: String,
     pub camera: Camera,
+    /// This pane's display mode (Rhino keeps one per viewport).
+    pub mode: Mode,
+}
+
+/// The layout file's name for a display mode (OURS).
+pub fn mode_name(m: Mode) -> &'static str {
+    match m {
+        Mode::Shaded => "shaded",
+        Mode::Wireframe => "wireframe",
+    }
+}
+
+/// The display mode a [`mode_name`] names.
+pub fn mode_named(name: &str) -> Option<Mode> {
+    match name {
+        "shaded" => Some(Mode::Shaded),
+        "wireframe" => Some(Mode::Wireframe),
+        _ => None,
+    }
 }
 
 /// OURS: pixels between the four viewports.
@@ -91,6 +110,7 @@ impl Scene {
             .map(|n| View {
                 name: n.to_string(),
                 camera: Camera::named(n, width, height).expect("a default named view"),
+                mode: Mode::Shaded,
             })
             .collect();
         let mut scene = Self {
@@ -224,7 +244,7 @@ impl Scene {
                 let c = &v.camera;
                 serde_json::json!({"name": v.name, "rect": r, "target": c.target,
                     "rotation": c.rotation, "distance": c.distance, "parallel": c.parallel,
-                    "cplane": c.cplane})
+                    "cplane": c.cplane, "mode": mode_name(v.mode)})
             })
             .collect();
         serde_json::json!({"version": 1, "active": self.active, "maximized": self.maximized,
@@ -250,6 +270,7 @@ impl Scene {
             distance: f64,
             parallel: bool,
             cplane: [P3; 4],
+            mode: Option<Mode>,
         }
         let parse = |v: &Value| -> Option<V> {
             let r = nums(&v["rect"], 4)?;
@@ -267,6 +288,11 @@ impl Scene {
                 distance,
                 parallel: v["parallel"].as_bool()?,
                 cplane: [p3(&cp[0])?, p3(&cp[1])?, p3(&cp[2])?, p3(&cp[3])?],
+                // Absent in layouts saved before per-pane modes; an unknown name is malformed.
+                mode: match &v["mode"] {
+                    Value::Null => None,
+                    m => Some(mode_named(m.as_str()?)?),
+                },
             })
         };
         if l["version"].as_u64() != Some(1) {
@@ -285,6 +311,7 @@ impl Scene {
         }
         let l_maximized = l["maximized"].as_bool().unwrap_or(false);
         let (w, h) = (self.area[2], self.area[3]);
+        let current = self.views[self.active].mode;
         self.views = views
             .iter()
             .map(|v| {
@@ -297,6 +324,7 @@ impl Scene {
                 View {
                     name: v.name.clone(),
                     camera,
+                    mode: v.mode.unwrap_or(current),
                 }
             })
             .collect();
@@ -311,11 +339,14 @@ impl Scene {
     /// The default four views (4View after splits or closes).
     pub fn four_views(&mut self) {
         let (w, h) = (self.area[2], self.area[3]);
+        // OURS: the new panes take the active pane's display mode.
+        let mode = self.views[self.active].mode;
         self.views = FOUR_VIEWS
             .iter()
             .map(|n| View {
                 name: n.to_string(),
                 camera: Camera::named(n, w, h).expect("a default named view"),
+                mode,
             })
             .collect();
         self.rects = layout::four();
@@ -433,7 +464,8 @@ impl Scene {
         depth: &wgpu::TextureView,
     ) {
         for (i, k) in self.visible_views().into_iter().enumerate() {
-            renderer.draw_view(gpu, &self.views[k].camera, target, depth, i == 0);
+            let v = &self.views[k];
+            renderer.draw_view(gpu, &v.camera, v.mode, target, depth, i == 0);
         }
     }
 
@@ -451,7 +483,12 @@ impl Scene {
             &self.shaded,
             &self.colors(renderer.mode, false),
         );
-        renderer.set_wires(gpu, &self.wires, &self.colors(renderer.mode, true));
+        renderer.set_wires(
+            gpu,
+            &self.wires,
+            &self.colors(Mode::Shaded, true),
+            &self.colors(Mode::Wireframe, true),
+        );
         renderer.set_preview(gpu, &self.preview);
     }
 
@@ -481,12 +518,134 @@ impl Scene {
         cam.width = width as f64;
         cam.height = height as f64;
         let target = render::Offscreen::new(gpu, width, height);
-        renderer.draw_view(gpu, &cam, &target.color_view, &target.depth_view, true);
+        renderer.draw_view(
+            gpu,
+            &cam,
+            mode,
+            &target.color_view,
+            &target.depth_view,
+            true,
+        );
         target.read(gpu)
     }
 
     pub fn pick(&self, x: f64, y: f64) -> Option<pick::Pick> {
         let cam = &self.views[self.view_at(x, y).unwrap_or(self.active)].camera;
         pick::pick(cam, &self.shaded, &self.wires, x, y)
+    }
+}
+
+#[cfg(test)]
+mod pane_modes {
+    use super::*;
+
+    /// Each pane draws in its own display mode: the same pane renders differently when
+    /// only its mode changes, and a neighbour's mode does not leak into it.
+    #[test]
+    fn each_pane_draws_in_its_own_display_mode() {
+        let dir = std::env::temp_dir().join(format!("nh-pane-modes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fixture.3dm");
+        document::write_fixture(&path).unwrap();
+        let doc = document::open(&path).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let (w, h) = (256u32, 256u32);
+        let mut scene = Scene::new(doc, w as f64, h as f64);
+        // Every pane looks at a small patch inside the box's face (box centre 5,5,5).
+        for v in &mut scene.views {
+            v.camera.zoom_extents([5.3, 5.3, 4.8], [5.7, 5.7, 5.2]);
+        }
+        let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+        let mut renderer = Renderer::new(&gpu, render::FORMAT);
+        scene.upload(&gpu, &mut renderer);
+        let frame = |scene: &Scene| {
+            let t = render::Offscreen::new(&gpu, w, h);
+            scene.draw(&gpu, &renderer, &t.color_view, &t.depth_view);
+            t.read(&gpu)
+        };
+        let cams: Vec<Camera> = scene.views.iter().map(|v| v.camera).collect();
+        let centre = |px: &[u8], k: usize| {
+            let c = &cams[k];
+            let (x, y) = (
+                (c.x0 + c.width / 2.0) as usize,
+                (c.y0 + c.height / 2.0) as usize,
+            );
+            let i = (y * w as usize + x) * 4;
+            [px[i], px[i + 1], px[i + 2]]
+        };
+        let (top, front) = (0, 2);
+        scene.views[top].mode = Mode::Wireframe;
+        scene.views[front].mode = Mode::Shaded;
+        let a = frame(&scene);
+        scene.views[top].mode = Mode::Shaded;
+        scene.views[front].mode = Mode::Wireframe;
+        let b = frame(&scene);
+        assert_ne!(centre(&a, top), centre(&b, top), "Top follows its own mode");
+        assert_ne!(
+            centre(&a, front),
+            centre(&b, front),
+            "Front follows its own mode"
+        );
+        // Same mode, same pixels: the neighbour's mode changed, Top's did not.
+        scene.views[front].mode = Mode::Shaded;
+        let c = frame(&scene);
+        assert_eq!(centre(&b, top), centre(&c, top));
+        // A shaded pane shows the face; a wireframe pane shows the background through it.
+        let bg = render::BACKGROUND.map(|v| (v * 255.0).round() as i32);
+        let is_bg = |p: [u8; 3]| (0..3).all(|k| (p[k] as i32 - bg[k]).abs() <= 3);
+        assert!(is_bg(centre(&a, top)), "{:?}", centre(&a, top));
+        assert!(!is_bg(centre(&a, front)), "{:?}", centre(&a, front));
+        // Wire colours follow the pane too: the red box's edge x = 10 seen from Top is
+        // drawn red in wireframe and dark in shaded (over the red face).
+        scene.views[top]
+            .camera
+            .zoom_extents([9.5, 4.5, 9.8], [10.5, 5.5, 10.2]);
+        let c = scene.views[top].camera;
+        let row_has = |px: &[u8], want: &dyn Fn([u8; 3]) -> bool| {
+            let y = (c.y0 + c.height / 2.0) as usize;
+            (c.x0 as usize..(c.x0 + c.width) as usize).any(|x| {
+                let i = (y * w as usize + x) * 4;
+                want([px[i], px[i + 1], px[i + 2]])
+            })
+        };
+        let red = |p: [u8; 3]| p[0] > 150 && p[1] < 60 && p[2] < 60;
+        let dark = |p: [u8; 3]| p.iter().all(|v| *v < 50);
+        scene.views[top].mode = Mode::Wireframe;
+        let px = frame(&scene);
+        assert!(
+            row_has(&px, &red),
+            "wireframe: the edge in the object colour"
+        );
+        assert!(!row_has(&px, &dark), "wireframe: no dark edge");
+        scene.views[top].mode = Mode::Shaded;
+        assert!(row_has(&frame(&scene), &dark), "shaded: the edge is dark");
+    }
+
+    /// Display modes are saved per pane with the layout; a layout saved before per-pane
+    /// modes keeps the current mode, and an unknown mode name is refused.
+    #[test]
+    fn pane_modes_round_trip_through_the_layout() {
+        let mut s = Scene::new(Document::default(), 400.0, 300.0);
+        s.views[2].mode = Mode::Wireframe;
+        let saved = s.layout_json();
+        let mut t = Scene::new(Document::default(), 400.0, 300.0);
+        t.restore_layout(&saved).unwrap();
+        let modes: Vec<Mode> = t.views.iter().map(|v| v.mode).collect();
+        use Mode::{Shaded as S, Wireframe as W};
+        assert_eq!(modes, [S, S, W, S]);
+        // Older layouts have no "mode": the current active pane's mode applies.
+        let mut old: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        for v in old["views"].as_array_mut().unwrap() {
+            v.as_object_mut().unwrap().remove("mode");
+        }
+        let mut u = Scene::new(Document::default(), 400.0, 300.0);
+        let k = u.active;
+        u.views[k].mode = W;
+        u.restore_layout(&old.to_string()).unwrap();
+        assert!(u.views.iter().all(|v| v.mode == W));
+        old["views"][0]["mode"] = "rendered".into();
+        let before = u.layout_json();
+        assert!(u.restore_layout(&old.to_string()).is_err());
+        assert_eq!(u.layout_json(), before, "a refused layout changes nothing");
     }
 }

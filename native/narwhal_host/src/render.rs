@@ -131,7 +131,9 @@ pub struct Renderer {
     origin: P3,
     grid: Option<Buffer>,
     shaded: Option<Buffer>,
+    /// Wires coloured for shaded views and for wireframe views (per-pane display mode).
     wires: Option<Buffer>,
+    wires_wireframe: Option<Buffer>,
     /// A drag's shaded preview (drawn in every display mode, OURS colour).
     preview: Option<Buffer>,
     pub mode: Mode,
@@ -245,6 +247,7 @@ impl Renderer {
             shaded: None,
             preview: None,
             wires: None,
+            wires_wireframe: None,
             mode: Mode::Shaded,
         }
     }
@@ -297,23 +300,17 @@ impl Renderer {
         self.preview = Self::upload(gpu, &v);
     }
 
-    /// Uploads the wires (rebuilt when the view density changes).
-    pub fn set_wires(&mut self, gpu: &Gpu, wires: &Wires, colors: &[[f32; 4]]) {
-        let mut v = Vec::new();
-        for k in 0..wires.owner.len() {
-            let c = tinted(colors[wires.owner[k] as usize], wires.tint.get(k));
-            let (a, b) = (wires.offsets[k] as usize, wires.offsets[k + 1] as usize);
-            for s in a..b - 1 {
-                for p in [wires.points[s], wires.points[s + 1]] {
-                    v.push(Vertex {
-                        pos: f32v(p, self.origin),
-                        normal: [0.0; 3],
-                        color: c,
-                    });
-                }
-            }
-        }
-        self.wires = Self::upload(gpu, &v);
+    /// Uploads the wires (rebuilt when the view density changes): once with the shaded
+    /// views' colours and once with the wireframe views' colours.
+    pub fn set_wires(
+        &mut self,
+        gpu: &Gpu,
+        wires: &Wires,
+        shaded: &[[f32; 4]],
+        wireframe: &[[f32; 4]],
+    ) {
+        self.wires = Self::upload(gpu, &wire_vertices(wires, shaded, self.origin));
+        self.wires_wireframe = Self::upload(gpu, &wire_vertices(wires, wireframe, self.origin));
     }
 
     /// Clears the target and draws one view.
@@ -324,15 +321,17 @@ impl Renderer {
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
     ) {
-        self.draw_view(gpu, cam, target, depth, true);
+        self.draw_view(gpu, cam, self.mode, target, depth, true);
     }
 
-    /// Draws one view into its rect (`cam.x0, y0, width, height`), clearing the whole
-    /// target first when `clear` (the first view of a frame).
+    /// Draws one view into its rect (`cam.x0, y0, width, height`) in display `mode`,
+    /// clearing the whole target first when `clear` (the first view of a frame).
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_view(
         &self,
         gpu: &Gpu,
         cam: &Camera,
+        mode: Mode,
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
         clear: bool,
@@ -415,7 +414,7 @@ impl Renderer {
                 pass.set_vertex_buffer(0, g.buffer.slice(..));
                 pass.draw(0..g.count, 0..1);
             }
-            if let (Mode::Shaded, Some(s)) = (self.mode, &self.shaded) {
+            if let (Mode::Shaded, Some(s)) = (mode, &self.shaded) {
                 pass.set_pipeline(&self.lit);
                 pass.set_vertex_buffer(0, s.buffer.slice(..));
                 pass.draw(0..s.count, 0..1);
@@ -426,13 +425,36 @@ impl Renderer {
                 pass.draw(0..p.count, 0..1);
             }
             pass.set_pipeline(&self.lines);
-            if let Some(b) = &self.wires {
+            let wires = match mode {
+                Mode::Shaded => &self.wires,
+                Mode::Wireframe => &self.wires_wireframe,
+            };
+            if let Some(b) = wires {
                 pass.set_vertex_buffer(0, b.buffer.slice(..));
                 pass.draw(0..b.count, 0..1);
             }
         }
         gpu.queue.submit([enc.finish()]);
     }
+}
+
+/// Line-list vertices for `wires`, each coloured by its owner (`colors`).
+fn wire_vertices(wires: &Wires, colors: &[[f32; 4]], origin: P3) -> Vec<Vertex> {
+    let mut v = Vec::new();
+    for k in 0..wires.owner.len() {
+        let c = tinted(colors[wires.owner[k] as usize], wires.tint.get(k));
+        let (a, b) = (wires.offsets[k] as usize, wires.offsets[k + 1] as usize);
+        for s in a..b - 1 {
+            for p in [wires.points[s], wires.points[s + 1]] {
+                v.push(Vertex {
+                    pos: f32v(p, origin),
+                    normal: [0.0; 3],
+                    color: c,
+                });
+            }
+        }
+    }
+    v
 }
 
 /// CPlane grid lines from ui_core's default settings; positive half-axes coloured.

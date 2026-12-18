@@ -27,6 +27,7 @@ mod insert;
 mod parts;
 mod props;
 mod unsaved;
+mod viewmenu;
 
 /// Where copied text goes. The window uses the system clipboard when it can.
 pub trait Clipboard {
@@ -142,6 +143,8 @@ pub struct App {
         Vec<narwhal_host_select::Candidate>,
         narwhal_host_select::Mods,
     )>,
+    /// The pane whose title menu is open (it uses the choose popup).
+    view_menu: Option<usize>,
 }
 
 /// A running Gumball drag.
@@ -556,7 +559,10 @@ impl App {
         }
     }
 
-    fn with_history(scene: Scene, mode: Mode, height: u32, history: History) -> Self {
+    fn with_history(mut scene: Scene, mode: Mode, height: u32, history: History) -> Self {
+        for v in &mut scene.views {
+            v.mode = mode;
+        }
         let mut app = Self {
             scene,
             hud: HostUi::new(),
@@ -586,6 +592,7 @@ impl App {
             autosave: None,
             press: None,
             choosing: None,
+            view_menu: None,
             isolated: Vec::new(),
             points_on: Vec::new(),
             sel_points: Vec::new(),
@@ -1216,8 +1223,8 @@ impl App {
             }
             A::Projection(p) => self.scene.camera_mut().parallel = p == "parallel",
             A::DisplayMode(m) => match m.to_ascii_lowercase().as_str() {
-                "wireframe" => self.mode = Mode::Wireframe,
-                "shaded" => self.mode = Mode::Shaded,
+                "wireframe" => self.set_mode(Mode::Wireframe),
+                "shaded" => self.set_mode(Mode::Shaded),
                 other => self
                     .hud
                     .cmd
@@ -1278,6 +1285,7 @@ impl App {
             }
             _ => false,
         };
+        self.mode = self.scene.views[self.scene.active].mode;
         self.sync_cplane();
         changed
     }
@@ -1321,7 +1329,16 @@ impl App {
     }
 
     /// Recompute everything the UI shows from the current state.
+    /// SetDisplayMode: the active pane's display mode (Rhino keeps one per viewport).
+    pub fn set_mode(&mut self, mode: Mode) {
+        let k = self.scene.active;
+        self.scene.views[k].mode = mode;
+        self.mode = mode;
+    }
+
     pub fn sync(&mut self) {
+        // `mode` mirrors the active pane (picking and snapping follow what it shows).
+        self.mode = self.scene.views[self.scene.active].mode;
         self.sync_layers();
         self.sync_properties();
         let now = self.selection_names();
@@ -2102,7 +2119,7 @@ impl App {
         if let Some(result) = host_command(line) {
             match result {
                 Ok(mode) => {
-                    self.mode = mode;
+                    self.set_mode(mode);
                     changed.upload = true;
                 }
                 Err(msg) => self.hud.cmd.message(msg),
@@ -3255,6 +3272,15 @@ impl App {
         // An open popup is on top of everything, the chrome included.
         if self.hud.choose_popup.is_some() {
             let hit = self.hud.click(x, y, self.width, self.height);
+            if let Some(view) = self.view_menu.take() {
+                return match hit {
+                    Click::Choose(row) => self.view_menu_pick(view, row),
+                    _ => Changed {
+                        redraw: true,
+                        ..Default::default()
+                    },
+                };
+            }
             if let (Click::Choose(k), Some((cands, mods))) = (hit, self.choosing.take()) {
                 let scene = self.select_scene();
                 let mut sel = narwhal_host_select::Selector::default();
@@ -3312,6 +3338,9 @@ impl App {
             button: PointerButton::Left,
         };
         if let Some(c) = self.chrome_input(input) {
+            return c;
+        }
+        if let Some(c) = self.title_press(x, y) {
             return c;
         }
         let mut changed = match self.hud.click(x, y, self.width, self.height) {
@@ -6995,8 +7024,14 @@ mod exact_solids {
         a.click_with(x, y, true, true);
         assert!(a.hud.choose_popup.is_none());
         assert_eq!(a.sel_parts.len(), n + 1, "{:?}", a.sel_parts);
-        // A plain click on nothing clears the sub-object selection.
-        a.click_with(2.0, 2.0, false, false);
+        // A plain click on nothing clears the sub-object selection (the pane's corner,
+        // away from its title, which only activates the viewport).
+        a.click_with(
+            cam.x0 + cam.width - 3.0,
+            cam.y0 + cam.height - 3.0,
+            false,
+            false,
+        );
         assert!(a.sel_parts.is_empty());
         assert!(a.hud.marks.part_tris.is_empty());
     }

@@ -381,6 +381,20 @@ impl HostUi {
         [[x, y, w, h], b(2.0), b(1.0)]
     }
 
+    /// The visible viewport (index into `marks.views`) whose title is at window pixel
+    /// `x, y`. OURS: the title's box is its text (estimated at 0.6 em per character,
+    /// at least four em wide) plus the inset on every side. A pane too small to hold
+    /// its title box twice over in each direction has no clickable title.
+    pub fn view_title_at(&self, x: f64, y: f64) -> Option<usize> {
+        self.marks.views.iter().position(|(r, name)| {
+            let w = (name.chars().count() as f64 * 0.6 * FONT_PX).max(4.0 * FONT_PX)
+                + 2.0 * VIEW_TITLE_INSET;
+            let h = FONT_PX + 2.0 * VIEW_TITLE_INSET;
+            let (x0, y0) = (r[0], r[1]);
+            r[2] >= 2.0 * w && r[3] >= 2.0 * h && x >= x0 && x < x0 + w && y >= y0 && y < y0 + h
+        })
+    }
+
     pub fn click(&mut self, x: f64, y: f64, width: u32, height: u32) -> Click {
         if self.review.is_some() {
             let [card, allow, deny] = self.review_rects(width, height);

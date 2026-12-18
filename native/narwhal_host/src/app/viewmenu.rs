@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The viewport title menu. MEASURED (help: user_interface/rhino_window, "Viewport
+//! title"): each viewport is titled at its upper left; clicking the title activates the
+//! viewport without deselecting objects, and a right click on the title shows the menu
+//! of view management commands. The rows here are the ones the native host implements
+//! (OURS: the selection and their order); each runs the same code as its command.
+//! Not implemented yet: the title's triangle button, double-click to maximize, and
+//! dragging a title to move the viewport.
+use super::{App, Changed, Mode};
+
+/// The rows of the title menu for a pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Row {
+    Projection,
+    Wireframe,
+    Shaded,
+    Maximize,
+    SplitHorizontal,
+    SplitVertical,
+    Close,
+}
+
+pub(super) const ROWS: [Row; 7] = [
+    Row::Projection,
+    Row::Wireframe,
+    Row::Shaded,
+    Row::Maximize,
+    Row::SplitHorizontal,
+    Row::SplitVertical,
+    Row::Close,
+];
+
+impl App {
+    /// The menu's labels for pane `k`; the pane's current display mode is ticked.
+    fn view_menu_rows(&self, k: usize) -> Vec<String> {
+        let v = &self.scene.views[k];
+        let tick = |on: bool, s: &str| format!("{}{s}", if on { "* " } else { "  " });
+        ROWS.iter()
+            .map(|r| match r {
+                Row::Projection if v.camera.parallel => "Perspective".into(),
+                Row::Projection => "Parallel".into(),
+                Row::Wireframe => tick(v.mode == Mode::Wireframe, "Wireframe"),
+                Row::Shaded => tick(v.mode == Mode::Shaded, "Shaded"),
+                Row::Maximize if self.scene.maximized => "Restore".into(),
+                Row::Maximize => "Maximize".into(),
+                Row::SplitHorizontal => "Split Horizontal".into(),
+                Row::SplitVertical => "Split Vertical".into(),
+                Row::Close => "Close Viewport".into(),
+            })
+            .collect()
+    }
+
+    /// A left press on a viewport title: activates that viewport and nothing else.
+    pub(super) fn title_press(&mut self, x: f64, y: f64) -> Option<Changed> {
+        self.hud.view_title_at(x, y)?;
+        self.activate_at(x, y);
+        self.sync();
+        Some(Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        })
+    }
+
+    /// A right click on a viewport title: activates it and opens its menu.
+    pub(super) fn title_menu(&mut self, x: f64, y: f64) -> Option<Changed> {
+        let i = self.hud.view_title_at(x, y)?;
+        let k = *self.scene.visible_views().get(i)?;
+        self.scene.active = k;
+        self.sync_cplane();
+        self.sync();
+        self.hud.choose_popup = Some(([x, y], self.view_menu_rows(k)));
+        self.view_menu = Some(k);
+        Some(Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        })
+    }
+
+    /// Runs title-menu row `row` on pane `k` (made active when the menu opened).
+    pub(super) fn view_menu_pick(&mut self, k: usize, row: usize) -> Changed {
+        self.scene.active = k;
+        let line = match ROWS.get(row) {
+            Some(Row::Projection) => {
+                let c = &mut self.scene.views[k].camera;
+                c.parallel = !c.parallel;
+                None
+            }
+            Some(Row::Wireframe) => {
+                self.set_mode(Mode::Wireframe);
+                None
+            }
+            Some(Row::Shaded) => {
+                self.set_mode(Mode::Shaded);
+                None
+            }
+            Some(Row::Maximize) => Some("MaxViewport"),
+            Some(Row::SplitHorizontal) => Some("SplitViewportHorizontal"),
+            Some(Row::SplitVertical) => Some("SplitViewportVertical"),
+            Some(Row::Close) => Some("CloseViewport"),
+            None => None,
+        };
+        if let Some(Some(Err(msg))) = line.map(|l| self.view_command(l)) {
+            self.hud.cmd.message(msg);
+        }
+        self.sync_cplane();
+        self.sync();
+        Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{four_views, typed};
+    use super::*;
+    use narwhal_ui_core::layer_popup::menu_row;
+
+    /// A point inside visible title `i`.
+    fn title(a: &App, i: usize) -> (f64, f64) {
+        let r = a.hud.marks.views[i].0;
+        (r[0] + 10.0, r[1] + 10.0)
+    }
+
+    fn pick(a: &mut App, row: Row) {
+        let (at, rows) = a.hud.choose_popup.clone().expect("the title menu");
+        assert_eq!(rows.len(), ROWS.len());
+        let k = ROWS.iter().position(|r| *r == row).unwrap();
+        let r = menu_row(at, k);
+        a.press_with(r[0] + 5.0, r[1] + r[3] / 2.0, false, false);
+    }
+
+    fn open(a: &mut App, i: usize) {
+        let (x, y) = title(a, i);
+        a.cursor(x, y);
+        a.right_click();
+    }
+
+    #[test]
+    fn title_menu_sets_the_panes_mode_projection_and_layout() {
+        let mut a = four_views();
+        a.scene.selected = vec![0];
+        // A click on a title activates its viewport and keeps the selection.
+        let (x, y) = title(&a, 2);
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+        assert_eq!(a.scene.active, 2);
+        assert_eq!(a.scene.selected, [0]);
+        assert!(a.hud.choose_popup.is_none());
+        // Right click on Top's title: the menu, Top active.
+        open(&mut a, 0);
+        assert_eq!(a.scene.active, 0);
+        let rows = a.hud.choose_popup.clone().unwrap().1;
+        assert_eq!(
+            rows[0], "Perspective",
+            "Top is parallel: offers Perspective"
+        );
+        assert_eq!(rows[2], "* Shaded");
+        pick(&mut a, Row::Wireframe);
+        assert!(a.hud.choose_popup.is_none());
+        let modes: Vec<Mode> = a.scene.views.iter().map(|v| v.mode).collect();
+        use Mode::{Shaded as S, Wireframe as W};
+        assert_eq!(modes, [W, S, S, S], "only Top changed");
+        assert_eq!(a.mode, W, "the app follows the active pane");
+        // Activating another pane: the app's mode follows it.
+        let (x, y) = title(&a, 1);
+        a.press_with(x, y, false, false);
+        assert_eq!(a.mode, S);
+        // SetDisplayMode changes only the active pane.
+        typed(&mut a, "SetDisplayMode Wireframe\n");
+        assert_eq!(a.scene.views[1].mode, W);
+        assert_eq!(a.scene.views[2].mode, S);
+        // Projection toggles.
+        open(&mut a, 0);
+        pick(&mut a, Row::Projection);
+        assert!(!a.scene.views[0].camera.parallel);
+        // Split copies the pane, mode included; Maximize / Restore; Close.
+        open(&mut a, 0);
+        pick(&mut a, Row::SplitVertical);
+        assert_eq!(a.scene.views.len(), 5);
+        assert_eq!(a.scene.views[4].mode, W);
+        let i = a
+            .scene
+            .visible_views()
+            .iter()
+            .position(|&k| k == 4)
+            .unwrap();
+        open(&mut a, i);
+        pick(&mut a, Row::Maximize);
+        assert!(a.scene.maximized);
+        open(&mut a, 0);
+        assert_eq!(a.hud.choose_popup.clone().unwrap().1[3], "Restore");
+        pick(&mut a, Row::Maximize);
+        assert!(!a.scene.maximized);
+        open(&mut a, 0);
+        pick(&mut a, Row::SplitHorizontal);
+        assert_eq!(a.scene.views.len(), 6);
+        open(&mut a, 0);
+        pick(&mut a, Row::Close);
+        assert_eq!(a.scene.views.len(), 5);
+        // A click outside the menu closes it and changes nothing.
+        open(&mut a, 0);
+        let json = a.scene.layout_json();
+        a.press_with(1.0, a.height as f64 - 1.0, false, false);
+        assert!(a.hud.choose_popup.is_none());
+        assert_eq!(a.scene.layout_json(), json);
+        assert!(json.contains("\"mode\":\"wireframe\""));
+    }
+
+    /// Off a title, a right click is still Enter (repeats the last command).
+    #[test]
+    fn right_click_off_a_title_is_enter() {
+        let mut a = four_views();
+        let c = a.scene.views[0].camera;
+        a.cursor(c.x0 + c.width / 2.0, c.y0 + c.height / 2.0);
+        a.right_click();
+        assert!(a.hud.choose_popup.is_none());
+    }
+}

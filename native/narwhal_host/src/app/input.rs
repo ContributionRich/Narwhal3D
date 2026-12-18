@@ -77,8 +77,14 @@ impl App {
     }
 
     /// A stationary right click in a viewport: Enter -- accepts the running command's
-    /// step, or repeats the last command when idle.
+    /// step, or repeats the last command when idle. On a viewport title it opens the
+    /// title menu instead (MEASURED, see `viewmenu`).
     pub fn right_click(&mut self) -> Changed {
+        if let Some((x, y)) = self.cursor {
+            if let Some(c) = self.title_menu(x, y) {
+                return c;
+            }
+        }
         self.key(Key::Ret, 0, "")
     }
 
