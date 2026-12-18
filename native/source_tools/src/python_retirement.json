@@ -8474,6 +8474,28 @@
       },
       "issue": 720,
       "note": "Offline V1 foundation for Sweep1/Sweep2 rail-to-section session separation (#720); 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "preview-interpcrv-native-foundation",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_interpcrv"
+      ],
+      "bytes": 1067,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/preview_compute_interpcrv.rs narwhal_pure_core_preview_interpcrv_v1 (composes interpolate::solve and nearest::Nurbs)",
+      "status": "twin",
+      "reachable": "offline native foundation only: narwhal3d/preview.py::preview_interpcrv still builds a temporary SDK curve via bridge.make_interpolated_curve and resamples via bridge.sample_curve_xyz pending host-adapter wiring in narwhal3d/native_preview.py and inline Python twin retirement",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_interpcrv.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_compute_interpcrv.rs route interpolating picks through bspline::control_point_curve_polyline: four_point_equal_chord_derived_literal_control, front_plane_world_coordinates_are_preserved_without_flattening, and c_abi_two_pass_size_query_maybeuninit_and_transactional_guarantees RED, restored GREEN"
+        ]
+      },
+      "issue": 734,
+      "note": "Offline native foundation for InterpCrv display-only preview packet (#734); 0 B retired from narwhal3d/preview.py pending qualified host adapter wiring."
     }
   ],
   "tooling_entries": [
