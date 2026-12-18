@@ -1551,6 +1551,33 @@
       "issue": null
     },
     {
+      "id": "box-rectangle-plane-python-preview",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_box",
+        "preview_rectangle",
+        "preview_plane"
+      ],
+      "bytes": 6255,
+      "native_adapter": "narwhal3d/native_command.py",
+      "native_replacement": "native/command_core/src/rectangle.rs RectangleState::preview_polylines and cursor-signed typed length/width; engine.rs Session::box_preview; nc_session_set_preview_cursor for Rectangle, Plane and Box",
+      "status": "retired",
+      "reachable": "none: Box, Rectangle and Plane previews are the native session's polylines for the cursor; the typed line is fed with the cursor and Rust signs a typed length or width; a missing application core raises CommandError with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/rect_box_preview.rs",
+          "spike/test_primitive_modes.py"
+        ],
+        "mutants": [
+          "cursor sign ignored: rect_box_preview typed length/width RED",
+          "EdgeMidpoint collinear-side guide dropped: rect_box_preview guides RED",
+          "Box preview height unsigned: rect_box_preview box RED"
+        ]
+      },
+      "issue": 320,
+      "note": "Also removed: the Vertical and EdgeMidpoint rectangle branches of _variant_preview and RectangleCmd._cursor_sign / _apply_cursor_sign (commands.py). 6255 B is the net production change of preview.py and commands.py. Expected wireframes come from the retired preview code in closed form; every Rectangle/Plane mode is also checked against the effect the same pick commits."
+    },
+    {
       "id": "extend-python-command-and-geometry",
       "python_file": "narwhal3d/extend.py",
       "symbols": [

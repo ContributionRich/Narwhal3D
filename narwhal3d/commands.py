@@ -4457,6 +4457,31 @@ class InterpCrvCmd(Command):
         return f"Created {display_name}", True
 
 
+def _cursor_input(ctx):
+    """The feed kind and point: the typed line with the live viewport cursor when there is
+    one (the session signs a typed length/width by it), else the bare line."""
+    getter = getattr(ctx, "cursor_point", None)
+    try:
+        cursor = getter() if callable(getter) else getattr(
+            __import__("narwhal3d.ui", fromlist=["_preview_cursor"]), "_preview_cursor", None)
+    except Exception:  # noqa: BLE001 - no viewport: headless
+        cursor = None
+    if cursor is None:
+        return native_command.INPUT_TEXT, (0.0, 0.0, 0.0)
+    return native_command.INPUT_TEXT_CURSOR, (float(cursor[0]), float(cursor[1]), float(cursor[2]))
+
+
+def _native_preview_lines(session, cursor):
+    """Display-only polylines the native session builds for the WORLD cursor."""
+    if session is None or not cursor:
+        return []
+    try:
+        curves = session.preview_curves(cursor)
+    except native_command.CommandError:
+        return []
+    return [[tuple(c.cvs[i:i + 3]) for i in range(0, len(c.cvs), 4)] for c in curves]
+
+
 class BoxCmd(_NativeCreationCommand):
     """Box (#487): policy in `native/command_core`; host owns OCCT `make_box`, Undo & preview."""
 
@@ -4485,15 +4510,10 @@ class BoxCmd(_NativeCreationCommand):
         return None
 
     def _feed_input(self, ctx):
-        getter = getattr(ctx, "cursor_point", None)
-        try:
-            cursor = getter() if callable(getter) else getattr(
-                __import__("narwhal3d.ui", fromlist=["_preview_cursor"]), "_preview_cursor", None)
-        except Exception:  # noqa: BLE001
-            cursor = None
-        if cursor is None:
-            return native_command.INPUT_TEXT, (0.0, 0.0, 0.0)
-        return native_command.INPUT_TEXT_CURSOR, (float(cursor[0]), float(cursor[1]), float(cursor[2]))
+        return _cursor_input(ctx)
+
+    def preview_curves(self, resolve, cursor):
+        return _native_preview_lines(self._native, cursor)
 
     def _on_prompt(self, prev, nxt, text, cursor, plane):
         # Host-side preview and axis-constraint glue only: mirrors accepted steps into
@@ -5405,8 +5425,6 @@ class RectangleCmd(Command):
         self._rect_state = None
         self._mode_name = None
         self._rounded = False
-        self._vertical_rect = False
-        self._edge_midpoint = False
         self._around_curve_rect = False
         self._around_curve = None
         self._typed_len = None
@@ -5430,8 +5448,6 @@ class RectangleCmd(Command):
         self._rect_state = None
         self._mode_name = None
         self._rounded = False
-        self._vertical_rect = False
-        self._edge_midpoint = False
         self._around_curve_rect = False
         self._around_curve = None
         self._typed_len = None
@@ -5458,27 +5474,6 @@ class RectangleCmd(Command):
         if self._rect_state is not None:
             return bool(self._rect_state.flags & native_command.RECT_FLAG_PERMITS_ORTHO)
         return True
-
-    def _cursor_sign(self, ctx, axis):
-        """+1 / -1: which side of corner 1 the live cursor is on along `axis`.
-
-        Shared by `PlaneCmd` (a `RectangleCmd`).
-        """
-        cursor = None
-        getter = getattr(ctx, "cursor_point", None)
-        try:
-            if callable(getter):
-                cursor = getter()
-            else:
-                from . import ui
-                cursor = getattr(ui, "_preview_cursor", None)
-        except Exception:  # noqa: BLE001 - no viewport: headless
-            cursor = None
-        if cursor is None or not self.args:
-            return 1.0
-        c1 = self.args[0]
-        along = sum((float(cursor[k]) - c1[k]) * float(axis[k]) for k in range(3))
-        return -1.0 if along < -1e-9 else 1.0
 
     def axis_constraint(self, plane, resolve=None):
         """At the Width step the cursor rides the far side of the typed length."""
@@ -5512,38 +5507,15 @@ class RectangleCmd(Command):
             publication["rollback"].release()
         return result
 
-    def _apply_cursor_sign(self, text, plane, ctx):
-        st = self._rect_state
-        if st is None:
-            return text
-        stripped = (text or "").strip()
-        if st.step == native_command.RECT_STEP_OTHER_OR_LENGTH and stripped:
-            try:
-                val = parse_number(stripped)
-            except ValueError:
-                return text
-            if self._cursor_sign(ctx, plane.xaxis) < 0.0:
-                return repr(-val)
-        elif st.step == native_command.RECT_STEP_WIDTH:
-            if not stripped and self._typed_len is not None:
-                if self._cursor_sign(ctx, plane.yaxis) < 0.0:
-                    return repr(-abs(self._typed_len))
-            elif stripped:
-                try:
-                    val = parse_number(stripped)
-                except ValueError:
-                    return text
-                if self._cursor_sign(ctx, plane.yaxis) < 0.0:
-                    return repr(-val)
-        return text
+    def preview_curves(self, resolve, cursor):
+        """Display-only live rectangle the native session builds from the cursor."""
+        return _native_preview_lines(self._native, cursor)
 
     def _sync_preview(self):
         """Project active native Rectangle state into host preview/UI fields (no Python re-parsing)."""
         st = self._native.rectangle_state()
         self._rect_state = st
         self._mode_name = self._MODE_NAMES.get(st.mode)
-        self._vertical_rect = st.mode == native_command.RECT_MODE_VERTICAL
-        self._edge_midpoint = st.mode == native_command.RECT_MODE_EDGE_MIDPOINT
         self._around_curve_rect = st.mode == native_command.RECT_MODE_AROUND_CURVE
         self._rounded = bool(st.flags & native_command.RECT_FLAG_ROUNDED)
         has_len = bool(st.flags & native_command.RECT_FLAG_HAS_TYPED_LENGTH)
@@ -5601,9 +5573,9 @@ class RectangleCmd(Command):
                                      _registry_revision(ctx), plane, coords.MODEL_UNIT,
                                      point=point)
                 return self._after_reply(reply, session, ctx)
-        fed = self._apply_cursor_sign(text, plane, ctx)
-        reply = session.feed(native_command.INPUT_TEXT, fed, _registry_revision(ctx),
-                             plane, coords.MODEL_UNIT)
+        kind, cursor = _cursor_input(ctx)
+        reply = session.feed(kind, text, _registry_revision(ctx), plane, coords.MODEL_UNIT,
+                             point=cursor)
         if (step == native_command.RECT_STEP_CURVE_SELECT
                 and reply.transition == native_command.PROMPT):
             self._native_prompt = reply.prompt

@@ -1703,6 +1703,7 @@ class TestRectPlaneEdgeMidpoint(unittest.TestCase):
                 col = rot.to_world(8.0, 0.0, 0.0)
 
                 # Step 2 (1 pick): first-edge guide symmetric about M
+                cmd.feed("0,0,0", _FakeCtx(plane=rot))
                 guide = preview.segments(key, [m], e, rot, cmd=cmd)
                 self.assertEqual(len(guide), 1)
                 self.assertEqual(len(guide[0]), 2)
@@ -1710,6 +1711,7 @@ class TestRectPlaneEdgeMidpoint(unittest.TestCase):
                 self.assertLessEqual(math.dist(guide[0][1], rot.to_world(5.0, 0.0, 0.0)), 1e-12)
 
                 # Step 3 (2 picks): closed 4-corner preview matching committed corners
+                cmd.feed("5,0,0", _FakeCtx(plane=rot))
                 segs = preview.segments(key, [m, e], s, rot, cmd=cmd)
                 self.assertEqual(len(segs), 1)
                 self.assertEqual(len(segs[0]), 5)

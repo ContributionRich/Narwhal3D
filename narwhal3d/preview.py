@@ -264,83 +264,11 @@ def preview_circle(args, cursor, plane):
     return [circle, [center, cursor]]
 
 
-def preview_plane(args, cursor, plane):
-    """`Plane`: the live rectangle -- Box's base, including the typed-length route."""
-    segs = preview_box(args[:3] if len(args) >= 3 and not _is_point(args[1]) else args[:2],
-                       cursor, plane)
-    return segs[:1]
-
-
-def preview_box(args, cursor, plane):
-    """`Box`: the base rectangle while picking corner 2, then the full wireframe.
-
-
-    This function used to stop at the base rectangle, and its own docstring stated
-    the reason: *"the command asks for a HEIGHT, which is a number rather than a
-    point, so the cursor no longer describes the box"*. That reasoning was wrong,
-    because the height step accepts a picked location as well as a typed number,
-    and its step kind is `DISTANCE`,
-    the same kind `Cylinder` and `Cone` use for their heights. Both of those DO
-    follow the cursor. Box was the only previewed command whose preview ignored a
-    step the cursor can drive.
-
-    So the height comes from the cursor exactly as `preview_cylinder` takes it:
-    measured from the base along the plane normal, matching `bridge.make_box`, so the preview and the committed solid agree in every viewport
-    including Front and Right.
-    """
-    pts = points_only(args)
-    if not pts:
-        return []
-    c1 = pts[0]
-    if len(args) >= 2 and not _is_point(args[1]):
-        # MEASURED (research_preview_14 P01): a typed LENGTH, then the Width step. While
-        # the width is picked the cursor rides the far side (the command's axis
-        # constraint), so it IS the opposite corner; afterwards it is length x width.
-        length = float(args[1])
-        if len(args) == 2:
-            return [rectangle_polyline(plane, c1, cursor)]
-        width = float(args[2])
-        corner = tuple(c1[k] + length * plane.xaxis[k] + width * plane.yaxis[k]
-                       for k in range(3))
-        pts = [c1, corner]
-    if len(pts) == 1:
-        return [rectangle_polyline(plane, pts[0], cursor)]
-    base = rectangle_polyline(plane, pts[0], pts[1])
-    if not base:
-        return []
-    # While height is being picked, args has the two settled corners only;
-    # cursor is the prospective third value. The old `len(args) < 3` gate therefore
-    # returned the base for the entire live height step and only became false after
-    # the command had already committed -- a test had hidden it by inventing a third
-    # `0.0` argument that production never has.
-    # The height is the cursor's distance from the base along the plane normal --
-    # the signed component, not the raw distance, so dragging back through the base
-    # does not read as a positive height.
-    normal = plane.zaxis
-    height = dot(_sub(cursor, pts[0]), normal)
-    if abs(height) <= 0.0:
-        return [base]
-    lift = (normal[0] * height, normal[1] * height, normal[2] * height)
-    top = [(p[0] + lift[0], p[1] + lift[1], p[2] + lift[2]) for p in base]
-    # the four verticals: `base` is a closed loop, so its last point repeats the
-    # first and only the first four corners are distinct
-    sides = [[base[i], top[i]] for i in range(4)]
-    return [base, top] + sides
-
-
-def preview_rectangle(args, cursor, plane):
-    """`Rectangle`: the rubber-band rectangle while picking corner 2.
-
-    The committed geometry (bridge.make_rectangle) and this preview both run the
-    sides along the plane's axes, so they agree in every viewport -- including
-    Front/Right, where the old world-XY-only builders went wrong.
-    """
-    pts = points_only(args)
-    if not pts:
-        return []
-    if len(pts) == 1:
-        return [rectangle_polyline(plane, pts[0], cursor)]
-    return [rectangle_polyline(plane, pts[0], pts[1])]
+def preview_native_session(args, cursor, plane, cmd=None):
+    """`Box`, `Rectangle`, `Plane`: the live wireframe the running command's native session
+    builds from the cursor (display only)."""
+    fn = getattr(cmd, "preview_curves", None)
+    return fn(None, cursor) if callable(fn) else []
 
 
 def preview_ellipse(args, cursor, plane):
@@ -486,46 +414,6 @@ def _variant_preview(name, args, cursor, plane, cmd, resolve=None):
         from .native_preview import ellipse_variant
         return ellipse_variant(pts[0], pts[1], pts[2] if len(pts) > 2 else cur, plane.zaxis,
                                CIRCLE_SEGMENTS, foci=cmd._flow == "FromFoci")
-    if name in ("rectangle", "plane") and getattr(cmd, "_vertical_rect", False) and pts:
-        if len(pts) == 1:
-            return [[pts[0], cur]]                     # MEASURED: a rubber line along the edge
-        a, b = pts[0], pts[1]
-        n = tuple(plane.zaxis)
-        if len(args) >= 3 and not _is_point(args[2]):
-            h = abs(float(args[2])) * (-1.0 if dot(_sub(cur, a), n) < 0 else 1.0)
-        else:
-            h = dot(_sub(cur, a), n)
-        top = [tuple(p[i] + h * n[i] for i in range(3)) for p in (b, a)]
-        return [[a, b, top[0], top[1], a]]
-    if (
-        name in ("rectangle", "plane")
-        and (getattr(cmd, "mode", None) == "EdgeMidpoint" or getattr(cmd, "_edge_midpoint", False))
-        and pts
-    ):
-        px = tuple(float(c) for c in plane.xaxis)
-        py = tuple(float(c) for c in plane.yaxis)
-
-        def _edge_guide(mid, end):
-            raw = _sub(end, mid)
-            hu, hv = dot(raw, px), dot(raw, py)
-            h = tuple(hu * px[i] + hv * py[i] for i in range(3))
-            if _length(h) <= 1e-12:
-                return []
-            return [[tuple(mid[i] - h[i] for i in range(3)),
-                     tuple(mid[i] + h[i] for i in range(3))]]
-
-        if len(pts) == 1:
-            return _edge_guide(pts[0], cur)
-        from . import native_primitive_modes
-        try:
-            p0, p1, p2, p3 = native_primitive_modes.solve_rect_edge_midpoint(
-                pts[0], pts[1], cur, px, py
-            )
-            return [[p0, p1, p2, p3, p0]]
-        except ValueError:
-            return _edge_guide(pts[0], pts[1])
-        except native_primitive_modes.NativePrimitiveModesError:
-            return []
     if name == "polygon" and getattr(cmd, "_star", False) and pts:
         if len(pts) == 1:
             outer = cur
@@ -1231,7 +1119,6 @@ PREVIEWS = {
     "curve": preview_curve,
     "interpcrv": preview_interpcrv,
     "circle": preview_circle,
-    "box": preview_box,
     "sphere": preview_sphere,
     "cylinder": preview_cylinder,
     "torus": preview_torus,
@@ -1239,10 +1126,6 @@ PREVIEWS = {
     "truncatedcone": preview_truncatedcone,
     "ellipsoid": preview_ellipsoid,
     "cone": preview_cone,
-    "rectangle": preview_rectangle,
-    # MEASURED (research_preview_14 P53): Plane draws the same live rectangle (and the
-    # same length-then-width route as Box's base).
-    "plane": preview_plane,
     "arraypolar": preview_arraypolar,
     "ellipse": preview_ellipse,
     "distance": preview_distance,
@@ -1273,6 +1156,10 @@ def preview_dir(args, cursor, plane, cmd=None):
 
 
 PREVIEWS_WITH_CMD = {
+    # MEASURED (research_preview_14 P01, P53): built by the native session from the cursor.
+    "box": preview_native_session,
+    "rectangle": preview_native_session,
+    "plane": preview_native_session,
     "dir": preview_dir,
     "arc": preview_arc,
     "curve": preview_curve,

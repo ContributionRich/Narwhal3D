@@ -389,12 +389,12 @@ fn the_dynamic_preview_follows_the_cursor_and_changes_nothing() {
         "{preview:?}"
     );
 
-    // Only Extend has a cursor preview; a bad cursor is refused.
+    // Commands without a cursor preview refuse it; a bad cursor is refused.
     assert_eq!(
         d.session.set_preview_cursor([f64::NAN, 0.0, 0.0]).err(),
         Some(Error::Malformed)
     );
-    let (box_session, _) = Session::new(CommandId::Box, 0, &ctx());
+    let (box_session, _) = Session::new(CommandId::Point, 0, &ctx());
     assert_eq!(
         box_session.set_preview_cursor([0.0; 3]).err(),
         Some(Error::Unsupported)

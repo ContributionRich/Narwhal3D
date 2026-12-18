@@ -1500,6 +1500,27 @@ pub struct Session {
     extend: extend::ExtendState,
     /// `Split` mode, chosen objects and fed curves.
     split: split::SplitState,
+    /// The live viewport cursor for `preview_curves` (Rectangle, Plane, Box; display only).
+    preview_cursor: Option<[f64; 3]>,
+}
+
+/// Display polylines as exact degree-1 output curves (preview only).
+fn polyline_curves(lines: Vec<Vec<[f64; 3]>>) -> Vec<crate::curve_output::OutputCurve> {
+    use crate::curve_output::{OutputCurve, JOIN_NEW, KIND_LINE, KIND_POLYLINE};
+    lines
+        .into_iter()
+        .filter(|l| l.len() >= 2)
+        .filter_map(|l| {
+            let kind = if l.len() == 2 {
+                KIND_LINE
+            } else {
+                KIND_POLYLINE
+            };
+            let knots: Vec<f64> = (0..l.len()).map(|i| i as f64).collect();
+            let cvs: Vec<f64> = l.iter().flat_map(|p| [p[0], p[1], p[2], 1.0]).collect();
+            OutputCurve::new(kind, JOIN_NEW, 0, 1, false, &knots, &cvs).ok()
+        })
+        .collect()
 }
 
 fn cylinder_descriptor(diameter: bool) -> Arc<Descriptor> {
@@ -1645,6 +1666,7 @@ impl Session {
             divide: divide::DivideState::default(),
             extend: extend::ExtendState::default(),
             split: split::SplitState::default(),
+            preview_cursor: None,
         };
         if command == Some(CommandId::Array) {
             session.array.sync(&mut session.protocol);
@@ -4334,14 +4356,20 @@ impl Session {
             }
             _ => {}
         }
-        // OURS: only Box, ExtrudeCrv and Extend (the pick point of an object answer) read the
-        // live cursor; every other family sees the
-        // typed line.
+        // OURS: only Box, Rectangle/Plane (the side of a typed length or width), ExtrudeCrv and
+        // Extend (the pick point of an object answer) read the live cursor; every other family
+        // sees the typed line.
         let input = match input {
             Input::TextWithCursor(t, _)
                 if !matches!(
                     self.command,
-                    Some(CommandId::Box | CommandId::ExtrudeCrv | CommandId::Extend)
+                    Some(
+                        CommandId::Box
+                            | CommandId::Rectangle
+                            | CommandId::Plane
+                            | CommandId::ExtrudeCrv
+                            | CommandId::Extend
+                    )
                 ) =>
             {
                 Input::Text(t)
@@ -5276,8 +5304,61 @@ impl Session {
         match (&self.state, self.command) {
             (State::Awaiting(_) | State::Finished, _) => Vec::new(),
             (_, Some(CommandId::Extend)) => self.extend.preview_curves(&self.protocol),
+            (_, Some(CommandId::Rectangle | CommandId::Plane)) => {
+                match (self.preview_cursor, &self.rectangle) {
+                    (Some(cursor), Some(rect)) => {
+                        polyline_curves(rect.preview_polylines(cursor, &self.cplane))
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            (_, Some(CommandId::Box)) => match self.preview_cursor {
+                Some(cursor) => polyline_curves(self.box_preview(cursor)),
+                None => Vec::new(),
+            },
             _ => Vec::new(),
         }
+    }
+
+    /// MEASURED retired `preview.preview_box` (research_preview_14 P01): the base rectangle
+    /// to the cursor while the other corner (or, after a typed length, the width) is picked,
+    /// then the box wireframe whose height is the cursor's signed distance from the base
+    /// along the CPlane normal; just the base when that distance is zero.
+    fn box_preview(&self, cursor: [f64; 3]) -> Vec<Vec<[f64; 3]>> {
+        let plane = self.cplane;
+        let Some(&Arg::Point(c1)) = self.protocol.args.first() else {
+            return Vec::new();
+        };
+        let rect = |a: [f64; 3], b: [f64; 3]| {
+            let [u1, v1, w1] = plane.from_world(a);
+            let [u2, v2, _] = plane.from_world(b);
+            vec![
+                plane.to_world(u1, v1, w1),
+                plane.to_world(u2, v1, w1),
+                plane.to_world(u2, v2, w1),
+                plane.to_world(u1, v2, w1),
+                plane.to_world(u1, v1, w1),
+            ]
+        };
+        if self.protocol.step_index < 2 {
+            return vec![rect(c1, cursor)];
+        }
+        let base = rect(c1, self.box_corner2(c1, &plane));
+        let height = dot(sub(cursor, c1), plane.z);
+        if height == 0.0 || !height.is_finite() {
+            return vec![base];
+        }
+        let lift = |p: [f64; 3]| {
+            [
+                p[0] + plane.z[0] * height,
+                p[1] + plane.z[1] * height,
+                p[2] + plane.z[2] * height,
+            ]
+        };
+        let top: Vec<[f64; 3]> = base.iter().map(|p| lift(*p)).collect();
+        let mut out = vec![base.clone(), top.clone()];
+        out.extend((0..4).map(|i| vec![base[i], top[i]]));
+        out
     }
 
     /// The live viewport cursor (WORLD) for `preview_curves`; display only, it answers
@@ -5289,11 +5370,17 @@ impl Session {
         if let State::Awaiting(_) = self.state {
             return Err(Error::Busy);
         }
-        if self.command != Some(CommandId::Extend) {
-            return Err(Error::Unsupported);
-        }
         let mut next = self.clone();
-        next.extend.set_preview_cursor(cursor)?;
+        match self.command {
+            Some(CommandId::Extend) => next.extend.set_preview_cursor(cursor)?,
+            Some(CommandId::Rectangle | CommandId::Plane | CommandId::Box) => {
+                if cursor.iter().any(|v| !v.is_finite()) {
+                    return Err(Error::Malformed);
+                }
+                next.preview_cursor = Some(cursor);
+            }
+            _ => return Err(Error::Unsupported),
+        }
         Ok(next)
     }
 

@@ -732,7 +732,8 @@ int32_t nc_session_set_cylinder_sticky(NcSession session, double radius, double 
  * (Extend; before the first answer). NC_UNSUPPORTED for other commands. */
 int32_t nc_session_set_document_tolerance(NcSession session, double tolerance);
 /* The live viewport cursor (WORLD, finite) for nc_session_effect_curve's preview
- * (request = effect = 0): display only, answers nothing. Extend's dynamic end; NC_UNSUPPORTED
+ * (request = effect = 0): display only, answers nothing. Extend's dynamic end, the live
+ * Rectangle/Plane rectangle and the Box wireframe; NC_UNSUPPORTED
  * for other commands, NC_BUSY while an effect is pending, NC_CLOSED once finished. */
 int32_t nc_session_set_preview_cursor(NcSession session, double x, double y, double z);
 /* Read-only world points collected so far in an active session (#322, for host preview).

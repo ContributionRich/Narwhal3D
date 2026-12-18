@@ -357,7 +357,8 @@ check(len(segs) == 2 and all(abs(math.hypot(p[0], p[1]) - 5.0) < 1e-9 for p in s
       "ArrayPolar fill prompt: a circle through the cursor and a guide line")
 check(preview.segments("arraypolar", [["P"], (0.0, 0.0, 0.0)], (3, 4, 0), TOP) == [],
       "...nothing before the item count")
-segs = preview.segments("plane", [(1.0, 1.0, 0.0)], (4, 3, 0), TOP)
+c, _msg, _done = drive("plane", ["1,1,0"], Ctx())
+segs = preview.segments("plane", c.args, (4, 3, 0), TOP, cmd=c)
 xs = sorted({round(p[0], 9) for p in segs[0]}) if segs else []
 check(xs == [1.0, 4.0], f"Plane: a live rectangle from the corner to the cursor ({segs})")
 
@@ -367,12 +368,12 @@ ctx = Ctx()
 c, msg, done = drive("box", ["0,0,0", "4"], ctx)
 check(not done and c.prompt == "Width. Press Enter to use length:",
       f"a typed length asks for the width ({c.prompt!r})")
-segs = preview.segments("box", c.args, (4, 3, 0), TOP)
+segs = preview.segments("box", c.args, (4, 3, 0), TOP, cmd=c)
 check(segs and sorted({round(p[1], 9) for p in segs[0]}) == [0.0, 3.0],
       "the live base follows the width cursor")
 c.feed("3", ctx)
 check(c.prompt.startswith("Height. Press Enter to use width"), f"then the height ({c.prompt!r})")
-segs = preview.segments("box", c.args, (4, 3, 2), TOP)
+segs = preview.segments("box", c.args, (4, 3, 2), TOP, cmd=c)
 check(len(segs) == 6 and max(p[2] for s_ in segs for p in s_) == 2.0
       and max(p[0] for p in segs[0]) == 4.0, "the live box is length x width x cursor height")
 msg, done = c.feed("", ctx)
@@ -391,7 +392,7 @@ ctx = Ctx()
 c, msg, done = drive("plane", ["0,0,0", "5"], ctx)
 check(not done and c.prompt.startswith("Width. Press Enter to use length"),
       f"Plane: a typed length 5 asks for the width ({c.prompt!r})")
-segs = preview.segments("plane", c.args, (5, 2, 0), TOP)
+segs = preview.segments("plane", c.args, (5, 2, 0), TOP, cmd=c)
 check(len(segs) == 1 and sorted({round(p[0], 9) for p in segs[0]}) == [0.0, 5.0],
       "the live rectangle has the locked length")
 msg, done = c.feed("2", ctx)
