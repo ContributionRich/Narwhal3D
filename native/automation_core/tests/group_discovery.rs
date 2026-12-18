@@ -31,7 +31,7 @@ fn default_discovery_and_catalog_include_bounded_groups_without_drift() {
     );
 
     let agent_tools = catalog::agent_definitions();
-    assert_eq!(agent_tools.len(), 35);
+    assert_eq!(agent_tools.len(), 39);
     let group_tool = agent_tools
         .iter()
         .find(|t| t.name == "narwhal_groups")
