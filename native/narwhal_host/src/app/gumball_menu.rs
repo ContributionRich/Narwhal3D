@@ -16,9 +16,10 @@
 //! * AutoReset: "When an object is rotated, resets Gumball to align with CPlane or World
 //!   axes based on the initial alignment." Off by default (the Blender host's
 //!   `DEFAULT_AUTORESET`), so after a Rotate drag the widget keeps the turned axes.
-//! * Align to CPlane / World / View: the widget's axes (MEASURED wording). The origin
-//!   stays the selection's world bounding-box centre for every alignment (not yet the
-//!   CPlane-oriented box the help names -- recorded here, not hidden).
+//! * Align to CPlane / World / View: the widget's axes (MEASURED wording), and the
+//!   origin is the centre of the selection's box taken in that frame (MEASURED for
+//!   CPlane and World; View the same rule, OURS). Control-point and sub-object
+//!   selections keep their own centres.
 //! * Snappy / Smooth Dragging: object snaps used / ignored while dragging.
 //! * Drag Strength: "the amount of the gumball drag as a percentage of mouse movement";
 //!   default 100 %, clamped to 1..1000 % (host_gumball).
@@ -544,5 +545,24 @@ mod tests {
         a.cursor(other, y);
         a.right_click();
         assert!(a.hud.choose_popup.is_none());
+    }
+
+    /// MEASURED: the origin is the box centre in the alignment's frame. An L polyline
+    /// (0,0)-(4,0)-(4,4) with the CPlane turned 45 degrees: the CPlane-oriented box
+    /// centre is (3,1,0); the World box centre is (2,2,0).
+    #[test]
+    fn the_origin_is_the_oriented_box_centre() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Polyline\n0,0,0\n4,0,0\n4,4,0\n\n");
+        a.scene.selected = vec![0];
+        let r = std::f64::consts::FRAC_1_SQRT_2;
+        a.scene.views[0].camera.cplane = [[0.0; 3], [r, r, 0.0], [-r, r, 0.0], [0.0, 0.0, 1.0]];
+        a.sync();
+        let o = widget(&a).frame.origin;
+        assert!(close(o, [3.0, 1.0, 0.0]), "CPlane box: {o:?}");
+        pick(&mut a, Entry::AlignWorld);
+        let o = widget(&a).frame.origin;
+        assert!(close(o, [2.0, 2.0, 0.0]), "World box: {o:?}");
     }
 }

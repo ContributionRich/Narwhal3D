@@ -3210,6 +3210,16 @@ impl App {
 
     /// The selection's bounding-box centre.
     fn selection_centre(&self) -> Option<P3> {
+        self.selection_centre_in(None)
+    }
+
+    /// The selection's bounding-box centre, the box taken in the orthonormal frame
+    /// `axes` (None: world). MEASURED (help: commands/gumball): "The Gumball origin will
+    /// be at the CPlane oriented bounding box center of the object" (World: the World
+    /// one). Control points and sub-object parts keep their own centres.
+    fn selection_centre_in(&self, axes: Option<[P3; 3]>) -> Option<P3> {
+        let dot = |a: P3, b: P3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let to_frame = |p: P3| axes.map_or(p, |ax| ax.map(|a| dot(a, p)));
         if !self.sel_points.is_empty() {
             let p = self.selected_point_positions();
             let n = p.len() as f64;
@@ -3224,11 +3234,29 @@ impl App {
             .iter()
             .filter_map(|&k| self.scene.doc.objects.get(k as usize))
             .filter_map(|o| {
-                geom::bounds(&o.geometry).or_else(|| {
+                let in_frame = match axes {
+                    None => geom::bounds(&o.geometry),
+                    Some(ax) => {
+                        // Rows are the frame axes: world -> frame coordinates.
+                        let mut m = [0.0; 16];
+                        for r in 0..3 {
+                            m[r * 4..r * 4 + 3].copy_from_slice(&ax[r]);
+                        }
+                        m[15] = 1.0;
+                        let mut g = o.geometry.clone();
+                        geom::transform(&mut g, &m)
+                            .ok()
+                            .and_then(|()| geom::bounds(&g))
+                    }
+                };
+                in_frame.or_else(|| {
                     // An exact solid: the box of its OCCT display (no control net here).
                     let d = self.scene.exact.get(&o.id)?;
-                    let mut pts = d.faces.iter().flat_map(|f| f.vertices.iter());
-                    let first = *pts.next()?;
+                    let mut pts = d
+                        .faces
+                        .iter()
+                        .flat_map(|f| f.vertices.iter().map(|&p| to_frame(p)));
+                    let first = pts.next()?;
                     Some(pts.fold((first, first), |(lo, hi), p| {
                         (
                             [0, 1, 2].map(|i| lo[i].min(p[i])),
@@ -3244,7 +3272,10 @@ impl App {
                 [0, 1, 2].map(|i| b[i].max(d[i])),
             )
         })?;
-        Some([0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0))
+        let c = [0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0);
+        Some(axes.map_or(c, |ax| {
+            [0, 1, 2].map(|k| ax[0][k] * c[0] + ax[1][k] * c[1] + ax[2][k] * c[2])
+        }))
     }
 
     /// Left click (press and release in place) with Shift (add to selection) / Ctrl
@@ -3925,12 +3956,12 @@ impl App {
             return None;
         }
         let cam = &self.scene.views[view].camera;
-        let c = self.selection_centre()?;
         let o = self.gum_menu.offset;
         let [_, x, y, n] = cam.cplane;
-        let axes = self.gum_menu.turn.unwrap_or_else(|| {
-            gumball_menu::align_axes(self.gum_menu.align, [x, y, n], cam.rotation)
-        });
+        // The box is taken in the alignment's frame (a turn changes only the axes).
+        let aligned = gumball_menu::align_axes(self.gum_menu.align, [x, y, n], cam.rotation);
+        let c = self.selection_centre_in(Some(aligned))?;
+        let axes = self.gum_menu.turn.unwrap_or(aligned);
         crate::gumball::widget_with(cam, [c[0] + o[0], c[1] + o[1], c[2] + o[2]], axes)
     }
 
