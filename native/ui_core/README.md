@@ -255,10 +255,15 @@ fold/dirty policy + zoom re-tessellation scheduling add `narwhal_ui_curve_pass_a
 `narwhal_ui_curve_pass_create`, `narwhal_ui_curve_pass_destroy`, `narwhal_ui_curve_pass_call`
 (curve-pass ABI1, `#387`), CPlane grid parameter/coverage/fade/ink math adds
 `narwhal_ui_grid_render_abi`, `narwhal_ui_grid_render_parameters` (grid-render ABI1,
-`#477`), the viewport view cube's projected face polygons, 3x3 cell hit test and
-snapped view quaternion add `narwhal_ui_view_cube_abi`, `narwhal_ui_view_cube_layout`,
-`narwhal_ui_view_cube_hit` (view-cube ABI1, `#1097`; the pointer plan claims the
-cube before viewport selection), and the left tool palette layout/hit tests (sidebar grid, flyout corner,
+`#477`), the viewport view cube's projected face polygons, 3x3 cell hit test,
+snapped view quaternion and complete Rust-authored draw list add
+`narwhal_ui_view_cube_abi`, `narwhal_ui_view_cube_layout`,
+`narwhal_ui_view_cube_hit`, `narwhal_ui_view_cube_draw`,
+`narwhal_ui_view_cube_enabled`, `narwhal_ui_view_cube_set_enabled`
+(view-cube ABI1, `#1097`; the pointer plan claims the cube before viewport
+selection). The cube is off by default until View options enables it; a host
+paints only the returned NWDL bytes (native wgpu or a thin GPU adapter) and
+calls its own axis-view operator for a face-centre click. The left tool palette layout/hit tests (sidebar grid, flyout corner,
 floating flyout toolbar, tooltip boxes) add `narwhal_ui_sidebar_layout_abi`,
 `narwhal_ui_sidebar_layout_query` (sidebar-layout ABI1, A4), while Library panel policy adds `narwhal_ui_library_panel_abi`,
 `narwhal_ui_library_panel_create`, `narwhal_ui_library_panel_destroy`,

@@ -4,7 +4,7 @@ All notable public changes will be recorded here. Narwhal 3D is an extremely ear
 
 ## Unreleased
 
-- **View cube navigation:** every 3D viewport shows an orientation cube in its top-right corner. Click a face centre to snap to that axis view (through the host's own axis operator, so the construction grid follows) or an edge/corner for the combined view; the hovered cell highlights. Rust computes the projection, the 3x3 cell hit test and the target view quaternion, and clicks route through the Rust pointer plan.
+- **View cube navigation (Rust core):** the orientation cube's projection, 3x3 cell hit test, target view quaternion, pointer-plan claim and complete panel draw list (face fills, grid, hover cell and labels, with theme colours) live in `ui_core`. A host paints only the returned draw-list bytes and calls its own axis-view operator for a face-centre click; the native wgpu host wiring is a follow-up. The feature is off until View options enables it.
 
 ## 0.4.15 — 2026-11-28
 

@@ -433,8 +433,8 @@ if [[ -d "$ROOT/native/ui_core" ]] && command -v cargo >/dev/null 2>&1; then
         "$PYTHON" -B spike/test_ui_toolbars.py
     run "Rust UI-core viewport chrome" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_viewport_chrome.py
-    run "Rust UI-core view cube" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
-        "$PYTHON" -B spike/test_ui_view_cube.py
+    run "Rust UI-core view-cube cell mutation (red/green)" "$PYTHON" -B \
+        scripts/mutate_view_cube_cell.py
     run "Rust UI-core grip visibility" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_grip_visibility.py
     run "Rust UI-core text metrics" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \

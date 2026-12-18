@@ -1,13 +1,48 @@
-//! Focused view-cube projection, hit and ABI tests (#1097).
+//! Focused view-cube projection, cell classification, draw-list and ABI tests (#1097).
+use crate::draw_list::{validate, HEADER_BYTES, OP_TEXT_RAW, OP_TRIS, RECORD_BYTES};
 use crate::view_cube::{
-    hit, layout, quat_look_from, AXIS_NONE, FACE_BACK, FACE_COUNT, FACE_FRONT, FACE_LEFT,
-    FACE_RIGHT, FACE_TOP, NO_FACE,
+    box_for_region, draw_list, enabled, hit, layout, quat_look_from, set_enabled, ViewCubeCell,
+    ViewCubeColors, AXIS_NONE, FACE_BACK, FACE_COUNT, FACE_FRONT, FACE_LEFT, FACE_RIGHT, FACE_TOP,
+    NO_FACE,
 };
 use crate::view_cube_ffi::{
-    narwhal_ui_view_cube_abi, narwhal_ui_view_cube_hit, narwhal_ui_view_cube_layout,
-    ViewCubeFaceOut, ViewCubeHitOut,
+    narwhal_ui_view_cube_abi, narwhal_ui_view_cube_draw, narwhal_ui_view_cube_enabled,
+    narwhal_ui_view_cube_hit, narwhal_ui_view_cube_layout, narwhal_ui_view_cube_set_enabled,
+    NarwhalViewCubeColors, NarwhalViewCubeDrawInput, ViewCubeFaceOut, ViewCubeHitOut,
 };
+use std::collections::BTreeMap;
 use std::mem::MaybeUninit;
+use std::sync::Mutex;
+
+/// Tests that touch the View-options switch hold this lock so parallel tests
+/// never observe another test's toggle.
+static SWITCH_LOCK: Mutex<()> = Mutex::new(());
+
+fn op_counts(bytes: &[u8]) -> BTreeMap<u32, usize> {
+    let summary = validate(bytes).expect("a published list validates");
+    let mut out = BTreeMap::new();
+    for i in 0..summary.records {
+        let at = HEADER_BYTES + i * RECORD_BYTES;
+        let op = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        *out.entry(op).or_insert(0) += 1;
+    }
+    out
+}
+
+fn region_point(quad: [[f64; 2]; 4], u: f64, v: f64) -> [f64; 2] {
+    let top = [
+        quad[0][0] + u * (quad[1][0] - quad[0][0]),
+        quad[0][1] + u * (quad[1][1] - quad[0][1]),
+    ];
+    let bottom = [
+        quad[3][0] + u * (quad[2][0] - quad[3][0]),
+        quad[3][1] + u * (quad[2][1] - quad[3][1]),
+    ];
+    [
+        top[0] + v * (bottom[0] - top[0]),
+        top[1] + v * (bottom[1] - top[1]),
+    ]
+}
 
 const VIEW_TOP: [f64; 4] = [1.0, 0.0, 0.0, 0.0];
 #[allow(clippy::approx_constant)]
@@ -248,6 +283,9 @@ fn invalid_layout_inputs_are_refused() {
 
 #[test]
 fn ffi_contracts_and_bounds() {
+    let _guard = SWITCH_LOCK.lock().unwrap();
+    let switch = narwhal_ui_view_cube_enabled();
+    narwhal_ui_view_cube_set_enabled(1);
     assert_eq!(narwhal_ui_view_cube_abi(), 1);
     let q = [0.836518, 0.482962, 0.129406, 0.224139];
     let b = [12.0, 34.0, 58.0];
@@ -409,4 +447,276 @@ fn ffi_contracts_and_bounds() {
         },
         1
     );
+    narwhal_ui_view_cube_set_enabled(switch);
+}
+
+#[test]
+fn cell_classification_splits_each_face_into_a_three_by_three_grid() {
+    // The mutation probe for the classifier: changing either divisor (3.0)
+    // or the 0..2 clamp moves these nine exact cells and turns this test red.
+    let size = 90.0;
+    let cube = layout(VIEW_TOP, [0.0, 0.0], size).unwrap();
+    let quad = cube.faces[FACE_TOP as usize].polygon;
+    for cu in 0..3 {
+        for cv in 0..3 {
+            let point = region_point(quad, (cu as f64 + 0.5) / 3.0, (cv as f64 + 0.5) / 3.0);
+            let picked = hit(VIEW_TOP, [0.0, 0.0], size, point).unwrap();
+            assert_eq!((picked.cell_u, picked.cell_v), (cu, cv), "cell {cu},{cv}");
+            assert_eq!(picked.face, FACE_TOP);
+        }
+    }
+    // A point just across the internal boundary belongs to the next cell.
+    let boundary = region_point(quad, 1.0 / 3.0 + 1e-6, 0.5);
+    let next = hit(VIEW_TOP, [0.0, 0.0], size, boundary).unwrap();
+    assert_eq!((next.cell_u, next.cell_v), (1, 1));
+}
+
+#[test]
+fn draw_list_carries_polygons_colours_and_labels_in_rust() {
+    let q = [0.836518, 0.482962, 0.129406, 0.224139];
+    let hover = ViewCubeCell {
+        face: FACE_TOP,
+        u: 2,
+        v: 2,
+    };
+    let bytes = draw_list(
+        q,
+        [0.0, 0.0, 58.0],
+        [800, 600],
+        Some(hover),
+        ViewCubeColors::default(),
+        1,
+        9.0,
+        true,
+    )
+    .unwrap();
+    let counts = op_counts(&bytes);
+    // Three visible faces: fills + outlines + dividers, a hover cell and labels.
+    // Each quad_tris is one TRIS record: fill + four outline + four dividers
+    // per visible face, plus one hover cell.
+    assert!(counts.get(&OP_TRIS).copied().unwrap_or(0) > 3 * 9);
+    assert_eq!(counts.get(&OP_TEXT_RAW).copied().unwrap_or(0), 3);
+    assert_eq!(validate(&bytes).unwrap().width, 800);
+    assert_eq!(validate(&bytes).unwrap().height, 600);
+
+    // The same projection without a hover paints no highlight quad.
+    let plain = draw_list(
+        q,
+        [0.0, 0.0, 58.0],
+        [800, 600],
+        None,
+        ViewCubeColors::default(),
+        1,
+        9.0,
+        true,
+    )
+    .unwrap();
+    assert!(
+        op_counts(&plain).get(&OP_TRIS).copied().unwrap_or(0)
+            < counts.get(&OP_TRIS).copied().unwrap_or(0)
+    );
+}
+
+#[test]
+fn draw_list_is_empty_unless_the_view_options_switch_is_on() {
+    let q = [0.836518, 0.482962, 0.129406, 0.224139];
+    let off = draw_list(
+        q,
+        [0.0, 0.0, 58.0],
+        [800, 600],
+        None,
+        ViewCubeColors::default(),
+        1,
+        9.0,
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        validate(&off).unwrap().records,
+        0,
+        "off by default paints nothing"
+    );
+    // Invalid boxes and projections also fail closed to an empty, valid list.
+    let bad = draw_list(
+        q,
+        [0.0, 0.0, 0.0],
+        [800, 600],
+        None,
+        ViewCubeColors::default(),
+        1,
+        9.0,
+        true,
+    )
+    .unwrap();
+    assert_eq!(validate(&bad).unwrap().records, 0);
+}
+
+#[test]
+fn view_options_switch_gates_the_ffi_draw_with_two_pass_output() {
+    let _guard = SWITCH_LOCK.lock().unwrap();
+    let previous = u32::from(set_enabled(false));
+    assert_eq!(narwhal_ui_view_cube_enabled(), 0);
+    assert_eq!(narwhal_ui_view_cube_set_enabled(1), 0);
+    assert_eq!(narwhal_ui_view_cube_enabled(), 1);
+    assert!(enabled());
+
+    let colors = NarwhalViewCubeColors::default();
+    let mut input = NarwhalViewCubeDrawInput {
+        quat: [0.836518, 0.482962, 0.129406, 0.224139],
+        box_: [10.0, 20.0, 58.0],
+        region: [800, 600],
+        hover: [NO_FACE, 0, 0],
+        font_id: 1,
+        font_size: 9.0,
+        colors,
+        reserved: [0; 2],
+    };
+    let mut needed = 0usize;
+    assert_eq!(
+        unsafe {
+            narwhal_ui_view_cube_draw(
+                &input,
+                std::mem::size_of_val(&input),
+                std::ptr::null_mut(),
+                0,
+                &mut needed,
+            )
+        },
+        3
+    );
+    assert!(needed > 32);
+    let mut out = vec![0u8; needed];
+    assert_eq!(
+        unsafe {
+            narwhal_ui_view_cube_draw(
+                &input,
+                std::mem::size_of_val(&input),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut needed,
+            )
+        },
+        0
+    );
+    assert_eq!(op_counts(&out).get(&OP_TEXT_RAW).copied().unwrap_or(0), 3);
+
+    // A hovered cell paints one more fill quad, entirely from Rust geometry.
+    input.hover = [FACE_TOP, 2, 2];
+    let mut hovered = 0usize;
+    assert_eq!(
+        unsafe {
+            narwhal_ui_view_cube_draw(
+                &input,
+                std::mem::size_of_val(&input),
+                std::ptr::null_mut(),
+                0,
+                &mut hovered,
+            )
+        },
+        3
+    );
+    let mut out = vec![0u8; hovered];
+    assert_eq!(
+        unsafe {
+            narwhal_ui_view_cube_draw(
+                &input,
+                std::mem::size_of_val(&input),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut hovered,
+            )
+        },
+        0
+    );
+    let plain = draw_list(
+        input.quat,
+        [10.0, 20.0, 58.0],
+        [800, 600],
+        None,
+        ViewCubeColors::default(),
+        1,
+        9.0,
+        true,
+    )
+    .unwrap();
+    assert!(
+        op_counts(&out).get(&OP_TRIS).copied().unwrap_or(0)
+            > op_counts(&plain).get(&OP_TRIS).copied().unwrap_or(0)
+    );
+
+    // Off again: still a valid, empty list; a too-short buffer and a bad input fail closed.
+    assert_eq!(narwhal_ui_view_cube_set_enabled(0), 1);
+    let mut miss = MaybeUninit::<ViewCubeHitOut>::uninit();
+    let b = [0.0, 0.0, 80.0];
+    assert_eq!(
+        unsafe {
+            narwhal_ui_view_cube_hit(
+                input.quat.as_ptr(),
+                b.as_ptr(),
+                40.0,
+                40.0,
+                miss.as_mut_ptr(),
+                std::mem::size_of::<ViewCubeHitOut>(),
+            )
+        },
+        0
+    );
+    assert_eq!(unsafe { miss.assume_init() }.face, NO_FACE);
+    assert_eq!(
+        unsafe {
+            narwhal_ui_view_cube_draw(
+                &input,
+                std::mem::size_of_val(&input),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut needed,
+            )
+        },
+        0
+    );
+    assert_eq!(validate(&out[..needed]).unwrap().records, 0);
+    input.reserved = [1, 0];
+    assert_eq!(
+        unsafe {
+            narwhal_ui_view_cube_draw(
+                &input,
+                std::mem::size_of_val(&input),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut needed,
+            )
+        },
+        1
+    );
+    input.reserved = [0; 2];
+    assert_eq!(
+        unsafe { narwhal_ui_view_cube_draw(&input, 8, out.as_mut_ptr(), out.len(), &mut needed) },
+        1
+    );
+    assert_eq!(
+        unsafe {
+            narwhal_ui_view_cube_draw(
+                &input,
+                std::mem::size_of_val(&input),
+                out.as_mut_ptr(),
+                8,
+                &mut needed,
+            )
+        },
+        3
+    );
+
+    assert_eq!(narwhal_ui_view_cube_set_enabled(previous), 0);
+}
+
+#[test]
+fn cube_box_uses_the_chrome_corner_and_scales_with_pixels() {
+    let corner = [700.0, 110.0, 720.0, 130.0];
+    let box_ = box_for_region(760.0, corner, 1.0).unwrap();
+    assert_eq!(box_, [760.0 - 6.0 - 58.0, 110.0 - 6.0 - 58.0, 58.0]);
+    let lower_corner = [700.0, 210.0, 720.0, 230.0];
+    let scaled = box_for_region(760.0, lower_corner, 2.0).unwrap();
+    assert_eq!(scaled, [760.0 - 12.0 - 116.0, 210.0 - 12.0 - 116.0, 116.0]);
+    assert!(box_for_region(40.0, corner, 1.0).is_none());
+    assert!(box_for_region(f64::NAN, corner, 1.0).is_none());
 }

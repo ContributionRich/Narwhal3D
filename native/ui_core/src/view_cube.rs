@@ -1,12 +1,24 @@
-//! View-cube navigation widget geometry, 3x3 cell hit testing and view snapping (#1097).
+//! View-cube navigation widget: projection, 3x3 cell hit testing, view snapping,
+//! and the panel's complete draw list (#1097).
 //!
 //! The cube is the scene's orientation seen from the camera: the six world-space
 //! faces are projected with the viewport's `view_rotation` quaternion, the faces
 //! turned toward the camera are marked visible, and a point inside one maps to a
 //! 3x3 cell. A cell picks a camera direction (face centre, edge or corner) and
-//! this module returns the quaternion that snaps the viewport to it. Rust owns
-//! all of that; the Python side only uploads numbers, draws the returned
-//! polygons and applies the returned quaternion. There is no Python fallback.
+//! this module returns the quaternion that snaps the viewport to it.
+//!
+//! Rust owns all of that **and the drawing**: [`draw_list`] turns a projection
+//! into a versioned [`crate::draw_list::DrawList`] carrying the face fills, the
+//! 3x3 grid, the hover cell and the centred face labels. A host only paints the
+//! returned bytes (native wgpu painter or a thin GPU adapter) and calls its
+//! axis-view operator for a face-centre click. The panel is off by default:
+//! [`enabled`] is false until View options turns it on. No host-side fallback
+//! geometry, colours or label placement exists.
+
+use crate::draw_list::{DrawList, DrawListError};
+use crate::theme::{self, ThemeId};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
 pub const FACE_COUNT: usize = 6;
 
@@ -47,6 +59,258 @@ const TANGENTS: [([f64; 3], [f64; 3]); FACE_COUNT] = [
     ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
     ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
 ];
+
+// Panel metrics. These lived in the host's `views.py`; they belong with the
+// geometry they size, so a native wgpu host and any thin adapter paint the same
+// cube without re-deriving placement or colours. `scale` is the host's logical
+// pixel factor, applied before these reach the projection.
+pub const VIEW_CUBE_SIZE: f64 = 58.0;
+pub const VIEW_CUBE_MARGIN: f64 = 6.0;
+pub const VIEW_CUBE_GAP: f64 = 6.0;
+pub const VIEW_CUBE_FONT: f64 = 9.0;
+pub const VIEW_CUBE_MIN_FONT: f64 = 5.0;
+pub const VIEW_CUBE_LINE_WIDTH: f64 = 1.0;
+/// A face shrinks its label when it would occupy more than this share of the
+/// face's shorter projected edge.
+pub const VIEW_CUBE_LABEL_FILL: f64 = 0.86;
+/// Conservative uppercase advance for the six fixed labels, in ems. The painter
+/// measures the actual glyphs; this only decides whether to shrink before paint.
+const LABEL_ADVANCE: f64 = 0.62;
+
+pub const FACE_NAMES: [&str; FACE_COUNT] = ["RIGHT", "LEFT", "BACK", "FRONT", "TOP", "BOTTOM"];
+
+/// The panel's theme-backed colours, as plain sRGB byte ratios (the same space
+/// the immediate-mode `gpu` shader and the native wgpu painter use).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewCubeColors {
+    pub face_fill: [f64; 4],
+    pub edge: [f64; 4],
+    pub text: [f64; 4],
+    pub hover: [f64; 4],
+}
+
+fn token_rgba(theme: ThemeId, token: &str, alpha: f64) -> [f64; 4] {
+    let [r, g, b] = theme::token_rgb(theme, token).unwrap_or([0, 0, 0]);
+    theme::rgb01(r as f64, g as f64, b as f64, alpha)
+}
+
+impl ViewCubeColors {
+    pub fn for_theme(theme: ThemeId) -> Self {
+        Self {
+            face_fill: token_rgba(theme, "TITLE_CHIP_BG", 0.72),
+            edge: token_rgba(theme, "CHIP_TEXT", 0.35),
+            text: token_rgba(theme, "CHIP_TEXT", 1.0),
+            hover: token_rgba(theme, "ACCENT", 0.85),
+        }
+    }
+}
+
+impl Default for ViewCubeColors {
+    fn default() -> Self {
+        Self::for_theme(ThemeId::Light)
+    }
+}
+
+/// View-options state for the cube. Off by default; the native View options
+/// panel flips it through the C ABI, and both drawing and hit testing refuse
+/// while it is off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ViewCubeOptions {
+    pub enabled: bool,
+}
+
+static ENABLED: OnceLock<AtomicBool> = OnceLock::new();
+
+fn flag() -> &'static AtomicBool {
+    ENABLED.get_or_init(|| AtomicBool::new(false))
+}
+
+/// Whether the view cube is currently enabled (false until View options turns it on).
+pub fn enabled() -> bool {
+    flag().load(Ordering::Relaxed)
+}
+
+/// Turn the cube on or off; returns the previous value.
+pub fn set_enabled(enabled: bool) -> bool {
+    flag().swap(enabled, Ordering::Relaxed)
+}
+
+/// The cube's square box in region pixels, just below the corner button.
+///
+/// `region_w` is the WINDOW region width, `corner_rect` the maximize/restore
+/// button box `(x0, y0, x1, y1)` from the host's chrome snapshot, and `scale`
+/// the logical-pixel factor. `None` when the cube cannot fit.
+pub fn box_for_region(region_w: f64, corner_rect: [f64; 4], scale: f64) -> Option<[f64; 3]> {
+    if !finite(&[region_w, scale]) || !finite(&corner_rect) || scale <= 0.0 {
+        return None;
+    }
+    let size = VIEW_CUBE_SIZE * scale;
+    let x1 = region_w - VIEW_CUBE_MARGIN * scale;
+    let y1 = corner_rect[1] - VIEW_CUBE_GAP * scale;
+    let (x0, y0) = (x1 - size, y1 - size);
+    if x0 < 0.0 || y0 < 0.0 {
+        return None;
+    }
+    Some([x0, y0, size])
+}
+
+/// A hovered 3x3 cell (`NO_FACE` when none), carried to the draw list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ViewCubeCell {
+    pub face: u32,
+    pub u: u32,
+    pub v: u32,
+}
+
+fn quad_tris(
+    list: &mut DrawList,
+    quad: [[f64; 2]; 4],
+    color: [f64; 4],
+) -> Result<(), DrawListError> {
+    let xy: Vec<f32> = [quad[0], quad[1], quad[2], quad[0], quad[2], quad[3]]
+        .iter()
+        .flat_map(|p| [p[0] as f32, p[1] as f32])
+        .collect();
+    list.tris(&xy, color)
+}
+
+fn thick_line(p0: [f64; 2], p1: [f64; 2], width: f64) -> Option<[[f64; 2]; 4]> {
+    let dx = p1[0] - p0[0];
+    let dy = p1[1] - p0[1];
+    let len = (dx * dx + dy * dy).sqrt();
+    if !len.is_finite() || len <= 1e-9 {
+        return None;
+    }
+    let (nx, ny) = (-dy / len * width * 0.5, dx / len * width * 0.5);
+    Some([
+        [p0[0] + nx, p0[1] + ny],
+        [p1[0] + nx, p1[1] + ny],
+        [p1[0] - nx, p1[1] - ny],
+        [p0[0] - nx, p0[1] - ny],
+    ])
+}
+
+fn bilinear(quad: [[f64; 2]; 4], u: f64, v: f64) -> [f64; 2] {
+    let top = [
+        quad[0][0] + u * (quad[1][0] - quad[0][0]),
+        quad[0][1] + u * (quad[1][1] - quad[0][1]),
+    ];
+    let bottom = [
+        quad[3][0] + u * (quad[2][0] - quad[3][0]),
+        quad[3][1] + u * (quad[2][1] - quad[3][1]),
+    ];
+    [
+        top[0] + v * (bottom[0] - top[0]),
+        top[1] + v * (bottom[1] - top[1]),
+    ]
+}
+
+fn cell_quad(quad: [[f64; 2]; 4], u: u32, v: u32) -> [[f64; 2]; 4] {
+    let (fu, fv) = (u as f64 / 3.0, v as f64 / 3.0);
+    [
+        bilinear(quad, fu, fv),
+        bilinear(quad, fu + 1.0 / 3.0, fv),
+        bilinear(quad, fu + 1.0 / 3.0, fv + 1.0 / 3.0),
+        bilinear(quad, fu, fv + 1.0 / 3.0),
+    ]
+}
+
+fn label_position(quad: [[f64; 2]; 4], label: &str, size: f64) -> Option<[f64; 3]> {
+    let centre = [
+        quad.iter().map(|p| p[0]).sum::<f64>() / 4.0,
+        quad.iter().map(|p| p[1]).sum::<f64>() / 4.0,
+    ];
+    let span = (quad[0][0] - quad[1][0])
+        .hypot(quad[0][1] - quad[1][1])
+        .min((quad[1][0] - quad[2][0]).hypot(quad[1][1] - quad[2][1]));
+    if !span.is_finite() || span <= 0.0 {
+        return None;
+    }
+    let mut size = size;
+    let mut width = label.len() as f64 * size * LABEL_ADVANCE;
+    if width > span * VIEW_CUBE_LABEL_FILL && width > 0.0 {
+        size *= span * VIEW_CUBE_LABEL_FILL / width;
+        if size < VIEW_CUBE_MIN_FONT {
+            return None;
+        }
+        width = label.len() as f64 * size * LABEL_ADVANCE;
+    }
+    // BLF's height is close to the requested size; centre the pen on the face.
+    Some([centre[0] - width * 0.5, centre[1] - size * 0.5, size])
+}
+
+/// The whole panel as a versioned draw list, ready for a native wgpu painter or
+/// a thin GPU adapter to paint without any host-side geometry or colours.
+///
+/// `box_` is `(x0, y0, size)` in region pixels and `region` the pixel size of
+/// the target (the draw list's header). `hover` is the highlighted cell, if any.
+/// An empty (valid) list is returned when the cube is off, the box is invalid or
+/// no face is visible — there is no partial list to paint.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_list(
+    quat: [f64; 4],
+    box_: [f64; 3],
+    region: [u32; 2],
+    hover: Option<ViewCubeCell>,
+    colors: ViewCubeColors,
+    font_id: u32,
+    font_size: f64,
+    enabled: bool,
+) -> Result<Vec<u8>, DrawListError> {
+    let mut list = DrawList::new(region[0].max(1), region[1].max(1), 0)?;
+    if !enabled
+        || !finite(&quat)
+        || !finite(&box_)
+        || !font_size.is_finite()
+        || font_size <= 0.0
+        || box_[2] <= 0.0
+    {
+        return list.finish();
+    }
+    let Some(cube) = layout(quat, [box_[0], box_[1]], box_[2]) else {
+        return list.finish();
+    };
+    let mut visible: Vec<&CubeFace> = cube.faces.iter().filter(|f| f.visible).collect();
+    visible.sort_by(|a, b| a.depth.total_cmp(&b.depth));
+
+    let mut highlight = None;
+    for face in &visible {
+        let quad = face.polygon;
+        quad_tris(&mut list, quad, colors.face_fill)?;
+        // Outline, then the two internal 3x3 dividers, as thick quads.
+        for i in 0..4 {
+            if let Some(line) = thick_line(quad[i], quad[(i + 1) % 4], VIEW_CUBE_LINE_WIDTH) {
+                quad_tris(&mut list, line, colors.edge)?;
+            }
+        }
+        for k in [1.0 / 3.0, 2.0 / 3.0] {
+            for (a, b) in [
+                (bilinear(quad, k, 0.0), bilinear(quad, k, 1.0)),
+                (bilinear(quad, 0.0, k), bilinear(quad, 1.0, k)),
+            ] {
+                if let Some(line) = thick_line(a, b, VIEW_CUBE_LINE_WIDTH) {
+                    quad_tris(&mut list, line, colors.edge)?;
+                }
+            }
+        }
+        if let Some(cell) = hover {
+            if cell.face == face.face && cell.u < 3 && cell.v < 3 {
+                highlight = Some(cell_quad(quad, cell.u, cell.v));
+            }
+        }
+    }
+    if let Some(quad) = highlight {
+        quad_tris(&mut list, quad, colors.hover)?;
+    }
+    // Labels last, over the fills and the grid.
+    for face in &visible {
+        let label = FACE_NAMES.get(face.face as usize).copied().unwrap_or("");
+        if let Some([x, y, size]) = label_position(face.polygon, label, font_size) {
+            list.text_raw(x, y, size, font_id, colors.text, label.as_bytes())?;
+        }
+    }
+    list.finish()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CubeFace {

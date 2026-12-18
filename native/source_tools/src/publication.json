@@ -66,6 +66,7 @@
       "docs/NATIVE_SCENE_PUBLICATION.md",
       "docs/NATIVE_AUTOMATION_SERVICING.md",
       "docs/NATIVE_PAINTER.md",
+      "docs/VIEW_CUBE.md",
       "docs/reviews/2026-10-30-agent-v3-integration.md"
     ]
   },
@@ -154,6 +155,7 @@
       "scripts/build_library_core.py",
       "scripts/test_release_application_core.py",
       "scripts/test_release_ui_core.py",
+      "scripts/mutate_view_cube_cell.py",
       "scripts/check_pure_core.py",
       "scripts/capture_nearest_fixtures.py",
       "scripts/narwhal_mcp.py",
@@ -2642,11 +2644,9 @@
       "native/ui_core/src/viewport_chrome_tests.rs",
       "narwhal3d/native_viewport_chrome.py",
       "spike/test_ui_viewport_chrome.py",
-      "narwhal3d/native_view_cube.py",
       "native/ui_core/src/view_cube.rs",
       "native/ui_core/src/view_cube_ffi.rs",
       "native/ui_core/src/view_cube_tests.rs",
-      "spike/test_ui_view_cube.py",
       "native/ui_core/src/object_properties.rs",
       "native/ui_core/src/object_properties_ffi.rs",
       "native/ui_core/src/object_properties_tests.rs",

@@ -284,29 +284,6 @@ def corner_glyph(rect, maximized):
     return _chrome.compute_corner_glyph(rect, bool(maximized))
 
 
-# ---------------------------------------------------------------------------
-# VIEW CUBE
-#
-# The navigation cube in the top-right corner of every 3D viewport. Its
-# projection, 3x3 cell hit testing and snapped view quaternion all come from
-# Rust (`narwhal3d/native_view_cube.py`); these are only the box metrics and
-# theme colours that `ui.draw_viewport_label` paints with.
-# ---------------------------------------------------------------------------
-
-#: Side of the cube's square box, its inset from the pane edge and the gap
-#: below the corner maximize/restore button, in logical pixels.
-VIEW_CUBE_SIZE = 58.0
-VIEW_CUBE_MARGIN = 6.0
-VIEW_CUBE_GAP = 6.0
-#: Face label size; a face shrinks its own label when it would not fit.
-VIEW_CUBE_FONT = 9.0
-#: Face fill, grid/outline, label and hover colours (sRGB bytes, theme-backed).
-VIEW_CUBE_FACE_FILL = design.TITLE_CHIP_BG
-VIEW_CUBE_EDGE = design.CHIP_TEXT
-VIEW_CUBE_TEXT = design.CHIP_TEXT
-VIEW_CUBE_HOVER = design.ACCENT
-
-
 def title_style(is_active):
     """How to draw a viewport title: ``(fill_rgba_or_None, text_rgba)``.
 
