@@ -5,7 +5,10 @@
 #include <BOPAlgo_PaveFiller.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <array>
+#include <cstring>
+#include <list>
 #include <memory>
+#include <mutex>
 #include <BRepBuilderAPI_NurbsConvert.hxx>
 #include <BRepTools_NurbsConvertModification.hxx>
 #include <Convert_ConeToBSplineSurface.hxx>
@@ -617,6 +620,63 @@ double point_distance(const TopoDS_Shape& shape, const double* p) {
   BRepExtrema_DistShapeShape ext(v, shape);
   return ext.IsDone() ? ext.Value() : std::numeric_limits<double>::infinity();
 }
+
+// A few recently decoded distance targets, keyed by their EXACT bytes: repeated queries
+// against one shape (picking, Trim, surface distance) skip BinTools decoding, which costs
+// more than the query itself. A changed shape serializes to different bytes, so it is a
+// different key and can never be served stale. Decoded shapes are only read. Each entry also
+// keeps one point query whose target-side maps and bounding boxes OCCT reuses across
+// LoadS1 + Perform (myIsInitS2), so a cached point distance skips re-boxing every face,
+// edge and vertex; the answer is the same BRepExtrema computation.
+struct DecodedDistanceShape {
+  std::string bytes;
+  TopoDS_Shape shape;
+  std::mutex query_mutex;
+  std::unique_ptr<BRepExtrema_DistShapeShape> query;  // built on first point query
+};
+using DecodedDistanceEntry = std::shared_ptr<DecodedDistanceShape>;
+constexpr std::size_t kDecodedDistanceEntries = 64;
+constexpr std::size_t kDecodedDistanceMaxBytes = 4u << 20;
+std::mutex g_decoded_distance_mutex;
+std::list<DecodedDistanceEntry> g_decoded_distance;  // most recently used first
+
+DecodedDistanceEntry decoded_distance_entry(const std::uint8_t* data, std::size_t length) {
+  {
+    std::lock_guard<std::mutex> lock(g_decoded_distance_mutex);
+    for (auto it = g_decoded_distance.begin(); it != g_decoded_distance.end(); ++it) {
+      const std::string& key = (*it)->bytes;
+      if (key.size() == length && std::memcmp(key.data(), data, length) == 0) {
+        g_decoded_distance.splice(g_decoded_distance.begin(), g_decoded_distance, it);
+        return g_decoded_distance.front();
+      }
+    }
+  }
+  auto entry = std::make_shared<DecodedDistanceShape>();
+  entry->shape = deserialize_shape(data, length);
+  if (length <= kDecodedDistanceMaxBytes) {
+    entry->bytes.assign(reinterpret_cast<const char*>(data), length);
+    std::lock_guard<std::mutex> lock(g_decoded_distance_mutex);
+    g_decoded_distance.push_front(entry);
+    while (g_decoded_distance.size() > kDecodedDistanceEntries) g_decoded_distance.pop_back();
+  }
+  return entry;
+}
+
+TopoDS_Shape decoded_distance_shape(const std::uint8_t* data, std::size_t length) {
+  return decoded_distance_entry(data, length)->shape;
+}
+
+double cached_point_distance(DecodedDistanceShape& entry, const double* p) {
+  const TopoDS_Vertex v = BRepBuilderAPI_MakeVertex(gp_Pnt(p[0], p[1], p[2])).Vertex();
+  std::lock_guard<std::mutex> lock(entry.query_mutex);
+  if (!entry.query) {
+    entry.query = std::make_unique<BRepExtrema_DistShapeShape>();
+    entry.query->LoadS2(entry.shape);
+  }
+  entry.query->LoadS1(v);
+  return entry.query->Perform() ? entry.query->Value()
+                                : std::numeric_limits<double>::infinity();
+}
 }  // namespace
 
 // out[i] = distance from point i (xyz in points[3i..]) to `shape`.
@@ -627,14 +687,14 @@ extern "C" std::int32_t narwhal_occt_adapter_distances(const std::uint8_t* data,
   if (data == nullptr || length == 0 || (count != 0 && (points == nullptr || out == nullptr))) {
     return kInvalidArgument;
   }
-  TopoDS_Shape shape;
+  DecodedDistanceEntry entry;
   try {
-    shape = deserialize_shape(data, length);
+    entry = decoded_distance_entry(data, length);
   } catch (...) {
     return kMalformedBrep;
   }
   try {
-    for (std::size_t i = 0; i < count; ++i) out[i] = point_distance(shape, points + 3 * i);
+    for (std::size_t i = 0; i < count; ++i) out[i] = cached_point_distance(*entry, points + 3 * i);
     return kOk;
   } catch (const Standard_Failure&) {
     return kKernelFailure;
@@ -655,7 +715,7 @@ extern "C" std::int32_t narwhal_occt_adapter_subshape_distances(
   }
   TopoDS_Shape shape;
   try {
-    shape = deserialize_shape(data, length);
+    shape = decoded_distance_shape(data, length);
   } catch (...) {
     return kMalformedBrep;
   }
@@ -688,8 +748,8 @@ extern "C" std::int32_t narwhal_occt_adapter_minimum_distance(const std::uint8_t
   }
   TopoDS_Shape left, right;
   try {
-    left = deserialize_shape(a, a_length);
-    right = deserialize_shape(b, b_length);
+    left = decoded_distance_shape(a, a_length);
+    right = decoded_distance_shape(b, b_length);
   } catch (...) {
     return kMalformedBrep;
   }

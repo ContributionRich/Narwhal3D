@@ -25,6 +25,7 @@ from __future__ import annotations
 import math
 import os
 import sys
+import weakref
 
 from . import KernelError, ANALYTIC, MESH_DERIVED  # noqa: F401
 
@@ -3545,64 +3546,116 @@ def minimum_distance(left, right):
     from .. import native_geometry
 
     _need()
-    blobs = [bytes(shape_to_bytes(shape, triangles=False)) for shape in (left, right)]
+    blobs = [_distance_bytes(shape) for shape in (left, right)]
     if not all(0 < len(b) <= native_geometry.MAX_BUFFER_BYTES for b in blobs):
         raise KernelError("distance input exceeds transport budget")
     out = ctypes.c_double(0.0)
     with native_geometry._lock:
         fn = _native_distance_fn(native_geometry, "minimum_distance")
-        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
-                       ctypes.POINTER(ctypes.c_double)]
-        fn.restype = ctypes.c_int64
         status = int(fn(blobs[0], len(blobs[0]), blobs[1], len(blobs[1]), ctypes.byref(out)))
     if status:
         raise KernelError(f"native minimum distance refused ({status})")
     return out.value
 
 
+_DISTANCE_FNS = {}
+
+
 def _native_distance_fn(native_geometry, name):
+    """The native `narwhal_geometry_core_<name>_v1`, its ctypes signature set once per
+    loaded library (setting argtypes on every call cost more than a cached query)."""
+    import ctypes
+
     binding = native_geometry._load_locked()
+    library = None if binding is None else binding.library
+    hit = _DISTANCE_FNS.get(name)
+    if hit is not None and hit[0] is library:
+        return hit[1]
     symbol = f"narwhal_geometry_core_{name}_v1"
-    if binding is None or not hasattr(binding.library, symbol):
+    if library is None or not hasattr(library, symbol):
         raise KernelError(f"native {name.replace('_', ' ')} unavailable")
-    return getattr(binding.library, symbol)
+    dp, sz = ctypes.POINTER(ctypes.c_double), ctypes.c_size_t
+    fn = getattr(library, symbol)
+    fn.argtypes = {
+        "distances": [ctypes.c_char_p, sz, dp, sz, dp],
+        "subshape_distances": [ctypes.c_char_p, sz, ctypes.c_uint32, dp, sz, dp, sz],
+        "minimum_distance": [ctypes.c_char_p, sz, ctypes.c_char_p, sz, dp],
+    }[name]
+    fn.restype = ctypes.c_int64
+    _DISTANCE_FNS[name] = (library, fn)
+    return fn
+
+
+#: id(shape) -> (weakref, guard, bytes): the BinTools bytes of a recent distance target.
+_DISTANCE_BYTES = {}
+_DISTANCE_BYTES_ENTRIES = 64
+
+
+def _distance_guard(shape):
+    """What must not change for a shape's cached bytes to stay its bytes: the TShape and
+    Location (`hash`) and the orientation. A master moved, relocated or reversed in place
+    gets a new guard; a master's sub-shape geometry is never edited in place (an edit
+    publishes a new master)."""
+    return hash(shape), shape.Orientation()
+
+
+def _distance_bytes(shape):
+    """`shape_to_bytes(shape, triangles=False)`, reused while `shape` is the same live
+    object with the same guard. A repeated distance query (picking, Trim, surface distance)
+    then skips serialization; the native side reuses the decoded shape for equal bytes."""
+    key, guard = id(shape), _distance_guard(shape)
+    hit = _DISTANCE_BYTES.get(key)
+    if hit is not None and hit[0]() is shape and hit[1] == guard:
+        return hit[2]
+    data = bytes(shape_to_bytes(shape, triangles=False))
+    try:
+        ref = weakref.ref(shape, lambda _r, k=key: _DISTANCE_BYTES.pop(k, None))
+    except TypeError:
+        return data
+    _DISTANCE_BYTES.pop(key, None)
+    while len(_DISTANCE_BYTES) >= _DISTANCE_BYTES_ENTRIES:
+        _DISTANCE_BYTES.pop(next(iter(_DISTANCE_BYTES)))
+    _DISTANCE_BYTES[key] = (ref, guard, data)
+    return data
 
 
 def _point_array(points):
     import ctypes
 
     flat = [float(c) for p in points for c in p]
-    if len(flat) % 3 or not all(math.isfinite(c) for c in flat):
+    if len(flat) % 3 or not all(map(math.isfinite, flat)):
         raise KernelError("distance points must be finite xyz triples")
     return (ctypes.c_double * max(1, len(flat)))(*flat), len(flat) // 3
 
 
-def distances_to_shape(shape, points):
+def distances_to_shape(shape, points, _flat=None):
     """Exact distance from each of `points` to `shape`, the shape serialized ONCE (NATIVE
     `narwhal_geometry_core_distances_v1`). +inf where the kernel query does not complete."""
     import ctypes
     from .. import native_geometry
 
     _need()
-    data = bytes(shape_to_bytes(shape, triangles=False))
+    data = _distance_bytes(shape)
     if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
         raise KernelError("distance input exceeds transport budget")
-    flat, count = _point_array(points)
+    flat, count = _flat or _point_array(points)
     out = (ctypes.c_double * max(1, count))()
     with native_geometry._lock:
-        fn = _native_distance_fn(native_geometry, "distances")
-        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_double),
-                       ctypes.c_size_t, ctypes.POINTER(ctypes.c_double)]
-        fn.restype = ctypes.c_int64
-        status = int(fn(data, len(data), flat, count, out))
+        status = _native_distance_fn(native_geometry, "distances")(data, len(data), flat,
+                                                                   count, out)
     if status:
         raise KernelError(f"native distances refused ({status})")
-    return list(out[:count])
+    return out[:count]
 
 
 def distance_to_shape(shape, point):
     """The distance from `point` to `shape` (one point of `distances_to_shape`)."""
-    return distances_to_shape(shape, [point])[0]
+    import ctypes
+
+    x, y, z = map(float, point)
+    if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+        raise KernelError("distance points must be finite xyz triples")
+    return distances_to_shape(shape, None, ((ctypes.c_double * 3)(x, y, z), 1))[0]
 
 
 def part_distances(shape, kind, points):
@@ -3616,16 +3669,12 @@ def part_distances(shape, kind, points):
     code = {"face": 0, "edge": 1}.get(kind)
     if code is None:
         raise KernelError(f"part distances measure faces or edges, not {kind!r}")
-    data = bytes(shape_to_bytes(shape, triangles=False))
+    data = _distance_bytes(shape)
     if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
         raise KernelError("distance input exceeds transport budget")
     flat, count = _point_array(points)
     with native_geometry._lock:
         fn = _native_distance_fn(native_geometry, "subshape_distances")
-        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32,
-                       ctypes.POINTER(ctypes.c_double), ctypes.c_size_t,
-                       ctypes.POINTER(ctypes.c_double), ctypes.c_size_t]
-        fn.restype = ctypes.c_int64
         parts = int(fn(data, len(data), code, flat, count, None, 0))
         if parts > 0 and count:
             out = (ctypes.c_double * (parts * count))()

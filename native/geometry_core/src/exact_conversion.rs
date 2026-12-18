@@ -1205,6 +1205,29 @@ mod tests {
     }
 
     #[test]
+    fn decoded_distance_cache_never_serves_a_changed_shape() {
+        // Same byte length, different geometry: a cache keyed by anything weaker than the
+        // exact bytes would answer the second box with the first box's distance.
+        let point = [[4.0, 0.5, 0.5]];
+        let small = box_bytes(1., 1., 1.);
+        let large = box_bytes(2., 1., 1.);
+        assert_eq!(small.len(), large.len());
+        assert_ne!(small, large);
+        for _ in 0..2 {
+            assert_eq!(distances(&small, &point), [3.0]);
+            assert_eq!(distances(&large, &point), [2.0]);
+            // The reused per-shape query must measure each new point, inside or out.
+            let several = [[0.5, 0.5, 0.5], [0.5, 0.5, 3.0], [4.0, 0.5, 0.5]];
+            assert_eq!(distances(&small, &several), [0.0, 2.0, 3.0]);
+            assert_eq!(distances(&small, &several[1..2]), [2.0]);
+            let (faces, per) = part_distances(&large, 0, &point);
+            assert_eq!(faces, 6);
+            assert!(per.contains(&2.0), "{per:?}");
+            assert!(per.iter().all(|d| *d >= 2.0), "{per:?}");
+        }
+    }
+
+    #[test]
     fn distances_are_exact_to_curved_surfaces_and_parts() {
         let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
         // Outside the wall, inside the solid (distance 0), above the lid, on the rim.
