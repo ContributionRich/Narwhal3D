@@ -1273,11 +1273,14 @@ impl App {
         for cam in &cams {
             for id in &self.points_on {
                 let p = self.control_points(id);
-                for w in p.windows(2) {
-                    if let (Some(a), Some(b)) = (snap::project(cam, w[0]), snap::project(cam, w[1]))
-                    {
-                        if let Some(seg) = clip(cam, a, b) {
-                            marks.gumball.push(([0.5, 0.5, 0.5, 1.0], seg));
+                for line in self.control_polygon(id) {
+                    for w in line.windows(2) {
+                        if let (Some(a), Some(b)) =
+                            (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                        {
+                            if let Some(seg) = clip(cam, a, b) {
+                                marks.gumball.push(([0.5, 0.5, 0.5, 1.0], seg));
+                            }
                         }
                     }
                 }
@@ -3240,7 +3243,8 @@ impl App {
 /// Control points (PointsOn / PointsOff) of curves: drawn, picked (click, window),
 /// and moved EXACTLY (each control point's Euclidean position under the matrix, its
 /// weight kept) by the Gumball, Move, Rotate and Scale, as one Undo record.
-/// Surface and polysurface control points are not implemented in the native host yet.
+/// Surface objects (one untrimmed face) too; polysurface and solid control points are not
+/// implemented in the native host yet.
 impl App {
     /// The Euclidean control points of the object `id` (curves only).
     fn control_points(&self, id: &[u8; 16]) -> Vec<P3> {
@@ -3257,7 +3261,42 @@ impl App {
                 .chunks_exact(4)
                 .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
                 .collect(),
+            // A surface object: its CVs u-major (index i * count_v + j).
+            Some(Geometry::Brep { faces, edges })
+                if crate::authority::surface_object(faces, edges) =>
+            {
+                faces[0]
+                    .surface
+                    .cvs
+                    .chunks_exact(4)
+                    .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+                    .collect()
+            }
             _ => Vec::new(),
+        }
+    }
+
+    /// The control polygon: a curve's one polyline; a surface's rows and columns.
+    fn control_polygon(&self, id: &[u8; 16]) -> Vec<Vec<P3>> {
+        let p = self.control_points(id);
+        let count = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| &o.id == id)
+            .and_then(|o| match &o.geometry {
+                Geometry::Brep { faces, .. } if !p.is_empty() => Some(faces[0].surface.count),
+                _ => None,
+            });
+        match count {
+            None => vec![p],
+            Some([nu, nv]) => {
+                let mut out: Vec<Vec<P3>> =
+                    (0..nu).map(|i| p[i * nv..(i + 1) * nv].to_vec()).collect();
+                out.extend((0..nv).map(|j| (0..nu).map(|i| p[i * nv + j]).collect()));
+                out
+            }
         }
     }
 
@@ -3284,13 +3323,19 @@ impl App {
             for &k in &self.scene.selected {
                 match self.scene.doc.objects.get(k as usize) {
                     Some(o) if matches!(o.geometry, Geometry::Curve(_)) => ids.push(o.id),
+                    Some(o)
+                        if matches!(&o.geometry, Geometry::Brep { faces, edges }
+                        if crate::authority::surface_object(faces, edges)) =>
+                    {
+                        ids.push(o.id)
+                    }
                     _ => skipped += 1,
                 }
             }
             if skipped > 0 {
                 self.hud.cmd.message(format!(
-                    "PointsOn: {skipped} object(s) skipped (surface and polysurface control \
-                     points are not implemented in the native host yet)"
+                    "PointsOn: {skipped} object(s) skipped (polysurface, trimmed-surface and \
+                     solid control points are not implemented in the native host yet)"
                 ));
             }
             for id in ids {
@@ -3381,15 +3426,20 @@ impl App {
         let n = self
             .history
             .modify_each(&mut self.scene.doc, &names, |id, g| {
-                let Geometry::Curve(c) = g else {
-                    return Err("control points of this object cannot be moved yet".into());
+                let cvs = match g {
+                    Geometry::Curve(c) => &mut c.cvs,
+                    Geometry::Brep { faces, edges }
+                        if crate::authority::surface_object(faces, edges) =>
+                    {
+                        &mut faces[0].surface.cvs
+                    }
+                    _ => return Err("control points of this object cannot be moved yet".into()),
                 };
                 for (pid, k) in &picked {
                     if pid != id {
                         continue;
                     }
-                    let h = c
-                        .cvs
+                    let h = cvs
                         .get_mut(4 * k..4 * k + 4)
                         .ok_or("no such control point")?;
                     let w = h[3];
@@ -6373,6 +6423,80 @@ mod control_points {
         assert_eq!(a.sel_points, vec![(id, 0)]);
         typed(&mut a, "PointsOff\n");
         assert!(a.points_on.is_empty() && a.sel_points.is_empty());
+    }
+
+    /// A surface object (a rational bicubic... here a 3x3 degree-2 patch with one
+    /// non-unit weight): PointsOn shows its 9 points and 6 polygon lines; Move moves one
+    /// point exactly (weight kept) as ONE Undo step and the stored surface follows.
+    /// A polysurface is refused by name.
+    #[test]
+    fn surface_control_points_move_exactly() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        let mut cvs = Vec::new();
+        for i in 0..3 {
+            for j in 0..3 {
+                let w = if (i, j) == (1, 1) { 0.5 } else { 1.0 };
+                cvs.extend([i as f64 * 2.0 * w, j as f64 * 2.0 * w, 0.0, w]);
+            }
+        }
+        let face = crate::document::Face {
+            surface: crate::document::NurbsSurface {
+                order: [3, 3],
+                count: [3, 3],
+                knots: [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
+                cvs,
+                rational: true,
+            },
+            planar: true,
+            outer_loop: Vec::new(),
+            inner_loops: Vec::new(),
+            uv_loops: Vec::new(),
+        };
+        let srf = Geometry::Brep {
+            faces: vec![face],
+            edges: Vec::new(),
+        };
+        a.history.add(&mut a.scene.doc, srf).unwrap();
+        a.scene.rebuild();
+        let id = a.scene.doc.objects[0].id;
+        a.scene.selected = vec![0];
+        typed(&mut a, "PointsOn\n");
+        assert_eq!(a.points_on, vec![id]);
+        assert_eq!(a.control_points(&id).len(), 9);
+        assert_eq!(a.control_polygon(&id).len(), 6, "3 rows and 3 columns");
+        let (x, y) = at(&a, [2.0, 2.0, 0.0]);
+        a.click(x, y);
+        assert_eq!(a.sel_points, vec![(id, 4)]);
+        let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+        typed(&mut a, "Move\n0,0,0\n0,0,3\n");
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            n + 1,
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        // The stored document surface, re-read: the middle CV at (2,2,3), weight 0.5.
+        a.history.refresh_all(&mut a.scene.doc).unwrap();
+        let o = a.scene.doc.objects.iter().find(|o| o.id == id).unwrap();
+        let Geometry::Brep { faces, .. } = &o.geometry else {
+            panic!("{:?}", o.geometry)
+        };
+        assert_eq!(&faces[0].surface.cvs[16..20], &[1.0, 1.0, 1.5, 0.5]);
+        typed(&mut a, "Undo\n");
+        let o = a.scene.doc.objects.iter().find(|o| o.id == id).unwrap();
+        let Geometry::Brep { faces, .. } = &o.geometry else {
+            panic!()
+        };
+        assert_eq!(&faces[0].surface.cvs[16..20], &[1.0, 1.0, 0.0, 0.5]);
+        // A polysurface (a box) is not turned on.
+        typed(&mut a, "PointsOff\n");
+        typed(&mut a, "Box\n0,0,0\n1,1,0\n1\n");
+        let k = a.scene.doc.objects.len() as u32 - 1;
+        a.scene.selected = vec![k];
+        typed(&mut a, "PointsOn\n");
+        assert!(a.points_on.is_empty(), "{:?}", a.hud.cmd.transcript());
+        assert!(a.hud.cmd.transcript().join(" ").contains("polysurface"));
     }
 
     /// Each curve moves only ITS picked points.

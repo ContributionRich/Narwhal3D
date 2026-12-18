@@ -40,7 +40,18 @@ fn err(e: hd::Error) -> String {
     e.message().to_string()
 }
 
-/// A host curve as an exact openNURBS archive; anything else is refused by name.
+/// A surface object as the display decodes one: a single face with no trim loops and
+/// no edges (not a polysurface, not a trimmed brep face).
+pub fn surface_object(faces: &[crate::document::Face], edges: &[NurbsCurve]) -> bool {
+    faces.len() == 1
+        && edges.is_empty()
+        && faces[0].outer_loop.is_empty()
+        && faces[0].inner_loops.is_empty()
+        && faces[0].uv_loops.is_empty()
+}
+
+/// A host curve or surface as an exact openNURBS archive; anything else is refused by
+/// name.
 pub fn encode(g: &Geometry) -> Result<std::sync::Arc<[u8]>, String> {
     match g {
         Geometry::Curve(c) => {
@@ -54,6 +65,24 @@ pub fn encode(g: &Geometry) -> Result<std::sync::Arc<[u8]>, String> {
                 .map_err(err)
         }
         Geometry::Point(p) => hd::build::point(*p).map_err(err),
+        // A surface object (one untrimmed face, no edges): its exact NURBS surface.
+        Geometry::Brep { faces, edges } if surface_object(faces, edges) => {
+            let s = &faces[0].surface;
+            let cv: Vec<f64> = if s.rational {
+                s.cvs.clone()
+            } else {
+                s.cvs.chunks(4).flat_map(|p| p[..3].to_vec()).collect()
+            };
+            hd::build::nurbs_surface(
+                s.rational,
+                [s.order[0] as i32, s.order[1] as i32],
+                [s.count[0] as i32, s.count[1] as i32],
+                &cv,
+                &s.knots[0],
+                &s.knots[1],
+            )
+            .map_err(err)
+        }
         other => Err(format!(
             "{}: the native document cannot store it yet (host_document builds curves, \
              points and boxes only)",
