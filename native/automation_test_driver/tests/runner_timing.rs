@@ -368,7 +368,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and ChangeDegree exact save/host suites and selection-core artifact verification.
 // and issue #338 (document-observer build, qualification, staging, and contract tests to Rust).
 const REVIEWED_DISPATCH_SHA: &str =
-    "8faad33e0783befcfa27f70325945635768d08172bb186585161a41943839994";
+    "14deed15af4c1a6c20dd949431dcd9b6c1645257e919b2a803814a7fb6564c70";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -385,7 +385,8 @@ const REVIEWED_DISPATCH_SHA: &str =
 // #484: the custom-unit suite runs after the document core it needs is built.
 // #565: + OffsetSrf BothSides host suite (BLENDER_SUITES).
 // #617: + native Loft command host suite (BLENDER_SUITES).
-const REVIEWED_ADDITIONS: [&str; 152] = [
+// Divide exact stations: - the sampled-polyline divide adapter suite (adapter deleted).
+const REVIEWED_ADDITIONS: [&str; 151] = [
     r#"    spike/test_changedegree.py
 "#,
     r#"    spike/test_changedegree_host.py
@@ -792,8 +793,6 @@ fi
     r#"    spike/test_arc_native.py
 "#,
     r#"    spike/test_ellipse_native.py
-"#,
-    r#"    spike/test_divide.py
 "#,
     r#"    run "Plan parallel CPlane view live" "$PYTHON" spike/test_plan_gui.py --launch
 "#,

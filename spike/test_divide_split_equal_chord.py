@@ -156,7 +156,7 @@ def test_divide_cmd_with_undo():
         print("SKIP: test_divide_cmd_with_undo (rhino3dm not installed in this Python)")
         return
 
-    from narwhal3d import arclength, commands
+    from narwhal3d import arclength, commands, nearest
     from narwhal3d.model import NarwhalModel
     from narwhal3d.undo import UndoStack
 
@@ -273,6 +273,51 @@ def test_divide_cmd_with_undo():
     assert all(abs(c - 10.0) < 1e-9 for c in chords3), f"circle chords={chords3}"
     assert ctx3.undo.undo(ctx3.model.snapshot(), restore=ctx3.model.restore) is not None
     assert len(list(ctx3.model.file.Objects)) == 1
+
+    # Placed points (Split=No) sit ON the exact curve at exact arc-length / chord stations --
+    # never on a sampled polygon (64 samples put a r=10 circle's points ~1e-2 inside it).
+    def _points(curve, tokens):
+        ctx, msg, done = _run_curve(curve, "Src", tokens)
+        pts = [(o.Geometry.Location.X, o.Geometry.Location.Y, o.Geometry.Location.Z)
+               for o in ctx.model.file.Objects if isinstance(o.Geometry, r3.Point)]
+        assert done, msg
+        return pts
+
+    def _angle(p):
+        return math.atan2(p[1], p[0]) % (2.0 * math.pi)
+
+    circle = r3.Circle(r3.Point3d(0, 0, 0), 10.0).ToNurbsCurve()
+    pts = _points(circle, ["7"])
+    assert len(pts) == 8, pts
+    for k, p in enumerate(pts[:-1]):
+        assert abs(math.hypot(p[0], p[1]) - 10.0) < 1e-9 and abs(p[2]) < 1e-12, (k, p)
+        assert abs(_angle(p) - 2.0 * math.pi * k / 7) < 1e-9, (k, p)
+    pts = _points(circle, ["Length", "7"])
+    assert len(pts) == 9, pts                     # 2*pi*10 = 62.83: stations 0, 7, ..., 56
+    for k, p in enumerate(pts):
+        assert abs(math.hypot(p[0], p[1]) - 10.0) < 1e-9, (k, p)
+        assert abs(_angle(p) - 0.7 * k) < 1e-9, (k, p)
+    semi = r3.Arc(r3.Point3d(0, 0, 0), 10.0, math.pi).ToNurbsCurve()
+    pts = _points(semi, ["EqualChordLength", "5"])
+    assert len(pts) == 7, pts
+    for a, b in zip(pts, pts[1:]):
+        assert abs(math.hypot(b[0], b[1]) - 10.0) < 1e-9 and abs(math.dist(a, b) - 5.0) < 1e-9
+
+    # A high-curvature, non-uniform cubic: every point on the curve, arc spacing exact.
+    wiggle = r3.NurbsCurve.Create(False, 3, [r3.Point3d(*c) for c in (
+        (0, 0, 0), (1, 6, 0), (1.5, -6, 1), (3, 6, 0), (3.2, -5, -1), (6, 0, 0))])
+    total = arclength.length_of(wiggle)
+    pts = _points(wiggle, ["5"])
+    assert len(pts) == 6, pts
+    params = []
+    for p in pts:
+        t = nearest.closest_point_on_curve(wiggle, p).t
+        q = wiggle.PointAt(t)
+        assert math.dist(p, (q.X, q.Y, q.Z)) < 1e-9, (p, q)
+        params.append(t)
+    for k, t in enumerate(params):
+        s = arclength.length_of(wiggle, wiggle.Domain.T0, t)
+        assert abs(s - total * k / 5) < 1e-9, (k, s, total)
     print("PASS: test_divide_cmd_with_undo")
 
 

@@ -544,7 +544,6 @@ class CustomUnitsAndLayerStateHostTests(unittest.TestCase):
             ("coords", "narwhal3d/coords.py"),
             ("options", "narwhal3d/options.py"),
             ("undo", "narwhal3d/undo.py"),
-            ("divide", "narwhal3d/divide.py"),
             ("project", "narwhal3d/project.py"),
             ("extend", "narwhal3d/extend.py"),
             ("named_cplanes", "narwhal3d/named_cplanes.py"),

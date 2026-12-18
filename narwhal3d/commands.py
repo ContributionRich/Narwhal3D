@@ -57,7 +57,6 @@ from . import undo
 # table). bpy-free and rhino3dm-free; this module supplies the live document.
 # the pure arithmetic for Divide (by_count / by_length / by_chord).
 # bpy-free and rhino3dm-free.
-from . import divide
 # Exact projection onto a plane is pure and rhino3dm-only, with no bpy dependency.
 # The command uses
 # its `project_curve` (curves) and `project_point` (points); both raise
@@ -14705,22 +14704,19 @@ class DivideCmd(Command):
                     f"next prompt.", False)
         return super().on_mode(name, ctx)
 
-    def _split_params(self, curve, mode, value):
-        """Cut parameters for Split at exact arc length or chord length, and whether a remainder is left.
-
-        A closed curve is also cut at its seam, so n cuts give n pieces. With Length or
-        EqualChordLength, the last piece is the remainder when the step does not divide
-        the curve evenly.
-        """
+    def _stations(self, curve, mode, value):
+        """``(params, remainder, curve)``: the exact division parameters from the curve's
+        start, the end included when a station lands on it, and whether a shorter last
+        piece is left. Rust solves them on the exact curve (arc-length inversion in
+        `native_arclength`, chord walks in `native_divide_chord`); nothing is sampled."""
         if mode == "EqualChordLength":
             from . import native_divide_chord
             nurbs = curve if isinstance(curve, r3.NurbsCurve) else curve.ToNurbsCurve()
             if nurbs is None:
                 raise ValueError("curve could not be represented as NURBS for equal-chord split")
             params, remainder = native_divide_chord.equal_chord_params_for_curve(nurbs, value)
-            if bridge.curve_ends(nurbs) is not None and nurbs.IsClosed:
-                params.insert(0, nurbs.Domain.T0)
-            return params, remainder, nurbs
+            dom = nurbs.Domain
+            return [dom.T0, *params] + ([] if remainder else [dom.T1]), remainder, nurbs
 
         from . import arclength
 
@@ -14734,15 +14730,39 @@ class DivideCmd(Command):
             if step > total + 1e-9:
                 raise ValueError(f"length ({step:g}) is longer than the curve ({total:g})")
             count = int(math.floor(total / step + 1e-9))
-            stations = [k * step for k in range(1, count + 1) if k * step < total - 1e-9]
+            stations = [k * step for k in range(count + 1)]
             remainder = total - count * step > 1e-9
         else:
-            stations = [total * k / value for k in range(1, value)]
+            stations = [total * k / value for k in range(value + 1)]
             remainder = False
-        params = [arclength.parameter_at_length(curve, s) for s in stations]
-        if bridge.curve_ends(curve) is not None and curve.IsClosed:
-            params.insert(0, curve.Domain.T0)
-        return params, remainder
+        # Solved to the arc length's own precision, not the (much looser) model tolerance:
+        # a station is a position along the curve, so its spacing must be exact.
+        dom = curve.Domain
+        inner = [s for s in stations if 0.0 < s < total - 1e-9]
+        solved = iter(arclength.PreparedLength(curve).parameters_at(inner, 1e-12 * total)
+                      if inner else ())
+        params = [dom.T0 if s <= 0.0 else dom.T1 if s >= total - 1e-9 else next(solved)
+                  for s in stations]
+        return params, remainder, curve
+
+    def _split_params(self, curve, mode, value):
+        """Cut parameters for Split at exact arc length or chord length, and whether a remainder is left.
+
+        A closed curve is also cut at its seam, so n cuts give n pieces. With Length or
+        EqualChordLength, the last piece is the remainder when the step does not divide
+        the curve evenly.
+        """
+        params, remainder, split_geom = self._stations(curve, mode, value)
+        dom = split_geom.Domain
+        params = [t for t in params[1:] if t < dom.T1]
+        if bridge.curve_ends(split_geom) is not None and split_geom.IsClosed:
+            params.insert(0, dom.T0)
+        return params, remainder, split_geom
+
+    def _point_positions(self, curve, mode, value):
+        """The division points, evaluated on the exact curve at the exact stations."""
+        params, _remainder, geom = self._stations(curve, mode, value)
+        return [(p.X, p.Y, p.Z) for p in map(geom.PointAt, params)]
 
     def _group_output(self, ctx, display_names):
         """Put the objects named `display_names` into one new group; returns its name."""
@@ -14799,11 +14819,6 @@ class DivideCmd(Command):
         else:
             value = raw
 
-        # The pure `divide` functions operate on plain (x, y, z) tuples, the form
-        # bridge.sample_curve_xyz (Rust) returns.
-        def _samples(geom):
-            return bridge.sample_curve_xyz(geom, 64)
-
         split = bool(self.opt.get("Split"))
 
         # validate before mutating
@@ -14813,13 +14828,7 @@ class DivideCmd(Command):
                 if split:
                     plans.append(self._split_params(geom, mode, value))
                     continue
-                pts = _samples(geom)
-                if mode == "Length":
-                    plans.append(divide.by_length(pts, value))
-                elif mode == "EqualChordLength":
-                    plans.append(divide.by_chord(pts, value))
-                else:
-                    plans.append(divide.by_count(pts, value))
+                plans.append(self._point_positions(geom, mode, value))
             except ValueError as e:
                 return f"Divide: {e}", True
 
@@ -14832,11 +14841,7 @@ class DivideCmd(Command):
             ends = bridge.curve_ends(geom) or ()
             ends = ends[:1] if geom.IsClosed else ends
             if split:
-                if len(plan) == 3:
-                    params, remainder, split_geom = plan
-                else:
-                    params, remainder = plan
-                    split_geom = geom
+                params, remainder, split_geom = plan
                 pieces = intersect.split_curve_at_params(split_geom, params)
                 if remainder and self.opt.get("DeleteRemainder") and len(pieces) > 1:
                     pieces = pieces[:-1]
