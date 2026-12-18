@@ -379,7 +379,7 @@ fn hand_derived_rmb_rules() {
 
 #[test]
 fn table_counts_and_shapes_match_contract() {
-    assert_eq!(SHORTCUTS.len(), 25);
+    assert_eq!(SHORTCUTS.len(), 27);
     assert_eq!(NAV_MODIFIERS.len(), 8);
     assert_eq!(CTRL_WHEEL_ZOOM_KEYS.len(), 2);
     assert_eq!(
@@ -388,7 +388,7 @@ fn table_counts_and_shapes_match_contract() {
     );
 
     let parsed: Value = serde_json::from_str(tables_json()).expect("valid tables json");
-    assert_eq!(parsed["shortcuts"].as_array().unwrap().len(), 25);
+    assert_eq!(parsed["shortcuts"].as_array().unwrap().len(), 27);
     assert_eq!(parsed["typeable"].as_array().unwrap().len(), 26);
     assert_eq!(parsed["typeable_upper"].as_array().unwrap().len(), 26);
     assert_eq!(parsed["nav_modifiers"].as_array().unwrap().len(), 8);
@@ -782,8 +782,8 @@ fn ffi_rejects_all_overlapping_and_invalid_buffers_without_touching_memory() {
 fn registrations_expand_exactly_like_retired_python_register_loops() {
     use crate::keymap_policy::{registrations, PropValue};
     let regs = registrations();
-    // 25 shortcuts + 2 editors * 26 letters * {bare, Shift} + 2 buttons * 8 nav + 2 wheel
-    assert_eq!(regs.len(), 25 + 104 + 16 + 2);
+    // 27 shortcuts + 2 editors * 26 letters * {bare, Shift} + 2 buttons * 8 nav + 2 wheel
+    assert_eq!(regs.len(), 27 + 104 + 16 + 2);
 
     for (r, s) in regs.iter().zip(SHORTCUTS.iter()) {
         assert_eq!(
@@ -864,7 +864,7 @@ fn registrations_expand_exactly_like_retired_python_register_loops() {
         serde_json::json!([["delta", -1], ["use_cursor_init", false]])
     );
     assert_eq!(
-        rows[25],
+        rows[27],
         serde_json::json!([
             "3D View",
             "VIEW_3D",
@@ -874,5 +874,5 @@ fn registrations_expand_exactly_like_retired_python_register_loops() {
             [["char", "a"]]
         ])
     );
-    assert_eq!(rows[26][3], MOD_SHIFT);
+    assert_eq!(rows[28][3], MOD_SHIFT);
 }
