@@ -4857,6 +4857,31 @@
       "note": "Offline V1 foundation for Undo/Redo/ClearUndo admission and consent (#731); 0 B retired pending qualified host activation."
     },
     {
+      "id": "join-surfaces-publication-planning",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "JoinCmd._surface_tolerance",
+        "JoinCmd._ordered_selection",
+        "JoinCmd._join_surface_groups",
+        "JoinCopyCmd"
+      ],
+      "bytes": 2234,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/join_surfaces.rs other_commands::join_surfaces::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python JoinCmd and JoinCopyCmd still handle production Join/JoinCopy surface dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_join_surfaces.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/join_surfaces.rs JoinCopy consume=true (consume_ids populated on JoinCopySurfaces): six_unit_cube_faces_join_and_joincopy_literal_witness and first_input_layer_and_disjoint_leftover_literal_witness RED (InvalidIdentity: JoinCopy plan must have empty consume_ids), restored GREEN"
+        ]
+      },
+      "issue": 717,
+      "note": "Offline V1 foundation for Join/JoinCopy surfaces publication planning (#717); 0 B retired pending qualified host activation. JoinCmd._add_and_consume and JoinCmd.execute surface branches remain shared with curves until activation."
+    },
+    {
       "id": "sphere-preview-inline",
       "python_file": "narwhal3d/preview.py",
       "symbols": [
