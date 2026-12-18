@@ -282,8 +282,9 @@ family adds its variant with exactly this value and removes its rows from
 | Plane (#713, implemented) | 27 `PLANE` | 29 `CREATE_PLANAR_SURFACE` |
 | Pipe (#231, implemented) | 28 `PIPE` | 30 `CREATE_PIPE` |
 | Revolve (#52, implemented) | 29 `REVOLVE` | 31 `CREATE_REVOLVE` |
+| Array (#006, implemented) | 30 `ARRAY` | 32 `CREATE_ARRAY` |
 
-The next free values are command 30 and effect kind 32.
+The next free values are command 31 and effect kind 33.
 
 ## `Pipe` (#231)
 
@@ -298,6 +299,14 @@ that loop builds the pipe (`NC_PIPE_ESCAPE_COMMITS`). `FitRail`, `ChainEdges`, `
 and Thick with stations are refused by name, adding nothing. Validation is
 `narwhal_pure_core::pipe_options`; the host builds each rail with the exact OCCT pipe
 (a line rail is one cylinder face, an arc rail one torus face) and never a faceted fallback.
+
+## `Array` (#006)
+
+`Array` owns the X/Y/Z counts (Enter = the last counts, kept by the session registry across
+sessions), the spacing steps they imply ("Unit cell or X spacing" when X and Y both repeat),
+the unit cell from two corners or a typed length, the Y/Z Enter defaults, "Press Enter to
+accept", the zero-spacing, 1 x 1 x 1 and Z-level refusals and the exact offset of every copy
+along the active CPlane axes. The host copies the objects to those offsets in one Undo record.
 
 ## `Revolve` (#52)
 

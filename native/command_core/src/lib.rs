@@ -5,6 +5,7 @@
 //! into one bounded registry; independent sessions never share state. See
 //! `include/command_core.h` for the exact contract and `README.md` for its scope.
 pub mod arc;
+pub mod array;
 pub mod catalog;
 pub mod catalog_abi;
 pub mod controller;
@@ -256,6 +257,29 @@ pub struct PipeStateRecord {
     pub names_len: usize,
 }
 
+/// `NcArrayState` in include/command_core.h (#006).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ArrayStateRecord {
+    pub version: u32,
+    pub size: u32,
+    /// `array::Role`.
+    pub role: u32,
+    pub step_index: u32,
+    pub step_count: u32,
+    /// `NC_ARRAY_*`.
+    pub flags: u32,
+    /// Zero until all three counts are entered.
+    pub counts: [u32; 3],
+    pub name_count: u32,
+    /// Entered X/Y/Z spacings (see the HAS flags) and the unit cell's first corner.
+    pub spacings: [f64; 3],
+    pub corner: [f64; 3],
+    pub names: *mut u8,
+    pub names_capacity: usize,
+    pub names_len: usize,
+}
+
 /// `NcRevolveState` in include/command_core.h (#52).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -388,12 +412,15 @@ struct Registry {
     slots: Vec<Option<Entry>>,
     /// The last acknowledged `ExtrudeCrv` distance, the next session's Enter default (#229).
     extrude_distance: f64,
+    /// The last counts an `Array` session entered, the next session's Enter defaults (#006).
+    array_counts: [u32; 3],
 }
 
 static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
     next: 1,
     slots: Vec::new(),
     extrude_distance: 0.0,
+    array_counts: array::DEFAULT_COUNTS,
 });
 
 fn code(error: Error) -> i32 {
@@ -655,7 +682,11 @@ impl Registry {
             return status;
         }
         let distance = next.remembered_extrude_distance();
+        let counts = next.remembered_array_counts();
         entry.session = next;
+        if let Some(counts) = counts {
+            self.array_counts = counts;
+        }
         if let Some(distance) = distance {
             self.extrude_distance = distance;
         }
@@ -715,12 +746,16 @@ pub unsafe extern "C" fn nc_session_create(
         let Some(after) = registry.next.checked_add(1) else {
             return fail(LIMIT); // never wrap: old handles must never revive
         };
-        let (session, reply) = Session::new_with_extrude_distance(
-            command,
-            config.document_revision,
-            &ctx.view(),
-            registry.extrude_distance,
-        );
+        let (session, reply) = if command == engine::CommandId::Array {
+            Session::new_array(config.document_revision, &ctx.view(), registry.array_counts)
+        } else {
+            Session::new_with_extrude_distance(
+                command,
+                config.document_revision,
+                &ctx.view(),
+                registry.extrude_distance,
+            )
+        };
         if let Err(status) = deliver(out, &reply) {
             return fail(status);
         }
@@ -940,6 +975,9 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             engine::Payload::CreatePlanarSurface(corners) => corners[0],
             engine::Payload::CreatePipe(request) => request.rows()[1],
             engine::Payload::CreateRevolve(request) => request.axis[0],
+            engine::Payload::CreateArray(request) => {
+                request.offsets.first().copied().unwrap_or([0.0; 3])
+            }
             engine::Payload::DeleteObjects(_)
             | engine::Payload::HideObjects(_)
             | engine::Payload::LockObjects(_)
@@ -1177,6 +1215,57 @@ pub unsafe extern "C" fn nc_session_pipe_state(
         record.name_count = snap.names.len() as u32;
         record.start_radius = snap.start_radius;
         record.end_radius = snap.end_radius;
+        record.names_len = bytes.len();
+        if bytes.len() > record.names_capacity {
+            return CAPACITY;
+        }
+        if !bytes.is_empty() {
+            // SAFETY: capacity checked above; the caller guarantees the buffer.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), record.names, bytes.len()) };
+        }
+        OK
+    })
+}
+
+/// Read-only `Array` state (#006).
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_array_state(
+    session: SessionHandle,
+    out: *mut ArrayStateRecord,
+) -> i32 {
+    let Some(record) = out.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<ArrayStateRecord>(),
+    ) {
+        return status;
+    }
+    if record.names.is_null() && record.names_capacity != 0 {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.array_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        let bytes = snap.names.join("\0").into_bytes();
+        record.role = snap.role as u32;
+        record.step_index = snap.step_index as u32;
+        record.step_count = snap.step_count as u32;
+        record.flags = snap.flags;
+        record.counts = snap.counts;
+        record.name_count = snap.names.len() as u32;
+        record.spacings = snap.spacings;
+        record.corner = snap.corner;
         record.names_len = bytes.len();
         if bytes.len() > record.names_capacity {
             return CAPACITY;

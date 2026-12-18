@@ -17,6 +17,7 @@
 //! "Showing <n> hidden objects." / "No objects are hidden." (and the Unlocking/locked
 //! forms), MEASURED Research13 #160/#161/#181. OURS: typed effect/acknowledgement records,
 //! request ordering, revision binding and the explicit `Unsupported` refusals.
+use crate::array;
 use crate::ellipse;
 use crate::extrude;
 use crate::pipe;
@@ -67,6 +68,8 @@ pub enum CommandId {
     Pipe = 28,
     /// #52: an exact surface of revolution of a profile curve about an axis.
     Revolve = 29,
+    /// #006: the rectangular X x Y x Z array in the active CPlane.
+    Array = 30,
 }
 
 impl CommandId {
@@ -101,6 +104,7 @@ impl CommandId {
             27 => Some(Self::Plane),
             28 => Some(Self::Pipe),
             29 => Some(Self::Revolve),
+            30 => Some(Self::Array),
             _ => None,
         }
     }
@@ -614,6 +618,8 @@ impl CommandId {
             Self::Pipe => pipe::descriptor(),
             // MEASURED: commands.py RevolveCmd (#52); `revolve::RevolveState` owns the hooks.
             Self::Revolve => revolve::descriptor(),
+            // MEASURED: commands.py ArrayLinearCmd (#006); `array::ArrayState` owns the steps.
+            Self::Array => array::descriptor(),
             // MEASURED: commands.py RectangleCmd (#320). Dynamic steps/modes are owned by
             // `rectangle::RectangleState`; the descriptor supplies the canonical option list
             // and initial steps.
@@ -973,6 +979,10 @@ pub enum EffectKind {
     /// revolution]` in degrees and `[flags, 0, 0]` (`revolve::RevolveRequest::rows`).
     /// APPLIED text = the created display name.
     CreateRevolve = 31,
+    /// Rectangular array copies (#006): `nc_session_effect_names` gives the objects;
+    /// `nc_session_effect_points` gives the translation of every copy (original excluded).
+    /// APPLIED text = the number of created copies in canonical decimal.
+    CreateArray = 32,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1142,6 +1152,8 @@ pub enum Payload {
     CreatePipe(pipe::PipeRequest),
     /// Validated profile, axis, angles and flags of one revolve (#52).
     CreateRevolve(revolve::RevolveRequest),
+    /// The objects and copy offsets of one rectangular array (#006).
+    CreateArray(array::ArrayRequest),
     Execute(Vec<Arg>),
 }
 
@@ -1190,6 +1202,7 @@ impl Effect {
             Payload::CreatePlanarSurface(_) => EffectKind::CreatePlanarSurface,
             Payload::CreatePipe(_) => EffectKind::CreatePipe,
             Payload::CreateRevolve(_) => EffectKind::CreateRevolve,
+            Payload::CreateArray(_) => EffectKind::CreateArray,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -1416,6 +1429,8 @@ pub struct Session {
     pipe: pipe::PipeState,
     /// `Revolve`'s FullCircle commitment (#52).
     revolve: revolve::RevolveState,
+    /// `Array` counts, spacing steps and unit cell (#006).
+    array: array::ArrayState,
 }
 
 fn cylinder_descriptor(diameter: bool) -> Arc<Descriptor> {
@@ -1511,7 +1526,7 @@ impl Session {
             owner_name: None,
             edges: Vec::new(),
         });
-        let session = Self {
+        let mut session = Self {
             command,
             protocol,
             state: State::Active,
@@ -1551,7 +1566,11 @@ impl Session {
             extrude: extrude::ExtrudeState::new(extrude_distance),
             pipe: pipe::PipeState::default(),
             revolve: revolve::RevolveState::default(),
+            array: array::ArrayState::default(),
         };
+        if command == Some(CommandId::Array) {
+            session.array.sync(&mut session.protocol);
+        }
         session.after(0, step)
     }
 
@@ -1962,6 +1981,22 @@ impl Session {
                         Err(reason) => {
                             // MEASURED `CylinderCmd.execute`: "Radius and height must be positive"
                             // ENDS the command (done=True) rather than re-prompting.
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(CommandId::Array) => match self.array.payload(
+                        &self.protocol,
+                        [self.cplane.x, self.cplane.y, self.cplane.z],
+                    ) {
+                        Ok(payload) => payload,
+                        Err(reason) => {
                             self.state = State::Finished;
                             let reply = self.reply(
                                 request,
@@ -3068,6 +3103,40 @@ impl Session {
         Ok(self.revolve.snapshot(&self.protocol))
     }
 
+    /// Read-only `Array` session state for the host's prompt mirror and preview (#006).
+    pub fn array_state(&self) -> Result<array::ArraySnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if self.command != Some(CommandId::Array) {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.array.snapshot(&self.protocol))
+    }
+
+    /// The counts an `Array` session entered (the next session's Enter defaults).
+    pub fn remembered_array_counts(&self) -> Option<[u32; 3]> {
+        if self.command == Some(CommandId::Array) {
+            self.array.remembered()
+        } else {
+            None
+        }
+    }
+
+    /// An `Array` session whose count prompts default to `counts` (the last ones used).
+    pub fn new_array(revision: u64, ctx: &Context, counts: [u32; 3]) -> (Self, Reply) {
+        let (session, reply) = Self::new(CommandId::Array, revision, ctx);
+        if reply.transition != Transition::Prompt {
+            return (session, reply);
+        }
+        let mut next = session;
+        next.array = array::ArrayState::new(counts);
+        next.array.sync(&mut next.protocol);
+        let message = (!reply.message.is_empty()).then(|| reply.message.clone());
+        let reply = next.reply(0, Transition::Prompt, message, reply.clear_selection);
+        (next, reply)
+    }
+
     pub fn remembered_extrude_distance(&self) -> Option<f64> {
         self.extrude.remembered()
     }
@@ -3950,6 +4019,10 @@ impl Session {
             let step = next.pipe.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::Array) {
+            let step = next.array.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::Revolve) {
             let step = next.revolve.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
@@ -4572,6 +4645,7 @@ impl Session {
             Payload::CreateLoft { names, .. } => names,
             Payload::CreatePipe(request) => &request.names,
             Payload::CreateRevolve(request) => std::slice::from_ref(&request.name),
+            Payload::CreateArray(request) => &request.names,
             _ => &[],
         })
     }
@@ -4686,6 +4760,7 @@ impl Session {
             Payload::CreatePlanarSurface(corners) => corners.to_vec(),
             Payload::CreatePipe(ref request) => request.rows(),
             Payload::CreateRevolve(ref request) => request.rows(),
+            Payload::CreateArray(ref request) => request.offsets.clone(),
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
                 if let Some(r) = radius {
@@ -4859,6 +4934,19 @@ impl Session {
                     }
                     _ => format!("Created {made} copy(ies): {text}"),
                 };
+                (Transition::Done, message)
+            }
+            (_, Outcome::Applied { revision, text })
+                if pending.kind() == EffectKind::CreateArray =>
+            {
+                let Payload::CreateArray(request) = &pending.payload else {
+                    return Err(Error::Malformed);
+                };
+                if revision <= pending.base_revision {
+                    return Err(Error::Malformed);
+                }
+                let message = array::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
                 (Transition::Done, message)
             }
             (_, Outcome::Applied { revision, text })

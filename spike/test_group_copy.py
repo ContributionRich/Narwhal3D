@@ -261,7 +261,7 @@ def mirror_command():
 def array_commands():
     """Array / ArrayPolar: each element is one copy set -> one NEW group per element."""
     for label, cmd_class, args, places in (
-            ("Array", commands.ArrayLinearCmd, [3, 1, 1, 100.0, ""],
+            ("Array", commands.ArrayLinearCmd, ["3", "1", "1", "100", ""],
              [lambda kx, ky: (kx + 100.0, ky), lambda kx, ky: (kx + 200.0, ky)]),
             # 2 items about (50, -50): (x, y)-(x+1, y+1) -> starts at (99 - x, -101 - y)
             ("ArrayPolar", commands.ArrayPolarCmd, [(50.0, -50.0, 0.0), 2, 360.0],
@@ -272,12 +272,18 @@ def array_commands():
         groups_before = len(ctx.model.file.Groups)
         before = doc_names(ctx)
         cmd = cmd_class()
-        cmd.args = [sorted(names.values())] + list(args)
-        ctx.begin_undo(label)
-        try:
-            message, done = cmd.execute(ctx)
-        finally:
-            ctx.end_undo()
+        if cmd_class is commands.ArrayLinearCmd:
+            # Array runs through its native session: the selection, then the typed answers.
+            message, done = cmd.begin(ctx)
+            for line in args:
+                message, done = cmd.feed(line, ctx)
+        else:
+            cmd.args = [sorted(names.values())] + list(args)
+            ctx.begin_undo(label)
+            try:
+                message, done = cmd.execute(ctx)
+            finally:
+                ctx.end_undo()
         assert done and f"Created {5 * len(places)} array element(s)" in message, message
         made = doc_names(ctx) - before
         seen = set()

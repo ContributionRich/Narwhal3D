@@ -64,6 +64,7 @@ extern "C" {
 #define NC_COMMAND_RECTANGLE 26u /* #320: corners, length/width, Center, 3Point, Vertical, EdgeMidpoint, AroundCurve, Rounded in active CPlane */
 #define NC_COMMAND_PLANE 27u /* #713: Rectangle's corner machine (no Center/Rounded) -> one exact planar surface */
 #define NC_COMMAND_PIPE 28u /* #231: rails, Cap/Thick/Diameter/ShapeBlending/Multiple, radius steps and stations */
+#define NC_COMMAND_ARRAY 30u /* #006: X/Y/Z counts, spacings or unit cell in the active CPlane */
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
 
 #define NC_INPUT_ENTER 1u
@@ -230,6 +231,15 @@ extern "C" {
 #define NC_REVOLVE_HAS_AXIS_START 8u
 #define NC_REVOLVE_HAS_AXIS_END 16u
 #define NC_REVOLVE_HAS_START_ANGLE 32u
+/* Rectangular arrays (#006): nc_session_effect_names = the objects; nc_session_effect_points =
+ * the translation of every copy (original excluded). APPLIED revision > effect_revision,
+ * text = the created copy count in canonical decimal. A click is accepted at the unit-cell
+ * corner steps. */
+#define NC_EFFECT_CREATE_ARRAY 32u
+#define NC_ARRAY_HAS_CORNER 1u
+#define NC_ARRAY_HAS_X 2u
+#define NC_ARRAY_HAS_Y 4u
+#define NC_ARRAY_HAS_Z 8u
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
 #define NC_POLYGON_FLAG_EDGE 2u
@@ -341,6 +351,18 @@ typedef struct {
     double start_radius, end_radius; /* entered sizes as radii (0: none or not positive) */
     uint8_t *names; size_t names_capacity, names_len; /* chosen rails, NUL-separated UTF-8 */
 } NcPipeState;
+
+/* Array (#006). role: 0 objects, 1-3 X/Y/Z count, 4 unit cell or X spacing, 5 other corner,
+ * 6 X spacing, 7 Y spacing, 8 Z spacing, 9 accept. */
+typedef struct {
+    uint32_t version, size;
+    uint32_t role, step_index, step_count;
+    uint32_t flags;          /* NC_ARRAY_* */
+    uint32_t counts[3];      /* zero until all three are entered */
+    uint32_t name_count;
+    double spacings[3], corner[3];
+    uint8_t *names; size_t names_capacity, names_len; /* the objects, NUL-separated UTF-8 */
+} NcArrayState;
 
 /* Revolve (#52). step_index: 0 curve, 1 axis start, 2 axis end, 3 start angle, 4 revolution. */
 typedef struct {
@@ -566,6 +588,7 @@ int32_t nc_session_extrude_state(NcSession session, NcExtrudeState *out);
 int32_t nc_session_loft_state(NcSession session, NcLoftState *out);
 int32_t nc_session_pipe_state(NcSession session, NcPipeState *out);
 int32_t nc_session_revolve_state(NcSession session, NcRevolveState *out);
+int32_t nc_session_array_state(NcSession session, NcArrayState *out);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);

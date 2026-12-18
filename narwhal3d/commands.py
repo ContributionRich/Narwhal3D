@@ -12298,229 +12298,126 @@ def _copy_sets(ctx, vectors):
 class ArrayLinearCmd(Command):
     """`Array` -- a rectangular X x Y x Z array in the active CPlane.
 
-    MEASURED (research_all_13 #006), preselected object:
-    "Number in X direction", "Number in Y direction", "Number in Z direction", then
-    "X spacing or first reference point" (Y = 1) or "Unit cell or X spacing" (Y > 1),
-    "Y spacing or first reference point" (Y > 1), "Press Enter to accept"; Enter creates.
-    XNumber 3, YNumber 2, XSpacing 2, YSpacing 3 in the FRONT CPlane gave circles at
-    x = 0, 2, 4 and world z = 0, 3 -- the spacings run along the CPlane axes, and the
-    counts include the original. DERIVED: a Z spacing (asked only when Z > 1) runs along
-    the CPlane normal; its prompt was not measured. OURS: the first counts default to
-    2 x 1 x 1 and then remember the last values (MEASURED: the default is the last
-    value); spacings are typed numbers -- reference-point picks are refused by name.
-
-    MEASURED (research_preview_14 P28): a CLICK at "Unit cell or X spacing" is the first
-    corner of a unit cell; "Other corner or length" draws the cell from it to the cursor, and
-    the second corner gives XSpacing / YSpacing as the cell's size along the CPlane axes
-    (signed: a corner to the -X side arrays toward -X). "Press Enter to accept" previews the
-    copies. Reference: pressing Enter at Y or Z spacing uses the width (X) distance (OURS:
-    when nx == 1 and ny > 1, Enter at Z uses Y); a typed length at "Other corner or length"
-    sets X spacing and prompts for Y (and Z if Z > 1). OURS: zero spacing (|s| <= 1e-12) is
-    refused by name; negative spacing reverses along the CPlane axis (matching picked corners);
-    a picked unit cell with Z > 1 is refused by name.
-    """
+    #006: command_core owns the counts (Enter = the last counts), the spacing steps that
+    depend on them, the unit cell picked at "Unit cell or X spacing", the Y/Z Enter defaults,
+    "Press Enter to accept", every refusal and the exact offset of every copy
+    (`native/command_core/src/array.rs`). Python keeps the host glue: copying the objects
+    to those offsets in one Undo record, and the live preview's wires."""
     name = "Array"
     description = "Rectangular array of selected objects: X, Y, Z counts and spacings."
     ACCEPT = "Press Enter to accept:"
-    UNIT_CELL = "Unit cell or X spacing:"
     OTHER_CORNER = "Other corner or length:"
-    X_SPACING = "X spacing or first reference point:"
-    Y_SPACING = "Y spacing or first reference point:"
-    Z_SPACING = "Z spacing or first reference point:"
-    _cell_corner = None
+    _LABELS = ("Select objects to array:", "Number in X direction:", "Number in Y direction:",
+               "Number in Z direction:", "Unit cell or X spacing:", OTHER_CORNER,
+               "X spacing or first reference point:", "Y spacing or first reference point:",
+               "Z spacing or first reference point:", ACCEPT)
+    steps = [("Select objects to array:", OBJECTS_MULTI)]
+    preselect_names = 1
+    cancel_on_empty_set = True
+    _native = None
+    _native_prompt = None
+    _snapshot = None
+
+    @property
+    def prompt(self) -> str:
+        return self._native_prompt if self._native is not None else super().prompt
+
+    def _state(self):
+        try:
+            return self._native.array_state() if self._native is not None else None
+        except native_command.CommandError:
+            return None                 # the session is over
 
     def _step_label(self):
-        return self.steps[self.step_index][0] if self.step_index < len(self.steps) else None
+        state = self._snapshot
+        return self._LABELS[state.role] if state is not None else None
 
-    def _spacing_axis(self):
-        label = self._step_label()
-        if label in (self.UNIT_CELL, self.X_SPACING):
-            return 0
-        if label == self.Y_SPACING:
-            return 1
-        if label == self.Z_SPACING:
-            return 2
-        return None
-
-    def _spacing_default(self):
-        axis = self._spacing_axis()
-        if axis is None or len(self.args) < 4:
+    @property
+    def _cell_corner(self):
+        state = self._snapshot
+        if state is None or not state.flags & native_command.ARRAY_HAS_CORNER:
             return None
-        nx, ny, nz = (int(v) for v in self.args[1:4])
-        vals = [float(v) for v in self.args[4:] if isinstance(v, (int, float))]
-        sx = vals[0] if nx > 1 and vals else None
-        sy_idx = 1 if nx > 1 else 0
-        sy = vals[sy_idx] if ny > 1 and len(vals) > sy_idx else None
-        return native_array_linear.default_spacing(nx, ny, nz, axis, sx, sy)
-
-    def _distance_base(self):
-        return None
-
-    def _parse_distance(self, text, ctx):
-        return parse_number((text or "").strip())
+        return state.corner
 
     def offsets(self, plane):
         """The translation of every copy (the original excluded), once the spacings are in."""
-        if len(self.args) < 4:
-            return []
-        nx, ny, nz = (int(v) for v in self.args[1:4])
-        spacings = iter(float(v) for v in self.args[4:] if isinstance(v, (int, float)))
-        try:
-            sx = next(spacings) if nx > 1 else 0.0
-            sy = next(spacings) if ny > 1 else 0.0
-            sz = next(spacings) if nz > 1 else 0.0
-        except StopIteration:
+        state = self._snapshot
+        if state is None or state.role != native_command.ARRAY_ROLE_ACCEPT:
             return []
         return native_array_linear.linear_offsets(
-            nx, ny, nz, sx, sy, sz, plane.xaxis, plane.yaxis, plane.zaxis)
-    steps = [("Select objects to array:", OBJECTS_MULTI),
-             ("Number in X direction:", NUMBER), ("Number in Y direction:", NUMBER),
-             ("Number in Z direction:", NUMBER)]
-    preselect_names = 1
-    cancel_on_empty_set = True
-    _last_counts = [2, 1, 1]
+            *state.counts, *state.spacings, plane.xaxis, plane.yaxis, plane.zaxis)
 
-    def _count_index(self):
-        return self.step_index - 1 if 1 <= self.step_index <= 3 else None
+    def _accept(self, ctx, reply):
+        if reply.transition == native_command.EFFECT:
+            self._native.claim(reply, _registry_revision(ctx))
+        self._native_prompt = reply.prompt
+        state = self._state()
+        if state is None:
+            return
+        self._snapshot = state
+        # The answers so far, as the preview and history read them: objects, counts, spacings.
+        self.args = [list(state.names)] if state.names else []
+        if self.args and any(state.counts):
+            self.args += [float(n) for n in state.counts]
+            self.args += [v for v, bit in zip(state.spacings, (
+                native_command.ARRAY_HAS_X, native_command.ARRAY_HAS_Y,
+                native_command.ARRAY_HAS_Z)) if state.flags & bit]
+        # A click answers the unit-cell corners (DISTANCE); counts and spacings are typed.
+        kind = (OBJECTS_MULTI if state.role == 0 else DISTANCE if state.role in (4, 5)
+                else TEXT if state.role == native_command.ARRAY_ROLE_ACCEPT else NUMBER)
+        self.steps = [(reply.prompt if i == state.step_index else "", kind)
+                      for i in range(state.step_count)]
+        self.step_index = state.step_index
 
-    @property
-    def prompt(self):
-        i = self._count_index()
-        if i is not None and self.pending_option is None and self.step_index < len(self.steps):
-            return f"{self.steps[self.step_index][0][:-1]} <{self._last_counts[i]}>:"
-        if self.pending_option is None and self.step_index < len(self.steps):
-            default = self._spacing_default()
-            if default is not None:
-                return f"{self.steps[self.step_index][0][:-1]} <{default:g}>:"
-        return super().prompt
-
-    def _enter_default(self, ctx):
-        i = self._count_index()
-        if i is not None:
-            return float(self._last_counts[i])
-        if self.step_index < len(self.steps) and self.steps[self.step_index][0] == self.ACCEPT:
-            return ""
-        return self._spacing_default()
+    def begin(self, ctx):
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        getter = getattr(ctx, "selected_objects", None)
+        names = [o.name for o in (getter() or [])] if callable(getter) else []
+        self._native = native_command.Session(
+            native_command.COMMAND_ARRAY, _registry_revision(ctx), self._active_cplane(ctx),
+            coords.MODEL_UNIT, names)
+        reply = self._native.first
+        self._accept(ctx, reply)
+        if reply.transition == native_command.PROMPT:
+            return None, False
+        return self._recorded(ctx, lambda: self._complete(ctx, reply))
 
     def _feed(self, text, ctx):
-        raw = (text or "").strip()
-        i = self._count_index()
-        if i is not None and raw and self.pending_option is None:
-            try:
-                value = parse_number(raw)
-            except ValueError:
-                return f"{raw!r} is not a number", False
-            if value != int(value) or value < 1:
-                return "Number must be bigger than or equal to 1", False
-        if (self.step_index > 3 and self.step_index < len(self.steps) and raw
-                and self.steps[self.step_index][1] == NUMBER and self.pending_option is None):
-            try:
-                spacing = parse_number(raw)
-            except ValueError:
-                return ("Array: reference-point spacing and the unit cell are not "
-                        "implemented yet -- type the spacing"), False
-            try:
-                native_array_linear.validate_spacing(spacing)
-            except ValueError as e:
-                return str(e), False
-        label = self._step_label()
-        if label == self.UNIT_CELL and raw and self.pending_option is None:
-            try:
-                spacing = parse_number(raw)
-            except ValueError:
-                if int(self.args[3]) > 1:
-                    return ("Array: a unit cell with more than one Z level is not "
-                            "implemented yet -- type the spacings"), False
-                try:
-                    self._cell_corner = parse_point(raw, self._active_cplane(ctx), None)
-                except ValueError as e:
-                    return str(e), False
-                self.steps = self.steps[:self.step_index] + [(self.OTHER_CORNER, DISTANCE),
-                                                             (self.ACCEPT, TEXT)]
-                return None, False
-            try:
-                native_array_linear.validate_spacing(spacing)
-            except ValueError as e:
-                return str(e), False
-        if label == self.OTHER_CORNER and raw and self.pending_option is None:
-            try:
-                spacing = parse_number(raw)
-            except ValueError:
-                spacing = None
-            if spacing is not None:
-                try:
-                    spacing = native_array_linear.validate_spacing(spacing)
-                except ValueError as e:
-                    return str(e), False
-                self.args.append(spacing)
-                self._cell_corner = None
-                extra = [(self.Y_SPACING, NUMBER)]
-                if int(self.args[3]) > 1:
-                    extra.append((self.Z_SPACING, NUMBER))
-                extra.append((self.ACCEPT, TEXT))
-                self.steps = self.steps[:self.step_index + 1] + extra
-                self.step_index += 1
-                return None, False
-            plane = self._active_cplane(ctx)
-            try:
-                p = parse_point(raw, plane, self._cell_corner)
-            except ValueError as e:
-                return str(e), False
-            d = _sub3(p, self._cell_corner)
-            sx, sy = cplane.dot(d, plane.xaxis), cplane.dot(d, plane.yaxis)
-            try:
-                sx = native_array_linear.validate_spacing(sx)
-                sy = native_array_linear.validate_spacing(sy)
-            except ValueError:
-                return "Array: the unit cell needs a width and a depth", False
-            self.args += [sx, sy]
-            self.step_index += 1
-            return None, False
-        if self.step_index == len(self.steps) - 1 and self.steps[-1][0] == self.ACCEPT and raw:
-            return "Array: press Enter to accept", False
-        if i == 2 and self.pending_option is None and (
-                not raw or not (self.options and opts.match(raw, self.options, self.opt).status
-                                != opts.NONE)):
-            # the last count: the spacing steps depend on all three, so add them before
-            # moving on (the base `_feed` would run `execute` at the end of `steps`).
-            self.args.append(float(parse_number(raw)) if raw else float(self._last_counts[2]))
-            self.step_index += 1
-            self._add_spacing_steps()
-            return None, False
-        return super()._feed(text, ctx)
+        if self._native is None or self._state() is None:
+            return f"{self.name} cancelled", True
+        reply = self._native.feed(native_command.INPUT_TEXT, text or "", _registry_revision(ctx),
+                                  self._active_cplane(ctx), coords.MODEL_UNIT)
+        self._accept(ctx, reply)
+        if reply.transition == native_command.PROMPT:
+            return reply.message, False
+        return self._complete(ctx, reply)
 
-    def _add_spacing_steps(self):
-        nx, ny, nz = (int(v) for v in self.args[1:4])
-        ArrayLinearCmd._last_counts[:] = [nx, ny, nz]
-        extra = []
-        if nx > 1 and ny > 1:
-            extra.append((self.UNIT_CELL, DISTANCE))       # a click starts a unit cell
-        elif nx > 1:
-            extra.append((self.X_SPACING, NUMBER))
-        if ny > 1:
-            extra.append((self.Y_SPACING, NUMBER))
-        if nz > 1:
-            extra.append((self.Z_SPACING, NUMBER))
-        extra.append((self.ACCEPT, TEXT))
-        self.steps = self.steps[:4] + extra
-
-    def execute(self, ctx: NarwhalContext):
-        if not ctx.selected_objects():
-            return "Nothing selected", True
-        nx, ny, nz = (int(v) for v in self.args[1:4])
-        if nx * ny * nz < 2:
-            return "Array: 1 x 1 x 1 is only the original -- nothing was created", True
-        plane = self._active_cplane(ctx)
+    def _complete(self, ctx, reply):
+        if reply.transition != native_command.EFFECT:
+            return reply.message, True
+        if reply.effect_kind != native_command.EFFECT_CREATE_ARRAY:
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        session = self._native
+        names = list(session.effect_names(reply))
         # DERIVED from the Copy help ("a new group is created from the copied objects"):
         # each array element is one copy set, so a grouped selection gives one NEW group
         # per element.
         ctx.note_change(self.name)
-        names = [ob.name for ob in ctx.selected_objects()]
         made = []
-        for d in self.offsets(plane):
+        for d in session.effect_points(reply):
             xform = r3.Transform.Translation(*d)
             made += _copy_set(ctx, names, lambda _nm, t=xform: t, "Array")
-        return f"Created {len(made)} array element(s)", True
+        if not made:
+            refusal = "Array: none of the objects could be copied -- nothing was created"
+            session.resolve(reply, native_command.FAILED_OUTCOME, reply.effect_revision, refusal)
+            return refusal, True
+        return session.resolve(reply, native_command.APPLIED, _published_revision(ctx),
+                               str(len(made))).message, True
+
+    def execute(self, ctx: NarwhalContext):
+        raise native_command.CommandError("Array executes through its native session")
 
 
 class ArrayPolarCmd(Command):

@@ -1,4 +1,6 @@
-"""Required Rust-backed spacing validation, defaults, and offsets for `Array`.
+"""Required Rust-backed copy offsets for the `Array` preview.
+
+The command's steps, defaults and refusals run in ``command_core`` (#006).
 
 Marshals to ``narwhal_pure_core`` via ctypes. No Python math fallback exists.
 """
@@ -17,7 +19,6 @@ _F64P = ctypes.POINTER(ctypes.c_double)
 _SIZEP = ctypes.POINTER(ctypes.c_size_t)
 
 _ERR_ZERO_SPACING = -2
-_ERR_NO_DEFAULT = -3
 
 _lock = threading.Lock()
 _cache = None
@@ -61,18 +62,6 @@ def _bindings():
             if version() != _ABI_VERSION:
                 raise NativeArrayLinearError(f"array-linear native ABI mismatch: {path}")
 
-            val_fn = lib.narwhal_pure_core_array_validate_spacing_v1
-            val_fn.argtypes = [ctypes.c_double, _F64P]
-            val_fn.restype = ctypes.c_int32
-
-            def_fn = lib.narwhal_pure_core_array_default_spacing_v1
-            def_fn.argtypes = [
-                ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
-                ctypes.c_uint8, ctypes.c_uint8, ctypes.c_double,
-                ctypes.c_uint8, ctypes.c_double, _F64P,
-            ]
-            def_fn.restype = ctypes.c_int32
-
             off_fn = lib.narwhal_pure_core_array_linear_offsets_v1
             off_fn.argtypes = [
                 ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
@@ -84,7 +73,7 @@ def _bindings():
             raise NativeArrayLinearError(
                 f"required array-linear native library missing or stale: {path}: {exc}"
             ) from exc
-        fns = (val_fn, def_fn, off_fn)
+        fns = off_fn
         _cache = (signature, fns, lib)
         return fns
 
@@ -103,46 +92,10 @@ def _reset_for_tests():
         _native_calls = 0
 
 
-def validate_spacing(spacing):
-    """Validate a typed unit-cell spacing via Rust; refuse zero or non-finite values."""
-    global _native_calls
-    val_fn, _, _ = _bindings()
-    out = ctypes.c_double(math.nan)
-    rc = val_fn(ctypes.c_double(float(spacing)), ctypes.byref(out))
-    _native_calls += 1
-    if rc == _ERR_ZERO_SPACING:
-        raise ValueError("Array: spacing must be non-zero")
-    if rc != 0:
-        raise ValueError("Array: spacing must be a finite non-zero number")
-    return float(out.value)
-
-
-def default_spacing(nx, ny, nz, axis, sx=None, sy=None):
-    """Resolve Enter-default spacing for axis (0=X, 1=Y, 2=Z) via Rust, or None."""
-    global _native_calls
-    _, def_fn, _ = _bindings()
-    out = ctypes.c_double(math.nan)
-    rc = def_fn(
-        ctypes.c_uint32(int(nx)), ctypes.c_uint32(int(ny)), ctypes.c_uint32(int(nz)),
-        ctypes.c_uint8(int(axis)),
-        ctypes.c_uint8(0 if sx is None else 1), ctypes.c_double(0.0 if sx is None else float(sx)),
-        ctypes.c_uint8(0 if sy is None else 1), ctypes.c_double(0.0 if sy is None else float(sy)),
-        ctypes.byref(out),
-    )
-    _native_calls += 1
-    if rc == _ERR_NO_DEFAULT:
-        return None
-    if rc == _ERR_ZERO_SPACING:
-        raise ValueError("Array: spacing must be non-zero")
-    if rc != 0:
-        raise ValueError("Array: invalid counts or spacing")
-    return float(out.value)
-
-
 def linear_offsets(nx, ny, nz, sx, sy, sz, xaxis, yaxis, zaxis):
     """Compute all copy translation vectors (excluding original) via Rust."""
     global _native_calls
-    _, _, off_fn = _bindings()
+    off_fn = _bindings()
     cx, cy, cz = _pack3(xaxis, "xaxis"), _pack3(yaxis, "yaxis"), _pack3(zaxis, "zaxis")
     count = ctypes.c_size_t(0)
     rc = off_fn(
