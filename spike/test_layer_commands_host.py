@@ -33,6 +33,7 @@ bridge = _load("narwhal3d.bridge", "bridge.py")
 model = _load("narwhal3d.model", "model.py")
 _load("narwhal3d.options", "options.py")
 commands = _load("narwhal3d.commands", "commands.py")
+import narwhal3d.kernel as kernel  # noqa: E402
 layer_commands = _load("narwhal3d.layer_commands", "layer_commands.py")
 
 bridge.refresh_display_objects = lambda ctx, changes: True
@@ -167,6 +168,32 @@ msg, done = run(ctx, "onelayeron", ["Select=Pt", ""])
 check(done and ctx.model.current_layer_index == 1 and not ctx.model.file.Layers[0].Visible,
       f"Select names the layer by an object ({msg!r})")
 abandoned("onelayeron", ["Select=Pt", ""])
+
+print("CopyToLayer")
+ctx = fresh()
+depth, count = len(ctx.undo._undo), len(ctx.model.file.Objects)
+msg, done = run(ctx, "copytolayer", ["Cyl", "", "A"])
+names = [o.Attributes.Name for o in ctx.model.file.Objects]
+copy = next((n for n in names if n not in ("Cyl", "Pt")), None)
+check(done and copy is not None and len(names) == count + 1 and layer_of(ctx, copy) == 1
+      and layer_of(ctx, "Cyl") == 0 and len(ctx.undo._undo) == depth + 1,
+      f"one copy on layer A, the original stays, one Undo step ({msg!r})")
+original, copied = ctx.geom_by_name("Cyl"), ctx.geom_by_name(copy) if copy else None
+check(copied is not None and kernel.describe(copied) == kernel.describe(original)
+      and len(copied.Faces) == 3, f"the copy is the same exact solid ({kernel.describe(copied)!r})")
+master_o, master_c = kernel.master_of(original), kernel.master_of(copied)
+check((master_o is None) == (master_c is None) and (master_c is None or master_c is not master_o),
+      "an exact master is duplicated, never shared with the original")
+ctx.undo_last()
+check(len(ctx.model.file.Objects) == count, "Undo removes the copy")
+msg, done = run(ctx, "copytolayer", ["Pt", "", "NewLayer=Yes", "SetCurrent=Yes", "Fresh"])
+check(done and ctx.model.file.Layers[3].Name == "Fresh" and ctx.model.current_layer_index == 3,
+      f"NewLayer creates the layer, SetCurrent makes it current ({msg!r})")
+ctx.model.file.Layers[2].Locked = True
+depth = len(ctx.undo._undo)
+msg, done = run(ctx, "copytolayer", ["Pt", "", "B"])
+check(done and "locked" in msg and len(ctx.undo._undo) == depth, f"a locked target is refused ({msg!r})")
+abandoned("copytolayer", ["Cyl", "", "A"])
 
 print(f"\n{len(failures)} failure(s)")
 sys.exit(1 if failures else 0)

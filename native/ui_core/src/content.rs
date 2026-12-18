@@ -529,6 +529,7 @@ const LAYER_COMMAND_ROWS: &[(&str, &str)] = &[
     ("matchlayer", "Match Object Layer"),
     ("sellayernumber", "Select Objects by Layer Number"),
     ("onelayeron", "Show Only One Layer"),
+    ("copytolayer", "Copy Objects to Layer"),
 ];
 /// Append `items` to the children of the first top-level popup labelled `label`.
 fn append_to_popup(rows: &mut [Value], label: &str, items: Vec<Value>) {

@@ -354,8 +354,25 @@ class OneLayerOnCmd(_LayerByNameOrObject):
                            help="Name an object; its layer is the one kept on."),)
 
 
+class CopyToLayerCmd(_LayerByNameOrObject):
+    name, op, pick_option = "CopyToLayer", 2, "SelectObject"
+    description = "Copy the selected objects onto another layer, leaving the originals in place."
+    steps = [("Select objects to copy to layer:", commands.OBJECTS_MULTI),
+             ("Layer to copy objects to:", TEXT)]
+    preselect_names = 1
+    options = (opts.Option("SetCurrent", opts.TOGGLE, default=False,
+                           help="Make the target layer current."),
+               opts.Option("NewLayer", opts.TOGGLE, default=False,
+                           help="The typed name is a new layer to create."),
+               opts.Option("SelectObject", opts.VALUE, value_kind="text",
+                           help="Name an object; its layer is the target."))
+
+    def option_bits(self):
+        return bool(self.opt.get("SetCurrent")) + 2 * bool(self.opt.get("NewLayer"))
+
+
 PROVIDED = (LayerCmd, ChangeLayerCmd, ChangeToCurrentLayerCmd, SetLayerToObjectCmd, OneLayerOffCmd,
-            MatchLayerCmd, SelLayerNumberCmd, OneLayerOnCmd)
+            MatchLayerCmd, SelLayerNumberCmd, OneLayerOnCmd, CopyToLayerCmd)
 for _cls in PROVIDED:
     _inst = _cls()
     commands.COMMANDS[_inst.name.lower()] = _inst
