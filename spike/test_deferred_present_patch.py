@@ -64,10 +64,17 @@ launcher = (ROOT / "narwhal3d.sh").read_text(encoding="utf-8")
 ui = (ROOT / "narwhal3d" / "ui.py").read_text(encoding="utf-8")
 bootstrap = (ROOT / "launch" / "bootstrap.py").read_text(encoding="utf-8")
 builder = (ROOT / "scripts" / "build_blender_linux.sh").read_text(encoding="utf-8")
-check("export NARWHAL3D_DEFER_FIRST_PRESENT=1" in launcher
-      and "unset NARWHAL3D_UI_READY" in launcher
-      and "unset NARWHAL3D_PRESENT_WATCHDOG" in launcher,
-      "launcher arms a fresh first-presentation gate for every process")
+# The welcome entry's runtime command (native/startup configure_runtime) arms the gate;
+# the launcher no longer sets these values, so a stale launcher copy cannot diverge.
+startup = (ROOT / "native" / "startup" / "src" / "lib.rs").read_text(encoding="utf-8")
+runtime_env = startup[startup.index("pub fn configure_runtime"):
+                      startup.index("match open", startup.index("pub fn configure_runtime"))]
+check('.env("NARWHAL3D_DEFER_FIRST_PRESENT", "1")' in runtime_env
+      and '.env("NARWHAL3D_STATUSBAR_HEIGHT", STATUSBAR_HEIGHT)' in runtime_env
+      and '.env_remove("NARWHAL3D_UI_READY")' in runtime_env
+      and '.env_remove("NARWHAL3D_PRESENT_WATCHDOG")' in runtime_env
+      and "NARWHAL3D_DEFER_FIRST_PRESENT" not in launcher,
+      "runtime command arms a fresh first-presentation gate for every process")
 ready_assignment = 'os.environ["NARWHAL3D_UI_READY"] = "1"'
 ready_guard = ui[ui.rindex('if (state["complete"]', 0, ui.index(ready_assignment)):
                  ui.index(ready_assignment) + len(ready_assignment)]

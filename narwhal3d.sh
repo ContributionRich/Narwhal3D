@@ -139,13 +139,6 @@ if [[ "$runtime_platform" == linux ]]; then
   fi
 fi
 
-# The patched runtime withholds its first presented frame until the complete Narwhal
-# layout signals readiness. Stock fallback runtimes ignore these environment values.
-export NARWHAL3D_DEFER_FIRST_PRESENT=1
-export NARWHAL3D_STATUSBAR_HEIGHT=37
-unset NARWHAL3D_UI_READY || true
-unset NARWHAL3D_PRESENT_WATCHDOG || true
-
 # The native welcome window is the startup entry. It starts the runtime behind itself,
 # hands over the resolved document and remains as the supervising process after its
 # visible surface fades. There is no direct runtime start: it would skip native admission
