@@ -8,9 +8,10 @@ use narwhal_command_core::curve_output::{
     OutputCurve, FLAG_SOURCE, JOIN_JOINED, JOIN_MERGE, JOIN_NEW, KIND_LINE, KIND_NURBS,
 };
 use narwhal_command_core::engine::{
-    CommandId, EffectKind, Error, Input, Outcome, Reply, Session, Transition,
+    CommandId, EffectKind, Error, Input, Outcome, Reply, Session, StickyStore, Transition,
 };
 use narwhal_command_core::extend::{ROLE_ANSWER, ROLE_CURVES};
+use narwhal_command_core::protocol::Value;
 use narwhal_command_core::protocol::{CPlane, Context};
 use std::f64::consts::FRAC_1_SQRT_2;
 
@@ -398,6 +399,88 @@ fn the_dynamic_preview_follows_the_cursor_and_changes_nothing() {
         box_session.set_preview_cursor([0.0; 3]).err(),
         Some(Error::Unsupported)
     );
+}
+
+fn option(session: &Session, name: &str) -> String {
+    match session.protocol().option_value(name) {
+        Some(Value::Text(t)) => t.clone(),
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+/// MEASURED (reference Extend): Type and Join persist only when the command completes;
+/// changing an option and pressing Esc discards the change.
+#[test]
+fn type_and_join_persist_only_when_the_command_completes() {
+    let mut store = StickyStore::new();
+    let start = |store: &StickyStore| {
+        let (session, reply) = Session::new(CommandId::Extend, 0, &ctx());
+        let (session, reply) = store.seed(session, reply);
+        let session = session.set_document_tolerance(0.001).unwrap();
+        (
+            Drive {
+                session,
+                request: 0,
+            },
+            reply,
+        )
+    };
+    // Completed with Type=Line Join=No: the next session starts there.
+    let (mut d, first) = start(&store);
+    assert!(first.prompt.contains("Type=Natural") && first.prompt.contains("Join=Merge"));
+    d.line("Type=Line");
+    d.line("Join=No");
+    d.line("2");
+    d.pick(
+        line_curve("L", [0.0; 3], [10.0, 0.0, 0.0]),
+        Some([9.0, 0.0, 0.0]),
+    );
+    let r = d.line("");
+    store.record(StickyStore::completed(&d.session, &r));
+    assert_eq!(
+        option(&d.session, "Type"),
+        "Line",
+        "pending effect is not completion"
+    );
+    let done = d.apply(&r, "Line 1");
+    assert_eq!(done.transition, Transition::Done);
+    store.record(StickyStore::completed(&d.session, &done));
+    let (d, first) = start(&store);
+    assert_eq!(
+        (option(&d.session, "Type"), option(&d.session, "Join")),
+        ("Line".into(), "No".into())
+    );
+    assert!(
+        first.prompt.contains("Type=Line") && first.prompt.contains("Join=No"),
+        "{}",
+        first.prompt
+    );
+
+    // Changed, then Esc: nothing is remembered.
+    let (mut d, _) = start(&store);
+    d.line("Type=Arc");
+    let r = d.input(Input::Cancel).unwrap();
+    assert_eq!(r.transition, Transition::Cancelled);
+    store.record(StickyStore::completed(&d.session, &r));
+    let (d, _) = start(&store);
+    assert_eq!(option(&d.session, "Type"), "Line");
+
+    // Nothing extended (no effect): not a completion either.
+    let (mut d, _) = start(&store);
+    d.line("Join=Yes");
+    let r = d.line("");
+    let r = if r.transition == Transition::Prompt {
+        d.line("")
+    } else {
+        r
+    };
+    store.record(StickyStore::completed(&d.session, &r));
+    let (d, _) = start(&store);
+    assert_eq!(option(&d.session, "Join"), "No");
+    // Only Extend's options are remembered for Extend.
+    let (other, reply) = Session::new(CommandId::Divide, 0, &ctx());
+    let (other, _) = store.seed(other, reply);
+    assert!(other.sticky_values().is_empty());
 }
 
 #[test]

@@ -517,6 +517,8 @@ struct Registry {
     extrude_distance: f64,
     /// The last counts an `Array` session entered, the next session's Enter defaults (#006).
     array_counts: [u32; 3],
+    /// Sticky option values per command, written only when a session completes (`Done`).
+    sticky: engine::StickyStore,
 }
 
 static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
@@ -524,6 +526,7 @@ static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
     slots: Vec::new(),
     extrude_distance: 0.0,
     array_counts: array::DEFAULT_COUNTS,
+    sticky: engine::StickyStore::new(),
 });
 
 fn code(error: Error) -> i32 {
@@ -784,9 +787,11 @@ impl Registry {
         if let Err(status) = deliver(out, &reply) {
             return status;
         }
+        let sticky = engine::StickyStore::completed(&next, &reply);
         let distance = next.remembered_extrude_distance();
         let counts = next.remembered_array_counts();
         entry.session = next;
+        self.sticky.record(sticky);
         if let Some(counts) = counts {
             self.array_counts = counts;
         }
@@ -859,6 +864,7 @@ pub unsafe extern "C" fn nc_session_create(
                 registry.extrude_distance,
             )
         };
+        let (session, reply) = registry.sticky.seed(session, reply);
         if let Err(status) = deliver(out, &reply) {
             return fail(status);
         }

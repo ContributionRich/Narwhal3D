@@ -3383,6 +3383,40 @@ impl Session {
         }
     }
 
+    /// The options this command remembers across sessions (OURS: per-command list; MEASURED
+    /// for Extend: Type and Join persist only when the command completes, Esc discards).
+    pub fn sticky_option_names(&self) -> &'static [&'static str] {
+        match self.command {
+            Some(CommandId::Extend) => &["Type", "Join"],
+            _ => &[],
+        }
+    }
+
+    /// The current values of the sticky options (what a completed session hands on).
+    pub fn sticky_values(&self) -> Vec<(&'static str, Value)> {
+        self.sticky_option_names()
+            .iter()
+            .filter_map(|name| Some((*name, self.protocol.option_value(name)?.clone())))
+            .collect()
+    }
+
+    /// Start from the remembered sticky values (`reply` is the session's first reply). Names
+    /// this command does not remember are ignored.
+    pub fn seed_sticky(self, reply: Reply, values: &[(&'static str, Value)]) -> (Self, Reply) {
+        let names = self.sticky_option_names();
+        let wanted: Vec<_> = values.iter().filter(|(n, _)| names.contains(n)).collect();
+        if reply.transition != Transition::Prompt || wanted.is_empty() {
+            return (self, reply);
+        }
+        let mut next = self;
+        for (name, value) in wanted {
+            next.protocol.set_option_value(name, value.clone());
+        }
+        let message = (!reply.message.is_empty()).then(|| reply.message.clone());
+        let reply = next.reply(0, Transition::Prompt, message, reply.clear_selection);
+        (next, reply)
+    }
+
     /// An `Array` session whose count prompts default to `counts` (the last ones used).
     pub fn new_array(revision: u64, ctx: &Context, counts: [u32; 3]) -> (Self, Reply) {
         let (session, reply) = Self::new(CommandId::Array, revision, ctx);
@@ -6025,4 +6059,54 @@ fn canonical_count(text: &str) -> Option<usize> {
 
 fn valid_text(text: &str) -> bool {
     text.len() <= MAX_TEXT && !text.contains('\0')
+}
+
+/// A completed session's command and sticky option values.
+pub type StickyUpdate = (CommandId, Vec<(&'static str, Value)>);
+
+/// Sticky option values per command for one app session: a new session starts from them
+/// (`seed`), and only a session that completes (`Done`) writes them back (`record`); Esc,
+/// a refusal or a failed effect never does.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StickyStore {
+    values: Vec<(CommandId, &'static str, Value)>,
+}
+
+impl StickyStore {
+    pub const fn new() -> Self {
+        Self { values: Vec::new() }
+    }
+
+    /// `session` and its first `reply`, started from the remembered values.
+    pub fn seed(&self, session: Session, reply: Reply) -> (Session, Reply) {
+        let Some(command) = session.command() else {
+            return (session, reply);
+        };
+        let remembered: Vec<_> = self
+            .values
+            .iter()
+            .filter(|(c, _, _)| *c == command)
+            .map(|(_, n, v)| (*n, v.clone()))
+            .collect();
+        session.seed_sticky(reply, &remembered)
+    }
+
+    /// What to remember of `session` when `reply` completed it (`record`).
+    pub fn completed(session: &Session, reply: &Reply) -> Option<StickyUpdate> {
+        match (reply.transition, session.command()) {
+            (Transition::Done, Some(command)) => Some((command, session.sticky_values())),
+            _ => None,
+        }
+    }
+
+    /// Remember a completed session's sticky values.
+    pub fn record(&mut self, update: Option<StickyUpdate>) {
+        let Some((command, values)) = update else {
+            return;
+        };
+        for (name, value) in values {
+            self.values.retain(|(c, n, _)| (*c, *n) != (command, name));
+            self.values.push((command, name, value));
+        }
+    }
 }
