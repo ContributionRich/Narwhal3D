@@ -52,3 +52,17 @@ minus every crate the release list already names. Every licence is permissive
 links no GTK. The in-tree crates (`narwhal-host-chrome`, `narwhal-host-document`,
 `narwhal-host-automation`, `narwhal-automation` and the other `native/` crates)
 are this project's own code under the repository licence.
+
+## THIRD_PARTY_NOTICES entries for the Windows build
+
+The Windows (x86_64-pc-windows-gnu) cross build of the openNURBS glue
+(`scripts/build_opennurbs_cross.sh`) links the C++ runtime statically. When the
+Windows host ships, THIRD_PARTY_NOTICES needs:
+
+- **libstdc++ and libgcc (GCC runtime)**: GPL-3.0 with the GCC Runtime Library
+  Exception 3.1. The exception permits distributing the statically linked
+  runtime under our own terms; include the exception text.
+- **mingw-w64 runtime (CRT, winpthreads)**: mingw-w64 is under the ZPL-2.1 and
+  MIT-style permissive licences, with public-domain headers. winpthreads is
+  MIT/BSD-style. Include the `COPYING.MinGW-w64-runtime` text shipped with the
+  toolchain.
