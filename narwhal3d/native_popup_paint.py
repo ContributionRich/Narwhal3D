@@ -1,9 +1,9 @@
-"""Fail-closed ctypes adapter for ui_core Popup Paint ABI 1 (#829).
+"""Fail-closed ctypes adapter for ui_core popup paint (#829) and workspace bounds.
 
-Python owns only unavoidable Blender RNA reads (region boxes, theme tokens),
-BLF string width measurement, and GPU/BLF draw dispatch. All clipping,
-decoration placement, coordinate translation, and workspace region union
-math live in Rust (`native/ui_core/src/ui_popup_paint_workspace_snapshot.rs`).
+The open popup's state, layout and paint (Draw-list ABI 4, or items for hosts without
+the native painter) live in Rust (`popup_ffi.rs`, `ui_popup_paint_workspace_snapshot.rs`).
+Python hands over the row labels once per open, with BLF-measured shortcut widths
+(BLF is the host's), and the design theme colours.
 """
 import ctypes as C
 import math
@@ -11,18 +11,10 @@ import math
 from . import native_abi as A
 
 MAX_WORKSPACE_REGIONS = 4096
-MAX_PANELS = 64
-MAX_ROWS = 65536
-MAX_STRINGS_BYTES = 8 * 1024 * 1024
-MAX_ITEMS = 262144
-MAX_TEXT_BYTES = 8 * 1024 * 1024
 
 ITEM_KIND_PANEL_BG = 0
 ITEM_KIND_SEPARATOR = 1
 ITEM_KIND_SELECTED_ROW = 2
-
-PANEL_FLAG_HAS_UP = 1 << 0
-PANEL_FLAG_HAS_DOWN = 1 << 1
 
 ROW_FLAG_SEPARATOR = 1 << 0
 ROW_FLAG_ENABLED = 1 << 1
@@ -32,16 +24,8 @@ ROW_FLAG_DANGER = 1 << 4
 ROW_FLAG_CHECKED = 1 << 5
 
 _Rect4 = C.c_double * 4
-_Vec2 = C.c_double * 2
 _ns = globals()
 _WorkspaceRegion = A.struct("_WorkspaceRegion", "x y width height:f64 is_window reserved:u32")
-_PaintRequest = A.struct(
-    "_PaintRequest", "layout_revision expected_layout_revision window_id:u64 region_bounds:f64[4] "
-    "scale chip_radius:f64 menu_bg border_strong border accent text text_muted text_disabled "
-    "bar_text_strong danger_normal danger_selected:f64[4]")
-_PaintPanel = A.struct(
-    "_PaintPanel", "row_start row_count:u64 selected:i64 rect body up down:f64[4] offset max_scroll:f64 "
-    "title_off title_len flags reserved:u32")
 _PaintRow = A.struct(
     "_PaintRow", "rect:f64[4] shortcut_width:f64 label_off label_len shortcut_off shortcut_len flags "
     "reserved:u32")
@@ -55,17 +39,11 @@ library = A.Binding(
         "narwhal_ui_popup_rect_intersect": "u32: *f64 *f64 *f64 *u32",
         "narwhal_ui_popup_region_rect": "u32: *f64 *f64 *f64",
         "narwhal_ui_workspace_bounds": "u32: *_WorkspaceRegion usize *f64 *u32",
-        "narwhal_ui_popup_paint_snapshot": "u32: *_PaintRequest usize *_PaintPanel usize *_PaintRow "
-        "usize cstr usize *_PaintItem usize *usize cstr usize *usize",
     },
     abi=(("narwhal_ui_popup_paint_abi", 1),), ns=_ns,
     missing="cannot load configured/installed popup paint core: {exc}",
     mismatch="cannot load configured/installed popup paint core: popup paint ABI mismatch",
 )
-
-
-def _require_u64(value, name):
-    return A.u64(value, name)
 
 
 def _require_rect4(rect, name):
@@ -119,139 +97,92 @@ _THEME_SLOTS = (
     'text_muted', 'text_disabled', 'bar_text_strong',
     'danger_normal', 'danger_selected',
 )
+_Theme = A.struct("_Theme", "chip_radius:f64 " + " ".join(_THEME_SLOTS) + ":f64[4]")
+_ROW_FLAGS = (('separator', ROW_FLAG_SEPARATOR), ('enabled', ROW_FLAG_ENABLED),
+              ('children', ROW_FLAG_HAS_CHILDREN), ('action', ROW_FLAG_HAS_ACTION),
+              ('danger', ROW_FLAG_DANGER), ('checked', ROW_FLAG_CHECKED))
+popup = A.Binding(
+    RuntimeError, A.ui_core,
+    {
+        "narwhal_popup_present": "u32: u64 u64 cstr usize *_PaintRow usize cstr usize",
+        "narwhal_popup_draw_list": "u32: u64 u64 *_Theme usize u32 u32 u32 u32 ptr usize *usize",
+        "narwhal_popup_paint_items": "u32: u64 u64 *_Theme usize *f64 *_PaintItem usize *usize "
+        "cstr usize *usize",
+    },
+    abi=(("narwhal_popup_abi", 1),), ns=_ns,
+    missing="cannot load configured/installed popup paint core: {exc}",
+    mismatch="cannot load configured/installed popup paint core: popup ABI mismatch",
+)
 
 
-def _encode_theme_colors(theme):
-    encoded = {}
-    opaque_map = {}
-    for idx, key in enumerate(_THEME_SLOTS):
-        val = theme[key]
-        if isinstance(val, (tuple, list)) and len(val) == 4 and all(
-            isinstance(x, (int, float)) and not isinstance(x, bool) for x in val
-        ):
-            encoded[key] = _require_rect4(val, key)
-        else:
-            sentinel = (float(idx + 1000), -1.0, -1.0, 1.0)
-            encoded[key] = _Rect4(*sentinel)
-            opaque_map[sentinel] = val
-    return encoded, opaque_map
+def _check(name, rc):
+    if rc != 0:
+        raise RuntimeError(f'narwhal_popup_{name} failed ({rc})')
 
 
-def popup_paint_snapshot(
-    panels,
-    measure_shortcut,
-    region_bounds,
-    scale,
-    theme,
-    layout_revision,
-    expected_layout_revision,
-    window_id=0,
-):
-    lib = library()
-    rev = _require_u64(layout_revision, 'layout_revision')
-    exp_rev = _require_u64(expected_layout_revision, 'expected_layout_revision')
-    win_id = _require_u64(window_id, 'window_id')
-    s = float(scale)
-    if not math.isfinite(s) or not 0.0 < s <= 1e6:
-        raise ValueError('scale must be finite and in (0, 1e6]')
-    if len(panels) > MAX_PANELS:
-        raise ValueError('panel count exceeds native bound')
+def theme(values):
+    """The Rust theme struct from {'chip_radius': r, slot: (r, g, b, a), ...}."""
+    return _Theme(float(values['chip_radius']),
+                  *(A.floats(values[k], 4, k) for k in _THEME_SLOTS))
 
-    encoded_colors, opaque_map = _encode_theme_colors(theme)
-    req = _PaintRequest(
-        rev, exp_rev, win_id, _require_rect4(region_bounds, 'region_bounds'), s,
-        float(theme['chip_radius']), *(encoded_colors[k] for k in _THEME_SLOTS),
-    )
 
+def present(handle, revision, rows, title, measure_shortcut):
+    """Hand Rust the labels, shortcuts (with their measured widths) and flags of the
+    flattened open rows, once per open. Python measures only because BLF is the host's."""
     strings = bytearray()
 
-    def push_str(text):
+    def span(text):
         raw = str(text or '').encode('utf-8')
         if b'\x00' in raw:
             raise ValueError('popup text must not contain NUL bytes')
-        off = len(strings)
-        if off + len(raw) > MAX_STRINGS_BYTES:
-            raise ValueError('popup string arena exceeds native bound')
         strings.extend(raw)
-        return off, len(raw)
+        return len(strings) - len(raw), len(raw)
 
-    panel_list = []
-    row_list = []
-    for panel in panels:
-        row_start = len(row_list)
-        row_rects = panel.row_rects
-        rows = panel.rows
-        if len(rows) != len(row_rects) or row_start + len(rows) > MAX_ROWS:
-            raise ValueError('popup row count exceeds native bound or mismatches rects')
-        for idx, row in enumerate(rows):
-            label_off, label_len = push_str(row.get('label', ''))
-            shortcut = str(row.get('shortcut', ''))
-            sc_off, sc_len = push_str(shortcut)
-            sc_width = float(measure_shortcut(shortcut)) if shortcut else 0.0
-            if not math.isfinite(sc_width) or sc_width < 0.0:
-                raise ValueError('shortcut width must be finite and non-negative')
-            flags = sum(bit for bit, on in (
-                (ROW_FLAG_SEPARATOR, row.get('separator')), (ROW_FLAG_ENABLED, row.get('enabled', True)),
-                (ROW_FLAG_HAS_CHILDREN, row.get('children')), (ROW_FLAG_HAS_ACTION, row.get('action') is not None),
-                (ROW_FLAG_DANGER, row.get('danger')), (ROW_FLAG_CHECKED, row.get('checked'))) if on)
-            row_list.append(_PaintRow(_require_rect4(row_rects[idx], 'row rect'), sc_width,
-                                      label_off, label_len, sc_off, sc_len, flags, 0))
-        t_off, t_len = push_str(panel.title)
-        p_flags = 0
-        up_rect = _Rect4(0.0, 0.0, 0.0, 0.0)
-        down_rect = _Rect4(0.0, 0.0, 0.0, 0.0)
-        if panel.up is not None:
-            p_flags |= PANEL_FLAG_HAS_UP
-            up_rect = _require_rect4(panel.up, 'panel.up')
-        if panel.down is not None:
-            p_flags |= PANEL_FLAG_HAS_DOWN
-            down_rect = _require_rect4(panel.down, 'panel.down')
-        if panel.selected is None:
-            sel = -1
-        else:
-            if type(panel.selected) is not int or panel.selected < 0 or panel.selected >= len(rows):
-                raise ValueError('panel.selected must be None or an int in 0..len(rows)-1')
-            sel = panel.selected
-        panel_list.append(_PaintPanel(
-            row_start, len(rows), sel, _require_rect4(panel.rect, 'panel.rect'),
-            _require_rect4(panel.body, 'panel.body'), up_rect, down_rect, float(panel.offset),
-            float(panel.max_scroll), t_off, t_len, p_flags, 0,
-        ))
+    out = (_PaintRow * len(rows))() if rows else None
+    for i, row in enumerate(rows):
+        shortcut = str(row.get('shortcut', ''))
+        width = float(measure_shortcut(shortcut)) if shortcut else 0.0
+        flags = sum(bit for key, bit in _ROW_FLAGS if (
+            row.get(key) is not None if key == 'action' else
+            row.get(key, True) if key == 'enabled' else row.get(key)))
+        out[i] = _PaintRow(_Rect4(), width, *span(row.get('label', '')), *span(shortcut), flags, 0)
+    raw_title = str(title or '').encode('utf-8')
+    _check('present', popup().narwhal_popup_present(
+        handle, revision, raw_title, len(raw_title), out, len(rows), bytes(strings), len(strings)))
 
-    p_buf = (_PaintPanel * len(panel_list))(*panel_list) if panel_list else None
-    r_buf = (_PaintRow * len(row_list))(*row_list) if row_list else None
-    s_bytes = bytes(strings)
-    s_ptr = C.c_char_p(s_bytes) if s_bytes else None
 
-    needed_items = C.c_size_t(0)
-    needed_text = C.c_size_t(0)
-    inputs = (C.byref(req), C.sizeof(req), p_buf, len(panel_list), r_buf, len(row_list),
-              s_ptr, len(s_bytes))
-    rc = lib.narwhal_ui_popup_paint_snapshot(
-        *inputs, None, 0, C.byref(needed_items), None, 0, C.byref(needed_text))
-    if rc == 0 and needed_items.value == 0:
+def draw_list(handle, revision, theme_struct, size, stage, font):
+    """The open popup over a `size` window as Draw-list ABI 4 bytes (None if closed)."""
+    lib, needed = popup(), C.c_size_t()
+    args = (handle, revision, C.byref(theme_struct), C.sizeof(theme_struct),
+            int(size[0]), int(size[1]), stage, font)
+    rc = lib.narwhal_popup_draw_list(*args, None, 0, C.byref(needed))
+    if rc == 0 and needed.value == 0:
+        return None
+    if rc != 3:
+        _check('draw_list', rc)
+    out = (C.c_uint8 * needed.value)()
+    _check('draw_list', lib.narwhal_popup_draw_list(*args, out, needed.value, C.byref(needed)))
+    return bytes(out)
+
+
+def paint_items(handle, revision, theme_struct, region_bounds):
+    """Region-local paint items, for hosts without the native painter:
+    (kind, rect, origin, font_size, radius, color, border_color, text)."""
+    lib = popup()
+    region = _require_rect4(region_bounds, 'region_bounds')
+    n_items, n_text = C.c_size_t(), C.c_size_t()
+    head = (handle, revision, C.byref(theme_struct), C.sizeof(theme_struct), region)
+    rc = lib.narwhal_popup_paint_items(*head, None, 0, C.byref(n_items), None, 0, C.byref(n_text))
+    if rc == 0 and n_items.value == 0:
         return []
     if rc != 3:
-        raise RuntimeError(f'narwhal_ui_popup_paint_snapshot sizing failed ({rc})')
-    if needed_items.value > MAX_ITEMS or needed_text.value > MAX_TEXT_BYTES:
-        raise RuntimeError('popup paint snapshot output exceeds native bound')
-
-    out_items = (_PaintItem * needed_items.value)() if needed_items.value else None
-    out_text = C.create_string_buffer(needed_text.value) if needed_text.value else None
-    got_items = C.c_size_t(0)
-    got_text = C.c_size_t(0)
-    rc = lib.narwhal_ui_popup_paint_snapshot(
-        *inputs, out_items, needed_items.value, C.byref(got_items),
-        out_text, needed_text.value, C.byref(got_text))
-    if rc != 0:
-        raise RuntimeError(f'narwhal_ui_popup_paint_snapshot failed ({rc})')
-    raw_text = out_text.raw[:got_text.value] if out_text is not None else b''
-    result = []
-    for i in range(got_items.value):
-        it = out_items[i]
-        text = raw_text[it.text_off:it.text_off + it.text_len].decode('utf-8') if it.text_len else ''
-        c_tup = tuple(it.color)
-        b_tup = tuple(it.border_color)
-        result.append((it.kind, tuple(it.rect), (it.origin[0], it.origin[1]), it.font_size,
-                       it.radius, opaque_map.get(c_tup, c_tup), opaque_map.get(b_tup, b_tup), text))
-    return result
+        _check('paint_items', rc)
+    items = (_PaintItem * n_items.value)()
+    text = C.create_string_buffer(max(1, n_text.value))
+    _check('paint_items', lib.narwhal_popup_paint_items(
+        *head, items, n_items.value, C.byref(n_items), text, n_text.value, C.byref(n_text)))
+    raw = text.raw[:n_text.value]
+    return [(it.kind, tuple(it.rect), tuple(it.origin), it.font_size, it.radius, tuple(it.color),
+             tuple(it.border_color), raw[it.text_off:it.text_off + it.text_len].decode('utf-8'))
+            for it in items]

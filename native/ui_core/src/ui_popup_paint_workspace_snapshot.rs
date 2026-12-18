@@ -739,9 +739,91 @@ pub fn popup_paint_snapshot_from_popup(
     )
 }
 
+/// Triangles filling `[x0, y0, x1, y1]` with corners of `radius` (6 segments per
+/// corner, fanned from the centre), as flat `x, y` pairs. The host painter's own
+/// rounded-rectangle tessellation, so the native list paints the same pixels.
+pub fn round_rect_tris(rect: Rect, radius: f64) -> Vec<f32> {
+    const SEGMENTS: usize = 6;
+    let [x0, y0, x1, y1] = rect;
+    let r = radius.min((x1 - x0) / 2.0).min((y1 - y0) / 2.0).max(0.0);
+    if r <= 0.0 {
+        return [x0, y0, x1, y0, x0, y1, x1, y0, x1, y1, x0, y1]
+            .map(|v| v as f32)
+            .to_vec();
+    }
+    let half = 0.5 * std::f64::consts::PI;
+    let corners = [
+        (x1 - r, y1 - r, 0.0),
+        (x0 + r, y1 - r, half),
+        (x0 + r, y0 + r, std::f64::consts::PI),
+        (x1 - r, y0 + r, 1.5 * std::f64::consts::PI),
+    ];
+    let mut outline = Vec::with_capacity(4 * (SEGMENTS + 1));
+    for (cx, cy, start) in corners {
+        for k in 0..=SEGMENTS {
+            let a = start + half * k as f64 / SEGMENTS as f64;
+            outline.push((cx + r * a.cos(), cy + r * a.sin()));
+        }
+    }
+    let centre = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let mut tris = Vec::with_capacity(outline.len() * 6);
+    for k in 0..outline.len() {
+        let (p, q) = (outline[k], outline[(k + 1) % outline.len()]);
+        for v in [centre, p, q] {
+            tris.push(v.0 as f32);
+            tris.push(v.1 as f32);
+        }
+    }
+    tris
+}
+
+/// A popup's paint presentation, as a host hands it over once per `open`: the root
+/// title and one entry per flattened row (the same order as `Popup::rows`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PopupPresentation {
+    pub title: String,
+    pub rows: Vec<RowPresentation>,
+}
+
+/// The popup's whole window as one Draw-list ABI 4 list: what a host paints on top
+/// of everything else. `window` is `[width, height]` in pixels; the list covers it
+/// from the origin. The native host calls this directly; the Blender adapter only
+/// publishes the bytes.
+pub fn popup_window_draw_list(
+    popup: &Popup,
+    presentation: &PopupPresentation,
+    theme: &PopupTheme,
+    window: [u32; 2],
+    stage: u32,
+    font: u32,
+) -> Result<Vec<u8>, UiError> {
+    if presentation.rows.len() != popup.rows.len() {
+        return Err(UiError::StaleRevision);
+    }
+    if window[0] == 0 || window[1] == 0 {
+        return Err(UiError::InvalidArgument);
+    }
+    let bounds = [0.0, 0.0, f64::from(window[0]), f64::from(window[1])];
+    let snapshot = popup_paint_snapshot_from_popup(
+        popup,
+        &presentation.title,
+        &presentation.rows,
+        bounds,
+        theme,
+        popup.layout_revision,
+        0,
+    )?;
+    snapshot.encode_draw_list(window[0], window[1], stage, font)
+}
+
 impl PopupPaintSnapshot {
-    /// Encode the snapshot into the existing `DrawList` byte format using
-    /// `clip_push`, `rect`, `text_clip`, `text`, and `clip_pop`.
+    /// Encode the snapshot as one Draw-list ABI 4 list, `width` x `height` pixels.
+    ///
+    /// The op sequence is the one the shell popup's host draw pass produced when
+    /// recorded: alpha blend on, each panel a bordered rounded rectangle (border
+    /// fan, then the inset fill fan), separators and the selection as rects, and
+    /// every non-empty text run behind its BLF clip rectangle (recorded only when
+    /// the rectangle changes), then alpha blend restored.
     pub fn encode_draw_list(
         &self,
         width: u32,
@@ -749,42 +831,49 @@ impl PopupPaintSnapshot {
         stage: u32,
         font: u32,
     ) -> Result<Vec<u8>, UiError> {
-        let mut dl = DrawList::new(width, height, stage).map_err(|_| UiError::DrawListFailed)?;
-        dl.clip_push(0, 0, width as i32, height as i32)
-            .map_err(|_| UiError::DrawListFailed)?;
+        let fail = |_| UiError::DrawListFailed;
+        let mut dl = DrawList::new(width, height, stage).map_err(fail)?;
+        dl.blend(true).map_err(fail)?;
+        let mut clip: Option<Rect> = None;
         for item in &self.items {
             match item.kind {
-                PaintItemKind::PanelBg | PaintItemKind::Separator | PaintItemKind::SelectedRow => {
-                    dl.rect(item.rect, item.color)
-                        .map_err(|_| UiError::DrawListFailed)?;
+                PaintItemKind::PanelBg => {
+                    let bw = item.font_size;
+                    let [x0, y0, x1, y1] = item.rect;
+                    dl.tris(&round_rect_tris(item.rect, item.radius), item.border_color)
+                        .map_err(fail)?;
+                    let inner = [x0 + bw, y0 + bw, x1 - bw, y1 - bw];
+                    dl.tris(
+                        &round_rect_tris(inner, (item.radius - bw).max(0.0)),
+                        item.color,
+                    )
+                    .map_err(fail)?;
                 }
-                PaintItemKind::TitleText
-                | PaintItemKind::ChildGlyph
-                | PaintItemKind::ShortcutText
-                | PaintItemKind::LabelText
-                | PaintItemKind::CheckedGlyph
-                | PaintItemKind::ScrollUpGlyph
-                | PaintItemKind::ScrollDownGlyph => {
-                    if !item.text.is_empty() {
-                        dl.text_clip(font, true, item.rect)
-                            .map_err(|_| UiError::DrawListFailed)?;
-                        dl.text(
-                            item.origin[0],
-                            item.origin[1],
-                            item.font_size,
-                            font,
-                            item.color,
-                            item.text.as_bytes(),
-                        )
-                        .map_err(|_| UiError::DrawListFailed)?;
-                        dl.text_clip(font, false, [0.0; 4])
-                            .map_err(|_| UiError::DrawListFailed)?;
+                PaintItemKind::Separator | PaintItemKind::SelectedRow => {
+                    dl.rect(item.rect, item.color).map_err(fail)?;
+                }
+                _ => {
+                    if item.text.is_empty() {
+                        continue;
                     }
+                    if clip != Some(item.rect) {
+                        dl.text_clip(font, true, item.rect).map_err(fail)?;
+                        clip = Some(item.rect);
+                    }
+                    dl.text(
+                        item.origin[0],
+                        item.origin[1],
+                        item.font_size,
+                        font,
+                        item.color,
+                        item.text.as_bytes(),
+                    )
+                    .map_err(fail)?;
                 }
             }
         }
-        dl.clip_pop().map_err(|_| UiError::DrawListFailed)?;
-        dl.finish().map_err(|_| UiError::DrawListFailed)
+        dl.blend(true).map_err(fail)?;
+        dl.finish().map_err(fail)
     }
 }
 
@@ -929,6 +1018,40 @@ fn decode_utf8_span(strings: &[u8], off: u32, len: u32) -> Result<&str, UiError>
         return Err(UiError::InvalidUtf8);
     }
     std::str::from_utf8(slice).map_err(|_| UiError::InvalidUtf8)
+}
+
+/// Decode ABI rows (flags + string spans) into typed presentations.
+pub(crate) fn parse_rows(
+    raw_rows: &[NarwhalPopupPaintRow],
+    raw_strings: &[u8],
+) -> Result<Vec<RowPresentation>, UiError> {
+    let mut parsed_rows = Vec::with_capacity(raw_rows.len());
+    for rr in raw_rows {
+        if (rr.flags & !VALID_ROW_FLAGS) != 0 || rr.reserved != 0 {
+            return Err(UiError::InvalidArgument);
+        }
+        let label = decode_utf8_span(raw_strings, rr.label_off, rr.label_len)?;
+        let shortcut = decode_utf8_span(raw_strings, rr.shortcut_off, rr.shortcut_len)?;
+        if !rr.shortcut_width.is_finite() || !(0.0..=MAX_COORD).contains(&rr.shortcut_width) {
+            return Err(UiError::InvalidArgument);
+        }
+        parsed_rows.push(RowPresentation {
+            label: label.to_owned(),
+            shortcut: shortcut.to_owned(),
+            shortcut_width: rr.shortcut_width,
+            separator: (rr.flags & ROW_FLAG_SEPARATOR) != 0,
+            enabled: (rr.flags & ROW_FLAG_ENABLED) != 0,
+            has_children: (rr.flags & ROW_FLAG_HAS_CHILDREN) != 0,
+            has_action: (rr.flags & ROW_FLAG_HAS_ACTION) != 0,
+            danger: (rr.flags & ROW_FLAG_DANGER) != 0,
+            checked: (rr.flags & ROW_FLAG_CHECKED) != 0,
+        });
+    }
+    Ok(parsed_rows)
+}
+
+pub(crate) fn status_of(err: UiError) -> u32 {
+    map_error(err)
 }
 
 fn map_error(err: UiError) -> u32 {
@@ -1203,29 +1326,9 @@ pub unsafe extern "C" fn narwhal_ui_popup_paint_snapshot(
         std::slice::from_raw_parts(strings, strings_len)
     };
 
-    let mut parsed_rows = Vec::with_capacity(raw_rows.len());
-    for rr in raw_rows {
-        if (rr.flags & !VALID_ROW_FLAGS) != 0 || rr.reserved != 0 {
-            return STATUS_ERR_ARG;
-        }
-        let Ok(label) = decode_utf8_span(raw_strings, rr.label_off, rr.label_len) else {
-            return STATUS_ERR_ARG;
-        };
-        let Ok(shortcut) = decode_utf8_span(raw_strings, rr.shortcut_off, rr.shortcut_len) else {
-            return STATUS_ERR_ARG;
-        };
-        parsed_rows.push(RowPresentation {
-            label: label.to_owned(),
-            shortcut: shortcut.to_owned(),
-            shortcut_width: rr.shortcut_width,
-            separator: (rr.flags & ROW_FLAG_SEPARATOR) != 0,
-            enabled: (rr.flags & ROW_FLAG_ENABLED) != 0,
-            has_children: (rr.flags & ROW_FLAG_HAS_CHILDREN) != 0,
-            has_action: (rr.flags & ROW_FLAG_HAS_ACTION) != 0,
-            danger: (rr.flags & ROW_FLAG_DANGER) != 0,
-            checked: (rr.flags & ROW_FLAG_CHECKED) != 0,
-        });
-    }
+    let Ok(parsed_rows) = parse_rows(raw_rows, raw_strings) else {
+        return STATUS_ERR_ARG;
+    };
 
     let mut parsed_panels = Vec::with_capacity(raw_panels.len());
     let mut parsed_titles = Vec::with_capacity(raw_panels.len());
@@ -1300,6 +1403,31 @@ pub unsafe extern "C" fn narwhal_ui_popup_paint_snapshot(
         Err(e) => return map_error(e),
     };
 
+    write_items(
+        &snapshot,
+        out_items,
+        item_capacity,
+        out_item_count,
+        out_text,
+        text_capacity,
+        out_text_bytes,
+    )
+}
+
+/// Write a snapshot's items and text arena to caller buffers (sizes always written;
+/// `STATUS_ERR_SHORT` leaves both buffers untouched).
+///
+/// # Safety
+/// Output pointers must be valid for the given capacities and non-overlapping.
+pub(crate) unsafe fn write_items(
+    snapshot: &PopupPaintSnapshot,
+    out_items: *mut NarwhalPopupPaintItem,
+    item_capacity: usize,
+    out_item_count: *mut usize,
+    out_text: *mut u8,
+    text_capacity: usize,
+    out_text_bytes: *mut usize,
+) -> u32 {
     let mut abi_items = Vec::with_capacity(snapshot.items.len());
     let mut text_arena: Vec<u8> = Vec::new();
     for item in &snapshot.items {

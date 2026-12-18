@@ -86,8 +86,8 @@ fn identity_scalars_are_written_out() {
 
 /// The gate's export set and the C header's function declarations must be the SAME
 /// set: an export missing from the header, or a header function the gate does not
-/// require, both fail (179 since main's brep_preview / right_dock / gumball_widget /
-/// display_panel_layout and later additions).
+/// require, both fail (182 since main's brep_preview / right_dock / gumball_widget /
+/// display_panel_layout, the popup paint handle exports and later additions).
 #[test]
 fn export_set_equals_the_shipped_header() {
     let header = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui_core/narwhal_ui_core.h");
@@ -101,7 +101,7 @@ fn export_set_equals_the_shipped_header() {
         .map(|c| c[1].to_string())
         .collect();
     let exports = ui_core_exports();
-    assert_eq!(exports.len(), 179);
+    assert_eq!(exports.len(), 182);
     let unique: BTreeSet<String> = exports.iter().cloned().collect();
     assert_eq!(unique.len(), exports.len(), "duplicate export");
     let missing: Vec<_> = unique.difference(&declared).collect();

@@ -1285,6 +1285,29 @@ uint32_t narwhal_ui_popup_paint_snapshot(
     size_t *out_item_count,
     uint8_t *out_text, size_t text_capacity,
     size_t *out_text_bytes);
+/* Popup paint from the popup handle (popup ABI 1 additions). The host hands over
+ * the open rows' labels once per open (row `rect` ignored; a reopen forgets them),
+ * then asks for the whole window as one Draw-list ABI 4 list, or for region-local
+ * items. Status 0 OK (a closed popup: *needed 0), 1 argument, 2 stale/unpresented,
+ * 3 short (buffers untouched), 4 busy/bound. */
+typedef struct NarwhalPopupTheme {
+    double chip_radius;
+    double menu_bg[4], border_strong[4], border[4], accent[4];
+    double text[4], text_muted[4], text_disabled[4], bar_text_strong[4];
+    double danger_normal[4], danger_selected[4];
+} NarwhalPopupTheme;
+uint32_t narwhal_popup_present(uint64_t handle, uint64_t revision,
+    const uint8_t *title, size_t title_len,
+    const NarwhalPopupPaintRow *rows, size_t row_count,
+    const uint8_t *strings, size_t strings_len);
+uint32_t narwhal_popup_draw_list(uint64_t handle, uint64_t revision,
+    const NarwhalPopupTheme *theme, size_t theme_bytes,
+    uint32_t width, uint32_t height, uint32_t stage, uint32_t font,
+    uint8_t *out, size_t capacity, size_t *needed);
+uint32_t narwhal_popup_paint_items(uint64_t handle, uint64_t revision,
+    const NarwhalPopupTheme *theme, size_t theme_bytes, const double *region,
+    NarwhalPopupPaintItem *out_items, size_t item_capacity, size_t *out_item_count,
+    uint8_t *out_text, size_t text_capacity, size_t *out_text_bytes);
 /* Selection Gesture ABI 1 (#385): selection drag gesture, trim drag sampling
  * and latch transitions, click-select policy, group candidate collapsing, and
  * lone-cutter exclusion. Buffers are caller-owned, valid, aligned, and pairwise

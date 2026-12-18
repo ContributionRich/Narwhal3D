@@ -143,6 +143,10 @@ pub unsafe extern "C" fn narwhal_popup_apply(
     {
         return 1;
     }
+    if r.op == 1 {
+        // A new tree invalidates the old labels even when the row count matches.
+        forget_presentation(handle);
+    }
     let Ok(mut registry) = registry().lock() else {
         return 4;
     };
@@ -258,6 +262,8 @@ pub extern "C" fn narwhal_popup_destroy(handle: u64) -> u32 {
         Some(None) => 4,
         Some(Some(_)) => {
             r.entries.remove(&handle);
+            drop(r);
+            forget_presentation(handle);
             0
         }
     }
@@ -392,4 +398,262 @@ pub unsafe extern "C" fn narwhal_popup_guards(
         Ok(()) => 0,
         Err(rc) => rc,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Paint (Popup ABI 1 additions): the host hands the row presentation over once per
+// open, then asks for the whole window as a Draw-list ABI 4 list (native painter) or
+// as paint items (hosts without one). The popup state never leaves Rust.
+// ---------------------------------------------------------------------------
+use crate::ui_popup_paint_workspace_snapshot as paint;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct PopupThemeAbi {
+    pub chip_radius: f64,
+    pub menu_bg: [f64; 4],
+    pub border_strong: [f64; 4],
+    pub border: [f64; 4],
+    pub accent: [f64; 4],
+    pub text: [f64; 4],
+    pub text_muted: [f64; 4],
+    pub text_disabled: [f64; 4],
+    pub bar_text_strong: [f64; 4],
+    pub danger_normal: [f64; 4],
+    pub danger_selected: [f64; 4],
+}
+
+impl PopupThemeAbi {
+    fn theme(&self) -> paint::PopupTheme {
+        paint::PopupTheme {
+            menu_bg: self.menu_bg,
+            border_strong: self.border_strong,
+            border: self.border,
+            accent: self.accent,
+            text: self.text,
+            text_muted: self.text_muted,
+            text_disabled: self.text_disabled,
+            bar_text_strong: self.bar_text_strong,
+            danger_normal: self.danger_normal,
+            danger_selected: self.danger_selected,
+            chip_radius: self.chip_radius,
+        }
+    }
+}
+
+static PRESENTATIONS: OnceLock<Mutex<BTreeMap<u64, paint::PopupPresentation>>> = OnceLock::new();
+fn presentations() -> &'static Mutex<BTreeMap<u64, paint::PopupPresentation>> {
+    PRESENTATIONS.get_or_init(Default::default)
+}
+
+/// Forget a handle's presentation (destroy, or a new open with different rows).
+pub(crate) fn forget_presentation(handle: u64) {
+    if let Ok(mut map) = presentations().lock() {
+        map.remove(&handle);
+    }
+}
+
+fn with_presented<T>(
+    handle: u64,
+    revision: u64,
+    f: impl FnOnce(&Popup, &paint::PopupPresentation) -> Result<T, u32>,
+) -> Result<T, u32> {
+    let map = presentations().lock().map_err(|_| 4u32)?;
+    let presentation = map.get(&handle).ok_or(2u32)?;
+    read(handle, revision, |p| {
+        if presentation.rows.len() != p.rows.len() {
+            return Err(2);
+        }
+        f(p, presentation)
+    })
+}
+
+/// Store the paint presentation of the currently open rows: `title` (UTF-8) and one
+/// `NarwhalPopupPaintRow` per flattened row (its `rect` is ignored), whose strings
+/// index `strings`. 0 ok, 1 argument, 2 stale (row count differs from the open tree).
+///
+/// # Safety
+/// Pointers must be valid for their lengths.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_popup_present(
+    handle: u64,
+    revision: u64,
+    title: *const u8,
+    title_len: usize,
+    rows: *const paint::NarwhalPopupPaintRow,
+    row_count: usize,
+    strings: *const u8,
+    strings_len: usize,
+) -> u32 {
+    if row_count > MAX_ROWS
+        || strings_len > paint::MAX_STRINGS_BYTES
+        || title_len > paint::MAX_STRINGS_BYTES
+        || (row_count > 0 && rows.is_null())
+        || (strings_len > 0 && strings.is_null())
+        || (title_len > 0 && title.is_null())
+    {
+        return 1;
+    }
+    let raw_rows = if row_count == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(rows, row_count)
+    };
+    let raw_strings = if strings_len == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(strings, strings_len)
+    };
+    let raw_title = if title_len == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(title, title_len)
+    };
+    let Ok(title) = std::str::from_utf8(raw_title) else {
+        return 1;
+    };
+    if raw_title.contains(&0) {
+        return 1;
+    }
+    let Ok(parsed) = paint::parse_rows(raw_rows, raw_strings) else {
+        return 1;
+    };
+    let count = match read(handle, revision, |p| Ok(p.rows.len())) {
+        Ok(n) => n,
+        Err(rc) => return rc,
+    };
+    if count != parsed.len() {
+        return 2;
+    }
+    let Ok(mut map) = presentations().lock() else {
+        return 4;
+    };
+    map.insert(
+        handle,
+        paint::PopupPresentation {
+            title: title.to_owned(),
+            rows: parsed,
+        },
+    );
+    0
+}
+
+/// The open popup over a `width` x `height` window as one Draw-list ABI 4 list.
+/// `*needed` always receives the size; 0 ok (nothing painted when the popup is
+/// closed: `*needed` 0), 1 argument, 2 stale/unpresented, 3 `capacity` too small
+/// (buffer untouched), 4 busy.
+///
+/// # Safety
+/// `theme` must point to one `PopupThemeAbi`; `out` valid for `capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_popup_draw_list(
+    handle: u64,
+    revision: u64,
+    theme: *const PopupThemeAbi,
+    theme_bytes: usize,
+    width: u32,
+    height: u32,
+    stage: u32,
+    font: u32,
+    out: *mut u8,
+    capacity: usize,
+    needed: *mut usize,
+) -> u32 {
+    if theme.is_null()
+        || theme_bytes != std::mem::size_of::<PopupThemeAbi>()
+        || needed.is_null()
+        || (capacity > 0 && out.is_null())
+    {
+        return 1;
+    }
+    let theme = (*theme).theme();
+    let result = with_presented(handle, revision, |p, presentation| {
+        if p.panels.is_empty() {
+            return Ok(Vec::new());
+        }
+        paint::popup_window_draw_list(p, presentation, &theme, [width, height], stage, font)
+            .map_err(paint::status_of)
+    });
+    match result {
+        Ok(bytes) => {
+            needed.write(bytes.len());
+            if capacity < bytes.len() {
+                return 3;
+            }
+            if !bytes.is_empty() {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len());
+            }
+            0
+        }
+        Err(rc) => rc,
+    }
+}
+
+/// The open popup's paint items over `region` (`[x0, y0, x1, y1]`, region-local
+/// output), for hosts that paint items themselves. Status as
+/// `narwhal_ui_popup_paint_snapshot`: 0 ok, 1 argument, 2 stale, 3 short, 4 bound.
+///
+/// # Safety
+/// `theme` and `region` must be valid; output buffers valid for their capacities.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_popup_paint_items(
+    handle: u64,
+    revision: u64,
+    theme: *const PopupThemeAbi,
+    theme_bytes: usize,
+    region: *const f64,
+    out_items: *mut paint::NarwhalPopupPaintItem,
+    item_capacity: usize,
+    out_item_count: *mut usize,
+    out_text: *mut u8,
+    text_capacity: usize,
+    out_text_bytes: *mut usize,
+) -> u32 {
+    if theme.is_null()
+        || theme_bytes != std::mem::size_of::<PopupThemeAbi>()
+        || region.is_null()
+        || out_item_count.is_null()
+        || out_text_bytes.is_null()
+        || (item_capacity > 0 && out_items.is_null())
+        || (text_capacity > 0 && out_text.is_null())
+    {
+        return 1;
+    }
+    let theme = (*theme).theme();
+    let r = std::slice::from_raw_parts(region, 4);
+    let bounds = [r[0], r[1], r[2], r[3]];
+    let result = with_presented(handle, revision, |p, presentation| {
+        paint::popup_paint_snapshot_from_popup(
+            p,
+            &presentation.title,
+            &presentation.rows,
+            bounds,
+            &theme,
+            p.layout_revision,
+            0,
+        )
+        .map_err(paint::status_of)
+    });
+    match result {
+        Ok(snapshot) => paint::write_items(
+            &snapshot,
+            out_items,
+            item_capacity,
+            out_item_count,
+            out_text,
+            text_capacity,
+            out_text_bytes,
+        ),
+        Err(rc) => rc,
+    }
+}
+
+/// Test helper: the centre of the first visible row of panel 0.
+#[cfg(test)]
+pub(crate) fn tests_panel_row(handle: u64, revision: u64) -> (f64, f64) {
+    read(handle, revision, |p| {
+        let r = p.panels[0].rows[0];
+        Ok(((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0))
+    })
+    .unwrap()
 }
