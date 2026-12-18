@@ -5,6 +5,7 @@ mod cxx_runtime;
 
 #[cfg(target_os = "linux")]
 mod linux_recovery;
+mod native_paths;
 mod native_stacking;
 mod recent_previews;
 mod shutdown_approval;
@@ -2278,6 +2279,19 @@ fn show_update_notice(message: &str) -> eframe::Result {
 }
 
 fn main() -> eframe::Result {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--native-paths") {
+        match native_paths::run(&args[1..]) {
+            Ok(text) => {
+                print!("{text}");
+                std::process::exit(0);
+            }
+            Err(error) => {
+                eprintln!("narwhal-welcome: {error}");
+                std::process::exit(2);
+            }
+        }
+    }
     #[cfg(target_os = "linux")]
     if std::env::var_os("DISPLAY").is_some() {
         // winit 0.30 chooses Wayland whenever its display variables are present; its old

@@ -2255,8 +2255,9 @@ fn repo_launcher_exports_native_boundaries_and_confines_occt() {
         "native_prefix=lib",
         "LD_LIBRARY_PATH=\"$OCCT_LIBRARY_DIR\"",
         "cadquery_ocp_novtk.libs",
-        "target/$native_target/release/$filename",
-        "target/release/$filename",
+        // Library resolution itself is behaviour-tested in the welcome crate
+        // (native_paths) and end to end below; the launcher must delegate to it.
+        "--native-paths --root \"$ROOT\"",
         "NARWHAL3D_LAUNCHER_TEST:-",
         "native-paths",
         "narwhal-welcome",
@@ -2338,7 +2339,8 @@ fn repo_source_launch_resolves_current_native_cores() {
         ("NARWHAL_GEOMETRY_CORE", root.join("native/geometry_core/target/release/libnarwhal_geometry_core.so")),
         ("NARWHAL_PLATFORM_CORE", root.join("native/platform_core/target/release/libnarwhal_platform_core.so")),
     ];
-    if !sources.iter().all(|(_, p)| p.is_file()) {
+    let welcome = root.join("artifacts/welcome/linux-x86_64/narwhal-welcome");
+    if !sources.iter().all(|(_, p)| p.is_file()) || !welcome.is_file() {
         return; // source artifacts are not built in this checkout
     }
     let mut command = std::process::Command::new(root.join("narwhal3d.sh"));

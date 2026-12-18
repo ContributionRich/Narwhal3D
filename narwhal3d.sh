@@ -71,31 +71,30 @@ case "$runtime_platform" in
     ;;
 esac
 
-set_native_library() {
-  local variable="$1" filename="$2" crate="$3" candidate
-  candidate="$ROOT/narwhal3d/native/$filename"
-  [ -f "$candidate" ] || candidate="$LOCAL_RUNTIME_BIN/$filename"
-  if [[ ! -f "$candidate" && -n "$native_target" ]]; then
-    candidate="$ROOT/native/$crate/target/$native_target/release/$filename"
-  fi
-  [ -f "$candidate" ] || candidate="$ROOT/native/$crate/target/release/$filename"
-  if [ -f "$candidate" ]; then
-    printf -v "$variable" '%s' "$candidate"
-    export "$variable"
-  fi
-}
-
 if [ -d "$LOCAL_RUNTIME_BIN" ]; then
   PATH="$LOCAL_RUNTIME_BIN${PATH:+:$PATH}"
   export PATH
   [ ! -x "$LOCAL_RUNTIME_BIN/$document_core_name" ] || \
     export NARWHAL_DOCUMENT_CORE="$LOCAL_RUNTIME_BIN/$document_core_name"
 fi
-set_native_library NARWHAL_PURE_CORE "${native_prefix}narwhal_pure_core${native_suffix}" pure_core
-set_native_library NARWHAL_SELECTION_CORE "${native_prefix}narwhal_selection_core${native_suffix}" selection_core
-set_native_library NARWHAL_CDR_CORE "${native_prefix}narwhal_cdr_core${native_suffix}" cdr_core
-set_native_library NARWHAL_GEOMETRY_CORE "${native_prefix}narwhal_geometry_core${native_suffix}" geometry_core
-set_native_library NARWHAL_PLATFORM_CORE "${native_prefix}narwhal_platform_core${native_suffix}" platform_core
+# Native libraries: the welcome entry resolves them (adjacent, runtime, target-triple
+# build, then release build; a missing one keeps any inherited value).
+WELCOME="${ROOT}/artifacts/welcome/${runtime_platform}-${runtime_arch}/narwhal-welcome"
+[ -x "$WELCOME" ] || WELCOME="${ROOT}/runtime/${runtime_platform}-${runtime_arch}/bin/narwhal-welcome"
+if [ -x "$WELCOME" ]; then
+  native_paths="$("$WELCOME" --native-paths --root "$ROOT" --platform "$runtime_platform" \
+    --arch "$runtime_arch")" || exit 2
+  while IFS='=' read -r native_name native_path; do
+    case "$native_name" in
+      NARWHAL_PURE_CORE|NARWHAL_SELECTION_CORE|NARWHAL_CDR_CORE|NARWHAL_GEOMETRY_CORE|NARWHAL_PLATFORM_CORE) ;;
+      *) continue ;;
+    esac
+    if [ -n "$native_path" ]; then
+      printf -v "$native_name" '%s' "$native_path"
+      export "$native_name"
+    fi
+  done <<<"$native_paths"
+fi
 # A source checkout uses the exact-save helper built by scripts/setup_dev_native.sh; packages ship
 # their own in narwhal3d/kernel/bin, which onbrep.py finds without this variable.
 dev_brep_writer="$ROOT/artifacts/brep-writer/${runtime_platform}-${runtime_arch}/brep_writer-${runtime_platform}-${runtime_arch}"
@@ -131,8 +130,6 @@ if [[ "${NARWHAL3D_LAUNCHER_TEST:-}" == native-paths ]]; then
   exit 0
 fi
 BOOTSTRAP="${ROOT}/launch/bootstrap.py"
-WELCOME="${ROOT}/artifacts/welcome/${runtime_platform}-${runtime_arch}/narwhal-welcome"
-[ -x "$WELCOME" ] || WELCOME="${ROOT}/runtime/${runtime_platform}-${runtime_arch}/bin/narwhal-welcome"
 # The template is named `.desktop.in`, not `.desktop`, deliberately: it contains
 # __ROOT__ placeholders and is not itself an installable desktop entry.
 DESKTOP_TEMPLATE="${ROOT}/launch/narwhal3d.desktop.in"
