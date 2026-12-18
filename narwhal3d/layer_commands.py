@@ -318,15 +318,25 @@ class SelLayerNumberCmd(_NativeLayerCmd):
 
 
 class _LayerByNameOrObject(_NativeLayerCmd):
-    """The layer is typed at the last step, or named by an object through the pick option
-    (OURS: the option takes the object's name; a viewport click is not implemented yet), after
-    which Enter at the layer prompt runs the command."""
+    """The layer is typed at the last step, or named by an object through the pick option:
+    ``Select=<name or id>`` names it at once (Enter then runs the command); a bare ``Select``
+    turns the last prompt into an object pick, answered by a viewport click, the selection
+    or a typed name, which runs the command."""
     pick_option = "Select"
+    pick_prompt = "Select object on the layer:"
     _picked = None
 
     def begin(self, ctx):
         self._picked = None
+        self.steps = type(self).steps          # undo an earlier run's pick prompt
         return super().begin(ctx)
+
+    def _apply_option(self, m, ctx):
+        if m.status == opts.NEEDS_VALUE and m.option.name == self.pick_option:
+            self._picked = None
+            self.steps = [*type(self).steps[:-1], (self.pick_prompt, commands.OBJECTS)]
+            return f"{self.name}: pick an object on the layer", False
+        return super()._apply_option(m, ctx)
 
     def on_option_set(self, option, value, ctx):
         if option.name != self.pick_option:
@@ -338,9 +348,11 @@ class _LayerByNameOrObject(_NativeLayerCmd):
         return "" if self._picked else None
 
     def inputs(self):
-        typed = self.args[-1]
-        return {"chosen": self.args[0] if len(self.args) > 1 else (), "picked": self._picked,
-                "answers": [typed] if typed else [], "options": self.option_bits()}
+        last = self.args[-1]
+        picking = self.steps[-1][1] == commands.OBJECTS
+        return {"chosen": self.args[0] if len(self.args) > 1 else (),
+                "picked": last if picking else self._picked,
+                "answers": [last] if last and not picking else [], "options": self.option_bits()}
 
     def option_bits(self):
         return 0
@@ -351,12 +363,14 @@ class OneLayerOnCmd(_LayerByNameOrObject):
     description = "Turn one layer on and every other layer off; it becomes the current layer."
     steps = [("Layer to keep on:", TEXT)]
     preselect_names = 0
+    pick_prompt = "Select object on the layer to keep on:"
     options = (opts.Option("Select", opts.VALUE, value_kind="text",
-                           help="Name an object; its layer is the one kept on."),)
+                           help="Pick an object (or name one); its layer is the one kept on."),)
 
 
 class CopyToLayerCmd(_LayerByNameOrObject):
     name, op, pick_option = "CopyToLayer", 2, "SelectObject"
+    pick_prompt = "Select object on the target layer:"
     description = "Copy the selected objects onto another layer, leaving the originals in place."
     steps = [("Select objects to copy to layer:", commands.OBJECTS_MULTI),
              ("Layer to copy objects to:", TEXT)]
@@ -366,7 +380,7 @@ class CopyToLayerCmd(_LayerByNameOrObject):
                opts.Option("NewLayer", opts.TOGGLE, default=False,
                            help="The typed name is a new layer to create."),
                opts.Option("SelectObject", opts.VALUE, value_kind="text",
-                           help="Name an object; its layer is the target."))
+                           help="Pick an object (or name one); its layer is the target."))
 
     def option_bits(self):
         return bool(self.opt.get("SetCurrent")) + 2 * bool(self.opt.get("NewLayer"))

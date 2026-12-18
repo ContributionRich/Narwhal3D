@@ -195,6 +195,22 @@ check([layers[i].Visible for i in range(3)] == [True, True, True]
 msg, done = run(ctx, "onelayeron", [f"Select={PT}", ""])
 check(done and ctx.model.current_layer_index == 1 and not ctx.model.file.Layers[0].Visible,
       f"Select names the layer by an object ({msg!r})")
+from types import SimpleNamespace  # noqa: E402
+ctx = fresh()
+cmd = type(commands.COMMANDS["onelayeron"])()
+cmd.begin(ctx)
+msg, done = cmd.feed("Select", ctx)
+check(not done and cmd.steps[cmd.step_index][1] == commands.OBJECTS,
+      f"a bare Select turns the prompt into an object pick (viewport click routing) ({msg!r})")
+ctx.selected_objects = lambda: [SimpleNamespace(name=PT)]   # what a viewport click selects
+msg, done = cmd.feed("", ctx)
+check(done and ctx.model.current_layer_index == 1 and not ctx.model.file.Layers[0].Visible,
+      f"the picked object's layer is kept on ({msg!r})")
+ctx = fresh()
+msg, done = run(ctx, "onelayeron", ["Select", PT])
+check(done and ctx.model.current_layer_index == 1, f"a typed name at the pick prompt works too ({msg!r})")
+msg, done = run(ctx, "onelayeron", ["b"])
+check(done and ctx.model.current_layer_index == 2, f"the next run asks for a layer name again ({msg!r})")
 abandoned("onelayeron", [f"Select={PT}", ""])
 
 print("CopyToLayer")
@@ -221,6 +237,11 @@ ctx.model.file.Layers[2].Locked = True
 depth = len(ctx.undo._undo)
 msg, done = run(ctx, "copytolayer", [PT, "", "B"])
 check(done and "locked" in msg and len(ctx.undo._undo) == depth, f"a locked target is refused ({msg!r})")
+ctx = fresh()
+msg, done = run(ctx, "copytolayer", [CYL, "", "SelectObject", PT])
+copies = [o.Attributes.Name for o in ctx.model.file.Objects if o.Attributes.Name not in (CYL, PT)]
+check(done and len(copies) == 1 and layer_of(ctx, copies[0]) == 1,
+      f"SelectObject picks the target layer by an object ({msg!r})")
 abandoned("copytolayer", [CYL, "", "A"])
 
 # A solid whose geometry IS an exact OCCT master (a box drilled by a cylinder): the copy
