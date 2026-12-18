@@ -1342,6 +1342,24 @@ impl Document {
         Ok(out)
     }
 
+    /// The exact bounding box `[xmin, ymin, zmin, xmax, ymax, zmax]` of object `id`,
+    /// measured by OCCT on its exact shape (geometry_core's master summary: optimal box,
+    /// exact far-plane distances for non-elementary faces). Refused when it has no exact
+    /// shape.
+    pub fn exact_bounds(&self, id: Id) -> Result<[f64; 6]> {
+        let m = Master::measure(self.exact_shape_of(id)?)?;
+        let b = m
+            .summary
+            .get("bounds")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| Error::new("no exact bounds"))?;
+        let mut out = [0.0; 6];
+        for (k, v) in b.iter().enumerate().take(6) {
+            out[k] = v.as_f64().ok_or_else(|| Error::new("no exact bounds"))?;
+        }
+        Ok(out)
+    }
+
     /// The exact OCCT shape of object `id`: its master, an exact brep form, or a curve's
     /// exact wire. Refused by name when it has none (never approximated).
     pub fn exact_shape_of(&self, id: Id) -> Result<Arc<[u8]>> {

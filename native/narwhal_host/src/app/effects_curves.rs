@@ -25,6 +25,7 @@ pub(super) fn handles(effect: &Effect) -> bool {
             | Effect::Trim(_)
             | Effect::Divide(_)
             | Effect::Extend(_)
+            | Effect::Rigid { .. }
             | Effect::MarkCurvature { .. }
     )
 }
@@ -321,6 +322,89 @@ impl App {
         Ok((names, group_name))
     }
 
+    /// Scale Rigid: each object moves (or a copy moves) by `m`'s image of its TIGHT
+    /// bounding-box centre minus that centre, measured by OCCT on its exact shape; its shape
+    /// and size never change. ONE Undo record. APPLIED: the count (moved) or the copies'
+    /// names (copied).
+    fn rigid(
+        &mut self,
+        names: &[String],
+        m: &[f64; 16],
+        copy: bool,
+    ) -> Result<(String, bool), String> {
+        let a = self
+            .history
+            .authority
+            .as_ref()
+            .ok_or("no document: edits need the native document")?;
+        let mut moves = Vec::new();
+        for n in names {
+            let id = self.id_named(n)?;
+            let b = a
+                .doc
+                .exact_bounds(id)
+                .map_err(|e| format!("Scale Rigid: {n}: {}", e.message()))?;
+            let c = [
+                0.5 * (b[0] + b[3]),
+                0.5 * (b[1] + b[4]),
+                0.5 * (b[2] + b[5]),
+            ];
+            // column-major 4x4 (crate::geom::from_columns)
+            let image = |k: usize| m[k] * c[0] + m[4 + k] * c[1] + m[8 + k] * c[2] + m[12 + k];
+            let v = [image(0) - c[0], image(1) - c[1], image(2) - c[2]];
+            // row-major 4x4 (host_document transformed_object)
+            let mut t = [0.0; 16];
+            t[0] = 1.0;
+            t[5] = 1.0;
+            t[10] = 1.0;
+            t[15] = 1.0;
+            t[3] = v[0];
+            t[7] = v[1];
+            t[11] = v[2];
+            let mut o = a
+                .doc
+                .transformed_object(id, &t)
+                .map_err(|e| format!("Scale Rigid: {n}: {}", e.message()))?;
+            if copy {
+                o.id = a
+                    .doc
+                    .duplicate_object(id)
+                    .map_err(|e| e.message().to_string())?
+                    .id;
+            }
+            moves.push(o);
+        }
+        let made: Vec<String> = moves.iter().map(|o| name_of(o.id)).collect();
+        let a = self
+            .history
+            .authority
+            .as_mut()
+            .ok_or("no document: edits need the native document")?;
+        let mut tx = a.doc.begin(if copy { "Scale Copy" } else { "Scale" });
+        let done = (|| {
+            for o in moves {
+                if copy {
+                    tx.add_object(o)?;
+                } else {
+                    tx.replace_object(o)?;
+                }
+            }
+            Ok::<_, hd::Error>(())
+        })();
+        if let Err(e) = done {
+            tx.cancel();
+            return Err(e.message().to_string());
+        }
+        tx.commit();
+        self.history.refresh(&mut self.scene.doc)?;
+        self.scene.rebuild();
+        Ok(if copy {
+            (made.join("\n"), !made.is_empty())
+        } else {
+            (made.len().to_string(), !made.is_empty())
+        })
+    }
+
     /// Extend: each output curve enters as command_core says -- `NEW` a new curve,
     /// `MERGE` one longer curve replacing its source, `JOINED` the segments of one
     /// polycurve per extended curve (a `SOURCE` segment is the source curve itself, exact),
@@ -441,6 +525,7 @@ impl App {
             Effect::Split(request) => self.split(request),
             Effect::Divide(request) => self.divide(request),
             Effect::Extend(request) => self.extend(request),
+            Effect::Rigid { names, m, copy } => self.rigid(&names, &m, copy),
             Effect::Trim(request) => self.trim(request),
             Effect::MarkCurvature {
                 point,
@@ -1712,5 +1797,44 @@ mod tests {
         let groups = auth.doc.groups().to_vec();
         assert_eq!(groups.len(), 1, "{:?}", a.hud.cmd.transcript());
         assert_eq!(auth.doc.group_members(groups[0].id).len(), 5);
+    }
+
+    #[test]
+    fn scale_rigid_moves_by_the_tight_box_centre_and_keeps_the_shape() {
+        let mut a = app();
+        // A 120 degree arc: its control hull reaches y = 2/sqrt 3, its tight box only y = 1,
+        // so the tight centre is (0.25, 0.5).
+        let h = 0.75_f64.sqrt();
+        typed(&mut a, &format!("Arc\n0,0,0\n1,0,0\n-0.5,{h},0\n"));
+        let n = names(&a)[0].clone();
+        let (before, _) = curve(&a, 0);
+        typed(&mut a, &format!("Scale\n{n}\n\nRigid=Yes\n0,0,0\n2\n"));
+        let t = a.hud.cmd.transcript().join("\n");
+        let (after, _) = curve(&a, 0);
+        assert!(near(after[0], [1.25, 0.5, 0.0]), "{after:?}\n{t}");
+        assert!(
+            near(*after.last().unwrap(), [-0.25, 0.5 + h, 0.0]),
+            "{after:?}"
+        );
+        let Geometry::Curve(c) = &a.scene.doc.objects[0].geometry else {
+            panic!()
+        };
+        for p in crate::tess::sample_curve(c, 1000.0) {
+            let r = ((p[0] - 0.25).powi(2) + (p[1] - 0.5).powi(2)).sqrt();
+            assert!(
+                (r - 1.0).abs() < 1e-9 && p[2].abs() < 1e-12,
+                "{p:?}: same radius-1 arc"
+            );
+        }
+        typed(&mut a, "Undo\n");
+        assert!(near(curve(&a, 0).0[0], before[0]), "one Undo record");
+        // Copy=Yes: the copy moves, the source stays.
+        typed(
+            &mut a,
+            &format!("Scale\n{n}\n\nCopy=Yes\nRigid=Yes\n0,0,0\n2\n\n"),
+        );
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+        assert!(near(curve(&a, 0).0[0], before[0]));
+        assert!(near(curve(&a, 1).0[0], [1.25, 0.5, 0.0]));
     }
 }

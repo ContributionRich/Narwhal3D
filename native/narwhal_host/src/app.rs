@@ -1787,11 +1787,7 @@ impl App {
                 let n = done?;
                 Ok((n.to_string(), n > 0))
             }
-            // Rigid needs each object's TIGHT bounding-box centre; the host only has the
-            // control-point hull box, so it refuses rather than move by the wrong amount.
-            Effect::Rigid { .. } => {
-                Err("Scale Rigid: not implemented in the native host yet".into())
-            }
+            Effect::Rigid { .. } => Err("a curve effect outside its handler".into()),
             Effect::SetMode(names, mode) => {
                 let a = h.authority.as_mut().ok_or("no document")?;
                 let ids: Vec<_> = names
