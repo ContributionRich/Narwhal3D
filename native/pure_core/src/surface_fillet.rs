@@ -1,0 +1,2613 @@
+//! SPDX-License-Identifier: GPL-3.0-or-later
+//!
+//! `SurfaceFillet` policy and section geometry for a chain fillet between two
+//! SETS of surfaces (docs/gaps.md "Blend/fillet/match/connect").
+//!
+//! The exact fillet surface itself is built by OCCT in `native/geometry_core`
+//! (`BRepFilletAPI` over the shared edges of a sewn shell); this module owns
+//! every portable decision around it:
+//!
+//! * option validation (radius, G1/G2, conic sharpness, output, trim, ends);
+//! * two-set selection validation (each side connected, sides disjoint, gaps
+//!   reported with the offending pairs);
+//! * tangent-chain propagation across sampled shared edges (G1 angle + gap);
+//! * the conic fillet cross-section (circular by default, sharpness-parametrised);
+//! * measured continuity (max angle deviation for G1, max curvature difference
+//!   for G2) -- a continuity level is only reported when it was measured;
+//! * single-span Bezier output policy from the knot structure;
+//! * start/end condition planning (natural, extent, trim-to-boundary).
+//!
+//! Every function is a pure numeric policy: it never creates or changes
+//! document geometry, and it never samples or tessellates a surface.
+
+use crate::{checked_slice, checked_slice_mut};
+use std::collections::HashMap;
+
+// ---------------------------------------------------------------------------
+// Result codes.
+// ---------------------------------------------------------------------------
+
+/// The call succeeded with no refusal.
+pub const FIL_OK: i32 = 0;
+/// The call ran, but the chain has a refusal (details in the summary/report).
+pub const FIL_REFUSED: i32 = 1;
+/// A pointer, count or length is malformed.
+pub const FIL_ERR_INPUT: i32 = -2;
+/// An output buffer is smaller than the required fixed size.
+pub const FIL_ERR_CAPACITY: i32 = -3;
+/// The section is degenerate (coincident contacts or collinear tangents).
+pub const FIL_ERR_GEOMETRY: i32 = -4;
+/// The fillet radius is not finite and positive.
+pub const FIL_ERR_RADIUS: i32 = -11;
+/// The requested continuity is neither G1 nor G2.
+pub const FIL_ERR_CONTINUITY: i32 = -12;
+/// The sharpness (conic shape parameter) is not finite.
+pub const FIL_ERR_SHARPNESS: i32 = -13;
+/// The output type is unknown.
+pub const FIL_ERR_OUTPUT: i32 = -14;
+/// The trim mode is unknown.
+pub const FIL_ERR_TRIM: i32 = -15;
+/// An end condition kind or distance is invalid.
+pub const FIL_ERR_END: i32 = -16;
+/// A tolerance is out of range.
+pub const FIL_ERR_TOLERANCE: i32 = -17;
+
+// ---------------------------------------------------------------------------
+// Bounds.
+// ---------------------------------------------------------------------------
+
+/// Upper bound on surfaces in one SurfaceFillet selection.
+pub const MAX_SURFACES: usize = 4_096;
+/// Upper bound on adjacency/fillet pairs.
+pub const MAX_PAIRS: usize = 65_536;
+/// Upper bound on edge samples.
+pub const MAX_SAMPLES: usize = 1 << 20;
+
+// ---------------------------------------------------------------------------
+// Option values.
+// ---------------------------------------------------------------------------
+
+/// Tangent continuity: position and tangent direction match.
+pub const CONTINUITY_G1: u32 = 1;
+/// Curvature continuity: position, tangent and curvature match.
+pub const CONTINUITY_G2: u32 = 2;
+
+/// Default B-spline output (the kernel surface as built).
+pub const OUTPUT_BSPLINE: u32 = 0;
+/// Single-span Bezier output, split at the selected-surface boundaries.
+pub const OUTPUT_BEZIER: u32 = 1;
+
+/// Leave the input surfaces untouched.
+pub const TRIM_NONE: u32 = 0;
+/// Trim the inputs to the fillet and keep them.
+pub const TRIM_KEEP_INPUT: u32 = 1;
+/// Trim the inputs to the fillet and delete them.
+pub const TRIM_DELETE_INPUT: u32 = 2;
+
+/// Natural termination of the fillet.
+pub const END_NATURAL: u32 = 0;
+/// Extend (positive distance) or cut back (negative distance) the fillet end.
+pub const END_EXTENT: u32 = 1;
+/// End the fillet exactly at the input surface boundary.
+pub const END_TRIM_TO_BOUNDARY: u32 = 2;
+
+/// Smallest accepted conic shape parameter (exclusive limit, clamped to this).
+pub const MIN_SHARPNESS: f64 = 1.0e-3;
+/// Largest accepted conic shape parameter (exclusive limit, clamped to this).
+pub const MAX_SHARPNESS: f64 = 1.0 - 1.0e-3;
+/// Default fillet radius.
+pub const DEFAULT_RADIUS: f64 = 1.0;
+/// Default tangency tolerance for chain propagation, in degrees.
+pub const DEFAULT_ANGLE_TOLERANCE_DEG: f64 = 1.0;
+/// Angle tolerance may not exceed a quarter turn.
+pub const MAX_ANGLE_TOLERANCE_DEG: f64 = 90.0;
+/// The circular section is the default.
+pub const DEFAULT_SHARPNESS: Option<f64> = None;
+
+/// Pair status bit: a same-side pair breaks tangent continuity.
+pub const PAIR_ANGLE: u32 = 1;
+/// Pair status bit: the sampled edges are farther apart than the gap tolerance.
+pub const PAIR_GAP: u32 = 2;
+/// Pair status bit: the two cross-side surfaces are tangent (no corner to fillet).
+pub const PAIR_TANGENT: u32 = 4;
+
+/// Summary code bit: side A is not connected.
+pub const CODE_DISCONNECTED_A: u32 = 1;
+/// Summary code bit: side B is not connected.
+pub const CODE_DISCONNECTED_B: u32 = 2;
+/// Summary code bit: a surface id appears on both sides.
+pub const CODE_OVERLAP: u32 = 4;
+/// Summary code bit: a cross-side pair exceeds the gap tolerance.
+pub const CODE_GAP: u32 = 8;
+/// Summary code bit: a cross-side pair is tangent.
+pub const CODE_TANGENT: u32 = 16;
+
+/// Below this corner angle (degrees) two cross-side surfaces count as tangent.
+const TANGENT_EPS_DEG: f64 = 1.0e-6;
+
+// ---------------------------------------------------------------------------
+// Options.
+// ---------------------------------------------------------------------------
+
+/// One end condition: a kind plus the extent distance (ignored otherwise).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EndCondition {
+    pub kind: u32,
+    pub distance: f64,
+}
+
+impl EndCondition {
+    /// A natural end.
+    #[must_use]
+    pub const fn natural() -> Self {
+        Self {
+            kind: END_NATURAL,
+            distance: 0.0,
+        }
+    }
+}
+
+/// All fillet options as the command shows them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FilletOptions {
+    pub radius: f64,
+    pub continuity: u32,
+    /// `None` is the circular section; `Some(rho)` is an explicit conic.
+    pub sharpness: Option<f64>,
+    pub output: u32,
+    pub trim: u32,
+    pub start: EndCondition,
+    pub end: EndCondition,
+    pub chain: bool,
+    pub angle_tolerance_deg: f64,
+    pub gap_tolerance: f64,
+}
+
+impl Default for FilletOptions {
+    fn default() -> Self {
+        Self {
+            radius: DEFAULT_RADIUS,
+            continuity: CONTINUITY_G1,
+            sharpness: DEFAULT_SHARPNESS,
+            output: OUTPUT_BSPLINE,
+            trim: TRIM_KEEP_INPUT,
+            start: EndCondition::natural(),
+            end: EndCondition::natural(),
+            chain: false,
+            angle_tolerance_deg: DEFAULT_ANGLE_TOLERANCE_DEG,
+            gap_tolerance: 0.0,
+        }
+    }
+}
+
+/// Validated options, with the sharpness actually used.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NormalizedOptions {
+    pub radius: f64,
+    pub continuity: u32,
+    pub sharpness: Option<f64>,
+    /// The requested sharpness was outside the valid open interval and was clamped.
+    pub sharpness_clamped: bool,
+    pub output: u32,
+    pub trim: u32,
+    pub start: EndCondition,
+    pub end: EndCondition,
+    pub chain: bool,
+    pub angle_tolerance_deg: f64,
+    pub gap_tolerance: f64,
+}
+
+fn normalize_end(condition: EndCondition) -> Result<EndCondition, i32> {
+    if condition.kind > END_TRIM_TO_BOUNDARY {
+        return Err(FIL_ERR_END);
+    }
+    if !condition.distance.is_finite() {
+        return Err(FIL_ERR_END);
+    }
+    match condition.kind {
+        END_EXTENT => Ok(condition),
+        // A kind that ignores the distance normalizes it away, so the stored
+        // option can never imply an extent that is not applied.
+        _ => Ok(EndCondition {
+            kind: condition.kind,
+            distance: 0.0,
+        }),
+    }
+}
+
+/// Validate every option and clamp the conic sharpness into its open range.
+///
+/// Returns the normalized options, or the named error code:
+/// [`FIL_ERR_RADIUS`], [`FIL_ERR_CONTINUITY`], [`FIL_ERR_SHARPNESS`],
+/// [`FIL_ERR_OUTPUT`], [`FIL_ERR_TRIM`], [`FIL_ERR_END`], [`FIL_ERR_TOLERANCE`].
+pub fn normalize_options(options: FilletOptions) -> Result<NormalizedOptions, i32> {
+    if !(options.radius.is_finite() && options.radius > 0.0) {
+        return Err(FIL_ERR_RADIUS);
+    }
+    if options.continuity != CONTINUITY_G1 && options.continuity != CONTINUITY_G2 {
+        return Err(FIL_ERR_CONTINUITY);
+    }
+    let (sharpness, sharpness_clamped) = match options.sharpness {
+        None => (None, false),
+        Some(value) => {
+            if !value.is_finite() {
+                return Err(FIL_ERR_SHARPNESS);
+            }
+            let clamped = value.clamp(MIN_SHARPNESS, MAX_SHARPNESS);
+            (Some(clamped), clamped != value)
+        }
+    };
+    if options.output != OUTPUT_BSPLINE && options.output != OUTPUT_BEZIER {
+        return Err(FIL_ERR_OUTPUT);
+    }
+    if options.trim != TRIM_NONE
+        && options.trim != TRIM_KEEP_INPUT
+        && options.trim != TRIM_DELETE_INPUT
+    {
+        return Err(FIL_ERR_TRIM);
+    }
+    let start = normalize_end(options.start)?;
+    let end = normalize_end(options.end)?;
+    if !(options.angle_tolerance_deg.is_finite()
+        && (0.0..=MAX_ANGLE_TOLERANCE_DEG).contains(&options.angle_tolerance_deg))
+    {
+        return Err(FIL_ERR_TOLERANCE);
+    }
+    if !(options.gap_tolerance.is_finite() && options.gap_tolerance >= 0.0) {
+        return Err(FIL_ERR_TOLERANCE);
+    }
+    Ok(NormalizedOptions {
+        radius: options.radius,
+        continuity: options.continuity,
+        sharpness,
+        sharpness_clamped,
+        output: options.output,
+        trim: options.trim,
+        start,
+        end,
+        chain: options.chain,
+        angle_tolerance_deg: options.angle_tolerance_deg,
+        gap_tolerance: options.gap_tolerance,
+    })
+}
+
+/// Option record slots for the C ABI: radius, continuity, sharpness (-1 is
+/// circular), output, trim, start kind, start distance, end kind, end
+/// distance, chain, angle tolerance, gap tolerance.
+pub const OPTION_INPUT_SLOTS: usize = 12;
+/// Normalized option record slots: the input record, then clamped and
+/// reserved flags.
+pub const OPTION_OUTPUT_SLOTS: usize = 16;
+
+fn options_from_slots(slots: &[f64]) -> Result<FilletOptions, i32> {
+    if slots.len() != OPTION_INPUT_SLOTS {
+        return Err(FIL_ERR_INPUT);
+    }
+    if slots.iter().any(|value| !value.is_finite()) {
+        return Err(FIL_ERR_INPUT);
+    }
+    let flag = |value: f64| value != 0.0;
+    Ok(FilletOptions {
+        radius: slots[0],
+        continuity: if (1.0..=2.0).contains(&slots[1]) && slots[1].fract() == 0.0 {
+            slots[1] as u32
+        } else {
+            return Err(FIL_ERR_CONTINUITY);
+        },
+        sharpness: if slots[2] < 0.0 { None } else { Some(slots[2]) },
+        output: slots[3] as u32,
+        trim: slots[4] as u32,
+        start: EndCondition {
+            kind: slots[5] as u32,
+            distance: slots[6],
+        },
+        end: EndCondition {
+            kind: slots[7] as u32,
+            distance: slots[8],
+        },
+        chain: flag(slots[9]),
+        angle_tolerance_deg: slots[10],
+        gap_tolerance: slots[11],
+    })
+}
+
+/// Write normalized options into `out` as [`OPTION_OUTPUT_SLOTS`] doubles.
+fn options_to_slots(normalized: &NormalizedOptions, out: &mut [f64]) {
+    out[0] = normalized.radius;
+    out[1] = f64::from(normalized.continuity);
+    out[2] = normalized.sharpness.unwrap_or(-1.0);
+    out[3] = f64::from(normalized.output);
+    out[4] = f64::from(normalized.trim);
+    out[5] = f64::from(normalized.start.kind);
+    out[6] = normalized.start.distance;
+    out[7] = f64::from(normalized.end.kind);
+    out[8] = normalized.end.distance;
+    out[9] = f64::from(normalized.chain);
+    out[10] = normalized.angle_tolerance_deg;
+    out[11] = normalized.gap_tolerance;
+    out[12] = f64::from(normalized.sharpness_clamped);
+}
+
+// ---------------------------------------------------------------------------
+// Small vector helpers.
+// ---------------------------------------------------------------------------
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn norm(a: [f64; 3]) -> f64 {
+    dot(a, a).sqrt()
+}
+
+fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
+    norm(sub(a, b))
+}
+
+fn finite3(p: [f64; 3]) -> bool {
+    p.iter().all(|value| value.is_finite())
+}
+
+/// The angle between two vectors in degrees, or `None` for a zero/non-finite one.
+fn angle_deg(a: [f64; 3], b: [f64; 3]) -> Option<f64> {
+    let (la, lb) = (norm(a), norm(b));
+    if !(la.is_finite() && lb.is_finite()) || la <= 0.0 || lb <= 0.0 {
+        return None;
+    }
+    Some((dot(a, b) / (la * lb)).clamp(-1.0, 1.0).acos().to_degrees())
+}
+
+// ---------------------------------------------------------------------------
+// Pair measurement and chain validation.
+// ---------------------------------------------------------------------------
+
+/// One sampled station of a shared edge: the point and normal on each side.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PairSample {
+    pub p_i: [f64; 3],
+    pub n_i: [f64; 3],
+    pub p_j: [f64; 3],
+    pub n_j: [f64; 3],
+}
+
+/// One adjacency or fillet pair.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PairInput {
+    /// First surface index (global: `0..a_count` is side A).
+    pub i: usize,
+    /// Second surface index.
+    pub j: usize,
+    /// 0 for a same-side adjacency, 1 for a cross-side fillet link.
+    pub kind: u32,
+    /// The two junction end points of the shared edge.
+    pub ends: [[f64; 3]; 2],
+    /// First sample in the flat sample array.
+    pub first_sample: usize,
+    pub sample_count: usize,
+}
+
+/// The measured result of one pair.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PairMeasurement {
+    pub max_gap: f64,
+    pub max_angle_deg: f64,
+    pub status: u32,
+}
+
+/// Measure one pair: largest sampled gap, largest sampled normal angle, and
+/// the status bits ([`PAIR_ANGLE`], [`PAIR_GAP`], [`PAIR_TANGENT`]).
+///
+/// `cross` distinguishes a fillet link from a same-side adjacency: a fillet
+/// link is *expected* to meet at an angle, so only its gap is a failure, while
+/// two tangent cross-side surfaces have no corner to fillet.
+pub fn measure_pair(
+    samples: &[PairSample],
+    angle_tolerance_deg: f64,
+    gap_tolerance: f64,
+    cross: bool,
+) -> Result<PairMeasurement, i32> {
+    if samples.is_empty() {
+        return Err(FIL_ERR_INPUT);
+    }
+    if !(angle_tolerance_deg.is_finite()
+        && (0.0..=MAX_ANGLE_TOLERANCE_DEG).contains(&angle_tolerance_deg))
+        || !(gap_tolerance.is_finite() && gap_tolerance >= 0.0)
+    {
+        return Err(FIL_ERR_INPUT);
+    }
+    let mut max_gap = 0.0f64;
+    let mut max_angle = 0.0f64;
+    for sample in samples {
+        if !finite3(sample.p_i)
+            || !finite3(sample.p_j)
+            || !finite3(sample.n_i)
+            || !finite3(sample.n_j)
+        {
+            return Err(FIL_ERR_INPUT);
+        }
+        max_gap = max_gap.max(dist(sample.p_i, sample.p_j));
+        let angle = angle_deg(sample.n_i, sample.n_j).ok_or(FIL_ERR_INPUT)?;
+        max_angle = max_angle.max(angle);
+    }
+    let mut status = 0;
+    if max_gap > gap_tolerance {
+        status |= PAIR_GAP;
+    }
+    // A same-side pair is G1 when the tangent PLANES agree: two adjacent faces of
+    // one Brep may carry opposite normal orientation, so a 180 degree normal
+    // angle is still smooth.
+    let corner = max_angle.min(180.0 - max_angle);
+    if !cross && corner > angle_tolerance_deg {
+        status |= PAIR_ANGLE;
+    }
+    if cross && corner < TANGENT_EPS_DEG {
+        status |= PAIR_TANGENT;
+    }
+    Ok(PairMeasurement {
+        max_gap,
+        max_angle_deg: max_angle,
+        status,
+    })
+}
+
+/// One pair's report row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PairReport {
+    pub status: u32,
+    pub max_gap: f64,
+    pub max_angle_deg: f64,
+    /// Connected component of the whole adjacency graph (topology).
+    pub topology_component: usize,
+    /// Connected component across G1-accepted same-side pairs (chain propagation).
+    pub g1_component: usize,
+    /// Position in the ordered fillet chain, or -1 outside a cross-side chain.
+    pub chain_position: i64,
+    /// Which fillet chain, or -1.
+    pub chain_component: i64,
+}
+
+/// The chain-wide summary, also written to the C ABI as 20 doubles.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChainSummary {
+    /// Bit set of `CODE_*` flags; 0 means the selection is valid.
+    pub code: u32,
+    pub a_count: usize,
+    pub b_count: usize,
+    pub pair_count: usize,
+    pub a_components: usize,
+    pub b_components: usize,
+    pub cross_pairs: usize,
+    pub overlaps: usize,
+    pub gap_failures: usize,
+    pub angle_failures: usize,
+    pub worst_gap: f64,
+    pub worst_gap_pair: usize,
+    pub worst_angle_deg: f64,
+    pub worst_angle_pair: usize,
+    /// Every fillet chain component is a closed loop.
+    pub closed_chain: bool,
+    pub chain_length: usize,
+    pub chain_components: usize,
+    pub tangent_pairs: usize,
+    /// Junction vertices where more than two fillet segments meet.
+    pub branches: usize,
+    pub reserved: f64,
+}
+
+impl ChainSummary {
+    /// Fill 20 doubles for the C ABI.
+    fn write(&self, out: &mut [f64]) {
+        let values = [
+            f64::from(self.code),
+            self.a_count as f64,
+            self.b_count as f64,
+            self.pair_count as f64,
+            self.a_components as f64,
+            self.b_components as f64,
+            self.cross_pairs as f64,
+            self.overlaps as f64,
+            self.gap_failures as f64,
+            self.angle_failures as f64,
+            self.worst_gap,
+            self.worst_gap_pair as f64,
+            self.worst_angle_deg,
+            self.worst_angle_pair as f64,
+            f64::from(self.closed_chain),
+            self.chain_length as f64,
+            self.chain_components as f64,
+            self.tangent_pairs as f64,
+            self.branches as f64,
+            self.reserved,
+        ];
+        out[..values.len()].copy_from_slice(&values);
+    }
+}
+
+/// Number of doubles in one pair report row.
+pub const PAIR_REPORT_SLOTS: usize = 6;
+/// Number of doubles in the chain summary.
+pub const CHAIN_SUMMARY_SLOTS: usize = 20;
+
+struct UnionFind {
+    parent: Vec<usize>,
+    rank: Vec<u8>,
+}
+
+impl UnionFind {
+    fn new(count: usize) -> Self {
+        Self {
+            parent: (0..count).collect(),
+            rank: vec![0; count],
+        }
+    }
+
+    fn find(&mut self, mut index: usize) -> usize {
+        while self.parent[index] != index {
+            self.parent[index] = self.parent[self.parent[index]];
+            index = self.parent[index];
+        }
+        index
+    }
+
+    fn union(&mut self, a: usize, b: usize) {
+        let (mut ra, mut rb) = (self.find(a), self.find(b));
+        if ra == rb {
+            return;
+        }
+        if self.rank[ra] < self.rank[rb] {
+            std::mem::swap(&mut ra, &mut rb);
+        }
+        self.parent[rb] = ra;
+        if self.rank[ra] == self.rank[rb] {
+            self.rank[ra] += 1;
+        }
+    }
+
+    /// Dense labels `0..count` for the roots plus the number of roots.
+    fn labels(&mut self) -> (Vec<usize>, usize) {
+        let mut map = HashMap::new();
+        let mut labels = Vec::with_capacity(self.parent.len());
+        for index in 0..self.parent.len() {
+            let root = self.find(index);
+            let next = map.len();
+            labels.push(*map.entry(root).or_insert(next));
+        }
+        (labels, map.len())
+    }
+}
+
+/// Merge edge end points that are within `tolerance` of each other and return
+/// one dense vertex id per end point.
+fn merge_endpoints(endpoints: &[[f64; 3]], tolerance: f64) -> (Vec<usize>, usize) {
+    let mut union = UnionFind::new(endpoints.len());
+    let cell = tolerance.max(1.0e-12);
+    let mut grid: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
+    let key = |p: [f64; 3]| {
+        (
+            (p[0] / cell).floor() as i64,
+            (p[1] / cell).floor() as i64,
+            (p[2] / cell).floor() as i64,
+        )
+    };
+    for (index, point) in endpoints.iter().enumerate() {
+        let (kx, ky, kz) = key(*point);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if let Some(bucket) = grid.get(&(kx + dx, ky + dy, kz + dz)) {
+                        for other in bucket {
+                            if dist(*point, endpoints[*other]) <= tolerance {
+                                union.union(index, *other);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        grid.entry((kx, ky, kz)).or_default().push(index);
+    }
+    union.labels()
+}
+
+/// The ordered chain result: per cross pair, its chain component and position.
+#[derive(Debug, Default)]
+struct ChainOrder {
+    component: Vec<i64>,
+    position: Vec<i64>,
+    components: usize,
+    closed: bool,
+    branches: usize,
+}
+
+/// Order the cross-side fillet segments into chains through shared junction
+/// vertices (ends closer than the gap tolerance are one junction).
+fn order_chain(pairs: &[PairInput], gap_tolerance: f64) -> Result<ChainOrder, i32> {
+    let cross: Vec<usize> = pairs
+        .iter()
+        .enumerate()
+        .filter(|(_, pair)| pair.kind == 1)
+        .map(|(index, _)| index)
+        .collect();
+    let mut order = ChainOrder {
+        component: vec![-1; pairs.len()],
+        position: vec![-1; pairs.len()],
+        ..ChainOrder::default()
+    };
+    if cross.is_empty() {
+        order.closed = false;
+        return Ok(order);
+    }
+    let mut endpoints = Vec::with_capacity(cross.len() * 2);
+    for index in &cross {
+        let pair = pairs[*index];
+        if !finite3(pair.ends[0]) || !finite3(pair.ends[1]) {
+            return Err(FIL_ERR_INPUT);
+        }
+        endpoints.push(pair.ends[0]);
+        endpoints.push(pair.ends[1]);
+    }
+    let (labels, vertex_count) = merge_endpoints(&endpoints, gap_tolerance);
+    // edge e is cross[e]; its ends are labels[2e] and labels[2e+1].
+    let mut adjacency: Vec<Vec<(usize, usize)>> = vec![Vec::new(); vertex_count];
+    let mut degrees = vec![0usize; vertex_count];
+    for (edge, _) in cross.iter().enumerate() {
+        let (u, v) = (labels[2 * edge], labels[2 * edge + 1]);
+        adjacency[u].push((edge, v));
+        adjacency[v].push((edge, u));
+        degrees[u] += 1;
+        degrees[v] += 1;
+    }
+    let mut used = vec![false; cross.len()];
+    let mut component_edges: Vec<Vec<usize>> = Vec::new();
+    let mut component_index = 0;
+    // Seed components from edges in index order so the output is deterministic.
+    for start_edge in 0..cross.len() {
+        if used[start_edge] {
+            continue;
+        }
+        // Collect one connected component of edges first, so a walk that starts
+        // in the middle of an open chain still emits the whole chain in order.
+        let mut stack = vec![start_edge];
+        let mut component = Vec::new();
+        while let Some(edge) = stack.pop() {
+            if used[edge] {
+                continue;
+            }
+            used[edge] = true;
+            component.push(edge);
+            for vertex in [labels[2 * edge], labels[2 * edge + 1]] {
+                for (other, _) in &adjacency[vertex] {
+                    if !used[*other] {
+                        stack.push(*other);
+                    }
+                }
+            }
+        }
+        component.sort_unstable();
+        let mut vertices = std::collections::BTreeSet::new();
+        for edge in &component {
+            vertices.insert(labels[2 * edge]);
+            vertices.insert(labels[2 * edge + 1]);
+        }
+        let is_cycle = vertices.iter().all(|vertex| degrees[*vertex] == 2);
+        let start_vertex = if is_cycle {
+            *vertices.iter().next().expect("a component has a vertex")
+        } else {
+            vertices
+                .iter()
+                .copied()
+                .find(|vertex| degrees[*vertex] % 2 == 1)
+                .unwrap_or_else(|| *vertices.iter().next().expect("a component has a vertex"))
+        };
+        let mut local_used = std::collections::BTreeSet::new();
+        let mut path = Vec::with_capacity(component.len());
+        let mut vertex = start_vertex;
+        loop {
+            let next = adjacency[vertex]
+                .iter()
+                .find(|(edge, _)| !local_used.contains(edge))
+                .copied();
+            let Some((edge, other)) = next else { break };
+            local_used.insert(edge);
+            order.component[cross[edge]] = component_index as i64;
+            order.position[cross[edge]] = path.len() as i64;
+            path.push(edge);
+            vertex = other;
+        }
+        debug_assert_eq!(path.len(), component.len());
+        component_edges.push(path);
+        component_index += 1;
+    }
+    order.components = component_edges.len();
+    order.closed = !component_edges.is_empty()
+        && component_edges.iter().all(|edges| {
+            let mut vertices = std::collections::BTreeSet::new();
+            for edge in edges {
+                vertices.insert(labels[2 * edge]);
+                vertices.insert(labels[2 * edge + 1]);
+            }
+            vertices.iter().all(|vertex| degrees[*vertex] == 2)
+        });
+    order.branches = degrees.iter().filter(|degree| **degree > 2).count();
+    Ok(order)
+}
+
+/// The two-set validation result: pair reports, topology components, G1
+/// components and the chain summary.
+pub type ChainValidation = (Vec<PairReport>, Vec<usize>, Vec<usize>, ChainSummary);
+
+/// Validate a two-set selection, propagate tangent chains and measure every pair.
+///
+/// `surface_ids` has one stable id per surface (`0..a_count` is side A), so an
+/// object selected on both sides is detected as an overlap even though it has
+/// two indices. `pairs` carries same-side adjacencies and cross-side fillet
+/// links; `samples` is the flat station list each pair indexes into.
+pub fn validate_chain(
+    a_count: usize,
+    b_count: usize,
+    surface_ids: &[u64],
+    pairs: &[PairInput],
+    samples: &[PairSample],
+    angle_tolerance_deg: f64,
+    gap_tolerance: f64,
+) -> Result<ChainValidation, i32> {
+    let total = a_count.checked_add(b_count).ok_or(FIL_ERR_INPUT)?;
+    if total == 0 || total > MAX_SURFACES || surface_ids.len() != total {
+        return Err(FIL_ERR_INPUT);
+    }
+    // SurfaceFillet is a fillet between two sets; one empty side is incomplete.
+    if a_count == 0 || b_count == 0 {
+        return Err(FIL_ERR_INPUT);
+    }
+    if pairs.len() > MAX_PAIRS || samples.len() > MAX_SAMPLES {
+        return Err(FIL_ERR_INPUT);
+    }
+    if !(angle_tolerance_deg.is_finite()
+        && (0.0..=MAX_ANGLE_TOLERANCE_DEG).contains(&angle_tolerance_deg))
+        || !(gap_tolerance.is_finite() && gap_tolerance >= 0.0)
+    {
+        return Err(FIL_ERR_INPUT);
+    }
+
+    // Overlap: the same stable id on both sides.
+    let side_b: std::collections::HashSet<u64> = surface_ids[a_count..].iter().copied().collect();
+    let overlaps = surface_ids[..a_count]
+        .iter()
+        .filter(|id| side_b.contains(id))
+        .count();
+
+    let mut topology = UnionFind::new(total);
+    let mut within = UnionFind::new(total);
+    let mut g1 = UnionFind::new(total);
+    let mut reports = Vec::with_capacity(pairs.len());
+    let mut gap_failures = 0;
+    let mut angle_failures = 0;
+    let mut tangent_pairs = 0;
+    let mut worst_gap = 0.0f64;
+    let mut worst_gap_pair = 0usize;
+    let mut worst_angle = 0.0f64;
+    let mut worst_angle_pair = 0usize;
+
+    for (index, pair) in pairs.iter().enumerate() {
+        if pair.i >= total || pair.j >= total || pair.i == pair.j || pair.kind > 1 {
+            return Err(FIL_ERR_INPUT);
+        }
+        let end = pair
+            .first_sample
+            .checked_add(pair.sample_count)
+            .ok_or(FIL_ERR_INPUT)?;
+        if end > samples.len() {
+            return Err(FIL_ERR_INPUT);
+        }
+        let measurement = measure_pair(
+            &samples[pair.first_sample..end],
+            angle_tolerance_deg,
+            gap_tolerance,
+            pair.kind == 1,
+        )?;
+        topology.union(pair.i, pair.j);
+        if pair.kind == 0 {
+            within.union(pair.i, pair.j);
+            if measurement.status & (PAIR_ANGLE | PAIR_GAP) == 0 {
+                g1.union(pair.i, pair.j);
+            }
+            if measurement.status & PAIR_ANGLE != 0 {
+                angle_failures += 1;
+            }
+        } else {
+            if measurement.status & PAIR_GAP != 0 {
+                gap_failures += 1;
+            }
+            if measurement.status & PAIR_TANGENT != 0 {
+                tangent_pairs += 1;
+            }
+        }
+        if measurement.max_gap > worst_gap {
+            worst_gap = measurement.max_gap;
+            worst_gap_pair = index;
+        }
+        if pair.kind == 0 && measurement.max_angle_deg > worst_angle {
+            worst_angle = measurement.max_angle_deg;
+            worst_angle_pair = index;
+        }
+        reports.push(PairReport {
+            status: measurement.status,
+            max_gap: measurement.max_gap,
+            max_angle_deg: measurement.max_angle_deg,
+            topology_component: 0,
+            g1_component: 0,
+            chain_position: -1,
+            chain_component: -1,
+        });
+    }
+
+    let (topology_labels, _) = topology.labels();
+    let (within_labels, _) = within.labels();
+    let (g1_labels, _) = g1.labels();
+    // Side connectivity is the side's own surface set, never a path through
+    // the other side: two A islands joined only through one B surface are two
+    // components.
+    let side_a: std::collections::BTreeSet<usize> =
+        within_labels[..a_count].iter().copied().collect();
+    let side_b_components: std::collections::BTreeSet<usize> =
+        within_labels[a_count..].iter().copied().collect();
+    for (index, report) in reports.iter_mut().enumerate() {
+        report.topology_component = topology_labels[pairs[index].i];
+        report.g1_component = g1_labels[pairs[index].i];
+    }
+
+    let order = order_chain(pairs, gap_tolerance)?;
+    for (index, report) in reports.iter_mut().enumerate() {
+        report.chain_component = order.component[index];
+        report.chain_position = order.position[index];
+    }
+
+    let mut code = 0;
+    if a_count > 0 && side_a.len() != 1 {
+        code |= CODE_DISCONNECTED_A;
+    }
+    if b_count > 0 && side_b_components.len() != 1 {
+        code |= CODE_DISCONNECTED_B;
+    }
+    if overlaps > 0 {
+        code |= CODE_OVERLAP;
+    }
+    if gap_failures > 0 {
+        code |= CODE_GAP;
+    }
+    if tangent_pairs > 0 {
+        code |= CODE_TANGENT;
+    }
+
+    let summary = ChainSummary {
+        code,
+        a_count,
+        b_count,
+        pair_count: pairs.len(),
+        a_components: side_a.len(),
+        b_components: side_b_components.len(),
+        cross_pairs: order.component.iter().filter(|value| **value >= 0).count(),
+        overlaps,
+        gap_failures,
+        angle_failures,
+        worst_gap,
+        worst_gap_pair,
+        worst_angle_deg: worst_angle,
+        worst_angle_pair,
+        closed_chain: order.closed,
+        chain_length: order.position.iter().filter(|value| **value >= 0).count(),
+        chain_components: order.components,
+        tangent_pairs,
+        branches: order.branches,
+        reserved: 0.0,
+    };
+    Ok((reports, topology_labels, g1_labels, summary))
+}
+
+// ---------------------------------------------------------------------------
+// Continuity measurement.
+// ---------------------------------------------------------------------------
+
+/// One station across a junction: point, tangent and curvature vector on each side.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContinuityStation {
+    pub p1: [f64; 3],
+    pub t1: [f64; 3],
+    pub k1: [f64; 3],
+    pub p2: [f64; 3],
+    pub t2: [f64; 3],
+    pub k2: [f64; 3],
+}
+
+/// The measured continuity of a junction.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContinuityReport {
+    pub max_gap: f64,
+    pub max_angle_rad: f64,
+    pub max_curvature_difference: f64,
+    pub g1_pass: bool,
+    pub g2_pass: bool,
+    pub worst_gap_station: usize,
+    pub worst_angle_station: usize,
+    pub worst_curvature_station: usize,
+}
+
+/// Measure G0/G1/G2 at every station.
+///
+/// The tangent deviation is measured between the tangent LINES (the smaller of
+/// the angle and its supplement), because adjacent patches may run in opposite
+/// parameter directions along the same junction; the curvature vector itself is
+/// invariant under a parameter reversal.
+pub fn measure_continuity(
+    stations: &[ContinuityStation],
+    g1_tolerance_rad: f64,
+    g2_tolerance: f64,
+) -> Result<ContinuityReport, i32> {
+    if stations.is_empty() {
+        return Err(FIL_ERR_INPUT);
+    }
+    if !(g1_tolerance_rad.is_finite() && g1_tolerance_rad >= 0.0)
+        || !(g2_tolerance.is_finite() && g2_tolerance >= 0.0)
+    {
+        return Err(FIL_ERR_INPUT);
+    }
+    let mut report = ContinuityReport {
+        max_gap: 0.0,
+        max_angle_rad: 0.0,
+        max_curvature_difference: 0.0,
+        g1_pass: true,
+        g2_pass: true,
+        worst_gap_station: 0,
+        worst_angle_station: 0,
+        worst_curvature_station: 0,
+    };
+    for (index, station) in stations.iter().enumerate() {
+        if !finite3(station.p1)
+            || !finite3(station.p2)
+            || !finite3(station.t1)
+            || !finite3(station.t2)
+            || !finite3(station.k1)
+            || !finite3(station.k2)
+        {
+            return Err(FIL_ERR_INPUT);
+        }
+        let gap = dist(station.p1, station.p2);
+        if gap > report.max_gap {
+            report.max_gap = gap;
+            report.worst_gap_station = index;
+        }
+        let raw = angle_deg(station.t1, station.t2).ok_or(FIL_ERR_INPUT)?;
+        let deviation = raw.min(180.0 - raw).to_radians();
+        if deviation > report.max_angle_rad {
+            report.max_angle_rad = deviation;
+            report.worst_angle_station = index;
+        }
+        let curvature = norm(sub(station.k1, station.k2));
+        if curvature > report.max_curvature_difference {
+            report.max_curvature_difference = curvature;
+            report.worst_curvature_station = index;
+        }
+    }
+    report.g1_pass = report.max_angle_rad <= g1_tolerance_rad;
+    report.g2_pass = report.g1_pass && report.max_curvature_difference <= g2_tolerance;
+    Ok(report)
+}
+
+/// Number of doubles in the continuity report.
+pub const CONTINUITY_REPORT_SLOTS: usize = 9;
+/// Number of doubles in one continuity station.
+pub const CONTINUITY_STATION_SLOTS: usize = 18;
+
+// ---------------------------------------------------------------------------
+// Conic section.
+// ---------------------------------------------------------------------------
+
+/// The section is the circular rolling-ball arc (the default).
+pub const SECTION_CIRCULAR: u32 = 0;
+/// The section is a conic with an explicit shape parameter.
+pub const SECTION_CONIC: u32 = 1;
+
+/// A rational quadratic cross-section from contact to contact.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ConicSection {
+    pub p0: [f64; 3],
+    /// Tangent intersection (the middle control point).
+    pub p1: [f64; 3],
+    pub p2: [f64; 3],
+    /// Middle weight of the rational quadratic.
+    pub weight: f64,
+    /// The effective conic shape parameter `weight / (1 + weight)`.
+    pub sharpness: f64,
+    pub kind: u32,
+}
+
+impl ConicSection {
+    /// Evaluate the rational quadratic at `t` (0..1 is the section).
+    #[must_use]
+    pub fn point(&self, t: f64) -> [f64; 3] {
+        let u = 1.0 - t;
+        let b0 = u * u;
+        let b1 = 2.0 * u * t * self.weight;
+        let b2 = t * t;
+        let denominator = b0 + b1 + b2;
+        [
+            (b0 * self.p0[0] + b1 * self.p1[0] + b2 * self.p2[0]) / denominator,
+            (b0 * self.p0[1] + b1 * self.p1[1] + b2 * self.p2[1]) / denominator,
+            (b0 * self.p0[2] + b1 * self.p1[2] + b2 * self.p2[2]) / denominator,
+        ]
+    }
+
+    /// The first derivative at `t` (not normalized; the parameter is the
+    /// section's own).
+    #[must_use]
+    pub fn derivative(&self, t: f64) -> [f64; 3] {
+        let u = 1.0 - t;
+        let w = self.weight;
+        let d0 = -2.0 * u;
+        let d1 = 2.0 * w * (u - t);
+        let d2 = 2.0 * t;
+        let b0 = u * u;
+        let b1 = 2.0 * u * t * w;
+        let b2 = t * t;
+        let denominator = b0 + b1 + b2;
+        let numerator = [
+            d0 * self.p0[0] + d1 * self.p1[0] + d2 * self.p2[0],
+            d0 * self.p0[1] + d1 * self.p1[1] + d2 * self.p2[1],
+            d0 * self.p0[2] + d1 * self.p1[2] + d2 * self.p2[2],
+        ];
+        let value = self.point(t);
+        let denominator_derivative = d0 + d1 + d2;
+        [
+            (numerator[0] - denominator_derivative * value[0]) / denominator,
+            (numerator[1] - denominator_derivative * value[1]) / denominator,
+            (numerator[2] - denominator_derivative * value[2]) / denominator,
+        ]
+    }
+}
+
+/// Build the fillet cross-section through the two contact points `p0`, `p2`
+/// whose tangents meet at `p1`.
+///
+/// `sharpness` is `None` for the circular section (the standard rolling-ball
+/// arc) or `Some(rho)` for an explicit conic shape parameter, clamped into
+/// `[MIN_SHARPNESS, MAX_SHARPNESS]`.
+pub fn conic_section(
+    p0: [f64; 3],
+    p1: [f64; 3],
+    p2: [f64; 3],
+    sharpness: Option<f64>,
+) -> Result<ConicSection, i32> {
+    if !finite3(p0) || !finite3(p1) || !finite3(p2) {
+        return Err(FIL_ERR_INPUT);
+    }
+    let u = sub(p0, p1);
+    let v = sub(p2, p1);
+    let (lu, lv) = (norm(u), norm(v));
+    if lu <= 0.0 || lv <= 0.0 {
+        return Err(FIL_ERR_GEOMETRY);
+    }
+    let sine = norm(cross(u, v)) / (lu * lv);
+    if sine <= 1.0e-12 {
+        return Err(FIL_ERR_GEOMETRY);
+    }
+    let cosine = (dot(u, v) / (lu * lv)).clamp(-1.0, 1.0);
+    let half_angle = cosine.acos() * 0.5;
+    let circular = half_angle.cos();
+    let (weight, kind) = match sharpness {
+        None => (circular, SECTION_CIRCULAR),
+        Some(value) => {
+            if !value.is_finite() {
+                return Err(FIL_ERR_SHARPNESS);
+            }
+            let rho = value.clamp(MIN_SHARPNESS, MAX_SHARPNESS);
+            (rho / (1.0 - rho), SECTION_CONIC)
+        }
+    };
+    Ok(ConicSection {
+        p0,
+        p1,
+        p2,
+        weight,
+        sharpness: weight / (1.0 + weight),
+        kind,
+    })
+}
+
+/// Number of doubles in the section record.
+pub const SECTION_SLOTS: usize = 12;
+
+// ---------------------------------------------------------------------------
+// Bezier span policy.
+// ---------------------------------------------------------------------------
+
+/// One knot span and what a Bezier output needs at its ends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KnotSpan {
+    pub start: f64,
+    pub end: f64,
+    /// Knot insertions at `start` to reach multiplicity `degree`.
+    pub inserts_at_start: u32,
+    /// Knot insertions at `end` to reach multiplicity `degree`.
+    pub inserts_at_end: u32,
+    /// The span is already a clamped Bezier (no insertions needed).
+    pub is_bezier: bool,
+}
+
+/// Number of doubles in one span row.
+pub const SPAN_SLOTS: usize = 5;
+
+/// Largest supported surface degree.
+pub const MAX_DEGREE: u32 = 32;
+
+/// Split a knot vector into spans and report the exact knot insertions that
+/// turn each span into a clamped Bezier patch.
+///
+/// Knot insertion is an exact NURBS operation, so a Bezier output built this
+/// way has zero representation deviation; a non-NURBS (analytic) input surface
+/// must first be converted exactly by the kernel.
+pub fn bezier_spans(knots: &[f64], degree: u32) -> Result<Vec<KnotSpan>, i32> {
+    if degree == 0 || degree > MAX_DEGREE {
+        return Err(FIL_ERR_INPUT);
+    }
+    let p = degree as usize;
+    if knots.len() < 2 * (p + 1) {
+        return Err(FIL_ERR_INPUT);
+    }
+    if knots.iter().any(|value| !value.is_finite()) {
+        return Err(FIL_ERR_INPUT);
+    }
+    if knots.windows(2).any(|pair| pair[1] < pair[0]) {
+        return Err(FIL_ERR_INPUT);
+    }
+    // NURBS multiplicity: at most degree inside, degree + 1 at the ends.
+    let mut index = 0;
+    while index < knots.len() {
+        let mut end = index + 1;
+        while end < knots.len() && knots[end] == knots[index] {
+            end += 1;
+        }
+        let multiplicity = end - index;
+        let interior = knots[index] > knots[0] && knots[index] < knots[knots.len() - 1];
+        let limit = if interior { p } else { p + 1 };
+        if multiplicity > limit {
+            return Err(FIL_ERR_INPUT);
+        }
+        index = end;
+    }
+    let mut spans = Vec::new();
+    let mut start = 0;
+    while start < knots.len() {
+        let mut end = start + 1;
+        while end < knots.len() && knots[end] == knots[start] {
+            end += 1;
+        }
+        if end == knots.len() {
+            break;
+        }
+        let value = knots[start];
+        let next = knots[end];
+        let multiplicity_start = end - start;
+        let mut after = end;
+        while after < knots.len() && knots[after] == next {
+            after += 1;
+        }
+        let multiplicity_end = after - end;
+        let inserts_at_start = p.saturating_sub(multiplicity_start) as u32;
+        let inserts_at_end = p.saturating_sub(multiplicity_end) as u32;
+        spans.push(KnotSpan {
+            start: value,
+            end: next,
+            inserts_at_start,
+            inserts_at_end,
+            is_bezier: inserts_at_start == 0 && inserts_at_end == 0,
+        });
+        start = end;
+    }
+    if spans.is_empty() {
+        return Err(FIL_ERR_INPUT);
+    }
+    Ok(spans)
+}
+
+// ---------------------------------------------------------------------------
+// End conditions.
+// ---------------------------------------------------------------------------
+
+/// End-condition refusals.
+pub const END_REFUSAL_NONE: u32 = 0;
+/// The extension is longer than the surface remains beyond the fillet.
+pub const END_REFUSAL_EXTENT: u32 = 1;
+/// The cut-back removes the whole fillet.
+pub const END_REFUSAL_LENGTH: u32 = 2;
+/// Both ends together remove the whole fillet.
+pub const END_REFUSAL_COMBINED: u32 = 3;
+
+/// The planned end trims.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EndPlan {
+    pub start_kind: u32,
+    pub start_trim: f64,
+    pub end_kind: u32,
+    pub end_trim: f64,
+    pub closed_ignored: bool,
+    pub start_refusal: u32,
+    pub end_refusal: u32,
+    pub combined_refusal: u32,
+}
+
+impl EndPlan {
+    /// No refusal anywhere.
+    #[must_use]
+    pub const fn accepted(&self) -> bool {
+        self.start_refusal == END_REFUSAL_NONE
+            && self.end_refusal == END_REFUSAL_NONE
+            && self.combined_refusal == END_REFUSAL_NONE
+    }
+}
+
+/// Number of doubles in the end plan.
+pub const END_PLAN_SLOTS: usize = 8;
+
+fn plan_one_end(kind: u32, distance: f64, margin: f64, length: f64) -> Result<(f64, u32), i32> {
+    match kind {
+        END_NATURAL => Ok((0.0, END_REFUSAL_NONE)),
+        END_EXTENT => {
+            if distance > 0.0 {
+                if distance > margin {
+                    Ok((distance, END_REFUSAL_EXTENT))
+                } else {
+                    Ok((distance, END_REFUSAL_NONE))
+                }
+            } else if -distance >= length {
+                Ok((distance, END_REFUSAL_LENGTH))
+            } else {
+                Ok((distance, END_REFUSAL_NONE))
+            }
+        }
+        END_TRIM_TO_BOUNDARY => {
+            if margin >= 0.0 {
+                Ok((margin, END_REFUSAL_NONE))
+            } else if -margin >= length {
+                Ok((margin, END_REFUSAL_LENGTH))
+            } else {
+                Ok((margin, END_REFUSAL_NONE))
+            }
+        }
+        _ => Err(FIL_ERR_END),
+    }
+}
+
+/// Plan the start/end conditions along one open fillet chain.
+///
+/// `margin` is how much input surface remains beyond the fillet end: positive
+/// inside the surface, zero exactly at the boundary, negative when the fillet
+/// already crosses the boundary. `closed` ignores both conditions (a closed
+/// chain has no ends).
+pub fn plan_ends(
+    start: EndCondition,
+    end: EndCondition,
+    closed: bool,
+    fillet_length: f64,
+    start_margin: f64,
+    end_margin: f64,
+) -> Result<EndPlan, i32> {
+    if !(fillet_length.is_finite() && fillet_length > 0.0)
+        || !start_margin.is_finite()
+        || !end_margin.is_finite()
+        || !start.distance.is_finite()
+        || !end.distance.is_finite()
+    {
+        return Err(FIL_ERR_INPUT);
+    }
+    if closed {
+        return Ok(EndPlan {
+            start_kind: END_NATURAL,
+            start_trim: 0.0,
+            end_kind: END_NATURAL,
+            end_trim: 0.0,
+            closed_ignored: true,
+            start_refusal: END_REFUSAL_NONE,
+            end_refusal: END_REFUSAL_NONE,
+            combined_refusal: END_REFUSAL_NONE,
+        });
+    }
+    let (start_trim, start_refusal) =
+        plan_one_end(start.kind, start.distance, start_margin, fillet_length)?;
+    let (end_trim, end_refusal) = plan_one_end(end.kind, end.distance, end_margin, fillet_length)?;
+    let combined = fillet_length + start_trim + end_trim;
+    let combined_refusal = if combined <= 0.0 {
+        END_REFUSAL_COMBINED
+    } else {
+        END_REFUSAL_NONE
+    };
+    Ok(EndPlan {
+        start_kind: start.kind,
+        start_trim,
+        end_kind: end.kind,
+        end_trim,
+        closed_ignored: false,
+        start_refusal,
+        end_refusal,
+        combined_refusal,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// C ABI entry points.
+// ---------------------------------------------------------------------------
+
+/// Read `count` xyz points from a flat span.
+unsafe fn read_points(ptr: *const f64, count: usize) -> Option<Vec<[f64; 3]>> {
+    let flat = unsafe { checked_slice(ptr, count.checked_mul(3)?) }?;
+    if flat.iter().any(|value| !value.is_finite()) {
+        return None;
+    }
+    let (points, _) = flat.as_chunks::<3>();
+    Some(points.iter().map(|v| [v[0], v[1], v[2]]).collect())
+}
+
+/// Validate and normalize fillet options.
+///
+/// `input` is [`OPTION_INPUT_SLOTS`] doubles; `out` is [`OPTION_OUTPUT_SLOTS`].
+/// Returns 0 on success or a `FIL_ERR_*` code; on failure `out` is untouched.
+///
+/// # Safety
+/// `input` is readable for `input_len` doubles and `out` writable for `out_len`.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_pure_core_surface_fillet_options_v1(
+    input: *const f64,
+    input_len: usize,
+    out: *mut f64,
+    out_len: usize,
+) -> i32 {
+    if out_len != OPTION_OUTPUT_SLOTS {
+        return FIL_ERR_CAPACITY;
+    }
+    let Some(slots) = (unsafe { checked_slice(input, input_len) }) else {
+        return FIL_ERR_INPUT;
+    };
+    if slots.len() != OPTION_INPUT_SLOTS {
+        return FIL_ERR_INPUT;
+    }
+    let options = match options_from_slots(slots) {
+        Ok(options) => options,
+        Err(code) => return code,
+    };
+    let normalized = match normalize_options(options) {
+        Ok(normalized) => normalized,
+        Err(code) => return code,
+    };
+    let Some(out_slots) = (unsafe { checked_slice_mut(out, out_len) }) else {
+        return FIL_ERR_CAPACITY;
+    };
+    options_to_slots(&normalized, out_slots);
+    FIL_OK
+}
+
+/// Validate a two-set selection, propagate tangent chains and measure pairs.
+///
+/// `surface_ids` has `a_count + b_count` entries; `pair_i`, `pair_j`,
+/// `pair_kind`, `pair_first`, `pair_sample_count` and `pair_ends` (6 doubles per
+/// pair) describe `pair_count` pairs; `samples` holds 12 doubles per station.
+/// `out_pairs` is [`PAIR_REPORT_SLOTS`] doubles per pair, `out_components` and
+/// `out_g1_components` one u32 per surface (topology and G1-propagated
+/// components) and `out_summary` [`CHAIN_SUMMARY_SLOTS`] doubles.
+///
+/// Returns [`FIL_OK`] for a valid chain, [`FIL_REFUSED`] when the summary code
+/// has a refusal bit, or a `FIL_ERR_*` code. Outputs are written only when the
+/// call is not an input error.
+///
+/// # Safety
+/// Every input span is readable for its stated length and every output span is
+/// writable for its capacity.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_pure_core_surface_fillet_chain_v1(
+    a_count: usize,
+    b_count: usize,
+    surface_ids: *const u64,
+    pair_i: *const u32,
+    pair_j: *const u32,
+    pair_kind: *const u32,
+    pair_first: *const u32,
+    pair_sample_count: *const u32,
+    pair_ends: *const f64,
+    samples: *const f64,
+    pair_count: usize,
+    angle_tolerance_deg: f64,
+    gap_tolerance: f64,
+    out_pairs: *mut f64,
+    pair_capacity: usize,
+    out_components: *mut u32,
+    component_capacity: usize,
+    out_g1_components: *mut u32,
+    g1_capacity: usize,
+    out_summary: *mut f64,
+    summary_capacity: usize,
+) -> i32 {
+    let total = match a_count.checked_add(b_count) {
+        Some(total) if total > 0 && total <= MAX_SURFACES => total,
+        _ => return FIL_ERR_INPUT,
+    };
+    if pair_count > MAX_PAIRS
+        || pair_capacity != pair_count.saturating_mul(PAIR_REPORT_SLOTS)
+        || component_capacity != total
+        || g1_capacity != total
+        || summary_capacity != CHAIN_SUMMARY_SLOTS
+    {
+        return FIL_ERR_CAPACITY;
+    }
+    let Some(ids) = (unsafe { checked_slice(surface_ids, total) }) else {
+        return FIL_ERR_INPUT;
+    };
+    let read_u32 = |ptr: *const u32| unsafe { checked_slice(ptr, pair_count) };
+    let (Some(is), Some(js), Some(kinds), Some(firsts), Some(counts)) = (
+        read_u32(pair_i),
+        read_u32(pair_j),
+        read_u32(pair_kind),
+        read_u32(pair_first),
+        read_u32(pair_sample_count),
+    ) else {
+        return FIL_ERR_INPUT;
+    };
+    let Some(ends) = (unsafe { checked_slice(pair_ends, pair_count.saturating_mul(6)) }) else {
+        return FIL_ERR_INPUT;
+    };
+    // The caller passes the sample count through the pair ranges, so the span
+    // length is their maximum end, never a caller-claimed total.
+    let mut sample_total = 0usize;
+    for index in 0..pair_count {
+        let end = match (firsts[index] as usize).checked_add(counts[index] as usize) {
+            Some(end) => end,
+            None => return FIL_ERR_INPUT,
+        };
+        sample_total = sample_total.max(end);
+    }
+    if sample_total > MAX_SAMPLES {
+        return FIL_ERR_INPUT;
+    }
+    let Some(flat) = (unsafe { checked_slice(samples, sample_total.saturating_mul(12)) }) else {
+        return FIL_ERR_INPUT;
+    };
+    if flat.iter().any(|value| !value.is_finite()) {
+        return FIL_ERR_INPUT;
+    }
+    let (sample_rows, _) = flat.as_chunks::<12>();
+    let samples_vec: Vec<PairSample> = sample_rows
+        .iter()
+        .map(|s| PairSample {
+            p_i: [s[0], s[1], s[2]],
+            n_i: [s[3], s[4], s[5]],
+            p_j: [s[6], s[7], s[8]],
+            n_j: [s[9], s[10], s[11]],
+        })
+        .collect();
+    let mut pairs = Vec::with_capacity(pair_count);
+    for index in 0..pair_count {
+        pairs.push(PairInput {
+            i: is[index] as usize,
+            j: js[index] as usize,
+            kind: kinds[index],
+            ends: [
+                [ends[index * 6], ends[index * 6 + 1], ends[index * 6 + 2]],
+                [
+                    ends[index * 6 + 3],
+                    ends[index * 6 + 4],
+                    ends[index * 6 + 5],
+                ],
+            ],
+            first_sample: firsts[index] as usize,
+            sample_count: counts[index] as usize,
+        });
+    }
+    let (reports, components, g1_components, summary) = match validate_chain(
+        a_count,
+        b_count,
+        ids,
+        &pairs,
+        &samples_vec,
+        angle_tolerance_deg,
+        gap_tolerance,
+    ) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let Some(out_pair_slots) = (unsafe { checked_slice_mut(out_pairs, pair_capacity) }) else {
+        return FIL_ERR_CAPACITY;
+    };
+    for (index, report) in reports.iter().enumerate() {
+        let row = &mut out_pair_slots[index * PAIR_REPORT_SLOTS..(index + 1) * PAIR_REPORT_SLOTS];
+        row[0] = f64::from(report.status);
+        row[1] = report.max_gap;
+        row[2] = report.max_angle_deg;
+        row[3] = report.topology_component as f64;
+        row[4] = report.g1_component as f64;
+        row[5] = report.chain_position as f64;
+    }
+    let Some(out_component_slots) =
+        (unsafe { checked_slice_mut(out_components, component_capacity) })
+    else {
+        return FIL_ERR_CAPACITY;
+    };
+    for (slot, value) in out_component_slots.iter_mut().zip(&components) {
+        *slot = *value as u32;
+    }
+    let Some(out_g1_slots) = (unsafe { checked_slice_mut(out_g1_components, g1_capacity) }) else {
+        return FIL_ERR_CAPACITY;
+    };
+    for (slot, value) in out_g1_slots.iter_mut().zip(&g1_components) {
+        *slot = *value as u32;
+    }
+    let Some(out_summary_slots) = (unsafe { checked_slice_mut(out_summary, summary_capacity) })
+    else {
+        return FIL_ERR_CAPACITY;
+    };
+    summary.write(out_summary_slots);
+    if summary.code == 0 {
+        FIL_OK
+    } else {
+        FIL_REFUSED
+    }
+}
+
+/// Measure junction continuity: 18 doubles per station (point, tangent,
+/// curvature for each side) and a 9-double report.
+///
+/// # Safety
+/// `stations` is readable for `station_count * 18` doubles and `out` writable
+/// for `out_len`.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_surface_fillet_continuity_v1(
+    stations: *const f64,
+    station_count: usize,
+    g1_tolerance_rad: f64,
+    g2_tolerance: f64,
+    out: *mut f64,
+    out_len: usize,
+) -> i32 {
+    if out_len != CONTINUITY_REPORT_SLOTS || station_count == 0 {
+        return FIL_ERR_INPUT;
+    }
+    let Some(flat) = (unsafe {
+        checked_slice(
+            stations,
+            match station_count.checked_mul(CONTINUITY_STATION_SLOTS) {
+                Some(len) => len,
+                None => return FIL_ERR_INPUT,
+            },
+        )
+    }) else {
+        return FIL_ERR_INPUT;
+    };
+    let (station_rows, _) = flat.as_chunks::<CONTINUITY_STATION_SLOTS>();
+    let parsed: Vec<ContinuityStation> = station_rows
+        .iter()
+        .map(|s| ContinuityStation {
+            p1: [s[0], s[1], s[2]],
+            t1: [s[3], s[4], s[5]],
+            k1: [s[6], s[7], s[8]],
+            p2: [s[9], s[10], s[11]],
+            t2: [s[12], s[13], s[14]],
+            k2: [s[15], s[16], s[17]],
+        })
+        .collect();
+    let report = match measure_continuity(&parsed, g1_tolerance_rad, g2_tolerance) {
+        Ok(report) => report,
+        Err(code) => return code,
+    };
+    let Some(out_slots) = (unsafe { checked_slice_mut(out, out_len) }) else {
+        return FIL_ERR_INPUT;
+    };
+    out_slots[0] = report.max_gap;
+    out_slots[1] = report.max_angle_rad;
+    out_slots[2] = report.max_angle_rad.to_degrees();
+    out_slots[3] = report.max_curvature_difference;
+    out_slots[4] = f64::from(report.g1_pass);
+    out_slots[5] = f64::from(report.g2_pass);
+    out_slots[6] = report.worst_gap_station as f64;
+    out_slots[7] = report.worst_angle_station as f64;
+    out_slots[8] = report.worst_curvature_station as f64;
+    FIL_OK
+}
+
+/// Build the conic cross-section from two contacts and their tangent
+/// intersection.
+///
+/// `use_sharpness` selects an explicit conic; otherwise the section is the
+/// circular rolling-ball arc. `out` is [`SECTION_SLOTS`] doubles: the three
+/// points, the weight, the effective sharpness and the kind.
+///
+/// # Safety
+/// Each point is readable for 3 doubles and `out` is writable for `out_len`.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_surface_fillet_section_v1(
+    p0: *const f64,
+    p1: *const f64,
+    p2: *const f64,
+    sharpness: f64,
+    use_sharpness: u32,
+    out: *mut f64,
+    out_len: usize,
+) -> i32 {
+    if out_len != SECTION_SLOTS {
+        return FIL_ERR_CAPACITY;
+    }
+    let (Some(a), Some(b), Some(c)) = (
+        unsafe { read_points(p0, 1) },
+        unsafe { read_points(p1, 1) },
+        unsafe { read_points(p2, 1) },
+    ) else {
+        return FIL_ERR_INPUT;
+    };
+    if use_sharpness > 1 {
+        return FIL_ERR_INPUT;
+    }
+    let section = match conic_section(
+        a[0],
+        b[0],
+        c[0],
+        if use_sharpness == 1 {
+            Some(sharpness)
+        } else {
+            None
+        },
+    ) {
+        Ok(section) => section,
+        Err(code) => return code,
+    };
+    let Some(out_slots) = (unsafe { checked_slice_mut(out, out_len) }) else {
+        return FIL_ERR_CAPACITY;
+    };
+    out_slots[..3].copy_from_slice(&section.p0);
+    out_slots[3..6].copy_from_slice(&section.p1);
+    out_slots[6..9].copy_from_slice(&section.p2);
+    out_slots[9] = section.weight;
+    out_slots[10] = section.sharpness;
+    out_slots[11] = f64::from(section.kind);
+    FIL_OK
+}
+
+/// Split a knot vector into spans and report Bezier insertions.
+///
+/// `out` holds [`SPAN_SLOTS`] doubles per span and `out_count` receives the
+/// span count. A capacity that is too small returns [`FIL_ERR_CAPACITY`] with
+/// `out_count` set to the required span count.
+///
+/// # Safety
+/// `knots` is readable for `knot_count` doubles, `out` writable for
+/// `capacity` doubles and `out_count` for one usize.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_surface_fillet_spans_v1(
+    knots: *const f64,
+    knot_count: usize,
+    degree: u32,
+    out: *mut f64,
+    capacity: usize,
+    out_count: *mut usize,
+) -> i32 {
+    let Some(knot_slice) = (unsafe { checked_slice(knots, knot_count) }) else {
+        return FIL_ERR_INPUT;
+    };
+    let spans = match bezier_spans(knot_slice, degree) {
+        Ok(spans) => spans,
+        Err(code) => return code,
+    };
+    let Some(count_slot) = (unsafe { checked_slice_mut(out_count, 1) }) else {
+        return FIL_ERR_INPUT;
+    };
+    count_slot[0] = spans.len();
+    if capacity < spans.len() * SPAN_SLOTS {
+        return FIL_ERR_CAPACITY;
+    }
+    let Some(out_slots) = (unsafe { checked_slice_mut(out, capacity) }) else {
+        return FIL_ERR_CAPACITY;
+    };
+    for (index, span) in spans.iter().enumerate() {
+        let row = &mut out_slots[index * SPAN_SLOTS..(index + 1) * SPAN_SLOTS];
+        row[0] = span.start;
+        row[1] = span.end;
+        row[2] = f64::from(span.inserts_at_start);
+        row[3] = f64::from(span.inserts_at_end);
+        row[4] = f64::from(span.is_bezier);
+    }
+    FIL_OK
+}
+
+/// Plan the start/end conditions along one open fillet chain: 8 doubles
+/// (`start_kind`, `start_trim`, `end_kind`, `end_trim`, `closed_ignored`,
+/// `start_refusal`, `end_refusal`, `combined_refusal`).
+///
+/// # Safety
+/// `out` is writable for `out_len` doubles.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_pure_core_surface_fillet_ends_v1(
+    start_kind: u32,
+    start_distance: f64,
+    end_kind: u32,
+    end_distance: f64,
+    closed: u32,
+    fillet_length: f64,
+    start_margin: f64,
+    end_margin: f64,
+    out: *mut f64,
+    out_len: usize,
+) -> i32 {
+    if out_len != END_PLAN_SLOTS || closed > 1 {
+        return FIL_ERR_INPUT;
+    }
+    let plan = match plan_ends(
+        EndCondition {
+            kind: start_kind,
+            distance: start_distance,
+        },
+        EndCondition {
+            kind: end_kind,
+            distance: end_distance,
+        },
+        closed == 1,
+        fillet_length,
+        start_margin,
+        end_margin,
+    ) {
+        Ok(plan) => plan,
+        Err(code) => return code,
+    };
+    let Some(out_slots) = (unsafe { checked_slice_mut(out, out_len) }) else {
+        return FIL_ERR_INPUT;
+    };
+    out_slots[0] = f64::from(plan.start_kind);
+    out_slots[1] = plan.start_trim;
+    out_slots[2] = f64::from(plan.end_kind);
+    out_slots[3] = plan.end_trim;
+    out_slots[4] = f64::from(plan.closed_ignored);
+    out_slots[5] = f64::from(plan.start_refusal);
+    out_slots[6] = f64::from(plan.end_refusal);
+    out_slots[7] = f64::from(plan.combined_refusal);
+    if plan.accepted() {
+        FIL_OK
+    } else {
+        FIL_REFUSED
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests.
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(pi: [f64; 3], ni: [f64; 3], pj: [f64; 3], nj: [f64; 3]) -> PairSample {
+        PairSample {
+            p_i: pi,
+            n_i: ni,
+            p_j: pj,
+            n_j: nj,
+        }
+    }
+
+    fn pair(i: usize, j: usize, kind: u32, ends: [[f64; 3]; 2]) -> PairInput {
+        PairInput {
+            i,
+            j,
+            kind,
+            ends,
+            first_sample: 0,
+            sample_count: 1,
+        }
+    }
+
+    #[test]
+    fn options_accept_defaults_and_normalize_ignored_distances() {
+        let normalized = normalize_options(FilletOptions::default()).expect("defaults are valid");
+        assert_eq!(normalized.radius, 1.0);
+        assert_eq!(normalized.continuity, CONTINUITY_G1);
+        assert_eq!(normalized.sharpness, None);
+        assert!(!normalized.sharpness_clamped);
+        assert_eq!(normalized.trim, TRIM_KEEP_INPUT);
+        // A distance on a kind that ignores it is normalized away.
+        let normalized = normalize_options(FilletOptions {
+            start: EndCondition {
+                kind: END_NATURAL,
+                distance: 5.0,
+            },
+            ..FilletOptions::default()
+        })
+        .expect("natural with a stale distance is still valid");
+        assert_eq!(normalized.start.distance, 0.0);
+    }
+
+    #[test]
+    fn options_refuse_bad_values_by_name() {
+        let base = FilletOptions::default();
+        assert_eq!(
+            normalize_options(FilletOptions {
+                radius: 0.0,
+                ..base
+            }),
+            Err(FIL_ERR_RADIUS)
+        );
+        assert_eq!(
+            normalize_options(FilletOptions {
+                radius: f64::NAN,
+                ..base
+            }),
+            Err(FIL_ERR_RADIUS)
+        );
+        assert_eq!(
+            normalize_options(FilletOptions {
+                continuity: 0,
+                ..base
+            }),
+            Err(FIL_ERR_CONTINUITY)
+        );
+        assert_eq!(
+            normalize_options(FilletOptions {
+                sharpness: Some(f64::INFINITY),
+                ..base
+            }),
+            Err(FIL_ERR_SHARPNESS)
+        );
+        assert_eq!(
+            normalize_options(FilletOptions { output: 7, ..base }),
+            Err(FIL_ERR_OUTPUT)
+        );
+        assert_eq!(
+            normalize_options(FilletOptions { trim: 9, ..base }),
+            Err(FIL_ERR_TRIM)
+        );
+        assert_eq!(
+            normalize_options(FilletOptions {
+                angle_tolerance_deg: 120.0,
+                ..base
+            }),
+            Err(FIL_ERR_TOLERANCE)
+        );
+        assert_eq!(
+            normalize_options(FilletOptions {
+                gap_tolerance: -1.0,
+                ..base
+            }),
+            Err(FIL_ERR_TOLERANCE)
+        );
+        assert_eq!(
+            normalize_options(FilletOptions {
+                start: EndCondition {
+                    kind: 9,
+                    distance: 0.0
+                },
+                ..base
+            }),
+            Err(FIL_ERR_END)
+        );
+    }
+
+    #[test]
+    fn options_clamp_the_sharpness_into_its_open_range() {
+        let base = FilletOptions::default();
+        let low = normalize_options(FilletOptions {
+            sharpness: Some(-3.0),
+            ..base
+        })
+        .expect("a finite sharpness is clamped");
+        assert_eq!(low.sharpness, Some(MIN_SHARPNESS));
+        assert!(low.sharpness_clamped);
+        let high = normalize_options(FilletOptions {
+            sharpness: Some(4.0),
+            ..base
+        })
+        .expect("a finite sharpness is clamped");
+        assert_eq!(high.sharpness, Some(MAX_SHARPNESS));
+        let inside = normalize_options(FilletOptions {
+            sharpness: Some(0.5),
+            ..base
+        })
+        .expect("0.5 is valid");
+        assert_eq!(inside.sharpness, Some(0.5));
+        assert!(!inside.sharpness_clamped);
+    }
+
+    #[test]
+    fn pair_measurement_reports_gap_and_angle() {
+        let samples = [
+            sample(
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ),
+            sample(
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.1, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ),
+        ];
+        let measured = measure_pair(&samples, 1.0, 0.01, false).expect("valid samples");
+        assert!((measured.max_gap - 0.1).abs() < 1e-12);
+        assert!((measured.max_angle_deg - 90.0).abs() < 1e-9);
+        assert_eq!(measured.status, PAIR_ANGLE | PAIR_GAP);
+        // A cross-side pair is expected to meet at an angle: only the gap fails.
+        let measured = measure_pair(&samples, 1.0, 0.01, true).expect("valid samples");
+        assert_eq!(measured.status, PAIR_GAP);
+        // Tangent cross-side surfaces have no corner to fillet.
+        let tangent = [sample(
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+        )];
+        let measured = measure_pair(&tangent, 1.0, 0.01, true).expect("valid samples");
+        assert_eq!(measured.status, PAIR_TANGENT);
+        // Opposite normal orientation is still one tangent plane: a same-side
+        // pair with 180 degree normals is G1, not a tangent break.
+        let opposing = [sample(
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            [0.0; 3],
+            [0.0, 0.0, -1.0],
+        )];
+        let measured = measure_pair(&opposing, 1.0, 0.01, false).expect("valid samples");
+        assert_eq!(measured.status, 0);
+        assert!((measured.max_angle_deg - 180.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pair_measurement_refuses_malformed_samples() {
+        assert_eq!(measure_pair(&[], 1.0, 0.0, false), Err(FIL_ERR_INPUT));
+        let zero_normal = [sample([0.0; 3], [0.0; 3], [0.0; 3], [0.0, 0.0, 1.0])];
+        assert_eq!(
+            measure_pair(&zero_normal, 1.0, 0.0, false),
+            Err(FIL_ERR_INPUT)
+        );
+        let nan = [sample(
+            [f64::NAN, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+        )];
+        assert_eq!(measure_pair(&nan, 1.0, 0.0, false), Err(FIL_ERR_INPUT));
+    }
+
+    /// A two-surface chain: A0-A1 adjacent at G1, both fillet-linked to B0.
+    fn simple_pairs() -> (usize, usize, Vec<u64>, Vec<PairInput>, Vec<PairSample>) {
+        let ids = vec![10, 11, 20];
+        let mut pairs = vec![
+            pair(0, 1, 0, [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+            pair(0, 2, 1, [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]),
+            pair(1, 2, 1, [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]]),
+        ];
+        for (index, pair) in pairs.iter_mut().enumerate() {
+            pair.first_sample = index;
+        }
+        let samples = vec![
+            sample([0.0; 3], [0.0, 0.0, 1.0], [0.0; 3], [0.0, 0.0, 1.0]),
+            sample([0.0; 3], [0.0, 0.0, 1.0], [0.0; 3], [0.0, 1.0, 0.0]),
+            sample(
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ),
+        ];
+        (2, 1, ids, pairs, samples)
+    }
+
+    #[test]
+    fn a_connected_two_set_selection_is_valid_and_ordered() {
+        let (a, b, ids, pairs, samples) = simple_pairs();
+        let (reports, components, g1_components, summary) =
+            validate_chain(a, b, &ids, &pairs, &samples, 1.0, 1e-6).expect("valid input");
+        assert_eq!(summary.code, 0, "summary: {summary:?}");
+        assert_eq!(summary.a_components, 1);
+        assert_eq!(summary.b_components, 1);
+        assert_eq!(summary.chain_components, 1);
+        assert_eq!(summary.chain_length, 2);
+        assert!(!summary.closed_chain);
+        assert_eq!(components.len(), 3);
+        // Every surface is connected across the G1-and-gap-accepted pairs.
+        assert_eq!(g1_components.len(), 3);
+        assert_eq!(reports[0].g1_component, g1_components[0]);
+        assert_eq!(reports[0].g1_component, g1_components[1]);
+        assert_eq!(reports[1].chain_position, 0);
+        assert_eq!(reports[2].chain_position, 1);
+        assert_eq!(reports[1].chain_component, reports[2].chain_component);
+        assert_eq!(reports[0].chain_position, -1);
+    }
+
+    #[test]
+    fn a_gap_beyond_tolerance_is_reported_with_the_pair() {
+        let (a, b, ids, mut pairs, mut samples) = simple_pairs();
+        pairs[1].first_sample = 1;
+        samples[1].p_j = [0.5, 0.0, 0.0];
+        let (_, _, _, summary) =
+            validate_chain(a, b, &ids, &pairs, &samples, 1.0, 0.01).expect("valid input");
+        assert_eq!(summary.code & CODE_GAP, CODE_GAP);
+        assert_eq!(summary.gap_failures, 1);
+        assert_eq!(summary.worst_gap_pair, 1);
+        assert!((summary.worst_gap - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn an_overlapping_id_on_both_sides_is_refused() {
+        let (a, b, mut ids, pairs, samples) = simple_pairs();
+        ids[2] = ids[0];
+        let (_, _, _, summary) =
+            validate_chain(a, b, &ids, &pairs, &samples, 1.0, 0.01).expect("valid input");
+        assert_eq!(summary.code & CODE_OVERLAP, CODE_OVERLAP);
+        assert_eq!(summary.overlaps, 1);
+    }
+
+    #[test]
+    fn a_tangent_break_stops_chain_propagation() {
+        let (a, b, ids, pairs, mut samples) = simple_pairs();
+        samples[0].n_j = [0.0, 1.0, 0.0]; // 90 degrees across A0-A1
+        let (reports, _, _, summary) =
+            validate_chain(a, b, &ids, &pairs, &samples, 1.0, 1e-6).expect("valid input");
+        assert_eq!(summary.angle_failures, 1);
+        // reports[0] is the A0-A1 pair (its i is A0); reports[2] is A1-B0, so
+        // it carries A1's G1 component. A 90 degree tangent break leaves them
+        // in different components, so a chain pick from A0 stops before A1.
+        assert_ne!(reports[0].g1_component, reports[2].g1_component);
+        // Control: without the break they are one component.
+        let clean = simple_pairs();
+        let (reports, _, _, _) =
+            validate_chain(clean.0, clean.1, &clean.2, &clean.3, &clean.4, 1.0, 1e-6)
+                .expect("valid input");
+        assert_eq!(reports[0].g1_component, reports[2].g1_component);
+    }
+
+    #[test]
+    fn a_closed_chain_is_detected() {
+        // Four fillet segments around a ring of four junctions.
+        let ids = vec![1, 2];
+        let ends = [
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+            [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+            [[1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+            [[0.0, 1.0, 0.0], [0.0, 0.0, 0.0]],
+        ];
+        let pairs: Vec<PairInput> = ends
+            .iter()
+            .map(|pair_ends| pair(0, 1, 1, *pair_ends))
+            .collect();
+        let samples = vec![sample([0.0; 3], [0.0, 0.0, 1.0], [0.0; 3], [0.0, 1.0, 0.0])];
+        let (_, _, _, summary) =
+            validate_chain(1, 1, &ids, &pairs, &samples, 1.0, 1e-6).expect("valid input");
+        assert!(summary.closed_chain);
+        assert_eq!(summary.chain_length, 4);
+        assert_eq!(summary.branches, 0);
+    }
+
+    #[test]
+    fn chain_input_refusals_are_named() {
+        let ids = vec![1];
+        assert_eq!(
+            validate_chain(1, 0, &ids, &[], &[], 1.0, 0.0).map(|_| ()),
+            Err(FIL_ERR_INPUT)
+        );
+        let ids = vec![1, 2];
+        let bad_pair = vec![pair(0, 5, 0, [[0.0; 3], [0.0; 3]])];
+        let samples = vec![sample([0.0; 3], [0.0, 0.0, 1.0], [0.0; 3], [0.0, 0.0, 1.0])];
+        assert_eq!(
+            validate_chain(1, 1, &ids, &bad_pair, &samples, 1.0, 0.0).map(|_| ()),
+            Err(FIL_ERR_INPUT)
+        );
+        let bad_range = vec![PairInput {
+            first_sample: 0,
+            sample_count: 3,
+            ..pair(0, 1, 0, [[0.0; 3], [0.0; 3]])
+        }];
+        assert_eq!(
+            validate_chain(1, 1, &ids, &bad_range, &samples, 1.0, 0.0).map(|_| ()),
+            Err(FIL_ERR_INPUT)
+        );
+    }
+
+    #[test]
+    fn continuity_of_identical_rows_is_exact() {
+        let station = ContinuityStation {
+            p1: [0.0, 0.0, 0.0],
+            t1: [1.0, 0.0, 0.0],
+            k1: [0.0, 1.0, 0.0],
+            p2: [0.0, 0.0, 0.0],
+            t2: [1.0, 0.0, 0.0],
+            k2: [0.0, 1.0, 0.0],
+        };
+        let report = measure_continuity(&[station], 1e-9, 1e-9).expect("valid");
+        assert_eq!(report.max_gap, 0.0);
+        assert_eq!(report.max_angle_rad, 0.0);
+        assert_eq!(report.max_curvature_difference, 0.0);
+        assert!(report.g1_pass && report.g2_pass);
+    }
+
+    #[test]
+    fn continuity_measures_angle_and_curvature() {
+        let station = ContinuityStation {
+            p1: [0.0, 0.0, 0.0],
+            t1: [1.0, 0.0, 0.0],
+            k1: [0.0, 1.0, 0.0],
+            p2: [0.0, 0.0, 0.0],
+            // Opposite parameter direction is the same tangent line.
+            t2: [-1.0, 0.0, 0.0],
+            k2: [0.0, 3.0, 0.0],
+        };
+        let report = measure_continuity(&[station], 1e-9, 1e-9).expect("valid");
+        assert!(
+            report.max_angle_rad < 1e-12,
+            "a reversed tangent is still G1"
+        );
+        assert!((report.max_curvature_difference - 2.0).abs() < 1e-12);
+        assert!(report.g1_pass);
+        assert!(!report.g2_pass);
+        // A real tangent break is measured, not rounded away.
+        let broken = ContinuityStation {
+            t2: [0.0, 1.0, 0.0],
+            ..station
+        };
+        let report = measure_continuity(&[broken], 1e-9, 1e-9).expect("valid");
+        assert!((report.max_angle_rad - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        assert!(!report.g1_pass && !report.g2_pass);
+    }
+
+    #[test]
+    fn continuity_refuses_degenerate_input() {
+        assert_eq!(measure_continuity(&[], 1e-9, 1e-9), Err(FIL_ERR_INPUT));
+        let zero_tangent = ContinuityStation {
+            p1: [0.0; 3],
+            t1: [0.0; 3],
+            k1: [0.0; 3],
+            p2: [0.0; 3],
+            t2: [1.0, 0.0, 0.0],
+            k2: [0.0; 3],
+        };
+        assert_eq!(
+            measure_continuity(&[zero_tangent], 1e-9, 1e-9),
+            Err(FIL_ERR_INPUT)
+        );
+    }
+
+    #[test]
+    fn circular_section_has_the_classic_weight() {
+        // A right-angle corner: half angle 45 degrees, circular weight cos 45.
+        let section = conic_section([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], None)
+            .expect("valid corner");
+        assert_eq!(section.kind, SECTION_CIRCULAR);
+        assert!((section.weight - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
+        assert!((section.sharpness - section.weight / (1.0 + section.weight)).abs() < 1e-12);
+        // The section runs from contact to contact.
+        let start = section.point(0.0);
+        let end = section.point(1.0);
+        for axis in 0..3 {
+            assert!((start[axis] - section.p0[axis]).abs() < 1e-12);
+            assert!((end[axis] - section.p2[axis]).abs() < 1e-12);
+        }
+        // A circular arc is tangent to both contact directions.
+        let d0 = section.derivative(0.0);
+        let d1 = section.derivative(1.0);
+        assert!(d0[1] > 0.0 && d0[1].abs() > d0[0].abs());
+        assert!(d1[0] > 0.0 && d1[0].abs() > d1[1].abs());
+        // The midpoint of the quarter arc is at distance r from the center.
+        let mid = section.point(0.5);
+        assert!(mid[0] > 0.0 && mid[1] > 0.0);
+    }
+
+    #[test]
+    fn conic_sharpness_selects_the_weight() {
+        let section = conic_section([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], Some(0.5))
+            .expect("valid corner");
+        assert_eq!(section.kind, SECTION_CONIC);
+        assert!(
+            (section.weight - 1.0).abs() < 1e-12,
+            "rho 0.5 is a parabola"
+        );
+        let clamped = conic_section([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], Some(7.0))
+            .expect("clamped");
+        assert!((clamped.weight - MAX_SHARPNESS / (1.0 - MAX_SHARPNESS)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn section_refuses_degenerate_corners() {
+        assert_eq!(
+            conic_section([0.0; 3], [0.0; 3], [1.0, 0.0, 0.0], None),
+            Err(FIL_ERR_GEOMETRY)
+        );
+        // Collinear tangents: no corner, so no conic.
+        assert_eq!(
+            conic_section([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0], None),
+            Err(FIL_ERR_GEOMETRY)
+        );
+        assert_eq!(
+            conic_section(
+                [0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [1.0, 1.0, 0.0],
+                Some(f64::NAN)
+            ),
+            Err(FIL_ERR_SHARPNESS)
+        );
+    }
+
+    #[test]
+    fn spans_report_exact_bezier_insertions() {
+        let spans =
+            bezier_spans(&[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], 3).expect("clamped cubic");
+        assert_eq!(spans.len(), 1);
+        assert!(spans[0].is_bezier);
+        assert_eq!(spans[0].inserts_at_start, 0);
+        assert_eq!(spans[0].inserts_at_end, 0);
+
+        let spans = bezier_spans(&[0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0], 3)
+            .expect("two cubic spans");
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].inserts_at_end, 2);
+        assert_eq!(spans[1].inserts_at_start, 2);
+        assert!(!spans[0].is_bezier && !spans[1].is_bezier);
+
+        // A C0 join (multiplicity degree) already needs no insertion.
+        let spans =
+            bezier_spans(&[0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0], 2).expect("two quadratics");
+        assert_eq!(spans.len(), 2);
+        assert!(spans.iter().all(|span| span.is_bezier));
+    }
+
+    #[test]
+    fn spans_refuse_invalid_knot_vectors() {
+        assert_eq!(bezier_spans(&[0.0, 1.0], 3), Err(FIL_ERR_INPUT));
+        assert_eq!(bezier_spans(&[0.0, 0.0, 1.0, 1.0], 0), Err(FIL_ERR_INPUT));
+        assert_eq!(
+            bezier_spans(&[0.0, 0.0, 0.0, 2.0, 1.0, 1.0, 1.0], 2),
+            Err(FIL_ERR_INPUT),
+            "decreasing knots"
+        );
+        assert_eq!(
+            bezier_spans(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], 2),
+            Err(FIL_ERR_INPUT),
+            "interior multiplicity above the degree"
+        );
+        assert_eq!(
+            bezier_spans(&[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], 3),
+            Ok(vec![KnotSpan {
+                start: 0.0,
+                end: 1.0,
+                inserts_at_start: 0,
+                inserts_at_end: 0,
+                is_bezier: true,
+            }])
+        );
+    }
+
+    #[test]
+    fn ends_plan_natural_extent_and_boundary() {
+        let natural = plan_ends(
+            EndCondition::natural(),
+            EndCondition::natural(),
+            false,
+            10.0,
+            5.0,
+            5.0,
+        )
+        .expect("valid");
+        assert!(natural.accepted());
+        assert_eq!((natural.start_trim, natural.end_trim), (0.0, 0.0));
+
+        let extent = plan_ends(
+            EndCondition {
+                kind: END_EXTENT,
+                distance: 2.0,
+            },
+            EndCondition {
+                kind: END_EXTENT,
+                distance: -3.0,
+            },
+            false,
+            10.0,
+            5.0,
+            5.0,
+        )
+        .expect("valid");
+        assert!(extent.accepted());
+        assert_eq!((extent.start_trim, extent.end_trim), (2.0, -3.0));
+
+        // Extension past the remaining surface is refused by name.
+        let too_far = plan_ends(
+            EndCondition {
+                kind: END_EXTENT,
+                distance: 6.0,
+            },
+            EndCondition::natural(),
+            false,
+            10.0,
+            5.0,
+            5.0,
+        )
+        .expect("valid");
+        assert_eq!(too_far.start_refusal, END_REFUSAL_EXTENT);
+
+        // Cutting back more than the fillet is refused by name.
+        let too_long = plan_ends(
+            EndCondition {
+                kind: END_EXTENT,
+                distance: -10.0,
+            },
+            EndCondition::natural(),
+            false,
+            10.0,
+            5.0,
+            5.0,
+        )
+        .expect("valid");
+        assert_eq!(too_long.start_refusal, END_REFUSAL_LENGTH);
+
+        // Trim to boundary extends by the margin, or cuts back when crossed.
+        let boundary = plan_ends(
+            EndCondition {
+                kind: END_TRIM_TO_BOUNDARY,
+                distance: 0.0,
+            },
+            EndCondition {
+                kind: END_TRIM_TO_BOUNDARY,
+                distance: 0.0,
+            },
+            false,
+            10.0,
+            2.0,
+            -2.0,
+        )
+        .expect("valid");
+        assert_eq!((boundary.start_trim, boundary.end_trim), (2.0, -2.0));
+        assert!(boundary.accepted());
+
+        // Both ends together may not remove the whole fillet.
+        let combined = plan_ends(
+            EndCondition {
+                kind: END_EXTENT,
+                distance: -6.0,
+            },
+            EndCondition {
+                kind: END_EXTENT,
+                distance: -6.0,
+            },
+            false,
+            10.0,
+            10.0,
+            10.0,
+        )
+        .expect("valid");
+        assert_eq!(combined.combined_refusal, END_REFUSAL_COMBINED);
+    }
+
+    #[test]
+    fn closed_chains_ignore_end_conditions() {
+        let plan = plan_ends(
+            EndCondition {
+                kind: END_EXTENT,
+                distance: 3.0,
+            },
+            EndCondition {
+                kind: END_TRIM_TO_BOUNDARY,
+                distance: 0.0,
+            },
+            true,
+            10.0,
+            0.0,
+            0.0,
+        )
+        .expect("valid");
+        assert!(plan.accepted());
+        assert!(plan.closed_ignored);
+        assert_eq!((plan.start_trim, plan.end_trim), (0.0, 0.0));
+    }
+
+    #[test]
+    fn options_abi_round_trips_and_refuses() {
+        let input = [2.0, 1.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.01];
+        let mut out = [99.0f64; OPTION_OUTPUT_SLOTS];
+        let code = unsafe {
+            narwhal_pure_core_surface_fillet_options_v1(
+                input.as_ptr(),
+                input.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(code, FIL_OK);
+        assert_eq!(out[0], 2.0);
+        assert_eq!(out[1], 1.0);
+        assert_eq!(out[2], -1.0);
+        assert_eq!(out[10], 1.0);
+        assert_eq!(out[11], 0.01);
+
+        let bad = [0.0, 1.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.01];
+        let mut untouched = [99.0f64; OPTION_OUTPUT_SLOTS];
+        let code = unsafe {
+            narwhal_pure_core_surface_fillet_options_v1(
+                bad.as_ptr(),
+                bad.len(),
+                untouched.as_mut_ptr(),
+                untouched.len(),
+            )
+        };
+        assert_eq!(code, FIL_ERR_RADIUS);
+        assert_eq!(untouched, [99.0; OPTION_OUTPUT_SLOTS]);
+
+        let code = unsafe {
+            narwhal_pure_core_surface_fillet_options_v1(
+                input.as_ptr(),
+                input.len(),
+                out.as_mut_ptr(),
+                out.len() - 1,
+            )
+        };
+        assert_eq!(code, FIL_ERR_CAPACITY);
+    }
+
+    #[test]
+    fn section_abi_writes_the_rational_quadratic() {
+        let p0 = [0.0, 0.0, 0.0];
+        let p1 = [0.0, 1.0, 0.0];
+        let p2 = [1.0, 1.0, 0.0];
+        let mut out = [0.0f64; SECTION_SLOTS];
+        let code = unsafe {
+            narwhal_pure_core_surface_fillet_section_v1(
+                p0.as_ptr(),
+                p1.as_ptr(),
+                p2.as_ptr(),
+                0.5,
+                1,
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(code, FIL_OK);
+        assert_eq!(&out[..3], &p0);
+        assert_eq!(&out[3..6], &p1);
+        assert_eq!(&out[6..9], &p2);
+        assert_eq!(out[9], 1.0);
+        assert_eq!(out[10], 0.5);
+        assert_eq!(out[11], f64::from(SECTION_CONIC));
+    }
+
+    #[test]
+    fn spans_abi_reports_the_required_capacity() {
+        let knots = [0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
+        let mut count = 0usize;
+        let code = unsafe {
+            narwhal_pure_core_surface_fillet_spans_v1(
+                knots.as_ptr(),
+                knots.len(),
+                3,
+                std::ptr::null_mut(),
+                0,
+                &mut count,
+            )
+        };
+        assert_eq!(code, FIL_ERR_CAPACITY);
+        assert_eq!(count, 2);
+        let mut out = [0.0f64; 2 * SPAN_SLOTS];
+        let code = unsafe {
+            narwhal_pure_core_surface_fillet_spans_v1(
+                knots.as_ptr(),
+                knots.len(),
+                3,
+                out.as_mut_ptr(),
+                out.len(),
+                &mut count,
+            )
+        };
+        assert_eq!(code, FIL_OK);
+        assert_eq!(count, 2);
+        assert_eq!(&out[..5], &[0.0, 0.5, 0.0, 2.0, 0.0]);
+        assert_eq!(&out[5..10], &[0.5, 1.0, 2.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn ends_abi_reports_refusals() {
+        let mut out = [0.0f64; END_PLAN_SLOTS];
+        let code = unsafe {
+            narwhal_pure_core_surface_fillet_ends_v1(
+                1,
+                100.0,
+                0,
+                0.0,
+                0,
+                10.0,
+                1.0,
+                1.0,
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(code, FIL_REFUSED);
+        assert_eq!(out[5], f64::from(END_REFUSAL_EXTENT));
+        let code = unsafe {
+            narwhal_pure_core_surface_fillet_ends_v1(
+                0,
+                0.0,
+                0,
+                0.0,
+                0,
+                10.0,
+                1.0,
+                1.0,
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(code, FIL_OK);
+    }
+
+    #[test]
+    fn chain_abi_runs_the_full_pipeline() {
+        let (a, b, ids, pairs, samples) = simple_pairs();
+        let i: Vec<u32> = pairs.iter().map(|pair| pair.i as u32).collect();
+        let j: Vec<u32> = pairs.iter().map(|pair| pair.j as u32).collect();
+        let kind: Vec<u32> = pairs.iter().map(|pair| pair.kind).collect();
+        let first: Vec<u32> = (0..pairs.len() as u32).collect();
+        let count = vec![1u32; pairs.len()];
+        let ends: Vec<f64> = pairs
+            .iter()
+            .flat_map(|pair| pair.ends.iter().flatten().copied())
+            .collect();
+        let flat_samples: Vec<f64> = samples
+            .iter()
+            .flat_map(|s| {
+                [
+                    s.p_i[0], s.p_i[1], s.p_i[2], s.n_i[0], s.n_i[1], s.n_i[2], s.p_j[0], s.p_j[1],
+                    s.p_j[2], s.n_j[0], s.n_j[1], s.n_j[2],
+                ]
+            })
+            .collect();
+        let mut out_pairs = [0.0f64; 3 * PAIR_REPORT_SLOTS];
+        let mut out_components = [0u32; 3];
+        let mut out_g1_components = [0u32; 3];
+        let mut out_summary = [0.0f64; CHAIN_SUMMARY_SLOTS];
+        let code = unsafe {
+            narwhal_pure_core_surface_fillet_chain_v1(
+                a,
+                b,
+                ids.as_ptr(),
+                i.as_ptr(),
+                j.as_ptr(),
+                kind.as_ptr(),
+                first.as_ptr(),
+                count.as_ptr(),
+                ends.as_ptr(),
+                flat_samples.as_ptr(),
+                pairs.len(),
+                1.0,
+                1e-6,
+                out_pairs.as_mut_ptr(),
+                out_pairs.len(),
+                out_components.as_mut_ptr(),
+                out_components.len(),
+                out_g1_components.as_mut_ptr(),
+                out_g1_components.len(),
+                out_summary.as_mut_ptr(),
+                out_summary.len(),
+            )
+        };
+        assert_eq!(code, FIL_OK);
+        assert_eq!(out_summary[0], 0.0);
+        assert_eq!(out_components, [0, 0, 0]);
+        // G1 propagation is within a side: A0 and A1 share a component, B0 is its own.
+        assert_eq!(out_g1_components, [0, 0, 1]);
+        assert_eq!(out_pairs[PAIR_REPORT_SLOTS + 5], 0.0);
+        assert_eq!(out_pairs[2 * PAIR_REPORT_SLOTS + 5], 1.0);
+    }
+}
