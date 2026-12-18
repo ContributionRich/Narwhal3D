@@ -153,6 +153,18 @@ depth = len(ctx.undo._undo)
 msg, done = run(ctx, "matchlayer", [CYL, "", PT])
 check(done and layer_of(ctx, CYL) == 1 and len(ctx.undo._undo) == depth + 1,
       f"the selected object takes the picked object's layer in one Undo step ({msg!r})")
+ctx = fresh()
+depth = len(ctx.undo._undo)
+cmd = type(commands.COMMANDS["matchlayer"])()
+cmd.begin(ctx)
+cmd.feed(CYL, ctx)
+cmd.feed("", ctx)
+msg, done = cmd.feed(CYL, ctx)
+check(not done and "another layer" in msg and cmd.steps[cmd.step_index][1] == commands.OBJECTS
+      and len(ctx.undo._undo) == depth, f"a target inside the selection re-prompts ({msg!r})")
+msg, done = cmd.feed(PT, ctx)
+check(done and layer_of(ctx, CYL) == 1 and len(ctx.undo._undo) == depth + 1,
+      f"the next pick completes it in one Undo step ({msg!r})")
 abandoned("matchlayer", [CYL, "", PT])
 
 print("SelLayerNumber")
@@ -279,6 +291,17 @@ msg, done = run(ctx, "duplayer", ["Default", "SetCurrent=Yes", "Solids"])
 copy = next(o.Attributes.Name for o in ctx.model.file.Objects if int(o.Attributes.LayerIndex) == 3)
 check(done and ctx.model.current_layer_index == 3 and len(ctx.geom_by_name(copy).Faces) == 3,
       f"the duplicated layer holds the exact cylinder copy and is current ({msg!r})")
+ctx = fresh()
+depth = len(ctx.undo._undo)
+cmd = type(commands.COMMANDS["duplayer"])()
+cmd.begin(ctx)
+cmd.feed("A", ctx)
+msg, done = cmd.feed("b", ctx)
+check(not done and "another name" in msg and len(ctx.model.file.Layers) == 3
+      and len(ctx.undo._undo) == depth, f"a used name re-prompts ({msg!r})")
+msg, done = cmd.feed("A2", ctx)
+check(done and ctx.model.file.Layers[3].Name == "A2" and len(ctx.undo._undo) == depth + 1,
+      f"the next name duplicates the layer ({msg!r})")
 abandoned("duplayer", ["A", ""])
 
 print(f"\n{len(failures)} failure(s)")

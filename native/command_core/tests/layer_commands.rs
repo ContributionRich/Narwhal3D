@@ -195,13 +195,14 @@ fn match_layer_takes_the_picked_objects_layer_and_refuses_a_chosen_target() {
 }
 
 #[test]
-fn match_layer_target_inside_the_set_is_refused() {
-    // row 1 is both chosen and picked
+fn match_layer_target_inside_the_set_re_prompts() {
+    // row 1 is both chosen and picked: a correctable answer, so the host asks again
     assert_eq!(
         run(OP_MATCH_LAYER, 0, 0, &[(0, 0, 1), (5, 0, 3)], &[]),
         lines(&[
-            "refuse",
-            "R\tMatchLayer: the target object is one of the objects to change"
+            "retry",
+            "R\tMatchLayer: the target object is one of the objects to change \
+             -- pick an object on another layer"
         ])
     );
 }
@@ -283,9 +284,14 @@ fn dup_layer_copies_every_object_on_the_layer_onto_a_new_layer() {
     assert_eq!(got[1], "N\t2\tCopy of child");
     assert!(got.contains(&"K\t-1".into()));
     assert_eq!(
-        run(OP_DUP_LAYER, 0, 0, &[], &["Child", "parent"])[0],
-        "refuse"
+        run(OP_DUP_LAYER, 0, 0, &[], &["Child", "parent"]),
+        lines(&[
+            "retry",
+            "R\tDupLayer: a layer named \"parent\" already exists -- type another name"
+        ])
     );
+    // an unknown source layer is not correctable at the name prompt: still a refusal
+    assert_eq!(run(OP_DUP_LAYER, 0, 0, &[], &["Nope", "x"])[0], "refuse");
 }
 
 #[test]

@@ -205,7 +205,8 @@ class ChangeLayerCmd(commands.Command):
 def run_layer_plan(cmd, ctx, chosen=(), picked=None, answers=(), options=0):
     """Gather the layer table and object rows, let Rust decide (`native_command.layer_plan`)
     and apply the plan. Host glue only: Rust cannot reach the rhino3dm document or the
-    exact copy path. Nothing is written (and no Undo recorded) unless the plan changes."""
+    exact copy path. Nothing is written (and no Undo recorded) unless the plan changes.
+    Returns ``(report, head)``; head ``retry`` means Rust asks for the last answer again."""
     from . import native_command
     file, mode = ctx.model.file, commands.r3.ObjectMode
     ids = {str(file.Layers[i].Id): i for i in range(len(file.Layers))}
@@ -217,8 +218,9 @@ def run_layer_plan(cmd, ctx, chosen=(), picked=None, answers=(), options=0):
                 (f.Attributes.Mode == mode.Hidden) + 2 * (f.Attributes.Mode == mode.Locked),
                 (f.Attributes.Name.casefold() in chosen) + 2 * (f.Attributes.Name.casefold() == picked))
                for f in rows]
-    ok, records = native_command.layer_plan(cmd.op, options, ctx.model.current_layer_index,
+    head, records = native_command.layer_plan(cmd.op, options, ctx.model.current_layer_index,
                                             layers, objects, answers)
+    ok = head == "ok"
     if ok and any(r[0] in "NMCVK" for r in records):
         ctx.note_change(cmd.name)       # the current layer is part of the Undo snapshot
         new = None
@@ -249,7 +251,7 @@ def run_layer_plan(cmd, ctx, chosen=(), picked=None, answers=(), options=0):
     selected = [rows[int(r[1])].Attributes.Name for r in records if r[0] == "S"]
     if ok and selected:
         ctx.select_by_names(selected)
-    return records[-1][1]
+    return records[-1][1], head
 
 
 def _refresh_layers():
@@ -273,7 +275,12 @@ class _NativeLayerCmd(commands.Command):
         return {"chosen": self.args[0] if self.args else ()}
 
     def execute(self, ctx):
-        return run_layer_plan(self, ctx, **self.inputs()), True
+        report, head = run_layer_plan(self, ctx, **self.inputs())
+        if head == "retry":             # a correctable last answer: ask it again
+            self.args.pop()
+            self.step_index -= 1
+            return report, False
+        return report, True
 
 
 class ChangeToCurrentLayerCmd(_NativeLayerCmd):

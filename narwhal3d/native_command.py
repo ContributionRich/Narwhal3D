@@ -1112,8 +1112,9 @@ def dir_plan(phase, kinds, text="", flipped=0):
 
 
 def layer_plan(op, options, current, layers, objects, answers=()):
-    """`(ok, records)` from native/command_core/src/layer_commands.rs; `layers` = [(name, parent
-    index or -1, flags)], `objects` = [(layer, flags, role bits)]. The last record is the report."""
+    """`(head, records)` from native/command_core/src/layer_commands.rs: head `ok`, `refuse` or
+    `retry` (ask the last prompt again); `layers` = [(name, parent index or -1, flags)],
+    `objects` = [(layer, flags, role bits)]. The last record is the report."""
     data = "\n".join([f"{op}\t{options}\t{current}", *("L\t%s\t%d\t%d" % row for row in layers),
                       *("O\t%d\t%d\t%d" % row for row in objects), *(f"A\t{a}" for a in answers)]).encode()
     fn, out = _lib().nc_layer_plan, ctypes.create_string_buffer(2 * len(data) + 4096)
@@ -1122,4 +1123,4 @@ def layer_plan(op, options, current, layers, objects, answers=()):
     if size < 0:
         raise CommandError(f"native layer plan failed ({-size})")
     head, *rows = out.raw[:size].decode().split("\n")
-    return head == "ok", [row.split("\t") for row in rows]
+    return head, [row.split("\t") for row in rows]

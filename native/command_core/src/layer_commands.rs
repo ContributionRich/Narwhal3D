@@ -147,8 +147,34 @@ fn chain(layers: &[Layer], index: usize) -> Vec<usize> {
     out
 }
 
+/// A refused plan: nothing changes. `retry` refusals keep the command at its last prompt
+/// (a correctable answer: a target inside the selection, a layer name already used).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub line: String,
+    pub retry: bool,
+}
+
+impl Refusal {
+    fn retry(line: String) -> Self {
+        Refusal { line, retry: true }
+    }
+}
+
+impl From<String> for Refusal {
+    fn from(line: String) -> Self {
+        Refusal { line, retry: false }
+    }
+}
+
+impl From<&str> for Refusal {
+    fn from(line: &str) -> Self {
+        line.to_owned().into()
+    }
+}
+
 /// Decide a layer command. `Err` is a refusal line: nothing changes.
-pub fn plan(request: &Request) -> Result<Plan, String> {
+pub fn plan(request: &Request) -> Result<Plan, Refusal> {
     let Request {
         op,
         options,
@@ -184,14 +210,15 @@ pub fn plan(request: &Request) -> Result<Plan, String> {
                 "ChangeToCurrentLayer"
             };
             if chosen.is_empty() {
-                return Err(format!("{command}: no objects selected"));
+                return Err(format!("{command}: no objects selected").into());
             }
             let layer = if op == OP_MATCH_LAYER {
                 let row = picked.ok_or_else(|| format!("{command}: no target object picked"))?;
                 if chosen.contains(&row) {
-                    return Err(format!(
-                        "{command}: the target object is one of the objects to change"
-                    ));
+                    return Err(Refusal::retry(format!(
+                        "{command}: the target object is one of the objects to change \
+                         -- pick an object on another layer"
+                    )));
                 }
                 objects[row].layer
             } else {
@@ -221,14 +248,15 @@ pub fn plan(request: &Request) -> Result<Plan, String> {
                 if find_layer(layers, text).is_some() {
                     return Err(format!(
                         "CopyToLayer: a layer named {text:?} already exists (names must be unique)"
-                    ));
+                    )
+                    .into());
                 }
                 plan.new_layer = Some((None, text.to_owned()));
                 (Target::New, text.to_owned())
             } else {
                 let layer = target("CopyToLayer")?;
                 if layers[layer].locked {
-                    return Err(format!("CopyToLayer: layer {} is locked", name(layer)));
+                    return Err(format!("CopyToLayer: layer {} is locked", name(layer)).into());
                 }
                 (Target::Existing(layer), name(layer).to_owned())
             };
@@ -276,7 +304,8 @@ pub fn plan(request: &Request) -> Result<Plan, String> {
                 return Err(format!(
                     "OneLayerOff: {} is the current layer and cannot be turned off",
                     name(layer)
-                ));
+                )
+                .into());
             }
             if layers[layer].on {
                 plan.visibility.push((layer, false));
@@ -296,9 +325,9 @@ pub fn plan(request: &Request) -> Result<Plan, String> {
                 .map(str::to_owned)
                 .unwrap_or_else(|| next_free_name(layers, name(source)));
             if find_layer(layers, &new_name).is_some() {
-                return Err(format!(
-                    "DupLayer: a layer named {new_name:?} already exists (names must be unique)"
-                ));
+                return Err(Refusal::retry(format!(
+                    "DupLayer: a layer named {new_name:?} already exists -- type another name"
+                )));
             }
             plan.copies = (0..objects.len())
                 .filter(|&row| objects[row].layer == source)
@@ -323,7 +352,8 @@ pub fn plan(request: &Request) -> Result<Plan, String> {
                 return Err(format!(
                     "SelLayerNumber: there is no layer number {number} (numbers run 0 to {})",
                     layers.len().saturating_sub(1)
-                ));
+                )
+                .into());
             }
             plan.select = (0..objects.len())
                 .filter(|&i| {
@@ -337,7 +367,7 @@ pub fn plan(request: &Request) -> Result<Plan, String> {
                 name(number)
             );
         }
-        _ => return Err(String::new()),
+        _ => return Err(String::new().into()),
     }
     Ok(plan)
 }
@@ -407,10 +437,12 @@ fn parse(input: &str) -> Option<Parsed> {
     Some((op, options, current, layers, objects, typed))
 }
 
-/// The plan as the host reads it: a first line `ok` or `refuse`, then one record per line.
-pub fn encode(result: &Result<Plan, String>) -> String {
+/// The plan as the host reads it: a first line `ok`, `refuse` or `retry` (re-prompt), then one record per line.
+pub fn encode(result: &Result<Plan, Refusal>) -> String {
     let plan = match result {
-        Err(line) => return format!("refuse\nR\t{line}"),
+        Err(Refusal { line, retry }) => {
+            return format!("{}\nR\t{line}", if *retry { "retry" } else { "refuse" })
+        }
         Ok(plan) => plan,
     };
     let target = |t: &Target| match t {
