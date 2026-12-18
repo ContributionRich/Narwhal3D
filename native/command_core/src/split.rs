@@ -23,7 +23,9 @@ use crate::protocol::{
     Arg, Context, Descriptor, OptionEvent, OptionKind, OptionSpec, Protocol, Step, StepKind, Value,
 };
 use narwhal_pure_core::curvex::{curve_curve_hits, NurbsView};
-use narwhal_pure_core::curvex_cut_policy::{overlap_cut_params, plan_splits, snap_to_cutter_ends};
+use narwhal_pure_core::curvex_cut_policy::{
+    dedupe_params, overlap_cut_params, plan_splits, snap_to_cutter_ends,
+};
 use narwhal_pure_core::nearest::{search, Nurbs};
 use std::sync::{Arc, OnceLock};
 
@@ -607,6 +609,32 @@ pub fn cut_params(
     cutters: &[&CurveData],
     tol: f64,
 ) -> Result<Option<Vec<[f64; 3]>>, String> {
+    let (t0, t1, params) = raw_cut_params(curve, cutters, tol)?;
+    planned(t0, t1, curve.closed(), &params)
+}
+
+/// The deduplicated cut parameters (not intervals), or `None` when no cut is interior
+/// (closed-curve seam rule). `Trim` plans its own kept spans from these.
+pub fn cut_values(
+    curve: &CurveData,
+    cutters: &[&CurveData],
+    tol: f64,
+) -> Result<Option<Vec<f64>>, String> {
+    let (t0, t1, params) = raw_cut_params(curve, cutters, tol)?;
+    let bad = |_| "the cut parameters are not finite".to_owned();
+    let plan = plan_splits(t0, t1, curve.closed(), true, &params).map_err(bad)?;
+    if plan.interior_cuts.is_empty() {
+        return Ok(None);
+    }
+    dedupe_params(t0, t1, &params).map(Some).map_err(bad)
+}
+
+/// The curve's domain and every raw cut parameter the cutters make on it.
+fn raw_cut_params(
+    curve: &CurveData,
+    cutters: &[&CurveData],
+    tol: f64,
+) -> Result<(f64, f64, Vec<f64>), String> {
     let nurbs = curve.nurbs().ok_or("it has no NURBS form")?;
     let (t0, t1) = nurbs.domain();
     let bad = |_| "the cut parameters are not finite".to_owned();
@@ -639,7 +667,7 @@ pub fn cut_params(
             }
         });
     }
-    planned(t0, t1, curve.closed(), &params)
+    Ok((t0, t1, params))
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

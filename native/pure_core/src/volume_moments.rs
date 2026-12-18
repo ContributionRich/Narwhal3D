@@ -2088,6 +2088,15 @@ pub unsafe extern "C" fn narwhal_pure_core_mesh_volume_moments_v1(
     }
 }
 
+/// OURS: real cube root through detmath (the determinism lint forbids `f64::cbrt`). Used only
+/// for the error-floor length scale, so the 1-ulp-level difference from `cbrt` is immaterial.
+fn det_cbrt(x: f64) -> f64 {
+    if x == 0.0 || !x.is_finite() {
+        return x;
+    }
+    x.signum() * x.abs().dpowf(1.0 / 3.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2358,13 +2367,4 @@ mod tests {
         assert_eq!(rc_open, ERR_OPEN);
         assert!(out_open.iter().all(|&x| x == 7.0));
     }
-}
-
-/// OURS: real cube root through detmath (the determinism lint forbids `f64::cbrt`). Used only
-/// for the error-floor length scale, so the 1-ulp-level difference from `cbrt` is immaterial.
-fn det_cbrt(x: f64) -> f64 {
-    if x == 0.0 || !x.is_finite() {
-        return x;
-    }
-    x.signum() * x.abs().dpowf(1.0 / 3.0)
 }

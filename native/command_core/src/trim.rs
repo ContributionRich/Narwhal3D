@@ -10,7 +10,7 @@
 //! (`nc_session_feed_curve`). Each pick is a point (typed or clicked); the host then resolves
 //! WHICH object lies under it -- picking stays host-side -- and feeds that object's exact data
 //! (`ROLE_TARGET`), or, when nothing trimmable is there, its reason as typed text. Rust solves
-//! the cut parameters on the exact data (`split::cut_params`, the same solver as `Split`),
+//! the cut parameters on the exact data (`split::cut_values`, the same solver as `Split`),
 //! chooses the piece under the pick, and keeps the spans on either side of it: on an open
 //! curve up to two curves, on a closed curve ONE curve, joined across the seam. Only the
 //! crossings that bracket the pick are cut (report #128: later picks must still find their
@@ -24,7 +24,7 @@ use crate::engine::{Error, Input, Payload};
 use crate::protocol::{
     Arg, Context, Descriptor, OptionEvent, OptionKind, OptionSpec, Protocol, Step, StepKind, Value,
 };
-use crate::split::{cut_params, CUT_TOL};
+use crate::split::{cut_values, CUT_TOL};
 use narwhal_pure_core::curvex_cut_policy::plan_splits;
 use narwhal_pure_core::nearest::search;
 use std::sync::{Arc, OnceLock};
@@ -393,7 +393,7 @@ impl TrimState {
             ));
         }
         let refuse = |why: String| Err((format!("{NAME}: {}: {why}", target.name), false));
-        let params = match cut_params(target, &mine, CUT_TOL) {
+        let params = match cut_values(target, &mine, CUT_TOL) {
             Ok(Some(p)) => p,
             Ok(None) => return Err((self.not_crossed(target), false)),
             Err(why) => return refuse(why),

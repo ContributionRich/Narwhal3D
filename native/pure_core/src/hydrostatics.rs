@@ -17,7 +17,6 @@
 //! to full floating-point precision, while simultaneously integrating the exact
 //! waterplane boundary curve via Green's theorem.
 
-use crate::detmath::DetMath;
 use crate::nurbs_record::{read_surface, SurfaceRecord, MAX_SURFACE_CVS};
 use crate::offset::knot_vector_is_valid;
 use crate::planar_area::gauss_legendre;
@@ -1931,6 +1930,7 @@ fn finalize_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detmath::DetMath;
     use crate::surface_mass::integrate_surface;
     use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
@@ -2189,7 +2189,7 @@ mod tests {
             let exact_diam = 2.0 * (1.0 - z_wl * z_wl).sqrt();
 
             let res = compute_hydrostatics(
-                &[sphere.clone()],
+                std::slice::from_ref(&sphere),
                 HydrostaticOptions {
                     waterline_elevation: z_wl,
                     symmetric: false,
@@ -2255,7 +2255,7 @@ mod tests {
         let sphere = rational_sphere([0.0, 0.0, 0.0], 1.0);
         assert_eq!(
             compute_hydrostatics(
-                &[sphere.clone()],
+                std::slice::from_ref(&sphere),
                 HydrostaticOptions {
                     waterline_elevation: f64::NAN,
                     ..HydrostaticOptions::default()
