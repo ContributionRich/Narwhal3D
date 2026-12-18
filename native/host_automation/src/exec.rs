@@ -75,7 +75,8 @@ pub(crate) fn unsupported(
             | Action::NurbsSurface { .. }
             | Action::Transform { .. }
             | Action::Attributes { .. }
-            | Action::CreateLayer { .. } => continue,
+            | Action::CreateLayer { .. }
+            | Action::CreateGroup { .. } => continue,
             Action::Box { .. }
             | Action::Sphere { .. }
             | Action::Cylinder { .. }
@@ -88,7 +89,6 @@ pub(crate) fn unsupported(
             // Undo is served by the extension path (see extension.rs) before this check.
             Action::Point { .. } => "native_point_object_unavailable",
             Action::Curve { .. } => "native_interpolated_curve_unavailable",
-            Action::CreateGroup { .. } => "native_group_table_unavailable",
             _ => "native_kernel_operation_unavailable",
         };
         return Some((op, code));
@@ -197,6 +197,7 @@ fn run(
         built.insert(step.id.clone(), b);
     }
     let mut created_layer = None;
+    let mut created_group = None;
     let mut tx = doc.begin(undo_name);
     let mut objects = Vec::new();
     for step in batch.steps.iter().filter(|s| s.publish) {
@@ -213,6 +214,23 @@ fn run(
                 tx.add_layer(l)
                     .map_err(|_| fail("modeling_layer_unverified"))?;
                 created_layer = Some(row);
+            }
+            Built::Group { name, members } => {
+                // One record: the group row and every membership (MEASURED receipt shape:
+                // ai_modeling._publish_create_group).
+                let gid = tx.add_group(&name).map_err(|_| fail("modeling_group_unverified"))?;
+                for m in &members {
+                    let mut o = tx.document().object(*m).ok_or(fail("object_not_found"))?.clone();
+                    o.attributes.groups.push(gid);
+                    tx.replace_object(o).map_err(|_| fail("modeling_group_unverified"))?;
+                }
+                let actual: Vec<String> = tx.document().group_members(gid).iter().map(Id::to_uuid_string).collect();
+                let expected: Vec<String> = members.iter().map(Id::to_uuid_string).collect();
+                let verified = narwhal_automation::group_state::verify_members(expected, actual)
+                    .map_err(|c| fail(c))?;
+                created_group = Some(json!({"step":step.id,"group_id":gid.to_uuid_string(),
+                    "identity_scope":"stable_uuid_not_name_or_index","name":name,
+                    "member_ids":verified["member_ids"],"member_count":members.len()}));
             }
             Built::Object {
                 object,
@@ -250,6 +268,9 @@ fn run(
     if let Some(layer) = created_layer {
         output["layer"] = layer;
     }
+    if let Some(group) = created_group {
+        output["group"] = group;
+    }
     Ok(output)
 }
 
@@ -273,6 +294,8 @@ enum Built {
         volume: Option<f64>,
     },
     Layer(Layer),
+    /// automation_core::group_state::creation's plan: name and member ids.
+    Group { name: String, members: Vec<Id> },
 }
 
 /// MEASURED: inspect_geometry's receipt facts, measured on the stored object.
@@ -311,7 +334,7 @@ fn resolve<'a>(
     if let Some(b) = built.get(source) {
         return match b {
             Built::Object { .. } => Ok(Source::Intermediate),
-            Built::Layer(_) => Err("curve_source_required"),
+            Built::Layer(_) | Built::Group { .. } => Err("curve_source_required"),
         };
     }
     let id = Id::parse_uuid(source).ok_or("object_not_found")?;
@@ -529,6 +552,10 @@ fn construct(
                 visible: true,
                 locked: false,
             })
+        }
+        Action::CreateGroup { object_ids, name } => {
+            let (name, members) = group_plan(doc, object_ids, name.clone())?;
+            Built::Group { name, members }
         }
         _ => return Err("native_kernel_operation_unavailable"),
     })
@@ -755,4 +782,36 @@ mod tests {
         ];
         assert!(!curve_closed(2, &open, &[0.0, 0.0, 1.0, 1.0], 1e-9));
     }
+}
+
+/// automation_core's create_group policy (the Blender path's `validate_create_group`) on
+/// this document: explicit existing unlocked objects on available layers, 1-64 members, a
+/// free case-folded name (or the next `GroupN`).
+fn group_plan(doc: &Document, object_ids: &[String], name: Option<String>) -> Result<(String, Vec<Id>), &'static str> {
+    use narwhal_automation::group_state::{Member, Row, creation};
+    use narwhal_automation::workspace::LayerRow;
+    let groups: Vec<Row> = doc.groups().iter().enumerate()
+        .map(|(index, g)| Row { id: g.id.to_uuid_string(), name: g.name.clone(), index }).collect();
+    let objects: Vec<Member> = object_ids.iter().map(|requested| {
+        let o = Id::parse_uuid(requested).and_then(|id| doc.object(id));
+        Member {
+            requested_id: requested.clone(),
+            object_id: o.map(|o| o.id.to_uuid_string()),
+            locked: o.is_some_and(|o| o.attributes.mode == narwhal_host_document::MODE_LOCKED
+                || o.attributes.mode == narwhal_host_document::MODE_BLOCK_MEMBER),
+            layer_id: o.map(|o| o.attributes.layer.to_uuid_string()),
+        }
+    }).collect();
+    let layers: Vec<LayerRow> = doc.layers().iter().map(|l| LayerRow {
+        id: l.id.to_uuid_string(),
+        parent_id: (l.parent != Id::NIL).then(|| l.parent.to_uuid_string()),
+        visible: l.visible,
+        locked: l.locked,
+    }).collect();
+    let plan = creation(groups, objects, layers, name, Id::new_random().to_uuid_string())?;
+    let name = plan["name"].as_str().ok_or("modeling_group_unverified")?.to_string();
+    let members = plan["member_ids"].as_array().ok_or("modeling_group_unverified")?
+        .iter().map(|v| v.as_str().and_then(Id::parse_uuid).ok_or("modeling_group_unverified"))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((name, members))
 }

@@ -64,6 +64,9 @@ fn modeling_enabled() -> bool {
     std::env::var("NARWHAL_AUTOMATION_MODELING").as_deref() == Ok("reviewed-v1")
 }
 fn tool_list() -> Vec<Tool> {
+    tool_list_for(modeling_enabled())
+}
+fn tool_list_for(modeling: bool) -> Vec<Tool> {
     let mut tools: Vec<Tool> = catalog::READS
         .iter()
         .map(|(name, _alias, description)| {
@@ -94,7 +97,7 @@ fn tool_list() -> Vec<Tool> {
                 .open_world(false),
         ),
     );
-    if modeling_enabled() {
+    if modeling {
         for (name, description) in [
             (
                 "narwhal.capture_view",
@@ -622,25 +625,17 @@ mod parity {
     const IN_APP_ONLY: &[&str] = &[];
     /// MEASURED drift, each with its reason. Polling/cancel: the in-app loop receives
     /// results from the host directly and cancels from the approval card, while an external
-    /// client must poll. The other four are in `definitions()` and handled in-app
-    /// (conversation.rs tool dispatch) but filtered out of `agent_definitions()`, the list
-    /// sent to the provider -- a recorded gap for #1050, not silently accepted.
+    /// client must poll.
     const MCP_ONLY: &[&str] = &[
         "narwhal.capture_view_result",
         "narwhal.export_result",
         "narwhal.model_result",
         "narwhal.model_cancel",
-        "narwhal.draft",
-        "narwhal.rail_pipe_design",
-        "narwhal.reconcile_resume",
-        "narwhal.surface_net_variation",
     ];
 
     #[test]
     fn in_app_agent_and_mcp_server_expose_the_same_tools() {
-        // SAFETY: single test reading the flag; no other thread mutates it.
-        unsafe { std::env::set_var("NARWHAL_AUTOMATION_MODELING", "reviewed-v1") };
-        let mcp: BTreeSet<String> = tool_list()
+        let mcp: BTreeSet<String> = tool_list_for(true)
             .into_iter()
             .map(|t| t.name.to_string())
             .collect();
