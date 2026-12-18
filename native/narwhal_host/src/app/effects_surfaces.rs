@@ -341,7 +341,7 @@ impl App {
                 let mut out = Vec::new();
                 for n in &r.names {
                     let a = recipe_named(doc, n)?;
-                    out.push(exact_solid("Cap", json!({"kind": "cap", "a": a}))?);
+                    out.push(exact_solid("Cap", cap_tree(&a)?)?);
                     remove.push(n.clone());
                 }
                 out
@@ -513,6 +513,44 @@ impl App {
         }
         Ok((names.join(", "), true))
     }
+}
+
+/// MEASURED `cap_worker._worker` mode `create`: the version-1 Cap tree
+/// `{kind: cap, version: 1, a, tolerance, source, result}` whose `source` and `result` are
+/// `native_master` snapshots of the operand and the capped shape (geometry_core verifies
+/// that binding on every replay). Both are built in the supervised worker.
+fn cap_tree(a: &Value) -> Result<Value, String> {
+    let tolerance = crate::commands::DOCUMENT_TOLERANCE;
+    let source = crate::exact::replay(&a.to_string())?;
+    let result =
+        crate::exact::replay(&json!({"kind": "cap", "a": a, "tolerance": tolerance}).to_string())?;
+    let tree = json!({"kind": "cap", "version": 1, "a": a, "tolerance": tolerance,
+        "source": native_master(&source)?, "result": native_master(&result)?});
+    // The bound tree must replay (geometry_core checks source/snapshot/result).
+    crate::exact::replay(&tree.to_string())?;
+    Ok(tree)
+}
+
+/// MEASURED `occt_backend.native_master_recipe`: `{kind: native_master, encoding: "OCCT
+/// BinTools", wrapper_type: <the shape's TopoDS class>, data: <base64>}`.
+fn native_master(bytes: &[u8]) -> Result<Value, String> {
+    use base64::Engine as _;
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let node = |w: &str| {
+        json!({"kind": "native_master", "encoding": "OCCT BinTools", "wrapper_type": w,
+            "data": data})
+    };
+    let wrapper = [
+        "TopoDS_Solid",
+        "TopoDS_Shell",
+        "TopoDS_Compound",
+        "TopoDS_CompSolid",
+        "TopoDS_Face",
+    ]
+    .into_iter()
+    .find(|w| crate::exact::replay_flags(&node(w).to_string(), 0).is_ok())
+    .ok_or("Cap: the exact result is not a solid, shell or compound")?;
+    Ok(node(wrapper))
 }
 
 /// A point on a `planar_face` recipe's outer boundary.
@@ -770,6 +808,35 @@ mod tests {
         typed(&mut a, &format!("Cap\n{tube}\n\n"));
         let (v, i) = last_solid(&a);
         assert_eq!(v["kind"], "cap", "{}", last(&a));
+        // The Python form (cap_worker `create`): exactly these keys, version 1, the operand's
+        // recipe as `a`, and native_master snapshots of the source and the result.
+        let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["a", "kind", "result", "source", "tolerance", "version"]
+        );
+        assert_eq!(
+            (v["version"].as_i64(), v["tolerance"].as_f64()),
+            (Some(1), Some(0.001))
+        );
+        assert_eq!(v["a"]["kind"], "extrusion");
+        for k in ["source", "result"] {
+            let mut m: Vec<&str> = v[k]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            m.sort_unstable();
+            assert_eq!(m, ["data", "encoding", "kind", "wrapper_type"], "{k}");
+            assert_eq!(
+                (v[k]["kind"].as_str(), v[k]["encoding"].as_str()),
+                (Some("native_master"), Some("OCCT BinTools"))
+            );
+        }
+        assert_eq!(v["source"]["wrapper_type"], "TopoDS_Shell");
+        assert_eq!(v["result"]["wrapper_type"], "TopoDS_Solid");
         assert_eq!(i.airtight, 1, "{i:?}");
         assert!((i.volume - cyl).abs() < 1e-6 * cyl, "{}", i.volume);
         assert_eq!(
