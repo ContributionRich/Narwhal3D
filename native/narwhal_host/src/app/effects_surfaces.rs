@@ -168,9 +168,68 @@ fn planar_regions(curves: &[&NurbsCurve], n: P3) -> Vec<Vec<usize>> {
 }
 
 impl App {
+    /// Shell's face prompt is active (viewport clicks pick faces, MEASURED `ShellCmd.pick_face`).
+    pub(super) fn picking_shell_faces(&self) -> bool {
+        self.runner.active_name() == Some("Shell")
+            && self
+                .runner
+                .prompt()
+                .is_some_and(|p| p.starts_with("Select faces to remove"))
+    }
+
+    /// The exact solid face under the cursor: the solid's name and the face's 1-based id
+    /// (the nearest face hit by the pick ray, in front of everything else).
+    pub(super) fn face_at(&self, x: f64, y: f64) -> Option<(String, u32)> {
+        let cam = self.view_camera(x, y)?;
+        let m = cam.view_projection();
+        let clip = |p: P3| -> Option<(f64, f64, f64)> {
+            let row = |r: usize| (0..3).map(|k| m[r * 4 + k] * p[k]).sum::<f64>() + m[r * 4 + 3];
+            let w = row(3);
+            let (sx, sy) = crate::snap::project(cam, p)?;
+            (w > 1e-12).then(|| (sx, sy, row(2) / w))
+        };
+        let mut best: Option<(f64, String, u32)> = None;
+        for o in &self.scene.doc.objects {
+            if !matches!(o.geometry, Geometry::Solid(_)) {
+                continue;
+            }
+            let Some(d) = self.scene.exact.get(&o.id) else {
+                continue;
+            };
+            for (k, f) in d.faces.iter().enumerate() {
+                for t in &f.triangles {
+                    let Some([a, b, c]) = t
+                        .iter()
+                        .map(|i| clip(f.vertices[*i as usize]))
+                        .collect::<Option<Vec<_>>>()
+                        .and_then(|v| <[_; 3]>::try_from(v).ok())
+                    else {
+                        continue;
+                    };
+                    let area = (b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1);
+                    if area.abs() < 1e-12 {
+                        continue;
+                    }
+                    let w1 = ((b.0 - x) * (c.1 - y) - (c.0 - x) * (b.1 - y)) / area;
+                    let w2 = ((c.0 - x) * (a.1 - y) - (a.0 - x) * (c.1 - y)) / area;
+                    let w3 = 1.0 - w1 - w2;
+                    if w1 < 0.0 || w2 < 0.0 || w3 < 0.0 {
+                        continue;
+                    }
+                    let z = w1 * a.2 + w2 * b.2 + w3 * c.2;
+                    if best.as_ref().is_none_or(|b| z < b.0) {
+                        best = Some((z, o.id_string(), k as u32 + 1));
+                    }
+                }
+            }
+        }
+        best.map(|b| (b.1, b.2))
+    }
+
     pub(super) fn surface_effect(&mut self, r: SurfaceRequest) -> Result<(String, bool), String> {
         let doc = &self.scene.doc;
         let mut remove: Vec<String> = Vec::new();
+        let mut self_remove: Vec<String> = Vec::new();
         let mut extra: Option<String> = None;
         let made: Vec<Geometry> = match r.command {
             CommandId::PlanarSrf => {
@@ -373,6 +432,51 @@ impl App {
                 }
                 out
             }
+            CommandId::Shell => {
+                // MEASURED `bridge.shell_occt`: the picked faces (1-based topology ids) and
+                // the faces nearest the picked points are removed; recipe `shell`.
+                let n = &r.names[0];
+                let a = recipe_named(doc, n)?;
+                let o = doc
+                    .objects
+                    .iter()
+                    .find(|o| &o.id_string() == n)
+                    .ok_or("gone")?;
+                let Geometry::Solid(source) = &o.geometry else {
+                    return Err(format!("Shell: {n} is not an exact solid"));
+                };
+                let fresh;
+                let display = match self.scene.exact.get(&o.id) {
+                    Some(d) => d,
+                    None => {
+                        fresh = crate::exact::tessellate(n, source, 0.01)?;
+                        &fresh
+                    }
+                };
+                let count = display.faces.len() as u32;
+                if let Some(bad) = r.faces.iter().find(|f| !(1..=count).contains(*f)) {
+                    return Err(format!("Shell: face {bad} is not a face of the solid"));
+                }
+                let mut remove: Vec<u32> = r.faces.clone();
+                for p in &r.picks {
+                    remove.push(
+                        nearest_face(display, *p).ok_or("Shell: no face is near that point")?,
+                    );
+                }
+                remove.sort_unstable();
+                remove.dedup();
+                if remove.len() as u32 >= count {
+                    return Err("Shell: leave at least one face unselected".into());
+                }
+                let made = exact_solid(
+                    "Shell",
+                    json!({"kind": "shell", "a": a, "remove": remove, "thickness": r.distance}),
+                )?;
+                if r.flag(sc::SURFACE_DELETE_INPUT) {
+                    self_remove.push(n.clone());
+                }
+                vec![made]
+            }
             other => return Err(format!("{other:?}: not implemented in the native host yet")),
         };
         let color = doc
@@ -380,6 +484,7 @@ impl App {
             .iter()
             .find(|o| r.names.first() == Some(&o.id_string()))
             .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
+        remove.extend(self_remove);
         let names = self
             .history
             .replace(&mut self.scene.doc, &remove, made, color)?;
@@ -399,6 +504,58 @@ fn face_point(a: &Value) -> Option<P3> {
         _ => first.get("poles")?.get(0)?,
     };
     serde_json::from_value(v.clone()).ok()
+}
+
+/// The 1-based id of the display face nearest `p` (display face order is the topology
+/// order, MEASURED for edges in `App::edge_at`). Only resolves the pick; the geometry built
+/// is the exact recipe.
+fn nearest_face(d: &crate::exact::Display, p: P3) -> Option<u32> {
+    let mut best: Option<(f64, u32)> = None;
+    for (k, f) in d.faces.iter().enumerate() {
+        for t in &f.triangles {
+            let q = closest_on_triangle(p, t.map(|i| f.vertices[i as usize]));
+            let dd = dot(sub(q, p), sub(q, p));
+            if best.is_none_or(|b| dd < b.0) {
+                best = Some((dd, k as u32 + 1));
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// Ericson, Real-Time Collision Detection 5.1.5.
+fn closest_on_triangle(p: P3, [a, b, c]: [P3; 3]) -> P3 {
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let at = |u: f64, v: f64| [0, 1, 2].map(|k| a[k] + ab[k] * u + ac[k] * v);
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = sub(p, b);
+    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return at(d1 / (d1 - d3), 0.0);
+    }
+    let cp = sub(p, c);
+    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return at(0.0, d2 / (d2 - d6));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return [0, 1, 2].map(|k| b[k] + (c[k] - b[k]) * w);
+    }
+    let den = 1.0 / (va + vb + vc);
+    at(vb * den, vc * den)
 }
 
 /// The normal of a `planar_face` recipe's outer loop (the surfaces PlanarSrf/Plane make).
@@ -632,5 +789,84 @@ mod tests {
         assert!(i.face_count >= 1);
         // Audit gate 4: no face is planar strips along a curved rail.
         assert_eq!(planes(&i), 0, "{i:?}");
+    }
+
+    fn add_box(a: &mut App) -> String {
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Recipe(
+                    r#"{"kind":"box","dx":10,"dy":10,"dz":4}"#.into(),
+                )),
+            )
+            .unwrap();
+        a.sync();
+        name(a, 0)
+    }
+
+    /// The removed face is the picked one: the cavity floor (z = 1) is a face, the top is open.
+    fn assert_open_top_shell(a: &App) {
+        let (v, i) = last_solid(a);
+        assert_eq!(v["kind"], "shell", "{}", last(a));
+        assert_eq!(i.airtight, 1, "{i:?}");
+        assert!(
+            (i.volume - (400.0 - 8.0 * 8.0 * 3.0)).abs() < 1e-6,
+            "{}",
+            i.volume
+        );
+        let o = a.scene.doc.objects.last().unwrap();
+        let Geometry::Solid(s) = &o.geometry else {
+            unreachable!()
+        };
+        let d = crate::exact::tessellate("t", s, 0.1).unwrap();
+        let flat_at = |z: f64| {
+            d.faces
+                .iter()
+                .any(|f| f.vertices.iter().all(|p| (p[2] - z).abs() < 1e-9))
+        };
+        assert!(
+            flat_at(1.0) && flat_at(0.0) && !flat_at(3.0),
+            "the top was removed"
+        );
+    }
+
+    #[test]
+    fn shell_removes_the_face_nearest_a_typed_point() {
+        let mut a = app();
+        let b = add_box(&mut a);
+        typed(&mut a, &format!("Shell\n{b}\n\n"));
+        assert!(
+            last(&a).contains("pick at least one face to remove"),
+            "{}",
+            last(&a)
+        );
+        typed(&mut a, "5,5,4\n");
+        assert!(last(&a).contains("1 face(s) picked"), "{}", last(&a));
+        typed(&mut a, "\n");
+        assert!(
+            last(&a).contains("(thickness 1, 1 face(s) removed)"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            1,
+            "DeleteInput=Yes replaces the box"
+        );
+        assert_open_top_shell(&a);
+    }
+
+    #[test]
+    fn shell_picks_the_face_under_a_viewport_click() {
+        let mut a = app();
+        let b = add_box(&mut a);
+        typed(&mut a, &format!("Shell\n{b}\n"));
+        a.scene.exact.update(&a.scene.doc, 0.01);
+        let cam = *a.scene.camera();
+        let (x, y) = crate::snap::project(&cam, [5.0, 5.0, 4.0]).unwrap();
+        a.click(x, y);
+        assert!(last(&a).contains("1 face(s) picked"), "{}", last(&a));
+        typed(&mut a, "\n");
+        assert_open_top_shell(&a);
     }
 }

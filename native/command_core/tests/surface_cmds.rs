@@ -19,7 +19,7 @@ fn run(id: CommandId, inputs: &[Input]) -> (Vec<String>, Option<SurfaceRequest>,
             let Payload::Surface(r) = reply.effect.unwrap().payload else {
                 panic!("a surface effect")
             };
-            return (prompts, Some(r), last);
+            return (prompts, Some(*r), last);
         }
         prompts.push(reply.prompt);
     }
@@ -170,4 +170,48 @@ fn offsetsrf_options_then_enter() {
         ],
     );
     assert!(r.is_some(), "{p:?} {m}");
+}
+
+#[test]
+fn shell_face_step_matches_python() {
+    let pick = |owner: &str, id: u32| format!("{}{owner} {id}", sc::FACE_PICK);
+    let (a, b) = (pick("id7", 3), pick("other", 2));
+    let (p, r, msg) = run(CommandId::Shell, &[Input::Text("id7"), Input::Enter]);
+    assert!(
+        p[1].starts_with(sc::SHELL_FACES_PROMPT.trim_end_matches(':')),
+        "{p:?}"
+    );
+    assert!(r.is_none());
+    assert_eq!(msg, "Shell: pick at least one face to remove");
+    let (_, _, msg) = run(CommandId::Shell, &[Input::Text("id7"), Input::Text(&b)]);
+    assert_eq!(
+        msg,
+        "Shell: that face belongs to other, not to the solid being shelled"
+    );
+    let (_, _, msg) = run(
+        CommandId::Shell,
+        &[Input::Text("id7"), Input::Text(&a), Input::Text(&a)],
+    );
+    assert_eq!(msg, "Shell: face 3 is already picked");
+    let (_, _, msg) = run(
+        CommandId::Shell,
+        &[Input::Text("id7"), Input::Text("Thickness=-2")],
+    );
+    assert_eq!(msg, "Shell: the shell thickness must be positive");
+    let r = run(
+        CommandId::Shell,
+        &[
+            Input::Text("id7"),
+            Input::Text(&a),
+            Input::Text("1,2,3"),
+            Input::Enter,
+        ],
+    )
+    .1
+    .unwrap();
+    assert!(r.flag(sc::SURFACE_DELETE_INPUT));
+    assert_eq!(
+        (r.faces, r.picks, r.distance),
+        (vec![3], vec![[1.0, 2.0, 3.0]], 1.0)
+    );
 }

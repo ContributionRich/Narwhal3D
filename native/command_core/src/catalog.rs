@@ -332,6 +332,7 @@ pub const HOST_GATED: &[(Provider, &str, CommandId)] = &[
     ),
     (Provider::Solid, "sweep1", CommandId::Sweep1),
     (Provider::Commands, "offsetsrf", CommandId::OffsetSrf),
+    (Provider::Commands, "shell", CommandId::Shell),
 ];
 
 fn executor_for(

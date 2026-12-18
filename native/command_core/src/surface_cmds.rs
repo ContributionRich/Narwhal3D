@@ -28,9 +28,15 @@ pub const SURFACE_THROUGH_POINT: u32 = 16;
 /// MEASURED `OffsetSrfCmd.FLIP_PROMPT`.
 pub const FLIP_PROMPT: &str = "Select object to flip direction. Press Enter when done:";
 pub const THROUGH_PROMPT: &str = "Point to offset through:";
+/// MEASURED `ShellCmd.steps[1]`.
+pub const SHELL_FACES_PROMPT: &str = "Select faces to remove from closed polysurface. Leave at least one face unselected. Press Enter when done:";
+/// The host's face pick at the Shell face prompt: this prefix, the solid's name, a space and
+/// the 1-based face id
+/// (a viewport click on a face, never the CPlane point behind it; MEASURED `ShellCmd.pick_face`).
+pub const FACE_PICK: &str = "\u{1}face ";
 
 /// Every surface command this module runs, in the brief's order.
-pub const COMMANDS: [CommandId; 8] = [
+pub const COMMANDS: [CommandId; 9] = [
     CommandId::PlanarSrf,
     CommandId::EdgeSrf,
     CommandId::Cap,
@@ -39,6 +45,7 @@ pub const COMMANDS: [CommandId; 8] = [
     CommandId::ExtrudeCrvTapered,
     CommandId::Sweep1,
     CommandId::OffsetSrf,
+    CommandId::Shell,
 ];
 
 pub fn is_surface(c: CommandId) -> bool {
@@ -62,6 +69,10 @@ pub struct SurfaceRequest {
     /// ExtrudeCrvTapered's Corners (Sharp, Round, Smooth).
     pub corners: String,
     pub flags: u32,
+    /// Shell: faces picked in the viewport (1-based topology ids) and picked points (each
+    /// removes the face nearest it).
+    pub faces: Vec<u32>,
+    pub picks: Vec<[f64; 3]>,
     /// The active CPlane normal: the default direction's side (`extrude_plan::default_direction`).
     pub cplane_z: [f64; 3],
 }
@@ -97,6 +108,7 @@ pub fn effect_kind(c: CommandId) -> EffectKind {
         CommandId::ExtrudeCrvToPoint => EffectKind::ExtrudeCrvToPoint,
         CommandId::ExtrudeCrvTapered => EffectKind::ExtrudeCrvTapered,
         CommandId::Sweep1 => EffectKind::CreateSweep1,
+        CommandId::Shell => EffectKind::ShellSolid,
         _ => EffectKind::OffsetSrf,
     }
 }
@@ -244,6 +256,22 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                     toggle("BothSides", false),
                 ],
             ),
+            build(
+                "Shell",
+                &[
+                    ("Select the solid to shell:", Objects),
+                    (SHELL_FACES_PROMPT, Point),
+                ],
+                vec![
+                    option(
+                        "Thickness",
+                        OptionKind::NumberValue,
+                        Some(Value::Number(1.0)),
+                    ),
+                    toggle("DeleteInput", true),
+                    mode("EditThickness"),
+                ],
+            ),
         ]
     });
     let i = COMMANDS.iter().position(|x| *x == c).unwrap_or(0);
@@ -297,6 +325,8 @@ pub fn payload(
         draft_deg: 0.0,
         corners: String::new(),
         flags: 0,
+        faces: Vec::new(),
+        picks: Vec::new(),
         cplane_z,
     };
     let bit = |n: &str, b: u32| if on(protocol, n) { b } else { 0 };
@@ -348,6 +378,11 @@ pub fn payload(
                 );
             }
         }
+        CommandId::Shell => {
+            r.distance = number(protocol, "Thickness", 1.0);
+            r.faces = state.faces.clone();
+            r.picks = state.picks.clone();
+        }
         CommandId::OffsetSrf => {
             if let Some(Arg::Point(p)) = protocol.args.get(1) {
                 r.point = Some(*p);
@@ -365,7 +400,7 @@ pub fn payload(
         }
         _ => {}
     }
-    Ok(Payload::Surface(r))
+    Ok(Payload::Surface(Box::new(r)))
 }
 
 /// The APPLIED message: "Created X" (MEASURED `PlanarSrfCmd`/`EdgeSrfCmd` style), with the
@@ -380,6 +415,12 @@ pub fn applied_message(r: &SurfaceRequest, text: &str) -> Option<String> {
         CommandId::ExtrudeSrf | CommandId::ExtrudeCrvTapered => {
             format!("Created {text} (h={})", crate::text::format_g(r.distance))
         }
+        // MEASURED `ShellCmd.execute`: f"Created {display} (thickness {t}, {n} face(s) removed)".
+        CommandId::Shell => format!(
+            "Created {text} (thickness {}, {} face(s) removed)",
+            crate::text::format_num(r.distance),
+            r.faces.len() + r.picks.len()
+        ),
         CommandId::OffsetSrf => format!(
             "Created {text} (offset {})",
             crate::text::format_g(r.distance)
@@ -395,6 +436,9 @@ pub struct SurfaceState {
     pub flip: bool,
     /// ThroughPoint chosen: the second step asks for a point.
     pub through: bool,
+    /// Shell: picked face ids and points.
+    pub faces: Vec<u32>,
+    pub picks: Vec<[f64; 3]>,
 }
 
 impl SurfaceState {
@@ -479,6 +523,95 @@ impl SurfaceState {
             return Ok(Step::stay(Some(format!(
                 "{NAME}: the Corner option is not implemented yet"
             ))));
+        }
+        Ok(step)
+    }
+
+    /// MEASURED `ShellCmd._feed` / `pick_face` / `on_option_set`.
+    pub fn feed_shell(
+        &mut self,
+        protocol: &mut Protocol,
+        input: Input<'_>,
+        ctx: &Context<'_>,
+    ) -> Result<Step, Error> {
+        const NAME: &str = "Shell";
+        let at_faces = protocol.step_index == 1 && !protocol.has_pending_option();
+        let picked = |s: &Self| {
+            Step::stay(Some(format!(
+                "{} face(s) picked -- press Enter when done",
+                s.faces.len() + s.picks.len()
+            )))
+        };
+        let line = match input {
+            Input::Cancel => return Ok(Step::finish(Some(format!("{NAME} cancelled")))),
+            Input::Point(p) if at_faces => {
+                self.picks.push(p);
+                return Ok(picked(self));
+            }
+            Input::Point(p) => return protocol.feed_point(p).ok_or(Error::Unsupported),
+            Input::CurvePoint(..) => return Err(Error::Malformed),
+            Input::Enter => "",
+            Input::Text(t) | Input::TextWithCursor(t, _) => t,
+        };
+        if let Some(pick) = line.strip_prefix(FACE_PICK) {
+            let (owner, id) = pick.rsplit_once(' ').ok_or(Error::Malformed)?;
+            let id: u32 = id.trim().parse().map_err(|_| Error::Malformed)?;
+            if !at_faces {
+                return Ok(Step::stay(None));
+            }
+            let solid = match protocol.args.first() {
+                Some(Arg::Names(n)) => n.first().cloned(),
+                Some(Arg::Text(n)) => Some(n.clone()),
+                _ => None,
+            };
+            if solid.as_deref() != Some(owner) {
+                return Ok(Step::stay(Some(format!(
+                    "{NAME}: that face belongs to {owner}, not to the solid being shelled"
+                ))));
+            }
+            if self.faces.contains(&id) {
+                return Ok(Step::stay(Some(format!(
+                    "{NAME}: face {id} is already picked"
+                ))));
+            }
+            self.faces.push(id);
+            return Ok(picked(self));
+        }
+        let raw = strip(line);
+        if protocol.peek_mode(line, ctx) == Some("EditThickness") {
+            return Ok(Step::stay(Some(format!(
+                "{NAME}: EditThickness is not implemented in the native host yet"
+            ))));
+        }
+        if at_faces && raw.is_empty() {
+            if self.faces.is_empty() && self.picks.is_empty() {
+                return Ok(Step::stay(Some(format!(
+                    "{NAME}: pick at least one face to remove"
+                ))));
+            }
+            return Ok(protocol.advance_arg(Arg::Text(String::new())));
+        }
+        if at_faces && protocol.peek_mode(line, ctx).is_none() {
+            let v: Vec<f64> = raw
+                .split(',')
+                .filter_map(|x| crate::text::parse_number(x.trim(), ctx.model_unit).ok())
+                .collect();
+            if v.len() == 3 && raw.split(',').count() == 3 {
+                self.picks.push(ctx.cplane.to_world(v[0], v[1], v[2]));
+                return Ok(picked(self));
+            }
+        }
+        let before = protocol.option_value("Thickness").cloned();
+        let step = protocol.feed_text(line, ctx);
+        if let Some(Value::Number(t)) = protocol.option_value("Thickness").cloned() {
+            if Some(Value::Number(t)) != before
+                && narwhal_pure_core::offset_shell::validate_shell_thickness(t, 0.0).is_err()
+            {
+                protocol.set_option_value("Thickness", Value::Number(1.0));
+                return Ok(Step::stay(Some(format!(
+                    "{NAME}: the shell thickness must be positive"
+                ))));
+            }
         }
         Ok(step)
     }

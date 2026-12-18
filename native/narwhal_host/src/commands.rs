@@ -26,7 +26,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 54] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 55] = [
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -81,6 +81,7 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 54] = [
     CommandId::ExtrudeCrvTapered,
     CommandId::Sweep1,
     CommandId::OffsetSrf,
+    CommandId::Shell,
 ];
 
 /// A regular polygon's closed vertex loop. MEASURED (bridge.make_polygon and the
@@ -187,7 +188,7 @@ pub enum Effect {
     Revolve(narwhal_command_core::revolve::RevolveRequest),
     Pipe(narwhal_command_core::pipe::PipeRequest),
     /// A surface command's exact build (`surface_cmds`).
-    Surface(narwhal_command_core::surface_cmds::SurfaceRequest),
+    Surface(Box<narwhal_command_core::surface_cmds::SurfaceRequest>),
     Loft {
         names: Vec<String>,
         style: &'static str,

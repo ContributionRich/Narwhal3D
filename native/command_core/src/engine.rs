@@ -121,6 +121,7 @@ pub enum CommandId {
     ExtrudeCrvTapered = 62,
     Sweep1 = 63,
     OffsetSrf = 64,
+    Shell = 65,
 }
 
 impl CommandId {
@@ -185,6 +186,7 @@ impl CommandId {
             62 => Some(Self::ExtrudeCrvTapered),
             63 => Some(Self::Sweep1),
             64 => Some(Self::OffsetSrf),
+            65 => Some(Self::Shell),
             42 => Some(Self::Join),
             _ => None,
         }
@@ -785,7 +787,8 @@ impl CommandId {
             | Self::ExtrudeCrvToPoint
             | Self::ExtrudeCrvTapered
             | Self::Sweep1
-            | Self::OffsetSrf) => surface_cmds::descriptor(c),
+            | Self::OffsetSrf
+            | Self::Shell) => surface_cmds::descriptor(c),
             // MEASURED: commands.py SplitCmd; `split::SplitState` owns the steps.
             Self::Split => split::descriptor(),
             // MEASURED: commands.py TrimCmd; `trim::TrimState` owns the picks.
@@ -1248,6 +1251,7 @@ pub enum EffectKind {
     ExtrudeCrvTapered = 60,
     CreateSweep1 = 61,
     OffsetSrf = 62,
+    ShellSolid = 63,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1448,7 +1452,7 @@ pub enum Payload {
     /// One chamfer's document change.
     CreateChamferCurves(fillet::CornerRequest),
     /// One surface command's exact build (`surface_cmds`).
-    Surface(surface_cmds::SurfaceRequest),
+    Surface(Box<surface_cmds::SurfaceRequest>),
     Execute(Vec<Arg>),
 }
 
@@ -2814,7 +2818,8 @@ impl Session {
                         | CommandId::ExtrudeCrvToPoint
                         | CommandId::ExtrudeCrvTapered
                         | CommandId::Sweep1
-                        | CommandId::OffsetSrf),
+                        | CommandId::OffsetSrf
+                        | CommandId::Shell),
                     ) => {
                         match surface_cmds::payload(c, &self.surface, &self.protocol, self.cplane.z)
                         {
@@ -5368,6 +5373,10 @@ impl Session {
         }
         if self.command == Some(CommandId::Array) {
             let step = next.array.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Shell) {
+            let step = next.surface.feed_shell(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::OffsetSrf) {

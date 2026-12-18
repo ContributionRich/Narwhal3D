@@ -1644,7 +1644,7 @@ impl App {
             }
         }
         let effect = match effect {
-            Effect::Surface(r) => return self.surface_effect(r),
+            Effect::Surface(r) => return self.surface_effect(*r),
             e => e,
         };
         if effects_curves::handles(&effect) {
@@ -3466,6 +3466,22 @@ impl App {
                     None => Changed::default(),
                 }
             }
+            Click::Viewport if self.picking_shell_faces() => match self.face_at(x, y) {
+                Some((name, face)) => {
+                    let pick = format!(
+                        "{}{name} {face}",
+                        narwhal_command_core::surface_cmds::FACE_PICK
+                    );
+                    let step = self.runner.feed(Input::Text(&pick));
+                    self.log(step)
+                }
+                None => {
+                    self.hud
+                        .cmd
+                        .message("Shell: there is no face of the solid under the cursor");
+                    Changed::default()
+                }
+            },
             Click::Viewport if self.picking_edges() => match self.edge_at(x, y) {
                 Some((name, edge)) => {
                     // command_core's bevel edge pick: [edge id, BEVEL_OP_ADD, 0] with the
