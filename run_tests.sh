@@ -1346,6 +1346,7 @@ if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     gate_group gui-display --after gui-heavy --uses gui
     run "Trim box live" "$PYTHON" spike/test_trim_box_gui.py --launch --baseline
     run "overlap selection menu live" "$PYTHON" spike/test_selection_menu_gui.py --launch
+    run "command-bar text selection live" "$PYTHON" spike/test_cmdbar_select_gui.py --launch
     run "click-local selection menu live" "$PYTHON" spike/test_selection_menu_gui.py --launch --scenario click-local
     for first in vertex edge face object; do
         run "first overlap chooser visible: $first" "$PYTHON" spike/test_selection_visibility_07.py --launch --first "$first"

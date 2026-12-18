@@ -1667,7 +1667,9 @@ def _cmdbar_text_press(rx, ry):
     """Start a text selection; True when the press landed on command-bar text."""
     import time
     hit = _cmdbar_text_at(rx, ry, clamp=False)
-    cmdbar_selection_clear()
+    # Keep the pressed selection's click history: the Rust state counts double and
+    # triple clicks only across presses it was not cleared between.
+    cmdbar_selection_clear(keep=None if hit is None else hit[0])
     if hit is None:
         return False
     which, row, col, text = hit
@@ -1678,6 +1680,16 @@ def _cmdbar_text_press(rx, ry):
         _cmdbar_push_input_selection()
     redraw_cmdbar()
     return True
+
+
+def _cmdbar_press_on_text(win_x, win_y):
+    """True when a window point lies on command-bar input or history text."""
+    area = _cmdbar_area()
+    region = next((r for r in area.regions if r.type == "WINDOW"), None) if area else None
+    if region is None or not (region.x <= win_x < region.x + region.width
+                              and region.y <= win_y < region.y + region.height):
+        return False
+    return _cmdbar_text_at(win_x - region.x, win_y - region.y, clamp=False) is not None
 
 
 def cmdbar_selection_drag(win_x, win_y):
@@ -1717,14 +1729,20 @@ def cmdbar_selection_release():
     return True
 
 
-def cmdbar_selection_clear():
-    """Click elsewhere: drop both selections (history and input line) and any drag."""
+def cmdbar_selection_clear(keep=None):
+    """Click elsewhere: drop both selections (history and input line) and any drag.
+
+    `keep` ("history" or "input") leaves that selection's state alone for a press that
+    lands on its text: the press replaces the range itself and must see the earlier
+    presses to count a double or triple click."""
     _cmdbar_sel["drag"] = None
     field = shell_input.sync(app_state.input_buffer)
-    if field.selection() is not None:
+    if keep != "input" and field.selection() is not None:
         field.set_caret(field.caret, select=False)
         redraw_cmdbar()
     for which in ("history", "input"):
+        if which == keep:
+            continue
         if _cmdbar_sel[which] is not None and _cmdbar_sel[which].range() is not None:
             _cmdbar_sel[which].clear()
             redraw_cmdbar()
@@ -10288,8 +10306,9 @@ class NARWHAL_OT_command_input(Operator):
             mx, my = event.mouse_x, event.mouse_y
             cmd = st.active_command
             # a press anywhere drops the old text selection; a press on bar text
-            # starts a new one below (_click_command_bar)
-            cmdbar_selection_clear()
+            # starts a new one below (_click_command_bar), which clears the rest itself
+            if not _cmdbar_press_on_text(mx, my):
+                cmdbar_selection_clear()
             osnap_row = osnap_panel_at(mx, my)
             left_hdr = left_header_at(mx, my)
             side_action = sidebar_action_at(mx, my)
