@@ -52,6 +52,7 @@ use narwhal_pure_core::catenary::{
     CATENARY_MODE_LENGTH as PURE_MODE_LENGTH, CATENARY_MODE_PARAMETER as PURE_MODE_PARAMETER,
 };
 use narwhal_pure_core::coil::narwhal_pure_core_catenary_plan_v2;
+use narwhal_pure_core::detmath::DetMath;
 use std::mem::{align_of, size_of};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::{self, addr_of, addr_of_mut};
@@ -1796,7 +1797,7 @@ fn format_3g(v: f64) -> String {
         return text::format_g(v);
     }
     let abs = v.abs();
-    let exp = abs.log10().floor() as i32;
+    let exp = abs.dlog10().floor() as i32;
     if (-4..3).contains(&exp) {
         let decimals = (2 - exp).max(0) as usize;
         let s = format!("{v:.decimals$}");
@@ -1806,7 +1807,7 @@ fn format_3g(v: f64) -> String {
             s
         }
     } else {
-        let mantissa = abs / 10.0_f64.powi(exp);
+        let mantissa = abs / 10.0_f64.dpowi(exp);
         let sign = if v.is_sign_negative() { "-" } else { "" };
         let m_str = format!("{mantissa:.2}");
         let m_trimmed = m_str.trim_end_matches('0').trim_end_matches('.');

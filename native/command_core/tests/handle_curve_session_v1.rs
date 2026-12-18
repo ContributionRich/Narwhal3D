@@ -19,6 +19,7 @@ use narwhal_command_core::{
     INPUT_TEXT, LIMIT, MALFORMED, OK, OUTCOME_APPLIED, OUTCOME_CANCELLED, OUTCOME_FAILED,
     OUT_OF_ORDER, SESSIONS, VERSION_MISMATCH,
 };
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::handlecurve::{HandleCurveError, DEFAULT_AUTO_CLOSE_TOL};
 use narwhal_pure_core::handlecurve_spec::{
     eval_span_deriv, eval_span_point, AnchorHandle, ControlNetSpec, SeamMode, SpecError,
@@ -61,7 +62,7 @@ impl Drop for SessionScope {
 }
 
 fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    ((a[0] - b[0]).dpowi(2) + (a[1] - b[1]).dpowi(2) + (a[2] - b[2]).dpowi(2)).sqrt()
 }
 
 fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -444,7 +445,7 @@ fn close_and_sharp_preserve_distinct_seam_codes_and_c1_vs_g0_geometry() {
     let d1_sharp = eval_span_deriv(&net_sharp, net_sharp.span_count - 1, 1.0).unwrap();
     let cos_theta =
         (dot3(d0_sharp, d1_sharp) / (norm3(d0_sharp) * norm3(d1_sharp))).clamp(-1.0, 1.0);
-    let theta = cos_theta.acos();
+    let theta = cos_theta.dacos();
     assert!(
         (theta - FRAC_PI_2).abs() < 1e-12,
         "kink angle theta={theta}"

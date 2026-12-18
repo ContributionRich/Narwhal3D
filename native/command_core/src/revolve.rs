@@ -16,6 +16,7 @@ use crate::engine::{Error, Input, Payload};
 use crate::protocol::{strip, Arg, Context, OptionEvent, Protocol, Step, StepKind, Value};
 use crate::protocol::{Descriptor, OptionKind, OptionSpec};
 use crate::text;
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::revolve_options::{
     resolve_revolve_angles, validate_revolve_options, RevolveAngles, RevolveOptionError,
 };
@@ -200,7 +201,7 @@ pub fn pick_angle(
     if dot(v, v) <= 1e-18 {
         return Ok(None);
     }
-    Ok(Some(dot(cross(r, v), axis).atan2(dot(r, v)).to_degrees()))
+    Ok(Some(dot(cross(r, v), axis).datan2(dot(r, v)).to_degrees()))
 }
 
 fn option_refusal(error: RevolveOptionError) -> String {

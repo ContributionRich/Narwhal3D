@@ -13,6 +13,7 @@ use narwhal_command_core::engine::{
 use narwhal_command_core::extend::{ROLE_ANSWER, ROLE_CURVES};
 use narwhal_command_core::protocol::Value;
 use narwhal_command_core::protocol::{CPlane, Context};
+use narwhal_pure_core::detmath::DetMath;
 use std::f64::consts::FRAC_1_SQRT_2;
 
 struct Drive {
@@ -93,7 +94,7 @@ impl Drive {
 
 fn line_curve(name: &str, a: [f64; 3], b: [f64; 3]) -> CurveData {
     let cvs = [a[0], a[1], a[2], 1.0, b[0], b[1], b[2], 1.0];
-    let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
+    let len = ((b[0] - a[0]).dpowi(2) + (b[1] - a[1]).dpowi(2) + (b[2] - a[2]).dpowi(2)).sqrt();
     CurveData::new(name, CURVE_KIND_POLYLINE, 1, 0, &[0.0, len], &cvs).unwrap()
 }
 
@@ -185,7 +186,7 @@ fn a_typed_length_merges_a_line_and_widens_an_arc_in_one_effect() {
     let start = point_of(&out[1], 0);
     let end = point_of(&out[1], out[1].cvs().len() / 4 - 1);
     assert!(
-        near(start, [2.0f64.cos(), -(2.0f64.sin()), 0.0]),
+        near(start, [2.0f64.dcos(), -(2.0f64.dsin()), 0.0]),
         "{start:?}"
     );
     assert!(near(end, [0.0, 1.0, 0.0]), "{end:?}");

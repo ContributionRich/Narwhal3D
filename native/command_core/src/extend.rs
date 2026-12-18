@@ -30,6 +30,7 @@ use crate::protocol::{
 use crate::text;
 use narwhal_pure_core::curve_extend::{END_END, END_START};
 use narwhal_pure_core::curvex::{arc_nurbs, curve_curve_hits, NurbsView};
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::extend::{
     natural_style_for, plan_extend, ExtendEnd, ExtendError, ExtendInput, ExtendJoinMode,
     ExtendPlan, ExtendStyle, SegmentKind, EXTEND_JOIN_CURVE_THEN_EXT,
@@ -801,7 +802,7 @@ impl ArcFit {
             std::f64::consts::TAU
         } else {
             let e = sub(b, center);
-            let t = dot(e, yaxis).atan2(dot(e, xaxis));
+            let t = dot(e, yaxis).datan2(dot(e, xaxis));
             if t <= 0.0 {
                 t + std::f64::consts::TAU
             } else {
@@ -1238,7 +1239,7 @@ fn length_to_boundary(
             c,
             Box::new(move |x| {
                 let v = sub(x, center);
-                let ang = dot(normal, cross(radial, v)).atan2(dot(radial, v)) * sense;
+                let ang = dot(normal, cross(radial, v)).datan2(dot(radial, v)) * sense;
                 r * ang.rem_euclid(std::f64::consts::TAU)
             }),
         )

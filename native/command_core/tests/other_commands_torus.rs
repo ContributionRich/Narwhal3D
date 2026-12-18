@@ -10,6 +10,7 @@
 //! CPlane), not a second production geometry kernel.
 
 use narwhal_command_core::other_commands::torus::v1::*;
+use narwhal_pure_core::detmath::DetMath;
 
 const SESSION: u64 = 41;
 const DOCUMENT: [u8; 16] = [17; 16];
@@ -185,7 +186,7 @@ fn resolve_measurement(
                     // base circle of radius `major` in `cplane`.
                     let h = dot(v, cplane.z_axis);
                     let rho = (dot(v, v) - h * h).max(0.0).sqrt();
-                    (rho - major).hypot(h)
+                    (rho - major).dhypot(h)
                 }
             }
         }

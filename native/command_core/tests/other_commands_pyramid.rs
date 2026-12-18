@@ -8,6 +8,7 @@
 //! reference) without substituting a second solid kernel.
 
 use narwhal_command_core::other_commands::pyramid::v1::*;
+use narwhal_pure_core::detmath::DetMath;
 
 const SESSION: u64 = 41;
 const DOCUMENT: [u8; 16] = [17; 16];
@@ -497,7 +498,7 @@ fn closed_form_circumscribed_square_inradius_one_height_three_and_open_solid_no_
                 assert_eq!(height, 3.0);
                 assert_eq!(plan_solid, solid);
                 // Independent closed-form derivation on the planned parameters:
-                let side = 2.0 * radius * (std::f64::consts::PI / f64::from(num_sides)).tan();
+                let side = 2.0 * radius * (std::f64::consts::PI / f64::from(num_sides)).dtan();
                 let base_area = f64::from(num_sides) * 0.5 * radius * side;
                 let volume = base_area * height / 3.0;
                 assert!((base_area - 4.0).abs() < 1e-12);

@@ -27,6 +27,7 @@ use narwhal_command_core::{
     INPUT_TEXT, LIMIT, MALFORMED, OK, OUTCOME_APPLIED, OUTCOME_CANCELLED, OUTCOME_FAILED,
     OUT_OF_ORDER, SESSIONS, STALE, UNSUPPORTED, VERSION_MISMATCH,
 };
+use narwhal_pure_core::detmath::DetMath;
 use std::mem::{size_of, MaybeUninit};
 use std::ptr::{self, addr_of_mut};
 use std::sync::Mutex;
@@ -306,7 +307,7 @@ fn polyline_point_count_five_commits_exact_endpoints_and_fractional_refuses_befo
     assert_eq!(pkt.polyline_points.len(), 5);
     approx_pt(pkt.polyline_points[0], [0.0, 0.0, 0.0], 1e-12, "poly start");
     approx_pt(pkt.polyline_points[4], [4.0, 0.0, 0.0], 1e-12, "poly end");
-    let expected_mid_sag = 2.0 * (1.0_f64.cosh() - 1.0);
+    let expected_mid_sag = 2.0 * (1.0_f64.dcosh() - 1.0);
     approx_pt(
         pkt.polyline_points[2],
         [2.0, expected_mid_sag, 0.0],
@@ -386,8 +387,8 @@ fn symmetric_parameter_two_matches_closed_form_cosh_sag_and_mark_apex() {
     assert_eq!(pkt.aux_point, None);
     approx_pt(pkt.axis_point, [2.0, 1.0, 0.0], 1e-12, "default axis");
 
-    let expected_sag = 2.0 * (1.0_f64.cosh() - 1.0);
-    let expected_len = 4.0 * 1.0_f64.sinh();
+    let expected_sag = 2.0 * (1.0_f64.dcosh() - 1.0);
+    let expected_len = 4.0 * 1.0_f64.dsinh();
     approx_pt(
         pkt.solved_apex,
         [2.0, expected_sag, 0.0],

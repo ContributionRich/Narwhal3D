@@ -54,6 +54,7 @@
 
 pub mod v1 {
     use crate::protocol::{Descriptor, OptionKind, OptionSpec, StepKind, Value};
+    use narwhal_pure_core::detmath::DetMath;
     use narwhal_pure_core::numparse::UNIT_SYSTEM_MM;
     use narwhal_pure_core::options_coerce::{parse_bool, strip_py};
     use narwhal_pure_core::unit_ops::{
@@ -1770,7 +1771,7 @@ pub mod v1 {
         if abs == 0.0 {
             return "0".to_owned();
         }
-        let exp = abs.log10().floor() as i32;
+        let exp = abs.dlog10().floor() as i32;
         if !(-4..10).contains(&exp) {
             let formatted = format!("{v:.9e}");
             if let Some((mantissa, exponent)) = formatted.split_once('e') {

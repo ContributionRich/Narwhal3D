@@ -14,6 +14,7 @@ use narwhal_command_core::split::{
     ROLE_ISOCURVE, ROLE_OPTION, ROLE_POINTS, ROLE_SELECT, SPLIT_DIRECTION_BOTH, SPLIT_ISOCURVE,
     SPLIT_POINT, SPLIT_SHRINK,
 };
+use narwhal_pure_core::detmath::DetMath;
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
 struct Drive {
@@ -71,7 +72,7 @@ impl Drive {
 }
 
 fn line_curve(name: &str, a: [f64; 3], b: [f64; 3]) -> CurveData {
-    let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
+    let len = ((b[0] - a[0]).dpowi(2) + (b[1] - a[1]).dpowi(2) + (b[2] - a[2]).dpowi(2)).sqrt();
     let cvs = [a[0], a[1], a[2], 1.0, b[0], b[1], b[2], 1.0];
     CurveData::new(name, 0, 1, 0, &[0.0, len], &cvs).unwrap()
 }

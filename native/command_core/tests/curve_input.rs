@@ -3,6 +3,7 @@ use narwhal_command_core::curve_input::{
     CurveData, CurveRefusal, CURVE_CLOSED, CURVE_NOT_A_CURVE, CURVE_NO_NURBS, MAX_CURVE_CVS,
 };
 use narwhal_command_core::*;
+use narwhal_pure_core::detmath::DetMath;
 use std::ptr;
 
 /// A quarter circle of radius 2: degree 2, rational, three control points.
@@ -36,7 +37,7 @@ fn an_exact_rational_arc_is_accepted_and_evaluates_on_the_circle() {
     for i in 0..=16 {
         let p = nurbs.point(f64::from(i) / 16.0);
         assert!(
-            (p[0].hypot(p[1]) - 2.0).abs() < 1e-14,
+            (p[0].dhypot(p[1]) - 2.0).abs() < 1e-14,
             "{p:?} off the circle"
         );
     }

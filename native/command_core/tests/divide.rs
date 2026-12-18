@@ -15,6 +15,7 @@ use narwhal_command_core::{
     nc_session_create, nc_session_destroy, nc_session_divide_state, DivideStateRecord, ReplyRecord,
     SessionConfig, ABI_VERSION, OK,
 };
+use narwhal_pure_core::detmath::DetMath;
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
 struct Drive {
@@ -123,7 +124,7 @@ fn request(reply: &Reply) -> DivideRequest {
 }
 
 fn angle(p: [f64; 3]) -> f64 {
-    p[1].atan2(p[0]).rem_euclid(2.0 * PI)
+    p[1].datan2(p[0]).rem_euclid(2.0 * PI)
 }
 
 #[test]
@@ -140,7 +141,7 @@ fn count_places_points_at_exact_equal_arc_length_on_a_rational_circle() {
     let pts = &req.plans[0].items;
     assert_eq!(pts.len(), 8);
     for (k, p) in pts[..7].iter().enumerate() {
-        assert!((p[0].hypot(p[1]) - 10.0).abs() < 1e-12, "{k}: {p:?}");
+        assert!((p[0].dhypot(p[1]) - 10.0).abs() < 1e-12, "{k}: {p:?}");
         // Equal arc length on a circle is equal angle; a parameter-uniform answer is not.
         let want = 2.0 * PI * k as f64 / 7.0;
         assert!(
@@ -222,9 +223,9 @@ fn equal_chord_on_a_semicircle_has_exact_chords() {
     let pts = &state_flags.plans[0].items;
     assert_eq!(pts.len(), 7);
     for w in pts.windows(2) {
-        let chord = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
+        let chord = ((w[1][0] - w[0][0]).dpowi(2) + (w[1][1] - w[0][1]).dpowi(2)).sqrt();
         assert!((chord - 5.0).abs() < 1e-9, "{chord}");
-        assert!((w[1][0].hypot(w[1][1]) - 10.0).abs() < 1e-12);
+        assert!((w[1][0].dhypot(w[1][1]) - 10.0).abs() < 1e-12);
     }
     let _ = DIVIDE_CHORD;
 }

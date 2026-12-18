@@ -35,6 +35,7 @@
 /// Version 1 offline Rust contract for `Sphere`.
 pub mod v1 {
     use crate::protocol::{Descriptor, OptionKind, OptionSpec, Protocol, StepKind};
+    use narwhal_pure_core::detmath::DetMath;
     use narwhal_pure_core::primitive_modes::{
         solve_2point, solve_3point, solve_around_curve, solve_fit_sphere, solve_orientation,
         ERR_INVALID,
@@ -2709,14 +2710,14 @@ pub mod v1 {
     }
 
     fn norm3(v: Point3) -> f64 {
-        v[0].hypot(v[1]).hypot(v[2])
+        v[0].dhypot(v[1]).dhypot(v[2])
     }
 
     fn dist3(a: Point3, b: Point3) -> f64 {
         let dx = b[0] - a[0];
         let dy = b[1] - a[1];
         let dz = b[2] - a[2];
-        dx.hypot(dy).hypot(dz)
+        dx.dhypot(dy).dhypot(dz)
     }
 
     fn cross3(a: Point3, b: Point3) -> Point3 {

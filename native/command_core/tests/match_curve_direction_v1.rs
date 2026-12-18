@@ -10,6 +10,7 @@ use narwhal_command_core::{
     ABI_VERSION, BUSY, CAPACITY, CLOSED, DUPLICATE, LIMIT, MALFORMED, OK, OUT_OF_ORDER, STALE,
     VERSION_MISMATCH,
 };
+use narwhal_pure_core::detmath::DetMath;
 use std::collections::BTreeMap;
 use std::mem::{size_of, MaybeUninit};
 
@@ -52,7 +53,7 @@ fn sample_circle(ccw: bool, cx: f64, radius: f64) -> Vec<Point3> {
         .map(|i| {
             let a = std::f64::consts::TAU * f64::from(i) / 32.0;
             let a = if ccw { a } else { -a };
-            [cx + radius * a.cos(), radius * a.sin(), 0.0]
+            [cx + radius * a.dcos(), radius * a.dsin(), 0.0]
         })
         .collect()
 }
@@ -542,7 +543,7 @@ fn closed_circles_reverse_by_orientation_and_near_closed_open_curves_use_mid_tan
     let c_up: Vec<Point3> = (0..=16)
         .map(|i| {
             let a = -std::f64::consts::PI + std::f64::consts::TAU * f64::from(i) / 16.0;
-            [a.cos(), a.sin(), 0.0]
+            [a.dcos(), a.dsin(), 0.0]
         })
         .collect();
     let c_down: Vec<Point3> = c_up.iter().rev().copied().collect();
