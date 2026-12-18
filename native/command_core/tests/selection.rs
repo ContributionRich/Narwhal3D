@@ -900,3 +900,13 @@ fn seltrimmedsrf_filter_takes_only_its_visible_unlocked_objects() {
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_TRIMMED_SURFACES).2, fresh);
 }
+
+#[test]
+fn seluntrimmedsrf_filter_takes_only_its_visible_unlocked_objects() {
+    let (got, apply, fresh, again) = run_filter(SELECT_UNTRIMMED_SURFACES);
+    assert_eq!(got, ["sphere", "rect"]);
+    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(fresh, "2 surfaces added to selection.");
+    assert_eq!(again, "No objects added to selection.");
+    assert_eq!(abi_filter(SELECT_UNTRIMMED_SURFACES).2, fresh);
+}

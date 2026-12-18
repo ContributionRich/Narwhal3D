@@ -63,6 +63,8 @@ pub const SELECT_PLANAR_CURVES: u32 = 29;
 pub const SELECT_PLANAR_SURFACES: u32 = 30;
 /// SelTrimmedSrf (#1018).
 pub const SELECT_TRIMMED_SURFACES: u32 = 31;
+/// SelUntrimmedSrf (#1019).
+pub const SELECT_UNTRIMMED_SURFACES: u32 = 32;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
@@ -77,6 +79,7 @@ const TYPE_FILTERS: &[u32] = &[
     SELECT_PLANAR_CURVES,
     SELECT_PLANAR_SURFACES,
     SELECT_TRIMMED_SURFACES,
+    SELECT_UNTRIMMED_SURFACES,
 ];
 
 /// Object kinds the host reports (the rhino3dm geometry class).
@@ -191,6 +194,9 @@ impl ObjectFacts {
             SELECT_PLANAR_CURVES => self.curve() && self.shape(OBJECT_PLANAR) == Some(true),
             SELECT_PLANAR_SURFACES => self.surface() && self.shape(OBJECT_PLANAR) == Some(true),
             SELECT_TRIMMED_SURFACES => self.surface() && self.shape(OBJECT_TRIMMED) == Some(true),
+            SELECT_UNTRIMMED_SURFACES => {
+                self.surface() && self.shape(OBJECT_TRIMMED) == Some(false)
+            }
             _ => false,
         }
     }

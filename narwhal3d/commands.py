@@ -22614,6 +22614,10 @@ class SelTrimmedSrfCmd(_NativeSelectCmd):
     name, description, selector = "SelTrimmedSrf", "Select all trimmed surfaces.", 31
 
 
+class SelUntrimmedSrfCmd(_NativeSelectCmd):
+    name, description, selector = "SelUntrimmedSrf", "Select all untrimmed surfaces.", 32
+
+
 def _geometry_fingerprint(geom):
     """A hashable fingerprint of a geometry's SHAPE and POSITION, or None.
 
@@ -25210,7 +25214,8 @@ def _build_registry():
                 SelPolylineCmd,
                 SelPlanarCrvCmd,
                 SelPlanarSrfCmd,
-                SelTrimmedSrfCmd]:
+                SelTrimmedSrfCmd,
+                SelUntrimmedSrfCmd]:
         inst = cls()
         cmds[inst.name.lower()] = inst
     return cmds
