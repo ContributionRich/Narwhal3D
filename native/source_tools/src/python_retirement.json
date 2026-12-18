@@ -4217,22 +4217,23 @@
         "draw_command_bar"
       ],
       "bytes": 460,
-      "native_adapter": "narwhal3d/native_text_layout.py",
-      "native_replacement": "native/ui_core/src/text_metrics_ffi.rs narwhal_ui_text_caret_xy and narwhal_ui_text_selection_rects (ABI 1)",
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/cmdbar_paint.rs (the ui_core command-bar painter, caret and selection through text_metrics_ffi.rs narwhal_ui_text_caret_xy / narwhal_ui_text_selection_rects)",
       "status": "retired",
-      "reachable": "none: draw_command_bar routes single-line command field caret and selection layout fail-closed through narwhal_ui_core Text Layout ABI 1 via native_text_layout.SingleLineTextLayout with no Python fallback",
+      "reachable": "none: the host draw_command_bar painter, which held this inline slice measurement, was deleted by Native hooks R4 (f7e85ed9 'retire the application's command-bar painter'); the runtime hands the command-bar region to ui_core, which paints caret and selection natively",
       "evidence": {
         "tests": [
           "native/ui_core/src/text_metrics.rs",
-          "spike/test_ui_core_text_metrics.py"
+          "native/ui_core/src/cmdbar_paint_tests.rs",
+          "spike/test_ui_core_text_metrics.py",
+          "spike/test_cmdbar_select_gui.py"
         ],
         "mutants": [
           "native/ui_core/src/text_metrics.rs verify_epoch returns Ok(()) on mismatch: every_epoch_component_invalidates_and_stale_epoch_fails_closed and test_every_epoch_component_invalidates_and_fails_closed_when_stale RED"
         ]
       },
       "issue": 213,
-      "inline": true,
-      "note": "Retired inline Python command-field slice measurement (_text_width(field.text[:left/right/caret])) inside draw_command_bar; qualified against Blender 5.1.1 BLF on Windows across kerning, ligatures, combining marks, CJK, and DPI scales 1.0/1.25/1.5/2.0 (steady-state callbacks 1500 -> 2 over 500 redraws). Linux Blender BLF qualification remains to be confirmed in Linux CI."
+      "note": "Retired inline Python command-field slice measurement (_text_width(field.text[:left/right/caret])) inside draw_command_bar; qualified against Blender 5.1.1 BLF on Windows across kerning, ligatures, combining marks, CJK, and DPI scales 1.0/1.25/1.5/2.0 (steady-state callbacks 1500 -> 2 over 500 redraws). Linux Blender BLF qualification remains to be confirmed in Linux CI. g38: no longer inline -- the whole host painter draw_command_bar was removed by hooks R4; this entry still counts only the 460 B slice it originally retired."
     },
     {
       "id": "project-plane-and-pull-numerics",
