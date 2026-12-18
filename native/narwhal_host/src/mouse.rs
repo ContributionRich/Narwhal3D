@@ -28,6 +28,7 @@ pub fn label(g: &Geometry, k: usize) -> String {
         Geometry::Mesh { .. } => "Mesh",
         Geometry::Point(_) => "Point",
         Geometry::Solid(_) => "Solid",
+        Geometry::Instance(_) => "Block instance",
     };
     format!("{kind} {}", k + 1)
 }

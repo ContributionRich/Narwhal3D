@@ -562,11 +562,10 @@ pub const TRIM_MAX_PASSES: usize = 12;
 /// finest visible scale): curved trimmed faces refine until within it.
 pub fn shade(doc: &Document, exact: &crate::exact::Cache, tol: f64) -> Shaded {
     let mut out = Shaded::default();
-    for (index, object) in doc.objects.iter().enumerate() {
-        let owner = index as u32;
-        match &object.geometry {
+    for (owner, id, geometry) in flatten(doc) {
+        match geometry {
             Geometry::Solid(_) => {
-                if let Some(d) = exact.get(&object.id) {
+                if let Some(d) = exact.get(id) {
                     for f in &d.faces {
                         out.push_mesh(&f.vertices, &f.triangles, owner);
                     }
@@ -606,7 +605,7 @@ pub fn shade(doc: &Document, exact: &crate::exact::Cache, tol: f64) -> Shaded {
                 vertices,
                 triangles,
             } => out.push_mesh(vertices, triangles, owner),
-            Geometry::Curve(_) | Geometry::Point(_) => {}
+            Geometry::Curve(_) | Geometry::Point(_) | Geometry::Instance(_) => {}
         }
     }
     out
@@ -626,9 +625,8 @@ pub fn wires(doc: &Document, pixels_per_unit: f64, exact: &crate::exact::Cache) 
             out.owner.push(owner);
         }
     };
-    for (index, object) in doc.objects.iter().enumerate() {
-        let owner = index as u32;
-        match &object.geometry {
+    for (owner, id, geometry) in flatten(doc) {
+        match geometry {
             Geometry::Curve(c) => push(sample_curve(c, pixels_per_unit), owner, &mut out),
             Geometry::Brep { edges, .. } => {
                 for e in edges {
@@ -636,14 +634,39 @@ pub fn wires(doc: &Document, pixels_per_unit: f64, exact: &crate::exact::Cache) 
                 }
             }
             Geometry::Solid(_) => {
-                if let Some(d) = exact.get(&object.id) {
+                if let Some(d) = exact.get(id) {
                     for line in d.edges.iter().chain(&d.isos) {
                         push(line.clone(), owner, &mut out);
                     }
                 }
             }
-            Geometry::Mesh { .. } | Geometry::Point(_) => {}
+            Geometry::Mesh { .. } | Geometry::Point(_) | Geometry::Instance(_) => {}
         }
+    }
+    out
+}
+
+/// Every drawn geometry with its owner (object index) and id: a block instance's
+/// members are drawn as parts of the instance.
+pub fn flatten(doc: &Document) -> Vec<(u32, &[u8; 16], &Geometry)> {
+    fn walk<'a>(
+        owner: u32,
+        id: &'a [u8; 16],
+        g: &'a Geometry,
+        out: &mut Vec<(u32, &'a [u8; 16], &'a Geometry)>,
+    ) {
+        match g {
+            Geometry::Instance(parts) => {
+                for (p, _) in parts {
+                    walk(owner, id, p, out);
+                }
+            }
+            _ => out.push((owner, id, g)),
+        }
+    }
+    let mut out = Vec::new();
+    for (k, o) in doc.objects.iter().enumerate() {
+        walk(k as u32, &o.id, &o.geometry, &mut out);
     }
     out
 }

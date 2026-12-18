@@ -51,6 +51,10 @@ pub enum Geometry {
     Point([f64; 3]),
     /// An exact OCCT solid (recipe tree or master); display comes from `exact`.
     Solid(crate::exact::Source),
+    /// A block instance as drawn: each definition member's geometry already carried by
+    /// the instance placement, with the colour it draws in (host_document
+    /// `instance_display`; nested instances flattened).
+    Instance(Vec<(Geometry, [u8; 4])>),
 }
 
 #[derive(Clone, Debug, PartialEq)]

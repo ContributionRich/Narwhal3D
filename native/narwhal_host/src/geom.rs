@@ -244,6 +244,11 @@ fn move_cvs(cvs: &mut [f64], v: P3) {
 pub fn translate(g: &mut Geometry, v: P3) -> Result<(), String> {
     match g {
         Geometry::Solid(s) => *s = crate::exact::translate(s, v)?,
+        Geometry::Instance(parts) => {
+            for (p, _) in parts {
+                translate(p, v)?;
+            }
+        }
         Geometry::Point(p) => *p = add(*p, v),
         Geometry::Curve(c) => move_cvs(&mut c.cvs, v),
         Geometry::Brep { faces, edges } => {
@@ -328,6 +333,11 @@ pub fn transform(g: &mut Geometry, m: &[f64; 16]) -> Result<(), String> {
     }
     match g {
         Geometry::Solid(s) => *s = crate::exact::transform(s, m)?,
+        Geometry::Instance(parts) => {
+            for (p, _) in parts {
+                transform(p, m)?;
+            }
+        }
         Geometry::Point(p) => *p = apply(m, *p),
         Geometry::Curve(c) => xform_cvs(&mut c.cvs, m),
         Geometry::Brep { faces, edges } => {
@@ -369,6 +379,12 @@ pub fn bounds(g: &Geometry) -> Option<(P3, P3)> {
         Geometry::Mesh { vertices, .. } => pts.extend(vertices.iter().copied()),
         // Exact solids have no control net here; see `exact::Cache` display bounds.
         Geometry::Solid(_) => return None,
+        Geometry::Instance(parts) => {
+            for (lo, hi) in parts.iter().filter_map(|(p, _)| bounds(p)) {
+                pts.push(lo);
+                pts.push(hi);
+            }
+        }
     }
     let first = *pts.first()?;
     Some(pts.iter().fold((first, first), |(lo, hi), p| {

@@ -1457,6 +1457,9 @@ impl App {
         if let Some(c) = self.select_command(line) {
             return c;
         }
+        if let Some(c) = self.structure_command(word) {
+            return c;
+        }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {
             let v = self.hud.bands(self.width, self.height).viewport;
             self.hud.osnap_popup = Some((
@@ -1485,6 +1488,52 @@ impl App {
 
     /// SelAll, SelNone, Invert and the type filters: command_core's selection policy
     /// over this document's fact rows; the selection is not an Undo step.
+    /// Group, Ungroup and Explode (block instances) on the selection, each ONE Undo
+    /// step through host_document. Explode of anything but a block instance is refused
+    /// by name (not implemented in the native host yet).
+    fn structure_command(&mut self, word: &str) -> Option<Changed> {
+        let which = ["Group", "Ungroup", "Explode"]
+            .into_iter()
+            .find(|w| w.eq_ignore_ascii_case(word))?;
+        let ids: Vec<narwhal_host_document::Id> = self
+            .scene
+            .selected
+            .iter()
+            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+            .map(|o| narwhal_host_document::Id(o.id))
+            .collect();
+        let done = match (self.history.authority.as_mut(), which) {
+            (None, _) => Err("no document".to_string()),
+            (Some(_), _) if ids.is_empty() => Err(format!("{which}: select objects first")),
+            (Some(a), "Group") => a
+                .group(&ids)
+                .map(|n| format!("Grouped {} objects as {n}", ids.len())),
+            (Some(a), "Ungroup") => a.ungroup(&ids).map(|n| format!("Removed {n} group(s)")),
+            (Some(a), _) => a.explode(&ids).and_then(|(n, made)| {
+                if n < ids.len() {
+                    Err(format!(
+                        "Explode: {} object(s) are not block instances; exploding curves, \
+                         polysurfaces and meshes is not implemented in the native host yet{}",
+                        ids.len() - n,
+                        if n > 0 {
+                            format!(" ({n} instance(s) exploded into {made} objects)")
+                        } else {
+                            String::new()
+                        }
+                    ))
+                } else {
+                    Ok(format!(
+                        "Exploded {n} block instance(s) into {made} objects"
+                    ))
+                }
+            }),
+        };
+        if which == "Explode" {
+            self.scene.selected.clear();
+        }
+        Some(self.after_layer_edit(Ok(done.unwrap_or_else(|e| e))))
+    }
+
     fn select_command(&mut self, line: &str) -> Option<Changed> {
         use narwhal_command_core::selection as sel;
         let word = line.split_whitespace().next()?;
@@ -1857,7 +1906,21 @@ impl App {
     }
 
     fn select_scene(&self) -> narwhal_host_select::Scene {
-        crate::mouse::scene(&self.scene, self.mode == Mode::Wireframe, &[])
+        let groups: Vec<Option<u64>> = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .map(|o| {
+                let a = self.history.authority.as_ref()?;
+                let g = a.last_group(narwhal_host_document::Id(o.id))?;
+                let half = |r: std::ops::Range<usize>| {
+                    u64::from_le_bytes(g.0[r].try_into().expect("8 bytes"))
+                };
+                Some(half(0..8) ^ half(8..16).rotate_left(1))
+            })
+            .collect();
+        crate::mouse::scene(&self.scene, self.mode == Mode::Wireframe, &groups)
     }
 
     fn set_selected(&mut self, objects: &[u128]) {
@@ -4025,7 +4088,7 @@ mod mouse_selection {
     fn two_lines() -> App {
         let mut a = four_views();
         a.scene.active = 0; // Top
-        // The Gumball (on by default) would take presses near the selection.
+                            // The Gumball (on by default) would take presses near the selection.
         a.hud.toggle("gumball");
         typed(&mut a, "Line\n0,0,0\n4,0,0\n");
         typed(&mut a, "Line\n2,3,0\n6,3,0\n");
@@ -4222,5 +4285,172 @@ mod gumball_wiring {
         a.release(x + 30.0, y);
         assert_eq!(a.scene.doc.objects.len(), 2, "no second copy");
         assert!(cvs(&a, 0)[0][0] > 0.1, "the original moved");
+    }
+}
+
+#[cfg(test)]
+mod structures {
+    use super::tests::typed;
+    use super::*;
+    use narwhal_host_document as hd;
+
+    /// host_document's structures fixture opened in the app (groups Pair {1, 2} and
+    /// Solo {3}; block Inner = line 0x10 by parent, Outer = line 0x11 + Inner at +1;
+    /// instance 4 = Outer at +100 coloured (1, 2, 3); instance 5 = Inner scaled 2).
+    fn opened() -> App {
+        let dir = std::env::temp_dir().join(format!("nw-host-structures-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("structures.3dm");
+        hd::testing::write_structures_fixture(&src).unwrap();
+        let mut a = App::new(
+            Scene::new(crate::document::Document::default(), 10.0, 10.0),
+            Mode::Shaded,
+            400,
+        );
+        typed(&mut a, &format!("Open {}\n", src.display()));
+        a
+    }
+
+    fn tag(t: u8) -> [u8; 16] {
+        let mut id = [0u8; 16];
+        id[15] = t;
+        id
+    }
+
+    fn index(a: &App, t: u8) -> Option<usize> {
+        a.scene.doc.objects.iter().position(|o| o.id == tag(t))
+    }
+
+    fn ends(g: &Geometry) -> (P3, P3) {
+        let Geometry::Curve(c) = g else {
+            panic!("not a curve: {g:?}")
+        };
+        let p = |i: usize| {
+            let h = &c.cvs[4 * i..4 * i + 4];
+            [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+        };
+        (p(0), p(c.cvs.len() / 4 - 1))
+    }
+
+    /// Instances draw their (nested) members carried by the placement, members never
+    /// draw on their own, and colours resolve by object / material / parent / layer.
+    #[test]
+    fn block_instances_draw_and_colours_resolve() {
+        let a = opened();
+        for member in [0x10, 0x11, 0x12] {
+            assert_eq!(
+                index(&a, member),
+                None,
+                "block member {member:#x} drawn alone"
+            );
+        }
+        let o = &a.scene.doc.objects[index(&a, 1).unwrap()];
+        assert_eq!(o.color, [200, 10, 10, 255], "colour from the material Red");
+        let o = &a.scene.doc.objects[index(&a, 4).unwrap()];
+        assert_eq!(o.color, [1, 2, 3, 255]);
+        let Geometry::Instance(parts) = &o.geometry else {
+            panic!("{:?}", o.geometry)
+        };
+        let got: Vec<((P3, P3), [u8; 4])> = parts.iter().map(|(g, c)| (ends(g), *c)).collect();
+        assert_eq!(
+            got,
+            [
+                (([100.0, 0.0, 0.0], [100.0, 1.0, 0.0]), [0, 128, 0, 255]),
+                (([101.0, 0.0, 0.0], [102.0, 0.0, 0.0]), [1, 2, 3, 255]),
+            ]
+        );
+        let Geometry::Instance(parts) = &a.scene.doc.objects[index(&a, 5).unwrap()].geometry else {
+            panic!()
+        };
+        assert_eq!(ends(&parts[0].0), ([0.0; 3], [2.0, 0.0, 0.0]));
+        // Drawn: the instance's wires are its own (owner = the instance).
+        let k = index(&a, 4).unwrap() as u32;
+        assert_eq!(a.scene.wires.owner.iter().filter(|&&o| o == k).count(), 2);
+    }
+
+    /// Group / Ungroup / Explode act on the selection, each ONE Undo step; a click on
+    /// one member of a group selects the whole group.
+    #[test]
+    fn group_ungroup_and_explode_are_transactions() {
+        let mut a = opened();
+        let groups = |a: &App| a.history.authority.as_ref().unwrap().doc.groups().len();
+        let (p1, i5) = (index(&a, 1).unwrap() as u32, index(&a, 5).unwrap() as u32);
+        a.scene.selected = vec![p1, i5];
+        typed(&mut a, "Group\n");
+        assert_eq!(groups(&a), 3);
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let g = doc
+            .groups()
+            .iter()
+            .find(|g| g.name == "Group01")
+            .expect("Group01")
+            .id;
+        assert_eq!(doc.group_members(g).len(), 2);
+        // Clicking instance 5's line selects the group (point 1 too).
+        a.hud.toggle("gumball");
+        a.scene.selected.clear();
+        let cam = &a.scene.views[a.scene.active].camera;
+        let (x, y) = snap::project(cam, [1.0, 0.0, 0.0]).unwrap();
+        a.click(x, y);
+        // The view is zoomed far out, so instance 4 is under the cursor too: the menu
+        // offers ONE row for the group (point 1 + instance 5) and one for instance 4.
+        let (at, rows) = a.hud.choose_popup.clone().expect("menu");
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let k = rows
+            .iter()
+            .position(|r| r == "Point 1" || r.ends_with(&format!(" {}", i5 + 1)));
+        let r = narwhal_ui_core::layer_popup::menu_row(at, k.expect("the group row"));
+        a.click(r[0] + 5.0, r[1] + r[3] / 2.0);
+        let want = [p1, i5];
+        assert!(
+            want.iter().all(|k| a.scene.selected.contains(k)),
+            "{:?}",
+            a.scene.selected
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(groups(&a), 2, "Group is one Undo step");
+        // Ungroup dissolves Pair (point 1's group) entirely.
+        a.scene.selected = vec![index(&a, 1).unwrap() as u32];
+        typed(&mut a, "Ungroup\n");
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        assert_eq!(doc.groups().len(), 1);
+        assert!(doc
+            .object(hd::Id(tag(2)))
+            .unwrap()
+            .attributes
+            .groups
+            .is_empty());
+        typed(&mut a, "Undo\n");
+        assert_eq!(groups(&a), 2);
+        // Explode instance 4 one level: Outer's line and an Inner instance.
+        let n = a.scene.doc.objects.len();
+        a.scene.selected = vec![index(&a, 4).unwrap() as u32];
+        typed(&mut a, "Explode\n");
+        assert_eq!(index(&a, 4), None, "the instance is gone");
+        assert_eq!(a.scene.doc.objects.len(), n + 1);
+        let made: Vec<&Geometry> = a.scene.doc.objects[n - 1..]
+            .iter()
+            .map(|o| &o.geometry)
+            .collect();
+        assert!(
+            made.iter().any(|g| matches!(g, Geometry::Curve(_))),
+            "{made:?}"
+        );
+        assert!(
+            made.iter().any(|g| matches!(g, Geometry::Instance(_))),
+            "{made:?}"
+        );
+        typed(&mut a, "Undo\n");
+        assert!(index(&a, 4).is_some(), "Explode is one Undo step");
+        // Exploding a point is refused by name.
+        a.scene.selected = vec![index(&a, 1).unwrap() as u32];
+        typed(&mut a, "Explode\n");
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .last()
+            .unwrap()
+            .contains("not implemented"));
     }
 }

@@ -62,6 +62,7 @@ pub fn encode(g: &Geometry) -> Result<std::sync::Arc<[u8]>, String> {
                 Geometry::Brep { .. } => "a brep",
                 Geometry::Mesh { .. } => "a mesh",
                 Geometry::Solid(_) => "an exact OCCT solid",
+                Geometry::Instance(_) => "a block instance (Insert is not wired yet)",
                 Geometry::Curve(_) => unreachable!(),
             }
         )),
@@ -176,6 +177,124 @@ impl Authority {
         }
         t.commit();
         Ok(format!("Deleted layer {name:?}"))
+    }
+
+    /// Group: the objects `ids` join one new group ("GroupNN", OURS naming), as ONE
+    /// Undo step. Returns the group's name.
+    pub fn group(&mut self, ids: &[hd::Id]) -> Result<String, String> {
+        if ids.is_empty() {
+            return Err("nothing to group".into());
+        }
+        let taken: Vec<String> = self
+            .doc
+            .groups()
+            .iter()
+            .map(|g| g.name.to_lowercase())
+            .collect();
+        let name = (1..)
+            .map(|n| format!("Group{n:02}"))
+            .find(|n| !taken.contains(&n.to_lowercase()))
+            .expect("unbounded");
+        let objects: Vec<hd::Object> = ids
+            .iter()
+            .filter_map(|id| self.doc.object(*id).cloned())
+            .collect();
+        let mut t = self.doc.begin("Group");
+        let done = (|| {
+            let g = t.add_group(&name)?;
+            for mut o in objects {
+                o.attributes.groups.push(g);
+                t.replace_object(o)?;
+            }
+            Ok::<_, hd::Error>(())
+        })();
+        if let Err(e) = done {
+            t.cancel();
+            return Err(e.message().to_string());
+        }
+        t.commit();
+        Ok(name)
+    }
+
+    /// Ungroup: every group holding one of `ids` is dissolved (its members leave it and
+    /// the group is deleted), as ONE Undo step. Returns how many groups went.
+    pub fn ungroup(&mut self, ids: &[hd::Id]) -> Result<usize, String> {
+        let mut groups: Vec<hd::Id> = Vec::new();
+        for id in ids {
+            for g in self
+                .doc
+                .object(*id)
+                .map(|o| o.attributes.groups.clone())
+                .unwrap_or_default()
+            {
+                if !groups.contains(&g) {
+                    groups.push(g);
+                }
+            }
+        }
+        if groups.is_empty() {
+            return Ok(0);
+        }
+        let mut members: Vec<hd::Object> = Vec::new();
+        for g in &groups {
+            for m in self.doc.group_members(*g) {
+                if members.iter().all(|o| o.id != m) {
+                    members.extend(self.doc.object(m).cloned());
+                }
+            }
+        }
+        let mut t = self.doc.begin("Ungroup");
+        let done = (|| {
+            for mut o in members {
+                o.attributes.groups.retain(|g| !groups.contains(g));
+                t.replace_object(o)?;
+            }
+            for g in &groups {
+                t.delete_group(*g)?;
+            }
+            Ok::<_, hd::Error>(())
+        })();
+        if let Err(e) = done {
+            t.cancel();
+            return Err(e.message().to_string());
+        }
+        t.commit();
+        Ok(groups.len())
+    }
+
+    /// Explode (block instances, one level) as ONE Undo step: returns how many instances
+    /// were exploded and how many objects they became. Other objects are left alone.
+    pub fn explode(&mut self, ids: &[hd::Id]) -> Result<(usize, usize), String> {
+        let instances: Vec<hd::Id> = ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.doc
+                    .object(*id)
+                    .is_some_and(|o| o.geometry.instance.is_some())
+            })
+            .collect();
+        if instances.is_empty() {
+            return Ok((0, 0));
+        }
+        let mut t = self.doc.begin("Explode");
+        let mut made = 0;
+        for id in &instances {
+            match t.explode(*id) {
+                Ok(v) => made += v.len(),
+                Err(e) => {
+                    t.cancel();
+                    return Err(e.message().to_string());
+                }
+            }
+        }
+        t.commit();
+        Ok((instances.len(), made))
+    }
+
+    /// The object's most recently joined group (the outermost; selection acts on it).
+    pub fn last_group(&self, id: hd::Id) -> Option<hd::Id> {
+        self.doc.object(id)?.attributes.groups.last().copied()
     }
 
     /// Renames a layer as ONE Undo step; names are unique, case-insensitive.
@@ -370,7 +489,6 @@ fn surface(s: &hd::display::NurbsSurface) -> NurbsSurface {
 /// The display geometry of one authority object, from host_document's decoder. `None`
 /// for what the host does not draw (point clouds, unsupported classes).
 pub fn display_of(doc: &hd::Document, id: hd::Id) -> Result<Option<Geometry>, String> {
-    use hd::display::{DisplayGeometry as D, LoopKind};
     // An OCCT master is the geometry: draw it from the exact solid (its recipe when it
     // has one, else the BinTools bytes), never from the triangulated proxy.
     if let Some(o) = doc.object(id) {
@@ -385,7 +503,26 @@ pub fn display_of(doc: &hd::Document, id: hd::Id) -> Result<Option<Geometry>, St
             ))));
         }
     }
-    Ok(match doc.display(id).map_err(err)? {
+    if doc
+        .object(id)
+        .is_some_and(|o| o.geometry.instance.is_some())
+    {
+        let mut parts = Vec::new();
+        for (m, d, color) in doc.instance_display(id).map_err(err)? {
+            if let Some(mut g) = from_display(d) {
+                crate::geom::transform(&mut g, &m)?;
+                parts.push((g, color));
+            }
+        }
+        return Ok(Some(Geometry::Instance(parts)));
+    }
+    Ok(from_display(doc.display(id).map_err(err)?))
+}
+
+/// host_document's display geometry as the host draws it (None: not drawn yet).
+fn from_display(d: hd::display::DisplayGeometry) -> Option<Geometry> {
+    use hd::display::{DisplayGeometry as D, LoopKind};
+    match d {
         D::Curve(c) => Some(Geometry::Curve(curve(&c))),
         D::Point(p) => Some(Geometry::Point(p)),
         D::Mesh {
@@ -447,7 +584,7 @@ pub fn display_of(doc: &hd::Document, id: hd::Id) -> Result<Option<Geometry>, St
         }
         // Annotations (text, dimensions, leaders) are not drawn by the host yet.
         D::Points(_) | D::Unsupported(_) | D::Annotation(_) => None,
-    })
+    }
 }
 
 /// MEASURED (Rhino Layers help: turning a parent layer off turns off its sublayers):
@@ -518,17 +655,21 @@ pub fn display_object(doc: &hd::Document, id: hd::Id) -> Result<Option<Object>, 
     let a = &o.attributes;
     // Hidden objects (ON::hidden_object mode or not visible) and objects on hidden
     // layers are not displayed.
-    if !a.visible || a.mode == 1 || !layer_shown(doc, a.layer) {
+    // Block definition members (ON::idef_object) draw only through their instances.
+    if !a.visible
+        || a.mode == hd::MODE_HIDDEN
+        || a.mode == hd::MODE_BLOCK_MEMBER
+        || !layer_shown(doc, a.layer)
+    {
         return Ok(None);
     }
     DECODED.with(|n| n.set(n.get() + 1));
     let Some(geometry) = display_of(doc, id)? else {
         return Ok(None);
     };
-    let color = match (a.color_source, doc.layer(a.layer)) {
-        (0, Some(l)) => l.color,
-        _ => a.color,
-    };
+    // By layer / object / material / parent (host_document `object_color`; "by
+    // parent" outside a block draws by layer).
+    let color = doc.object_color(id, None).map_err(err)?;
     Ok(Some(Object {
         id: id.0,
         color,
