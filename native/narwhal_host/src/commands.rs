@@ -330,7 +330,7 @@ impl Runner {
             return;
         };
         match reply.transition {
-            Transition::Prompt => a.prompt = reply.prompt,
+            Transition::Prompt | Transition::Continue => a.prompt = reply.prompt,
             Transition::Effect => {
                 let e = reply
                     .effect

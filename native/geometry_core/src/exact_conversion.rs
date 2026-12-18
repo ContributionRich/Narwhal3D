@@ -1,5 +1,6 @@
 //! SDK conversion boundary: exact elementary support construction at shifted U seams.
 //! Raw BinTools callers must isolate untrusted decoding; live SDK handles are serialized by the caller.
+use narwhal_detmath::DetMath;
 use crate::*;
 
 extern "C" {
@@ -2325,7 +2326,7 @@ mod tests {
         for rows in &faces {
             assert!(!rows.is_empty());
             for r in rows {
-                let radial = r[0].hypot(r[1]);
+                let radial = r[0].dhypot(r[1]);
                 if r[5].abs() < 1e-12 {
                     assert!((radial - 3.).abs() < 1e-12, "{r:?}");
                     assert!(near_eq(&[r[3] * 3., r[4] * 3.], &r[..2]), "{r:?}");

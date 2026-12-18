@@ -1542,7 +1542,7 @@ mod tests {
         (0..n)
             .map(|i| {
                 let a = std::f64::consts::TAU * i as f64 / n as f64 + 0.1;
-                [r * a.cos(), r * a.sin(), z]
+                [r * a.dcos(), r * a.dsin(), z]
             })
             .collect()
     }
@@ -1683,7 +1683,7 @@ mod tests {
     fn closed_loft_wraps_back_to_the_first_section() {
         // Four circles standing around the z axis (a ring of a torus, major 10, minor 1).
         let at = |a: f64| {
-            let (c, s) = (a.cos(), a.sin());
+            let (c, s) = (a.dcos(), a.dsin());
             format!(
                 r#"{{"ctype":"circle","center":[{},{},0],"normal":[{},{},0],"radius":1}}"#,
                 10.0 * c,

@@ -876,7 +876,7 @@ fn run_command(
                 session = s;
                 reply = r;
             }
-            Transition::Prompt => {
+            Transition::Prompt | Transition::Continue => {
                 request += 1;
                 let next = queue.next();
                 let input = match &next {
