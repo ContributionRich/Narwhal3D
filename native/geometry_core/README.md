@@ -552,3 +552,21 @@ int64_t narwhal_geometry_core_faces_from_nurbs_v1(
   BinTools for `volume_properties_v1` with `only_closed = 0`, which gives the signed volume
   of a trimmed closed brep (positive = outward). The same two-pass buffer contract applies;
   malformed input returns -5.
+
+```c
+int64_t narwhal_geometry_core_document_proxy_mesh_v1(
+    const uint8_t* brep, size_t brep_len, uint32_t codec /* 1..=4 */, uint8_t* out, size_t capacity);
+```
+
+* `document_proxy_mesh_v1` produces the DISPLAY mesh that the app stores as a master's
+  triangulated proxy. It uses the frozen schema-1 document-proxy codecs of
+  `occt_backend.document_proxy_tessellation`, which the app's Open re-meshes to validate
+  such a proxy:
+  * codec 1 is 0.02 / 0.3;
+  * codec 2 is codec 1 after the extrusion-face policy;
+  * codecs 3 and 4 are codecs 1 and 2 at 0.08.
+
+  The output is `u32` vertices, `u32` triangles, the vertex doubles, then the 0-based
+  `u32` triangle indices. A REVERSED face's winding is flipped. When OCCT produces no
+  triangles the call returns -4. This needs `TKMesh`, which is now in `REQUIRED_LIBRARIES`.
+  It is display only and never the geometry.

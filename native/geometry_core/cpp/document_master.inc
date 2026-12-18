@@ -6,6 +6,9 @@
 // 256 MiB member limit (MEASURED: an owner document's master exceeds that budget). As every
 // BinTools read here, untrusted input belongs behind the caller's process supervisor.
 #include <BRepCheck_Shell.hxx>
+#include <BRepMesh_IncrementalMesh.hxx>
+#include <IMeshTools_Parameters.hxx>
+#include <Poly_Triangulation.hxx>
 #include <Geom_SurfaceOfRevolution.hxx>
 #include <TColStd_Array2OfReal.hxx>
 #include <TopoDS_Compound.hxx>
@@ -305,6 +308,81 @@ extern "C" std::int32_t narwhal_occt_adapter_faces_from_nurbs(
     BinTools::Write(compound, stream, false, false, static_cast<BinTools_FormatVersion>(format));
     if (!stream.good()) return kKernelFailure;
     return copy_serialized(stream.str(), output, capacity, required);
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
+// The DISPLAY proxy mesh the app writes next to a master, by the frozen schema-1 document
+// proxy codecs (occt_backend.document_proxy_tessellation / _document_proxy_mesh), which the
+// app's Open re-meshes to validate a triangulated proxy (document_proxy.matches_master):
+//   codec 1: BRepMesh_IncrementalMesh(shape, 0.02, relative false, 0.3, parallel);
+//   codec 2: codec 1 after meshing every linear-extrusion face first with Deflection 0.02,
+//            Angle 0.3, ControlSurfaceDeflection off, DeflectionInterior 1.0,
+//            AngleInterior 1.0 (the viewport's extrusion policy, bridge._triangulated_proxy);
+//   codecs 3/4: codecs 1/2 at deflection 0.08 (the app's one retry when none came out).
+// Output: u32 vertices, u32 triangles, vertices*3 doubles, triangles*3 u32 (0-based, a
+// REVERSED face's winding flipped, faces in TopExp order) -- occt_backend._tessellate.
+// Display only: the master is untouched apart from its cached triangulation, which the
+// copy below keeps off the caller's bytes.
+extern "C" std::int32_t narwhal_occt_adapter_document_proxy_mesh(
+    const std::uint8_t* input, std::size_t length, std::uint32_t codec, std::uint8_t* output,
+    std::size_t capacity, std::size_t* required) noexcept {
+  if (input == nullptr || length == 0 || required == nullptr || codec < 1 || codec > 4 ||
+      (capacity != 0 && output == nullptr))
+    return kInvalidArgument;
+  *required = 0;
+  try {
+    const TopoDS_Shape shape = deserialize_shape(input, length);
+    const double deflection = (codec == 3 || codec == 4) ? 0.08 : 0.02;
+    BRepTools::Clean(shape);
+    if (codec == 2 || codec == 4) {
+      IMeshTools_Parameters params;
+      params.Deflection = deflection;
+      params.Angle = 0.3;
+      params.InParallel = true;
+      params.ControlSurfaceDeflection = false;
+      params.DeflectionInterior = deflection * 50.0;
+      params.AngleInterior = 1.0;
+      for (TopExp_Explorer e(shape, TopAbs_FACE); e.More(); e.Next()) {
+        const TopoDS_Face& face = TopoDS::Face(e.Current());
+        if (BRepAdaptor_Surface(face).GetType() == GeomAbs_SurfaceOfExtrusion)
+          BRepMesh_IncrementalMesh(face, params);
+      }
+    }
+    BRepMesh_IncrementalMesh(shape, deflection, false, 0.3, true);
+    std::vector<double> vertices;
+    std::vector<std::uint32_t> triangles;
+    for (TopExp_Explorer e(shape, TopAbs_FACE); e.More(); e.Next()) {
+      const TopoDS_Face& face = TopoDS::Face(e.Current());
+      TopLoc_Location loc;
+      const Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
+      if (tri.IsNull()) continue;
+      const std::size_t base = vertices.size() / 3;
+      const gp_Trsf trsf = loc.Transformation();
+      for (int i = 1; i <= tri->NbNodes(); ++i) {
+        gp_Pnt p = tri->Node(i);
+        if (!loc.IsIdentity()) p.Transform(trsf);
+        vertices.push_back(p.X()); vertices.push_back(p.Y()); vertices.push_back(p.Z());
+      }
+      const bool flipped = face.Orientation() == TopAbs_REVERSED;
+      for (int i = 1; i <= tri->NbTriangles(); ++i) {
+        int a, b, c;
+        tri->Triangle(i).Get(a, b, c);
+        if (flipped) std::swap(a, c);
+        for (int k : {a, b, c}) triangles.push_back(static_cast<std::uint32_t>(base + k - 1));
+      }
+    }
+    BRepTools::Clean(shape);
+    if (triangles.empty()) return kKernelFailure;
+    std::string out;
+    const std::uint32_t nv = static_cast<std::uint32_t>(vertices.size() / 3);
+    const std::uint32_t nt = static_cast<std::uint32_t>(triangles.size() / 3);
+    out.append(reinterpret_cast<const char*>(&nv), 4);
+    out.append(reinterpret_cast<const char*>(&nt), 4);
+    out.append(reinterpret_cast<const char*>(vertices.data()), vertices.size() * 8);
+    out.append(reinterpret_cast<const char*>(triangles.data()), triangles.size() * 4);
+    return copy_serialized(out, output, capacity, required);
   } catch (const std::invalid_argument&) { return kMalformedBrep;
   } catch (const Standard_Failure&) { return kKernelFailure;
   } catch (...) { return kUnexpectedFailure; }

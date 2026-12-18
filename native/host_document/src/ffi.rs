@@ -46,6 +46,8 @@ mod sys {
         pub fn nhd_build_box(corners: *const f64, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_build_surface_brep(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_build_planar_face(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_build_mesh_proxy(verts: *const f64, nv: u32, tris: *const u32, nt: u32, size: *mut usize,
+            error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_build_extrusion(bytes: *const u8, n: usize, height: f64, size: *mut usize,
             error: *mut *mut c_char) -> *mut u8;
     }
@@ -174,6 +176,9 @@ mod imp {
     pub fn build_planar_face(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_build_planar_face(bytes.as_ptr(), bytes.len()))
     }
+    pub fn build_mesh_proxy(verts: &[f64], tris: &[u32]) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_mesh_proxy(verts.as_ptr(), (verts.len() / 3) as u32, tris.as_ptr(), (tris.len() / 3) as u32))
+    }
     pub fn build_extrusion(bytes: &[u8], height: f64) -> Result<Vec<u8>, Error> {
         call!(nhd_build_extrusion(bytes.as_ptr(), bytes.len(), height))
     }
@@ -227,6 +232,7 @@ mod imp {
     pub fn build_surface_brep(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn build_planar_face(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn build_extrusion(_: &[u8], _: f64) -> Result<Vec<u8>, Error> { no() }
+    pub fn build_mesh_proxy(_: &[f64], _: &[u32]) -> Result<Vec<u8>, Error> { no() }
     pub fn write_fixture(_: &Path) -> Result<(), Error> { no() }
     pub fn testing_cylinder(_: f64, _: f64, _: [f64; 2], _: bool) -> Result<Vec<u8>, Error> { no() }
 }

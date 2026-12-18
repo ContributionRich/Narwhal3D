@@ -18,6 +18,8 @@ mod sys {
         pub fn narwhal_geometry_core_shape_summary_v1(input: *const u8, length: usize, output: *mut f64) -> i32;
         pub fn narwhal_geometry_core_transform_brep_v1(input: *const u8, length: usize, matrix: *const f64,
             format: u32, output: *mut u8, capacity: usize) -> i64;
+        pub fn narwhal_geometry_core_document_proxy_mesh_v1(input: *const u8, length: usize, codec: u32,
+            output: *mut u8, capacity: usize) -> i64;
         pub fn narwhal_geometry_core_faces_from_nurbs_v1(input: *const u8, length: usize, format: u32,
             output: *mut u8, capacity: usize) -> i64;
         pub fn narwhal_geometry_core_volume_properties_v1(input: *const u8, length: usize, eps: f64,
@@ -108,6 +110,42 @@ pub fn faces_signed_volume(nhf: &[u8]) -> Result<f64> {
 }
 #[cfg(not(has_geometry_core))]
 pub fn faces_signed_volume(_: &[u8]) -> Result<f64> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// The app's display proxy mesh of a master by schema-1 document proxy `codec` (1..=4):
+/// flat vertices and triangles, reversed faces' winding flipped. `Ok(None)` when OCCT
+/// produced no triangles (the app then retries the coarser codec).
+#[cfg(has_geometry_core)]
+pub fn document_proxy_mesh(bytes: &[u8], codec: u32) -> Result<Option<(Vec<f64>, Vec<u32>)>> {
+    let n = unsafe {
+        sys::narwhal_geometry_core_document_proxy_mesh_v1(bytes.as_ptr(), bytes.len(), codec, std::ptr::null_mut(), 0)
+    };
+    if n == -4 {
+        return Ok(None);
+    }
+    if n < 8 {
+        return Err(core_error(n.min(-6)));
+    }
+    let mut out = vec![0u8; n as usize];
+    let k = unsafe {
+        sys::narwhal_geometry_core_document_proxy_mesh_v1(bytes.as_ptr(), bytes.len(), codec, out.as_mut_ptr(), out.len())
+    };
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    let word = |at: usize| u32::from_le_bytes(out[at..at + 4].try_into().unwrap()) as usize;
+    let (nv, nt) = (word(0), word(4));
+    if out.len() != 8 + nv * 24 + nt * 12 {
+        return Err(Error::new("geometry-core returned a malformed display mesh"));
+    }
+    let verts = (0..nv * 3).map(|i| f64::from_le_bytes(out[8 + i * 8..16 + i * 8].try_into().unwrap())).collect();
+    let base = 8 + nv * 24;
+    let tris = (0..nt * 3).map(|i| word(base + i * 4) as u32).collect();
+    Ok(Some((verts, tris)))
+}
+#[cfg(not(has_geometry_core))]
+pub fn document_proxy_mesh(_: &[u8], _: u32) -> Result<Option<(Vec<f64>, Vec<u32>)>> {
     Err(Error::new(NOT_BUILT))
 }
 

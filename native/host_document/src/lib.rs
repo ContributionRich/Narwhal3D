@@ -65,6 +65,10 @@ pub const MASTER_KEY: &str = "Narwhal3D:KernelShape";
 pub const RECIPE_KEY: &str = "Narwhal3D:Recipe";
 pub const REPRESENTATION_KEY: &str = "Narwhal3D:Representation";
 pub const ANALYTIC_MASTER: &str = "analytic-master";
+/// bridge._proxy_from_occt: "exact" or "triangulated" document form of a master's proxy.
+pub const DOCUMENT_FORM_KEY: &str = "Narwhal3D:DocumentForm";
+/// bridge.PROXY_WELD_TOL: the proxy mesh weld.
+const PROXY_WELD_TOL: f64 = 1e-7;
 pub const MASTER_DIGEST_KEY: &str = "Narwhal3D:NativeMasterSHA256";
 
 /// Is native/geometry_core (exact OCCT master transform and summaries) linked?
@@ -422,6 +426,36 @@ impl Document {
     }
 
     /// A new object (fresh id) on `layer` from an exact geometry archive.
+    /// A new object for an exact OCCT `master` (e.g. a boolean result), with the display
+    /// proxy the app writes next to a master (bridge._proxy_from_occt, triangulated form):
+    /// the master's schema-1 document-proxy mesh (codec 2 = the viewport policy, codec 4
+    /// = the app's coarser retry when OCCT emits no triangles), welded at 1e-7 by the app's
+    /// own weld, as an `ON_BrepFromMesh` brep with single-precision vertices exactly as
+    /// rhino3dm's `Brep.CreateFromMesh`. Tagged as `register_master` tags: KernelShape =
+    /// a fresh `m-<hex>` key, Representation = analytic-master, plus DocumentForm =
+    /// triangulated and the recipe when given. The proxy only draws; the master is the
+    /// geometry (and is what .narwhal saves).
+    pub fn object_from_master(&self, master: Master, layer: Id, recipe: Option<&str>) -> Result<Object> {
+        let (verts, tris) = match occt::document_proxy_mesh(&master.bintools, 2)? {
+            Some(mesh) => mesh,
+            None => occt::document_proxy_mesh(&master.bintools, 4)?
+                .ok_or_else(|| Error::new("OCCT produced no display triangles for the master"))?,
+        };
+        let welded = narwhal_pure_core::weld::weld_mesh(&verts, &tris, PROXY_WELD_TOL)
+            .ok_or_else(|| Error::new("the display mesh could not be welded"))?;
+        let mut bytes: Arc<[u8]> = ffi::build_mesh_proxy(&welded.verts, &welded.tris)?.into();
+        let key = format!("m-{}", Id::new_random().to_uuid_string().replace('-', ""));
+        bytes = ffi::set_user_string(&bytes, DOCUMENT_FORM_KEY, Some("triangulated"))?.into();
+        bytes = ffi::set_user_string(&bytes, MASTER_KEY, Some(&key))?.into();
+        bytes = ffi::set_user_string(&bytes, REPRESENTATION_KEY, Some(ANALYTIC_MASTER))?.into();
+        if let Some(recipe) = recipe {
+            bytes = ffi::set_user_string(&bytes, RECIPE_KEY, Some(recipe))?.into();
+        }
+        let mut object = self.new_object(bytes, layer)?;
+        object.master = Some(master);
+        Ok(object)
+    }
+
     pub fn new_object(&self, geometry: Arc<[u8]>, layer: Id) -> Result<Object> {
         if self.layer(layer).is_none() {
             return Err(Error::new("no such layer"));

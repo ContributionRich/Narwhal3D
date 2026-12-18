@@ -4,7 +4,7 @@
 mod common;
 use common::{require_opennurbs, Scratch};
 use narwhal_host_document::{
-    geometry_core_available, geometry_facts, Document, Id, Master, MASTER_DIGEST_KEY, MASTER_KEY, RECIPE_KEY,
+    geometry_core_available, geometry_facts, Document, Id, Master, DOCUMENT_FORM_KEY, MASTER_DIGEST_KEY, MASTER_KEY, RECIPE_KEY,
     REPRESENTATION_KEY,
 };
 use serde_json::Value;
@@ -314,4 +314,95 @@ fn master_refs_are_kept_or_embedded() {
     let rec: Value = serde_json::from_str(again.object(oid(5)).unwrap().geometry.recipe().unwrap()).unwrap();
     assert_eq!(rec["kind"], "native_master");
     assert_eq!(rec["xform"][3], 100.0);
+}
+
+/// A boolean master enters as a new object with the app's triangulated display proxy;
+/// it saves and reopens in host_document, and (where NARWHAL_HOSTDOC_APP_PYTHON names an
+/// interpreter that can import the app) in the app's own .narwhal Open, where
+/// kernel.honesty_problem must find nothing on any object.
+#[test]
+fn object_from_a_boolean_master_round_trips_with_the_apps_proxy() {
+    if !ready() {
+        return;
+    }
+    let recipe = r#"{"kind":"boolean","op":"DIFFERENCE","a":{"kind":"box","dx":20,"dy":20,"dz":6},"b":{"kind":"cylinder","radius":3,"height":10,"xform":[1,0,0,10,0,1,0,10,0,0,1,-2,0,0,0,1]}}"#;
+    let master = Master::measure(replay(recipe)).unwrap();
+    assert_eq!(master.summary["airtight"], Value::Bool(true));
+    let mut doc = Document::new().unwrap();
+    let object = doc.object_from_master(master.clone(), doc.layers()[0].id, Some(recipe)).unwrap();
+    let g = &object.geometry;
+    assert_eq!(g.class, "ON_Brep");
+    assert_eq!(g.user_string(REPRESENTATION_KEY), Some("analytic-master"));
+    assert_eq!(g.user_string(DOCUMENT_FORM_KEY), Some("triangulated"));
+    assert_eq!(g.recipe(), Some(recipe));
+    let key = g.user_string(MASTER_KEY).unwrap();
+    assert!(key.starts_with("m-") && key.len() == 34, "{key}");
+    let id = object.id;
+    let mut tx = doc.begin("Boolean");
+    tx.add_object(object).unwrap();
+    tx.commit();
+    let (bbox, faces, solid) = geometry_facts(&doc.geometry_archive(id).unwrap()).unwrap();
+    assert!(solid, "the welded proxy is a closed solid, as rhino3dm's CreateFromMesh makes it");
+    assert!(faces > 12, "one planar face per display triangle: {faces}");
+    // document_proxy.proxy_triangles' rule: every face is a degree-1 2x2 patch with one
+    // collapsed corner (Brep.CreateFromMesh without trimmed triangles), never a trimmed plane
+    let narwhal_host_document::display::DisplayGeometry::Brep { faces: shown, .. } = doc.display(id).unwrap() else {
+        panic!("the proxy is not a brep")
+    };
+    for f in &shown {
+        assert_eq!((f.surface.order, f.surface.count, f.loops.len()), ([2, 2], [2, 2], 1));
+        let mut corners: Vec<[u64; 3]> = f.surface.cvs.chunks(4).map(|c| [c[0].to_bits(), c[1].to_bits(), c[2].to_bits()]).collect();
+        corners.sort();
+        corners.dedup();
+        assert_eq!(corners.len(), 3, "a triangle is a bilinear patch with one collapsed corner");
+    }
+    let mb = bounds(&master);
+    for (p, m) in bbox.iter().zip(&mb) {
+        assert!((p - m).abs() <= 1e-7, "proxy {bbox:?} vs master {mb:?}");
+    }
+    let s = Scratch::new("o-proxy");
+    let out = s.file("boolean.narwhal");
+    doc.save_narwhal(&out).unwrap();
+    let again = Document::open_narwhal(&out).unwrap();
+    let o = again.object(id).unwrap();
+    assert_eq!(o.master.as_ref().unwrap().sha256, master.sha256);
+    assert_eq!(o.geometry.user_string(MASTER_DIGEST_KEY).map(str::to_owned), Some(narwhal_host_document::testing::sha256_hex(&master.bintools)));
+    coherent_within(&again, id, 1e-7);
+    if let Some(python) = std::env::var_os("NARWHAL_HOSTDOC_APP_PYTHON") {
+        let root = std::env::var_os("NARWHAL_HOSTDOC_APP_ROOT").expect("NARWHAL_HOSTDOC_APP_ROOT: the app checkout");
+        let script = r#"
+import sys
+from narwhal3d import narwhal_document, kernel
+model = narwhal_document.load_model(sys.argv[1])
+narwhal_document.commit_masters(model)
+n = 0
+for item in model.file.Objects:
+    g = item.Geometry
+    problem = kernel.honesty_problem(g)
+    assert problem is None, problem
+    assert kernel.master_of(g) is not None, "no master bound"
+    assert kernel.representation_of(g) == kernel.ANALYTIC_MASTER
+    n += 1
+assert n == 1, n
+print("APP-OPEN-OK", kernel.describe(model.file.Objects[0].Geometry))
+"#;
+        let result = std::process::Command::new(python)
+            .args(["-B", "-c", script])
+            .arg(&out)
+            .env("PYTHONPATH", root)
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&result.stdout).to_string() + &String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.success() && text.contains("APP-OPEN-OK"), "the app's Open refused it:\n{text}");
+    }
+}
+
+fn coherent_within(doc: &Document, id: Id, tol: f64) {
+    let o = doc.object(id).unwrap();
+    let proxy = geometry_facts(&doc.geometry_archive(id).unwrap()).unwrap().0;
+    let master = bounds(o.master.as_ref().unwrap());
+    for (p, m) in proxy.iter().zip(&master) {
+        assert!((p - m).abs() <= tol, "proxy {proxy:?} vs master {master:?}");
+    }
 }

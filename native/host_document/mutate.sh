@@ -78,4 +78,7 @@ mutant core-axis-misread ../geometry_core/cpp/document_master.inc 's/gp_Vec d\(d
 mutant orient-never-flips src/lib.rs 's/brep_signed_volume\(&bytes\)\? < 0\.0/brep_signed_volume(\&bytes)? < -1e300/'
 mutant orient-flips-outward src/lib.rs 's/brep_signed_volume\(&bytes\)\? < 0\.0/brep_signed_volume(\&bytes)? > 0.0/'
 mutant trimmed-not-routed-to-occt src/lib.rs 's/if !untrimmed\.message\(\)\.contains\("trimmed face"\) \{/if true {/'
+mutant proxy-not-tagged-analytic src/lib.rs 's/        bytes = ffi::set_user_string\(&bytes, REPRESENTATION_KEY, Some\(ANALYTIC_MASTER\)\)\?\.into\(\);\n//'
+mutant proxy-reversed-faces-not-flipped ../geometry_core/cpp/document_master.inc 's/if \(flipped\) std::swap\(a, c\);//'
+mutant proxy-trimmed-triangles cpp/display.inc 's/b\(ON_BrepFromMesh\(mesh\.Topology\(\), false\)\)/b(ON_BrepFromMesh(mesh.Topology(), true))/'
 exit $fail

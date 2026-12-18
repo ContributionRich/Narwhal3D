@@ -16,6 +16,14 @@ extern "C" {
         capacity: usize,
         required: *mut usize,
     ) -> i32;
+    fn narwhal_occt_adapter_document_proxy_mesh(
+        input: *const u8,
+        length: usize,
+        codec: u32,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_faces_from_nurbs(
         input: *const u8,
         length: usize,
@@ -182,6 +190,58 @@ pub unsafe extern "C" fn narwhal_geometry_core_faces_from_nurbs_v1(
                 input,
                 length,
                 format,
+                output,
+                capacity,
+                &mut required,
+            )
+        };
+        if status == ADAPTER_OK || (status == ADAPTER_BUFFER_TOO_SMALL && capacity == 0) {
+            if required > MAX_BUFFER_BYTES {
+                ERROR_LIMIT_EXCEEDED
+            } else {
+                required as i64
+            }
+        } else if status == ADAPTER_BUFFER_TOO_SMALL {
+            ERROR_BUFFER_TOO_SMALL
+        } else {
+            adapter_error(status)
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// The display proxy mesh the app writes next to a master, by schema-1 document proxy
+/// `codec` 1..=4 (occt_backend.document_proxy_tessellation): `u32` vertex count, `u32`
+/// triangle count, the vertices (3 doubles each), the triangles (3 `u32`, 0-based,
+/// reversed faces' winding flipped). Display only, never geometry. No triangles is -4.
+/// Two-pass buffer contract as `cap_exact_v1`.
+/// # Safety
+/// `input` readable for `length`; `output` writable for `capacity`.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_document_proxy_mesh_v1(
+    input: *const u8,
+    length: usize,
+    codec: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(input, length)
+        || (capacity != 0 && !span_metadata_is_valid(output, capacity))
+        || spans_overlap(input, length, output, capacity)
+        || !(1..=4).contains(&codec)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut required = 0;
+        let status = unsafe {
+            narwhal_occt_adapter_document_proxy_mesh(
+                input,
+                length,
+                codec,
                 output,
                 capacity,
                 &mut required,
@@ -466,6 +526,72 @@ mod tests {
             (faces_volume(&b) - want).abs() < 1e-10 * want,
             "{}",
             faces_volume(&b)
+        );
+    }
+
+    #[test]
+    fn document_proxy_mesh_draws_the_box() {
+        let b = make_box();
+        let n = unsafe {
+            narwhal_geometry_core_document_proxy_mesh_v1(
+                b.as_ptr(),
+                b.len(),
+                1,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert!(n > 8, "{n}");
+        let mut out = vec![0u8; n as usize];
+        let m = unsafe {
+            narwhal_geometry_core_document_proxy_mesh_v1(
+                b.as_ptr(),
+                b.len(),
+                1,
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(m, n);
+        let nv = u32::from_le_bytes(out[0..4].try_into().unwrap()) as usize;
+        let nt = u32::from_le_bytes(out[4..8].try_into().unwrap()) as usize;
+        assert_eq!(
+            (nv, nt),
+            (24, 12),
+            "a box: 4 nodes and 2 triangles per face"
+        );
+        assert_eq!(out.len(), 8 + nv * 24 + nt * 12);
+        // the triangles' signed volume is the box's (outward winding, reversed faces flipped)
+        let v = |i: usize| -> [f64; 3] {
+            let k = 8 + i * 24;
+            std::array::from_fn(|c| {
+                f64::from_le_bytes(out[k + c * 8..k + c * 8 + 8].try_into().unwrap())
+            })
+        };
+        let mut vol = 0.0;
+        for t in 0..nt {
+            let k = 8 + nv * 24 + t * 12;
+            let i: Vec<usize> = (0..3)
+                .map(|c| {
+                    u32::from_le_bytes(out[k + c * 4..k + c * 4 + 4].try_into().unwrap()) as usize
+                })
+                .collect();
+            let (a, b, c) = (v(i[0]), v(i[1]), v(i[2]));
+            vol += a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]);
+        }
+        assert!((vol / 6.0 - 24.0).abs() < 1e-12, "{}", vol / 6.0);
+        assert_eq!(
+            unsafe {
+                narwhal_geometry_core_document_proxy_mesh_v1(
+                    b.as_ptr(),
+                    b.len(),
+                    5,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            },
+            ERROR_INVALID_ARGUMENT
         );
     }
 }

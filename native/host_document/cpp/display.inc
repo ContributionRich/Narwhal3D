@@ -256,3 +256,32 @@ extern "C" uint8_t* nhd_testing_cylinder(double radius, double height, double t0
     });
     return r;
 }
+
+// The triangulated DISPLAY proxy brep the app writes next to an OCCT master
+// (bridge._triangulated_proxy), built as rhino3dm builds it: Mesh.Vertices.Add (SINGLE
+// precision vertices -- the legacy float32 rounding document_proxy allows for),
+// Mesh.Faces.AddFace (triangles), Brep.CreateFromMesh(mesh, trimmedTriangles=False) =
+// ON_BrepFromMesh(mesh.Topology(), false). Display only; never the geometry.
+extern "C" uint8_t* nhd_build_mesh_proxy(const double* verts, uint32_t nv, const uint32_t* tris, uint32_t nt,
+                                         size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        if (nv == 0 || nt == 0) throw std::runtime_error("an empty display mesh");
+        ON_Mesh mesh;
+        for (uint32_t i = 0; i < nv; ++i)
+            mesh.SetVertex(static_cast<int>(i), ON_3fPoint(static_cast<float>(verts[3 * i]),
+                static_cast<float>(verts[3 * i + 1]), static_cast<float>(verts[3 * i + 2])));
+        for (uint32_t t = 0; t < nt; ++t) {
+            for (int k = 0; k < 3; ++k)
+                if (tris[3 * t + k] >= nv) throw std::runtime_error("a display triangle names a missing vertex");
+            mesh.SetTriangle(static_cast<int>(t), static_cast<int>(tris[3 * t]), static_cast<int>(tris[3 * t + 1]),
+                             static_cast<int>(tris[3 * t + 2]));
+        }
+        mesh.DestroyRuntimeCache();
+        std::unique_ptr<ON_Brep> b(ON_BrepFromMesh(mesh.Topology(), false));
+        if (!b || b->m_F.Count() == 0)
+            throw std::runtime_error("ON_BrepFromMesh refused the welded display mesh");
+        r = give(archive_of(*b), size);
+    });
+    return r;
+}
