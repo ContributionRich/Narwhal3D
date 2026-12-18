@@ -5,16 +5,17 @@
 //! both, so Undo and Redo step both together.
 //!
 //! What host_document cannot build yet is refused by name, and the edit does not happen
-//! (rule 4: never approximate). It has a NURBS curve builder and an exact transform.
-//! It has no point, brep or mesh builder and no archive decoder. So:
-//! * new curves (Line, Polyline, Circle, Arc, Rectangle, copies of curves) are stored
-//!   exactly;
+//! (rule 4: never approximate).
+//! * New curves and points are stored exactly through its builders.
+//! * Boxes are stored as exact `brep_box` breps: the command sets
+//!   [`Authority::pending_archive`].
 //! * Move of any object, including breps and meshes read from a file, uses
-//!   `transformed_object` on the authority's own archive;
-//! * new points, boxes, meshes and OCCT solids are refused while a document is
-//!   authoritative.
+//!   `transformed_object` on the authority's own archive.
+//! * New meshes and OCCT solids are refused while a document is authoritative.
+//! * The opened file is displayed from host_document's own decoder
+//!   ([`hd::Document::display`]), not from a second reader.
 
-use crate::document::{Geometry, Object};
+use crate::document::{Face, Geometry, NurbsCurve, NurbsSurface, Object};
 use narwhal_host_document as hd;
 use std::path::Path;
 
@@ -23,6 +24,8 @@ pub struct Authority {
     /// A pure translation applied by the next record (Move): breps and meshes from a
     /// file are moved exactly in the authority, not re-encoded.
     pub pending_translation: Option<[f64; 3]>,
+    /// The exact archive for the next NEW object (a Box's `brep_box`).
+    pub pending_archive: Option<std::sync::Arc<[u8]>>,
 }
 
 fn err(e: hd::Error) -> String {
@@ -42,11 +45,12 @@ pub fn encode(g: &Geometry) -> Result<std::sync::Arc<[u8]>, String> {
             hd::build::nurbs_curve(3, c.rational, c.order as i32, count as i32, &cv, &c.knots)
                 .map_err(err)
         }
+        Geometry::Point(p) => hd::build::point(*p).map_err(err),
         other => Err(format!(
-            "{}: the native document cannot store it yet (host_document has no point, brep \
-             or mesh builder)",
+            "{}: the native document cannot store it yet (host_document builds curves, \
+             points and boxes only)",
             match other {
-                Geometry::Point(_) => "a point",
+                Geometry::Point(_) => unreachable!(),
                 Geometry::Brep { .. } => "a brep",
                 Geometry::Mesh { .. } => "a mesh",
                 Geometry::Solid(_) => "an exact OCCT solid",
@@ -62,6 +66,7 @@ impl Authority {
         Ok(Self {
             doc: hd::Document::new().map_err(err)?,
             pending_translation: None,
+            pending_archive: None,
         })
     }
 
@@ -69,21 +74,12 @@ impl Authority {
     /// must be an authority object (same ids).
     pub fn open(path: &Path) -> Result<(Self, crate::document::Document), String> {
         let doc = hd::Document::open_3dm(path).map_err(err)?;
-        let shown = crate::document::open(path)?;
-        if let Some(o) = shown
-            .objects
-            .iter()
-            .find(|o| doc.object(hd::Id(o.id)).is_none())
-        {
-            return Err(format!(
-                "Open: object {} is displayed but not in the document",
-                o.id_string()
-            ));
-        }
+        let shown = display_cache(&doc)?;
         Ok((
             Self {
                 doc,
                 pending_translation: None,
+                pending_archive: None,
             },
             shown,
         ))
@@ -102,6 +98,7 @@ impl Authority {
     /// changes on failure.
     pub fn apply(&mut self, removed: &[Object], added: &[Object]) -> Result<(), String> {
         let shift = self.pending_translation.take();
+        let mut archive = self.pending_archive.take();
         let layer = self.layer()?;
         let mut objects = Vec::new();
         for o in added {
@@ -114,10 +111,13 @@ impl Authority {
                     ];
                     self.doc.transformed_object(id, &m).map_err(err)?
                 }
-                _ => self
-                    .doc
-                    .new_object(encode(&o.geometry)?, layer)
-                    .map_err(err)?,
+                _ => {
+                    let bytes = match archive.take() {
+                        Some(a) => a,
+                        None => encode(&o.geometry)?,
+                    };
+                    self.doc.new_object(bytes, layer).map_err(err)?
+                }
             };
             object.id = id;
             objects.push(object);
@@ -142,4 +142,108 @@ impl Authority {
     pub fn save(&mut self, path: &Path) -> Result<(), String> {
         self.doc.save_3dm(path).map_err(err)
     }
+}
+
+fn curve(c: &hd::display::NurbsCurve) -> NurbsCurve {
+    NurbsCurve {
+        order: c.order,
+        knots: c.knots.clone(),
+        cvs: c.cvs.clone(),
+        rational: c.rational,
+    }
+}
+
+/// The same curve run backwards (exact: reversed CVs, mirrored knots).
+fn reversed(c: &NurbsCurve) -> NurbsCurve {
+    let (a, b) = (c.knots[0], c.knots[c.knots.len() - 1]);
+    let cvs = c.cvs.chunks(4).rev().flatten().copied().collect();
+    NurbsCurve {
+        order: c.order,
+        knots: c.knots.iter().rev().map(|k| a + b - k).collect(),
+        cvs,
+        rational: c.rational,
+    }
+}
+
+fn surface(s: &hd::display::NurbsSurface) -> NurbsSurface {
+    NurbsSurface {
+        order: s.order,
+        count: s.count,
+        knots: s.knots.clone(),
+        cvs: s.cvs.clone(),
+        rational: s.rational,
+    }
+}
+
+/// The display geometry of one authority object, from host_document's decoder. `None`
+/// for what the host does not draw (point clouds, unsupported classes).
+pub fn display_of(doc: &hd::Document, id: hd::Id) -> Result<Option<Geometry>, String> {
+    use hd::display::{DisplayGeometry as D, LoopKind};
+    Ok(match doc.display(id).map_err(err)? {
+        D::Curve(c) => Some(Geometry::Curve(curve(&c))),
+        D::Point(p) => Some(Geometry::Point(p)),
+        D::Mesh {
+            vertices,
+            triangles,
+        } => Some(Geometry::Mesh {
+            vertices,
+            triangles,
+        }),
+        D::Surface(s) => Some(Geometry::Brep {
+            faces: vec![Face {
+                surface: surface(&s),
+                planar: false,
+                outer_loop: Vec::new(),
+            }],
+            edges: Vec::new(),
+        }),
+        D::Brep { faces, edges } => {
+            let edges: Vec<NurbsCurve> = edges.iter().map(curve).collect();
+            let faces = faces
+                .iter()
+                .map(|f| Face {
+                    surface: surface(&f.surface),
+                    planar: f.planar,
+                    outer_loop: f
+                        .loops
+                        .iter()
+                        .filter(|l| l.kind == LoopKind::Outer)
+                        .flat_map(|l| &l.trims)
+                        .filter_map(|t| {
+                            let e = edges.get(t.edge?)?;
+                            Some(if t.edge_reversed {
+                                reversed(e)
+                            } else {
+                                e.clone()
+                            })
+                        })
+                        .collect(),
+                })
+                .collect();
+            Some(Geometry::Brep { faces, edges })
+        }
+        D::Points(_) | D::Unsupported(_) => None,
+    })
+}
+
+/// The display cache for a whole authority document, in document order.
+pub fn display_cache(doc: &hd::Document) -> Result<crate::document::Document, String> {
+    let mut out = crate::document::Document::default();
+    for &id in doc.object_ids() {
+        let Some(geometry) = display_of(doc, id)? else {
+            continue;
+        };
+        let o = doc.object(id).expect("listed");
+        let a = &o.attributes;
+        let color = match (a.color_source, doc.layer(a.layer)) {
+            (0, Some(l)) => l.color,
+            _ => a.color,
+        };
+        out.objects.push(Object {
+            id: id.0,
+            color,
+            geometry,
+        });
+    }
+    Ok(out)
 }

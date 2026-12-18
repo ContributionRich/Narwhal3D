@@ -164,6 +164,23 @@ fn quad_face(q: [P3; 4]) -> Face {
 
 /// Box on the base corners `c1`, `c2` (projected into the CPlane `x`, `y`) with
 /// `height` along `z` (negative: below the base).
+/// The box's 8 corners in openNURBS `ON_BrepBox` order: the bottom four counter-clockwise
+/// about the height direction (so the brep's faces point outward), then the top four.
+pub fn box_corners(c1: P3, c2: P3, height: f64, x: P3, y: P3, z: P3) -> Option<[P3; 8]> {
+    let d = sub(c2, c1);
+    let (dx, dy) = (mul(x, dot(d, x)), mul(y, dot(d, y)));
+    let h = mul(z, height);
+    if len(dx) < 1e-12 || len(dy) < 1e-12 || height.abs() < 1e-12 {
+        return None;
+    }
+    let mut b = [c1, add(c1, dx), add(add(c1, dx), dy), add(c1, dy)];
+    if dot(cross(dx, dy), h) < 0.0 {
+        b.swap(1, 3);
+    }
+    let t = b.map(|p| add(p, h));
+    Some([b[0], b[1], b[2], b[3], t[0], t[1], t[2], t[3]])
+}
+
 pub fn boxed(c1: P3, c2: P3, height: f64, x: P3, y: P3, z: P3) -> Option<Geometry> {
     let d = sub(c2, c1);
     let (dx, dy) = (mul(x, dot(d, x)), mul(y, dot(d, y)));

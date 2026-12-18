@@ -556,7 +556,16 @@ impl App {
                 Err("Rounded rectangles are not implemented in the native host yet".into())
             }
             Effect::Box(a, b, height, p) => match geom::boxed(a, b, height, p.x, p.y, p.z) {
-                Some(g) => label(g, h, doc, "box"),
+                Some(g) => {
+                    if let Some(auth) = h.authority.as_mut() {
+                        let c = geom::box_corners(a, b, height, p.x, p.y, p.z).expect("a box");
+                        auth.pending_archive = Some(
+                            narwhal_host_document::build::brep_box(c)
+                                .map_err(|e| e.message().to_string())?,
+                        );
+                    }
+                    label(g, h, doc, "box")
+                }
                 None => Err("the box has no volume".into()),
             },
             Effect::Delete(names) => {
@@ -1751,7 +1760,8 @@ mod tests {
         let before = facts(&a.history.authority.as_ref().unwrap().doc, brep.id);
 
         // A refused edit changes neither the display nor the authority.
-        let err = a.perform(Effect::Point([1.0, 2.0, 3.0])).unwrap_err();
+        let solid = Geometry::Solid(crate::exact::Source::Recipe("{}".into()));
+        let err = a.history.add(&mut a.scene.doc, solid).unwrap_err();
         assert!(err.contains("cannot store"), "{err}");
         assert_eq!(a.scene.doc.objects.len(), 4);
         assert_eq!(
@@ -1760,12 +1770,68 @@ mod tests {
         );
 
         a.perform(Effect::Line([0.0; 3], [5.0, 0.0, 0.0])).unwrap();
+        a.perform(Effect::Point([1.0, 2.0, 3.0])).unwrap();
+        let p = narwhal_command_core::protocol::CPlane {
+            origin: [0.0; 3],
+            x: [1.0, 0.0, 0.0],
+            y: [0.0, 1.0, 0.0],
+            z: [0.0, 0.0, 1.0],
+        };
+        // Extents negative in x: the corners still make an outward, closed box.
+        a.perform(Effect::Box([0.0; 3], [-2.0, 3.0, 0.0], 4.0, p))
+            .unwrap();
         a.perform(Effect::Move(vec![brep.id_string()], [10.0, 0.0, 0.0]))
             .unwrap();
         typed(&mut a, &format!("Save {}\n", out.display()));
         assert!(a.hud.cmd.transcript().last().unwrap().starts_with("Saved"));
         let saved = hd::Document::open_3dm(&out).unwrap();
-        assert_eq!(saved.object_ids().len(), 5);
+        assert_eq!(saved.object_ids().len(), 7);
+        let new: Vec<[u8; 16]> = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .filter(|o| o.id[8..] == *b"nwhost\x40\x80")
+            .map(|o| o.id)
+            .collect();
+        assert_eq!(facts(&saved, new[1]).0, [1.0, 2.0, 3.0, 1.0, 2.0, 3.0]);
+        let (bbox, faces, closed) = facts(&saved, new[2]);
+        assert_eq!(
+            (bbox, faces, closed),
+            ([-2.0, 0.0, 0.0, 0.0, 3.0, 4.0], 6, true)
+        );
+        // Every face points outward: its normal leads away from the box centre.
+        let Ok(hd::display::DisplayGeometry::Brep { faces, .. }) = saved.display(hd::Id(new[2]))
+        else {
+            panic!("a brep")
+        };
+        for f in &faces {
+            let s = &f.surface;
+            let cv = |i: usize, j: usize| {
+                let k = (i * s.count[1] + j) * 4;
+                [0, 1, 2].map(|c| s.cvs[k + c] / s.cvs[k + 3])
+            };
+            let (o, u, v) = (cv(0, 0), cv(s.count[0] - 1, 0), cv(0, s.count[1] - 1));
+            let du = [0, 1, 2].map(|c| u[c] - o[c]);
+            let dv = [0, 1, 2].map(|c| v[c] - o[c]);
+            let mut n = [
+                du[1] * dv[2] - du[2] * dv[1],
+                du[2] * dv[0] - du[0] * dv[2],
+                du[0] * dv[1] - du[1] * dv[0],
+            ];
+            if f.reversed {
+                n = n.map(|c| -c);
+            }
+            // From the centre (-1, 1.5, 2) to the face's first corner.
+            let out = [o[0] + 1.0, o[1] - 1.5, o[2] - 2.0];
+            let d: f64 = (0..3).map(|c| n[c] * out[c]).sum();
+            assert!(d > 0.0, "face points inward: {n:?} at {o:?}");
+        }
+        // The reopened file displays from host_document's decoder.
+        typed(&mut a, &format!("Open {}\n", out.display()));
+        assert_eq!(a.scene.doc.objects.len(), 7);
+        assert!(a.scene.doc.objects.iter().any(|o| matches!(&o.geometry,
+            Geometry::Brep { faces, .. } if faces.len() == 6 && faces.iter().all(|f| f.outer_loop.len() == 4))));
         let moved = facts(&saved, brep.id);
         assert_eq!(moved.1, before.1, "the brep keeps its faces");
         for k in 0..6 {
@@ -1786,7 +1852,11 @@ mod tests {
         let l = facts(&saved, line).0;
         assert_eq!(l, [0.0, 0.0, 0.0, 5.0, 0.0, 0.0]);
 
-        // One Undo steps both: the Move goes, then the Line.
+        // Back to the first document: one Undo per command steps both.
+        typed(&mut a, &format!("Open {}\n", src.display()));
+        a.perform(Effect::Line([0.0; 3], [5.0, 0.0, 0.0])).unwrap();
+        a.perform(Effect::Move(vec![brep.id_string()], [10.0, 0.0, 0.0]))
+            .unwrap();
         typed(&mut a, "Undo\n");
         typed(&mut a, "Undo\n");
         assert_eq!(a.scene.doc.objects.len(), 4);
