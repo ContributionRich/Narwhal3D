@@ -29,7 +29,10 @@ fn main() {
     let compiler = env::var("CXX").unwrap_or_else(|_| "c++".into());
     let mut objects = Vec::new();
     // hostdoc.cpp (+ display.inc); exact_form.cpp (native/brep_writer's parser, in-process)
-    for (source, name) in [("cpp/hostdoc.cpp", "hostdoc.o"), ("cpp/exact_form.cpp", "exact_form.o")] {
+    for (source, name) in [
+        ("cpp/hostdoc.cpp", "hostdoc.o"),
+        ("cpp/exact_form.cpp", "exact_form.o"),
+    ] {
         let object = out.join(name);
         let status = Command::new(&compiler)
             .args(["-std=c++17", "-O2", "-fPIC", "-c", "-w"])

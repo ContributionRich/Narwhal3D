@@ -4,7 +4,8 @@
 mod common;
 use common::{require_opennurbs, Scratch};
 use narwhal_host_document::annotation::{
-    AnnotationKind, AnnotationPlane, DimensionKind, HatchSettings, ALIGN_LEFT, ALIGN_TOP, DEFAULT_DIM_STYLE, SOLID_PATTERN,
+    AnnotationKind, AnnotationPlane, DimensionKind, HatchSettings, ALIGN_LEFT, ALIGN_TOP,
+    DEFAULT_DIM_STYLE, SOLID_PATTERN,
 };
 use narwhal_host_document::testing::write_structures_fixture;
 use narwhal_host_document::{build, Document, Id};
@@ -12,24 +13,53 @@ use std::sync::Arc;
 
 fn square(x0: f64, y0: f64, side: f64, z: f64) -> Arc<[u8]> {
     let (x1, y1) = (x0 + side, y0 + side);
-    build::nurbs_curve(3, false, 2, 5, &[x0, y0, z, x1, y0, z, x1, y1, z, x0, y1, z, x0, y0, z], &[0.0, 1.0, 2.0, 3.0, 4.0])
-        .unwrap()
+    build::nurbs_curve(
+        3,
+        false,
+        2,
+        5,
+        &[x0, y0, z, x1, y0, z, x1, y1, z, x0, y1, z, x0, y0, z],
+        &[0.0, 1.0, 2.0, 3.0, 4.0],
+    )
+    .unwrap()
 }
 
 fn circle(cx: f64, cy: f64, r: f64) -> Arc<[u8]> {
     let w = std::f64::consts::FRAC_1_SQRT_2;
     let mut cv = Vec::new();
-    for (i, (x, y)) in [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (-1.0, 1.0), (-1.0, 0.0), (-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (1.0, 0.0)]
-        .iter()
-        .enumerate()
+    for (i, (x, y)) in [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (0.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 0.0),
+        (-1.0, -1.0),
+        (0.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 0.0),
+    ]
+    .iter()
+    .enumerate()
     {
         let wt = if i % 2 == 1 { w } else { 1.0 };
         cv.extend_from_slice(&[(cx + r * x) * wt, (cy + r * y) * wt, 0.0, wt]);
     }
-    build::nurbs_curve(3, true, 3, 9, &cv, &[0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0]).unwrap()
+    build::nurbs_curve(
+        3,
+        true,
+        3,
+        9,
+        &cv,
+        &[0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0],
+    )
+    .unwrap()
 }
 
-fn one(doc: &mut Document, name: &str, f: impl FnOnce(&mut narwhal_host_document::Transaction) -> Id) -> Id {
+fn one(
+    doc: &mut Document,
+    name: &str,
+    f: impl FnOnce(&mut narwhal_host_document::Transaction) -> Id,
+) -> Id {
     let before = doc.undo_count();
     let mut t = doc.begin(name);
     let id = f(&mut t);
@@ -51,15 +81,38 @@ fn text_and_leader_use_the_current_style_left_top_and_edit_with_undo() {
     }
     let s = Scratch::new("ann-text");
     let mut doc = Document::new().unwrap();
-    let plane = AnnotationPlane { origin: [1.0, 2.0, 3.0], ..AnnotationPlane::WORLD_XY };
+    let plane = AnnotationPlane {
+        origin: [1.0, 2.0, 3.0],
+        ..AnnotationPlane::WORLD_XY
+    };
     let text = one(&mut doc, "Text", |t| t.add_text("Hello", &plane).unwrap());
-    let leader = one(&mut doc, "Leader", |t| t.add_leader(&[[0.0; 3], [5.0, 5.0, 0.0], [10.0, 5.0, 0.0]], "Note", &plane).unwrap());
+    let leader = one(&mut doc, "Leader", |t| {
+        t.add_leader(
+            &[[0.0; 3], [5.0, 5.0, 0.0], [10.0, 5.0, 0.0]],
+            "Note",
+            &plane,
+        )
+        .unwrap()
+    });
     let info = doc.annotation_info(text).unwrap();
-    assert_eq!((info.kind, info.text.as_str()), (AnnotationKind::Text, "Hello"));
-    assert_eq!(doc.current_dim_style(), Id::NIL, "a new document has no style of its own");
-    assert_eq!(info.dim_style, DEFAULT_DIM_STYLE, "so a text uses openNURBS' default style");
+    assert_eq!(
+        (info.kind, info.text.as_str()),
+        (AnnotationKind::Text, "Hello")
+    );
+    assert_eq!(
+        doc.current_dim_style(),
+        Id::NIL,
+        "a new document has no style of its own"
+    );
+    assert_eq!(
+        info.dim_style, DEFAULT_DIM_STYLE,
+        "so a text uses openNURBS' default style"
+    );
     assert_eq!(info.alignment, (ALIGN_LEFT, ALIGN_TOP));
-    assert_eq!(doc.annotation_info(leader).unwrap().kind, AnnotationKind::Leader);
+    assert_eq!(
+        doc.annotation_info(leader).unwrap().kind,
+        AnnotationKind::Leader
+    );
 
     let mut t = doc.begin("EditText");
     t.set_annotation_text(text, "World").unwrap();
@@ -69,22 +122,39 @@ fn text_and_leader_use_the_current_style_left_top_and_edit_with_undo() {
     assert_eq!(again.annotation_info(text).unwrap().text, "World");
     assert_eq!(again.annotation_info(leader).unwrap().text, "Note");
     doc.undo().unwrap();
-    assert_eq!(doc.annotation_info(text).unwrap().text, "Hello", "Undo restores the text");
+    assert_eq!(
+        doc.annotation_info(text).unwrap().text,
+        "Hello",
+        "Undo restores the text"
+    );
 
     // A file's current style (Mech, text height 3.5) is the one a new text uses.
     let fixture = s.file("structures.3dm");
     write_structures_fixture(&fixture).unwrap();
     let mut styled = Document::open_3dm(&fixture).unwrap();
     let mech = styled.current_dim_style();
-    assert_eq!(styled.dim_styles().iter().find(|d| d.id == mech).unwrap().text_height, 3.5);
-    let t2 = one(&mut styled, "Text", |t| t.add_text("Shop", &AnnotationPlane::WORLD_XY).unwrap());
+    assert_eq!(
+        styled
+            .dim_styles()
+            .iter()
+            .find(|d| d.id == mech)
+            .unwrap()
+            .text_height,
+        3.5
+    );
+    let t2 = one(&mut styled, "Text", |t| {
+        t.add_text("Shop", &AnnotationPlane::WORLD_XY).unwrap()
+    });
     let reopened = reopen(&mut styled, &s, "styled.3dm");
     assert_eq!(reopened.annotation_info(t2).unwrap().dim_style, mech);
 
     let mut t = doc.begin("Text");
     assert!(t.add_text("", &plane).is_err(), "an empty text is refused");
     assert!(t.set_annotation_text(leader, "x").is_ok());
-    assert!(t.add_leader(&[[0.0; 3]], "x", &plane).is_err(), "a leader needs two points");
+    assert!(
+        t.add_leader(&[[0.0; 3]], "x", &plane).is_err(),
+        "a leader needs two points"
+    );
 }
 
 #[test]
@@ -96,24 +166,68 @@ fn dimensions_measure_their_defining_points_and_survive_save() {
     let mut doc = Document::new().unwrap();
     let p = AnnotationPlane::WORLD_XY;
     let cases = [
-        (DimensionKind::Linear, [[0.0, 0.0, 0.0], [30.0, 4.0, 0.0], [15.0, 8.0, 0.0], [0.0; 3]], 30.0),
-        (DimensionKind::Aligned, [[0.0, 0.0, 0.0], [3.0, 4.0, 0.0], [0.0, 5.0, 0.0], [0.0; 3]], 5.0),
-        (DimensionKind::Radius, [[1.0, 1.0, 0.0], [3.0, 1.0, 0.0], [4.0, 2.0, 0.0], [0.0; 3]], 2.0),
-        (DimensionKind::Diameter, [[1.0, 1.0, 0.0], [3.0, 1.0, 0.0], [4.0, 2.0, 0.0], [0.0; 3]], 4.0),
-        (DimensionKind::Angular, [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [5.0, 5.0, 0.0]], std::f64::consts::FRAC_PI_2),
+        (
+            DimensionKind::Linear,
+            [
+                [0.0, 0.0, 0.0],
+                [30.0, 4.0, 0.0],
+                [15.0, 8.0, 0.0],
+                [0.0; 3],
+            ],
+            30.0,
+        ),
+        (
+            DimensionKind::Aligned,
+            [[0.0, 0.0, 0.0], [3.0, 4.0, 0.0], [0.0, 5.0, 0.0], [0.0; 3]],
+            5.0,
+        ),
+        (
+            DimensionKind::Radius,
+            [[1.0, 1.0, 0.0], [3.0, 1.0, 0.0], [4.0, 2.0, 0.0], [0.0; 3]],
+            2.0,
+        ),
+        (
+            DimensionKind::Diameter,
+            [[1.0, 1.0, 0.0], [3.0, 1.0, 0.0], [4.0, 2.0, 0.0], [0.0; 3]],
+            4.0,
+        ),
+        (
+            DimensionKind::Angular,
+            [
+                [0.0, 0.0, 0.0],
+                [10.0, 0.0, 0.0],
+                [0.0, 10.0, 0.0],
+                [5.0, 5.0, 0.0],
+            ],
+            std::f64::consts::FRAC_PI_2,
+        ),
     ];
-    let ids: Vec<Id> = cases.iter().map(|(k, pts, _)| one(&mut doc, "Dim", |t| t.add_dimension(*k, pts, &p).unwrap())).collect();
+    let ids: Vec<Id> = cases
+        .iter()
+        .map(|(k, pts, _)| one(&mut doc, "Dim", |t| t.add_dimension(*k, pts, &p).unwrap()))
+        .collect();
     let again = reopen(&mut doc, &s, "dims.3dm");
     for ((kind, _, expected), id) in cases.iter().zip(&ids) {
         for d in [&doc, &again] {
             let info = d.annotation_info(*id).unwrap();
             assert_eq!(info.kind, AnnotationKind::Dimension(*kind));
-            assert!((info.measurement - expected).abs() < 1e-9, "{kind:?}: {} != {expected}", info.measurement);
+            assert!(
+                (info.measurement - expected).abs() < 1e-9,
+                "{kind:?}: {} != {expected}",
+                info.measurement
+            );
         }
     }
     let mut t = doc.begin("Dim");
-    assert!(t.add_dimension(DimensionKind::Radius, &[[0.0; 3], [0.0; 3], [1.0, 0.0, 0.0], [0.0; 3]], &p).is_err(),
-        "a zero radius is refused");
+    assert!(
+        t.add_dimension(
+            DimensionKind::Radius,
+            &[[0.0; 3], [0.0; 3], [1.0, 0.0, 0.0], [0.0; 3]],
+            &p
+        )
+        .is_err(),
+        "a zero radius is refused"
+    );
 }
 
 #[test]
@@ -126,15 +240,46 @@ fn hatch_keeps_exact_boundaries_and_edits_pattern_scale_rotation() {
     write_structures_fixture(&fixture).unwrap();
     let mut doc = Document::open_3dm(&fixture).unwrap();
     let (outer, hole) = (square(0.0, 0.0, 10.0, 0.0), circle(5.0, 5.0, 2.0));
-    let h = one(&mut doc, "Hatch", |t| t.add_hatch(&[&outer, &hole], &HatchSettings::default()).unwrap());
+    let h = one(&mut doc, "Hatch", |t| {
+        t.add_hatch(&[&outer, &hole], &HatchSettings::default())
+            .unwrap()
+    });
     let info = doc.annotation_info(h).unwrap();
-    assert_eq!(info.hatch, Some(HatchSettings { pattern: SOLID_PATTERN, rotation: 0.0, scale: 1.0 }));
-    assert_eq!(info.loop_classes, ["ON_NurbsCurve", "ON_NurbsCurve"], "boundaries stay exact curves");
+    assert_eq!(
+        info.hatch,
+        Some(HatchSettings {
+            pattern: SOLID_PATTERN,
+            rotation: 0.0,
+            scale: 1.0
+        })
+    );
+    assert_eq!(
+        info.loop_classes,
+        ["ON_NurbsCurve", "ON_NurbsCurve"],
+        "boundaries stay exact curves"
+    );
     let solid_again = reopen(&mut doc, &s, "solid.3dm");
-    assert_eq!(solid_again.annotation_info(h).unwrap().hatch.unwrap().pattern, SOLID_PATTERN);
+    assert_eq!(
+        solid_again
+            .annotation_info(h)
+            .unwrap()
+            .hatch
+            .unwrap()
+            .pattern,
+        SOLID_PATTERN
+    );
 
-    let grid = doc.hatch_patterns().iter().find(|p| p.name == "Grid").unwrap().id;
-    let edited = HatchSettings { pattern: grid, rotation: 0.5, scale: 2.0 };
+    let grid = doc
+        .hatch_patterns()
+        .iter()
+        .find(|p| p.name == "Grid")
+        .unwrap()
+        .id;
+    let edited = HatchSettings {
+        pattern: grid,
+        rotation: 0.5,
+        scale: 2.0,
+    };
     let before = doc.undo_count();
     let mut t = doc.begin("HatchEdit");
     t.set_hatch(h, &edited).unwrap();
@@ -144,17 +289,44 @@ fn hatch_keeps_exact_boundaries_and_edits_pattern_scale_rotation() {
     assert_eq!(again.annotation_info(h).unwrap().hatch, Some(edited));
     assert_eq!(again.annotation_info(h).unwrap().loop_classes.len(), 2);
     doc.undo().unwrap();
-    assert_eq!(doc.annotation_info(h).unwrap().hatch.unwrap().pattern, SOLID_PATTERN);
+    assert_eq!(
+        doc.annotation_info(h).unwrap().hatch.unwrap().pattern,
+        SOLID_PATTERN
+    );
 
-    let open = build::nurbs_curve(3, false, 2, 2, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], &[0.0, 1.0]).unwrap();
+    let open =
+        build::nurbs_curve(3, false, 2, 2, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], &[0.0, 1.0]).unwrap();
     let lifted = square(2.0, 2.0, 1.0, 5.0);
     let mut t = doc.begin("Hatch");
     let d = HatchSettings::default();
-    assert!(t.add_hatch(&[&open], &d).is_err(), "an open boundary is refused");
-    assert!(t.add_hatch(&[&outer, &open], &d).is_err(), "an open inner boundary is refused");
-    assert!(t.add_hatch(&[&outer, &lifted], &d).is_err(), "boundaries off the plane are refused");
-    assert!(t.add_hatch(&[&outer], &HatchSettings { pattern: Id([7; 16]), ..d }).is_err(), "unknown pattern");
-    assert!(t.add_hatch(&[&outer], &HatchSettings { scale: 0.0, ..d }).is_err(), "zero scale");
+    assert!(
+        t.add_hatch(&[&open], &d).is_err(),
+        "an open boundary is refused"
+    );
+    assert!(
+        t.add_hatch(&[&outer, &open], &d).is_err(),
+        "an open inner boundary is refused"
+    );
+    assert!(
+        t.add_hatch(&[&outer, &lifted], &d).is_err(),
+        "boundaries off the plane are refused"
+    );
+    assert!(
+        t.add_hatch(
+            &[&outer],
+            &HatchSettings {
+                pattern: Id([7; 16]),
+                ..d
+            }
+        )
+        .is_err(),
+        "unknown pattern"
+    );
+    assert!(
+        t.add_hatch(&[&outer], &HatchSettings { scale: 0.0, ..d })
+            .is_err(),
+        "zero scale"
+    );
     assert!(t.set_hatch(h, &HatchSettings { scale: -1.0, ..d }).is_err());
 }
 
@@ -166,9 +338,12 @@ fn a_hatch_off_the_world_plane_stays_where_its_boundary_is() {
     let s = Scratch::new("ann-lift");
     let mut doc = Document::new().unwrap();
     let outer = square(20.0, 0.0, 10.0, 5.0);
-    let h = one(&mut doc, "Hatch", |t| t.add_hatch(&[&outer], &HatchSettings::default()).unwrap());
+    let h = one(&mut doc, "Hatch", |t| {
+        t.add_hatch(&[&outer], &HatchSettings::default()).unwrap()
+    });
     let again = reopen(&mut doc, &s, "lift.3dm");
-    let (bbox, _, _) = narwhal_host_document::geometry_facts(&again.geometry_archive(h).unwrap()).unwrap();
+    let (bbox, _, _) =
+        narwhal_host_document::geometry_facts(&again.geometry_archive(h).unwrap()).unwrap();
     for (got, want) in bbox.iter().zip([20.0, 0.0, 5.0, 30.0, 10.0, 5.0]) {
         assert!((got - want).abs() < 1e-9, "hatch box {bbox:?}");
     }

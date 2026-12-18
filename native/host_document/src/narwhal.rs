@@ -4,7 +4,9 @@
 //! master (`masters/<uuid>.brep`, OCCT BinTools) is carried byte for byte with its manifest
 //! record and checked by SHA-256 on open. This crate never decodes or re-measures a master:
 //! a master the opened file did not hold (no OCCT-measured record) is refused by name.
-use crate::{Document, Error, Id, Master, Result, ANALYTIC_MASTER, MASTER_DIGEST_KEY, REPRESENTATION_KEY};
+use crate::{
+    Document, Error, Id, Master, Result, ANALYTIC_MASTER, MASTER_DIGEST_KEY, REPRESENTATION_KEY,
+};
 use narwhal_document_core::{container, sha256 as sha};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -35,7 +37,10 @@ fn hex_sha(bytes: &[u8; 32]) -> String {
 struct Scratch(PathBuf);
 impl Scratch {
     fn path(tag: &str) -> Result<Self> {
-        let p = std::env::temp_dir().join(format!("narwhal-hostdoc-{tag}-{}", Id::new_random().to_uuid_string()));
+        let p = std::env::temp_dir().join(format!(
+            "narwhal-hostdoc-{tag}-{}",
+            Id::new_random().to_uuid_string()
+        ));
         Ok(Scratch(p))
     }
 }
@@ -54,14 +59,19 @@ impl Document {
     /// checking its SHA-256 against the manifest and the object's digest user string.
     pub fn open_narwhal(path: &Path) -> Result<Self> {
         let scratch = Scratch::path("open")?;
-        container::unpack(path, &scratch.0).map_err(|e| io("the container cannot be unpacked", e))?;
+        container::unpack(path, &scratch.0)
+            .map_err(|e| io("the container cannot be unpacked", e))?;
         let manifest_path = scratch.0.join("manifest.json");
-        let size = std::fs::metadata(&manifest_path).map_err(|e| io("manifest.json", e))?.len();
+        let size = std::fs::metadata(&manifest_path)
+            .map_err(|e| io("manifest.json", e))?
+            .len();
         if size > MAX_MANIFEST {
             return Err(Error::new("native document manifest exceeds 16 MiB"));
         }
-        let manifest: Value = serde_json::from_slice(&std::fs::read(&manifest_path).map_err(|e| io("manifest.json", e))?)
-            .map_err(|e| io("manifest.json is not JSON", e))?;
+        let manifest: Value = serde_json::from_slice(
+            &std::fs::read(&manifest_path).map_err(|e| io("manifest.json", e))?,
+        )
+        .map_err(|e| io("manifest.json is not JSON", e))?;
         let Value::Object(mut manifest) = manifest else {
             return Err(Error::new("manifest.json is not an object"));
         };
@@ -75,7 +85,11 @@ impl Document {
         if manifest.get("master_encoding").and_then(Value::as_str) != Some(MASTER_ENCODING) {
             return Err(Error::new("unsupported master encoding"));
         }
-        let member = manifest.get("document_member").and_then(Value::as_str).unwrap_or("document.3dm").to_owned();
+        let member = manifest
+            .get("document_member")
+            .and_then(Value::as_str)
+            .unwrap_or("document.3dm")
+            .to_owned();
         if member.contains('/') || member.contains('\\') || member == ".." {
             return Err(Error::new("invalid document member"));
         }
@@ -95,29 +109,49 @@ impl Document {
             let object_id = take(&mut record, "object_id")?;
             let member = take(&mut record, "member")?;
             let digest = take(&mut record, "sha256")?;
-            let id = Id::parse_uuid(&object_id).ok_or_else(|| Error::new("a master names an invalid object id"))?;
+            let id = Id::parse_uuid(&object_id)
+                .ok_or_else(|| Error::new("a master names an invalid object id"))?;
             if member != format!("masters/{object_id}.brep") {
-                return Err(Error::new(format!("master {object_id} has an unexpected member {member:?}")));
+                return Err(Error::new(format!(
+                    "master {object_id} has an unexpected member {member:?}"
+                )));
             }
             let file = scratch.0.join(&member);
-            let len = std::fs::metadata(&file).map_err(|e| io(&format!("master {object_id}"), e))?.len();
+            let len = std::fs::metadata(&file)
+                .map_err(|e| io(&format!("master {object_id}"), e))?
+                .len();
             if len == 0 || len > MAX_MASTER {
-                return Err(Error::new(format!("exact master {object_id} has unsupported size {len}")));
+                return Err(Error::new(format!(
+                    "exact master {object_id} has unsupported size {len}"
+                )));
             }
-            let bytes: Arc<[u8]> = std::fs::read(&file).map_err(|e| io(&format!("master {object_id}"), e))?.into();
+            let bytes: Arc<[u8]> = std::fs::read(&file)
+                .map_err(|e| io(&format!("master {object_id}"), e))?
+                .into();
             let sha = sha256(&bytes);
             if hex_sha(&sha) != digest {
-                return Err(Error::new(format!("master {object_id} does not match its SHA-256")));
+                return Err(Error::new(format!(
+                    "master {object_id} does not match its SHA-256"
+                )));
             }
-            let object = doc.objects.get_mut(&id).ok_or_else(|| Error::new(format!("master {object_id} names no object")))?;
+            let object = doc
+                .objects
+                .get_mut(&id)
+                .ok_or_else(|| Error::new(format!("master {object_id} names no object")))?;
             if object.geometry.user_string(MASTER_DIGEST_KEY) != Some(digest.as_str()) {
-                return Err(Error::new(format!("object {object_id} is not bound to its master's digest")));
+                return Err(Error::new(format!(
+                    "object {object_id} is not bound to its master's digest"
+                )));
             }
             if object.master.is_some() {
                 return Err(Error::new(format!("object {object_id} has two masters")));
             }
             doc.ref_bytes.insert(digest.clone(), bytes.clone());
-            object.master = Some(Master { bintools: bytes, sha256: sha, summary: Arc::new(record) });
+            object.master = Some(Master {
+                bintools: bytes,
+                sha256: sha,
+                summary: Arc::new(record),
+            });
         }
         doc.contract = Some(NarwhalContract(manifest));
         doc.path = Some(path.to_path_buf());
@@ -145,18 +179,29 @@ impl Document {
         let mut masters = Vec::new();
         let (overrides, refs_kept) = self.save_overrides(true)?;
         // narwhal_document: schema 2 only when a native_master_ref is actually kept.
-        contract.0.insert("schema".into(), Value::from(if refs_kept > 0 { 2 } else { 1 }));
+        contract.0.insert(
+            "schema".into(),
+            Value::from(if refs_kept > 0 { 2 } else { 1 }),
+        );
         for object in self.objects() {
-            let name = if object.attributes.name.is_empty() { "(unnamed)" } else { &object.attributes.name };
+            let name = if object.attributes.name.is_empty() {
+                "(unnamed)"
+            } else {
+                &object.attributes.name
+            };
             let declared = object.geometry.user_string(REPRESENTATION_KEY);
             let Some(master) = &object.master else {
                 if declared == Some(ANALYTIC_MASTER) {
-                    return Err(Error::new(format!("{name} claims an exact master but none is registered")));
+                    return Err(Error::new(format!(
+                        "{name} claims an exact master but none is registered"
+                    )));
                 }
                 continue;
             };
             if declared != Some(ANALYTIC_MASTER) {
-                return Err(Error::new(format!("{name} has an exact master but declares {declared:?}")));
+                return Err(Error::new(format!(
+                    "{name} has an exact master but declares {declared:?}"
+                )));
             }
             let uuid = object.id.to_uuid_string();
             let member = format!("masters/{uuid}.brep");
@@ -168,10 +213,16 @@ impl Document {
             records.push(Value::Object(record));
             masters.push((member, master.bintools.clone(), master.sha256));
         }
-        let member = contract.0.get("document_member").and_then(Value::as_str).unwrap_or("document.3dm").to_owned();
+        let member = contract
+            .0
+            .get("document_member")
+            .and_then(Value::as_str)
+            .unwrap_or("document.3dm")
+            .to_owned();
         let mut manifest = contract.0.clone();
         manifest.insert("masters".into(), Value::Array(records));
-        let mut text = serde_json::to_vec(&Value::Object(manifest)).map_err(|e| io("manifest", e))?;
+        let mut text =
+            serde_json::to_vec(&Value::Object(manifest)).map_err(|e| io("manifest", e))?;
         text.push(b'\n');
         if text.len() as u64 > MAX_MANIFEST {
             return Err(Error::new("native document manifest exceeds 16 MiB"));
@@ -202,7 +253,10 @@ pub fn default_contract() -> NarwhalContract {
     m.insert("document_member".into(), Value::from("document.3dm"));
     m.insert("master_encoding".into(), Value::from(MASTER_ENCODING));
     m.insert("occt_version".into(), Value::from("8.0.1.0"));
-    m.insert("bintools_format".into(), Value::from(crate::occt::DEFAULT_BINTOOLS_FORMAT));
+    m.insert(
+        "bintools_format".into(),
+        Value::from(crate::occt::DEFAULT_BINTOOLS_FORMAT),
+    );
     NarwhalContract(m)
 }
 
@@ -225,7 +279,9 @@ impl NarwhalSnapshot {
         std::fs::create_dir_all(scratch.0.join("masters")).map_err(|e| io("staging", e))?;
         for (member, bytes, digest) in &self.masters {
             if sha256(bytes) != *digest {
-                return Err(Error::new(format!("{member}: master bytes do not match their SHA-256")));
+                return Err(Error::new(format!(
+                    "{member}: master bytes do not match their SHA-256"
+                )));
             }
             std::fs::write(scratch.0.join(member), bytes).map_err(|e| io("staging a master", e))?;
         }
@@ -237,7 +293,8 @@ impl NarwhalSnapshot {
                 note = Some(format!("preview image omitted: {e}"));
             }
         }
-        std::fs::write(scratch.0.join("manifest.json"), &self.manifest).map_err(|e| io("staging the manifest", e))?;
+        std::fs::write(scratch.0.join("manifest.json"), &self.manifest)
+            .map_err(|e| io("staging the manifest", e))?;
         container::pack(&scratch.0, path).map_err(|e| io("the container cannot be written", e))?;
         Ok(note)
     }

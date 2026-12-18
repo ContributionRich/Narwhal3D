@@ -60,7 +60,9 @@ pub struct WhatReport {
 impl Document {
     /// The What report of an object.
     pub fn what(&self, id: Id) -> Result<WhatReport> {
-        let o = self.object(id).ok_or_else(|| Error::new("no such object"))?;
+        let o = self
+            .object(id)
+            .ok_or_else(|| Error::new("no such object"))?;
         let mut facts = codec::parse_what(&ffi::geometry_what(&self.geometry_archive(id)?)?)?;
         let tag = o.geometry.user_string(REPRESENTATION_KEY);
         let representation = if o.master.is_some() {
@@ -88,17 +90,46 @@ impl Document {
             }
         }
         let type_name = match facts.kind {
-            1 => if facts.closed[0] { "closed curve" } else { "curve" },
+            1 => {
+                if facts.closed[0] {
+                    "closed curve"
+                } else {
+                    "curve"
+                }
+            }
             2 => "surface",
             3 if facts.faces == 1 => "surface",
-            3 => if facts.solid { "closed polysurface" } else { "polysurface" },
-            4 => if facts.solid { "closed extrusion" } else { "extrusion" },
-            5 => if facts.closed[0] { "closed mesh" } else { "mesh" },
+            3 => {
+                if facts.solid {
+                    "closed polysurface"
+                } else {
+                    "polysurface"
+                }
+            }
+            4 => {
+                if facts.solid {
+                    "closed extrusion"
+                } else {
+                    "extrusion"
+                }
+            }
+            5 => {
+                if facts.closed[0] {
+                    "closed mesh"
+                } else {
+                    "mesh"
+                }
+            }
             6 => "point",
             7 => "point cloud",
             8 => "block instance",
             _ => "other",
         };
-        Ok(WhatReport { id, type_name, facts, representation })
+        Ok(WhatReport {
+            id,
+            type_name,
+            facts,
+            representation,
+        })
     }
 }

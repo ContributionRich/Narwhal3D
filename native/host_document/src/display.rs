@@ -70,8 +70,14 @@ pub enum DisplayGeometry {
     Curve(NurbsCurve),
     Surface(NurbsSurface),
     /// Breps, and the exact brep form of extrusions and other brep-capable objects.
-    Brep { faces: Vec<Face>, edges: Vec<NurbsCurve> },
-    Mesh { vertices: Vec<[f64; 3]>, triangles: Vec<[u32; 3]> },
+    Brep {
+        faces: Vec<Face>,
+        edges: Vec<NurbsCurve>,
+    },
+    Mesh {
+        vertices: Vec<[f64; 3]>,
+        triangles: Vec<[u32; 3]>,
+    },
     Point([f64; 3]),
     Points(Vec<[f64; 3]>),
     /// Text, a leader, a dimension or a text dot: its text and placement.
@@ -113,7 +119,10 @@ struct R<'a> {
 }
 impl R<'_> {
     fn take(&mut self, n: usize) -> Result<&[u8]> {
-        let s = self.b.get(self.at..self.at.checked_add(n).ok_or_else(bad)?).ok_or_else(bad)?;
+        let s = self
+            .b
+            .get(self.at..self.at.checked_add(n).ok_or_else(bad)?)
+            .ok_or_else(bad)?;
         self.at += n;
         Ok(s)
     }
@@ -149,7 +158,13 @@ impl R<'_> {
         }
         let knots = self.f64s(order + count - 2)?;
         let cvs = self.f64s(count * 4)?;
-        Ok(NurbsCurve { dim, order, knots, cvs, rational })
+        Ok(NurbsCurve {
+            dim,
+            order,
+            knots,
+            cvs,
+            rational,
+        })
     }
     fn surface(&mut self) -> Result<NurbsSurface> {
         let order = [self.u32()? as usize, self.u32()? as usize];
@@ -161,7 +176,13 @@ impl R<'_> {
         let ku = self.f64s(order[0] + count[0] - 2)?;
         let kv = self.f64s(order[1] + count[1] - 2)?;
         let cvs = self.f64s(count[0] * count[1] * 4)?;
-        Ok(NurbsSurface { order, count, knots: [ku, kv], cvs, rational })
+        Ok(NurbsSurface {
+            order,
+            count,
+            knots: [ku, kv],
+            cvs,
+            rational,
+        })
     }
 }
 
@@ -201,15 +222,29 @@ pub fn decode(archive: &[u8]) -> Result<DisplayGeometry> {
                     for _ in 0..nt {
                         let ei = r.u32()? as i32;
                         let edge_reversed = r.u8()? != 0;
-                        trims.push(Trim { edge: usize::try_from(ei).ok(), edge_reversed, curve: r.curve()? });
+                        trims.push(Trim {
+                            edge: usize::try_from(ei).ok(),
+                            edge_reversed,
+                            curve: r.curve()?,
+                        });
                     }
                     loops.push(Loop { kind, trims });
                 }
-                faces.push(Face { surface, planar, reversed, loops });
+                faces.push(Face {
+                    surface,
+                    planar,
+                    reversed,
+                    loops,
+                });
             }
             let ne = r.count(1)?;
             let edges = (0..ne).map(|_| r.curve()).collect::<Result<Vec<_>>>()?;
-            if faces.iter().flat_map(|f| &f.loops).flat_map(|l| &l.trims).any(|t| t.edge.is_some_and(|e| e >= edges.len())) {
+            if faces
+                .iter()
+                .flat_map(|f| &f.loops)
+                .flat_map(|l| &l.trims)
+                .any(|t| t.edge.is_some_and(|e| e >= edges.len()))
+            {
                 return Err(bad());
             }
             DisplayGeometry::Brep { faces, edges }
@@ -226,7 +261,10 @@ pub fn decode(archive: &[u8]) -> Result<DisplayGeometry> {
                 }
                 triangles.push(t);
             }
-            DisplayGeometry::Mesh { vertices, triangles }
+            DisplayGeometry::Mesh {
+                vertices,
+                triangles,
+            }
         }
         4 => DisplayGeometry::Point(r.p3()?),
         5 => {
@@ -248,7 +286,13 @@ pub fn decode(archive: &[u8]) -> Result<DisplayGeometry> {
             let m = r.f64()?;
             let n = r.count(24)?;
             let points = (0..n).map(|_| r.p3()).collect::<Result<Vec<_>>>()?;
-            DisplayGeometry::Annotation(Annotation { kind, text, plane, measurement: (!m.is_nan()).then_some(m), points })
+            DisplayGeometry::Annotation(Annotation {
+                kind,
+                text,
+                plane,
+                measurement: (!m.is_nan()).then_some(m),
+                points,
+            })
         }
         0 => {
             let n = r.count(1)?;
