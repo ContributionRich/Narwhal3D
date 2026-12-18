@@ -1508,13 +1508,8 @@ impl App {
                     return Err("copying faces and edges of a solid is not implemented yet".into())
                 }
                 // Never the whole solid when only its parts are picked.
-                Effect::Delete(_) => {
-                    return Err(
-                        "deleting faces and edges of a solid is not implemented yet \
-                                (it needs an exact open-shell operation)"
-                            .into(),
-                    )
-                }
+                // Never the whole solid when only its parts are picked: the faces go.
+                Effect::Delete(_) => return self.delete_faces(),
                 _ => None,
             };
             if let Some(m) = m {
@@ -2095,6 +2090,20 @@ impl App {
         }
         if let Some(c) = self.structure_command(word) {
             return c;
+        }
+        if word.eq_ignore_ascii_case("DeleteFace") {
+            self.hud.cmd.set_last(word);
+            let msg = match self.delete_faces() {
+                Ok((n, _)) => format!("Deleted {n} face(s)"),
+                Err(e) => format!("DeleteFace: {e}"),
+            };
+            self.hud.cmd.message(msg);
+            self.sync();
+            return Changed {
+                redraw: true,
+                geometry: true,
+                upload: true,
+            };
         }
         if let Some(c) = self.property_command(word) {
             return c;
@@ -6598,6 +6607,65 @@ mod exact_solids {
         let (g, m) = held(&a, &cyl);
         shown(&g, &m);
         assert!((lo_x(&m) + 2.0).abs() < 1e-9);
+    }
+
+    /// Delete with a picked face removes THAT face exactly: the box becomes an open
+    /// polysurface of 5 planar faces (not airtight, no recipe), one Undo; DeleteFace
+    /// does the same, and picked edges are still refused by name.
+    #[test]
+    fn delete_removes_a_picked_face_exactly() {
+        let mut a = app();
+        let solid = Geometry::Solid(crate::exact::Source::Recipe(
+            r#"{"kind":"box","dx":4,"dy":4,"dz":4}"#.into(),
+        ));
+        a.history.add(&mut a.scene.doc, solid).unwrap();
+        a.scene.rebuild();
+        a.sync();
+        let held = |a: &App| {
+            let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+            let o = a
+                .history
+                .authority
+                .as_ref()
+                .unwrap()
+                .doc
+                .object(id)
+                .unwrap()
+                .clone();
+            let m = o.master.expect("a master");
+            (m.summary.as_ref().clone(), o.geometry.recipe().is_some())
+        };
+        let cam = *a.scene.camera();
+        let (x, y) = snap::project(&cam, [2.0, 2.0, 4.0]).unwrap();
+        a.click_with(x, y, true, true);
+        assert_eq!(a.sel_parts.len(), 1);
+        let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+        typed(&mut a, "Delete\n");
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            n + 1
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let (m, recipe) = held(&a);
+        assert_eq!(m["face_types"], serde_json::json!({"PLANE": 5}), "{m:?}");
+        assert_eq!(m["airtight"], serde_json::Value::Bool(false));
+        assert!(!recipe, "the old recipe would rebuild the deleted face");
+        // The top is gone: z of the drawn faces never reaches 4 except on side edges.
+        typed(&mut a, "Undo\n");
+        let (m, recipe) = held(&a);
+        assert_eq!(m["face_types"], serde_json::json!({"PLANE": 6}));
+        assert!(recipe);
+        // DeleteFace with nothing picked says how.
+        typed(&mut a, "DeleteFace\n");
+        assert!(
+            last(&a).starts_with("DeleteFace: pick faces"),
+            "{}",
+            last(&a)
+        );
+        a.click_with(x, y, true, true);
+        typed(&mut a, "DeleteFace\n");
+        assert_eq!(last(&a), "Deleted 1 face(s)");
+        assert_eq!(held(&a).0["face_types"], serde_json::json!({"PLANE": 5}));
     }
 
     /// Move on a picked face of an exact solid moves that face exactly (an OCCT local

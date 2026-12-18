@@ -73,6 +73,60 @@ impl App {
         Ok(n)
     }
 
+    /// Delete (with faces picked) and DeleteFace: each solid loses its picked faces as
+    /// ONE Undo step, through host_document's exact `object_without_faces` (geometry_core
+    /// removes the faces from the OCCT master; the result is an open polysurface with no
+    /// recipe). Picked edges or vertices are refused by name, nothing changes.
+    pub(super) fn delete_faces(&mut self) -> Result<(String, bool), String> {
+        let mut per: Vec<(narwhal_host_document::Id, Vec<u32>)> = Vec::new();
+        for &(obj, kind, index) in &self.sel_parts {
+            if kind != PartKind::Face {
+                return Err(
+                    "deleting edges and vertices of a solid is not implemented yet \
+                            (pick faces only)"
+                        .into(),
+                );
+            }
+            let o = self
+                .scene
+                .doc
+                .objects
+                .get(obj as usize)
+                .ok_or("the picked object is gone")?;
+            let id = narwhal_host_document::Id(o.id);
+            match per.iter_mut().find(|(i, _)| *i == id) {
+                Some((_, f)) => f.push(index),
+                None => per.push((id, vec![index])),
+            }
+        }
+        if per.is_empty() {
+            return Err("pick faces first (Ctrl+Shift+click)".into());
+        }
+        let a = self
+            .history
+            .authority
+            .as_mut()
+            .ok_or("no document: edits need the native document")?;
+        let mut objects = Vec::new();
+        for (id, faces) in &per {
+            objects.push(
+                a.doc
+                    .object_without_faces(*id, faces)
+                    .map_err(|e| e.message().to_string())?,
+            );
+        }
+        let n: usize = per.iter().map(|(_, f)| f.len()).sum();
+        let mut tx = a.doc.begin("DeleteFace");
+        for o in objects {
+            tx.replace_object(o).map_err(|e| e.message().to_string())?;
+        }
+        tx.commit();
+        self.history.refresh(&mut self.scene.doc)?;
+        self.sel_parts.clear();
+        self.scene.rebuild();
+        Ok((n.to_string(), true))
+    }
+
     /// The bounding-box centre of the picked parts' drawn points.
     pub(super) fn parts_centre(&self) -> Option<crate::exact::P3> {
         let parts = crate::mouse::scene(&self.scene, false, &[]);
