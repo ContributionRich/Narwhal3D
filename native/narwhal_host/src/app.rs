@@ -5636,6 +5636,27 @@ mod command_breadth {
         a.history.authority.as_ref().unwrap().doc.undo_count()
     }
 
+    /// The object's render-material transparency becomes its display alpha.
+    #[test]
+    fn material_transparency_is_the_display_alpha() {
+        let (mut a, _) = with_line();
+        let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+        let auth = a.history.authority.as_mut().unwrap();
+        let shown = |auth: &crate::authority::Authority| {
+            crate::authority::display_object(&auth.doc, id)
+                .unwrap()
+                .unwrap()
+                .color[3]
+        };
+        assert_eq!(shown(auth), 255, "no material: opaque");
+        let mut t = auth.doc.begin("Glass");
+        let m = t.add_material("Glass", [10, 20, 30, 255]).unwrap();
+        t.set_material_transparency(m, 0.75).unwrap();
+        t.commit();
+        auth.set_object_material(&[id], 1, m).unwrap();
+        assert_eq!(shown(auth), 64, "75 % clear: alpha round(255 * 0.25)");
+    }
+
     #[test]
     fn rotate_scale_and_mirror_are_exact_affine_maps_with_one_undo_each() {
         let (mut a, l) = with_line();

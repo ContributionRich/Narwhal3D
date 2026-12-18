@@ -443,7 +443,7 @@ impl Scene {
                 // OURS: black (the default layer colour) would shade as a silhouette; faces
                 // fall back to a neutral material grey.
                 let c = if !wires && c[0] + c[1] + c[2] < 0.15 {
-                    [0.8, 0.8, 0.8, 1.0]
+                    [0.8, 0.8, 0.8, c[3]]
                 } else {
                     c
                 };
@@ -654,6 +654,81 @@ mod pane_modes {
             })
             .count();
         assert!(blended > 20, "{blended} blended edge pixels");
+    }
+
+    /// A render-material transparency shows what is behind: a half-clear blue square
+    /// over an opaque red one blends the two, an opaque blue square hides the red, and
+    /// the result does not depend on the document order (glass is sorted per view).
+    #[test]
+    fn transparent_faces_blend_with_what_is_behind() {
+        fn quad(z: f64, color: [u8; 4], id: u8) -> document::Object {
+            document::Object {
+                id: [id; 16],
+                color,
+                geometry: document::Geometry::Mesh {
+                    vertices: vec![
+                        [-5.0, -5.0, z],
+                        [5.0, -5.0, z],
+                        [5.0, 5.0, z],
+                        [-5.0, 5.0, z],
+                    ],
+                    triangles: vec![[0, 1, 2], [0, 2, 3]],
+                },
+            }
+        }
+        let centre = |objects: Vec<document::Object>| -> [u8; 4] {
+            let doc = Document {
+                objects,
+                locked: Default::default(),
+            };
+            let (w, h) = (64u32, 64u32);
+            let mut scene = Scene::new(doc, w as f64, h as f64);
+            scene.active = 0; // Top: parallel, looking down -Z.
+            scene.maximize(true);
+            scene.views[0]
+                .camera
+                .zoom_extents([-5.0, -5.0, 0.0], [5.0, 5.0, 1.0]);
+            let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+            let mut renderer = Renderer::new(&gpu, render::FORMAT);
+            scene.upload(&gpu, &mut renderer);
+            let t = render::Offscreen::new(&gpu, w, h);
+            scene.draw(&gpu, &renderer, &t.color_view, &t.depth_view);
+            let px = t.read(&gpu);
+            let at = ((h / 2 + 3) * w + w / 2 + 3) as usize * 4;
+            [px[at], px[at + 1], px[at + 2], px[at + 3]]
+        };
+        let red = [200, 0, 0, 255];
+        let opaque = centre(vec![quad(0.0, red, 1), quad(1.0, [0, 0, 200, 255], 2)]);
+        assert!(
+            opaque[0] < 10 && opaque[2] > 60,
+            "opaque blue hides red: {opaque:?}"
+        );
+        for objects in [
+            vec![quad(0.0, red, 1), quad(1.0, [0, 0, 200, 128], 2)],
+            vec![quad(1.0, [0, 0, 200, 128], 2), quad(0.0, red, 1)],
+        ] {
+            let p = centre(objects);
+            assert!(
+                p[0] > 30 && p[2] > 30,
+                "half-clear blue over red blends: {p:?}"
+            );
+        }
+        // Two glass layers: the nearer (green) must be blended last, so it dominates.
+        let green = [0, 200, 0, 128];
+        let redglass = [200, 0, 0, 128];
+        for objects in [
+            vec![quad(1.0, green, 1), quad(0.0, redglass, 2)],
+            vec![quad(0.0, redglass, 2), quad(1.0, green, 1)],
+        ] {
+            let p = centre(objects);
+            assert!(p[1] > p[0] + 20, "the nearer glass is drawn last: {p:?}");
+        }
+        // Glass behind an opaque face is hidden by it (depth test still applies).
+        let behind = centre(vec![quad(1.0, red, 1), quad(0.0, [0, 0, 200, 128], 2)]);
+        assert!(
+            behind[2] < 10 && behind[0] > 60,
+            "glass behind red is hidden: {behind:?}"
+        );
     }
 
     /// Display modes are saved per pane with the layout; a layout saved before per-pane

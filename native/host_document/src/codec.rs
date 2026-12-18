@@ -234,6 +234,7 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
             id: r.id()?,
             name: r.str()?,
             diffuse: r.color()?,
+            transparency: r.f64()?,
         });
     }
     let mut layer_materials = HashMap::new();
@@ -402,6 +403,7 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
         }
         w.str(&m.name);
         w.0.extend_from_slice(&m.diffuse);
+        w.f64(m.transparency);
     }
     // layer materials: flag 0 keep / 1 [layer id, material id] for every layer
     if doc.layer_materials == doc.base.layer_materials {

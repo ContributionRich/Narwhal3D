@@ -56,7 +56,7 @@ struct V { @builtin(position) pos: vec4<f32>, @location(0) normal: vec3<f32>, @l
 @fragment fn fs_flat(v: V) -> @location(0) vec4<f32> { return v.color; }
 @fragment fn fs_lit(v: V) -> @location(0) vec4<f32> {
   let l = abs(dot(normalize(v.normal), u.light.xyz));
-  return vec4<f32>(v.color.rgb * (0.35 + 0.65 * l), 1.0);
+  return vec4<f32>(v.color.rgb * (0.35 + 0.65 * l), v.color.a);
 }
 "#;
 
@@ -127,6 +127,10 @@ struct Buffer {
 
 pub struct Renderer {
     lit: wgpu::RenderPipeline,
+    glass: wgpu::RenderPipeline,
+    /// Transparent triangles (alpha < 1), re-sorted back to front for each view.
+    glass_tris: Vec<[Vertex; 3]>,
+    glass_buffer: Option<wgpu::Buffer>,
     lines: wgpu::RenderPipeline,
     backdrop: wgpu::RenderPipeline,
     uniforms: wgpu::Buffer,
@@ -193,7 +197,7 @@ impl Renderer {
             immediate_size: 0,
         });
         let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4];
-        let pipeline = |topology, fragment: &str, bias: i32, depth: bool| {
+        let blended = |topology, fragment: &str, bias: i32, depth: bool, glass: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(fragment),
                 layout: Some(&pl),
@@ -210,7 +214,11 @@ impl Renderer {
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
                     entry_point: Some(fragment),
-                    targets: &[Some(format.into())],
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: glass.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
                     compilation_options: Default::default(),
                 }),
                 primitive: wgpu::PrimitiveState {
@@ -219,7 +227,7 @@ impl Renderer {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH,
-                    depth_write_enabled: Some(depth),
+                    depth_write_enabled: Some(depth && !glass),
                     depth_compare: Some(if depth {
                         wgpu::CompareFunction::LessEqual
                     } else {
@@ -240,6 +248,18 @@ impl Renderer {
                 cache: None,
             })
         };
+        let pipeline = |topology, fragment: &str, bias: i32, depth: bool| {
+            blended(topology, fragment, bias, depth, false)
+        };
+        // Transparent faces: depth-tested against the opaque scene, not written, blended
+        // back to front (sorted per view in `draw_view`).
+        let glass = blended(
+            wgpu::PrimitiveTopology::TriangleList,
+            "fs_lit",
+            2,
+            true,
+            true,
+        );
         // Faces are pushed back slightly so their own edges draw on top.
         let lit = pipeline(wgpu::PrimitiveTopology::TriangleList, "fs_lit", 2, true);
         let lines = pipeline(wgpu::PrimitiveTopology::LineList, "fs_flat", 0, true);
@@ -247,6 +267,9 @@ impl Renderer {
         let backdrop = pipeline(wgpu::PrimitiveTopology::LineList, "fs_flat", 0, false);
         Self {
             lit,
+            glass,
+            glass_tris: Vec::new(),
+            glass_buffer: None,
             lines,
             backdrop,
             uniforms,
@@ -280,18 +303,32 @@ impl Renderer {
     pub fn set_scene(&mut self, gpu: &Gpu, origin: P3, shaded: &Shaded, colors: &[[f32; 4]]) {
         self.origin = origin;
         let mut v = Vec::with_capacity(shaded.triangles.len() * 3);
+        self.glass_tris.clear();
         for (k, t) in shaded.triangles.iter().enumerate() {
             let c = tinted(colors[shaded.owner[k] as usize], shaded.tint.get(k));
-            for &i in t {
+            let tri = t.map(|i| {
                 let n = shaded.normals[i as usize];
-                v.push(Vertex {
+                Vertex {
                     pos: f32v(shaded.positions[i as usize], origin),
                     normal: [n[0] as f32, n[1] as f32, n[2] as f32],
                     color: c,
-                });
+                }
+            });
+            if c[3] < 1.0 {
+                self.glass_tris.push(tri);
+            } else {
+                v.extend(tri);
             }
         }
         self.shaded = Self::upload(gpu, &v);
+        self.glass_buffer = (!self.glass_tris.is_empty()).then(|| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("glass"),
+                size: (self.glass_tris.len() * 3 * std::mem::size_of::<Vertex>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
         self.grid = Self::upload(gpu, &grid_vertices(origin));
     }
 
@@ -368,6 +405,36 @@ impl Renderer {
         };
         gpu.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
+        // Transparent faces back to front from this view's eye (shifted coordinates).
+        let glass = match (&self.glass_buffer, mode) {
+            (Some(b), Mode::Shaded) => {
+                let eye = [
+                    (e[0] - o[0]) as f32,
+                    (e[1] - o[1]) as f32,
+                    (e[2] - o[2]) as f32,
+                ];
+                let far = |t: &[Vertex; 3]| -> f32 {
+                    if cam.parallel {
+                        let f = cam.forward();
+                        let c = [0, 1, 2].map(|k| (t[0].pos[k] + t[1].pos[k] + t[2].pos[k]) / 3.0);
+                        // Along the view direction: larger is farther.
+                        c[0] * f[0] as f32 + c[1] * f[1] as f32 + c[2] * f[2] as f32
+                    } else {
+                        (0..3)
+                            .map(|k| {
+                                let c = (t[0].pos[k] + t[1].pos[k] + t[2].pos[k]) / 3.0 - eye[k];
+                                c * c
+                            })
+                            .sum()
+                    }
+                };
+                let mut sorted = self.glass_tris.clone();
+                sorted.sort_by(|a, b| far(b).total_cmp(&far(a)));
+                gpu.queue.write_buffer(b, 0, bytemuck::cast_slice(&sorted));
+                Some((b, sorted.len() as u32 * 3))
+            }
+            _ => None,
+        };
         // Multisampled targets for the target's size (the passed depth is single-sampled
         // and not used): every view draws into them and resolves into `target`.
         let size = target.texture().size();
@@ -461,6 +528,11 @@ impl Renderer {
                 pass.set_pipeline(&self.lit);
                 pass.set_vertex_buffer(0, s.buffer.slice(..));
                 pass.draw(0..s.count, 0..1);
+            }
+            if let Some((b, n)) = glass {
+                pass.set_pipeline(&self.glass);
+                pass.set_vertex_buffer(0, b.slice(..));
+                pass.draw(0..n, 0..1);
             }
             if let Some(p) = &self.preview {
                 pass.set_pipeline(&self.lit);

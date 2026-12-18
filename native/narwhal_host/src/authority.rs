@@ -1333,7 +1333,10 @@ pub fn display_object(doc: &hd::Document, id: hd::Id) -> Result<Option<Object>, 
     };
     // By layer / object / material / parent (host_document `object_color`; "by
     // parent" outside a block draws by layer).
-    let color = doc.object_color(id, None).map_err(err)?;
+    let mut color = doc.object_color(id, None).map_err(err)?;
+    // OURS: shaded faces carry the render material's transparency as alpha.
+    let clear = doc.object_transparency(id, None).map_err(err)?;
+    color[3] = ((1.0 - clear) * 255.0).round() as u8;
     Ok(Some(Object {
         id: id.0,
         color,

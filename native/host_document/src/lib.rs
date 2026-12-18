@@ -378,6 +378,8 @@ pub struct Material {
     pub id: Id,
     pub name: String,
     pub diffuse: Color,
+    /// openNURBS `ON_Material::Transparency`: 0 opaque .. 1 fully clear.
+    pub transparency: f64,
 }
 
 /// What `Transaction::purge` deleted.
@@ -1173,6 +1175,14 @@ impl Document {
             .materials
             .iter()
             .find(|m| m.id == material && material != Id::NIL))
+    }
+
+    /// The transparency an object displays with: its render material's (by material
+    /// source), 0 (opaque) without one.
+    pub fn object_transparency(&self, id: Id, parent: Option<Id>) -> Result<f64> {
+        Ok(self
+            .object_material(id, parent)?
+            .map_or(0.0, |m| m.transparency))
     }
 
     /// A new block instance of `definition` placed by row-major `xform` (Rhino's Insert);
