@@ -3780,6 +3780,60 @@ mod tests {
         ]
     }
 
+    // Ported from spike/test_project_cmd.py (ProjectNativeCoreTests): oblique View
+    // normalization, Front-view rational-circle control points and a rotated
+    // parallel view checked against an independent closed form.
+    #[test]
+    fn view_direction_front_circle_and_rotated_view_closed_form() {
+        let v = resolve_project_direction(
+            DirectionMode::View,
+            [0.0, 0.0, 1.0],
+            Some([1.0, 0.0, -1.0]),
+            true,
+            false,
+        )
+        .unwrap();
+        let s = 1.0 / 2.0_f64.sqrt();
+        assert!((v[0] - s).abs() < 1e-12 && v[1].abs() < 1e-12 && (v[2] + s).abs() < 1e-12);
+
+        let (r, c) = (3.0, [1.5, -5.0, 2.0]);
+        let ring = [
+            (r, 0.0),
+            (r, r),
+            (0.0, r),
+            (-r, r),
+            (-r, 0.0),
+            (-r, -r),
+            (0.0, -r),
+            (r, -r),
+            (r, 0.0),
+        ];
+        let y = [0.0, 1.0, 0.0];
+        let front = plane_projection_matrix([0.0; 3], y, Some(y)).unwrap();
+        for (dx, dz) in ring {
+            let p = [c[0] + dx, c[1], c[2] + dz];
+            let want = [p[0], p[1] + 5.0, p[2]];
+            let m = mat4_apply_point(&front, p);
+            let d = project_point_to_plane(p, [0.0; 3], y, Some(y)).unwrap();
+            for k in 0..3 {
+                assert!((m[k] - want[k]).abs() < 1e-12 && (d[k] - want[k]).abs() < 1e-12);
+            }
+        }
+
+        let vd = [3.0, -4.0, -5.0];
+        let z = [0.0, 0.0, 1.0];
+        let rot = plane_projection_matrix([0.0; 3], z, Some(vd)).unwrap();
+        for p in [[1.0, 2.0, 5.0], [-3.5, 4.25, 10.0], [0.0, -1.0, -2.5]] {
+            let t = p[2] / vd[2];
+            let want = [p[0] - t * vd[0], p[1] - t * vd[1], 0.0];
+            let m = mat4_apply_point(&rot, p);
+            let d = project_point_to_plane(p, [0.0; 3], z, Some(vd)).unwrap();
+            for k in 0..3 {
+                assert!((m[k] - want[k]).abs() < 1e-12 && (d[k] - want[k]).abs() < 1e-12);
+            }
+        }
+    }
+
     #[test]
     fn plane_projection_world_xy_tilted_oblique_idempotent_and_refusals() {
         // 1. World XY plane at z = 0, orthogonal projection.
