@@ -23,13 +23,15 @@ _ERR_UNKNOWN = 2
 _ERR_AMBIGUOUS = 3
 _ERR_SHORT = 4
 
-_CATALOG_COUNT = 5
+_CATALOG_COUNT = 7
 _MODE_NAMES = (
     "Wireframe",
     "Shaded",
     "Rendered",
     "Ghosted",
     "X-Ray",
+    "Diffuse",
+    "Chrome",
     "Technical",
     "Artistic",
     "Pen",
@@ -37,7 +39,11 @@ _MODE_NAMES = (
     "Raytraced",
     "Monochrome",
 )
-_SHADING_NAMES = ("WIREFRAME", "SOLID", "SOLID_LIT", "SOLID_GHOSTED", None)
+_SHADING_NAMES = (
+    "WIREFRAME", "SOLID", "SOLID_LIT", "SOLID_GHOSTED", None,
+    "DIAGNOSTIC_DIFFUSE", "DIAGNOSTIC_CHROME",
+)
+_DIAGNOSTIC_STYLES = ("DIFFUSE", "CHROME")
 _SENTINEL_U32 = 0xA5A55A5A
 _SENTINEL_SIZE = 0xDEAD_BEEF
 
@@ -66,6 +72,20 @@ class _CDisplayModePolicy(ctypes.Structure):
     ]
 
 
+class _CDiagnosticStyle(ctypes.Structure):
+    _fields_ = [
+        ("mode_id", ctypes.c_uint32),
+        ("style", ctypes.c_uint32),
+        ("_pad", ctypes.c_uint32 * 2),
+        ("stripe_frequency", ctypes.c_double),
+        ("curvature_scale", ctypes.c_double),
+        ("ambient", ctypes.c_double),
+        ("ramp_low", ctypes.c_double * 4),
+        ("ramp_mid", ctypes.c_double * 4),
+        ("ramp_high", ctypes.c_double * 4),
+    ]
+
+
 @dataclass(frozen=True)
 class DisplayModePolicy:
     """Validated display-mode shading and overlay policy from Rust pure_core."""
@@ -81,6 +101,20 @@ class DisplayModePolicy:
     wireframe_threshold: float
     wireframe_opacity: float
     lit: bool
+
+
+@dataclass(frozen=True)
+class DiagnosticStyle:
+    """Shader parameters and color ramps for one diagnostic display mode."""
+
+    mode_id: int
+    style: int
+    stripe_frequency: float
+    curvature_scale: float
+    ambient: float
+    ramp_low: tuple[float, ...]
+    ramp_mid: tuple[float, ...]
+    ramp_high: tuple[float, ...]
 
 
 def _library_name() -> str:
@@ -161,6 +195,12 @@ def _binding():
                 ctypes.POINTER(ctypes.c_uint32),
             ]
             from_shading_fn.restype = ctypes.c_int32
+
+            diagnostic_style_fn = lib.narwhal_pure_core_display_mode_diagnostic_style
+            diagnostic_style_fn.argtypes = [
+                ctypes.c_uint32, ctypes.POINTER(_CDiagnosticStyle),
+            ]
+            diagnostic_style_fn.restype = ctypes.c_int32
         except (AttributeError, OSError) as exc:
             raise NativeDisplayModesError(
                 f"Display-mode native exports unavailable in {path}: {exc}"
@@ -173,6 +213,7 @@ def _binding():
             lookup_fn,
             shortcut_fn,
             from_shading_fn,
+            diagnostic_style_fn,
         )
         _cache = (signature, bundle)
         return bundle
@@ -232,10 +273,79 @@ def _decode_policy(raw: _CDisplayModePolicy) -> DisplayModePolicy:
     )
 
 
+def _sentinel_style() -> _CDiagnosticStyle:
+    return _CDiagnosticStyle(
+        mode_id=_SENTINEL_U32,
+        style=_SENTINEL_U32,
+        stripe_frequency=float("nan"),
+        curvature_scale=float("nan"),
+        ambient=float("nan"),
+        ramp_low=(ctypes.c_double * 4)(*([float("nan")] * 4)),
+        ramp_mid=(ctypes.c_double * 4)(*([float("nan")] * 4)),
+        ramp_high=(ctypes.c_double * 4)(*([float("nan")] * 4)),
+    )
+
+
+def _decode_style(raw: _CDiagnosticStyle) -> DiagnosticStyle:
+    if raw.mode_id >= len(_MODE_NAMES) or raw.style >= len(_DIAGNOSTIC_STYLES):
+        raise NativeDisplayModesError(
+            f"invalid native diagnostic style IDs: mode={raw.mode_id}, style={raw.style}"
+        )
+    if tuple(raw._pad) != (0, 0):
+        raise NativeDisplayModesError("invalid native diagnostic style padding")
+    scalars = (
+        ("stripe_frequency", raw.stripe_frequency, False),
+        ("curvature_scale", raw.curvature_scale, False),
+        ("ambient", raw.ambient, True),
+    )
+    for field_name, value, unit in scalars:
+        if not math.isfinite(value) or value < 0.0 or (unit and value > 1.0):
+            raise NativeDisplayModesError(
+                f"invalid native diagnostic style {field_name}: {value!r}"
+            )
+    ramps = []
+    for field_name, values in (
+        ("ramp_low", raw.ramp_low),
+        ("ramp_mid", raw.ramp_mid),
+        ("ramp_high", raw.ramp_high),
+    ):
+        ramp = tuple(float(v) for v in values)
+        if len(ramp) != 4 or any(not math.isfinite(v) or not 0.0 <= v <= 1.0 for v in ramp):
+            raise NativeDisplayModesError(
+                f"invalid native diagnostic style {field_name}: {ramp!r}"
+            )
+        ramps.append(ramp)
+    return DiagnosticStyle(
+        mode_id=int(raw.mode_id),
+        style=int(raw.style),
+        stripe_frequency=float(raw.stripe_frequency),
+        curvature_scale=float(raw.curvature_scale),
+        ambient=float(raw.ambient),
+        ramp_low=ramps[0],
+        ramp_mid=ramps[1],
+        ramp_high=ramps[2],
+    )
+
+
+def diagnostic_style(mode_id: int) -> DiagnosticStyle | None:
+    """Return Rust-owned shader parameters for a diagnostic mode, or None."""
+    global _native_calls
+    _, _, _, _, _, _, _, diagnostic_style_fn = _binding()
+    out = _sentinel_style()
+    rc = diagnostic_style_fn(int(mode_id), ctypes.byref(out))
+    if rc == _ERR_UNKNOWN:
+        _native_calls += 1
+        return None
+    if rc != _OK:
+        raise NativeDisplayModesError(f"native diagnostic style lookup failed: rc={rc}")
+    _native_calls += 1
+    return _decode_style(out)
+
+
 def catalog() -> tuple[DisplayModePolicy, ...]:
     """Return the complete canonical display-mode policy catalog from Rust."""
     global _native_calls
-    _, _, _, catalog_fn, _, _, _ = _binding()
+    _, _, _, catalog_fn, _, _, _, _ = _binding()
     written = ctypes.c_size_t(_SENTINEL_SIZE)
     rc = catalog_fn(None, 0, ctypes.byref(written))
     if rc != _ERR_SHORT or written.value != _CATALOG_COUNT:
@@ -259,7 +369,7 @@ def catalog() -> tuple[DisplayModePolicy, ...]:
 def lookup(text) -> tuple[DisplayModePolicy | None, str | None]:
     """Resolve user-typed display-mode text via Rust pure_core."""
     global _native_calls
-    _, _, _, _, lookup_fn, _, _ = _binding()
+    _, _, _, _, lookup_fn, _, _, _ = _binding()
     raw_text = "" if text is None else str(text)
     encoded = raw_text.encode("utf-8")
     if len(encoded) > _MAX_INPUT:
@@ -301,7 +411,7 @@ def by_shortcut(letter: str) -> DisplayModePolicy | None:
     global _native_calls
     if not isinstance(letter, str) or len(letter) != 1 or not letter.isascii():
         return None
-    _, _, _, _, _, shortcut_fn, _ = _binding()
+    _, _, _, _, _, shortcut_fn, _, _ = _binding()
     out = _sentinel_policy()
     rc = shortcut_fn(ord(letter), ctypes.byref(out))
     if rc == _ERR_UNKNOWN:
@@ -322,7 +432,7 @@ def from_shading(
 ) -> str:
     """Classify Blender viewport shading state back to a canonical mode name."""
     global _native_calls
-    _, _, _, _, _, _, from_shading_fn = _binding()
+    _, _, _, _, _, _, from_shading_fn, _ = _binding()
     encoded = (shading_type or "").encode("utf-8")
     if len(encoded) > _MAX_INPUT:
         raise NativeDisplayModesError("shading_type exceeds ABI length limit")

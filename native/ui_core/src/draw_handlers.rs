@@ -87,9 +87,11 @@ pub const DRAW_HANDLERS: &[DrawHandlerSpec] = &[
         PIXEL,
         true,
     ),
-    // POST_VIEW world passes; grid first, pictures behind previews and curves
+    // POST_VIEW world passes; grid first, pictures behind diagnostic shading,
+    // previews and curves
     h("preview", V3D, "draw_cplane_grid", VIEW, false),
     h("preview", V3D, "draw_rendered_pictures", VIEW, false),
+    h("preview", V3D, "draw_diagnostic_shading", VIEW, false),
     h("preview", V3D, "draw_command_preview", VIEW, false),
     h("preview", V3D, "draw_curves", VIEW, false),
     h("preview", V3D, "draw_ground_shadow", VIEW, false),
@@ -176,6 +178,7 @@ mod tests {
                 ),
                 ("preview", V3D, "draw_cplane_grid", VIEW, false),
                 ("preview", V3D, "draw_rendered_pictures", VIEW, false),
+                ("preview", V3D, "draw_diagnostic_shading", VIEW, false),
                 ("preview", V3D, "draw_command_preview", VIEW, false),
                 ("preview", V3D, "draw_curves", VIEW, false),
                 ("preview", V3D, "draw_ground_shadow", VIEW, false),
@@ -196,8 +199,10 @@ mod tests {
             .iter()
             .enumerate()
             .all(|(i, d)| d.space != V3D || d.stage != VIEW || i >= grid));
-        // reference pictures behind live previews and committed curves (bug 70)
-        assert!(index("draw_rendered_pictures", V3D) < index("draw_command_preview", V3D));
+        // reference pictures behind diagnostic shading, live previews and committed
+        // curves (bug 70)
+        assert!(index("draw_rendered_pictures", V3D) < index("draw_diagnostic_shading", V3D));
+        assert!(index("draw_diagnostic_shading", V3D) < index("draw_command_preview", V3D));
         assert!(index("draw_command_preview", V3D) < index("draw_curves", V3D));
         assert_eq!(
             DRAW_HANDLERS

@@ -6,9 +6,9 @@
     "narwhal3d/navigate.py"
   ],
   "data_path": "native/ui_core/tests/data/keymap_policy_trace.json",
-  "data_bytes": 26226,
-  "data_sha256": "f49902e07e94d0698c2e02b9bec54e43cf25dafab74700f201b1561995856ba8",
+  "data_bytes": 26573,
+  "data_sha256": "1021c50c71bed1c361c99b9b46a2fdf80a8d6f142e0558cbc464c13743c3e195",
   "case_count": 59,
   "suppressed_count": 32,
-  "shortcut_count": 25
+  "shortcut_count": 27
 }

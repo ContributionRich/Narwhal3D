@@ -159,6 +159,30 @@
     [
       "Window",
       "EMPTY",
+      "D",
+      [
+        true,
+        false,
+        true
+      ],
+      "narwhal.run_command",
+      "SetDisplayMode Diffuse"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "C",
+      [
+        true,
+        false,
+        true
+      ],
+      "narwhal.run_command",
+      "SetDisplayMode Chrome"
+    ],
+    [
+      "Window",
+      "EMPTY",
       "P",
       [
         true,

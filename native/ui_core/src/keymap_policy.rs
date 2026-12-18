@@ -143,6 +143,22 @@ pub const SHORTCUTS: &[ShortcutSpec] = &[
     ShortcutSpec {
         keymap_name: "Window",
         space_type: "EMPTY",
+        key: "D",
+        mods: MOD_CTRL | MOD_ALT,
+        idname: "narwhal.run_command",
+        command: Some("SetDisplayMode Diffuse"),
+    },
+    ShortcutSpec {
+        keymap_name: "Window",
+        space_type: "EMPTY",
+        key: "C",
+        mods: MOD_CTRL | MOD_ALT,
+        idname: "narwhal.run_command",
+        command: Some("SetDisplayMode Chrome"),
+    },
+    ShortcutSpec {
+        keymap_name: "Window",
+        space_type: "EMPTY",
         key: "P",
         mods: MOD_CTRL,
         idname: "narwhal.run_command",
