@@ -3,7 +3,7 @@
 //! Cap, ExtrudeSrf, ExtrudeCrvToPoint, ExtrudeCrvTapered, Sweep1 and OffsetSrf. Every result
 //! is an exact geometry_core recipe replayed through OCCT (never faceted) and published as
 //! ONE Undo record; anything the recipe cannot carry is refused by name and changes nothing.
-use super::{curve_profile, exact_solid, App};
+use super::{exact_solid, nurbs_profile, App};
 use crate::document::{Document, Geometry, NurbsCurve};
 use narwhal_command_core::engine::CommandId;
 use narwhal_command_core::other_commands::planarsrf_plan as psp;
@@ -94,7 +94,7 @@ pub(super) fn plane_normal(c: &NurbsCurve) -> Option<P3> {
 /// MEASURED `bridge.curve_recipe`: a profile travels BY TYPE, because the type decides
 /// what OCCT builds -- a circle as `circle` (a disc extrudes to {CYLINDER:1, PLANE:2}; as a
 /// B-spline it is a SURFACEOFEXTRUSION), a degree-1 curve as `polyline`, else `nurbs`.
-pub(super) fn typed_profile(c: &NurbsCurve) -> Value {
+pub(crate) fn typed_profile(c: &NurbsCurve) -> Value {
     if c.order == 2 {
         let pts: Vec<P3> = c
             .cvs
@@ -103,30 +103,50 @@ pub(super) fn typed_profile(c: &NurbsCurve) -> Value {
             .collect();
         return json!({"ctype": "polyline", "points": pts});
     }
-    if closed(c) {
-        if let Some(n) = plane_normal(c) {
-            let p = crate::tess::sample_curve(c, 0.0);
-            let (a, b, q) = (p[0], p[p.len() / 3], p[2 * p.len() / 3]);
-            // Circumcentre of three samples.
-            let (ab, aq) = (sub(b, a), sub(q, a));
-            let w = cross(ab, aq);
-            let ww = dot(w, w);
-            if ww > 0.0 {
-                let t1 = cross(w, ab).map(|v| v * dot(aq, aq));
-                let t2 = cross(aq, w).map(|v| v * dot(ab, ab));
-                let o = [0, 1, 2].map(|k| a[k] + (t1[k] + t2[k]) / (2.0 * ww));
-                let r = dot(sub(a, o), sub(a, o)).sqrt();
-                if r > 0.0
-                    && p.iter().all(|x| {
-                        (dot(sub(*x, o), sub(*x, o)).sqrt() - r).abs() <= 1e-9 * r.max(1.0)
-                    })
-                {
-                    return json!({"ctype": "circle", "radius": r, "center": o, "normal": n});
-                }
-            }
-        }
+    let p = crate::tess::sample_curve(c, 0.0);
+    if p.len() < 5 {
+        return nurbs_profile(c);
     }
-    curve_profile(c)
+    let (a, b, q) = (p[0], p[p.len() / 3], p[2 * p.len() / 3]);
+    // Circumcentre of three samples, then every sample at that radius in one plane.
+    let (ab, aq) = (sub(b, a), sub(q, a));
+    let w = cross(ab, aq);
+    let ww = dot(w, w);
+    if ww <= 0.0 {
+        return nurbs_profile(c);
+    }
+    let t1 = cross(w, ab).map(|v| v * dot(aq, aq));
+    let t2 = cross(aq, w).map(|v| v * dot(ab, ab));
+    let o = [0, 1, 2].map(|k| a[k] + (t1[k] + t2[k]) / (2.0 * ww));
+    let r = dot(sub(a, o), sub(a, o)).sqrt();
+    let n = w.map(|v| v / ww.sqrt());
+    let tol = 1e-9 * r.max(1.0);
+    let round = r > 0.0
+        && p.iter().all(|x| {
+            (dot(sub(*x, o), sub(*x, o)).sqrt() - r).abs() <= tol && dot(sub(*x, o), n).abs() <= tol
+        });
+    if !round {
+        return nurbs_profile(c);
+    }
+    if closed(c) {
+        return json!({"ctype": "circle", "radius": r, "center": o, "normal": n});
+    }
+    // An arc (`IsArc and not IsCircle`): start angle 0 on its x axis, counter-clockwise
+    // about `normal` (oriented by the samples' direction) to the end.
+    let x = sub(a, o).map(|v| v / r);
+    let n = if dot(cross(sub(p[1], o), sub(p[2], o)), n) < 0.0 {
+        n.map(|v| -v)
+    } else {
+        n
+    };
+    let y = cross(n, x);
+    let e = sub(p[p.len() - 1], o);
+    let mut end = dot(e, y).atan2(dot(e, x));
+    if end <= 1e-12 {
+        end += std::f64::consts::TAU;
+    }
+    json!({"ctype": "arc", "radius": r, "center": o, "normal": n, "xaxis": x,
+        "start": 0.0, "end": end})
 }
 
 /// Whether `pt` lies inside the closed polygon `poly`, both projected onto the plane `n`.

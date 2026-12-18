@@ -191,7 +191,14 @@ fn profile_of(doc: &crate::document::Document, name: &str) -> Result<serde_json:
     Ok(curve_profile(c))
 }
 
+/// A curve's recipe profile BY TYPE (MEASURED `bridge.curve_recipe`): circle, arc and
+/// polyline travel as such so OCCT builds analytic results, else the exact NURBS form.
 pub(crate) fn curve_profile(c: &crate::document::NurbsCurve) -> serde_json::Value {
+    effects_surfaces::typed_profile(c)
+}
+
+/// The exact NURBS form of a curve as a recipe profile.
+pub(crate) fn nurbs_profile(c: &crate::document::NurbsCurve) -> serde_json::Value {
     let (poles, weights): (Vec<P3>, Vec<f64>) = c
         .cvs
         .chunks_exact(4)
@@ -1949,7 +1956,7 @@ impl App {
                     .collect::<Result<_, String>>()?;
                 let curves: Vec<serde_json::Value> = align_loft_sections(&curves)
                     .iter()
-                    .map(curve_profile)
+                    .map(nurbs_profile)
                     .collect();
                 let made = exact_solid(
                     "loft",
@@ -7454,20 +7461,13 @@ mod exact_solids {
         typed(&mut a, "ExtrudeCrv\nSolid=Yes\n5\n");
         let (v, faces) = solid(&a);
         assert_eq!(v["kind"], "extrusion");
-        assert_eq!(v["profile"]["ctype"], "nurbs");
-        assert_eq!(v["profile"]["degree"], 2);
-        // Exact rational circle: Euclidean poles, weights 1/sqrt(2) at the corners.
-        let p: Vec<f64> = (0..3)
-            .map(|i| v["profile"]["poles"][1][i].as_f64().unwrap())
-            .collect();
-        assert!(
-            (p[0] - 2.0).abs() < 1e-12 && (p[1] - 2.0).abs() < 1e-12,
-            "{p:?}"
-        );
-        let w = v["profile"]["weights"][1].as_f64().unwrap();
-        assert!((w - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12, "{w}");
+        // MEASURED `bridge.curve_recipe`: a circle travels as a circle, so OCCT builds an
+        // analytic cylinder (a B-spline circle gave a SURFACEOFEXTRUSION).
+        assert_eq!(v["profile"]["ctype"], "circle");
+        assert!((v["profile"]["radius"].as_f64().unwrap() - 2.0).abs() < 1e-12);
         assert_eq!(v["dir"], serde_json::json!([0.0, 0.0, 5.0]));
         assert_eq!(faces, 3);
+        assert_eq!(face_types(&a), vec![0, 0, 1], "{{PLANE:2, CYLINDER:1}}");
     }
 
     /// Revolve a line about a vertical axis through (1, 0, 0) a full turn: one exact surface of revolution.
@@ -7483,6 +7483,9 @@ mod exact_solids {
         assert_eq!(v["axis"], serde_json::json!([0.0, 0.0, 2.0]));
         assert_eq!(v["angle"], 360.0);
         assert_eq!(faces, 1);
+        // A line parallel to the axis revolves to an analytic CYLINDER face.
+        assert_eq!(v["profile"]["ctype"], "polyline");
+        assert_eq!(face_types(&a), vec![1]);
     }
 
     /// The Gumball moves an exact solid exactly: a typed 3 on the X arrow composes a
@@ -7717,6 +7720,36 @@ mod exact_solids {
         assert_eq!(v["kind"], "pipe");
         assert_eq!(v["radius"], 1.0);
         assert_eq!(faces, 3);
+    }
+
+    /// Pipe of radius 1 along an arc rail: the rail travels as an arc, so the pipe is an
+    /// analytic TORUS face (MEASURED `bridge.curve_recipe`'s arc branch).
+    #[test]
+    fn pipe_along_an_arc_is_a_torus() {
+        let mut a = app();
+        typed(&mut a, "Arc\n0,0,0\n10,0,0\n5,5,0\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "Pipe\n1\n1\n\n");
+        let (v, _) = solid(&a);
+        assert_eq!(v["rail"]["ctype"], "arc", "{:?}", a.hud.cmd.transcript());
+        assert!(face_types(&a).contains(&4), "{:?}", face_types(&a));
+    }
+
+    /// The last object's OCCT face types (`GeomAbs_SurfaceType`: PLANE 0, CYLINDER 1,
+    /// CONE 2, SPHERE 3, TORUS 4, ...), sorted.
+    fn face_types(a: &App) -> Vec<u32> {
+        let o = a.scene.doc.objects.last().expect("an object");
+        let Geometry::Solid(s) = &o.geometry else {
+            panic!("{:?}", o.geometry)
+        };
+        let mut t: Vec<u32> = crate::exact::tessellate("t", s, 0.1)
+            .unwrap()
+            .faces
+            .iter()
+            .map(|f| f.surface_type)
+            .collect();
+        t.sort_unstable();
+        t
     }
 }
 
