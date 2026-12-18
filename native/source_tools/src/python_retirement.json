@@ -8183,6 +8183,28 @@
       },
       "issue": 708,
       "note": "Offline V1 foundation for Torus center/major/minor command state and request planning (#708); 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "ellipsoid-three-axis-input-role-session",
+      "python_file": "narwhal3d/solid_commands.py",
+      "symbols": [
+        "EllipsoidCmd"
+      ],
+      "bytes": 1481,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/ellipsoid.rs other_commands::ellipsoid::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python EllipsoidCmd still handles production Ellipsoid dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_ellipsoid.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/ellipsoid.rs accept_second_half_length emits service request instead of advancing to ThirdHalfLength: no_request_or_ready_after_second_half_length RED, restored GREEN"
+        ]
+      },
+      "issue": 709,
+      "note": "Offline V1 foundation for Ellipsoid three-axis input-role session (#709); 0 B retired pending qualified host activation."
     }
   ],
   "tooling_entries": [
