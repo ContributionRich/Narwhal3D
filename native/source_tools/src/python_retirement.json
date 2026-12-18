@@ -7161,6 +7161,34 @@
       },
       "issue": 496,
       "note": "Only a redundant 25-line transport wrapper retired; no new geometry algorithm, speedup, C++ change or completion of all issue acceptance criteria claimed. Existing Rust prism tests cover planar fast-path/full-check selection, self-intersection and invalid hole loops. Existing host/SDK coverage retained; only tests calling the deleted wrapper or wrapping that symbol were rewired. Cache suite unchanged because it already counts from_recipe."
+    },
+    {
+      "id": "handlecurve-command-session-policy",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "HandleCurveCmd.prompt",
+        "HandleCurveCmd._commit_seam",
+        "HandleCurveCmd.on_option_set",
+        "HandleCurveCmd._feed",
+        "HandleCurveCmd.on_mode",
+        "HandleCurveCmd.execute"
+      ],
+      "bytes": 5956,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/handle_curve_session_v1.rs HandleCurveSessionV1",
+      "status": "twin",
+      "reachable": "offline native foundation only; production HandleCurveCmd activation, exact SDK curve writer, and host Undo/save-reload qualification remain pending, so Python HandleCurveCmd retains production command-session orchestration",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/handle_curve_session_v1.rs",
+          "spike/test_handlecurve.py"
+        ],
+        "mutants": [
+          "native/command_core/src/handle_curve_session_v1.rs incomplete-pair guard dropped on Enter: three_picks_enter_refuses_incomplete_pair_with_zero_effects RED, restored GREEN"
+        ]
+      },
+      "issue": 692,
+      "note": "AST span byte sum (lineno..end_lineno) of HandleCurveCmd.{prompt,_commit_seam,on_option_set,_feed,on_mode,execute} = 819+498+586+1522+1731+800 = 5956 B (5970 B including @property decorator on prompt). Offline command-session adapter and packet foundation only; 0 B retired pending production activation."
     }
   ],
   "tooling_entries": [
