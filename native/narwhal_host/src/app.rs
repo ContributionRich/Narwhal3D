@@ -1193,6 +1193,7 @@ impl App {
         snap::snap(
             camera,
             &self.scene.doc,
+            &self.scene.exact,
             (self.mode == Mode::Shaded).then_some(&self.scene.shaded),
             x,
             y,
@@ -3402,6 +3403,12 @@ impl App {
             .hud
             .flag("grid_snap")
             .then_some(GridSettings::default().spacing);
+        // An object snap under the cursor (osnap on, Alt not held) carries the widget
+        // centre onto it (host_gumball: Origin drags).
+        let osnap = self
+            .snapped(x, y)
+            .filter(|s| matches!(s.kind, Some(snap::SnapKind::Osnap(_))))
+            .map(|s| s.point);
         let Some(g) = self.gum.as_mut() else {
             return;
         };
@@ -3421,7 +3428,7 @@ impl App {
             mouse: [x, y],
             plane_point,
             shift,
-            snap: None,
+            snap: osnap,
         };
         if !narwhal_ui_core::selection_gesture::is_click(g.press[0], g.press[1], x, y) {
             g.moved = true;
@@ -4950,6 +4957,7 @@ mod tests {
         let s = snap::snap(
             a.scene.camera(),
             &a.scene.doc,
+            &a.scene.exact,
             None,
             x,
             y,
@@ -5495,6 +5503,40 @@ mod gumball_wiring {
         assert_eq!(cvs(&a, 0), vec![[0.0; 3], [4.0, 0.0, 0.0]]);
     }
 
+    /// Dragging the Gumball centre onto an object snap puts the centre EXACTLY on it
+    /// (End of another line); with object snaps off the same drag lands elsewhere.
+    #[test]
+    fn a_centre_drag_snaps_to_objects() {
+        for osnap in [true, false] {
+            let mut a = selected_line();
+            typed(&mut a, "Line\n10,5,0\n14,5,0\n");
+            a.scene.selected = vec![0];
+            if osnap != a.hud.flag("osnap") {
+                a.hud.toggle("osnap");
+            }
+            a.sync();
+            let cam = a.scene.views[0].camera;
+            let (x, y) = snap::project(&cam, [2.0, 0.0, 0.0]).unwrap();
+            let (tx, ty) = snap::project(&cam, [14.0, 5.0, 0.0]).unwrap();
+            a.press_with(x, y, false, false);
+            a.cursor(tx + 3.0, ty - 2.0);
+            a.release(tx + 3.0, ty - 2.0);
+            let k = a
+                .scene
+                .doc
+                .objects
+                .iter()
+                .position(|o| matches!(&o.geometry, Geometry::Curve(c) if c.cvs[1].abs() < 6.0 && c.cvs[0] != 10.0))
+                .unwrap();
+            let p = cvs(&a, k);
+            assert_eq!(
+                close(p[0], [12.0, 5.0, 0.0]) && close(p[1], [16.0, 5.0, 0.0]),
+                osnap,
+                "osnap {osnap}: {p:?}"
+            );
+        }
+    }
+
     /// A click on a handle asks for its value: 3 on the Y arrow moves 3 along Y; 90 on
     /// the Z rotation arc turns the line a quarter turn about the Gumball centre.
     #[test]
@@ -5825,6 +5867,60 @@ mod exact_solids {
         };
         let d = crate::exact::tessellate("t", s, 0.1).unwrap();
         (serde_json::from_str(j).unwrap(), d.faces.len())
+    }
+
+    /// Object snaps reach an exact solid's OCCT edges: Cen of a cylinder's top circle is
+    /// its exact centre, End of a box corner its exact vertex.
+    #[test]
+    fn object_snaps_on_exact_solids() {
+        let mut a = app();
+        let solid = |r: &str| Geometry::Solid(crate::exact::Source::Recipe(r.into()));
+        a.history
+            .add(
+                &mut a.scene.doc,
+                solid(r#"{"kind":"cylinder","radius":2,"height":4}"#),
+            )
+            .unwrap();
+        a.history
+            .add(&mut a.scene.doc, solid(r#"{"kind":"box","dx":2,"dy":3,"dz":4,"xform":[1,0,0,6,0,1,0,0,0,0,1,0,0,0,0,1]}"#))
+            .unwrap();
+        a.scene.rebuild();
+        let modes = snap::Modes {
+            osnap: true,
+            suspend: false,
+            first_point: true,
+            grid: false,
+            ortho: false,
+            grid_spacing: 1.0,
+        };
+        let at = |a: &App, m: narwhal_host_snaps::Mode, near: P3| {
+            let mut s = narwhal_host_snaps::Settings::default();
+            s.only(m);
+            let (x, y) = snap::project(a.scene.camera(), near).unwrap();
+            snap::snap(
+                a.scene.camera(),
+                &a.scene.doc,
+                &a.scene.exact,
+                None,
+                x + 2.0,
+                y,
+                modes,
+                (None, None),
+                &s,
+            )
+            .filter(|s| matches!(s.kind, Some(snap::SnapKind::Osnap(_))))
+            .map(|s| s.point)
+        };
+        let c = at(&a, narwhal_host_snaps::Mode::Cen, [0.0, 0.0, 4.0]).expect("a centre snap");
+        assert!(
+            (0..3).all(|i| (c[i] - [0.0, 0.0, 4.0][i]).abs() < 1e-12),
+            "{c:?}"
+        );
+        let e = at(&a, narwhal_host_snaps::Mode::End, [8.0, 3.0, 4.0]).expect("an end snap");
+        assert!(
+            (0..3).all(|i| (e[i] - [8.0, 3.0, 4.0][i]).abs() < 1e-12),
+            "{e:?}"
+        );
     }
 
     /// ExtrudeCrv of a circle with Solid=Yes: an exact extrusion recipe of the circle's

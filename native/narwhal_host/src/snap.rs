@@ -135,7 +135,7 @@ pub fn candidates(doc: &Document) -> Vec<(P3, SnapKind)> {
 /// The host_snaps targets of the displayed objects: exact curves, brep edges, points
 /// and mesh vertices. A curve host_snaps refuses offers no snaps (never a polyline).
 /// Exact OCCT solids offer none yet (their master edges are not fed).
-pub fn snapper(doc: &Document) -> narwhal_host_snaps::Snapper {
+pub fn snapper(doc: &Document, exact: &crate::exact::Cache) -> narwhal_host_snaps::Snapper {
     use narwhal_host_snaps::{Curve, Geometry as G, Target};
     let mut s = narwhal_host_snaps::Snapper::new();
     let curve = |c: &crate::document::NurbsCurve| {
@@ -164,7 +164,15 @@ pub fn snapper(doc: &Document) -> narwhal_host_snaps::Snapper {
                 }
             }
             Geometry::Mesh { vertices, .. } => push(0, G::MeshVertices(vertices.clone())),
-            Geometry::Solid(_) | Geometry::Instance(_) | Geometry::Annotation { .. } => {}
+            // Exact solids snap to their exact OCCT edges (ends are the vertices).
+            Geometry::Solid(_) => {
+                for (i, e) in exact.edges(&o.id).iter().enumerate() {
+                    if let Some(c) = curve(e) {
+                        push(i as u32, G::Curve(c));
+                    }
+                }
+            }
+            Geometry::Instance(_) | Geometry::Annotation { .. } => {}
         }
     }
     s
@@ -176,6 +184,7 @@ pub fn snapper(doc: &Document) -> narwhal_host_snaps::Snapper {
 pub fn snap(
     camera: &Camera,
     doc: &Document,
+    exact: &crate::exact::Cache,
     occluder: Option<&Shaded>,
     x: f64,
     y: f64,
@@ -206,7 +215,7 @@ pub fn snap(
             snap_to_locked: settings.snap_to_locked,
             project: settings.project,
         };
-        if let Ok(Some(hit)) = snapper(doc).query(&q) {
+        if let Ok(Some(hit)) = snapper(doc, exact).query(&q) {
             if visible(camera, occluder, hit.on_object) {
                 return Some(Snapped {
                     point: hit.point,
@@ -301,6 +310,7 @@ mod tests {
         let s = snap(
             &c,
             &doc(),
+            &Default::default(),
             None,
             x + 6.0,
             y - 5.0,
@@ -320,6 +330,7 @@ mod tests {
         let s = snap(
             &c,
             &doc(),
+            &Default::default(),
             None,
             x + 3.0,
             y,
@@ -340,6 +351,7 @@ mod tests {
         let s = snap(
             &c,
             &doc(),
+            &Default::default(),
             None,
             x + 3.0,
             y,
@@ -363,6 +375,7 @@ mod tests {
             snap(
                 &c,
                 &doc(),
+                &Default::default(),
                 None,
                 x,
                 y,
@@ -378,6 +391,7 @@ mod tests {
         let p = snap(
             &c,
             &doc(),
+            &Default::default(),
             None,
             x,
             y,
@@ -395,6 +409,7 @@ mod tests {
         let p = snap(
             &c,
             &doc(),
+            &Default::default(),
             None,
             x,
             y,
@@ -409,6 +424,7 @@ mod tests {
         let p = snap(
             &c,
             &doc(),
+            &Default::default(),
             None,
             x,
             y,

@@ -165,6 +165,69 @@ pub fn bevel_edge_targets(query: &str) -> Result<serde_json::Value, String> {
     serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
 
+/// Every unique edge of a solid as its EXACT NURBS curve (geometry_core
+/// `edge_curves_v1` on the replayed BinTools shape), in openNURBS conventions
+/// (homogeneous CVs, `order + count - 2` knots). What object snaps use on solids.
+#[cfg(feature = "exact")]
+pub fn edge_curves(source: &Source) -> Result<Vec<crate::document::NurbsCurve>, String> {
+    extern "C" {
+        fn narwhal_geometry_core_edge_curves_v1(
+            data: *const u8,
+            length: usize,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+    }
+    let bytes = match source {
+        Source::Recipe(json) => replay(json)?,
+        Source::Master(b) => b.clone(),
+    };
+    let call = |out: *mut u8, cap: usize| unsafe {
+        narwhal_geometry_core_edge_curves_v1(bytes.as_ptr(), bytes.len(), out, cap)
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n <= 0 {
+        return Err(format!("the solid's edges cannot be read ({n})"));
+    }
+    let mut out = vec![0u8; n as usize];
+    if call(out.as_mut_ptr(), out.len()) != n {
+        return Err("the edge query changed size".into());
+    }
+    let list: Vec<serde_json::Value> = serde_json::from_slice(&out).map_err(|e| e.to_string())?;
+    list.iter()
+        .map(|e| {
+            let f = |k: &str| -> Result<Vec<f64>, String> {
+                e[k].as_array()
+                    .ok_or(format!("edge without {k}"))?
+                    .iter()
+                    .map(|v| v.as_f64().ok_or_else(|| format!("bad {k}")))
+                    .collect()
+            };
+            let degree = e["degree"].as_u64().ok_or("edge without degree")? as usize;
+            let weights = f("weights")?;
+            let poles = e["poles"].as_array().ok_or("edge without poles")?;
+            let mut cvs = Vec::with_capacity(4 * poles.len());
+            for (p, w) in poles.iter().zip(&weights) {
+                for k in 0..3 {
+                    cvs.push(p[k].as_f64().ok_or("bad pole")? * w);
+                }
+                cvs.push(*w);
+            }
+            Ok(crate::document::NurbsCurve {
+                order: degree + 1,
+                knots: f("knots")?,
+                rational: weights.iter().any(|w| (w - 1.0).abs() > 1e-15),
+                cvs,
+            })
+        })
+        .collect()
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn edge_curves(_source: &Source) -> Result<Vec<crate::document::NurbsCurve>, String> {
+    Err("exact OCCT solids need a native host built with the `exact` feature".into())
+}
+
 #[cfg(not(feature = "exact"))]
 pub fn bevel_edge_targets(_query: &str) -> Result<serde_json::Value, String> {
     Err("exact OCCT solids need a native host built with the `exact` feature".into())
@@ -188,9 +251,16 @@ type Shown = Result<Arc<Display>, String>;
 pub struct Cache {
     units_per_pixel: f64,
     map: HashMap<[u8; 16], (Source, Shown)>,
+    /// Exact edge curves per solid (for object snaps); kept across view-scale changes.
+    edges: HashMap<[u8; 16], (Source, Arc<Vec<crate::document::NurbsCurve>>)>,
 }
 
 impl Cache {
+    /// A solid's exact edge curves (empty when they could not be read).
+    pub fn edges(&self, id: &[u8; 16]) -> &[crate::document::NurbsCurve] {
+        self.edges.get(id).map_or(&[], |(_, e)| e.as_slice())
+    }
+
     pub fn get(&self, id: &[u8; 16]) -> Option<&Display> {
         self.map
             .get(id)
@@ -224,6 +294,10 @@ impl Cache {
                 continue;
             };
             live.push(o.id);
+            if !matches!(self.edges.get(&o.id), Some((s, _)) if s == source) {
+                let e = edge_curves(source).unwrap_or_default();
+                self.edges.insert(o.id, (source.clone(), Arc::new(e)));
+            }
             let fresh = matches!(self.map.get(&o.id), Some((s, _)) if s == source);
             if fresh && !rescale {
                 continue;
@@ -234,6 +308,7 @@ impl Cache {
         }
         let before = self.map.len();
         self.map.retain(|id, _| live.contains(id));
+        self.edges.retain(|id, _| live.contains(id));
         changed || self.map.len() != before
     }
 }
