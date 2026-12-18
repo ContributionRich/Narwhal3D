@@ -806,7 +806,6 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_split_isocurve_shrink.py",
             "spike/test_units_custom_and_layer_state_import.py",
             "spike/test_sweep_options.py",
-            "spike/test_offset_options.py",
             "spike/test_move_face_edge_constraints.py",
             "spike/test_cut_policy.py",
             "spike/test_fillet_chamfer_options.py",

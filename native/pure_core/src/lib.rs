@@ -45,6 +45,7 @@ pub mod curve_degree_approx;
 pub mod curve_direction;
 pub mod curve_extend;
 pub mod curve_fillet;
+pub mod curve_offset;
 pub mod curvex;
 pub mod curvex_cut_policy;
 /// Re-exported so `crate::detmath::DetMath` paths keep working.

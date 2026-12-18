@@ -7,10 +7,10 @@
 //! offset by Distance; a number typed there SETS Distance and keeps the prompt; Distance must
 //! be positive; Enter at the side prompt cancels.
 //!
-//! The effect carries the curve, the side point and the validated options. The host builds
-//! the exact offset with its existing exact route (lines, arcs, circles, polylines and
-//! line/arc polycurves exact; a free-form curve fitted within Tolerance and said so) and
-//! publishes it in one Undo record. `SubCrv` picks part of a curve, which only the host can
+//! The effect carries the curve, the side point and the validated options. The offset itself
+//! is `narwhal_pure_core::curve_offset` (lines, arcs, circles, polylines and line/arc
+//! polycurves exact; a free-form curve fitted within Tolerance and said so), which the host
+//! calls with the curve's exact NURBS and publishes in one Undo record. `SubCrv` picks part of a curve, which only the host can
 //! evaluate: it answers `Error::Unsupported` so the host runs its compatibility path.
 
 use crate::engine::{Error, Input, Payload};

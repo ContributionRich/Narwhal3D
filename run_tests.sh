@@ -859,7 +859,6 @@ PURE_SUITES=(
     spike/test_project_cmd.py
     spike/test_project_to_cplane_delete.py
     spike/test_cplane_options.py
-    spike/test_offset_fit_native.py
     spike/test_offset_shell.py
     spike/test_line_samples.py
     spike/test_polyline_samples.py
@@ -873,10 +872,7 @@ PURE_SUITES=(
     spike/test_surface_mass.py
     spike/test_surface_grid.py
     spike/test_surface_display_params.py
-    spike/test_offset_compact.py
-    spike/test_offset_options.py
     spike/test_offsetsrf_solidno_step.py
-    spike/test_offset_report127.py
     spike/test_report121_124.py
     spike/test_extrusion_creases.py
     spike/test_sweep1_mouse_inputs.py

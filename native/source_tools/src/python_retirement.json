@@ -291,8 +291,7 @@
           "native/pure_core/tests/offset_fit_host_cases.rs",
           "native/pure_core/tests/fixtures/offset_fit_random_linux.txt",
           "spike/test_offset_fit.py",
-          "spike/test_offset_compact.py",
-          "spike/test_offset_fit_native.py"
+          "native/pure_core/tests/curve_offset.rs"
         ],
         "mutants": [
           "native/pure_core/src/offset.rs tangent_at l'Hopital branch removed: a_zero_first_derivative_takes_the_lhopital_tangent RED, and frozen random-curve row 254 RED",
@@ -9145,7 +9144,62 @@
         ]
       },
       "issue": 200,
-      "note": "Retire after one gate qualifies the native default, together with the revert switch. The offset geometry (offset.py on the Rust offset cores) and the preview drawn from it stay host-side until the curve geometry is reachable from Rust."
+      "note": "Retire after one gate qualifies the native default, together with the revert switch. The offset geometry, the side rule and the result line are Rust (entry offset-curve-dispatch); both protocols only convert and publish."
+    },
+    {
+      "id": "offset-curve-dispatch",
+      "python_file": "narwhal3d/offset.py",
+      "symbols": [
+        "_offset_circle",
+        "_offset_arc",
+        "_signed_radius",
+        "_offset_line",
+        "_native_offset_corners",
+        "_segment_to_curve",
+        "_build_curve_from_segments",
+        "cap_offset_pair",
+        "_offset_loose",
+        "_offset_polyline",
+        "_offset_line_arc_polycurve",
+        "_offset_free_form_approx",
+        "_offset_control_polygon_approx",
+        "_compact_offset",
+        "_offset_deviation",
+        "_native_deviation",
+        "_offset_point",
+        "_is_linear",
+        "_polyline_verts",
+        "_line_arc_polycurve_segments",
+        "_dist_point_to_curve"
+      ],
+      "bytes": 21815,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/curve_offset.rs narwhal_pure_core_curve_offset_v1",
+      "status": "retired",
+      "reachable": "none: offset.curve_offset, bridge.offset_curve, the Offset preview and OffsetCmd.execute (native default and the NARWHAL_PYTHON_OFFSET revert) all call the one Rust export; a missing library raises",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/curve_offset.rs",
+          "native/pure_core/tests/offset_fit_host_cases.rs",
+          "spike/test_offset_fit.py",
+          "spike/test_offset_native_host.py"
+        ],
+        "mutants": [
+          "curve_offset.rs same-circle arc merge disabled: 4 curve_offset tests RED",
+          "curve_offset.rs closed-curve outward sign flip dropped: 2 tests RED",
+          "curve_offset.rs concentric scale off by 1e-7: circles_and_arcs_offset_concentrically_and_exactly RED",
+          "curve_offset.rs end cap dropped: caps_close_an_open_offset_and_refuse_a_closed_curve RED",
+          "curve_offset.rs no split at full-multiplicity knots: 9 tests RED",
+          "curve_offset.rs ABI SIGNED mode ignored / result trailer dropped: the_abi_serializes_the_objects_and_the_result_line RED",
+          "native_nearest.py room refetch removed: spike/test_offset_fit.py RED",
+          "native_nearest.py joined object split into segments: spike/test_offset_fit.py 3 checks RED",
+          "native_nearest.py polyline class hint lost: spike/test_offset_fit.py RED",
+          "commands.py side point not passed: spike/test_offset_fit.py RED",
+          "commands.py preview memo disabled: spike/test_offset_fit.py RED"
+        ]
+      },
+      "issue": 200,
+      "note": "The whole Python curve Offset dispatch moved to Rust (classification by exact sampling, concentric arcs/circles, lines, Sharp/Chamfer/Round/Smooth corners through offset_corners.rs, caps, Loose, the free-form fit through offset.rs route plus the control-polygon fallback, the closed-curve side rule and the result line). Also retired: narwhal3d/native_offset_corners.py (15840 bytes), bridge.cap_offset_curves and the Python plane/side logic of bridge.offset_curve, native_nearest.offset_fit, and the suites spike/test_offset_options.py, test_offset_compact.py, test_offset_fit_native.py and test_offset_report127.py (their cases are in native/pure_core/tests/curve_offset.rs and offset_fit_host_cases.rs). Behaviour change: a NURBS whose spans are exact lines or arcs takes the exact route (a degree-3 curve with collinear pieces offsets as an exact polyline)."
     }
   ],
   "tooling_entries": [

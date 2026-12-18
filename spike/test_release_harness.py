@@ -20,8 +20,6 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 PURE_ADDITIONS = (
     'test_project_to_cplane_delete.py',
-    'test_offset_fit_native.py',
-    'test_offset_compact.py',
     'test_report121_124.py',
     'test_extrusion_creases.py',
 
@@ -57,8 +55,6 @@ NEW_TESTS = (
     'right_dock_rmb_gui',
     'project_to_cplane_delete',
     'project_to_cplane_gui',
-    'offset_fit_native',
-    'offset_compact',
     'trim_split_once',
     'trim_live_performance_gui',
     'report121_124',

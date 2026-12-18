@@ -370,9 +370,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the plain-Python copy-set rollback suite (spike/test_copy_set_rollback.py, #493).
 // and g37-layers: + native layer commands host suite.
 // and g37: - five dead host-wrapper smokes (calc, bearing, svgpath, unitformat, macro_plan) now Rust-pinned.
-// and g37-offset: + native curve Offset Blender host suite.
+// and g37-offset: + native curve Offset Blender host suite; - the retired Python Offset dispatch suites.
 const REVIEWED_DISPATCH_SHA: &str =
-    "16f0335a657faad555a32202b011baf61ab41049edfc9b18a416a65b8bed8fc7";
+    "63f4bb4b0b19e16cb83ff2542ea5583b533ac28b9d92597b963987c74e689f9f";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -399,7 +399,7 @@ const REVIEWED_DISPATCH_SHA: &str =
 // install test runs the built entry).
 // g37: + command-bar text selection live GUI suite (#1028).
 // g37 (#1073): + application-core real-kernel STEP export job against the gate-built geometry core.
-const REVIEWED_ADDITIONS: [&str; 158] = [
+const REVIEWED_ADDITIONS: [&str; 157] = [
     r#"    run "Rust welcome entry build" cargo +1.95.0 build --release \
         --manifest-path native/welcome/Cargo.toml --locked --offline
 "#,
@@ -695,8 +695,6 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    spike/test_project_cmd.py
 "#,
-    r#"    spike/test_offset_options.py
-"#,
     r#"    spike/test_extrude_plan_options.py
 "#,
     r#"    spike/test_extrude_options.py
@@ -852,7 +850,17 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 48] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 50] = [
+    // g37-offset: the retired Python Offset dispatch suites (now Rust-pinned in
+    // native/pure_core/tests/curve_offset.rs) are removed from the pure-suite array.
+    (
+        "    spike/test_line_samples.py\n",
+        "    spike/test_offset_fit_native.py\n    spike/test_line_samples.py\n",
+    ),
+    (
+        "    spike/test_surface_display_params.py\n    spike/test_report121_124.py\n",
+        "    spike/test_surface_display_params.py\n    spike/test_offset_compact.py\n    spike/test_offset_report127.py\n    spike/test_report121_124.py\n",
+    ),
     // launcher-env: the document core waits for the welcome entry it runs.
     (
         "gate_group document-core --after native-products,ui-core,observer,welcome\n",
