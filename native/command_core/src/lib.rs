@@ -7,6 +7,7 @@
 pub mod arc;
 pub mod catalog;
 pub mod catalog_abi;
+pub mod close_curves_command_v1;
 pub mod controller;
 pub mod controller_abi;
 pub mod ellipse;
