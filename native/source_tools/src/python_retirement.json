@@ -2718,6 +2718,31 @@
       "note": "Deleted the OCP build of shape_from_brep_data and its helpers. Parity with the retired Python on 402 real breps from the owner's files (PineappleClock, Manu o Ku, Complex Setting, Flow Ring) at each file's tolerance: identical airtight/collapsed reports, shape types, face types, airtightness and BinTools length for all 402; 61 BinTools images differ only in last-mantissa bytes (worst face-area relative difference 9.7e-16, tight boxes identical), the known Python-OCP vs native OCCT build difference. spike/test_adopt_degenerate_edges.py 29/29 through the native path."
     },
     {
+      "id": "occt-python-wire-from-curve",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "wire_from_curve",
+        "wire_from_curves"
+      ],
+      "inline": true,
+      "bytes": 5622,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe_profiles.rs narwhal_geometry_core_wire_from_curve_v1 (the recipe replay's own push_curve / push_joined profile builders: Geom_Circle, trimmed arc, polygon, polycurve segments, exact B-spline with versioned extrusion kinks; the wire promoted to the replay result and serialized); _knot_arrays deleted with it",
+      "status": "retired",
+      "reachable": "every wire_from_curve / wire_from_curves caller (document worker, narwhal_document, bridge, AI modeling, edge chains, curve recipes) now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe_profiles.rs"
+        ],
+        "mutants": [
+          "recipe_profiles.rs extrusion_kinks ignored: profiles_build_the_exact_wires_the_python_built RED",
+          "recipe_profiles.rs closing polyline point kept: equivalent (OCCT MakePolygon skips the coincident point); not a test gap"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP bodies of wire_from_curve and wire_from_curves and the _knot_arrays helper. Parity with the retired Python on 5,603 curves from the owner's files plus synthetic circle/arc/line/polyline/nurbs/kinked/polycurve/refused cases and 3 joined lists: identical shape types, edge counts, byte lengths and the same 8 refusals (messages reworded by the native builder); 918 wires differ only in BinTools bits: edge types, orientations and parameter ranges identical, worst sampled point 3.2e-14."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

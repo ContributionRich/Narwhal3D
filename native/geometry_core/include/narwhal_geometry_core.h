@@ -117,6 +117,9 @@ int64_t narwhal_geometry_core_face_normal_samples_v1(const uint8_t*, size_t, con
  * byte count (two-pass: a short capacity keeps the result for the next identical call);
  * report[0] airtight solid, report[1] collapsed edges; negative error + NUL detail. */
 int64_t narwhal_geometry_core_shape_from_brep_data_v1(const uint8_t*, size_t, double, double, uint8_t*, size_t, double*, uint8_t*, size_t);
+/* occt_backend.wire_from_curve (joined 0: one curve dict JSON) / wire_from_curves (joined 1:
+ * a list) -> exact BinTools wire bytes; byte count, negative error + NUL detail. */
+int64_t narwhal_geometry_core_wire_from_curve_v1(const uint8_t*, size_t, uint32_t, uint8_t*, size_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_mass_properties_v1(const uint8_t*, size_t, uint32_t, double*);
 int64_t narwhal_geometry_core_tight_bbox_v1(const uint8_t*, size_t, uint32_t, double*);
 int64_t narwhal_geometry_core_edge_curves_v1(const uint8_t*, size_t, uint8_t*, size_t);

@@ -217,33 +217,6 @@ MAX_RECIPE_DEPTH = 64
 CURVE_TYPES = ("circle", "arc", "line", "polyline", "nurbs", "polycurve")
 
 
-def _knot_arrays(flat):
-    """rhino3dm's flat knot list -> OCCT (values, multiplicities).
-
-    rhino3dm omits the first and last knot of the full clamped vector (MEASURED: a 9-pole
-    degree-2 circle stores 10 knots where the full vector is 12), so the end
-    multiplicities are bumped by one to make the totals agree.
-    """
-    from OCP.collections import Array1_double, Array1_int
-
-    uniq = []
-    for k in flat:
-        if not uniq or abs(k - uniq[-1][0]) > 1e-12:
-            uniq.append([float(k), 1])
-        else:
-            uniq[-1][1] += 1
-    if not uniq:
-        raise KernelError("a curve recipe has no knots")
-    uniq[0][1] += 1
-    uniq[-1][1] += 1
-    ka = Array1_double(1, len(uniq))
-    ma = Array1_int(1, len(uniq))
-    for i, (k, m) in enumerate(uniq, start=1):
-        ka.SetValue(i, k)
-        ma.SetValue(i, int(m))
-    return ka, ma
-
-
 def extrusion_kink_parameters(curve, angle_radians=math.pi / 180.0):
     """Exact interior G1 breaks, including stationary knot parametrizations.
 
@@ -324,111 +297,16 @@ def extrusion_crease_curves(shape):
 
 
 def wire_from_curve(profile):
-    """A `TopoDS_Wire` for a serialized profile curve. Raises KernelError if unsupported."""
-    _need()
-    from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakePolygon,
-                                    BRepBuilderAPI_MakeWire)
-    from OCP.collections import Array1_double, Array1_gp_Pnt
-    from OCP.Geom import Geom_BSplineCurve, Geom_Circle, Geom_TrimmedCurve
-    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    """A `TopoDS_Wire` for a serialized profile curve. Raises KernelError if unsupported.
 
+    NATIVE (`narwhal_geometry_core_wire_from_curve_v1`, the recipe replay's own profile
+    builder): a circle is a `Geom_Circle`, an arc a trimmed one (a pipe along it stays a
+    TORUS), a polyline a polygon closed by OCCT, a polycurve one edge per segment, and a
+    NURBS curve its exact B-spline (versioned `extrusion_kinks` split it at G1 breaks).
+    """
     if not isinstance(profile, dict):
         raise KernelError(f"a profile must be a dict (got {type(profile).__name__})")
-    ctype = profile.get("ctype")
-    if ctype not in CURVE_TYPES:
-        raise KernelError(
-            f"no OCCT builder for a {ctype!r} profile; supported are "
-            f"{', '.join(CURVE_TYPES)}")
-    if ctype == "polycurve":
-        # A joined curve is one edge per segment, matching the reference CAD application, rather than one
-        # B-spline with C0 knots inside it (see bridge._polycurve_segment_recipes for what
-        # that measured as).
-        segs = profile.get("segments")
-        if not segs:
-            raise KernelError("a 'polycurve' profile has no segments")
-        if any(isinstance(s, dict) and s.get("ctype") == "polycurve" for s in segs):
-            raise KernelError("a 'polycurve' profile must be flat (no nested polycurves)")
-        try:
-            return wire_from_curves(segs)
-        except KernelError:
-            raise
-        except Exception as e:  # noqa: BLE001
-            raise KernelError(f"could not rebuild a 'polycurve' profile: {e}") from e
-    try:
-        if ctype == "circle":
-            c, n = profile["center"], profile["normal"]
-            ax = gp_Ax2(gp_Pnt(*[float(v) for v in c]),
-                        gp_Dir(*[float(v) for v in n]))
-            edge = BRepBuilderAPI_MakeEdge(Geom_Circle(ax, float(profile["radius"]))).Edge()
-            return BRepBuilderAPI_MakeWire(edge).Wire()
-        if ctype == "arc":
-            # A TRIMMED Geom_Circle, not a B-spline. This is what makes a pipe along an arc
-            # come back as a real TORUS: MEASURED, serializing the rail generically instead
-            # gave {BSPLINE: 1} and a volume 5.5e-05 % off, where the trimmed-circle rail gives
-            # {TORUS: 1} exact to 1.4e-14 %. `xaxis` must travel too -- it is what fixes where
-            # angle 0 is, and without it the arc would be trimmed from the wrong place.
-            c, n, x = profile["center"], profile["normal"], profile["xaxis"]
-            ax = gp_Ax2(gp_Pnt(*[float(v) for v in c]),
-                        gp_Dir(*[float(v) for v in n]),
-                        gp_Dir(*[float(v) for v in x]))
-            circle = Geom_Circle(ax, float(profile["radius"]))
-            trimmed = Geom_TrimmedCurve(circle, float(profile["start"]),
-                                        float(profile["end"]))
-            return BRepBuilderAPI_MakeWire(
-                BRepBuilderAPI_MakeEdge(trimmed).Edge()).Wire()
-        if ctype in ("line", "polyline"):
-            pts = profile["points"] if ctype == "polyline" else [profile["a"], profile["b"]]
-            poly = BRepBuilderAPI_MakePolygon()
-            # a closed polyline repeats its first point; OCCT closes the wire itself, and a
-            # duplicated vertex would make a zero-length edge
-            seq = [tuple(float(v) for v in q) for q in pts]
-            if len(seq) > 2 and max(abs(seq[0][i] - seq[-1][i]) for i in range(3)) < 1e-12:
-                seq = seq[:-1]
-                closed = True
-            else:
-                closed = False
-            for q in seq:
-                poly.Add(gp_Pnt(*q))
-            if closed:
-                poly.Close()
-            return poly.Wire()
-        poles = profile["poles"]
-        weights = profile.get("weights") or [1.0] * len(poles)
-        n = len(poles)
-        pa = Array1_gp_Pnt(1, n)
-        wa = Array1_double(1, n)
-        for i, (q, w) in enumerate(zip(poles, weights), start=1):
-            pa.SetValue(i, gp_Pnt(*[float(v) for v in q]))
-            wa.SetValue(i, float(w))
-        ka, ma = _knot_arrays(profile["knots"])
-        # rhino3dm stores a periodic curve as wrapped poles over an
-        # unclamped knot vector -- which is already an ordinary (non-periodic) B-spline
-        # with the identical shape on its domain (1.9e-15 over a 24-point closed cubic).
-        # Telling OCCT `periodic=True` with those poles raised "# Poles and degree
-        # mismatch", so the flag is not passed on.
-        curve = Geom_BSplineCurve(pa, wa, ka, ma, int(profile["degree"]), False)
-        # Versioned at the PROFILE, so nested planar-face/prism recipes replay
-        # identically. Missing/zero keeps the historical one-edge interpretation.
-        version = profile.get("extrusion_kinks", 0)
-        if type(version) is not int or version not in (0, 1):
-            raise KernelError(f"unsupported extrusion kink recipe version {version!r}")
-        if version == 1:
-            parameters = [curve.FirstParameter(), *extrusion_kink_parameters(curve),
-                          curve.LastParameter()]
-            if len(parameters) > 2:
-                maker = BRepBuilderAPI_MakeWire()
-                for first, last in zip(parameters, parameters[1:]):
-                    maker.Add(BRepBuilderAPI_MakeEdge(curve, first, last).Edge())
-                if not maker.IsDone():
-                    raise KernelError("could not join the exact G1 extrusion pieces")
-                return maker.Wire()
-        return BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(curve).Edge()).Wire()
-    except KernelError:
-        raise
-    except KeyError as e:
-        raise KernelError(f"a {ctype!r} profile is missing {e}") from e
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"could not rebuild a {ctype!r} profile: {e}") from e
+    return _native_wire(profile, 0)
 
 
 def increase_degree(shape, degree):
@@ -2915,22 +2793,31 @@ def nearest_face_frame(shape, point):
 # --------------------------------------------------------------------------
 
 def wire_from_curves(dicts):
-    """One `TopoDS_Wire` through several serialized curves, in order."""
-    _need()
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeWire
-    from OCP.TopAbs import TopAbs_EDGE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
+    """One `TopoDS_Wire` through several serialized curves, in order (NATIVE)."""
+    return _native_wire(list(dicts), 1)
 
-    mk = BRepBuilderAPI_MakeWire()
-    for d in dicts:
-        exp = TopExp_Explorer(wire_from_curve(d), TopAbs_EDGE)
-        while exp.More():
-            mk.Add(TopoDS.Edge(exp.Current()))
-            exp.Next()
-    if not mk.IsDone():
-        raise KernelError("the boundary curves do not join into one closed loop")
-    return mk.Wire()
+
+def _native_wire(curves, joined):
+    import ctypes
+    import json
+    from .. import native_geometry
+
+    _need()
+    try:
+        payload = json.dumps(curves, allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise KernelError(f"the curve cannot be transported: {exc}") from exc
+    detail = ctypes.create_string_buffer(512)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "wire_from_curve")
+        size = int(fn(payload, len(payload), joined, None, 0, detail, 512))
+        if size > 0:
+            out = (ctypes.c_ubyte * size)()
+            if int(fn(payload, len(payload), joined, out, size, detail, 512)) != size:
+                raise KernelError("native wire changed between passes")
+    if size <= 0:
+        raise KernelError(detail.value.decode("utf-8", "replace") or f"native wire refused ({size})")
+    return _downcast(shape_from_bytes(bytes(out)))
 
 
 def face_from_curve_loops(loops):
@@ -3461,6 +3348,8 @@ def _native_distance_fn(native_geometry, name):
                                   ctypes.POINTER(ctypes.c_int64), sz],
         "nearest_face": [ctypes.c_char_p, sz, ctypes.c_uint32, dp, dp],
         "face_normal_samples": [ctypes.c_char_p, sz, dp, sz, dp, sz, dp, sz],
+        "wire_from_curve": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.POINTER(ctypes.c_ubyte),
+                            sz, ctypes.c_char_p, sz],
         "shape_from_brep_data": [ctypes.c_char_p, sz, ctypes.c_double, ctypes.c_double,
                                  ctypes.POINTER(ctypes.c_ubyte), sz, dp, ctypes.c_char_p, sz],
     }[name]
