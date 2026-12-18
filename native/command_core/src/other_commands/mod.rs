@@ -7,6 +7,7 @@
 //! separately qualified host integration.
 pub mod dir_plan;
 pub mod document_usertext;
+pub mod dxf_import;
 pub mod edgesrf;
 pub mod history_commands;
 pub mod mode_plan;
