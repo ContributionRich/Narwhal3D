@@ -2686,7 +2686,7 @@ mod tests {
         assert_eq!(faces[0].uv_loops.len(), 2);
         let us = crate::tess::surface_params(&faces[0].surface, 0);
         let vs = crate::tess::surface_params(&faces[0].surface, 1);
-        let (v, t) = crate::tess::trimmed_face(&faces[0], &us, &vs).unwrap();
+        let (v, t) = crate::tess::trimmed_face(&faces[0], &us, &vs, 0.0).unwrap();
         let uv_area: f64 = t
             .iter()
             .map(|tri| {

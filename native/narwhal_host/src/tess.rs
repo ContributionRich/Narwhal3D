@@ -403,6 +403,7 @@ pub fn trimmed_face(
     face: &crate::document::Face,
     us: &[f64],
     vs: &[f64],
+    tol: f64,
 ) -> Option<(Vec<P3>, Vec<[u32; 3]>)> {
     let sample = |l: &[NurbsCurve]| -> Vec<P3> {
         let mut pts = Vec::new();
@@ -474,17 +475,92 @@ pub fn trimmed_face(
         }
         tris = next;
     }
+    let eval = |p: [f64; 2]| surface_grid(&face.surface, &[p[0]], &[p[1]]).map(|g| g[0][0]);
     let mut points = Vec::with_capacity(uv.len());
     for p in &uv {
-        points.push(surface_grid(&face.surface, &[p[0]], &[p[1]])?[0][0]);
+        points.push(eval(*p)?);
+    }
+    // Then to the screen tolerance: an edge whose parameter midpoint lies farther than
+    // `tol` from its chord is split, and every triangle is split by its split edges
+    // (1, 2 or 3), so neighbours always agree and no crack opens.
+    if tol > 0.0 && tol.is_finite() {
+        for _ in 0..TRIM_MAX_PASSES {
+            let mut mid: std::collections::HashMap<(usize, usize), Option<usize>> =
+                std::collections::HashMap::new();
+            let mut any = false;
+            for t in &tris {
+                for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                    let key = (a.min(b), a.max(b));
+                    if mid.contains_key(&key) {
+                        continue;
+                    }
+                    let m = [(uv[a][0] + uv[b][0]) / 2.0, (uv[a][1] + uv[b][1]) / 2.0];
+                    let s = eval(m)?;
+                    let chord = [0, 1, 2].map(|k| (points[a][k] + points[b][k]) / 2.0);
+                    let dev = (0..3)
+                        .map(|k| (s[k] - chord[k]).powi(2))
+                        .sum::<f64>()
+                        .sqrt();
+                    let split = (dev > tol).then(|| {
+                        uv.push(m);
+                        points.push(s);
+                        uv.len() - 1
+                    });
+                    any |= split.is_some();
+                    mid.insert(key, split);
+                }
+            }
+            if !any {
+                break;
+            }
+            let at = |a: usize, b: usize| mid[&(a.min(b), a.max(b))];
+            let mut next = Vec::with_capacity(tris.len() * 3);
+            for t in &tris {
+                // Rotate so the split edges are ab (one) or ab and bc (two).
+                let mut r = *t;
+                let n = [(r[0], r[1]), (r[1], r[2]), (r[2], r[0])]
+                    .iter()
+                    .filter(|(a, b)| at(*a, *b).is_some())
+                    .count();
+                for _ in 0..3 {
+                    let ok = match n {
+                        1 => at(r[0], r[1]).is_some(),
+                        2 => at(r[2], r[0]).is_none(),
+                        _ => true,
+                    };
+                    if ok {
+                        break;
+                    }
+                    r = [r[1], r[2], r[0]];
+                }
+                let [a, b, c] = r;
+                match (at(a, b), at(b, c), at(c, a)) {
+                    (Some(x), Some(y), Some(z)) => {
+                        next.extend([[a, x, z], [x, b, y], [z, y, c], [x, y, z]])
+                    }
+                    (Some(x), Some(y), None) => next.extend([[a, x, y], [x, b, y], [a, y, c]]),
+                    (Some(x), None, None) => next.extend([[a, x, c], [x, b, c]]),
+                    _ => next.push(r),
+                }
+            }
+            if next.len() > TRIM_MAX_TRIANGLES {
+                break;
+            }
+            tris = next;
+        }
     }
     let tris = tris.into_iter().map(|t| t.map(|i| i as u32)).collect();
     Some((points, tris))
 }
 
+/// OURS: refinement passes toward the screen tolerance (each at most halves edges).
+pub const TRIM_MAX_PASSES: usize = 12;
+
 /// Builds the shaded display mesh. NURBS faces are view-independent; exact solids use
 /// their OCCT display from `exact` (trimmed faces, holes included).
-pub fn shade(doc: &Document, exact: &crate::exact::Cache) -> Shaded {
+/// `tol` is the display tolerance in world units (the view's pixel tolerance at the
+/// finest visible scale): curved trimmed faces refine until within it.
+pub fn shade(doc: &Document, exact: &crate::exact::Cache, tol: f64) -> Shaded {
     let mut out = Shaded::default();
     for (index, object) in doc.objects.iter().enumerate() {
         let owner = index as u32;
@@ -516,7 +592,7 @@ pub fn shade(doc: &Document, exact: &crate::exact::Cache) -> Shaded {
                     let us = surface_params(&face.surface, 0);
                     let vs = surface_params(&face.surface, 1);
                     if !face.uv_loops.is_empty() {
-                        if let Some((v, t)) = trimmed_face(face, &us, &vs) {
+                        if let Some((v, t)) = trimmed_face(face, &us, &vs, tol) {
                             out.push_mesh(&v, &t, owner);
                             continue;
                         }
@@ -722,7 +798,7 @@ mod tests {
         let f = face(parabolic());
         let us = surface_params(&f.surface, 0);
         let vs = surface_params(&f.surface, 1);
-        let (v, t) = trimmed_face(&f, &us, &vs).expect("a simple trimmed region");
+        let (v, t) = trimmed_face(&f, &us, &vs, 0.0).expect("a simple trimmed region");
         for p in &v {
             assert!((p[2] - p[0] * p[0]).abs() < 1e-12, "on the surface: {p:?}");
         }
@@ -747,6 +823,60 @@ mod tests {
         );
     }
 
+    /// Refined to the screen tolerance: every triangle's flat centroid lies within
+    /// (about) `tol` of the surface, and a finer tolerance makes more triangles.
+    #[test]
+    fn trimmed_faces_refine_to_the_screen_tolerance() {
+        let f = face(parabolic());
+        let us = surface_params(&f.surface, 0);
+        let vs = surface_params(&f.surface, 1);
+        let mut counts = Vec::new();
+        for tol in [2e-3, 4e-4, 1e-4] {
+            let (v, t) = trimmed_face(&f, &us, &vs, tol).unwrap();
+            let mut worst: f64 = 0.0;
+            for tri in &t {
+                let [a, b, c] = tri.map(|k| v[k as usize]);
+                let m = [0, 1, 2].map(|k| (a[k] + b[k] + c[k]) / 3.0);
+                // z = x^2 is convex: the flat centroid lies above the surface.
+                worst = worst.max(m[2] - m[0] * m[0]);
+            }
+            assert!(worst <= 2.0 * tol, "tol {tol}: deviation {worst}");
+            counts.push(t.len());
+        }
+        assert!(
+            counts[0] <= counts[1] && counts[1] < counts[2],
+            "{counts:?}"
+        );
+    }
+
+    /// The scene passes its view tolerance: zoomed in on a curved trimmed face, the
+    /// shaded mesh is finer than zoomed out.
+    #[test]
+    fn the_scene_refines_trimmed_faces_as_the_view_zooms_in() {
+        let doc = Document {
+            objects: vec![crate::document::Object {
+                id: [7; 16],
+                color: [0; 4],
+                geometry: Geometry::Brep {
+                    faces: vec![face(parabolic())],
+                    edges: Vec::new(),
+                },
+            }],
+            ..Default::default()
+        };
+        let mut scene = crate::Scene::new(doc, 800.0, 600.0);
+        scene.maximize(true);
+        scene.camera_mut().zoom_extents([-50.0; 3], [50.0; 3]);
+        scene.refresh_wires();
+        let far = scene.shaded.triangles.len();
+        scene
+            .camera_mut()
+            .zoom_extents([0.0, 0.0, 0.0], [0.05, 0.05, 0.01]);
+        assert!(scene.refresh_wires());
+        let near = scene.shaded.triangles.len();
+        assert!(near > far, "near {near} far {far}");
+    }
+
     /// The shaded display uses the trimmed tessellation for a curved trimmed face (not
     /// the untrimmed grid).
     #[test]
@@ -762,7 +892,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let sh = shade(&doc, &crate::exact::Cache::default());
+        let sh = shade(&doc, &crate::exact::Cache::default(), 0.0);
         assert!(!sh.triangles.is_empty());
         for t in &sh.triangles {
             let [a, b, c] = t.map(|k| sh.positions[k as usize]);

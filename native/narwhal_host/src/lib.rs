@@ -72,7 +72,7 @@ impl Scene {
         exact.update(&doc, BOOTSTRAP_UNITS_PER_PIXEL);
         // Coarse display first: its bounds fit the views and bound the exact scale.
         let wires = tess::wires(&doc, 0.0, &exact);
-        let shaded = tess::shade(&doc, &exact);
+        let shaded = tess::shade(&doc, &exact, 0.0);
         let views = FOUR_VIEWS
             .iter()
             .map(|n| View {
@@ -192,8 +192,8 @@ impl Scene {
     fn retessellate(&mut self) {
         let upp = self.exact_units_per_pixel();
         self.exact.update(&self.doc, upp);
-        self.shaded = tess::shade(&self.doc, &self.exact);
         let ppu = self.wire_density();
+        self.shaded = tess::shade(&self.doc, &self.exact, crate::exact::TOLERANCE_PX / ppu);
         self.wires = tess::wires(&self.doc, ppu, &self.exact);
         self.wire_ppu = ppu;
     }
