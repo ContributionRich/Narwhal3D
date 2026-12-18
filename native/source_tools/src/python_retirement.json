@@ -2685,6 +2685,39 @@
       "note": "Deleted the OCP BRepTools.UVBounds/IntTools_FClass2d/BRepAdaptor_Surface.D1 loop of face_normal_samples. Parity with the retired Python on 16 shapes x 3 fraction grids (incl. empty): 45 results identical, signed zeros included."
     },
     {
+      "id": "occt-python-shape-from-brep-data",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_shape_from_brep_data",
+        "_bspline_curve",
+        "_bspline_surface",
+        "_curve_within",
+        "_collapsible",
+        "_without_degenerate_ends"
+      ],
+      "bytes": 10004,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe_bevels.rs narwhal_geometry_core_shape_from_brep_data_v1 (foreign B-Rep JSON -> exact BinTools: edge collapse and point-sized end cuts in Rust, shared-edge wires, analytic recognition, ShapeFix_Face/Shape repair, sewing and the airtight solid in cpp/recipe_bevels.inc; the plain/collapsed two-pass choice in Rust); Python keeps the transport wrapper shape_from_brep_data",
+      "status": "retired",
+      "reachable": "every shape_from_brep_data caller (adoption, document worker, narwhal_document, Cap, booleans on foreign breps) now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe_bevels.rs",
+          "spike/test_adopt_degenerate_edges.py"
+        ],
+        "mutants": [
+          "recipe_bevels.rs collapse never applied: zero_span_micro_edge_collapses_to_a_point RED",
+          "recipe_bevels.rs end cut disabled: point_sized_knot_tail_is_cut_not_collapsed RED",
+          "recipe_bevels.rs non-airtight collapsed build kept: open_shell_keeps_its_micro_edge_and_full_outer_loop_collapse_is_refused RED",
+          "recipe_bevels.rs empty outer loop not refused: open_shell_keeps_its_micro_edge_and_full_outer_loop_collapse_is_refused RED",
+          "recipe_bevels.rs curve box compared with tol instead of tol^2: an_edge_longer_than_the_tolerance_is_never_collapsed RED",
+          "recipe_bevels.inc airtight never reported: all brep_conversion_tests RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP build of shape_from_brep_data and its helpers. Parity with the retired Python on 402 real breps from the owner's files (PineappleClock, Manu o Ku, Complex Setting, Flow Ring) at each file's tolerance: identical airtight/collapsed reports, shape types, face types, airtightness and BinTools length for all 402; 61 BinTools images differ only in last-mantissa bytes (worst face-area relative difference 9.7e-16, tight boxes identical), the known Python-OCP vs native OCCT build difference. spike/test_adopt_degenerate_edges.py 29/29 through the native path."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

@@ -3461,6 +3461,8 @@ def _native_distance_fn(native_geometry, name):
                                   ctypes.POINTER(ctypes.c_int64), sz],
         "nearest_face": [ctypes.c_char_p, sz, ctypes.c_uint32, dp, dp],
         "face_normal_samples": [ctypes.c_char_p, sz, dp, sz, dp, sz, dp, sz],
+        "shape_from_brep_data": [ctypes.c_char_p, sz, ctypes.c_double, ctypes.c_double,
+                                 ctypes.POINTER(ctypes.c_ubyte), sz, dp, ctypes.c_char_p, sz],
     }[name]
     fn.restype = ctypes.c_int64
     _DISTANCE_FNS[name] = (library, fn)
@@ -3640,87 +3642,6 @@ def brep_description(shape):
 ANALYTIC_RECOGNITION_TOL = 1e-9
 
 
-def _bspline_curve(d):
-    """A `Geom_BSplineCurve` from a serialized NURBS dict (EUCLIDEAN poles + weights)."""
-    from OCP.collections import Array1_double, Array1_gp_Pnt
-    from OCP.Geom import Geom_BSplineCurve
-    from OCP.gp import gp_Pnt
-
-    # A periodic curve's wrapped poles and unclamped knots form a plain B-spline.
-    poles = d["poles"]
-    weights = d.get("weights") or [1.0] * len(poles)
-    pa, wa = Array1_gp_Pnt(1, len(poles)), Array1_double(1, len(poles))
-    for i, (q, w) in enumerate(zip(poles, weights), start=1):
-        pa.SetValue(i, gp_Pnt(float(q[0]), float(q[1]), float(q[2])))
-        wa.SetValue(i, float(w))
-    ka, ma = _knot_arrays(d["knots"])
-    return Geom_BSplineCurve(pa, wa, ka, ma, int(d["degree"]), False)
-
-
-def _curve_within(d, tol):
-    """True when the whole curve of serialized NURBS `d` lies in an axis box whose diagonal
-    is below `tol`. Weights are positive, so a NURBS curve stays inside the convex hull of
-    its poles: a pole box that small is a curve no longer than a point at `tol`."""
-    poles = d["poles"]
-    lo = [min(float(q[k]) for q in poles) for k in range(3)]
-    hi = [max(float(q[k]) for q in poles) for k in range(3)]
-    return sum((h - l) ** 2 for l, h in zip(lo, hi)) < float(tol) ** 2
-
-
-def _collapsible(d, tol):
-    """True when the collapse pass would change edge `d` (`_shape_from_brep_data`)."""
-    return _curve_within(d, tol) or _without_degenerate_ends(d, tol) is not d
-
-
-def _without_degenerate_ends(d, tol):
-    """`d` with an end piece that is a point (its poles inside a box below `tol`) cut off
-    at the full-multiplicity knot where it meets the rest: the curve over the remaining
-    span is unchanged, pole for pole."""
-    if d.get("periodic"):
-        return d
-    deg, poles, knots = int(d["degree"]), list(d["poles"]), list(d["knots"])
-    weights = list(d.get("weights") or [1.0] * len(poles))
-    cut = True
-    while cut:
-        cut = False
-        # a break of multiplicity `deg` at knots[m : m + deg] passes through poles[m]
-        for m in range(1, len(poles) - 1):
-            if m + deg > len(knots) or len(set(knots[m:m + deg])) != 1:
-                continue
-            if _curve_within({"poles": poles[m:]}, tol):
-                poles, weights, knots = poles[:m + 1], weights[:m + 1], knots[:m + deg]
-            elif _curve_within({"poles": poles[:m + 1]}, tol):
-                poles, weights, knots = poles[m:], weights[m:], knots[m:]
-            else:
-                continue
-            cut = True
-            break
-    if len(poles) == len(d["poles"]):
-        return d
-    return dict(d, poles=poles, weights=weights, knots=knots)
-
-
-def _bspline_surface(d):
-    """A `Geom_BSplineSurface` from ``{degree_u, degree_v, poles[u][v], weights[u][v],
-    knots_u, knots_v}`` (rhino3dm's flat knots; EUCLIDEAN poles)."""
-    from OCP.collections import Array2_double, Array2_gp_Pnt
-    from OCP.Geom import Geom_BSplineSurface
-    from OCP.gp import gp_Pnt
-
-    poles, weights = d["poles"], d["weights"]
-    cu, cv = len(poles), len(poles[0])
-    pa, wa = Array2_gp_Pnt(1, cu, 1, cv), Array2_double(1, cu, 1, cv)
-    for i in range(cu):
-        for j in range(cv):
-            q = poles[i][j]
-            pa.SetValue(i + 1, j + 1, gp_Pnt(float(q[0]), float(q[1]), float(q[2])))
-            wa.SetValue(i + 1, j + 1, float(weights[i][j]))
-    ku, mu = _knot_arrays(d["knots_u"])
-    kv, mv = _knot_arrays(d["knots_v"])
-    return Geom_BSplineSurface(pa, wa, ku, kv, mu, mv, int(d["degree_u"]),
-                               int(d["degree_v"]), False, False)
-
-
 def _recognise_surface(bs, tol):
     """`bs` as the analytic surface it already is (within `tol`), else `bs` unchanged."""
     from OCP.GeomConvert import GeomConvert_SurfToAnaSurf
@@ -3766,180 +3687,33 @@ def shape_from_brep_data(data, sew_tolerance=1e-6,
     sewn shell or compound, which holds no solid and so is never airtight. A caller needing
     that verdict reads it here instead of paying for the check twice.
     """
+    import ctypes
+    import json
+    from .. import native_geometry
+
     _need()
-    # Sub-tolerance edges are collapsed only when the brep cannot be built airtight with
-    # them: a real file also holds whole faces smaller than its tolerance (MEASURED: eight
-    # 1-face surfaces at 0.01 that convert as they are and would lose their loop).
-    first = {}
     try:
-        shape = _shape_from_brep_data(data, sew_tolerance, analytic_tolerance, first, False)
-    except KernelError as e:
-        if not any(_collapsible(c, sew_tolerance) for c in data["edges"]):
-            raise
-        failed = e
-    else:
-        if first["airtight"] or not any(_collapsible(c, sew_tolerance)
-                                        for c in data["edges"]):
-            if report is not None:
-                report.update(first)
-            return shape
-        failed = None
-    second = {}
-    try:
-        collapsed = _shape_from_brep_data(data, sew_tolerance, analytic_tolerance, second,
-                                          True)
-    except KernelError:
-        if failed is not None:
-            raise failed from None
-        collapsed, second = shape, first
-    if failed is None and not second["airtight"]:
-        collapsed, second = shape, first
+        payload = json.dumps(data, allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise KernelError(f"the brep data cannot be transported: {exc}") from exc
+    if not 0 < len(payload) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("brep data exceeds transport budget")
+    sew, ana = float(sew_tolerance), float(analytic_tolerance)
+    status = (ctypes.c_double * 2)()
+    detail = ctypes.create_string_buffer(1024)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "shape_from_brep_data")
+        size = int(fn(payload, len(payload), sew, ana, None, 0, status, detail, 1024))
+        if size > 0:
+            out = (ctypes.c_ubyte * size)()
+            if int(fn(payload, len(payload), sew, ana, out, size, status, detail, 1024)) != size:
+                raise KernelError("native brep conversion changed between passes")
+    if size <= 0:
+        raise KernelError(detail.value.decode("utf-8", "replace")
+                          or f"native brep conversion refused ({size})")
     if report is not None:
-        report.update(second)
-    return collapsed
-
-
-def _shape_from_brep_data(data, sew_tolerance, analytic_tolerance, report, collapse):
-    """`shape_from_brep_data`'s single build; `collapse` treats every edge inside a box
-    below `sew_tolerance` as the point it is (`_curve_within`)."""
-    from OCP.BRep import BRep_Builder
-    from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
-                                    BRepBuilderAPI_MakeSolid, BRepBuilderAPI_Sewing)
-    from OCP.ShapeFix import ShapeFix_Face, ShapeFix_Solid
-    from OCP.TopAbs import TopAbs_COMPOUND, TopAbs_FACE, TopAbs_SHELL
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS, TopoDS_Wire
-
-    edges = []
-    collapsed = 0
-    for i, c in enumerate(data["edges"]):
-        if collapse:
-            # MEASURED: an arc edge followed by a point-sized tail of knots 1e-16 apart --
-            # OCCT merges those knots and refuses the curve. The tail is cut at its
-            # full-multiplicity knot; the arc itself is kept pole for pole.
-            c = _without_degenerate_ends(c, sew_tolerance)
-        if collapse and _curve_within(c, sew_tolerance):
-            # A sub-tolerance edge (MEASURED in owner files: a zero-span degree-1 edge
-            # whose two poles coincide, and 63..63-domain arcs) bounds nothing: its whole
-            # curve lies inside a box smaller than the tolerance the author joined at. OCCT
-            # cannot build it ("Poles and degree mismatch") or sews its copies apart, which
-            # declined 52 breps in real files. It is treated as the point it is -- exactly like a
-            # singular trim -- and the face fixer closes the sub-tolerance gap.
-            edges.append(None)
-            collapsed += 1
-            continue
-        try:
-            edges.append(BRepBuilderAPI_MakeEdge(_bspline_curve(c)).Edge())
-        except KernelError:
-            raise
-        except Exception as e:  # noqa: BLE001
-            raise KernelError(f"edge {i} could not be built: {e}") from e
-    builder = BRep_Builder()
-    sew = BRepBuilderAPI_Sewing(float(sew_tolerance))
-    nfaces = 0
-    from OCP.BRepCheck import BRepCheck_Analyzer
-
-    def bounded(surf, fd, fi):
-        wires = []
-        for loop in fd["loops"]:
-            w = TopoDS_Wire()
-            builder.MakeWire(w)
-            used = 0
-            for ei, rev in loop["trims"]:
-                # -1 = a singular trim (a pole); None = a collapsed sub-tolerance edge
-                if ei >= 0 and edges[ei] is not None:
-                    builder.Add(w, edges[ei].Reversed() if rev else edges[ei])
-                    used += 1
-            if used:
-                wires.append((bool(loop["outer"]), w))
-            elif loop["outer"]:
-                raise KernelError(f"face {fi}'s outer loop is smaller than the tolerance")
-        wires.sort(key=lambda w: not w[0])
-        if not wires:
-            raise KernelError(f"face {fi} has no loop")
-        mf = BRepBuilderAPI_MakeFace(surf, wires[0][1], True)
-        for _outer, w in wires[1:]:
-            mf.Add(w)
-        if not mf.IsDone():
-            raise KernelError(f"face {fi} could not be bounded by its loops")
-        fix = ShapeFix_Face(mf.Face())
-        # a file joined at a looser tolerance has trims whose ends meet only within it:
-        # let the wire fixer close gaps up to the SAME tolerance the sewing uses
-        fix.SetPrecision(float(sew_tolerance))
-        fix.SetMaxTolerance(float(sew_tolerance))
-        fix.Perform()
-        return fix.Face()
-
-    from OCP.ShapeFix import ShapeFix_Shape
-
-    def repaired(surf, fd, fi):
-        face = bounded(surf, fd, fi)
-        if BRepCheck_Analyzer(face).IsValid():
-            return face
-        # A ruled loft between two circles (one face whose loop is bottom
-        # circle, seam, top circle, seam) came out INVALID from ShapeFix_Face -- it gave the
-        # two pcurves of a seam to the CIRCLE edges -- and its cap then failed as "not
-        # airtight". ShapeFix_Shape repairs the seam assignment.
-        fixer = ShapeFix_Shape(face)
-        fixer.Perform()
-        fixed = fixer.Shape()
-        if fixed.ShapeType() == TopAbs_FACE and BRepCheck_Analyzer(fixed).IsValid():
-            return TopoDS.Face(fixed)
-        # MEASURED: a lone TORUS face (a capped pipe from a the reference CAD application file) is "invalid" until
-        # it is sewn to its caps, and sewing + ShapeFix_Solid make the solid valid -- so
-        # the face is left as built; downstream airtightness checks judge the result.
-        # Falling back to the B-spline here instead turns that torus into {BSPLINE: 1},
-        # 2.3e-10 off.
-        return face
-
-    for fi, fd in enumerate(data["faces"]):
-        try:
-            face = repaired(_recognise_surface(_bspline_surface(fd["surface"]),
-                                               analytic_tolerance), fd, fi)
-            if fd.get("reversed"):
-                face = TopoDS.Face(face.Reversed())
-            sew.Add(face)
-            nfaces += 1
-        except KernelError:
-            raise
-        except Exception as e:  # noqa: BLE001
-            raise KernelError(f"face {fi} could not be built: {e}") from e
-    if nfaces == 0:
-        raise KernelError("the brep has no faces")
-    report["collapsed_edges"] = collapsed
-    sew.Perform()
-    sewn = sew.SewedShape()
-    shells = []
-    exp = TopExp_Explorer(sewn, TopAbs_SHELL)
-    while exp.More():
-        shells.append(TopoDS.Shell(exp.Current()))
-        exp.Next()
-    if not shells and sewn.ShapeType() == TopAbs_FACE:
-        # sewing ONE face returns the face (MEASURED: a sphere, whose single face closes on
-        # itself through its seam and two poles) -- give it its shell
-        from OCP.TopoDS import TopoDS_Shell
-
-        shell = TopoDS_Shell()
-        builder.MakeShell(shell)
-        builder.Add(shell, sewn)
-        shells.append(shell)
-    if len(shells) == 1:
-        try:
-            solid = BRepBuilderAPI_MakeSolid(shells[0]).Solid()
-            fs = ShapeFix_Solid(solid)
-            fs.Perform()
-            out = fs.Solid()
-            if is_airtight(out):
-                if report is not None:
-                    report["airtight"] = True
-                return out
-        except Exception:  # noqa: BLE001
-            pass
-    if report is not None:
-        report["airtight"] = False
-    if sewn.ShapeType() == TopAbs_COMPOUND and len(shells) == 1:
-        return shells[0]
-    return sewn
+        report.update(airtight=status[0] == 1.0, collapsed_edges=int(status[1]))
+    return _downcast(shape_from_bytes(bytes(out)))
 
 
 def shape_to_bytes(shape, triangles=True, *, format_version=None):

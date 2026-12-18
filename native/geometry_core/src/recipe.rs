@@ -981,6 +981,11 @@ fn replay(json: &[u8], flags: u32, beside_others: bool) -> Result<Vec<u8>, Refus
         });
     }
     built?;
+    serialize_top(&replay)
+}
+
+/// The replay stack's result as exact BinTools bytes (no triangulation).
+pub(crate) fn serialize_top(replay: &Replay) -> Result<Vec<u8>, Refusal> {
     let mut required = 0usize;
     let status =
         unsafe { narwhal_occt_adapter_replay_finish(replay.0, ptr::null_mut(), 0, &mut required) };

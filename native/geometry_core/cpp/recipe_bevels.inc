@@ -917,9 +917,12 @@ extern "C" std::int32_t narwhal_occt_adapter_brep_data_face(
 }
 
 // Sew, close into an airtight solid when possible, push the result on the replay stack.
+// *airtight (optional) = 1 exactly when the pushed result is the solid checked airtight here.
 extern "C" std::int32_t narwhal_occt_adapter_brep_data_finish(void* const build,
-                                                              void* const context) noexcept {
+                                                              void* const context,
+                                                              std::int32_t* const airtight) noexcept {
   if (build == nullptr) return kInvalidArgument;
+  if (airtight != nullptr) *airtight = 0;
   return replay_guard(context, [&](RecipeReplay& replay) {
     BrepDataBuild& data = *static_cast<BrepDataBuild*>(build);
     if (data.faces == 0) return kInvalidArgument;
@@ -943,6 +946,7 @@ extern "C" std::int32_t narwhal_occt_adapter_brep_data_finish(void* const build,
         const TopoDS_Shape out = fs.Solid();
         if (replay_airtight(out)) {
           replay.stack.push_back(out);
+          if (airtight != nullptr) *airtight = 1;
           return kOk;
         }
       } catch (...) {
