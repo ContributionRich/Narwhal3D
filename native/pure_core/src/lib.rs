@@ -43,6 +43,7 @@ pub mod curve_extend;
 pub mod curve_fillet;
 pub mod curvex;
 pub mod curvex_cut_policy;
+pub mod dim_linear;
 pub mod direction_arrows;
 pub mod display;
 pub mod display_modes;
