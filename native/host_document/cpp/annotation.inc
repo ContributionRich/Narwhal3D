@@ -41,8 +41,13 @@ static ON_wString nhd_plain(const char* utf8, size_t n) {
 }
 
 static uint8_t* nhd_give_annotation(const ON_Annotation& a, size_t* size) {
-    if (a.HasDimensionStyleOverrides()) throw std::runtime_error("the annotation would need dimension style overrides");
     return give(archive_of(a), size);
+}
+
+// height > 0 and not the style's: the annotation's own text height (a style override).
+static void nhd_height(ON_Annotation& a, const ON_DimStyle& style, double height) {
+    if (!(height >= 0.0) || !std::isfinite(height)) throw std::runtime_error("a text height must be positive");
+    if (height > 0.0 && height != style.TextHeight()) a.SetTextHeight(&style, height);
 }
 
 // The hatch pattern index of `id`: openNURBS' Solid (a system pattern, index -1) or a
@@ -64,7 +69,7 @@ static ON_UUID nhd_pattern_id(const ONX_Model& m, int index) {
 extern "C" {
 
 uint8_t* nhd_build_text(const uint8_t* style16, double text_height, double arrow_size, const double* plane9,
-                        const char* text, size_t n, size_t* size, char** error) {
+                        const char* text, size_t n, double height, size_t* size, char** error) {
     uint8_t* r = nullptr;
     guard(error, [&] {
         const ON_DimStyle style = nhd_parent_style(style16, text_height, arrow_size);
@@ -73,6 +78,7 @@ uint8_t* nhd_build_text(const uint8_t* style16, double text_height, double arrow
         ON_Text a;
         if (!a.Create(static_cast<const wchar_t*>(t), &style, nhd_plane(plane9)))
             throw std::runtime_error("openNURBS refused the text");
+        nhd_height(a, style, height);
         r = nhd_give_annotation(a, size);
     });
     return r;
@@ -229,7 +235,7 @@ uint8_t* nhd_annotation_info(const void* model, const uint8_t* bytes, size_t nb,
         auto o = object_from(Bytes(bytes, bytes + nb));
         Out out;
         if (const ON_Hatch* h = ON_Hatch::Cast(o.get())) {
-            out.u8(8); out.str(L""); out.id(ON_nil_uuid); out.f64(0.0); out.u8(0); out.u8(0);
+            out.u8(8); out.str(L""); out.id(ON_nil_uuid); out.f64(0.0); out.u8(0); out.u8(0); out.f64(0.0);
             out.id(nhd_pattern_id(static_cast<const Model*>(model)->model, h->PatternIndex()));
             out.f64(h->PatternRotation()); out.f64(h->PatternScale());
             out.u32(static_cast<uint32_t>(h->LoopCount()));
@@ -260,6 +266,7 @@ uint8_t* nhd_annotation_info(const void* model, const uint8_t* bytes, size_t nb,
         const ON_Dimension* dim = ON_Dimension::Cast(a);
         out.u8(kind); out.str(dim ? ON_wString(dim->UserText()) : a->PlainText()); out.id(a->DimensionStyleId()); out.f64(measure);
         out.u8(static_cast<uint8_t>(hz)); out.u8(static_cast<uint8_t>(vt));
+        out.f64(a->HasDimensionStyleOverrides() ? a->DimensionStyle(ON_DimStyle::Default).TextHeight() : 0.0);
         r = give(out.b, size);
     });
     return r;

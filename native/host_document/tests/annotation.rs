@@ -85,7 +85,9 @@ fn text_and_leader_use_the_current_style_left_top_and_edit_with_undo() {
         origin: [1.0, 2.0, 3.0],
         ..AnnotationPlane::WORLD_XY
     };
-    let text = one(&mut doc, "Text", |t| t.add_text("Hello", &plane).unwrap());
+    let text = one(&mut doc, "Text", |t| {
+        t.add_text("Hello", None, &plane).unwrap()
+    });
     let leader = one(&mut doc, "Leader", |t| {
         t.add_leader(
             &[[0.0; 3], [5.0, 5.0, 0.0], [10.0, 5.0, 0.0]],
@@ -143,13 +145,17 @@ fn text_and_leader_use_the_current_style_left_top_and_edit_with_undo() {
         3.5
     );
     let t2 = one(&mut styled, "Text", |t| {
-        t.add_text("Shop", &AnnotationPlane::WORLD_XY).unwrap()
+        t.add_text("Shop", None, &AnnotationPlane::WORLD_XY)
+            .unwrap()
     });
     let reopened = reopen(&mut styled, &s, "styled.3dm");
     assert_eq!(reopened.annotation_info(t2).unwrap().dim_style, mech);
 
     let mut t = doc.begin("Text");
-    assert!(t.add_text("", &plane).is_err(), "an empty text is refused");
+    assert!(
+        t.add_text("", None, &plane).is_err(),
+        "an empty text is refused"
+    );
     assert!(t.set_annotation_text(leader, "x").is_ok());
     assert!(
         t.add_leader(&[[0.0; 3]], "x", &plane).is_err(),
@@ -393,7 +399,7 @@ fn text_starting_with_a_brace_is_plain_text() {
         .iter()
         .map(|t| {
             one(&mut doc, "Text", |tx| {
-                tx.add_text(t, &AnnotationPlane::WORLD_XY).unwrap()
+                tx.add_text(t, None, &AnnotationPlane::WORLD_XY).unwrap()
             })
         })
         .collect();
@@ -405,4 +411,58 @@ fn text_starting_with_a_brace_is_plain_text() {
             "kept as typed"
         );
     }
+}
+
+#[test]
+fn a_text_keeps_its_own_height_through_save_edit_and_undo() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("ann-height");
+    let fixture = s.file("structures.3dm");
+    write_structures_fixture(&fixture).unwrap();
+    let mut doc = Document::open_3dm(&fixture).unwrap();
+    let mech = doc.current_dim_style();
+    let p = AnnotationPlane::WORLD_XY;
+    let tall = one(&mut doc, "Text", |t| {
+        t.add_text("Tall", Some(7.0), &p).unwrap()
+    });
+    let same = one(&mut doc, "Text", |t| {
+        t.add_text("Same", Some(3.5), &p).unwrap()
+    });
+    let fresh = one(&mut doc, "Text", |t| {
+        t.add_text("Fresh", Some(2.0), &p).unwrap()
+    });
+    one(&mut doc, "EditText", |t| {
+        t.set_annotation_text(fresh, "Edited").unwrap();
+        fresh
+    });
+    let again = reopen(&mut doc, &s, "height.3dm");
+    let info = again.annotation_info(tall).unwrap();
+    assert_eq!(
+        (info.text_height_override, info.dim_style),
+        (Some(7.0), mech),
+        "own height over its style"
+    );
+    assert_eq!(
+        again.annotation_info(same).unwrap().text_height_override,
+        None,
+        "the style's height is no override"
+    );
+    let edited = again.annotation_info(fresh).unwrap();
+    assert_eq!(
+        (edited.text.as_str(), edited.text_height_override),
+        ("Edited", Some(2.0)),
+        "an edit keeps the height"
+    );
+    // and survives a second save of the reopened file
+    let mut again = again;
+    let twice = reopen(&mut again, &s, "height2.3dm");
+    assert_eq!(
+        twice.annotation_info(tall).unwrap().text_height_override,
+        Some(7.0)
+    );
+    let mut t = doc.begin("Text");
+    assert!(t.add_text("x", Some(0.0), &p).is_err());
+    assert!(t.add_text("x", Some(f64::NAN), &p).is_err());
 }

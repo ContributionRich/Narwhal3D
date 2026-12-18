@@ -8,8 +8,8 @@
 //!   that style's text height (1 for the built-in default style);
 //! * a hatch uses the Solid pattern, rotation 0 and scale 1 unless told otherwise.
 //!
-//! An annotation carries no dimension-style overrides (none can be carried as one object
-//! yet), so there is no per-text height: the style's text height is the height.
+//! A text may have its own height: a dimension-style override of the text height only,
+//! carried in the object and through save. Nothing else creates overrides.
 //! A hatch keeps its boundaries as exact curves in its plane (arcs stay arcs, NURBS stay
 //! NURBS); a boundary that is not closed and coplanar is refused.
 
@@ -102,6 +102,8 @@ pub struct AnnotationInfo {
     pub measurement: f64,
     /// openNURBS ON::TextHorizontalAlignment / ON::TextVerticalAlignment values.
     pub alignment: (u8, u8),
+    /// The annotation's own text height when it overrides its style's.
+    pub text_height_override: Option<f64>,
     pub hatch: Option<HatchSettings>,
     /// Per hatch loop, the openNURBS class of its (exact, 2D) curve.
     pub loop_classes: Vec<String>,
@@ -170,6 +172,8 @@ impl crate::Document {
         let dim_style = r.id()?;
         let measurement = r.f64()?;
         let alignment = (r.u8()?, r.u8()?);
+        let own_height = r.f64()?;
+        let text_height_override = (own_height > 0.0).then_some(own_height);
         let (mut hatch, mut loop_classes) = (None, Vec::new());
         if kind == AnnotationKind::Hatch {
             hatch = Some(HatchSettings {
@@ -187,6 +191,7 @@ impl crate::Document {
             dim_style,
             measurement,
             alignment,
+            text_height_override,
             hatch,
             loop_classes,
         })
@@ -228,9 +233,24 @@ impl Transaction<'_> {
     }
 
     /// A text object on `plane`, left/top justified, in the current dimension style.
-    pub fn add_text(&mut self, text: &str, plane: &AnnotationPlane) -> Result<Id> {
+    /// `height`: its own text height (a style override that saves and reopens); `None`
+    /// or the style's height: the style's.
+    pub fn add_text(
+        &mut self,
+        text: &str,
+        height: Option<f64>,
+        plane: &AnnotationPlane,
+    ) -> Result<Id> {
+        if height.is_some_and(|h| !(h > 0.0 && h.is_finite())) {
+            return Err(Error::new("a text height must be positive"));
+        }
         let (id, h, a) = self.current_style();
-        self.add_geometry(ffi::build_text((&id, h, a), &plane.flat(), text)?)
+        self.add_geometry(ffi::build_text(
+            (&id, h, a),
+            &plane.flat(),
+            text,
+            height.unwrap_or(0.0),
+        )?)
     }
 
     /// A leader through `points` (arrow at the first) with `text`, in the current style.

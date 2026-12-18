@@ -264,4 +264,7 @@ mutant hatch-off-plane-accepted cpp/annotation.inc 's/if \(!c->IsInPlane\(plane,
 mutant text-edit-ignored cpp/annotation.inc 's/if \(!a->ReplaceTextString\(static_cast<const wchar_t\*>\(t\), &style\)\)/if (false)/'
 mutant dimension-text-ignored cpp/annotation.inc 's/d->SetUserText\(static_cast<const wchar_t\*>\(t\)\);//'
 mutant annotation-rtf-unescaped cpp/annotation.inc 's/    return out;\n/    return t;\n/'
+mutant override-parent-not-listed cpp/hostdoc.cpp 's/if \(annotation && annotation->DimensionStyleId\(\) != ON_nil_uuid\) list_style/if (false) list_style/'
+mutant text-height-ignored cpp/annotation.inc 's/if \(height > 0\.0 && height != style\.TextHeight\(\)\) a\.SetTextHeight/if (false) a.SetTextHeight/'
+mutant text-height-unchecked src/annotation.rs 's/if height\.is_some_and\(\|h\| !\(h > 0\.0 && h\.is_finite\(\)\)\) \{/if false {/'
 exit $fail

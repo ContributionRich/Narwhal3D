@@ -21,6 +21,7 @@ mod sys {
             plane: *const f64,
             text: *const c_char,
             n: usize,
+            height: f64,
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
@@ -415,6 +416,7 @@ mod imp {
         style: (&[u8; 16], f64, f64),
         plane: &[f64; 9],
         text: &str,
+        height: f64,
     ) -> Result<Vec<u8>, Error> {
         call!(nhd_build_text(
             style.0.as_ptr(),
@@ -422,7 +424,8 @@ mod imp {
             style.2,
             plane.as_ptr(),
             text.as_ptr().cast(),
-            text.len()
+            text.len(),
+            height
         ))
     }
     pub fn build_leader(
@@ -685,7 +688,12 @@ mod imp {
     pub fn default_attributes() -> Result<Vec<u8>, Error> {
         no()
     }
-    pub fn build_text(_: (&[u8; 16], f64, f64), _: &[f64; 9], _: &str) -> Result<Vec<u8>, Error> {
+    pub fn build_text(
+        _: (&[u8; 16], f64, f64),
+        _: &[f64; 9],
+        _: &str,
+        _: f64,
+    ) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn build_leader(
