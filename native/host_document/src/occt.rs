@@ -24,6 +24,11 @@ mod sys {
             capacity: usize) -> i64;
         pub fn narwhal_geometry_core_faces_from_nurbs_v1(input: *const u8, length: usize, format: u32,
             output: *mut u8, capacity: usize) -> i64;
+        pub fn narwhal_geometry_core_step_export_v1(input: *const u8, length: usize, unit: *const std::ffi::c_char,
+            output: *mut u8, capacity: usize) -> i64;
+        pub fn narwhal_geometry_core_step_import_v1(input: *const u8, length: usize, unit: *const std::ffi::c_char,
+            output: *mut u8, capacity: usize) -> i64;
+        pub fn narwhal_geometry_core_compound_v1(input: *const u8, length: usize, output: *mut u8, capacity: usize) -> i64;
         pub fn narwhal_geometry_core_volume_properties_v1(input: *const u8, length: usize, eps: f64,
             only_closed: u32, output: *mut f64) -> i32;
     }
@@ -208,4 +213,69 @@ pub fn summary(bytes: &[u8]) -> Result<Map<String, Value>> {
     m.insert("bounds".into(), Value::Array(bounds));
     m.insert("volume".into(), volume);
     Ok(m)
+}
+
+/// Two-pass call of a geometry_core function writing caller-owned bytes.
+#[cfg(has_geometry_core)]
+fn two_pass(what: &str, call: impl Fn(*mut u8, usize) -> i64) -> Result<Vec<u8>> {
+    let n = call(std::ptr::null_mut(), 0);
+    if n <= 0 {
+        return Err(Error::new(format!("{what}: geometry-core failure {n}")));
+    }
+    let mut out = vec![0u8; n as usize];
+    let k = call(out.as_mut_ptr(), out.len());
+    if k != n {
+        return Err(Error::new(format!("{what}: geometry-core failure {k}")));
+    }
+    Ok(out)
+}
+
+/// Exact masters as one STEP file (STEPControl_AsIs: analytic faces stay analytic), in
+/// `unit` (an OCCT STEP unit name).
+#[cfg(has_geometry_core)]
+pub fn step_export(masters: &[&[u8]], unit: &str) -> Result<Vec<u8>> {
+    let unit_c = std::ffi::CString::new(unit).map_err(|_| Error::new("bad unit"))?;
+    let shape = if masters.len() == 1 {
+        masters[0].to_vec()
+    } else {
+        let mut list = (masters.len() as u32).to_le_bytes().to_vec();
+        for m in masters {
+            list.extend_from_slice(&(m.len() as u32).to_le_bytes());
+            list.extend_from_slice(m);
+        }
+        two_pass("STEP export (compound)", |o, c| unsafe {
+            sys::narwhal_geometry_core_compound_v1(list.as_ptr(), list.len(), o, c)
+        })?
+    };
+    two_pass("STEP export", |o, c| unsafe {
+        sys::narwhal_geometry_core_step_export_v1(shape.as_ptr(), shape.len(), unit_c.as_ptr(), o, c)
+    })
+}
+#[cfg(not(has_geometry_core))]
+pub fn step_export(_: &[&[u8]], _: &str) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// A STEP file's top-level items as exact BinTools shapes, numbers in `unit`.
+#[cfg(has_geometry_core)]
+pub fn step_import(step: &[u8], unit: &str) -> Result<Vec<Vec<u8>>> {
+    let unit_c = std::ffi::CString::new(unit).map_err(|_| Error::new("bad unit"))?;
+    let bytes = two_pass("STEP import", |o, c| unsafe {
+        sys::narwhal_geometry_core_step_import_v1(step.as_ptr(), step.len(), unit_c.as_ptr(), o, c)
+    })?;
+    let at = |i: usize| bytes.get(i..i + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
+        .ok_or_else(|| Error::new("STEP import: malformed shape list"));
+    let mut i = 4;
+    let mut out = Vec::new();
+    for _ in 0..at(0)? {
+        let n = at(i)?;
+        i += 4;
+        out.push(bytes.get(i..i + n).ok_or_else(|| Error::new("STEP import: malformed shape list"))?.to_vec());
+        i += n;
+    }
+    Ok(out)
+}
+#[cfg(not(has_geometry_core))]
+pub fn step_import(_: &[u8], _: &str) -> Result<Vec<Vec<u8>>> {
+    Err(Error::new(NOT_BUILT))
 }

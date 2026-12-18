@@ -148,6 +148,16 @@ int32_t narwhal_geometry_core_verify_cap_v1(const uint8_t*, size_t, const uint8_
 int64_t narwhal_geometry_core_step_export_v1(const uint8_t *brep, size_t length,
                                              const char *unit, uint8_t *output,
                                              size_t capacity);
+/* Native STEP import (with capability bit 12): STEP bytes -> `u32 count, (u32 length,
+ * BinTools)*`, one exact shape per top-level item (a root compound split into its
+ * children), numbers converted to `unit`. Two-pass caller-owned output. */
+int64_t narwhal_geometry_core_step_import_v1(const uint8_t *step, size_t length,
+                                             const char *unit, uint8_t *output,
+                                             size_t capacity);
+/* `u32 count, (u32 length, BinTools)*` -> one compound's BinTools (for one STEP file of
+ * several objects). Two-pass caller-owned output. */
+int64_t narwhal_geometry_core_compound_v1(const uint8_t *shapes, size_t length,
+                                          uint8_t *output, size_t capacity);
 #define NARWHAL_GEOMETRY_REPLAY_FLAG_SUPERVISED UINT32_C(1)
 /* The caller is the supervised Cap worker itself (requires SUPERVISED). */
 #define NARWHAL_GEOMETRY_REPLAY_FLAG_IN_WORKER UINT32_C(2)

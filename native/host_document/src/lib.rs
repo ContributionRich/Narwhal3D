@@ -26,6 +26,8 @@ mod codec;
 pub mod display;
 mod ffi;
 mod history;
+mod io;
+pub use io::{step_unit, MESH_DERIVED, STL_HEADER};
 mod narwhal;
 mod occt;
 mod recipe;
@@ -323,6 +325,15 @@ pub struct Material {
     pub id: Id,
     pub name: String,
     pub diffuse: Color,
+}
+
+/// What `Transaction::purge` deleted.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PurgeReport {
+    pub blocks: Vec<Id>,
+    pub layers: Vec<Id>,
+    pub materials: Vec<Id>,
+    pub linetypes: Vec<Id>,
 }
 
 /// A linetype: its pattern as (length in mm, line or space) segments.

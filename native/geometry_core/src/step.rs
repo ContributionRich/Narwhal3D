@@ -27,6 +27,13 @@ extern "C" {
         unit: *const c_char,
         status: *mut i32,
     ) -> *mut c_void;
+    fn narwhal_occt_adapter_step_import(
+        input: *const u8,
+        length: usize,
+        unit: *const c_char,
+        status: *mut i32,
+    ) -> *mut c_void;
+    fn narwhal_occt_adapter_compound(input: *const u8, length: usize, status: *mut i32) -> *mut c_void;
     fn narwhal_occt_adapter_blob_data(blob: *const c_void) -> *const u8;
     fn narwhal_occt_adapter_blob_size(blob: *const c_void) -> usize;
     fn narwhal_occt_adapter_blob_free(blob: *mut c_void);
@@ -135,6 +142,141 @@ pub unsafe extern "C" fn narwhal_geometry_core_step_export_v1(
 ) -> i64 {
     catch_unwind(AssertUnwindSafe(|| {
         export_impl(input, length, unit, output, capacity)
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Take an adapter blob (or its status) as bytes.
+fn take_blob(blob: *mut c_void, status: i32) -> Result<Vec<u8>, i64> {
+    if blob.is_null() {
+        return Err(if status == 0 { ERROR_UNEXPECTED_FAILURE } else { adapter_error(status) });
+    }
+    unsafe {
+        let size = narwhal_occt_adapter_blob_size(blob);
+        let data = narwhal_occt_adapter_blob_data(blob);
+        let copy = if size == 0 || data.is_null() || size > MAX_BUFFER_BYTES {
+            Err(ERROR_LIMIT_EXCEEDED)
+        } else {
+            Ok(std::slice::from_raw_parts(data, size).to_vec())
+        };
+        narwhal_occt_adapter_blob_free(blob);
+        copy
+    }
+}
+
+/// STEP bytes -> exact BinTools shapes (one per top-level item), numbers in `unit`.
+pub fn import_step(step: &[u8], unit: &str) -> Result<Vec<Vec<u8>>, i64> {
+    if step.is_empty() || !STEP_UNITS.contains(&unit) {
+        return Err(ERROR_INVALID_ARGUMENT);
+    }
+    let unit = CString::new(unit).map_err(|_| ERROR_INVALID_ARGUMENT)?;
+    let mut status = 0i32;
+    let blob = unsafe { narwhal_occt_adapter_step_import(step.as_ptr(), step.len(), unit.as_ptr(), &mut status) };
+    let bytes = take_blob(blob, status)?;
+    let u32_at = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
+    let count = u32_at(0).ok_or(ERROR_UNEXPECTED_FAILURE)?;
+    let mut at = 4;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let n = u32_at(at).ok_or(ERROR_UNEXPECTED_FAILURE)?;
+        at += 4;
+        out.push(bytes.get(at..at + n).ok_or(ERROR_UNEXPECTED_FAILURE)?.to_vec());
+        at += n;
+    }
+    Ok(out)
+}
+
+/// Several exact BinTools shapes as one compound.
+pub fn compound(shapes: &[&[u8]]) -> Result<Vec<u8>, i64> {
+    if shapes.is_empty() {
+        return Err(ERROR_INVALID_ARGUMENT);
+    }
+    let mut list = (shapes.len() as u32).to_le_bytes().to_vec();
+    for s in shapes {
+        list.extend_from_slice(&(s.len() as u32).to_le_bytes());
+        list.extend_from_slice(s);
+    }
+    let mut status = 0i32;
+    let blob = unsafe { narwhal_occt_adapter_compound(list.as_ptr(), list.len(), &mut status) };
+    take_blob(blob, status)
+}
+
+/// Two-pass copy of a computed result.
+fn two_pass(result: Result<Vec<u8>, i64>, output: *mut u8, capacity: usize) -> i64 {
+    match result {
+        Err(code) => code,
+        Ok(bytes) if capacity >= bytes.len() && !output.is_null() => {
+            unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()) };
+            bytes.len() as i64
+        }
+        Ok(bytes) => bytes.len() as i64,
+    }
+}
+
+/// STEP file bytes -> `u32 count, (u32 length, BinTools)*`, numbers in `unit` (a
+/// `STEP_UNITS` name). Two-pass caller-owned output; negative on error.
+///
+/// # Safety
+///
+/// `input` readable for `length` bytes, `unit` a valid C string, `output` writable for
+/// `capacity` bytes when nonzero.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_step_import_v1(
+    input: *const u8,
+    length: usize,
+    unit: *const c_char,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if length == 0 || !span_metadata_is_valid(input, length) || unit.is_null()
+            || !output_metadata_is_valid(output, capacity)
+        {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let Ok(unit) = unsafe { std::ffi::CStr::from_ptr(unit) }.to_str() else {
+            return ERROR_INVALID_ARGUMENT;
+        };
+        let step = unsafe { std::slice::from_raw_parts(input, length) };
+        let result = import_step(step, unit).map(|shapes| {
+            let mut out = (shapes.len() as u32).to_le_bytes().to_vec();
+            for s in shapes {
+                out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+                out.extend_from_slice(&s);
+            }
+            out
+        });
+        two_pass(result, output, capacity)
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// `u32 count, (u32 length, BinTools)*` -> one compound's BinTools. Two-pass output.
+///
+/// # Safety
+///
+/// `input` readable for `length` bytes, `output` writable for `capacity` bytes when nonzero.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_compound_v1(
+    input: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if length < 4 || !span_metadata_is_valid(input, length) || !output_metadata_is_valid(output, capacity) {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let list = unsafe { std::slice::from_raw_parts(input, length) };
+        let mut status = 0i32;
+        let blob = unsafe { narwhal_occt_adapter_compound(list.as_ptr(), list.len(), &mut status) };
+        two_pass(take_blob(blob, status), output, capacity)
     }))
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }

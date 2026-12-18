@@ -687,6 +687,124 @@ impl<'a> Transaction<'a> {
         self.add_object(object)
     }
 
+    /// Import a STEP file: one object per top-level item, an exact OCCT master plus its
+    /// document form, on `layer`, numbers in the document's units. One Undo record.
+    pub fn import_step(&mut self, path: &std::path::Path, layer: Id) -> Result<Vec<Id>> {
+        let objects = self.doc.objects_from_step(path, layer)?;
+        objects.into_iter().map(|o| self.add_object(o)).collect()
+    }
+
+    /// Insert another .3dm/.narwhal: its objects as loose objects (`as_block` None) or as
+    /// a new block definition named `name` with one instance placed by row-major `xform`.
+    /// OURS (our documented rule): objects keep their layers by full path (missing layers
+    /// are created with the file's settings); groups are not carried; a material or
+    /// linetype this document does not hold falls back to "by layer"; files holding block
+    /// instances are refused by name (not implemented yet). Exact masters travel with
+    /// their objects (re-keyed). Returns the new objects, or the one instance.
+    pub fn insert_file(&mut self, path: &std::path::Path, as_block: Option<(&str, [f64; 16])>) -> Result<Vec<Id>> {
+        let other = crate::io::open_any(path)?;
+        if other.object_ids().is_empty() {
+            return Err(Error::new("refused: the file holds no objects to insert"));
+        }
+        if other.objects().any(|o| o.geometry.instance.is_some() || o.attributes.mode == MODE_BLOCK_MEMBER) {
+            return Err(Error::new("refused: inserting a file that holds blocks is not implemented yet"));
+        }
+        let mut made = Vec::new();
+        for id in other.object_ids().to_vec() {
+            let o = other.object(id).ok_or_else(|| Error::new("no such object"))?;
+            let path = other.layer_full_path(o.attributes.layer).ok_or_else(|| Error::new("the file's object names a missing layer"))?;
+            let layer = self.layer_for_path(&other, &path)?;
+            let mut copy = other.duplicate_object(id)?;
+            copy.attributes.layer = layer;
+            copy.attributes.groups.clear();
+            if copy.attributes.material != Id::NIL && !self.doc.materials.iter().any(|m| m.id == copy.attributes.material) {
+                copy.attributes.material = Id::NIL;
+                copy.attributes.material_source = crate::SOURCE_LAYER;
+            }
+            if copy.attributes.linetype != Id::NIL && !self.doc.linetypes.iter().any(|l| l.id == copy.attributes.linetype) {
+                copy.attributes.linetype = Id::NIL;
+                copy.attributes.linetype_source = crate::SOURCE_LAYER;
+            }
+            made.push(self.add_object(copy)?);
+        }
+        let Some((name, xform)) = as_block else { return Ok(made) };
+        let (_, instance) = self.create_block(name, [0.0; 3], &made)?;
+        let placed = self.doc.transformed_object(instance, &xform)?;
+        self.replace_object(placed)?;
+        Ok(vec![instance])
+    }
+
+    /// This document's layer at `path` ("A::B"), creating missing ones like the file's.
+    fn layer_for_path(&mut self, other: &Document, path: &str) -> Result<Id> {
+        let mut parent = Id::NIL;
+        let mut prefix = String::new();
+        for name in path.split("::") {
+            if !prefix.is_empty() {
+                prefix.push_str("::");
+            }
+            prefix.push_str(name);
+            parent = match self.doc.layer_by_path(&prefix) {
+                Some(id) => id,
+                None => {
+                    let source = other.layer_by_path(&prefix).and_then(|id| other.layer(id))
+                        .ok_or_else(|| Error::new("the file's layer path is missing"))?;
+                    let layer = Layer { id: Id::new_random(), parent, ..source.clone() };
+                    self.add_layer(layer)?
+                }
+            };
+        }
+        Ok(parent)
+    }
+
+    /// Purge: delete every unused block definition (with its members; nested definitions
+    /// freed by that too), layer (no objects, no sublayers, not current; one is kept),
+    /// material and linetype (named by no object or layer). One Undo record.
+    pub fn purge(&mut self) -> Result<crate::PurgeReport> {
+        let mut report = crate::PurgeReport::default();
+        loop {
+            let used: std::collections::HashSet<Id> =
+                self.doc.objects.values().filter_map(|o| o.geometry.instance.as_ref().map(|i| i.definition)).collect();
+            let Some(block) = self.doc.blocks.iter().find(|b| !used.contains(&b.id)).cloned() else { break };
+            for m in &block.members {
+                if self.doc.object(*m).is_some() {
+                    self.delete_object(*m)?;
+                }
+            }
+            self.change_tables(|t| {
+                t.blocks.retain(|b| b.id != block.id);
+                Ok(())
+            })?;
+            report.blocks.push(block.id);
+        }
+        loop {
+            let doc = &*self.doc;
+            let unused = doc.layers.iter().map(|l| l.id).find(|id| {
+                doc.layers.len() > 1
+                    && *id != doc.current_layer
+                    && !doc.layers.iter().any(|c| c.parent == *id)
+                    && !doc.objects.values().any(|o| o.attributes.layer == *id)
+            });
+            let Some(id) = unused else { break };
+            self.delete_layer(id)?;
+            report.layers.push(id);
+        }
+        let doc = &*self.doc;
+        let materials: Vec<Id> = doc.materials.iter().map(|m| m.id).filter(|id| {
+            !doc.objects.values().any(|o| o.attributes.material == *id) && !doc.layer_materials.values().any(|m| m == id)
+        }).collect();
+        let linetypes: Vec<Id> = doc.linetypes.iter().map(|l| l.id).filter(|id| {
+            !doc.objects.values().any(|o| o.attributes.linetype == *id) && !doc.layer_linetypes.values().any(|l| l == id)
+        }).collect();
+        self.change_tables(|t| {
+            t.materials.retain(|m| !materials.contains(&m.id));
+            t.linetypes.retain(|l| !linetypes.contains(&l.id));
+            Ok(())
+        })?;
+        report.materials = materials;
+        report.linetypes = linetypes;
+        Ok(report)
+    }
+
     /// Commit: one Undo record, or none when nothing changed. Returns whether one was made.
     pub fn commit(mut self) -> bool {
         self.finished = true;

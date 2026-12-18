@@ -994,8 +994,10 @@ int nhd_save(void* model, const uint8_t* plan, size_t n, const char* path, char*
         }
         // linetypes: [id, flag 0 keep / 1 rename / 2 new, name, (new) segments]
         const uint32_t nlt = in.u32();
+        UuidSet planned_linetypes;
         for (uint32_t i = 0; i < nlt; ++i) {
             const ON_UUID id = in.id();
+            planned_linetypes.insert(id);
             const uint8_t flag = in.u8();
             if (flag == 0) {
                 if (fresh.ComponentFromId(ON_ModelComponent::Type::LinePattern, id).IsEmpty())
@@ -1021,6 +1023,15 @@ int nhd_save(void* model, const uint8_t* plan, size_t n, const char* path, char*
             }
             if (!lt.IsValid()) throw std::runtime_error("a new linetype is not valid");
             if (fresh.AddModelComponent(lt, false).IsEmpty()) throw std::runtime_error("openNURBS refused a new linetype");
+        }
+        {   // linetypes absent from the plan were purged (the host checks nothing uses them)
+            std::vector<ON_UUID> gone;
+            ONX_ModelComponentIterator it(fresh, ON_ModelComponent::Type::LinePattern);
+            for (const ON_ModelComponent* c = it.FirstComponent(); c; c = it.NextComponent())
+                if (!planned_linetypes.count(c->Id())) gone.push_back(c->Id());
+            for (const ON_UUID& id : gone)
+                if (fresh.RemoveModelComponent(ON_ModelComponent::Type::LinePattern, id).IsEmpty())
+                    throw std::runtime_error("openNURBS refused to delete a linetype");
         }
         // layer linetypes: flag 0 keep / 1 [layer id, linetype id (nil: continuous)]
         if (in.u8() != 0) {
@@ -1052,10 +1063,12 @@ int nhd_save(void* model, const uint8_t* plan, size_t n, const char* path, char*
             if (!c) throw std::runtime_error("the current dimension style is not in the document");
             fresh.m_settings.SetCurrentDimensionStyleId(current);
         }
-        // block definitions: [id, flag 0 keep / 2 new, name, member ids]
+        // block definitions: [id, flag 0 keep / 2 new, name, member ids]; absent: purged
         const uint32_t nb = in.u32();
+        UuidSet planned_blocks;
         for (uint32_t i = 0; i < nb; ++i) {
             const ON_UUID id = in.id();
+            planned_blocks.insert(id);
             if (in.u8() == 0) {
                 if (fresh.ComponentFromId(ON_ModelComponent::Type::InstanceDefinition, id).IsEmpty())
                     throw std::runtime_error("a kept block definition is not in the opened file");
@@ -1069,6 +1082,15 @@ int nhd_save(void* model, const uint8_t* plan, size_t n, const char* path, char*
             for (uint32_t k = 0; k < nm; ++k) members.Append(in.id());
             d.SetInstanceGeometryIdList(members);
             if (fresh.AddModelComponent(d, false).IsEmpty()) throw std::runtime_error("openNURBS refused a new block definition");
+        }
+        {
+            std::vector<ON_UUID> gone;
+            ONX_ModelComponentIterator it(fresh, ON_ModelComponent::Type::InstanceDefinition);
+            for (const ON_ModelComponent* c = it.FirstComponent(); c; c = it.NextComponent())
+                if (!planned_blocks.count(c->Id())) gone.push_back(c->Id());
+            for (const ON_UUID& id : gone)
+                if (fresh.RemoveModelComponent(ON_ModelComponent::Type::InstanceDefinition, id).IsEmpty())
+                    throw std::runtime_error("openNURBS refused to delete a block definition");
         }
         struct Add { ON_UUID id; std::unique_ptr<ON_Geometry> geom; std::unique_ptr<ON_3dmObjectAttributes> attrs; bool kept = false; };
         std::vector<Add> adds;
