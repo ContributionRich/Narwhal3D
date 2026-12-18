@@ -7161,6 +7161,29 @@
       },
       "issue": 496,
       "note": "Only a redundant 25-line transport wrapper retired; no new geometry algorithm, speedup, C++ change or completion of all issue acceptance criteria claimed. Existing Rust prism tests cover planar fast-path/full-check selection, self-intersection and invalid hole loops. Existing host/SDK coverage retained; only tests calling the deleted wrapper or wrapping that symbol were rewired. Cache suite unchanged because it already counts from_recipe."
+    },
+    {
+      "id": "extractpt-curve-controls-v1-foundation",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "ExtractPtCmd._points",
+        "ExtractPtCmd.execute"
+      ],
+      "bytes": 3294,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/extract_curve_controls_v1.rs extract_curve_controls_v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python ExtractPtCmd._points and ExtractPtCmd.execute still handle production ExtractPt dispatch (curve, surface, and mesh branches)",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/extract_curve_controls_v1.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/extract_curve_controls_v1.rs Session::output_layer forced to OutputLayerV1::Current even when Input is selected: 4 tests RED (rational_weighted_controls_dehomogenize_exactly_once literal layer_index 3 != 7; quadratic_nonrational_witness_layer_selection_prompts_and_source_immutability, envelope_correlation_bounds_and_concurrent_sessions, c_abi_maybeuninit_capacity_overlap_alignment_and_retry_soundness); restored GREEN"
+        ]
+      },
+      "issue": 698,
+      "note": "Offline V1 foundation for ExtractPt curve-only selection, layer and output batch packets (#698); 0 B retired pending qualified SDK consumer/host activation (surface/mesh branches retained; future SDK consumer activation must retain ConsumerFailureV1::unrolled_ids and block replay until reconciliation whenever rollback_complete() is false). AST byte sum of ExtractPtCmd._points (1356 B) + ExtractPtCmd.execute (1938 B) = 3294 B."
     }
   ],
   "tooling_entries": [

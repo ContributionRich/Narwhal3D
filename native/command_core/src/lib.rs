@@ -11,6 +11,7 @@ pub mod controller;
 pub mod controller_abi;
 pub mod ellipse;
 pub mod engine;
+pub mod extract_curve_controls_v1;
 pub mod extrude;
 pub mod other_commands;
 pub mod polygon;
