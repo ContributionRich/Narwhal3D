@@ -6,6 +6,7 @@
 //! `nc_planarsrf_plan` drives `planarsrf` (#715), and `nc_dir_plan` decides `Dir`. Every other module still requires
 //! separately qualified host integration.
 pub mod dir_plan;
+pub mod document_usertext;
 pub mod edgesrf;
 pub mod history_commands;
 pub mod mode_plan;
