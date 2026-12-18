@@ -3046,7 +3046,7 @@ impl App {
         if let Some(c) = self.dialog_key(key, mods, text) {
             return c;
         }
-        if let Some(c) = self.report_key(key, text) {
+        if let Some(c) = self.report_key(key, mods, text) {
             return c;
         }
         if let Some(c) = self.ai_key(key, text) {

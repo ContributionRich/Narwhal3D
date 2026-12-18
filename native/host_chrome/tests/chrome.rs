@@ -670,6 +670,43 @@ fn report_panel_controls_and_typing() {
         assert!(s.report.key(&k));
     }
     assert_eq!(s.report.text, "a\nc");
+    // The caret: Left/Right, Home/End, Up/Down keep the column, Delete, insert at it.
+    s.report.text = "abc\nde".into();
+    s.report.caret = 5; // after "d"
+    s.report.key(&DialogKey::Up);
+    assert_eq!(s.report.caret, 1, "same column on the line above");
+    s.report.key(&DialogKey::End);
+    assert_eq!(s.report.caret, 3);
+    s.report.key(&DialogKey::Down);
+    assert_eq!(s.report.caret, 6, "clamped to the shorter line");
+    s.report.key(&DialogKey::Home);
+    assert_eq!(s.report.caret, 4);
+    s.report.key(&DialogKey::Char('X'));
+    assert_eq!(s.report.text, "abc\nXde");
+    s.report.key(&DialogKey::Left);
+    s.report.key(&DialogKey::Left);
+    s.report.key(&DialogKey::Delete);
+    assert_eq!(s.report.text, "abcXde");
+    s.report.key(&DialogKey::Right);
+    s.report.key(&DialogKey::Backspace);
+    assert_eq!(s.report.text, "abcde");
+    s.report.insert("12");
+    assert_eq!(s.report.text, "abc12de");
+    let t = texts(&lay(&mut c, &s));
+    assert!(
+        t.contains(&"abc12|de".to_string()),
+        "caret drawn where it is: {t:?}"
+    );
+    // A caret above the rows that fit scrolls its line into view.
+    s.report.text = (0..60)
+        .map(|k| format!("row{k}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    s.report.caret = 0;
+    let t = texts(&lay(&mut c, &s));
+    assert!(t.contains(&"|row0".to_string()), "{t:?}");
+    s.report.text = "a\nc".into();
+    s.report.caret = 3;
     s.report.category = 3;
     let t = texts(&lay(&mut c, &s));
     assert!(

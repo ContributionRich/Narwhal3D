@@ -30,6 +30,12 @@ pub enum DialogKey {
     },
     Left,
     Right,
+    /// Caret keys for multi-line text (the Bug Report box).
+    Up,
+    Down,
+    Home,
+    End,
+    Delete,
     Backspace,
     /// A typed character (no Ctrl/Cmd held).
     Char(char),
@@ -226,6 +232,11 @@ impl Question {
                     DialogKey::Tab { shift } => ("TAB", *shift),
                     DialogKey::Left => ("LEFT_ARROW", false),
                     DialogKey::Right => ("RIGHT_ARROW", false),
+                    DialogKey::Up => ("UP_ARROW", false),
+                    DialogKey::Down => ("DOWN_ARROW", false),
+                    DialogKey::Home => ("HOME", false),
+                    DialogKey::End => ("END", false),
+                    DialogKey::Delete => ("DEL", false),
                     DialogKey::Backspace => ("BACK_SPACE", false),
                     DialogKey::Char(c) => {
                         text.push(*c);
@@ -318,7 +329,12 @@ impl Units {
                     self.choice = (self.choice + 1).min(UNITS.len() - 1);
                     Outcome::Pending
                 }
-                DialogKey::Char(_) => Outcome::Pending,
+                DialogKey::Char(_)
+                | DialogKey::Up
+                | DialogKey::Down
+                | DialogKey::Home
+                | DialogKey::End
+                | DialogKey::Delete => Outcome::Pending,
             },
         }
     }

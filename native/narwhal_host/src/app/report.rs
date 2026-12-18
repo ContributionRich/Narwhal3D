@@ -13,8 +13,10 @@
 //! * AI diagnostics and usage monitoring: not implemented in the native host yet (the
 //!   panel shows them disabled).
 //!
-//! OURS: the GitHub issue page and clipboard copy the Blender host offers are not
-//! implemented here; the status line says where the report was saved.
+//! Ctrl+C copies the report text to the clipboard and Ctrl+V pastes at the caret (OURS:
+//! the box has no selection, so Copy takes the whole text). The GitHub issue page the
+//! Blender host offers is not implemented here; the status line says where the report
+//! was saved.
 
 use super::{App, Changed};
 use narwhal_host_chrome::panels::dialog::DialogKey;
@@ -68,6 +70,7 @@ impl App {
                 match msg {
                     Ok(m) => {
                         r.text.clear();
+                        r.caret = 0;
                         r.focused = false;
                         r.status = m;
                     }
@@ -80,15 +83,45 @@ impl App {
     }
 
     /// Typed keys while the report text has the focus (None: it does not).
-    pub(super) fn report_key(&mut self, key: Key, text: &str) -> Option<Changed> {
+    pub(super) fn report_key(&mut self, key: Key, mods: u32, text: &str) -> Option<Changed> {
         let r = &mut self.hud.chrome_state.report;
         if !r.focused || self.hud.chrome_state.dock_tab != narwhal_host_chrome::DockTab::BugReport {
             return None;
         }
+        if mods & crate::camera::MOD_CTRL != 0 {
+            match key {
+                Key::C => {
+                    let copied = r.text.clone();
+                    r.status = if copied.is_empty() {
+                        "Nothing to copy".into()
+                    } else {
+                        "Copied the report text".into()
+                    };
+                    if !copied.is_empty() {
+                        self.clipboard.set(copied);
+                    }
+                }
+                Key::V => {
+                    if let Some(t) = self.clipboard.get() {
+                        self.hud.chrome_state.report.insert(&t);
+                    }
+                }
+                _ => return Some(Changed::default()),
+            }
+            return Some(redraw());
+        }
+        let r = &mut self.hud.chrome_state.report;
         let k = match key {
             Key::Ret | Key::NumpadEnter => DialogKey::Enter,
             Key::Esc => DialogKey::Escape,
             Key::BackSpace => DialogKey::Backspace,
+            Key::Del => DialogKey::Delete,
+            Key::Left => DialogKey::Left,
+            Key::Right => DialogKey::Right,
+            Key::Up => DialogKey::Up,
+            Key::Down => DialogKey::Down,
+            Key::Home => DialogKey::Home,
+            Key::End => DialogKey::End,
             _ => match text.chars().next() {
                 Some(c) if !c.is_control() => DialogKey::Char(c),
                 _ => return Some(Changed::default()),
@@ -364,5 +397,25 @@ mod tests {
         assert!(md.contains("## #2 -- "), "{md}");
         std::env::remove_var("NARWHAL3D_REPORT_DIR");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Keys reach the caret; Ctrl+C copies the text, Ctrl+V pastes at the caret.
+    #[test]
+    fn report_text_caret_keys_and_clipboard() {
+        let mut a = super::super::tests::app();
+        a.hud.chrome_state.dock_tab = DockTab::BugReport;
+        a.hud.chrome_state.report.focused = true;
+        for c in "ad".chars() {
+            a.report_key(Key::A, 0, &c.to_string()).unwrap();
+        }
+        a.report_key(Key::Left, 0, "").unwrap();
+        a.report_key(Key::C, crate::camera::MOD_CTRL, "").unwrap();
+        assert_eq!(a.clipboard.get().as_deref(), Some("ad"));
+        a.clipboard.set("bc".into());
+        a.report_key(Key::V, crate::camera::MOD_CTRL, "").unwrap();
+        assert_eq!(a.hud.chrome_state.report.text, "abcd");
+        a.report_key(Key::Home, 0, "").unwrap();
+        a.report_key(Key::Del, 0, "").unwrap();
+        assert_eq!(a.hud.chrome_state.report.text, "bcd");
     }
 }

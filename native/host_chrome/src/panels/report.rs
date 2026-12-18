@@ -6,8 +6,10 @@
 //! the report (ui_core `report_panel::format_report`, `next_number`).
 //!
 //! OURS: the category is chosen by clicking through the four (the Blender host opens a
-//! menu); the caret stays at the end of the text (typing appends, Backspace deletes the
-//! last character).
+//! menu). The caret moves with Left/Right, Home/End (start/end of the line) and Up/Down
+//! (the same column on the line above/below; lines are the typed lines, not the
+//! wrapped rows); typing inserts at it. There is no selection: Ctrl+C copies the whole
+//! text and Ctrl+V pastes at the caret (the host owns the clipboard).
 
 use crate::panels::dialog::DialogKey;
 use crate::{rgba, Action, Chrome, ChromeState, Measure, Rect, Target};
@@ -36,6 +38,8 @@ pub struct ReportPanel {
     /// Index into [`CATEGORIES`].
     pub category: usize,
     pub text: String,
+    /// The caret, in characters from the start of `text`.
+    pub caret: usize,
     /// The text box has the keyboard.
     pub focused: bool,
     /// Ticked checks, in [`CHECKS`] order.
@@ -60,18 +64,88 @@ impl ReportPanel {
         match key {
             DialogKey::Escape => self.focused = false,
             DialogKey::Backspace => {
-                self.text.pop();
+                if self.caret > 0 {
+                    self.caret -= 1;
+                    self.remove_at(self.caret);
+                }
             }
+            DialogKey::Delete => self.remove_at(self.caret),
             DialogKey::Enter => self.push('\n'),
             DialogKey::Char(c) => self.push(*c),
-            DialogKey::Tab { .. } | DialogKey::Left | DialogKey::Right => {}
+            DialogKey::Left => self.caret = self.caret.saturating_sub(1),
+            DialogKey::Right => self.caret = (self.caret + 1).min(self.len()),
+            DialogKey::Home => self.caret = self.line_start(self.caret),
+            DialogKey::End => self.caret = self.line_end(self.caret),
+            DialogKey::Up | DialogKey::Down => {
+                let start = self.line_start(self.caret);
+                let column = self.caret - start;
+                let target = if *key == DialogKey::Up {
+                    (start > 0).then(|| self.line_start(start - 1))
+                } else {
+                    let end = self.line_end(self.caret);
+                    (end < self.len()).then_some(end + 1)
+                };
+                if let Some(line) = target {
+                    self.caret = (line + column).min(self.line_end(line));
+                }
+            }
+            DialogKey::Tab { .. } => {}
         }
         true
     }
 
+    /// Inserts `text` at the caret (a paste), up to [`MAX_CHARS`].
+    pub fn insert(&mut self, text: &str) {
+        for c in text.chars().filter(|c| *c == '\n' || !c.is_control()) {
+            self.push(c);
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.text.chars().count()
+    }
+
+    fn byte(&self, k: usize) -> usize {
+        self.text
+            .char_indices()
+            .nth(k)
+            .map_or(self.text.len(), |(b, _)| b)
+    }
+
+    fn remove_at(&mut self, k: usize) {
+        if k < self.len() {
+            let b = self.byte(k);
+            self.text.remove(b);
+            self.status.clear();
+        }
+    }
+
+    /// The first character of the line holding character `k`.
+    fn line_start(&self, k: usize) -> usize {
+        let chars: Vec<char> = self.text.chars().collect();
+        let mut i = k.min(chars.len());
+        while i > 0 && chars[i - 1] != '\n' {
+            i -= 1;
+        }
+        i
+    }
+
+    /// The end (the newline or the end of the text) of the line holding `k`.
+    fn line_end(&self, k: usize) -> usize {
+        let chars: Vec<char> = self.text.chars().collect();
+        let mut i = k.min(chars.len());
+        while i < chars.len() && chars[i] != '\n' {
+            i += 1;
+        }
+        i
+    }
+
     fn push(&mut self, c: char) {
-        if self.text.chars().count() < MAX_CHARS {
-            self.text.push(c);
+        if self.len() < MAX_CHARS {
+            self.caret = self.caret.min(self.len());
+            let b = self.byte(self.caret);
+            self.text.insert(b, c);
+            self.caret += 1;
             self.status.clear();
         } else {
             self.status = format!("a report is limited to {MAX_CHARS} characters");
@@ -131,8 +205,21 @@ impl Chrome {
         )?;
         let line_h = rp::LINE_H * s;
         let inner = (b[2] - b[0] - 2.0 * rp::BOX_PAD * s).max(1.0);
+        // The caret is drawn as '|' at its character; its row is kept in view.
+        let mut shown: String = r.text.clone();
+        if r.focused {
+            let k = r.caret.min(r.text.chars().count());
+            let at = r
+                .text
+                .char_indices()
+                .nth(k)
+                .map_or(r.text.len(), |(i, _)| i);
+            shown.insert(at, '|');
+        }
         let mut lines: Vec<String> = Vec::new();
-        for para in r.text.split('\n') {
+        let mut caret_line = None;
+        let mut seen = 0usize;
+        for para in shown.split('\n') {
             let mut cur = String::new();
             for c in para.chars() {
                 cur.push(c);
@@ -141,18 +228,22 @@ impl Chrome {
                     lines.push(std::mem::take(&mut cur));
                     cur.push(c);
                 }
+                if r.focused && seen == r.caret.min(r.text.chars().count()) && c == '|' {
+                    caret_line.get_or_insert(lines.len());
+                }
+                seen += 1;
             }
             lines.push(cur);
-        }
-        if r.focused {
-            if let Some(last) = lines.last_mut() {
-                last.push('|');
-            }
+            seen += 1;
         }
         let rows = (((b[3] - b[1]) - 2.0 * rp::BOX_PAD * s) / line_h)
             .floor()
             .max(1.0) as usize;
-        let first = lines.len().saturating_sub(rows);
+        let mut first = lines.len().saturating_sub(rows);
+        if let Some(c) = caret_line {
+            first = first.min(c);
+        }
+        let lines = &lines[..lines.len().min(first + rows)];
         l.clip_push(
             b[0] as i32,
             b[1] as i32,
