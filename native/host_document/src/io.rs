@@ -13,6 +13,9 @@ pub const STL_HEADER: &str = "Narwhal3D binary STL: mesh objects (mesh, not exac
 /// openNURBS classes with an exact brep form (faces on their own surfaces).
 const EXACT_CLASSES: [&str; 6] = ["ON_Brep", "ON_Extrusion", "ON_NurbsSurface", "ON_PlaneSurface", "ON_RevSurface", "ON_SumSurface"];
 
+/// openNURBS curve and point classes STEP export writes as exact edges/wires and vertices.
+const CURVE_CLASSES: [&str; 7] = ["ON_NurbsCurve", "ON_LineCurve", "ON_ArcCurve", "ON_PolylineCurve", "ON_PolyCurve", "ON_Point", "ON_PointCloud"];
+
 /// openNURBS unit system -> the OCCT STEP unit name (occt_backend.STEP_UNITS); refused for
 /// units STEP cannot declare.
 pub fn step_unit(units: u32) -> Result<&'static str> {
@@ -41,8 +44,9 @@ impl Document {
     /// the exact conversion path: each face's own NURBS/revolution surface and trims are built
     /// in OCCT unchanged (an inexact NURBS form is refused), sharing the brep's own exact 3-D
     /// edge curves (OURS: only pcurves may be refitted, same-parameter within the document's tolerance; closed -> solid). Refused by name, writing nothing: a mesh-derived (faceted)
-    /// object, a mesh, an object whose exact master is missing, and anything else (curves,
-    /// points, annotations: not implemented yet). Nothing is ever faceted for STEP.
+    /// object, a mesh, an object whose exact master is missing, and anything else (annotations,
+    /// hatches, instances: not implemented yet). Curves export as a wire of one edge on their
+    /// exact NURBS form, points as vertices. Nothing is ever faceted for STEP.
     pub fn export_step(&self, ids: &[Id], path: &Path) -> Result<()> {
         if ids.is_empty() {
             return Err(Error::new("refused: nothing to export"));
@@ -69,6 +73,12 @@ impl Document {
                     "refused: {} is a mesh; STEP export carries exact geometry only", label(o)))),
                 c if EXACT_CLASSES.contains(&c) => {
                     let exact = self.exact_shape(*id)
+                        .map_err(|e| Error::new(format!("refused: {} has no exact STEP form: {}", label(o), e.message())))?;
+                    shapes.push(std::borrow::Cow::Owned(exact));
+                }
+                c if CURVE_CLASSES.contains(&c) => {
+                    let exact = crate::ffi::nhc(&self.geometry_archive(*id)?)
+                        .and_then(|nhc| occt::exact_shape_from_nhc(&nhc))
                         .map_err(|e| Error::new(format!("refused: {} has no exact STEP form: {}", label(o), e.message())))?;
                     shapes.push(std::borrow::Cow::Owned(exact));
                 }

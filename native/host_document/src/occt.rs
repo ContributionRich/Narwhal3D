@@ -30,6 +30,8 @@ mod sys {
             output: *mut u8, capacity: usize) -> i64;
         pub fn narwhal_geometry_core_step_compound_export_v1(inputs: *const *const u8, lengths: *const usize,
             count: usize, unit: *const std::ffi::c_char, output: *mut u8, capacity: usize) -> i64;
+        pub fn narwhal_geometry_core_wire_from_nhc_v1(input: *const u8, length: usize, format: u32,
+            output: *mut u8, capacity: usize) -> i64;
         pub fn narwhal_geometry_core_brep_from_nhf2_v1(input: *const u8, length: usize, tolerance: f64,
             format: u32, output: *mut u8, capacity: usize) -> i64;
         pub fn narwhal_geometry_core_volume_properties_v1(input: *const u8, length: usize, eps: f64,
@@ -225,12 +227,23 @@ fn two_pass(what: &str, call: impl Fn(*mut u8, usize) -> i64) -> Result<Vec<u8>>
     if n <= 0 {
         return Err(Error::new(format!("{what}: geometry-core failure {n}")));
     }
-    let mut out = vec![0u8; n as usize];
-    let k = call(out.as_mut_ptr(), out.len());
-    if k != n {
-        return Err(Error::new(format!("{what}: geometry-core failure {k}")));
+    // Some producers (STEP export) run again on each call and may report a slightly
+    // different length the second time (MEASURED: +1 byte under parallel tests): give the
+    // second pass headroom and accept any result that fit; retry once if not.
+    let mut need = n;
+    for _ in 0..2 {
+        let mut out = vec![0u8; (need + need / 16 + 4096) as usize];
+        let k = call(out.as_mut_ptr(), out.len());
+        if k <= 0 {
+            return Err(Error::new(format!("{what}: geometry-core failure {k}")));
+        }
+        if k as usize <= out.len() {
+            out.truncate(k as usize);
+            return Ok(out);
+        }
+        need = k;
     }
-    Ok(out)
+    Err(Error::new(format!("{what}: the result size kept changing")))
 }
 
 /// Exact masters as one STEP file (STEPControl_AsIs: analytic faces stay analytic), in
@@ -298,5 +311,18 @@ pub fn exact_shape_from_nhf2(nhf2: &[u8], tolerance: f64) -> Result<Vec<u8>> {
 }
 #[cfg(not(has_geometry_core))]
 pub fn exact_shape_from_nhf2(_: &[u8], _: f64) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// A curve or points ("NHC1") as exact OCCT topology (geometry_core wire_from_nhc_v1): a
+/// wire of one edge on the curve's exact NURBS form, or vertices.
+#[cfg(has_geometry_core)]
+pub fn exact_shape_from_nhc(nhc: &[u8]) -> Result<Vec<u8>> {
+    two_pass("exact wire", |o, c| unsafe {
+        sys::narwhal_geometry_core_wire_from_nhc_v1(nhc.as_ptr(), nhc.len(), DEFAULT_BINTOOLS_FORMAT, o, c)
+    })
+}
+#[cfg(not(has_geometry_core))]
+pub fn exact_shape_from_nhc(_: &[u8]) -> Result<Vec<u8>> {
     Err(Error::new(NOT_BUILT))
 }

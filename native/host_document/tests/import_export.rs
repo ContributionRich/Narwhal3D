@@ -89,6 +89,7 @@ fn step_round_trip_keeps_exact_analytic_masters_and_converts_units() {
         let o = into.object(*id).unwrap();
         assert_eq!(o.master.as_ref().unwrap().summary["airtight"], Value::Bool(true));
         assert_eq!(o.geometry.user_string(REPRESENTATION_KEY), Some("analytic-master"));
+        assert_eq!(into.what(*id).unwrap().representation, narwhal_host_document::Representation::ExactMaster);
     }
     let cyl = made.iter().map(|id| into.object(*id).unwrap()).find(|o| {
         o.master.as_ref().unwrap().summary["face_types"].to_string().contains("CYLINDER")
@@ -124,11 +125,11 @@ fn step_export_refuses_mesh_derived_and_master_less_objects_by_name() {
     let e = doc.export_step(&ids, &out).unwrap_err();
     assert!(e.message().contains("mesh-derived"), "{e}");
     assert!(!out.exists(), "nothing written");
-    let fixture = s.file("f.3dm");
-    write_fixture(&fixture).unwrap();
-    let plain = Document::open_3dm(&fixture).unwrap();
-    let e = plain.export_step(&[oid(1)], &out).unwrap_err();
-    assert!(e.message().contains("is not implemented yet"), "{e}");
+    let structures = s.file("st.3dm");
+    write_structures_fixture(&structures).unwrap();
+    let annotations = Document::open_3dm(&structures).unwrap();
+    let e = annotations.export_step(&[oid(6)], &out).unwrap_err();
+    assert!(e.message().contains("is not implemented yet"), "an annotation: {e}");
     assert!(doc.export_step(&[], &out).is_err());
 }
 
@@ -399,9 +400,32 @@ fn step_export_of_plain_opennurbs_geometry_is_exact() {
     assert_eq!((m["airtight"].clone(), faces(&m)), (Value::Bool(false), 1));
     // never faceted, never a stand-in: refused by name and nothing written
     let none = s.file("none.step");
-    for (tag, why) in [(6u8, "is a mesh"), (5, "master that is missing"), (1, "not implemented yet"), (7, "not implemented yet")] {
+    for (tag, why) in [(6u8, "is a mesh"), (5, "master that is missing")] {
         let e = doc.export_step(&[oid(tag)], &none).unwrap_err();
         assert!(e.message().contains(why), "{tag}: {e}");
         assert!(!none.exists());
+    }
+}
+
+#[test]
+fn step_export_of_curves_and_points_is_exact_edges_and_vertices() {
+    if !ready() {
+        return;
+    }
+    let s = Scratch::new("io-curves");
+    let fixture = s.file("f.3dm");
+    write_fixture(&fixture).unwrap();
+    let doc = Document::open_3dm(&fixture).unwrap();
+    let out = s.file("curves.step");
+    doc.export_step(&[oid(1), oid(2), oid(7)], &out).unwrap();
+    let text = std::fs::read_to_string(&out).unwrap();
+    // the circle stays a rational NURBS curve, the cubic a degree-3 B-spline: no polylines
+    assert!(text.contains("RATIONAL_B_SPLINE_CURVE"), "the circle is rational");
+    assert!(text.contains("B_SPLINE_CURVE_WITH_KNOTS"));
+    assert!(!text.contains("POLYLINE"));
+    assert!(text.contains("B_SPLINE_CURVE_WITH_KNOTS((3,2,2,2,3),"), "the circle: degree 2, 9 control points");
+    assert!(text.contains("B_SPLINE_CURVE_WITH_KNOTS('',3,(#"), "the cubic keeps degree 3");
+    for p in ["(4.,5.,6.)", "(1.,2.,3.)"] {
+        assert!(text.contains(p), "point cloud vertex {p}");
     }
 }

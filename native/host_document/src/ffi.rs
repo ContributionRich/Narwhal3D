@@ -19,11 +19,13 @@ mod sys {
         pub fn nhd_object_archive(model: *mut c_void, id: *const u8, attributes: c_int, size: *mut usize,
             error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_default_attributes(size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_geometry_what(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_geometry_info(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_geometry_set_user_string(bytes: *const u8, n: usize, key: *const c_char, value: *const c_char,
             size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_brep_flip(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char)
             -> *mut u8;
+        pub fn nhd_curve_nhc(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_brep_nhf(bytes: *const u8, n: usize, topo: i32, size: *mut usize, error: *mut *mut c_char)
             -> *mut u8;
         pub fn nhd_brep_signed_volume(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char)
@@ -136,6 +138,9 @@ mod imp {
     pub fn default_attributes() -> Result<Vec<u8>, Error> {
         call!(nhd_default_attributes())
     }
+    pub fn geometry_what(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_geometry_what(bytes.as_ptr(), bytes.len()))
+    }
     pub fn geometry_info(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_geometry_info(bytes.as_ptr(), bytes.len()))
     }
@@ -150,6 +155,10 @@ mod imp {
     }
     pub fn nhf(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_brep_nhf(bytes.as_ptr(), bytes.len(), 0))
+    }
+    /// A curve or points as "NHC1" for geometry_core's exact edge/wire/vertex build.
+    pub fn nhc(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_curve_nhc(bytes.as_ptr(), bytes.len()))
     }
     /// The brep with its topology ("NHF2") for geometry_core's exact export build.
     pub fn nhf_topology(bytes: &[u8]) -> Result<Vec<u8>, Error> {
@@ -244,11 +253,13 @@ mod imp {
     }
     pub fn default_attributes() -> Result<Vec<u8>, Error> { no() }
     pub fn geometry_info(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
+    pub fn geometry_what(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn set_user_string(_: &[u8], _: &str, _: Option<&str>) -> Result<Vec<u8>, Error> { no() }
     pub fn transform(_: &[u8], _: &[f64; 16]) -> Result<Vec<u8>, Error> { no() }
     pub fn flip(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn nhf(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn nhf_topology(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
+    pub fn nhc(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn signed_volume(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn nurbs_curve(_: i32, _: bool, _: i32, _: i32, _: &[f64], _: &[f64]) -> Result<Vec<u8>, Error> { no() }
     pub fn nurbs_surface(_: bool, _: [i32; 2], _: [i32; 2], _: &[f64], _: &[f64], _: &[f64])

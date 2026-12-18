@@ -218,4 +218,13 @@ mutant insert-block-name-clash-kept src/history.rs 's/let name = if taken\.conta
 mutant insert-nested-instance-not-remapped src/history.rs 's/crate::ffi::build_instance\(&definition\.0, &i\.xform\)/crate::ffi::build_instance(\&i.definition.0, \&i.xform)/'
 mutant insert-block-members-lost src/history.rs 's/                        b\.members = list;\n//'
 mutant insert-members-returned src/history.rs 's/            if o\.attributes\.mode != MODE_BLOCK_MEMBER \{\n                made\.push\(new\);/            if true {\n                made.push(new);/'
+mutant step-curves-not-exported src/io.rs 's/c if CURVE_CLASSES\.contains\(&c\) => \{/c if c == "none" => {/'
+mutant nhc-curve-degree-dropped cpp/hostdoc.cpp 's/if \(c->GetNurbForm\(nc\) < 1\) throw std::runtime_error\("not implemented yet: a curve without an exact NURBS form"\);/if (c->GetNurbForm(nc) < 1) throw std::runtime_error("x"); if (nc.Degree() > 2) nc.IncreaseDegree(nc.Degree() + 1);/'
+mutant nhc-points-first-only ../geometry_core/cpp/document_master.inc 's/        if \(n == 1\) result = v;\n        else builder\.Add\(compound, v\);/        if (i == 0) result = v;/'
+mutant print-width-not-saved cpp/hostdoc.cpp 's/a\.m_plot_weight_mm = in\.f64\(\);/in.f64();/'
+mutant print-color-not-read cpp/hostdoc.cpp 's/o\.color\(a\.m_plot_color\);/o.color(ON_Color(0, 0, 0));/'
+mutant object-linetype-unchecked src/history.rs 's/if linetype != Id::NIL && !self\.doc\.linetypes\.iter\(\)\.any\(\|l\| l\.id == linetype\) \{\n            return Err\(Error::new\("no such linetype"\)\);/if false {\n            return Err(Error::new("no such linetype"));/'
+mutant what-degree-is-order cpp/hostdoc.cpp 's/if \(c->GetNurbForm\(nc\) >= 1\) \{ deg\[0\] = nc\.Degree\(\);/if (c->GetNurbForm(nc) >= 1) { deg[0] = nc.Order();/'
+mutant what-missing-master-looks-exact src/properties.rs 's/\} else if tag == Some\(crate::ANALYTIC_MASTER\) \{/} else if tag == Some("none") {/'
+mutant what-master-not-first src/properties.rs 's/let representation = if o\.master\.is_some\(\) \{/let representation = if false {/'
 exit $fail

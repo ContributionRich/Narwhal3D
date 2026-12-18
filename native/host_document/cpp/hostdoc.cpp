@@ -230,6 +230,11 @@ void put_attributes(Out& o, const ON_3dmObjectAttributes& a, const ONX_Model& m)
     // linetype source and linetype (by id; nil: continuous)
     o.u8(static_cast<uint8_t>(a.LinetypeSource()));
     o.id(component_id(m, ON_ModelComponent::Type::LinePattern, a.m_linetype_index));
+    // print colour source and colour, print width source and width (mm)
+    o.u8(static_cast<uint8_t>(a.PlotColorSource()));
+    o.color(a.m_plot_color);
+    o.u8(static_cast<uint8_t>(a.PlotWeightSource()));
+    o.f64(a.m_plot_weight_mm);
 }
 
 // A component's index by id (-1 for nil); a missing component is refused with `what`.
@@ -281,6 +286,10 @@ void take_attributes(In& in, ON_3dmObjectAttributes& a, const ONX_Model& model) 
     a.SetLinetypeSource(ON::ObjectLinetypeSource(in.u8()));
     a.m_linetype_index = index_of(model, ON_ModelComponent::Type::LinePattern, in.id(),
                                   "an object names a linetype the document does not hold");
+    a.SetPlotColorSource(ON::PlotColorSource(in.u8()));
+    a.m_plot_color = in.color();
+    a.SetPlotWeightSource(ON::PlotWeightSource(in.u8()));
+    a.m_plot_weight_mm = in.f64();
 }
 
 void put_layer(Out& o, const ON_Layer& l) {
@@ -557,6 +566,63 @@ uint8_t* nhd_geometry_info(const uint8_t* bytes, size_t n, size_t* size, char** 
     return r;
 }
 
+// The What report's geometry facts: class, kind (1 curve, 2 surface, 3 brep, 4 extrusion,
+// 5 mesh, 6 point, 7 point cloud, 8 block instance, 0 other), degree u/v and control-point
+// count u/v of the exact NURBS form (-1 where none), closed u/v, periodic u/v, face count,
+// vertex count, solid, bounding box.
+uint8_t* nhd_geometry_what(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        Out o;
+        o.str(ON_wString(g->ClassId()->ClassName()));
+        int kind = 0, deg[2] = {-1, -1}, cvs[2] = {-1, -1};
+        bool closed[2] = {false, false}, periodic[2] = {false, false}, solid = false;
+        uint32_t faces = 0, vertices = 0;
+        if (const ON_Curve* c = ON_Curve::Cast(g.get())) {
+            kind = 1;
+            ON_NurbsCurve nc;
+            if (c->GetNurbForm(nc) >= 1) { deg[0] = nc.Degree(); cvs[0] = nc.CVCount(); }
+            closed[0] = c->IsClosed(); periodic[0] = c->IsPeriodic();
+        } else if (const ON_Brep* b = ON_Brep::Cast(g.get())) {
+            kind = 3; faces = static_cast<uint32_t>(b->m_F.Count()); vertices = static_cast<uint32_t>(b->m_V.Count());
+            solid = b->IsSolid();
+            if (b->m_F.Count() == 1) {
+                ON_NurbsSurface ns;
+                if (b->m_F[0].GetNurbForm(ns) >= 1)
+                    for (int d = 0; d < 2; ++d) { deg[d] = ns.Degree(d); cvs[d] = ns.CVCount(d); }
+            }
+        } else if (const ON_Surface* sf = ON_Surface::Cast(g.get())) {
+            kind = ON_Extrusion::Cast(sf) ? 4 : 2;
+            ON_NurbsSurface ns;
+            if (sf->GetNurbForm(ns) >= 1)
+                for (int d = 0; d < 2; ++d) { deg[d] = ns.Degree(d); cvs[d] = ns.CVCount(d); }
+            for (int d = 0; d < 2; ++d) { closed[d] = sf->IsClosed(d); periodic[d] = sf->IsPeriodic(d); }
+            if (const ON_Extrusion* e = ON_Extrusion::Cast(sf)) { solid = e->IsSolid(); faces = static_cast<uint32_t>(e->FaceCount()); }
+        } else if (const ON_Mesh* m = ON_Mesh::Cast(g.get())) {
+            kind = 5; faces = static_cast<uint32_t>(m->FaceCount()); vertices = static_cast<uint32_t>(m->VertexCount());
+            closed[0] = m->IsClosed(); solid = m->IsSolid();
+        } else if (ON_Point::Cast(g.get())) {
+            kind = 6; vertices = 1;
+        } else if (const ON_PointCloud* pc = ON_PointCloud::Cast(g.get())) {
+            kind = 7; vertices = static_cast<uint32_t>(pc->PointCount());
+        } else if (ON_InstanceRef::Cast(g.get())) {
+            kind = 8;
+        }
+        o.u8(static_cast<uint8_t>(kind));
+        for (int d = 0; d < 2; ++d) o.i32(deg[d]);
+        for (int d = 0; d < 2; ++d) o.i32(cvs[d]);
+        for (int d = 0; d < 2; ++d) o.u8(closed[d] ? 1 : 0);
+        for (int d = 0; d < 2; ++d) o.u8(periodic[d] ? 1 : 0);
+        o.u32(faces); o.u32(vertices); o.u8(solid ? 1 : 0);
+        ON_BoundingBox box = g->BoundingBox();
+        for (int i = 0; i < 3; ++i) o.f64(box.m_min[i]);
+        for (int i = 0; i < 3; ++i) o.f64(box.m_max[i]);
+        r = give(o.b, size);
+    });
+    return r;
+}
+
 // Set (value != null) or delete one geometry user string; returns the new exact archive.
 uint8_t* nhd_geometry_set_user_string(const uint8_t* bytes, size_t n, const char* key, const char* value,
                                        size_t* size, char** error) {
@@ -816,6 +882,35 @@ Bytes brep_nhf(const ON_Brep& b, bool topo = false) {
         }
     }
     return o.b;
+}
+
+// A curve or points as "NHC1" for geometry_core wire_from_nhc_v1: u8 kind 1 = one curve
+// (its exact NURBS form, NHF curve layout, then f64 t0, t1), kind 2 = points (u32 count,
+// xyz each). A curve with no exact NURBS form is refused by name.
+uint8_t* nhd_curve_nhc(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        Out o;
+        o.bytes("NHC1", 4);
+        if (const ON_Curve* c = ON_Curve::Cast(g.get())) {
+            ON_NurbsCurve nc;
+            // 1: same parameterisation, 2: same point locus -- both exact
+            if (c->GetNurbForm(nc) < 1) throw std::runtime_error("not implemented yet: a curve without an exact NURBS form");
+            nc.ChangeDimension(3);
+            o.u8(1);
+            nhf_curve(o, nc, 3);
+            o.f64(nc.Domain()[0]); o.f64(nc.Domain()[1]);
+        } else if (const ON_Point* p = ON_Point::Cast(g.get())) {
+            o.u8(2); o.u32(1); o.f64(p->point.x); o.f64(p->point.y); o.f64(p->point.z);
+        } else if (const ON_PointCloud* pc = ON_PointCloud::Cast(g.get())) {
+            if (pc->PointCount() == 0) throw std::runtime_error("an empty point cloud");
+            o.u8(2); o.u32(static_cast<uint32_t>(pc->PointCount()));
+            for (int i = 0; i < pc->PointCount(); ++i) { const ON_3dPoint q = pc->m_P[i]; o.f64(q.x); o.f64(q.y); o.f64(q.z); }
+        } else throw std::runtime_error("not a curve or points");
+        r = give(o.b, size);
+    });
+    return r;
 }
 
 uint8_t* nhd_brep_nhf(const uint8_t* bytes, size_t n, int topo, size_t* size, char** error) {

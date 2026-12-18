@@ -21,6 +21,9 @@
 #include <cstring>
 #include <memory>
 #include <map>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
 #include <ShapeFix_Edge.hxx>
 #include <BSplCLib.hxx>
 #include <BRepLib.hxx>
@@ -483,6 +486,53 @@ extern "C" std::int32_t narwhal_occt_adapter_brep_from_nhf2(
       result = solid;
     }
     if (!BRepCheck_Analyzer(result, true).IsValid()) return kPolicyRefused;
+    std::ostringstream stream(std::ios::out | std::ios::binary);
+    BinTools::Write(result, stream, false, false, static_cast<BinTools_FormatVersion>(format));
+    if (!stream.good()) return kKernelFailure;
+    return copy_serialized(stream.str(), output, capacity, required);
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
+// A curve or points ("NHC1", written by native/host_document) as exact OCCT topology for
+// export: kind 1 -> one edge on the curve's exact NURBS form, in a wire; kind 2 -> one
+// vertex, or a compound of vertices. Malformed input is kMalformedBrep.
+extern "C" std::int32_t narwhal_occt_adapter_wire_from_nhc(
+    const std::uint8_t* input, std::size_t length, std::uint32_t format, std::uint8_t* output,
+    std::size_t capacity, std::size_t* required) noexcept {
+  if (input == nullptr || length < 5 || required == nullptr || (capacity != 0 && output == nullptr))
+    return kInvalidArgument;
+  *required = 0;
+  try {
+    if (std::memcmp(input, "NHC1", 4) != 0) return kMalformedBrep;
+    NhfReader r{input, length, 4};
+    TopoDS_Shape result;
+    const std::uint8_t kind = r.u8();
+    if (kind == 1) {
+      Handle(Geom_Curve) c = Handle(Geom_Curve)::DownCast(nhf_curve<3>(r));
+      const double t0 = r.f64(), t1 = r.f64();
+      if (!(t0 < t1)) throw std::invalid_argument("NHC1 curve domain");
+      BRepBuilderAPI_MakeEdge edge(c, t0, t1);
+      if (!edge.IsDone()) return kKernelFailure;
+      BRepBuilderAPI_MakeWire wire(edge.Edge());
+      if (!wire.IsDone()) return kKernelFailure;
+      result = wire.Wire();
+    } else if (kind == 2) {
+      const std::uint32_t n = r.count(10000000);
+      if (n == 0) throw std::invalid_argument("NHC1 no points");
+      BRep_Builder builder;
+      TopoDS_Compound compound;
+      builder.MakeCompound(compound);
+      for (std::uint32_t i = 0; i < n; ++i) {
+        const double x = r.f64(), y = r.f64(), z = r.f64();
+        TopoDS_Vertex v = BRepBuilderAPI_MakeVertex(gp_Pnt(x, y, z)).Vertex();
+        if (n == 1) result = v;
+        else builder.Add(compound, v);
+      }
+      if (n > 1) result = compound;
+    } else throw std::invalid_argument("NHC1 kind");
+    if (r.at != r.n) return kMalformedBrep;
     std::ostringstream stream(std::ios::out | std::ios::binary);
     BinTools::Write(result, stream, false, false, static_cast<BinTools_FormatVersion>(format));
     if (!stream.good()) return kKernelFailure;
