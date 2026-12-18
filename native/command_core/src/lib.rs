@@ -23,6 +23,7 @@ pub mod extract_control_polygon_v1;
 pub mod extract_curve_controls_v1;
 pub mod extrude;
 pub mod layer_commands;
+pub mod match_curve_direction_v1;
 pub mod other_commands;
 pub mod pipe;
 pub mod polygon;
