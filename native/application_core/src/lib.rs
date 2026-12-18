@@ -6,6 +6,12 @@ pub use admission::{narwhal_admission_abi, narwhal_admission_json};
 pub mod clipboard_envelope;
 pub use clipboard_envelope::{narwhal_clipboard_envelope_abi, narwhal_clipboard_envelope_json};
 pub mod binding_restore_delta;
+pub mod file_option_models;
+pub use file_option_models::{
+    narwhal_file_option_models_abi, narwhal_file_option_models_close_v1,
+    narwhal_file_option_models_read_v1, narwhal_file_option_models_release_v1,
+    narwhal_file_option_models_reopen_v1, narwhal_file_option_models_resolve_v1,
+};
 mod bounds_facts;
 mod group_restore;
 mod history;
