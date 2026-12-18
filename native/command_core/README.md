@@ -568,8 +568,11 @@ case-insensitive), SelGroup (exact, case-sensitive group name; missing/ambiguous
 refused), SelKey/SelValue/SelKeyValue (`?`/`*`/`~`, key and value on the SAME row) add
 Normal-mode objects after the current selection; SelID (#358) adds the one object whose
 ID (carried in the row's text slot) matches the typed ID, case-insensitively with or
-without braces, refusing unknown, malformed, hidden and locked IDs by name. Fact rows carry group indices and user
-text; the request carries the group table and the typed answers. `property_select.py`
+without braces, refusing unknown, malformed, hidden and locked IDs by name; SelColor
+(#1004) adds Normal-mode, ungrouped, non-instance objects whose resolved display color
+(carried in the row's `display_color` RGBA field) matches the chosen RGB or RGBA color.
+Fact rows carry group indices and user text; the request carries the group table and
+the typed answers. `property_select.py`
 is retired. Correction: its user-text dedupe keyed on `id()` of transient rhino3dm
 wrappers, which CPython reuses, so it could silently drop matching objects (MEASURED:
 `SelKey *` missed an object in a differential run, and matched once wrappers were kept

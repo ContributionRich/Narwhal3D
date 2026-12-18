@@ -259,6 +259,100 @@ check(prop("seldup") == (["E"], "Found 1 duplicate. 1 object added to selection.
       "SelDup selects the unlocked copy only")
 
 
+# #1004 SelColor, native: host reports resolved display_color; Rust matches visible,
+# unlocked, ungrouped, non-instance objects by RGB/RGBA and never records Undo.
+ctx = Ctx()
+red_layer = r3.Layer()
+red_layer.Name = "RedLayer"
+red_layer.Color = (255, 0, 0, 255)
+ctx.model.file.Layers.Add(red_layer)
+blue_layer = r3.Layer()
+blue_layer.Name = "BlueLayer"
+blue_layer.Color = (0, 0, 255, 255)
+ctx.model.file.Layers.Add(blue_layer)
+ctx.add("ByLayerRed", 0)
+ctx.add("ByObjectRed", 1)
+ctx.add("ByParentRed", 2)
+ctx.add("ByLayerBlue", 3)
+ctx.add("HiddenRed", 4, r3.ObjectMode.Hidden)
+ctx.add("LockedRed", 5, r3.ObjectMode.Locked)
+ctx.add("InstanceRed", 6, r3.ObjectMode.InstanceDefinitionObject)
+ctx.add("GroupedRed", 7)
+grp = r3.Group()
+grp.Name = "ColorGrp"
+ctx.model.file.Groups.Add(grp)
+for fobj in ctx.model.file.Objects:
+    n = fobj.Attributes.Name
+    if n in ("ByLayerRed", "HiddenRed", "LockedRed", "InstanceRed", "GroupedRed"):
+        fobj.Attributes.LayerIndex = 1
+        fobj.Attributes.ColorSource = r3.ObjectColorSource.ColorFromLayer
+    elif n == "ByObjectRed":
+        fobj.Attributes.LayerIndex = 2
+        fobj.Attributes.ColorSource = r3.ObjectColorSource.ColorFromObject
+        fobj.Attributes.ObjectColor = (255, 0, 0, 255)
+    elif n == "ByParentRed":
+        fobj.Attributes.LayerIndex = 1
+        fobj.Attributes.ColorSource = r3.ObjectColorSource.ColorFromParent
+    elif n == "ByLayerBlue":
+        fobj.Attributes.LayerIndex = 2
+        fobj.Attributes.ColorSource = r3.ObjectColorSource.ColorFromLayer
+    if n == "GroupedRed":
+        fobj.Attributes.AddToGroup(0)
+
+check(
+    prop("selcolor", "255,0,0") == (
+        ["ByLayerRed", "ByObjectRed", "ByParentRed"],
+        "3 curves added to selection.",
+    ),
+    "SelColor selects by-layer, by-object, and by-parent red; skips blue, hidden, locked, instance, grouped",
+)
+check(
+    prop("selcolor", "0,0,255", selected=["ByLayerRed"]) == (
+        ["ByLayerRed", "ByLayerBlue"],
+        "1 curve added to selection.",
+    ),
+    "SelColor adds after the current selection",
+)
+
+undo_log = []
+ctx.begin_undo = lambda name: undo_log.append(("begin", name))
+ctx.end_undo = lambda: undo_log.append(("end",))
+ctx.selected = ["ByLayerRed"]
+sc_cmd = commands.COMMANDS["selcolor"].__class__()
+msg, done = sc_cmd.begin(ctx)
+check(not done and "Color" in sc_cmd.prompt and "RGBA" in sc_cmd.prompt,
+      f"SelColor prompts with Color and RGBA options ({sc_cmd.prompt!r})")
+msg, done = sc_cmd.feed("", ctx)
+check(done and msg == "SelColor cancelled" and ctx.selected == ["ByLayerRed"] and not undo_log,
+      f"SelColor cancel at prompt leaves selection unchanged with no Undo ({msg!r}, {ctx.selected})")
+
+sc_cmd = commands.COMMANDS["selcolor"].__class__()
+sc_cmd.begin(ctx)
+msg, done = sc_cmd.feed("RGBA", ctx)
+check(not done and sc_cmd.prompt == "RGBA:", f"bare RGBA prompts for value ({sc_cmd.prompt!r})")
+msg, done = sc_cmd.feed("bad", ctx)
+check(not done and msg.startswith("SelColor: "), f"invalid RGBA reprompts ({msg!r})")
+msg, done = sc_cmd.feed("", ctx)
+check(done and msg == "SelColor cancelled" and not undo_log,
+      f"SelColor cancel after invalid RGBA creates no Undo ({msg!r})")
+
+ctx.selected = []
+ctx.pick_color = lambda: (255, 0, 0)
+sc_cmd = commands.COMMANDS["selcolor"].__class__()
+sc_cmd.begin(ctx)
+msg, done = sc_cmd.feed("Color", ctx)
+check(done and ctx.selected == ["ByLayerRed", "ByObjectRed", "ByParentRed"] and not undo_log,
+      f"SelColor Color picker selects matching objects with no Undo ({msg!r})")
+ctx.selected = ["ByLayerBlue"]
+ctx.pick_color = lambda: None
+sc_cmd = commands.COMMANDS["selcolor"].__class__()
+sc_cmd.begin(ctx)
+msg, done = sc_cmd.feed("Color", ctx)
+check(done and msg == "SelColor cancelled" and ctx.selected == ["ByLayerBlue"] and not undo_log,
+      f"SelColor picker cancel leaves selection unchanged with no Undo ({msg!r})")
+check(commands.COMMANDS["selcolor"].records_undo is False, "SelColor records no Undo step")
+
+
 failed = [label for ok, label in checks if not ok]
 print(f"\n{len(checks) - len(failed)}/{len(checks)} passed")
 sys.exit(1 if failed else 0)

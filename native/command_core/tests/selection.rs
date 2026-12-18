@@ -15,6 +15,7 @@ fn obj(name: &str, kind: u32, flags: u32, faces: u32) -> ObjectFacts {
         user_text: Vec::new(),
         layer: 0,
         fingerprint: None,
+        display_color: None,
     }
 }
 
@@ -178,6 +179,8 @@ fn the_c_abi_returns_rows_and_the_report() {
             user_text_count: 0,
             fingerprint: ptr::null(),
             fingerprint_len: 0,
+            display_color: [0; 4],
+            has_display_color: 0,
         })
         .collect();
     let (mut out, mut text) = ([9u32; 4], [0u8; 64]);
@@ -664,4 +667,397 @@ fn selid_refuses_unknown_malformed_empty_hidden_and_locked_by_name() {
             ))
         );
     }
+}
+
+// ---- SelColor (#1004): select visible, unlocked, ungrouped, non-instance objects by display color.
+
+fn colored(
+    name: &str,
+    kind: u32,
+    flags: u32,
+    groups: &[u32],
+    color: Option<[u8; 4]>,
+) -> ObjectFacts {
+    ObjectFacts {
+        groups: groups.to_vec(),
+        display_color: color,
+        ..obj(name, kind, flags, 0)
+    }
+}
+
+#[test]
+fn selcolor_selects_visible_unlocked_ungrouped_non_instance_by_resolved_color() {
+    let red = Some([255, 0, 0, 255]);
+    let blue = Some([0, 0, 255, 255]);
+    let semi_red = Some([255, 0, 0, 128]);
+    let objects = vec![
+        // by-layer red and by-object red (host resolves display_color before calling selection.rs)
+        colored("LayerRed", OBJECT_CURVE, 0, &[], red),
+        colored("ObjRed", OBJECT_POINT, 0, &[], red),
+        colored("LayerBlue", OBJECT_CURVE, 0, &[], blue),
+        colored("HiddenRed", OBJECT_CURVE, OBJECT_HIDDEN, &[], red),
+        colored("LockedRed", OBJECT_CURVE, OBJECT_LOCKED, &[], red),
+        colored("InstanceRed", OBJECT_OTHER, OBJECT_ABNORMAL, &[], red),
+        colored("GroupedRed", OBJECT_CURVE, 0, &[0], red),
+        colored("SemiRed", OBJECT_MESH, 0, &[], semi_red),
+        colored("Unreadable", OBJECT_CURVE, 0, &[], None),
+    ];
+    let run = |typed: &str, before: &[&str]| {
+        picked(
+            &objects,
+            before,
+            select_property(SELECT_COLOR, &objects, before, &[], &[typed]).unwrap(),
+        )
+    };
+    // Acceptance: by-layer red and by-object red selected; by-layer blue, hidden, locked,
+    // instance, grouped, semi-transparent (when alpha=255), and unreadable are not.
+    assert_eq!(
+        run("255,0,0,255", &[]),
+        Ok(vec!["LayerRed".into(), "ObjRed".into()])
+    );
+    // RGB query matches any alpha.
+    assert_eq!(
+        run(" 255 , 0 , 0 ", &[]),
+        Ok(vec!["LayerRed".into(), "ObjRed".into(), "SemiRed".into()])
+    );
+    assert_eq!(
+        run("#ff0000", &[]),
+        Ok(vec!["LayerRed".into(), "ObjRed".into(), "SemiRed".into()])
+    );
+    assert_eq!(run("#FF000080", &[]), Ok(vec!["SemiRed".into()]));
+    assert_eq!(run("255 0 0 128", &[]), Ok(vec!["SemiRed".into()]));
+
+    // Combines with existing selection first, no duplicates (case-insensitive).
+    assert_eq!(
+        run("0,0,255", &["ObjRed"]),
+        Ok(vec!["ObjRed".into(), "LayerBlue".into()])
+    );
+    assert_eq!(
+        run("255,0,0,255", &["layerred"]),
+        Ok(vec!["layerred".into(), "ObjRed".into()])
+    );
+
+    // Report counts newly added objects only.
+    let rows = select_property(SELECT_COLOR, &objects, &["LayerRed"], &[], &["255,0,0,255"])
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        report(SELECT_COLOR, &objects, &["LayerRed"], &rows, &[]).unwrap(),
+        "1 point added to selection."
+    );
+    let rows = select_property(SELECT_COLOR, &objects, &[], &[], &["255,0,0,255"])
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        report(SELECT_COLOR, &objects, &[], &rows, &[]).unwrap(),
+        "2 objects added to selection."
+    );
+
+    // Non-matching color and invalid inputs refuse cleanly.
+    assert_eq!(
+        run("0,255,0", &["LayerBlue"]),
+        Err("No objects added to selection.".into())
+    );
+    assert_eq!(run("  ", &[]), Err("SelColor: no color given".into()));
+    for bad in [
+        "red",
+        "255,0",
+        "255,0,0,0,1",
+        "256,0,0",
+        "-1,0,0",
+        "255.0,0,0",
+        "#12345",
+        "#gggggg",
+    ] {
+        let err = run(bad, &[]).unwrap_err();
+        assert!(err.starts_with("SelColor: "), "{bad}: {err}");
+    }
+}
+
+#[test]
+fn selcolor_c_abi_handles_maybe_uninit_buffers_capacity_ok_and_malformed() {
+    use std::mem::MaybeUninit;
+
+    let names = ["LayerRed", "LayerBlue", "GroupedRed"];
+    let group_ids = [0u32];
+    let rows = [
+        SelectionObject {
+            name: names[0].as_ptr(),
+            name_len: names[0].len(),
+            kind: OBJECT_CURVE,
+            flags: 0,
+            faces: 0,
+            layer: 0,
+            groups: ptr::null(),
+            group_count: 0,
+            user_text: ptr::null(),
+            user_text_count: 0,
+            fingerprint: ptr::null(),
+            fingerprint_len: 0,
+            display_color: [255, 0, 0, 255],
+            has_display_color: 1,
+        },
+        SelectionObject {
+            name: names[1].as_ptr(),
+            name_len: names[1].len(),
+            kind: OBJECT_CURVE,
+            flags: 0,
+            faces: 0,
+            layer: 1,
+            groups: ptr::null(),
+            group_count: 0,
+            user_text: ptr::null(),
+            user_text_count: 0,
+            fingerprint: ptr::null(),
+            fingerprint_len: 0,
+            display_color: [0, 0, 255, 255],
+            has_display_color: 1,
+        },
+        SelectionObject {
+            name: names[2].as_ptr(),
+            name_len: names[2].len(),
+            kind: OBJECT_CURVE,
+            flags: 0,
+            faces: 0,
+            layer: 0,
+            groups: group_ids.as_ptr(),
+            group_count: 1,
+            user_text: ptr::null(),
+            user_text_count: 0,
+            fingerprint: ptr::null(),
+            fingerprint_len: 0,
+            display_color: [255, 0, 0, 255],
+            has_display_color: 1,
+        },
+    ];
+    let arg = TextRef {
+        text: b"255,0,0".as_ptr(),
+        len: 7,
+    };
+
+    // Uninitialized output buffers: CAPACITY with zero capacity reports required length.
+    let mut cap_req = SelectionRequest {
+        version: ABI_VERSION,
+        size: size_of::<SelectionRequest>() as u32,
+        command: SELECT_COLOR,
+        apply: 0,
+        objects: rows.as_ptr(),
+        object_count: rows.len(),
+        before: ptr::null(),
+        before_count: 0,
+        wanted: ptr::null(),
+        wanted_count: 0,
+        found: ptr::null(),
+        found_count: 0,
+        rows: ptr::null_mut(),
+        rows_capacity: 0,
+        rows_len: 0,
+        report: ptr::null_mut(),
+        report_capacity: 0,
+        report_len: 0,
+        has_report: 0,
+        reserved: 0,
+        groups: ptr::null(),
+        group_count: 0,
+        arguments: &arg,
+        argument_count: 1,
+    };
+    assert_eq!(unsafe { nc_selection_compute(&mut cap_req) }, CAPACITY);
+    assert_eq!(cap_req.rows_len, 1);
+
+    // Uninitialized output buffers: OK writes only initialized elements.
+    let mut out_rows = [MaybeUninit::<u32>::uninit(); 4];
+    let mut out_report = [MaybeUninit::<u8>::uninit(); 64];
+    let mut req = SelectionRequest {
+        rows: out_rows.as_mut_ptr().cast::<u32>(),
+        rows_capacity: out_rows.len(),
+        report: out_report.as_mut_ptr().cast::<u8>(),
+        report_capacity: out_report.len(),
+        ..cap_req
+    };
+    assert_eq!(unsafe { nc_selection_compute(&mut req) }, OK);
+    assert_eq!((req.rows_len, req.apply), (1, APPLY_ADD));
+    assert_eq!(unsafe { out_rows[0].assume_init() }, 0);
+
+    let wanted = [unsafe { out_rows[0].assume_init() }];
+    req.wanted = wanted.as_ptr();
+    req.wanted_count = wanted.len();
+    assert_eq!(unsafe { nc_selection_report(&mut req) }, OK);
+    let msg =
+        unsafe { std::slice::from_raw_parts(out_report.as_ptr().cast::<u8>(), req.report_len) };
+    assert_eq!(msg, b"1 curve added to selection.");
+
+    // Malformed `has_display_color > 1` is rejected.
+    let mut bad = rows.to_vec();
+    bad[0].has_display_color = 2;
+    let mut bad_req = SelectionRequest {
+        objects: bad.as_ptr(),
+        ..req
+    };
+    assert_eq!(unsafe { nc_selection_compute(&mut bad_req) }, MALFORMED);
+
+    // Unaligned rows output pointer is rejected when writing rows.
+    let mut aligned_buf = [0u32; 4];
+    let unaligned_ptr = unsafe { aligned_buf.as_mut_ptr().cast::<u8>().add(1) }.cast::<u32>();
+    let mut align_req = SelectionRequest {
+        rows: unaligned_ptr,
+        rows_capacity: 2,
+        ..req
+    };
+    assert_eq!(unsafe { nc_selection_compute(&mut align_req) }, MALFORMED);
+}
+
+#[test]
+fn selection_c_abi_rejects_overlap_wrap_and_keeps_outputs_atomic() {
+    let layer_name = b"Default";
+    let layer_ref = [TextRef {
+        text: layer_name.as_ptr(),
+        len: layer_name.len(),
+    }];
+    let arg_ref = [TextRef {
+        text: layer_name.as_ptr(),
+        len: layer_name.len(),
+    }];
+    let obj_name = b"L1";
+    let obj_rows = [SelectionObject {
+        name: obj_name.as_ptr(),
+        name_len: obj_name.len(),
+        kind: OBJECT_CURVE,
+        flags: 0,
+        faces: 0,
+        layer: 0,
+        groups: ptr::null(),
+        group_count: 0,
+        user_text: ptr::null(),
+        user_text_count: 0,
+        fingerprint: ptr::null(),
+        fingerprint_len: 0,
+        display_color: [255, 0, 0, 255],
+        has_display_color: 1,
+    }];
+
+    // 1. Output-vs-output overlap (`rows` overlaps `report`) is rejected as MALFORMED.
+    let mut shared = [0xAAu32; 32];
+    let mut req = SelectionRequest {
+        version: ABI_VERSION,
+        size: size_of::<SelectionRequest>() as u32,
+        command: SELECT_LAYER,
+        apply: 0,
+        objects: obj_rows.as_ptr(),
+        object_count: obj_rows.len(),
+        before: ptr::null(),
+        before_count: 0,
+        wanted: ptr::null(),
+        wanted_count: 0,
+        found: ptr::null(),
+        found_count: 0,
+        rows: shared.as_mut_ptr(),
+        rows_capacity: 4,
+        rows_len: 0,
+        report: shared.as_mut_ptr().cast::<u8>(),
+        report_capacity: 64,
+        report_len: 0,
+        has_report: 0,
+        reserved: 0,
+        groups: layer_ref.as_ptr(),
+        group_count: layer_ref.len(),
+        arguments: arg_ref.as_ptr(),
+        argument_count: arg_ref.len(),
+    };
+    assert_eq!(unsafe { nc_selection_compute(&mut req) }, MALFORMED);
+
+    // 2. Input-vs-output overlap (`report` overlaps `obj_name` or `objects`) is rejected.
+    let mut out_rows = [0xCCu32; 4];
+    let mut out_report = [0x5Au8; 64];
+    let mut in_out_req = SelectionRequest {
+        rows: out_rows.as_mut_ptr(),
+        rows_capacity: out_rows.len(),
+        report: obj_rows.as_ptr().cast_mut().cast::<u8>(),
+        report_capacity: 16,
+        ..req
+    };
+    assert_eq!(unsafe { nc_selection_compute(&mut in_out_req) }, MALFORMED);
+
+    let mut inner_overlap = SelectionRequest {
+        rows: out_rows.as_mut_ptr(),
+        rows_capacity: out_rows.len(),
+        report: obj_name.as_ptr().cast_mut(),
+        report_capacity: obj_name.len(),
+        ..req
+    };
+    assert_eq!(
+        unsafe { nc_selection_compute(&mut inner_overlap) },
+        MALFORMED
+    );
+
+    // Also verify nc_selection_report rejects input-vs-output overlap.
+    let found = [TextRef {
+        text: out_report.as_ptr(),
+        len: 2,
+    }];
+    let mut rep_overlap = SelectionRequest {
+        command: SELECT_COLOR,
+        rows: ptr::null_mut(),
+        rows_capacity: 0,
+        report: out_report.as_mut_ptr(),
+        report_capacity: out_report.len(),
+        found: found.as_ptr(),
+        found_count: found.len(),
+        ..req
+    };
+    assert_eq!(unsafe { nc_selection_report(&mut rep_overlap) }, MALFORMED);
+
+    // 3. Atomicity: SELECT_LAYER produces both `rows` (len 1) and `report`.
+    // When `rows_capacity` is 0 (CAPACITY), `r.report` and `r.has_report` stay untouched.
+    let mut cap_rows_req = SelectionRequest {
+        rows: ptr::null_mut(),
+        rows_capacity: 0,
+        report: out_report.as_mut_ptr(),
+        report_capacity: out_report.len(),
+        ..req
+    };
+    assert_eq!(unsafe { nc_selection_compute(&mut cap_rows_req) }, CAPACITY);
+    assert_eq!(cap_rows_req.rows_len, 1);
+    assert!(cap_rows_req.report_len > 0);
+    assert_eq!(cap_rows_req.has_report, 0);
+    assert!(out_report.iter().all(|&b| b == 0x5A));
+
+    // When `rows` is unaligned (MALFORMED), `r.report` stays untouched.
+    let mut aligned_buf = [0u32; 4];
+    let unaligned_ptr = unsafe { aligned_buf.as_mut_ptr().cast::<u8>().add(1) }.cast::<u32>();
+    let mut bad_rows_req = SelectionRequest {
+        rows: unaligned_ptr,
+        rows_capacity: 2,
+        report: out_report.as_mut_ptr(),
+        report_capacity: out_report.len(),
+        ..req
+    };
+    assert_eq!(
+        unsafe { nc_selection_compute(&mut bad_rows_req) },
+        MALFORMED
+    );
+    assert_eq!(bad_rows_req.has_report, 0);
+    assert!(out_report.iter().all(|&b| b == 0x5A));
+
+    // 4. Address-space wrap (4-byte aligned near top of address space) and oversized inner byte length.
+    let mut wrap_req = SelectionRequest {
+        rows: (usize::MAX - 3) as *mut u32,
+        rows_capacity: 4,
+        report: out_report.as_mut_ptr(),
+        report_capacity: out_report.len(),
+        ..req
+    };
+    assert_eq!(unsafe { nc_selection_compute(&mut wrap_req) }, MALFORMED);
+
+    let mut huge_obj = obj_rows;
+    huge_obj[0].name_len = usize::MAX;
+    let mut huge_req = SelectionRequest {
+        objects: huge_obj.as_ptr(),
+        rows: out_rows.as_mut_ptr(),
+        rows_capacity: out_rows.len(),
+        report: out_report.as_mut_ptr(),
+        report_capacity: out_report.len(),
+        ..req
+    };
+    assert_eq!(unsafe { nc_selection_compute(&mut huge_req) }, MALFORMED);
 }

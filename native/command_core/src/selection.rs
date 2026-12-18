@@ -41,6 +41,9 @@ pub const SELECT_WORD: u32 = 19;
 /// SelID: `arguments[0]` = the typed object ID; each row's `fingerprint` carries that object's
 /// `Attributes.Id` text. Adds to the selection like SelName.
 pub const SELECT_ID: u32 = 20;
+/// SelColor: `arguments[0]` = the chosen RGB/RGBA color (`R,G,B`, `R,G,B,A`, `#RRGGBB`,
+/// or `#RRGGBBAA`); each row's `display_color` carries its resolved display RGBA.
+pub const SELECT_COLOR: u32 = 21;
 
 /// Object kinds the host reports (the rhino3dm geometry class).
 pub const OBJECT_OTHER: u32 = 0;
@@ -86,6 +89,9 @@ pub struct ObjectFacts {
     /// A host text fact: SelDup's shape-and-position fingerprint, or SelID's object ID text;
     /// `None` when unreadable (or not asked for).
     pub fingerprint: Option<String>,
+    /// Resolved display color `[r, g, b, a]` (by object, layer, or parent);
+    /// `None` when unreadable (or not asked for).
+    pub display_color: Option<[u8; 4]>,
 }
 
 impl ObjectFacts {
@@ -111,7 +117,22 @@ impl ObjectFacts {
             SELECT_POINTS => self.kind == OBJECT_POINT,
             SELECT_CLOSED_CURVES => self.known_closed() == Some(true),
             SELECT_OPEN_CURVES => self.known_closed() == Some(false),
+            SELECT_COLOR => self.normal() && self.groups.is_empty() && self.display_color.is_some(),
             _ => false,
+        }
+    }
+    /// True when this object is eligible for `SelColor` (visible, unlocked, not in an
+    /// instance, ungrouped) and its resolved display color matches `target`.
+    pub fn matches_color(&self, target: ColorQuery) -> bool {
+        if !self.matches(SELECT_COLOR) {
+            return false;
+        }
+        let Some([r, g, b, a]) = self.display_color else {
+            return false;
+        };
+        match target {
+            ColorQuery::Rgb(rgb) => [r, g, b] == rgb,
+            ColorQuery::Rgba(rgba) => [r, g, b, a] == rgba,
         }
     }
     /// `_selection_noun(geom, 1)`.
@@ -293,6 +314,75 @@ fn canonical_object_id(text: &str) -> Option<String> {
     ok.then(|| t.to_ascii_lowercase())
 }
 
+/// Target color for `SELECT_COLOR`: RGB (matches any alpha) or explicit RGBA.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorQuery {
+    Rgb([u8; 3]),
+    Rgba([u8; 4]),
+}
+
+/// Parse `R,G,B`, `R,G,B,A` (comma or whitespace separated) or `#RRGGBB` / `#RRGGBBAA`.
+pub fn parse_color(text: &str) -> Result<ColorQuery, String> {
+    let s = strip_py(text);
+    if s.is_empty() {
+        return Err("no color given".into());
+    }
+    if let Some(hex) = s.strip_prefix('#') {
+        let bytes: Vec<u8> = match hex.len() {
+            6 | 8 if hex.is_ascii() => (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| format!("invalid hex color {}", crate::text::repr(s)))?,
+            _ => {
+                return Err(format!(
+                    "invalid hex color {} (expected #RRGGBB or #RRGGBBAA)",
+                    crate::text::repr(s)
+                ))
+            }
+        };
+        return Ok(if bytes.len() == 3 {
+            ColorQuery::Rgb([bytes[0], bytes[1], bytes[2]])
+        } else {
+            ColorQuery::Rgba([bytes[0], bytes[1], bytes[2], bytes[3]])
+        });
+    }
+    let parts: Vec<&str> = if s.contains(',') {
+        s.split(',').map(strip_py).collect()
+    } else {
+        s.split_whitespace().collect()
+    };
+    if parts.len() != 3 && parts.len() != 4 {
+        return Err(format!(
+            "invalid color {} (expected R,G,B, R,G,B,A, or #RRGGBB)",
+            crate::text::repr(s)
+        ));
+    }
+    let mut channels = Vec::with_capacity(parts.len());
+    for p in &parts {
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!(
+                "invalid color component {} in {} (expected integer 0..255)",
+                crate::text::repr(p),
+                crate::text::repr(s)
+            ));
+        }
+        let val: u8 = p.parse().map_err(|_| {
+            format!(
+                "color component {} out of range 0..255 in {}",
+                crate::text::repr(p),
+                crate::text::repr(s)
+            )
+        })?;
+        channels.push(val);
+    }
+    Ok(if channels.len() == 3 {
+        ColorQuery::Rgb([channels[0], channels[1], channels[2]])
+    } else {
+        ColorQuery::Rgba([channels[0], channels[1], channels[2], channels[3]])
+    })
+}
+
 /// The property family: `Ok(rows)` (indices into `objects`, then `before`, for
 /// [`APPLY_ADD`]) or `Err(refusal line)`. `groups` is the document group table.
 pub fn select_property(
@@ -349,6 +439,23 @@ pub fn select_property(
                 return Some(Err(format!(
                     "SelID: the object with ID {quoted} is hidden or locked and cannot be selected"
                 )));
+            }
+            rows
+        }
+        SELECT_COLOR => {
+            let typed = arg(0);
+            if strip_py(typed).is_empty() {
+                return Some(Err("SelColor: no color given".into()));
+            }
+            let target = match parse_color(typed) {
+                Ok(color) => color,
+                Err(reason) => return Some(Err(format!("SelColor: {reason}"))),
+            };
+            let rows: Vec<usize> = (0..objects.len())
+                .filter(|&i| objects[i].matches_color(target))
+                .collect();
+            if rows.is_empty() {
+                return Some(Err("No objects added to selection.".into()));
             }
             rows
         }
@@ -645,6 +752,10 @@ pub struct SelectionObject {
     /// SelDup's geometry fingerprint; null means unreadable.
     pub fingerprint: *const u8,
     pub fingerprint_len: usize,
+    /// Resolved display color `[r, g, b, a]` when `has_display_color == 1`.
+    pub display_color: [u8; 4],
+    /// 1 when `display_color` is populated, 0 when unreadable or unset.
+    pub has_display_color: u32,
 }
 
 /// In: command, object rows, names (selection before), and for the report the
@@ -683,31 +794,89 @@ pub struct SelectionRequest {
     pub argument_count: usize,
 }
 
-unsafe fn slice<'a, T>(ptr: *const T, len: usize) -> Result<&'a [T], i32> {
-    match (ptr.is_null(), len) {
-        (_, 0) => Ok(&[]),
-        (true, _) => Err(MALFORMED),
-        _ => Ok(std::slice::from_raw_parts(ptr, len)),
+const MAX_FACT_BYTES: usize = 1 << 24;
+
+fn ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
+    a.0 < b.1 && b.0 < a.1
+}
+
+fn span_range<T>(ptr: *const T, len: usize, max_len: usize) -> Result<Option<(usize, usize)>, i32> {
+    if len == 0 {
+        return Ok(None);
+    }
+    if len > max_len || ptr.is_null() {
+        return Err(MALFORMED);
+    }
+    let addr = ptr as usize;
+    if !addr.is_multiple_of(std::mem::align_of::<T>()) {
+        return Err(MALFORMED);
+    }
+    let byte_len = len.checked_mul(std::mem::size_of::<T>()).ok_or(MALFORMED)?;
+    if byte_len > isize::MAX as usize {
+        return Err(MALFORMED);
+    }
+    let end = addr.checked_add(byte_len).ok_or(MALFORMED)?;
+    Ok((byte_len > 0).then_some((addr, end)))
+}
+
+fn check_disjoint(span: Option<(usize, usize)>, others: &[(usize, usize)]) -> Result<(), i32> {
+    if let Some(a) = span {
+        if others.iter().any(|&b| ranges_overlap(a, b)) {
+            return Err(MALFORMED);
+        }
+    }
+    Ok(())
+}
+
+unsafe fn slice<'a, T>(
+    ptr: *const T,
+    len: usize,
+    max_len: usize,
+    outputs: &[(usize, usize)],
+) -> Result<&'a [T], i32> {
+    let range = span_range(ptr, len, max_len)?;
+    check_disjoint(range, outputs)?;
+    match range {
+        None => Ok(&[]),
+        Some(_) => Ok(std::slice::from_raw_parts(ptr, len)),
     }
 }
 
-unsafe fn text<'a>(ptr: *const u8, len: usize) -> Result<&'a str, i32> {
-    std::str::from_utf8(slice(ptr, len)?).map_err(|_| MALFORMED)
+unsafe fn text<'a>(ptr: *const u8, len: usize, outputs: &[(usize, usize)]) -> Result<&'a str, i32> {
+    std::str::from_utf8(slice(ptr, len, MAX_FACT_BYTES, outputs)?).map_err(|_| MALFORMED)
 }
 
-unsafe fn names<'a>(refs: &[crate::TextRef]) -> Result<Vec<&'a str>, i32> {
-    refs.iter().map(|r| text(r.text, r.len)).collect()
+unsafe fn names<'a>(
+    refs: &[crate::TextRef],
+    outputs: &[(usize, usize)],
+) -> Result<Vec<&'a str>, i32> {
+    refs.iter().map(|r| text(r.text, r.len, outputs)).collect()
 }
 
-unsafe fn objects(rows: &[SelectionObject]) -> Result<Vec<ObjectFacts>, i32> {
+unsafe fn objects(
+    rows: &[SelectionObject],
+    outputs: &[(usize, usize)],
+) -> Result<Vec<ObjectFacts>, i32> {
     rows.iter()
         .map(|r| {
-            if r.kind > OBJECT_MESH || r.flags > 31 || r.user_text_count % 2 != 0 {
+            if r.kind > OBJECT_MESH
+                || r.flags > 31
+                || !r.user_text_count.is_multiple_of(2)
+                || r.has_display_color > 1
+            {
                 return Err(MALFORMED);
             }
-            let user = names(slice(r.user_text, r.user_text_count)?)?;
+            let user = names(
+                slice(
+                    r.user_text,
+                    r.user_text_count,
+                    crate::MAX_SELECTION,
+                    outputs,
+                )?,
+                outputs,
+            )?;
             Ok(ObjectFacts {
-                name: text(r.name, r.name_len)?.to_owned(),
+                name: text(r.name, r.name_len, outputs)?.to_owned(),
                 kind: r.kind,
                 flags: r.flags,
                 faces: r.faces,
@@ -715,9 +884,14 @@ unsafe fn objects(rows: &[SelectionObject]) -> Result<Vec<ObjectFacts>, i32> {
                 fingerprint: if r.fingerprint.is_null() {
                     None
                 } else {
-                    Some(text(r.fingerprint, r.fingerprint_len)?.to_owned())
+                    Some(text(r.fingerprint, r.fingerprint_len, outputs)?.to_owned())
                 },
-                groups: slice(r.groups, r.group_count)?.to_vec(),
+                display_color: if r.has_display_color == 1 {
+                    Some(r.display_color)
+                } else {
+                    None
+                },
+                groups: slice(r.groups, r.group_count, crate::MAX_SELECTION, outputs)?.to_vec(),
                 user_text: user
                     .chunks(2)
                     .map(|kv| (kv[0].to_owned(), kv[1].to_owned()))
@@ -740,10 +914,36 @@ pub unsafe extern "C" fn nc_selection_compute(request: *mut SelectionRequest) ->
     guarded(|| {
         let r = request.as_mut().ok_or(MALFORMED)?;
         header_ok(r.version, r.size, std::mem::size_of::<SelectionRequest>())?;
-        let objects = objects(slice(r.objects, r.object_count)?)?;
-        let before = names(slice(r.before, r.before_count)?)?;
-        let groups = names(slice(r.groups, r.group_count)?)?;
-        let args = names(slice(r.arguments, r.argument_count)?)?;
+        let req_span = span_range(r as *const SelectionRequest, 1, 1)?.ok_or(MALFORMED)?;
+        let rows_span = span_range(r.rows as *const u32, r.rows_capacity, usize::MAX)?;
+        let report_span = span_range(r.report as *const u8, r.report_capacity, usize::MAX)?;
+        check_disjoint(rows_span, &[req_span])?;
+        check_disjoint(report_span, &[req_span])?;
+        if let (Some(a), Some(b)) = (rows_span, report_span) {
+            if ranges_overlap(a, b) {
+                return Err(MALFORMED);
+            }
+        }
+        let mut outputs = Vec::with_capacity(2);
+        if let Some(s) = rows_span {
+            outputs.push(s);
+        }
+        if let Some(s) = report_span {
+            outputs.push(s);
+        }
+        let object_rows = slice(r.objects, r.object_count, crate::MAX_SELECTION, &outputs)?;
+        let before_refs = slice(r.before, r.before_count, crate::MAX_SELECTION, &outputs)?;
+        let group_refs = slice(r.groups, r.group_count, crate::MAX_SELECTION, &outputs)?;
+        let arg_refs = slice(
+            r.arguments,
+            r.argument_count,
+            crate::MAX_SELECTION,
+            &outputs,
+        )?;
+        let objects = objects(object_rows, &outputs)?;
+        let before = names(before_refs, &outputs)?;
+        let groups = names(group_refs, &outputs)?;
+        let args = names(arg_refs, &outputs)?;
         let (rows, apply, refusal) = match select(r.command, &objects, &before) {
             Some((rows, apply)) => (rows, apply, None),
             None => match select_property(r.command, &objects, &before, &groups, &args) {
@@ -754,25 +954,30 @@ pub unsafe extern "C" fn nc_selection_compute(request: *mut SelectionRequest) ->
                 }
             },
         };
-        // a refusal, or the report of a command whose line needs no apply result
-        if let Some(line) = refusal {
-            r.report_len = line.len();
-            if line.len() > r.report_capacity {
-                return Ok(CAPACITY);
+        let report_len = refusal.as_ref().map_or(0, String::len);
+        let report_too_small = refusal.is_some() && report_len > r.report_capacity;
+        let rows_too_small = rows.len() > r.rows_capacity;
+        if report_too_small || rows_too_small {
+            if refusal.is_some() {
+                r.report_len = report_len;
             }
-            std::ptr::copy_nonoverlapping(line.as_ptr(), r.report, line.len());
-            r.has_report = 1;
-        }
-        r.rows_len = rows.len();
-        if rows.len() > r.rows_capacity {
+            r.rows_len = rows.len();
             return Ok(CAPACITY);
         }
+        // Both output buffers are validated and large enough; commit atomically.
+        if let Some(line) = refusal {
+            if !line.is_empty() {
+                std::ptr::copy_nonoverlapping(line.as_ptr(), r.report, line.len());
+            }
+            r.report_len = line.len();
+            r.has_report = 1;
+        }
         if !rows.is_empty() {
-            let out = std::slice::from_raw_parts_mut(r.rows, rows.len());
-            for (slot, row) in out.iter_mut().zip(&rows) {
-                *slot = *row as u32;
+            for (idx, &row) in rows.iter().enumerate() {
+                std::ptr::write(r.rows.add(idx), row as u32);
             }
         }
+        r.rows_len = rows.len();
         r.apply = apply;
         Ok(OK)
     })
@@ -787,15 +992,30 @@ pub unsafe extern "C" fn nc_selection_report(request: *mut SelectionRequest) -> 
     guarded(|| {
         let r = request.as_mut().ok_or(MALFORMED)?;
         header_ok(r.version, r.size, std::mem::size_of::<SelectionRequest>())?;
-        let objects = objects(slice(r.objects, r.object_count)?)?;
-        let before = names(slice(r.before, r.before_count)?)?;
-        let found = names(slice(r.found, r.found_count)?)?;
-        let wanted: Vec<usize> = slice(r.wanted, r.wanted_count)?
-            .iter()
-            .map(|&i| i as usize)
-            .collect();
+        let req_span = span_range(r as *const SelectionRequest, 1, 1)?.ok_or(MALFORMED)?;
+        let report_span = span_range(r.report as *const u8, r.report_capacity, usize::MAX)?;
+        check_disjoint(report_span, &[req_span])?;
+        let mut outputs = Vec::with_capacity(1);
+        if let Some(s) = report_span {
+            outputs.push(s);
+        }
+        let object_rows = slice(r.objects, r.object_count, crate::MAX_SELECTION, &outputs)?;
+        let before_refs = slice(r.before, r.before_count, crate::MAX_SELECTION, &outputs)?;
+        let found_refs = slice(r.found, r.found_count, crate::MAX_SELECTION, &outputs)?;
+        let wanted_slice = slice(
+            r.wanted,
+            r.wanted_count,
+            crate::MAX_SELECTION.saturating_mul(2),
+            &outputs,
+        )?;
+        let objects = objects(object_rows, &outputs)?;
+        let before = names(before_refs, &outputs)?;
+        let found = names(found_refs, &outputs)?;
+        let wanted: Vec<usize> = wanted_slice.iter().map(|&i| i as usize).collect();
         if wanted.iter().any(|&i| i >= objects.len() + before.len())
-            || !((SELECT_ALL..=SELECT_KEY_VALUE).contains(&r.command) || r.command == SELECT_ID)
+            || !((SELECT_ALL..=SELECT_KEY_VALUE).contains(&r.command)
+                || r.command == SELECT_ID
+                || r.command == SELECT_COLOR)
         // later ids report from compute
         {
             return Err(MALFORMED);

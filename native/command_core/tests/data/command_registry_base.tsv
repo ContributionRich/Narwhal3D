@@ -80,6 +80,7 @@ selopencrv	SelOpenCrv	SelOpenCrvCmd
 seldup	SelDup	SelDupCmd
 selname	SelName	SelNameCmd
 selid	SelID	SelIDCmd
+selcolor	SelColor	SelColorCmd
 setobjectname	SetObjectName	SetObjectNameCmd
 selgroup	SelGroup	SelGroupCmd
 selkey	SelKey	SelKeyCmd
