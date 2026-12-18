@@ -785,6 +785,8 @@
       "native/command_core/tests/other_commands_selected_modes.rs",
       "native/command_core/src/other_commands/history_commands.rs",
       "native/command_core/tests/other_commands_history_commands.rs",
+      "native/command_core/src/other_commands/clipboard_commands.rs",
+      "native/command_core/tests/other_commands_clipboard_commands.rs",
       "native/command_core/src/rectangle.rs",
       "blender_patches/apply_preclose.rs",
       "blender_patches/boundary_wire_patcher.rs",

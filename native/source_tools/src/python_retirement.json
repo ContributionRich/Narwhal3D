@@ -4857,6 +4857,30 @@
       "note": "Offline V1 foundation for Undo/Redo/ClearUndo admission and consent (#731); 0 B retired pending qualified host activation."
     },
     {
+      "id": "clipboard-commands-acknowledged-ordering",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "CopyToClipboardCmd",
+        "CutCmd",
+        "PasteCmd"
+      ],
+      "bytes": 2851,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/clipboard_commands.rs other_commands::clipboard_commands::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python CopyToClipboardCmd, CutCmd, and PasteCmd still handle production clipboard command dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_clipboard_commands.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/clipboard_commands.rs feed_write_reply schedules Cut deletion on written=false: cut_selected_ids_ab_failed_ack_deletes_nothing_then_success_yields_delete_ab RED, restored GREEN"
+        ]
+      },
+      "issue": 723,
+      "note": "Offline V1 acknowledged ordering foundation for CopyToClipboard/Cut/Paste (#723); AST byte sum 2851 B (811 + 834 + 1206), 0 B retired pending qualified host activation."
+    },
+    {
       "id": "sphere-preview-inline",
       "python_file": "narwhal3d/preview.py",
       "symbols": [
