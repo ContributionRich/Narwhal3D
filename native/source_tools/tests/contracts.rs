@@ -1279,3 +1279,216 @@ fn windows_build_probe_drives_a_command_session() {
     );
     assert!(windows_command_session(&mutant).is_err());
 }
+
+// Transferred from spike/test_native_tessellate.py: its static AST walk over
+// narwhal3d/tessellate.py is now the native policy case below. The dead-code guard
+// orchestration is replaced by source-overlay controls here; the real Python
+// monkeypatch/delegation, missing-native and ctypes boundary tests stay in the host suite.
+const EARCLIP_CASE: &str = "test_contract_earclip_static";
+const EARCLIP_SOURCE: &str = "narwhal3d/tessellate.py";
+const EARCLIP_RETIRED: [&str; 5] = [
+    "_point_in_triangle",
+    "_convex_fan",
+    "_native_ear_clip",
+    "NATIVE_EAR_CLIP_MIN_POINTS",
+    "NATIVE_CONCAVE_MIN_POINTS",
+];
+// The current Python loop covers four wrappers (#752 and #754 added two after the issue was
+// written), so the native contract covers all four instead of dropping two assertions.
+const EARCLIP_WRAPPERS: [&str; 4] = ["ear_clip", "signed_area", "plane_basis", "project_to_plane"];
+const EARCLIP_NODE_TYPES: [&str; 3] = ["For", "While", "BinOp"];
+// 5 forbidden symbols + 4 wrappers * 3 forbidden node types.
+const EARCLIP_CHECKS: usize = 17;
+fn earclip_source(target: Option<(&str, &str)>) -> String {
+    let wrappers = [
+        ("ear_clip", "poly", "ear_clip(poly)"),
+        ("signed_area", "poly", "signed_area(poly)"),
+        ("plane_basis", "normal", "plane_basis(normal)"),
+        (
+            "project_to_plane",
+            "points3d, origin, u_axis, v_axis",
+            "project_to_plane(points3d, origin, u_axis, v_axis)",
+        ),
+    ];
+    let mut out = String::new();
+    for (name, params, call) in wrappers {
+        match target {
+            Some((target, extra)) if target == name => out.push_str(&format!(
+                "def {name}({params}):\n    {extra}\n    return _triangulation_native().{call}\n\n"
+            )),
+            _ => out.push_str(&format!(
+                "def {name}({params}):\n    return _triangulation_native().{call}\n\n"
+            )),
+        }
+    }
+    out
+}
+fn earclip_check(source: &str) -> Result<Value, String> {
+    policy::check(
+        &root(),
+        &config(),
+        EARCLIP_CASE,
+        &json!({EARCLIP_SOURCE: source}),
+    )
+}
+fn earclip_outcome(source: &str) -> Value {
+    earclip_check(source).unwrap()
+}
+/// Exactly one semantic rejection with the exact label and no dropped checks.
+fn assert_earclip_failure(source: &str, label: &str) {
+    let v = earclip_outcome(source);
+    assert_eq!(v["ok"], false, "{label}: {source}");
+    assert_eq!(
+        strings(&v["failures"]),
+        vec![label.to_string()],
+        "{label}: {source}"
+    );
+    assert_eq!(
+        v["passed"].as_u64(),
+        Some((EARCLIP_CHECKS - 1) as u64),
+        "{label}: {source}"
+    );
+}
+#[test]
+fn test_26_earclip_input_registration_is_exact_and_uses_only_the_overlay() {
+    let r = root();
+    assert_eq!(
+        policy::inputs(&r, EARCLIP_CASE).unwrap(),
+        vec![EARCLIP_SOURCE.to_string()]
+    );
+    // The case is registered, not an unknown-name fallback.
+    assert!(policy::inputs(&r, "test_contract_earclip_static_absent").is_err());
+    // The live source satisfies the contract with the full pinned check count.
+    let before = fs::read(r.join(EARCLIP_SOURCE)).unwrap();
+    let live = policy::check(&r, &config(), EARCLIP_CASE, &json!({})).unwrap();
+    assert_eq!(live["ok"], true, "{:?}", live["failures"]);
+    assert_eq!(live["passed"].as_u64(), Some(EARCLIP_CHECKS as u64));
+    // An unrelated policy's source cannot change this case's outcome.
+    let mixed = policy::check(
+        &r,
+        &config(),
+        EARCLIP_CASE,
+        &json!({EARCLIP_SOURCE: earclip_source(None), "run_tests.sh": "not a harness\n"}),
+    )
+    .unwrap();
+    assert_eq!(mixed["ok"], true);
+    assert_eq!(mixed["passed"].as_u64(), Some(EARCLIP_CHECKS as u64));
+    // Neither the live check nor the overlay check writes application source.
+    assert_eq!(fs::read(r.join(EARCLIP_SOURCE)).unwrap(), before);
+}
+#[test]
+fn test_26_earclip_dead_code_function_def_is_rejected() {
+    // The exact control from the retired Python guard: a FunctionDef in an unreachable
+    // branch is still a FunctionDef node, so the full-AST walk rejects it.
+    let source = format!(
+        "{}if False:\n    def _point_in_triangle(*args):\n        return False\n",
+        earclip_source(None)
+    );
+    assert_earclip_failure(
+        &source,
+        &format!("no retired earclip symbol: {EARCLIP_SOURCE}: _point_in_triangle"),
+    );
+}
+#[test]
+fn test_26_every_retired_symbol_is_rejected_in_name_and_function_def_positions() {
+    let mut cases = 0;
+    for symbol in EARCLIP_RETIRED {
+        for source in [
+            format!("{}x = {symbol}\n", earclip_source(None)),
+            format!("{}def {symbol}():\n    pass\n", earclip_source(None)),
+        ] {
+            assert_earclip_failure(
+                &source,
+                &format!("no retired earclip symbol: {EARCLIP_SOURCE}: {symbol}"),
+            );
+            cases += 1;
+        }
+    }
+    assert_eq!(cases, 10);
+}
+#[test]
+fn test_26_comment_and_string_spellings_are_accepted_but_real_nodes_are_not() {
+    let mut source = earclip_source(None);
+    for symbol in EARCLIP_RETIRED {
+        source.push_str(&format!("# {symbol}\nTEXT = '{symbol}'\n"));
+    }
+    let v = earclip_outcome(&source);
+    assert_eq!(v["ok"], true, "{:?}", v["failures"]);
+    assert_eq!(v["passed"].as_u64(), Some(EARCLIP_CHECKS as u64));
+    // The same file is not exempt once the spelling is a real Name node.
+    source.push_str("x = _convex_fan\n");
+    assert_earclip_failure(
+        &source,
+        &format!("no retired earclip symbol: {EARCLIP_SOURCE}: _convex_fan"),
+    );
+}
+#[test]
+fn test_26_each_loop_and_binop_in_each_wrapper_is_rejected() {
+    let extras = [
+        ("For", "for piece in poly:\n        pass"),
+        ("While", "while poly:\n        break"),
+        ("BinOp", "extra = 1 + 2"),
+    ];
+    let mut cases = 0;
+    for wrapper in EARCLIP_WRAPPERS {
+        for (kind, extra) in extras {
+            assert_earclip_failure(
+                &earclip_source(Some((wrapper, extra))),
+                &format!("no {kind} in {wrapper}: {EARCLIP_SOURCE}"),
+            );
+            cases += 1;
+        }
+    }
+    assert_eq!(cases, EARCLIP_WRAPPERS.len() * EARCLIP_NODE_TYPES.len());
+    assert_eq!(cases, 12);
+}
+#[test]
+fn test_26_missing_module_level_wrapper_fails_explicitly() {
+    let mut cases = 0;
+    for wrapper in EARCLIP_WRAPPERS {
+        let source = earclip_source(None);
+        let start = source.find(&format!("def {wrapper}(")).unwrap();
+        let end = source[start + 1..]
+            .find("\ndef ")
+            .map(|i| start + 1 + i + 1)
+            .unwrap_or(source.len());
+        let missing = format!("{}{}", &source[..start], &source[end..]);
+        let err = earclip_check(&missing).unwrap_err();
+        assert!(
+            err.contains(&format!("missing FunctionDef {wrapper}")),
+            "{err}"
+        );
+        cases += 1;
+    }
+    assert_eq!(cases, 4);
+}
+#[test]
+fn test_26_invalid_python_is_parser_refusal_not_a_killed_mutant() {
+    let err = earclip_check("def broken(:\n").unwrap_err();
+    assert!(!err.is_empty());
+    assert!(!err.contains("no retired earclip symbol"), "{err}");
+    // A compiled but semantically rejected source is the mutant path, not this one.
+    assert!(earclip_check(&earclip_source(Some((
+        "ear_clip",
+        "for x in x:\n        pass"
+    ))))
+    .is_ok());
+}
+#[test]
+fn test_26_case_inventory_is_complete_and_pinned() {
+    // Literal inventory; a truncated or edited table changes these counts instead of
+    // silently dropping a negative control.
+    assert_eq!(EARCLIP_RETIRED.len(), 5);
+    assert_eq!(EARCLIP_WRAPPERS.len(), 4);
+    assert_eq!(EARCLIP_NODE_TYPES.len(), 3);
+    assert_eq!(
+        EARCLIP_CHECKS,
+        EARCLIP_RETIRED.len() + EARCLIP_WRAPPERS.len() * EARCLIP_NODE_TYPES.len()
+    );
+    // Every wrapper is a module-level FunctionDef in the positive control, so a dropped
+    // wrapper surfaces as an explicit error, never as fewer checks.
+    let v = earclip_outcome(&earclip_source(None));
+    assert_eq!(v["ok"], true, "{:?}", v["failures"]);
+    assert_eq!(v["passed"].as_u64(), Some(EARCLIP_CHECKS as u64));
+    assert_eq!(v["failures"], json!([]));
+}

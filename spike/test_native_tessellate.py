@@ -3,7 +3,6 @@
 Numerical/order coverage is in Rust earclip24_golden over independent frozen
 original data. Python checks loading, ownership of buffers and malformed replies.
 """
-import ast
 import ctypes as C
 import hashlib
 import importlib.util
@@ -280,16 +279,6 @@ class RequiredEarclip(unittest.TestCase):
                     with self.assertRaises(native.NativeTessellateError): operation(SQUARE)
 
     def test_public_only_delegates_and_old_engine_is_absent_even_in_dead_ast(self):
-        source = (ROOT/'narwhal3d/tessellate.py').read_text()
-        tree = ast.parse(source)
-        names = {n.id for n in ast.walk(tree) if isinstance(n,ast.Name)}
-        names.update(n.name for n in ast.walk(tree) if isinstance(n,ast.FunctionDef))
-        for obsolete in ('_point_in_triangle','_convex_fan','_native_ear_clip',
-                         'NATIVE_EAR_CLIP_MIN_POINTS','NATIVE_CONCAVE_MIN_POINTS'):
-            self.assertNotIn(obsolete,names)
-        for name in ('ear_clip','signed_area','plane_basis','project_to_plane'):
-            node = next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name==name)
-            self.assertFalse(any(isinstance(n,(ast.For,ast.While,ast.BinOp)) for n in ast.walk(node)))
         with patch.object(tessellate,'_triangulation_native',return_value=native):
             self.assertEqual(tessellate.ear_clip(SQUARE),FAN)
             self.assertEqual(tessellate.signed_area(SQUARE),1.)
@@ -348,24 +337,6 @@ class RequiredEarclip(unittest.TestCase):
 
 
 class GuardMutations(unittest.TestCase):
-    def test_hidden_python_engine_guard_is_red_then_green(self):
-        original_read = Path.read_text
-        path = ROOT/'narwhal3d/tessellate.py'
-        original = path.read_text()
-        def hidden(file,*args,**kwargs):
-            if file==path:
-                return original+'\nif False:\n    def _point_in_triangle(*args): return False\n'
-            return original_read(file,*args,**kwargs)
-        method = 'test_public_only_delegates_and_old_engine_is_absent_even_in_dead_ast'
-        with patch.object(Path,'read_text',hidden):
-            broken = unittest.TestResult()
-            RequiredEarclip(method).run(broken)
-            self.assertFalse(broken.wasSuccessful())
-        restored = unittest.TestResult()
-        RequiredEarclip(method).run(restored)
-        self.assertTrue(restored.wasSuccessful(),restored.errors or restored.failures)
-        print('MUTATION RED -> restored GREEN: hidden Python engine')
-
     def test_boundary_guards_go_red_then_green(self):
         cases = [('_ear_clip_binding','if version() != 1:','if False:',
                   'test_each_missing_export_wrong_identity_and_no_secondary_search'),
