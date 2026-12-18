@@ -383,6 +383,116 @@ finally:
 check(not box_calls, "a clear hit or a clear miss never measures the tight box",
       f"{len(box_calls)} tight-box measurement(s)")
 
+# Native Trim (command_core, the default; NARWHAL_PYTHON_TRIM=1 reverts): the session owns
+# the steps, the cut parameters and the piece under the pick; the host picks the object, cuts
+# the kept spans from the curve itself (its class kept) and the session continues.
+import os  # noqa: E402
+
+from narwhal3d import coords  # noqa: E402
+
+
+class NativeContext(FakeContext):
+    """FakeContext whose document really replaces objects and advances a revision."""
+
+    def __init__(self, objects):
+        super().__init__(list(objects))
+        self.revision = 0
+        objs = self.model.file.Objects
+
+        def remove_object(name):
+            objs[:] = [o for o in objs if o.Attributes.Name.lower() != name.lower()]
+            self.revision += 1
+
+        self.model.object_id_by_name = lambda name: name if self.geom_by_name(name) else None
+        self.model.remove_object = remove_object
+        self.model.snapshot = lambda: None
+        self.model.object_registry_revision = lambda: {"revision": self.revision}
+
+    def add_geometry(self, geom, base_name, layer_index=None):
+        oid, display = super().add_geometry(geom, base_name, layer_index)
+        self.model.file.Objects.append(scene_object(display, geom))
+        self.revision += 1
+        return oid, display
+
+
+def native_feed(cmd, ctx, *lines):
+    out = None
+    for text in lines:
+        if isinstance(text, tuple):
+            text = coords.format_world(text)
+        out = cmd.feed(text, ctx)
+    return out
+
+
+def arc_circle(r):
+    return r3.ArcCurve.CreateFromCircle(r3.Circle(r3.Point3d(0, 0, 0), r))
+
+
+ctx = NativeContext([scene_object("Target", line((0, 0, 0), (10, 0, 0))),
+                     scene_object("CutA", line((3, -1, 0), (3, 1, 0))),
+                     scene_object("CutB", line((7, -1, 0), (7, 1, 0)))])
+cmd = commands.TrimCmd()
+cmd.begin(ctx)
+check(cmd._native is not None, "native Trim is the default")
+msg, done = native_feed(cmd, ctx, "CutA", "CutB", "", (5.0, 0.1, 0.0))
+kept = sorted(ends(c) for c in ctx.added)
+check(not done and msg.startswith("Trimmed Target -> Curve 1, Curve 2 | pick (5.000, 0.100"),
+      "native: a middle pick trims and the command continues", repr(msg))
+check(kept == [(0.0, 3.0), (7.0, 10.0)] and all(isinstance(c, r3.LineCurve) for c in ctx.added),
+      "native: both outer spans stay, cut from the line itself", repr(kept))
+check(ctx.geom_by_name("Target") is None, "native: the trimmed curve is replaced")
+check(cmd.step_index == 1 and cmd.args[0] == ["CutA", "CutB"] and cmd._trimmed == 1,
+      "native: the viewport mirror (step, cutters, count) follows the session", repr(cmd.args))
+check("Press Enter when done" in cmd.prompt, "native: the prompt asks for Enter after a trim",
+      cmd.prompt)
+msg, done = native_feed(cmd, ctx, (50.0, 50.0, 0.0))
+check(not done and msg.startswith("Trim: that point is not on a curve")
+      and msg.endswith("would facet it"), "native: nothing under the pick is refused by name",
+      repr(msg))
+msg, done = native_feed(cmd, ctx, "")
+check(done and msg == "Trimmed 1 time(s)", "native: Enter ends with the count", repr(msg))
+
+# A circle (an ArcCurve) cut by a diameter: ONE exact curve joined across the seam remains.
+ctx = NativeContext([scene_object("O", arc_circle(5.0)),
+                     scene_object("V", line((0, -8, 0), (0, 8, 0)))])
+cmd = commands.TrimCmd()
+cmd.begin(ctx)
+msg, done = native_feed(cmd, ctx, "V", "", (-5.0, 0.0, 0.0))
+rest = ctx.added
+segs = [rest[0].SegmentCurve(i) for i in range(rest[0].SegmentCount)] if rest else []
+check(len(rest) == 1 and isinstance(rest[0], r3.PolyCurve) and len(segs) == 2
+      and all(isinstance(s, r3.ArcCurve) and abs(s.Radius - 5.0) <= 1e-12 for s in segs)
+      and abs(sum(s.AngleRadians for s in segs) - math.pi) <= 1e-12,
+      "native: a closed curve keeps one exact arc curve (half the circle) joined across its seam",
+      repr([type(c).__name__ for c in rest + segs]))
+p0, p1 = (rest[0].PointAtStart, rest[0].PointAtEnd) if rest else (None, None)
+check(rest and abs(p0.Y + 5.0) <= 1e-9 and abs(p1.Y - 5.0) <= 1e-9 and p0.X > -1e-9,
+      "native: the kept half runs (0,-5) -> (5,0) -> (0,5)", repr((p0, p1)))
+
+# A trimmed cutting object keeps cutting as its piece. (A bare "A" would answer the
+# ApparentIntersections option, so the curves have longer names.)
+ctx = NativeContext([scene_object("Rail", line((0, 0, 0), (10, 0, 0))),
+                     scene_object("Post", line((5, -5, 0), (5, 5, 0)))])
+cmd = commands.TrimCmd()
+cmd.begin(ctx)
+msg, done = native_feed(cmd, ctx, "Rail", "Post", "", (8.0, 0.0, 0.0))
+check(not done and cmd.args[0] == ["Post", "Curve 1"], "native: the trimmed cutter's piece cuts",
+      repr((msg, cmd.args)))
+msg, done = native_feed(cmd, ctx, (5.0, 3.0, 0.0))
+last = ctx.added[-1]
+check(not done and msg.startswith("Trimmed Post -> Curve 2")
+      and abs(last.PointAtStart.Y + 5.0) <= 1e-12 and abs(last.PointAtEnd.Y) <= 1e-9,
+      "native: Post is trimmed by Rail's piece, (5,-5) -> (5,0) remains", repr(msg))
+
+# Revert switch: the Python protocol.
+os.environ[commands.PYTHON_TRIM_ENV] = "1"
+try:
+    cmd = commands.TrimCmd()
+    cmd.begin(types.SimpleNamespace(model=None))
+    check(cmd._native is None, "revert switch: NARWHAL_PYTHON_TRIM=1 runs the Python protocol")
+finally:
+    del os.environ[commands.PYTHON_TRIM_ENV]
+
 if failures:
     raise SystemExit(f"FAIL: {len(failures)}/{checks}: {failures}")
 print(f"\n{checks}/{checks} Trim split-once checks passed")

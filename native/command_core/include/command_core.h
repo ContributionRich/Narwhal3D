@@ -73,6 +73,7 @@ extern "C" {
 #define NC_COMMAND_SCALE2D 36u /* Scale's protocol, uniform in the CPlane x/y; Copy, Rigid, Enter factor native */
 #define NC_COMMAND_SCALE1D 37u /* base, factor then direction (XAxis/YAxis/ZAxis) or two reference points along base->first */
 #define NC_COMMAND_ROTATE3D 38u /* axis start/end, angle or two reference points; SurfaceNormal and a remembered UseLastAxis: host */
+#define NC_COMMAND_TRIM 43u /* cutting curves, then picks: each pick trims (TRIM_CURVES) and the session continues */
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
 
 #define NC_INPUT_ENTER 1u
@@ -103,6 +104,7 @@ extern "C" {
 #define NC_TRANSITION_DONE 3u
 #define NC_TRANSITION_CANCELLED 4u
 #define NC_TRANSITION_FAILED 5u
+#define NC_TRANSITION_CONTINUE 6u /* the effect's outcome was accepted and the session continues */
 
 #define NC_EFFECT_CREATE_POINT 1u
 #define NC_EFFECT_DELETE_OBJECTS 2u /* names via nc_session_effect_names */
@@ -320,6 +322,25 @@ extern "C" {
 #define NC_SPLIT_ITEM_CURVE 0u
 #define NC_SPLIT_ITEM_SURFACE 1u
 #define NC_SPLIT_ITEM_ISOCURVE 2u
+/* Trim: NcDivideState role NC_TRIM_ROLE_CURVES asks for names[curve_count] (a cutting object;
+ * value = the trims made so far). At NC_TRIM_ROLE_PICK a point is fed (typed or clicked); then
+ * NC_TRIM_ROLE_TARGET asks for the object under it (nc_session_preview_points gives the pick):
+ * feed its exact data with nc_session_feed_curve (a single surface as NC_CURVE_NOT_A_CURVE |
+ * NC_CURVE_SINGLE_SURFACE), or NC_INPUT_TEXT = why nothing trimmable is there. The effect:
+ * names = the object, then (surface) the cutting curves; points = [kind, spans, flags], the
+ * kept spans [a, b, 0] on the fed NURBS (NC_TRIM_JOINED: one curve joined across the seam),
+ * [removed_lo, removed_hi, 0], the pick. APPLIED text = the pieces' display names, one per line
+ * (empty: nothing left); FAILED text = the refusal. Both answer NC_TRANSITION_CONTINUE. */
+#define NC_EFFECT_TRIM_CURVES 42u
+#define NC_TRIM_ROLE_SELECT 0u
+#define NC_TRIM_ROLE_PICK 1u
+#define NC_TRIM_ROLE_CURVES 2u
+#define NC_TRIM_ROLE_TARGET 3u
+#define NC_TRIM_ROLE_OPTION 4u
+#define NC_TRIM_ITEM_CURVE 0u
+#define NC_TRIM_ITEM_SURFACE 1u
+#define NC_TRIM_JOINED 1u
+#define NC_TRIM_REMOVED_WRAPS 2u
 #define NC_DIVIDE_ROLE_SELECT 0u
 #define NC_DIVIDE_ROLE_VALUE 1u
 #define NC_DIVIDE_ROLE_CURVES 2u
