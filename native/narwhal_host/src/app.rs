@@ -1597,19 +1597,16 @@ impl App {
             marks
                 .views
                 .push(([cam.x0, cam.y0, cam.width, cam.height], String::new()));
-            for (k, o) in self.scene.doc.objects.iter().enumerate() {
+            for o in &self.scene.doc.objects {
                 if let Geometry::Point(p) = o.geometry {
                     if !snap::visible(cam, occluder, p) {
                         continue;
                     }
                     if let Some(s) = snap::project(cam, p).filter(|s| inside(cam, *s)) {
-                        // MEASURED ui.py: point objects draw RoundControlPoint in the
-                        // POINT colour. OURS: a selected one in the selection colour.
-                        let c = if self.scene.selected.contains(&(k as u32)) {
-                            crate::render::SELECTED.map(|v| v as f64)
-                        } else {
-                            crate::ui::token("POINT")
-                        };
+                        // MEASURED ui.py `_document_point_locations` / `classify_marker_rows`
+                        // (selection_ids=[]): every point object draws RoundControlPoint
+                        // in POINT_OBJECT_COLOR, selected or not.
+                        let c = crate::ui::token("POINT");
                         marks
                             .points
                             .push((s, c, pd::Style::RoundControlPoint as u32));
@@ -5094,10 +5091,9 @@ mod tests {
         let (x, y) = at(&a, [1.0, 1.0, 0.0]);
         a.click(x + 3.0, y - 2.0);
         assert_eq!(a.scene.selected, vec![0]);
-        assert_eq!(
-            a.hud.marks.points[0].1,
-            crate::render::SELECTED.map(|v| v as f64)
-        );
+        // MEASURED (the Blender host): a selected point object's marker keeps the
+        // POINT colour; selection does not recolour point markers.
+        assert_eq!(a.hud.marks.points[0].1, crate::ui::token("POINT"));
         let (x2, y2) = at(&a, [-4.0, 3.0, 0.0]);
         a.click_with(x2, y2, true, false);
         assert_eq!(a.scene.selected, vec![0, 1]);

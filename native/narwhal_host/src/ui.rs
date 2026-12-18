@@ -237,6 +237,8 @@ pub struct HostUi {
     /// Images to register with the painter before the next paint: (id, width, height,
     /// RGBA8 rows top first). Library thumbnails use ids from [`THUMB_ID_BASE`].
     pub pending_images: Vec<(u32, u32, u32, Vec<u8>)>,
+    /// Image ids the painter refused: never drawn (their tiles fall back to plain).
+    pub failed_images: std::collections::BTreeSet<u32>,
     /// The open layer colour picker or layer context menu.
     pub layer_popup: Option<LayerPopup>,
     /// The open Osnap popup: its top-left and the rows it shows.
@@ -279,6 +281,7 @@ impl HostUi {
             chrome_state: ChromeState::default(),
             review: None,
             pending_images: Vec::new(),
+            failed_images: Default::default(),
             layer_popup: None,
             osnap_popup: None,
             choose_popup: None,
@@ -1054,10 +1057,20 @@ impl Overlay {
 
     /// Registers the images the host queued ([`HostUi::pending_images`]).
     pub fn register_pending(&mut self, gpu: &Gpu, ui: &mut HostUi) {
-        for (id, w, h, px) in ui.pending_images.drain(..) {
-            let _ = self
+        for (id, w, h, px) in std::mem::take(&mut ui.pending_images) {
+            if self
                 .painter
-                .register_image(&gpu.device, &gpu.queue, id, w, h, &px);
+                .register_image(&gpu.device, &gpu.queue, id, w, h, &px)
+                .is_err()
+            {
+                // A refused image must never fail the frame: its tile goes plain.
+                ui.failed_images.insert(id);
+                for a in &mut ui.chrome_state.library.assets {
+                    if a.image == Some(id) {
+                        a.image = None;
+                    }
+                }
+            }
         }
     }
 

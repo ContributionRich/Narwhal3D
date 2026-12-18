@@ -275,6 +275,7 @@ impl App {
         for mut a in assets {
             let next = crate::ui::THUMB_ID_BASE + self.library_thumbs.len() as u32;
             a.image = match self.library_thumbs.get(&a.thumbnail) {
+                Some(id) if self.hud.failed_images.contains(id) => None,
                 Some(id) => Some(*id),
                 None if next < narwhal_ui_core::draw_list::MAX_IMAGE_ID => {
                     match narwhal_ui_paint_wgpu::RgbaImage::load_png(std::path::Path::new(
@@ -589,5 +590,14 @@ mod tests {
             .count();
         assert!(magenta > 400, "thumbnail pixels: {magenta}");
         assert!(a.hud.pending_images.is_empty(), "registered once");
+        // A thumbnail the painter refuses (bad size) falls back to a plain tile; the
+        // frame still paints, now and on later frames.
+        let bad = id + 1;
+        a.hud.chrome_state.library.assets[0].image = Some(bad);
+        a.hud.pending_images.push((bad, 2, 2, vec![0u8; 3]));
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, w, h).unwrap();
+        assert_eq!(a.hud.chrome_state.library.assets[0].image, None);
+        assert!(a.hud.failed_images.contains(&bad));
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, w, h).unwrap();
     }
 }
