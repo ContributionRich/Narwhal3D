@@ -14537,18 +14537,29 @@ class ExtendCmd(Command):
                 source = ctx.geom_by_name(name)
                 parts = [source if c.flags & native_command.OUT_CURVE_SOURCE
                          else nurbs_data.from_output(c) for c in curves if c.group == i]
-                results.append(parts[0] if len(parts) == 1 else self._joined(parts, tol))
+                merged = any(c.join == native_command.OUT_JOIN_MERGE
+                             for c in curves if c.group == i)
+                results.append((parts[0] if len(parts) == 1 else self._joined(parts, tol), merged))
         except ValueError as e:
             return session.resolve(reply, native_command.FAILED_OUTCOME,
                                    _published_revision(ctx), str(e)).message, True
         ctx.note_change(self.name)
         shown = []
-        for name, (replace, _length, _), result in zip(names, rows, results):
+        for name, (replace, _length, _), (result, merged) in zip(names, rows, results):
+            oid = ctx.model.object_id_by_name(name) if replace else None
+            if merged and oid is not None:
+                # MEASURED (reference Extend): Merge keeps the object -- same id and attributes.
+                ctx.model.replace_geometry(oid, result)
+                try:
+                    if not bridge.rebuild_object_mesh(name, result):
+                        ctx.rebuild_display()
+                except ImportError:
+                    pass                                   # headless: no display to update
+                shown.append(name)
+                continue
             layer_index = _layer_index_of(ctx, name)
-            if replace:
-                oid = ctx.model.object_id_by_name(name)
-                if oid is not None:
-                    ctx.model.remove_object(oid)
+            if oid is not None:
+                ctx.model.remove_object(oid)
                 ob = ctx.object_by_name(name)
                 if ob is not None:
                     _remove_object_from_scene(ob)
