@@ -9165,7 +9165,8 @@ mod exchange {
         typed(&mut a, "SelAll\n");
         typed(&mut a, &format!("Export {}\n", stl.display()));
         assert!(
-            last(&a).contains("STL and OBJ hold meshes, and no solid, surface or mesh was selected"),
+            last(&a)
+                .contains("STL and OBJ hold meshes, and no solid, surface or mesh was selected"),
             "{}",
             last(&a)
         );
