@@ -249,6 +249,8 @@
       "native/command_core/tests/other_commands_obj_export.rs",
       "native/command_core/src/other_commands/join_surfaces.rs",
       "native/command_core/tests/other_commands_join_surfaces.rs",
+      "native/command_core/src/other_commands/cap.rs",
+      "native/command_core/tests/other_commands_cap.rs",
       "native/command_core/src/rectangle.rs",
       "native/command_core/src/extract_control_polygon_v1.rs",
       "native/command_core/tests/extract_control_polygon_v1.rs",

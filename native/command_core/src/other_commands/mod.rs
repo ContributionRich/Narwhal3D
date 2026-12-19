@@ -10,6 +10,7 @@ pub mod attribute_usertext;
 pub mod cage_session;
 pub mod check;
 pub mod cone;
+pub mod cap;
 pub mod dir_plan;
 pub mod document_usertext;
 pub mod dxf_import;
