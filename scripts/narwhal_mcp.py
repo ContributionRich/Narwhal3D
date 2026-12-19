@@ -12,6 +12,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import hmac
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -362,7 +363,7 @@ def reap_owned(children: Sequence[subprocess.Popen[bytes]]):
     req: dict = {"op": "reap_owned", "phase": "init",
                  "alive": [child.poll() is None for child in children],
                  "now_ns": time.monotonic_ns()}
-    while True:
+    for _ in range(3 * len(children) + 2):
         step = _planner_rpc(req)
         action, state = step.get("action"), step.get("state")
         if action == "done" and set(step) == {"action"}:
@@ -383,7 +384,8 @@ def reap_owned(children: Sequence[subprocess.Popen[bytes]]):
         elif action == "wait":
             idx, timeout = step.get("index"), step.get("timeout")
             if type(idx) is not int or not (0 <= idx < len(children)) \
-                    or type(timeout) not in (int, float) or not (timeout >= 0):
+                    or type(timeout) not in (int, float) \
+                    or not (math.isfinite(timeout) and 0 <= timeout <= 2.0):
                 raise LaunchError("native launch planner failed")
             try:
                 children[idx].wait(timeout=timeout)
@@ -403,6 +405,7 @@ def reap_owned(children: Sequence[subprocess.Popen[bytes]]):
             req = {"op": "reap_owned", "phase": "step", "state": state, "now_ns": time.monotonic_ns()}
         else:
             raise LaunchError("native launch planner failed")
+    raise LaunchError("native launch planner failed")
 
 
 class PrivateConfig:
@@ -418,12 +421,18 @@ class PrivateConfig:
     def __exit__(self, *_exception):
         app_state = ("absent" if self.app is None else
                      "running" if self.app.poll() is None else "exited")
+        expected_action = (
+            ("retain_ambiguous_spawn" if self.launch_attempted else "delete_unused")
+            if app_state == "absent" else
+            "retain_live_app" if app_state == "running" else "wait_and_delete_exited_app"
+        )
         plan = _planner_rpc({
             "op": "private_config_retention",
             "launch_attempted": bool(self.launch_attempted),
             "app_state": app_state,
         })
         if (set(plan) != {"action", "retain", "wait_app", "delete_dir", "signal_app"}
+                or plan.get("action") != expected_action
                 or any(type(plan[k]) is not bool for k in ("retain", "wait_app", "delete_dir"))
                 or plan["signal_app"] is not False
                 or plan["retain"] == plan["delete_dir"]

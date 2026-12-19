@@ -198,7 +198,9 @@ fn validate_state(state: &ReapState) -> Result<(), &'static str> {
             }
         }
         ReapPhase::WaitTerminate => {
-            if state.cursor > state.alive.len()
+            if state.child_count == 0
+                || state.alive.is_empty()
+                || state.cursor > state.alive.len()
                 || (state.awaiting_wait && state.cursor >= state.alive.len())
             {
                 return Err(ERR_INVALID_REQUEST);
@@ -373,7 +375,9 @@ impl OwnedChild for Child {
     }
 
     fn wait_timeout(&mut self, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
+        let Some(deadline) = Instant::now().checked_add(timeout) else {
+            return false;
+        };
         loop {
             match self.try_wait() {
                 Ok(Some(_)) => return true,
@@ -382,7 +386,9 @@ impl OwnedChild for Child {
                     if now >= deadline {
                         return false;
                     }
-                    let slice = (deadline - now).min(Duration::from_millis(10));
+                    let slice = deadline
+                        .saturating_duration_since(now)
+                        .min(Duration::from_millis(10));
                     std::thread::sleep(slice);
                 }
                 Err(_) => return false,
@@ -791,6 +797,8 @@ mod tests {
             r#"{"op":"reap_owned","phase":"init","alive":[true],"now_ns":1,"extra":1}"#,
             r#"{"op":"reap_owned","phase":"step","state":{"phase":"wait_final","child_count":2,"alive":[5],"cursor":0,"deadline_ns":100,"awaiting_wait":true,"unreaped":false},"outcome":"exited","now_ns":50}"#,
             r#"{"op":"reap_owned","phase":"step","state":{"phase":"wait_terminate","child_count":2,"alive":[0,0],"cursor":0,"deadline_ns":100,"awaiting_wait":true,"unreaped":false},"outcome":"exited","now_ns":50}"#,
+            r#"{"op":"reap_owned","phase":"step","state":{"phase":"wait_terminate","child_count":0,"alive":[],"cursor":0,"deadline_ns":100,"awaiting_wait":false,"unreaped":false},"now_ns":50}"#,
+            r#"{"op":"reap_owned","phase":"step","state":{"phase":"wait_terminate","child_count":2,"alive":[],"cursor":0,"deadline_ns":100,"awaiting_wait":false,"unreaped":false},"now_ns":50}"#,
             r#"{"op":"nope"}"#,
         ] {
             let mut out = Vec::new();

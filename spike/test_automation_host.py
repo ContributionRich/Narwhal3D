@@ -855,8 +855,9 @@ class CliTests(unittest.TestCase):
 
     def test_lifecycle_planner_refuses_bad_replies(self):
         for bad_cfg in (
-            {"action": "retain_live_app", "retain": True, "wait_app": False, "delete_dir": False, "signal_app": True},
+            {"action": "delete_unused", "retain": True, "wait_app": False, "delete_dir": False, "signal_app": True},
             {"action": "delete_unused", "retain": True, "wait_app": False, "delete_dir": True, "signal_app": False},
+            {"action": "retain_live_app", "retain": True, "wait_app": False, "delete_dir": False, "signal_app": False},
         ):
             res = subprocess.CompletedProcess([], 0, json.dumps({"ok": True, "value": bad_cfg}).encode(), b"")
             with patch.object(self.cli, "_planner_binary", return_value=self.root / "planner"), \
@@ -867,12 +868,26 @@ class CliTests(unittest.TestCase):
         for bad_reap in (
             {"action": "wait", "index": 99, "timeout": 1.0, "state": {}},
             {"action": "wait", "index": 0, "timeout": -1.0, "state": {}},
+            {"action": "wait", "index": 0, "timeout": float("inf"), "state": {}},
+            {"action": "wait", "index": 0, "timeout": float("nan"), "state": {}},
+            {"action": "wait", "index": 0, "timeout": 999.0, "state": {}},
         ):
-            res = subprocess.CompletedProcess([], 0, json.dumps({"ok": True, "value": bad_reap}).encode(), b"")
+            res = subprocess.CompletedProcess(
+                [], 0, json.dumps({"ok": True, "value": bad_reap}, allow_nan=True).encode(), b"",
+            )
             with patch.object(self.cli, "_planner_binary", return_value=self.root / "planner"), \
                  patch.object(self.cli.subprocess, "run", return_value=res):
                 with self.assertRaisesRegex(self.cli.LaunchError, "native launch planner failed"):
                     self.cli.reap_owned([Child()])
+        # Repeating non-terminal RPC reply must hit the step bound, never loop forever.
+        repeating = subprocess.CompletedProcess(
+            [], 0, json.dumps({"ok": True, "value": {"action": "kill", "index": 0, "state": {"phase": "wait_terminate"}}}).encode(), b"",
+        )
+        with patch.object(self.cli, "_planner_binary", return_value=self.root / "planner"), \
+             patch.object(self.cli.subprocess, "run", return_value=repeating) as run_mock:
+            with self.assertRaisesRegex(self.cli.LaunchError, "native launch planner failed"):
+                self.cli.reap_owned([Child()])
+            self.assertEqual(run_mock.call_count, 5)
 
     def test_child_descriptors_stdio_ready_and_reap(self):
         self.supervise_case("success")
