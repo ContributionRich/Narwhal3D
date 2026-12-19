@@ -6,6 +6,7 @@ use narwhal_pure_core::center_mark::{
     build_center_mark, compute_center_mark, extract_exact_circle, format_annotation_length,
     AnnotationStyle, AnnotationStyleTable, CenterMarkError, CircularInput, Point3,
 };
+use narwhal_pure_core::detmath::DetMath;
 
 fn dist3(a: Point3, b: Point3) -> f64 {
     let dx = a[0] - b[0];
@@ -42,12 +43,12 @@ fn rational_arc_in_plane(
     assert!(spans >= 1);
     let d_theta = sweep_angle / (spans as f64);
     let half_d = 0.5 * d_theta;
-    let w_mid = half_d.cos();
-    let tan_half = half_d.tan();
+    let w_mid = half_d.dcos();
+    let tan_half = half_d.dtan();
 
     let eval_pt = |theta: f64| -> Point3 {
-        let c = radius * theta.cos();
-        let s = radius * theta.sin();
+        let c = radius * theta.dcos();
+        let s = radius * theta.dsin();
         [
             center[0] + c * x_axis[0] + s * y_axis[0],
             center[1] + c * x_axis[1] + s * y_axis[1],
@@ -77,9 +78,9 @@ fn rational_arc_in_plane(
         let p_end = eval_pt(a1);
 
         let t0 = [
-            -a0.sin() * x_axis[0] + a0.cos() * y_axis[0],
-            -a0.sin() * x_axis[1] + a0.cos() * y_axis[1],
-            -a0.sin() * x_axis[2] + a0.cos() * y_axis[2],
+            -a0.dsin() * x_axis[0] + a0.dcos() * y_axis[0],
+            -a0.dsin() * x_axis[1] + a0.dcos() * y_axis[1],
+            -a0.dsin() * x_axis[2] + a0.dcos() * y_axis[2],
         ];
         let offset = radius * tan_half;
         let shoulder = [
@@ -576,7 +577,7 @@ fn knot_scale_tiny_radius_and_span_edge_cases() {
     );
 
     // 4. Noncircular tiny appended span [1, 1 + 2^-41] must be rejected, never skipped
-    let eps_span = f64::powi(2.0, -41);
+    let eps_span = 2.0_f64.dpowi(-41);
     let tricky_knots = [0.0, 0.0, 1.0, 1.0, 1.0 + eps_span, 1.0 + eps_span];
     let tricky_cvs = [
         1.0,

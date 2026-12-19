@@ -139,7 +139,7 @@ pub enum CommandId {
     DupEdge = 67,
     DupBorder = 68,
     /// #979: surface `(u, v)` inverse evaluation at a picked location.
-    EvaluateUVPt = 36,
+    EvaluateUVPt = 73,
 }
 
 impl CommandId {
@@ -219,7 +219,7 @@ impl CommandId {
             52 => Some(Self::Pyramid),
             53 => Some(Self::TruncatedPyramid),
             54 => Some(Self::Tube),
-            36 => Some(Self::EvaluateUVPt),
+            73 => Some(Self::EvaluateUVPt),
             _ => None,
         }
     }
@@ -1343,7 +1343,7 @@ pub enum EffectKind {
     /// Surface `(u, v)` evaluation (#979): `nc_session_effect_names` gives `[target_name]`;
     /// `nc_session_effect_points` gives `[point, [create_point, normalized, 0]]`;
     /// reply/claim `point` is `point`.
-    EvaluateUVPt = 38,
+    EvaluateUVPt = 67,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1948,7 +1948,14 @@ impl Session {
         options: EvaluateUvPtOptions,
     ) -> (Self, Reply) {
         let protocol = Protocol::new(evaluate_uv_pt::descriptor(options));
-        Self::start(Some(CommandId::EvaluateUVPt), protocol, revision, ctx, 0.0)
+        Self::start(
+            Some(CommandId::EvaluateUVPt),
+            protocol,
+            revision,
+            ctx,
+            0.0,
+            false,
+        )
     }
 
     /// Read the persisted `EvaluateUVPt` options from the current session state.
@@ -2951,6 +2958,7 @@ impl Session {
                         self.state = State::Finished;
                         let reply = self.reply(request, Transition::Done, message, clear_selection);
                         return (self, reply);
+                    }
                     Some(CommandId::EvaluateUVPt) => {
                         match evaluate_uv_pt::build_request(&self.protocol) {
                             Ok(req) => Payload::EvaluateUVPt(req),

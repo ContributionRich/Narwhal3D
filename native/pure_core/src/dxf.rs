@@ -2205,6 +2205,7 @@ fn writer_units(name: &[u8], mode: u8) -> Result<(i64, Option<i64>), WriterError
 }
 pub(crate) fn writer_units_metadata(name: &[u8], mode: u8) -> Option<(i64, Option<i64>)> {
     writer_units(name, mode).ok()
+}
 
 /// Resolve DXF `$INSUNITS` code and `$MEASUREMENT` flag for a named unit.
 pub(crate) fn unit_codes_by_name(name: &[u8]) -> (i64, Option<i64>) {

@@ -2,13 +2,13 @@
 //!
 //! Exact geometric and acceptance tests for `narwhal_pure_core::hatch` (#962).
 
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::hatch::{
     extract_boundary_regions, hatch_curves, hatch_from_boundary_curves, hatch_from_closed_curves,
     ExactCurve3d, ExactLine3d, ExactNurbs3d, ExactSegment3d, GradientFill, GradientKind,
     GradientStop, HatchError, HatchFillKind, HatchLineDefinition, HatchObject, HatchOptions,
     HatchPattern, HatchPatternTable, PlaneFrame,
 };
-use narwhal_pure_core::detmath::DetMath;
 use std::f64::consts::PI;
 
 fn rational_circle_nurbs(plane: PlaneFrame, radius: f64) -> ExactCurve3d {

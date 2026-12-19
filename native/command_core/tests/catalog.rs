@@ -65,8 +65,7 @@ fn final_registry_matches_the_measured_python_registry_in_order() {
         .into_iter()
         .map(|r| (r[0].clone(), r[1].clone(), r[3].clone()))
         .collect();
-    assert_eq!(want.len(), 225);
-    assert_eq!(want.len(), 201);
+    assert_eq!(want.len(), 226);
     assert_eq!(got, want);
 }
 
@@ -330,7 +329,7 @@ fn late_registration_replaces_in_place_and_appends_new_names() {
         .iter()
         .position(|e| e.key == "layer")
         .unwrap();
-    assert_eq!(layer, 120);
+    assert_eq!(layer, 121);
     assert_eq!(catalog.entries()[layer].provider, Provider::Layer);
     let save = catalog
         .entries()
@@ -339,7 +338,7 @@ fn late_registration_replaces_in_place_and_appends_new_names() {
         .unwrap();
     assert_eq!(
         (save, catalog.entries()[save].provider),
-        (117, Provider::File)
+        (118, Provider::File)
     );
 
     let mut catalog = catalog;
@@ -417,11 +416,13 @@ fn native_is_claimed_only_for_implemented_commands_with_the_adapter_enabled() {
         .cloned()
         .collect();
     assert_eq!(got, ungated);
-    let mut all = native(&Catalog::build(&HostFacts {
+    let mut all_catalog = Catalog::build(&HostFacts {
         document_adapter: true,
         native_polyline: true,
         ..HostFacts::default()
-    }));
+    });
+    all_catalog.register(Provider::Commands, "EvaluateUVPt");
+    let mut all = native(&all_catalog);
     all.sort_by_key(|(_, id)| *id as u32);
     assert_eq!(all, want);
     assert!(native(&Catalog::build(&HostFacts {
@@ -429,7 +430,6 @@ fn native_is_claimed_only_for_implemented_commands_with_the_adapter_enabled() {
         ..HostFacts::default()
     }))
     .is_empty());
-    assert_eq!(got, want);
     assert!(NATIVE.iter().any(|&(p, k, id)| {
         p == Provider::Commands && k == "evaluateuvpt" && id == CommandId::EvaluateUVPt
     }));
@@ -521,7 +521,7 @@ fn late_providers_register_in_the_order_the_host_reports() {
         "unlisted providers follow in LATE order"
     );
     assert_eq!(
-        catalog.entries()[120].provider,
+        catalog.entries()[121].provider,
         Provider::Layer,
         "replaced in place"
     );

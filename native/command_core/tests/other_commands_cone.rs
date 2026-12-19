@@ -5,6 +5,7 @@
 //! and `make_cone` in `narwhal3d/bridge.py`.
 
 use narwhal_command_core::other_commands::cone::v1::*;
+use narwhal_pure_core::detmath::DetMath;
 
 const SESSION: u64 = 41;
 const DOC: [u8; 16] = [17; 16];
@@ -1035,7 +1036,7 @@ fn resource_bounds_exact_admission_and_plus_one_rejection() {
     let mut circle_pts = Vec::with_capacity(MAX_RECORDS_V1);
     for i in 0..MAX_RECORDS_V1 {
         let angle = (i as f64) * (2.0 * std::f64::consts::PI / (MAX_RECORDS_V1 as f64));
-        circle_pts.push([angle.cos(), angle.sin(), 0.0]);
+        circle_pts.push([angle.dcos(), angle.dsin(), 0.0]);
     }
     let fit_ok = dfp.parsed(ParsedInputV1::FitPoints(circle_pts.clone()));
     assert_eq!(await_prompt(&fit_ok), FamilyPromptV1::Height);

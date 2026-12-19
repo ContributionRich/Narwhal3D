@@ -210,7 +210,6 @@ fn the_c_abi_returns_rows_and_the_report() {
     assert_eq!(unsafe { nc_selection_compute(&mut r) }, MALFORMED);
     let mut bad = rows.clone();
     bad[0].flags = OBJECT_FLAGS + 1; // past the defined flag bits
-    bad[0].flags = 64; // past the defined flag bits
     let mut r = request(SELECT_ALL, &bad, &mut out, &mut text);
     assert_eq!(unsafe { nc_selection_compute(&mut r) }, MALFORMED);
     let wanted = [7u32];
@@ -747,76 +746,6 @@ fn abi_filter(command: u32) -> (Vec<String>, u32, String) {
             kind: o.kind,
             flags: o.flags,
             faces: o.faces,
-#[test]
-fn selbadobjects_selects_visible_unlocked_invalid_brep_curve_and_mesh() {
-    let f = vec![
-        obj("GoodBox", OBJECT_BREP, 0, 6),
-        obj("GoodCrv", OBJECT_CURVE, OBJECT_CLOSED, 0),
-        obj("GoodMesh", OBJECT_MESH, 0, 0),
-        obj("BadBrep", OBJECT_BREP, OBJECT_INVALID, 6),
-        obj("BadSrf", OBJECT_BREP, OBJECT_INVALID, 1),
-        obj("BadCrv", OBJECT_CURVE, OBJECT_INVALID | OBJECT_CLOSED, 0),
-        obj("BadMesh", OBJECT_MESH, OBJECT_INVALID, 0),
-        obj("HidBad", OBJECT_BREP, OBJECT_INVALID | OBJECT_HIDDEN, 6),
-        obj("LockBad", OBJECT_CURVE, OBJECT_INVALID | OBJECT_LOCKED, 0),
-    ];
-    let (rows, apply) = select(SELECT_BAD_OBJECTS, &f, &[]).unwrap();
-    assert_eq!(apply, APPLY_DOCUMENT);
-    assert_eq!(rows, vec![3, 4, 5, 6]);
-    assert_eq!(
-        names(&f, SELECT_BAD_OBJECTS, &[]),
-        ["BadBrep", "BadSrf", "BadCrv", "BadMesh"]
-    );
-    assert_eq!(
-        report(SELECT_BAD_OBJECTS, &f, &[], &rows, &[]).unwrap(),
-        "4 objects added to selection."
-    );
-    assert_eq!(
-        report(
-            SELECT_BAD_OBJECTS,
-            &f,
-            &["BadBrep", "BadSrf", "BadCrv", "BadMesh"],
-            &rows,
-            &[]
-        )
-        .unwrap(),
-        "No objects added to selection."
-    );
-    // Single-kind nouns on SelBadObjects
-    assert_eq!(
-        report(SELECT_BAD_OBJECTS, &f, &[], &[3], &[]).unwrap(),
-        "1 polysurface added to selection."
-    );
-    assert_eq!(
-        report(SELECT_BAD_OBJECTS, &f, &[], &[5], &[]).unwrap(),
-        "1 curve added to selection."
-    );
-    assert_eq!(
-        report(SELECT_BAD_OBJECTS, &f, &[], &[6], &[]).unwrap(),
-        "1 mesh added to selection."
-    );
-    // Only valid objects -> selects none
-    let valid_only = &f[..3];
-    let (none_rows, _) = select(SELECT_BAD_OBJECTS, valid_only, &[]).unwrap();
-    assert!(none_rows.is_empty());
-    assert_eq!(
-        report(SELECT_BAD_OBJECTS, valid_only, &[], &none_rows, &[]).unwrap(),
-        "No objects added to selection."
-    );
-}
-
-#[test]
-fn selbadobjects_c_abi_round_trip() {
-    let labels = ["GoodBox", "BadBrep", "HidBad"];
-    let kinds = [OBJECT_BREP, OBJECT_BREP, OBJECT_BREP];
-    let flags = [0, OBJECT_INVALID, OBJECT_INVALID | OBJECT_HIDDEN];
-    let rows_in: Vec<SelectionObject> = (0..3)
-        .map(|i| SelectionObject {
-            name: labels[i].as_ptr(),
-            name_len: labels[i].len(),
-            kind: kinds[i],
-            flags: flags[i],
-            faces: 6,
             layer: 0,
             groups: ptr::null(),
             group_count: 0,
@@ -1317,6 +1246,87 @@ fn threshold_c_abi_renders_defaults_and_advances() {
         threshold_abi(SELECT_SMALL, THRESHOLD_LINE, "", 1.0, 2).0,
         MALFORMED
     );
+}
+
+#[test]
+fn selbadobjects_selects_visible_unlocked_invalid_brep_curve_and_mesh() {
+    let f = vec![
+        obj("GoodBox", OBJECT_BREP, 0, 6),
+        obj("GoodCrv", OBJECT_CURVE, OBJECT_CLOSED, 0),
+        obj("GoodMesh", OBJECT_MESH, 0, 0),
+        obj("BadBrep", OBJECT_BREP, OBJECT_INVALID, 6),
+        obj("BadSrf", OBJECT_BREP, OBJECT_INVALID, 1),
+        obj("BadCrv", OBJECT_CURVE, OBJECT_INVALID | OBJECT_CLOSED, 0),
+        obj("BadMesh", OBJECT_MESH, OBJECT_INVALID, 0),
+        obj("HidBad", OBJECT_BREP, OBJECT_INVALID | OBJECT_HIDDEN, 6),
+        obj("LockBad", OBJECT_CURVE, OBJECT_INVALID | OBJECT_LOCKED, 0),
+    ];
+    let (rows, apply) = select(SELECT_BAD_OBJECTS, &f, &[]).unwrap();
+    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(rows, vec![3, 4, 5, 6]);
+    assert_eq!(
+        names(&f, SELECT_BAD_OBJECTS, &[]),
+        ["BadBrep", "BadSrf", "BadCrv", "BadMesh"]
+    );
+    assert_eq!(
+        report(SELECT_BAD_OBJECTS, &f, &[], &rows, &[]).unwrap(),
+        "4 objects added to selection."
+    );
+    assert_eq!(
+        report(
+            SELECT_BAD_OBJECTS,
+            &f,
+            &["BadBrep", "BadSrf", "BadCrv", "BadMesh"],
+            &rows,
+            &[]
+        )
+        .unwrap(),
+        "No objects added to selection."
+    );
+    // Single-kind nouns on SelBadObjects
+    assert_eq!(
+        report(SELECT_BAD_OBJECTS, &f, &[], &[3], &[]).unwrap(),
+        "1 polysurface added to selection."
+    );
+    assert_eq!(
+        report(SELECT_BAD_OBJECTS, &f, &[], &[5], &[]).unwrap(),
+        "1 curve added to selection."
+    );
+    assert_eq!(
+        report(SELECT_BAD_OBJECTS, &f, &[], &[6], &[]).unwrap(),
+        "1 mesh added to selection."
+    );
+    // Only valid objects -> selects none
+    let valid_only = &f[..3];
+    let (none_rows, _) = select(SELECT_BAD_OBJECTS, valid_only, &[]).unwrap();
+    assert!(none_rows.is_empty());
+    assert_eq!(
+        report(SELECT_BAD_OBJECTS, valid_only, &[], &none_rows, &[]).unwrap(),
+        "No objects added to selection."
+    );
+}
+
+#[test]
+fn selbadobjects_c_abi_round_trip() {
+    let labels = ["GoodBox", "BadBrep", "HidBad"];
+    let kinds = [OBJECT_BREP, OBJECT_BREP, OBJECT_BREP];
+    let flags = [0, OBJECT_INVALID, OBJECT_INVALID | OBJECT_HIDDEN];
+    let rows_in: Vec<SelectionObject> = (0..3)
+        .map(|i| SelectionObject {
+            name: labels[i].as_ptr(),
+            name_len: labels[i].len(),
+            kind: kinds[i],
+            flags: flags[i],
+            faces: 6,
+            layer: 0,
+            groups: ptr::null(),
+            group_count: 0,
+            user_text: ptr::null(),
+            user_text_count: 0,
+            fingerprint: ptr::null(),
+            fingerprint_len: 0,
+        })
+        .collect();
     let mut out = [0u32; 4];
     let mut text = [0u8; 64];
     let mut r = request(SELECT_BAD_OBJECTS, &rows_in, &mut out, &mut text);

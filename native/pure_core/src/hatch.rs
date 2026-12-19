@@ -2213,7 +2213,10 @@ impl Seg2d {
                 theta1,
             } => {
                 let th = theta0 + u * (theta1 - theta0);
-                Ok([center[0] + radius * th.dcos(), center[1] + radius * th.dsin()])
+                Ok([
+                    center[0] + radius * th.dcos(),
+                    center[1] + radius * th.dsin(),
+                ])
             }
             Self::Nurbs { curve_3d, .. } => {
                 let view = curve_3d

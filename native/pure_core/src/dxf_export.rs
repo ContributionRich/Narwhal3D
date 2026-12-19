@@ -19,6 +19,7 @@
 //! - Empty polycurves and degenerate `< 2`-point polylines are skipped cleanly
 //!   without error or crash (related to `#545`).
 
+use crate::detmath::DetMath;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::f64::consts::PI;
@@ -825,7 +826,7 @@ fn circle_segments_for_tol(
         PI
     } else {
         let cos_val = (1.0 - tol / radius).clamp(-1.0, 1.0);
-        cos_val.acos()
+        cos_val.dacos()
     };
     let mut n = if half_angle_bound <= 1e-15 {
         MAX_APPROX_POINTS
@@ -834,7 +835,7 @@ fn circle_segments_for_tol(
     };
     n = n.max(min_segs).min(MAX_APPROX_POINTS);
     loop {
-        let sagitta = (radius * (1.0 - (sweep_rad / (2.0 * n as f64)).cos())).max(0.0);
+        let sagitta = (radius * (1.0 - (sweep_rad / (2.0 * n as f64)).dcos())).max(0.0);
         if sagitta <= tol {
             return Ok((n, sagitta));
         }
@@ -858,7 +859,7 @@ fn approx_tilted_circle_arc(
     let max_disp = Cell::new(0.0f64);
     let (pts, dev) = approx_parametric_spans(
         |theta| {
-            let (s, c) = theta.sin_cos();
+            let (s, c) = theta.dsin_cos();
             let dx = radius * (c * x_axis[0] + s * y_axis[0]);
             let dy = radius * (c * x_axis[1] + s * y_axis[1]);
             let dz = if project_2d {
@@ -1603,14 +1604,14 @@ fn export_single_curve(
             let mut max_vertex_disp = 0.0f64;
             for k in 0..n {
                 let theta = 2.0 * PI * (k as f64) / (n as f64);
-                let (s, c) = theta.sin_cos();
+                let (s, c) = theta.dsin_cos();
                 let rel_x = radius * c;
                 let rel_y = radius * s;
                 let pt = [ctr[0] + rel_x, ctr[1] + rel_y, ctr[2]];
                 if !point_finite(pt) {
                     return Err(ExportError::NonFiniteCoordinate);
                 }
-                let disp = (pt[0] - ctr[0] - rel_x).hypot(pt[1] - ctr[1] - rel_y);
+                let disp = (pt[0] - ctr[0] - rel_x).dhypot(pt[1] - ctr[1] - rel_y);
                 if !disp.is_finite() {
                     return Err(ExportError::NonFiniteCoordinate);
                 }
@@ -1740,14 +1741,14 @@ fn export_single_curve(
             let mut max_vertex_disp = 0.0f64;
             for k in 0..=n {
                 let theta = a0 + sweep * (k as f64) / (n as f64);
-                let (s, c) = theta.sin_cos();
+                let (s, c) = theta.dsin_cos();
                 let rel_x = radius * c;
                 let rel_y = radius * s;
                 let pt = [ctr[0] + rel_x, ctr[1] + rel_y, ctr[2]];
                 if !point_finite(pt) {
                     return Err(ExportError::NonFiniteCoordinate);
                 }
-                let disp = (pt[0] - ctr[0] - rel_x).hypot(pt[1] - ctr[1] - rel_y);
+                let disp = (pt[0] - ctr[0] - rel_x).dhypot(pt[1] - ctr[1] - rel_y);
                 if !disp.is_finite() {
                     return Err(ExportError::NonFiniteCoordinate);
                 }

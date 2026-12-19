@@ -11,7 +11,7 @@
 # 2026-12-17: nb, sllayer, slru, yu re-derived with SelLayerNumber registered (its name joins the prefix/fuzzy candidates).
 # 2026-12-17: yy re-derived with CopyToLayer registered (its name joins the prefix/fuzzy candidates).
 # 2026-12-18: cr and vv re-derived with CrvDeviation registered (alphabetically first cr prefix; vv joins CrvDeviation fuzzy match).
-# 2026-12-18: aj, bb, bj, dj, ej, js, lb, lj, sj re-derived with SelBadObjects registered (joins fuzzy candidates).
+# 2026-12-19: aj, bb, dj, js, lj re-derived with SelBadObjects registered (joins fuzzy candidates).
 a	addtogroup
 b	blendcrv
 c	-
@@ -47,8 +47,7 @@ af	-
 ag	-
 ah	-
 ai	-
-aj	setlayertoobject
-aj	selbadobjects
+aj	-
 ak	snaptolocked
 al	-
 am	-
@@ -334,8 +333,7 @@ lf	-
 lg	-
 lh	-
 li	line
-lj	setlayertoobject
-lj	selbadobjects
+lj	-
 lk	-
 ll	-
 lm	-

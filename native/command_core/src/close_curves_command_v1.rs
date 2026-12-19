@@ -32,6 +32,7 @@ use crate::{
     LIMIT, MALFORMED, OK, OUTCOME_APPLIED, OUTCOME_CANCELLED, OUTCOME_FAILED, OUT_OF_ORDER,
     REPLY_CLEAR_SELECTION, STALE,
 };
+use narwhal_pure_core::detmath::DetMath;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::{align_of, size_of};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -479,7 +480,7 @@ fn distance_3d(a: [f64; 3], b: [f64; 3]) -> Option<f64> {
     let dx = b[0] - a[0];
     let dy = b[1] - a[1];
     let dz = b[2] - a[2];
-    let d = dx.hypot(dy).hypot(dz);
+    let d = dx.dhypot(dy).dhypot(dz);
     d.is_finite().then_some(d)
 }
 
@@ -1026,7 +1027,7 @@ impl CloseCurvesSession {
                     clear_selection: step.clear_selection,
                 }
             }
-            Next::Finish => {
+            Next::Finish | Next::Done => {
                 self.state = SessionState::Finished;
                 SessionReplyV1 {
                     request,

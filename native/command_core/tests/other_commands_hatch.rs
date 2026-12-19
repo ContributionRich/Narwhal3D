@@ -3,12 +3,12 @@
 //! Integration tests for the offline `Hatch` V1 session (#962).
 
 use narwhal_command_core::other_commands::hatch::v1::*;
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::hatch::{
     hatch_curves, ExactCurve3d, GradientFill, GradientKind, GradientStop, HatchFillKind,
     HatchOptions, HatchPatternTable, PlaneFrame,
 };
 use std::collections::HashMap;
-use narwhal_pure_core::detmath::DetMath;
 use std::f64::consts::PI;
 
 const SESSION: u64 = 962;

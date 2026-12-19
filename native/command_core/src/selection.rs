@@ -72,6 +72,8 @@ pub const SELECT_SHORT_CURVES: u32 = 33;
 /// The host reports the diagonal in the `fingerprint` slot; `arguments` are the size and
 /// `OmitPoints` (`Yes`/`No`).
 pub const SELECT_SMALL: u32 = 34;
+/// SelBadObjects (#999): select visible, unlocked objects that fail the validity check.
+pub const SELECT_BAD_OBJECTS: u32 = 35;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
@@ -88,8 +90,6 @@ const TYPE_FILTERS: &[u32] = &[
     SELECT_TRIMMED_SURFACES,
     SELECT_UNTRIMMED_SURFACES,
 ];
-/// SelBadObjects (#999): select visible, unlocked objects that fail the validity check.
-pub const SELECT_BAD_OBJECTS: u32 = 21;
 
 /// Object kinds the host reports (the rhino3dm geometry class).
 pub const OBJECT_OTHER: u32 = 0;
@@ -117,16 +117,10 @@ pub const OBJECT_TRIMMED: u32 = 256;
 /// The shape facts above could not be read: the object matches none of their filters,
 /// neither the positive nor the negative one.
 pub const OBJECT_SHAPE_UNKNOWN: u32 = 512;
-/// Every flag the host may report.
-pub const OBJECT_FLAGS: u32 = 1023;
 /// Object failed the kernel/openNURBS validity check (`SelBadObjects`).
-pub const OBJECT_INVALID: u32 = 32;
-const DEFINED_OBJECT_FLAGS: u32 = OBJECT_HIDDEN
-    | OBJECT_LOCKED
-    | OBJECT_CLOSED
-    | OBJECT_CLOSED_UNKNOWN
-    | OBJECT_ABNORMAL
-    | OBJECT_INVALID;
+pub const OBJECT_INVALID: u32 = 1024;
+/// Every flag the host may report.
+pub const OBJECT_FLAGS: u32 = 2047;
 
 /// How the host applies the selection: through the viewport session (refusing
 /// without one, as `SelAll` always has) or straight on the document context.
@@ -275,8 +269,7 @@ pub fn select(
             distinct(&|o| o.selectable() && !selected.contains(&o.name.as_str())),
             APPLY_VIEWPORT,
         ),
-        c if is_type_filter(c) => (
-        SELECT_CURVES..=SELECT_OPEN_CURVES | SELECT_BAD_OBJECTS => (
+        c if is_type_filter(c) || c == SELECT_BAD_OBJECTS => (
             (0..objects.len())
                 .filter(|&i| objects[i].selectable() && objects[i].matches(command))
                 .collect(),
@@ -1065,10 +1058,6 @@ unsafe fn objects(rows: &[SelectionObject], mutable: &[Span]) -> Result<Vec<Obje
     rows.iter()
         .map(|r| {
             if r.kind > OBJECT_MESH || r.flags > OBJECT_FLAGS || r.user_text_count % 2 != 0 {
-            if r.kind > OBJECT_MESH
-                || (r.flags & !DEFINED_OBJECT_FLAGS) != 0
-                || r.user_text_count % 2 != 0
-            {
                 return Err(MALFORMED);
             }
             let user = names(slice(r.user_text, r.user_text_count, mutable)?, mutable)?;
@@ -1219,8 +1208,8 @@ pub unsafe extern "C" fn nc_selection_report(request: *mut SelectionRequest) -> 
             || !((SELECT_ALL..=SELECT_KEY_VALUE).contains(&r.command)
                 || r.command == SELECT_ID
                 || is_type_filter(r.command)
+                || r.command == SELECT_BAD_OBJECTS
                 || is_threshold(r.command))
-                || r.command == SELECT_BAD_OBJECTS)
         // later ids report from compute
         {
             return Err(MALFORMED);
@@ -1305,7 +1294,25 @@ pub unsafe extern "C" fn nc_selection_threshold(request: *mut ThresholdRequest) 
         let (state, done, message) = match r.input {
             THRESHOLD_PROMPT_ONLY => (state, false, None),
             THRESHOLD_LINE => {
-                let line = text(r.text, r.text_len)?;
+                // The prompt/message out-buffers and the record itself are written below;
+                // the typed line must not alias any of them.
+                let mut mutable = vec![validate_span(
+                    r as *const ThresholdRequest as *const u8,
+                    std::mem::size_of::<ThresholdRequest>(),
+                    None,
+                )?
+                .ok_or(MALFORMED)?];
+                mutable.extend(validate_span(
+                    r.prompt as *const u8,
+                    r.prompt_capacity,
+                    None,
+                )?);
+                mutable.extend(validate_span(
+                    r.message as *const u8,
+                    r.message_capacity,
+                    None,
+                )?);
+                let line = text(r.text, r.text_len, &mutable)?;
                 match threshold_step(r.command, state, line).ok_or(MALFORMED)? {
                     ThresholdStep::Done(s) => (s, true, None),
                     ThresholdStep::Prompt { state, message } => (state, false, message),

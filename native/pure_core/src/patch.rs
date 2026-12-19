@@ -32,6 +32,7 @@
     clippy::type_complexity
 )]
 
+use crate::detmath::DetMath;
 use crate::{checked_slice, checked_slice_mut, raw_span_is_valid};
 
 pub const CONT_G0: u8 = 0;
@@ -200,7 +201,7 @@ fn unit(a: V3) -> Option<V3> {
 }
 fn angle(a: V3, b: V3) -> f64 {
     match (unit(a), unit(b)) {
-        (Some(u), Some(v)) => dot(u, v).clamp(-1.0, 1.0).acos(),
+        (Some(u), Some(v)) => dot(u, v).clamp(-1.0, 1.0).dacos(),
         _ => 0.0,
     }
 }
@@ -1086,7 +1087,7 @@ pub fn build_patch(input: &PatchInput) -> Result<PatchResult, PatchError> {
                 .points
                 .iter()
                 .zip(&sides[opposite[slot]].edge.points)
-                .map(|(p, q)| distance(*p, *q).powi(2))
+                .map(|(p, q)| distance(*p, *q).dpowi(2))
                 .collect();
             let surface = Some((&control[..], rows, knots.as_slice(), slot));
             ordered_reports.push((
@@ -1587,13 +1588,13 @@ mod tests {
     #[test]
     fn four_space_curves_build_within_tolerance() {
         let n = 33;
-        let curve = |t: f64| [t, 0.2 * (t * std::f64::consts::PI).sin(), 0.1 * t * t];
+        let curve = |t: f64| [t, 0.2 * (t * std::f64::consts::PI).dsin(), 0.1 * t * t];
         // Analytic tangents: a coarse finite difference of the samples would
         // itself introduce a ~1e-3 rad error on the sine component.
         let tangent = |t: f64| {
             unit([
                 1.0,
-                0.2 * std::f64::consts::PI * (t * std::f64::consts::PI).cos(),
+                0.2 * std::f64::consts::PI * (t * std::f64::consts::PI).dcos(),
                 0.2 * t,
             ])
             .unwrap()

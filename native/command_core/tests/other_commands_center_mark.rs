@@ -3,6 +3,7 @@
 //! Integration tests for the offline `CenterMark` V1 session (Issue #952).
 
 use narwhal_command_core::other_commands::center_mark::v1::*;
+use narwhal_pure_core::detmath::DetMath;
 
 const SESSION: u64 = 952;
 const DOC: [u8; 16] = [0x95; 16];
@@ -38,10 +39,10 @@ fn rational_arc_nurbs(
 ) -> ExactCircularGeometryV1 {
     let d_theta = sweep / (spans as f64);
     let half_d = 0.5 * d_theta;
-    let w_mid = half_d.cos();
-    let tan_half = half_d.tan();
+    let w_mid = half_d.dcos();
+    let tan_half = half_d.dtan();
 
-    let eval_pt = |theta: f64| -> Point3 { [cx + r * theta.cos(), cy + r * theta.sin(), cz] };
+    let eval_pt = |theta: f64| -> Point3 { [cx + r * theta.dcos(), cy + r * theta.dsin(), cz] };
 
     let mut knots = Vec::with_capacity(2 * spans + 2);
     knots.push(0.0);
@@ -63,8 +64,8 @@ fn rational_arc_nurbs(
         let p_start = eval_pt(a0);
         let p_end = eval_pt(a1);
         let shoulder = [
-            p_start[0] - r * tan_half * a0.sin(),
-            p_start[1] + r * tan_half * a0.cos(),
+            p_start[0] - r * tan_half * a0.dsin(),
+            p_start[1] + r * tan_half * a0.dcos(),
             cz,
         ];
         cvs.extend_from_slice(&[

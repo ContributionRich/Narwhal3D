@@ -2702,7 +2702,8 @@ pub mod v1 {
 
     #[inline]
     fn norm3(v: Point3) -> f64 {
-        v[0].hypot(v[1]).hypot(v[2])
+        use narwhal_pure_core::detmath::DetMath;
+        v[0].dhypot(v[1]).dhypot(v[2])
     }
 
     fn normalize3(v: Point3) -> Option<Point3> {

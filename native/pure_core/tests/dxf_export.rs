@@ -9,6 +9,7 @@
 //! surface modes, and round-trip loading through `narwhal_pure_core_dxf_decode`
 //! and `narwhal_pure_core_dxf_reader24_decode`.
 
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::dxf::{
     narwhal_pure_core_dxf_decode, narwhal_pure_core_dxf_decode_size,
     narwhal_pure_core_dxf_reader24_decode, DxfReader24Diagnostic,
@@ -252,8 +253,8 @@ fn circle_and_spline_exported_lines_stay_within_tolerance_with_reported_deviatio
     // Verify circle vertices lie on radius 10.0 within floating-point format precision.
     let circle_segs = report.approximations[0].segment_count;
     for ent in &decoded.entities[..circle_segs] {
-        let r0 = (ent.coords[0].powi(2) + ent.coords[1].powi(2)).sqrt();
-        let r1 = (ent.coords[3].powi(2) + ent.coords[4].powi(2)).sqrt();
+        let r0 = (ent.coords[0].dpowi(2) + ent.coords[1].dpowi(2)).sqrt();
+        let r1 = (ent.coords[3].dpowi(2) + ent.coords[4].dpowi(2)).sqrt();
         assert!((r0 - 10.0).abs() < 1e-6);
         assert!((r1 - 10.0).abs() < 1e-6);
     }

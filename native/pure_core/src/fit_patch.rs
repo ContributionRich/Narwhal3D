@@ -22,6 +22,7 @@
 
 #![allow(clippy::type_complexity, clippy::needless_range_loop)]
 
+use crate::detmath::DetMath;
 use crate::patch::{
     basis, chain_loop, clamped_knots, coons_grid, ranges_overlap, solve, BoundaryEdge, Continuity,
     EdgeReport, Neighbour, Oriented, PatchError, PatchInput,
@@ -680,7 +681,7 @@ pub fn build_fit(input: &FitInput) -> Result<FitResult, PatchError> {
                     evaluate(&control, ncp_u, ncp_v, &du, &bv)
                 };
                 if let (Some(got), Some(want)) = (v3_unit(inward), v3_unit(nb.cross_tangents[i])) {
-                    tangent = tangent.max(v3_dot(got, want).clamp(-1.0, 1.0).acos());
+                    tangent = tangent.max(v3_dot(got, want).clamp(-1.0, 1.0).dacos());
                 }
                 if side.edge.continuity == Continuity::G2 {
                     let second = if on_u_side {
@@ -1165,7 +1166,7 @@ mod tests {
         request.curves = vec![(0..9)
             .map(|i| {
                 let t = i as f64 / 8.0;
-                [t, 0.5, 0.2 * (t * std::f64::consts::PI).sin()]
+                [t, 0.5, 0.2 * (t * std::f64::consts::PI).dsin()]
             })
             .collect()];
         let result = build_fit(&request).expect("an interior curve must fit");

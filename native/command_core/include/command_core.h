@@ -104,7 +104,7 @@ extern "C" {
 #define NC_COMMAND_ORIENT 71u /* two reference points onto two target points; Scale No/1D/3D; TRANSFORM_OBJECTS / COPY_TRANSFORMED */
 #define NC_COMMAND_ORIENT3PT 72u /* three reference points onto three target points; Scale; TRANSFORM_OBJECTS / COPY_TRANSFORMED */
 #define NC_COMMAND_CURVATURE 45u /* #978: exact curve/surface curvature reporting and MarkCurvature */
-#define NC_COMMAND_EVALUATE_UV_PT 36u /* #979: surface (u,v) inverse evaluation, CreatePoint/Normalized options */
+#define NC_COMMAND_EVALUATE_UV_PT 73u /* #979: surface (u,v) inverse evaluation, CreatePoint/Normalized options */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -449,7 +449,7 @@ extern "C" {
  * nc_session_effect_points gives {point, {create_point, normalized, 0}}; point[] = point.
  * When create_point is 1, APPLIED requires revision > base_revision and non-empty text;
  * when 0, revision >= base_revision is accepted. */
-#define NC_EFFECT_EVALUATE_UV_PT 38u
+#define NC_EFFECT_EVALUATE_UV_PT 67u
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
 #define NC_POLYGON_FLAG_EDGE 2u
@@ -1142,7 +1142,7 @@ int32_t nc_controller_report(const NcControllerOutcome *outcome, NcControllerAct
 #define NC_SELECT_SHORT_CURVES 33u /* SelShortCrv: arguments[0] limit; length text in fingerprint */
 #define NC_SELECT_SMALL 34u /* SelSmall: arguments limit, OmitPoints; diagonal in fingerprint */
 #define NC_SELECT_ID 20u        /* arguments[0] = object ID; fingerprint carries Attributes.Id */
-#define NC_SELECT_BAD_OBJECTS 21u /* visible, unlocked objects failing the validity check (#999) */
+#define NC_SELECT_BAD_OBJECTS 35u /* visible, unlocked objects failing the validity check (#999) */
 /* 15-19 return their report from nc_selection_compute; rows past object_count +
  * before_count are arguments[]. */
 #define NC_OBJECT_OTHER 0u      /* kind: the rhino3dm geometry class */
@@ -1162,7 +1162,7 @@ int32_t nc_controller_report(const NcControllerOutcome *outcome, NcControllerAct
 #define NC_OBJECT_TRIMMED 256u  /* single-face brep whose IsSurface is false */
 #define NC_OBJECT_SHAPE_UNKNOWN 512u /* the four shape facts above were unreadable */
 /* NC_OBJECT_CLOSED / _UNKNOWN also carry a brep or extrusion IsSolid. */
-#define NC_OBJECT_INVALID 32u   /* failed kernel/openNURBS validity check */
+#define NC_OBJECT_INVALID 1024u  /* failed kernel/openNURBS validity check */
 #define NC_APPLY_VIEWPORT 1u    /* apply through the viewport session (refuse without one) */
 #define NC_APPLY_DOCUMENT 2u    /* apply on the document context */
 #define NC_APPLY_ADD 3u         /* apply on the document context; rows >= object_count are before[] */
