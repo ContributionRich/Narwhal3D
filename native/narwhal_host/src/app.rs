@@ -455,13 +455,9 @@ fn host_command(line: &str) -> Option<Result<Mode, String>> {
     if !name.eq_ignore_ascii_case("SetDisplayMode") {
         return None;
     }
-    let mode = words
-        .next()
-        .map(|m| m.trim_start_matches("Mode=").to_ascii_lowercase());
-    Some(match mode.as_deref() {
-        Some("wireframe") => Ok(Mode::Wireframe),
-        Some("shaded") => Ok(Mode::Shaded),
-        _ => Err("SetDisplayMode: type \"SetDisplayMode Wireframe\" or \"SetDisplayMode Shaded\" (the Mode prompt is not implemented yet)".into()),
+    Some(match words.next().map(|m| m.trim_start_matches("Mode=")) {
+        Some(m) => crate::render::parse_mode(m).map_err(|e| format!("SetDisplayMode: {e}")),
+        None => Err("SetDisplayMode: type \"SetDisplayMode Wireframe\" or another mode (the Mode prompt is not implemented yet)".into()),
     })
 }
 
@@ -1356,13 +1352,9 @@ impl App {
                 }
             }
             A::Projection(p) => self.scene.camera_mut().parallel = p == "parallel",
-            A::DisplayMode(m) => match m.to_ascii_lowercase().as_str() {
-                "wireframe" => self.set_mode(Mode::Wireframe),
-                "shaded" => self.set_mode(Mode::Shaded),
-                other => self
-                    .hud
-                    .cmd
-                    .message(format!("{other}: not implemented in the native host yet")),
+            A::DisplayMode(m) => match crate::render::parse_mode(&m) {
+                Ok(mode) => self.set_mode(mode),
+                Err(msg) => self.hud.cmd.message(msg),
             },
             A::ShowPanel(id) => {
                 match narwhal_host_chrome::DockTab::ALL
@@ -1453,7 +1445,7 @@ impl App {
             camera,
             &self.scene.doc,
             &self.scene.exact,
-            (self.mode == Mode::Shaded).then_some(&self.scene.shaded),
+            self.mode.opaque().then_some(&self.scene.shaded),
             x,
             y,
             self.modes(),
@@ -1466,13 +1458,10 @@ impl App {
     /// The Display panel's mode button: sets `name` on the active pane, or on every
     /// pane when "Apply to" is All (MEASURED Blender host behaviour, `display_panel_click`).
     fn display_panel_mode(&mut self, name: &str) -> Changed {
-        let mode = match name {
-            "Wireframe" => Mode::Wireframe,
-            "Shaded" => Mode::Shaded,
-            other => {
-                self.hud
-                    .cmd
-                    .message(format!("{other}: not implemented in the native host yet"));
+        let mode = match crate::render::parse_mode(name) {
+            Ok(m) => m,
+            Err(msg) => {
+                self.hud.cmd.message(msg);
                 return Changed::default();
             }
         };
@@ -1490,12 +1479,9 @@ impl App {
     /// The Display panel's rows: implemented modes and each pane's mode.
     fn sync_display_panel(&mut self) {
         self.hud.chrome_state.report.available = report::AVAILABLE;
-        let name = |m: Mode| match m {
-            Mode::Wireframe => "Wireframe",
-            Mode::Shaded => "Shaded",
-        };
+        let name = |m: Mode| m.name();
         let d = &mut self.hud.chrome_state.display;
-        d.modes = vec!["Wireframe".into(), "Shaded".into()];
+        d.modes = Mode::IMPLEMENTED.iter().map(|m| m.name().into()).collect();
         d.viewports = self
             .scene
             .views
@@ -1603,7 +1589,7 @@ impl App {
             self.hud.completions = completions;
         }
         self.sync_cplane();
-        let occluder = (self.mode == Mode::Shaded).then_some(&self.scene.shaded);
+        let occluder = self.mode.opaque().then_some(&self.scene.shaded);
         let mut marks = Marks::default();
         let cams: Vec<&crate::camera::Camera> = self
             .scene
@@ -3353,7 +3339,7 @@ impl App {
     /// curve pick radius first (OURS: points as curves), then wires and faces.
     pub fn pick_object(&self, x: f64, y: f64) -> Option<u32> {
         let cam = self.view_camera(x, y)?;
-        let occluder = (self.mode == Mode::Shaded).then_some(&self.scene.shaded);
+        let occluder = self.mode.opaque().then_some(&self.scene.shaded);
         let point = self
             .scene
             .doc

@@ -76,6 +76,8 @@ pub fn mode_name(m: Mode) -> &'static str {
     match m {
         Mode::Shaded => "shaded",
         Mode::Wireframe => "wireframe",
+        Mode::Rendered => "rendered",
+        Mode::Ghosted => "ghosted",
     }
 }
 
@@ -84,6 +86,8 @@ pub fn mode_named(name: &str) -> Option<Mode> {
     match name {
         "shaded" => Some(Mode::Shaded),
         "wireframe" => Some(Mode::Wireframe),
+        "rendered" => Some(Mode::Rendered),
+        "ghosted" => Some(Mode::Ghosted),
         _ => None,
     }
 }
@@ -573,6 +577,13 @@ impl Scene {
             &self.colors(Mode::Shaded, true),
             &self.colors(Mode::Wireframe, true),
         );
+        let curves: Vec<bool> = self
+            .doc
+            .objects
+            .iter()
+            .map(|o| matches!(o.geometry, document::Geometry::Curve(_)))
+            .collect();
+        renderer.set_rendered_wires(gpu, &self.wires, &self.colors(Mode::Shaded, true), &curves);
         renderer.set_preview(gpu, &self.preview);
     }
 
@@ -1110,6 +1121,167 @@ mod pane_modes {
         ui::TEST_THEME.with(|c| c.set(None));
     }
 
+    /// Rendered and Ghosted look like the Blender app's (MEASURED narwhal3d/ui.py
+    /// `set_display_mode`, `grid_shown_in`; pure_core display_modes POLICIES): Rendered
+    /// is a white background without grid, white lit faces and no surface edges, curves
+    /// still drawn; Ghosted shows faces at alpha 0.5 with what is behind them (a curve
+    /// under a face) visible, and keeps the grid and surface edges.
+    #[test]
+    fn rendered_and_ghosted_draw_like_the_blender_app() {
+        ui::TEST_THEME.with(|c| c.set(Some(narwhal_ui_core::theme::ThemeId::Light)));
+        let line = |a: [f64; 3], b: [f64; 3], id: u8| document::Object {
+            id: [id; 16],
+            color: [0, 0, 0, 255],
+            geometry: document::Geometry::Curve(document::NurbsCurve {
+                order: 2,
+                knots: vec![0.0, 1.0],
+                cvs: vec![a[0], a[1], a[2], 1.0, b[0], b[1], b[2], 1.0],
+                rational: false,
+            }),
+        };
+        let doc = || Document {
+            objects: vec![
+                document::Object {
+                    id: [1; 16],
+                    color: [40, 90, 200, 255],
+                    geometry: document::Geometry::Mesh {
+                        vertices: vec![
+                            [-11.0, -5.0, 1.0],
+                            [-1.0, -5.0, 1.0],
+                            [-1.0, 5.0, 1.0],
+                            [-11.0, 5.0, 1.0],
+                        ],
+                        triangles: vec![[0, 1, 2], [0, 2, 3]],
+                    },
+                },
+                // Under the face, and in the open.
+                line([-9.0, -2.5, 0.0], [-3.0, -2.5, 0.0], 2),
+                line([2.0, 3.5, 0.0], [8.0, 3.5, 0.0], 3),
+            ],
+            ..Default::default()
+        };
+        let shot = |mode: Mode| {
+            let mut scene = Scene::new(doc(), 201.0, 201.0);
+            scene.active = 0;
+            scene.maximize(true);
+            scene.views[0].mode = mode;
+            scene.views[0].camera.parallel = true;
+            scene.views[0].camera.rotation = camera::VIEW_TOP;
+            scene.views[0].camera.cplane = camera::CPLANE_TOP;
+            scene.views[0]
+                .camera
+                .zoom_extents([-12.0, -6.0, 0.0], [12.0, 6.0, 0.0]);
+            let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+            let (w, _h, px) = scene.capture(&gpu, 0).unwrap();
+            (scene.views[0].camera, w, px)
+        };
+        let get = |s: &(camera::Camera, u32, Vec<u8>), p: [f64; 3]| {
+            let (x, y) = snap::project(&s.0, p).unwrap();
+            let k = (y as usize * s.1 as usize + x as usize) * 4;
+            [s.2[k] as i32, s.2[k + 1] as i32, s.2[k + 2] as i32]
+        };
+        // Darkest pixel sum within 1 px (a 1 px line may straddle two rows).
+        let darkest = |s: &(camera::Camera, u32, Vec<u8>), p: [f64; 3]| {
+            let (x, y) = snap::project(&s.0, p).unwrap();
+            (-1i32..=1)
+                .flat_map(|dy| (-1i32..=1).map(move |dx| (dx, dy)))
+                .map(|(dx, dy)| {
+                    let k =
+                        ((y as i32 + dy) as usize * s.1 as usize + (x as i32 + dx) as usize) * 4;
+                    s.2[k] as i32 + s.2[k + 1] as i32 + s.2[k + 2] as i32
+                })
+                .min()
+                .unwrap()
+        };
+        let sum = |c: [i32; 3]| c[0] + c[1] + c[2];
+        let shaded = shot(Mode::Shaded);
+        let rendered = shot(Mode::Rendered);
+        let ghosted = shot(Mode::Ghosted);
+        let open = [4.5, -3.5, 0.0];
+        let grid_line = [3.0, -3.5, 0.0];
+        let face = [-6.0, 1.5, 1.0];
+        let under = [-6.0, -2.5, 0.0];
+        let edge = [-1.0, 1.5, 1.0];
+        let bg = ui::token("VIEWPORT_BG").map(|v| (v * 255.0).round() as i32);
+        // Rendered: white background, no grid line.
+        assert_eq!(get(&rendered, open), [255, 255, 255], "white background");
+        assert!(darkest(&rendered, grid_line) >= 3 * 253, "no grid");
+        // White lit face (grey, any brightness), not the object's blue.
+        let f = get(&rendered, face);
+        assert!(
+            f[0] == f[1] && f[1] == f[2] && f[0] > 80,
+            "white face {f:?}"
+        );
+        // No surface edges: along the face's x = -1 edge nothing darker than the face.
+        assert!(
+            darkest(&rendered, edge) + 6 >= sum(f),
+            "no edge in Rendered"
+        );
+        assert!(
+            darkest(&shaded, edge) + 60 < sum(get(&shaded, face)),
+            "Shaded edge"
+        );
+        // Curves still draw (black layer: light WIRE black); under an opaque face, hidden.
+        // (MSAA: a 1 px line between two pixel rows covers each partly.)
+        assert!(
+            darkest(&rendered, [5.0, 3.5, 0.0]) + 100 < 3 * 255,
+            "curve in Rendered"
+        );
+        assert!(
+            darkest(&rendered, under) + 6 >= sum(f),
+            "hidden under the face"
+        );
+        // Ghosted: the face is half its colour over the background; the curve under it
+        // shows through; the grid shows in the open.
+        let g = get(&ghosted, face);
+        let s = get(&shaded, face);
+        // (Channels where face and background differ: red and green here.)
+        for k in (0..3).filter(|&k| (s[k] - bg[k]).abs() > 30) {
+            let (lo, hi) = (s[k].min(bg[k]), s[k].max(bg[k]));
+            assert!(
+                g[k] > lo + 5 && g[k] < hi - 5,
+                "ghosted channel {k}: {g:?} between face {s:?} and bg {bg:?}"
+            );
+        }
+        assert!(
+            darkest(&ghosted, under) + 40 < sum(g),
+            "curve through the face"
+        );
+        assert!(darkest(&shaded, under) + 6 >= sum(s), "Shaded hides it");
+        assert!(
+            darkest(&ghosted, grid_line) + 15 < sum([bg[0], bg[1], bg[2]]),
+            "grid"
+        );
+        assert!(darkest(&ghosted, edge) + 40 < sum(g), "edges in Ghosted");
+        ui::TEST_THEME.with(|c| c.set(None));
+    }
+
+    /// Typed display modes resolve like the Blender app's (pure_core `lookup_mode` and
+    /// ui.py `set_display_mode` messages).
+    #[test]
+    fn display_mode_names_resolve_like_the_blender_app() {
+        use render::parse_mode;
+        assert_eq!(parse_mode("rendered"), Ok(Mode::Rendered));
+        assert_eq!(parse_mode("_Ghosted"), Ok(Mode::Ghosted));
+        assert_eq!(parse_mode("sh"), Ok(Mode::Shaded));
+        assert_eq!(
+            parse_mode("XRay"),
+            Err("the X-Ray display mode is not implemented yet".into())
+        );
+        assert_eq!(
+            parse_mode("Technical"),
+            Err("the Technical display mode is not implemented yet".into())
+        );
+        assert_eq!(parse_mode(""), Err("no display mode given".into()));
+        assert!(parse_mode("bogus")
+            .unwrap_err()
+            .contains("unknown display mode"));
+        for m in Mode::IMPLEMENTED {
+            assert_eq!(parse_mode(m.name()), Ok(m));
+            assert_eq!(mode_named(mode_name(m)), Some(m));
+        }
+    }
+
     /// Perspective views sort glass by distance from the eye: of two half-clear layers
     /// the nearer (green, z = 1, the eye above) is blended last, in either document
     /// order.
@@ -1280,7 +1452,8 @@ mod pane_modes {
         u.views[k].mode = W;
         u.restore_layout(&old.to_string()).unwrap();
         assert!(u.views.iter().all(|v| v.mode == W));
-        old["views"][0]["mode"] = "rendered".into();
+        // An unknown name (Rendered is a mode now: pure_core display_modes POLICIES).
+        old["views"][0]["mode"] = "x-ray".into();
         let before = u.layout_json();
         assert!(u.restore_layout(&old.to_string()).is_err());
         assert_eq!(u.layout_json(), before, "a refused layout changes nothing");

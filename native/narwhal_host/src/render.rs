@@ -45,6 +45,15 @@ pub const SAMPLES: u32 = 4;
 pub fn background() -> [f64; 4] {
     crate::ui::token("VIEWPORT_BG")
 }
+
+/// A pane's background in display `mode` (white when Rendered).
+pub fn pane_background(mode: Mode) -> [f64; 4] {
+    if mode == Mode::Rendered {
+        RENDERED_BACKGROUND
+    } else {
+        background()
+    }
+}
 fn theme_f32(name: &str) -> [f32; 4] {
     crate::ui::token(name).map(|v| v as f32)
 }
@@ -54,11 +63,94 @@ pub const SELECTED: [f32; 4] = [1.0, 0.85, 0.0, 1.0];
 /// OURS: a drag preview's shaded colour (the selection yellow).
 pub const PREVIEW: [f32; 4] = SELECTED;
 
+/// The viewport display modes the Blender app implements (MEASURED
+/// native/pure_core/src/display_modes.rs `POLICIES`, applied by narwhal3d/ui.py
+/// `set_display_mode`). X-Ray and the other reference modes are recognised and refused
+/// by name there, so they are here too ([`parse_mode`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Shaded,
     Wireframe,
+    /// White background, no grid, white lit objects without edges; curves still draw.
+    Rendered,
+    /// Shaded faces at `GHOSTED_XRAY_ALPHA` over each other and the grid, edges shown.
+    Ghosted,
 }
+
+impl Mode {
+    /// The implemented modes in the Blender app's catalog order (`views.DISPLAY_MODES`
+    /// filtered on `implemented`, as its Display panel lists them).
+    pub const IMPLEMENTED: [Mode; 4] =
+        [Mode::Wireframe, Mode::Shaded, Mode::Rendered, Mode::Ghosted];
+
+    /// The mode's catalog name (pure_core display_modes `_MODE_NAMES`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Wireframe => "Wireframe",
+            Mode::Shaded => "Shaded",
+            Mode::Rendered => "Rendered",
+            Mode::Ghosted => "Ghosted",
+        }
+    }
+
+    /// Faces hide what is behind them (picking and snapping occlude).
+    pub fn opaque(self) -> bool {
+        matches!(self, Mode::Shaded | Mode::Rendered)
+    }
+}
+
+/// Every display-mode name the Blender app recognises, in catalog order (the viewport
+/// menu lists them all; unbuilt ones refuse when chosen).
+pub const MODE_NAMES: [&str; 11] = [
+    "Wireframe",
+    "Shaded",
+    "Rendered",
+    "Ghosted",
+    "X-Ray",
+    "Technical",
+    "Artistic",
+    "Pen",
+    "Arctic",
+    "Raytraced",
+    "Monochrome",
+];
+
+/// Typed display-mode text to a mode, with the Blender app's messages (MEASURED
+/// narwhal3d/native_display_modes.py `lookup` and ui.py `set_display_mode`): pure_core
+/// resolves case-insensitive, prefixed and partial names.
+pub fn parse_mode(text: &str) -> Result<Mode, String> {
+    use narwhal_pure_core::display_modes as dm;
+    match dm::lookup_mode(text) {
+        dm::LookupResult::Found(p) => match p.mode_id {
+            dm::DISPLAY_MODE_WIREFRAME => Ok(Mode::Wireframe),
+            dm::DISPLAY_MODE_SHADED => Ok(Mode::Shaded),
+            dm::DISPLAY_MODE_RENDERED => Ok(Mode::Rendered),
+            dm::DISPLAY_MODE_GHOSTED => Ok(Mode::Ghosted),
+            id => Err(format!(
+                "the {} display mode is not implemented yet",
+                MODE_NAMES.get(id as usize).unwrap_or(&"?")
+            )),
+        },
+        dm::LookupResult::Empty => Err("no display mode given".into()),
+        dm::LookupResult::Ambiguous(mask) => Err(format!(
+            "'{text}' is ambiguous: {}",
+            MODE_NAMES
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| mask & (1 << i) != 0)
+                .map(|(_, n)| *n)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+        _ => Err(format!("unknown display mode '{text}'")),
+    }
+}
+
+/// MEASURED ui.py `set_display_mode` (Rendered): `background_color = (1, 1, 1)` and
+/// `single_color = (1, 1, 1)`.
+pub const RENDERED_BACKGROUND: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
+/// MEASURED pure_core display_modes `GHOSTED_XRAY_ALPHA` (Blender `xray_alpha`).
+pub const GHOSTED_ALPHA: f32 = narwhal_pure_core::display_modes::GHOSTED_XRAY_ALPHA as f32;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -98,6 +190,17 @@ fn out(c: vec3<f32>, a: f32) -> vec4<f32> {
 @fragment fn fs_lit(v: V) -> @location(0) vec4<f32> {
   let l = abs(dot(normalize(v.normal), u.light.xyz));
   return out(to_linear(v.color.rgb) * (0.35 + 0.65 * l), v.color.a);
+}
+// Rendered: every object in the single colour white (ui.py set_display_mode).
+@fragment fn fs_white(v: V) -> @location(0) vec4<f32> {
+  let l = abs(dot(normalize(v.normal), u.light.xyz));
+  return out(vec3<f32>(0.35 + 0.65 * l), v.color.a);
+}
+// A pane's own background: a full-view triangle in the given colour.
+@vertex fn vs_fill(@builtin(vertex_index) i: u32) -> V {
+  var o: V;
+  let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
+  o.pos = vec4<f32>(p, 1.0, 1.0); o.normal = vec3<f32>(0.0); o.color = vec4<f32>(1.0); return o;
 }
 "#;
 
@@ -342,6 +445,15 @@ pub struct Renderer {
     glass_tris: Vec<[Vertex; 3]>,
     glass_buffer: Option<wgpu::Buffer>,
     lines: wgpu::RenderPipeline,
+    /// Rendered mode: white faces (opaque and glass) and the white pane fill.
+    white: wgpu::RenderPipeline,
+    white_glass: wgpu::RenderPipeline,
+    fill: wgpu::RenderPipeline,
+    /// Opaque triangles kept for Ghosted mode, which sorts every face from the eye.
+    opaque_tris: Vec<[Vertex; 3]>,
+    ghost_buffer: Option<wgpu::Buffer>,
+    /// Rendered mode: only curve objects' wires.
+    wires_rendered: Option<Buffer>,
     /// Grid pipelines: [depth-tested, see-through (wireframe)] x [multiply, additive].
     grid_pipelines: [[wgpu::RenderPipeline; 2]; 2],
     grid_uniforms: wgpu::Buffer,
@@ -481,6 +593,49 @@ impl Renderer {
         // Faces are pushed back slightly so their own edges draw on top.
         let lit = pipeline(wgpu::PrimitiveTopology::TriangleList, "fs_lit", 2, true);
         let lines = pipeline(wgpu::PrimitiveTopology::LineList, "fs_flat", 0, true);
+        let white = pipeline(wgpu::PrimitiveTopology::TriangleList, "fs_white", 2, true);
+        let white_glass = blended(
+            wgpu::PrimitiveTopology::TriangleList,
+            "fs_white",
+            2,
+            true,
+            true,
+        );
+        // The pane fill: no depth test or write (the depth is cleared per frame).
+        let fill = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("fill"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_fill"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_flat"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        });
         let (grid_pipelines, grid_uniforms, grid_bind, grid_quad) = grid_resources(device, format);
         let picture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("picture"),
@@ -571,6 +726,12 @@ impl Renderer {
             glass_tris: Vec::new(),
             glass_buffer: None,
             lines,
+            white,
+            white_glass,
+            fill,
+            opaque_tris: Vec::new(),
+            ghost_buffer: None,
+            wires_rendered: None,
             grid_pipelines,
             grid_uniforms,
             grid_bind,
@@ -639,6 +800,16 @@ impl Renderer {
             }
         }
         self.shaded = Self::upload(gpu, &v);
+        self.opaque_tris = v.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+        let all = self.opaque_tris.len() + self.glass_tris.len();
+        self.ghost_buffer = (all > 0).then(|| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ghosted"),
+                size: (all * 3 * std::mem::size_of::<Vertex>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
         self.glass_buffer = (!self.glass_tris.is_empty()).then(|| {
             gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("glass"),
@@ -749,6 +920,32 @@ impl Renderer {
     ) {
         self.wires = Self::upload(gpu, &wire_vertices(wires, shaded, self.origin));
         self.wires_wireframe = Self::upload(gpu, &wire_vertices(wires, wireframe, self.origin));
+        self.wires_rendered = None;
+    }
+
+    /// Rendered mode's wires: those of the owners `keep` marks (curves), in `colors`
+    /// (after [`Renderer::set_wires`]). MEASURED ui.py `set_display_mode`: Rendered turns
+    /// the edge overlay off (`show_wireframes = 0`); curve objects still draw.
+    pub fn set_rendered_wires(
+        &mut self,
+        gpu: &Gpu,
+        wires: &Wires,
+        colors: &[[f32; 4]],
+        keep: &[bool],
+    ) {
+        let mut v = wire_vertices(wires, colors, self.origin);
+        let mut k = 0;
+        let mut out = Vec::with_capacity(v.len());
+        for (i, &o) in wires.owner.iter().enumerate() {
+            let (a, b) = (wires.offsets[i] as usize, wires.offsets[i + 1] as usize);
+            let n = 2 * b.saturating_sub(a + 1);
+            if keep.get(o as usize).copied().unwrap_or(false) {
+                out.extend_from_slice(&v[k..k + n]);
+            }
+            k += n;
+        }
+        v.clear();
+        self.wires_rendered = Self::upload(gpu, &out);
     }
 
     /// Clears the target and draws one view.
@@ -801,8 +998,14 @@ impl Renderer {
         gpu.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
         // Transparent faces back to front from this view's eye (shifted coordinates).
-        let glass = match (&self.glass_buffer, mode) {
-            (Some(b), Mode::Shaded) => {
+        let ghosted = mode == Mode::Ghosted;
+        let glass_buffer = if ghosted {
+            &self.ghost_buffer
+        } else {
+            &self.glass_buffer
+        };
+        let glass = match (glass_buffer, mode) {
+            (Some(b), Mode::Shaded | Mode::Rendered | Mode::Ghosted) => {
                 let eye = [
                     (e[0] - o[0]) as f32,
                     (e[1] - o[1]) as f32,
@@ -824,6 +1027,17 @@ impl Renderer {
                     }
                 };
                 let mut sorted = self.glass_tris.clone();
+                if ghosted {
+                    // MEASURED ui.py set_display_mode (Ghosted): `show_xray`, every
+                    // face at `xray_alpha` 0.5. OURS: faces blend back to front (sorted
+                    // per view) and keep their own lower alpha.
+                    sorted.extend_from_slice(&self.opaque_tris);
+                    for t in &mut sorted {
+                        for v in t.iter_mut() {
+                            v.color[3] = v.color[3].min(GHOSTED_ALPHA);
+                        }
+                    }
+                }
                 sorted.sort_by(|a, b| far(b).total_cmp(&far(a)));
                 gpu.queue.write_buffer(b, 0, bytemuck::cast_slice(&sorted));
                 Some((b, sorted.len() as u32 * 3))
@@ -864,7 +1078,10 @@ impl Renderer {
         } else {
             (target, None, depth)
         };
-        let grid = self.write_grid(gpu, cam, cols);
+        // MEASURED ui.py `grid_shown_in`: no grid in a Rendered pane.
+        let grid = (mode != Mode::Rendered)
+            .then(|| self.write_grid(gpu, cam, cols))
+            .flatten();
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         {
             let [r, g, b, a] = if self.format.is_srgb() {
@@ -929,10 +1146,23 @@ impl Renderer {
                 (cam.height as u32).max(1),
             );
             pass.set_bind_group(0, &self.bind, &[]);
-            if let (Mode::Shaded, Some(s)) = (mode, &self.shaded) {
-                pass.set_pipeline(&self.lit);
-                pass.set_vertex_buffer(0, s.buffer.slice(..));
-                pass.draw(0..s.count, 0..1);
+            // A Rendered pane paints its own white background over the clear colour.
+            if mode == Mode::Rendered {
+                pass.set_pipeline(&self.fill);
+                pass.draw(0..3, 0..1);
+            }
+            match (mode, &self.shaded) {
+                (Mode::Shaded, Some(s)) => {
+                    pass.set_pipeline(&self.lit);
+                    pass.set_vertex_buffer(0, s.buffer.slice(..));
+                    pass.draw(0..s.count, 0..1);
+                }
+                (Mode::Rendered, Some(s)) => {
+                    pass.set_pipeline(&self.white);
+                    pass.set_vertex_buffer(0, s.buffer.slice(..));
+                    pass.draw(0..s.count, 0..1);
+                }
+                _ => {}
             }
             // Pictures show in every display mode (their image is what they are).
             if !self.pictures.is_empty() {
@@ -944,7 +1174,11 @@ impl Renderer {
                 }
             }
             if let Some((b, n)) = glass {
-                pass.set_pipeline(&self.glass);
+                pass.set_pipeline(if mode == Mode::Rendered {
+                    &self.white_glass
+                } else {
+                    &self.glass
+                });
                 pass.set_vertex_buffer(0, b.slice(..));
                 pass.draw(0..n, 0..1);
             }
@@ -955,8 +1189,9 @@ impl Renderer {
             }
             pass.set_pipeline(&self.lines);
             let wires = match mode {
-                Mode::Shaded => &self.wires,
+                Mode::Shaded | Mode::Ghosted => &self.wires,
                 Mode::Wireframe => &self.wires_wireframe,
+                Mode::Rendered => &self.wires_rendered,
             };
             if let Some(b) = wires {
                 pass.set_vertex_buffer(0, b.buffer.slice(..));

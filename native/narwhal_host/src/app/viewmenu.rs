@@ -6,24 +6,28 @@
 //! (OURS: the selection and their order); each runs the same code as its command.
 //! Not implemented yet: the title's triangle button, double-click to maximize, and
 //! dragging a title to move the viewport.
-use super::{App, Changed, Mode};
+use super::{App, Changed};
 
 /// The rows of the title menu for a pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Row {
     Projection,
-    Wireframe,
-    Shaded,
+    /// A display mode by catalog name (MEASURED ui.py caption menu: the display modes
+    /// are listed inline, the current one marked; unbuilt ones refuse by name).
+    Display(&'static str),
     Maximize,
     SplitHorizontal,
     SplitVertical,
     Close,
 }
 
-pub(super) const ROWS: [Row; 7] = [
+pub(super) const ROWS: [Row; 10] = [
     Row::Projection,
-    Row::Wireframe,
-    Row::Shaded,
+    Row::Display("Wireframe"),
+    Row::Display("Shaded"),
+    Row::Display("Rendered"),
+    Row::Display("Ghosted"),
+    Row::Display("X-Ray"),
     Row::Maximize,
     Row::SplitHorizontal,
     Row::SplitVertical,
@@ -39,8 +43,7 @@ impl App {
             .map(|r| match r {
                 Row::Projection if v.camera.parallel => "Perspective".into(),
                 Row::Projection => "Parallel".into(),
-                Row::Wireframe => tick(v.mode == Mode::Wireframe, "Wireframe"),
-                Row::Shaded => tick(v.mode == Mode::Shaded, "Shaded"),
+                Row::Display(n) => tick(v.mode.name() == *n, n),
                 Row::Maximize if self.scene.maximized => "Restore".into(),
                 Row::Maximize => "Maximize".into(),
                 Row::SplitHorizontal => "Split Horizontal".into(),
@@ -87,12 +90,11 @@ impl App {
                 c.parallel = !c.parallel;
                 None
             }
-            Some(Row::Wireframe) => {
-                self.set_mode(Mode::Wireframe);
-                None
-            }
-            Some(Row::Shaded) => {
-                self.set_mode(Mode::Shaded);
+            Some(Row::Display(n)) => {
+                match crate::render::parse_mode(n) {
+                    Ok(m) => self.set_mode(m),
+                    Err(msg) => self.hud.cmd.message(msg),
+                }
                 None
             }
             Some(Row::Maximize) => Some("MaxViewport"),
@@ -118,6 +120,7 @@ impl App {
 mod tests {
     use super::super::tests::{four_views, typed};
     use super::*;
+    use crate::render::Mode;
     use narwhal_ui_core::layer_popup::menu_row;
 
     /// A point inside visible title `i`.
@@ -160,7 +163,7 @@ mod tests {
             "Top is parallel: offers Perspective"
         );
         assert_eq!(rows[2], "* Shaded");
-        pick(&mut a, Row::Wireframe);
+        pick(&mut a, Row::Display("Wireframe"));
         assert!(a.hud.choose_popup.is_none());
         let modes: Vec<Mode> = a.scene.views.iter().map(|v| v.mode).collect();
         use Mode::{Shaded as S, Wireframe as W};
@@ -193,7 +196,8 @@ mod tests {
         pick(&mut a, Row::Maximize);
         assert!(a.scene.maximized);
         open(&mut a, 0);
-        assert_eq!(a.hud.choose_popup.clone().unwrap().1[3], "Restore");
+        let maximize = ROWS.iter().position(|r| *r == Row::Maximize).unwrap();
+        assert_eq!(a.hud.choose_popup.clone().unwrap().1[maximize], "Restore");
         pick(&mut a, Row::Maximize);
         assert!(!a.scene.maximized);
         open(&mut a, 0);
@@ -219,5 +223,46 @@ mod tests {
         a.cursor(c.x0 + c.width / 2.0, c.y0 + c.height / 2.0);
         a.right_click();
         assert!(a.hud.choose_popup.is_none());
+    }
+
+    /// The title menu lists the Blender app's five catalog display modes (MEASURED ui.py
+    /// caption menu over views.DISPLAY_MODES), ticks the pane's, sets an implemented one
+    /// and refuses X-Ray by name (ui.py `set_display_mode`).
+    #[test]
+    fn title_menu_lists_every_catalog_display_mode() {
+        let mut a = four_views();
+        open(&mut a, 0);
+        let rows = a.hud.choose_popup.clone().unwrap().1;
+        assert_eq!(
+            rows[1..6],
+            [
+                "  Wireframe",
+                "* Shaded",
+                "  Rendered",
+                "  Ghosted",
+                "  X-Ray"
+            ]
+        );
+        pick(&mut a, Row::Display("Ghosted"));
+        assert_eq!(a.scene.views[0].mode, Mode::Ghosted);
+        // The Display panel lists the implemented ones (ui.py `_draw_display_panel`).
+        assert_eq!(
+            a.hud.chrome_state.display.modes,
+            ["Wireframe", "Shaded", "Rendered", "Ghosted"]
+        );
+        assert_eq!(a.hud.chrome_state.display.viewports[0].1, "Ghosted");
+        open(&mut a, 0);
+        pick(&mut a, Row::Display("Rendered"));
+        assert_eq!(a.scene.views[0].mode, Mode::Rendered);
+        open(&mut a, 0);
+        pick(&mut a, Row::Display("X-Ray"));
+        assert_eq!(a.scene.views[0].mode, Mode::Rendered, "unchanged");
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .last()
+            .unwrap()
+            .contains("the X-Ray display mode is not implemented yet"));
     }
 }

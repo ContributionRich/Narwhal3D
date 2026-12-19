@@ -109,11 +109,8 @@ fn parse() -> Result<Args, String> {
                 );
             }
             "--mode" => {
-                a.mode = match value()?.as_str() {
-                    "shaded" => Mode::Shaded,
-                    "wireframe" => Mode::Wireframe,
-                    m => return Err(format!("unknown mode {m}")),
-                }
+                let m = value()?;
+                a.mode = narwhal_host::mode_named(&m).ok_or(format!("unknown mode {m}"))?;
             }
             "--pick" => {
                 let v = value()?;
