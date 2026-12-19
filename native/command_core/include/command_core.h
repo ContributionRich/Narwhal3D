@@ -104,6 +104,7 @@ extern "C" {
 #define NC_COMMAND_ORIENT 71u /* two reference points onto two target points; Scale No/1D/3D; TRANSFORM_OBJECTS / COPY_TRANSFORMED */
 #define NC_COMMAND_ORIENT3PT 72u /* three reference points onto three target points; Scale; TRANSFORM_OBJECTS / COPY_TRANSFORMED */
 #define NC_COMMAND_CURVATURE 45u /* #978: exact curve/surface curvature reporting and MarkCurvature */
+#define NC_COMMAND_EVALUATE_UV_PT 36u /* #979: surface (u,v) inverse evaluation, CreatePoint/Normalized options */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -444,6 +445,11 @@ extern "C" {
 #define NC_CRV_DEVIATION_SUBCRV_FIRST 2u
 #define NC_CRV_DEVIATION_SUBCRV_SECOND 4u
 #define NC_CRV_DEVIATION_HAS_RESULT 8u
+/* Surface (u, v) inverse evaluation (#979): nc_session_effect_names gives {target_name};
+ * nc_session_effect_points gives {point, {create_point, normalized, 0}}; point[] = point.
+ * When create_point is 1, APPLIED requires revision > base_revision and non-empty text;
+ * when 0, revision >= base_revision is accepted. */
+#define NC_EFFECT_EVALUATE_UV_PT 38u
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
 #define NC_POLYGON_FLAG_EDGE 2u

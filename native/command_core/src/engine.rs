@@ -24,6 +24,7 @@ use crate::crv_deviation;
 use crate::curvature;
 use crate::divide;
 use crate::ellipse;
+use crate::evaluate_uv_pt::{self, EvaluateUvPtOptions, EvaluateUvPtRequest};
 use crate::extend;
 use crate::extrude;
 use crate::fillet;
@@ -137,6 +138,8 @@ pub enum CommandId {
     SrfPt = 66,
     DupEdge = 67,
     DupBorder = 68,
+    /// #979: surface `(u, v)` inverse evaluation at a picked location.
+    EvaluateUVPt = 36,
 }
 
 impl CommandId {
@@ -216,6 +219,7 @@ impl CommandId {
             52 => Some(Self::Pyramid),
             53 => Some(Self::TruncatedPyramid),
             54 => Some(Self::Tube),
+            36 => Some(Self::EvaluateUVPt),
             _ => None,
         }
     }
@@ -1097,6 +1101,7 @@ impl CommandId {
                 .clone(),
             Self::Arc => crate::arc::descriptor(),
             Self::Curvature => curvature::descriptor(false),
+            Self::EvaluateUVPt => evaluate_uv_pt::descriptor(EvaluateUvPtOptions::default()),
         }
     }
 }
@@ -1335,6 +1340,10 @@ pub enum EffectKind {
     CreateSrfPt = 64,
     DuplicateEdges = 65,
     DuplicateBorder = 66,
+    /// Surface `(u, v)` evaluation (#979): `nc_session_effect_names` gives `[target_name]`;
+    /// `nc_session_effect_points` gives `[point, [create_point, normalized, 0]]`;
+    /// reply/claim `point` is `point`.
+    EvaluateUVPt = 38,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1537,6 +1546,8 @@ pub enum Payload {
     CreateChamferCurves(fillet::CornerRequest),
     /// One surface command's exact build (`surface_cmds`).
     Surface(Box<surface_cmds::SurfaceRequest>),
+    /// Surface `(u, v)` evaluation request (#979).
+    EvaluateUVPt(EvaluateUvPtRequest),
     Execute(Vec<Arg>),
 }
 
@@ -1610,6 +1621,7 @@ impl Effect {
             Payload::CreateFilletCurves(_) => EffectKind::CreateFilletCurves,
             Payload::CreateChamferCurves(_) => EffectKind::CreateChamferCurves,
             Payload::Surface(ref r) => r.kind(),
+            Payload::EvaluateUVPt(_) => EffectKind::EvaluateUVPt,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -1926,6 +1938,25 @@ impl Session {
             extrude_distance,
             mark_curvature,
         )
+    }
+
+    /// Start an `EvaluateUVPt` session pre-populated with persisted `CreatePoint`/`Normalized`
+    /// option defaults from prior invocations.
+    pub fn new_with_evaluate_uv_pt_options(
+        revision: u64,
+        ctx: &Context,
+        options: EvaluateUvPtOptions,
+    ) -> (Self, Reply) {
+        let protocol = Protocol::new(evaluate_uv_pt::descriptor(options));
+        Self::start(Some(CommandId::EvaluateUVPt), protocol, revision, ctx, 0.0)
+    }
+
+    /// Read the persisted `EvaluateUVPt` options from the current session state.
+    pub fn evaluate_uv_pt_options(&self) -> Result<EvaluateUvPtOptions, Error> {
+        if self.command != Some(CommandId::EvaluateUVPt) {
+            return Err(Error::Unsupported);
+        }
+        Ok(evaluate_uv_pt::options_from_protocol(&self.protocol))
     }
 
     /// A session for a validated non-catalog descriptor (Rust callers only).
@@ -2920,6 +2951,20 @@ impl Session {
                         self.state = State::Finished;
                         let reply = self.reply(request, Transition::Done, message, clear_selection);
                         return (self, reply);
+                    Some(CommandId::EvaluateUVPt) => {
+                        match evaluate_uv_pt::build_request(&self.protocol) {
+                            Ok(req) => Payload::EvaluateUVPt(req),
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
                     }
                     None => Payload::Execute(self.protocol.args.clone()),
                 };
@@ -6140,6 +6185,7 @@ impl Session {
             Payload::CreateFilletCurves(request) | Payload::CreateChamferCurves(request) => {
                 &request.names
             }
+            Payload::EvaluateUVPt(ref req) => std::slice::from_ref(&req.target_name),
             _ => &[],
         })
     }
@@ -6267,6 +6313,14 @@ impl Session {
             Payload::CreateOffsetCurve(ref request) => request.rows(),
             Payload::CreateFilletCurves(ref request)
             | Payload::CreateChamferCurves(ref request) => request.rows(),
+            Payload::EvaluateUVPt(ref req) => vec![
+                req.point,
+                [
+                    f64::from(u8::from(req.create_point)),
+                    f64::from(u8::from(req.normalized)),
+                    0.0,
+                ],
+            ],
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
                 if let Some(r) = radius {
@@ -6982,6 +7036,28 @@ impl Session {
                     (_, Some(c)) if c.is_scale_family() => format!("Scaled {changed} object(s)"),
                     (_, Some(CommandId::Mirror)) => format!("Mirrored {changed} object(s)"),
                     _ => mode_message(pending.kind(), changed),
+                };
+                (Transition::Done, message)
+            }
+            (_, Outcome::Applied { revision, text })
+                if pending.kind() == EffectKind::EvaluateUVPt =>
+            {
+                let Payload::EvaluateUVPt(req) = &pending.payload else {
+                    return Err(Error::Malformed);
+                };
+                let valid_rev = if req.create_point {
+                    revision > pending.base_revision
+                } else {
+                    revision >= pending.base_revision
+                };
+                if !valid_rev || !valid_text(text) || (req.create_point && text.is_empty()) {
+                    return Err(Error::Malformed);
+                }
+                next.revision = revision;
+                let message = if text.is_empty() {
+                    "EvaluateUVPt completed".to_owned()
+                } else {
+                    text.to_owned()
                 };
                 (Transition::Done, message)
             }

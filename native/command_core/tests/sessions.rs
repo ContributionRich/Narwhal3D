@@ -5328,6 +5328,8 @@ fn reserved_command_ids_and_effect_kinds_are_refused_and_never_collide() {
     for (table, used, last) in [
         (RESERVED_COMMAND_IDS, &commands, 72),
         (RESERVED_EFFECT_KINDS, &effects, 66),
+        (RESERVED_COMMAND_IDS, &commands, 36),
+        (RESERVED_EFFECT_KINDS, &effects, 38),
     ] {
         let mut all: Vec<u32> = used.clone();
         for &(value, name) in table {

@@ -232,6 +232,7 @@ pub const NATIVE: &[(Provider, &str, CommandId)] = &[
         CommandId::TruncatedPyramid,
     ),
     (Provider::Solid, "tube", CommandId::Tube),
+    (Provider::Commands, "evaluateuvpt", CommandId::EvaluateUVPt),
 ];
 
 /// `alias_table._MACROS`, verbatim and in source order.

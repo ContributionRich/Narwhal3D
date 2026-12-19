@@ -25,6 +25,7 @@ pub mod curve_through_points_v1;
 pub mod divide;
 pub mod ellipse;
 pub mod engine;
+pub mod evaluate_uv_pt;
 pub mod extend;
 pub mod extract_control_polygon_v1;
 pub mod extract_curve_controls_v1;
@@ -880,6 +881,7 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 engine::Payload::Surface(request) => request.rows()[0],
                 engine::Payload::CreateRevolve(request) => request.axis[0],
                 engine::Payload::MarkCurvature { point, .. } => *point,
+                engine::Payload::EvaluateUVPt(ref req) => req.point,
                 _ => [0.0; 3],
             };
         }
@@ -1339,6 +1341,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
                 request.offsets.first().copied().unwrap_or([0.0; 3])
             }
             engine::Payload::MarkCurvature { point, .. } => *point,
+            engine::Payload::EvaluateUVPt(ref req) => req.point,
             engine::Payload::DeleteObjects(_)
             | engine::Payload::JoinCurves(_)
             | engine::Payload::HideObjects(_)

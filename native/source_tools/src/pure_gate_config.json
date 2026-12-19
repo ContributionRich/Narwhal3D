@@ -195,7 +195,8 @@
       "stl_export",
       "obj_export",
       "leader_exact",
-      "hatch_exact"
+      "hatch_exact",
+      "evaluate_uv_pt"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -553,7 +554,8 @@
       "native/pure_core/tests/curve_join.rs",
       "native/pure_core/tests/obj_export.rs",
       "native/pure_core/tests/leader_exact.rs",
-      "native/pure_core/tests/hatch_exact.rs"
+      "native/pure_core/tests/hatch_exact.rs",
+      "native/pure_core/tests/evaluate_uv_pt.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -613,7 +615,8 @@
       "native/pure_core/src/stl_export.rs",
       "native/pure_core/src/obj_export.rs",
       "native/pure_core/src/leader.rs",
-      "native/pure_core/src/hatch.rs"
+      "native/pure_core/src/hatch.rs",
+      "native/pure_core/src/evaluate_uv_pt.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {
