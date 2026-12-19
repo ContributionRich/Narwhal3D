@@ -873,6 +873,7 @@ pub mod attribute_records;
 pub mod document_state_archive;
 pub mod geometry_records;
 pub mod render_bundle;
+pub mod resource_bundle;
 pub mod snapshot;
 pub mod table_reference_admission;
 
