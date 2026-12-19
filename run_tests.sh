@@ -760,6 +760,20 @@ if command -v cargo >/dev/null 2>&1; then
             NARWHAL_OPENNURBS_TREE="$OBSERVER_WORK/rhino3dm-8.35.0" NARWHAL_OPENNURBS_BUILD="$OBSERVER_WORK/on-observe-pic" \
             NARWHAL_GEOMETRY_CORE_DIR="$ROOT/native/geometry_core/target/release" LD_LIBRARY_PATH="$OCCT_LIBS" \
             cargo +1.95.0 test --manifest-path native/narwhal_host/Cargo.toml --locked --offline --jobs 2
+        # The exact host (OCCT solids, Cap/tapered extrusion through the converter
+        # supervisor) is cfg(feature = "exact"); without this step those tests never run.
+        run "native converter supervisor build (for the exact host)" cargo +1.95.0 build --release --locked \
+            --manifest-path native/converter_supervisor/Cargo.toml
+        run "Rust native host exact (OCCT solids, recipes, supervised Cap/taper)" \
+            env NARWHAL_HOST_REQUIRE_OPENNURBS=1 NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE=1 \
+            NARWHAL_OPENNURBS_TREE="$OBSERVER_WORK/rhino3dm-8.35.0" NARWHAL_OPENNURBS_BUILD="$OBSERVER_WORK/on-observe-pic" \
+            NARWHAL_GEOMETRY_CORE_DIR="$ROOT/native/geometry_core/target/release" \
+            NARWHAL_GEOMETRY_CORE_LIBRARY="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
+            NARWHAL_OCCT_INCLUDE_DIR="$(ls -td "$ROOT"/native/geometry_core/target/release/build/narwhal-geometry-core-*/out/occt-include 2>/dev/null | head -1)" \
+            NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
+            NARWHAL_CONVERTER_SUPERVISOR="$ROOT/native/converter_supervisor/target/release/narwhal-converter-supervisor" \
+            LD_LIBRARY_PATH="$OCCT_LIBS:$ROOT/native/geometry_core/target/release" \
+            cargo +1.95.0 test --manifest-path native/narwhal_host/Cargo.toml --features exact --locked --offline --jobs 2
         run "Rust native host AI/MCP service (MCP tool calls end to end on a headless document, refusals)" \
             env NARWHAL_HOSTDOC_REQUIRE_OPENNURBS=1 NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE=1 \
             NARWHAL_OPENNURBS_TREE="$OBSERVER_WORK/rhino3dm-8.35.0" NARWHAL_OPENNURBS_BUILD="$OBSERVER_WORK/on-observe-pic" \
