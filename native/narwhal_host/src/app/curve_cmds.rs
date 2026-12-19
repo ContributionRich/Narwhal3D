@@ -276,6 +276,9 @@ impl App {
                 ))
             }
             CommandId::CurveThroughPolyline => {
+                if r.subcrv {
+                    return self.subcrv_fit(&r);
+                }
                 let mut made = Vec::new();
                 for n in &r.names {
                     let id = self.object_id(n);
@@ -312,6 +315,68 @@ impl App {
             CommandId::Conic => self.conic(&r),
             _ => self.extract_wireframe(&r),
         }
+    }
+
+    /// CurveThroughPolyline's SubCrv (MEASURED in VM 2026-12-18): the picker temporarily
+    /// shortens the picked curve -- the source is only READ, never modified -- and the
+    /// fit runs through the shortened span's exact vertices. Every step is exact NURBS:
+    /// the picks are projected with `nearest::search`, the span is cut with the exact
+    /// `nurbs_trim::trimmed` sub-curve (openNURBS `Curve.Trim`), and the fit is the same
+    /// interpolated/control-point construction as the plain command. OURS: picking start
+    /// after end reverses the span -- the documented rule "The order you pick the start
+    /// and end determines the curve's direction." (subcrv.htm); the VM typed flow never
+    /// reached the Start/End prompts, so the direction handling is not VM-confirmed.
+    fn subcrv_fit(&mut self, r: &CurveRequest) -> Result<(String, bool), String> {
+        use narwhal_pure_core::{nearest, nurbs_trim};
+        let fail = |m: String| format!("CurveThroughPolyline: {m}");
+        if r.names.len() != 1 {
+            return Err(fail("select one curve for SubCrv".into()));
+        }
+        let id = self.object_id(&r.names[0]);
+        let c = match id.and_then(|id| self.geometry_of(id)) {
+            Some(Geometry::Curve(c)) => c,
+            _ => {
+                let label = id.map_or(r.names[0].clone(), |id| self.label_of(id));
+                return Err(fail(format!("'{label}' is not a curve")));
+            }
+        };
+        if r.points.len() != 2 {
+            return Err(fail("pick a start and an end on the curve".into()));
+        }
+        let nurbs = nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
+            .ok_or_else(|| fail("the source curve is not valid".into()))?;
+        let start = nearest::search(&nurbs, r.points[0], false);
+        let end = nearest::search(&nurbs, r.points[1], false);
+        let (a, b, reverse) = if start.t <= end.t {
+            (start.t, end.t, false)
+        } else {
+            (end.t, start.t, true)
+        };
+        let mut span =
+            super::effects_curves::cut(&c, a, b).map_err(|e| fail(format!("the picked span could not be cut ({e})")))?;
+        if reverse {
+            let (knots, cvs) = nurbs_trim::reversed(&span.knots, &span.cvs);
+            span.knots = knots;
+            span.cvs = cvs;
+        }
+        // MEASURED `CurveThroughPolylineCmd.execute` (Python twin): a smooth source's
+        // span has no vertices -- today's app refuses it with these exact words.
+        let Some(vertices) = polyline_vertices(&span).filter(|v| v.len() >= 2) else {
+            return Err(fail("selected span is not a polyline".into()));
+        };
+        let fit = if r.interpolated {
+            interpolated_curve(&vertices, r.degree, r.knots, true)
+                .map_err(|e| fail(e))?
+        } else {
+            control_point_curve(&vertices, r.degree)
+        };
+        let remove = if r.delete_input {
+            vec![r.names[0].clone()]
+        } else {
+            Vec::new()
+        };
+        self.publish_curves("Curve", vec![Geometry::Curve(fit)], vec![None], &remove)?;
+        Ok(("Created 1 curve".into(), true))
     }
 
     /// MEASURED `CurveThroughSrfControlPtCmd._resolve_surface` + `.execute`: the face
@@ -687,6 +752,131 @@ mod tests {
             name_of(&a, 0)
         );
         assert!(said(&a, &bad), "{:?}", a.hud.cmd.transcript());
+    }
+
+    /// CurveThroughPolyline SubCrv (MEASURED in VM 2026-12-18, session run_df0daf0b):
+    /// `subcrv` at the selection prompt enters "Select curve to temporarily shorten:",
+    /// then a start and an end pick; the fit runs through the shortened span's exact
+    /// vertices and the source polyline is untouched (acceptance 1, 2, 3, 5, 6).
+    #[test]
+    fn curve_through_polyline_subcrv_like_vm() {
+        let mut a = app();
+        // A bent 5-vertex polyline v1..v5; v3=(4,2,0) is the bend.
+        typed(&mut a, "Polyline\n0,0,0\n2,0,0\n4,2,0\n6,0,0\n8,0,0\n\n");
+        let pl = a.scene.doc.objects[0].id_string();
+        let Geometry::Curve(source) = &a.scene.doc.objects[0].geometry else {
+            panic!("the polyline is not a curve")
+        };
+        let (source_knots, source_cvs) = (source.knots.clone(), source.cvs.clone());
+
+        // Acceptance 1+2 (MEASURED in VM): the selection prompt is the VM wording and
+        // `subcrv` enters "Select curve to temporarily shorten:".
+        typed(&mut a, "CurveThroughPolyline\n");
+        assert!(
+            a.prompt().contains("Select polylines to build curves through"),
+            "{}",
+            a.prompt()
+        );
+        typed(&mut a, "CurveType=Interpolated\nsubcrv\n");
+        assert!(
+            a.prompt().contains("Select curve to temporarily shorten"),
+            "{}",
+            a.prompt()
+        );
+        // The documented start/end mechanism (subcrv.htm): start v2=(2,0,0), end
+        // v4=(6,0,0) -- the span v2..v4 through the bend v3.
+        typed(&mut a, &format!("{pl}\n"));
+        assert!(a.prompt().contains("Start of curve"), "{}", a.prompt());
+        typed(&mut a, "2,0,0\n");
+        assert!(a.prompt().contains("End of curve"), "{}", a.prompt());
+        typed(&mut a, "6,0,0\n");
+        assert!(said(&a, "Created 1 curve"), "{:?}", a.hud.cmd.transcript());
+
+        // Acceptance 5: DeleteInput=No default -- the source polyline is unchanged and
+        // still present ("2 curves" in the document: the polyline + the fit).
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        let Geometry::Curve(after) = &a.scene.doc.objects[0].geometry else {
+            panic!("the source vanished")
+        };
+        assert_eq!(after.knots, source_knots, "the source was modified");
+        assert_eq!(after.cvs, source_cvs, "the source was modified");
+
+        // Acceptance 3+6: the exact interpolated fit through v2, v3, v4. Three points
+        // clamp the degree to n-1=2 (interpolate.rs `solve`: p = degree.min(n-1)), so
+        // the fit is order 3. The three vertices are equally spaced along the span
+        // (|v2v3| = |v3v4| = 2*sqrt(2)), so chord parameterization is uniform: the
+        // middle knot sits mid-domain and the fit passes through the bend there.
+        let fit = last_curve(&a);
+        assert_eq!(fit.order, 3, "{:?}", a.hud.cmd.transcript());
+        let n = narwhal_pure_core::nearest::Nurbs::new(fit.order, &fit.knots, &fit.cvs, false)
+            .expect("valid fit");
+        let (t0, t1) = n.domain();
+        let near = |p: [f64; 3], q: [f64; 3]| (0..3).all(|k| (p[k] - q[k]).abs() < 1e-6);
+        assert!(near(n.point(t0), [2.0, 0.0, 0.0]), "fit starts at v2");
+        assert!(
+            near(n.point((t0 + t1) / 2.0), [4.0, 2.0, 0.0]),
+            "fit passes through the bend v3"
+        );
+        assert!(near(n.point(t1), [6.0, 0.0, 0.0]), "fit ends at v4");
+    }
+
+    /// Acceptance 4 (documented: "The order you pick the start and end determines the
+    /// curve's direction."): picking start AFTER end reverses the fit's point ordering.
+    #[test]
+    fn curve_through_polyline_subcrv_direction() {
+        let mut a = app();
+        typed(&mut a, "Polyline\n0,0,0\n2,0,0\n4,2,0\n6,0,0\n8,0,0\n\n");
+        let pl = a.scene.doc.objects[0].id_string();
+        // Start at v4=(6,0,0), end at v2=(2,0,0): the reverse of the forward fit.
+        typed(
+            &mut a,
+            &format!(
+                "CurveThroughPolyline\nCurveType=Interpolated\nsubcrv\n{pl}\n6,0,0\n2,0,0\n"
+            ),
+        );
+        assert!(said(&a, "Created 1 curve"), "{:?}", a.hud.cmd.transcript());
+        let fit = last_curve(&a);
+        let n = narwhal_pure_core::nearest::Nurbs::new(fit.order, &fit.knots, &fit.cvs, false)
+            .expect("valid fit");
+        let (t0, t1) = n.domain();
+        let near = |p: [f64; 3], q: [f64; 3]| (0..3).all(|k| (p[k] - q[k]).abs() < 1e-6);
+        assert!(near(n.point(t0), [6.0, 0.0, 0.0]), "reversed fit starts at v4");
+        assert!(near(n.point(t1), [2.0, 0.0, 0.0]), "reversed fit ends at v2");
+    }
+
+    /// Refusals: a smooth (non-polyline) source's span has no vertices -- the Python
+    /// twin's words -- and the negative SubCrv case (acceptance 7, OURS): an empty
+    /// Enter with nothing selected re-prompts without crashing or acting.
+    #[test]
+    fn curve_through_polyline_subcrv_refusals() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        let circle = a.scene.doc.objects[0].id_string();
+        typed(
+            &mut a,
+            &format!(
+                "CurveThroughPolyline\nsubcrv\n{circle}\n2,0,0\n-2,0,0\n"
+            ),
+        );
+        assert!(
+            said(&a, "CurveThroughPolyline: selected span is not a polyline"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1, "the refusal changed nothing");
+        // Acceptance 7: nothing selected + Enter at the picker prompt.
+        a.scene.selected.clear();
+        a.sync();
+        typed(&mut a, "CurveThroughPolyline\nsubcrv\n\n");
+        assert!(said(&a, "Nothing selected"), "{:?}", a.hud.cmd.transcript());
+        assert!(
+            a.prompt().contains("Select curve to temporarily shorten"),
+            "the picker re-prompts: {}",
+            a.prompt()
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        typed(&mut a, "\u{1b}");
+        assert_eq!(a.prompt(), "Command:");
     }
 
     /// ExtractWireframe (Python ExtractWireframeCmd): the master's exact edges, named

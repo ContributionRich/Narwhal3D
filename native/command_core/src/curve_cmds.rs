@@ -7,8 +7,9 @@
 //!
 //! The session only collects the inputs; the host builds each result as an exact NURBS
 //! curve (rhino3dm `CreateControlPointCurve` layout, `bridge._make_periodic_curve`, or
-//! pure_core's exact interpolation) and publishes it in one Undo record. `SubCrv`
-//! answers "not implemented yet" through the protocol and never acts silently.
+//! pure_core's exact interpolation) and publishes it in one Undo record. CurveThrough-
+//! Polyline's `SubCrv` option (MEASURED in VM 2026-12-18) enters a temporary sub-curve
+//! picker; the source curve is never modified.
 
 use crate::engine::{CommandId, EffectKind, Error, Input, Payload};
 use crate::protocol::{
@@ -72,6 +73,9 @@ pub struct CurveRequest {
     pub polyline_count: u32,
     /// Catenary `MarkApex`.
     pub mark_apex: bool,
+    /// `CurveThroughPolyline` ran its SubCrv picker: `names` is the one source curve
+    /// and `points` the raw start/end picks the host projects, trims and fits.
+    pub subcrv: bool,
 }
 
 impl CurveRequest {
@@ -157,7 +161,10 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
             ),
             build(
                 "CurveThroughPolyline",
-                "Select polylines:",
+                // MEASURED in VM (2026-12-18): the selection prompt is the longer
+                // "Select polylines to build curves through:" (the docs' "Select
+                // polylines." and the Python twin's "Select polylines:" are shorter).
+                "Select polylines to build curves through:",
                 vec![
                     degree(),
                     curve_type(),
@@ -267,6 +274,8 @@ pub struct CurveState {
     pub closed: bool,
     /// Conic `Apex`: the apex is picked before the end.
     pub apex_first: bool,
+    /// CurveThroughPolyline's SubCrv picker was entered (`subcrv_enter`).
+    pub subcrv: bool,
 }
 
 impl Default for CurveState {
@@ -275,8 +284,33 @@ impl Default for CurveState {
             tolerance: DEFAULT_TOLERANCE,
             closed: false,
             apex_first: false,
+            subcrv: false,
         }
     }
+}
+
+/// CurveThroughPolyline's SubCrv (MEASURED in VM 2026-12-18, session run_df0daf0b):
+/// typing `subcrv` at "Select polylines to build curves through:" enters
+/// "Select curve to temporarily shorten:", then a start and an end pick. The
+/// documented example (subcrv.htm, ExtrudeCrv) asks "Start of curve" / "End of
+/// curve"; the VM typed flow did NOT surface them (a pre-selected curve accepted by
+/// Enter went straight to the settings prompt), so the start/end prompts follow the
+/// documented mechanism -- the known doc/VM disagreement, recorded here. The source
+/// curve is only shortened TEMPORARILY: the picker's result is host-side state, never
+/// a document edit (DeleteInput stays the user's choice).
+pub(crate) fn subcrv_enter(state: &mut CurveState, protocol: &mut Protocol) -> Step {
+    state.subcrv = true;
+    // The pre-selection is NOT carried into `args`: at the picker's Objects step an
+    // empty Enter still accepts it (MEASURED in VM: the pre-selected curve is accepted
+    // by Enter at "Select curve to temporarily shorten:").
+    protocol.args.clear();
+    protocol.step_index = 0;
+    protocol.set_steps(vec![
+        ("Select curve to temporarily shorten:".into(), StepKind::Objects),
+        ("Start of curve:".into(), StepKind::Point),
+        ("End of curve:".into(), StepKind::Point),
+    ]);
+    Step::stay(None)
 }
 
 fn points(protocol: &Protocol) -> Vec<[f64; 3]> {
@@ -537,6 +571,7 @@ pub fn payload(c: CommandId, state: &CurveState, protocol: &Protocol) -> Result<
         value: f64::NAN,
         polyline_count: 0,
         mark_apex: matches!(protocol.option_value("MarkApex"), Some(Value::Bool(true))),
+        subcrv: false,
     };
     if c == CommandId::CurveThroughSrfControlPt {
         // MEASURED `CurveThroughSrfControlPtCmd.execute`.
@@ -598,6 +633,13 @@ pub fn payload(c: CommandId, state: &CurveState, protocol: &Protocol) -> Result<
         return Ok(Payload::Curves(Box::new(r)));
     }
     r.names = names_at(protocol, 0);
+    if c == CommandId::CurveThroughPolyline && state.subcrv {
+        // MEASURED in VM: the SubCrv picker leaves the source curve's name in `names`
+        // and its two raw picks (start, end) here; the host projects them onto the
+        // curve, cuts the exact sub-curve and fits through the shortened span.
+        r.points = points(protocol);
+        r.subcrv = true;
+    }
     if c != CommandId::ExtractWireframe {
         // MEASURED `CurveThroughPolylineCmd.execute` / `CurveThroughPtCmd.execute`.
         let d = match protocol.option_value("Degree") {
