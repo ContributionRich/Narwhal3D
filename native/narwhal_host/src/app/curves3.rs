@@ -1562,4 +1562,25 @@ mod tests {
         assert!(ghost_has(&a, [0.0, 5.0, 0.0]), "{}", a.prompt());
         assert!(ghost_has(&a, [-5.0, 0.0, 0.0]));
     }
+
+    /// NEW: Array previews the cell rectangle, then the copies at their places.
+    #[test]
+    fn array_previews_the_cell_then_the_copies() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "Array\n3\n2\n1\n0,0,0\n");
+        top_cursor(&mut a, [2.0, 1.0, 0.0]);
+        assert!(ghost_has(&a, [2.0, 0.0, 0.0]), "{}", a.prompt());
+        assert!(ghost_has(&a, [0.0, 1.0, 0.0]));
+        typed(&mut a, "2,1,0\n");
+        top_cursor(&mut a, [7.0, 7.0, 0.0]);
+        assert!(ghost_has(&a, [5.0, 0.0, 0.0]), "{}", a.prompt());
+        assert!(ghost_has(&a, [5.0, 1.0, 0.0]));
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        typed(&mut a, "\n");
+        assert_eq!(a.scene.doc.objects.len(), 6);
+    }
 }

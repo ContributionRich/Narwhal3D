@@ -6722,6 +6722,44 @@ impl Session {
         }
     }
 
+    /// MEASURED `preview.preview_array`: after the first cell corner, the cell rectangle
+    /// from it to the cursor (pure_core op 6 in the CPlane, at the corner's height).
+    fn array_cell_preview(&self, cursor: [f64; 3]) -> Option<Vec<Vec<[f64; 3]>>> {
+        let snap = self.array.snapshot(&self.protocol);
+        if snap.role != array::Role::OtherCorner || snap.flags & array::ARRAY_HAS_CORNER == 0 {
+            return None;
+        }
+        let a = self.cplane.from_world(snap.corner);
+        let b = self.cplane.from_world(cursor);
+        let d = [a[0], a[1], a[2], b[0], b[1], a[2]];
+        let r = narwhal_pure_core::preview_primitives::sample(6, &d, 0, 0).ok()?;
+        Some(
+            r.into_iter()
+                .map(|row| {
+                    row.into_iter()
+                        .map(|p| self.cplane.to_world(p[0], p[1], p[2]))
+                        .collect()
+                })
+                .collect(),
+        )
+    }
+
+    /// `Array` at "Press Enter to accept": the selection's names and the copy offsets
+    /// the preview draws them at (MEASURED `preview.preview_array`); `None` elsewhere.
+    pub fn array_preview_offsets(&self) -> Option<(Vec<String>, Vec<[f64; 3]>)> {
+        if self.state != State::Active || self.command != Some(CommandId::Array) {
+            return None;
+        }
+        if self.array.role(&self.protocol) != array::Role::Accept {
+            return None;
+        }
+        let axes = [self.cplane.x, self.cplane.y, self.cplane.z];
+        match self.array.payload(&self.protocol, axes).ok()? {
+            Payload::CreateArray(r) => Some((r.names, r.offsets)),
+            _ => None,
+        }
+    }
+
     /// A solid primitive's display-only wireframe at `cursor` (`None`: not one of them).
     pub fn primitive_preview(&self, cursor: [f64; 3]) -> Option<Vec<Vec<[f64; 3]>>> {
         if self.state != State::Active {
@@ -6729,6 +6767,9 @@ impl Session {
         }
         if let Some(w) = self.curve_preview(cursor) {
             return Some(w);
+        }
+        if self.command == Some(CommandId::Array) {
+            return self.array_cell_preview(cursor);
         }
         if self.command == Some(CommandId::Cylinder) {
             return Some(self.cylinder_preview(cursor));

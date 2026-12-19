@@ -1884,6 +1884,7 @@ impl App {
                 if let Some(m) = &ghost {
                     wires.extend(self.ghost_wires(m));
                 }
+                wires.extend(self.array_ghost_wires());
                 for cam in &cams {
                     for w in wires.iter().flat_map(|w| w.windows(2)) {
                         if let (Some(a), Some(b)) =
@@ -1938,6 +1939,34 @@ impl App {
             }
             let (a, b) = (w.offsets[k] as usize, w.offsets[k + 1] as usize);
             out.push(w.points[a..b].iter().map(|p| geom::apply(m, *p)).collect());
+        }
+        out
+    }
+
+    /// NEW (native): `Array` at "Press Enter to accept" draws the selection's wireframes
+    /// at every copy offset (MEASURED `preview.preview_array`, `array_repeated_wires`).
+    fn array_ghost_wires(&self) -> Vec<Vec<P3>> {
+        let Some((names, offsets)) = self.runner.array_preview_offsets() else {
+            return Vec::new();
+        };
+        let w = &self.scene.wires;
+        let mut out = Vec::new();
+        for (k, owner) in w.owner.iter().enumerate() {
+            let Some(o) = self.scene.doc.objects.get(*owner as usize) else {
+                continue;
+            };
+            if !names.contains(&o.id_string()) {
+                continue;
+            }
+            let (a, b) = (w.offsets[k] as usize, w.offsets[k + 1] as usize);
+            for d in &offsets {
+                out.push(
+                    w.points[a..b]
+                        .iter()
+                        .map(|p| [p[0] + d[0], p[1] + d[1], p[2] + d[2]])
+                        .collect(),
+                );
+            }
         }
         out
     }
