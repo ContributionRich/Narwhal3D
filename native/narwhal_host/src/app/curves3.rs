@@ -12,7 +12,10 @@
 //! ([`App::curve3_preview`]); display only, nothing reaches the document before the
 //! command finishes.
 //!
-//! Not implemented yet (refused by name, never approximated): Helix/Spiral `AroundCurve`.
+//! Helix/Spiral `AroundCurve` is implemented (MATCH `narwhal3d/commands.py` `_CoilCmd`):
+//! the axis prompts are replaced by a curve-selection step, and the coil is pure_core's
+//! rotation-minimizing around-curve planner -- the same Rust solver today's app calls
+//! through `native_coil.plan_around_curve`. Exact NURBS, never a mesh.
 //! OURS: the document tolerance is the Python default 0.01 (`units.document_tolerance`
 //! with no model), as the native Polyline autoclose uses.
 use super::{App, Changed};
@@ -31,6 +34,11 @@ use std::sync::Arc;
 const TOLERANCE: f64 = 0.01;
 /// `_CoilCmd.DEFAULT_TURNS`.
 const DEFAULT_TURNS: f64 = 10.0;
+/// `coil.MAX_TURNS`: the AroundCurve turn ceiling (pure_core enforces the same).
+const MAX_AROUND_TURNS: f64 = 1000.0;
+/// `coil.MAX_SPANS_PER_TURN`: the around-curve planner's span ceiling per turn, used
+/// to pre-compute the FFI output capacities (native_coil's formula).
+const MAX_AROUND_SPANS_PER_TURN: f64 = 96.0;
 /// `preview.py` sampling: 24 samples per InterpCrv span, 64 for a parabola.
 const INTERP_SAMPLES: u32 = 24;
 const CURVE_SAMPLES: usize = 64;
@@ -88,6 +96,26 @@ struct Coil {
     locked_axis: Option<f64>,
     last_turns: f64,
     last_pitch: f64,
+    /// `_CoilCmd._around_curve`.
+    around: bool,
+    /// The selected spine curve's openNURBS record (AroundCurve mode).
+    spine: Option<Spine>,
+    /// `_CoilCmd._around_radial_hint`: a picked start point's direction, already
+    /// projected perpendicular to the spine's start tangent.
+    hint: Option<P3>,
+    /// `_CoilCmd._around_size_modes`: the Diameter/Radius mode in force when each
+    /// radius was committed (Spiral's two radius steps).
+    around_size: [Option<bool>; 2],
+}
+
+/// The spine curve's openNURBS record, as `_prepare_around_curve` hands it to the
+/// planner (homogeneous cvs, stride 4).
+#[derive(Clone, Debug)]
+struct Spine {
+    order: usize,
+    knots: Vec<f64>,
+    cvs: Vec<f64>,
+    rational: bool,
 }
 
 /// A running curve command.
@@ -361,12 +389,24 @@ impl Running {
         matches!(self.kind, Kind::Helix | Kind::Spiral)
     }
 
-    /// The radius step indices (`_radius_step_indices`).
+    /// The radius step indices (`_radius_step_indices`); AroundCurve's "Select
+    /// curve:" step moves them from 2 (Spiral: 2, 3) to 1 (Spiral: 1, 2).
     fn radius_steps(&self) -> &'static [usize] {
-        match self.kind {
-            Kind::Helix => &[2],
-            Kind::Spiral => &[2, 3],
+        match (self.kind, self.coil.around) {
+            (Kind::Helix, true) => &[1],
+            (Kind::Helix, false) => &[2],
+            (Kind::Spiral, true) => &[1, 2],
+            (Kind::Spiral, false) => &[2, 3],
             _ => &[],
+        }
+    }
+
+    /// `_CoilCmd._radius_step_index`: the first radius step (1 under AroundCurve).
+    fn first_radius_step(&self) -> usize {
+        if self.coil.around {
+            1
+        } else {
+            2
         }
     }
 
@@ -455,7 +495,13 @@ impl Running {
     }
 
     fn radius(&self, v: f64) -> Result<f64, String> {
-        let r = if self.coil.diameter { v / 2.0 } else { v };
+        self.radius_with(v, self.coil.diameter)
+    }
+
+    /// `_CoilCmd._radius` under an explicit Diameter/Radius mode (`_around_size_modes`
+    /// records the mode in force per radius step).
+    fn radius_with(&self, v: f64, diameter: bool) -> Result<f64, String> {
+        let r = if diameter { v / 2.0 } else { v };
         if r <= 0.0 {
             return Err("Radius must be greater than zero".into());
         }
@@ -523,6 +569,241 @@ fn coil_curve(
         }
     })?;
     Ok((curve(4, knots, &poles), dev))
+}
+
+/// The spine's evaluation helpers: start point, start tangent (the raw derivative,
+/// as `TangentAt(T0)`) and end point (`_prepare_around_curve`'s three curve reads).
+fn spine_eval(spine: &Spine) -> Option<(P3, P3, P3)> {
+    let n = narwhal_pure_core::nearest::Nurbs::new(
+        spine.order,
+        &spine.knots,
+        &spine.cvs,
+        spine.rational,
+    )?;
+    let (t0, t1) = n.domain();
+    let [p0, d0, _] = n.derivatives(t0);
+    let p1 = n.point(t1);
+    if p0.iter().chain(d0.iter()).chain(p1.iter()).any(|v| !v.is_finite()) {
+        return None;
+    }
+    Some((p0, d0, p1))
+}
+
+/// `_CoilCmd._record_around_radial_pick`: a picked point near the spine gives the
+/// initial radial hint (its component perpendicular to the start tangent) and a
+/// radius (that component's length, else the full distance). Returns
+/// `(hint, projected_radius)`; `(None, None)` when the spine cannot be evaluated.
+fn around_pick(spine: &Spine, pick: P3) -> (Option<P3>, Option<f64>) {
+    let Some((start, tan, _)) = spine_eval(spine) else {
+        return (None, None);
+    };
+    let delta = sub(pick, start);
+    let t_sq = dot(tan, tan);
+    if t_sq > 1e-24 {
+        let k = dot(delta, tan) / t_sq;
+        let proj = [0, 1, 2].map(|j| delta[j] - tan[j] * k);
+        let psq = dot(proj, proj);
+        if psq > 1e-20 {
+            return (Some(proj), Some(psq.sqrt()));
+        }
+    }
+    (None, Some(text::dist(start, pick)))
+}
+
+/// One raw call's outputs, mirroring `native_coil.plan_around_curve`'s buffers.
+struct AroundRaw {
+    code: i32,
+    poles: Vec<f64>,
+    knots: Vec<f64>,
+    out_poles: u64,
+    out_knots: u64,
+    out_spans: u64,
+    dev: f64,
+    spine_len: f64,
+    turns: f64,
+    reason: u32,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn around_invoke(
+    spine: &Spine,
+    radial: &P3,
+    r0: f64,
+    r1: f64,
+    turns_or_pitch: f64,
+    use_pitch: bool,
+    reverse: bool,
+    tolerance: f64,
+    pole_cap: usize,
+    knot_cap: usize,
+) -> AroundRaw {
+    let mut poles = vec![0.0; pole_cap];
+    let mut knots = vec![0.0; knot_cap];
+    let (mut out_poles, mut out_knots, mut out_spans) = (0u64, 0u64, 0u64);
+    let (mut dev, mut spine_len, mut turns) = (0f64, 0f64, 0f64);
+    let mut reason = 0u32;
+    // SAFETY: the input spans are readable and the output spans writable for their
+    // declared capacities; the owned buffers do not overlap each other or the inputs.
+    let code = unsafe {
+        narwhal_pure_core::coil::narwhal_pure_core_coil_around_curve_plan(
+            spine.order,
+            spine.knots.as_ptr(),
+            spine.knots.len(),
+            spine.cvs.as_ptr(),
+            // The FFI counts CVs, not floats: the cvs are stride-4 homogeneous.
+            spine.cvs.len() / 4,
+            u8::from(spine.rational),
+            radial.as_ptr(),
+            r0,
+            r1,
+            turns_or_pitch,
+            u8::from(use_pitch),
+            u8::from(reverse),
+            tolerance,
+            poles.as_mut_ptr(),
+            pole_cap,
+            knots.as_mut_ptr(),
+            knot_cap,
+            &mut out_poles,
+            &mut out_knots,
+            &mut out_spans,
+            &mut dev,
+            &mut spine_len,
+            &mut turns,
+            &mut reason,
+        )
+    };
+    AroundRaw {
+        code,
+        poles,
+        knots,
+        out_poles,
+        out_knots,
+        out_spans,
+        dev,
+        spine_len,
+        turns,
+        reason,
+    }
+}
+
+/// `coil.make_curve_around_curve` (MATCH narwhal3d/coil.py, which reaches the same
+/// Rust planner through `native_coil.plan_around_curve`): pure_core's
+/// rotation-minimizing around-curve coil. Exact NURBS -- cubic C1 poles with
+/// openNURBS knots, deviation-qualified against the analytic locus; never a mesh.
+#[allow(clippy::too_many_arguments)]
+fn around_curve(
+    spine: &Spine,
+    radial: P3,
+    r0: f64,
+    r1: f64,
+    turns_or_pitch: f64,
+    use_pitch: bool,
+    reverse: bool,
+    tolerance: f64,
+) -> Result<(NurbsCurve, f64, f64, f64), String> {
+    // Output capacities, pre-computed exactly as native_coil.plan_around_curve does.
+    let max_spans = if !use_pitch
+        && turns_or_pitch.is_finite()
+        && turns_or_pitch > 0.0
+        && turns_or_pitch <= MAX_AROUND_TURNS
+    {
+        (turns_or_pitch * MAX_AROUND_SPANS_PER_TURN)
+            .ceil()
+            .max(16.0) as usize
+    } else {
+        1024
+    };
+    let mut pole_cap = 3 * (3 * max_spans + 1);
+    let mut knot_cap = 3 * max_spans + 3;
+    let mut raw = around_invoke(
+        spine,
+        &radial,
+        r0,
+        r1,
+        turns_or_pitch,
+        use_pitch,
+        reverse,
+        tolerance,
+        pole_cap,
+        knot_cap,
+    );
+    if raw.code == -3 && raw.out_poles > 0 && raw.out_knots > 0 {
+        // ERR_SIZE: the planner reports the capacities it needs; retry once, as
+        // native_coil.plan_around_curve does.
+        pole_cap = raw.out_poles as usize;
+        knot_cap = raw.out_knots as usize;
+        raw = around_invoke(
+            spine,
+            &radial,
+            r0,
+            r1,
+            turns_or_pitch,
+            use_pitch,
+            reverse,
+            tolerance,
+            pole_cap,
+            knot_cap,
+        );
+    }
+    // native_coil's reason mapping (the ValueError texts).
+    let message = match raw.reason {
+        1 => "around-curve coil parameters must be finite; radii, turns and tolerance must be positive",
+        2 => "spine curve is degenerate or has zero length",
+        3 => "spine start tangent and radial direction must not be parallel",
+        4 => "requested coil tolerance was not achieved",
+        5 => "around-curve coil arithmetic could not resolve a finite curve",
+        _ => "",
+    };
+    if (raw.code == -2 || raw.code == -4) && (1..=5).contains(&raw.reason) {
+        if raw.code != if raw.reason == 4 { -4 } else { -2 } {
+            return Err(
+                "required around-curve coil native planner returned an invalid reason".into(),
+            );
+        }
+        return Err(message.into());
+    }
+    let invalid = "required around-curve coil native planner returned an invalid plan";
+    let (np, nk) = (raw.out_poles as usize, raw.out_knots as usize);
+    // native_coil's invalid-plan sanity checks.
+    if raw.code != 0
+        || raw.reason != 0
+        || np > pole_cap
+        || nk > knot_cap
+        || np < 12
+        || np % 3 != 0
+        || nk != np / 3 + 2
+        || raw.out_spans < 1
+        || np != 3 * (3 * raw.out_spans as usize + 1)
+        || !raw.dev.is_finite()
+        || !(0.0..=tolerance).contains(&raw.dev)
+        || !raw.spine_len.is_finite()
+        || raw.spine_len <= 0.0
+        || !raw.turns.is_finite()
+        || raw.turns <= 0.0
+        || raw.poles[..np].iter().any(|v| !v.is_finite())
+        || raw.knots[..nk].iter().any(|v| !v.is_finite())
+    {
+        return Err(invalid.into());
+    }
+    // native_coil also checks the knots are sorted with clamped ends.
+    let used = &raw.knots[..nk];
+    if used.windows(2).any(|w| w[1] < w[0])
+        || used[..3] != [0.0; 3]
+        || used[nk - 3..] != [1.0; 3]
+    {
+        return Err(invalid.into());
+    }
+    let poles: Vec<P3> = raw.poles[..np]
+        .chunks_exact(3)
+        .map(|c| [c[0], c[1], c[2]])
+        .collect();
+    Ok((
+        curve(4, raw.knots[..nk].to_vec(), &poles),
+        raw.dev,
+        raw.spine_len,
+        raw.turns,
+    ))
 }
 
 fn cubic_bezier(c: &[P3], t: f64) -> P3 {
@@ -613,6 +894,22 @@ impl App {
     }
 
     pub(super) fn curve3_click(&mut self, x: f64, y: f64) -> Changed {
+        // AroundCurve's "Select curve:" step: a viewport click picks the rail object
+        // -- the same convention the runner's Objects branch uses.
+        let picked = self
+            .crv3
+            .as_ref()
+            .is_some_and(|r| r.coil.around && r.proto.step_index == 0)
+            .then(|| self.pick_object(x, y))
+            .flatten();
+        if let Some(k) = picked {
+            if !self.scene.selected.contains(&k) {
+                self.scene.selected.push(k);
+                self.scene.selected.sort_unstable();
+            }
+            let name = self.scene.doc.objects[k as usize].id_string();
+            return self.curve3_select_curve(&name);
+        }
         match self.snapped(x, y) {
             Some(s) => self.curve3_point(s.point),
             None => Changed::default(),
@@ -652,6 +949,41 @@ impl App {
                 let i = r.proto.step_index;
                 if r.proto.has_pending_option() {
                     return quiet();
+                }
+                if r.coil.around {
+                    // AroundCurve: the radius steps measure from the spine ends, and
+                    // the first radius pick also orients the radial hint. A click at
+                    // the "Select curve:" step is an object pick (`curve3_click`).
+                    if !r.radius_steps().contains(&i) {
+                        return quiet();
+                    }
+                    let first = r.first_radius_step();
+                    r.coil.around_size[i - 1] = Some(r.coil.diameter);
+                    let locked = r.coil.locked;
+                    let outcome = r.coil.spine.as_ref().and_then(|spine| {
+                        let eval = spine_eval(spine)?;
+                        let (value, hint) = if i == first {
+                            let (hint, proj) = around_pick(spine, q);
+                            (
+                                locked.unwrap_or_else(|| {
+                                    proj.unwrap_or_else(|| text::dist(eval.0, q))
+                                }),
+                                hint,
+                            )
+                        } else {
+                            (locked.unwrap_or_else(|| text::dist(eval.2, q)), None)
+                        };
+                        Some((value, hint))
+                    });
+                    let Some((value, hint)) = outcome else {
+                        return quiet();
+                    };
+                    r.coil.locked = None;
+                    if let Some(h) = hint {
+                        r.coil.hint = Some(h);
+                    }
+                    let step = r.proto.advance_arg(Arg::Number(value));
+                    return self.curve3_step(step.next, step.message);
                 }
                 // Vertical's axis-length step: the pick's height along the normal.
                 if i == 1 && r.coil.vertical {
@@ -717,6 +1049,47 @@ impl App {
         }
     }
 
+    /// `_CoilCmd._feed_objects_step` for AroundCurve's "Select curve:" step: a typed
+    /// object id or the first selected object; the object must be a curve. OURS: the
+    /// native host resolves objects by `id_string()` (the runner's pick convention);
+    /// the reference help does not document the native naming.
+    fn curve3_select_curve(&mut self, text: &str) -> Changed {
+        let name: Option<String> = if text.is_empty() {
+            self.selection_names().first().cloned()
+        } else {
+            Some(text.to_string())
+        };
+        let Some(name) = name else {
+            let cmd = self.crv3.as_ref().map(Running::name).unwrap_or_default();
+            return self.curve3_say(Some(format!(
+                "{cmd}: no curve selected -- select a curve, then press Enter"
+            )));
+        };
+        let Some(obj) = self.scene.doc.objects.iter().find(|o| o.id_string() == name) else {
+            let cmd = self.crv3.as_ref().map(Running::name).unwrap_or_default();
+            return self
+                .curve3_say(Some(format!("{cmd}: no curve named {}", text::repr(&name))));
+        };
+        let curve = match &obj.geometry {
+            Geometry::Curve(c) => c.clone(),
+            _ => {
+                let cmd = self.crv3.as_ref().map(Running::name).unwrap_or_default();
+                return self.curve3_say(Some(format!(
+                    "{cmd}: {name} is not a curve -- select a curve"
+                )));
+            }
+        };
+        let r = self.crv3.as_mut().expect("running");
+        r.coil.spine = Some(Spine {
+            order: curve.order,
+            knots: curve.knots,
+            cvs: curve.cvs,
+            rational: curve.rational,
+        });
+        let step = r.proto.advance_arg(Arg::Text(name));
+        self.curve3_step(step.next, step.message)
+    }
+
     /// A protocol step's outcome for the fixed-step commands.
     fn curve3_step(&mut self, next: Next, message: Option<String>) -> Changed {
         match next {
@@ -771,45 +1144,125 @@ impl App {
             Kind::Helix | Kind::Spiral => {
                 let spiral = r.kind == Kind::Spiral;
                 let built = (|| {
-                    let (start, end) = r.axis(&cplane).ok_or("missing axis")?;
-                    let axis_length = text::dist(start, end);
-                    if axis_length <= 1e-12 {
-                        return Err("axis start and end must be different".to_string());
-                    }
-                    if spiral && r.coil.flat && r.coil.pitch_mode {
-                        return Err("Pitch cannot take precedence in Flat mode".into());
-                    }
-                    let r0 = r.radius(scalar(r.proto.args.get(2)).unwrap_or(0.0))?;
-                    let r1 = if spiral {
-                        r.radius(scalar(r.proto.args.get(3)).unwrap_or(0.0))?
+                    if r.coil.around {
+                        // `_CoilCmd.execute`'s AroundCurve path (MATCH
+                        // narwhal3d/commands.py): the spine record, the radial
+                        // direction and the turns/pitch all come from the command
+                        // state; the coil is pure_core's around-curve planner.
+                        let spine = r.coil.spine.as_ref().ok_or("no spine curve selected")?;
+                        let (_, tan, _) = spine_eval(spine)
+                            .ok_or("spine curve could not be represented as NURBS")?;
+                        // `_around_radial_direction`: the picked hint, else the
+                        // CPlane X/Y axis, each projected perpendicular to the
+                        // spine's start tangent.
+                        let t_sq = dot(tan, tan);
+                        if t_sq <= 1e-24 {
+                            return Err("spine curve has a degenerate start tangent".to_string());
+                        }
+                        let radial = r
+                            .coil
+                            .hint
+                            .into_iter()
+                            .chain([cplane.x, cplane.y])
+                            .find_map(|d| {
+                                let k = dot(d, tan) / t_sq;
+                                let p = [0, 1, 2].map(|j| d[j] - tan[j] * k);
+                                (dot(p, p) > 1e-20).then_some(p)
+                            })
+                            .ok_or("the spine curve has no usable initial radial direction")?;
+                        // `_prepare_around_curve`: the turns/pitch value, validated.
+                        let (turns_or_pitch, use_pitch) = if r.coil.pitch_mode {
+                            let v = match r.proto.option_value("Pitch") {
+                                Some(Value::Number(v)) => *v,
+                                _ => 0.0,
+                            };
+                            if !v.is_finite() || v <= 0.0 {
+                                return Err("Pitch must be greater than zero".into());
+                            }
+                            (v, true)
+                        } else {
+                            let v = match r.proto.option_value("Turns") {
+                                Some(Value::Number(v)) => *v,
+                                _ => DEFAULT_TURNS,
+                            };
+                            if !v.is_finite() || v <= 0.0 || v > MAX_AROUND_TURNS {
+                                return Err(format!(
+                                    "Turns must be greater than zero and at most {}",
+                                    py_format_g(MAX_AROUND_TURNS)
+                                ));
+                            }
+                            (v, false)
+                        };
+                        // `_radius`: Spiral honours the Diameter/Radius mode in force
+                        // when each radius was committed (`_around_size_modes`).
+                        let (r0, r1) = if spiral {
+                            let m0 = r.coil.around_size[0].unwrap_or(r.coil.diameter);
+                            let m1 = r.coil.around_size[1].unwrap_or(r.coil.diameter);
+                            (
+                                r.radius_with(scalar(r.proto.args.get(1)).unwrap_or(0.0), m0)?,
+                                r.radius_with(scalar(r.proto.args.get(2)).unwrap_or(0.0), m1)?,
+                            )
+                        } else {
+                            let rad = r.radius(scalar(r.proto.args.get(1)).unwrap_or(0.0))?;
+                            (rad, rad)
+                        };
+                        let (c, dev, spine_len, turns) = around_curve(
+                            spine,
+                            radial,
+                            r0,
+                            r1,
+                            turns_or_pitch,
+                            use_pitch,
+                            r.coil.reverse,
+                            TOLERANCE,
+                        )?;
+                        let pitch = spine_len / turns;
+                        Ok((c, dev, turns, pitch, r0, r1))
                     } else {
-                        r0
-                    };
-                    let turns = r.turns(axis_length)?;
-                    let radial = radial_direction(&cplane, start, end)?;
-                    let flat = spiral && r.coil.flat;
-                    let (c, dev) =
-                        coil_curve(start, end, radial, r0, r1, turns, r.coil.reverse, flat)?;
-                    let pitch = if flat { 0.0 } else { axis_length / turns };
-                    Ok((c, dev, turns, pitch, r0, r1))
+                        let (start, end) = r.axis(&cplane).ok_or("missing axis")?;
+                        let axis_length = text::dist(start, end);
+                        if axis_length <= 1e-12 {
+                            return Err("axis start and end must be different".to_string());
+                        }
+                        if spiral && r.coil.flat && r.coil.pitch_mode {
+                            return Err("Pitch cannot take precedence in Flat mode".into());
+                        }
+                        let r0 = r.radius(scalar(r.proto.args.get(2)).unwrap_or(0.0))?;
+                        let r1 = if spiral {
+                            r.radius(scalar(r.proto.args.get(3)).unwrap_or(0.0))?
+                        } else {
+                            r0
+                        };
+                        let turns = r.turns(axis_length)?;
+                        let radial = radial_direction(&cplane, start, end)?;
+                        let flat = spiral && r.coil.flat;
+                        let (c, dev) =
+                            coil_curve(start, end, radial, r0, r1, turns, r.coil.reverse, flat)?;
+                        let pitch = if flat { 0.0 } else { axis_length / turns };
+                        Ok((c, dev, turns, pitch, r0, r1))
+                    }
                 })();
                 let (c, dev, turns, pitch, r0, r1) = match built {
                     Ok(v) => v,
                     Err(e) => return self.curve3_end(Some(format!("{name}: {e}")), false),
                 };
-                // `_StickySizeMixin._feed`: record the values used.
+                // `_StickySizeMixin._feed`: record the values used. AroundCurve moves
+                // the radius steps and clears the sticky defaults, so it records none.
                 let raw2 = scalar(r.proto.args.get(2)).unwrap_or(0.0);
                 let raw3 = scalar(r.proto.args.get(3)).unwrap_or(0.0);
                 let diameter = r.coil.diameter;
+                let around = r.coil.around;
                 let n = match self.curve3_add(vec![(name, Geometry::Curve(c))]) {
                     Ok(n) => n,
                     Err(e) => return self.curve3_end(Some(format!("{name}: {e}")), false),
                 };
-                let size = if diameter { raw2 / 2.0 } else { raw2 }.abs();
-                if spiral {
-                    self.crv3_sticky.spiral = [size, raw3.abs()];
-                } else {
-                    self.crv3_sticky.helix = size;
+                if !around {
+                    let size = if diameter { raw2 / 2.0 } else { raw2 }.abs();
+                    if spiral {
+                        self.crv3_sticky.spiral = [size, raw3.abs()];
+                    } else {
+                        self.crv3_sticky.helix = size;
+                    }
                 }
                 let msg = if spiral {
                     format!(
@@ -963,6 +1416,13 @@ impl App {
         let pending = r.proto.has_pending_option();
         let is_option = !raw.is_empty() && r.proto.matches_any_option(raw);
         if r.coil() && !pending && !is_option {
+            let around = r.coil.around;
+            if around && i == 0 {
+                // `_CoilCmd._feed_objects_step`: the "Select curve:" step takes a
+                // typed object id or the first selected object; a curve is required.
+                return self.curve3_select_curve(raw);
+            }
+            let first = r.first_radius_step();
             // Helix Vertical (MEASURED #068 item 7): a typed length stays on the prompt;
             // the next bare Enter takes it.
             if r.kind == Kind::Helix && r.coil.vertical && i == 1 {
@@ -991,8 +1451,13 @@ impl App {
                 return self.curve3_step(step.next, step.message);
             }
             if r.radius_steps().contains(&i) {
+                if around {
+                    // `_parse_distance`: the size mode in force is recorded for this
+                    // step (`_around_size_modes`).
+                    r.coil.around_size[i - 1] = Some(r.coil.diameter);
+                }
                 // The first radius: a typed number stays locked (MEASURED #068 item 2).
-                if i == 2 {
+                if i == first {
                     if let Ok(v) = text::parse_number(raw, ctx.model_unit) {
                         r.coil.locked = Some(v);
                         return self.curve3_say(None);
@@ -1000,6 +1465,20 @@ impl App {
                     if let Some(v) = r.coil.locked {
                         if raw.is_empty() || raw.contains(',') || raw.contains('<') {
                             r.coil.locked = None;
+                            if around && !raw.is_empty() {
+                                // A point pick orients the initial radial direction
+                                // (`_record_around_radial_pick`); the locked radius
+                                // still commits.
+                                let hint = r.coil.spine.as_ref().and_then(|spine| {
+                                    let (start, _, _) = spine_eval(spine)?;
+                                    text::parse_point(raw, &cplane, Some(start), ctx.model_unit)
+                                        .ok()
+                                        .and_then(|p| around_pick(spine, p).0)
+                                });
+                                if let Some(h) = hint {
+                                    r.coil.hint = Some(h);
+                                }
+                            }
                             let step = r.proto.advance_arg(Arg::Number(v));
                             return self.curve3_step(step.next, step.message);
                         }
@@ -1020,6 +1499,44 @@ impl App {
                             self.curve3_end(Some(format!("{name} cancelled")), false)
                         }
                     };
+                }
+                if around {
+                    // AroundCurve: a typed number measures directly; a point pick
+                    // orients the initial radial direction and measures from the
+                    // spine (`_parse_distance` / `_record_around_radial_pick`).
+                    let Some(spine) = r.coil.spine.clone() else {
+                        return quiet();
+                    };
+                    let eval = spine_eval(&spine);
+                    let v = match text::parse_number(raw, ctx.model_unit) {
+                        Ok(v) => v,
+                        Err(_) => {
+                            let Some(eval) = eval else {
+                                return quiet();
+                            };
+                            let base = if r.kind == Kind::Spiral && i == 2 {
+                                eval.2
+                            } else {
+                                eval.0
+                            };
+                            match text::parse_point(raw, &cplane, Some(base), ctx.model_unit) {
+                                Ok(p) => {
+                                    if i == first {
+                                        let (hint, proj) = around_pick(&spine, p);
+                                        if hint.is_some() {
+                                            r.coil.hint = hint;
+                                        }
+                                        proj.unwrap_or_else(|| text::dist(base, p))
+                                    } else {
+                                        text::dist(base, p)
+                                    }
+                                }
+                                Err(e) => return self.curve3_say(Some(e)),
+                            }
+                        }
+                    };
+                    let step = r.proto.advance_arg(Arg::Number(v));
+                    return self.curve3_step(step.next, step.message);
                 }
                 let Some((start, end)) = r.axis(&cplane) else {
                     return quiet();
@@ -1065,11 +1582,45 @@ impl App {
                 }
             }
             (Kind::Spiral, OptionEvent::Mode(m)) if m == "Flat" => {
-                r.coil.flat = true;
-                "Spiral: Flat=Yes -- the curve remains in the axis-start plane".into()
+                if r.coil.around {
+                    "Spiral: Flat cannot be combined with AroundCurve".into()
+                } else {
+                    r.coil.flat = true;
+                    "Spiral: Flat=Yes -- the curve remains in the axis-start plane".into()
+                }
             }
             (_, OptionEvent::Mode(m)) if m == "AroundCurve" => {
-                format!("{name}: AroundCurve is not implemented in the native host yet")
+                // `_CoilCmd._enter_around_curve` (MATCH narwhal3d/commands.py): the
+                // axis prompts are replaced by a curve-selection step plus the
+                // command's radius step(s). OURS in the reference: its help does not
+                // document the AroundCurve prompt sequence beyond the curve pick.
+                if r.proto.step_index > 0 || !r.proto.args.is_empty() {
+                    format!("{name}: AroundCurve must be chosen before the axis start")
+                } else if r.coil.vertical {
+                    format!("{name}: AroundCurve cannot be combined with Vertical")
+                } else if r.coil.flat {
+                    format!("{name}: AroundCurve cannot be combined with Flat")
+                } else {
+                    r.coil.around = true;
+                    r.coil.spine = None;
+                    r.coil.hint = None;
+                    r.coil.around_size = [None, None];
+                    let own: &[(&str, StepKind)] = match r.kind {
+                        Kind::Helix => &HELIX_STEPS,
+                        _ => &SPIRAL_STEPS,
+                    };
+                    let mut steps = vec![("Select curve:".to_string(), StepKind::Objects)];
+                    for &(label, kind) in &own[2..] {
+                        let label = if r.coil.diameter {
+                            label.replace("radius", "diameter").replace("Radius", "Diameter")
+                        } else {
+                            label.to_string()
+                        };
+                        steps.push((label, kind));
+                    }
+                    r.proto.set_steps(steps);
+                    format!("{name}: AroundCurve -- select a spine curve")
+                }
             }
             (_, OptionEvent::Mode(m)) if m == "Mode" => format!(
                 "{name}: {} takes precedence; ReverseTwist={}",
@@ -1081,7 +1632,9 @@ impl App {
                 format!("{name}: ReverseTwist={}", yn(r.coil.reverse))
             }
             (_, OptionEvent::Mode(m)) if m == "Vertical" => {
-                if r.proto.step_index > 1 {
+                if r.coil.around {
+                    format!("{name}: Vertical cannot be combined with AroundCurve")
+                } else if r.proto.step_index > 1 {
                     format!("{name}: Vertical must be chosen before the axis end")
                 } else {
                     r.coil.vertical = true;
@@ -1105,12 +1658,15 @@ impl App {
                 };
                 let mut steps = r.proto.steps().to_vec();
                 for &i in r.radius_steps() {
+                    // AroundCurve's "Select curve:" step shifts the radius steps by
+                    // one, so the relabel base is the original step at i + 1.
+                    let original = own[if r.coil.around { i + 1 } else { i }];
                     steps[i].0 = if r.coil.diameter {
-                        own[i]
+                        original
                             .replace("radius", "diameter")
                             .replace("Radius", "Diameter")
                     } else {
-                        own[i].to_string()
+                        original.to_string()
                     };
                 }
                 r.proto.set_steps(steps);
@@ -1466,10 +2022,229 @@ mod tests {
         assert!(text::dist(n.point(t0), [3.0, 0.0, 0.0]) < 1e-9);
         assert!(text::dist(n.point(t1), [1.0, 0.0, 0.0]) < 1e-6);
         typed(&mut a, "Helix\nAroundCurve\n");
+        // MATCH `_CoilCmd._enter_around_curve`: the option enters AroundCurve mode.
+        assert!(said(&a, "Helix: AroundCurve -- select a spine curve"));
+    }
+
+    /// A straight rail along +Z: the Line command's exact order-2 NURBS -- the same
+    /// record shape pure_core's own straight-line around-curve test uses. Returns the
+    /// rail's object id (the native host's object reference).
+    fn rail(a: &mut App) -> String {
+        typed(a, "Line\n0,0,0\n0,0,10\n");
+        assert_eq!(last(a), "Created line");
+        a.scene.doc.objects[0].id_string()
+    }
+
+    #[test]
+    fn helix_around_curve_straight_rail() {
+        let mut a = four_views();
+        let rail_name = rail(&mut a);
+        typed(&mut a, "Helix\nAroundCurve\n");
+        // MATCH `_CoilCmd._enter_around_curve`: the axis prompts are replaced by the
+        // curve-selection step; the command's options stay offered.
+        assert!(said(&a, "Helix: AroundCurve -- select a spine curve"));
+        assert!(last(&a).starts_with("Select curve ("), "{}", last(&a));
+        typed(&mut a, &format!("Turns=3\n{rail_name}\n"));
+        // The rail advances the step to the radius prompt (Turns=3 is in force).
+        assert!(
+            last(&a).starts_with("Radius and start point ("),
+            "{}",
+            last(&a)
+        );
+        assert!(last(&a).contains("Turns=3"), "{}", last(&a));
+        // A typed radius stays locked until Enter (MEASURED #068 item 2).
+        typed(&mut a, "2\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        typed(&mut a, "\n");
+        assert!(
+            last(&a).starts_with("Created Helix1 (3 turns, pitch 3.33333, NURBS deviation "),
+            "{}",
+            last(&a)
+        );
+        let c = curve_at(&a, 1);
+        assert_eq!((c.order, c.rational), (4, false));
+        let n = Nurbs::new(c.order, &c.knots, &c.cvs, c.rational).unwrap();
+        let (t0, t1) = n.domain();
+        // The radial is the CPlane X axis (perpendicular to the +Z rail tangent):
+        // the helix starts at rail-start + radius and climbs the rail.
+        assert!(text::dist(n.point(t0), [2.0, 0.0, 0.0]) < 1e-9);
+        assert!(text::dist(n.point(t1), [2.0, 0.0, 10.0]) < 1e-6);
+        // Radius preservation: every sampled point stays `radius` from the rail
+        // (the planner qualifies the deviation against the exact locus, <= 0.01).
+        for i in 0..=400 {
+            let p = n.point(t0 + (t1 - t0) * i as f64 / 400.0);
+            let rho = (p[0] * p[0] + p[1] * p[1]).sqrt();
+            assert!((rho - 2.0).abs() < 0.02, "sample {i}: rho={rho}");
+        }
+    }
+
+    #[test]
+    fn spiral_around_curve_two_radii_and_reverse() {
+        let mut a = four_views();
+        let rail_name = rail(&mut a);
+        // Two radii: the first locks until Enter, the second commits (MEASURED).
+        typed(&mut a, &format!("Spiral\nAroundCurve\nTurns=2\n{rail_name}\n3\n\n1\n"));
+        assert!(said(&a, "Spiral: AroundCurve -- select a spine curve"));
+        assert!(
+            last(&a)
+                .starts_with("Created Spiral1 (2 turns, pitch 5, radii 3->1, NURBS deviation "),
+            "{}",
+            last(&a)
+        );
+        let forward = curve_at(&a, 1);
+        let n =
+            Nurbs::new(forward.order, &forward.knots, &forward.cvs, forward.rational).unwrap();
+        let (t0, t1) = n.domain();
+        assert!(text::dist(n.point(t0), [3.0, 0.0, 0.0]) < 1e-9);
+        assert!(text::dist(n.point(t1), [1.0, 0.0, 10.0]) < 1e-6);
+        // The radius tapers 3 -> 1 along the rail (mid-curve: 2).
+        let mid = n.point((t0 + t1) / 2.0);
+        let rho = (mid[0] * mid[0] + mid[1] * mid[1]).sqrt();
+        assert!((rho - 2.0).abs() < 0.02);
+        // ReverseTwist flips the sense of the winding around the rail.
+        typed(&mut a, &format!(
+            "Spiral\nAroundCurve\nTurns=2\nReverseTwist\n{rail_name}\n3\n\n1\n"
+        ));
+        assert!(said(&a, "Spiral: ReverseTwist=Yes"));
+        assert!(last(&a).starts_with("Created Spiral2 ("), "{}", last(&a));
+        let rev = curve_at(&a, 2);
+        // A sample near z = 1.25 (a quarter-turn in): forward winds +Y of the rail,
+        // reverse -Y (the RMF frame along a straight line is constant).
+        let y_near = |c: &NurbsCurve| {
+            let n = Nurbs::new(c.order, &c.knots, &c.cvs, c.rational).unwrap();
+            let (t0, t1) = n.domain();
+            let mut best = f64::INFINITY;
+            let mut y = 0.0;
+            for i in 0..=200 {
+                let p = n.point(t0 + (t1 - t0) * i as f64 / 200.0);
+                let d = (p[2] - 1.25).abs();
+                if d < best {
+                    best = d;
+                    y = p[1];
+                }
+            }
+            y
+        };
+        assert!(y_near(&forward) > 0.0);
+        assert!(y_near(&rev) < 0.0);
+    }
+
+    #[test]
+    fn helix_around_circular_rail_keeps_radius() {
+        let mut a = four_views();
+        // The Circle command's exact rational circle (#220), radius 10 at the origin.
+        typed(&mut a, "Circle\n0,0,0\n10\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        let rail = match &a.scene.doc.objects[0].geometry {
+            Geometry::Curve(c) => c.clone(),
+            g => panic!("the rail is not a curve: {g:?}"),
+        };
+        let rail_name = a.scene.doc.objects[0].id_string();
+        typed(&mut a, &format!("Helix\nAroundCurve\nTurns=6\n{rail_name}\n1.5\n\n"));
+        assert!(
+            last(&a).starts_with("Created Helix1 (6 turns, pitch "),
+            "{}",
+            last(&a)
+        );
+        let c = curve_at(&a, 1);
+        let n = Nurbs::new(c.order, &c.knots, &c.cvs, c.rational).unwrap();
+        let (t0, t1) = n.domain();
+        let rn = Nurbs::new(rail.order, &rail.knots, &rail.cvs, rail.rational).unwrap();
+        let (rt0, rt1) = rn.domain();
+        // The initial radial: the CPlane X axis (else Y) projected perpendicular to
+        // the circle's start tangent -- `_around_radial_direction`'s first usable
+        // candidate (no hint was picked). The planner normalises it, so the start
+        // sits at rail-start + unit(radial) * radius.
+        let [rp0, rtan, _] = rn.derivatives(rt0);
+        let t_sq = dot(rtan, rtan);
+        let radial = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+            .into_iter()
+            .find_map(|d| {
+                let k = dot(d, rtan) / t_sq;
+                let p = [0, 1, 2].map(|j| d[j] - rtan[j] * k);
+                (dot(p, p) > 1e-20).then_some(p)
+            })
+            .expect("a usable radial");
+        let norm = (radial[0] * radial[0] + radial[1] * radial[1] + radial[2] * radial[2]).sqrt();
+        let expected = [0, 1, 2].map(|j| rp0[j] + radial[j] / norm * 1.5);
+        assert!(text::dist(n.point(t0), expected) < 1e-6);
+        // Radius preservation: every sample sits 1.5 from the circular rail.
+        for i in 0..=400 {
+            let p = n.point(t0 + (t1 - t0) * i as f64 / 400.0);
+            let d = (0..=720)
+                .map(|k| text::dist(p, rn.point(rt0 + (rt1 - rt0) * k as f64 / 720.0)))
+                .fold(f64::INFINITY, f64::min);
+            assert!((d - 1.5).abs() < 0.03, "sample {i}: d={d}");
+        }
+    }
+
+    #[test]
+    fn helix_around_curve_refusals() {
+        let mut a = four_views();
+        // The option surface: AroundCurve is offered at the first prompt; the default
+        // flow is untouched without it.
+        typed(&mut a, "Helix\n");
+        assert!(
+            last(&a).starts_with("Start of axis ( Vertical  AroundCurve "),
+            "{}",
+            last(&a)
+        );
+        // Chosen before the axis start: the axis prompts are replaced.
+        typed(&mut a, "AroundCurve\n");
+        assert!(said(&a, "Helix: AroundCurve -- select a spine curve"));
+        // Vertical is refused in both orders.
+        typed(&mut a, "Vertical\n");
+        assert!(said(&a, "Helix: Vertical cannot be combined with AroundCurve"));
+        typed(&mut a, "\u{1b}");
+        typed(&mut a, "Helix\n0,0,0\nAroundCurve\n");
+        assert!(said(&a, "Helix: AroundCurve must be chosen before the axis start"));
+        typed(&mut a, "\u{1b}");
+        typed(&mut a, "Helix\nVertical\nAroundCurve\n");
+        assert!(said(&a, "Helix: AroundCurve cannot be combined with Vertical"));
+        typed(&mut a, "\u{1b}");
+        // An empty selection at the curve step stays (Esc cancels).
+        typed(&mut a, "Helix\nAroundCurve\n\n");
         assert!(said(
             &a,
-            "Helix: AroundCurve is not implemented in the native host yet"
+            "Helix: no curve selected -- select a curve, then press Enter"
         ));
+        // A name that is not in the document.
+        typed(&mut a, "NoSuchCurve\n");
+        assert!(said(&a, "Helix: no curve named 'NoSuchCurve'"));
+        typed(&mut a, "\u{1b}");
+        // A non-curve object: refused by name.
+        typed(&mut a, "Point\n0,0,0\n");
+        let point_name = a.scene.doc.objects[0].id_string();
+        typed(&mut a, &format!("Helix\nAroundCurve\n{point_name}\n"));
+        assert!(said(
+            &a,
+            &format!("Helix: {point_name} is not a curve -- select a curve")
+        ));
+        typed(&mut a, "\u{1b}");
+        // Spiral: Flat is refused in both orders.
+        typed(&mut a, "Spiral\nAroundCurve\nFlat\n");
+        assert!(said(&a, "Spiral: Flat cannot be combined with AroundCurve"));
+        typed(&mut a, "\u{1b}");
+        typed(&mut a, "Spiral\nFlat\nAroundCurve\n");
+        assert!(said(&a, "Spiral: AroundCurve cannot be combined with Flat"));
+    }
+
+    #[test]
+    fn helix_around_curve_picks_the_rail_in_the_viewport() {
+        let mut a = four_views();
+        rail(&mut a);
+        typed(&mut a, "Helix\nAroundCurve\n");
+        // A click on the rail feeds its id -- the runner's Objects-branch convention.
+        a.scene.active = 0;
+        let (x, y) = snap::project(&a.scene.views[0].camera, [0.0, 0.0, 5.0]).unwrap();
+        a.click(x, y);
+        assert!(
+            last(&a).starts_with("Radius and start point"),
+            "{}",
+            last(&a)
+        );
+        typed(&mut a, "2\n\n");
+        assert!(last(&a).starts_with("Created Helix1 ("), "{}", last(&a));
     }
 
     #[test]
