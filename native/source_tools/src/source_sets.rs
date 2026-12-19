@@ -761,6 +761,14 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "the public allowlist includes the native save-state receipt coordinator and its tests",
+        &[
+            "native/application_core/src/save_state_receipts.rs",
+            "native/application_core/include/narwhal_save_state_receipts.h",
+            "native/application_core/tests/save_state_receipts.rs",
+        ],
+    ),
+    (
         "the public allowlist includes the stage-S2 native document save shadow suite",
         &["spike/test_native_document_mirror_shadow.py"],
     ),
