@@ -89,6 +89,7 @@ extern "C" {
 #define NC_COMMAND_SWEEP1 63u /* surface_cmds */
 #define NC_COMMAND_OFFSET_SRF 64u /* surface_cmds */
 #define NC_COMMAND_SHELL 65u /* surface_cmds */
+#define NC_COMMAND_SRF_PT 66u /* surface_cmds */
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
 #define NC_COMMAND_CURVATURE 45u /* #978: exact curve/surface curvature reporting and MarkCurvature */
 
@@ -406,6 +407,7 @@ extern "C" {
 #define NC_EFFECT_CREATE_SWEEP1 61u
 #define NC_EFFECT_OFFSET_SRF 62u
 #define NC_EFFECT_SHELL_SOLID 63u
+#define NC_EFFECT_CREATE_SRF_PT 64u
 
 /* CrvDeviation: role 0/1 select first/second curve (option SubCrv), role 2 host feeds
  * both curves via nc_session_feed_curve, role 3 SubCrv picker active, role 4 markers

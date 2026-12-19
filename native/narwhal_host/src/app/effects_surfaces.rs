@@ -336,6 +336,33 @@ impl App {
                     json!({"kind": "edge_surface", "curves": curves}),
                 )?]
             }
+            CommandId::SrfPt => {
+                // MEASURED `bridge.make_srf_pt`: the same native corner checks and messages;
+                // three corners are the exact planar triangle, four the exact bilinear patch
+                // (a Straight loft between the edges 1->2 and 4->3 is that degree-1 x 1 surface).
+                let c = &r.picks;
+                let fail = |m: String| format!("SrfPt: {m}. Nothing was created.");
+                match narwhal_pure_core::surface::corner_problem(c, 1e-9) {
+                    (1, _) => {
+                        return Err(fail(format!(
+                            "SrfPt needs 3 or 4 corner points (got {})",
+                            c.len()
+                        )))
+                    }
+                    (2, [i, j]) => return Err(fail(format!("corners {i} and {j} coincide"))),
+                    (3, _) => return Err(fail("the first three corners are in a line".into())),
+                    _ => {}
+                }
+                let recipe = if c.len() == 3 {
+                    json!({"kind": "planar_face", "loops": [[{"ctype": "polyline",
+                        "points": [c[0], c[1], c[2], c[0]]}]]})
+                } else {
+                    json!({"kind": "loft", "style": "Straight", "cap": false, "curves": [
+                        {"ctype": "line", "a": c[0], "b": c[1]},
+                        {"ctype": "line", "a": c[3], "b": c[2]}]})
+                };
+                vec![exact_solid("SrfPt", recipe)?]
+            }
             CommandId::Cap => {
                 // MEASURED `bridge.cap_planar_holes_occt`: geometry_core's exact `cap` closure,
                 // replayed in the supervised worker (`crate::supervised`), never in the host.
@@ -849,6 +876,49 @@ mod tests {
         let (v, i) = last_solid(&a);
         assert_eq!(v["kind"], "edge_surface");
         assert_eq!(i.face_count, 1);
+    }
+
+    #[test]
+    fn srfpt_builds_the_exact_triangle_and_bilinear_patch() {
+        let mut a = app();
+        // Enter at the fourth corner: the planar triangle (MEASURED `SrfPtCmd._feed`).
+        typed(&mut a, "SrfPt\n0,0,0\n4,0,0\n0,3,0\n\n");
+        let (v, i) = last_solid(&a);
+        assert_eq!(v["kind"], "planar_face", "{}", last(&a));
+        assert_eq!((i.face_count, planes(&i)), (1, 1), "{i:?}");
+        assert!(last(&a).ends_with("(triangular surface)"), "{}", last(&a));
+        // Four non-coplanar corners: one bilinear (B-spline), never planar facets.
+        typed(&mut a, "SrfPt\n0,0,0\n4,0,0\n4,3,2\n0,3,0\n");
+        let (v, i) = last_solid(&a);
+        assert_eq!(v["kind"], "loft", "{}", last(&a));
+        assert_eq!((i.face_count, planes(&i)), (1, 0), "{i:?}");
+        assert!(last(&a).ends_with("(four-corner surface)"), "{}", last(&a));
+        // The patch passes through its corners: the bilinear midpoint is the corner mean.
+        let d = crate::exact::tessellate("t", &crate::exact::Source::Recipe(v.to_string()), 0.01)
+            .unwrap();
+        // ...and its boundary runs corner 2 -> 3 (picked round the boundary, 1-2-3-4).
+        for q in [[2.0, 1.5, 0.5], [4.0, 1.5, 1.0], [2.0, 3.0, 1.0]] {
+            let f = &d.faces[0];
+            let near = f
+                .triangles
+                .iter()
+                .map(|t| {
+                    let p = super::closest_on_triangle(q, t.map(|i| f.vertices[i as usize]));
+                    (p[0] - q[0]).hypot(p[1] - q[1]).hypot(p[2] - q[2])
+                })
+                .fold(f64::MAX, f64::min);
+            assert!(near < 0.05, "{q:?} {near}");
+        }
+        // MEASURED messages for degenerate corners.
+        let before = a.scene.doc.objects.len();
+        typed(&mut a, "SrfPt\n0,0,0\n1,1,1\n2,2,2\n\n");
+        assert!(
+            last(&a)
+                .ends_with("SrfPt: the first three corners are in a line. Nothing was created."),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(a.scene.doc.objects.len(), before);
     }
 
     #[test]

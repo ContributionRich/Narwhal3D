@@ -215,3 +215,58 @@ fn shell_face_step_matches_python() {
         (vec![3], vec![[1.0, 2.0, 3.0]], 1.0)
     );
 }
+
+#[test]
+fn srfpt_steps_and_enter_triangle_match_python() {
+    let (a, b, c, d) = ([0.0; 3], [4.0, 0.0, 0.0], [4.0, 3.0, 1.0], [0.0, 3.0, 0.0]);
+    // MEASURED `SrfPtCmd.steps`, then Enter at the fourth corner makes the triangle.
+    let (p, r, _) = run(
+        CommandId::SrfPt,
+        &[
+            Input::Point(a),
+            Input::Point(b),
+            Input::Point(c),
+            Input::Enter,
+        ],
+    );
+    assert_eq!(
+        p.iter()
+            .map(|s| s.split(" (").next().unwrap().to_string())
+            .collect::<Vec<_>>()[..4],
+        [
+            "First corner of surface:",
+            "Second corner of surface:",
+            "Third corner of surface:",
+            "Fourth corner of surface:"
+        ]
+    );
+    let r = r.unwrap();
+    assert_eq!(r.picks, vec![a, b, c]);
+    assert_eq!(
+        sc::applied_message(&r, "Surface 1").as_deref(),
+        Some("Created Surface 1 (triangular surface)")
+    );
+    let r = run(
+        CommandId::SrfPt,
+        &[
+            Input::Point(a),
+            Input::Point(b),
+            Input::Point(c),
+            Input::Point(d),
+        ],
+    )
+    .1
+    .unwrap();
+    assert_eq!(r.picks, vec![a, b, c, d]);
+    assert_eq!(
+        sc::applied_message(&r, "Surface 1").as_deref(),
+        Some("Created Surface 1 (four-corner surface)")
+    );
+    // Enter before the fourth corner does not finish.
+    assert!(run(
+        CommandId::SrfPt,
+        &[Input::Point(a), Input::Point(b), Input::Enter]
+    )
+    .1
+    .is_none());
+}

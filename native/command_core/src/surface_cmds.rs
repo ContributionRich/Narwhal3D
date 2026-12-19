@@ -36,7 +36,7 @@ pub const SHELL_FACES_PROMPT: &str = "Select faces to remove from closed polysur
 pub const FACE_PICK: &str = "\u{1}face ";
 
 /// Every surface command this module runs, in the brief's order.
-pub const COMMANDS: [CommandId; 9] = [
+pub const COMMANDS: [CommandId; 10] = [
     CommandId::PlanarSrf,
     CommandId::EdgeSrf,
     CommandId::Cap,
@@ -46,6 +46,7 @@ pub const COMMANDS: [CommandId; 9] = [
     CommandId::Sweep1,
     CommandId::OffsetSrf,
     CommandId::Shell,
+    CommandId::SrfPt,
 ];
 
 pub fn is_surface(c: CommandId) -> bool {
@@ -91,6 +92,9 @@ impl SurfaceRequest {
         let mut out = vec![[self.distance, self.draft_deg, f64::from(self.flags)]];
         out.push(self.cplane_z);
         out.extend(self.point);
+        if self.command == CommandId::SrfPt {
+            out.extend(&self.picks);
+        }
         out
     }
 
@@ -109,6 +113,7 @@ pub fn effect_kind(c: CommandId) -> EffectKind {
         CommandId::ExtrudeCrvTapered => EffectKind::ExtrudeCrvTapered,
         CommandId::Sweep1 => EffectKind::CreateSweep1,
         CommandId::Shell => EffectKind::ShellSolid,
+        CommandId::SrfPt => EffectKind::CreateSrfPt,
         _ => EffectKind::OffsetSrf,
     }
 }
@@ -272,6 +277,21 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                     mode("EditThickness"),
                 ],
             ),
+            // MEASURED `SrfPtCmd.steps` (research_preview_14 P56 for the fourth prompt).
+            Arc::new(Descriptor {
+                preselect_names: 0,
+                ..(*build(
+                    "SrfPt",
+                    &[
+                        ("First corner of surface:", Point),
+                        ("Second corner of surface:", Point),
+                        ("Third corner of surface:", Point),
+                        ("Fourth corner of surface:", Point),
+                    ],
+                    Vec::new(),
+                ))
+                .clone()
+            }),
         ]
     });
     let i = COMMANDS.iter().position(|x| *x == c).unwrap_or(0);
@@ -313,6 +333,32 @@ pub fn payload(
 ) -> Result<Payload, String> {
     let name = descriptor(c).name.clone();
     let names = names_at(protocol, 0);
+    if c == CommandId::SrfPt {
+        // MEASURED `SrfPtCmd.execute`: the corners in pick order; Enter at the fourth makes
+        // the triangle.
+        let sections = Vec::new();
+        let corners: Vec<[f64; 3]> = protocol
+            .args
+            .iter()
+            .filter_map(|a| match a {
+                Arg::Point(p) => Some(*p),
+                _ => None,
+            })
+            .collect();
+        return Ok(Payload::Surface(Box::new(SurfaceRequest {
+            command: c,
+            names: Vec::new(),
+            sections,
+            point: None,
+            distance: 0.0,
+            draft_deg: 0.0,
+            corners: String::new(),
+            flags: 0,
+            faces: Vec::new(),
+            picks: corners,
+            cplane_z,
+        })));
+    }
     if names.is_empty() {
         return Err(format!("{name}: nothing selected -- nothing changed"));
     }
@@ -407,6 +453,15 @@ pub fn applied_message(r: &SurfaceRequest, text: &str) -> Option<String> {
     Some(match r.command {
         CommandId::EdgeSrf => format!("Created {text} from {} edge curves", r.names.len()),
         CommandId::Cap => format!("Capped: {text}"),
+        // MEASURED `SrfPtCmd.execute`.
+        CommandId::SrfPt => format!(
+            "Created {text} ({} surface)",
+            if r.picks.len() == 3 {
+                "triangular"
+            } else {
+                "four-corner"
+            }
+        ),
         CommandId::ExtrudeSrf | CommandId::ExtrudeCrvTapered => {
             format!("Created {text} (h={})", crate::text::format_g(r.distance))
         }
@@ -534,6 +589,27 @@ impl SurfaceState {
             ))));
         }
         Ok(step)
+    }
+
+    /// MEASURED `SrfPtCmd._feed`: Enter at the fourth corner makes the triangle; everything
+    /// else is the ordinary point protocol.
+    pub fn feed_srfpt(
+        &mut self,
+        protocol: &mut Protocol,
+        input: Input<'_>,
+        ctx: &Context<'_>,
+    ) -> Result<Step, Error> {
+        let line = match input {
+            Input::Point(p) => return protocol.feed_point(p).ok_or(Error::Unsupported),
+            Input::CurvePoint(..) => return Err(Error::Malformed),
+            Input::Cancel => return Ok(Step::finish(Some("SrfPt cancelled".into()))),
+            Input::Enter => "",
+            Input::Text(t) | Input::TextWithCursor(t, _) => t,
+        };
+        if protocol.step_index == 3 && strip(line).is_empty() {
+            return Ok(protocol.advance_arg(Arg::Text(String::new())));
+        }
+        Ok(protocol.feed_text(line, ctx))
     }
 
     /// MEASURED `ShellCmd._feed` / `pick_face` / `on_option_set`.

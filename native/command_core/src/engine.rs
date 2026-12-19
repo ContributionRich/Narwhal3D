@@ -122,6 +122,7 @@ pub enum CommandId {
     Sweep1 = 63,
     OffsetSrf = 64,
     Shell = 65,
+    SrfPt = 66,
 }
 
 impl CommandId {
@@ -187,6 +188,7 @@ impl CommandId {
             63 => Some(Self::Sweep1),
             64 => Some(Self::OffsetSrf),
             65 => Some(Self::Shell),
+            66 => Some(Self::SrfPt),
             42 => Some(Self::Join),
             _ => None,
         }
@@ -788,7 +790,8 @@ impl CommandId {
             | Self::ExtrudeCrvTapered
             | Self::Sweep1
             | Self::OffsetSrf
-            | Self::Shell) => surface_cmds::descriptor(c),
+            | Self::Shell
+            | Self::SrfPt) => surface_cmds::descriptor(c),
             // MEASURED: commands.py SplitCmd; `split::SplitState` owns the steps.
             Self::Split => split::descriptor(),
             // MEASURED: commands.py TrimCmd; `trim::TrimState` owns the picks.
@@ -1252,6 +1255,7 @@ pub enum EffectKind {
     CreateSweep1 = 61,
     OffsetSrf = 62,
     ShellSolid = 63,
+    CreateSrfPt = 64,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -2819,7 +2823,8 @@ impl Session {
                         | CommandId::ExtrudeCrvTapered
                         | CommandId::Sweep1
                         | CommandId::OffsetSrf
-                        | CommandId::Shell),
+                        | CommandId::Shell
+                        | CommandId::SrfPt),
                     ) => {
                         match surface_cmds::payload(c, &self.surface, &self.protocol, self.cplane.z)
                         {
@@ -5373,6 +5378,10 @@ impl Session {
         }
         if self.command == Some(CommandId::Array) {
             let step = next.array.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::SrfPt) {
+            let step = next.surface.feed_srfpt(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::Shell) {
