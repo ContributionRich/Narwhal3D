@@ -167,6 +167,22 @@ pub const SHORTCUTS: &[ShortcutSpec] = &[
     ShortcutSpec {
         keymap_name: "Window",
         space_type: "EMPTY",
+        key: "K",
+        mods: MOD_CTRL | MOD_ALT,
+        idname: "narwhal.run_command",
+        command: Some("SetDisplayMode Curvature"),
+    },
+    ShortcutSpec {
+        keymap_name: "Window",
+        space_type: "EMPTY",
+        key: "M",
+        mods: MOD_CTRL | MOD_ALT,
+        idname: "narwhal.run_command",
+        command: Some("SetDisplayMode MinRadius"),
+    },
+    ShortcutSpec {
+        keymap_name: "Window",
+        space_type: "EMPTY",
         key: "P",
         mods: MOD_CTRL,
         idname: "narwhal.run_command",

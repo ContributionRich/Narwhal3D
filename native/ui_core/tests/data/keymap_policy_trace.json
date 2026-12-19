@@ -195,6 +195,30 @@
     [
       "Window",
       "EMPTY",
+      "K",
+      [
+        true,
+        false,
+        true
+      ],
+      "narwhal.run_command",
+      "SetDisplayMode Curvature"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "M",
+      [
+        true,
+        false,
+        true
+      ],
+      "narwhal.run_command",
+      "SetDisplayMode MinRadius"
+    ],
+    [
+      "Window",
+      "EMPTY",
       "P",
       [
         true,
