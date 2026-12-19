@@ -1039,6 +1039,13 @@ class WorkflowSession:
                 return dict(call_id=call_id,output=frame_objects(reader._app,self,**plan['arguments']),is_error=False)
             except Exception:
                 return dict(call_id=call_id,output=dict(code='view_framing_unavailable',framed=False),is_error=True)
+        if plan['kind'] == 'set_view':
+            from .ai_modeling import set_view
+            try:
+                output = set_view(reader._app, self, **plan['arguments'])
+                return dict(call_id=call_id, output=output, is_error=bool(output.get('is_error', False)))
+            except Exception:
+                return dict(call_id=call_id, output=dict(code='view_unavailable', applied=False, document_mutated=False, view_mutated=False), is_error=True)
         if plan['kind'] == 'select_objects':
             from .ai_modeling import select_objects
             try:

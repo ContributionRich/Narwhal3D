@@ -100,7 +100,7 @@ pub fn classify_tool(name: &str) -> Option<ToolEffectClass> {
         "narwhal_receipt_timeline" | "narwhal_capabilities" | "narwhal_reconcile_resume" => {
             Some(ToolEffectClass::MetadataRead)
         }
-        "narwhal_frame" => Some(ToolEffectClass::ViewportEffect),
+        "narwhal_frame" | "narwhal_view" => Some(ToolEffectClass::ViewportEffect),
         "narwhal_capture_view" => Some(ToolEffectClass::VisualCapture),
         "narwhal_export" => Some(ToolEffectClass::FileExport),
         "narwhal_model"
@@ -242,7 +242,7 @@ mod tests {
         let normal = allowed_agent_definitions(TurnIntent::Normal);
         let inspect = allowed_agent_definitions(TurnIntent::Inspect);
         // API12 catalog (aidr): agent tools and their read-only subset.
-        assert_eq!(normal.len(), 34);
+        assert_eq!(normal.len(), 35);
         assert_eq!(inspect.len(), 24);
         for read_tool in [
             "narwhal_application_info",

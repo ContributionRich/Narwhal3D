@@ -32,6 +32,7 @@ fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str>
                 | "narwhal.measure"
                 | "narwhal.clearance_report"
                 | "narwhal.frame"
+                | "narwhal.view"
                 | "narwhal.select"
                 | "narwhal.curve_samples"
                 | "narwhal.compare_curves"
@@ -157,6 +158,10 @@ fn tool_list() -> Vec<Tool> {
                 "Select and frame explicit existing UUIDs together in the active viewport. Selection/view side effects only, no document mutation. Hidden or unavailable display targets are refused.",
             ),
             (
+                "narwhal.view",
+                "Set the active viewport to a standard view, existing named view, projection (perspective or parallel), or display mode. Changes viewport state only; never mutates document geometry or Undo. Unknown named views or display modes are refused by name.",
+            ),
+            (
                 "narwhal.select",
                 "Set, add to, or remove from the whole-object selection using explicit UUIDs without moving the camera or mutating document geometry. Never uses display names or expands groups. Requires expected_selection_ids as a non-authoritative locally read ordered selection snapshot guard.",
             ),
@@ -235,6 +240,7 @@ fn tool_list() -> Vec<Tool> {
                                 | "narwhal.model_cancel"
                                 | "narwhal.negative_space_design"
                                 | "narwhal.frame"
+                                | "narwhal.view"
                                 | "narwhal.select"
                                 | "narwhal.export"
                                 | "narwhal.capture_view"
@@ -444,7 +450,7 @@ impl ServerHandler for Server {
                 let value = Value::Object(data);
                 let mut result =
                     CallToolResult::success(vec![ContentBlock::text(value.to_string())]);
-                if value["result"]["is_error"] == true {
+                if value["is_error"] == true || value["result"]["is_error"] == true {
                     result.is_error = Some(true);
                 }
                 result.structured_content = Some(value);
@@ -570,6 +576,30 @@ mod tests {
                 json!({"offset":0,"limit":33}).as_object().unwrap()
             )
             .is_err()
+        );
+        // narwhal.view must fail closed without modeling opt-in and validate strictly when opted in.
+        assert_eq!(
+            validate_arguments(
+                "narwhal.view",
+                json!({"standard_view":"top"}).as_object().unwrap()
+            ),
+            Err("tool_not_allowed")
+        );
+        assert!(
+            narwhal_automation::modeling::validate_mcp(
+                "narwhal.view",
+                json!({"standard_view":"top"}).as_object().unwrap()
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            narwhal_automation::modeling::validate_mcp(
+                "narwhal.view",
+                json!({"standard_view":"top","projection":"parallel"})
+                    .as_object()
+                    .unwrap()
+            ),
+            Err("invalid_view_arguments")
         );
     }
 }

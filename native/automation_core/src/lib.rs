@@ -1,6 +1,7 @@
 //! Native CAD conversation backend. No HTTP, Blender, command or kernel access.
 pub mod actions;
 pub mod ai_selection;
+pub mod ai_view;
 pub mod approval_lifecycle;
 pub mod box_action;
 pub mod candidate_workspace;
@@ -207,6 +208,18 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             current_selection_token,
             candidates,
             layers,
+        });
+    }
+    if let Input::PlanView {
+        request,
+        named_views,
+        available_display_modes,
+    } = request
+    {
+        return ai_view::plan_view(ai_view::ViewPlanInput {
+            request,
+            named_views,
+            available_display_modes,
         });
     }
     if let Input::ValidateCreateGroup {
