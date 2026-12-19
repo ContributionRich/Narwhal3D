@@ -601,3 +601,113 @@ fn coderabbit_regressions_separator_line_count_actions_and_plan_tamper() {
     assert!(doc.redo());
     assert_eq!(doc.annotations().len(), 2);
 }
+
+#[test]
+fn rejects_empty_style_name_and_preserves_wide_glyph_layout_widths() {
+    // Empty and whitespace-only style names are rejected at Session::begin and SetOption.
+    for empty_name in ["", "   \t "] {
+        let bad_opts = TextOptionsV1 {
+            style: TextStyle {
+                name: empty_name.to_owned(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let err = Session::begin(begin_input(TextCommandModeV1::Interactive, bad_opts))
+            .expect_err("empty style name must fail begin");
+        assert_eq!(err.code, ErrorCodeV1::InvalidStyle);
+        assert_eq!(err.field, FamilyFieldV1::Style);
+    }
+
+    let (mut session, _) = Session::begin(begin_input(
+        TextCommandModeV1::Interactive,
+        TextOptionsV1::default(),
+    ))
+    .expect("begin");
+
+    let empty_style_step = session
+        .feed(event(
+            2,
+            ParsedInputV1::SetOption(TextOptionChangeV1::Style(TextStyle {
+                name: String::new(),
+                ..Default::default()
+            })),
+        ))
+        .expect("retryable empty style name");
+    match empty_style_step.outcome {
+        StepOutcomeV1::AwaitInput {
+            diagnostic: Some(err),
+            ..
+        } => {
+            assert_eq!(err.code, ErrorCodeV1::InvalidStyle);
+            assert_eq!(err.field, FamilyFieldV1::Style);
+            assert!(err.retryable);
+        }
+        other => panic!("expected retryable AwaitInput, got {other:?}"),
+    }
+
+    // Set height override to 10.0 and verify each of m, w, M, W uses the 0.85 width factor.
+    session
+        .feed(event(
+            3,
+            ParsedInputV1::SetOption(TextOptionChangeV1::HeightOverride(Some(10.0))),
+        ))
+        .expect("set height 10.0");
+
+    let ready_step = session
+        .feed(event(
+            4,
+            ParsedInputV1::DialogSubmit {
+                text: "m\nw\nM\nW".to_owned(),
+                location: [0.0, 0.0, 0.0],
+            },
+        ))
+        .expect("dialog submit wide glyphs");
+    let mut plan = match ready_step.outcome {
+        StepOutcomeV1::Ready { plan } => plan,
+        other => panic!("expected Ready plan, got {other:?}"),
+    };
+    let FamilyPlanV1::CreateTextAnnotation { annotation, .. } = &plan.family;
+    assert_eq!(annotation.layout.line_widths.len(), 4);
+    for (idx, &w) in annotation.layout.line_widths.iter().enumerate() {
+        assert!(
+            (w - 8.5).abs() < 1e-12,
+            "line {idx} width expected 8.5, got {w}"
+        );
+    }
+    assert!((annotation.layout.text_width - 8.5).abs() < 1e-12);
+    assert!((annotation.layout.world_corners[1][0] - 8.5).abs() < 1e-12);
+
+    // Tampering style name to empty inside PlanV1 fails PlanV1::validate with InvalidStyle.
+    match &mut plan.family {
+        FamilyPlanV1::CreateTextAnnotation { annotation, .. } => {
+            annotation.style.name.clear();
+        }
+    }
+    let err = plan
+        .validate()
+        .expect_err("tampered empty style name must fail validation");
+    assert_eq!(err.code, ErrorCodeV1::InvalidStyle);
+    assert_eq!(err.field, FamilyFieldV1::Style);
+
+    // Combined wide glyphs "mwMW" at height 5.0 -> 5.0 * 4 * 0.85 = 17.0.
+    let (mut s2, _) = Session::begin(begin_input(
+        TextCommandModeV1::Interactive,
+        TextOptionsV1 {
+            height_override: Some(5.0),
+            ..Default::default()
+        },
+    ))
+    .expect("begin s2");
+    s2.feed(event(2, ParsedInputV1::Text("mwMW".to_owned())))
+        .expect("text mwMW");
+    let ready2 = s2
+        .feed(event(3, ParsedInputV1::Point([0.0, 0.0, 0.0])))
+        .expect("point");
+    let plan2 = match ready2.outcome {
+        StepOutcomeV1::Ready { plan } => plan,
+        other => panic!("expected Ready plan, got {other:?}"),
+    };
+    let FamilyPlanV1::CreateTextAnnotation { annotation, .. } = &plan2.family;
+    assert!((annotation.layout.text_width - 17.0).abs() < 1e-12);
+}

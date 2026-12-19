@@ -1440,4 +1440,21 @@ mod tests {
             Err(TextAnnotationError::TextTooLong { .. })
         ));
     }
+
+    #[test]
+    fn validate_short_name_and_wide_glyph_factors() {
+        assert!(validate_short_name("", false).is_err());
+        assert!(validate_short_name("   \t ", false).is_err());
+        assert!(validate_short_name("", true).is_ok());
+        assert!(validate_short_name("Default", false).is_ok());
+
+        for glyph in ["m", "w", "M", "W"] {
+            let width = estimate_line_width(glyph, 10.0);
+            assert!(
+                (width - 8.5).abs() < 1e-12,
+                "expected width 8.5 for '{glyph}', got {width}"
+            );
+        }
+        assert!((estimate_line_width("mwMW", 2.0) - 6.8).abs() < 1e-12);
+    }
 }

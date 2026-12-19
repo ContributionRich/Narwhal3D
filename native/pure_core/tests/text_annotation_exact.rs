@@ -359,3 +359,64 @@ fn coderabbit_regressions_diagonal_cplane_mtext_escaping_and_wire_guards() {
         + near.x_axis[2] * near.y_axis[2];
     assert!(dot_xy.abs() < 1e-14);
 }
+
+#[test]
+fn rejects_empty_and_whitespace_style_names_and_checks_wide_glyph_widths() {
+    for empty_name in ["", "   \t "] {
+        let style = TextStyle {
+            name: empty_name.to_owned(),
+            ..Default::default()
+        };
+        assert!(matches!(
+            style.validate(),
+            Err(TextAnnotationError::InvalidStyleName)
+        ));
+
+        let mut spec = default_spec("Sample");
+        spec.style = style;
+        assert!(matches!(
+            TextAnnotation::build(spec, &[]),
+            Err(TextAnnotationError::InvalidStyleName)
+        ));
+    }
+
+    // Empty font names remain allowed and fall back to the packaged default font.
+    let mut empty_font_spec = default_spec("Sample");
+    empty_font_spec.style.default_font = String::new();
+    empty_font_spec.requested_font = String::new();
+    let ann_empty_font =
+        TextAnnotation::build(empty_font_spec, &[]).expect("empty font falls back");
+    assert_eq!(
+        ann_empty_font.font_resolution.resolved_font,
+        PACKAGED_DEFAULT_FONT
+    );
+    assert!(ann_empty_font.font_resolution.used_fallback);
+
+    // Wire deserialization refuses an empty resolved_font via the name check.
+    let valid_wire = ann_empty_font.to_wire_string().expect("serialize");
+    let empty_resolved_wire = valid_wire.replace("resolved_font=Inter", "resolved_font=");
+    assert!(matches!(
+        TextAnnotation::from_wire_string(&empty_resolved_wire),
+        Err(TextAnnotationError::InvalidFontName)
+    ));
+
+    // Exact 0.85 * cap_height advance factor for each of m, w, M, W.
+    let mut wide_spec = default_spec("m\nw\nM\nW");
+    wide_spec.height_override = Some(10.0);
+    let wide = TextAnnotation::build(wide_spec, &[]).expect("wide glyphs build");
+    assert_eq!(wide.layout.line_widths.len(), 4);
+    for (idx, &w) in wide.layout.line_widths.iter().enumerate() {
+        assert!(
+            (w - 8.5).abs() < 1e-12,
+            "line {idx} width expected 8.5, got {w}"
+        );
+    }
+    assert!((wide.layout.text_width - 8.5).abs() < 1e-12);
+    assert!((wide.layout.text_bounds_local.max_x - 8.5).abs() < 1e-12);
+
+    let mut combined_spec = default_spec("mwMW");
+    combined_spec.height_override = Some(2.0);
+    let combined = TextAnnotation::build(combined_spec, &[]).expect("combined wide glyphs build");
+    assert!((combined.layout.line_widths[0] - 6.8).abs() < 1e-12);
+    assert!((combined.layout.text_width - 6.8).abs() < 1e-12);
+}
