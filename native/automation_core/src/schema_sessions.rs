@@ -610,7 +610,7 @@ mod tests {
         let all = catalog::agent_definitions();
         let (tools, pin, _) = SchemaSession::new().plan_turn(true, None, None).unwrap();
         assert!(tools.len() <= MAX_SUBSET_TOOLS);
-        // 34 agent tools minus 10 explicit subset-only tools.
+        // 36 agent tools minus 12 explicit subset-only tools.
         assert_eq!(tools.len(), all.len() - catalog::SUBSET_ONLY_TOOLS.len());
         assert_eq!(tools.len(), 24);
         assert!(
@@ -648,7 +648,7 @@ mod tests {
     #[test]
     fn compact_discovery_and_tool_schema_are_data_only() {
         let discovery = compact_discovery();
-        assert_eq!(discovery.tool_count, 34);
+        assert_eq!(discovery.tool_count, 36);
         assert!(!discovery.enables_tools);
         assert_eq!(discovery.catalog_digest.len(), 64);
         assert!(discovery.tools.windows(2).all(|w| w[0].name < w[1].name));

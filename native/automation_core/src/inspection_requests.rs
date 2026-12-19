@@ -101,6 +101,7 @@ pub fn classify_tool(name: &str) -> Option<ToolEffectClass> {
             Some(ToolEffectClass::MetadataRead)
         }
         "narwhal_frame" => Some(ToolEffectClass::ViewportEffect),
+        "narwhal_show_panel" => Some(ToolEffectClass::ViewportEffect),
         "narwhal_capture_view" => Some(ToolEffectClass::VisualCapture),
         "narwhal_export" => Some(ToolEffectClass::FileExport),
         "narwhal_model"
@@ -242,8 +243,8 @@ mod tests {
         let normal = allowed_agent_definitions(TurnIntent::Normal);
         let inspect = allowed_agent_definitions(TurnIntent::Inspect);
         // API12 catalog (aidr): agent tools and their read-only subset.
-        assert_eq!(normal.len(), 34);
-        assert_eq!(inspect.len(), 24);
+        assert_eq!(normal.len(), 36);
+        assert_eq!(inspect.len(), 25);
         for read_tool in [
             "narwhal_application_info",
             "narwhal_document_summary",
@@ -318,7 +319,7 @@ mod tests {
             assert_eq!(refusal["view_mutated"], false);
             assert_eq!(refusal["refused_tool"], effectful.0);
             assert_eq!(refusal["refused_effect"], effectful.1.as_str());
-            assert_eq!(refusal["allowed_read_tools"].as_array().unwrap().len(), 24);
+            assert_eq!(refusal["allowed_read_tools"].as_array().unwrap().len(), 25);
         }
         assert_eq!(
             validate_call_for_intent(TurnIntent::Inspect, "narwhal_nonexistent"),

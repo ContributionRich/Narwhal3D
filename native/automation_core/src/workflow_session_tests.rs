@@ -305,7 +305,7 @@ fn catalog_matches_executor_and_instruction_boundary() {
         let loft = planned.iter().find(|r| r["operation"] == "loft").unwrap();
         assert_eq!(loft["unsupported_options"], json!(["Closed=Yes", "Point"]));
         let reads = catalog["read_tools"].as_array().unwrap();
-        assert_eq!(reads.len(), 11);
+        assert_eq!(reads.len(), 12);
         for (name, alias) in [
             ("narwhal.context_pack", "narwhal_context_pack"),
             ("narwhal.groups", "narwhal_groups"),

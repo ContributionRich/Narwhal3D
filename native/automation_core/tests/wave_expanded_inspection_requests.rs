@@ -203,7 +203,7 @@ fn inspect_mixed_turn_allows_exact_read_and_refuses_build_mode_cylinder() {
             .as_array()
             .unwrap()
             .len(),
-        24
+        25
     );
 
     // 3. Forged applied=true result for the refused call is rejected by results().
@@ -608,7 +608,7 @@ fn ffi_dispatch_strict_validation_lifecycle_controls_and_capsule_isolation() {
     let set_resp = ffi_exchange(handle, &json!({"op": "turn_intent", "intent": "inspect"}));
     assert_eq!(set_resp["status"], "turn_intent");
     assert_eq!(set_resp["intent"], "inspect");
-    assert_eq!(set_resp["allowed_tools"].as_array().unwrap().len(), 24);
+    assert_eq!(set_resp["allowed_tools"].as_array().unwrap().len(), 25);
     assert_eq!(set_resp["refused_effects"].as_array().unwrap().len(), 4);
 
     // State reflects active intent.
