@@ -699,7 +699,7 @@ impl PrimState {
                         let offset = dot(chord, sub(sub(d, f.center), sub(f.center, a)))
                             / (2.0 * height);
                         f.center = std::array::from_fn(|i| f.center[i] + offset * f.zaxis[i]);
-                        f.radius = f.radius.hypot(offset);
+                        f.radius = f.radius.dhypot(offset);
                         if !f.radius.is_finite() || !f.center.iter().all(|v| v.is_finite()) {
                             return Err("4Point sphere is out of range".into());
                         }
