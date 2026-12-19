@@ -211,6 +211,8 @@ pub const NATIVE: &[(Provider, &str, CommandId)] = &[
     (Provider::Commands, "scale2d", CommandId::Scale2D),
     (Provider::Commands, "scale1d", CommandId::Scale1D),
     (Provider::Commands, "rotate3d", CommandId::Rotate3D),
+    (Provider::Commands, "orient", CommandId::Orient),
+    (Provider::Commands, "orient3pt", CommandId::Orient3Pt),
     (Provider::Commands, "trim", CommandId::Trim),
     (Provider::Commands, "offset", CommandId::Offset),
     (Provider::Commands, "curvature", CommandId::Curvature),

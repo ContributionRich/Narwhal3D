@@ -1726,6 +1726,14 @@ impl Document {
     pub fn undo_count(&self) -> usize {
         self.history.undo_len()
     }
+    pub fn redo_count(&self) -> usize {
+        self.history.redo_len()
+    }
+    /// ClearUndo: drops the whole Undo/Redo history, document untouched; returns the
+    /// `(undo, redo)` record counts dropped.
+    pub fn clear_history(&mut self) -> (usize, usize) {
+        self.history.clear()
+    }
     pub fn undo(&mut self) -> Result<String> {
         history::undo(self)
     }

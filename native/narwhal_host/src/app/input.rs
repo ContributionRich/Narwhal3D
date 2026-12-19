@@ -41,6 +41,7 @@ impl App {
             || self.renaming.is_some()
             || self.inserting.is_some()
             || self.annotating.is_some()
+            || self.tooling.is_some()
             || self.gum_typed.is_some()
             || self.gum_menu.strength_prompt
             || self.sel_rect_cmd.is_some();
