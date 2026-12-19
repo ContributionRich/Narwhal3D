@@ -16,9 +16,14 @@
 // The canonical record stream (NWMRC01) is produced by ONE function for both sides; the
 // Rust half (src/lib.rs) digests, compares and plans. Geometry is an exact openNURBS
 // archive throughout: nothing is tessellated, approximated or reconstructed.
+#ifdef NARWHAL_DOCUMENT_MIRROR_NO_PYTHON
+#include "opennurbs.h"
+#include "opennurbs_extensions.h"
+#else
 #include "bindings.h"
 #include <pybind11/conduit/pybind11_conduit_v1.h>
 #include <dlfcn.h>
+#endif
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -1249,6 +1254,7 @@ struct Owned {
     std::string text() const { return b.ptr ? std::string(reinterpret_cast<const char*>(b.ptr), b.len) : std::string(); }
 };
 
+#ifndef NARWHAL_DOCUMENT_MIRROR_NO_PYTHON
 const ONX_Model& live_model(PyObject* file) {
     auto* bound = pybind11_conduit_v1::get_type_pointer_ephemeral<BND_ONXModel>(file);
     if (!bound) {
@@ -1901,9 +1907,12 @@ PyMethodDef methods[] = {
     {"stats", stats, METH_O, "Mirror generation/rebuild/publication counters."},
     {nullptr, nullptr, 0, nullptr}};
 PyModuleDef module = {PyModuleDef_HEAD_INIT, "_narwhal_document_mirror", nullptr, -1, methods};
+#endif  // NARWHAL_DOCUMENT_MIRROR_NO_PYTHON
 }  // namespace
 
+#ifndef NARWHAL_DOCUMENT_MIRROR_NO_PYTHON
 PyMODINIT_FUNC PyInit__narwhal_document_mirror() {
     ON::Begin();
     return PyModule_Create(&module);
 }
+#endif

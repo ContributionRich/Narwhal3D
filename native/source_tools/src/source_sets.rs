@@ -811,6 +811,15 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_native_cdr.py",
         ],
     ),
+    (
+        "the public allowlist includes the historical render-bundle C ABI, SDK glue and tests",
+        &[
+            "native/document_mirror/include/narwhal_render_bundle.h",
+            "native/document_mirror/render_bundle.cpp",
+            "native/document_mirror/src/render_bundle.rs",
+            "native/document_mirror/tests/render_bundle.rs",
+        ],
+    ),
 ];
 
 #[cfg(test)]
@@ -987,6 +996,30 @@ mod host_core_registration_tests {
         assert!(!native
             .iter()
             .any(|p| p.starts_with("native/host_core/target/")));
+    }
+
+    #[test]
+    fn render_bundle_publication_and_audit_closure() {
+        let config = config();
+        let native = strings(&config["NATIVE_FILES"]);
+        let required = strings(&config["REQUIRED"]);
+        let render_bundle_sources = [
+            "native/document_mirror/include/narwhal_render_bundle.h",
+            "native/document_mirror/render_bundle.cpp",
+            "native/document_mirror/src/render_bundle.rs",
+            "native/document_mirror/tests/render_bundle.rs",
+        ];
+        for path in render_bundle_sources {
+            assert!(
+                native.iter().any(|p| p == path),
+                "publication missing {path}"
+            );
+            assert!(required.iter().any(|p| p == path), "audit missing {path}");
+            assert!(root().join(path).is_file(), "source missing {path}");
+            assert!(PROJECT_SOURCE_GROUPS
+                .iter()
+                .any(|(_, paths)| paths.contains(&path)));
+        }
     }
 
     #[test]

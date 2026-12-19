@@ -7762,6 +7762,30 @@
       },
       "issue": 699,
       "note": "Offline V1 foundation for curve-only ExtractControlPolygon exact control-net packets (#699); surface-grid/mesh output stays excluded and 0 B Python retired pending qualified host activation and curve-writer checks."
+    },
+    {
+      "id": "historical-render-tables-render-bundle-v1",
+      "python_file": "narwhal3d/import_commands.py",
+      "symbols": [
+        "_read_3dm"
+      ],
+      "bytes": 11051,
+      "native_adapter": null,
+      "native_replacement": "native/document_mirror/src/render_bundle.rs narwhal_render_bundle_extract_v1, narwhal_render_bundle_replace_v1, narwhal_render_bundle_read_v1, narwhal_render_bundle_release_v1",
+      "status": "twin",
+      "reachable": "live renderer and 3dm import/document table consumers still execute Python (_read_3dm reports RenderContent as unimported and live render tables stay host/Python-owned); the offline render-bundle foundation handles private archive extraction/replacement only",
+      "evidence": {
+        "tests": [
+          "native/document_mirror/tests/render_bundle.rs",
+          "native/document_mirror/render_bundle.cpp",
+          "native/document_mirror/test_parity.py"
+        ],
+        "mutants": [
+          "native/document_mirror/src/render_bundle.rs encode_manifest writes parent content.id instead of child.id for ChildNode: literal_content_tree_rdk_xml_and_replace_roundtrip and safe_rust_wrapper_and_manifest_roundtrip_with_drop_cleanup RED, restored GREEN"
+        ]
+      },
+      "issue": 672,
+      "note": "Offline A1 foundation for historical render content-tree and RDK XML bundles (#672); 0 B Python retired pending live renderer activation and Linux openNURBS C++ qualification (copy_identity C++ mutant verified on Linux CI)."
     }
   ],
   "tooling_entries": [
