@@ -206,7 +206,8 @@
       "audit_3dm_cases",
       "dim_linear",
       "dim_radius_golden",
-      "dim_rotated"
+      "dim_rotated",
+      "dim_diameter"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -575,7 +576,8 @@
       "native/pure_core/tests/dim_angle_golden.rs",
       "native/pure_core/tests/conics_net.rs",
       "native/pure_core/tests/dim_radius_golden.rs",
-      "native/pure_core/tests/dim_rotated.rs"
+      "native/pure_core/tests/dim_rotated.rs",
+      "native/pure_core/tests/dim_diameter.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -644,7 +646,8 @@
       "native/pure_core/src/dim_aligned.rs",
       "native/pure_core/src/dim_angle.rs",
       "native/pure_core/src/dim_radius.rs",
-      "native/pure_core/src/dim_rotated.rs"
+      "native/pure_core/src/dim_rotated.rs",
+      "native/pure_core/src/dim_diameter.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {

@@ -58,6 +58,7 @@ pub mod dim_aligned;
 pub mod dim_angle;
 pub mod dim_radius;
 pub mod dim_rotated;
+pub mod dim_diameter;
 pub mod direction_arrows;
 pub mod display;
 pub mod display_modes;
