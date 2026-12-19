@@ -44,9 +44,10 @@ pub(super) enum Tool {
     CrvEnd,
     ExtractControlPolygon,
     ExtractPt,
+    ClearUndo,
 }
 
-const NAMES: [(&str, Tool); 20] = [
+const NAMES: [(&str, Tool); 21] = [
     ("Length", Tool::Length),
     ("Area", Tool::Area),
     ("Volume", Tool::Volume),
@@ -67,6 +68,7 @@ const NAMES: [(&str, Tool); 20] = [
     ("CrvEnd", Tool::CrvEnd),
     ("ExtractControlPolygon", Tool::ExtractControlPolygon),
     ("ExtractPt", Tool::ExtractPt),
+    ("ClearUndo", Tool::ClearUndo),
 ];
 
 /// A running tool.
@@ -635,6 +637,15 @@ impl App {
         match tool {
             Tool::Distance | Tool::Angle => {}
             Tool::UngroupAll => return Some(self.ungroup_all(&ids)),
+            // Python ClearUndoCmd.begin: nothing to clear asks nothing.
+            Tool::ClearUndo if !self.history.can_undo() && !self.history.can_redo() => {
+                self.hud
+                    .cmd
+                    .message("No undo history to clear.".to_string());
+                self.sync();
+                return Some(quiet());
+            }
+            Tool::ClearUndo => {}
             Tool::RemoveFromGroup if !ids.is_empty() => {
                 // Python begin(): the selection names the group, then the objects.
                 p.objects = vec![ids[0]];
@@ -711,6 +722,9 @@ impl App {
             Tool::ChangeDegree if p.second => "Degree:",
             Tool::ChangeDegree => "Select the objects:",
             Tool::Intersect => "Select objects to intersect:",
+            Tool::ClearUndo => {
+                "Clear all undo and redo history? This cannot be undone. (Yes/No) <No>:"
+            }
             Tool::Project if p.second => "Target surface:",
             Tool::Project => "Object:",
             Tool::CrvStart | Tool::CrvEnd => "Select curves:",
@@ -841,6 +855,38 @@ impl App {
             return quiet();
         }
         match (tool, p.second) {
+            (Tool::ClearUndo, _) => {
+                // Python ClearUndoCmd.execute; Enter takes the default No.
+                let answer = if text.is_empty() {
+                    Some(false)
+                } else {
+                    narwhal_pure_core::options_coerce::parse_bool(&text)
+                };
+                let msg = match answer {
+                    None => {
+                        self.hud
+                            .cmd
+                            .message("ClearUndo: answer Yes or No".to_string());
+                        self.ask_tool();
+                        return quiet();
+                    }
+                    Some(false) => "Undo history kept.".to_string(),
+                    Some(true) => {
+                        let a = self.history.authority.as_mut().expect("ensured");
+                        let (u, r) = a.doc.clear_history();
+                        let s = |n: usize| if n == 1 { "" } else { "s" };
+                        format!(
+                            "Cleared {u} undo record{} and {r} redo record{}.",
+                            s(u),
+                            s(r)
+                        )
+                    }
+                };
+                self.tooling = None;
+                self.hud.cmd.message(msg);
+                self.sync();
+                return quiet();
+            }
             (Tool::AddToGroup, true) if !text.is_empty() => {
                 return self.tool_group_target(GroupTarget::Name(text))
             }
@@ -1390,6 +1436,7 @@ impl App {
                 return self.extract_control_polygon(&p.objects, p.output_layer == "Input")
             }
             Tool::ExtractPt => return self.extract_points(&p.objects, p.output_layer == "Input"),
+            Tool::ClearUndo => unreachable!("answered in tool_input"),
             Tool::AddToGroup
             | Tool::RemoveFromGroup
             | Tool::SetGroupName

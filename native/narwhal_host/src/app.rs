@@ -298,7 +298,7 @@ fn closed_planar(c: &crate::document::NurbsCurve) -> bool {
 pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
 
 /// Catalog commands the host runs itself (structure, control points, selection).
-pub const HOST_RUN_COMMANDS: [&str; 54] = [
+pub const HOST_RUN_COMMANDS: [&str; 55] = [
     "Text",
     "Leader",
     "Dim",
@@ -353,6 +353,7 @@ pub const HOST_RUN_COMMANDS: [&str; 54] = [
     "CrvEnd",
     "ExtractControlPolygon",
     "ExtractPt",
+    "ClearUndo",
 ];
 
 /// Chrome command keys the host runs itself (view commands and history), besides the

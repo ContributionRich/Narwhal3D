@@ -480,4 +480,28 @@ mod tests {
         );
         assert_eq!(a.scene.doc.objects.len(), n);
     }
+
+    /// ClearUndo (Python ClearUndoCmd): nothing to clear asks nothing; Enter keeps the
+    /// history; Yes drops every record and leaves the document as it is.
+    #[test]
+    fn clear_undo_like_python() {
+        let mut a = app();
+        typed(&mut a, "ClearUndo\n");
+        assert!(said(&a, "No undo history to clear."));
+        typed(&mut a, "Point\n1,2,3\n");
+        typed(&mut a, "Point\n4,5,6\n");
+        assert!(a.history.undo(&mut a.scene.doc));
+        typed(&mut a, "ClearUndo\n\n");
+        assert!(said(&a, "Undo history kept."));
+        assert!(a.history.can_undo() && a.history.can_redo());
+        typed(&mut a, "ClearUndo\nmaybe\nYes\n");
+        assert!(said(&a, "ClearUndo: answer Yes or No"));
+        assert!(
+            said(&a, "Cleared 1 undo record and 1 redo record."),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert!(!a.history.can_undo() && !a.history.can_redo());
+        assert_eq!(a.scene.doc.objects.len(), 1);
+    }
 }

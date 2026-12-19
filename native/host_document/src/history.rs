@@ -80,6 +80,18 @@ impl History {
     pub fn undo_len(&self) -> usize {
         self.undo.len()
     }
+    pub fn redo_len(&self) -> usize {
+        self.redo.len()
+    }
+    /// Drops every Undo and Redo record (ClearUndo); the document and its edit state are
+    /// unchanged. Returns how many of each were dropped.
+    pub fn clear(&mut self) -> (usize, usize) {
+        let n = (self.undo.len(), self.redo.len());
+        self.floor = self.state();
+        self.undo.clear();
+        self.redo.clear();
+        n
+    }
     pub fn set_limit(&mut self, limit: usize) {
         self.limit = limit.max(1);
         self.trim();
