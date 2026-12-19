@@ -232,6 +232,17 @@ impl ExternalGate {
         self.attempts.clear();
     }
 
+    pub(crate) fn live_permit_count(&self) -> usize {
+        let now = Instant::now();
+        self.attempts
+            .values()
+            .filter(|a| {
+                matches!(a.state, ExternalState::Approved | ExternalState::Consumed)
+                    && now <= a.deadline
+            })
+            .count()
+    }
+
     pub fn stage(
         &mut self,
         session: Token,

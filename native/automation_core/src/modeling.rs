@@ -1669,6 +1669,26 @@ impl Gate {
             .filter(|r| r.state == State::Consumed)
             .count()
     }
+    pub(crate) fn live_ticket_counts(&self) -> (usize, usize) {
+        let now = Instant::now();
+        let mut approvals = 0usize;
+        let mut tickets = 0usize;
+        for r in self.records.values() {
+            if r.state == State::Finished || now > r.deadline {
+                continue;
+            }
+            tickets += 1;
+            if matches!(r.state, State::Approved | State::Consumed) {
+                approvals += 1;
+            }
+        }
+        (approvals, tickets)
+    }
+    pub(crate) fn undone_serial_for(&self, call_id: &str) -> Option<u64> {
+        let r = self.records.get(call_id)?;
+        let res = r.result.as_ref()?;
+        (!res.is_error && res.output["undo_performed"] == true).then_some(r.context.undo_top_serial)
+    }
     pub(crate) fn in_flight_call_ids(&self) -> Vec<String> {
         let mut active: Vec<_> = self
             .records
