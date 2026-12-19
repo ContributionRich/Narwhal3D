@@ -885,6 +885,31 @@ impl App {
             let data = self.curve_data(&name);
             steps.push(self.runner.feed_curve(data));
         }
+        if let Some(w) = self.runner.wanted_primitive() {
+            use narwhal_command_core::primitives::{Supplied, Wanted};
+            let data = match w {
+                Wanted::Curve(name) => {
+                    Supplied::Curve(self.curve_named(&name).ok().map(|(c, _, _)| {
+                        let (p, q) = ends(&c);
+                        let closed = (0..3).all(|k| (p[k] - q[k]).abs() <= 1e-12);
+                        narwhal_command_core::curvature::CurvatureTarget::NurbsCurve {
+                            order: c.order,
+                            knots: c.knots,
+                            cvs: c.cvs,
+                            rational: c.rational,
+                            closed,
+                        }
+                    }))
+                }
+                Wanted::FitPoints(names) => Supplied::FitPoints(
+                    names
+                        .iter()
+                        .filter_map(|n| self.fit_points_of(n).map(|p| (n.clone(), p)))
+                        .collect(),
+                ),
+            };
+            steps.push(self.runner.feed_primitive_data(data));
+        }
         if let Some(name) = self.runner.wanted_curvature_target() {
             if let Ok((c, _, _)) = self.curve_named(&name) {
                 let (p, q) = ends(&c);
@@ -1023,6 +1048,60 @@ impl App {
     }
 
     /// The named curve with its domain.
+    /// FitPoints (MEASURED `_extract_fit_points`): a point's location, a mesh's vertices,
+    /// a curve's control points, a one-face surface's control grid, else a polysurface's
+    /// vertices (its edge ends). `None`: no object of that name (a typed coordinate).
+    fn fit_points_of(&self, name: &str) -> Option<Vec<[f64; 3]>> {
+        let o = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == name)?;
+        let dehom = |cvs: &[f64]| -> Vec<[f64; 3]> {
+            cvs.chunks_exact(4)
+                .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+                .collect()
+        };
+        Some(match &o.geometry {
+            Geometry::Point(p) => vec![*p],
+            Geometry::Mesh { vertices, .. } => vertices.clone(),
+            Geometry::Curve(c) => dehom(&c.cvs),
+            Geometry::Brep { faces, .. } if faces.len() == 1 => dehom(&faces[0].surface.cvs),
+            Geometry::Brep { edges, .. } => {
+                let mut v: Vec<[f64; 3]> = Vec::new();
+                for e in edges {
+                    let (a, b) = ends(e);
+                    for p in [a, b] {
+                        if !v
+                            .iter()
+                            .any(|q| (0..3).all(|k| (q[k] - p[k]).abs() <= 1e-12))
+                        {
+                            v.push(p);
+                        }
+                    }
+                }
+                v
+            }
+            Geometry::Solid(src) => {
+                let mut v: Vec<[f64; 3]> = Vec::new();
+                for e in crate::exact::edge_curves(src).unwrap_or_default() {
+                    let (a, b) = ends(&e);
+                    for p in [a, b] {
+                        if !v
+                            .iter()
+                            .any(|q| (0..3).all(|k| (q[k] - p[k]).abs() <= 1e-12))
+                        {
+                            v.push(p);
+                        }
+                    }
+                }
+                v
+            }
+            _ => Vec::new(),
+        })
+    }
+
     fn curve_named(&self, name: &str) -> Result<(NurbsCurve, f64, f64), String> {
         let c = match self
             .scene

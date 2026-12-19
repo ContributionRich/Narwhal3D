@@ -368,6 +368,9 @@ impl Runner {
                 session = s;
             }
         }
+        if narwhal_command_core::primitives::owns(id) {
+            session = session.enable_primitive_modes();
+        }
         if let Some(&(_, [r, h])) = self.sticky.iter().find(|(c, _)| *c == id) {
             if let Ok(s) = session.set_primitive_sticky(r, h) {
                 session = s;
@@ -697,6 +700,46 @@ impl Runner {
     }
 
     /// Feeds the exact curve [`Runner::wanted_curve`] asked for.
+    /// The document data a primitive construction mode waits for (AroundCurve, FitPoints).
+    pub fn wanted_primitive(&self) -> Option<narwhal_command_core::primitives::Wanted> {
+        self.active.as_ref()?.session.primitive_wanted()
+    }
+
+    /// Answers [`Self::wanted_primitive`].
+    pub fn feed_primitive_data(
+        &mut self,
+        data: narwhal_command_core::primitives::Supplied,
+    ) -> Step {
+        let mut step = Step {
+            messages: Vec::new(),
+            effect: None,
+        };
+        let Some(a) = self.active.as_ref() else {
+            return step;
+        };
+        self.request += 1;
+        let ctx = Context {
+            cplane: self.cplane,
+            ..Default::default()
+        };
+        match a
+            .session
+            .feed_primitive_data(self.request, self.revision, data, &ctx)
+        {
+            Ok((session, reply)) => {
+                if let Some(a) = self.active.as_mut() {
+                    a.session = session;
+                }
+                self.apply(reply, &mut step);
+            }
+            Err(e) => {
+                step.messages.push(error_text(e, "data"));
+                self.active = None;
+            }
+        }
+        step
+    }
+
     pub fn feed_curve(&mut self, curve: narwhal_command_core::curve_input::CurveData) -> Step {
         let mut step = Step {
             messages: Vec::new(),

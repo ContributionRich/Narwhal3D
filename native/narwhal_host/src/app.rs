@@ -267,6 +267,11 @@ fn primitive_recipe(
                 "xform": xf(1., 1., 1.)}),
         ),
         Shape::Cone { radius, height, .. } => ("cone", revolve(*radius, 0.0, *height)),
+        Shape::Cylinder { radius, height } => (
+            "cylinder",
+            serde_json::json!({"kind": "cylinder", "radius": radius, "height": height,
+                "xform": xf(1., 1., 1.)}),
+        ),
         Shape::Torus { major, minor } => (
             "torus",
             serde_json::json!({"kind": "torus", "major": major, "minor": minor,
@@ -2094,6 +2099,8 @@ impl App {
                 // MEASURED `ctx.add_geometry(geom, base_name)`: the Python base names.
                 let shown = match what {
                     "sphere" => "Sphere",
+                    // the native Cylinder's label before the port
+                    "cylinder" => "cylinder",
                     "cone" => "Cone",
                     "torus" => "Torus",
                     "ellipsoid" => "Ellipsoid",
@@ -6123,6 +6130,119 @@ mod command_breadth {
         faces.push(f);
         let two = a.curve_data(&name).flags;
         assert_eq!(two, ci::CURVE_NOT_A_CURVE | ci::CURVE_HOST_SPLITS_EXACT);
+    }
+
+    /// AroundCurve and FitPoints (MEASURED `_PrimitiveModesMixin`): the host answers the
+    /// session's document queries; Cylinder's modes now run natively too.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn primitive_curve_and_fit_modes_match_python() {
+        use std::f64::consts::PI;
+        let summary = |a: &App| {
+            let o = a.scene.doc.objects.last().expect("an object");
+            let d = a.history.authority.as_ref().unwrap();
+            let h = d
+                .doc
+                .object(narwhal_host_document::Id(o.id))
+                .unwrap()
+                .clone();
+            h.master.unwrap().summary.as_ref().clone()
+        };
+        let line = |a: &mut App| {
+            typed(a, "Line\n0,0,0\n10,0,0\n");
+            a.scene.doc.objects.last().unwrap().id_string()
+        };
+        for (script, volume, lo, message) in [
+            (
+                "Sphere\nAroundCurve\n{L}\n3,1,0\n2\n",
+                32.0 * PI / 3.0,
+                [1.0, -2.0, -2.0],
+                "Created Sphere (r=2)",
+            ),
+            (
+                "Cylinder\nAroundCurve\n{L}\n3,1,0\n1\n4\n",
+                4.0 * PI,
+                [3.0, -1.0, -1.0],
+                "Created cylinder",
+            ),
+            (
+                "Cone\nAroundCurve\n{L}\n3,1,0\n1\n6\n",
+                2.0 * PI,
+                [3.0, -1.0, -1.0],
+                "Created Cone",
+            ),
+            (
+                "Sphere\nFitPoints\n1,0,0\n-1,0,0\n0,1,0\n0,0,1\n\n",
+                4.0 * PI / 3.0,
+                [-1.0, -1.0, -1.0],
+                "Created Sphere (r=1)",
+            ),
+            (
+                "Cone\nFitPoints\n2,0,0\n0,2,0\n-2,0,0\n\n5\n",
+                20.0 * PI / 3.0,
+                [-2.0, -2.0, 0.0],
+                "Created Cone",
+            ),
+            (
+                "Cylinder\nFitPoints\n{P}\n\n3\n",
+                12.0 * PI,
+                [-2.0, -2.0, 0.0],
+                "Created cylinder",
+            ),
+            (
+                "Cylinder\n2Point\n0,0,0\n4,0,0\n3\n",
+                12.0 * PI,
+                [0.0, -2.0, 0.0],
+                "Created cylinder",
+            ),
+            (
+                "Cylinder\nVertical\n0,0,0\n2\n5,0,0\n3\n",
+                12.0 * PI,
+                [-2.0, -2.0, 0.0],
+                "Created cylinder",
+            ),
+        ] {
+            let mut a = app();
+            let l = line(&mut a);
+            let mut pts = Vec::new();
+            for p in ["2,0,0", "0,2,0", "-2,0,0"] {
+                typed(&mut a, &format!("Point\n{p}\n"));
+                pts.push(a.scene.doc.objects.last().unwrap().id_string());
+            }
+            let script = script.replace("{L}", &l).replace("{P}", &pts.join("\n"));
+            typed(&mut a, &script);
+            assert_eq!(last(&a), message, "{script}: {:?}", a.hud.cmd.transcript());
+            let m = summary(&a);
+            let v = m["volume"].as_f64().unwrap();
+            assert!(
+                (v - volume).abs() < 1e-6 * volume,
+                "{script}: {v} vs {volume}"
+            );
+            for k in 0..3 {
+                let b = m["bounds"][k].as_f64().unwrap();
+                assert!((b - lo[k]).abs() < 1e-6, "{script}: {m:?}");
+            }
+        }
+        // Python's refusals, by name.
+        let mut a = app();
+        typed(&mut a, "Sphere\nFitPoints\n1,0,0\n2,0,0\n3,0,0\n4,0,0\n\n");
+        assert_eq!(
+            last(&a),
+            "Sphere: FitPoints for Sphere requires at least 4 non-coplanar points"
+        );
+        typed(&mut a, "Point\n5,5,5\n");
+        let p = a.scene.doc.objects.last().unwrap().id_string();
+        typed(&mut a, &format!("Cone\nAroundCurve\n{p}\n1,1,1\n"));
+        assert_eq!(last(&a), format!("Cone: '{p}' is not a curve"));
+        // MEASURED `_refresh_size_options`: Diameter is offered as Radius while it applies.
+        typed(&mut a, "Sphere\nDiameter\n0,0,0\n");
+        let prompt = a.runner.prompt().unwrap_or_default().to_string();
+        assert!(
+            prompt.starts_with("Diameter")
+                && prompt.contains("( Radius ")
+                && !prompt.contains(" Diameter "),
+            "{prompt}"
+        );
     }
 
     /// Sphere/Cone construction modes (MEASURED `_PrimitiveModesMixin`, pure_core solvers):

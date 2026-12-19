@@ -29,6 +29,7 @@ pub fn owns(cmd: CommandId) -> bool {
         cmd,
         CommandId::Sphere
             | CommandId::Cone
+            | CommandId::Cylinder
             | CommandId::Torus
             | CommandId::Ellipsoid
             | CommandId::TruncatedCone
@@ -43,6 +44,10 @@ pub fn owns(cmd: CommandId) -> bool {
 pub enum Shape {
     Sphere {
         radius: f64,
+    },
+    Cylinder {
+        radius: f64,
+        height: f64,
     },
     /// `solid == false` is Cone's `Solid=No`: the lateral face only, base open.
     Cone {
@@ -101,6 +106,10 @@ impl PrimitiveRequest {
         let mut v = vec![self.center, self.x, self.y, self.z];
         match &self.shape {
             Shape::Sphere { radius } => v.push([*radius, 0.0, 0.0]),
+            // The CreateCylinder layout: `{center, x, y, [radius, height, 0]}`.
+            Shape::Cylinder { radius, height } => {
+                return vec![self.center, self.x, self.y, [*radius, *height, 0.0]]
+            }
             Shape::Cone {
                 radius,
                 height,
@@ -191,6 +200,17 @@ pub struct PrimState {
     sticky: Option<[f64; 2]>,
     /// The active construction mode, if any.
     pub mode: Option<Mode>,
+    /// AroundCurve: the host's curve (`Some(None)`: the name is not a curve).
+    curve: Option<Option<crate::curvature::CurvatureTarget>>,
+    /// AroundCurve: the pick projected onto the curve, and the tangent there.
+    around: Option<([f64; 3], [f64; 3])>,
+    /// FitPoints: the resolved points, once the host supplied the objects' points.
+    fit: Option<Vec<[f64; 3]>>,
+    /// Waiting for the host (`wanted`).
+    waiting: bool,
+    /// The host answers `wanted` itself (the native host). Otherwise Cylinder's construction
+    /// modes hand off to the host compatibility path (`Unsupported`) as before.
+    pub host_modes: bool,
 }
 
 impl Default for PrimState {
@@ -203,6 +223,11 @@ impl Default for PrimState {
             corner: None,
             sticky: None,
             mode: None,
+            curve: None,
+            around: None,
+            fit: None,
+            waiting: false,
+            host_modes: false,
         }
     }
 }
@@ -213,6 +238,7 @@ fn name_of(cmd: CommandId) -> &'static str {
     match cmd {
         CommandId::Sphere => "Sphere",
         CommandId::Cone => "Cone",
+        CommandId::Cylinder => "Cylinder",
         CommandId::Torus => "Torus",
         CommandId::Ellipsoid => "Ellipsoid",
         CommandId::TruncatedCone => "TruncatedCone",
@@ -224,24 +250,61 @@ fn name_of(cmd: CommandId) -> &'static str {
 
 /// Commands with `SizeStepMixin` (MEASURED: TruncatedCone declares Diameter unbuilt).
 fn sized(cmd: CommandId) -> bool {
-    matches!(cmd, CommandId::Sphere | CommandId::Cone)
+    matches!(
+        cmd,
+        CommandId::Sphere | CommandId::Cone | CommandId::Cylinder
+    )
 }
 
-/// `_PrimitiveModesMixin` construction modes (MEASURED `_primitive_modes`; AroundCurve and
-/// FitPoints need document queries the native host does not make yet).
+fn has_height(cmd: CommandId) -> bool {
+    matches!(cmd, CommandId::Cone | CommandId::Cylinder)
+}
+
+/// `_PrimitiveModesMixin` construction modes (MEASURED `_primitive_modes`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     TwoPoint,
     ThreePoint,
     Vertical,
     Orientation,
+    AroundCurve,
+    FitPoints,
+}
+
+/// Document data a construction mode waits for from the host.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Wanted {
+    /// AroundCurve: the exact curve named by the selection (`None` from the host: not a
+    /// curve).
+    Curve(String),
+    /// FitPoints: the points of each named object (names that are no object are typed
+    /// coordinates).
+    FitPoints(Vec<String>),
+}
+
+/// The host's answer to [`Wanted`].
+#[derive(Clone, Debug)]
+pub enum Supplied {
+    Curve(Option<crate::curvature::CurvatureTarget>),
+    /// `(name, points)` for every name that is a document object.
+    FitPoints(Vec<(String, Vec<[f64; 3]>)>),
 }
 
 fn mode_named(cmd: CommandId, name: &str) -> Option<Mode> {
     match (cmd, name) {
-        (CommandId::Sphere | CommandId::Cone, "2Point") => Some(Mode::TwoPoint),
-        (CommandId::Sphere | CommandId::Cone, "3Point") => Some(Mode::ThreePoint),
-        (CommandId::Cone, "Vertical") => Some(Mode::Vertical),
+        (CommandId::Sphere | CommandId::Cone | CommandId::Cylinder, "2Point") => {
+            Some(Mode::TwoPoint)
+        }
+        (CommandId::Sphere | CommandId::Cone | CommandId::Cylinder, "3Point") => {
+            Some(Mode::ThreePoint)
+        }
+        (CommandId::Sphere | CommandId::Cone | CommandId::Cylinder, "AroundCurve") => {
+            Some(Mode::AroundCurve)
+        }
+        (CommandId::Sphere | CommandId::Cone | CommandId::Cylinder, "FitPoints") => {
+            Some(Mode::FitPoints)
+        }
+        (CommandId::Cone | CommandId::Cylinder, "Vertical") => Some(Mode::Vertical),
         (CommandId::Sphere, "Orientation") => Some(Mode::Orientation),
         _ => None,
     }
@@ -253,6 +316,8 @@ fn mode_label(m: Mode) -> &'static str {
         Mode::ThreePoint => "3Point",
         Mode::Vertical => "Vertical",
         Mode::Orientation => "Orientation",
+        Mode::AroundCurve => "AroundCurve",
+        Mode::FitPoints => "FitPoints",
     }
 }
 
@@ -271,7 +336,17 @@ pub fn first_sticky(cmd: CommandId) -> Option<[f64; 2]> {
     match cmd {
         CommandId::Sphere => Some([1.0, 0.0]),
         CommandId::Cone => Some([1.0, 10.0]),
+        CommandId::Cylinder => Some([1.0, 5.0]),
         _ => None,
+    }
+}
+
+/// The object names an Objects (`Text`) or ObjectsMulti (`Names`) step answered.
+fn object_names(arg: Option<&Arg>) -> Vec<String> {
+    match arg {
+        Some(Arg::Names(n)) => n.clone(),
+        Some(Arg::Text(t)) => vec![t.clone()],
+        _ => Vec::new(),
     }
 }
 
@@ -281,8 +356,15 @@ fn is_pyramid(cmd: CommandId) -> bool {
 
 /// The descriptor, MEASURED from the Python class and the reference help's option list.
 pub fn descriptor(cmd: CommandId) -> Arc<Descriptor> {
-    static CELLS: [OnceLock<Arc<Descriptor>>; 8] = [const { OnceLock::new() }; 8];
+    descriptor_for(cmd, false)
+}
+
+/// MEASURED `_refresh_size_options`: while the size means a diameter, the `Diameter` MODE
+/// option is offered as `Radius`.
+pub fn descriptor_for(cmd: CommandId, diameter: bool) -> Arc<Descriptor> {
+    static CELLS: [OnceLock<Arc<Descriptor>>; 18] = [const { OnceLock::new() }; 18];
     let slot = match cmd {
+        CommandId::Cylinder => 8,
         CommandId::Sphere => 0,
         CommandId::Cone => 1,
         CommandId::Torus => 2,
@@ -291,9 +373,19 @@ pub fn descriptor(cmd: CommandId) -> Arc<Descriptor> {
         CommandId::Pyramid => 5,
         CommandId::TruncatedPyramid => 6,
         _ => 7,
-    };
+    } + if diameter { 9 } else { 0 };
     CELLS[slot]
-        .get_or_init(|| Arc::new(build_descriptor(cmd)))
+        .get_or_init(|| {
+            let mut d = build_descriptor(cmd);
+            if diameter {
+                for o in &mut d.options {
+                    if o.name == "Diameter" {
+                        o.name = "Radius".into();
+                    }
+                }
+            }
+            Arc::new(d)
+        })
         .clone()
 }
 
@@ -340,6 +432,26 @@ fn build_descriptor(cmd: CommandId) -> Descriptor {
                 "4Point",
                 "Tangent",
                 "AroundCurve",
+                "FitPoints",
+            ]),
+        ),
+        // MEASURED `CylinderCmd.options` (the same order as its native descriptor).
+        CommandId::Cylinder => (
+            st(&[
+                ("Base of cylinder:", p),
+                ("Radius:", d),
+                ("End of cylinder:", d),
+            ]),
+            modes(&[
+                "Diameter",
+                "Circumference",
+                "Area",
+                "Vertical",
+                "AroundCurve",
+                "ProjectOsnap",
+                "2Point",
+                "3Point",
+                "Tangent",
                 "FitPoints",
             ]),
         ),
@@ -492,6 +604,11 @@ fn add_scaled(p: [f64; 3], v: [f64; 3], s: f64) -> [f64; 3] {
 }
 
 impl PrimState {
+    /// A typed size under the current size mode.
+    pub fn radius_from(&self, v: f64) -> f64 {
+        self.size.radius_from(v)
+    }
+
     /// The host's per-command sticky `(radius, height)` (MEASURED `_StickySizeMixin`).
     pub fn set_sticky(&mut self, values: [f64; 2]) {
         self.sticky = Some(values);
@@ -519,18 +636,19 @@ impl PrimState {
         }
         match self.mode {
             None | Some(Mode::Vertical) => Some(1),
-            Some(Mode::Orientation) => Some(2),
-            Some(Mode::TwoPoint | Mode::ThreePoint) => None,
+            Some(Mode::Orientation | Mode::AroundCurve) => Some(2),
+            Some(Mode::TwoPoint | Mode::ThreePoint | Mode::FitPoints) => None,
         }
     }
 
     /// Cone's height step (MEASURED `_height_step_index`).
     fn height_step(&self, cmd: CommandId) -> Option<usize> {
-        if cmd != CommandId::Cone {
+        if !has_height(cmd) {
             return None;
         }
         Some(match self.mode {
-            Some(Mode::ThreePoint) => 3,
+            Some(Mode::ThreePoint | Mode::AroundCurve) => 3,
+            Some(Mode::FitPoints) => 1,
             _ => 2,
         })
     }
@@ -585,6 +703,35 @@ impl PrimState {
                     yaxis: cplane.y,
                     zaxis: cplane.z,
                 })
+            }
+            Mode::AroundCurve => {
+                let (p, t) = self.around?;
+                let typed = match a.get(2)? {
+                    Arg::Number(v) => *v,
+                    Arg::Point(q) => text::dist(p, *q),
+                    _ => return None,
+                };
+                if typed <= 0.0 {
+                    return Some(Err("Radius must be positive".into()));
+                }
+                let r = self.size.radius_from(typed);
+                pm::solve_around_curve(p, t, r, cplane.z)
+                    .map_err(|rc| frame_error(rc, "curve tangent and radius must be non-zero"))
+            }
+            Mode::FitPoints => {
+                let pts = self.fit.as_ref()?;
+                if cmd == CommandId::Sphere {
+                    pm::solve_fit_sphere(pts).map_err(|rc| {
+                        frame_error(
+                            rc,
+                            "FitPoints for Sphere requires at least 4 non-coplanar points",
+                        )
+                    })
+                } else {
+                    pm::solve_fit_circle(pts).map_err(|rc| {
+                        frame_error(rc, "FitPoints requires at least 3 non-collinear points")
+                    })
+                }
             }
             Mode::Orientation => {
                 let typed = num(2)?;
@@ -666,7 +813,13 @@ impl PrimState {
         if let Some(t) = text.filter(|t| !t.is_empty()) {
             if let Some(mode) = protocol.peek_mode(t, ctx) {
                 let mode = mode.to_owned();
-                if let Some(s) = self.apply_mode(cmd, protocol, &mode) {
+                if cmd == CommandId::Cylinder
+                    && !self.host_modes
+                    && mode_named(cmd, &mode).is_some()
+                {
+                    return Err(Error::Unsupported);
+                }
+                if let Some(s) = self.apply_mode(cmd, protocol, &mode, ctx) {
                     return Ok(s);
                 }
             }
@@ -736,6 +889,45 @@ impl PrimState {
             (_, Some(t)) => protocol.feed_text(t, ctx),
             _ => return Err(Error::Unsupported),
         };
+        let mut s = s;
+        if protocol.step_index != step {
+            match (self.mode, step) {
+                // The object step answered: the host's document data comes next.
+                (Some(Mode::AroundCurve | Mode::FitPoints), 0) => {
+                    self.waiting = true;
+                    s = Step::stay(s.message);
+                }
+                // MEASURED `_resolve_curve_point_and_tangent`: the pick projects onto the
+                // curve; that point and the tangent there place the base.
+                (Some(Mode::AroundCurve), 1) => {
+                    let Some(Arg::Point(pick)) = protocol.args.get(1).cloned() else {
+                        return Ok(s);
+                    };
+                    let curve = object_names(protocol.args.first())
+                        .first()
+                        .cloned()
+                        .unwrap_or_default();
+                    match self.curve.as_ref().and_then(|c| c.as_ref()) {
+                        None => {
+                            return Ok(Step::finish(Some(format!(
+                                "{name}: '{curve}' is not a curve"
+                            ))))
+                        }
+                        Some(t) => match t.evaluate_nearest(pick) {
+                            Ok(crate::curvature::CurvatureSample::Curve { eval, .. }) => {
+                                self.around = Some((eval.point, eval.tangent));
+                            }
+                            _ => {
+                                return Ok(Step::finish(Some(format!(
+                                    "{name}: '{curve}' is not a curve"
+                                ))))
+                            }
+                        },
+                    }
+                }
+                _ => {}
+            }
+        }
         // MEASURED `_cache_base_frame_if_ready`: a degenerate base ends the command as
         // soon as the height step is reached.
         if self.mode.is_some()
@@ -749,7 +941,13 @@ impl PrimState {
         Ok(s)
     }
 
-    fn apply_mode(&mut self, cmd: CommandId, protocol: &mut Protocol, mode: &str) -> Option<Step> {
+    fn apply_mode(
+        &mut self,
+        cmd: CommandId,
+        protocol: &mut Protocol,
+        mode: &str,
+        ctx: &Context,
+    ) -> Option<Step> {
         let name = name_of(cmd);
         if SIZE_MODES.contains(&mode) && sized(cmd) {
             // MEASURED `_PrimitiveModesMixin.on_mode` before `SizeStepMixin.on_mode`.
@@ -779,6 +977,7 @@ impl PrimState {
                 "Area" => SizeMode::Area,
                 _ => SizeMode::Radius,
             };
+            protocol.set_descriptor(descriptor_for(cmd, self.size == SizeMode::Diameter));
             let m = mode.to_lowercase();
             return Some(Step::stay(Some(format!(
                 "{name}: size mode is now {m} -- type a {m} value at the next prompt."
@@ -794,24 +993,55 @@ impl PrimState {
             self.locked_radius = None;
             let p = StepKind::Point;
             let d = StepKind::DistanceOrPoint;
-            let mut steps: Vec<(&str, StepKind)> = match m {
-                Mode::TwoPoint => vec![("Start of diameter:", p), ("End of diameter:", p)],
-                Mode::ThreePoint => vec![
-                    ("First point:", p),
-                    ("Second point:", p),
-                    ("Third point:", p),
-                ],
-                Mode::Vertical => vec![("Base of cone:", p), ("Radius:", p)],
-                Mode::Orientation => vec![
-                    ("Center of sphere:", p),
-                    ("End of axis:", p),
-                    ("Radius:", d),
-                ],
+            let noun = match cmd {
+                CommandId::Sphere => "sphere",
+                CommandId::Cone => "cone",
+                _ => "cylinder",
             };
-            if cmd == CommandId::Cone {
-                steps.push(("End of cone:", d));
+            let base = format!("Base of {noun}:");
+            let on_curve = if cmd == CommandId::Sphere {
+                "Center of sphere on curve:".to_owned()
+            } else {
+                format!("Base of {noun} on curve:")
+            };
+            let mut steps: Vec<(String, StepKind)> = match m {
+                Mode::TwoPoint => vec![
+                    ("Start of diameter:".into(), p),
+                    ("End of diameter:".into(), p),
+                ],
+                Mode::ThreePoint => vec![
+                    ("First point:".into(), p),
+                    ("Second point:".into(), p),
+                    ("Third point:".into(), p),
+                ],
+                Mode::Vertical => vec![(base, p), ("Radius:".into(), p)],
+                Mode::Orientation => vec![
+                    ("Center of sphere:".into(), p),
+                    ("End of axis:".into(), p),
+                    ("Radius:".into(), d),
+                ],
+                Mode::AroundCurve => vec![
+                    ("Select curve:".into(), StepKind::Objects),
+                    (on_curve, p),
+                    ("Radius:".into(), d),
+                ],
+                Mode::FitPoints => {
+                    vec![("Select points to fit:".into(), StepKind::ObjectsMulti)]
+                }
+            };
+            if has_height(cmd) {
+                steps.push((format!("End of {noun}:"), d));
             }
-            protocol.set_steps(steps.into_iter().map(|(l, k)| (l.to_owned(), k)).collect());
+            protocol.set_steps(steps);
+            // MEASURED `_take_objects_selection`: a preselection answers the object step.
+            if matches!(m, Mode::AroundCurve | Mode::FitPoints) && !ctx.selection.is_empty() {
+                protocol.advance_arg(if m == Mode::AroundCurve {
+                    Arg::Text(ctx.selection[0].clone())
+                } else {
+                    Arg::Names(ctx.selection.to_vec())
+                });
+                self.waiting = true;
+            }
             return Some(Step::stay(Some(format!("{name}: {mode} mode"))));
         }
         if is_pyramid(cmd) && (mode == "Inscribed" || mode == "Circumscribed") {
@@ -830,10 +1060,11 @@ impl PrimState {
     ) -> Result<PrimitiveRequest, String> {
         let name = name_of(cmd);
         let a = &protocol.args;
-        let Some(Arg::Point(c)) = a.first() else {
-            return Err(format!("{name}: missing the centre point"));
+        let c = match a.first() {
+            Some(Arg::Point(c)) => *c,
+            _ if self.mode.is_some() => [0.0; 3],
+            _ => return Err(format!("{name}: missing the centre point")),
         };
-        let c = *c;
         let (x, y, z) = (cplane.x, cplane.y, cplane.z);
         // A step's value: a typed number, or a picked point's distance from `from`.
         let val = |i: usize, from: [f64; 3]| -> Result<f64, String> {
@@ -873,9 +1104,9 @@ impl PrimState {
                 None => return Err(format!("{name}: missing a point")),
             };
             return Ok(if cmd == CommandId::Sphere {
-                // MEASURED `SphereCmd.execute`: Orientation and 3Point keep the solved frame;
-                // 2Point is placed by its centre alone.
-                let (fx, fy, fz) = if self.mode == Some(Mode::TwoPoint) {
+                // MEASURED `SphereCmd.execute`: Orientation, AroundCurve and 3Point keep the
+                // solved frame; 2Point and FitPoints are placed by their centre alone.
+                let (fx, fy, fz) = if matches!(self.mode, Some(Mode::TwoPoint | Mode::FitPoints)) {
                     ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])
                 } else {
                     (f.xaxis, f.yaxis, f.zaxis)
@@ -891,17 +1122,19 @@ impl PrimState {
                 if h <= 0.0 {
                     return Err("Radius and height must be positive".into());
                 }
-                req(
-                    f.center,
-                    f.xaxis,
-                    f.yaxis,
-                    f.zaxis,
+                let shape = if cmd == CommandId::Cylinder {
+                    Shape::Cylinder {
+                        radius: f.radius,
+                        height: h,
+                    }
+                } else {
                     Shape::Cone {
                         radius: f.radius,
                         height: h,
                         solid,
-                    },
-                )
+                    }
+                };
+                req(f.center, f.xaxis, f.yaxis, f.zaxis, shape)
             });
         }
         let r = match cmd {
@@ -913,6 +1146,27 @@ impl PrimState {
                 PrimitiveRequest {
                     sticky: Some([r, 0.0]),
                     ..req(c, x, y, z, Shape::Sphere { radius: r })
+                }
+            }
+            // MEASURED `CylinderCmd.execute` (and the native cylinder before it):
+            // `typed <= 0 or h <= 0` ends with "Radius and height must be positive".
+            CommandId::Cylinder => {
+                let (r, h) = (size(1)?, height(2)?);
+                if !pos(r) || !pos(h) {
+                    return Err("Radius and height must be positive".into());
+                }
+                PrimitiveRequest {
+                    sticky: Some([r, h]),
+                    ..req(
+                        c,
+                        x,
+                        y,
+                        z,
+                        Shape::Cylinder {
+                            radius: r,
+                            height: h,
+                        },
+                    )
                 }
             }
             CommandId::Cone => {
@@ -1329,5 +1583,70 @@ impl PrimState {
             _ => return None,
         };
         Some(rows.unwrap_or_default())
+    }
+}
+
+impl PrimState {
+    /// The document data the session waits for (AroundCurve's curve, FitPoints' points).
+    pub fn wanted(&self, protocol: &Protocol) -> Option<Wanted> {
+        if !self.waiting {
+            return None;
+        }
+        let names = object_names(protocol.args.first());
+        Some(match self.mode? {
+            Mode::AroundCurve => Wanted::Curve(names.first()?.clone()),
+            Mode::FitPoints => Wanted::FitPoints(names.clone()),
+            _ => return None,
+        })
+    }
+
+    /// The host's answer to [`Self::wanted`].
+    pub fn supply(
+        &mut self,
+        cmd: CommandId,
+        protocol: &Protocol,
+        data: Supplied,
+        cplane: &CPlane,
+        unit: &str,
+    ) -> Result<Step, Error> {
+        if !self.waiting {
+            return Err(Error::Unsupported);
+        }
+        let name = name_of(cmd);
+        self.waiting = false;
+        match data {
+            Supplied::Curve(t) => {
+                self.curve = Some(t);
+                Ok(Step::stay(None))
+            }
+            Supplied::FitPoints(found) => {
+                let names = object_names(protocol.args.first());
+                // MEASURED `_extract_fit_points`: objects give their points; any other
+                // item is a TYPED coordinate on the CPlane, else refused by name.
+                let mut pts: Vec<[f64; 3]> = Vec::new();
+                for n in &names {
+                    if let Some((_, p)) = found.iter().find(|(k, _)| k == n) {
+                        pts.extend(p.iter().copied());
+                        continue;
+                    }
+                    match text::parse_point(n, cplane, pts.last().copied(), unit) {
+                        Ok(p) => pts.push(p),
+                        Err(_) => {
+                            return Ok(Step::finish(Some(format!(
+                                "{name}: FitPoints: object '{n}' not found"
+                            ))))
+                        }
+                    }
+                }
+                self.fit = Some(pts);
+                if !has_height(cmd) {
+                    return Ok(Step::execute());
+                }
+                if let Some(Err(e)) = self.mode_frame(cmd, &protocol.args, cplane) {
+                    return Ok(Step::finish(Some(format!("{name}: {e}"))));
+                }
+                Ok(Step::stay(None))
+            }
+        }
     }
 }
