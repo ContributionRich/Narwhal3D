@@ -108,6 +108,7 @@ _SIGS = {
     "sphere": ("sphere", [_D, _Z, _Z, _U32], _M3),
     "angle": ("angle", [_D, _Z, _D], _M2),
     "picture": ("picture", [_D, _Z, _D, _Z, _D, _Z], _M2),
+    "fillet_arc": ("fillet_arc", [C.c_uint8, _D, _D, _Z, _PZ, _Z, _U32], _M3),
 }
 
 
@@ -1815,5 +1816,52 @@ def stitch_trim_loop_3d(edges, tol=1e-7):
         raise NativePreviewError(f"native trim loop protocol status {code}")
     _trim_loop_calls += 1
     return list(zip(output[0::3], output[1::3], output[2::3]))
+
+
+def fillet_dynamic_radius(dynamic_enabled, base_point, cursor, typed_radius):
+    """Resolve dynamic Fillet radius via pure_core (two-point distance + Dynamic gating)."""
+    global _native_calls
+    fn = _native(
+        "narwhal_pure_core_fillet_dynamic_radius_v1",
+        [C.c_uint8, C.c_uint8, _D, C.c_uint8, _D, C.c_double, C.POINTER(C.c_uint8), _D],
+        "fillet dynamic radius",
+    )
+    has_base = 1 if base_point is not None else 0
+    has_cur = 1 if cursor is not None else 0
+    base_buf = _dbuf(_point(base_point)) if has_base else None
+    cur_buf = _dbuf(_point(cursor)) if has_cur else None
+    typed_f = _scalar(typed_radius)
+    has_out = C.c_uint8(0)
+    rad_out = C.c_double(0.0)
+    code = fn(
+        1 if dynamic_enabled else 0,
+        has_base,
+        base_buf,
+        has_cur,
+        cur_buf,
+        typed_f,
+        C.byref(has_out),
+        C.byref(rad_out),
+    )
+    if code == -2:
+        raise PreviewInputError("native fillet dynamic radius refused invalid input")
+    if code != 0:
+        raise NativePreviewError(f"native fillet dynamic radius protocol status {code}")
+    _native_calls += 1
+    return float(rad_out.value) if has_out.value else None
+
+
+def fillet_arc(dynamic_enabled, t1, mid, t2, trim_rows=(), segments=64):
+    """Sample verified 3-point fillet arc and optional trimmed curves via pure_core."""
+    n = _segments(segments)
+    arc_buf = _dbuf(_point(t1) + _point(mid) + _point(t2))
+    coords, offsets = _wires(trim_rows or ())
+    coord_buf = _dbuf(coords) if coords else None
+    off_buf = (C.c_size_t * len(offsets))(*offsets) if offsets else None
+    return _rows(
+        "fillet_arc",
+        (1 if dynamic_enabled else 0, arc_buf, coord_buf, len(coords), off_buf, len(offsets), n),
+        max_rows=65,
+    )
 
 
