@@ -89,38 +89,6 @@ def _object_id(attrs):
     return value.lower()
 
 
-def _document_angle_tolerance_degrees(model):
-    """Host SDK getter: read angle tolerance via NarwhalModel or File3dmSettings radians."""
-    getter = getattr(model, "angle_tolerance_degrees", None)
-    if callable(getter):
-        value = float(getter())
-    else:
-        settings = getattr(getattr(model, "file", None), "Settings", None)
-        radians = getattr(settings, "ModelAngleToleranceRadians", None)
-        if radians is None:
-            return None
-        value = math.degrees(float(radians))
-    if not math.isfinite(value) or value <= 0.0:
-        raise ReadError("read_failed")
-    return value
-
-
-def _document_relative_tolerance(model):
-    """Host SDK getter: read relative tolerance via NarwhalModel or File3dmSettings."""
-    getter = getattr(model, "relative_tolerance", None)
-    if callable(getter):
-        value = float(getter())
-    else:
-        settings = getattr(getattr(model, "file", None), "Settings", None)
-        raw = getattr(settings, "ModelRelativeTolerance", None)
-        if raw is None:
-            return None
-        value = float(raw)
-    if not math.isfinite(value) or value <= 0.0:
-        raise ReadError("read_failed")
-    return value
-
-
 class _SparseGroupTable(Exception):
     """Internal signal that a group table has deleted-index holes."""
 
@@ -196,8 +164,6 @@ class ApplicationReader:
                         "layer_count": len(model.file.Layers),
                         "unit_system": _text(model.unit_system()),
                         "tolerance": tolerance,
-                        "angle_tolerance_degrees": _document_angle_tolerance_degrees(model),
-                        "relative_tolerance": _document_relative_tolerance(model),
                         "current_layer_index": int(model.current_layer_index),
                         "title": _text(self._app.doc_title()),
                         "modified": bool(self._app.doc_modified()), "revision": None}
@@ -465,8 +431,6 @@ class ApplicationReader:
             raise ReadError("read_failed")
         command = self._app.active_command
         result = {"unit_system": _text(model.unit_system()), "tolerance": tolerance,
-                "angle_tolerance_degrees": _document_angle_tolerance_degrees(model),
-                "relative_tolerance": _document_relative_tolerance(model),
                 "current_layer_index": int(model.current_layer_index),
                 "active_command": {"busy": command is not None,
                                    "name": _text(command.name) if command is not None else None,

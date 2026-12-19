@@ -358,6 +358,8 @@ Bytes export_model(const ONX_Model& m) {
     o.bytes("NHD1", 4);
     o.u32(static_cast<uint32_t>(m.m_settings.m_ModelUnitsAndTolerances.m_unit_system.UnitSystem()));
     o.f64(m.m_settings.m_ModelUnitsAndTolerances.m_absolute_tolerance);
+    o.f64(m.m_settings.m_ModelUnitsAndTolerances.m_angle_tolerance);
+    o.f64(m.m_settings.m_ModelUnitsAndTolerances.m_relative_tolerance);
     Out layers; uint32_t nl = 0;
     ONX_ModelComponentIterator li(m, ON_ModelComponent::Type::Layer);
     for (const ON_ModelComponent* c = li.FirstComponent(); c; c = li.NextComponent())
@@ -1081,6 +1083,8 @@ int nhd_save(const void* model, const uint8_t* plan, size_t n, const char* path,
         In in{plan, n};
         fresh.m_settings.m_ModelUnitsAndTolerances.m_unit_system.SetUnitSystem(ON::LengthUnitSystemFromUnsigned(in.u32()));
         fresh.m_settings.m_ModelUnitsAndTolerances.m_absolute_tolerance = in.f64();
+        fresh.m_settings.m_ModelUnitsAndTolerances.m_angle_tolerance = in.f64();
+        fresh.m_settings.m_ModelUnitsAndTolerances.m_relative_tolerance = in.f64();
         const uint32_t nl = in.u32();
         UuidSet planned_layers;
         for (uint32_t i = 0; i < nl; ++i) {

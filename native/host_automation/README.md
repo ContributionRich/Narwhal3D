@@ -39,6 +39,7 @@ auto.decide(&mut doc, &facts, allow)?;
 | EXTENSION `update_layer` (#1039), `mirror`/`array` (#1041) ops in `narwhal.model` | single-step batches, one Undo record each |
 | `narwhal.groups` | `automation_core::groups::discover_groups` over host_document's group table |
 | `create_group` op in `narwhal.model` | `automation_core::group_state::creation` (the Blender path's `validate_create_group`): one group + memberships in one Undo record, members verified |
+| `document_settings` op in `narwhal.model` (#1048) | `automation_core::document_settings` validation, scaling plan & receipt check; `host_document` atomic unit/tolerance update (with optional `scale_geometry`) in one Undo record, full rollback on refusal/failure |
 | EXTENSION (OURS) `ungroup` op in `narwhal.model` | `{op:"ungroup", sources:[uuid...]}`: locked or ungrouped objects refused before review; the card lists each object's groups; one Undo record |
 | EXTENSION `narwhal.view` (#1046), `narwhal.show_panel` + `narwhal.ui_state` (#1049) | view-only: queued `HostAction`s, no Undo |
 

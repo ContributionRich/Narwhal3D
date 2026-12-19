@@ -7,6 +7,7 @@
 //! build exactly is refused by name before review ([`unsupported`]) -- never faceted.
 
 use crate::{HostAutomation, HostFacts, Staged, reads};
+use narwhal_automation::document_settings::{self, CurrentDocumentSettings, DocumentSettingsPlan};
 use narwhal_automation::modeling::{Action, Batch, Step, Ticket};
 use narwhal_host_document::{Document, Id, Layer, Object, build, geometry_facts};
 use serde_json::{Value, json};
@@ -76,7 +77,8 @@ pub(crate) fn unsupported(
             | Action::Transform { .. }
             | Action::Attributes { .. }
             | Action::CreateLayer { .. }
-            | Action::CreateGroup { .. } => continue,
+            | Action::CreateGroup { .. }
+            | Action::DocumentSettings { .. } => continue,
             Action::Box { .. }
             | Action::Sphere { .. }
             | Action::Cylinder { .. }
@@ -96,10 +98,50 @@ pub(crate) fn unsupported(
     None
 }
 
-pub(crate) fn summary(batch: &Batch) -> Value {
-    json!({"label": batch.label, "steps": batch.steps.iter().map(|s| json!({
+pub(crate) fn is_document_settings_refusal(code: &str) -> bool {
+    matches!(
+        code,
+        "unknown_unit_system"
+            | "non_unit_placeholder"
+            | "custom_units_unsupported"
+            | "scale_geometry_required_on_unit_change"
+            | "scale_geometry_requires_unit_system"
+            | "empty_document_settings_update"
+            | "invalid_absolute_tolerance"
+            | "invalid_angle_tolerance"
+            | "invalid_relative_tolerance"
+            | "document_settings_must_be_separate_batch"
+    )
+}
+
+pub(crate) fn current_document_settings(doc: &Document) -> CurrentDocumentSettings {
+    let (units, absolute_tolerance) = doc.units();
+    CurrentDocumentSettings {
+        unit_system: reads::unit_name(units).to_string(),
+        absolute_tolerance,
+        angle_tolerance_degrees: doc.angle_tolerance_degrees(),
+        relative_tolerance: doc.relative_tolerance(),
+    }
+}
+
+pub(crate) fn document_settings_refusal(doc: &Document, batch: &Batch) -> Option<&'static str> {
+    let [step] = batch.steps.as_slice() else {
+        return None;
+    };
+    if !matches!(step.action, Action::DocumentSettings { .. }) {
+        return None;
+    }
+    document_settings::plan_settings(&step.action, &current_document_settings(doc)).err()
+}
+
+pub(crate) fn summary(batch: &Batch, ds_summary: Option<&Value>) -> Value {
+    let mut v = json!({"label": batch.label, "steps": batch.steps.iter().map(|s| json!({
         "id": s.id, "name": s.name, "op": s.action.op_name(), "publish": s.publish,
-        "replace": s.replace, "targets": s.action.references()})).collect::<Vec<_>>()})
+        "replace": s.replace, "targets": s.action.references()})).collect::<Vec<_>>()});
+    if let Some(ds) = ds_summary.filter(|d| !d.is_null()) {
+        v["document_settings_summary"] = ds.clone();
+    }
+    v
 }
 
 pub(crate) fn decide_model(
@@ -148,7 +190,7 @@ pub(crate) fn decide_model(
     let (conversation, binding) = auto.conversation();
     match outcome {
         Ok(mut output) => {
-            output["units"] = json!(current.units);
+            output["units"] = json!(reads::unit_name(doc.units().0));
             output["undo_serial"] = json!(doc.undo_count() as u64);
             match conversation.modeling_publication(ticket, binding, output, false) {
                 Ok(v) => {
@@ -190,6 +232,11 @@ fn run(
     undo_name: &str,
     token: &str,
 ) -> Result<Value, Failure> {
+    if let [step] = batch.steps.as_slice()
+        && matches!(step.action, Action::DocumentSettings { .. })
+    {
+        return run_document_settings(doc, step, &batch.label, undo_name);
+    }
     let mut built: HashMap<String, Built> = HashMap::new();
     for step in &batch.steps {
         let b = construct(doc, producer, step, &built, layer, tolerance)
@@ -283,6 +330,118 @@ fn run(
     if let Some(group) = created_group {
         output["group"] = group;
     }
+    Ok(output)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn document_settings_receipt(
+    step_id: &str,
+    label: &str,
+    undo_name: &str,
+    scale_geometry: Option<bool>,
+    plan: &DocumentSettingsPlan,
+    applied_factor: f64,
+    scaled_object_count: u64,
+    scaled_master_count: u64,
+    after: &CurrentDocumentSettings,
+) -> Value {
+    let canon_after = document_settings::canonical_unit_system(&after.unit_system)
+        .unwrap_or(after.unit_system.as_str());
+    let canon_before = document_settings::canonical_unit_system(&plan.current_unit_system)
+        .unwrap_or(plan.current_unit_system.as_str());
+    json!({
+        "applied": true,
+        "label": label,
+        "objects": [],
+        "document_settings": {
+            "step": step_id,
+            "unit_system": canon_after,
+            "previous_unit_system": canon_before,
+            "unit_changed": plan.unit_changed,
+            "scale_geometry": scale_geometry,
+            "geometry_scaled": plan.will_scale_geometry,
+            "scale_factor": applied_factor,
+            "scaled_object_count": scaled_object_count,
+            "scaled_master_count": scaled_master_count,
+            "absolute_tolerance": after.absolute_tolerance,
+            "angle_tolerance_degrees": after.angle_tolerance_degrees,
+            "relative_tolerance": after.relative_tolerance,
+        },
+        "units": after.unit_system,
+        "undo": undo_name,
+        "visual_quality_evaluated": false,
+    })
+}
+
+fn run_document_settings(
+    doc: &mut Document,
+    step: &Step,
+    label: &str,
+    undo_name: &str,
+) -> Result<Value, Failure> {
+    let fail = |c: &'static str| (c, Some(step.id.clone()));
+    let Action::DocumentSettings { scale_geometry, .. } = step.action else {
+        return Err(fail("invalid_modeling_step"));
+    };
+    let current = current_document_settings(doc);
+    let plan = document_settings::plan_settings(&step.action, &current).map_err(&fail)?;
+    let target_unit_code = if plan.unit_changed {
+        Some(
+            reads::unit_code(&plan.target_unit_system)
+                .ok_or_else(|| fail("unknown_unit_system"))?,
+        )
+    } else {
+        None
+    };
+    let (scaled_object_count, scaled_master_count, had_master_ids): (u64, u64, Vec<Id>) =
+        if plan.will_scale_geometry {
+            let ids: Vec<Id> = doc
+                .objects()
+                .filter(|o| o.master.is_some())
+                .map(|o| o.id)
+                .collect();
+            (doc.object_ids().len() as u64, ids.len() as u64, ids)
+        } else {
+            (0, 0, Vec::new())
+        };
+
+    let mut tx = doc.begin(undo_name);
+    let applied_factor = tx
+        .set_document_settings(
+            target_unit_code,
+            plan.will_scale_geometry,
+            Some(plan.expected_absolute_tolerance),
+            Some(plan.expected_angle_tolerance_degrees),
+            Some(plan.expected_relative_tolerance),
+        )
+        .map_err(|_| {
+            fail(if plan.will_scale_geometry {
+                "exact_master_scaling_failed"
+            } else {
+                "modeling_publication_failed"
+            })
+        })?;
+    if plan.will_scale_geometry
+        && had_master_ids
+            .iter()
+            .any(|id| tx.document().object(*id).is_none_or(|o| o.master.is_none()))
+    {
+        return Err(fail("exact_master_scaling_failed"));
+    }
+    let after = current_document_settings(tx.document());
+    let output = document_settings_receipt(
+        &step.id,
+        label,
+        undo_name,
+        scale_geometry,
+        &plan,
+        applied_factor,
+        scaled_object_count,
+        scaled_master_count,
+        &after,
+    );
+    document_settings::check_receipt_fields(&step.id, &step.action, &output).map_err(&fail)?;
+    tx.commit();
     Ok(output)
 }
 
@@ -866,5 +1025,75 @@ mod tests {
             [2.0, 0.0, 0.0, 1.0],
         ];
         assert!(!curve_closed(2, &open, &[0.0, 0.0, 1.0, 1.0], 1e-9));
+    }
+
+    #[test]
+    fn document_settings_refusal_and_receipt_roundtrip_match_policy() {
+        for code in [
+            "unknown_unit_system",
+            "non_unit_placeholder",
+            "custom_units_unsupported",
+            "scale_geometry_required_on_unit_change",
+            "scale_geometry_requires_unit_system",
+            "empty_document_settings_update",
+            "invalid_absolute_tolerance",
+            "invalid_angle_tolerance",
+            "invalid_relative_tolerance",
+            "document_settings_must_be_separate_batch",
+        ] {
+            assert!(is_document_settings_refusal(code), "{code}");
+        }
+        assert!(!is_document_settings_refusal("invalid_modeling_batch"));
+        assert!(!is_document_settings_refusal("invalid_arguments"));
+
+        let action = Action::DocumentSettings {
+            unit_system: Some("Inches".into()),
+            scale_geometry: Some(true),
+            absolute_tolerance: None,
+            angle_tolerance_degrees: Some(0.5),
+            relative_tolerance: Some(0.005),
+        };
+        let current = CurrentDocumentSettings {
+            unit_system: "Millimeters".into(),
+            absolute_tolerance: 0.01,
+            angle_tolerance_degrees: 1.0,
+            relative_tolerance: 0.01,
+        };
+        let plan = document_settings::plan_settings(&action, &current).unwrap();
+        let after = CurrentDocumentSettings {
+            unit_system: plan.target_unit_system.clone(),
+            absolute_tolerance: plan.expected_absolute_tolerance,
+            angle_tolerance_degrees: plan.expected_angle_tolerance_degrees,
+            relative_tolerance: plan.expected_relative_tolerance,
+        };
+        let receipt = document_settings_receipt(
+            "ds",
+            "Units",
+            "AI Units",
+            Some(true),
+            &plan,
+            plan.scale_factor,
+            2,
+            0,
+            &after,
+        );
+        let ctx = narwhal_automation::modeling::Context {
+            document_session: "s".into(),
+            fingerprint: "a".repeat(64),
+            units: "Millimeters".into(),
+            tolerance: 0.01,
+            command_idle: true,
+            undo_ready: true,
+            layer_available: true,
+            undo_top_serial: 0,
+        };
+        document_settings::check_receipt("ds", &action, &receipt, &ctx).unwrap();
+
+        let mut forged = receipt.clone();
+        forged["document_settings"]["geometry_scaled"] = json!(false);
+        assert_eq!(
+            document_settings::check_receipt("ds", &action, &forged, &ctx),
+            Err("modeling_document_settings_unverified")
+        );
     }
 }

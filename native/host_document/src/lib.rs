@@ -493,6 +493,8 @@ impl NamedView {
 pub(crate) struct Tables {
     pub units: u32,
     pub tolerance: f64,
+    pub angle_tolerance_radians: f64,
+    pub relative_tolerance: f64,
     pub document_text: Vec<(String, String)>,
     pub cplanes: Vec<NamedCPlane>,
     pub views: Vec<NamedView>,
@@ -599,6 +601,8 @@ pub struct Document {
     path: Option<PathBuf>,
     units: u32,
     tolerance: f64,
+    angle_tolerance_radians: f64,
+    relative_tolerance: f64,
     layers: Vec<Layer>,
     order: Vec<Id>,
     objects: HashMap<Id, Object>,
@@ -667,6 +671,8 @@ impl Document {
             path,
             units: export.units,
             tolerance: export.tolerance,
+            angle_tolerance_radians: export.angle_tolerance_radians,
+            relative_tolerance: export.relative_tolerance,
             layers: export.layers.clone(),
             order: Vec::new(),
             objects: HashMap::new(),
@@ -813,6 +819,14 @@ impl Document {
     pub fn units(&self) -> (u32, f64) {
         (self.units, self.tolerance)
     }
+    /// Angle tolerance in degrees (stored in openNURBS radians to avoid round-trip drift).
+    pub fn angle_tolerance_degrees(&self) -> f64 {
+        self.angle_tolerance_radians.to_degrees()
+    }
+    /// Relative tolerance ratio.
+    pub fn relative_tolerance(&self) -> f64 {
+        self.relative_tolerance
+    }
     /// Document user text (key order kept).
     /// The document's user text, without the app's reserved entries (keys starting
     /// [`RESERVED_TEXT_PREFIX`]: layer states, named selections).
@@ -843,6 +857,8 @@ impl Document {
         Tables {
             units: self.units,
             tolerance: self.tolerance,
+            angle_tolerance_radians: self.angle_tolerance_radians,
+            relative_tolerance: self.relative_tolerance,
             document_text: self.document_text.clone(),
             cplanes: self.cplanes.clone(),
             views: self.views.clone(),
@@ -860,6 +876,8 @@ impl Document {
     pub(crate) fn set_tables(&mut self, t: &Tables) {
         self.units = t.units;
         self.tolerance = t.tolerance;
+        self.angle_tolerance_radians = t.angle_tolerance_radians;
+        self.relative_tolerance = t.relative_tolerance;
         self.document_text = t.document_text.clone();
         self.cplanes = t.cplanes.clone();
         self.views = t.views.clone();
@@ -2024,5 +2042,118 @@ mod preview_tests {
         let error = doc.preview_error().map(str::to_owned);
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(error.unwrap_or_default().contains("preview image omitted"));
+    }
+}
+
+#[cfg(all(test, not(has_opennurbs)))]
+mod settings_unit_tests {
+    use super::*;
+
+    fn empty_test_doc() -> Document {
+        let default_layer = Layer {
+            id: Id::new_random(),
+            name: "Default".into(),
+            parent: Id::NIL,
+            color: [0, 0, 0, 255],
+            visible: true,
+            locked: false,
+        };
+        Document {
+            native: Arc::new(ffi::Model),
+            path: None,
+            units: UNITS_MILLIMETERS,
+            tolerance: 0.01,
+            angle_tolerance_radians: 1.0_f64.to_radians(),
+            relative_tolerance: 0.01,
+            layers: vec![default_layer.clone()],
+            order: Vec::new(),
+            objects: HashMap::new(),
+            base_objects: HashMap::new(),
+            base_layers: HashMap::new(),
+            groups: Vec::new(),
+            base_groups: HashMap::new(),
+            materials: Vec::new(),
+            embedded: Vec::new(),
+            base_materials: HashMap::new(),
+            layer_materials: HashMap::new(),
+            linetypes: Vec::new(),
+            base_linetypes: HashMap::new(),
+            layer_linetypes: HashMap::new(),
+            dim_styles: Vec::new(),
+            current_dim_style: Id::NIL,
+            hatch_patterns: Vec::new(),
+            base_blocks: std::collections::HashSet::new(),
+            blocks: Vec::new(),
+            document_text: Vec::new(),
+            cplanes: Vec::new(),
+            views: Vec::new(),
+            base: SettingsBase {
+                document_text: Vec::new(),
+                cplanes: Vec::new(),
+                views: Vec::new(),
+                layer_materials: HashMap::new(),
+                layer_linetypes: HashMap::new(),
+                dim_styles: Vec::new(),
+                current_dim_style: Id::NIL,
+                current_layer: default_layer.id,
+            },
+            current_layer: default_layer.id,
+            preview: None,
+            preview_error: None,
+            selection: BTreeSet::new(),
+            history: history::History::new(100),
+            revision: 0,
+            changed: BTreeSet::new(),
+            modified: false,
+            saved_state: Some(0),
+            contract: None,
+            ref_bytes: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn tolerances_update_and_undo_atomically_with_zero_change_on_refusal() {
+        let mut doc = empty_test_doc();
+        assert_eq!(doc.units(), (UNITS_MILLIMETERS, 0.01));
+        assert!((doc.angle_tolerance_degrees() - 1.0).abs() < 1e-12);
+        assert!((doc.relative_tolerance() - 0.01).abs() < 1e-12);
+
+        {
+            let mut tx = doc.begin("Bad");
+            assert!(tx
+                .set_document_settings(None, false, Some(0.0), None, None)
+                .is_err());
+            assert!(tx
+                .set_document_settings(None, false, None, Some(-1.0), None)
+                .is_err());
+            assert!(tx
+                .set_document_settings(None, false, None, None, Some(f64::NAN))
+                .is_err());
+            assert!(!tx.commit());
+        }
+        assert_eq!(doc.undo_count(), 0);
+        assert_eq!(doc.units(), (UNITS_MILLIMETERS, 0.01));
+
+        let mut tx = doc.begin("Tolerances");
+        assert_eq!(
+            tx.set_document_settings(None, false, Some(0.002), Some(0.5), Some(0.005))
+                .unwrap(),
+            1.0
+        );
+        assert!(tx.commit());
+        assert_eq!(doc.undo_count(), 1);
+        assert_eq!(doc.units(), (UNITS_MILLIMETERS, 0.002));
+        assert!((doc.angle_tolerance_degrees() - 0.5).abs() < 1e-12);
+        assert!((doc.relative_tolerance() - 0.005).abs() < 1e-12);
+
+        doc.undo().unwrap();
+        assert_eq!(doc.units(), (UNITS_MILLIMETERS, 0.01));
+        assert!((doc.angle_tolerance_degrees() - 1.0).abs() < 1e-12);
+        assert!((doc.relative_tolerance() - 0.01).abs() < 1e-12);
+
+        doc.redo().unwrap();
+        assert_eq!(doc.units(), (UNITS_MILLIMETERS, 0.002));
+        assert!((doc.angle_tolerance_degrees() - 0.5).abs() < 1e-12);
+        assert!((doc.relative_tolerance() - 0.005).abs() < 1e-12);
     }
 }

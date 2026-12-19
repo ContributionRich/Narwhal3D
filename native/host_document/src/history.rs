@@ -704,70 +704,142 @@ impl<'a> Transaction<'a> {
         Ok(())
     }
 
+    fn scale_all_objects(&mut self, factor: f64) -> Result<()> {
+        let s = [
+            factor, 0.0, 0.0, 0.0, 0.0, factor, 0.0, 0.0, 0.0, 0.0, factor, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ];
+        for id in self.doc.order.clone() {
+            let source = self
+                .doc
+                .objects
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| Error::new("no such object"))?;
+            let scaled = match &source.geometry.instance {
+                // S X S^-1: the placement's translation scales, its linear part does not
+                // (the definition's members are scaled themselves)
+                Some(i) => {
+                    if i.xform[12..16] != [0.0, 0.0, 0.0, 1.0] {
+                        return Err(Error::new(
+                            "refused: a block instance has a projective placement",
+                        ));
+                    }
+                    let mut x = i.xform;
+                    for k in [3, 7, 11] {
+                        x[k] *= factor;
+                    }
+                    let mut bytes: std::sync::Arc<[u8]> =
+                        crate::ffi::build_instance(&i.definition.0, &x)?.into();
+                    for (k, v) in &source.geometry.user_strings {
+                        bytes = crate::ffi::set_user_string(&bytes, k, Some(v))?.into();
+                    }
+                    Object {
+                        geometry: crate::geometry_from(bytes)?,
+                        ..source
+                    }
+                }
+                None => self.doc.transformed_object(id, &s)?,
+            };
+            self.replace_object(scaled)?;
+        }
+        Ok(())
+    }
+
     /// Change the unit system. With `scale` (the prompt's Yes) every object is scaled about
     /// the world origin by the conversion factor; without it the numbers are kept. The
     /// tolerance is not converted. Returns the factor applied (1 when not scaling).
     /// OURS: named construction planes and views are not scaled.
     pub fn set_units(&mut self, units: u32, scale: bool) -> Result<f64> {
-        Document::unit_scale(units, units)?;
-        let factor = if scale {
-            Document::unit_scale(self.doc.units, units)?
-        } else {
-            1.0
-        };
-        if factor != 1.0 {
-            let f = factor;
-            let s = [
-                f, 0.0, 0.0, 0.0, 0.0, f, 0.0, 0.0, 0.0, 0.0, f, 0.0, 0.0, 0.0, 0.0, 1.0,
-            ];
-            for id in self.doc.order.clone() {
-                let source = self.doc.objects[&id].clone();
-                let scaled = match &source.geometry.instance {
-                    // S X S^-1: the placement's translation scales, its linear part does not
-                    // (the definition's members are scaled themselves)
-                    Some(i) => {
-                        if i.xform[12..16] != [0.0, 0.0, 0.0, 1.0] {
-                            return Err(Error::new(
-                                "refused: a block instance has a projective placement",
-                            ));
-                        }
-                        let mut x = i.xform;
-                        for k in [3, 7, 11] {
-                            x[k] *= f;
-                        }
-                        let mut bytes: std::sync::Arc<[u8]> =
-                            crate::ffi::build_instance(&i.definition.0, &x)?.into();
-                        for (k, v) in &source.geometry.user_strings {
-                            bytes = crate::ffi::set_user_string(&bytes, k, Some(v))?.into();
-                        }
-                        Object {
-                            geometry: crate::geometry_from(bytes)?,
-                            ..source
-                        }
-                    }
-                    None => self.doc.transformed_object(id, &s)?,
-                };
-                self.replace_object(scaled)?;
-            }
-        }
-        self.change_tables(|t| {
-            t.units = units;
-            Ok(())
-        })?;
-        Ok(factor)
+        self.set_document_settings(Some(units), scale, None, None, None)
     }
 
     /// The absolute tolerance (in model units).
     pub fn set_tolerance(&mut self, tolerance: f64) -> Result<()> {
-        if !(tolerance > 0.0 && tolerance.is_finite()) {
+        self.set_document_settings(None, false, Some(tolerance), None, None)?;
+        Ok(())
+    }
+
+    /// The angle tolerance (in degrees).
+    pub fn set_angle_tolerance_degrees(&mut self, degrees: f64) -> Result<()> {
+        self.set_document_settings(None, false, None, Some(degrees), None)?;
+        Ok(())
+    }
+
+    /// The relative tolerance ratio.
+    pub fn set_relative_tolerance(&mut self, relative: f64) -> Result<()> {
+        self.set_document_settings(None, false, None, None, Some(relative))?;
+        Ok(())
+    }
+
+    /// Update unit system (with optional geometry scaling about the world origin) and/or
+    /// model tolerances atomically within this transaction (one Undo record on commit).
+    /// Any validation or mid-operation failure rolls back every change made by this call.
+    /// Returns the scaling factor applied (`1.0` when not scaling).
+    pub fn set_document_settings(
+        &mut self,
+        units: Option<u32>,
+        scale: bool,
+        absolute_tolerance: Option<f64>,
+        angle_tolerance_degrees: Option<f64>,
+        relative_tolerance: Option<f64>,
+    ) -> Result<f64> {
+        let factor = match units {
+            Some(u) => {
+                Document::unit_scale(u, u)?;
+                if scale {
+                    Document::unit_scale(self.doc.units, u)?
+                } else {
+                    1.0
+                }
+            }
+            None => 1.0,
+        };
+        if absolute_tolerance.is_some_and(|tol| !(tol > 0.0 && tol.is_finite())) {
             return Err(Error::new(
                 "refused: the tolerance must be a positive number",
             ));
         }
-        self.change_tables(|t| {
-            t.tolerance = tolerance;
-            Ok(())
-        })
+        if angle_tolerance_degrees.is_some_and(|ang| !(ang > 0.0 && ang.is_finite())) {
+            return Err(Error::new(
+                "refused: the angle tolerance must be a positive number",
+            ));
+        }
+        if relative_tolerance.is_some_and(|rel| !(rel > 0.0 && rel.is_finite())) {
+            return Err(Error::new(
+                "refused: the relative tolerance must be a positive number",
+            ));
+        }
+
+        let start = self.changes.len();
+        let modified_before = self.doc.modified;
+        let result = (|| {
+            if factor != 1.0 {
+                self.scale_all_objects(factor)?;
+            }
+            self.change_tables(|t| {
+                if let Some(u) = units {
+                    t.units = u;
+                }
+                if let Some(tol) = absolute_tolerance {
+                    t.tolerance = tol;
+                }
+                if let Some(ang) = angle_tolerance_degrees {
+                    t.angle_tolerance_radians = ang.to_radians();
+                }
+                if let Some(rel) = relative_tolerance {
+                    t.relative_tolerance = rel;
+                }
+                Ok(())
+            })?;
+            Ok(factor)
+        })();
+        if result.is_err() {
+            for change in self.changes.drain(start..).rev() {
+                apply(self.doc, &change, false);
+            }
+            self.doc.modified = modified_before;
+        }
+        result
     }
 
     /// Set (Some) or remove (None) a document user text entry; a new key goes last.
