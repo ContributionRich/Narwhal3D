@@ -1327,7 +1327,10 @@ class Command:
             # centre as the "from" point -- the command behavior). The
             # default returns None, so Enter still cancels for every other
             # command and step, exactly as before.
-            replacement = self._enter_default(ctx)
+            try:
+                replacement = self._enter_default(ctx)
+            except _SelectionBboxError as exc:
+                return f"{self.name}: tight bounding box failed ({exc})", True
             if replacement is not None:
                 self.args.append(replacement)
                 self.step_index += 1
@@ -10085,15 +10088,12 @@ def apply_transform(ctx: NarwhalContext, xform):
     return _apply_transform_to_selection(ctx, xform)
 
 
-def _selection_bbox_center(ctx):
-    """World bounding-box centre of the current selection, or None if empty.
+class _SelectionBboxError(RuntimeError):
+    """Named refusal when tight bounding-box lookup fails for a selection."""
 
-    the default for the Move/Copy "from" point when the user
-    presses Enter (the command behavior: "the cumulative bounding box center of the
-    selected object(s)"). Read from the DOCUMENT geometry (rhino3dm
-    `GetBoundingBox`), not from Blender objects, so it is the document's own
-    truth and is testable without `bpy`.
-    """
+
+def _selection_bbox_center(ctx):
+    """Cumulative tight world bounding-box centre of the selection, or None."""
     from . import analysis
 
     sel = ctx.selected_objects()
@@ -10106,14 +10106,12 @@ def _selection_bbox_center(ctx):
         geom = ctx.geom_by_name(ob.name)
         if geom is None:
             continue
-        # the TIGHT box ('s `analysis.bounding_box`). `GetBoundingBox` on a
-        # NURBS curve is its CONTROL HULL, so an S-curve's "centre" was
-        # off the curve's own box -- Move/Copy/Scale's Enter used that point.
         try:
             bmin, bmax = analysis.bounding_box(geom)
-        except Exception:  # noqa: BLE001
-            bb = geom.GetBoundingBox()
-            bmin, bmax = bb.Min, bb.Max
+        except AssertionError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise _SelectionBboxError(f"{ob.name}: {exc}") from exc
         found = True
         for i, (a, b) in enumerate(((bmin.X, bmax.X),
                                     (bmin.Y, bmax.Y),
@@ -10242,7 +10240,12 @@ class _NativeEffectCommand:
     def feed(self, text: str, ctx):
         if self._native is None:
             return super().feed(text, ctx)
-        kind, point = self._native_input(text, ctx)
+        try:
+            kind, point = self._native_input(text, ctx)
+        except _SelectionBboxError as exc:
+            self._native.close()
+            self._native = None
+            return f"{self.name}: tight bounding box failed ({exc})", True
         reply = self._native.feed(kind, text if kind == native_command.INPUT_TEXT else "",
                                   _registry_revision(ctx), self._active_cplane(ctx), coords.MODEL_UNIT,
                                   self._selection_names(ctx), point)
@@ -13195,7 +13198,13 @@ class DistributeCmd(Command):
         world_bounds = []
         group_lists = []
         for fobj in targets:
-            lo, hi = analysis.bounding_box(fobj.Geometry)
+            try:
+                lo, hi = analysis.bounding_box(fobj.Geometry)
+            except AssertionError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                nm = fobj.Attributes.Name or "<unnamed>"
+                return f"Distribute: {nm}: tight bounding box failed ({exc})", True
             world_bounds.append(((float(lo.X), float(lo.Y), float(lo.Z)),
                                  (float(hi.X), float(hi.Y), float(hi.Z))))
             group_lists.append([int(g) for g in (fobj.Attributes.GetGroupList2() or [])])
@@ -16733,21 +16742,30 @@ class BoundingBoxCmd(Command):
             geom = ctx.geom_by_name(name)
             if geom is None:
                 return f"No object named {name!r}", True
-            lo, hi = analysis.bounding_box(geom)
-            world_bounds = (self._point(lo), self._point(hi))
-            measured.append((name, bounding_boxes.frame_bounds(*world_bounds, frame)))
+            try:
+                lo, hi = analysis.bounding_box(geom)
+                world_bounds = (self._point(lo), self._point(hi))
+                measured.append((name, bounding_boxes.frame_bounds(*world_bounds, frame)))
+            except AssertionError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                return f"BoundingBox: {name}: tight bounding box failed ({exc})", True
 
-        if self.opt.get("Cumulative", True):
-            groups = [("BoundingBox", bounding_boxes.union_bounds(
+        try:
+            groups = ([("BoundingBox", bounding_boxes.union_bounds(
                 bounds for _name, bounds in measured))]
-        else:
-            groups = measured
+                if self.opt.get("Cumulative", True) else measured)
+        except (RuntimeError, ValueError) as exc:
+            return f"BoundingBox: tight bounding box failed ({exc})", True
 
         if output == "Curves":
-            rect_groups = [
-                (label, bounds, bounding_boxes.face_rectangles(bounds, frame))
-                for label, bounds in groups
-            ]
+            try:
+                rect_groups = [
+                    (label, bounds, bounding_boxes.face_rectangles(bounds, frame))
+                    for label, bounds in groups
+                ]
+            except (RuntimeError, ValueError) as exc:
+                return f"BoundingBox: tight bounding box failed ({exc})", True
             if any(not rects for _label, _bounds, rects in rect_groups):
                 return ("BoundingBox: Output=Curves requires a non-degenerate "
                         "planar or 3D bounding box"), True
@@ -16785,13 +16803,19 @@ class BoundingBoxCmd(Command):
         # plane or a CPlane, the bounding box may be a rectangle." So flat bounds give ONE
         # rectangle; a line or point has neither and is refused by name.
         flat = {}
-        for label, bounds in groups:
-            rects = bounding_boxes.face_rectangles(bounds, frame)
-            if len(rects) == 1:
-                flat[label] = rects[0]
-            elif len(rects) != 6:
-                return ("BoundingBox: Output=Solids needs a planar or 3D bounding box; "
-                        f"{label} is a line or a point"), True
+        solid_specs = {}
+        try:
+            for label, bounds in groups:
+                rects = bounding_boxes.face_rectangles(bounds, frame)
+                if len(rects) == 1:
+                    flat[label] = rects[0]
+                elif len(rects) != 6:
+                    return ("BoundingBox: Output=Solids needs a planar or 3D bounding box; "
+                            f"{label} is a line or a point"), True
+                else:
+                    solid_specs[label] = bounding_boxes.box_points(bounds, frame)
+        except (RuntimeError, ValueError) as exc:
+            return f"BoundingBox: tight bounding box failed ({exc})", True
 
         def add_boxes():
             reports = []
@@ -16801,13 +16825,13 @@ class BoundingBoxCmd(Command):
                         bridge.make_polyline(flat[label], degree=1), "BoundingBox")
                     reports.append(bounding_boxes.report(display_name, bounds))
                     continue
-                minimum, maximum = bounds
+                minimum, _maximum = bounds
                 # make_box builds in the frame's local XY plane. Shift its origin
                 # to the lower normal extreme so the exact producer preserves W.
                 shifted = cplane.CPlane(
                     origin=frame.to_world(0.0, 0.0, minimum[2]),
                     xaxis=frame.xaxis, yaxis=frame.yaxis)
-                p1, p2, height = bounding_boxes.box_points(bounds, frame)
+                p1, p2, height = solid_specs[label]
                 _obj_id, display_name = ctx.add_geometry(
                     bridge.make_box(p1, p2, height, shifted), "BoundingBox")
                 reports.append(bounding_boxes.report(display_name, bounds))
