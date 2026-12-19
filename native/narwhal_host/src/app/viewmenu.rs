@@ -4,9 +4,14 @@
 //! viewport without deselecting objects, and a right click on the title shows the menu
 //! of view management commands. The rows here are the ones the native host implements
 //! (OURS: the selection and their order); each runs the same code as its command.
-//! Not implemented yet: the title's triangle button, double-click to maximize, and
-//! dragging a title to move the viewport.
+//! A second left press on the same pane's title within [`DOUBLE_CLICK_SECONDS`]
+//! maximizes it or restores the layout (MEASURED ui.py `_shell_title_doubleclick`).
+//! Not implemented yet: the title's triangle button and dragging a title to move the
+//! viewport.
 use super::{App, Changed};
+
+/// MEASURED (ui.py `DOUBLE_CLICK_SECONDS`): the title double-click interval.
+pub(super) const DOUBLE_CLICK_SECONDS: f64 = 0.5;
 
 /// The rows of the title menu for a pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,8 +60,29 @@ impl App {
 
     /// A left press on a viewport title: activates that viewport and nothing else.
     pub(super) fn title_press(&mut self, x: f64, y: f64) -> Option<Changed> {
-        self.hud.view_title_at(x, y)?;
+        self.title_press_at(x, y, std::time::Instant::now())
+    }
+
+    /// [`App::title_press`] at time `now`: a double click toggles maximize.
+    pub(super) fn title_press_at(
+        &mut self,
+        x: f64,
+        y: f64,
+        now: std::time::Instant,
+    ) -> Option<Changed> {
+        let i = self.hud.view_title_at(x, y)?;
+        let k = *self.scene.visible_views().get(i)?;
+        let double = matches!(self.last_title, Some((t, p)) if p == k
+            && now.duration_since(t).as_secs_f64() <= DOUBLE_CLICK_SECONDS);
         self.activate_at(x, y);
+        if double {
+            self.last_title = None;
+            self.scene.active = k;
+            let on = !self.scene.maximized;
+            self.scene.maximize(on);
+        } else {
+            self.last_title = Some((now, k));
+        }
         self.sync();
         Some(Changed {
             redraw: true,
@@ -213,6 +239,55 @@ mod tests {
         assert!(a.hud.choose_popup.is_none());
         assert_eq!(a.scene.layout_json(), json);
         assert!(json.contains("\"mode\":\"wireframe\""));
+    }
+
+    /// Double-clicking a title maximizes that pane to the whole area; double-clicking
+    /// it again restores the layout exactly (rects, cameras, CPlanes, active pane).
+    /// Slow clicks, or clicks on two different titles, do not.
+    #[test]
+    fn double_clicking_a_title_maximizes_and_restores() {
+        use std::time::{Duration, Instant};
+        let mut a = four_views();
+        let before = a.scene.layout_json();
+        let t0 = Instant::now();
+        let (x, y) = title(&a, 2);
+        a.title_press_at(x, y, t0).unwrap();
+        a.title_press_at(x, y, t0 + Duration::from_millis(600))
+            .unwrap();
+        assert!(
+            !a.scene.maximized,
+            "a slow second click is not a double click"
+        );
+        let (x1, y1) = title(&a, 1);
+        a.title_press_at(x1, y1, t0 + Duration::from_millis(700))
+            .unwrap();
+        a.title_press_at(x, y, t0 + Duration::from_millis(800))
+            .unwrap();
+        assert!(
+            !a.scene.maximized,
+            "two different titles are not a double click"
+        );
+        a.title_press_at(x, y, t0 + Duration::from_millis(1000))
+            .unwrap();
+        assert!(a.scene.maximized);
+        assert_eq!(a.scene.active, 2);
+        assert_eq!(a.scene.visible_views(), [2]);
+        let c = a.scene.views[2].camera;
+        assert_eq!(
+            [c.x0, c.y0, c.width, c.height],
+            a.scene.area,
+            "fills the area"
+        );
+        a.sync();
+        let (x, y) = title(&a, 0);
+        a.title_press_at(x, y, t0 + Duration::from_millis(2000))
+            .unwrap();
+        a.title_press_at(x, y, t0 + Duration::from_millis(2300))
+            .unwrap();
+        assert!(!a.scene.maximized);
+        assert_eq!(a.scene.active, 2);
+        a.scene.active = 1;
+        assert_eq!(a.scene.layout_json(), before, "the layout returns exactly");
     }
 
     /// Off a title, a right click is still Enter (repeats the last command).

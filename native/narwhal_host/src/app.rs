@@ -187,6 +187,8 @@ pub struct App {
     )>,
     /// The pane whose title menu is open (it uses the choose popup).
     view_menu: Option<usize>,
+    /// The last left press on a viewport title: when, and which pane (double-click).
+    last_title: Option<(std::time::Instant, usize)>,
     /// The open context or middle-button menu's row actions (it uses the choose popup).
     popup_actions: Option<Vec<ctxmenu::Action>>,
     /// The Gumball menu's settings (relocation, alignment, dragging).
@@ -666,6 +668,7 @@ impl App {
             press: None,
             choosing: None,
             view_menu: None,
+            last_title: None,
             popup_actions: None,
             gum_menu: Default::default(),
             isolated: Vec::new(),
