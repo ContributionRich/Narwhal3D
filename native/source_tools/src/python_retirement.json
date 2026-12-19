@@ -7762,6 +7762,28 @@
       },
       "issue": 699,
       "note": "Offline V1 foundation for curve-only ExtractControlPolygon exact control-net packets (#699); surface-grid/mesh output stays excluded and 0 B Python retired pending qualified host activation and curve-writer checks."
+    },
+    {
+      "id": "import-3dm-embedded-resource-bundles",
+      "python_file": "narwhal3d/import_commands.py",
+      "symbols": [
+        "_read_3dm"
+      ],
+      "bytes": 1767,
+      "native_adapter": null,
+      "native_replacement": "native/document_mirror/src/resource_bundle.rs narwhal_resource_bundle_extract_v1, narwhal_resource_bundle_replace_v1, narwhal_resource_bundle_read_v1, narwhal_resource_bundle_release_v1 and native/document_mirror/resource_bundle.cpp",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python _read_3dm bitmap handling and Picture host glue remain active pending qualified openNURBS SDK build and host consumer hookup",
+      "evidence": {
+        "tests": [
+          "native/document_mirror/tests/resource_bundle.rs"
+        ],
+        "mutants": [
+          "native/document_mirror/src/resource_bundle.rs read_entries omits final 255 byte from payload (item.payload_len.saturating_sub(1)): literal_bytes_uuid_r_and_material_m_survive_extract_and_replace RED ([0, 1, 0] != [0, 1, 0, 255]), restored GREEN"
+        ]
+      },
+      "issue": 671,
+      "note": "Offline A1 foundation for exact embedded-file/image resource bundles with bounded ownership (#671); Picture host glue stays pending and 0 B Python retired pending Linux openNURBS SDK compilation of native/document_mirror/resource_bundle.cpp (narwhal_resource_sdk_self_test_v1) and host activation."
     }
   ],
   "tooling_entries": [

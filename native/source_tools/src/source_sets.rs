@@ -765,6 +765,15 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         &["spike/test_native_document_mirror_shadow.py"],
     ),
     (
+        "the public allowlist includes A1 embedded-file/image resource bundle source, header, SDK glue and tests",
+        &[
+            "native/document_mirror/include/narwhal_resource_bundle.h",
+            "native/document_mirror/resource_bundle.cpp",
+            "native/document_mirror/src/resource_bundle.rs",
+            "native/document_mirror/tests/resource_bundle.rs",
+        ],
+    ),
+    (
         "the public allowlist includes bounded AI Assistant state and transport tests",
         &["spike/test_ai_assistant.py", "spike/test_ai_transport.py"],
     ),
