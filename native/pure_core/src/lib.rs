@@ -55,6 +55,7 @@ pub mod curvex_cut_policy;
 pub use narwhal_detmath as detmath;
 pub mod dim_linear;
 pub mod dim_aligned;
+pub mod dim_angle;
 pub mod direction_arrows;
 pub mod display;
 pub mod display_modes;
