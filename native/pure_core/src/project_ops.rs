@@ -458,6 +458,117 @@ pub fn resolve_project_output_layer_v2(
     }
 }
 
+/// Validate an `Offset` `OutputLayer` choice (`"Current"` or `"Input"` only).
+pub fn validate_offset_output_layer(mode: &str) -> Result<&'static str, OutputLayerError> {
+    match mode {
+        "Current" => Ok("Current"),
+        "Input" => Ok("Input"),
+        _ => Err(OutputLayerError::UnknownLayer),
+    }
+}
+
+/// Portable sticky `OutputLayer` state for `Offset` (`"Current"` initially).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OffsetOutputLayerSticky {
+    current: &'static str,
+}
+
+impl OffsetOutputLayerSticky {
+    /// Create a sticky `OutputLayer` state initialized to `"Current"`.
+    pub const fn new() -> Self {
+        Self { current: "Current" }
+    }
+
+    /// Return the currently remembered `OutputLayer` value.
+    pub fn current(&self) -> &'static str {
+        self.current
+    }
+
+    /// Validate and store a new `OutputLayer` value, keeping the prior value on error.
+    pub fn set(&mut self, mode: &str) -> Result<&'static str, OutputLayerError> {
+        let valid = validate_offset_output_layer(mode)?;
+        self.current = valid;
+        Ok(valid)
+    }
+
+    /// Resolve the effective output layer for `Offset` from the remembered sticky mode.
+    pub fn resolve(
+        &self,
+        cap_active: bool,
+        output_layer_explicit: bool,
+        input_layer: Option<i32>,
+    ) -> Result<Option<i32>, OutputLayerError> {
+        resolve_offset_output_layer(self.current, cap_active, output_layer_explicit, input_layer)
+    }
+}
+
+impl Default for OffsetOutputLayerSticky {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Resolve `Offset` `OutputLayer` (`"Current"` or `"Input"`), delegating layer
+/// routing to [`resolve_project_output_layer_v2`].
+///
+/// When `cap_active` is true and the user did not explicitly set `OutputLayer`
+/// in the active command (`!output_layer_explicit`), `Cap=Flat|Round` defaults
+/// output placement to `"Input"`.
+pub fn resolve_offset_output_layer(
+    mode: &str,
+    cap_active: bool,
+    output_layer_explicit: bool,
+    input_layer: Option<i32>,
+) -> Result<Option<i32>, OutputLayerError> {
+    let valid_mode = validate_offset_output_layer(mode)?;
+    let effective_mode = if cap_active && !output_layer_explicit {
+        "Input"
+    } else {
+        valid_mode
+    };
+    resolve_project_output_layer_v2(effective_mode, input_layer, None, &[])
+}
+
+/// Resolve output layers for a batch of input curves under `Offset` `OutputLayer`.
+pub fn resolve_offset_output_layers(
+    mode: &str,
+    cap_active: bool,
+    output_layer_explicit: bool,
+    input_layers: &[Option<i32>],
+) -> Result<Vec<Option<i32>>, OutputLayerError> {
+    if input_layers.len() > MAX_POINTS {
+        return Err(OutputLayerError::InvalidInput);
+    }
+    let _ = validate_offset_output_layer(mode)?;
+    let mut out = Vec::with_capacity(input_layers.len());
+    for &inp in input_layers {
+        out.push(resolve_offset_output_layer(
+            mode,
+            cap_active,
+            output_layer_explicit,
+            inp,
+        )?);
+    }
+    Ok(out)
+}
+
+/// Resolve output layer assignments for `copy_count` curves produced from one
+/// input (e.g. `BothSides=Yes` producing two curves on the same chosen layer).
+pub fn resolve_offset_output_layer_copies(
+    mode: &str,
+    cap_active: bool,
+    output_layer_explicit: bool,
+    input_layer: Option<i32>,
+    copy_count: usize,
+) -> Result<Vec<Option<i32>>, OutputLayerError> {
+    if copy_count > MAX_POINTS {
+        return Err(OutputLayerError::InvalidInput);
+    }
+    let resolved =
+        resolve_offset_output_layer(mode, cap_active, output_layer_explicit, input_layer)?;
+    Ok(vec![resolved; copy_count])
+}
+
 // ---------------------------------------------------------------------------
 // Exact rational NURBS curve and surface evaluation (openNURBS knot convention)
 // ---------------------------------------------------------------------------
@@ -1740,6 +1851,62 @@ pub unsafe extern "C" fn narwhal_pure_core_project_output_layer_v2(
         Err(OutputLayerError::NeedsTargetObject) => ERR_NEEDS_TARGET,
         Err(OutputLayerError::UnknownLayer) => ERR_UNKNOWN_LAYER,
         Err(OutputLayerError::InvalidInput) => ERR_INVALID,
+    }
+}
+
+/// Resolve `Offset` `OutputLayer` (`Current` or `Input` only) across the C ABI.
+///
+/// Returns `0` on success (`*out_layer` = `-1` for Current or `>= 0` for
+/// explicit input layer index), `2` (`ERR_UNKNOWN_LAYER`) if `mode` is not
+/// `"Current"` or `"Input"`, or `-1` (`ERR_INVALID`) on invalid flags,
+/// negative input layer index, bad UTF-8, or aliasing/null pointers.
+///
+/// # Safety
+/// `mode_ptr` must reference `mode_len` UTF-8 bytes; `out_layer` must
+/// reference one writable `i32` disjoint from `mode_ptr..mode_ptr + mode_len`.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_offset_output_layer_v1(
+    mode_ptr: *const u8,
+    mode_len: usize,
+    cap_active: u8,
+    output_layer_explicit: u8,
+    has_input_layer: u8,
+    input_layer: i32,
+    out_layer: *mut i32,
+) -> i32 {
+    if cap_active > 1
+        || output_layer_explicit > 1
+        || has_input_layer > 1
+        || mode_len > MAX_LAYER_NAME_BYTES
+    {
+        return ERR_INVALID;
+    }
+    if out_layer.is_null() || !raw_span_is_valid(out_layer.cast_const(), 1) {
+        return ERR_INVALID;
+    }
+    if ranges_overlap(mode_ptr, mode_len, out_layer.cast_const(), 1) {
+        return ERR_INVALID;
+    }
+    let Some(mode_bytes) = (unsafe { checked_slice(mode_ptr, mode_len) }) else {
+        return ERR_INVALID;
+    };
+    let Ok(mode_str) = std::str::from_utf8(mode_bytes) else {
+        return ERR_INVALID;
+    };
+    let inp = if has_input_layer == 1 {
+        Some(input_layer)
+    } else {
+        None
+    };
+    match resolve_offset_output_layer(mode_str, cap_active == 1, output_layer_explicit == 1, inp) {
+        Ok(resolved) => {
+            unsafe {
+                out_layer.write(resolved.unwrap_or(-1));
+            }
+            OK
+        }
+        Err(OutputLayerError::UnknownLayer) => ERR_UNKNOWN_LAYER,
+        Err(OutputLayerError::InvalidInput | OutputLayerError::NeedsTargetObject) => ERR_INVALID,
     }
 }
 
@@ -4088,6 +4255,183 @@ mod tests {
             );
             assert_eq!(is_amb, 1);
             assert!((sep - 8.0).abs() < 1e-14);
+        }
+    }
+
+    #[test]
+    fn offset_output_layer_policy_sticky_bothsides_and_ffi_safety() {
+        use std::mem::MaybeUninit;
+
+        // Input curve on layer A (1), current layer B (2):
+        // OutputLayer=Input -> Some(1); OutputLayer=Current -> None (current).
+        assert_eq!(
+            resolve_offset_output_layer("Input", false, true, Some(1)),
+            Ok(Some(1))
+        );
+        assert_eq!(
+            resolve_offset_output_layer("Current", false, true, Some(1)),
+            Ok(None)
+        );
+        // Cap=Flat|Round without explicit OutputLayer routes to Input; explicit Current overrides.
+        assert_eq!(
+            resolve_offset_output_layer("Current", true, false, Some(1)),
+            Ok(Some(1))
+        );
+        assert_eq!(
+            resolve_offset_output_layer("Current", true, true, Some(1)),
+            Ok(None)
+        );
+        // Offset rejects Project-only modes and arbitrary layer names.
+        assert_eq!(
+            resolve_offset_output_layer("TargetObject", false, true, Some(1)),
+            Err(OutputLayerError::UnknownLayer)
+        );
+        assert_eq!(
+            resolve_offset_output_layer("LayerA", false, true, Some(1)),
+            Err(OutputLayerError::UnknownLayer)
+        );
+        assert_eq!(
+            resolve_offset_output_layer("", false, true, Some(1)),
+            Err(OutputLayerError::UnknownLayer)
+        );
+        assert_eq!(
+            resolve_offset_output_layer("Input", false, true, Some(-1)),
+            Err(OutputLayerError::InvalidInput)
+        );
+
+        // BothSides=Yes places BOTH results on the chosen layer.
+        assert_eq!(
+            resolve_offset_output_layer_copies("Input", false, true, Some(1), 2),
+            Ok(vec![Some(1), Some(1)])
+        );
+        assert_eq!(
+            resolve_offset_output_layer_copies("Current", false, true, Some(1), 2),
+            Ok(vec![None, None])
+        );
+
+        // Multi-input batch preserves per-curve input layer when OutputLayer=Input.
+        assert_eq!(
+            resolve_offset_output_layers("Input", false, true, &[Some(1), Some(3)]),
+            Ok(vec![Some(1), Some(3)])
+        );
+        assert_eq!(
+            resolve_offset_output_layers("Current", false, true, &[Some(1), Some(3)]),
+            Ok(vec![None, None])
+        );
+
+        // Sticky state starts at Current, remembers valid updates, and preserves state on invalid input.
+        let mut sticky = OffsetOutputLayerSticky::new();
+        assert_eq!(sticky.current(), "Current");
+        assert_eq!(sticky.resolve(false, false, Some(1)), Ok(None));
+        assert_eq!(sticky.set("Input"), Ok("Input"));
+        assert_eq!(sticky.current(), "Input");
+        assert_eq!(sticky.resolve(false, false, Some(1)), Ok(Some(1)));
+        assert_eq!(sticky.set("Bogus"), Err(OutputLayerError::UnknownLayer));
+        assert_eq!(sticky.current(), "Input");
+        assert_eq!(sticky.set("Current"), Ok("Current"));
+        assert_eq!(sticky.resolve(false, true, Some(1)), Ok(None));
+
+        // C ABI: Current -> -1, Input -> 1, invalid mode -> ERR_UNKNOWN_LAYER, guard violations -> ERR_INVALID.
+        let cur = b"Current";
+        let inp = b"Input";
+        let bad = b"TargetObject";
+        let bad_utf8 = [0xFFu8, 0xFEu8];
+        unsafe {
+            let mut out = MaybeUninit::<i32>::uninit();
+            assert_eq!(
+                narwhal_pure_core_offset_output_layer_v1(
+                    cur.as_ptr(),
+                    cur.len(),
+                    0,
+                    1,
+                    1,
+                    1,
+                    out.as_mut_ptr(),
+                ),
+                OK
+            );
+            assert_eq!(out.assume_init(), -1);
+
+            let mut out_inp = MaybeUninit::<i32>::uninit();
+            assert_eq!(
+                narwhal_pure_core_offset_output_layer_v1(
+                    inp.as_ptr(),
+                    inp.len(),
+                    0,
+                    1,
+                    1,
+                    1,
+                    out_inp.as_mut_ptr(),
+                ),
+                OK
+            );
+            assert_eq!(out_inp.assume_init(), 1);
+
+            let mut untouched = 77i32;
+            assert_eq!(
+                narwhal_pure_core_offset_output_layer_v1(
+                    bad.as_ptr(),
+                    bad.len(),
+                    0,
+                    1,
+                    1,
+                    1,
+                    &mut untouched,
+                ),
+                ERR_UNKNOWN_LAYER
+            );
+            assert_eq!(untouched, 77);
+
+            assert_eq!(
+                narwhal_pure_core_offset_output_layer_v1(
+                    bad_utf8.as_ptr(),
+                    bad_utf8.len(),
+                    0,
+                    1,
+                    1,
+                    1,
+                    &mut untouched,
+                ),
+                ERR_INVALID
+            );
+            assert_eq!(
+                narwhal_pure_core_offset_output_layer_v1(
+                    inp.as_ptr(),
+                    inp.len(),
+                    2,
+                    1,
+                    1,
+                    1,
+                    &mut untouched,
+                ),
+                ERR_INVALID
+            );
+            assert_eq!(
+                narwhal_pure_core_offset_output_layer_v1(
+                    inp.as_ptr(),
+                    inp.len(),
+                    0,
+                    1,
+                    1,
+                    1,
+                    std::ptr::null_mut(),
+                ),
+                ERR_INVALID
+            );
+
+            let mut overlap = [0i32; 4];
+            assert_eq!(
+                narwhal_pure_core_offset_output_layer_v1(
+                    overlap.as_ptr().cast::<u8>(),
+                    std::mem::size_of::<i32>(),
+                    0,
+                    1,
+                    1,
+                    1,
+                    overlap.as_mut_ptr(),
+                ),
+                ERR_INVALID
+            );
         }
     }
 }

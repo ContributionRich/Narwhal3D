@@ -9642,15 +9642,25 @@ class OffsetCmd(Command):
     preselect_names = 1
     #: the sticky Distance (MEASURED: it stays at the last value until changed).
     _sticky_distance = [1.0]
+    #: the sticky OutputLayer (stays at the last Current/Input choice across Offset invocations).
+    _sticky_output_layer = ["Current"]
     #: the live preview's memo keeps this many (input, options) entries, then drops the oldest.
     _PREVIEW_MEMO_LIMIT = 4
 
     def __init__(self):
         super().__init__()
         self.opt["Distance"] = OffsetCmd._sticky_distance[0]
+        self.opt["OutputLayer"] = OffsetCmd._sticky_output_layer[0]
         self._side_point = None
         self._output_layer_explicit = False
         self._preview_memo = {}
+
+    def begin(self, ctx):
+        """Refresh sticky options on launcher deep-copied Offset instances."""
+        self.opt["Distance"] = OffsetCmd._sticky_distance[0]
+        self.opt["OutputLayer"] = OffsetCmd._sticky_output_layer[0]
+        self._output_layer_explicit = False
+        return super().begin(ctx)
     # the top-level options the the reference CAD application 8 help documents for Offset
     # (the command behavior).  Sub-options (Yes/No under Loose, Sharp/Round/
     # Smooth/Chamfer under Corner, Flat/Round under Cap, Current/Input under
@@ -9712,9 +9722,12 @@ class OffsetCmd(Command):
             self.opt[option.name] = option.default
             return f"Offset: Cap must be None, Flat, or Round (got {value!r})", False
         if option.name == "OutputLayer":
-            if value not in ("Current", "Input"):
-                self.opt[option.name] = option.default
-                return f"Offset: OutputLayer must be Current or Input (got {value!r})", False
+            try:
+                native_project.resolve_offset_output_layer(value)
+            except (ValueError, RuntimeError) as exc:
+                self.opt[option.name] = OffsetCmd._sticky_output_layer[0]
+                return str(exc), False
+            OffsetCmd._sticky_output_layer[0] = value
             self._output_layer_explicit = True
         return None
 
@@ -9844,10 +9857,17 @@ class OffsetCmd(Command):
         output_layer = self.opt.get("OutputLayer", "Current")
         # Reference: Cap=Flat/Round puts the result on the input object's layer,
         # unless the user explicitly overrode OutputLayer=Current.
-        if output_layer == "Input" or (cap != "None" and not self._output_layer_explicit):
-            layer_index = _layer_index_of(ctx, name)
-        else:
-            layer_index = None
+        input_name = curve_inputs.owner_name(name) if name is not None else None
+        input_layer = _layer_index_of(ctx, input_name) if input_name else None
+        try:
+            layer_index = native_project.resolve_offset_output_layer(
+                output_layer,
+                input_layer=input_layer,
+                cap_active=(cap != "None"),
+                output_layer_explicit=self._output_layer_explicit,
+            )
+        except (ValueError, RuntimeError) as exc:
+            return str(exc), True
         if cap != "None" and bool(geom.IsClosed):
             return "Offset: Cap cannot be applied to a closed curve", True
         plane_normal = self._offset_plane_normal(ctx)
