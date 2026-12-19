@@ -740,6 +740,16 @@ mod window {
                     }
                     let c = self.app.cursor(position.x, position.y);
                     self.apply(c);
+                    if let Some(live) = &self.live {
+                        // MEASURED ui.py `_wanted_pick_cursor`: CROSSHAIR while a point
+                        // is wanted over a viewport.
+                        live.window
+                            .set_cursor(if self.app.pick_cursor(position.x, position.y) {
+                                winit::window::CursorIcon::Crosshair
+                            } else {
+                                winit::window::CursorIcon::Default
+                            });
+                    }
                 }
                 WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                     (MouseButton::Right, ElementState::Pressed) => {

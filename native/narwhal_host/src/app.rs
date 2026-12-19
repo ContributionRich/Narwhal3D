@@ -2633,6 +2633,22 @@ impl App {
         Ok(done.join("; "))
     }
 
+    /// MEASURED narwhal3d/ui.py `_wanted_pick_cursor` / `_wants_point`: the pointer is
+    /// PICK_CURSOR ("CROSSHAIR") over a viewport while the running command takes a
+    /// clicked point there (commands.CLICKABLE_KINDS: POINT and DISTANCE steps; the
+    /// SelWindow / SelCrossing corners are POINT steps there), else the default arrow.
+    pub fn pick_cursor(&self, x: f64, y: f64) -> bool {
+        let clickable = self.sel_rect_cmd.is_some()
+            || matches!(
+                self.runner.step_kind(),
+                Some(StepKind::Point | StepKind::Distance | StepKind::DistanceOrPoint)
+            );
+        clickable
+            && self.hud.choose_popup.is_none()
+            && self.hud.dialog.is_none()
+            && self.scene.view_at(x, y).is_some()
+    }
+
     /// FilletEdge / ChamferEdge waiting for edges.
     fn picking_edges(&self) -> bool {
         matches!(
@@ -8672,6 +8688,32 @@ mod control_points {
             (0..3).all(|i| (px[k + i] as f64 - hp[i] * 255.0).abs() < 12.0)
         });
         assert!(orange, "outlined in HOVER_PICK_COLOR");
+    }
+
+    /// MEASURED ui.py `_wanted_pick_cursor`: the crosshair only while a point is wanted
+    /// and only over a viewport.
+    #[test]
+    fn the_pointer_is_a_crosshair_while_a_point_is_wanted_over_a_viewport() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        let (x, y) = at(&a, [0.0, 0.0, 0.0]);
+        assert!(!a.pick_cursor(x, y), "idle: the arrow");
+        typed(&mut a, "Line\n");
+        assert!(a.pick_cursor(x, y), "Line's start point");
+        assert!(
+            !a.pick_cursor(1.0, (H - 2) as f64),
+            "the status bar: the arrow"
+        );
+        typed(&mut a, "0,0,0\n");
+        assert!(a.pick_cursor(x, y), "its end point");
+        typed(&mut a, "4,0,0\n");
+        typed(&mut a, "Circle\n0,0,0\n");
+        assert!(a.pick_cursor(x, y), "a radius (DISTANCE) step");
+        typed(&mut a, "2\n");
+        a.scene.selected.clear();
+        typed(&mut a, "Delete\n");
+        assert!(a.prompt().starts_with("Select objects"));
+        assert!(!a.pick_cursor(x, y), "an object step: the arrow");
     }
 
     /// MEASURED ui.py `_hover_target` edge prompts / `draw_hover_pick`: while
