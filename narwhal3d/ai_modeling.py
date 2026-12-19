@@ -1674,7 +1674,7 @@ def _construct(action, resolve, tolerance=1e-6, *, workflow=None):
             'tolerance': tolerance,
         }, workflow=workflow)
         copies = []
-        for entry in plan['transforms']:
+        for entry in plan['copies']:
             moved = bridge.transform_geometry(source.Duplicate(), _transform_from_matrix16(r3, entry['matrix']))
             if moved is None:
                 raise ValueError('exact_operation_or_publication_failed')
@@ -2282,11 +2282,10 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
             'invalid_polar_array_axis_direction', 'invalid_polar_array_angle',
             'array_must_be_published', 'array_cannot_replace_object',
             'array_step_cannot_be_single_source',
-            'modeling_mirror_orientation_unverified', 'modeling_mirror_solid_unverified',
-            'modeling_mirror_volume_unverified', 'modeling_mirror_face_types_unverified',
-            'modeling_mirror_centroid_unverified', 'modeling_array_count_unverified',
-            'modeling_array_solid_unverified', 'modeling_array_volume_unverified',
+            'modeling_mirror_orientation_unverified', 'modeling_mirror_face_types_unverified',
+            'modeling_mirror_centroid_unverified', 'modeling_array_copy_index_unverified',
             'modeling_array_face_types_unverified', 'modeling_array_centroid_unverified',
+            'modeling_solid_unverified', 'modeling_receipt_invalid',
             'modeling_receipt_budget') else 'exact_operation_or_publication_failed'
         from .display_prepare import DisplayPreparationError
         if isinstance(failure, DisplayPreparationError):
