@@ -9,8 +9,10 @@ use std::path::Path;
 
 /// The app's mesh-derived representation tag (narwhal3d/kernel MESH_DERIVED).
 pub const MESH_DERIVED: &str = "mesh-derived";
-/// The start of every STL header this host writes: the file holds meshes, not exact geometry.
-pub const STL_HEADER: &str = "Narwhal3D binary STL: mesh objects (mesh, not exact geometry)";
+/// export_commands.DEFAULT_MESH_ANGLE_DEG: the export mesh's default angle.
+pub const DEFAULT_MESH_ANGLE_DEG: f64 = 15.0;
+/// bridge.PROXY_WELD_TOL: the export mesh is welded as the app welds it.
+const EXPORT_WELD_TOL: f64 = 1e-7;
 
 /// openNURBS classes with an exact brep form (faces on their own surfaces).
 const EXACT_CLASSES: [&str; 6] = [
@@ -170,65 +172,191 @@ impl Document {
             .collect()
     }
 
-    /// Write mesh objects as one binary STL (the header says so). Anything that is not a
-    /// mesh is refused by name: STL never carries a silently faceted curved surface.
-    pub fn export_stl(&self, ids: &[Id], path: &Path) -> Result<()> {
-        if ids.is_empty() {
-            return Err(Error::new("refused: nothing to export"));
+    /// Export `ids` as STL (binary) or OBJ by `path`'s extension, as the app's
+    /// `export_commands._export_stl` / `_export_obj` do: a mesh object as itself; a brep or
+    /// extrusion meshed from its EXACT shape (its master, else its exact brep) by OCCT at
+    /// `tolerance` (model units; default the document's absolute tolerance) and `angle_deg`
+    /// (default 15), welded at 1e-7; anything else is skipped by name. A brep with no exact
+    /// shape refuses the whole export, nothing written. Returns the app's message.
+    pub fn export_mesh_file(
+        &self,
+        ids: &[Id],
+        path: &Path,
+        tolerance: Option<f64>,
+        angle_deg: Option<f64>,
+    ) -> Result<String> {
+        let kind = mesh_format(path)
+            .ok_or_else(|| Error::new("refused: mesh export writes .stl or .obj"))?;
+        let tolerance = tolerance.unwrap_or(self.units().1);
+        let angle = angle_deg.unwrap_or(DEFAULT_MESH_ANGLE_DEG);
+        if !(tolerance > 0.0) {
+            return Err(Error::new(
+                "the export mesh tolerance must be greater than zero",
+            ));
         }
-        let mut triangles: Vec<[[f64; 3]; 3]> = Vec::new();
+        if ids.is_empty() {
+            return Err(Error::new("nothing to export"));
+        }
+        let mut meshes: Vec<(String, Vec<[f64; 3]>, Vec<[u32; 3]>)> = Vec::new();
+        let (mut refused, mut skipped) = (Vec::new(), Vec::new());
         for id in ids {
             let o = self
                 .object(*id)
                 .ok_or_else(|| Error::new("no such object"))?;
-            if o.geometry.class != "ON_Mesh" {
-                return Err(Error::new(format!(
-                    "refused: {} is not a mesh (STL export carries mesh objects only; mesh it first)", label(o))));
-            }
-            let DisplayGeometry::Mesh {
-                vertices,
-                triangles: tris,
-            } = self.display(*id)?
-            else {
-                return Err(Error::new("the mesh did not decode as a mesh"));
-            };
-            triangles.extend(tris.iter().map(|t| {
-                [
-                    vertices[t[0] as usize],
-                    vertices[t[1] as usize],
-                    vertices[t[2] as usize],
-                ]
-            }));
-        }
-        let mut out = Vec::with_capacity(84 + 50 * triangles.len());
-        let mut header = [b' '; 80];
-        let tag = STL_HEADER.as_bytes();
-        header[..tag.len()].copy_from_slice(tag);
-        out.extend_from_slice(&header);
-        out.extend_from_slice(&(triangles.len() as u32).to_le_bytes());
-        for [a, b, c] in &triangles {
-            let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-            let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-            let n = [
-                u[1] * v[2] - u[2] * v[1],
-                u[2] * v[0] - u[0] * v[2],
-                u[0] * v[1] - u[1] * v[0],
-            ];
-            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-            let n = if len > 0.0 {
-                [n[0] / len, n[1] / len, n[2] / len]
+            let name = if o.attributes.name.is_empty() {
+                "object".to_string()
             } else {
-                [0.0; 3]
+                o.attributes.name.clone()
             };
-            for p in [&n, a, b, c] {
-                for x in p {
-                    out.extend_from_slice(&(*x as f32).to_le_bytes());
+            match o.geometry.class.as_str() {
+                "ON_Mesh" => {
+                    let DisplayGeometry::Mesh {
+                        vertices,
+                        triangles,
+                    } = self.display(*id)?
+                    else {
+                        return Err(Error::new("the mesh did not decode as a mesh"));
+                    };
+                    meshes.push((name, vertices, triangles));
+                }
+                "ON_Brep" | "ON_Extrusion" => {
+                    let shape = match &o.master {
+                        Some(m) => Ok(m.bintools.to_vec()),
+                        None => self.exact_shape(*id),
+                    };
+                    let Ok(shape) = shape else {
+                        refused.push(name);
+                        continue;
+                    };
+                    let (verts, tris) = occt::export_mesh(&shape, tolerance, angle.to_radians())?;
+                    let welded = narwhal_pure_core::weld::weld_mesh(&verts, &tris, EXPORT_WELD_TOL)
+                        .ok_or_else(|| Error::new("the export mesh could not be welded"))?;
+                    let vertices = welded.verts.chunks_exact(3).map(|c| [c[0], c[1], c[2]]);
+                    let triangles = welded.tris.chunks_exact(3).map(|t| [t[0], t[1], t[2]]);
+                    meshes.push((name, vertices.collect(), triangles.collect()));
+                }
+                _ => skipped.push(name),
+            }
+        }
+        if !refused.is_empty() {
+            return Err(Error::new(format!(
+                "mesh export REFUSED, nothing written: no exact shape behind {}",
+                refused.join(", ")
+            )));
+        }
+        if meshes.is_empty() {
+            return Err(Error::new(
+                "nothing to export -- STL and OBJ hold meshes, and no solid, surface or mesh was selected",
+            ));
+        }
+        let triangle_count: usize = meshes.iter().map(|m| m.2.len()).sum();
+        let bytes = if kind == "STL" {
+            let mut coords = Vec::with_capacity(9 * triangle_count);
+            for (_, v, t) in &meshes {
+                for tri in t {
+                    for &i in tri {
+                        coords.extend_from_slice(&v[i as usize]);
+                    }
                 }
             }
-            out.extend_from_slice(&0u16.to_le_bytes());
+            narwhal_pure_core::stl::encode_owned_stl(&coords, b"Narwhal 3D", true)
+                .map_err(|c| Error::new(format!("the STL encoder refused the meshes ({c})")))?
+        } else {
+            let names = meshes
+                .iter()
+                .map(|(n, _, _)| latin1(n))
+                .collect::<Result<Vec<_>>>()?;
+            let faces: Vec<Vec<Vec<u32>>> = meshes
+                .iter()
+                .map(|(_, _, t)| t.iter().map(|f| f.to_vec()).collect())
+                .collect();
+            let refs: Vec<narwhal_pure_core::obj::ObjMeshRef<'_>> = meshes
+                .iter()
+                .zip(&names)
+                .zip(&faces)
+                .map(|(((_, v, _), n), f)| narwhal_pure_core::obj::ObjMeshRef {
+                    name: n,
+                    vertices: v,
+                    faces: f,
+                })
+                .collect();
+            narwhal_pure_core::obj::encode_obj_meshes(&refs).map_err(|_| {
+                Error::new(
+                    "OBJ invalid mesh: nonfinite vertex, invalid face arity or out-of-range index",
+                )
+            })?
+        };
+        write_replacing(path, &bytes)?;
+        let mut message = format!(
+            "Exported {} object(s) to {} ({kind}, {triangle_count} triangles, mesh tolerance {} {}, angle {} deg; the model keeps its exact geometry)",
+            meshes.len(),
+            path.display(),
+            format_g(tolerance),
+            unit_name(self.units().0).to_lowercase(),
+            format_g(angle)
+        );
+        if !skipped.is_empty() {
+            message += &format!(
+                ". NOT written ({kind} holds meshes only): {}",
+                skipped.join(", ")
+            );
         }
-        std::fs::write(path, out)
-            .map_err(|e| Error::new(format!("cannot write {}: {e}", path.display())))
+        Ok(message)
+    }
+
+    /// The app's STL/OBJ Import (`import_commands._read_stl` / `_read_obj`): MESH objects
+    /// on `layer` (STL: one welded mesh; OBJ: one per mesh with faces, n-gons fanned) and
+    /// the app's note. The files carry no units: numbers are taken as model units.
+    pub(crate) fn objects_from_mesh_file(
+        &self,
+        path: &Path,
+        layer: Id,
+    ) -> Result<(Vec<Object>, &'static str)> {
+        let kind = mesh_format(path)
+            .ok_or_else(|| Error::new("refused: mesh import reads .stl or .obj"))?;
+        let data = std::fs::read(path)
+            .map_err(|e| Error::new(format!("cannot read {}: {e}", path.display())))?;
+        let mut objects = Vec::new();
+        if kind == "STL" {
+            let (verts, tris) = narwhal_pure_core::stl::import_stl_mesh(&data)
+                .map_err(|c| Error::new(format!("the STL file was refused ({c})")))?;
+            if !tris.is_empty() {
+                let faces: Vec<Vec<u32>> = tris.iter().map(|t| t.to_vec()).collect();
+                objects.push(self.mesh_object(&verts, &faces, layer)?);
+            }
+            return Ok((
+                objects,
+                "imported as a MESH object (STL carries no units: taken as model units)",
+            ));
+        }
+        let meshes = narwhal_pure_core::obj::decode_obj_meshes(&data)
+            .map_err(|c| Error::new(format!("the OBJ file was refused ({c})")))?;
+        for mesh in meshes.iter().filter(|m| !m.faces.is_empty()) {
+            objects.push(self.mesh_object(&mesh.vertices, &mesh.faces, layer)?);
+        }
+        Ok((
+            objects,
+            "imported as MESH objects (OBJ carries no units: taken as model units)",
+        ))
+    }
+
+    /// `bridge.mesh_from_triangles`: triangles and quads as they are, an n-gon as a fan.
+    fn mesh_object(&self, verts: &[[f64; 3]], faces: &[Vec<u32>], layer: Id) -> Result<Object> {
+        let mut quads = Vec::with_capacity(4 * faces.len());
+        for f in faces {
+            match f.len() {
+                3 => quads.extend_from_slice(&[f[0], f[1], f[2], f[2]]),
+                4 => quads.extend_from_slice(&[f[0], f[1], f[2], f[3]]),
+                n => {
+                    for i in 1..n - 1 {
+                        quads.extend_from_slice(&[f[0], f[i], f[i + 1], f[i + 1]]);
+                    }
+                }
+            }
+        }
+        let flat: Vec<f64> = verts.iter().flatten().copied().collect();
+        let bytes = crate::ffi::build_mesh(&flat, &quads)?;
+        self.new_object(bytes.into(), layer)
     }
 }
 
@@ -241,5 +369,87 @@ pub(crate) fn open_any(path: &Path) -> Result<Document> {
         Document::open_narwhal(path)
     } else {
         Document::open_3dm(path)
+    }
+}
+
+/// "STL" / "OBJ" by extension, case-insensitively; None otherwise.
+fn mesh_format(path: &Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "stl" => Some("STL"),
+        "obj" => Some("OBJ"),
+        _ => None,
+    }
+}
+
+/// The name as Latin-1 bytes (obj_writer writes Latin-1); refused when it cannot be.
+fn latin1(name: &str) -> Result<Vec<u8>> {
+    name.chars()
+        .map(|c| u8::try_from(u32::from(c)).ok())
+        .collect::<Option<Vec<u8>>>()
+        .ok_or_else(|| {
+            Error::new(format!(
+                "the name {name:?} is not Latin-1 (OBJ is written as Latin-1)"
+            ))
+        })
+}
+
+/// The app writes into `<path>.saving-<pid>.tmp` and renames, so a failed export never
+/// leaves a half-written file at `path`.
+fn write_replacing(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = std::path::PathBuf::from(format!(
+        "{}.saving-{}.tmp",
+        path.display(),
+        std::process::id()
+    ));
+    std::fs::write(&tmp, bytes)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            Error::new(format!("could not export {}: {e}", path.display()))
+        })
+}
+
+/// Python's `format(x, "g")`: 6 significant digits, trailing zeros dropped.
+fn format_g(x: f64) -> String {
+    if x == 0.0 || !x.is_finite() {
+        return format!("{x}");
+    }
+    let exp = x.abs().log10().floor() as i32;
+    if (-4..6).contains(&exp) {
+        let decimals = (5 - exp).max(0) as usize;
+        let t = format!("{x:.decimals$}");
+        if t.contains('.') {
+            t.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            t
+        }
+    } else {
+        let t = format!("{x:.5e}");
+        let (m, e) = t.split_once('e').unwrap_or((&t, "0"));
+        let m = if m.contains('.') {
+            m.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            m
+        };
+        let e: i32 = e.parse().unwrap_or(0);
+        format!("{m}e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs())
+    }
+}
+
+/// ON::LengthUnitSystem -> the rhino3dm UnitSystem name the app prints.
+fn unit_name(units: u32) -> &'static str {
+    match units {
+        0 => "None",
+        1 => "Microns",
+        2 => "Millimeters",
+        3 => "Centimeters",
+        4 => "Meters",
+        5 => "Kilometers",
+        6 => "Microinches",
+        7 => "Mils",
+        8 => "Inches",
+        9 => "Feet",
+        10 => "Miles",
+        _ => "Millimeters",
     }
 }

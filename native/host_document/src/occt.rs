@@ -28,6 +28,18 @@ mod sys {
             output: *mut u8,
             capacity: usize,
         ) -> i64;
+        pub fn narwhal_geometry_core_display_mesh_v1(
+            input: *const u8,
+            length: usize,
+            deflection: f64,
+            angle: f64,
+            flags: u32,
+            codec: u32,
+            output: *mut f64,
+            capacity: usize,
+            detail: *mut u8,
+            detail_capacity: usize,
+        ) -> i64;
         pub fn narwhal_geometry_core_document_proxy_mesh_v1(
             input: *const u8,
             length: usize,
@@ -672,6 +684,60 @@ pub fn document_proxy_mesh(bytes: &[u8], codec: u32) -> Result<Option<(Vec<f64>,
 }
 #[cfg(not(has_geometry_core))]
 pub fn document_proxy_mesh(_: &[u8], _: u32) -> Result<Option<(Vec<f64>, Vec<u32>)>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// The app's EXPORT mesh of a master (`occt_backend.tessellate(shape, tolerance, angle)`):
+/// OCCT's mesher at `deflection` (model units) and `angle` (radians), unwelded, as flat
+/// vertices and triangles. Mesh export only -- never the geometry.
+#[cfg(has_geometry_core)]
+pub fn export_mesh(bytes: &[u8], deflection: f64, angle: f64) -> Result<(Vec<f64>, Vec<u32>)> {
+    let mut detail = [0u8; 512];
+    let call = |out: *mut f64, cap: usize, detail: &mut [u8; 512]| unsafe {
+        sys::narwhal_geometry_core_display_mesh_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            deflection,
+            angle,
+            0,
+            0,
+            out,
+            cap,
+            detail.as_mut_ptr(),
+            detail.len(),
+        )
+    };
+    let refused = |n: i64, detail: &[u8; 512]| {
+        let end = detail.iter().position(|&b| b == 0).unwrap_or(detail.len());
+        let text = String::from_utf8_lossy(&detail[..end]).into_owned();
+        if text.is_empty() {
+            core_error(n.min(-6))
+        } else {
+            Error::new(text)
+        }
+    };
+    let n = call(std::ptr::null_mut(), 0, &mut detail);
+    if n < 3 {
+        return Err(refused(n, &detail));
+    }
+    let mut out = vec![0.0f64; n as usize];
+    let k = call(out.as_mut_ptr(), out.len(), &mut detail);
+    if k != n {
+        return Err(refused(if k < 0 { k } else { -6 }, &detail));
+    }
+    let (nv, nt) = (out[0] as usize, out[1] as usize);
+    if out.len() < 3 + 3 * nv + 3 * nt {
+        return Err(Error::new("geometry-core returned a malformed export mesh"));
+    }
+    let verts = out[3..3 + 3 * nv].to_vec();
+    let tris = out[3 + 3 * nv..3 + 3 * nv + 3 * nt]
+        .iter()
+        .map(|&i| i as u32)
+        .collect();
+    Ok((verts, tris))
+}
+#[cfg(not(has_geometry_core))]
+pub fn export_mesh(_: &[u8], _: f64, _: f64) -> Result<(Vec<f64>, Vec<u32>)> {
     Err(Error::new(NOT_BUILT))
 }
 

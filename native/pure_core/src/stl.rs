@@ -354,8 +354,9 @@ pub unsafe extern "C" fn narwhal_pure_core_stl_encode(
     }
 }
 
-/// Safe crate-internal wrapper reusing the owned binary/ASCII STL encoder.
-pub(crate) fn encode_owned_stl(coords: &[f64], name: &[u8], binary: bool) -> Result<Vec<u8>, i32> {
+/// Safe wrapper reusing the owned binary/ASCII STL encoder (the app's `stl_writer.write_stl`;
+/// the native host's STL export).
+pub fn encode_owned_stl(coords: &[f64], name: &[u8], binary: bool) -> Result<Vec<u8>, i32> {
     if !coords.len().is_multiple_of(9) {
         return Err(ERR_INPUT);
     }
@@ -1791,6 +1792,17 @@ pub unsafe extern "C" fn narwhal_pure_core_stl_normal(
 // contracts. Validate every input coordinate, including vertices belonging to
 // degenerate faces, before welding or publishing any output.
 fn import_mesh(bytes: &[u8]) -> Result<WeldedMesh, FileError> {
+    import_mesh_inner(bytes)
+}
+
+/// The app's STL import (`native_stl.decode_stl_mesh`): every triangle of a binary or ASCII
+/// STL, validated for the destination's float32 range and welded by exact coordinates.
+/// `Err` carries the native refusal code.
+pub fn import_stl_mesh(bytes: &[u8]) -> Result<(Vec<[f64; 3]>, Vec<[u32; 3]>), i64> {
+    import_mesh_inner(bytes).map_err(|e| e.0)
+}
+
+fn import_mesh_inner(bytes: &[u8]) -> Result<WeldedMesh, FileError> {
     if bytes.len() > 512 * 1024 * 1024 {
         return Err(FileError(-3, 0, 0));
     }

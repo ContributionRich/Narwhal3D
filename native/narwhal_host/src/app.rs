@@ -457,15 +457,18 @@ fn ask_path(_: bool) -> Option<std::path::PathBuf> {
 }
 
 /// The file filters of each file command's dialog.
-const IMPORT_FILTERS: [(&str, &[&str]); 2] = [
+const IMPORT_FILTERS: [(&str, &[&str]); 4] = [
     ("STEP (*.step, *.stp)", &["step", "stp"]),
     ("the reference application 3D Models", &["3dm", "narwhal"]),
+    ("STL (*.stl)", &["stl"]),
+    ("OBJ (*.obj)", &["obj"]),
 ];
 const INSERT_FILTERS: [(&str, &[&str]); 1] =
     [("the reference application 3D Models", &["3dm", "narwhal"])];
-const EXPORT_FILTERS: [(&str, &[&str]); 2] = [
+const EXPORT_FILTERS: [(&str, &[&str]); 3] = [
     ("STEP (*.step, *.stp)", &["step", "stp"]),
     ("STL binary (*.stl)", &["stl"]),
+    ("OBJ (*.obj)", &["obj"]),
 ];
 
 /// The native file dialog with `filters`. `None` when cancelled or without `dialogs`.
@@ -875,9 +878,11 @@ impl App {
                 .import(&path)
                 .map(|n| format!("Imported {n} object(s) from {}", path.display())),
             "export" if ids.is_empty() => Err("select objects first".into()),
-            "export" => a
-                .export(&ids, &path)
-                .map(|()| format!("Exported {} object(s) to {}", ids.len(), path.display())),
+            "export" => a.export(&ids, &path).map(|m| {
+                m.unwrap_or_else(|| {
+                    format!("Exported {} object(s) to {}", ids.len(), path.display())
+                })
+            }),
             _ => a.purge(),
         }
         .map_err(|e| format!("{title}: {e}"))?;
@@ -8366,7 +8371,7 @@ mod exchange {
         );
     }
 
-    /// Export writes nothing it cannot carry exactly: lines are not meshes (STL), while STEP
+    /// Export writes nothing it cannot carry exactly: lines are not meshes (STL, OBJ), while STEP
     /// carries the line as an exact curve; an unknown format and an empty selection are refused by name.
     #[test]
     fn export_refuses_by_name() {
@@ -8377,7 +8382,11 @@ mod exchange {
         assert!(last(&a).contains("select objects first"), "{}", last(&a));
         typed(&mut a, "SelAll\n");
         typed(&mut a, &format!("Export {}\n", stl.display()));
-        assert!(last(&a).contains("is not a mesh"), "{}", last(&a));
+        assert!(
+            last(&a).contains("STL and OBJ hold meshes, and no solid, surface or mesh was selected"),
+            "{}",
+            last(&a)
+        );
         let step = scratch("x.step");
         typed(&mut a, &format!("Export {}\n", step.display()));
         // STEP carries a curve exactly: one NURBS edge, never sampled points.
@@ -8385,8 +8394,11 @@ mod exchange {
         assert!(text.contains("B_SPLINE_CURVE"), "{}", last(&a));
         let obj = scratch("x.obj");
         typed(&mut a, &format!("Export {}\n", obj.display()));
-        assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
+        assert!(last(&a).contains("STL and OBJ hold meshes"), "{}", last(&a));
         assert!(!stl.exists() && !obj.exists());
+        let dxf = scratch("x.dxf");
+        typed(&mut a, &format!("Export {}\n", dxf.display()));
+        assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
         typed(&mut a, "Import\n");
         assert!(last(&a).contains("Import <path>"), "{}", last(&a));
     }

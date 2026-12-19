@@ -6,7 +6,7 @@ use common::{require_opennurbs, Scratch};
 use narwhal_host_document::testing::{records, write_fixture, write_structures_fixture};
 use narwhal_host_document::{
     geometry_core_available, Document, Id, Master, MESH_DERIVED, MODE_BLOCK_MEMBER,
-    REPRESENTATION_KEY, SOURCE_OBJECT, STL_HEADER, UNITS_INCHES,
+    REPRESENTATION_KEY, SOURCE_OBJECT, UNITS_INCHES,
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -210,9 +210,30 @@ fn step_export_refuses_mesh_derived_and_master_less_objects_by_name() {
     assert!(doc.export_step(&[], &out).is_err());
 }
 
+/// Distances of `p` from the vertical axis through (cx, cy).
+fn radial(p: [f64; 3], cx: f64, cy: f64) -> f64 {
+    ((p[0] - cx).powi(2) + (p[1] - cy).powi(2)).sqrt()
+}
+
+/// The facets of a binary STL as [normal, a, b, c].
+fn stl_facets(b: &[u8]) -> Vec<[[f64; 3]; 4]> {
+    let n = u32::from_le_bytes(b[80..84].try_into().unwrap()) as usize;
+    assert_eq!(b.len(), 84 + 50 * n);
+    let f = |at: usize| f32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as f64;
+    (0..n)
+        .map(|k| {
+            let at = 84 + 50 * k;
+            let p = |q: usize| [f(at + 12 * q), f(at + 12 * q + 4), f(at + 12 * q + 8)];
+            [p(0), p(1), p(2), p(3)]
+        })
+        .collect()
+}
+
 #[test]
-fn stl_exports_meshes_only_with_a_mesh_header() {
-    if !require_opennurbs() {
+fn stl_and_obj_export_meshes_as_the_app_does() {
+    // export_commands._export_stl / _export_obj: a mesh object as itself, a brep meshed
+    // from its exact shape, anything else skipped by name; header "Narwhal 3D".
+    if !ready() {
         return;
     }
     let s = Scratch::new("io-stl");
@@ -220,23 +241,202 @@ fn stl_exports_meshes_only_with_a_mesh_header() {
     write_fixture(&fixture).unwrap();
     let doc = Document::open_3dm(&fixture).unwrap();
     let out = s.file("m.stl");
-    doc.export_stl(&[oid(6)], &out).unwrap();
-    let b = std::fs::read(&out).unwrap();
-    assert!(b.starts_with(STL_HEADER.as_bytes()));
-    let n = u32::from_le_bytes(b[80..84].try_into().unwrap()) as usize;
-    assert_eq!(
-        (n, b.len()),
-        (3, 84 + 50 * 3),
-        "a quad and a triangle are three facets"
+    let message = doc.export_mesh_file(&[oid(6)], &out, None, None).unwrap();
+    assert!(
+        message.contains("(STL, 3 triangles, mesh tolerance"),
+        "{message}"
     );
-    let f = |at: usize| f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
-    assert_eq!((f(84), f(88), f(92)), (0.0, 0.0, 1.0), "normal");
-    assert_eq!(f(84 + 12 + 8), 20.0, "first vertex z");
+    assert!(message.contains("angle 15 deg"), "{message}");
+    let default_tol = format!("mesh tolerance {} ", doc.units().1);
+    assert!(
+        message.contains(&default_tol),
+        "defaults to the absolute tolerance: {message}"
+    );
+    let b = std::fs::read(&out).unwrap();
+    let mut header = b"Narwhal 3D".to_vec();
+    header.resize(80, b' ');
+    assert_eq!(&b[..80], &header[..], "the app's binary STL header");
+    let facets = stl_facets(&b);
+    assert_eq!(facets.len(), 3, "a quad and a triangle are three facets");
+    assert_eq!(facets[0][0], [0.0, 0.0, 1.0], "normal");
+    assert_eq!(facets[0][1][2], 20.0, "first vertex z");
+    // A curve is skipped by name; nothing but curves is refused.
+    let message = doc
+        .export_mesh_file(&[oid(6), oid(1)], &s.file("n.stl"), None, None)
+        .unwrap();
+    assert!(
+        message.ends_with(". NOT written (STL holds meshes only): circle"),
+        "{message}"
+    );
     let e = doc
-        .export_stl(&[oid(6), oid(1)], &s.file("n.stl"))
+        .export_mesh_file(&[oid(1)], &s.file("c.stl"), None, None)
         .unwrap_err();
-    assert!(e.message().contains("not a mesh"), "{e}");
-    assert!(!s.file("n.stl").exists());
+    assert!(
+        e.message()
+            .starts_with("nothing to export -- STL and OBJ hold meshes"),
+        "{e}"
+    );
+    assert!(!s.file("c.stl").exists());
+    // The master-less cylinder brep (r 5 about (25, 5), z 0..10) is meshed from its exact
+    // shape at the given tolerance: every vertex ON the surface, every chord within it.
+    let tol = 0.01;
+    let cyl = s.file("cyl.stl");
+    doc.export_mesh_file(&[oid(4)], &cyl, Some(tol), Some(15.0))
+        .unwrap();
+    let facets = stl_facets(&std::fs::read(&cyl).unwrap());
+    let mut wall = 0;
+    for [_, a, b, c] in &facets {
+        for p in [a, b, c] {
+            assert!(radial(*p, 25.0, 5.0) <= 5.0 + 1e-5 && (-1e-5..=10.0 + 1e-5).contains(&p[2]));
+        }
+        let on_wall = [a, b, c]
+            .iter()
+            .all(|p| (radial(**p, 25.0, 5.0) - 5.0).abs() < 1e-5)
+            && (a[2] - b[2]).abs().max((a[2] - c[2]).abs()) > 1e-6;
+        if on_wall {
+            wall += 1;
+            for (p, q) in [(a, b), (b, c), (c, a)] {
+                let m = [
+                    (p[0] + q[0]) / 2.0,
+                    (p[1] + q[1]) / 2.0,
+                    (p[2] + q[2]) / 2.0,
+                ];
+                assert!(
+                    radial(m, 25.0, 5.0) >= 5.0 - tol - 1e-5,
+                    "a chord leaves the tolerance"
+                );
+            }
+        }
+    }
+    assert!(wall > 0, "the wall was meshed");
+    // OBJ: one o-record per object, its name, faces cumulative in the file.
+    let obj = s.file("m.obj");
+    let message = doc
+        .export_mesh_file(&[oid(6), oid(8)], &obj, None, None)
+        .unwrap();
+    assert!(message.contains("(OBJ, "), "{message}");
+    let back = narwhal_pure_core::obj::decode_obj_meshes(&std::fs::read(&obj).unwrap()).unwrap();
+    let names: Vec<&[u8]> = back.iter().map(|m| m.name.as_slice()).collect();
+    assert_eq!(names, [&b"mesh"[..], &b"extrusion"[..]]);
+    assert_eq!(back[0].faces.len(), 3);
+    assert!(back[1].faces.len() > 8, "the extrusion is meshed");
+    assert!(!std::fs::read_dir(s.file("")).unwrap().any(|e| e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .ends_with(".tmp")));
+}
+
+#[test]
+fn mesh_export_of_exact_masters_uses_the_master() {
+    if !ready() {
+        return;
+    }
+    let (doc, ids) = doc_with_masters();
+    let s = Scratch::new("io-stl-masters");
+    let out = s.file("x.stl");
+    doc.export_mesh_file(&ids, &out, Some(0.01), None).unwrap();
+    let facets = stl_facets(&std::fs::read(&out).unwrap());
+    // The cylinder (r 3 about the z axis, z 0..5) and the box (4 x 5 x 6 at the origin).
+    let mut chords = 0;
+    for [_, a, b, c] in &facets {
+        let on_box = [a, b, c].iter().all(|p| {
+            (-1e-5..=4.0 + 1e-5).contains(&p[0])
+                && (-1e-5..=5.0 + 1e-5).contains(&p[1])
+                && (-1e-5..=6.0 + 1e-5).contains(&p[2])
+                && radial(**p, 0.0, 0.0) > 3.0 + 1e-5
+        });
+        let on_cyl = [a, b, c]
+            .iter()
+            .all(|p| radial(**p, 0.0, 0.0) <= 3.0 + 1e-5);
+        assert!(
+            on_box || on_cyl || [a, b, c].iter().all(|p| p[0] >= -1e-5),
+            "a stray facet"
+        );
+        let wall = [a, b, c]
+            .iter()
+            .all(|p| (radial(**p, 0.0, 0.0) - 3.0).abs() < 1e-5 && p[2] <= 5.0 + 1e-5)
+            && (a[2] - b[2]).abs().max((a[2] - c[2]).abs()) > 1e-6;
+        if wall {
+            for (p, q) in [(a, b), (b, c), (c, a)] {
+                let m = [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0, 0.0];
+                assert!(radial(m, 0.0, 0.0) >= 3.0 - 0.01 - 1e-5);
+                chords += 1;
+            }
+        }
+    }
+    assert!(chords > 0);
+}
+
+#[test]
+fn stl_and_obj_import_as_mesh_objects_in_one_record() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("io-mesh-import");
+    let fixture = s.file("f.3dm");
+    write_fixture(&fixture).unwrap();
+    let doc = Document::open_3dm(&fixture).unwrap();
+    let stl = s.file("m.stl");
+    doc.export_mesh_file(&[oid(6)], &stl, None, None).unwrap();
+    let mut target = Document::new().unwrap();
+    let layer = target.layers()[0].id;
+    let mut tx = target.begin("Import");
+    let (ids, note) = tx.import_mesh_file(&stl, layer).unwrap();
+    tx.commit();
+    assert_eq!(
+        note,
+        "imported as a MESH object (STL carries no units: taken as model units)"
+    );
+    assert_eq!(ids.len(), 1);
+    assert_eq!(target.object(ids[0]).unwrap().geometry.class, "ON_Mesh");
+    let narwhal_host_document::display::DisplayGeometry::Mesh {
+        vertices,
+        triangles,
+    } = target.display(ids[0]).unwrap()
+    else {
+        panic!("not a mesh")
+    };
+    assert_eq!(triangles.len(), 3);
+    assert!(vertices.len() < 9, "STL corners are welded");
+    // OBJ: two named meshes; a quad stays a quad (2 display triangles), a pentagon fans.
+    let obj = s.file("t.obj");
+    std::fs::write(
+        &obj,
+        "o a\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n\
+         o b\nv 0 0 1\nv 2 0 1\nv 3 1 1\nv 1 2 1\nv -1 1 1\nf 5 6 7 8 9\n",
+    )
+    .unwrap();
+    let mut tx = target.begin("Import");
+    let (ids, note) = tx.import_mesh_file(&obj, layer).unwrap();
+    tx.commit();
+    assert_eq!(
+        note,
+        "imported as MESH objects (OBJ carries no units: taken as model units)"
+    );
+    let counts: Vec<usize> = ids
+        .iter()
+        .map(|id| match target.display(*id).unwrap() {
+            narwhal_host_document::display::DisplayGeometry::Mesh { triangles, .. } => {
+                triangles.len()
+            }
+            _ => panic!("not a mesh"),
+        })
+        .collect();
+    assert_eq!(counts, [2, 3]);
+    assert!(target.undo().unwrap().contains("Import"));
+    assert!(
+        target.object(ids[0]).is_none(),
+        "the whole OBJ import is one record"
+    );
+    // A face naming a missing vertex refuses the file; nothing is added.
+    let bad = s.file("bad.obj");
+    std::fs::write(&bad, "v 0 0 0\nv 1 0 0\nf 1 2 3\n").unwrap();
+    let before = target.object_ids().len();
+    let mut tx = target.begin("Import");
+    assert!(tx.import_mesh_file(&bad, layer).is_err());
+    tx.cancel();
+    assert_eq!(target.object_ids().len(), before);
 }
 
 #[test]

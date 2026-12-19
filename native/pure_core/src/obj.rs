@@ -356,6 +356,94 @@ fn prepare(raw: &RawInput) -> Result<ObjInput<'_>, i32> {
     Ok(input)
 }
 
+/// One mesh for [`encode_obj_meshes`]: Latin-1 name, vertices, 0-based local faces.
+pub struct ObjMeshRef<'a> {
+    pub name: &'a [u8],
+    pub vertices: &'a [[f64; 3]],
+    pub faces: &'a [Vec<u32>],
+}
+
+/// The app's OBJ export (`obj_writer.write_obj`): the same validation and bytes as the
+/// `narwhal_pure_core_obj_encode_into` export. `Err` is the native refusal code.
+pub fn encode_obj_meshes(meshes: &[ObjMeshRef<'_>]) -> Result<Vec<u8>, i32> {
+    let mut verts = Vec::new();
+    let mut names = Vec::new();
+    let (mut name_lens, mut vcounts, mut fcounts) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut face_arity, mut face_idx) = (Vec::new(), Vec::new());
+    for mesh in meshes {
+        names.extend_from_slice(mesh.name);
+        name_lens.push(mesh.name.len() as i64);
+        vcounts.push(mesh.vertices.len() as i64);
+        fcounts.push(mesh.faces.len() as i64);
+        verts.extend(mesh.vertices.iter().flatten());
+        for face in mesh.faces {
+            face_arity.push(face.len() as i64);
+            for &i in face {
+                face_idx.push(i32::try_from(i).map_err(|_| ERR_INPUT)?);
+            }
+        }
+    }
+    let input = ObjInput {
+        verts: &verts,
+        names: &names,
+        name_lens: &name_lens,
+        vcounts: &vcounts,
+        fcounts: &fcounts,
+        face_arity: &face_arity,
+        face_idx: &face_idx,
+        total_v: verts.len() / 3,
+        total_faces: face_arity.len(),
+        total_face_idx: face_idx.len(),
+        mesh_count: meshes.len(),
+    };
+    if !validate(&input) {
+        return Err(ERR_INPUT);
+    }
+    Ok(build_bytes(&input))
+}
+
+/// One decoded OBJ mesh: its (possibly empty) name, vertices and 0-based local faces.
+pub struct ObjMesh {
+    pub name: Vec<u8>,
+    pub vertices: Vec<[f64; 3]>,
+    pub faces: Vec<Vec<u32>>,
+}
+
+/// The app's OBJ import (`obj_reader.read_obj`): every mesh of the file, faces local to
+/// their mesh. `Err` is the native refusal code.
+pub fn decode_obj_meshes(data: &[u8]) -> Result<Vec<ObjMesh>, i32> {
+    let parsed = parse_obj(data)?;
+    let mut out = Vec::with_capacity(parsed.names.len());
+    let (mut v_off, mut f_off) = (0usize, 0usize);
+    for (m, name) in parsed.names.iter().enumerate() {
+        let coords = usize::try_from(parsed.vcounts[m]).map_err(|_| ERR_INPUT)?;
+        let faces = usize::try_from(parsed.fcounts[m]).map_err(|_| ERR_INPUT)?;
+        let vertices: Vec<[f64; 3]> = parsed.verts[v_off..v_off + coords]
+            .chunks_exact(3)
+            .map(|c| [c[0], c[1], c[2]])
+            .collect();
+        v_off += coords;
+        let mut local = Vec::with_capacity(faces);
+        for face in &parsed.faces[f_off..f_off + faces] {
+            let mut f = Vec::with_capacity(face.len());
+            for &i in face {
+                if i < 0 || i as usize >= vertices.len() {
+                    return Err(ERR_INPUT);
+                }
+                f.push(i as u32);
+            }
+            local.push(f);
+        }
+        f_off += faces;
+        out.push(ObjMesh {
+            name: name.clone(),
+            vertices,
+            faces: local,
+        });
+    }
+    Ok(out)
+}
+
 /// A conservative upper bound on the encoded OBJ file's byte length for a
 /// validated input. It is cheap to compute (no per-coordinate formatting) and
 /// is guaranteed to be >= the actual length, so a caller-owned buffer of this
@@ -1379,6 +1467,49 @@ mod tests {
     }
 
     // -- decode tests ------------------------------------------------------
+
+    #[test]
+    fn encode_and_decode_mesh_wrappers_round_trip() {
+        let quad = vec![vec![0u32, 1, 2, 3]];
+        let tri = vec![vec![0u32, 2, 1]];
+        let a = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ];
+        let b = [[5.0, 0.0, 0.25], [6.0, 0.0, 0.0], [5.0, 1.0, 0.0]];
+        let bytes = encode_obj_meshes(&[
+            ObjMeshRef {
+                name: b"Box",
+                vertices: &a,
+                faces: &quad,
+            },
+            ObjMeshRef {
+                name: b"Tri",
+                vertices: &b,
+                faces: &tri,
+            },
+        ])
+        .unwrap();
+        assert!(bytes.starts_with(b"# Narwhal 3D\n"));
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        // Indices are cumulative and 1-based in the file.
+        assert!(text.contains("f 5 7 6"), "{text}");
+        let back = decode_obj_meshes(&bytes).unwrap();
+        assert_eq!(back.len(), 2);
+        assert_eq!(back[0].name, b"Box");
+        assert_eq!(back[0].faces, quad);
+        assert_eq!(back[1].vertices, b.to_vec());
+        assert_eq!(back[1].faces, tri, "faces come back local to their mesh");
+        let bad = vec![vec![0u32, 1, 9]];
+        assert!(encode_obj_meshes(&[ObjMeshRef {
+            name: b"x",
+            vertices: &b,
+            faces: &bad
+        }])
+        .is_err());
+    }
 
     #[test]
     fn decode_two_mesh_round_trips() {
