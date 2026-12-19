@@ -1087,6 +1087,7 @@ pub fn source_inventory(root: &Path, crate_: &str) -> R<BTreeMap<String, String>
         "cdr_multiversion" => roots.push(root.join("native/vendor/tracedraw")),
         "application_core" => roots.extend([
             root.join("native/command_core"),
+            root.join("native/document_mirror"),
             root.join("native/pure_core"),
             root.join("native/startup"),
         ]),

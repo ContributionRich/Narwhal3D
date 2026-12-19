@@ -121,11 +121,19 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "flate2",
+ "narwhal-document-mirror",
  "narwhal-platform-host",
  "narwhal-startup",
  "narwhal_command_core",
  "serde",
  "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "narwhal-document-mirror"
+version = "0.1.0"
+dependencies = [
  "sha2",
 ]
 

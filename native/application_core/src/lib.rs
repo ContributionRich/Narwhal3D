@@ -24,6 +24,12 @@ pub use runtime_hash::{
 mod runtime_images;
 mod save_jobs;
 mod selection_state;
+pub mod shadow_job_queue;
+pub use shadow_job_queue::{
+    narwhal_shadow_job_queue_close_v1, narwhal_shadow_job_queue_complete_v1,
+    narwhal_shadow_job_queue_drain_v1, narwhal_shadow_job_queue_enqueue_v1,
+    narwhal_shadow_job_queue_take_v1,
+};
 mod session;
 mod table;
 mod user_settings;

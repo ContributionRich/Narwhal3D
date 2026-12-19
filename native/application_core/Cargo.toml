@@ -2,7 +2,7 @@
 name = "narwhal-application-core"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.95"
 publish = false
 
 [lib]
@@ -21,6 +21,8 @@ sha2 = "=0.10.9"
 narwhal_command_core = { path = "../command_core" }
 # Shared recent-files (MRU) contract (#519), also linked directly by native/welcome.
 narwhal-startup = { path = "../startup" }
+# Canonical NWMRC01 record-stream comparison (#687).
+narwhal-document-mirror = { path = "../document_mirror" }
 
 [profile.dev]
 debug = 0
