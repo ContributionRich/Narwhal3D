@@ -1570,3 +1570,161 @@ fn startup_preflight_imports_only_existing_modules() {
     let broken = format!("{source}\n    from narwhal3d import divide as divide_mod\n");
     assert!(startup_imports(&broken).iter().any(|n| n == "divide"));
 }
+
+// #791: portable fixture/publication assertions retired from
+// spike/test_native_only_policy.py's test_public_fixtures_are_data_not_reference_engines
+// and test_numeric_json_data_has_reviewed_provenance.
+const NUMERIC_DATA: &str = "spike/fixtures/numparse_golden.json";
+const NUMERIC_ORIGIN: &str = "50267dd6d4504b14052d1ab7e54675f3c8750637";
+const NUMERIC_SHA256: &str = "9016730b186ee2f394449b0eaa0c6761c7b5b101b66e89331f005ca0ab2203dd";
+const NUMERIC_BYTES: usize = 329996;
+const NUMERIC_ROWS: [(&str, u64); 2] = [("15.1.0", 2544), ("16.0.0", 2624)];
+const HOST_DATA: &str = "native/ui_core/tests/data/host_ui31.json";
+
+fn registered(c: &Value, key: &str, path: &str) -> bool {
+    strings(&c[key]).iter().any(|p| p == path)
+}
+
+/// Replace UTF-16 surrogate escapes (which CPython's json.loads accepts and
+/// serde_json refuses) with U+FFFD, copying every other byte and escape pair.
+fn no_surrogates(blob: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(blob.len());
+    let mut i = 0;
+    while i < blob.len() {
+        if blob[i] != b'\\' || i + 1 == blob.len() {
+            out.push(blob[i]);
+            i += 1;
+            continue;
+        }
+        if blob[i + 1] == b'u' && i + 6 <= blob.len() {
+            let hex = std::str::from_utf8(&blob[i + 2..i + 6]).unwrap_or("");
+            if let Ok(unit) = u16::from_str_radix(hex, 16) {
+                if (0xd800..=0xdfff).contains(&unit) {
+                    out.extend_from_slice(b"\\ufffd");
+                } else {
+                    out.extend_from_slice(&blob[i..i + 6]);
+                }
+                i += 6;
+                continue;
+            }
+        }
+        out.extend_from_slice(&blob[i..i + 2]);
+        i += 2;
+    }
+    out
+}
+
+/// A membership assertion with its own negative control: the same path removed from
+/// a copy of the list must stop being registered, so an always-true check fails here.
+fn assert_registered(c: &Value, key: &str, path: &str) {
+    assert!(
+        registered(c, key, path),
+        "{path} is not registered in {key}"
+    );
+    let mut removed = c.clone();
+    removed[key] = json!(strings(&c[key])
+        .into_iter()
+        .filter(|p| p != path)
+        .collect::<Vec<_>>());
+    assert!(
+        !registered(&removed, key, path),
+        "{path} negative control survived removal from {key}"
+    );
+}
+
+#[test]
+fn test_29_numeric_data_provenance_hash_and_schema_are_independently_pinned() {
+    let r = root();
+    let mut c = config();
+    let blob = fs::read(r.join(NUMERIC_DATA)).unwrap();
+    let provenance = c["FROZEN_JSON_FILES"][NUMERIC_DATA].clone();
+    // Literal reviewed capture, not values re-blessed from the producer under test.
+    assert_eq!(blob.len(), NUMERIC_BYTES);
+    assert_eq!(sha(&blob), NUMERIC_SHA256);
+    assert_eq!(provenance["origin"], NUMERIC_ORIGIN);
+    assert_eq!(provenance["sha256"], NUMERIC_SHA256);
+    // The full row-count table, in both directions, counted from the pinned bytes
+    // with CPython's surrogate tolerance.
+    let data: Value = serde_json::from_slice(&no_surrogates(&blob)).unwrap();
+    let data = data.as_object().unwrap();
+    assert_eq!(data.len(), NUMERIC_ROWS.len());
+    for (version, rows) in NUMERIC_ROWS {
+        assert_eq!(
+            data[version].as_array().unwrap().len() as u64,
+            rows,
+            "{version}"
+        );
+        assert_eq!(provenance["rows"][version], rows, "{version}");
+    }
+    for version in provenance["rows"].as_object().unwrap().keys() {
+        assert!(
+            data.contains_key(version),
+            "dropped fixture version {version}"
+        );
+    }
+    // Published as non-executable test data and required in the publication set.
+    assert_registered(&c, "TEST_FILES", NUMERIC_DATA);
+    assert_registered(&c, "REQUIRED", NUMERIC_DATA);
+    // The native scan agrees with the reviewed provenance.
+    assert_eq!(
+        serde_json::from_slice::<Value>(
+            &frozen_scan("frozen_json_scan", NUMERIC_DATA, &blob, &c).unwrap()
+        )
+        .unwrap(),
+        provenance
+    );
+    // Hash first: edited and truncated bytes are refused by provenance, not schema.
+    for edited in [
+        [blob.as_slice(), b" "].concat(),
+        blob[..blob.len() / 2].to_vec(),
+    ] {
+        assert!(frozen_scan("frozen_json_scan", NUMERIC_DATA, &edited, &c)
+            .unwrap_err()
+            .contains("provenance hash"));
+    }
+    // Schema second: a malformed row table whose hash was deliberately recalibrated
+    // passes provenance and must still be refused by row validation.
+    let wrong = br#"{"15.1.0":"not rows","16.0.0":[]}"#;
+    c["FROZEN_JSON_FILES"][NUMERIC_DATA]["sha256"] = sha(wrong).into();
+    assert!(frozen_scan("frozen_json_scan", NUMERIC_DATA, wrong, &c)
+        .unwrap_err()
+        .contains("row count"));
+}
+
+#[test]
+fn test_29_public_data_fixtures_are_registered_non_executable_json() {
+    let r = root();
+    let c = config();
+    for path in [HOST_DATA] {
+        let blob = fs::read(r.join(path)).unwrap();
+        assert!(
+            serde_json::from_slice::<Value>(&blob).unwrap().is_object(),
+            "{path}"
+        );
+        // Captured data is JSON, never executable source hiding behind a data name.
+        let executable = [blob.as_slice(), b"\ndef reference(): return 1\n"].concat();
+        assert!(
+            serde_json::from_slice::<Value>(&executable).is_err(),
+            "{path}"
+        );
+        assert_registered(&c, "NATIVE_FILES", path);
+        assert_registered(&c, "REQUIRED", path);
+    }
+    // A retired executable oracle cannot reappear as a public test.
+    for path in ["spike/fixtures/textfield_168212d4.py"] {
+        assert!(!registered(&c, "TEST_FILES", path), "{path}");
+        assert!(!registered(&c, "REQUIRED", path), "{path}");
+    }
+    // The native numeric parser and its host test stay published.
+    for path in [
+        "native/pure_core/src/numparse_owned.rs",
+        "spike/test_numparse_owned.py",
+    ] {
+        assert!(
+            registered(&c, "NATIVE_FILES", path) || registered(&c, "TEST_FILES", path),
+            "{path}"
+        );
+        assert_registered(&c, "REQUIRED", path);
+    }
+    assert_registered(&c, "ROOT_FILES", "docs/reviews/2026-10-31-native-only.md");
+}
