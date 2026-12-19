@@ -47,6 +47,7 @@ pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "attributes",
     "create_layer",
     "create_group",
+    "command",
 ];
 
 pub fn is_supported_operation(op: &str) -> bool {

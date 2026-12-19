@@ -285,6 +285,7 @@ fn action_op_name(action: &Action) -> &'static str {
         Action::Attributes { .. } => "attributes",
         Action::CreateLayer { .. } => "create_layer",
         Action::CreateGroup { .. } => "create_group",
+        Action::Command { .. } => "command",
     }
 }
 
