@@ -895,6 +895,9 @@ mod window {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some(narwhal_host::supervised::WORKER_ARG) {
+        narwhal_host::supervised::serve();
+    }
     let started = Instant::now();
     let result = parse().and_then(|args| {
         if let Some(path) = &args.fixture {

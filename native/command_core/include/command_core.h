@@ -88,6 +88,16 @@ extern "C" {
 #define NC_COMMAND_PYRAMID 52u /* exact solid primitive */
 #define NC_COMMAND_TRUNCATED_PYRAMID 53u /* exact solid primitive */
 #define NC_COMMAND_TUBE 54u /* exact solid primitive */
+#define NC_COMMAND_PLANAR_SRF 57u /* surface_cmds */
+#define NC_COMMAND_EDGE_SRF 58u /* surface_cmds */
+#define NC_COMMAND_CAP 59u /* surface_cmds */
+#define NC_COMMAND_EXTRUDE_SRF 60u /* surface_cmds */
+#define NC_COMMAND_EXTRUDE_CRV_TO_POINT 61u /* surface_cmds */
+#define NC_COMMAND_EXTRUDE_CRV_TAPERED 62u /* surface_cmds */
+#define NC_COMMAND_SWEEP1 63u /* surface_cmds */
+#define NC_COMMAND_OFFSET_SRF 64u /* surface_cmds */
+#define NC_COMMAND_SHELL 65u /* surface_cmds */
+#define NC_COMMAND_SRF_PT 66u /* surface_cmds */
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
 #define NC_COMMAND_CURVATURE 45u /* #978: exact curve/surface curvature reporting and MarkCurvature */
 
@@ -394,6 +404,7 @@ extern "C" {
 /* MarkCurvature (#978): nc_session_effect_points gives {evaluated_point, center_0, x_0, y_0,
  * {radius_0, 0, 0}, ...} for 0, 1, or 2 curvature circles; point[] = evaluated_point.
  * APPLIED: revision > effect_revision, text = display name(s). */
+/* Surface commands: names = inputs (Sweep1 rail then sections); points = {distance, draft_deg, flags}, cplane z, [apex]. APPLIED: text = display names. */
 #define NC_EFFECT_MARK_CURVATURE 44u
 /* Solid primitives: nc_session_effect_points gives {center, x, y, z, params...} (primitives.rs). */
 #define NC_EFFECT_CREATE_SPHERE 45u
@@ -404,6 +415,16 @@ extern "C" {
 #define NC_EFFECT_CREATE_PYRAMID 50u
 #define NC_EFFECT_CREATE_TRUNCATED_PYRAMID 51u
 #define NC_EFFECT_CREATE_TUBE 52u
+#define NC_EFFECT_CREATE_PLANAR_SRF 55u
+#define NC_EFFECT_CREATE_EDGE_SRF 56u
+#define NC_EFFECT_CAP_OBJECTS 57u
+#define NC_EFFECT_EXTRUDE_SRF 58u
+#define NC_EFFECT_EXTRUDE_CRV_TO_POINT 59u
+#define NC_EFFECT_EXTRUDE_CRV_TAPERED 60u
+#define NC_EFFECT_CREATE_SWEEP1 61u
+#define NC_EFFECT_OFFSET_SRF 62u
+#define NC_EFFECT_SHELL_SOLID 63u
+#define NC_EFFECT_CREATE_SRF_PT 64u
 
 /* CrvDeviation: role 0/1 select first/second curve (option SubCrv), role 2 host feeds
  * both curves via nc_session_feed_curve, role 3 SubCrv picker active, role 4 markers

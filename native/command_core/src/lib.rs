@@ -44,6 +44,7 @@ pub mod rectangle;
 pub mod revolve;
 pub mod selection;
 pub mod split;
+pub mod surface_cmds;
 pub mod text;
 pub mod trim;
 
@@ -875,6 +876,7 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 engine::Payload::CreateRectangle(corners, _) => corners[0],
                 engine::Payload::CreatePlanarSurface(corners) => corners[0],
                 engine::Payload::CreatePipe(request) => request.rows()[1],
+                engine::Payload::Surface(request) => request.rows()[0],
                 engine::Payload::CreateRevolve(request) => request.axis[0],
                 engine::Payload::MarkCurvature { point, .. } => *point,
                 _ => [0.0; 3],
@@ -1317,6 +1319,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             engine::Payload::CreateRectangle(corners, _) => corners[0],
             engine::Payload::CreatePlanarSurface(corners) => corners[0],
             engine::Payload::CreatePipe(request) => request.rows()[1],
+            engine::Payload::Surface(request) => request.rows()[0],
             engine::Payload::CreateRevolve(request) => request.axis[0],
             engine::Payload::CreateArrayPolar(request) => {
                 request.rows().get(3).copied().unwrap_or([0.0; 3])

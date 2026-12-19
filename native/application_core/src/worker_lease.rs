@@ -177,6 +177,25 @@ fn verdict(line: &[u8]) -> Result<bool, String> {
 pub(crate) fn request(contained: &Contained, request: &str) -> Result<(), String> {
     request_in(&LEASE, contained, request)
 }
+/// Run one request directory in the leased supervised worker (the Rust entry other native
+/// hosts use: the same supervisor, containment and lease as the Python `cap_worker`).
+pub fn run_leased(
+    supervisor: &str,
+    timeout_ms: u64,
+    memory_mib: u64,
+    environment: BTreeMap<String, String>,
+    command: Vec<String>,
+    request: &str,
+) -> Result<(), String> {
+    let contained = Contained {
+        supervisor: supervisor.to_owned(),
+        timeout_ms,
+        memory_mib,
+        environment,
+        command,
+    };
+    request_in(&LEASE, &contained, request)
+}
 /// The idle leased supervisor's process id, if one is kept.
 pub(crate) fn process() -> Option<u32> {
     let slot = LEASE.lock().ok()?;

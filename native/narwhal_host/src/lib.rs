@@ -26,6 +26,7 @@ pub mod render;
 pub mod select;
 pub mod snap;
 pub mod strokefont;
+pub mod supervised;
 pub mod tess;
 pub mod ui;
 

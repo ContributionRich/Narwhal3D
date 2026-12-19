@@ -399,7 +399,11 @@ fn native_is_claimed_only_for_implemented_commands_with_the_adapter_enabled() {
         .iter()
         .map(|(_, _, id)| *id)
         .collect();
-    assert_eq!(gated, vec![CommandId::Polyline]);
+    assert_eq!(gated[0], CommandId::Polyline);
+    // The surface commands (surface_cmds) are performed only by the native host.
+    assert!(gated[1..]
+        .iter()
+        .all(|id| narwhal_command_core::surface_cmds::is_surface(*id)));
     let ungated: Vec<_> = want
         .iter()
         .filter(|(_, id)| !gated.contains(id))

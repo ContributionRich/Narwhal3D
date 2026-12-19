@@ -38,6 +38,7 @@ use crate::protocol::{
 use crate::rectangle::{self, RectangleState};
 use crate::revolve;
 use crate::split;
+use crate::surface_cmds;
 use crate::text;
 use crate::trim;
 use narwhal_pure_core::bevel_options;
@@ -120,6 +121,16 @@ pub enum CommandId {
     Tube = 54,
     /// `Chamfer` (curves): a straight line cutting the corner between two curves.
     Chamfer = 41,
+    PlanarSrf = 57,
+    EdgeSrf = 58,
+    Cap = 59,
+    ExtrudeSrf = 60,
+    ExtrudeCrvToPoint = 61,
+    ExtrudeCrvTapered = 62,
+    Sweep1 = 63,
+    OffsetSrf = 64,
+    Shell = 65,
+    SrfPt = 66,
 }
 
 impl CommandId {
@@ -176,6 +187,16 @@ impl CommandId {
             44 => Some(Self::Offset),
             45 => Some(Self::Curvature),
             46 => Some(Self::CrvDeviation),
+            57 => Some(Self::PlanarSrf),
+            58 => Some(Self::EdgeSrf),
+            59 => Some(Self::Cap),
+            60 => Some(Self::ExtrudeSrf),
+            61 => Some(Self::ExtrudeCrvToPoint),
+            62 => Some(Self::ExtrudeCrvTapered),
+            63 => Some(Self::Sweep1),
+            64 => Some(Self::OffsetSrf),
+            65 => Some(Self::Shell),
+            66 => Some(Self::SrfPt),
             42 => Some(Self::Join),
             47 => Some(Self::Sphere),
             48 => Some(Self::Cone),
@@ -785,6 +806,16 @@ impl CommandId {
             // MEASURED: commands.py OffsetCmd; `offset::OffsetState` owns the hooks.
             Self::Offset => offset::descriptor(),
             Self::Join => join::descriptor(),
+            c @ (Self::PlanarSrf
+            | Self::EdgeSrf
+            | Self::Cap
+            | Self::ExtrudeSrf
+            | Self::ExtrudeCrvToPoint
+            | Self::ExtrudeCrvTapered
+            | Self::Sweep1
+            | Self::OffsetSrf
+            | Self::Shell
+            | Self::SrfPt) => surface_cmds::descriptor(c),
             // MEASURED: commands.py SplitCmd; `split::SplitState` owns the steps.
             Self::Split => split::descriptor(),
             // MEASURED: commands.py TrimCmd; `trim::TrimState` owns the picks.
@@ -1056,10 +1087,16 @@ pub enum Transition {
 /// NOT implemented: `CommandId::from_raw` refuses each one, so `nc_session_create` answers
 /// `NC_UNSUPPORTED`. A PR that implements a family adds the variant with exactly this value and
 /// moves its row out of these tables; the numbering is written down in the crate README.
-pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[];
+pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
+    (55, "parity worker B (MoveFace)"),
+    (56, "parity worker B (MoveEdge)"),
+];
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
-pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[];
+pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
+    (53, "parity worker B (MoveFace)"),
+    (54, "parity worker B (MoveEdge)"),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -1225,6 +1262,18 @@ pub enum EffectKind {
     CreateFilletCurves = 39,
     /// One chamfer, laid out as [`EffectKind::CreateFilletCurves`] (group 2 is the line).
     CreateChamferCurves = 40,
+    /// Surface commands (`surface_cmds`): names = inputs (Sweep1: rail then sections);
+    /// points = `SurfaceRequest::rows`. APPLIED text = the created display names.
+    CreatePlanarSrf = 55,
+    CreateEdgeSrf = 56,
+    CapObjects = 57,
+    ExtrudeSrf = 58,
+    ExtrudeCrvToPoint = 59,
+    ExtrudeCrvTapered = 60,
+    CreateSweep1 = 61,
+    OffsetSrf = 62,
+    ShellSolid = 63,
+    CreateSrfPt = 64,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1425,6 +1474,8 @@ pub enum Payload {
     CreateFilletCurves(fillet::CornerRequest),
     /// One chamfer's document change.
     CreateChamferCurves(fillet::CornerRequest),
+    /// One surface command's exact build (`surface_cmds`).
+    Surface(Box<surface_cmds::SurfaceRequest>),
     Execute(Vec<Arg>),
 }
 
@@ -1497,6 +1548,7 @@ impl Effect {
             Payload::JoinCurves(_) => EffectKind::JoinCurves,
             Payload::CreateFilletCurves(_) => EffectKind::CreateFilletCurves,
             Payload::CreateChamferCurves(_) => EffectKind::CreateChamferCurves,
+            Payload::Surface(ref r) => r.kind(),
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -1737,6 +1789,7 @@ pub struct Session {
     extend: extend::ExtendState,
     /// `Offset`'s OutputLayer bookkeeping.
     offset: offset::OffsetState,
+    surface: surface_cmds::SurfaceState,
     /// `Split` mode, chosen objects and fed curves.
     split: split::SplitState,
     /// `Trim` cutters, fed data, the pending pick and the trim count.
@@ -1899,6 +1952,7 @@ impl Session {
             divide: divide::DivideState::default(),
             extend: extend::ExtendState::default(),
             offset: offset::OffsetState::default(),
+            surface: surface_cmds::SurfaceState::default(),
             split: split::SplitState::default(),
             trim: trim::TrimState::default(),
             corner: fillet::CornerState::new(command == Some(CommandId::Chamfer)),
@@ -2760,6 +2814,33 @@ impl Session {
                                     request,
                                     Transition::Cancelled,
                                     Some(msg),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
+                    Some(
+                        c @ (CommandId::PlanarSrf
+                        | CommandId::EdgeSrf
+                        | CommandId::Cap
+                        | CommandId::ExtrudeSrf
+                        | CommandId::ExtrudeCrvToPoint
+                        | CommandId::ExtrudeCrvTapered
+                        | CommandId::Sweep1
+                        | CommandId::OffsetSrf
+                        | CommandId::Shell
+                        | CommandId::SrfPt),
+                    ) => {
+                        match surface_cmds::payload(c, &self.surface, &self.protocol, self.cplane.z)
+                        {
+                            Ok(payload) => payload,
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
                                     clear_selection,
                                 );
                                 return (self, reply);
@@ -4103,6 +4184,8 @@ impl Session {
             // MEASURED (R5 Fillet item 5, R5 Chamfer): the radius and distances carry over.
             Some(CommandId::Fillet) => &["Radius"],
             Some(CommandId::Chamfer) => &["Distances"],
+            // MEASURED `OffsetSrfCmd._sticky_distance`.
+            Some(CommandId::OffsetSrf) => &["Distance"],
             _ => &[],
         }
     }
@@ -5254,6 +5337,18 @@ impl Session {
             let step = next.array.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::SrfPt) {
+            let step = next.surface.feed_srfpt(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Shell) {
+            let step = next.surface.feed_shell(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::OffsetSrf) {
+            let step = next.surface.feed_offset(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::Offset) {
             let step = next.offset.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
@@ -5958,6 +6053,7 @@ impl Session {
             Payload::TrimCurves(request) => &request.names,
             Payload::CreateOffsetCurve(request) => std::slice::from_ref(&request.name),
             Payload::JoinCurves(names) => names,
+            Payload::Surface(r) if r.sections.is_empty() => &r.names,
             Payload::CreateFilletCurves(request) | Payload::CreateChamferCurves(request) => {
                 &request.names
             }
@@ -6076,6 +6172,7 @@ impl Session {
             }
             Payload::CreatePlanarSurface(corners) => corners.to_vec(),
             Payload::CreatePipe(ref request) => request.rows(),
+            Payload::Surface(ref request) => request.rows(),
             Payload::CreateRevolve(ref request) => request.rows(),
             Payload::CreateArray(ref request) => request.offsets.clone(),
             Payload::CreateArrayPolar(ref request) => request.rows(),
@@ -6692,6 +6789,15 @@ impl Session {
                     return Err(Error::Malformed);
                 }
                 let message = revolve::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                (Transition::Done, message)
+            }
+            (Payload::Surface(request), Outcome::Applied { revision, text }) => {
+                if revision <= pending.base_revision || !valid_text(text) {
+                    return Err(Error::Malformed);
+                }
+                let message =
+                    surface_cmds::applied_message(request, text).ok_or(Error::Malformed)?;
                 next.revision = revision;
                 (Transition::Done, message)
             }

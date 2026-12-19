@@ -1,0 +1,1185 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Document effects of command_core's surface commands (`surface_cmds`): PlanarSrf, EdgeSrf,
+//! Cap, ExtrudeSrf, ExtrudeCrvToPoint, ExtrudeCrvTapered, Sweep1 and OffsetSrf. Every result
+//! is an exact geometry_core recipe replayed through OCCT (never faceted) and published as
+//! ONE Undo record; anything the recipe cannot carry is refused by name and changes nothing.
+use super::{exact_solid, nurbs_profile, App};
+use crate::document::{Document, Geometry, NurbsCurve};
+use narwhal_command_core::engine::CommandId;
+use narwhal_command_core::other_commands::planarsrf_plan as psp;
+use narwhal_command_core::surface_cmds::{self as sc, SurfaceRequest};
+use serde_json::{json, Value};
+
+type P3 = [f64; 3];
+
+fn sub(a: P3, b: P3) -> P3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn dot(a: P3, b: P3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: P3, b: P3) -> P3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn curve_named<'a>(doc: &'a Document, name: &str) -> Result<&'a NurbsCurve, String> {
+    match doc.objects.iter().find(|o| o.id_string() == name) {
+        Some(o) => match &o.geometry {
+            Geometry::Curve(c) => Ok(c),
+            _ => Err(format!("{name}: not a curve")),
+        },
+        None => Err(format!("{name}: no longer in the document")),
+    }
+}
+
+/// The exact recipe of a surface/polysurface/solid object (its operand `a`).
+fn recipe_named(doc: &Document, name: &str) -> Result<Value, String> {
+    match doc.objects.iter().find(|o| o.id_string() == name) {
+        Some(o) => match &o.geometry {
+            Geometry::Solid(crate::exact::Source::Recipe(j)) => {
+                serde_json::from_str(j).map_err(|e| e.to_string())
+            }
+            Geometry::Solid(_) => Err(format!(
+                "{name}: an exact object without a recipe is not supported in the native host yet"
+            )),
+            _ => Err(format!("{name}: not a surface or polysurface")),
+        },
+        None => Err(format!("{name}: no longer in the document")),
+    }
+}
+
+fn closed(c: &NurbsCurve) -> bool {
+    let p = crate::tess::sample_curve(c, 0.0);
+    p.len() > 2 && {
+        let d = sub(p[0], p[p.len() - 1]);
+        dot(d, d).sqrt() <= 1e-9 * (1.0 + dot(p[0], p[0]).sqrt())
+    }
+}
+
+/// The plane normal of a planar curve (Newell's method on exact samples), if it is planar.
+pub(super) fn plane_normal(c: &NurbsCurve) -> Option<P3> {
+    let p = crate::tess::sample_curve(c, 0.0);
+    if p.len() < 3 {
+        return None;
+    }
+    let mut n = [0.0; 3];
+    let o = p[0];
+    for w in p.windows(2) {
+        let c = cross(sub(w[0], o), sub(w[1], o));
+        n = [n[0] + c[0], n[1] + c[1], n[2] + c[2]];
+    }
+    let len = dot(n, n).sqrt();
+    let size = p
+        .iter()
+        .map(|q| dot(sub(*q, o), sub(*q, o)).sqrt())
+        .fold(0.0, f64::max);
+    if len <= 1e-12 * size * size {
+        // An open straight-ish curve: the chord and its bend give the plane.
+        let a = sub(p[p.len() / 2], o);
+        let b = sub(p[p.len() - 1], o);
+        let n = cross(a, b);
+        let l = dot(n, n).sqrt();
+        return (l > 1e-12 * size * size).then(|| n.map(|v| v / l));
+    }
+    let n = n.map(|v| v / len);
+    p.iter()
+        .all(|q| dot(sub(*q, o), n).abs() <= 1e-7 * size.max(1.0))
+        .then_some(n)
+}
+
+/// MEASURED `bridge.curve_recipe`: a profile travels BY TYPE, because the type decides
+/// what OCCT builds -- a circle as `circle` (a disc extrudes to {CYLINDER:1, PLANE:2}; as a
+/// B-spline it is a SURFACEOFEXTRUSION), a degree-1 curve as `polyline`, else `nurbs`.
+pub(crate) fn typed_profile(c: &NurbsCurve) -> Value {
+    if c.order == 2 {
+        let pts: Vec<P3> = c
+            .cvs
+            .chunks_exact(4)
+            .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+            .collect();
+        return json!({"ctype": "polyline", "points": pts});
+    }
+    let p = crate::tess::sample_curve(c, 0.0);
+    if p.len() < 5 {
+        return nurbs_profile(c);
+    }
+    let (a, b, q) = (p[0], p[p.len() / 3], p[2 * p.len() / 3]);
+    // Circumcentre of three samples, then every sample at that radius in one plane.
+    let (ab, aq) = (sub(b, a), sub(q, a));
+    let w = cross(ab, aq);
+    let ww = dot(w, w);
+    if ww <= 0.0 {
+        return nurbs_profile(c);
+    }
+    let t1 = cross(w, ab).map(|v| v * dot(aq, aq));
+    let t2 = cross(aq, w).map(|v| v * dot(ab, ab));
+    let o = [0, 1, 2].map(|k| a[k] + (t1[k] + t2[k]) / (2.0 * ww));
+    let r = dot(sub(a, o), sub(a, o)).sqrt();
+    let n = w.map(|v| v / ww.sqrt());
+    let tol = 1e-9 * r.max(1.0);
+    let round = r > 0.0
+        && p.iter().all(|x| {
+            (dot(sub(*x, o), sub(*x, o)).sqrt() - r).abs() <= tol && dot(sub(*x, o), n).abs() <= tol
+        });
+    if !round {
+        return nurbs_profile(c);
+    }
+    if closed(c) {
+        return json!({"ctype": "circle", "radius": r, "center": o, "normal": n});
+    }
+    // An arc (`IsArc and not IsCircle`): start angle 0 on its x axis, counter-clockwise
+    // about `normal` (oriented by the samples' direction) to the end.
+    let x = sub(a, o).map(|v| v / r);
+    let n = if dot(cross(sub(p[1], o), sub(p[2], o)), n) < 0.0 {
+        n.map(|v| -v)
+    } else {
+        n
+    };
+    let y = cross(n, x);
+    let e = sub(p[p.len() - 1], o);
+    let mut end = dot(e, y).atan2(dot(e, x));
+    if end <= 1e-12 {
+        end += std::f64::consts::TAU;
+    }
+    json!({"ctype": "arc", "radius": r, "center": o, "normal": n, "xaxis": x,
+        "start": 0.0, "end": end})
+}
+
+/// Whether `pt` lies inside the closed polygon `poly`, both projected onto the plane `n`.
+fn inside(poly: &[P3], pt: P3, n: P3) -> bool {
+    let k = (0..3)
+        .max_by(|a, b| n[*a].abs().total_cmp(&n[*b].abs()))
+        .unwrap_or(2);
+    let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+    let mut c = false;
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        if (a[v] > pt[v]) != (b[v] > pt[v])
+            && pt[u] < (b[u] - a[u]) * (pt[v] - a[v]) / (b[v] - a[v]) + a[u]
+        {
+            c = !c;
+        }
+    }
+    c
+}
+
+/// MEASURED `occt.planar_regions`: a curve wholly inside another is a hole; nesting
+/// depth parity alternates outer boundary / hole. Returns each face's loops (indices).
+fn planar_regions(curves: &[&NurbsCurve], n: P3) -> Vec<Vec<usize>> {
+    let polys: Vec<Vec<P3>> = curves
+        .iter()
+        .map(|c| crate::tess::sample_curve(c, 0.0))
+        .collect();
+    let within = |i: usize, j: usize| i != j && polys[i].iter().all(|p| inside(&polys[j], *p, n));
+    let depth: Vec<usize> = (0..curves.len())
+        .map(|i| (0..curves.len()).filter(|j| within(i, *j)).count())
+        .collect();
+    let mut faces: Vec<Vec<usize>> = Vec::new();
+    for i in (0..curves.len()).filter(|i| depth[*i].is_multiple_of(2)) {
+        let mut loops = vec![i];
+        loops.extend((0..curves.len()).filter(|h| depth[*h] == depth[i] + 1 && within(*h, i)));
+        faces.push(loops);
+    }
+    faces
+}
+
+impl App {
+    /// Shell's face prompt is active (viewport clicks pick faces, MEASURED `ShellCmd.pick_face`).
+    pub(super) fn picking_shell_faces(&self) -> bool {
+        self.runner.active_name() == Some("Shell")
+            && self
+                .runner
+                .prompt()
+                .is_some_and(|p| p.starts_with("Select faces to remove"))
+    }
+
+    /// The exact solid face under the cursor: the solid's name and the face's 1-based id
+    /// (the nearest face hit by the pick ray, in front of everything else).
+    pub(super) fn face_at(&self, x: f64, y: f64) -> Option<(String, u32)> {
+        let cam = self.view_camera(x, y)?;
+        let m = cam.view_projection();
+        let clip = |p: P3| -> Option<(f64, f64, f64)> {
+            let row = |r: usize| (0..3).map(|k| m[r * 4 + k] * p[k]).sum::<f64>() + m[r * 4 + 3];
+            let w = row(3);
+            let (sx, sy) = crate::snap::project(cam, p)?;
+            (w > 1e-12).then(|| (sx, sy, row(2) / w))
+        };
+        let mut best: Option<(f64, String, u32)> = None;
+        for o in &self.scene.doc.objects {
+            if !matches!(o.geometry, Geometry::Solid(_)) {
+                continue;
+            }
+            let Some(d) = self.scene.exact.get(&o.id) else {
+                continue;
+            };
+            for (k, f) in d.faces.iter().enumerate() {
+                for t in &f.triangles {
+                    let Some([a, b, c]) = t
+                        .iter()
+                        .map(|i| clip(f.vertices[*i as usize]))
+                        .collect::<Option<Vec<_>>>()
+                        .and_then(|v| <[_; 3]>::try_from(v).ok())
+                    else {
+                        continue;
+                    };
+                    let area = (b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1);
+                    if area.abs() < 1e-12 {
+                        continue;
+                    }
+                    let w1 = ((b.0 - x) * (c.1 - y) - (c.0 - x) * (b.1 - y)) / area;
+                    let w2 = ((c.0 - x) * (a.1 - y) - (a.0 - x) * (c.1 - y)) / area;
+                    let w3 = 1.0 - w1 - w2;
+                    if w1 < 0.0 || w2 < 0.0 || w3 < 0.0 {
+                        continue;
+                    }
+                    let z = w1 * a.2 + w2 * b.2 + w3 * c.2;
+                    if best.as_ref().is_none_or(|b| z < b.0) {
+                        best = Some((z, o.id_string(), k as u32 + 1));
+                    }
+                }
+            }
+        }
+        best.map(|b| (b.1, b.2))
+    }
+
+    pub(super) fn surface_effect(&mut self, r: SurfaceRequest) -> Result<(String, bool), String> {
+        let doc = &self.scene.doc;
+        let mut remove: Vec<String> = Vec::new();
+        let mut self_remove: Vec<String> = Vec::new();
+        let mut extra: Option<String> = None;
+        let mut through: Option<f64> = None;
+        let made: Vec<Geometry> = match r.command {
+            CommandId::PlanarSrf => {
+                let rows: Vec<u8> = r
+                    .names
+                    .iter()
+                    .map(|n| match curve_named(doc, n) {
+                        Ok(c) => {
+                            psp::PLANARSRF_CURVE | if closed(c) { psp::PLANARSRF_CLOSED } else { 0 }
+                        }
+                        Err(_) => 0,
+                    })
+                    .collect();
+                let build = match psp::decide(psp::PLANARSRF_PLAN, &rows, &[], 0)? {
+                    psp::PlanarSrfDecision::Build { rows } => rows,
+                    psp::PlanarSrfDecision::Done { message } => return Err(message),
+                };
+                let curves: Vec<&NurbsCurve> = r
+                    .names
+                    .iter()
+                    .zip(&build)
+                    .filter(|(_, b)| **b)
+                    .map(|(n, _)| curve_named(doc, n))
+                    .collect::<Result<_, _>>()?;
+                let n = curves
+                    .first()
+                    .and_then(|c| plane_normal(c))
+                    .ok_or("PlanarSrf: PlanarSrf needs PLANAR curves")?;
+                let o = crate::tess::sample_curve(curves[0], 0.0)[0];
+                for c in &curves {
+                    let cn = plane_normal(c).ok_or("PlanarSrf: PlanarSrf needs PLANAR curves")?;
+                    let off = crate::tess::sample_curve(c, 0.0)
+                        .iter()
+                        .map(|q| dot(sub(*q, o), n).abs())
+                        .fold(0.0, f64::max);
+                    if cross(cn, n).iter().any(|v| v.abs() > 1e-7) || off > 1e-7 {
+                        return Err("PlanarSrf: the curves are not all in the same plane".into());
+                    }
+                }
+                let faces = planar_regions(&curves, n);
+                let made = faces
+                    .iter()
+                    .map(|f| {
+                        let loops: Vec<Value> = f
+                            .iter()
+                            .map(|i| json!([typed_profile(curves[*i])]))
+                            .collect();
+                        exact_solid("PlanarSrf", json!({"kind": "planar_face", "loops": loops}))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let names: Vec<&str> = r.names.iter().map(String::as_str).collect();
+                if let psp::PlanarSrfDecision::Done { message } =
+                    psp::decide(psp::PLANARSRF_RESULT, &rows, &names, made.len())?
+                {
+                    extra = (!message.is_empty()).then_some(message);
+                }
+                made
+            }
+            CommandId::EdgeSrf => {
+                let mut curves: Vec<Value> = r
+                    .names
+                    .iter()
+                    .map(|n| curve_named(doc, n).map(typed_profile))
+                    .collect::<Result<_, _>>()?;
+                if curves.len() == 2 {
+                    // MEASURED `bridge.make_edge_srf`: two curves are closed with straight
+                    // segments between their ends.
+                    let ends = |n: &str| -> Result<(P3, P3), String> {
+                        let p = crate::tess::sample_curve(curve_named(doc, n)?, 0.0);
+                        Ok((p[0], p[p.len() - 1]))
+                    };
+                    let (a0, a1) = ends(&r.names[0])?;
+                    let (b0, b1) = ends(&r.names[1])?;
+                    curves = vec![
+                        curves[0].clone(),
+                        json!({"ctype": "line", "a": a1, "b": b1}),
+                        curves[1].clone(),
+                        json!({"ctype": "line", "a": b0, "b": a0}),
+                    ];
+                }
+                vec![exact_solid(
+                    "EdgeSrf",
+                    json!({"kind": "edge_surface", "curves": curves}),
+                )?]
+            }
+            CommandId::SrfPt => {
+                // MEASURED `bridge.make_srf_pt`: the same native corner checks and messages;
+                // three corners are the exact planar triangle, four the exact bilinear patch
+                // (a Straight loft between the edges 1->2 and 4->3 is that degree-1 x 1 surface).
+                let c = &r.picks;
+                let fail = |m: String| format!("SrfPt: {m}. Nothing was created.");
+                match narwhal_pure_core::surface::corner_problem(c, 1e-9) {
+                    (1, _) => {
+                        return Err(fail(format!(
+                            "SrfPt needs 3 or 4 corner points (got {})",
+                            c.len()
+                        )))
+                    }
+                    (2, [i, j]) => return Err(fail(format!("corners {i} and {j} coincide"))),
+                    (3, _) => return Err(fail("the first three corners are in a line".into())),
+                    _ => {}
+                }
+                let recipe = if c.len() == 3 {
+                    json!({"kind": "planar_face", "loops": [[{"ctype": "polyline",
+                        "points": [c[0], c[1], c[2], c[0]]}]]})
+                } else {
+                    json!({"kind": "loft", "style": "Straight", "cap": false, "curves": [
+                        {"ctype": "line", "a": c[0], "b": c[1]},
+                        {"ctype": "line", "a": c[3], "b": c[2]}]})
+                };
+                vec![exact_solid("SrfPt", recipe)?]
+            }
+            CommandId::Cap => {
+                // MEASURED `bridge.cap_planar_holes_occt`: geometry_core's exact `cap` closure,
+                // replayed in the supervised worker (`crate::supervised`), never in the host.
+                let mut out = Vec::new();
+                for n in &r.names {
+                    let a = recipe_named(doc, n)?;
+                    out.push(exact_solid("Cap", cap_tree(&a)?)?);
+                    remove.push(n.clone());
+                }
+                out
+            }
+            CommandId::ExtrudeSrf => {
+                let mut out = Vec::new();
+                for n in &r.names {
+                    let a = recipe_named(doc, n)?;
+                    let normal = face_normal(&a).ok_or_else(|| {
+                        format!("ExtrudeSrf: {n}: only a planar surface can be extruded in the native host yet")
+                    })?;
+                    let d = narwhal_pure_core::extrude_plan::default_direction(
+                        Some(normal),
+                        r.cplane_z,
+                    )
+                    .map_err(|_| "ExtrudeSrf: the extrusion direction is not finite")?;
+                    let dir = d.map(|v| v * r.distance);
+                    let (both, solid) = (r.flag(sc::SURFACE_BOTH_SIDES), r.flag(sc::SURFACE_SOLID));
+                    // A region with one boundary extrudes through ExtrudeCrv's `extrusion`
+                    // recipe, so a disc gives {CYLINDER:1, PLANE:2}; a region with holes stays
+                    // the exact `prism` of the face (MEASURED `bridge.make_extrude_srf`).
+                    let loops = a["loops"].as_array().map_or(0, Vec::len);
+                    let single = a["loops"][0].as_array().filter(|l| l.len() == 1);
+                    let recipe = match single {
+                        Some(l) if loops == 1 => json!({"kind": "extrusion", "profile": l[0],
+                            "dir": dir, "both": both, "solid": solid}),
+                        _ => json!({"kind": "prism", "a": a, "dir": dir, "both": both,
+                            "solid": solid}),
+                    };
+                    out.push(exact_solid("ExtrudeSrf", recipe)?);
+                }
+                if r.flag(sc::SURFACE_DELETE_INPUT) {
+                    remove = r.names.clone();
+                }
+                out
+            }
+            CommandId::ExtrudeCrvToPoint => {
+                let profile = curve_named(doc, &r.names[0]).map(typed_profile)?;
+                if r.flag(sc::SURFACE_DELETE_INPUT) {
+                    remove = r.names.clone();
+                }
+                vec![exact_solid(
+                    "ExtrudeCrvToPoint",
+                    json!({"kind": "extrude_to_point", "profile": profile, "apex": r.point,
+                        "solid": r.flag(sc::SURFACE_SOLID)}),
+                )?]
+            }
+            CommandId::ExtrudeCrvTapered => {
+                // MEASURED `ExtrudeCrvTaperedCmd`: `bridge.extrude_curve(.., draft_deg=..)`'s
+                // `extrusion` recipe with draft/corners/flip (replayed supervised).
+                let mut out = Vec::new();
+                for n in &r.names {
+                    let c = curve_named(doc, n)?;
+                    let d = narwhal_pure_core::extrude_plan::default_direction(
+                        plane_normal(c),
+                        r.cplane_z,
+                    )
+                    .map_err(|_| "ExtrudeCrvTapered: the extrusion direction is not finite")?;
+                    out.push(exact_solid(
+                        "ExtrudeCrvTapered",
+                        json!({"kind": "extrusion", "profile": typed_profile(c),
+                            "dir": d.map(|v| v * r.distance), "both": false,
+                            "solid": r.flag(sc::SURFACE_SOLID), "draft": r.draft_deg,
+                            "corners": r.corners, "flip": r.flag(sc::SURFACE_FLIP_ANGLE)}),
+                    )?);
+                }
+                if r.flag(sc::SURFACE_DELETE_INPUT) {
+                    remove = r.names.clone();
+                }
+                out
+            }
+            CommandId::Sweep1 => {
+                let rail = curve_named(doc, &r.names[0]).map(typed_profile)?;
+                let section = curve_named(doc, &r.sections[0]).map(typed_profile)?;
+                vec![exact_solid(
+                    "Sweep1",
+                    json!({"kind": "sweep1", "rail": rail, "section": section}),
+                )?]
+            }
+            CommandId::OffsetSrf => {
+                // MEASURED `OffsetSrfCmd.execute`: a single surface offsets by
+                // `thick_surface` (Solid=Yes) or alone (Solid=No), BothSides at +d and -d
+                // (pure_core `offset_srf_distances`; two solids are united); a polysurface
+                // offsets as one `offset` shape and refuses BothSides.
+                let mut out = Vec::new();
+                for n in &r.names {
+                    let a = recipe_named(doc, n)?;
+                    let bytes = crate::exact::replay(&a.to_string())?;
+                    let single = face_count(&a)? == 1;
+                    let mut distance = r.distance;
+                    if let (true, Some(p)) = (r.flag(sc::SURFACE_THROUGH_POINT), r.point) {
+                        if !single {
+                            return Err(format!(
+                                "OffsetSrf: ThroughPoint needs a single surface; {n:?} is not one"
+                            ));
+                        }
+                        distance = through_distance(&bytes, p)?;
+                        through = Some(distance);
+                    }
+                    if !single {
+                        if r.flag(sc::SURFACE_BOTH_SIDES) {
+                            return Err("OffsetSrf: BothSides on POLYSURFACES is not implemented \
+                                        yet -- a single surface is"
+                                .into());
+                        }
+                        out.push(exact_solid(
+                            "OffsetSrf",
+                            json!({"kind": "offset", "a": a, "distance": distance,
+                                "solid": r.flag(sc::SURFACE_SOLID)}),
+                        )?);
+                        continue;
+                    }
+                    let (count, ds) = narwhal_pure_core::offset_shell::offset_srf_distances(
+                        distance,
+                        r.flag(sc::SURFACE_BOTH_SIDES),
+                        crate::commands::DOCUMENT_TOLERANCE,
+                    )
+                    .map_err(|e| {
+                        use narwhal_pure_core::offset_shell::OffsetSrfPlanError as E;
+                        format!(
+                            "OffsetSrf: {}",
+                            match e {
+                                E::ZeroDistance => "the offset distance must not be zero",
+                                E::InvalidInput => "invalid offset distance or tolerance",
+                            }
+                        )
+                    })?;
+                    let ds = &ds[..count];
+                    if r.flag(sc::SURFACE_SOLID) {
+                        let solids: Vec<Value> = ds
+                            .iter()
+                            .map(|d| json!({"kind": "thick_surface", "a": a, "distance": d}))
+                            .collect();
+                        let recipe = match solids.as_slice() {
+                            [one] => one.clone(),
+                            [s1, s2] => json!({"kind": "boolean", "op": "UNION", "a": s1, "b": s2}),
+                            _ => unreachable!("one or two distances"),
+                        };
+                        out.push(exact_solid("OffsetSrf", recipe)?);
+                    } else {
+                        // OURS: the exact OCCT offset face, where Python fits a NURBS
+                        // approximation (`offset.surface_offset`, exact only for planes).
+                        for d in ds {
+                            out.push(exact_solid(
+                                "OffsetSrf",
+                                json!({"kind": "offset", "a": a, "distance": d, "solid": false}),
+                            )?);
+                        }
+                    }
+                }
+                if r.flag(sc::SURFACE_DELETE_INPUT) {
+                    remove = r.names.clone();
+                }
+                out
+            }
+            CommandId::Shell => {
+                // MEASURED `bridge.shell_occt`: the picked faces (1-based topology ids) and
+                // the faces nearest the picked points are removed; recipe `shell`.
+                let n = &r.names[0];
+                let a = recipe_named(doc, n)?;
+                let o = doc
+                    .objects
+                    .iter()
+                    .find(|o| &o.id_string() == n)
+                    .ok_or("gone")?;
+                let Geometry::Solid(source) = &o.geometry else {
+                    return Err(format!("Shell: {n} is not an exact solid"));
+                };
+                let fresh;
+                let display = match self.scene.exact.get(&o.id) {
+                    Some(d) => d,
+                    None => {
+                        fresh = crate::exact::tessellate(n, source, 0.01)?;
+                        &fresh
+                    }
+                };
+                let count = display.faces.len() as u32;
+                if let Some(bad) = r.faces.iter().find(|f| !(1..=count).contains(*f)) {
+                    return Err(format!("Shell: face {bad} is not a face of the solid"));
+                }
+                let mut remove: Vec<u32> = r.faces.clone();
+                for p in &r.picks {
+                    remove.push(
+                        nearest_face(display, *p).ok_or("Shell: no face is near that point")?,
+                    );
+                }
+                remove.sort_unstable();
+                remove.dedup();
+                if remove.len() as u32 >= count {
+                    return Err("Shell: leave at least one face unselected".into());
+                }
+                let made = exact_solid(
+                    "Shell",
+                    json!({"kind": "shell", "a": a, "remove": remove, "thickness": r.distance}),
+                )?;
+                if r.flag(sc::SURFACE_DELETE_INPUT) {
+                    self_remove.push(n.clone());
+                }
+                vec![made]
+            }
+            other => return Err(format!("{other:?}: not implemented in the native host yet")),
+        };
+        let color = doc
+            .objects
+            .iter()
+            .find(|o| r.names.first() == Some(&o.id_string()))
+            .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
+        remove.extend(self_remove);
+        let names = self
+            .history
+            .replace(&mut self.scene.doc, &remove, made, color)?;
+        if let Some(m) = extra {
+            self.hud.cmd.message(m);
+        }
+        let text = names.join(", ");
+        Ok(match through {
+            // command_core's OffsetSrf ThroughPoint message reads the computed distance.
+            Some(d) => (format!("{text}\n{d}"), true),
+            None => (text, true),
+        })
+    }
+}
+
+/// MEASURED `cap_worker._worker` mode `create`: the version-1 Cap tree
+/// `{kind: cap, version: 1, a, tolerance, source, result}` whose `source` and `result` are
+/// `native_master` snapshots of the operand and the capped shape (geometry_core verifies
+/// that binding on every replay). Both are built in the supervised worker.
+fn cap_tree(a: &Value) -> Result<Value, String> {
+    let tolerance = crate::commands::DOCUMENT_TOLERANCE;
+    let source = crate::exact::replay(&a.to_string())?;
+    let result =
+        crate::exact::replay(&json!({"kind": "cap", "a": a, "tolerance": tolerance}).to_string())?;
+    let tree = json!({"kind": "cap", "version": 1, "a": a, "tolerance": tolerance,
+        "source": native_master(&source)?, "result": native_master(&result)?});
+    // The bound tree must replay (geometry_core checks source/snapshot/result).
+    crate::exact::replay(&tree.to_string())?;
+    Ok(tree)
+}
+
+/// MEASURED `occt_backend.native_master_recipe`: `{kind: native_master, encoding: "OCCT
+/// BinTools", wrapper_type: <the shape's TopoDS class>, data: <base64>}`.
+fn native_master(bytes: &[u8]) -> Result<Value, String> {
+    use base64::Engine as _;
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let node = |w: &str| {
+        json!({"kind": "native_master", "encoding": "OCCT BinTools", "wrapper_type": w,
+            "data": data})
+    };
+    let wrapper = [
+        "TopoDS_Solid",
+        "TopoDS_Shell",
+        "TopoDS_Compound",
+        "TopoDS_CompSolid",
+        "TopoDS_Face",
+    ]
+    .into_iter()
+    .find(|w| crate::exact::replay_flags(&node(w).to_string(), 0).is_ok())
+    .ok_or("Cap: the exact result is not a solid, shell or compound")?;
+    Ok(node(wrapper))
+}
+
+/// The number of faces of an exact recipe (OCCT topology).
+fn face_count(a: &Value) -> Result<usize, String> {
+    Ok(
+        crate::exact::tessellate("count", &crate::exact::Source::Recipe(a.to_string()), 1.0)?
+            .faces
+            .len(),
+    )
+}
+
+/// MEASURED `OffsetSrfCmd._through_distance`: the point's signed distance along the
+/// surface normal at the exact closest point (geometry_core `nearest_face_v1` mode 2, the
+/// `closest_point_and_normal_on_shape` query), signed by pure_core `through_point_distance`.
+fn through_distance(bytes: &[u8], p: P3) -> Result<f64, String> {
+    #[cfg(feature = "exact")]
+    {
+        extern "C" {
+            fn narwhal_geometry_core_nearest_face_v1(
+                data: *const u8,
+                length: usize,
+                mode: u32,
+                point: *const f64,
+                out: *mut f64,
+            ) -> i64;
+        }
+        let mut out = [0f64; 13];
+        let found = unsafe {
+            narwhal_geometry_core_nearest_face_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                2,
+                p.as_ptr(),
+                out.as_mut_ptr(),
+            )
+        };
+        if found != 1 {
+            return Err("OffsetSrf: the surface has no face near that point".into());
+        }
+        narwhal_pure_core::offset_shell::through_point_distance(
+            p,
+            [out[1], out[2], out[3]],
+            [out[4], out[5], out[6]],
+            crate::commands::DOCUMENT_TOLERANCE,
+        )
+        .map_err(|e| {
+            use narwhal_pure_core::offset_shell::ThroughPointError as E;
+            // MEASURED `native_offset_shell.through_point_distance` messages.
+            format!(
+                "OffsetSrf: {}",
+                match e {
+                    E::ZeroDistance => "the point lies on the surface, so the offset would be zero",
+                    E::DegenerateNormal => "the surface normal at the closest point is degenerate",
+                    E::InvalidInput => "invalid through-point coordinates or tolerance",
+                }
+            )
+        })
+    }
+    #[cfg(not(feature = "exact"))]
+    {
+        let _ = (bytes, p);
+        Err("OffsetSrf: ThroughPoint needs the exact (OCCT) build".into())
+    }
+}
+
+/// The 1-based id of the display face nearest `p` (display face order is the topology
+/// order, MEASURED for edges in `App::edge_at`). Only resolves the pick; the geometry built
+/// is the exact recipe.
+fn nearest_face(d: &crate::exact::Display, p: P3) -> Option<u32> {
+    let mut best: Option<(f64, u32)> = None;
+    for (k, f) in d.faces.iter().enumerate() {
+        for t in &f.triangles {
+            let q = closest_on_triangle(p, t.map(|i| f.vertices[i as usize]));
+            let dd = dot(sub(q, p), sub(q, p));
+            if best.is_none_or(|b| dd < b.0) {
+                best = Some((dd, k as u32 + 1));
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// Ericson, Real-Time Collision Detection 5.1.5.
+fn closest_on_triangle(p: P3, [a, b, c]: [P3; 3]) -> P3 {
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let at = |u: f64, v: f64| [0, 1, 2].map(|k| a[k] + ab[k] * u + ac[k] * v);
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = sub(p, b);
+    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return at(d1 / (d1 - d3), 0.0);
+    }
+    let cp = sub(p, c);
+    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return at(0.0, d2 / (d2 - d6));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return [0, 1, 2].map(|k| b[k] + (c[k] - b[k]) * w);
+    }
+    let den = 1.0 / (va + vb + vc);
+    at(vb * den, vc * den)
+}
+
+/// The normal of a `planar_face` recipe's outer loop (the surfaces PlanarSrf/Plane make).
+fn face_normal(a: &Value) -> Option<P3> {
+    if a.get("kind")?.as_str()? != "planar_face" {
+        return None;
+    }
+    let first = a.get("loops")?.get(0)?.get(0)?;
+    if first.get("ctype")?.as_str()? == "circle" {
+        let n: P3 = serde_json::from_value(first.get("normal")?.clone()).ok()?;
+        let l = dot(n, n).sqrt();
+        return (l > 0.0).then(|| n.map(|v| v / l));
+    }
+    let pts: Vec<P3> = match first.get("ctype")?.as_str()? {
+        "polyline" => serde_json::from_value(first.get("points")?.clone()).ok()?,
+        "nurbs" => serde_json::from_value(first.get("poles")?.clone()).ok()?,
+        _ => return None,
+    };
+    let o = *pts.first()?;
+    let mut n = [0.0; 3];
+    for w in pts.windows(2) {
+        let c = cross(sub(w[0], o), sub(w[1], o));
+        n = [n[0] + c[0], n[1] + c[1], n[2] + c[2]];
+    }
+    let l = dot(n, n).sqrt();
+    (l > 1e-12).then(|| n.map(|v| v / l))
+}
+
+#[cfg(all(test, feature = "exact"))]
+mod tests {
+    use crate::app::tests::{app, last, typed};
+    use crate::app::App;
+    use crate::document::Geometry;
+
+    /// geometry_core's ABI-1 inspection record (`NarwhalBrepInspectionV1`).
+    #[repr(C)]
+    #[derive(Default, Debug)]
+    struct Inspection {
+        struct_size: u32,
+        abi_version: u32,
+        valid: u32,
+        airtight: u32,
+        face_count: u64,
+        edge_count: u64,
+        vertex_count: u64,
+        volume: f64,
+        kinds: [u64; 11],
+    }
+    extern "C" {
+        fn narwhal_geometry_core_inspect_brep(p: *const u8, n: usize, out: *mut Inspection) -> i32;
+    }
+
+    /// The last object's recipe and its OCCT inspection.
+    fn last_solid(a: &App) -> (serde_json::Value, Inspection) {
+        let o = a.scene.doc.objects.last().expect("an object");
+        let Geometry::Solid(crate::exact::Source::Recipe(j)) = &o.geometry else {
+            panic!("{:?} {:?}", o.geometry, a.hud.cmd.transcript())
+        };
+        let bytes = crate::exact::replay(j).unwrap();
+        let mut i = Inspection {
+            struct_size: std::mem::size_of::<Inspection>() as u32,
+            abi_version: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            unsafe { narwhal_geometry_core_inspect_brep(bytes.as_ptr(), bytes.len(), &mut i) },
+            0
+        );
+        (serde_json::from_str(j).unwrap(), i)
+    }
+
+    fn name(a: &App, i: usize) -> String {
+        a.scene.doc.objects[i].id_string()
+    }
+
+    /// Faces by kind: [plane, cylinder, cone, sphere, torus, bezier, bspline, revolution,
+    /// extrusion, offset, other].
+    fn planes(i: &Inspection) -> u64 {
+        i.kinds[0]
+    }
+
+    #[test]
+    fn planarsrf_makes_one_exact_face_with_a_hole() {
+        let mut a = app();
+        typed(&mut a, "Rectangle\n0,0,0\n10,10,0\n");
+        typed(&mut a, "Circle\n5,5,0\n2\n");
+        let (r, c) = (name(&a, 0), name(&a, 1));
+        let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+        typed(&mut a, &format!("PlanarSrf\n{r}\n{c}\n\n"));
+        assert!(last(&a).starts_with("Created "), "{}", last(&a));
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            n + 1
+        );
+        let (v, i) = last_solid(&a);
+        assert_eq!(v["kind"], "planar_face");
+        assert_eq!(
+            v["loops"].as_array().unwrap().len(),
+            2,
+            "the circle is a hole"
+        );
+        assert_eq!((i.face_count, planes(&i)), (1, 1));
+        let area = 100.0 - std::f64::consts::PI * 4.0;
+        let _ = area;
+    }
+
+    #[test]
+    fn planarsrf_refuses_an_open_curve_and_changes_nothing() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n3,0,0\n");
+        let l = name(&a, 0);
+        typed(&mut a, &format!("PlanarSrf\n{l}\n\n"));
+        assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
+    }
+
+    #[test]
+    fn edgesrf_from_four_lines_is_one_exact_face() {
+        let mut a = app();
+        for l in [
+            "0,0,0\n4,0,0",
+            "4,0,0\n4,4,1",
+            "4,4,1\n0,4,0",
+            "0,4,0\n0,0,0",
+        ] {
+            typed(&mut a, &format!("Line\n{l}\n"));
+        }
+        let names: Vec<String> = (0..4).map(|i| name(&a, i)).collect();
+        typed(&mut a, &format!("EdgeSrf\n{}\n\n", names.join("\n")));
+        assert!(last(&a).contains("from 4 edge curves"), "{}", last(&a));
+        let (v, i) = last_solid(&a);
+        assert_eq!(v["kind"], "edge_surface");
+        assert_eq!(i.face_count, 1);
+    }
+
+    #[test]
+    fn srfpt_builds_the_exact_triangle_and_bilinear_patch() {
+        let mut a = app();
+        // Enter at the fourth corner: the planar triangle (MEASURED `SrfPtCmd._feed`).
+        typed(&mut a, "SrfPt\n0,0,0\n4,0,0\n0,3,0\n\n");
+        let (v, i) = last_solid(&a);
+        assert_eq!(v["kind"], "planar_face", "{}", last(&a));
+        assert_eq!((i.face_count, planes(&i)), (1, 1), "{i:?}");
+        assert!(last(&a).ends_with("(triangular surface)"), "{}", last(&a));
+        // Four non-coplanar corners: one bilinear (B-spline), never planar facets.
+        typed(&mut a, "SrfPt\n0,0,0\n4,0,0\n4,3,2\n0,3,0\n");
+        let (v, i) = last_solid(&a);
+        assert_eq!(v["kind"], "loft", "{}", last(&a));
+        assert_eq!((i.face_count, planes(&i)), (1, 0), "{i:?}");
+        assert!(last(&a).ends_with("(four-corner surface)"), "{}", last(&a));
+        // The patch passes through its corners: the bilinear midpoint is the corner mean.
+        let d = crate::exact::tessellate("t", &crate::exact::Source::Recipe(v.to_string()), 0.01)
+            .unwrap();
+        // ...and its boundary runs corner 2 -> 3 (picked round the boundary, 1-2-3-4).
+        for q in [[2.0, 1.5, 0.5], [4.0, 1.5, 1.0], [2.0, 3.0, 1.0]] {
+            let f = &d.faces[0];
+            let near = f
+                .triangles
+                .iter()
+                .map(|t| {
+                    let p = super::closest_on_triangle(q, t.map(|i| f.vertices[i as usize]));
+                    (p[0] - q[0]).hypot(p[1] - q[1]).hypot(p[2] - q[2])
+                })
+                .fold(f64::MAX, f64::min);
+            assert!(near < 0.05, "{q:?} {near}");
+        }
+        // MEASURED messages for degenerate corners.
+        let before = a.scene.doc.objects.len();
+        typed(&mut a, "SrfPt\n0,0,0\n1,1,1\n2,2,2\n\n");
+        assert!(
+            last(&a)
+                .ends_with("SrfPt: the first three corners are in a line. Nothing was created."),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(a.scene.doc.objects.len(), before);
+    }
+
+    #[test]
+    fn extrudecrvtopoint_of_a_circle_is_an_airtight_cone() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        let c = name(&a, 0);
+        typed(&mut a, &format!("ExtrudeCrvToPoint\n{c}\n0,0,6\n"));
+        let (v, i) = last_solid(&a);
+        assert_eq!(v["kind"], "extrude_to_point");
+        assert_eq!(i.airtight, 1, "{i:?}");
+        let cone = std::f64::consts::PI * 4.0 * 6.0 / 3.0;
+        assert!((i.volume - cone).abs() < 1e-6 * cone, "{}", i.volume);
+    }
+
+    #[test]
+    fn extrudecrvtapered_is_an_airtight_drafted_solid_along_the_curve_normal() {
+        let mut a = app();
+        // A front-plane square: its plane normal is Y, not the Top CPlane's Z.
+        typed(&mut a, "Polyline\n0,0,0\n4,0,0\n4,0,4\n0,0,4\nC\n");
+        let c = name(&a, 0);
+        typed(&mut a, &format!("ExtrudeCrvTapered\n{c}\n2\n"));
+        let (v, i) = last_solid(&a);
+        assert_eq!(v["kind"], "extrusion", "{}", last(&a));
+        assert_eq!(v["draft"], 5.0);
+        let d = &v["dir"];
+        assert!(
+            d[1].as_f64().unwrap().abs() == 2.0 && d[2].as_f64().unwrap() == 0.0,
+            "{d}"
+        );
+        assert_eq!((i.airtight, i.face_count, planes(&i)), (1, 6, 6), "{i:?}");
+        // Positive DraftAngle tapers inward: less than the straight prism's 32.
+        assert!(i.volume < 32.0 && i.volume > 25.0, "{}", i.volume);
+    }
+
+    #[test]
+    fn extrudesrf_and_offsetsrf_and_cap_stay_exact() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        let c = name(&a, 0);
+        typed(&mut a, &format!("PlanarSrf\n{c}\n\n"));
+        let s = name(&a, 1);
+        typed(&mut a, &format!("ExtrudeSrf\n{s}\nSolid=Yes\n3\n"));
+        let (v, i) = last_solid(&a);
+        assert_eq!(v["kind"], "extrusion", "{}", last(&a));
+        // A disc extrudes to {CYLINDER:1, PLANE:2}, airtight.
+        assert_eq!(
+            (i.airtight, i.face_count, planes(&i), i.kinds[1]),
+            (1, 3, 2, 1),
+            "{i:?}"
+        );
+        let cyl = std::f64::consts::PI * 4.0 * 3.0;
+        assert!((i.volume - cyl).abs() < 1e-6 * cyl, "{}", i.volume);
+        // Open tube (no Solid) then Cap: an airtight cylinder.
+        typed(&mut a, &format!("ExtrudeSrf\n{s}\n3\n"));
+        let tube = a.scene.doc.objects.last().unwrap().id_string();
+        let (_, open) = last_solid(&a);
+        assert_eq!(open.airtight, 0, "{open:?}");
+        let count = a.scene.doc.objects.len();
+        typed(&mut a, &format!("Cap\n{tube}\n\n"));
+        let (v, i) = last_solid(&a);
+        assert_eq!(v["kind"], "cap", "{}", last(&a));
+        // The Python form (cap_worker `create`): exactly these keys, version 1, the operand's
+        // recipe as `a`, and native_master snapshots of the source and the result.
+        let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["a", "kind", "result", "source", "tolerance", "version"]
+        );
+        assert_eq!(
+            (v["version"].as_i64(), v["tolerance"].as_f64()),
+            (Some(1), Some(0.001))
+        );
+        assert_eq!(v["a"]["kind"], "extrusion");
+        for k in ["source", "result"] {
+            let mut m: Vec<&str> = v[k]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            m.sort_unstable();
+            assert_eq!(m, ["data", "encoding", "kind", "wrapper_type"], "{k}");
+            assert_eq!(
+                (v[k]["kind"].as_str(), v[k]["encoding"].as_str()),
+                (Some("native_master"), Some("OCCT BinTools"))
+            );
+        }
+        assert_eq!(v["source"]["wrapper_type"], "TopoDS_Shell");
+        assert_eq!(v["result"]["wrapper_type"], "TopoDS_Solid");
+        assert_eq!(i.airtight, 1, "{i:?}");
+        assert!((i.volume - cyl).abs() < 1e-6 * cyl, "{}", i.volume);
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            count,
+            "Cap replaces the open object"
+        );
+        // OffsetSrf of the disc: exact, one face moved by the distance.
+        typed(
+            &mut a,
+            &format!("OffsetSrf\n{s}\nSolid=No\nDeleteInput=No\n\n"),
+        );
+        let (v, _) = last_solid(&a);
+        assert_eq!(v["kind"], "offset", "{:?}", a.hud.cmd.transcript());
+        assert_eq!(v["distance"], 1.0);
+        // ThroughPoint: offset through (0,0,-2.5), i.e. 2.5 against the disc's +Z normal.
+        typed(&mut a, &format!("OffsetSrf\n{s}\nThroughPoint\n0,0,-2.5\n"));
+        let (v, i) = last_solid(&a);
+        assert_eq!(v["distance"], -2.5, "{}", last(&a));
+        let cyl = std::f64::consts::PI * 4.0 * 2.5;
+        assert!(
+            (i.volume - cyl).abs() < 1e-6 * cyl,
+            "Solid=Yes slab: {}",
+            i.volume
+        );
+    }
+
+    #[test]
+    fn sweep1_is_smooth_along_the_rail() {
+        let mut a = app();
+        typed(&mut a, "Arc\n0,0,0\n10,0,0\n5,5,0\n");
+        typed(&mut a, "Circle\n0,0,0\n1\n");
+        let (rail, sec) = (name(&a, 0), name(&a, 1));
+        typed(&mut a, &format!("Sweep1\n{rail}\n{sec}\n\n"));
+        let (v, i) = last_solid(&a);
+        assert_eq!(v["kind"], "sweep1", "{}", last(&a));
+        assert!(i.face_count >= 1);
+        // Audit gate 4: no face is planar strips along a curved rail.
+        assert_eq!(planes(&i), 0, "{i:?}");
+    }
+
+    fn add_box(a: &mut App) -> String {
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Recipe(
+                    r#"{"kind":"box","dx":10,"dy":10,"dz":4}"#.into(),
+                )),
+            )
+            .unwrap();
+        a.sync();
+        name(a, 0)
+    }
+
+    /// The removed face is the picked one: the cavity floor (z = 1) is a face, the top is open.
+    fn assert_open_top_shell(a: &App) {
+        let (v, i) = last_solid(a);
+        assert_eq!(v["kind"], "shell", "{}", last(a));
+        assert_eq!(i.airtight, 1, "{i:?}");
+        assert!(
+            (i.volume - (400.0 - 8.0 * 8.0 * 3.0)).abs() < 1e-6,
+            "{}",
+            i.volume
+        );
+        let o = a.scene.doc.objects.last().unwrap();
+        let Geometry::Solid(s) = &o.geometry else {
+            unreachable!()
+        };
+        let d = crate::exact::tessellate("t", s, 0.1).unwrap();
+        let flat_at = |z: f64| {
+            d.faces
+                .iter()
+                .any(|f| f.vertices.iter().all(|p| (p[2] - z).abs() < 1e-9))
+        };
+        assert!(
+            flat_at(1.0) && flat_at(0.0) && !flat_at(3.0),
+            "the top was removed"
+        );
+    }
+
+    #[test]
+    fn shell_removes_the_face_nearest_a_typed_point() {
+        let mut a = app();
+        let b = add_box(&mut a);
+        typed(&mut a, &format!("Shell\n{b}\n\n"));
+        assert!(
+            last(&a).contains("pick at least one face to remove"),
+            "{}",
+            last(&a)
+        );
+        typed(&mut a, "5,5,4\n");
+        assert!(last(&a).contains("1 face(s) picked"), "{}", last(&a));
+        typed(&mut a, "\n");
+        assert!(
+            last(&a).contains("(thickness 1, 1 face(s) removed)"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            1,
+            "DeleteInput=Yes replaces the box"
+        );
+        assert_open_top_shell(&a);
+    }
+
+    #[test]
+    fn shell_picks_the_face_under_a_viewport_click() {
+        let mut a = app();
+        let b = add_box(&mut a);
+        typed(&mut a, &format!("Shell\n{b}\n"));
+        a.scene.exact.update(&a.scene.doc, 0.01);
+        let cam = *a.scene.camera();
+        let (x, y) = crate::snap::project(&cam, [5.0, 5.0, 4.0]).unwrap();
+        a.click(x, y);
+        assert!(last(&a).contains("1 face(s) picked"), "{}", last(&a));
+        typed(&mut a, "\n");
+        assert_open_top_shell(&a);
+    }
+
+    /// ThroughPoint on a curved single surface (a 45-degree cylinder patch of radius 10, the
+    /// Arc command's centre/start/end): the exact closest point and normal sign the
+    /// distance; Solid=Yes is the radius 10..12 sector shell.
+    #[test]
+    fn offsetsrf_through_point_on_a_curved_surface() {
+        let mut a = app();
+        typed(&mut a, "Arc\n0,0,0\n10,0,0\n5,5,0\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "ExtrudeCrv\n4\n");
+        let s = a.scene.doc.objects.last().unwrap().id_string();
+        let t = std::f64::consts::PI / 8.0;
+        typed(
+            &mut a,
+            &format!(
+                "OffsetSrf\n{s}\nThroughPoint\n{},{},2\n",
+                12.0 * t.cos(),
+                12.0 * t.sin()
+            ),
+        );
+        let (v, i) = last_solid(&a);
+        assert_eq!(v["kind"], "thick_surface", "{}", last(&a));
+        assert!(
+            (v["distance"].as_f64().unwrap().abs() - 2.0).abs() < 1e-9,
+            "{v}"
+        );
+        // MEASURED `OffsetSrfCmd.execute`: the message shows the through-point distance.
+        let d = v["distance"].as_f64().unwrap();
+        let want = format!("(offset {})", narwhal_command_core::text::format_num(d));
+        assert!(last(&a).ends_with(&want), "{}", last(&a));
+        let shell = std::f64::consts::PI / 8.0 * (144.0 - 100.0) * 4.0;
+        assert!((i.volume - shell).abs() < 1e-6 * shell, "{}", i.volume);
+    }
+
+    /// BothSides on a single surface: +d and -d, united into one airtight slab.
+    #[test]
+    fn offsetsrf_both_sides_unites_one_slab() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        let c = name(&a, 0);
+        typed(&mut a, &format!("PlanarSrf\n{c}\n\n"));
+        let s = name(&a, 1);
+        typed(&mut a, &format!("OffsetSrf\n{s}\nBothSides=Yes\n\n"));
+        assert!(last(&a).ends_with("(offset +/-1)"), "{}", last(&a));
+        let (v, i) = last_solid(&a);
+        assert_eq!(
+            (v["kind"].as_str(), v["op"].as_str()),
+            (Some("boolean"), Some("UNION"))
+        );
+        assert_eq!(i.airtight, 1);
+        let slab = std::f64::consts::PI * 4.0 * 2.0;
+        assert!((i.volume - slab).abs() < 1e-6 * slab, "{}", i.volume);
+    }
+}

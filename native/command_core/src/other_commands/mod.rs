@@ -32,7 +32,6 @@ pub mod selected_modes;
 pub mod show_edges;
 pub mod show_edges_off;
 pub mod sphere;
-pub mod srfpt;
 pub mod stl_export;
 pub mod stl_import;
 pub mod sweep_sessions;

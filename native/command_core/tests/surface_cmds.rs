@@ -1,0 +1,272 @@
+//! Parity of the native surface sessions with their Python twins (`commands.py`
+//! `PlanarSrfCmd`, `EdgeSrfCmd`, `ExtrudeSrfCmd`, `ExtrudeCrvToPointCmd`,
+//! `ExtrudeCrvTaperedCmd`, `OffsetSrfCmd`; `solid_commands.py` `CapCmd`, `Sweep1Cmd`):
+//! the same prompts, option defaults and effect inputs.
+use narwhal_command_core::engine::{CommandId, Input, Payload, Session, Transition};
+use narwhal_command_core::protocol::Context;
+use narwhal_command_core::surface_cmds::{self as sc, SurfaceRequest};
+
+fn run(id: CommandId, inputs: &[Input]) -> (Vec<String>, Option<SurfaceRequest>, String) {
+    let ctx = Context::default();
+    let (mut s, reply) = Session::new(id, 1, &ctx);
+    let mut prompts = vec![reply.prompt];
+    let mut last = String::new();
+    for (i, input) in inputs.iter().enumerate() {
+        let (next, reply) = s.feed(i as u64 + 1, 1, *input, &ctx).unwrap();
+        s = next;
+        last = reply.message.clone();
+        if reply.transition == Transition::Effect {
+            let Payload::Surface(r) = reply.effect.unwrap().payload else {
+                panic!("a surface effect")
+            };
+            return (prompts, Some(*r), last);
+        }
+        prompts.push(reply.prompt);
+    }
+    (prompts, None, last)
+}
+
+#[test]
+fn prompts_match_the_python_commands() {
+    let first = |id| run(id, &[]).0[0].clone();
+    assert!(first(CommandId::PlanarSrf).starts_with("Select planar curves to build surface"));
+    assert!(first(CommandId::EdgeSrf).starts_with("Select 2, 3, or 4 open curves"));
+    assert!(first(CommandId::Cap).starts_with("Select objects to cap"));
+    assert!(first(CommandId::ExtrudeSrf).starts_with("Select surfaces to Extrude"));
+    assert!(first(CommandId::ExtrudeCrvToPoint).starts_with("Select curve to extrude"));
+    assert!(first(CommandId::Sweep1).starts_with("Select rail"));
+    assert!(first(CommandId::OffsetSrf).starts_with("Select surfaces or polysurfaces to offset"));
+}
+
+#[test]
+fn defaults_and_inputs_match_python() {
+    // ExtrudeCrvToPoint: Solid defaults Yes, DeleteInput No (MEASURED).
+    let (p, r, _) = run(
+        CommandId::ExtrudeCrvToPoint,
+        &[Input::Text("id1"), Input::Point([0.0, 0.0, 6.0])],
+    );
+    assert!(p[1].starts_with("Point to extrude to"), "{p:?}");
+    let r = r.unwrap();
+    assert_eq!(
+        (r.point, r.flags),
+        (Some([0.0, 0.0, 6.0]), sc::SURFACE_SOLID)
+    );
+    // ExtrudeSrf: Solid defaults No.
+    let r = run(
+        CommandId::ExtrudeSrf,
+        &[Input::Text("id2"), Input::Text("3")],
+    )
+    .1
+    .unwrap();
+    assert_eq!((r.distance, r.flags), (3.0, 0));
+    // ExtrudeCrvTapered: DraftAngle 5, Corners Sharp, Solid Yes.
+    let r = run(
+        CommandId::ExtrudeCrvTapered,
+        &[Input::Text("id3"), Input::Text("2")],
+    )
+    .1
+    .unwrap();
+    assert_eq!(
+        (r.draft_deg, r.corners.as_str(), r.flags),
+        (5.0, "Sharp", sc::SURFACE_SOLID)
+    );
+    // OffsetSrf: Distance 1, Solid Yes, DeleteInput Yes; Enter at the flip prompt offsets.
+    let (p, r, _) = run(CommandId::OffsetSrf, &[Input::Text("id2"), Input::Enter]);
+    assert!(
+        p[1].starts_with("Select object to flip direction. Press Enter when done"),
+        "{p:?}"
+    );
+    let r = r.unwrap();
+    assert_eq!(
+        (r.distance, r.flags),
+        (1.0, sc::SURFACE_SOLID | sc::SURFACE_DELETE_INPUT)
+    );
+    // Sweep1: rail then sections.
+    let r = run(
+        CommandId::Sweep1,
+        &[Input::Text("id4"), Input::Text("id5"), Input::Enter],
+    )
+    .1
+    .unwrap();
+    assert_eq!(
+        (r.names, r.sections),
+        (vec!["id4".to_string()], vec!["id5".to_string()])
+    );
+}
+
+#[test]
+fn edgesrf_refuses_one_curve() {
+    let (_, r, msg) = run(CommandId::EdgeSrf, &[Input::Text("id6"), Input::Enter]);
+    assert!(r.is_none());
+    assert_eq!(msg, "EdgeSrf: select 2, 3, or 4 curves");
+}
+
+#[test]
+fn offsetsrf_flip_prompt_matches_python() {
+    // A number SETS Distance and keeps the prompt; naming the surface flips it.
+    let r = run(
+        CommandId::OffsetSrf,
+        &[
+            Input::Text("id2"),
+            Input::Text("2.5"),
+            Input::Text("id2"),
+            Input::Enter,
+        ],
+    )
+    .1
+    .unwrap();
+    assert_eq!(r.distance, -2.5);
+    // FlipAll toggles; twice is no flip.
+    let r = run(
+        CommandId::OffsetSrf,
+        &[
+            Input::Text("id2"),
+            Input::Text("FlipAll"),
+            Input::Text("FlipAll"),
+            Input::Enter,
+        ],
+    )
+    .1
+    .unwrap();
+    assert_eq!(r.distance, 1.0);
+    // A non-positive number is refused and Distance kept.
+    let (_, r, msg) = run(
+        CommandId::OffsetSrf,
+        &[Input::Text("id2"), Input::Text("-3")],
+    );
+    assert!(r.is_none());
+    assert_eq!(msg, "OffsetSrf: the distance must be positive");
+    // ThroughPoint: before the surface is refused; after, the step asks for a point.
+    let (_, _, msg) = run(CommandId::OffsetSrf, &[Input::Text("ThroughPoint")]);
+    assert_eq!(
+        msg,
+        "OffsetSrf: select the surface first, then choose ThroughPoint"
+    );
+    let (p, r, _) = run(
+        CommandId::OffsetSrf,
+        &[
+            Input::Text("id2"),
+            Input::Text("ThroughPoint"),
+            Input::Point([1.0, 2.0, 3.0]),
+        ],
+    );
+    assert!(p[2].starts_with("Point to offset through"), "{p:?}");
+    let r = r.unwrap();
+    assert_eq!(
+        (r.point, r.flags & sc::SURFACE_THROUGH_POINT),
+        (Some([1.0, 2.0, 3.0]), sc::SURFACE_THROUGH_POINT)
+    );
+}
+
+#[test]
+fn offsetsrf_options_then_enter() {
+    let (p, r, m) = run(
+        CommandId::OffsetSrf,
+        &[
+            Input::Text("id2"),
+            Input::Text("Solid=No"),
+            Input::Text("DeleteInput=No"),
+            Input::Enter,
+        ],
+    );
+    assert!(r.is_some(), "{p:?} {m}");
+}
+
+#[test]
+fn shell_face_step_matches_python() {
+    let pick = |owner: &str, id: u32| format!("{}{owner} {id}", sc::FACE_PICK);
+    let (a, b) = (pick("id7", 3), pick("other", 2));
+    let (p, r, msg) = run(CommandId::Shell, &[Input::Text("id7"), Input::Enter]);
+    assert!(
+        p[1].starts_with(sc::SHELL_FACES_PROMPT.trim_end_matches(':')),
+        "{p:?}"
+    );
+    assert!(r.is_none());
+    assert_eq!(msg, "Shell: pick at least one face to remove");
+    let (_, _, msg) = run(CommandId::Shell, &[Input::Text("id7"), Input::Text(&b)]);
+    assert_eq!(
+        msg,
+        "Shell: that face belongs to other, not to the solid being shelled"
+    );
+    let (_, _, msg) = run(
+        CommandId::Shell,
+        &[Input::Text("id7"), Input::Text(&a), Input::Text(&a)],
+    );
+    assert_eq!(msg, "Shell: face 3 is already picked");
+    let (_, _, msg) = run(
+        CommandId::Shell,
+        &[Input::Text("id7"), Input::Text("Thickness=-2")],
+    );
+    assert_eq!(msg, "Shell: the shell thickness must be positive");
+    let r = run(
+        CommandId::Shell,
+        &[
+            Input::Text("id7"),
+            Input::Text(&a),
+            Input::Text("1,2,3"),
+            Input::Enter,
+        ],
+    )
+    .1
+    .unwrap();
+    assert!(r.flag(sc::SURFACE_DELETE_INPUT));
+    assert_eq!(
+        (r.faces, r.picks, r.distance),
+        (vec![3], vec![[1.0, 2.0, 3.0]], 1.0)
+    );
+}
+
+#[test]
+fn srfpt_steps_and_enter_triangle_match_python() {
+    let (a, b, c, d) = ([0.0; 3], [4.0, 0.0, 0.0], [4.0, 3.0, 1.0], [0.0, 3.0, 0.0]);
+    // MEASURED `SrfPtCmd.steps`, then Enter at the fourth corner makes the triangle.
+    let (p, r, _) = run(
+        CommandId::SrfPt,
+        &[
+            Input::Point(a),
+            Input::Point(b),
+            Input::Point(c),
+            Input::Enter,
+        ],
+    );
+    assert_eq!(
+        p.iter()
+            .map(|s| s.split(" (").next().unwrap().to_string())
+            .collect::<Vec<_>>()[..4],
+        [
+            "First corner of surface:",
+            "Second corner of surface:",
+            "Third corner of surface:",
+            "Fourth corner of surface:"
+        ]
+    );
+    let r = r.unwrap();
+    assert_eq!(r.picks, vec![a, b, c]);
+    assert_eq!(
+        sc::applied_message(&r, "Surface 1").as_deref(),
+        Some("Created Surface 1 (triangular surface)")
+    );
+    let r = run(
+        CommandId::SrfPt,
+        &[
+            Input::Point(a),
+            Input::Point(b),
+            Input::Point(c),
+            Input::Point(d),
+        ],
+    )
+    .1
+    .unwrap();
+    assert_eq!(r.picks, vec![a, b, c, d]);
+    assert_eq!(
+        sc::applied_message(&r, "Surface 1").as_deref(),
+        Some("Created Surface 1 (four-corner surface)")
+    );
+    // Enter before the fourth corner does not finish.
+    assert!(run(
+        CommandId::SrfPt,
+        &[Input::Point(a), Input::Point(b), Input::Enter]
+    )
+    .1
+    .is_none());
+}
