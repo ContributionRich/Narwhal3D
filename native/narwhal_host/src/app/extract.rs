@@ -2,9 +2,12 @@
 //! (Python ExtractControlPolygonCmd.execute): new objects read from the exact NURBS, the
 //! inputs untouched, ONE Undo step.
 //!
-//! OURS: the new objects go on the current layer (Python CrvStart/CrvEnd: the curve's
-//! layer); ExtractControlPolygon skips an exact solid (Python reads its display proxy's
-//! faces, which are not its control net).
+//! Names and layers as Python's `add_geometry`: `CrvStart<n>` / `CrvEnd<n>` on the
+//! curve's layer; `ExtractPt<n>`, `Polyline<n>`, `Mesh<n>` on the current layer, or each
+//! input's with `OutputLayer=Input`. Exact solids read each face's NURBS form from the
+//! native master in NURBS form. OURS: Python reads the display proxy brep's faces, which
+//! for a curved solid are its render triangles, not its control net; a planar solid
+//! (a box: 6 faces x 4 = 24) agrees.
 
 use super::{App, Changed};
 use crate::document::Geometry;
@@ -22,10 +25,31 @@ fn done(a: &mut App, msg: String, changed: bool) -> Changed {
 }
 
 impl App {
+    /// An exact solid's control points: each face of its native master in NURBS form
+    /// (host_document's exact display), u-major per face.
+    fn master_face_points(&self, id: hd::Id) -> Option<Vec<P3>> {
+        let d = &self.history.authority.as_ref()?.doc;
+        let hd::display::DisplayGeometry::Brep { faces, .. } = d.display(id).ok()? else {
+            return None;
+        };
+        (!faces.is_empty()).then(|| {
+            faces
+                .iter()
+                .flat_map(|f| {
+                    f.surface
+                        .cvs
+                        .chunks_exact(4)
+                        .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+                })
+                .collect()
+        })
+    }
+
     /// CrvStart (`end` false) or CrvEnd on `ids`.
     pub(super) fn curve_ends(&mut self, ids: &[hd::Id], end: bool) -> Changed {
         let name = if end { "CrvEnd" } else { "CrvStart" };
         let mut points = Vec::new();
+        let mut layers = Vec::new();
         let mut non_curves = 0;
         for &id in ids {
             match self.geometry_of(id) {
@@ -36,6 +60,7 @@ impl App {
                         Some(n) => {
                             let (t0, t1) = n.domain();
                             points.push(Geometry::Point(n.point(if end { t1 } else { t0 })));
+                            layers.push(self.layer_id_of(id));
                         }
                         None => non_curves += 1,
                     }
@@ -51,6 +76,8 @@ impl App {
             );
         }
         let made = points.len();
+        let attrs = self.history.named(name, layers);
+        self.history.set_new_attrs(attrs, Vec::new());
         let r = self
             .history
             .add_all(&mut self.scene.doc, points, crate::edit::DEFAULT_COLOR);
@@ -69,17 +96,20 @@ impl App {
 
     /// ExtractControlPolygon on `ids`: a degree-1 polyline through each curve's control
     /// points, a vertex-only mesh of each surface's control grid(s).
-    pub(super) fn extract_control_polygon(&mut self, ids: &[hd::Id]) -> Changed {
+    pub(super) fn extract_control_polygon(&mut self, ids: &[hd::Id], input: bool) -> Changed {
         let mut out: Vec<Geometry> = Vec::new();
+        let mut attrs = Vec::new();
         let (mut polylines, mut meshes) = (0, 0);
         let mut skipped = Vec::new();
         let euclid = |h: &[f64]| -> P3 { [h[0] / h[3], h[1] / h[3], h[2] / h[3]] };
         for &id in ids {
             let name = self.label_of(id);
+            let layer = if input { self.layer_id_of(id) } else { None };
             match self.geometry_of(id) {
                 Some(Geometry::Curve(c)) if c.cvs.len() / 4 >= 2 => {
                     let pts: Vec<P3> = c.cvs.chunks_exact(4).map(euclid).collect();
                     out.push(Geometry::Curve(crate::geom::polyline(&pts)));
+                    attrs.extend(self.history.named("Polyline", [layer]));
                     polylines += 1;
                 }
                 Some(Geometry::Brep { faces, .. }) if !faces.is_empty() => {
@@ -92,6 +122,15 @@ impl App {
                         vertices,
                         triangles: Vec::new(),
                     });
+                    attrs.extend(self.history.named("Mesh", [layer]));
+                    meshes += 1;
+                }
+                Some(Geometry::Solid(_)) if self.master_face_points(id).is_some() => {
+                    out.push(Geometry::Mesh {
+                        vertices: self.master_face_points(id).expect("checked"),
+                        triangles: Vec::new(),
+                    });
+                    attrs.extend(self.history.named("Mesh", [layer]));
                     meshes += 1;
                 }
                 None => return done(self, format!("No object named '{name}'"), false),
@@ -107,6 +146,7 @@ impl App {
                 false,
             );
         }
+        self.history.set_new_attrs(attrs, Vec::new());
         let r = self
             .history
             .add_all(&mut self.scene.doc, out, crate::edit::DEFAULT_COLOR);
@@ -129,9 +169,10 @@ impl App {
     }
 
     /// ExtractPt on `ids`: a point object per control point (a mesh: per vertex).
-    pub(super) fn extract_points(&mut self, ids: &[hd::Id]) -> Changed {
+    pub(super) fn extract_points(&mut self, ids: &[hd::Id], input: bool) -> Changed {
         let euclid = |h: &[f64]| -> P3 { [h[0] / h[3], h[1] / h[3], h[2] / h[3]] };
         let mut out: Vec<Geometry> = Vec::new();
+        let mut layers = Vec::new();
         let (mut items, mut skipped) = (0, Vec::new());
         for &id in ids {
             let name = self.label_of(id);
@@ -145,11 +186,14 @@ impl App {
                         .collect(),
                 ),
                 Some(Geometry::Mesh { vertices, .. }) => Some(vertices),
+                Some(Geometry::Solid(_)) => self.master_face_points(id),
                 _ => None,
             };
             match pts {
                 Some(p) => {
                     items += 1;
+                    let layer = if input { self.layer_id_of(id) } else { None };
+                    layers.extend(std::iter::repeat_n(layer, p.len()));
                     out.extend(p.into_iter().map(Geometry::Point));
                 }
                 None => skipped.push(name),
@@ -165,6 +209,8 @@ impl App {
             );
         }
         let total = out.len();
+        let attrs = self.history.named("ExtractPt", layers);
+        self.history.set_new_attrs(attrs, Vec::new());
         let r = self
             .history
             .add_all(&mut self.scene.doc, out, crate::edit::DEFAULT_COLOR);
@@ -262,5 +308,176 @@ mod tests {
             "{:?}",
             &p.cvs[..8]
         );
+    }
+
+    /// Object `k`'s document name and layer.
+    fn attrs(a: &App, k: usize) -> (String, hd::Id) {
+        let id = hd::Id(a.scene.doc.objects[k].id);
+        let o = a
+            .history
+            .authority
+            .as_ref()
+            .unwrap()
+            .doc
+            .object(id)
+            .unwrap();
+        (o.attributes.name.clone(), o.attributes.layer)
+    }
+
+    /// Puts object `k` on a new layer "Other" (not current); returns that layer.
+    fn other_layer(a: &mut App, k: usize) -> hd::Id {
+        let id = hd::Id(a.scene.doc.objects[k].id);
+        let au = a.history.authority.as_mut().unwrap();
+        let settings = au.doc.layers()[0].clone();
+        let mut t = au.doc.begin("Layer");
+        let l = t.add_layer_path("Other", &settings).unwrap();
+        t.commit();
+        au.set_properties(&[id], None, Some(l)).unwrap();
+        l
+    }
+
+    /// Python `add_geometry`: `base<n>` names, the input's layer where Python asks for
+    /// it, groups and names inside the ONE Undo step.
+    #[test]
+    fn names_and_layers_like_python() {
+        let mut a = app();
+        typed(&mut a, "Line\n1,2,3\n4,6,8\n");
+        let other = other_layer(&mut a, 0);
+        let current = a.history.authority.as_ref().unwrap().doc.current_layer();
+        assert_ne!(other, current);
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "CrvEnd\n");
+        assert_eq!(attrs(&a, 1), ("CrvEnd1".into(), other));
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "CrvEnd\n");
+        assert_eq!(attrs(&a, 2).0, "CrvEnd2");
+        assert!(a.history.undo(&mut a.scene.doc));
+        assert_eq!(a.scene.doc.objects.len(), 2);
+
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "ExtractPt\n");
+        assert_eq!(attrs(&a, 2), ("ExtractPt1".into(), current));
+        a.scene.selected.clear();
+        a.sync();
+        let n0 = a.scene.doc.objects[0].id_string();
+        typed(&mut a, &format!("ExtractPt\nOutputLayer=Input\n{n0}\n\n"));
+        let n = a.scene.doc.objects.len();
+        assert_eq!(attrs(&a, n - 1), ("ExtractPt4".into(), other));
+        a.scene.selected.clear();
+        a.sync();
+        let n0 = a.scene.doc.objects[0].id_string();
+        typed(
+            &mut a,
+            &format!("ExtractControlPolygon\nOutputLayer=Input\n{n0}\n\n"),
+        );
+        let n = a.scene.doc.objects.len();
+        assert_eq!(attrs(&a, n - 1), ("Polyline1".into(), other));
+
+        typed(&mut a, "Line\n2.5,0,5.5\n2.5,10,5.5\n");
+        let n = a.scene.doc.objects.len();
+        a.scene.selected = vec![0, (n - 1) as u32];
+        a.sync();
+        typed(&mut a, "Intersect\n");
+        let n2 = a.scene.doc.objects.len();
+        assert_eq!(n2, n + 1, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(attrs(&a, n2 - 1), ("Intersect1".into(), other));
+
+        a.scene.selected.clear();
+        a.sync();
+        let n0 = a.scene.doc.objects[0].id_string();
+        typed(&mut a, &format!("Project\nOutputLayer=Input\n{n0}\n"));
+        let n3 = a.scene.doc.objects.len();
+        assert_eq!(attrs(&a, n3 - 1), ("Projection1".into(), other));
+        assert!(said(&a, "Projected "));
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .iter()
+            .any(|l| l.ends_with("-> Projection1")));
+        a.scene.selected.clear();
+        a.sync();
+        typed(&mut a, "Project\nOutputLayer=Nope\n");
+        assert!(
+            said(
+                &a,
+                "Project: OutputLayer 'Nope' must be Current, Input, TargetObject, or an \
+             existing layer name"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+    }
+
+    /// BoundingBox Output=Curves: six rectangles named BoundingBox<n> join Group0 in the
+    /// same Undo step as the rectangles.
+    #[test]
+    fn bounding_box_curves_group_in_one_step() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n4,5,6\n");
+        a.scene.selected.clear();
+        a.sync();
+        let n = a.scene.doc.objects[0].id_string();
+        typed(
+            &mut a,
+            &format!("BoundingBox\nOutput=Curves\nCoordinateSystem=World\n{n}\n"),
+        );
+        assert_eq!(a.scene.doc.objects.len(), 7, "{:?}", a.hud.cmd.transcript());
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        assert_eq!(doc.groups().len(), 1);
+        let g = doc.groups()[0].id;
+        assert_eq!(doc.group_members(g).len(), 6);
+        assert_eq!(attrs(&a, 1).0, "BoundingBox1");
+        assert!(said(&a, "Group0"), "{:?}", a.hud.cmd.transcript());
+        assert!(a.history.undo(&mut a.scene.doc));
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        assert_eq!((a.scene.doc.objects.len(), doc.groups().len()), (1, 0));
+    }
+
+    /// ExtractPt / ExtractControlPolygon on an exact master solid: each face's NURBS
+    /// control points (a box: 6 faces x 4 = 24, Python's count).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn master_solid_control_points() {
+        let mut a = app();
+        let bytes = crate::exact::replay(r#"{"kind":"box","dx":1,"dy":2,"dz":3}"#).unwrap();
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Master(bytes)),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "ExtractPt\n");
+        assert!(
+            said(&a, "ExtractPt: created 24 point object(s) for 1 object(s)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        for o in &a.scene.doc.objects[1..] {
+            let Geometry::Point(p) = o.geometry else {
+                panic!("a point")
+            };
+            for (c, hi) in p.iter().zip([1.0, 2.0, 3.0]) {
+                assert!(c.abs() < 1e-9 || (c - hi).abs() < 1e-9, "{p:?}");
+            }
+        }
+        a.scene.selected = vec![0];
+        a.sync();
+        let n = a.scene.doc.objects.len();
+        typed(&mut a, "ExtractControlPolygon\n");
+        // A vertex-only mesh is not a valid ON_Mesh (openNURBS needs a face), so the
+        // native document refuses it by name; nothing is added.
+        assert!(
+            said(&a, "ExtractControlPolygon: a mesh: "),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.scene.doc.objects.len(), n);
     }
 }

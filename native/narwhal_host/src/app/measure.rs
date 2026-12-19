@@ -95,6 +95,9 @@ pub(super) struct Pending {
     /// Project `Direction=View` (sticky) and `DeleteInput`.
     view: bool,
     delete_input: bool,
+    /// `OutputLayer` (Project: Current / Input / TargetObject / a layer name;
+    /// ExtractPt, ExtractControlPolygon: Current / Input).
+    output_layer: String,
 }
 
 /// Rebuild's options (Python RebuildCmd.options; not sticky).
@@ -162,6 +165,7 @@ impl Pending {
             rebuild: RebuildOptions::default(),
             view: super::project::VIEW_DIRECTION.with(|v| v.get()),
             delete_input: false,
+            output_layer: "Current".into(),
         }
     }
 }
@@ -925,11 +929,26 @@ impl App {
                             .to_string(),
                     ),
                     "loose" => None,
-                    "outputlayer" if v == "current" => None,
-                    "outputlayer" => Some(format!(
-                        "Project: OutputLayer={} is not implemented yet in the native host",
-                        option_parts(&text).1.unwrap_or_default()
-                    )),
+                    "outputlayer" => {
+                        let raw = option_parts(&text).1.unwrap_or_default();
+                        let names = self.layer_names();
+                        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                        let p = self.tooling.as_mut().expect("running");
+                        if raw == "TargetObject" {
+                            p.output_layer = raw;
+                            None
+                        } else {
+                            match narwhal_pure_core::project_ops::resolve_project_output_layer_v2(
+                                &raw, None, None, &names,
+                            ) {
+                                Ok(_) => {
+                                    p.output_layer = raw;
+                                    None
+                                }
+                                Err(e) => Some(super::project::output_layer_err(e, &raw)),
+                            }
+                        }
+                    }
                     _ => {
                         // Python: a typed object name is the object, run at once.
                         return match self.object_named(&text) {
@@ -959,10 +978,10 @@ impl App {
                 let cmd = tool.name();
                 let v = option_parts(&text).1.unwrap_or_default();
                 let msg = match v.as_str() {
-                    "Current" => None,
-                    "Input" => Some(format!(
-                        "{cmd}: OutputLayer=Input is not implemented yet in the native host"
-                    )),
+                    "Current" | "Input" => {
+                        p.output_layer = v.clone();
+                        None
+                    }
                     _ => Some(format!(
                         "{cmd}: OutputLayer must be Current or Input (got '{v}')"
                     )),
@@ -1164,6 +1183,12 @@ impl App {
         }
     }
 
+    /// The object's layer in the document (Python `_layer_index_of`).
+    pub(super) fn layer_id_of(&self, id: hd::Id) -> Option<hd::Id> {
+        let a = self.history.authority.as_ref()?;
+        a.doc.object(id).map(|o| o.attributes.layer)
+    }
+
     pub(super) fn geometry_of(&self, id: hd::Id) -> Option<Geometry> {
         self.scene
             .doc
@@ -1309,11 +1334,15 @@ impl App {
             Tool::BoundingBox => return self.bounding_box(&p),
             Tool::Rebuild => return self.rebuild(&p),
             Tool::Intersect => return self.intersect(&p.objects, p.copy),
-            Tool::Project => return self.project(p.objects[0], p.view, p.delete_input),
+            Tool::Project => {
+                return self.project(p.objects[0], p.view, p.delete_input, &p.output_layer)
+            }
             Tool::CrvStart => return self.curve_ends(&p.objects, false),
             Tool::CrvEnd => return self.curve_ends(&p.objects, true),
-            Tool::ExtractControlPolygon => return self.extract_control_polygon(&p.objects),
-            Tool::ExtractPt => return self.extract_points(&p.objects),
+            Tool::ExtractControlPolygon => {
+                return self.extract_control_polygon(&p.objects, p.output_layer == "Input")
+            }
+            Tool::ExtractPt => return self.extract_points(&p.objects, p.output_layer == "Input"),
             Tool::AddToGroup
             | Tool::RemoveFromGroup
             | Tool::SetGroupName
@@ -1669,57 +1698,45 @@ impl App {
                 }
             }
         }
+        // Python: each object is named `BoundingBox<n>`; several rectangles of one box
+        // join a new group "Group<n>" (n from 0, the first free name), all in the SAME
+        // Undo step as the objects.
+        let mut taken: Vec<String> = self
+            .history
+            .authority
+            .as_ref()
+            .map(|a| a.doc.groups().iter().map(|g| g.name.clone()).collect())
+            .unwrap_or_default();
+        let mut attrs = Vec::new();
+        let mut group_names = Vec::new();
+        let mut reports = Vec::new();
+        for (geoms, g) in &made {
+            let (lo, hi) = lohi(g);
+            let mut mine = self.history.named("BoundingBox", vec![None; geoms.len()]);
+            if mine.len() == 1 {
+                reports.push(bbox_report(mine[0].name.as_deref().unwrap_or(""), lo, hi));
+            } else {
+                let name = (0..)
+                    .map(|n| format!("Group{n}"))
+                    .find(|n| !taken.contains(n))
+                    .expect("unbounded");
+                taken.push(name.clone());
+                for m in &mut mine {
+                    m.group = Some(group_names.len());
+                }
+                reports.push(bbox_report(&name, lo, hi));
+                group_names.push(name);
+            }
+            attrs.extend(mine);
+        }
+        self.history.set_new_attrs(attrs, group_names);
         let all: Vec<Geometry> = made.iter().flat_map(|(g, _)| g.clone()).collect();
         let done = self
             .history
             .add_all(&mut self.scene.doc, all, crate::edit::DEFAULT_COLOR);
         self.scene.rebuild();
-        let names = match done {
-            Ok(n) => n,
-            Err(e) => return say(self, format!("BoundingBox: {e}")),
-        };
-        // Python: several rectangles of one box join a new group "Group<n>" (n from 0),
-        // in the same Undo step.
-        let mut reports = Vec::new();
-        let mut at = 0;
-        for (geoms, g) in &made {
-            let (lo, hi) = lohi(g);
-            let mine = &names[at..at + geoms.len()];
-            at += geoms.len();
-            if mine.len() == 1 {
-                reports.push(bbox_report(&mine[0], lo, hi));
-                continue;
-            }
-            let ids: Vec<hd::Id> = self
-                .scene
-                .doc
-                .objects
-                .iter()
-                .filter(|o| mine.contains(&o.id_string()))
-                .map(|o| hd::Id(o.id))
-                .collect();
-            let a = self.history.authority.as_mut().expect("ensured");
-            let taken: Vec<String> = a.doc.groups().iter().map(|g| g.name.clone()).collect();
-            let name = (0..)
-                .map(|n| format!("Group{n}"))
-                .find(|n| !taken.contains(n))
-                .expect("unbounded");
-            let objs: Vec<hd::Object> = ids
-                .iter()
-                .filter_map(|id| a.doc.object(*id).cloned())
-                .collect();
-            let grouped = a.step("BoundingBox", |t| {
-                let gid = t.add_group(&name)?;
-                for mut o in objs {
-                    o.attributes.groups.push(gid);
-                    t.replace_object(o)?;
-                }
-                Ok(())
-            });
-            if let Err(e) = grouped {
-                reports.push(format!("BoundingBox: {e}"));
-            }
-            reports.push(bbox_report(&name, lo, hi));
+        if let Err(e) = done {
+            return say(self, format!("BoundingBox: {e}"));
         }
         if p.output == "Curves" && made.iter().any(|(g, _)| g.len() > 1) {
             let _ = self.after_layer_edit(Ok(String::new()));

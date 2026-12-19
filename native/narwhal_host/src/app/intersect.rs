@@ -10,7 +10,7 @@
 //!   ordered by pure_core `order_section_edges` and rebuilt EXACTLY as host NurbsCurves
 //!   (`bridge.curve_from_recipe`: a line is degree 1, an arc the rational quadratic).
 //!
-//! OURS: the new objects go on the current layer (Python: the first input's layer).
+//! The new objects go on the first input's layer, named `Intersect<n>` (Python).
 
 use super::{App, Changed};
 use crate::document::{Geometry, NurbsCurve};
@@ -421,10 +421,14 @@ impl App {
         let mut curves: Vec<(String, NurbsCurve)> = Vec::new();
         let mut surfaces: Vec<(String, Value)> = Vec::new();
         let mut skipped: Vec<String> = Vec::new();
+        let (mut first_curve, mut first_surface) = (None, None);
         for &id in ids {
             let nm = self.label_of(id);
             match self.geometry_of(id) {
-                Some(Geometry::Curve(c)) => curves.push((nm, c)),
+                Some(Geometry::Curve(c)) => {
+                    first_curve.get_or_insert(id);
+                    curves.push((nm, c))
+                }
                 None => {}
                 Some(g) => {
                     let exact = !matches!(
@@ -441,8 +445,13 @@ impl App {
                     };
                     if infinite {
                         match shape {
-                            Some((s, true)) => surfaces
-                                .push((nm, serde_json::json!({"kind": "infinite_plane", "a": s}))),
+                            Some((s, true)) => {
+                                first_surface.get_or_insert(id);
+                                surfaces.push((
+                                    nm,
+                                    serde_json::json!({"kind": "infinite_plane", "a": s}),
+                                ))
+                            }
                             _ => {
                                 return say(
                                     self,
@@ -455,7 +464,10 @@ impl App {
                         }
                     } else {
                         match shape {
-                            Some((s, _)) => surfaces.push((nm, s)),
+                            Some((s, _)) => {
+                                first_surface.get_or_insert(id);
+                                surfaces.push((nm, s))
+                            }
                             None if matches!(g, Geometry::Mesh { .. }) => {
                                 skipped.push(format!("{nm} (proxy-only brep has no exact master)"))
                             }
@@ -540,6 +552,11 @@ impl App {
                 .map(Geometry::Point)
                 .chain(pieces.into_iter().map(Geometry::Curve))
                 .collect();
+            let layer = first_curve
+                .or(first_surface)
+                .and_then(|f| self.layer_id_of(f));
+            let attrs = self.history.named("Intersect", vec![layer; geoms.len()]);
+            self.history.set_new_attrs(attrs, Vec::new());
             let done = self
                 .history
                 .add_all(&mut self.scene.doc, geoms, crate::edit::DEFAULT_COLOR);

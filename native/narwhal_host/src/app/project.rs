@@ -4,9 +4,8 @@
 //! control points, the collapse check on the tight bounding boxes). One Undo step,
 //! DeleteInput included.
 //!
-//! Refused by name (not implemented yet here): `Loose=Yes` (the surface target) and
-//! `OutputLayer` other than `Current`. OURS: the result is named by its id, the host's
-//! naming (Python: "Projection").
+//! The result is named `Projection<n>` and placed by `OutputLayer` (pure_core
+//! `resolve_project_output_layer_v2`), as Python.
 
 use super::{App, Changed};
 use crate::document::Geometry;
@@ -38,10 +37,52 @@ fn curve_box(c: &crate::document::NurbsCurve) -> Option<(P3, P3)> {
     Some(([b[0], b[1], b[2]], [b[3], b[4], b[5]]))
 }
 
+/// Python `native_project.resolve_output_layer`'s messages.
+pub(super) fn output_layer_err(e: po::OutputLayerError, mode: &str) -> String {
+    match e {
+        po::OutputLayerError::NeedsTargetObject => "Project: OutputLayer=TargetObject requires \
+             a target surface (enable Loose=Yes and select a target surface)"
+            .into(),
+        po::OutputLayerError::UnknownLayer => format!(
+            "Project: OutputLayer '{mode}' must be Current, Input, TargetObject, or an \
+             existing layer name"
+        ),
+        po::OutputLayerError::InvalidInput => {
+            format!("Project: invalid OutputLayer arguments for '{mode}'")
+        }
+    }
+}
+
 impl App {
+    /// The document's layer names in table order (Python `ProjectCmd._layer_names`).
+    pub(super) fn layer_names(&self) -> Vec<String> {
+        self.history
+            .authority
+            .as_ref()
+            .map(|a| a.doc.layers().iter().map(|l| l.name.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// The layer table index of `layer`.
+    fn layer_index(&self, layer: Option<hd::Id>) -> Option<i32> {
+        let a = self.history.authority.as_ref()?;
+        let l = layer?;
+        a.doc
+            .layers()
+            .iter()
+            .position(|x| x.id == l)
+            .map(|i| i as i32)
+    }
+
     /// Project object `id` onto the active CPlane; `Ok(message)` or the refusal.
-    pub(super) fn project(&mut self, id: hd::Id, view: bool, delete: bool) -> Changed {
-        let msg = self.project_inner(id, view, delete);
+    pub(super) fn project(
+        &mut self,
+        id: hd::Id,
+        view: bool,
+        delete: bool,
+        output_layer: &str,
+    ) -> Changed {
+        let msg = self.project_inner(id, view, delete, output_layer);
         let (Ok(m) | Err(m)) = &msg;
         self.hud.cmd.message(m.clone());
         self.sync();
@@ -52,7 +93,13 @@ impl App {
         }
     }
 
-    fn project_inner(&mut self, id: hd::Id, view: bool, delete: bool) -> Result<String, String> {
+    fn project_inner(
+        &mut self,
+        id: hd::Id,
+        view: bool,
+        delete: bool,
+        output_layer: &str,
+    ) -> Result<String, String> {
         let cam = self.scene.views[self.scene.active].camera;
         let plane = cam.cplane;
         let mode = if view {
@@ -86,6 +133,15 @@ impl App {
         let geom = self
             .geometry_of(id)
             .ok_or_else(|| format!("No object named '{name}'"))?;
+        let names = self.layer_names();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let input_layer = self.layer_index(self.layer_id_of(id));
+        let layer = po::resolve_project_output_layer_v2(output_layer, input_layer, None, &names)
+            .map_err(|e| output_layer_err(e, output_layer))?
+            .and_then(|i| {
+                let a = self.history.authority.as_ref()?;
+                a.doc.layers().get(i as usize).map(|l| l.id)
+            });
         let proj_dir = view.then_some(direction);
         let tol = self
             .history
@@ -145,6 +201,9 @@ impl App {
         } else {
             Vec::new()
         };
+        let attrs = self.history.named("Projection", [layer]);
+        let shown = attrs[0].name.clone().unwrap_or_default();
+        self.history.set_new_attrs(attrs, Vec::new());
         let made = self.history.replace(
             &mut self.scene.doc,
             &remove,
@@ -152,12 +211,11 @@ impl App {
             crate::edit::DEFAULT_COLOR,
         );
         self.scene.rebuild();
-        let made = made.map_err(|e| format!("Project: {e}"))?;
+        made.map_err(|e| format!("Project: {e}"))?;
         VIEW_DIRECTION.with(|v| v.set(view));
         let extra = if delete { " (input deleted)" } else { "" };
         Ok(format!(
-            "Projected {name} onto the construction plane -> {}{extra}",
-            made[0]
+            "Projected {name} onto the construction plane -> {shown}{extra}"
         ))
     }
 }

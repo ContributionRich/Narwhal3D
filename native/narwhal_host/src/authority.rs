@@ -19,6 +19,16 @@ use crate::document::{Face, Geometry, NurbsCurve, NurbsSurface, Object};
 use narwhal_host_document as hd;
 use std::path::Path;
 
+/// Attributes for one NEW object of the next edit (Python `add_geometry`'s name and
+/// layer index, and a group it joins).
+#[derive(Clone, Debug, Default)]
+pub struct NewAttrs {
+    pub layer: Option<hd::Id>,
+    pub name: Option<String>,
+    /// Index into [`Authority::pending_groups`].
+    pub group: Option<usize>,
+}
+
 pub struct Authority {
     pub doc: hd::Document,
     /// A row-major affine transform applied by the next record to the objects it
@@ -34,6 +44,11 @@ pub struct Authority {
     /// Exact archives for the next NEW objects in order, after `pending_archive` (a
     /// Join's polycurves, which the display's NURBS form cannot rebuild).
     pub pending_archives: std::collections::VecDeque<std::sync::Arc<[u8]>>,
+    /// For the next edit's NEW objects in order: an explicit layer (`OutputLayer=Input`)
+    /// and/or object name (Python's `attrs.Name`), in the same Undo step.
+    pub pending_attrs: std::collections::VecDeque<NewAttrs>,
+    /// New groups made by the next edit (indexed by [`NewAttrs::group`]), same Undo step.
+    pub pending_groups: Vec<String>,
     /// Where new objects go (the reference application's current layer; not an Undo step). `None` or a
     /// deleted layer means the first layer.
     pub current_layer: Option<hd::Id>,
@@ -111,6 +126,8 @@ impl Authority {
             pending_copies: Vec::new(),
             pending_archive: None,
             pending_archives: Default::default(),
+            pending_attrs: Default::default(),
+            pending_groups: Vec::new(),
             current_layer: None,
         })
     }
@@ -132,6 +149,8 @@ impl Authority {
                 pending_copies: Vec::new(),
                 pending_archive: None,
                 pending_archives: Default::default(),
+                pending_attrs: Default::default(),
+                pending_groups: Vec::new(),
                 current_layer: None,
             },
             shown,
@@ -146,6 +165,8 @@ impl Authority {
             pending_copies: Vec::new(),
             pending_archive: None,
             pending_archives: Default::default(),
+            pending_attrs: Default::default(),
+            pending_groups: Vec::new(),
             current_layer: None,
         }
     }
@@ -456,6 +477,8 @@ impl Authority {
         let mut copies = std::mem::take(&mut self.pending_copies).into_iter();
         let mut archive = self.pending_archive.take();
         let mut queued = std::mem::take(&mut self.pending_archives);
+        let mut attrs = std::mem::take(&mut self.pending_attrs);
+        let groups = std::mem::take(&mut self.pending_groups);
         let layer = self.layer()?;
         let mut objects = Vec::new();
         for o in added {
@@ -527,10 +550,25 @@ impl Authority {
                 t.delete_object(hd::Id(o.id)).map_err(err)?;
             }
         }
-        for object in objects {
+        let mut gids = Vec::new();
+        for g in &groups {
+            gids.push(t.add_group(g).map_err(err)?);
+        }
+        for mut object in objects {
             if t.document().object(object.id).is_some() {
                 t.replace_object(object).map_err(err)?;
             } else {
+                if let Some(a) = attrs.pop_front() {
+                    if let Some(l) = a.layer {
+                        object.attributes.layer = l;
+                    }
+                    if let Some(n) = a.name {
+                        object.attributes.name = n;
+                    }
+                    if let Some(g) = a.group.and_then(|g| gids.get(g)) {
+                        object.attributes.groups.push(*g);
+                    }
+                }
                 t.add_object(object).map_err(err)?;
             }
         }

@@ -24,6 +24,8 @@ struct Record {
 #[derive(Default)]
 pub struct History {
     next_id: u64,
+    /// Python `NarwhalContext.counters` (object names `base<n>`).
+    counters: std::collections::HashMap<String, u64>,
     /// The authoritative document (Open/Save); every record is applied to it.
     pub authority: Option<crate::authority::Authority>,
 }
@@ -99,6 +101,38 @@ impl History {
         let _ = a.doc.take_changed();
         *doc = crate::authority::display_cache(&a.doc)?;
         Ok(())
+    }
+
+    /// Layer and/or name for the NEXT record's new objects (in order), and a group name
+    /// that gathers them -- all applied inside that record's ONE Undo step.
+    pub fn set_new_attrs(&mut self, attrs: Vec<crate::authority::NewAttrs>, groups: Vec<String>) {
+        if let Some(a) = self.authority.as_mut() {
+            a.pending_attrs = attrs.into();
+            a.pending_groups = groups;
+        }
+    }
+
+    /// Python `NarwhalContext.next_name`: `base` + a per-session counter per base.
+    pub fn next_name(&mut self, base: &str) -> String {
+        let n = self.counters.entry(base.to_string()).or_insert(0);
+        *n += 1;
+        format!("{base}{n}")
+    }
+
+    /// `next_name(base)` for each of `layers`' new objects, with that layer.
+    pub fn named(
+        &mut self,
+        base: &str,
+        layers: impl IntoIterator<Item = Option<narwhal_host_document::Id>>,
+    ) -> Vec<crate::authority::NewAttrs> {
+        layers
+            .into_iter()
+            .map(|layer| crate::authority::NewAttrs {
+                layer,
+                name: Some(self.next_name(base)),
+                group: None,
+            })
+            .collect()
     }
 
     /// Appends new objects as one Undo record; returns their names.
