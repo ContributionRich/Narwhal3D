@@ -146,6 +146,13 @@ check([e["type"] for e in entities] == ["LINE", "POLYLINE"] and not exact
       and native._native_dxf_approx_calls == before + 1,
       "a polycurve's tilted arc segment is approximated in Rust")
 empty_pc = r3.PolyCurve()
+try:
+    export._dxf_entities(empty_pc, 1e-3, 1.0)
+    refused = None
+except native.DxfApproxRefused as exc:
+    refused = str(exc)
+check(refused is not None and "empty PolyCurve" in refused,
+      f"an empty PolyCurve raises DxfApproxRefused directly: {refused!r}")
 empty_attrs = r3.ObjectAttributes()
 empty_attrs.Name = "empty polycurve"
 empty_attrs.Id = uuid.uuid4()
