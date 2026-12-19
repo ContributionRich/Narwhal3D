@@ -194,7 +194,8 @@
       "obj_import",
       "stl_export",
       "obj_export",
-      "leader_exact"
+      "leader_exact",
+      "hatch_exact"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -551,7 +552,8 @@
       "native/pure_core/tests/curve_offset.rs",
       "native/pure_core/tests/curve_join.rs",
       "native/pure_core/tests/obj_export.rs",
-      "native/pure_core/tests/leader_exact.rs"
+      "native/pure_core/tests/leader_exact.rs",
+      "native/pure_core/tests/hatch_exact.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -610,7 +612,8 @@
       "native/pure_core/src/curve_join.rs",
       "native/pure_core/src/stl_export.rs",
       "native/pure_core/src/obj_export.rs",
-      "native/pure_core/src/leader.rs"
+      "native/pure_core/src/leader.rs",
+      "native/pure_core/src/hatch.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {
