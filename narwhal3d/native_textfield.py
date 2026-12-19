@@ -4,7 +4,7 @@ Python owns FFI/lifetime management, host argument coercion and read projections
 Rust is the only editor authority. Missing/invalid support fails explicitly; edits
 are never replayed. Direct assignments must preserve bounded caret/anchor state:
 invalid states are rejected before mutation, not handed to another implementation.
-Font layout remains in textfield.py; the Rust layout prototype is NOT in production.
+Font layout is owned by `native/ui_core` via `narwhal3d/native_text_layout.py`.
 """
 import ctypes as C
 import os

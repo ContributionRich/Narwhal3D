@@ -136,6 +136,46 @@ unsafe extern "C" {
         rect_capacity: usize,
         out_count: *mut usize,
     ) -> u32;
+    fn narwhal_ui_text_ellipsize(
+        handle: u64,
+        epoch: *const TextMetricEpoch,
+        epoch_bytes: usize,
+        text: *const u32,
+        text_len: usize,
+        ellipsis: *const u32,
+        ellipsis_len: usize,
+        width: f64,
+        flags: u32,
+        measure: Option<NarwhalTextMeasure>,
+        user_data: *mut c_void,
+        out_prefix_len: *mut usize,
+        out_append_ellipsis: *mut u32,
+    ) -> u32;
+    fn narwhal_ui_text_wrap_words(
+        handle: u64,
+        epoch: *const TextMetricEpoch,
+        epoch_bytes: usize,
+        text: *const u32,
+        text_len: usize,
+        width: f64,
+        mode: u32,
+        measure: Option<NarwhalTextMeasure>,
+        user_data: *mut c_void,
+        out_spans: *mut TextSpan,
+        span_capacity: usize,
+        out_line_count: *mut usize,
+        out_codepoints: *mut u32,
+        cp_capacity: usize,
+        out_cp_len: *mut usize,
+    ) -> u32;
+    fn narwhal_ui_toolbar_query(
+        op: u32,
+        input: *const u8,
+        input_len: usize,
+        output: *mut u8,
+        capacity: usize,
+        needed: *mut usize,
+    ) -> u32;
 }
 
 fn make_epoch(width: f64) -> TextMetricEpoch {
@@ -886,4 +926,418 @@ fn text_layout_golden_non_stateful_traces_from_host_ui31() {
         replayed, 60,
         "all 60 non-stateful layout traces must replay"
     );
+}
+
+#[path = "support/golden27_sha256.rs"]
+mod text_fit_sha256;
+
+const TEXT_FIT_GOLDEN_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/data/text_fit_golden.json"
+);
+const TEXT_FIT_PROV_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/data/text_fit_golden.provenance.json"
+);
+
+impl Session {
+    fn ellipsize_str(
+        &self,
+        text: &str,
+        ellipsis: &str,
+        width: f64,
+        flags: u32,
+        ctx: &mut MeasureCtx,
+    ) -> Result<String, u32> {
+        let cps = to_u32(text);
+        let ell = to_u32(ellipsis);
+        let mut prefix_len = 0usize;
+        let mut append = 0u32;
+        let rc = unsafe {
+            narwhal_ui_text_ellipsize(
+                self.handle,
+                &self.epoch,
+                size_of::<TextMetricEpoch>(),
+                if cps.is_empty() {
+                    std::ptr::null()
+                } else {
+                    cps.as_ptr()
+                },
+                cps.len(),
+                if ell.is_empty() {
+                    std::ptr::null()
+                } else {
+                    ell.as_ptr()
+                },
+                ell.len(),
+                width,
+                flags,
+                Some(measure_cb),
+                (ctx as *mut MeasureCtx).cast(),
+                &mut prefix_len,
+                &mut append,
+            )
+        };
+        if rc != 0 {
+            return Err(rc);
+        }
+        let mut out = cps[..prefix_len]
+            .iter()
+            .map(|&c| char::from_u32(c).unwrap())
+            .collect::<String>();
+        if append != 0 {
+            out.push_str(ellipsis);
+        }
+        Ok(out)
+    }
+
+    fn wrap_words_str(
+        &self,
+        text: &str,
+        width: f64,
+        mode: u32,
+        ctx: &mut MeasureCtx,
+    ) -> Result<Vec<String>, u32> {
+        let cps = to_u32(text);
+        let mut line_count = 0usize;
+        let mut cp_len = 0usize;
+        let rc = unsafe {
+            narwhal_ui_text_wrap_words(
+                self.handle,
+                &self.epoch,
+                size_of::<TextMetricEpoch>(),
+                if cps.is_empty() {
+                    std::ptr::null()
+                } else {
+                    cps.as_ptr()
+                },
+                cps.len(),
+                width,
+                mode,
+                Some(measure_cb),
+                (ctx as *mut MeasureCtx).cast(),
+                std::ptr::null_mut(),
+                0,
+                &mut line_count,
+                std::ptr::null_mut(),
+                0,
+                &mut cp_len,
+            )
+        };
+        if rc != 0 {
+            return Err(rc);
+        }
+        let mut spans = vec![TextSpan::default(); line_count.max(1)];
+        let mut out_cps = vec![0u32; cp_len.max(1)];
+        let rc = unsafe {
+            narwhal_ui_text_wrap_words(
+                self.handle,
+                &self.epoch,
+                size_of::<TextMetricEpoch>(),
+                if cps.is_empty() {
+                    std::ptr::null()
+                } else {
+                    cps.as_ptr()
+                },
+                cps.len(),
+                width,
+                mode,
+                Some(measure_cb),
+                (ctx as *mut MeasureCtx).cast(),
+                spans.as_mut_ptr(),
+                spans.len(),
+                &mut line_count,
+                out_cps.as_mut_ptr(),
+                out_cps.len(),
+                &mut cp_len,
+            )
+        };
+        if rc != 0 {
+            return Err(rc);
+        }
+        let mut lines = Vec::with_capacity(line_count);
+        for sp in &spans[..line_count] {
+            let s = sp.start as usize;
+            let e = sp.end as usize;
+            lines.push(
+                out_cps[s..e]
+                    .iter()
+                    .map(|&c| char::from_u32(c).unwrap())
+                    .collect(),
+            );
+        }
+        Ok(lines)
+    }
+}
+
+fn toolbar_tooltip_query(payload: &Value) -> Vec<String> {
+    let bytes = serde_json::to_vec(payload).unwrap();
+    let mut needed = 0usize;
+    let rc = unsafe {
+        narwhal_ui_toolbar_query(
+            9,
+            bytes.as_ptr(),
+            bytes.len(),
+            std::ptr::null_mut(),
+            0,
+            &mut needed,
+        )
+    };
+    assert_eq!(rc, 0, "toolbar query sizing failed: rc={rc}");
+    let mut out = vec![0u8; needed];
+    let mut got = 0usize;
+    let rc = unsafe {
+        narwhal_ui_toolbar_query(
+            9,
+            bytes.as_ptr(),
+            bytes.len(),
+            out.as_mut_ptr(),
+            out.len(),
+            &mut got,
+        )
+    };
+    assert_eq!(rc, 0, "toolbar query read failed: rc={rc}");
+    let v: Value = serde_json::from_slice(&out[..got]).unwrap();
+    v["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn ellipsize_and_wrap_words_independent_expected_contracts() {
+    // Independent hand-derived checks using shaped_width:
+    // - ASCII = 10.0, >0x7F = 12.5, >0xFFFF = 18.0, "AV" -= 9.0, "fi" -= 6.5.
+    // - "…" (U+2026) = 12.5; "..." = 30.0.
+    // 1. Exact fit: "AV fi" -> 10+10-9 + 10 + 10+10-6.5 = 11 + 10 + 13.5 = 34.5.
+    let epoch = make_epoch(34.5);
+    let session = Session::new(epoch);
+    let mut ctx = MeasureCtx::shaped();
+    assert_eq!(
+        session.ellipsize_str("AV fi", "\u{2026}", 34.5, 3, &mut ctx),
+        Ok("AV fi".to_string())
+    );
+    assert_eq!(
+        session.ellipsize_str("AV fi", "...", 34.5, 0, &mut ctx),
+        Ok("AV fi".to_string())
+    );
+
+    // 2. Overflow by 1 glyph: width = 34.0 (< 34.5).
+    // "AV f" + "…" = (11 + 10 + 10) + 12.5 = 43.5 > 34.0
+    // "AV " + "…" = 21 + 12.5 = 33.5 <= 34.0 -> "AV …"
+    let ep2 = make_epoch(34.0);
+    let mut s2 = Session::new(ep2);
+    assert_eq!(
+        s2.ellipsize_str("AV fi", "\u{2026}", 34.0, 3, &mut ctx),
+        Ok("AV \u{2026}".to_string())
+    );
+    // For "..." (width 30.0): only "" + "..." = 30.0 <= 34.0 fits ("A..." = 40.0 > 34.0)!
+    assert_eq!(
+        s2.ellipsize_str("AV fi", "...", 34.0, 0, &mut ctx),
+        Ok("...".to_string())
+    );
+
+    // 3. Empty and non-positive width boundaries:
+    assert_eq!(
+        s2.ellipsize_str("", "\u{2026}", 0.0, 3, &mut ctx),
+        Ok("".to_string())
+    );
+    assert_eq!(
+        s2.ellipsize_str("ABC", "\u{2026}", 0.0, 3, &mut ctx),
+        Ok("".to_string())
+    );
+    assert_eq!(
+        s2.ellipsize_str("", "...", -1.0, 0, &mut ctx),
+        Ok("...".to_string())
+    );
+    assert_eq!(
+        s2.ellipsize_str("ABC", "\u{2026}", 5.0, 3, &mut ctx),
+        Ok("".to_string())
+    );
+
+    // 4. Combining marks: "cafe\u{0301}" -> 4 ASCII (40) + combining mark (>0x7F = 12.5) = 52.5.
+    // At width = 52.5: fits exactly.
+    // At width = 52.0: "cafe" + "…" = 40 + 12.5 = 52.5 > 52.0; "caf" + "…" = 30 + 12.5 = 42.5 <= 52.0 -> "caf…".
+    assert_eq!(
+        s2.ellipsize_str("cafe\u{0301}", "\u{2026}", 52.5, 3, &mut ctx),
+        Ok("cafe\u{0301}".to_string())
+    );
+    assert_eq!(
+        s2.ellipsize_str("cafe\u{0301}", "\u{2026}", 52.0, 3, &mut ctx),
+        Ok("caf\u{2026}".to_string())
+    );
+
+    // 5. WrapWords modes:
+    // Greedy: "AV fi   zoom" at width 34.5 -> "AV fi" (34.5), "zoom"
+    assert_eq!(
+        s2.wrap_words_str("AV fi   zoom", 34.5, 1, &mut ctx),
+        Ok(vec!["AV fi".to_string(), "zoom".to_string()])
+    );
+    // Clip mode: "superlongword next" at width 45.0 -> "sup…" (30 + 12.5 = 42.5 <= 45), "next" (40)
+    assert_eq!(
+        s2.wrap_words_str("superlongword next", 45.0, 0, &mut ctx),
+        Ok(vec!["sup\u{2026}".to_string(), "next".to_string()])
+    );
+    // Rail label mode: "Bug Report" (100px) at width 100 -> 1 line; at width 99 -> ["Bug", "Report"]
+    assert_eq!(
+        s2.wrap_words_str("Bug Report", 100.0, 2, &mut ctx),
+        Ok(vec!["Bug Report".to_string()])
+    );
+    assert_eq!(
+        s2.wrap_words_str("Bug Report", 99.0, 2, &mut ctx),
+        Ok(vec!["Bug".to_string(), "Report".to_string()])
+    );
+
+    // 6. Stale epoch refusal & cached second-call 0-callback verification:
+    let before_cb = ctx.calls.len();
+    assert_eq!(
+        s2.ellipsize_str("AV fi", "\u{2026}", 34.0, 3, &mut ctx),
+        Ok("AV \u{2026}".to_string())
+    );
+    assert_eq!(
+        ctx.calls.len(),
+        before_cb,
+        "cached ellipsize must not invoke host callback"
+    );
+
+    let stale_ep = make_epoch(999.0);
+    let mut prefix = 0usize;
+    let mut append = 0u32;
+    let text_u32 = to_u32("AV");
+    let ell_u32 = to_u32("\u{2026}");
+    ctx.panic_if_called = true;
+    let rc = unsafe {
+        narwhal_ui_text_ellipsize(
+            s2.handle,
+            &stale_ep,
+            size_of::<TextMetricEpoch>(),
+            text_u32.as_ptr(),
+            text_u32.len(),
+            ell_u32.as_ptr(),
+            ell_u32.len(),
+            999.0,
+            3,
+            Some(measure_cb),
+            (&mut ctx as *mut MeasureCtx).cast(),
+            &mut prefix,
+            &mut append,
+        )
+    };
+    assert_eq!(rc, 2, "stale epoch must fail closed");
+    ctx.panic_if_called = false;
+
+    // 7. Metric failure latches terminal for current epoch:
+    let fail_ep = make_epoch(40.0);
+    s2.set_epoch(fail_ep);
+    let mut fail_ctx = MeasureCtx {
+        fail_at: Some(1),
+        ..MeasureCtx::shaped()
+    };
+    assert_eq!(
+        s2.wrap_words_str("alpha beta", 40.0, 1, &mut fail_ctx),
+        Err(5)
+    );
+    fail_ctx.panic_if_called = true;
+    assert_eq!(
+        s2.wrap_words_str("alpha beta", 40.0, 1, &mut fail_ctx),
+        Err(5)
+    );
+}
+
+#[test]
+fn ellipsize_wrap_words_and_tooltips_match_frozen_python_golden() {
+    let raw = fs::read(TEXT_FIT_GOLDEN_PATH).expect("read text_fit_golden.json");
+    let prov: Value =
+        serde_json::from_slice(&fs::read(TEXT_FIT_PROV_PATH).expect("read provenance"))
+            .expect("parse provenance");
+    assert_eq!(
+        text_fit_sha256::hash(&raw),
+        prov["fixture_sha256"].as_str().unwrap(),
+        "text_fit_golden.json SHA-256 mismatch"
+    );
+    let golden: Value = serde_json::from_slice(&raw).expect("parse text_fit_golden.json");
+
+    let ellipsize_cases = golden["ellipsize_cases"].as_array().unwrap();
+    assert_eq!(ellipsize_cases.len(), 252);
+    for (idx, case) in ellipsize_cases.iter().enumerate() {
+        let text = case["text"].as_str().unwrap();
+        let width = json_f64(&case["width"]);
+        let session = Session::new(make_epoch(width));
+        let mut ctx = MeasureCtx::shaped();
+        assert_eq!(
+            session
+                .ellipsize_str(text, "\u{2026}", width, 3, &mut ctx)
+                .unwrap(),
+            case["clip_text"].as_str().unwrap(),
+            "clip_text mismatch at case {idx} ({text:?}, w={width})"
+        );
+        assert_eq!(
+            session
+                .ellipsize_str(text, "...", width, 0, &mut ctx)
+                .unwrap(),
+            case["fit_panel_text"].as_str().unwrap(),
+            "fit_panel_text mismatch at case {idx} ({text:?}, w={width})"
+        );
+    }
+
+    let wrap_cases = golden["wrap_words_cases"].as_array().unwrap();
+    assert_eq!(wrap_cases.len(), 215);
+    for (idx, case) in wrap_cases.iter().enumerate() {
+        let text = case["text"].as_str().unwrap();
+        let width = json_f64(&case["width"]);
+        let session = Session::new(make_epoch(width));
+        let mut ctx = MeasureCtx::shaped();
+        for (mode, key) in [
+            (0u32, "sidebar_wrap_line"),
+            (1u32, "printdialog_wrap"),
+            (2u32, "rail_label_lines"),
+        ] {
+            let expected: Vec<String> = case[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(
+                session.wrap_words_str(text, width, mode, &mut ctx).unwrap(),
+                expected,
+                "{key} mismatch at case {idx} ({text:?}, w={width})"
+            );
+        }
+    }
+
+    let tooltip_cases = golden["tooltip_cases"].as_array().unwrap();
+    assert_eq!(tooltip_cases.len(), 8);
+    for (idx, case) in tooltip_cases.iter().enumerate() {
+        let payload = if case["button"].is_null() {
+            serde_json::json!({"is_none": true})
+        } else {
+            let b = &case["button"];
+            serde_json::json!({
+                "is_none": false,
+                "text": b["text"],
+                "tooltip": b["tooltip"],
+                "left": b["left"],
+                "right": b["right"],
+                "right_tooltip": b["right_tooltip"],
+                "link": b["link"],
+                "enabled": b["enabled"],
+                "right_enabled": b["right_enabled"],
+                "command_name": case["command_name"],
+            })
+        };
+        let expected: Vec<String> = case["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            toolbar_tooltip_query(&payload),
+            expected,
+            "tooltip mismatch at case {idx}"
+        );
+    }
 }

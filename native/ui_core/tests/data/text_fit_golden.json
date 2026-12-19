@@ -1,0 +1,4805 @@
+{
+  "schema": 1,
+  "issue": 364,
+  "ellipsize_cases": [
+    {
+      "text": "",
+      "width": -5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "",
+      "width": 0.0,
+      "clip_text": "",
+      "fit_panel_text": ""
+    },
+    {
+      "text": "",
+      "width": 0.5,
+      "clip_text": "",
+      "fit_panel_text": ""
+    },
+    {
+      "text": "",
+      "width": 5.0,
+      "clip_text": "",
+      "fit_panel_text": ""
+    },
+    {
+      "text": "",
+      "width": 10.0,
+      "clip_text": "",
+      "fit_panel_text": ""
+    },
+    {
+      "text": "",
+      "width": 15.0,
+      "clip_text": "",
+      "fit_panel_text": ""
+    },
+    {
+      "text": "",
+      "width": 25.0,
+      "clip_text": "",
+      "fit_panel_text": ""
+    },
+    {
+      "text": "",
+      "width": 35.0,
+      "clip_text": "",
+      "fit_panel_text": ""
+    },
+    {
+      "text": "",
+      "width": 60.0,
+      "clip_text": "",
+      "fit_panel_text": ""
+    },
+    {
+      "text": "",
+      "width": 120.0,
+      "clip_text": "",
+      "fit_panel_text": ""
+    },
+    {
+      "text": "   \t\n  ",
+      "width": -5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "   \t\n  ",
+      "width": 0.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "   \t\n  ",
+      "width": 5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "   \t\n  ",
+      "width": 10.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "   \t\n  ",
+      "width": 15.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "   \t\n  ",
+      "width": 25.0,
+      "clip_text": " …",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "   \t\n  ",
+      "width": 35.0,
+      "clip_text": "  …",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "   \t\n  ",
+      "width": 60.0,
+      "clip_text": "   \t…",
+      "fit_panel_text": "   ..."
+    },
+    {
+      "text": "   \t\n  ",
+      "width": 69.5,
+      "clip_text": "   \t\n…",
+      "fit_panel_text": "   ..."
+    },
+    {
+      "text": "   \t\n  ",
+      "width": 70.0,
+      "clip_text": "   \t\n  ",
+      "fit_panel_text": "   \t\n  "
+    },
+    {
+      "text": "   \t\n  ",
+      "width": 70.5,
+      "clip_text": "   \t\n  ",
+      "fit_panel_text": "   \t\n  "
+    },
+    {
+      "text": "   \t\n  ",
+      "width": 120.0,
+      "clip_text": "   \t\n  ",
+      "fit_panel_text": "   \t\n  "
+    },
+    {
+      "text": "A",
+      "width": -5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "A",
+      "width": 0.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "A",
+      "width": 5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "A",
+      "width": 9.5,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "A",
+      "width": 10.0,
+      "clip_text": "A",
+      "fit_panel_text": "A"
+    },
+    {
+      "text": "A",
+      "width": 10.5,
+      "clip_text": "A",
+      "fit_panel_text": "A"
+    },
+    {
+      "text": "A",
+      "width": 15.0,
+      "clip_text": "A",
+      "fit_panel_text": "A"
+    },
+    {
+      "text": "A",
+      "width": 25.0,
+      "clip_text": "A",
+      "fit_panel_text": "A"
+    },
+    {
+      "text": "A",
+      "width": 35.0,
+      "clip_text": "A",
+      "fit_panel_text": "A"
+    },
+    {
+      "text": "A",
+      "width": 60.0,
+      "clip_text": "A",
+      "fit_panel_text": "A"
+    },
+    {
+      "text": "A",
+      "width": 120.0,
+      "clip_text": "A",
+      "fit_panel_text": "A"
+    },
+    {
+      "text": "AV",
+      "width": -5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AV",
+      "width": 0.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AV",
+      "width": 1.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AV",
+      "width": 5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AV",
+      "width": 10.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AV",
+      "width": 10.5,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AV",
+      "width": 11.0,
+      "clip_text": "AV",
+      "fit_panel_text": "AV"
+    },
+    {
+      "text": "AV",
+      "width": 11.5,
+      "clip_text": "AV",
+      "fit_panel_text": "AV"
+    },
+    {
+      "text": "AV",
+      "width": 15.0,
+      "clip_text": "AV",
+      "fit_panel_text": "AV"
+    },
+    {
+      "text": "AV",
+      "width": 25.0,
+      "clip_text": "AV",
+      "fit_panel_text": "AV"
+    },
+    {
+      "text": "AV",
+      "width": 35.0,
+      "clip_text": "AV",
+      "fit_panel_text": "AV"
+    },
+    {
+      "text": "AV",
+      "width": 60.0,
+      "clip_text": "AV",
+      "fit_panel_text": "AV"
+    },
+    {
+      "text": "AV",
+      "width": 120.0,
+      "clip_text": "AV",
+      "fit_panel_text": "AV"
+    },
+    {
+      "text": "fi",
+      "width": -5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "fi",
+      "width": 0.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "fi",
+      "width": 3.5,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "fi",
+      "width": 5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "fi",
+      "width": 10.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "fi",
+      "width": 13.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "fi",
+      "width": 13.5,
+      "clip_text": "fi",
+      "fit_panel_text": "fi"
+    },
+    {
+      "text": "fi",
+      "width": 14.0,
+      "clip_text": "fi",
+      "fit_panel_text": "fi"
+    },
+    {
+      "text": "fi",
+      "width": 15.0,
+      "clip_text": "fi",
+      "fit_panel_text": "fi"
+    },
+    {
+      "text": "fi",
+      "width": 25.0,
+      "clip_text": "fi",
+      "fit_panel_text": "fi"
+    },
+    {
+      "text": "fi",
+      "width": 35.0,
+      "clip_text": "fi",
+      "fit_panel_text": "fi"
+    },
+    {
+      "text": "fi",
+      "width": 60.0,
+      "clip_text": "fi",
+      "fit_panel_text": "fi"
+    },
+    {
+      "text": "fi",
+      "width": 120.0,
+      "clip_text": "fi",
+      "fit_panel_text": "fi"
+    },
+    {
+      "text": "AV fi",
+      "width": -5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AV fi",
+      "width": 0.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AV fi",
+      "width": 5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AV fi",
+      "width": 10.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AV fi",
+      "width": 15.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AV fi",
+      "width": 24.5,
+      "clip_text": "AV…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AV fi",
+      "width": 25.0,
+      "clip_text": "AV…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AV fi",
+      "width": 34.0,
+      "clip_text": "AV …",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AV fi",
+      "width": 34.5,
+      "clip_text": "AV fi",
+      "fit_panel_text": "AV fi"
+    },
+    {
+      "text": "AV fi",
+      "width": 35.0,
+      "clip_text": "AV fi",
+      "fit_panel_text": "AV fi"
+    },
+    {
+      "text": "AV fi",
+      "width": 60.0,
+      "clip_text": "AV fi",
+      "fit_panel_text": "AV fi"
+    },
+    {
+      "text": "AV fi",
+      "width": 120.0,
+      "clip_text": "AV fi",
+      "fit_panel_text": "AV fi"
+    },
+    {
+      "text": "é",
+      "width": -5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "é",
+      "width": 0.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "é",
+      "width": 5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "é",
+      "width": 10.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "é",
+      "width": 12.5,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "é",
+      "width": 15.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "é",
+      "width": 22.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "é",
+      "width": 22.5,
+      "clip_text": "é",
+      "fit_panel_text": "é"
+    },
+    {
+      "text": "é",
+      "width": 23.0,
+      "clip_text": "é",
+      "fit_panel_text": "é"
+    },
+    {
+      "text": "é",
+      "width": 25.0,
+      "clip_text": "é",
+      "fit_panel_text": "é"
+    },
+    {
+      "text": "é",
+      "width": 35.0,
+      "clip_text": "é",
+      "fit_panel_text": "é"
+    },
+    {
+      "text": "é",
+      "width": 60.0,
+      "clip_text": "é",
+      "fit_panel_text": "é"
+    },
+    {
+      "text": "é",
+      "width": 120.0,
+      "clip_text": "é",
+      "fit_panel_text": "é"
+    },
+    {
+      "text": "café",
+      "width": -5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "café",
+      "width": 0.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "café",
+      "width": 5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "café",
+      "width": 10.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "café",
+      "width": 15.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "café",
+      "width": 25.0,
+      "clip_text": "c…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "café",
+      "width": 35.0,
+      "clip_text": "ca…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "café",
+      "width": 42.5,
+      "clip_text": "caf…",
+      "fit_panel_text": "c..."
+    },
+    {
+      "text": "café",
+      "width": 52.0,
+      "clip_text": "caf…",
+      "fit_panel_text": "ca..."
+    },
+    {
+      "text": "café",
+      "width": 52.5,
+      "clip_text": "café",
+      "fit_panel_text": "café"
+    },
+    {
+      "text": "café",
+      "width": 53.0,
+      "clip_text": "café",
+      "fit_panel_text": "café"
+    },
+    {
+      "text": "café",
+      "width": 60.0,
+      "clip_text": "café",
+      "fit_panel_text": "café"
+    },
+    {
+      "text": "café",
+      "width": 120.0,
+      "clip_text": "café",
+      "fit_panel_text": "café"
+    },
+    {
+      "text": "café resumé",
+      "width": -5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "café resumé",
+      "width": 0.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "café resumé",
+      "width": 5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "café resumé",
+      "width": 10.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "café resumé",
+      "width": 15.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "café resumé",
+      "width": 25.0,
+      "clip_text": "c…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "café resumé",
+      "width": 35.0,
+      "clip_text": "ca…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "café resumé",
+      "width": 60.0,
+      "clip_text": "cafe…",
+      "fit_panel_text": "caf..."
+    },
+    {
+      "text": "café resumé",
+      "width": 120.0,
+      "clip_text": "café resu…",
+      "fit_panel_text": "café re..."
+    },
+    {
+      "text": "café resumé",
+      "width": 125.0,
+      "clip_text": "café resum…",
+      "fit_panel_text": "café res..."
+    },
+    {
+      "text": "café resumé",
+      "width": 134.5,
+      "clip_text": "café resum…",
+      "fit_panel_text": "café resu..."
+    },
+    {
+      "text": "café resumé",
+      "width": 135.0,
+      "clip_text": "café resumé",
+      "fit_panel_text": "café resumé"
+    },
+    {
+      "text": "café resumé",
+      "width": 135.5,
+      "clip_text": "café resumé",
+      "fit_panel_text": "café resumé"
+    },
+    {
+      "text": "äô AV fi",
+      "width": -5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "äô AV fi",
+      "width": 0.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "äô AV fi",
+      "width": 5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "äô AV fi",
+      "width": 10.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "äô AV fi",
+      "width": 15.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "äô AV fi",
+      "width": 25.0,
+      "clip_text": "a…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "äô AV fi",
+      "width": 35.0,
+      "clip_text": "ä…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "äô AV fi",
+      "width": 60.0,
+      "clip_text": "äô…",
+      "fit_panel_text": "ä..."
+    },
+    {
+      "text": "äô AV fi",
+      "width": 79.5,
+      "clip_text": "äô AV…",
+      "fit_panel_text": "äô..."
+    },
+    {
+      "text": "äô AV fi",
+      "width": 89.0,
+      "clip_text": "äô AV …",
+      "fit_panel_text": "äô ..."
+    },
+    {
+      "text": "äô AV fi",
+      "width": 89.5,
+      "clip_text": "äô AV fi",
+      "fit_panel_text": "äô AV fi"
+    },
+    {
+      "text": "äô AV fi",
+      "width": 90.0,
+      "clip_text": "äô AV fi",
+      "fit_panel_text": "äô AV fi"
+    },
+    {
+      "text": "äô AV fi",
+      "width": 120.0,
+      "clip_text": "äô AV fi",
+      "fit_panel_text": "äô AV fi"
+    },
+    {
+      "text": "日本語テスト",
+      "width": -5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "日本語テスト",
+      "width": 0.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "日本語テスト",
+      "width": 5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "日本語テスト",
+      "width": 10.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "日本語テスト",
+      "width": 15.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "日本語テスト",
+      "width": 25.0,
+      "clip_text": "日…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "日本語テスト",
+      "width": 35.0,
+      "clip_text": "日…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "日本語テスト",
+      "width": 60.0,
+      "clip_text": "日本語…",
+      "fit_panel_text": "日本..."
+    },
+    {
+      "text": "日本語テスト",
+      "width": 65.0,
+      "clip_text": "日本語テ…",
+      "fit_panel_text": "日本..."
+    },
+    {
+      "text": "日本語テスト",
+      "width": 74.5,
+      "clip_text": "日本語テ…",
+      "fit_panel_text": "日本語..."
+    },
+    {
+      "text": "日本語テスト",
+      "width": 75.0,
+      "clip_text": "日本語テスト",
+      "fit_panel_text": "日本語テスト"
+    },
+    {
+      "text": "日本語テスト",
+      "width": 75.5,
+      "clip_text": "日本語テスト",
+      "fit_panel_text": "日本語テスト"
+    },
+    {
+      "text": "日本語テスト",
+      "width": 120.0,
+      "clip_text": "日本語テスト",
+      "fit_panel_text": "日本語テスト"
+    },
+    {
+      "text": "😀😀",
+      "width": -5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "😀😀",
+      "width": 0.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "😀😀",
+      "width": 5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "😀😀",
+      "width": 10.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "😀😀",
+      "width": 15.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "😀😀",
+      "width": 25.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "😀😀",
+      "width": 26.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "😀😀",
+      "width": 35.0,
+      "clip_text": "😀…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "😀😀",
+      "width": 35.5,
+      "clip_text": "😀…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "😀😀",
+      "width": 36.0,
+      "clip_text": "😀😀",
+      "fit_panel_text": "😀😀"
+    },
+    {
+      "text": "😀😀",
+      "width": 36.5,
+      "clip_text": "😀😀",
+      "fit_panel_text": "😀😀"
+    },
+    {
+      "text": "😀😀",
+      "width": 60.0,
+      "clip_text": "😀😀",
+      "fit_panel_text": "😀😀"
+    },
+    {
+      "text": "😀😀",
+      "width": 120.0,
+      "clip_text": "😀😀",
+      "fit_panel_text": "😀😀"
+    },
+    {
+      "text": "AV😀fi",
+      "width": -5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AV😀fi",
+      "width": 0.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AV😀fi",
+      "width": 5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AV😀fi",
+      "width": 10.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AV😀fi",
+      "width": 15.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AV😀fi",
+      "width": 25.0,
+      "clip_text": "AV…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AV😀fi",
+      "width": 32.5,
+      "clip_text": "AV…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AV😀fi",
+      "width": 35.0,
+      "clip_text": "AV…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AV😀fi",
+      "width": 42.0,
+      "clip_text": "AV😀…",
+      "fit_panel_text": "AV..."
+    },
+    {
+      "text": "AV😀fi",
+      "width": 42.5,
+      "clip_text": "AV😀fi",
+      "fit_panel_text": "AV😀fi"
+    },
+    {
+      "text": "AV😀fi",
+      "width": 43.0,
+      "clip_text": "AV😀fi",
+      "fit_panel_text": "AV😀fi"
+    },
+    {
+      "text": "AV😀fi",
+      "width": 60.0,
+      "clip_text": "AV😀fi",
+      "fit_panel_text": "AV😀fi"
+    },
+    {
+      "text": "AV😀fi",
+      "width": 120.0,
+      "clip_text": "AV😀fi",
+      "fit_panel_text": "AV😀fi"
+    },
+    {
+      "text": "Bug Report",
+      "width": -5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "Bug Report",
+      "width": 0.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "Bug Report",
+      "width": 5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "Bug Report",
+      "width": 10.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "Bug Report",
+      "width": 15.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "Bug Report",
+      "width": 25.0,
+      "clip_text": "B…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "Bug Report",
+      "width": 35.0,
+      "clip_text": "Bu…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "Bug Report",
+      "width": 60.0,
+      "clip_text": "Bug …",
+      "fit_panel_text": "Bug..."
+    },
+    {
+      "text": "Bug Report",
+      "width": 90.0,
+      "clip_text": "Bug Rep…",
+      "fit_panel_text": "Bug Re..."
+    },
+    {
+      "text": "Bug Report",
+      "width": 99.5,
+      "clip_text": "Bug Repo…",
+      "fit_panel_text": "Bug Re..."
+    },
+    {
+      "text": "Bug Report",
+      "width": 100.0,
+      "clip_text": "Bug Report",
+      "fit_panel_text": "Bug Report"
+    },
+    {
+      "text": "Bug Report",
+      "width": 100.5,
+      "clip_text": "Bug Report",
+      "fit_panel_text": "Bug Report"
+    },
+    {
+      "text": "Bug Report",
+      "width": 120.0,
+      "clip_text": "Bug Report",
+      "fit_panel_text": "Bug Report"
+    },
+    {
+      "text": "AI Assistant",
+      "width": -5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AI Assistant",
+      "width": 0.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AI Assistant",
+      "width": 5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AI Assistant",
+      "width": 10.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AI Assistant",
+      "width": 15.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AI Assistant",
+      "width": 25.0,
+      "clip_text": "A…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AI Assistant",
+      "width": 35.0,
+      "clip_text": "AI…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "AI Assistant",
+      "width": 60.0,
+      "clip_text": "AI A…",
+      "fit_panel_text": "AI ..."
+    },
+    {
+      "text": "AI Assistant",
+      "width": 110.0,
+      "clip_text": "AI Assist…",
+      "fit_panel_text": "AI Assis..."
+    },
+    {
+      "text": "AI Assistant",
+      "width": 119.5,
+      "clip_text": "AI Assista…",
+      "fit_panel_text": "AI Assis..."
+    },
+    {
+      "text": "AI Assistant",
+      "width": 120.0,
+      "clip_text": "AI Assistant",
+      "fit_panel_text": "AI Assistant"
+    },
+    {
+      "text": "AI Assistant",
+      "width": 120.5,
+      "clip_text": "AI Assistant",
+      "fit_panel_text": "AI Assistant"
+    },
+    {
+      "text": "Layer 01",
+      "width": -5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "Layer 01",
+      "width": 0.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "Layer 01",
+      "width": 5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "Layer 01",
+      "width": 10.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "Layer 01",
+      "width": 15.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "Layer 01",
+      "width": 25.0,
+      "clip_text": "L…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "Layer 01",
+      "width": 35.0,
+      "clip_text": "La…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "Layer 01",
+      "width": 60.0,
+      "clip_text": "Laye…",
+      "fit_panel_text": "Lay..."
+    },
+    {
+      "text": "Layer 01",
+      "width": 70.0,
+      "clip_text": "Layer…",
+      "fit_panel_text": "Laye..."
+    },
+    {
+      "text": "Layer 01",
+      "width": 79.5,
+      "clip_text": "Layer …",
+      "fit_panel_text": "Laye..."
+    },
+    {
+      "text": "Layer 01",
+      "width": 80.0,
+      "clip_text": "Layer 01",
+      "fit_panel_text": "Layer 01"
+    },
+    {
+      "text": "Layer 01",
+      "width": 80.5,
+      "clip_text": "Layer 01",
+      "fit_panel_text": "Layer 01"
+    },
+    {
+      "text": "Layer 01",
+      "width": 120.0,
+      "clip_text": "Layer 01",
+      "fit_panel_text": "Layer 01"
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": -5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": 0.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": 5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": 10.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": 15.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": 25.0,
+      "clip_text": "S…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": 35.0,
+      "clip_text": "Su…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": 60.0,
+      "clip_text": "Supe…",
+      "fit_panel_text": "Sup..."
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": 120.0,
+      "clip_text": "Supercalif…",
+      "fit_panel_text": "Supercali..."
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": 190.0,
+      "clip_text": "Supercalifragilis…",
+      "fit_panel_text": "Supercalifragili..."
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": 199.5,
+      "clip_text": "Supercalifragilist…",
+      "fit_panel_text": "Supercalifragili..."
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": 200.0,
+      "clip_text": "Supercalifragilistic",
+      "fit_panel_text": "Supercalifragilistic"
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": 200.5,
+      "clip_text": "Supercalifragilistic",
+      "fit_panel_text": "Supercalifragilistic"
+    },
+    {
+      "text": "hello world foo bar",
+      "width": -5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "hello world foo bar",
+      "width": 0.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "hello world foo bar",
+      "width": 5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "hello world foo bar",
+      "width": 10.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "hello world foo bar",
+      "width": 15.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "hello world foo bar",
+      "width": 25.0,
+      "clip_text": "h…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "hello world foo bar",
+      "width": 35.0,
+      "clip_text": "he…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "hello world foo bar",
+      "width": 60.0,
+      "clip_text": "hell…",
+      "fit_panel_text": "hel..."
+    },
+    {
+      "text": "hello world foo bar",
+      "width": 120.0,
+      "clip_text": "hello worl…",
+      "fit_panel_text": "hello wor..."
+    },
+    {
+      "text": "hello world foo bar",
+      "width": 180.0,
+      "clip_text": "hello world foo …",
+      "fit_panel_text": "hello world foo..."
+    },
+    {
+      "text": "hello world foo bar",
+      "width": 189.5,
+      "clip_text": "hello world foo b…",
+      "fit_panel_text": "hello world foo..."
+    },
+    {
+      "text": "hello world foo bar",
+      "width": 190.0,
+      "clip_text": "hello world foo bar",
+      "fit_panel_text": "hello world foo bar"
+    },
+    {
+      "text": "hello world foo bar",
+      "width": 190.5,
+      "clip_text": "hello world foo bar",
+      "fit_panel_text": "hello world foo bar"
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": -5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": 0.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": 5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": 10.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": 15.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": 25.0,
+      "clip_text": " …",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": 35.0,
+      "clip_text": "  …",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": 60.0,
+      "clip_text": "  al…",
+      "fit_panel_text": "  a..."
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": 120.0,
+      "clip_text": "  alpha   …",
+      "fit_panel_text": "  alpha  ..."
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": 434.5,
+      "clip_text": "  alpha   beta\tgamma\nlongunbreakableAVfiwor…",
+      "fit_panel_text": "  alpha   beta\tgamma\nlongunbreakableAVfiwo..."
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": 444.0,
+      "clip_text": "  alpha   beta\tgamma\nlongunbreakableAVfiword…",
+      "fit_panel_text": "  alpha   beta\tgamma\nlongunbreakableAVfiwo..."
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": 444.5,
+      "clip_text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "fit_panel_text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  "
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": 445.0,
+      "clip_text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "fit_panel_text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  "
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": -5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": 0.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": 5.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": 10.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": 15.0,
+      "clip_text": "",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": 25.0,
+      "clip_text": "s…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": 35.0,
+      "clip_text": "su…",
+      "fit_panel_text": "..."
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": 60.0,
+      "clip_text": "surf…",
+      "fit_panel_text": "sur..."
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": 120.0,
+      "clip_text": "surfaces a…",
+      "fit_panel_text": "surfaces ..."
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": 690.0,
+      "clip_text": "surfaces and solids print their EDGES only -- silhouettes are not d…",
+      "fit_panel_text": "surfaces and solids print their EDGES only -- silhouettes are not ..."
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": 699.5,
+      "clip_text": "surfaces and solids print their EDGES only -- silhouettes are not do…",
+      "fit_panel_text": "surfaces and solids print their EDGES only -- silhouettes are not ..."
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": 700.0,
+      "clip_text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "fit_panel_text": "surfaces and solids print their EDGES only -- silhouettes are not done"
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": 700.5,
+      "clip_text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "fit_panel_text": "surfaces and solids print their EDGES only -- silhouettes are not done"
+    }
+  ],
+  "wrap_words_cases": [
+    {
+      "text": "",
+      "width": -5.0,
+      "sidebar_wrap_line": [],
+      "printdialog_wrap": [],
+      "rail_label_lines": [
+        ""
+      ]
+    },
+    {
+      "text": "",
+      "width": 0.0,
+      "sidebar_wrap_line": [],
+      "printdialog_wrap": [],
+      "rail_label_lines": [
+        ""
+      ]
+    },
+    {
+      "text": "",
+      "width": 0.5,
+      "sidebar_wrap_line": [],
+      "printdialog_wrap": [],
+      "rail_label_lines": [
+        ""
+      ]
+    },
+    {
+      "text": "",
+      "width": 5.0,
+      "sidebar_wrap_line": [],
+      "printdialog_wrap": [],
+      "rail_label_lines": [
+        ""
+      ]
+    },
+    {
+      "text": "",
+      "width": 10.0,
+      "sidebar_wrap_line": [],
+      "printdialog_wrap": [],
+      "rail_label_lines": [
+        ""
+      ]
+    },
+    {
+      "text": "",
+      "width": 25.0,
+      "sidebar_wrap_line": [],
+      "printdialog_wrap": [],
+      "rail_label_lines": [
+        ""
+      ]
+    },
+    {
+      "text": "",
+      "width": 40.0,
+      "sidebar_wrap_line": [],
+      "printdialog_wrap": [],
+      "rail_label_lines": [
+        ""
+      ]
+    },
+    {
+      "text": "",
+      "width": 75.0,
+      "sidebar_wrap_line": [],
+      "printdialog_wrap": [],
+      "rail_label_lines": [
+        ""
+      ]
+    },
+    {
+      "text": "",
+      "width": 120.0,
+      "sidebar_wrap_line": [],
+      "printdialog_wrap": [],
+      "rail_label_lines": [
+        ""
+      ]
+    },
+    {
+      "text": "   \t\n  ",
+      "width": -5.0,
+      "sidebar_wrap_line": [],
+      "printdialog_wrap": [],
+      "rail_label_lines": [
+        "",
+        "  \t\n  "
+      ]
+    },
+    {
+      "text": "   \t\n  ",
+      "width": 0.0,
+      "sidebar_wrap_line": [],
+      "printdialog_wrap": [],
+      "rail_label_lines": [
+        "",
+        "  \t\n  "
+      ]
+    },
+    {
+      "text": "   \t\n  ",
+      "width": 5.0,
+      "sidebar_wrap_line": [],
+      "printdialog_wrap": [],
+      "rail_label_lines": [
+        "",
+        "  \t\n  "
+      ]
+    },
+    {
+      "text": "   \t\n  ",
+      "width": 10.0,
+      "sidebar_wrap_line": [],
+      "printdialog_wrap": [],
+      "rail_label_lines": [
+        "",
+        "  \t\n  "
+      ]
+    },
+    {
+      "text": "   \t\n  ",
+      "width": 25.0,
+      "sidebar_wrap_line": [],
+      "printdialog_wrap": [],
+      "rail_label_lines": [
+        "",
+        "  \t\n  "
+      ]
+    },
+    {
+      "text": "   \t\n  ",
+      "width": 40.0,
+      "sidebar_wrap_line": [],
+      "printdialog_wrap": [],
+      "rail_label_lines": [
+        "",
+        "  \t\n  "
+      ]
+    },
+    {
+      "text": "   \t\n  ",
+      "width": 69.5,
+      "sidebar_wrap_line": [],
+      "printdialog_wrap": [],
+      "rail_label_lines": [
+        "",
+        "  \t\n  "
+      ]
+    },
+    {
+      "text": "   \t\n  ",
+      "width": 70.0,
+      "sidebar_wrap_line": [],
+      "printdialog_wrap": [],
+      "rail_label_lines": [
+        "   \t\n  "
+      ]
+    },
+    {
+      "text": "   \t\n  ",
+      "width": 70.5,
+      "sidebar_wrap_line": [],
+      "printdialog_wrap": [],
+      "rail_label_lines": [
+        "   \t\n  "
+      ]
+    },
+    {
+      "text": "   \t\n  ",
+      "width": 75.0,
+      "sidebar_wrap_line": [],
+      "printdialog_wrap": [],
+      "rail_label_lines": [
+        "   \t\n  "
+      ]
+    },
+    {
+      "text": "   \t\n  ",
+      "width": 120.0,
+      "sidebar_wrap_line": [],
+      "printdialog_wrap": [],
+      "rail_label_lines": [
+        "   \t\n  "
+      ]
+    },
+    {
+      "text": "A",
+      "width": -5.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "A"
+      ],
+      "rail_label_lines": [
+        "A"
+      ]
+    },
+    {
+      "text": "A",
+      "width": 0.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "A"
+      ],
+      "rail_label_lines": [
+        "A"
+      ]
+    },
+    {
+      "text": "A",
+      "width": 5.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "A"
+      ],
+      "rail_label_lines": [
+        "A"
+      ]
+    },
+    {
+      "text": "A",
+      "width": 9.5,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "A"
+      ],
+      "rail_label_lines": [
+        "A"
+      ]
+    },
+    {
+      "text": "A",
+      "width": 10.0,
+      "sidebar_wrap_line": [
+        "A"
+      ],
+      "printdialog_wrap": [
+        "A"
+      ],
+      "rail_label_lines": [
+        "A"
+      ]
+    },
+    {
+      "text": "A",
+      "width": 10.5,
+      "sidebar_wrap_line": [
+        "A"
+      ],
+      "printdialog_wrap": [
+        "A"
+      ],
+      "rail_label_lines": [
+        "A"
+      ]
+    },
+    {
+      "text": "A",
+      "width": 25.0,
+      "sidebar_wrap_line": [
+        "A"
+      ],
+      "printdialog_wrap": [
+        "A"
+      ],
+      "rail_label_lines": [
+        "A"
+      ]
+    },
+    {
+      "text": "A",
+      "width": 40.0,
+      "sidebar_wrap_line": [
+        "A"
+      ],
+      "printdialog_wrap": [
+        "A"
+      ],
+      "rail_label_lines": [
+        "A"
+      ]
+    },
+    {
+      "text": "A",
+      "width": 75.0,
+      "sidebar_wrap_line": [
+        "A"
+      ],
+      "printdialog_wrap": [
+        "A"
+      ],
+      "rail_label_lines": [
+        "A"
+      ]
+    },
+    {
+      "text": "A",
+      "width": 120.0,
+      "sidebar_wrap_line": [
+        "A"
+      ],
+      "printdialog_wrap": [
+        "A"
+      ],
+      "rail_label_lines": [
+        "A"
+      ]
+    },
+    {
+      "text": "AV",
+      "width": -5.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "AV"
+      ],
+      "rail_label_lines": [
+        "AV"
+      ]
+    },
+    {
+      "text": "AV",
+      "width": 0.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "AV"
+      ],
+      "rail_label_lines": [
+        "AV"
+      ]
+    },
+    {
+      "text": "AV",
+      "width": 5.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "AV"
+      ],
+      "rail_label_lines": [
+        "AV"
+      ]
+    },
+    {
+      "text": "AV",
+      "width": 10.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "AV"
+      ],
+      "rail_label_lines": [
+        "AV"
+      ]
+    },
+    {
+      "text": "AV",
+      "width": 10.5,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "AV"
+      ],
+      "rail_label_lines": [
+        "AV"
+      ]
+    },
+    {
+      "text": "AV",
+      "width": 11.0,
+      "sidebar_wrap_line": [
+        "AV"
+      ],
+      "printdialog_wrap": [
+        "AV"
+      ],
+      "rail_label_lines": [
+        "AV"
+      ]
+    },
+    {
+      "text": "AV",
+      "width": 11.5,
+      "sidebar_wrap_line": [
+        "AV"
+      ],
+      "printdialog_wrap": [
+        "AV"
+      ],
+      "rail_label_lines": [
+        "AV"
+      ]
+    },
+    {
+      "text": "AV",
+      "width": 25.0,
+      "sidebar_wrap_line": [
+        "AV"
+      ],
+      "printdialog_wrap": [
+        "AV"
+      ],
+      "rail_label_lines": [
+        "AV"
+      ]
+    },
+    {
+      "text": "AV",
+      "width": 40.0,
+      "sidebar_wrap_line": [
+        "AV"
+      ],
+      "printdialog_wrap": [
+        "AV"
+      ],
+      "rail_label_lines": [
+        "AV"
+      ]
+    },
+    {
+      "text": "AV",
+      "width": 75.0,
+      "sidebar_wrap_line": [
+        "AV"
+      ],
+      "printdialog_wrap": [
+        "AV"
+      ],
+      "rail_label_lines": [
+        "AV"
+      ]
+    },
+    {
+      "text": "AV",
+      "width": 120.0,
+      "sidebar_wrap_line": [
+        "AV"
+      ],
+      "printdialog_wrap": [
+        "AV"
+      ],
+      "rail_label_lines": [
+        "AV"
+      ]
+    },
+    {
+      "text": "fi",
+      "width": -5.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "fi"
+      ],
+      "rail_label_lines": [
+        "fi"
+      ]
+    },
+    {
+      "text": "fi",
+      "width": 0.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "fi"
+      ],
+      "rail_label_lines": [
+        "fi"
+      ]
+    },
+    {
+      "text": "fi",
+      "width": 5.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "fi"
+      ],
+      "rail_label_lines": [
+        "fi"
+      ]
+    },
+    {
+      "text": "fi",
+      "width": 10.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "fi"
+      ],
+      "rail_label_lines": [
+        "fi"
+      ]
+    },
+    {
+      "text": "fi",
+      "width": 13.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "fi"
+      ],
+      "rail_label_lines": [
+        "fi"
+      ]
+    },
+    {
+      "text": "fi",
+      "width": 13.5,
+      "sidebar_wrap_line": [
+        "fi"
+      ],
+      "printdialog_wrap": [
+        "fi"
+      ],
+      "rail_label_lines": [
+        "fi"
+      ]
+    },
+    {
+      "text": "fi",
+      "width": 14.0,
+      "sidebar_wrap_line": [
+        "fi"
+      ],
+      "printdialog_wrap": [
+        "fi"
+      ],
+      "rail_label_lines": [
+        "fi"
+      ]
+    },
+    {
+      "text": "fi",
+      "width": 25.0,
+      "sidebar_wrap_line": [
+        "fi"
+      ],
+      "printdialog_wrap": [
+        "fi"
+      ],
+      "rail_label_lines": [
+        "fi"
+      ]
+    },
+    {
+      "text": "fi",
+      "width": 40.0,
+      "sidebar_wrap_line": [
+        "fi"
+      ],
+      "printdialog_wrap": [
+        "fi"
+      ],
+      "rail_label_lines": [
+        "fi"
+      ]
+    },
+    {
+      "text": "fi",
+      "width": 75.0,
+      "sidebar_wrap_line": [
+        "fi"
+      ],
+      "printdialog_wrap": [
+        "fi"
+      ],
+      "rail_label_lines": [
+        "fi"
+      ]
+    },
+    {
+      "text": "fi",
+      "width": 120.0,
+      "sidebar_wrap_line": [
+        "fi"
+      ],
+      "printdialog_wrap": [
+        "fi"
+      ],
+      "rail_label_lines": [
+        "fi"
+      ]
+    },
+    {
+      "text": "AV fi",
+      "width": -5.0,
+      "sidebar_wrap_line": [
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "AV",
+        "fi"
+      ],
+      "rail_label_lines": [
+        "AV",
+        "fi"
+      ]
+    },
+    {
+      "text": "AV fi",
+      "width": 0.0,
+      "sidebar_wrap_line": [
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "AV",
+        "fi"
+      ],
+      "rail_label_lines": [
+        "AV",
+        "fi"
+      ]
+    },
+    {
+      "text": "AV fi",
+      "width": 5.0,
+      "sidebar_wrap_line": [
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "AV",
+        "fi"
+      ],
+      "rail_label_lines": [
+        "AV",
+        "fi"
+      ]
+    },
+    {
+      "text": "AV fi",
+      "width": 10.0,
+      "sidebar_wrap_line": [
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "AV",
+        "fi"
+      ],
+      "rail_label_lines": [
+        "AV",
+        "fi"
+      ]
+    },
+    {
+      "text": "AV fi",
+      "width": 25.0,
+      "sidebar_wrap_line": [
+        "AV",
+        "fi"
+      ],
+      "printdialog_wrap": [
+        "AV",
+        "fi"
+      ],
+      "rail_label_lines": [
+        "AV",
+        "fi"
+      ]
+    },
+    {
+      "text": "AV fi",
+      "width": 34.0,
+      "sidebar_wrap_line": [
+        "AV",
+        "fi"
+      ],
+      "printdialog_wrap": [
+        "AV",
+        "fi"
+      ],
+      "rail_label_lines": [
+        "AV",
+        "fi"
+      ]
+    },
+    {
+      "text": "AV fi",
+      "width": 34.5,
+      "sidebar_wrap_line": [
+        "AV fi"
+      ],
+      "printdialog_wrap": [
+        "AV fi"
+      ],
+      "rail_label_lines": [
+        "AV fi"
+      ]
+    },
+    {
+      "text": "AV fi",
+      "width": 35.0,
+      "sidebar_wrap_line": [
+        "AV fi"
+      ],
+      "printdialog_wrap": [
+        "AV fi"
+      ],
+      "rail_label_lines": [
+        "AV fi"
+      ]
+    },
+    {
+      "text": "AV fi",
+      "width": 40.0,
+      "sidebar_wrap_line": [
+        "AV fi"
+      ],
+      "printdialog_wrap": [
+        "AV fi"
+      ],
+      "rail_label_lines": [
+        "AV fi"
+      ]
+    },
+    {
+      "text": "AV fi",
+      "width": 75.0,
+      "sidebar_wrap_line": [
+        "AV fi"
+      ],
+      "printdialog_wrap": [
+        "AV fi"
+      ],
+      "rail_label_lines": [
+        "AV fi"
+      ]
+    },
+    {
+      "text": "AV fi",
+      "width": 120.0,
+      "sidebar_wrap_line": [
+        "AV fi"
+      ],
+      "printdialog_wrap": [
+        "AV fi"
+      ],
+      "rail_label_lines": [
+        "AV fi"
+      ]
+    },
+    {
+      "text": "é",
+      "width": -5.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "é"
+      ],
+      "rail_label_lines": [
+        "é"
+      ]
+    },
+    {
+      "text": "é",
+      "width": 0.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "é"
+      ],
+      "rail_label_lines": [
+        "é"
+      ]
+    },
+    {
+      "text": "é",
+      "width": 5.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "é"
+      ],
+      "rail_label_lines": [
+        "é"
+      ]
+    },
+    {
+      "text": "é",
+      "width": 10.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "é"
+      ],
+      "rail_label_lines": [
+        "é"
+      ]
+    },
+    {
+      "text": "é",
+      "width": 22.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "é"
+      ],
+      "rail_label_lines": [
+        "é"
+      ]
+    },
+    {
+      "text": "é",
+      "width": 22.5,
+      "sidebar_wrap_line": [
+        "é"
+      ],
+      "printdialog_wrap": [
+        "é"
+      ],
+      "rail_label_lines": [
+        "é"
+      ]
+    },
+    {
+      "text": "é",
+      "width": 23.0,
+      "sidebar_wrap_line": [
+        "é"
+      ],
+      "printdialog_wrap": [
+        "é"
+      ],
+      "rail_label_lines": [
+        "é"
+      ]
+    },
+    {
+      "text": "é",
+      "width": 25.0,
+      "sidebar_wrap_line": [
+        "é"
+      ],
+      "printdialog_wrap": [
+        "é"
+      ],
+      "rail_label_lines": [
+        "é"
+      ]
+    },
+    {
+      "text": "é",
+      "width": 40.0,
+      "sidebar_wrap_line": [
+        "é"
+      ],
+      "printdialog_wrap": [
+        "é"
+      ],
+      "rail_label_lines": [
+        "é"
+      ]
+    },
+    {
+      "text": "é",
+      "width": 75.0,
+      "sidebar_wrap_line": [
+        "é"
+      ],
+      "printdialog_wrap": [
+        "é"
+      ],
+      "rail_label_lines": [
+        "é"
+      ]
+    },
+    {
+      "text": "é",
+      "width": 120.0,
+      "sidebar_wrap_line": [
+        "é"
+      ],
+      "printdialog_wrap": [
+        "é"
+      ],
+      "rail_label_lines": [
+        "é"
+      ]
+    },
+    {
+      "text": "café",
+      "width": -5.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "café"
+      ],
+      "rail_label_lines": [
+        "café"
+      ]
+    },
+    {
+      "text": "café",
+      "width": 0.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "café"
+      ],
+      "rail_label_lines": [
+        "café"
+      ]
+    },
+    {
+      "text": "café",
+      "width": 5.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "café"
+      ],
+      "rail_label_lines": [
+        "café"
+      ]
+    },
+    {
+      "text": "café",
+      "width": 10.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "café"
+      ],
+      "rail_label_lines": [
+        "café"
+      ]
+    },
+    {
+      "text": "café",
+      "width": 25.0,
+      "sidebar_wrap_line": [
+        "c…"
+      ],
+      "printdialog_wrap": [
+        "café"
+      ],
+      "rail_label_lines": [
+        "café"
+      ]
+    },
+    {
+      "text": "café",
+      "width": 40.0,
+      "sidebar_wrap_line": [
+        "ca…"
+      ],
+      "printdialog_wrap": [
+        "café"
+      ],
+      "rail_label_lines": [
+        "café"
+      ]
+    },
+    {
+      "text": "café",
+      "width": 52.0,
+      "sidebar_wrap_line": [
+        "caf…"
+      ],
+      "printdialog_wrap": [
+        "café"
+      ],
+      "rail_label_lines": [
+        "café"
+      ]
+    },
+    {
+      "text": "café",
+      "width": 52.5,
+      "sidebar_wrap_line": [
+        "café"
+      ],
+      "printdialog_wrap": [
+        "café"
+      ],
+      "rail_label_lines": [
+        "café"
+      ]
+    },
+    {
+      "text": "café",
+      "width": 53.0,
+      "sidebar_wrap_line": [
+        "café"
+      ],
+      "printdialog_wrap": [
+        "café"
+      ],
+      "rail_label_lines": [
+        "café"
+      ]
+    },
+    {
+      "text": "café",
+      "width": 75.0,
+      "sidebar_wrap_line": [
+        "café"
+      ],
+      "printdialog_wrap": [
+        "café"
+      ],
+      "rail_label_lines": [
+        "café"
+      ]
+    },
+    {
+      "text": "café",
+      "width": 120.0,
+      "sidebar_wrap_line": [
+        "café"
+      ],
+      "printdialog_wrap": [
+        "café"
+      ],
+      "rail_label_lines": [
+        "café"
+      ]
+    },
+    {
+      "text": "café resumé",
+      "width": -5.0,
+      "sidebar_wrap_line": [
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "café",
+        "resumé"
+      ],
+      "rail_label_lines": [
+        "café",
+        "resumé"
+      ]
+    },
+    {
+      "text": "café resumé",
+      "width": 0.0,
+      "sidebar_wrap_line": [
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "café",
+        "resumé"
+      ],
+      "rail_label_lines": [
+        "café",
+        "resumé"
+      ]
+    },
+    {
+      "text": "café resumé",
+      "width": 5.0,
+      "sidebar_wrap_line": [
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "café",
+        "resumé"
+      ],
+      "rail_label_lines": [
+        "café",
+        "resumé"
+      ]
+    },
+    {
+      "text": "café resumé",
+      "width": 10.0,
+      "sidebar_wrap_line": [
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "café",
+        "resumé"
+      ],
+      "rail_label_lines": [
+        "café",
+        "resumé"
+      ]
+    },
+    {
+      "text": "café resumé",
+      "width": 25.0,
+      "sidebar_wrap_line": [
+        "c…",
+        "r…"
+      ],
+      "printdialog_wrap": [
+        "café",
+        "resumé"
+      ],
+      "rail_label_lines": [
+        "café",
+        "resumé"
+      ]
+    },
+    {
+      "text": "café resumé",
+      "width": 40.0,
+      "sidebar_wrap_line": [
+        "ca…",
+        "re…"
+      ],
+      "printdialog_wrap": [
+        "café",
+        "resumé"
+      ],
+      "rail_label_lines": [
+        "café",
+        "resumé"
+      ]
+    },
+    {
+      "text": "café resumé",
+      "width": 75.0,
+      "sidebar_wrap_line": [
+        "café",
+        "resumé"
+      ],
+      "printdialog_wrap": [
+        "café",
+        "resumé"
+      ],
+      "rail_label_lines": [
+        "café",
+        "resumé"
+      ]
+    },
+    {
+      "text": "café resumé",
+      "width": 120.0,
+      "sidebar_wrap_line": [
+        "café",
+        "resumé"
+      ],
+      "printdialog_wrap": [
+        "café",
+        "resumé"
+      ],
+      "rail_label_lines": [
+        "café",
+        "resumé"
+      ]
+    },
+    {
+      "text": "café resumé",
+      "width": 134.5,
+      "sidebar_wrap_line": [
+        "café",
+        "resumé"
+      ],
+      "printdialog_wrap": [
+        "café",
+        "resumé"
+      ],
+      "rail_label_lines": [
+        "café",
+        "resumé"
+      ]
+    },
+    {
+      "text": "café resumé",
+      "width": 135.0,
+      "sidebar_wrap_line": [
+        "café resumé"
+      ],
+      "printdialog_wrap": [
+        "café resumé"
+      ],
+      "rail_label_lines": [
+        "café resumé"
+      ]
+    },
+    {
+      "text": "café resumé",
+      "width": 135.5,
+      "sidebar_wrap_line": [
+        "café resumé"
+      ],
+      "printdialog_wrap": [
+        "café resumé"
+      ],
+      "rail_label_lines": [
+        "café resumé"
+      ]
+    },
+    {
+      "text": "äô AV fi",
+      "width": -5.0,
+      "sidebar_wrap_line": [
+        "",
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "äô",
+        "AV",
+        "fi"
+      ],
+      "rail_label_lines": [
+        "äô",
+        "AV fi"
+      ]
+    },
+    {
+      "text": "äô AV fi",
+      "width": 0.0,
+      "sidebar_wrap_line": [
+        "",
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "äô",
+        "AV",
+        "fi"
+      ],
+      "rail_label_lines": [
+        "äô",
+        "AV fi"
+      ]
+    },
+    {
+      "text": "äô AV fi",
+      "width": 5.0,
+      "sidebar_wrap_line": [
+        "",
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "äô",
+        "AV",
+        "fi"
+      ],
+      "rail_label_lines": [
+        "äô",
+        "AV fi"
+      ]
+    },
+    {
+      "text": "äô AV fi",
+      "width": 10.0,
+      "sidebar_wrap_line": [
+        "",
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "äô",
+        "AV",
+        "fi"
+      ],
+      "rail_label_lines": [
+        "äô",
+        "AV fi"
+      ]
+    },
+    {
+      "text": "äô AV fi",
+      "width": 25.0,
+      "sidebar_wrap_line": [
+        "a…",
+        "AV",
+        "fi"
+      ],
+      "printdialog_wrap": [
+        "äô",
+        "AV",
+        "fi"
+      ],
+      "rail_label_lines": [
+        "äô",
+        "AV fi"
+      ]
+    },
+    {
+      "text": "äô AV fi",
+      "width": 40.0,
+      "sidebar_wrap_line": [
+        "ä…",
+        "AV fi"
+      ],
+      "printdialog_wrap": [
+        "äô",
+        "AV fi"
+      ],
+      "rail_label_lines": [
+        "äô",
+        "AV fi"
+      ]
+    },
+    {
+      "text": "äô AV fi",
+      "width": 75.0,
+      "sidebar_wrap_line": [
+        "äô AV",
+        "fi"
+      ],
+      "printdialog_wrap": [
+        "äô AV",
+        "fi"
+      ],
+      "rail_label_lines": [
+        "äô",
+        "AV fi"
+      ]
+    },
+    {
+      "text": "äô AV fi",
+      "width": 89.0,
+      "sidebar_wrap_line": [
+        "äô AV",
+        "fi"
+      ],
+      "printdialog_wrap": [
+        "äô AV",
+        "fi"
+      ],
+      "rail_label_lines": [
+        "äô",
+        "AV fi"
+      ]
+    },
+    {
+      "text": "äô AV fi",
+      "width": 89.5,
+      "sidebar_wrap_line": [
+        "äô AV fi"
+      ],
+      "printdialog_wrap": [
+        "äô AV fi"
+      ],
+      "rail_label_lines": [
+        "äô AV fi"
+      ]
+    },
+    {
+      "text": "äô AV fi",
+      "width": 90.0,
+      "sidebar_wrap_line": [
+        "äô AV fi"
+      ],
+      "printdialog_wrap": [
+        "äô AV fi"
+      ],
+      "rail_label_lines": [
+        "äô AV fi"
+      ]
+    },
+    {
+      "text": "äô AV fi",
+      "width": 120.0,
+      "sidebar_wrap_line": [
+        "äô AV fi"
+      ],
+      "printdialog_wrap": [
+        "äô AV fi"
+      ],
+      "rail_label_lines": [
+        "äô AV fi"
+      ]
+    },
+    {
+      "text": "日本語テスト",
+      "width": -5.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "日本語テスト"
+      ],
+      "rail_label_lines": [
+        "日本語テスト"
+      ]
+    },
+    {
+      "text": "日本語テスト",
+      "width": 0.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "日本語テスト"
+      ],
+      "rail_label_lines": [
+        "日本語テスト"
+      ]
+    },
+    {
+      "text": "日本語テスト",
+      "width": 5.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "日本語テスト"
+      ],
+      "rail_label_lines": [
+        "日本語テスト"
+      ]
+    },
+    {
+      "text": "日本語テスト",
+      "width": 10.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "日本語テスト"
+      ],
+      "rail_label_lines": [
+        "日本語テスト"
+      ]
+    },
+    {
+      "text": "日本語テスト",
+      "width": 25.0,
+      "sidebar_wrap_line": [
+        "日…"
+      ],
+      "printdialog_wrap": [
+        "日本語テスト"
+      ],
+      "rail_label_lines": [
+        "日本語テスト"
+      ]
+    },
+    {
+      "text": "日本語テスト",
+      "width": 40.0,
+      "sidebar_wrap_line": [
+        "日本…"
+      ],
+      "printdialog_wrap": [
+        "日本語テスト"
+      ],
+      "rail_label_lines": [
+        "日本語テスト"
+      ]
+    },
+    {
+      "text": "日本語テスト",
+      "width": 74.5,
+      "sidebar_wrap_line": [
+        "日本語テ…"
+      ],
+      "printdialog_wrap": [
+        "日本語テスト"
+      ],
+      "rail_label_lines": [
+        "日本語テスト"
+      ]
+    },
+    {
+      "text": "日本語テスト",
+      "width": 75.0,
+      "sidebar_wrap_line": [
+        "日本語テスト"
+      ],
+      "printdialog_wrap": [
+        "日本語テスト"
+      ],
+      "rail_label_lines": [
+        "日本語テスト"
+      ]
+    },
+    {
+      "text": "日本語テスト",
+      "width": 75.5,
+      "sidebar_wrap_line": [
+        "日本語テスト"
+      ],
+      "printdialog_wrap": [
+        "日本語テスト"
+      ],
+      "rail_label_lines": [
+        "日本語テスト"
+      ]
+    },
+    {
+      "text": "日本語テスト",
+      "width": 120.0,
+      "sidebar_wrap_line": [
+        "日本語テスト"
+      ],
+      "printdialog_wrap": [
+        "日本語テスト"
+      ],
+      "rail_label_lines": [
+        "日本語テスト"
+      ]
+    },
+    {
+      "text": "😀😀",
+      "width": -5.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "😀😀"
+      ],
+      "rail_label_lines": [
+        "😀😀"
+      ]
+    },
+    {
+      "text": "😀😀",
+      "width": 0.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "😀😀"
+      ],
+      "rail_label_lines": [
+        "😀😀"
+      ]
+    },
+    {
+      "text": "😀😀",
+      "width": 5.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "😀😀"
+      ],
+      "rail_label_lines": [
+        "😀😀"
+      ]
+    },
+    {
+      "text": "😀😀",
+      "width": 10.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "😀😀"
+      ],
+      "rail_label_lines": [
+        "😀😀"
+      ]
+    },
+    {
+      "text": "😀😀",
+      "width": 25.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "😀😀"
+      ],
+      "rail_label_lines": [
+        "😀😀"
+      ]
+    },
+    {
+      "text": "😀😀",
+      "width": 35.5,
+      "sidebar_wrap_line": [
+        "😀…"
+      ],
+      "printdialog_wrap": [
+        "😀😀"
+      ],
+      "rail_label_lines": [
+        "😀😀"
+      ]
+    },
+    {
+      "text": "😀😀",
+      "width": 36.0,
+      "sidebar_wrap_line": [
+        "😀😀"
+      ],
+      "printdialog_wrap": [
+        "😀😀"
+      ],
+      "rail_label_lines": [
+        "😀😀"
+      ]
+    },
+    {
+      "text": "😀😀",
+      "width": 36.5,
+      "sidebar_wrap_line": [
+        "😀😀"
+      ],
+      "printdialog_wrap": [
+        "😀😀"
+      ],
+      "rail_label_lines": [
+        "😀😀"
+      ]
+    },
+    {
+      "text": "😀😀",
+      "width": 40.0,
+      "sidebar_wrap_line": [
+        "😀😀"
+      ],
+      "printdialog_wrap": [
+        "😀😀"
+      ],
+      "rail_label_lines": [
+        "😀😀"
+      ]
+    },
+    {
+      "text": "😀😀",
+      "width": 75.0,
+      "sidebar_wrap_line": [
+        "😀😀"
+      ],
+      "printdialog_wrap": [
+        "😀😀"
+      ],
+      "rail_label_lines": [
+        "😀😀"
+      ]
+    },
+    {
+      "text": "😀😀",
+      "width": 120.0,
+      "sidebar_wrap_line": [
+        "😀😀"
+      ],
+      "printdialog_wrap": [
+        "😀😀"
+      ],
+      "rail_label_lines": [
+        "😀😀"
+      ]
+    },
+    {
+      "text": "AV😀fi",
+      "width": -5.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "AV😀fi"
+      ],
+      "rail_label_lines": [
+        "AV😀fi"
+      ]
+    },
+    {
+      "text": "AV😀fi",
+      "width": 0.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "AV😀fi"
+      ],
+      "rail_label_lines": [
+        "AV😀fi"
+      ]
+    },
+    {
+      "text": "AV😀fi",
+      "width": 5.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "AV😀fi"
+      ],
+      "rail_label_lines": [
+        "AV😀fi"
+      ]
+    },
+    {
+      "text": "AV😀fi",
+      "width": 10.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "AV😀fi"
+      ],
+      "rail_label_lines": [
+        "AV😀fi"
+      ]
+    },
+    {
+      "text": "AV😀fi",
+      "width": 25.0,
+      "sidebar_wrap_line": [
+        "AV…"
+      ],
+      "printdialog_wrap": [
+        "AV😀fi"
+      ],
+      "rail_label_lines": [
+        "AV😀fi"
+      ]
+    },
+    {
+      "text": "AV😀fi",
+      "width": 40.0,
+      "sidebar_wrap_line": [
+        "AV…"
+      ],
+      "printdialog_wrap": [
+        "AV😀fi"
+      ],
+      "rail_label_lines": [
+        "AV😀fi"
+      ]
+    },
+    {
+      "text": "AV😀fi",
+      "width": 42.0,
+      "sidebar_wrap_line": [
+        "AV😀…"
+      ],
+      "printdialog_wrap": [
+        "AV😀fi"
+      ],
+      "rail_label_lines": [
+        "AV😀fi"
+      ]
+    },
+    {
+      "text": "AV😀fi",
+      "width": 42.5,
+      "sidebar_wrap_line": [
+        "AV😀fi"
+      ],
+      "printdialog_wrap": [
+        "AV😀fi"
+      ],
+      "rail_label_lines": [
+        "AV😀fi"
+      ]
+    },
+    {
+      "text": "AV😀fi",
+      "width": 43.0,
+      "sidebar_wrap_line": [
+        "AV😀fi"
+      ],
+      "printdialog_wrap": [
+        "AV😀fi"
+      ],
+      "rail_label_lines": [
+        "AV😀fi"
+      ]
+    },
+    {
+      "text": "AV😀fi",
+      "width": 75.0,
+      "sidebar_wrap_line": [
+        "AV😀fi"
+      ],
+      "printdialog_wrap": [
+        "AV😀fi"
+      ],
+      "rail_label_lines": [
+        "AV😀fi"
+      ]
+    },
+    {
+      "text": "AV😀fi",
+      "width": 120.0,
+      "sidebar_wrap_line": [
+        "AV😀fi"
+      ],
+      "printdialog_wrap": [
+        "AV😀fi"
+      ],
+      "rail_label_lines": [
+        "AV😀fi"
+      ]
+    },
+    {
+      "text": "Bug Report",
+      "width": -5.0,
+      "sidebar_wrap_line": [
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "Bug",
+        "Report"
+      ],
+      "rail_label_lines": [
+        "Bug",
+        "Report"
+      ]
+    },
+    {
+      "text": "Bug Report",
+      "width": 0.0,
+      "sidebar_wrap_line": [
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "Bug",
+        "Report"
+      ],
+      "rail_label_lines": [
+        "Bug",
+        "Report"
+      ]
+    },
+    {
+      "text": "Bug Report",
+      "width": 5.0,
+      "sidebar_wrap_line": [
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "Bug",
+        "Report"
+      ],
+      "rail_label_lines": [
+        "Bug",
+        "Report"
+      ]
+    },
+    {
+      "text": "Bug Report",
+      "width": 10.0,
+      "sidebar_wrap_line": [
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "Bug",
+        "Report"
+      ],
+      "rail_label_lines": [
+        "Bug",
+        "Report"
+      ]
+    },
+    {
+      "text": "Bug Report",
+      "width": 25.0,
+      "sidebar_wrap_line": [
+        "B…",
+        "R…"
+      ],
+      "printdialog_wrap": [
+        "Bug",
+        "Report"
+      ],
+      "rail_label_lines": [
+        "Bug",
+        "Report"
+      ]
+    },
+    {
+      "text": "Bug Report",
+      "width": 40.0,
+      "sidebar_wrap_line": [
+        "Bug",
+        "Re…"
+      ],
+      "printdialog_wrap": [
+        "Bug",
+        "Report"
+      ],
+      "rail_label_lines": [
+        "Bug",
+        "Report"
+      ]
+    },
+    {
+      "text": "Bug Report",
+      "width": 75.0,
+      "sidebar_wrap_line": [
+        "Bug",
+        "Report"
+      ],
+      "printdialog_wrap": [
+        "Bug",
+        "Report"
+      ],
+      "rail_label_lines": [
+        "Bug",
+        "Report"
+      ]
+    },
+    {
+      "text": "Bug Report",
+      "width": 99.5,
+      "sidebar_wrap_line": [
+        "Bug",
+        "Report"
+      ],
+      "printdialog_wrap": [
+        "Bug",
+        "Report"
+      ],
+      "rail_label_lines": [
+        "Bug",
+        "Report"
+      ]
+    },
+    {
+      "text": "Bug Report",
+      "width": 100.0,
+      "sidebar_wrap_line": [
+        "Bug Report"
+      ],
+      "printdialog_wrap": [
+        "Bug Report"
+      ],
+      "rail_label_lines": [
+        "Bug Report"
+      ]
+    },
+    {
+      "text": "Bug Report",
+      "width": 100.5,
+      "sidebar_wrap_line": [
+        "Bug Report"
+      ],
+      "printdialog_wrap": [
+        "Bug Report"
+      ],
+      "rail_label_lines": [
+        "Bug Report"
+      ]
+    },
+    {
+      "text": "Bug Report",
+      "width": 120.0,
+      "sidebar_wrap_line": [
+        "Bug Report"
+      ],
+      "printdialog_wrap": [
+        "Bug Report"
+      ],
+      "rail_label_lines": [
+        "Bug Report"
+      ]
+    },
+    {
+      "text": "AI Assistant",
+      "width": -5.0,
+      "sidebar_wrap_line": [
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "AI",
+        "Assistant"
+      ],
+      "rail_label_lines": [
+        "AI",
+        "Assistant"
+      ]
+    },
+    {
+      "text": "AI Assistant",
+      "width": 0.0,
+      "sidebar_wrap_line": [
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "AI",
+        "Assistant"
+      ],
+      "rail_label_lines": [
+        "AI",
+        "Assistant"
+      ]
+    },
+    {
+      "text": "AI Assistant",
+      "width": 5.0,
+      "sidebar_wrap_line": [
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "AI",
+        "Assistant"
+      ],
+      "rail_label_lines": [
+        "AI",
+        "Assistant"
+      ]
+    },
+    {
+      "text": "AI Assistant",
+      "width": 10.0,
+      "sidebar_wrap_line": [
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "AI",
+        "Assistant"
+      ],
+      "rail_label_lines": [
+        "AI",
+        "Assistant"
+      ]
+    },
+    {
+      "text": "AI Assistant",
+      "width": 25.0,
+      "sidebar_wrap_line": [
+        "AI",
+        "A…"
+      ],
+      "printdialog_wrap": [
+        "AI",
+        "Assistant"
+      ],
+      "rail_label_lines": [
+        "AI",
+        "Assistant"
+      ]
+    },
+    {
+      "text": "AI Assistant",
+      "width": 40.0,
+      "sidebar_wrap_line": [
+        "AI",
+        "As…"
+      ],
+      "printdialog_wrap": [
+        "AI",
+        "Assistant"
+      ],
+      "rail_label_lines": [
+        "AI",
+        "Assistant"
+      ]
+    },
+    {
+      "text": "AI Assistant",
+      "width": 75.0,
+      "sidebar_wrap_line": [
+        "AI",
+        "Assist…"
+      ],
+      "printdialog_wrap": [
+        "AI",
+        "Assistant"
+      ],
+      "rail_label_lines": [
+        "AI",
+        "Assistant"
+      ]
+    },
+    {
+      "text": "AI Assistant",
+      "width": 119.5,
+      "sidebar_wrap_line": [
+        "AI",
+        "Assistant"
+      ],
+      "printdialog_wrap": [
+        "AI",
+        "Assistant"
+      ],
+      "rail_label_lines": [
+        "AI",
+        "Assistant"
+      ]
+    },
+    {
+      "text": "AI Assistant",
+      "width": 120.0,
+      "sidebar_wrap_line": [
+        "AI Assistant"
+      ],
+      "printdialog_wrap": [
+        "AI Assistant"
+      ],
+      "rail_label_lines": [
+        "AI Assistant"
+      ]
+    },
+    {
+      "text": "AI Assistant",
+      "width": 120.5,
+      "sidebar_wrap_line": [
+        "AI Assistant"
+      ],
+      "printdialog_wrap": [
+        "AI Assistant"
+      ],
+      "rail_label_lines": [
+        "AI Assistant"
+      ]
+    },
+    {
+      "text": "Layer 01",
+      "width": -5.0,
+      "sidebar_wrap_line": [
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "Layer",
+        "01"
+      ],
+      "rail_label_lines": [
+        "Layer",
+        "01"
+      ]
+    },
+    {
+      "text": "Layer 01",
+      "width": 0.0,
+      "sidebar_wrap_line": [
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "Layer",
+        "01"
+      ],
+      "rail_label_lines": [
+        "Layer",
+        "01"
+      ]
+    },
+    {
+      "text": "Layer 01",
+      "width": 5.0,
+      "sidebar_wrap_line": [
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "Layer",
+        "01"
+      ],
+      "rail_label_lines": [
+        "Layer",
+        "01"
+      ]
+    },
+    {
+      "text": "Layer 01",
+      "width": 10.0,
+      "sidebar_wrap_line": [
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "Layer",
+        "01"
+      ],
+      "rail_label_lines": [
+        "Layer",
+        "01"
+      ]
+    },
+    {
+      "text": "Layer 01",
+      "width": 25.0,
+      "sidebar_wrap_line": [
+        "L…",
+        "01"
+      ],
+      "printdialog_wrap": [
+        "Layer",
+        "01"
+      ],
+      "rail_label_lines": [
+        "Layer",
+        "01"
+      ]
+    },
+    {
+      "text": "Layer 01",
+      "width": 40.0,
+      "sidebar_wrap_line": [
+        "La…",
+        "01"
+      ],
+      "printdialog_wrap": [
+        "Layer",
+        "01"
+      ],
+      "rail_label_lines": [
+        "Layer",
+        "01"
+      ]
+    },
+    {
+      "text": "Layer 01",
+      "width": 75.0,
+      "sidebar_wrap_line": [
+        "Layer",
+        "01"
+      ],
+      "printdialog_wrap": [
+        "Layer",
+        "01"
+      ],
+      "rail_label_lines": [
+        "Layer",
+        "01"
+      ]
+    },
+    {
+      "text": "Layer 01",
+      "width": 79.5,
+      "sidebar_wrap_line": [
+        "Layer",
+        "01"
+      ],
+      "printdialog_wrap": [
+        "Layer",
+        "01"
+      ],
+      "rail_label_lines": [
+        "Layer",
+        "01"
+      ]
+    },
+    {
+      "text": "Layer 01",
+      "width": 80.0,
+      "sidebar_wrap_line": [
+        "Layer 01"
+      ],
+      "printdialog_wrap": [
+        "Layer 01"
+      ],
+      "rail_label_lines": [
+        "Layer 01"
+      ]
+    },
+    {
+      "text": "Layer 01",
+      "width": 80.5,
+      "sidebar_wrap_line": [
+        "Layer 01"
+      ],
+      "printdialog_wrap": [
+        "Layer 01"
+      ],
+      "rail_label_lines": [
+        "Layer 01"
+      ]
+    },
+    {
+      "text": "Layer 01",
+      "width": 120.0,
+      "sidebar_wrap_line": [
+        "Layer 01"
+      ],
+      "printdialog_wrap": [
+        "Layer 01"
+      ],
+      "rail_label_lines": [
+        "Layer 01"
+      ]
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": -5.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "Supercalifragilistic"
+      ],
+      "rail_label_lines": [
+        "Supercalifragilistic"
+      ]
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": 0.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "Supercalifragilistic"
+      ],
+      "rail_label_lines": [
+        "Supercalifragilistic"
+      ]
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": 5.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "Supercalifragilistic"
+      ],
+      "rail_label_lines": [
+        "Supercalifragilistic"
+      ]
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": 10.0,
+      "sidebar_wrap_line": [
+        ""
+      ],
+      "printdialog_wrap": [
+        "Supercalifragilistic"
+      ],
+      "rail_label_lines": [
+        "Supercalifragilistic"
+      ]
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": 25.0,
+      "sidebar_wrap_line": [
+        "S…"
+      ],
+      "printdialog_wrap": [
+        "Supercalifragilistic"
+      ],
+      "rail_label_lines": [
+        "Supercalifragilistic"
+      ]
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": 40.0,
+      "sidebar_wrap_line": [
+        "Su…"
+      ],
+      "printdialog_wrap": [
+        "Supercalifragilistic"
+      ],
+      "rail_label_lines": [
+        "Supercalifragilistic"
+      ]
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": 75.0,
+      "sidebar_wrap_line": [
+        "Superc…"
+      ],
+      "printdialog_wrap": [
+        "Supercalifragilistic"
+      ],
+      "rail_label_lines": [
+        "Supercalifragilistic"
+      ]
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": 120.0,
+      "sidebar_wrap_line": [
+        "Supercalif…"
+      ],
+      "printdialog_wrap": [
+        "Supercalifragilistic"
+      ],
+      "rail_label_lines": [
+        "Supercalifragilistic"
+      ]
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": 199.5,
+      "sidebar_wrap_line": [
+        "Supercalifragilist…"
+      ],
+      "printdialog_wrap": [
+        "Supercalifragilistic"
+      ],
+      "rail_label_lines": [
+        "Supercalifragilistic"
+      ]
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": 200.0,
+      "sidebar_wrap_line": [
+        "Supercalifragilistic"
+      ],
+      "printdialog_wrap": [
+        "Supercalifragilistic"
+      ],
+      "rail_label_lines": [
+        "Supercalifragilistic"
+      ]
+    },
+    {
+      "text": "Supercalifragilistic",
+      "width": 200.5,
+      "sidebar_wrap_line": [
+        "Supercalifragilistic"
+      ],
+      "printdialog_wrap": [
+        "Supercalifragilistic"
+      ],
+      "rail_label_lines": [
+        "Supercalifragilistic"
+      ]
+    },
+    {
+      "text": "hello world foo bar",
+      "width": -5.0,
+      "sidebar_wrap_line": [
+        "",
+        "",
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "hello",
+        "world",
+        "foo",
+        "bar"
+      ],
+      "rail_label_lines": [
+        "hello",
+        "world foo bar"
+      ]
+    },
+    {
+      "text": "hello world foo bar",
+      "width": 0.0,
+      "sidebar_wrap_line": [
+        "",
+        "",
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "hello",
+        "world",
+        "foo",
+        "bar"
+      ],
+      "rail_label_lines": [
+        "hello",
+        "world foo bar"
+      ]
+    },
+    {
+      "text": "hello world foo bar",
+      "width": 5.0,
+      "sidebar_wrap_line": [
+        "",
+        "",
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "hello",
+        "world",
+        "foo",
+        "bar"
+      ],
+      "rail_label_lines": [
+        "hello",
+        "world foo bar"
+      ]
+    },
+    {
+      "text": "hello world foo bar",
+      "width": 10.0,
+      "sidebar_wrap_line": [
+        "",
+        "",
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "hello",
+        "world",
+        "foo",
+        "bar"
+      ],
+      "rail_label_lines": [
+        "hello",
+        "world foo bar"
+      ]
+    },
+    {
+      "text": "hello world foo bar",
+      "width": 25.0,
+      "sidebar_wrap_line": [
+        "h…",
+        "w…",
+        "f…",
+        "b…"
+      ],
+      "printdialog_wrap": [
+        "hello",
+        "world",
+        "foo",
+        "bar"
+      ],
+      "rail_label_lines": [
+        "hello",
+        "world foo bar"
+      ]
+    },
+    {
+      "text": "hello world foo bar",
+      "width": 40.0,
+      "sidebar_wrap_line": [
+        "he…",
+        "wo…",
+        "foo",
+        "bar"
+      ],
+      "printdialog_wrap": [
+        "hello",
+        "world",
+        "foo",
+        "bar"
+      ],
+      "rail_label_lines": [
+        "hello",
+        "world foo bar"
+      ]
+    },
+    {
+      "text": "hello world foo bar",
+      "width": 75.0,
+      "sidebar_wrap_line": [
+        "hello",
+        "world",
+        "foo bar"
+      ],
+      "printdialog_wrap": [
+        "hello",
+        "world",
+        "foo bar"
+      ],
+      "rail_label_lines": [
+        "hello",
+        "world foo bar"
+      ]
+    },
+    {
+      "text": "hello world foo bar",
+      "width": 120.0,
+      "sidebar_wrap_line": [
+        "hello world",
+        "foo bar"
+      ],
+      "printdialog_wrap": [
+        "hello world",
+        "foo bar"
+      ],
+      "rail_label_lines": [
+        "hello",
+        "world foo bar"
+      ]
+    },
+    {
+      "text": "hello world foo bar",
+      "width": 189.5,
+      "sidebar_wrap_line": [
+        "hello world foo",
+        "bar"
+      ],
+      "printdialog_wrap": [
+        "hello world foo",
+        "bar"
+      ],
+      "rail_label_lines": [
+        "hello",
+        "world foo bar"
+      ]
+    },
+    {
+      "text": "hello world foo bar",
+      "width": 190.0,
+      "sidebar_wrap_line": [
+        "hello world foo bar"
+      ],
+      "printdialog_wrap": [
+        "hello world foo bar"
+      ],
+      "rail_label_lines": [
+        "hello world foo bar"
+      ]
+    },
+    {
+      "text": "hello world foo bar",
+      "width": 190.5,
+      "sidebar_wrap_line": [
+        "hello world foo bar"
+      ],
+      "printdialog_wrap": [
+        "hello world foo bar"
+      ],
+      "rail_label_lines": [
+        "hello world foo bar"
+      ]
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": -5.0,
+      "sidebar_wrap_line": [
+        "",
+        "",
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "alpha",
+        "beta",
+        "gamma",
+        "longunbreakableAVfiword"
+      ],
+      "rail_label_lines": [
+        "",
+        " alpha   beta\tgamma\nlongunbreakableAVfiword  "
+      ]
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": 0.0,
+      "sidebar_wrap_line": [
+        "",
+        "",
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "alpha",
+        "beta",
+        "gamma",
+        "longunbreakableAVfiword"
+      ],
+      "rail_label_lines": [
+        "",
+        " alpha   beta\tgamma\nlongunbreakableAVfiword  "
+      ]
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": 5.0,
+      "sidebar_wrap_line": [
+        "",
+        "",
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "alpha",
+        "beta",
+        "gamma",
+        "longunbreakableAVfiword"
+      ],
+      "rail_label_lines": [
+        "",
+        " alpha   beta\tgamma\nlongunbreakableAVfiword  "
+      ]
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": 10.0,
+      "sidebar_wrap_line": [
+        "",
+        "",
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "alpha",
+        "beta",
+        "gamma",
+        "longunbreakableAVfiword"
+      ],
+      "rail_label_lines": [
+        "",
+        " alpha   beta\tgamma\nlongunbreakableAVfiword  "
+      ]
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": 25.0,
+      "sidebar_wrap_line": [
+        "a…",
+        "b…",
+        "g…",
+        "l…"
+      ],
+      "printdialog_wrap": [
+        "alpha",
+        "beta",
+        "gamma",
+        "longunbreakableAVfiword"
+      ],
+      "rail_label_lines": [
+        "",
+        " alpha   beta\tgamma\nlongunbreakableAVfiword  "
+      ]
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": 40.0,
+      "sidebar_wrap_line": [
+        "al…",
+        "beta",
+        "ga…",
+        "lo…"
+      ],
+      "printdialog_wrap": [
+        "alpha",
+        "beta",
+        "gamma",
+        "longunbreakableAVfiword"
+      ],
+      "rail_label_lines": [
+        "",
+        " alpha   beta\tgamma\nlongunbreakableAVfiword  "
+      ]
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": 75.0,
+      "sidebar_wrap_line": [
+        "alpha",
+        "beta",
+        "gamma",
+        "longun…"
+      ],
+      "printdialog_wrap": [
+        "alpha",
+        "beta",
+        "gamma",
+        "longunbreakableAVfiword"
+      ],
+      "rail_label_lines": [
+        "",
+        " alpha   beta\tgamma\nlongunbreakableAVfiword  "
+      ]
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": 120.0,
+      "sidebar_wrap_line": [
+        "alpha beta",
+        "gamma",
+        "longunbrea…"
+      ],
+      "printdialog_wrap": [
+        "alpha beta",
+        "gamma",
+        "longunbreakableAVfiword"
+      ],
+      "rail_label_lines": [
+        "",
+        " alpha   beta\tgamma\nlongunbreakableAVfiword  "
+      ]
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": 444.0,
+      "sidebar_wrap_line": [
+        "alpha beta gamma longunbreakableAVfiword"
+      ],
+      "printdialog_wrap": [
+        "alpha beta gamma longunbreakableAVfiword"
+      ],
+      "rail_label_lines": [
+        "",
+        " alpha   beta\tgamma\nlongunbreakableAVfiword  "
+      ]
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": 444.5,
+      "sidebar_wrap_line": [
+        "alpha beta gamma longunbreakableAVfiword"
+      ],
+      "printdialog_wrap": [
+        "alpha beta gamma longunbreakableAVfiword"
+      ],
+      "rail_label_lines": [
+        "  alpha   beta\tgamma\nlongunbreakableAVfiword  "
+      ]
+    },
+    {
+      "text": "  alpha   beta\tgamma\nlongunbreakableAVfiword  ",
+      "width": 445.0,
+      "sidebar_wrap_line": [
+        "alpha beta gamma longunbreakableAVfiword"
+      ],
+      "printdialog_wrap": [
+        "alpha beta gamma longunbreakableAVfiword"
+      ],
+      "rail_label_lines": [
+        "  alpha   beta\tgamma\nlongunbreakableAVfiword  "
+      ]
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": -5.0,
+      "sidebar_wrap_line": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "surfaces",
+        "and",
+        "solids",
+        "print",
+        "their",
+        "EDGES",
+        "only",
+        "--",
+        "silhouettes",
+        "are",
+        "not",
+        "done"
+      ],
+      "rail_label_lines": [
+        "surfaces",
+        "and solids print their EDGES only -- silhouettes are not done"
+      ]
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": 0.0,
+      "sidebar_wrap_line": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "surfaces",
+        "and",
+        "solids",
+        "print",
+        "their",
+        "EDGES",
+        "only",
+        "--",
+        "silhouettes",
+        "are",
+        "not",
+        "done"
+      ],
+      "rail_label_lines": [
+        "surfaces",
+        "and solids print their EDGES only -- silhouettes are not done"
+      ]
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": 5.0,
+      "sidebar_wrap_line": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "surfaces",
+        "and",
+        "solids",
+        "print",
+        "their",
+        "EDGES",
+        "only",
+        "--",
+        "silhouettes",
+        "are",
+        "not",
+        "done"
+      ],
+      "rail_label_lines": [
+        "surfaces",
+        "and solids print their EDGES only -- silhouettes are not done"
+      ]
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": 10.0,
+      "sidebar_wrap_line": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "printdialog_wrap": [
+        "surfaces",
+        "and",
+        "solids",
+        "print",
+        "their",
+        "EDGES",
+        "only",
+        "--",
+        "silhouettes",
+        "are",
+        "not",
+        "done"
+      ],
+      "rail_label_lines": [
+        "surfaces",
+        "and solids print their EDGES only -- silhouettes are not done"
+      ]
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": 25.0,
+      "sidebar_wrap_line": [
+        "s…",
+        "a…",
+        "s…",
+        "p…",
+        "t…",
+        "E…",
+        "o…",
+        "--",
+        "s…",
+        "a…",
+        "n…",
+        "d…"
+      ],
+      "printdialog_wrap": [
+        "surfaces",
+        "and",
+        "solids",
+        "print",
+        "their",
+        "EDGES",
+        "only",
+        "--",
+        "silhouettes",
+        "are",
+        "not",
+        "done"
+      ],
+      "rail_label_lines": [
+        "surfaces",
+        "and solids print their EDGES only -- silhouettes are not done"
+      ]
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": 40.0,
+      "sidebar_wrap_line": [
+        "su…",
+        "and",
+        "so…",
+        "pr…",
+        "th…",
+        "ED…",
+        "only",
+        "--",
+        "si…",
+        "are",
+        "not",
+        "done"
+      ],
+      "printdialog_wrap": [
+        "surfaces",
+        "and",
+        "solids",
+        "print",
+        "their",
+        "EDGES",
+        "only",
+        "--",
+        "silhouettes",
+        "are",
+        "not",
+        "done"
+      ],
+      "rail_label_lines": [
+        "surfaces",
+        "and solids print their EDGES only -- silhouettes are not done"
+      ]
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": 75.0,
+      "sidebar_wrap_line": [
+        "surfac…",
+        "and",
+        "solids",
+        "print",
+        "their",
+        "EDGES",
+        "only --",
+        "silhou…",
+        "are not",
+        "done"
+      ],
+      "printdialog_wrap": [
+        "surfaces",
+        "and",
+        "solids",
+        "print",
+        "their",
+        "EDGES",
+        "only --",
+        "silhouettes",
+        "are not",
+        "done"
+      ],
+      "rail_label_lines": [
+        "surfaces",
+        "and solids print their EDGES only -- silhouettes are not done"
+      ]
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": 120.0,
+      "sidebar_wrap_line": [
+        "surfaces and",
+        "solids print",
+        "their EDGES",
+        "only --",
+        "silhouettes",
+        "are not done"
+      ],
+      "printdialog_wrap": [
+        "surfaces and",
+        "solids print",
+        "their EDGES",
+        "only --",
+        "silhouettes",
+        "are not done"
+      ],
+      "rail_label_lines": [
+        "surfaces",
+        "and solids print their EDGES only -- silhouettes are not done"
+      ]
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": 699.5,
+      "sidebar_wrap_line": [
+        "surfaces and solids print their EDGES only -- silhouettes are not",
+        "done"
+      ],
+      "printdialog_wrap": [
+        "surfaces and solids print their EDGES only -- silhouettes are not",
+        "done"
+      ],
+      "rail_label_lines": [
+        "surfaces",
+        "and solids print their EDGES only -- silhouettes are not done"
+      ]
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": 700.0,
+      "sidebar_wrap_line": [
+        "surfaces and solids print their EDGES only -- silhouettes are not done"
+      ],
+      "printdialog_wrap": [
+        "surfaces and solids print their EDGES only -- silhouettes are not done"
+      ],
+      "rail_label_lines": [
+        "surfaces and solids print their EDGES only -- silhouettes are not done"
+      ]
+    },
+    {
+      "text": "surfaces and solids print their EDGES only -- silhouettes are not done",
+      "width": 700.5,
+      "sidebar_wrap_line": [
+        "surfaces and solids print their EDGES only -- silhouettes are not done"
+      ],
+      "printdialog_wrap": [
+        "surfaces and solids print their EDGES only -- silhouettes are not done"
+      ],
+      "rail_label_lines": [
+        "surfaces and solids print their EDGES only -- silhouettes are not done"
+      ]
+    }
+  ],
+  "tooltip_cases": [
+    {
+      "button": null,
+      "part": "command",
+      "command_name": null,
+      "lines": []
+    },
+    {
+      "button": {
+        "text": "",
+        "tooltip": "",
+        "left": null,
+        "right": null,
+        "right_tooltip": "",
+        "link": null,
+        "enabled": true,
+        "right_enabled": true
+      },
+      "part": "command",
+      "command_name": null,
+      "lines": []
+    },
+    {
+      "button": {
+        "text": "Ln",
+        "tooltip": "Line",
+        "left": "line",
+        "right": "lines",
+        "right_tooltip": "Polyline",
+        "link": "Lines",
+        "enabled": true,
+        "right_enabled": true
+      },
+      "part": "command",
+      "command_name": "Ignored",
+      "lines": [
+        "Line",
+        "right-click: Polyline",
+        "◢ opens the Lines toolbar"
+      ]
+    },
+    {
+      "button": {
+        "text": "Ln",
+        "tooltip": "Line",
+        "left": "line",
+        "right": "lines",
+        "right_tooltip": "Polyline",
+        "link": "Lines",
+        "enabled": false,
+        "right_enabled": false
+      },
+      "part": "flyout",
+      "command_name": "Ignored",
+      "lines": [
+        "Line - not implemented yet",
+        "right-click: Polyline - not implemented yet",
+        "◢ opens the Lines toolbar"
+      ]
+    },
+    {
+      "button": {
+        "text": "Text fallback",
+        "tooltip": "",
+        "left": "rawcmd",
+        "right": "rawright",
+        "right_tooltip": "",
+        "link": null,
+        "enabled": true,
+        "right_enabled": false
+      },
+      "part": "command",
+      "command_name": "Canonical",
+      "lines": [
+        "Text fallback",
+        "right-click: rawright - not implemented yet"
+      ]
+    },
+    {
+      "button": {
+        "text": "",
+        "tooltip": "",
+        "left": "rawcmd",
+        "right": "rawright",
+        "right_tooltip": "",
+        "link": null,
+        "enabled": false,
+        "right_enabled": true
+      },
+      "part": "command",
+      "command_name": "Canonical",
+      "lines": [
+        "Canonical - not implemented yet",
+        "right-click: rawright"
+      ]
+    },
+    {
+      "button": {
+        "text": "",
+        "tooltip": "",
+        "left": "rawcmd",
+        "right": null,
+        "right_tooltip": "Authored alt",
+        "link": null,
+        "enabled": true,
+        "right_enabled": true
+      },
+      "part": "command",
+      "command_name": null,
+      "lines": [
+        "rawcmd",
+        "right-click: Authored alt"
+      ]
+    },
+    {
+      "button": {
+        "text": "",
+        "tooltip": "",
+        "left": "rawcmd",
+        "right": null,
+        "right_tooltip": "",
+        "link": "Point",
+        "enabled": true,
+        "right_enabled": true
+      },
+      "part": "flyout",
+      "command_name": null,
+      "lines": [
+        "rawcmd",
+        "◢ opens the Point toolbar"
+      ]
+    }
+  ]
+}

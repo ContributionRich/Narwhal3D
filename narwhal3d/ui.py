@@ -393,15 +393,17 @@ def _draw_text(x, y, text, size=13.0, color=(0, 0, 0, 1), font_id=_DEFAULT_FONT_
 def _draw_centered_panel_text(rect, text, size, color):
     """Center against the actual button and BLF glyph dimensions, at current DPI."""
     import blf
-    text = _fit_panel_text(text, max(0, rect[2]-rect[0]-6*_ui_scale()), size)
+    text = native_text_layout.fit(str(text), max(0, rect[2]-rect[0]-6*_ui_scale()), lambda t: _text_width(t, size))
     blf.size(_DEFAULT_FONT_ID, size)
     width, height = blf.dimensions(_DEFAULT_FONT_ID, text)
     _draw_text((rect[0]+rect[2]-width)/2, (rect[1]+rect[3]-height)/2,
                text, size, color)
 
 
-#: Persistent native single-line text layout session for the command bar (#213).
+#: Persistent native single-line text layout sessions (#213, #364).
 _command_field_layout = native_text_layout.SingleLineTextLayout()
+_layer_search_layout = native_text_layout.SingleLineTextLayout()
+_layer_rename_layout = native_text_layout.SingleLineTextLayout()
 
 
 def _text_width(text, size=13.0, font_id=_DEFAULT_FONT_ID) -> float:
@@ -2828,17 +2830,6 @@ def _tab_strip_geometry():
     return (x0, x1, y, views.tab_labels(present))
 
 
-def _measure_tab(label):
-    """Width of a tab label in pixels, via blf, with a fallback."""
-    try:
-        import blf
-
-        blf.size(_DEFAULT_FONT_ID, TAB_FONT_SIZE)
-        return blf.dimensions(_DEFAULT_FONT_ID, label)[0]
-    except Exception:  # noqa: BLE001
-        return TAB_FONT_SIZE * 0.6 * len(label)
-
-
 def draw_viewport_tabs():
     """POST_PIXEL draw handler: this pane's slice of the viewport tab strip.
 
@@ -2871,7 +2862,7 @@ def draw_viewport_tabs():
         _tab_strip_layout = _vchrome.ViewportChromeLayout()
     tab_inputs = [
         _vchrome.ViewportChromeTabInput(
-            text_width=float(_measure_tab(lbl)),
+            text_width=float(_text_width(lbl, TAB_FONT_SIZE)),
             flags=(
                 (_vchrome.TAB_FLAG_ADD if lbl == views.TAB_ADD else 0)
                 | (_vchrome.TAB_FLAG_ACTIVE if (lbl == active and lbl != views.TAB_ADD) else 0)
@@ -3338,8 +3329,8 @@ def _draw_display_panel(shader, region, box):
         text = f"{value} — {by_name.get(value) or '-'}" if kind == 'viewport' else value
         pad = _fpx(7)
         _draw_text(round(x0 + pad), round((y0 + y1) / 2 - font_size * .35),
-                   _clip_text(text, x1 - x0 - 2 * pad, font_size), font_size,
-                   active_ink if value == active_values[kind] else ink)
+                   native_text_layout.ellipsize(text, x1 - x0 - 2 * pad, lambda t: _text_width(t, font_size)),
+                   font_size, active_ink if value == active_values[kind] else ink)
 
 
 def draw_right_band():
@@ -5599,12 +5590,14 @@ def _draw_layers_panel(shader, region, box):
         tx = sx0 + _fpx(24)
         ty = (sy0 + sy1) / 2.0 - _fpx(4)
         if text or layer_search_focused():
-            _draw_text(tx, ty, _clip_text(text, sx1 - tx - _fpx(6), _fpx(11)), _fpx(11), ink)
+            _draw_text(tx, ty, native_text_layout.ellipsize(text, sx1 - tx - _fpx(6), lambda t: _text_width(t, _fpx(11))),
+                       _fpx(11), ink)
             if layer_search_focused():
                 f = _layer_search_field()
-                guard = _text_width("|", _fpx(11))
-                caret = tx + ((_text_width(f.text[:f.caret] + "|", _fpx(11)) - guard)
-                              if f.caret else 0.0)
+                caret_x, _ = _layer_search_layout.layout_field(
+                    f, size=_fpx(11), dpi_scale=_ui_scale(), measure=_bug_measure(_fpx(11)),
+                )
+                caret = tx + caret_x
                 _alpha_blend()
                 shader.bind()
                 _draw_rect(shader, caret, sy0 + _fpx(6), caret + 1.5, sy1 - _fpx(6), ink)
@@ -5630,10 +5623,9 @@ def _draw_layer_name_edit(shader, rows):
 
     x0, y0, x1, y1 = rightpanel.cell(rows[i], rightpanel.COLUMNS.index("Name"))
     f = ed["field"]
-    guard = _text_width("|", _fpx(11))
-
-    def meas(t):
-        return (_text_width(t + "|", _fpx(11)) - guard) if t else 0.0
+    caret_x, sel = _layer_rename_layout.layout_field(
+        f, size=_fpx(11), dpi_scale=_ui_scale(), measure=_bug_measure(_fpx(11)),
+    )
     tx = x0 + 5
     prev = gpu.state.blend_get()
     gpu.state.blend_set("ALPHA")
@@ -5642,11 +5634,10 @@ def _draw_layer_name_edit(shader, rows):
         blue = (0.20, 0.45, 0.85, 1)
         _draw_rect(shader, x0 + 1, y0 + 1, x1 - 1, y1 - 1, blue)
         _draw_rect(shader, x0 + 2, y0 + 2, x1 - 2, y1 - 2, (1, 1, 1, 1))
-        sel = f.selection()
         if sel is not None:
-            _draw_rect(shader, tx + meas(f.text[:sel[0]]), y0 + 3,
-                       tx + meas(f.text[:sel[1]]), y1 - 3, (0.70, 0.82, 1.0, 1))
-        cx = tx + meas(f.text[:f.caret])
+            _draw_rect(shader, tx + sel[0], y0 + 3,
+                       tx + sel[1], y1 - 3, (0.70, 0.82, 1.0, 1))
+        cx = tx + caret_x
         _draw_rect(shader, cx, y0 + 4, cx + 1.5, y1 - 4, (0.08, 0.08, 0.08, 1))
     finally:
         gpu.state.blend_set(prev)
@@ -5669,17 +5660,8 @@ def _draw_layers_panel_text(lay, rows, current):
             name_w = c[2] - c[0] - _fpx(12)
         is_current = layer is current
         _draw_text(rx0 + _fpx(8), (ry0 + ry1) / 2.0 - _fpx(4),
-                   _clip_text(layer.name or "", name_w, _fpx(11)), _fpx(11),
-                   design.rgb01(design.TEXT_STRONG if is_current else design.TEXT))
-
-
-def _rail_label_lines(name, width, size):
-    """A rail label in at most two lines that fit `width` ("Bug Report", "AI
-    Assistant" wrap at their space)."""
-    if _text_width(name, size) <= width or " " not in name:
-        return [name]
-    head, tail = name.split(" ", 1)
-    return [head, tail]
+                   native_text_layout.ellipsize(layer.name or "", name_w, lambda t: _text_width(t, _fpx(11))),
+                   _fpx(11), design.rgb01(design.TEXT_STRONG if is_current else design.TEXT))
 
 
 def _draw_right_tab_icons(box):
@@ -5688,7 +5670,10 @@ def _draw_right_tab_icons(box):
         name = rightpanel.TABS[i].name
         size = _fpx(rightpanel.TAB_LABEL_FONT)
         colour = design.RAIL_ACTIVE_TEXT if i == _right_tab else design.TEXT
-        lines = _rail_label_lines(name, x1 - x0 - _fpx(6), size)
+        lines = native_text_layout.wrap_words(
+            name, x1 - x0 - _fpx(6), lambda t: _text_width(t, size),
+            mode=native_text_layout.WRAP_RAIL_LABEL,
+        )
         for k, line in enumerate(lines):
             tw = _text_width(line, size)
             _draw_text((x0 + x1 - tw) / 2.0, y0 + _fpx(rightpanel.TAB_LABEL_INSET)
@@ -5732,16 +5717,6 @@ def ai_assistant_state():
 
 def ai_panel_open():
     return rightpanel.TABS[_right_tab].name == "AI Assistant"
-
-
-def _fit_panel_text(text, width, fs):
-    """Ellipsize one UI line; secrets never enter these public strings."""
-    value = str(text)
-    if _text_width(value, fs) <= width:
-        return value
-    while value and _text_width(value + "...", fs) > width:
-        value = value[:-1]
-    return value + "..."
 
 
 _AI_PROVIDER_ITEMS = tuple((provider_id, label, "")
@@ -6228,7 +6203,7 @@ def _draw_ai_panel(shader, region, box):
         if chrome.title_visible:
             mode = lay['mode_toggle']
             _draw_text(title[0], title[1] + 2 * sc,
-                       _fit_panel_text('AI Assistant', chrome.heading_width, fs + 1), fs + 1, ink)
+                       native_text_layout.fit('AI Assistant', chrome.heading_width, lambda t: _text_width(t, fs + 1)), fs + 1, ink)
             if chrome.mode_visible:
                 _draw_centered_panel_text((mode[0], mode[1], chrome.switch_left - 4*sc, mode[3]),
                                           'Build', fs - 1, ink if building else muted)
@@ -6247,8 +6222,7 @@ def _draw_ai_panel(shader, region, box):
                              chrome.connection_dot_x + 7 * sc, chrome.connection_dot_y + 7 * sc,
                              3.5 * sc, blue if st.provider.model else muted)
             _draw_text(chrome.connection_text_x, connection[1] + 8 * sc,
-                       _fit_panel_text(connection_text, chrome.connection_text_w, fs - 1),
-                       fs - 1, muted)
+                       native_text_layout.fit(str(connection_text), chrome.connection_text_w, lambda t: _text_width(t, fs - 1)), fs - 1, muted)
 
 
         if _ai.get('action_pending') is not None:
@@ -6273,8 +6247,7 @@ def _draw_ai_panel(shader, region, box):
                 selection = editor.selection()
                 if selection is not None and st.focus:
                     shader.bind()
-                    for line, sx0, sx1 in textfield.selection_rects(
-                            view["spans"], editor.text, selection, measure):
+                    for line, sx0, sx1 in ai_assistant.input_selection_rects(st, view, measure):
                         if first <= line < first + rows:
                             yb = view["top"] - (line - first + 1) * lh
                             _draw_rect(shader, view["x0"] + sx0, yb,
@@ -6283,8 +6256,7 @@ def _draw_ai_panel(shader, region, box):
                 for index, (start, end) in enumerate(view["spans"][first:first + rows]):
                     _draw_text(view["x0"], base - index * lh, editor.text[start:end], fs, ink)
                 if st.focus:
-                    caret_x, caret_line = textfield.caret_xy(view["spans"], editor.text,
-                                                            editor.caret, measure, lh)
+                    caret_x, caret_line = ai_assistant.input_caret_xy(st, view, measure)
                     if first <= caret_line < first + rows:
                         cx = view["x0"] + caret_x
                         cy = base - (caret_line - first) * lh
@@ -8128,23 +8100,12 @@ def _draw_properties_panel(region, box):
         if label:
             blf.color(fid, *dim, 1.0)
             blf.position(fid, bx0 + pad, y, 0)
-            blf.draw(fid, _clip_text(label, label_w - pad, size))
+            blf.draw(fid, native_text_layout.ellipsize(label, label_w - pad, lambda t: _text_width(t, size)))
         blf.color(fid, *ink, 1.0)
         vx = bx0 + (label_w if label else pad)
         blf.position(fid, vx, y, 0)
-        blf.draw(fid, _clip_text(str(value), bx1 - vx - pad, size))
+        blf.draw(fid, native_text_layout.ellipsize(str(value), bx1 - vx - pad, lambda t: _text_width(t, size)))
         y -= line_h
-
-
-def _clip_text(text, width, size):
-    """`text` cut to fit `width` px at `size`, ending in an ellipsis when cut."""
-    if width <= 0:
-        return ""
-    if _text_width(text, size) <= width:
-        return text
-    while text and _text_width(text + "…", size) > width:
-        text = text[:-1]
-    return text + "…" if text else ""
 
 
 def _image_shader():
@@ -8328,8 +8289,8 @@ def _draw_left_sidebar(shader, region):
     _draw_tri(shader, ((cx - half, cy + half * 0.5), (cx + half, cy + half * 0.5),
                        (cx, cy - half * 0.6)), design.rgb01(design.TEXT_MUTED))
     _draw_text(_fpx(10), region.height - header_h + _fpx(10),
-               _clip_text(category, region.width - _fpx(30), _fpx(12)), _fpx(12),
-               design.rgb01(design.TEXT_STRONG))
+               native_text_layout.ellipsize(category, region.width - _fpx(30), lambda t: _text_width(t, _fpx(12))),
+               _fpx(12), design.rgb01(design.TEXT_STRONG))
     _alpha_blend()          # the header text turned blending off
     if not buttons:
         _sidebar_cells, _sidebar_buttons = [], []
@@ -8469,24 +8430,6 @@ def show_category_menu():
         print(f"[narwhal3d] category menu could not open: {e!r}")
         return False
     return True
-
-
-def _sidebar_wrap_line(text, width, font_size):
-    """Wrap one tooltip paragraph to the left dock's measured pixel width."""
-    words = str(text or "").split()
-    if not words:
-        return []
-    lines = []
-    line = words.pop(0)
-    for word in words:
-        candidate = f"{line} {word}"
-        if _text_width(candidate, font_size) <= width:
-            line = candidate
-        else:
-            lines.append(_clip_text(line, width, font_size))
-            line = word
-    lines.append(_clip_text(line, width, font_size))
-    return lines
 
 
 def _sidebar_command_name(button):
@@ -8784,7 +8727,7 @@ def draw_sidebar_tooltip_overlay(window_level=False):
         _draw_rect(shader, x1 - 1, y0, x1, y1, SIDEBAR_TOOLTIP_BORDER)
         for index, line in enumerate(layout['lines']):
             _draw_text(x0 + _fpx(9), y1 - _fpx(5) - layout['font_size'] - index * _fpx(15.6),
-                       _clip_text(line, x1 - x0 - _fpx(18), layout['font_size']),
+                       native_text_layout.ellipsize(line, x1 - x0 - _fpx(18), lambda t: _text_width(t, layout['font_size'])),
                        layout['font_size'], SIDEBAR_TOOLTIP_TEXT)
     finally:
         gpu.state.blend_set(prev)
@@ -9034,8 +8977,10 @@ def _draw_flyout_tooltip(shader, region, state):
     line_h = tbar.SIDEBAR_TOOLTIP_LINE
     lines = []
     for paragraph in paragraphs:
-        lines.extend(_sidebar_wrap_line(paragraph, width - pad * 2.0,
-                                        tbar.SIDEBAR_TOOLTIP_FONT))
+        lines.extend(native_text_layout.wrap_words(
+            paragraph, width - pad * 2.0, lambda t: _text_width(t, tbar.SIDEBAR_TOOLTIP_FONT),
+            mode=native_text_layout.WRAP_WORDS_CLIP,
+        ))
     lines = lines[:6]
     if not lines:
         return
@@ -13848,7 +13793,7 @@ def _draw_narwhal_statusbar(self, context):
         cell.ui_units_x = spec["ui_units_x"]
         text = spec["text"]
         if spec["clip"]:
-            text = _clip_text(text, _fpx(design.COORDINATE_SLOT_W - 16), _fpx(12))
+            text = native_text_layout.ellipsize(text, _fpx(design.COORDINATE_SLOT_W - 16), lambda t: _text_width(t, _fpx(12)))
         cell.active = spec["active"]
         widget = spec["widget"]
         if widget == "menu":

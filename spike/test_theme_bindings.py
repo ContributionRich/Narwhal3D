@@ -171,7 +171,9 @@ class ThemeBindingsTests(unittest.TestCase):
         node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_draw_narwhal_statusbar')
         namespace = dict(design=design, sbar=sbar, statusbar_state=lambda: {},
                          STATUSBAR_UNIMPLEMENTED={'smarttrack', 'record_history'},
-                         STATUSBAR_UNITS_PER_CHAR=.5, _fpx=lambda x: x, _clip_text=lambda text, *a: text)
+                         STATUSBAR_UNITS_PER_CHAR=.5, _fpx=lambda x: x,
+                         _text_width=lambda text, _s: len(text) * 7.0,
+                         native_text_layout=types.SimpleNamespace(ellipsize=lambda text, *a, **kw: text))
         exec(compile(ast.Module(body=[node], type_ignores=[]), 'ui.py', 'exec'), namespace)
 
         class Layout:

@@ -234,19 +234,35 @@ class UiCoreHostAdapterSmokeTests(unittest.TestCase):
         self.assertFalse(ns["layer_rename_editing"]())
 
     def test_golden_layout_120_traces_and_callbacks(self):
-        # Covers all 120 traces (60 stateful + 60 non-stateful) & exact callback sequences
-        # for the still-Python layout helpers in narwhal3d/textfield.py.
+        # Covers the 60 non-stateful traces through NativeTextLayoutSession, and verifies
+        # the retired Python layout twins are absent from narwhal3d/textfield.py.
+        for name in ("_clamp", "_wrap_paragraph", "wrap_spans", "caret_xy", "index_at", "selection_rects"):
+            self.assertFalse(hasattr(tf, name), f"{name} still defined in textfield.py")
         self.assertEqual(len(DATA["layout"]), 120)
         for tr in DATA["layout"]:
-            m = _Measure(tr["fail"], tr["stateful"])
-            self.assertEqual(_outcome(lambda tr=tr, m=m: tf.wrap_spans(tr["text"], float(tr["width"]), m)), tr["result"])
-            self.assertEqual(m.calls, tr["calls"])
+            if tr["stateful"]:
+                continue
+            width = float(tr["width"])
+            ep = tm.TextMetricEpoch(1, 1, 13.0, 1.0, 1, 1, 1, width)
+            sess = tm.NativeTextLayoutSession(ep)
+            try:
+                m = _Measure(tr["fail"], False)
+                self.assertEqual(_outcome(lambda tr=tr, m=m, sess=sess: sess.wrap_spans(tr["text"], float(tr["width"]), m)), tr["result"])
+                if tr["fail"] is None:
+                    self.assertEqual(m.calls, list(dict.fromkeys(tr["calls"])))
+            finally:
+                sess.close()
             for name, args, expected, calls in tr["helpers"]:
-                hm = _Measure(tr["fail"], tr["stateful"])
-                fn = (lambda args=args, hm=hm: tf.caret_xy(*args[:3], hm, args[3])) if name == "caret_xy" \
-                    else (lambda name=name, args=args, hm=hm: getattr(tf, name)(*args, hm))
-                self.assertEqual(_outcome(fn), expected)
-                self.assertEqual(hm.calls, calls)
+                hs = tm.NativeTextLayoutSession(ep)
+                try:
+                    hm = _Measure(tr["fail"], False)
+                    fn = (lambda args=args, hm=hm, hs=hs: hs.caret_xy(*args[:3], hm, args[3])) if name == "caret_xy" \
+                        else (lambda name=name, args=args, hm=hm, hs=hs: getattr(hs, name)(*args, hm))
+                    self.assertEqual(_outcome(fn), expected)
+                    if tr["fail"] is None:
+                        self.assertEqual(hm.calls, list(dict.fromkeys(calls)))
+                finally:
+                    hs.close()
 
     def test_cmdbar_completion_text_metrics_and_golden_digest_boundaries(self):
         lay = cb.CmdbarLayout()

@@ -101,7 +101,7 @@ fn export_set_equals_the_shipped_header() {
         .map(|c| c[1].to_string())
         .collect();
     let exports = ui_core_exports();
-    assert_eq!(exports.len(), 187);
+    assert_eq!(exports.len(), 189);
     let unique: BTreeSet<String> = exports.iter().cloned().collect();
     assert_eq!(unique.len(), exports.len(), "duplicate export");
     let missing: Vec<_> = unique.difference(&declared).collect();
@@ -145,9 +145,9 @@ fn written_out_inputs() -> Map<String, Value> {
 fn fixture_inventory_matches_written_out_hashes() {
     let s = Scratch::new("inventory");
     let (root, _) = fixture(&s);
-    assert_eq!(ui_core_required_source().len(), 167);
+    assert_eq!(ui_core_required_source().len(), 169);
     let actual = source_inventory(&root).unwrap();
-    assert_eq!(actual.len(), 168);
+    assert_eq!(actual.len(), 170);
     assert_eq!(json!(actual), Value::Object(written_out_inputs()));
 }
 

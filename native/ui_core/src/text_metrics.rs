@@ -16,7 +16,8 @@
 //!   host callback.
 
 use crate::layout_algorithm::{
-    try_caret_xy, try_index_at, try_selection_rects, try_wrap_spans, LayoutError, Span,
+    try_caret_xy, try_ellipsize, try_index_at, try_selection_rects, try_wrap_spans, try_wrap_words,
+    LayoutError, Span, WrapWordsMode,
 };
 use std::collections::BTreeMap;
 
@@ -242,6 +243,35 @@ impl TextMetricCache {
     ) -> Result<Vec<(usize, f64, f64)>, TextMetricError> {
         self.verify_epoch(expected_epoch)?;
         try_selection_rects(spans, text, sel, &mut |s| self.measure(s, &mut provider))
+            .map_err(map_layout_err)
+    }
+
+    pub fn ellipsize(
+        &mut self,
+        expected_epoch: TextMetricEpoch,
+        text: &[u32],
+        ellipsis: &[u32],
+        width: f64,
+        flags: u32,
+        mut provider: impl FnMut(&[u32]) -> Result<f64, ()>,
+    ) -> Result<(usize, bool), TextMetricError> {
+        self.verify_epoch(expected_epoch)?;
+        try_ellipsize(text, ellipsis, width, flags, &mut |s| {
+            self.measure(s, &mut provider)
+        })
+        .map_err(map_layout_err)
+    }
+
+    pub fn wrap_words(
+        &mut self,
+        expected_epoch: TextMetricEpoch,
+        text: &[u32],
+        width: f64,
+        mode: WrapWordsMode,
+        mut provider: impl FnMut(&[u32]) -> Result<f64, ()>,
+    ) -> Result<(Vec<u32>, Vec<Span>), TextMetricError> {
+        self.verify_epoch(expected_epoch)?;
+        try_wrap_words(text, width, mode, &mut |s| self.measure(s, &mut provider))
             .map_err(map_layout_err)
     }
 }
