@@ -2,6 +2,7 @@
 //! Dependency-free Linux development bundle builder/checker. External utilities
 //! (readelf, ldd, sha256sum) are invoked only on explicitly trusted local artifacts.
 mod elf;
+mod workflow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Error, ErrorKind, Result};
@@ -94,7 +95,7 @@ fn rpath(rel: &str) -> &'static str {
     } else if rel.starts_with("lib/occt/") {
         "$ORIGIN:$ORIGIN/.."
     } else {
-        "$ORIGIN/occt:$ORIGIN"
+        "$ORIGIN:$ORIGIN/occt"
     }
 }
 fn files(root: &Path, dir: &Path, result: &mut BTreeSet<String>) -> Result<()> {
@@ -120,11 +121,11 @@ fn files(root: &Path, dir: &Path, result: &mut BTreeSet<String>) -> Result<()> {
     }
     Ok(())
 }
-fn bundle(host: &Path, geo: &Path, libs: &Path, dest: &Path) -> Result<()> {
+fn bundle(host: &Path, geo: &Path, libs: &Path, dest: &Path, allow_rewrite: bool) -> Result<()> {
     // Refuse overwrite, including incomplete previous bundles. Builder never edits inputs.
-    fs::create_dir(dest)?;
-    fs::create_dir_all(dest.join("bin"))?;
-    fs::create_dir_all(dest.join("lib/occt"))?;
+    workflow::require_owned(host, "bin/narwhal-host")?;
+    workflow::require_owned(geo, "lib/libnarwhal_geometry_core.so")?;
+    workflow::require_owned(&std::env::current_exe()?, "bin/narwhal-host-bundle")?;
     let search = format!(
         "{}:{}",
         geo.parent()
@@ -158,6 +159,25 @@ fn bundle(host: &Path, geo: &Path, libs: &Path, dest: &Path) -> Result<()> {
             inputs.insert(format!("{sub}/{name}"), path);
         }
     }
+    let direct_host = workflow::needed(host)?;
+    let mut rewrites = BTreeSet::new();
+    let mut policy = String::new();
+    for (rel, src) in &inputs {
+        let protected =
+            workflow::dynamic_in_relro(&output(utility("readelf").arg("-lW").arg(src))?);
+        if (!workflow::runpath_ok(src, rel)? && !workflow::runtime_leaf(src, rel, &direct_host)?)
+            || !protected
+        {
+            workflow::may_rewrite(workflow::owned(rel), allow_rewrite)?;
+            rewrites.insert(rel.clone());
+            policy.push_str(&format!("{rel}\tEXPLICIT_DEV_REWRITE\n"));
+        } else {
+            policy.push_str(&format!("{rel}\tUNCHANGED_INPUT\n"));
+        }
+    }
+    fs::create_dir(dest)?;
+    fs::create_dir_all(dest.join("bin"))?;
+    fs::create_dir_all(dest.join("lib/occt"))?;
     let snapshot = dest.with_extension("inputs");
     fs::create_dir(&snapshot)?;
     let mut sources = String::from(
@@ -188,12 +208,22 @@ fn bundle(host: &Path, geo: &Path, libs: &Path, dest: &Path) -> Result<()> {
         sources.push_str(&format!("{digest}\t{rel}\t{}\n", src.display()));
     }
     fs::write(snapshot.join("INPUTS.tsv"), &sources)?;
-    for rel in inputs.keys() {
+    for rel in &rewrites {
         let p = dest.join(rel);
         let mut b = fs::read(&p)?;
         elf::patch(&mut b, rpath(rel))?;
         fs::write(p, b)?;
     }
+    fs::write(dest.join("ELF-POLICY.tsv"), policy)?;
+    for rel in inputs.keys().filter(|r| !rewrites.contains(*r)) {
+        if hash(&dest.join(rel))? != hash(&snapshot.join(rel))? {
+            return Err(fail("unchanged ELF input changed during staging"));
+        }
+    }
+    fs::write(
+        dest.join("SIZES-AND-NEEDED.tsv"),
+        workflow::size_report(dest)?,
+    )?;
     fs::write(dest.join("INPUTS.tsv"), sources)?;
     let mut abi = String::from(
         "Actual packaged ELF version requirements; not a supported-distribution claim.\n",
@@ -218,6 +248,11 @@ fn bundle(host: &Path, geo: &Path, libs: &Path, dest: &Path) -> Result<()> {
 }
 fn check(dest: &Path) -> Result<()> {
     let dest = fs::canonicalize(dest)?;
+    if !dest.join("ELF-POLICY.tsv").is_file() {
+        return Err(fail(
+            "legacy rewritten bundle is not T24 qualification; rebuild owned ELFs at link time",
+        ));
+    }
     let mut expected = BTreeSet::new();
     let mut elves = BTreeMap::new();
     for line in fs::read_to_string(dest.join("SHA256SUMS.tsv"))?.lines() {
@@ -252,18 +287,38 @@ fn check(dest: &Path) -> Result<()> {
     {
         return Err(fail("missing exact runtime"));
     }
+    let root_trace = deps(&ldd(&dest.join("bin/narwhal-host"), None)?)?;
+    let direct_host = workflow::needed(&dest.join("bin/narwhal-host"))?;
+    for (name, p) in &root_trace {
+        if let Some(expected) = elves.get(name) {
+            if fs::canonicalize(p)? != *expected {
+                return Err(fail(format!("root loader escape: {name}")));
+            }
+        }
+    }
     for p in elves.values() {
         let rel = p.strip_prefix(&dest).unwrap().to_str().unwrap();
+        if workflow::owned(rel) {
+            workflow::require_owned(p, rel)?;
+        }
         let dyns = output(utility("readelf").arg("-d").arg(p))?;
         let want = format!("[{}]", rpath(rel));
         let runs: Vec<_> = dyns.lines().filter(|l| l.contains("(RUNPATH)")).collect();
-        if runs.len() != 1 || !runs[0].contains(&want) || dyns.contains("(RPATH)") {
+        let runtime_leaf = workflow::runtime_leaf(p, rel, &direct_host)?;
+        if !runtime_leaf
+            && (runs.len() != 1 || !runs[0].contains(&want) || dyns.contains("(RPATH)"))
+        {
             return Err(fail(format!("bad per-DSO RUNPATH: {rel}")));
         }
         for (name, resolved) in deps(&ldd(p, None)?)? {
             let resolved = fs::canonicalize(resolved)?;
             if let Some(want) = elves.get(&name) {
-                if &resolved != want {
+                let reused_root_runtime = runtime_leaf
+                    && direct_host.contains(&name)
+                    && root_trace
+                        .get(&name)
+                        .is_some_and(|p| fs::canonicalize(p).is_ok_and(|p| p == *want));
+                if &resolved != want && !reused_root_runtime {
                     return Err(fail(format!(
                         "bundle dependency escaped: {name} -> {}",
                         resolved.display()
@@ -325,7 +380,7 @@ fn witness(bundle: &Path) -> Result<()> {
     check(&relocated)?;
     let transitive = inventory
         .iter()
-        .find(|p| p.starts_with("lib/occt/libTKService-"))
+        .find(|p| p.starts_with("lib/occt/libTKService"))
         .ok_or_else(|| fail("witness needs transitive libTKService"))?;
     for rel in ["lib/libnarwhal_geometry_core.so", transitive.as_str()] {
         let removed = relocated.join(rel);
@@ -365,10 +420,14 @@ fn witness(bundle: &Path) -> Result<()> {
 fn run() -> Result<()> {
     let a: Vec<_> = std::env::args_os().collect();
     match a.get(1).and_then(|s|s.to_str()) {
-        Some("bundle") if a.len()==6 => bundle(Path::new(&a[2]),Path::new(&a[3]),Path::new(&a[4]),Path::new(&a[5])),
+        Some("bundle") if a.len()==6 => bundle(Path::new(&a[2]),Path::new(&a[3]),Path::new(&a[4]),Path::new(&a[5]),false),
+        Some("bundle") if a.len()==7 && a[2]=="--allow-third-party-rewrite" => bundle(Path::new(&a[3]),Path::new(&a[4]),Path::new(&a[5]),Path::new(&a[6]),true),
         Some("check") if a.len()==3 => check(Path::new(&a[2])),
         Some("witness") if a.len()==3 => witness(Path::new(&a[2])),
-        _=>Err(fail("usage: narwhal-host-bundle bundle HOST GEOMETRY_SO OCCT_LIB_DIR NEW_DEST | check BUNDLE | witness BUNDLE")),
+        Some("report-size") if a.len()==3 => {print!("{}",workflow::size_report(Path::new(&a[2]))?);Ok(())},
+        Some("build-owned") if a.len()==8 => workflow::link_owned(&a[2..]),
+        Some("configure-occt") if a.len()==4 => workflow::configure_occt(Path::new(&a[2]),Path::new(&a[3])),
+        _=>Err(fail("usage: bundle [--allow-third-party-rewrite] HOST GEO LIBS NEW_DEST | check BUNDLE | witness BUNDLE | report-size BUNDLE | build-owned REPO WORK OCCT_SRC OCCT_LIBS ON_SRC ON_BUILD | configure-occt OCCT_SRC PRIVATE_BUILD")),
     }
 }
 fn main() {
@@ -408,7 +467,7 @@ mod tests {
         assert_eq!(rpath("lib/occt/libTK.so"), "$ORIGIN:$ORIGIN/..");
         assert_eq!(
             rpath("lib/libnarwhal_geometry_core.so"),
-            "$ORIGIN/occt:$ORIGIN"
+            "$ORIGIN:$ORIGIN/occt"
         );
     }
 }
