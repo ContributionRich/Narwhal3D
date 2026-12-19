@@ -185,6 +185,8 @@ class PreviewBoundaries(unittest.TestCase):
          ([(-5, 0, 0), (5, 0, 0), (0, -1, 0)], (0, NAN, 0)), "preview_catenary"),
         ("curve", "curve", ([(0, 0, 0), (1, 0, 0)], (0, 0, 4)), None, [([], (0, 0, 4))],
          ([(NAN, 0, 0), (1, 0, 0)], (0, 0, 4)), "preview_curve"),
+        ("interpcrv", "interpcrv", ([(0, 0, 0), (1, 1, 0), (2, 0, 0)], (3, 1, 0)), 1, [([], (3, 1, 0))],
+         ([(0, 0, 0), (1, 1, 0), (2, 0, 0)], (NAN, 0, 0)), "preview_interpcrv"),
         ("pyramid", "pyramid", ([(0, 0, 0), 2.0], (0, 0, 4)), None, [([], (0, 0, 4))],
          ([(NAN, 0, 0)], (0, 0, 4)), "preview_pyramid"),
         ("tube", "tube", ([(0, 0, 0)], (0, 0, 4)), None, [([], (0, 0, 4))],
@@ -408,6 +410,30 @@ class PreviewBoundaries(unittest.TestCase):
         ring = native.torus([(0, 0, 0), 3.0], (4, 0, 0), cplane.WORLD_TOP, 8)
         self.assertEqual(len(staged), 9)
         self.assertTrue(staged != ring, "stage-3 minor radius must reach Rust")
+
+    def test_interpcrv_native_route_and_through_points(self):
+        before = native._native_calls
+        self.assertEqual(preview.preview_interpcrv([], (3, 1, 0), cplane.WORLD_TOP), [])
+        self.assertEqual(preview.preview_interpcrv([(0, 0, 0)], (3, 1, 0), cplane.WORLD_TOP),
+                         [[(0.0, 0.0, 0.0), (3.0, 1.0, 0.0)]])
+        picks = [(0, 0, 0), (1, 1, 0), (2, 0, 0)]
+        rows = preview.preview_interpcrv(picks, (3, 1, 0), cplane.WORLD_FRONT)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(len(rows[0]), 73)
+        for idx, target in ((0, (0, 0, 0)), (24, (1, 1, 0)), (48, (2, 0, 0)), (72, (3, 1, 0))):
+            self.assertTrue(all(abs(a - b) <= 1e-12 for a, b in zip(rows[0][idx], target)))
+        dup = preview.preview_interpcrv(picks, (2, 0, 0), cplane.WORLD_TOP)
+        self.assertEqual(len(dup), 1)
+        self.assertEqual(len(dup[0]), 49)
+        self.assertEqual(native._native_calls, before + 4)
+        self.assertNotIn("narwhal3d.bridge", sys.modules)
+        for bad_args, bad_cur in (
+            ([(0, 0, 0), (0, 0, 0)], (1, 0, 0)),
+            ([(float("nan"), 0, 0)], (1, 0, 0)),
+            ([], (float("nan"), 0, 0)),
+        ):
+            with self.assertRaises(native.PreviewInputError):
+                preview.preview_interpcrv(bad_args, bad_cur, cplane.WORLD_TOP)
 
 
 if __name__ == "__main__":
