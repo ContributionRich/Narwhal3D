@@ -480,11 +480,19 @@ pub struct Gpu {
     adapter: wgpu::Adapter,
 }
 
+/// Serializes process-global GPU driver setup (instance creation, adapter
+/// enumeration, device creation); see `Gpu::instance`.
+static VULKAN_LOADER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 impl Gpu {
     pub fn new(
         surface: Option<&wgpu::Surface<'_>>,
         instance: wgpu::Instance,
     ) -> Result<Self, String> {
+        // Adapter enumeration and device creation share the driver state that
+        // `instance()` serializes; MEASURED a SIGSEGV in NVIDIA's
+        // `vkGetPhysicalDeviceProperties2` when two threads enumerate at once.
+        let _setup = VULKAN_LOADER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: surface,
@@ -508,7 +516,14 @@ impl Gpu {
         })
     }
 
+    /// A headless instance. MEASURED (2026-12-18, NVIDIA Vulkan ICD): creating
+    /// `wgpu::Instance`s from several threads at once SIGSEGVs inside the Vulkan loader
+    /// (`loader_icd_scan` jumps to address 0 while another thread is in
+    /// `vkCreateInstance`); the loader's ICD list is process-global. Parallel lib tests
+    /// hit it about 1 run in 4. Creation is therefore serialized. The instance is NOT
+    /// shared: a shared one broke EGL (`BadAccess`, context current on another thread).
     pub fn instance() -> wgpu::Instance {
+        let _scan = VULKAN_LOADER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
     }
 
@@ -518,6 +533,8 @@ impl Gpu {
     pub fn instance_for_display(
         display: Box<dyn wgpu::wgt::WgpuHasDisplayHandle>,
     ) -> wgpu::Instance {
+        // Same process-global loader scan as `instance()`; serialize it.
+        let _scan = VULKAN_LOADER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(
             display,
         ))
