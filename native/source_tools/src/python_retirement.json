@@ -6142,6 +6142,78 @@
       "note": "Gate 32 B3 (A4 #1). Also retired with it: ui._gumball_projected and the Python projection/pick fallback in ui._gumball_native_scored/_gumball_hit/_gumball_begin/relocate (about 1.4 KB of ui.py), and the back-face/shade loop of ui.gumball_solid_triangles. bytes MEASURED as the whole retired gumball.py definitions at 383c7770. The PROPORTIONS/SIZES_PX table stays in gumball.py as the host configuration passed to Rust."
     },
     {
+      "id": "gumball-drag-math",
+      "python_file": "narwhal3d/gumball.py",
+      "symbols": [
+        "scale_axis_direction",
+        "rotate_frame",
+        "plane_delta",
+        "move_distance",
+        "translation",
+        "snapped_origin_delta",
+        "free_translation",
+        "rotate_angle",
+        "scale_factor",
+        "scale_from_distance",
+        "clamp_drag_strength",
+        "apply_drag_strength",
+        "relocated_origin",
+        "relocate_offset",
+        "is_relocated",
+        "shift_rotate_angle",
+        "project_onto_axis",
+        "relocate_drag_delta"
+      ],
+      "bytes": 11149,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/ui_gumball_widget.rs narwhal_ui_gumball_rotate_angle / narwhal_ui_gumball_scale_factor / narwhal_ui_gumball_plane_delta / narwhal_ui_gumball_move_distance / narwhal_ui_gumball_relocate_drag_delta",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: all 18 functions are thin ctypes wrappers into narwhal_ui_core that raise GumballNativeError on missing or mismatched native libraries; ui._gumball_native_scored requires selection_core with zero Python projection fallback",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_gumball_widget.rs",
+          "native/ui_core/tests/data/gumball_drag_golden.json",
+          "spike/test_gumball_extrude_face.py",
+          "spike/test_gumball_align_object.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_gumball_widget.rs rotate_angle wrap angle = -angle -> 2*PI - angle: drag_math_independent_closed_form_witnesses, drag_math_matches_retired_python_golden, and live spike/test_gumball_extrude_face.py GumballDragMathNativeTests RED"
+        ]
+      },
+      "issue": 380,
+      "note": "Issue #380: deleted the pure-Python drag math bodies inside the 18 functions above (11,149 AST bytes measured at 180e6603) and replaced them with fail-closed ctypes calls into narwhal_ui_core."
+    },
+    {
+      "id": "gumball-vector-helpers",
+      "python_file": "narwhal3d/gumball.py",
+      "symbols": [
+        "_EPS",
+        "_sub",
+        "_mul",
+        "_dot",
+        "_cross",
+        "_length",
+        "_unit",
+        "_rotate_vec"
+      ],
+      "bytes": 781,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/ui_gumball_widget.rs sub / mul / dot / cross / unit / rotate_vec",
+      "status": "retired",
+      "reachable": "none: deleted from narwhal3d/gumball.py",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_gumball_widget.rs",
+          "spike/test_gumball_extrude_face.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_gumball_widget.rs rotate_angle wrap angle = -angle -> 2*PI - angle: drag_math_independent_closed_form_witnesses and spike/test_gumball_extrude_face.py RED"
+        ]
+      },
+      "issue": 380
+    },
+    {
       "id": "right-dock-layout-hit",
       "python_file": "narwhal3d/rightpanel.py",
       "symbols": [

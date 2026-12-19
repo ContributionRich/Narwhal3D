@@ -1,0 +1,12 @@
+{
+  "capture": "pre-retirement Python outputs executed from HEAD narwhal3d/gumball.py",
+  "command": "python capture_gumball_drag_golden.py",
+  "fixture_bytes": 18787,
+  "fixture_path": "native/ui_core/tests/data/gumball_drag_golden.json",
+  "fixture_sha256": "73f96ef1bc0f2c0d7e768c20ad1bcd925f3f68b03e9b3b326c869912c1b3f1dd",
+  "issue": 380,
+  "source_commit": "180e660327f5faea70f6699964876a84af354acb",
+  "sources": {
+    "narwhal3d/gumball.py": "a75bac46a2d464123419efad9e5505c67a1909d814d693ca60c8c3f8c7003fa9"
+  }
+}
