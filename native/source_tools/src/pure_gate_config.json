@@ -182,6 +182,7 @@
       "dxf_import_cases",
       "curve_offset",
       "curve_join",
+      "dim_aligned_golden",
       "sweep_frames",
       "conics_net",
       "dxf_export_plan",
@@ -566,7 +567,9 @@
       "native/pure_core/tests/dxf_export.rs",
       "native/pure_core/tests/center_mark_exact.rs",
       "native/pure_core/tests/audit_3dm_cases.rs",
-      "native/pure_core/tests/dim_linear.rs"
+      "native/pure_core/tests/dim_linear.rs",
+      "native/pure_core/tests/dim_aligned_golden.rs",
+      "native/pure_core/tests/conics_net.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -631,7 +634,8 @@
       "native/pure_core/src/dxf_export.rs",
       "native/pure_core/src/center_mark.rs",
       "native/pure_core/src/audit_3dm.rs",
-      "native/pure_core/src/dim_linear.rs"
+      "native/pure_core/src/dim_linear.rs",
+      "native/pure_core/src/dim_aligned.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {
