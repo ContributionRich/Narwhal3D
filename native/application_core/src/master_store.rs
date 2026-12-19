@@ -770,6 +770,65 @@ impl Store {
         capture.binding_restore_delta_view()
     }
 
+    /// Read-only validation and pinning of explicitly supplied private binding
+    /// candidate records (`(object_id, key, generation)`). Validates each record
+    /// against `self.table`, checks the `max_pinned_bytes` budget before hashing,
+    /// verifies each distinct immutable `Entry`'s SHA-256 once, and clones
+    /// immutable `Arc` handles into `PinnedBinding`s sorted by object UUID.
+    /// Empty `records` yields an empty private result without reading
+    /// `self.objects`. Never modifies `self.table` or `self.objects`.
+    pub(crate) fn prepare_private_binding_candidate(
+        &self,
+        records: &[(ObjectId, &[u8], u64)],
+        max_pinned_bytes: u64,
+    ) -> Result<Vec<PinnedBinding>, i32> {
+        if records.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut seen = std::collections::HashSet::with_capacity(records.len());
+        let mut resolved: Vec<(ObjectId, &Arc<str>, &Arc<Entry>)> =
+            Vec::with_capacity(records.len());
+        let mut total_bytes: u64 = 0;
+        for &(id, key, generation) in records {
+            if id == [0; 16] || !seen.insert(id) || generation == 0 {
+                return Err(INVALID);
+            }
+            let key_str = valid_key(key).ok_or(INVALID)?;
+            let (name, entry) = self.table.get_key_value(key_str).ok_or(ABSENT)?;
+            if entry.generation != generation {
+                return Err(GENERATION_MISMATCH);
+            }
+            let recipe_len = entry.recipe.as_ref().map_or(0u64, |r| r.len() as u64);
+            let charge = (entry.data.len() as u64)
+                .checked_add(recipe_len)
+                .ok_or(LIMIT)?;
+            total_bytes = total_bytes.checked_add(charge).ok_or(LIMIT)?;
+            if total_bytes > max_pinned_bytes {
+                return Err(LIMIT);
+            }
+            resolved.push((id, name, entry));
+        }
+        let mut verified = std::collections::HashSet::new();
+        let mut pins = Vec::with_capacity(resolved.len());
+        for (id, name, entry) in resolved {
+            if verified.insert(Arc::as_ptr(entry) as usize) && digest(&entry.data) != entry.sha256 {
+                return Err(CORRUPT);
+            }
+            pins.push(PinnedBinding {
+                object: id,
+                key: name.clone(),
+                generation: entry.generation,
+                data: entry.data.clone(),
+                sha256: entry.sha256,
+                wrapper: entry.wrapper.clone(),
+                recipe: entry.recipe.clone(),
+                entry: entry.clone(),
+            });
+        }
+        pins.sort_by_key(|pin| pin.object);
+        Ok(pins)
+    }
+
     /// The live bound objects (sorted) and the shared basis they were read from:
     /// the native active domain of a live binding-restore delta (#631 slice 3b).
     pub(crate) fn live_binding_domain(&self) -> (Vec<ObjectId>, BindingBasis) {

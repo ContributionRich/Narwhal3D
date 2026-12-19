@@ -7762,6 +7762,31 @@
       },
       "issue": 699,
       "note": "Offline V1 foundation for curve-only ExtractControlPolygon exact control-net packets (#699); surface-grid/mesh output stays excluded and 0 B Python retired pending qualified host activation and curve-writer checks."
+    },
+    {
+      "id": "binding-switch-candidate-prepare-seal",
+      "python_file": "narwhal3d/model.py",
+      "symbols": [
+        "_binding_kernel",
+        "claim_bindings"
+      ],
+      "bytes": 1334,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/binding_switch_prepare.rs narwhal_binding_switch_prepare_prepare_v1 / inspect_v1 / commit_v1 / abort_v1 / release_v1 (master_store.rs Store::prepare_private_binding_candidate)",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python _binding_kernel and claim_bindings still coordinate host binding claims pending public Main gate30 S3 slice2 and an all-mutator active-map revision/ownership contract",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/binding_switch_prepare.rs",
+          "native/application_core/src/binding_switch_prepare.rs",
+          "native/application_core/src/master_store_tests.rs"
+        ],
+        "mutants": [
+          "native/application_core/src/master_store.rs Store::prepare_private_binding_candidate empty-input branch initialized from Store.objects instead of empty array: empty_candidate_seals_to_empty_private_result_and_leaves_active_untouched RED, restored GREEN"
+        ]
+      },
+      "issue": 662,
+      "note": "Offline A1 S3 future slice 3b foundation for private binding-candidate preparation, sealing, inspection, abort, and close-and-drain lifecycle (#662); 0 B Python retired pending public Main gate30 S3 slice2 and all-mutator revision/ownership contract."
     }
   ],
   "tooling_entries": [
