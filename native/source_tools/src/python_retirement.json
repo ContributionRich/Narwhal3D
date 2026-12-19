@@ -7762,6 +7762,31 @@
       },
       "issue": 699,
       "note": "Offline V1 foundation for curve-only ExtractControlPolygon exact control-net packets (#699); surface-grid/mesh output stays excluded and 0 B Python retired pending qualified host activation and curve-writer checks."
+    },
+    {
+      "id": "historical-table-reference-admission",
+      "python_file": "narwhal3d/model.py",
+      "symbols": [
+        "NarwhalModel.layer_records",
+        "NarwhalModel.group_records",
+        "NarwhalModel.material_records",
+        "NarwhalModel.linetype_records"
+      ],
+      "bytes": 2151,
+      "native_adapter": null,
+      "native_replacement": "native/document_mirror/src/table_reference_admission.rs narwhal_table_reference_admission_validate_v1",
+      "status": "twin",
+      "reachable": "offline foundation only: live document table extraction, restore, and preflight in narwhal3d/model.py still run Python methods pending qualified host/SDK activation",
+      "evidence": {
+        "tests": [
+          "native/document_mirror/tests/table_reference_admission.rs"
+        ],
+        "mutants": [
+          "native/document_mirror/src/table_reference_admission.rs validate_against_tables checks `(r.target_index as u32) >= target.index_limit` instead of `live_slots.contains_key(&r.target_index)`: layer_deleted_slot_witness_admits_live_2_and_refuses_deleted_1 RED (left 0 != right 1), restored GREEN"
+        ]
+      },
+      "issue": 676,
+      "note": "Offline A1 historical table cross-reference and deleted-slot admission foundation (#676); 0 B Python retired pending qualified host/SDK activation."
     }
   ],
   "tooling_entries": [
