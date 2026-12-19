@@ -10052,6 +10052,31 @@
       },
       "issue": 663,
       "note": "CPython-free owned C v1 facade (open/retain/records/write_copy/close) and SDK-only core (#663); CPython read/write/capsule_release in mirror.cpp route to the same core, while Python loader/mirror_job and live-document authority remain pending."
+    },
+    {
+      "id": "historical-table-reference-admission",
+      "python_file": "narwhal3d/model.py",
+      "symbols": [
+        "NarwhalModel.layer_records",
+        "NarwhalModel.group_records",
+        "NarwhalModel.material_records",
+        "NarwhalModel.linetype_records"
+      ],
+      "bytes": 2151,
+      "native_adapter": null,
+      "native_replacement": "native/document_mirror/src/table_reference_admission.rs narwhal_table_reference_admission_validate_v1",
+      "status": "twin",
+      "reachable": "offline foundation only: live document table extraction, restore, and preflight in narwhal3d/model.py still run Python methods pending qualified host/SDK activation",
+      "evidence": {
+        "tests": [
+          "native/document_mirror/tests/table_reference_admission.rs"
+        ],
+        "mutants": [
+          "native/document_mirror/src/table_reference_admission.rs validate_against_tables checks `(r.target_index as u32) >= target.index_limit` instead of `live_slots.contains_key(&r.target_index)`: layer_deleted_slot_witness_admits_live_2_and_refuses_deleted_1 RED (left 0 != right 1), restored GREEN"
+        ]
+      },
+      "issue": 676,
+      "note": "Offline A1 historical table cross-reference and deleted-slot admission foundation (#676); 0 B Python retired pending qualified host/SDK activation."
     }
   ],
   "tooling_entries": [
