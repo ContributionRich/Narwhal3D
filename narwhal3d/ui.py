@@ -13161,6 +13161,11 @@ void main()
                        : mix(ramp_mid.rgb, ramp_high.rgb, (t - 0.5) * 2.0);
     float spec = pow(max(dot(R, normalize(vec3(0.25, 0.55, 0.80))), 0.0), 48.0);
     color = base + spec + ambient;
+  } else if (style == 2) {
+    /* Zebra: alternating bands on the reflection direction. */
+    vec3 R = reflect(-V, N);
+    float band = smoothstep(0.0, 0.12, abs(sin(R.y * stripe_frequency)));
+    color = mix(ramp_low.rgb, ramp_high.rgb, band);
   } else {
     color = ramp_mid.rgb;
   }
