@@ -295,6 +295,50 @@ fn frames_error(code: i32) -> String {
     }
 }
 
+/// OURS: the native twin of `bridge.refit_rail_curve` (narwhal3d/bridge.py), composing
+/// the pure_core planners it calls: an arc-length initial control-point budget
+/// (`sweep_options::refit_initial_point_count`), a least-squares cubic rebuild
+/// (`rebuild_curve::rebuild_curve` -- exact NURBS in, exact NURBS out, never a mesh),
+/// and the doubling search (`sweep_options::refit_step`) until the deviation is within
+/// `tolerance`, capped at 16 rebuilds like the Python twin's defensive bound.
+fn refit_rail(c: &NurbsCurve, tolerance: f64) -> Result<NurbsCurve, String> {
+    use narwhal_pure_core::{arclength, rebuild_curve, sweep_options};
+    let length = arclength::nurbs_curve_length(c.order, &c.knots, &c.cvs, c.rational)
+        .map_err(|e| format!("could not measure a rail ({e:?})"))?;
+    let mut points = sweep_options::refit_initial_point_count(length, tolerance)
+        .map_err(|e| format!("the refit budget was refused ({e:?})"))?;
+    for _ in 0..16 {
+        let built = rebuild_curve::rebuild_curve(
+            c.order,
+            &c.knots,
+            &c.cvs,
+            c.rational,
+            points as usize,
+            3,
+            false,
+            tolerance,
+        )
+        .map_err(|e| format!("could not rebuild a rail ({e})"))?;
+        match sweep_options::refit_step(points, built.deviation, tolerance) {
+            Ok(0) => {
+                return Ok(NurbsCurve {
+                    order: built.order,
+                    knots: built.knots,
+                    cvs: built.cvs,
+                    rational: false,
+                })
+            }
+            Ok(next) => points = next,
+            Err(e) => {
+                return Err(format!(
+                    "could not refit a rail within tolerance ({e:?})"
+                ))
+            }
+        }
+    }
+    Err("exceeded the maximum refit iterations".into())
+}
+
 /// NEW in the native host: Sweep2 (`Sweep2Cmd` / `sweep.sweep2`). The section's start
 /// follows the first rail and its end the second (pure_core `compute_sweep2` frames and
 /// scales at its default stations), each placed copy exact; the surface is the Smooth
@@ -315,6 +359,24 @@ pub(super) fn sweep2(doc: &Document, r: &SurfaceRequest) -> Result<Geometry, Str
     let section = curve(doc, &r.sections[0])
         .map_err(|e| format!("Sweep2: Shape curve 1 is invalid ({e}). Nothing was created."))?;
     let fail = |e: String| format!("Sweep2 failed: {e}");
+    // OURS: RefitRails=Yes refits both rails to a cubic NURBS within the document's
+    // absolute tolerance before the sweep. Like the Python twin (`bridge.refit_rail_curve`
+    // rebinds its local `rail`), the document's rail objects are never rewritten -- the
+    // sweep consumes the refitted copies and the user's curves stay theirs.
+    let refitted: Vec<NurbsCurve>;
+    let rails: Vec<&NurbsCurve> =
+        if r.flag(narwhal_command_core::surface_cmds::SURFACE_REFIT_RAILS) {
+            let tol = crate::commands::DOCUMENT_TOLERANCE;
+            refitted = vec![
+                refit_rail(rails[0], tol)
+                    .map_err(|e| format!("Sweep2: RefitRails {e}. Nothing was created."))?,
+                refit_rail(rails[1], tol)
+                    .map_err(|e| format!("Sweep2: RefitRails {e}. Nothing was created."))?,
+            ];
+            refitted.iter().collect()
+        } else {
+            rails
+        };
     fn nurbs(c: &NurbsCurve) -> Result<Nurbs<'_>, String> {
         Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
             .ok_or_else(|| "a rail is not a valid curve".to_string())
@@ -498,5 +560,174 @@ mod tests {
         typed(&mut a, &format!("Sweep2\n{}\n{}\n{closed}\n\n", n[0], n[1]));
         assert!(last(&a).contains("endpoints coincide"), "{}", last(&a));
         assert_eq!(a.scene.doc.objects.len(), count);
+    }
+
+    /// The two-sided maximum deviation by exact closest points at 200 arc-length-uniform
+    /// positions on each curve -- the measure `rebuild_curve` reports and the refit
+    /// search accepts on.
+    fn two_sided_deviation(a: &NurbsCurve, b: &NurbsCurve) -> f64 {
+        use narwhal_pure_core::{
+            arclength::ArcLengthTable,
+            nearest::{self, Nurbs},
+        };
+        let na = Nurbs::new(a.order, &a.knots, &a.cvs, a.rational).unwrap();
+        let nb = Nurbs::new(b.order, &b.knots, &b.cvs, b.rational).unwrap();
+        let mut worst: f64 = 0.0;
+        for (src, dst) in [(&na, &nb), (&nb, &na)] {
+            let table = ArcLengthTable::new(src).unwrap();
+            let total = table.total();
+            let (t0, t1) = src.domain();
+            for i in 0..=200 {
+                let t = if i == 0 {
+                    t0
+                } else if i == 200 {
+                    t1
+                } else {
+                    table
+                        .param_at(src, total * f64::from(i) / 200.0, 1e-12)
+                        .unwrap()
+                };
+                worst = worst.max(nearest::search(dst, src.point(t), false).distance);
+            }
+        }
+        worst
+    }
+
+    /// A smooth rail already cubic within tolerance: the refit keeps its geometry
+    /// (two-sided deviation within the tolerance) and comes back a cubic.
+    #[test]
+    fn refit_rail_keeps_a_smooth_rail_within_tolerance() {
+        // A degree-2 Bezier arch through (0,0,0), (5,0,4), (10,0,0): exactly
+        // representable as a cubic, so the refit reproduces it to ~0.
+        let arch = NurbsCurve {
+            order: 3,
+            knots: vec![0.0, 0.0, 1.0, 1.0],
+            cvs: vec![0.0, 0.0, 0.0, 1.0, 5.0, 0.0, 4.0, 1.0, 10.0, 0.0, 0.0, 1.0],
+            rational: false,
+        };
+        let out = super::refit_rail(&arch, 1e-3).unwrap();
+        assert_eq!(out.order, 4);
+        let n = out.cvs.len() / 4;
+        assert!((8..=128).contains(&n), "{n} control points");
+        let dev = two_sided_deviation(&arch, &out);
+        assert!(dev <= 1e-3, "deviation {dev}");
+    }
+
+    /// A coarse degree-1 polyline is OUT of tolerance for a cubic refit: the refit
+    /// changes it (degree 1 -> cubic, a different control-point count) while staying
+    /// within the tolerance -- the rails the sweep consumes are really refitted.
+    #[test]
+    fn refit_rail_changes_an_out_of_tolerance_rail() {
+        // A shallow zigzag: 8 segments of length ~1.03 with 0.25-unit kinks (a ~28
+        // degree turn at every interior vertex -- no cubic spline matches it exactly).
+        let pts: Vec<[f64; 3]> = (0..=8)
+            .map(|i| [f64::from(i), 0.0, if i % 2 == 0 { 0.0 } else { 0.25 }])
+            .collect();
+        let zig = crate::geom::polyline(&pts);
+        assert_eq!(zig.order, 2);
+        let out = super::refit_rail(&zig, 0.05).unwrap();
+        // Structural change: cubic output, control-point count away from the 9 CVs.
+        assert_eq!(out.order, 4);
+        assert_ne!(out.cvs.len() / 4, zig.cvs.len() / 4);
+        // Faithful change: within the tolerance, and actually moved (kinks rounded).
+        let dev = two_sided_deviation(&zig, &out);
+        assert!(dev > 1e-9 && dev <= 0.05, "deviation {dev}");
+    }
+
+    /// Sweep2-RefitRails acceptance tests 2, 3 and 6 (one section -- the port refuses
+    /// two or more by name): with the option ON the command completes from refitted
+    /// rails -- the exact surface still passes through the section and its scaled
+    /// copies -- the document's rail curves are never rewritten, and each command is
+    /// ONE Undo step. The OFF run is the same sweep on the untouched rails.
+    #[test]
+    fn sweep2_refit_rails_refits_for_the_sweep_in_one_undo_step() {
+        let mut a = app();
+        for l in ["0,0,0\n10,0,0", "0,4,0\n10,8,0"] {
+            typed(&mut a, &format!("Line\n{l}\n"));
+        }
+        add_arch(&mut a, [[0.0, 0.0, 0.0], [0.0, 2.0, 2.0], [0.0, 4.0, 0.0]]);
+        let n: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
+        let snap = |a: &crate::app::App| -> Vec<(usize, Vec<f64>, Vec<f64>)> {
+            n.iter()
+                .take(2)
+                .map(|name| {
+                    let o = a
+                        .scene
+                        .doc
+                        .objects
+                        .iter()
+                        .find(|o| &o.id_string() == name)
+                        .unwrap();
+                    match &o.geometry {
+                        Geometry::Curve(c) => (c.order, c.knots.clone(), c.cvs.clone()),
+                        g => panic!("not a curve: {g:?}"),
+                    }
+                })
+                .collect()
+        };
+        let rails_before = snap(&a);
+        let run = |a: &mut crate::app::App, opt: &str| {
+            let before = a.history.authority.as_ref().unwrap().doc.undo_count();
+            typed(a, &format!("Sweep2\n{}\n{}\n{opt}{}\n\n", n[0], n[1], n[2]));
+            assert!(last(a).starts_with("Created "), "{:?}", a.hud.cmd.transcript());
+            assert_eq!(
+                a.history.authority.as_ref().unwrap().doc.undo_count(),
+                before + 1,
+                "one Undo step per command"
+            );
+        };
+        // ON: refitted rails, still the correct exact surface (the refit keeps the
+        // rails within the document tolerance, so the section crossings hold).
+        run(&mut a, "RefitRails\n");
+        let d = distances(&a, &[0.0, 2.0, 1.0, 10.0, 4.0, 2.0, 5.0, 3.0, 1.5]);
+        assert!(d.iter().all(|d| *d < 1e-6), "{d:?}");
+        // OFF: the untouched rails give the same correct sweep.
+        run(&mut a, "");
+        let d = distances(&a, &[0.0, 2.0, 1.0, 10.0, 4.0, 2.0, 5.0, 3.0, 1.5]);
+        assert!(d.iter().all(|d| *d < 1e-6), "{d:?}");
+        // Neither run rewrote the document's rails (acceptance test 2, both paths).
+        assert_eq!(rails_before, snap(&a));
+    }
+
+    /// Sweep2-RefitRails acceptance test 5 (tagged OURS: the corpus does not document
+    /// the mismatch behaviour): rails of mismatched structure -- a degree-1 line and a
+    /// degree-3 straight -- with the option ON must not crash. The refit normalises
+    /// both rails to cubics and the sweep completes through the section.
+    #[test]
+    fn sweep2_refit_rails_accepts_mismatched_rail_structures() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        // The second rail: the same straight span at y = 4..8, but degree 3 -- four
+        // control points evenly spaced on the chord, clamped cubic knots.
+        let chord = [
+            [0.0, 4.0, 0.0],
+            [10.0 / 3.0, 4.0 + 8.0 / 3.0, 0.0],
+            [20.0 / 3.0, 4.0 + 16.0 / 3.0, 0.0],
+            [10.0, 8.0, 0.0],
+        ];
+        let mut cvs = Vec::new();
+        for q in chord {
+            cvs.extend([q[0], q[1], q[2], 1.0]);
+        }
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Curve(NurbsCurve {
+                    order: 4,
+                    // openNURBS knots: order + count - 2 values, multiplicity = degree
+                    // at each end (the same form as `add_arch` above, one degree up).
+                    knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                    cvs,
+                    rational: false,
+                }),
+            )
+            .unwrap();
+        a.sync();
+        add_arch(&mut a, [[0.0, 0.0, 0.0], [0.0, 2.0, 2.0], [0.0, 4.0, 0.0]]);
+        let n: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
+        typed(&mut a, &format!("Sweep2\n{}\n{}\nRefitRails\n{}\n\n", n[0], n[1], n[2]));
+        assert!(last(&a).starts_with("Created "), "{:?}", a.hud.cmd.transcript());
+        let d = distances(&a, &[0.0, 2.0, 1.0, 10.0, 4.0, 2.0]);
+        assert!(d.iter().all(|d| *d < 1e-6), "{d:?}");
     }
 }

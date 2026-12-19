@@ -492,3 +492,29 @@ fn sweep2_steps_options_and_refusals_match_python() {
         "Sweep2: no cross-section curve was selected. Nothing was created."
     );
 }
+
+#[test]
+fn sweep2_refit_rails_token_is_accepted_and_wired_as_a_flag() {
+    // Sweep2-RefitRails acceptance test 1: the `RefitRails` token is accepted by the
+    // parser and carried to the host as a flag; the default is off.
+    let (_, r, m) = run(
+        CommandId::Sweep2,
+        &[
+            Input::Text("a"),
+            Input::Text("b"),
+            Input::Text("RefitRails"),
+            Input::Text("s"),
+            Input::Enter,
+        ],
+    );
+    let r = r.unwrap_or_else(|| panic!("{m}"));
+    assert!(r.flag(sc::SURFACE_REFIT_RAILS));
+    assert!(!r.flag(sc::SURFACE_MAINTAIN_HEIGHT));
+    // Without the token the flag stays off (acceptance test 2's command half).
+    let (_, r, m) = run(
+        CommandId::Sweep2,
+        &[Input::Text("a"), Input::Text("b"), Input::Text("s"), Input::Enter],
+    );
+    let r = r.unwrap_or_else(|| panic!("{m}"));
+    assert!(!r.flag(sc::SURFACE_REFIT_RAILS));
+}
