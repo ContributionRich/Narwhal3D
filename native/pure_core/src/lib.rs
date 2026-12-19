@@ -21,6 +21,7 @@ pub mod arclength;
 pub mod area_moments;
 pub mod array_linear;
 pub mod array_polar_spec;
+pub mod audit_3dm;
 pub mod bearing_owned;
 pub mod bevel_options;
 pub mod blend;

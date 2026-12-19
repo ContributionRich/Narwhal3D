@@ -200,7 +200,8 @@
       "hatch_exact",
       "evaluate_uv_pt",
       "dxf_export",
-      "center_mark_exact"
+      "center_mark_exact",
+      "audit_3dm_cases"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -562,7 +563,8 @@
       "native/pure_core/tests/hatch_exact.rs",
       "native/pure_core/tests/evaluate_uv_pt.rs",
       "native/pure_core/tests/dxf_export.rs",
-      "native/pure_core/tests/center_mark_exact.rs"
+      "native/pure_core/tests/center_mark_exact.rs",
+      "native/pure_core/tests/audit_3dm_cases.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -625,7 +627,8 @@
       "native/pure_core/src/hatch.rs",
       "native/pure_core/src/evaluate_uv_pt.rs",
       "native/pure_core/src/dxf_export.rs",
-      "native/pure_core/src/center_mark.rs"
+      "native/pure_core/src/center_mark.rs",
+      "native/pure_core/src/audit_3dm.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {
