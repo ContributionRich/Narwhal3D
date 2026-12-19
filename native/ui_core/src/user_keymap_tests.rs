@@ -439,3 +439,80 @@ fn exported_json_is_stable() {
     let expected = "{\n  \"base\": null,\n  \"bindings\": [\n    {\n      \"arguments\": null,\n      \"chord\": \"Shift+KeyD\",\n      \"command\": \"Copy\",\n      \"context\": \"viewport\"\n    }\n  ],\n  \"name\": \"T\",\n  \"version\": 1\n}";
     assert_eq!(document.to_json().expect("serialize"), expected);
 }
+
+#[test]
+fn host_event_names_follow_the_host_event_table() {
+    assert_eq!(KeyCode::parse("Z").expect("Z").host_event(), "Z");
+    assert_eq!(KeyCode::parse("4").expect("4").host_event(), "4");
+    assert_eq!(KeyCode::parse("F11").expect("F11").host_event(), "F11");
+    assert_eq!(
+        KeyCode::parse("Numpad7").expect("Numpad7").host_event(),
+        "NUMPAD_7"
+    );
+    assert_eq!(
+        KeyCode::parse("Delete").expect("Delete").host_event(),
+        "DEL"
+    );
+    assert_eq!(KeyCode::parse("Enter").expect("Enter").host_event(), "RET");
+    assert_eq!(KeyCode::parse("[").expect("[").host_event(), "LEFT_BRACKET");
+}
+
+#[test]
+fn host_shortcuts_resolve_primary_per_platform() {
+    let document = Preset::BlenderLike.document().expect("preset");
+    let mac = document.to_host_shortcuts(Platform::MacOs).expect("mac");
+    let undo = mac.iter().find(|s| s.command == "Undo").expect("undo");
+    assert_eq!(undo.chord.key, KeyCode::Letter(b'Z'));
+    assert!(undo.chord.meta);
+    assert_eq!(undo.chord.host_mod_bits(), crate::keymap_policy::MOD_OSKEY);
+    let windows = document.to_host_shortcuts(Platform::Windows).expect("win");
+    let undo = windows.iter().find(|s| s.command == "Undo").expect("undo");
+    assert!(undo.chord.ctrl);
+    assert_eq!(undo.chord.host_mod_bits(), crate::keymap_policy::MOD_CTRL);
+}
+
+#[test]
+fn host_shortcuts_are_sorted_by_context_then_chord() {
+    let mut document = doc(vec![]);
+    document
+        .add(binding(Context::ActiveCommand, "Alt+Z", "Second"))
+        .expect("add");
+    document
+        .add(binding(Context::Global, "Alt+Z", "First"))
+        .expect("add");
+    document
+        .add(binding(Context::Viewport, "Alt+A", "Third"))
+        .expect("add");
+    let shortcuts = document.to_host_shortcuts(Platform::Linux).expect("host");
+    let commands: Vec<&str> = shortcuts.iter().map(|s| s.command.as_str()).collect();
+    assert_eq!(commands, vec!["First", "Third", "Second"]);
+}
+
+#[test]
+fn host_shortcuts_refuse_a_bare_printable_document() {
+    let document = doc(vec![Binding::new(Context::Viewport, chord("G"), "Move")]);
+    assert!(matches!(
+        document.to_host_shortcuts(Platform::Linux),
+        Err(KeymapError::BarePrintableKey { .. })
+    ));
+}
+
+#[test]
+fn edit_helpers_add_reassign_and_remove() {
+    let mut document = doc(vec![]);
+    document
+        .add(binding(Context::Viewport, "Alt+G", "Move"))
+        .expect("add");
+    assert!(matches!(
+        document.add(binding(Context::Viewport, "G", "Bad")),
+        Err(KeymapError::BarePrintableKey { .. })
+    ));
+    assert_eq!(document.reassign(0, chord("Alt+R")), Ok(()));
+    assert_eq!(document.bindings[0].chord, chord("Alt+R"));
+    assert_eq!(
+        document.reassign(9, chord("Alt+S")),
+        Err(KeymapError::BindingIndex { index: 9 })
+    );
+    assert!(document.remove(0).is_some());
+    assert!(document.remove(0).is_none());
+}

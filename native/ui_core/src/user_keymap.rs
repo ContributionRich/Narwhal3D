@@ -218,6 +218,26 @@ impl NamedKey {
             Self::ArrowRight => "→",
         }
     }
+
+    fn host_event(self) -> &'static str {
+        match self {
+            Self::Escape => "ESC",
+            Self::Enter => "RET",
+            Self::Tab => "TAB",
+            Self::Space => "SPACE",
+            Self::Backspace => "BACK_SPACE",
+            Self::Delete => "DEL",
+            Self::Insert => "INSERT",
+            Self::Home => "HOME",
+            Self::End => "END",
+            Self::PageUp => "PAGE_UP",
+            Self::PageDown => "PAGE_DOWN",
+            Self::ArrowUp => "UP_ARROW",
+            Self::ArrowDown => "DOWN_ARROW",
+            Self::ArrowLeft => "LEFT_ARROW",
+            Self::ArrowRight => "RIGHT_ARROW",
+        }
+    }
 }
 
 /// Punctuation keys, addressed by physical position.
@@ -295,6 +315,22 @@ impl Punctuation {
             Self::Comma => ",",
             Self::Period => ".",
             Self::Slash => "/",
+        }
+    }
+
+    fn host_event(self) -> &'static str {
+        match self {
+            Self::Minus => "MINUS",
+            Self::Equal => "EQUAL",
+            Self::BracketLeft => "LEFT_BRACKET",
+            Self::BracketRight => "RIGHT_BRACKET",
+            Self::Backslash => "BACK_SLASH",
+            Self::Semicolon => "SEMI_COLON",
+            Self::Quote => "QUOTE",
+            Self::Backquote => "ACCENT_GRAVE",
+            Self::Comma => "COMMA",
+            Self::Period => "PERIOD",
+            Self::Slash => "SLASH",
         }
     }
 }
@@ -383,6 +419,24 @@ impl KeyCode {
             self,
             Self::Letter(_) | Self::Digit(_) | Self::Punctuation(_) | Self::Named(NamedKey::Space)
         )
+    }
+
+    /// The host's event-type name for this physical key.
+    ///
+    /// Letters and digits are their character, function keys `F1`, numpad keys
+    /// `NUMPAD_1`, and named keys the host's own names (`RET`, `ESC`, `DEL`,
+    /// `PAGE_UP`, `UP_ARROW`, ...). Punctuation uses the host event names
+    /// (`LEFT_BRACKET`, `SEMI_COLON`, ...) and needs the host test that will
+    /// register a punctuation binding.
+    pub fn host_event(self) -> String {
+        match self {
+            Self::Letter(c) => (c as char).to_string(),
+            Self::Digit(d) => d.to_string(),
+            Self::Function(n) => format!("F{n}"),
+            Self::Numpad(n) => format!("NUMPAD_{n}"),
+            Self::Punctuation(p) => p.host_event().to_string(),
+            Self::Named(n) => n.host_event().to_string(),
+        }
     }
 
     fn display(self) -> String {
@@ -526,6 +580,24 @@ pub struct ResolvedChord {
 }
 
 impl ResolvedChord {
+    /// Blender-style modifier bits, using the `keymap_policy` `MOD_*` flags.
+    pub fn host_mod_bits(self) -> u32 {
+        let mut bits = 0;
+        if self.ctrl {
+            bits |= crate::keymap_policy::MOD_CTRL;
+        }
+        if self.alt {
+            bits |= crate::keymap_policy::MOD_ALT;
+        }
+        if self.shift {
+            bits |= crate::keymap_policy::MOD_SHIFT;
+        }
+        if self.meta {
+            bits |= crate::keymap_policy::MOD_OSKEY;
+        }
+        bits
+    }
+
     /// Platform-specific human-readable chord: macOS glyphs in the HIG order
     /// (`⌃⌥⇧⌘`), otherwise `Ctrl+Alt+Shift+Meta+`.
     pub fn display(self, platform: Platform) -> String {
@@ -672,6 +744,19 @@ impl Binding {
         }
         errors
     }
+}
+
+/// One shortcut resolved for the host, ready to become a keymap item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostShortcut {
+    /// Scope the host registers it in.
+    pub context: Context,
+    /// Chord with abstract modifiers resolved for the target platform.
+    pub chord: ResolvedChord,
+    /// Command id from the registry.
+    pub command: String,
+    /// Optional command-line arguments.
+    pub arguments: Option<String>,
 }
 
 /// Built-in keymap preset.
@@ -1002,6 +1087,66 @@ impl KeymapDocument {
             .collect()
     }
 
+    /// Every binding resolved for `platform` as host keymap items, sorted by
+    /// context precedence, chord, then command.
+    ///
+    /// Refuses a printable key without a modifier anywhere in the document, so
+    /// nothing can reach the host registration that would steal command-line
+    /// typing.
+    pub fn to_host_shortcuts(&self, platform: Platform) -> Result<Vec<HostShortcut>, KeymapError> {
+        let mut out = Vec::with_capacity(self.bindings.len());
+        for binding in &self.bindings {
+            binding.chord.validate_binding()?;
+            out.push(HostShortcut {
+                context: binding.context,
+                chord: binding.chord.resolve(platform),
+                command: binding.command.clone(),
+                arguments: binding.arguments.clone(),
+            });
+        }
+        out.sort_by(|a, b| {
+            (a.context.precedence(), a.chord, a.command.as_str()).cmp(&(
+                b.context.precedence(),
+                b.chord,
+                b.command.as_str(),
+            ))
+        });
+        Ok(out)
+    }
+
+    /// Add a binding after validating its chord and command.
+    pub fn add(&mut self, binding: Binding) -> Result<(), KeymapError> {
+        binding.chord.validate_binding()?;
+        if binding.command.trim().is_empty() {
+            return Err(KeymapError::EmptyCommand);
+        }
+        self.bindings.push(binding);
+        Ok(())
+    }
+
+    /// Remove and return the binding at `index`.
+    pub fn remove(&mut self, index: usize) -> Option<Binding> {
+        if index < self.bindings.len() {
+            Some(self.bindings.remove(index))
+        } else {
+            None
+        }
+    }
+
+    /// Replace one binding's chord, validating it and keeping the command.
+    ///
+    /// A chord that conflicts with another binding is still accepted: the
+    /// caller decides whether to reassign or cancel.
+    pub fn reassign(&mut self, index: usize, chord: KeyChord) -> Result<(), KeymapError> {
+        chord.validate_binding()?;
+        let binding = self
+            .bindings
+            .get_mut(index)
+            .ok_or(KeymapError::BindingIndex { index })?;
+        binding.chord = chord;
+        Ok(())
+    }
+
     /// Commands from `catalog` with no binding in any context, sorted.
     pub fn unassigned(&self, catalog: &[&str]) -> Vec<String> {
         let bound: BTreeSet<String> = self
@@ -1169,6 +1314,11 @@ pub enum KeymapError {
         /// Serializer detail.
         detail: String,
     },
+    /// A binding index was outside the document.
+    BindingIndex {
+        /// Requested index.
+        index: usize,
+    },
     /// More bindings than [`MAX_BINDINGS`].
     TooManyBindings,
 }
@@ -1207,6 +1357,7 @@ impl fmt::Display for KeymapError {
             Self::InvalidContext { text } => write!(f, "`{text}` is not a keymap context"),
             Self::InvalidPreset { text } => write!(f, "`{text}` is not a keymap preset"),
             Self::Serialize { detail } => write!(f, "the keymap could not be written: {detail}"),
+            Self::BindingIndex { index } => write!(f, "there is no binding at index {index}"),
             Self::TooManyBindings => {
                 write!(f, "the keymap has more than {MAX_BINDINGS} bindings")
             }
