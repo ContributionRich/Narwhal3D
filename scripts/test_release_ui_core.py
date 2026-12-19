@@ -339,7 +339,7 @@ def windows_driver():
 class UiPackaging(unittest.TestCase):
     def test_header_and_mandatory_component_sets(self):
         header = (ROOT / "native/ui_core/narwhal_ui_core.h").read_text()
-        self.assertEqual(tuple(sorted(re.findall(r"uint(?:32|64)_t (narwhal_\w+)\(", header))), EXPORTS)
+        self.assertEqual(tuple(sorted(re.findall(r"u?int(?:32|64)_t (narwhal_\w+)\(", header))), EXPORTS)
         self.assertEqual(common.UI_CORE_EXPORTS, EXPORTS)
         self.assertEqual(common.UI_CORE_IDENTITY, IDENTITY)
         self.assertEqual(common.COMPONENTS["ui_core"], (SO,))
