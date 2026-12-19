@@ -59,6 +59,8 @@ transitions = (
     "Diffuse",
     "Chrome",
     "Zebra",
+    "Curvature",
+    "Min Radius",
     "Shaded",
 )
 for idx, mode in enumerate(transitions):
@@ -92,7 +94,7 @@ for idx, mode in enumerate(transitions):
             and sh.color_type == "SINGLE"
             and bool(ov.show_wireframes) is False
         )
-    elif mode in ("Diffuse", "Chrome", "Zebra"):
+    elif mode in ("Diffuse", "Chrome", "Zebra", "Curvature", "Min Radius"):
         state_ok = (
             sh.type == "SOLID"
             and sh.light == "FLAT"

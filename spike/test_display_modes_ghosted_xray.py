@@ -1,5 +1,5 @@
 """Pure + native DLL tests for display modes: Ghosted, X-Ray refusal (#65) and
-diagnostic Diffuse/Chrome/Zebra shading (#1119).
+diagnostic Diffuse/Chrome/Zebra/Curvature/Min Radius shading (#1119).
 
 Runs under plain python (no Blender/bpy required) with NARWHAL_PURE_CORE
 pointing at the compiled narwhal_pure_core shared library.
@@ -121,7 +121,7 @@ def _():
     before = ndm._native_calls
     cat = ndm.catalog()
     assert ndm._native_calls > before, "catalog did not invoke native DLL"
-    assert len(cat) == 8, len(cat)
+    assert len(cat) == 10, len(cat)
     assert tuple((p.name, p.shortcut, p.implemented, p.shading) for p in cat) == views.DISPLAY_MODES
     assert views.DISPLAY_MODES == (
         ("Wireframe", "W", True, "WIREFRAME"),
@@ -132,6 +132,8 @@ def _():
         ("Diffuse", "D", True, "DIAGNOSTIC_DIFFUSE"),
         ("Chrome", "C", True, "DIAGNOSTIC_CHROME"),
         ("Zebra", "Z", True, "DIAGNOSTIC_ZEBRA"),
+        ("Curvature", "K", True, "DIAGNOSTIC_CURVATURE"),
+        ("Min Radius", "M", True, "DIAGNOSTIC_MIN_RADIUS"),
     ), views.DISPLAY_MODES
 
 
@@ -161,7 +163,8 @@ def _():
 @check("Diagnostic styles come from Rust with finite parameters and ramp colors")
 def _():
     by_name = {p.name: p for p in ndm.catalog()}
-    for name, want_style in (("Diffuse", 0), ("Chrome", 1), ("Zebra", 2)):
+    for name, want_style in (("Diffuse", 0), ("Chrome", 1), ("Zebra", 2),
+                             ("Curvature", 3), ("Min Radius", 4)):
         before = ndm._native_calls
         style = ndm.diagnostic_style(by_name[name].mode_id)
         assert ndm._native_calls > before, f"{name} style did not invoke native DLL"
@@ -215,6 +218,12 @@ def _():
         ("Zebra", "Zebra", "DIAGNOSTIC_ZEBRA"),
         ("_zeb", "Zebra", "DIAGNOSTIC_ZEBRA"),
         ("z", "Zebra", "DIAGNOSTIC_ZEBRA"),
+        ("Curvature", "Curvature", "DIAGNOSTIC_CURVATURE"),
+        ("cu", "Curvature", "DIAGNOSTIC_CURVATURE"),
+        ("MinRadius", "Min Radius", "DIAGNOSTIC_MIN_RADIUS"),
+        ("_min", "Min Radius", "DIAGNOSTIC_MIN_RADIUS"),
+        # A canonical shortcut mode wins over an unbuilt reference name on a prefix.
+        ("m", "Min Radius", "DIAGNOSTIC_MIN_RADIUS"),
     )
     for query, want_name, want_shading in implemented_cases:
         mode, err = views.display_mode(query)
@@ -238,6 +247,10 @@ def _():
     for query, want_name in unbuilt_cases:
         mode, err = views.display_mode(query)
         assert err is None and mode == (want_name, False, None), (query, mode, err)
+
+    amb_c, amb_c_err = views.display_mode("c")
+    assert amb_c is None and "ambiguous" in amb_c_err and "Chrome" in amb_c_err \
+        and "Curvature" in amb_c_err, (amb_c, amb_c_err)
 
     amb, amb_err = views.display_mode("ar")
     assert amb is None and "ambiguous" in amb_err and "Artistic" in amb_err and "Arctic" in amb_err, (
@@ -267,7 +280,9 @@ def _():
     assert ndm.by_shortcut("d").name == "Diffuse"
     assert ndm.by_shortcut("C").name == "Chrome"
     assert ndm.by_shortcut("Z").name == "Zebra"
-    assert ndm.by_shortcut("M") is None
+    assert ndm.by_shortcut("K").name == "Curvature"
+    assert ndm.by_shortcut("M").name == "Min Radius"
+    assert ndm.by_shortcut("Q") is None
 
 
 @check("display_mode_for_shading round-trips Wireframe, Shaded, Rendered, and Ghosted")
@@ -322,6 +337,8 @@ def _():
         "Diffuse",
         "Chrome",
         "Zebra",
+        "Curvature",
+        "Min Radius",
         "Shaded",
     )
     for mode_name in sequence:
@@ -351,7 +368,7 @@ def _():
             assert sh.type == "WIREFRAME" and sh.show_xray is False
             assert ov.show_wireframes is False and ov.wireframe_threshold == 1.0
             assert pics == [], pics
-        elif mode_name in ("Diffuse", "Chrome", "Zebra"):
+        elif mode_name in ("Diffuse", "Chrome", "Zebra", "Curvature", "Min Radius"):
             assert sh.type == "SOLID" and sh.light == "FLAT" and sh.show_xray is False
             assert sh.show_cavity is False and sh.show_shadows is False
             assert sh.color_type == "SINGLE"
