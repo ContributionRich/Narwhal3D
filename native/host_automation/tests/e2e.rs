@@ -1050,3 +1050,53 @@ fn view_actions_and_ui_state_go_through_the_host_queue() {
     assert!(m.auto.tools().iter().any(|t| t == "narwhal.ui_state"));
     assert!(!m.auto.tools().iter().any(|t| t == "narwhal.view"));
 }
+
+#[test]
+fn object_attributes_read_reports_each_uuid_and_bounds_its_input() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    let a = new_box(&mut r, "oa1", [0.0; 3]);
+    let b = new_box(&mut r, "oa2", [5.0, 0.0, 0.0]);
+    let oid = Id::parse_uuid(&a).unwrap();
+    let mut tx = r.doc.begin("Edit");
+    tx.set_object_user_text(oid, "part", Some("A-1")).unwrap();
+    tx.set_object_name(oid, "First").unwrap();
+    tx.commit();
+    let missing = "00000000-0000-4000-8000-000000000099";
+    let read = r.ok(
+        "narwhal.object_attributes",
+        json!({"object_ids":[a, missing, b]}),
+    );
+    let rows = read["objects"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["name"], "First");
+    assert_eq!(rows[0]["user_text"]["part"], "A-1");
+    assert_eq!(rows[0]["layer_id"], r.doc.layers()[0].id.to_uuid_string());
+    assert_eq!(rows[0]["color"].as_array().unwrap().len(), 4);
+    assert_eq!(rows[1], json!({"object_id":missing,"found":false}));
+    assert_eq!(rows[2]["found"], true);
+    assert!(rows[2]["user_text"].get("part").is_none());
+    assert_eq!(read["truncated"], false);
+    for bad in [
+        json!({}),
+        json!({"object_ids":[]}),
+        json!({"object_ids":[a, a]}),
+        json!({"object_ids":["nope"]}),
+        json!({"object_ids":[a], "extra":1}),
+        json!({"object_ids":(0..33).map(|i| format!("00000000-0000-4000-8000-{i:012}")).collect::<Vec<_>>()}),
+    ] {
+        assert_eq!(r.err("narwhal.object_attributes", bad), "invalid_arguments");
+    }
+    // a large user text is cut at the byte budget and says so
+    let mut tx = r.doc.begin("Fill");
+    for i in 0..40 {
+        tx.set_object_user_text(oid, &format!("k{i:02}"), Some(&"x".repeat(1024)))
+            .unwrap();
+    }
+    tx.commit();
+    let big = r.ok("narwhal.object_attributes", json!({"object_ids":[a]}));
+    assert_eq!(big["truncated"], true);
+    assert_eq!(big["objects"][0]["user_text_truncated"], true);
+}

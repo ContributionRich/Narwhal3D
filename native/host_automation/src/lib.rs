@@ -69,6 +69,8 @@ pub const MODELING_TOOLS: [&str; 3] = [
 pub const SAVE_TOOLS: [&str; 2] = ["narwhal.save", "narwhal.save_result"];
 /// EXTENSION (#1049): read-only UI state; served in every scope like the other reads.
 pub const UI_READ_TOOLS: [&str; 1] = ["narwhal.ui_state"];
+/// EXTENSION (#1259): attribute reads for a list of object UUIDs (name, layer, colour, user text).
+pub const ATTRIBUTE_READ_TOOLS: [&str; 1] = ["narwhal.object_attributes"];
 /// EXTENSION (#1046/#1049): view-only actions (no geometry, no Undo), modeling scope like
 /// `narwhal.frame`. Queued as [`HostAction`]s the host drains.
 pub const VIEW_TOOLS: [&str; 2] = ["narwhal.view", "narwhal.show_panel"];
@@ -246,6 +248,7 @@ impl HostAutomation {
         let mut tools: Vec<String> = READ_TOOLS
             .iter()
             .chain(UI_READ_TOOLS.iter())
+            .chain(ATTRIBUTE_READ_TOOLS.iter())
             .map(|s| s.to_string())
             .collect();
         if self.modeling {
@@ -324,6 +327,12 @@ impl HostAutomation {
                 return Err("application_unavailable");
             }
             return ui::ui_state(facts, args);
+        }
+        if ATTRIBUTE_READ_TOOLS.contains(&tool) {
+            if !facts.ui_ready {
+                return Err("application_unavailable");
+            }
+            return reads::object_attributes(doc, args);
         }
         if VIEW_TOOLS.contains(&tool) {
             if !self.modeling {

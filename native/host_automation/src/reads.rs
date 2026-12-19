@@ -510,3 +510,63 @@ impl HostAutomation {
         self.tools().iter().any(|t| t == "narwhal.model")
     }
 }
+
+/// EXTENSION (#1259): at most this many UUIDs per call.
+pub const MAX_ATTRIBUTE_IDS: usize = 32;
+/// User text bytes (keys plus values) returned across one call; the rest is marked truncated.
+pub const MAX_ATTRIBUTE_TEXT_BYTES: usize = 32 * 1024;
+
+/// `narwhal.object_attributes`: name, layer, colour and user text for each requested object.
+/// An unknown UUID is reported on its own row; it does not fail the call.
+pub(crate) fn object_attributes(
+    doc: &Document,
+    args: &Map<String, Value>,
+) -> Result<Value, &'static str> {
+    let ids = args
+        .get("object_ids")
+        .and_then(Value::as_array)
+        .filter(|_| args.len() == 1)
+        .filter(|a| (1..=MAX_ATTRIBUTE_IDS).contains(&a.len()))
+        .ok_or("invalid_arguments")?;
+    let mut seen = std::collections::HashSet::new();
+    let mut parsed = Vec::with_capacity(ids.len());
+    for v in ids {
+        let s = v
+            .as_str()
+            .filter(|s| is_uuid(s))
+            .ok_or("invalid_arguments")?;
+        if !seen.insert(s.to_ascii_lowercase()) {
+            return Err("invalid_arguments");
+        }
+        parsed.push((s, Id::parse_uuid(s)));
+    }
+    let mut budget = MAX_ATTRIBUTE_TEXT_BYTES;
+    let mut truncated = false;
+    let rows: Vec<Value> = parsed
+        .into_iter()
+        .map(|(s, id)| {
+            let Some(o) = id.and_then(|id| doc.object(id)) else {
+                return json!({"object_id":s.to_ascii_lowercase(),"found":false});
+            };
+            let a = &o.attributes;
+            let mut user_text = Map::new();
+            let mut row_truncated = false;
+            for (k, v) in &a.user_strings {
+                if k.len() + v.len() > budget {
+                    row_truncated = true;
+                    continue;
+                }
+                budget -= k.len() + v.len();
+                user_text.insert(k.clone(), json!(v));
+            }
+            truncated |= row_truncated;
+            json!({"object_id":o.id.to_uuid_string(),"found":true,"name":text(&a.name),
+                "layer_id":a.layer.to_uuid_string(),"color":a.color,
+                "color_source": match a.color_source { 1 => "object", 2 => "material", 3 => "parent", _ => "layer" },
+                "visible":a.visible,"user_text":user_text,"user_text_truncated":row_truncated})
+        })
+        .collect();
+    Ok(
+        json!({"objects":rows,"truncated":truncated,"provenance":provenance("host_document_attributes")}),
+    )
+}
