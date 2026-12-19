@@ -690,7 +690,9 @@ impl Authority {
     /// are refused by name), or binary STL / OBJ meshed as the app meshes them (document
     /// tolerance, 15 degrees). Returns the app's message for the mesh formats.
     pub fn export(&self, ids: &[hd::Id], path: &Path) -> Result<Option<String>, String> {
-        if has_ext(path, &["step", "stp"]) {
+        if has_ext(path, &["3dm"]) {
+            self.doc.export_3dm(ids, path).map(Some).map_err(err)
+        } else if has_ext(path, &["step", "stp"]) {
             self.doc.export_step(ids, path).map(|()| None).map_err(err)
         } else if has_ext(path, &["stl", "obj"]) {
             self.doc
@@ -699,7 +701,7 @@ impl Authority {
                 .map_err(err)
         } else {
             Err(format!(
-                "refused: exporting {} is not implemented yet (STEP, STL and OBJ are)",
+                "refused: exporting {} is not implemented yet (.3dm, STEP, STL and OBJ are)",
                 path.display()
             ))
         }

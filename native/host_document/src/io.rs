@@ -5,7 +5,7 @@ use crate::display::DisplayGeometry;
 use crate::{
     occt, Document, Error, Id, Master, Object, Result, ANALYTIC_MASTER, REPRESENTATION_KEY,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The app's mesh-derived representation tag (narwhal3d/kernel MESH_DERIVED).
 pub const MESH_DERIVED: &str = "mesh-derived";
@@ -140,6 +140,50 @@ impl Document {
             .map_err(|e| Error::new(format!("cannot write {}: {e}", path.display())))
     }
 
+    /// Export .3dm, as the app's `_export_3dm`: a NEW file holding the model unit system,
+    /// every layer in order (so each object's layer still resolves) and the selected
+    /// objects with their attributes, each carrying its exact bytes (`embed_recipe`), never
+    /// a reference into this document. Written beside `path` and renamed into place.
+    pub fn export_3dm(&self, ids: &[Id], path: &Path) -> Result<String> {
+        if ids.is_empty() {
+            return Err(Error::new("nothing to export"));
+        }
+        let mut out = Document::new()?;
+        out.units = self.units;
+        out.layers = self.layers.clone();
+        out.ref_bytes = self.ref_bytes.clone();
+        for id in ids {
+            let o = self
+                .object(*id)
+                .ok_or_else(|| Error::new("no such object"))?;
+            // The new file has no source to copy from: geometry and attributes as bytes.
+            let mut copy = o.clone();
+            copy.attributes.base = crate::Payload::Archive(self.attributes_archive(*id)?);
+            copy.geometry.payload = crate::Payload::Archive(self.geometry_archive(*id)?);
+            out.order.push(*id);
+            out.objects.insert(*id, copy);
+        }
+        let (overrides, _) = out.save_overrides(false)?;
+        let tmp = PathBuf::from(format!(
+            "{}.saving-{}.tmp",
+            path.display(),
+            std::process::id()
+        ));
+        if let Err(e) = out.write_3dm(&tmp, &overrides) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        std::fs::rename(&tmp, path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            Error::new(format!("could not export {}: {e}", path.display()))
+        })?;
+        Ok(format!(
+            "Exported {} object(s) to {}",
+            ids.len(),
+            path.display()
+        ))
+    }
+
     /// A plain openNURBS brep, extrusion or surface as an exact OCCT master: the faces' own
     /// surfaces and the brep's own 3-D edge curves, shared; closed -> an outward solid.
     /// Refused by name when any part has no exact form (never approximated).
@@ -220,14 +264,13 @@ impl Document {
                     meshes.push((name, vertices, triangles));
                 }
                 "ON_Brep" | "ON_Extrusion" => {
-                    let shape = match &o.master {
-                        Some(m) => Ok(m.bintools.to_vec()),
-                        None => self.exact_shape(*id),
-                    };
-                    let Ok(shape) = shape else {
+                    // Same as the app's `bridge._occt_operand`: the exact master only. A
+                    // plain openNURBS brep with no master is refused, not meshed from its brep.
+                    let Some(m) = &o.master else {
                         refused.push(name);
                         continue;
                     };
+                    let shape = m.bintools.to_vec();
                     let (verts, tris) = occt::export_mesh(&shape, tolerance, angle.to_radians())?;
                     let welded = narwhal_pure_core::weld::weld_mesh(&verts, &tris, EXPORT_WELD_TOL)
                         .ok_or_else(|| Error::new("the export mesh could not be welded"))?;

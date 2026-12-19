@@ -653,7 +653,8 @@ const IMPORT_FILTERS: [(&str, &[&str]); 4] = [
 ];
 const INSERT_FILTERS: [(&str, &[&str]); 1] =
     [("the reference application 3D Models", &["3dm", "narwhal"])];
-const EXPORT_FILTERS: [(&str, &[&str]); 3] = [
+const EXPORT_FILTERS: [(&str, &[&str]); 4] = [
+    ("3DM Models (*.3dm)", &["3dm"]),
     ("STEP (*.step, *.stp)", &["step", "stp"]),
     ("STL binary (*.stl)", &["stl"]),
     ("OBJ (*.obj)", &["obj"]),
@@ -10291,6 +10292,10 @@ mod exchange {
         typed(&mut a, &format!("Export {}\n", obj.display()));
         assert!(last(&a).contains("STL and OBJ hold meshes"), "{}", last(&a));
         assert!(!stl.exists() && !obj.exists());
+        let part = scratch("x.3dm");
+        typed(&mut a, &format!("Export {}\n", part.display()));
+        assert!(last(&a).contains("Exported 1 object(s) to"), "{}", last(&a));
+        assert!(part.exists(), "the selection is written as a new .3dm");
         let dxf = scratch("x.dxf");
         typed(&mut a, &format!("Export {}\n", dxf.display()));
         assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
