@@ -278,7 +278,7 @@ class Command:
         if getattr(self, "_subcrv_state", None) is not None:
             stage = self._subcrv_state["stage"]
             base = SUBCRV_STAGE_PROMPTS[stage]
-            return opts.format_prompt(base, self.options, self.opt)
+            return opts.format_prompt(base, self._visible_options(), self.opt)
         if self.variable_points:
             base = self.variable_prompt(len(self.args) + 1)
         elif self.step_index < len(self.steps):
@@ -9696,8 +9696,25 @@ class OffsetCmd(Command):
                     help="Select part of a curve as input."),
     )
 
+    def _visible_options(self):
+        """Hide Corner and Tolerance while Loose=Yes."""
+        if self.opt.get("Loose", False):
+            return tuple(o for o in self.options
+                         if o.name not in ("Corner", "Tolerance"))
+        return self.options
+
+    def _apply_option(self, m, ctx):
+        if (self.opt.get("Loose", False) and m.option is not None
+                and m.option.name in ("Corner", "Tolerance")):
+            self.opt[m.option.name] = m.option.default
+            return f"Offset: {m.option.name} is unavailable while Loose=Yes", False
+        return super()._apply_option(m, ctx)
+
     def on_option_set(self, option, value, ctx):
         """Validate option values and keep the sticky Distance synchronized."""
+        if self.opt.get("Loose", False) and option.name in ("Corner", "Tolerance"):
+            self.opt[option.name] = option.default
+            return f"Offset: {option.name} is unavailable while Loose=Yes", False
         if option.name == "Distance":
             try:
                 d = float(value)
