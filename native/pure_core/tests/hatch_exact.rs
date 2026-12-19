@@ -8,6 +8,7 @@ use narwhal_pure_core::hatch::{
     GradientStop, HatchError, HatchFillKind, HatchLineDefinition, HatchObject, HatchOptions,
     HatchPattern, HatchPatternTable, PlaneFrame,
 };
+use narwhal_pure_core::detmath::DetMath;
 use std::f64::consts::PI;
 
 fn rational_circle_nurbs(plane: PlaneFrame, radius: f64) -> ExactCurve3d {
@@ -155,7 +156,7 @@ fn two_overlapping_circles_boundary_yes_exact_lens_region() {
     }
 
     let expected_lens =
-        2.0 * r * r * (d / (2.0 * r)).acos() - (d * 0.5) * (4.0 * r * r - d * d).sqrt();
+        2.0 * r * r * (d / (2.0 * r)).dacos() - (d * 0.5) * (4.0 * r * r - d * d).sqrt();
     let area = lens.exact_area().expect("lens area");
     assert!(
         (area - expected_lens).abs() < 1e-10,
@@ -317,7 +318,7 @@ fn pattern_table_gradient_and_display_line_clipping() {
             0.5 * (a[2] + b[2]),
         ];
         assert!(mid[0] > -5.0 && mid[0] < 5.0 && mid[1] > -5.0 && mid[1] < 5.0);
-        assert!(mid[0].hypot(mid[1]) > 2.0 - 1e-6);
+        assert!(mid[0].dhypot(mid[1]) > 2.0 - 1e-6);
     }
 
     // Gradient validation works.
@@ -533,7 +534,7 @@ fn longitudinal_offset_near_arc_pick_tiny_nurbs_and_localized_bump() {
     // Near-boundary pick inside a full-arc unit circle.
     let unit_arc = ExactCurve3d::arc(PlaneFrame::WORLD_XY, 1.0, 0.0, 2.0 * PI);
     let ang = PI / 64.0;
-    let pick = [0.9999 * ang.cos(), 0.9999 * ang.sin(), 0.0];
+    let pick = [0.9999 * ang.dcos(), 0.9999 * ang.dsin(), 0.0];
     let picked = hatch_from_boundary_curves(
         &[unit_arc],
         &[pick],

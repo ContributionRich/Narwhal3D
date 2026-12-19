@@ -15,6 +15,7 @@
 //! copies of the input analytic circles, arcs, lines, polylines, NURBS, or
 //! trimmed exact intersection segments — never tessellated polylines.
 
+use crate::detmath::DetMath;
 use crate::nearest::Nurbs;
 use crate::nurbs_trim::Curve as NurbsTrimCurve;
 use crate::planar_area::gauss_legendre;
@@ -144,7 +145,7 @@ fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 #[inline]
 fn dist2(a: [f64; 2], b: [f64; 2]) -> f64 {
-    (a[0] - b[0]).hypot(a[1] - b[1])
+    (a[0] - b[0]).dhypot(a[1] - b[1])
 }
 
 fn unitize3(v: [f64; 3]) -> Option<[f64; 3]> {
@@ -340,7 +341,7 @@ pub struct ExactCircle3d {
 
 impl ExactCircle3d {
     pub fn point_at_angle(&self, theta: f64) -> [f64; 3] {
-        let (s, c) = theta.sin_cos();
+        let (s, c) = theta.dsin_cos();
         add3(
             self.plane.origin,
             add3(
@@ -389,7 +390,7 @@ pub struct ExactArc3d {
 
 impl ExactArc3d {
     pub fn point_at_angle(&self, theta: f64) -> [f64; 3] {
-        let (s, c) = theta.sin_cos();
+        let (s, c) = theta.dsin_cos();
         add3(
             self.plane.origin,
             add3(
@@ -417,7 +418,7 @@ impl ExactArc3d {
         let spans = ((abs_sweep / (PI * 0.5)).ceil() as usize).clamp(1, 4);
         let dtheta = sweep / (spans as f64);
         let half = 0.5 * dtheta;
-        let wt = half.cos();
+        let wt = half.dcos();
         let inv_wt = if wt.abs() > 1e-12 {
             1.0 / wt
         } else {
@@ -439,7 +440,7 @@ impl ExactArc3d {
             } else {
                 self.start_angle + (i as f64 + 1.0) * dtheta
             };
-            let (sm, cm) = a_mid.sin_cos();
+            let (sm, cm) = a_mid.dsin_cos();
             let rm = self.radius * inv_wt;
             let pm = add3(
                 self.plane.origin,
@@ -1360,7 +1361,7 @@ impl HatchObject {
             for def in &pattern.lines {
                 def.validate()?;
                 let theta = def.angle_radians + self.pattern_rotation;
-                let (st, ct) = theta.sin_cos();
+                let (st, ct) = theta.dsin_cos();
                 let dir = [ct, st];
                 let perp = [-st, ct];
                 let origin_local = [
@@ -1954,7 +1955,7 @@ fn segment_green_area_in_plane(
 fn arc_green_area_in_plane(arc: &ExactArc3d, plane: &PlaneFrame) -> Result<f64, HatchError> {
     let center = plane.project(arc.plane.origin)?;
     let ax = plane.project(add3(plane.origin, arc.plane.x_axis))?;
-    let phi0 = ax[1].atan2(ax[0]);
+    let phi0 = ax[1].datan2(ax[0]);
     let s = if dot3(arc.plane.z_axis, plane.z_axis) >= 0.0 {
         1.0
     } else {
@@ -1965,8 +1966,8 @@ fn arc_green_area_in_plane(arc: &ExactArc3d, plane: &PlaneFrame) -> Result<f64, 
     let r = arc.radius;
     let dtheta = theta1 - theta0;
     let val = 0.5
-        * (r * r * dtheta + r * center[0] * (theta1.sin() - theta0.sin())
-            - r * center[1] * (theta1.cos() - theta0.cos()));
+        * (r * r * dtheta + r * center[0] * (theta1.dsin() - theta0.dsin())
+            - r * center[1] * (theta1.dcos() - theta0.dcos()));
     if !val.is_finite() {
         return Err(HatchError::NonFinite {
             context: "arc green integral",
@@ -2179,8 +2180,8 @@ impl Seg2d {
                 theta0,
                 ..
             } => Ok([
-                center[0] + radius * theta0.cos(),
-                center[1] + radius * theta0.sin(),
+                center[0] + radius * theta0.dcos(),
+                center[1] + radius * theta0.dsin(),
             ]),
             Self::Nurbs { curve_3d, .. } => plane.project(curve_3d.endpoints()?.0),
         }
@@ -2195,8 +2196,8 @@ impl Seg2d {
                 theta1,
                 ..
             } => Ok([
-                center[0] + radius * theta1.cos(),
-                center[1] + radius * theta1.sin(),
+                center[0] + radius * theta1.dcos(),
+                center[1] + radius * theta1.dsin(),
             ]),
             Self::Nurbs { curve_3d, .. } => plane.project(curve_3d.endpoints()?.1),
         }
@@ -2212,7 +2213,7 @@ impl Seg2d {
                 theta1,
             } => {
                 let th = theta0 + u * (theta1 - theta0);
-                Ok([center[0] + radius * th.cos(), center[1] + radius * th.sin()])
+                Ok([center[0] + radius * th.dcos(), center[1] + radius * th.dsin()])
             }
             Self::Nurbs { curve_3d, .. } => {
                 let view = curve_3d
@@ -2227,12 +2228,12 @@ impl Seg2d {
 
 fn arc2d_bbox(center: [f64; 2], radius: f64, theta0: f64, theta1: f64) -> ([f64; 2], [f64; 2]) {
     let p0 = [
-        center[0] + radius * theta0.cos(),
-        center[1] + radius * theta0.sin(),
+        center[0] + radius * theta0.dcos(),
+        center[1] + radius * theta0.dsin(),
     ];
     let p1 = [
-        center[0] + radius * theta1.cos(),
-        center[1] + radius * theta1.sin(),
+        center[0] + radius * theta1.dcos(),
+        center[1] + radius * theta1.dsin(),
     ];
     let mut lo = [p0[0].min(p1[0]), p0[1].min(p1[1])];
     let mut hi = [p0[0].max(p1[0]), p0[1].max(p1[1])];
@@ -2245,8 +2246,8 @@ fn arc2d_bbox(center: [f64; 2], radius: f64, theta0: f64, theta1: f64) -> ([f64;
     let q_hi = (a_max / (PI * 0.5)).floor() as i64;
     for q in q_lo..=q_hi {
         let a = (q as f64) * (PI * 0.5);
-        let px = center[0] + radius * a.cos();
-        let py = center[1] + radius * a.sin();
+        let px = center[0] + radius * a.dcos();
+        let py = center[1] + radius * a.dsin();
         lo[0] = lo[0].min(px);
         lo[1] = lo[1].min(py);
         hi[0] = hi[0].max(px);
@@ -2280,7 +2281,7 @@ fn nurbs_to_seg2d(nurbs: &ExactNurbs3d, plane: &PlaneFrame) -> Result<Seg2d, Hat
 fn arc3d_to_seg2d(arc: &ExactArc3d, plane: &PlaneFrame) -> Result<Seg2d, HatchError> {
     let center = plane.project(arc.plane.origin)?;
     let ax = plane.project(add3(plane.origin, arc.plane.x_axis))?;
-    let phi0 = ax[1].atan2(ax[0]);
+    let phi0 = ax[1].datan2(ax[0]);
     let s = if dot3(arc.plane.z_axis, plane.z_axis) >= 0.0 {
         1.0
     } else {
@@ -2309,7 +2310,7 @@ fn collect_boundary_segs(
         ExactCurve3d::Circle(c) => {
             let center = plane.project(c.plane.origin)?;
             let ax = plane.project(add3(plane.origin, c.plane.x_axis))?;
-            let phi0 = ax[1].atan2(ax[0]);
+            let phi0 = ax[1].datan2(ax[0]);
             let s = if dot3(c.plane.z_axis, plane.z_axis) >= 0.0 {
                 1.0
             } else {
@@ -2376,7 +2377,7 @@ fn point_on_seg2d(q: [f64; 2], seg: &Seg2d, tol: f64) -> Result<bool, HatchError
             if (d - radius).abs() > tol {
                 return Ok(false);
             }
-            let ang = (q[1] - center[1]).atan2(q[0] - center[0]);
+            let ang = (q[1] - center[1]).datan2(q[0] - center[0]);
             Ok(angle_in_arc_interval(
                 ang,
                 *theta0,
@@ -2451,7 +2452,7 @@ fn seg2d_winding_contribution(
             let db = [b[0] - q[0], b[1] - q[1]];
             let cross = da[0] * db[1] - da[1] * db[0];
             let dot = da[0] * db[0] + da[1] * db[1];
-            Ok(cross.atan2(dot))
+            Ok(cross.datan2(dot))
         }
         Seg2d::Arc {
             center,
@@ -2481,16 +2482,16 @@ fn seg2d_winding_contribution(
                     + seg2d_winding_contribution(q, &right, plane, depth + 1)?);
             }
             let p0 = [
-                center[0] + radius * theta0.cos(),
-                center[1] + radius * theta0.sin(),
+                center[0] + radius * theta0.dcos(),
+                center[1] + radius * theta0.dsin(),
             ];
             let p1 = [
-                center[0] + radius * theta1.cos(),
-                center[1] + radius * theta1.sin(),
+                center[0] + radius * theta1.dcos(),
+                center[1] + radius * theta1.dsin(),
             ];
             let da = [p0[0] - q[0], p0[1] - q[1]];
             let db = [p1[0] - q[0], p1[1] - q[1]];
-            let mut angle = (da[0] * db[1] - da[1] * db[0]).atan2(da[0] * db[0] + da[1] * db[1]);
+            let mut angle = (da[0] * db[1] - da[1] * db[0]).datan2(da[0] * db[0] + da[1] * db[1]);
             // Closed-form circular cap correction: for |sweep| < PI and `q` strictly inside the
             // circle's disk, the polar angle arg(P(theta) - q) is strictly monotonic, so the true
             // winding contribution has the exact same sign as `sweep` and magnitude in (0, TAU).
@@ -2519,7 +2520,7 @@ fn seg2d_winding_contribution(
                 let p1 = plane.project(view.point(t1))?;
                 let da = [p0[0] - q[0], p0[1] - q[1]];
                 let db = [p1[0] - q[0], p1[1] - q[1]];
-                return Ok((da[0] * db[1] - da[1] * db[0]).atan2(da[0] * db[0] + da[1] * db[1]));
+                return Ok((da[0] * db[1] - da[1] * db[0]).datan2(da[0] * db[0] + da[1] * db[1]));
             }
             let tm = 0.5 * (t0 + t1);
             let left_3d = curve_3d.trim_exact(t0, tm)?;
@@ -3060,7 +3061,7 @@ fn intersect_line_line_2d(
     let dx2 = q1[0] - q0[0];
     let dy2 = q1[1] - q0[1];
     let det = dx1 * dy2 - dy1 * dx2;
-    let scale = (dx1.hypot(dy1) * dx2.hypot(dy2)).max(1.0);
+    let scale = (dx1.dhypot(dy1) * dx2.dhypot(dy2)).max(1.0);
     if det.abs() <= 1e-12 * scale {
         // Collinear check: emit overlap endpoints if collinear.
         let cross_off = (q0[0] - p0[0]) * dy1 - (q0[1] - p0[1]) * dx1;
@@ -3133,7 +3134,7 @@ fn intersect_line_arc_2d(
             let tc = t.clamp(0.0, 1.0);
             let px = p0[0] + tc * dx;
             let py = p0[1] + tc * dy;
-            let ang = (py - center[1]).atan2(px - center[0]);
+            let ang = (py - center[1]).datan2(px - center[0]);
             if let Some(u) = arc_parameter_for_angle(ang, theta0, theta1) {
                 out.push((tc, u));
             }
@@ -3155,7 +3156,7 @@ fn intersect_arc_arc_2d(
 ) -> Vec<(f64, f64)> {
     let dx = c2[0] - c1[0];
     let dy = c2[1] - c1[1];
-    let d = dx.hypot(dy);
+    let d = dx.dhypot(dy);
     let tol = 1e-9 * r1.max(r2).max(1.0);
     if d > r1 + r2 + tol || d < (r1 - r2).abs() - tol {
         return Vec::new();
@@ -3194,8 +3195,8 @@ fn intersect_arc_arc_2d(
     };
     let mut out = Vec::new();
     for pt in candidates {
-        let ang1 = (pt[1] - c1[1]).atan2(pt[0] - c1[0]);
-        let ang2 = (pt[1] - c2[1]).atan2(pt[0] - c2[0]);
+        let ang1 = (pt[1] - c1[1]).datan2(pt[0] - c1[0]);
+        let ang2 = (pt[1] - c2[1]).datan2(pt[0] - c2[0]);
         if let (Some(u1), Some(u2)) = (
             arc_parameter_for_angle(ang1, a0, a1),
             arc_parameter_for_angle(ang2, b0, b1),
@@ -3348,7 +3349,7 @@ impl SubCurve2d {
                 };
                 let th = theta0 + s * (theta1 - theta0);
                 let dth = (theta1 - theta0) / (u1 - u0);
-                let (st, ct) = th.sin_cos();
+                let (st, ct) = th.dsin_cos();
                 let p = [center[0] + radius * ct, center[1] + radius * st];
                 let d = [-radius * st * dth, radius * ct * dth];
                 (p, d)
@@ -3385,7 +3386,7 @@ impl SubCurve2d {
         let (pb, _) = self.eval(u1);
         let dx = pb[0] - pa[0];
         let dy = pb[1] - pa[1];
-        let len = dx.hypot(dy);
+        let len = dx.dhypot(dy);
         if let Self::Nurbs { pts, .. } = self {
             // Convex-hull bound over all subcurve control points certifies flatness rigorously.
             let len_sq = dx * dx + dy * dy;
@@ -3577,7 +3578,7 @@ fn subdiv_intersect_2d(
                 let (pb, dvb) = b.eval(ub);
                 let fx = pa[0] - pb[0];
                 let fy = pa[1] - pb[1];
-                if fx.hypot(fy) <= INTERSECT_TOL {
+                if fx.dhypot(fy) <= INTERSECT_TOL {
                     let pt = [0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1])];
                     if !hits.iter().any(|(_, _, kp)| dist2(pt, *kp) <= 1e-6) {
                         hits.push((ua, ub, pt));
@@ -3913,7 +3914,7 @@ fn curve_to_seg2d(curve: &ExactCurve3d, plane: &PlaneFrame) -> Result<Seg2d, Hat
         ExactCurve3d::Circle(c) => {
             let center = plane.project(c.plane.origin)?;
             let ax = plane.project(add3(plane.origin, c.plane.x_axis))?;
-            let phi0 = ax[1].atan2(ax[0]);
+            let phi0 = ax[1].datan2(ax[0]);
             let s = if dot3(c.plane.z_axis, plane.z_axis) >= 0.0 {
                 1.0
             } else {
@@ -3946,7 +3947,7 @@ fn seg2d_outgoing_tangent_and_curvature(
             } else {
                 [a[0] - b[0], a[1] - b[1]]
             };
-            Ok((wrap_0_tau(dir[1].atan2(dir[0])), 0.0))
+            Ok((wrap_0_tau(dir[1].datan2(dir[0])), 0.0))
         }
         Seg2d::Arc {
             radius,
@@ -3961,11 +3962,11 @@ fn seg2d_outgoing_tangent_and_curvature(
             } else {
                 (*theta1, -sign)
             };
-            let tx = -ang.sin() * dir_sign;
-            let ty = ang.cos() * dir_sign;
+            let tx = -ang.dsin() * dir_sign;
+            let ty = ang.dcos() * dir_sign;
             // Curvature relative to outgoing traversal direction.
             let curv = dir_sign / (*radius).max(1e-12);
-            Ok((wrap_0_tau(ty.atan2(tx)), curv))
+            Ok((wrap_0_tau(ty.datan2(tx)), curv))
         }
         Seg2d::Nurbs { curve_3d, .. } => {
             let view = curve_3d
@@ -3986,7 +3987,7 @@ fn seg2d_outgoing_tangent_and_curvature(
             } else {
                 0.0
             };
-            Ok((wrap_0_tau(ty.atan2(tx)), curv))
+            Ok((wrap_0_tau(ty.datan2(tx)), curv))
         }
     }
 }

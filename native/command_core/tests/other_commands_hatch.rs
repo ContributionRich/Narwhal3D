@@ -8,6 +8,7 @@ use narwhal_pure_core::hatch::{
     HatchOptions, HatchPatternTable, PlaneFrame,
 };
 use std::collections::HashMap;
+use narwhal_pure_core::detmath::DetMath;
 use std::f64::consts::PI;
 
 const SESSION: u64 = 962;
@@ -338,7 +339,7 @@ fn overlapping_circles_boundary_yes_session_extracts_exact_lens() {
             let FamilyPlanV1::Hatch { areas, options, .. } = plan.family;
             assert!(options.boundary);
             let expected_lens =
-                2.0 * r * r * (d / (2.0 * r)).acos() - (d * 0.5) * (4.0 * r * r - d * d).sqrt();
+                2.0 * r * r * (d / (2.0 * r)).dacos() - (d * 0.5) * (4.0 * r * r - d * d).sqrt();
             assert!((areas[0] - expected_lens).abs() < 1e-10);
         }
         other => panic!("expected Ready, got {other:?}"),
