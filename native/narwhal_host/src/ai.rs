@@ -22,7 +22,19 @@
 //!   and retired, never executed;
 //! * the session's own answers (`rail_pipe_design`, `candidate_diff`, the clarified
 //!   parameter template/answers with the document's units) are returned as they are;
-//! * any other kind is answered as not implemented in the native host (never faked).
+//! * the exact reads (`geometry_measurement`, `clearance_report`, `curve_samples`,
+//!   `curve_comparison`, `curve_detail_page`, `recipe_lineage`) measure the document's
+//!   exact geometry (OCCT, openNURBS evaluation; [`reads`]) with no card, as the Blender
+//!   host does;
+//! * `frame_objects` / `select_objects` wait for the App, which owns the views and the
+//!   selection ([`Assistant::host_request`], [`Assistant::deliver_host`]);
+//! * any other kind is answered as not implemented in the native host (never faked):
+//!   `verify_geometry` (its measurement must carry the Blender host's per-object document
+//!   revision witness, which the native host does not produce -- `narwhal.object_summary`
+//!   reports `revision_token: null`), `geometry_inspection` (the closed-profile solid
+//!   probe and the surface-net read are not ported), `surface_samples`,
+//!   `loft_input_report`, `pinned_read`, `resume_reconciliation` and
+//!   `context_pack_request` (their document readers are not ported).
 //!
 //! Settings are the Blender host's `ai_config` preference (provider, model, endpoint,
 //! the NAME of the environment variable holding the API key, insecure-remote opt-in).
@@ -37,6 +49,8 @@ use narwhal_host_document as hd;
 use serde_json::{json, Value};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
+
+mod reads;
 
 /// `(id, label)` in the Blender host's order (MEASURED ai_assistant.PROVIDERS).
 pub const PROVIDERS: [(&str, &str); 4] = [
@@ -217,6 +231,9 @@ enum Pending {
     /// Sharing allowed; the App renders the active view and hands it to
     /// [`Assistant::deliver_capture`]: (call id, document context when asked).
     Capture(String, Value),
+    /// A view/selection change the App makes (it owns the viewports and the selection):
+    /// (call id, kind `frame_objects` / `select_objects`, the call's arguments).
+    Host(String, &'static str, Value),
 }
 
 /// The person's answer to "where should this AI export go?".
@@ -316,7 +333,7 @@ impl Assistant {
                         .into(),
                 )
             }
-            Some(Pending::Capture(..)) => return None,
+            Some(Pending::Capture(..) | Pending::Host(..)) => return None,
             _ => {}
         }
         self.auto.pending_review().map(|r| {
@@ -545,6 +562,28 @@ impl Assistant {
                         return false;
                     }
                 }
+                Some(kind @ ("frame_objects" | "select_objects")) => {
+                    // MEASURED ai_modeling.py frame_objects / select_objects: no consent
+                    // card (view and selection only); the App performs it this frame.
+                    let kind = if kind == "frame_objects" {
+                        "frame_objects"
+                    } else {
+                        "select_objects"
+                    };
+                    self.reviewing = Some(Pending::Host(call.id, kind, plan["arguments"].clone()));
+                    return false;
+                }
+                Some(
+                    kind @ ("geometry_measurement"
+                    | "clearance_report"
+                    | "curve_samples"
+                    | "curve_comparison"
+                    | "curve_detail_page"
+                    | "recipe_lineage"),
+                ) => {
+                    let row = self.exact_read(doc, facts, &call.id, kind, &plan["arguments"]);
+                    self.rows.push(row);
+                }
                 other => {
                     let kind = other.unwrap_or("unknown");
                     self.rows.push(json!({"call_id":call.id,
@@ -752,6 +791,113 @@ impl Assistant {
         Step {
             redraw: true,
             document: applied || more,
+        }
+    }
+
+    /// The exact geometry reads (MEASURED ai_assistant.py `read_tool_result`), answered
+    /// with the Blender host's output and error shapes.
+    fn exact_read(
+        &self,
+        doc: &hd::Document,
+        facts: &HostFacts,
+        call: &str,
+        kind: &str,
+        args: &Value,
+    ) -> Value {
+        let f = reads::Facts::of(&self.auto.modeling_context(doc, facts), doc);
+        let (output, is_error) = match kind {
+            "geometry_measurement" => {
+                let left = args["left"].as_str().unwrap_or("");
+                let right = args["right"].as_str().unwrap_or("");
+                let out = reads::measure_objects(doc, &f, left, right);
+                let ok = out["available"] == true;
+                (out, !ok)
+            }
+            "clearance_report" => {
+                let after = || reads::Facts::of(&self.auto.modeling_context(doc, facts), doc);
+                let out = reads::clearance_report(self.handle, doc, &f, after, args);
+                let ok = out["available"] == true;
+                (out, !ok)
+            }
+            "curve_samples" | "curve_comparison" => {
+                let r = if kind == "curve_samples" {
+                    reads::sample_curve(doc, &f, args)
+                } else {
+                    reads::compare_curves(self.handle, doc, &f, args)
+                };
+                match r {
+                    Ok(v) => (v, false),
+                    Err(_) => (
+                        json!({"code":"curve_inspection_unavailable","available":false}),
+                        true,
+                    ),
+                }
+            }
+            "curve_detail_page" => match reads::curve_detail_page(self.handle, doc, &f, args) {
+                Ok(v) => (v, false),
+                Err(code) => {
+                    let code = if reads::CURVE_DETAIL_PAGE_CODES.contains(&code.as_str()) {
+                        code
+                    } else {
+                        "curve_detail_page_unavailable".into()
+                    };
+                    (
+                        json!({"code":code,"available":false,"geometry_changed":false}),
+                        true,
+                    )
+                }
+            },
+            _ => {
+                let oid = args["object_id"].as_str().unwrap_or("");
+                let out = reads::recipe_lineage(self.handle, doc, oid).unwrap_or_else(
+                    |_| json!({"available":false,"code":"recipe_lineage_unavailable"}),
+                );
+                let ok = out["available"] == true;
+                (out, !ok)
+            }
+        };
+        json!({"call_id":call,"output":output,"is_error":is_error})
+    }
+
+    /// One stateless exchange with this conversation's workflow session (the App's view
+    /// framing asks it for the view basis and the perspective fit).
+    pub fn session_rpc(&self, request: &Value) -> Result<Value, String> {
+        rpc(self.handle, request)
+    }
+
+    /// The view/selection change the App must make for the turn to continue:
+    /// (`frame_objects` / `select_objects`, the call's arguments).
+    pub fn host_request(&self) -> Option<(&'static str, Value)> {
+        match &self.reviewing {
+            Some(Pending::Host(_, kind, args)) => Some((kind, args.clone())),
+            _ => None,
+        }
+    }
+
+    /// The App's answer to [`Assistant::host_request`] (Err: a refusal code) answers the
+    /// call with the Blender host's shapes and continues the turn.
+    pub fn deliver_host(
+        &mut self,
+        doc: &mut hd::Document,
+        facts: &HostFacts,
+        answer: Result<Value, String>,
+    ) -> Step {
+        let Some(Pending::Host(call, kind, _)) = self.reviewing.take() else {
+            return Step::default();
+        };
+        let row = match answer {
+            Ok(output) => json!({"call_id":call,"output":output,"is_error":false}),
+            // MEASURED ai_assistant.py: framing failures collapse to one code.
+            Err(_) if kind == "frame_objects" => json!({"call_id":call,
+                "output":{"code":"view_framing_unavailable","framed":false},"is_error":true}),
+            Err(code) => json!({"call_id":call,"output":{"code":code,"selected":false,
+                "camera_changed":false,"document_mutated":false},"is_error":true}),
+        };
+        self.rows.push(row);
+        let more = self.run_calls(doc, facts);
+        Step {
+            redraw: true,
+            document: more,
         }
     }
 
@@ -1644,5 +1790,265 @@ pub(crate) mod tests {
         );
         assert!(made.is_err());
         assert!(fake.1.lock().unwrap().is_empty());
+    }
+
+    /// The tool result the model got for `call` (the continuation request's tool message).
+    fn tool_result(fake: &Fake, call: &str) -> Value {
+        let bodies = fake.1.lock().unwrap();
+        let body = bodies.last().expect("a continuation was sent");
+        let m = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "tool" && m["tool_call_id"] == call)
+            .cloned()
+            .unwrap_or_else(|| panic!("no result for {call}: {body}"));
+        serde_json::from_str(m["content"].as_str().unwrap()).unwrap()
+    }
+
+    /// Adds exact objects (archives) to `doc` in one transaction; their ids as UUIDs.
+    fn add(doc: &mut hd::Document, archives: &[std::sync::Arc<[u8]>]) -> Vec<String> {
+        let layer = doc.current_layer();
+        let objects: Vec<_> = archives
+            .iter()
+            .map(|a| doc.new_object(a.clone(), layer).unwrap())
+            .collect();
+        let mut t = doc.begin("fixture");
+        let ids: Vec<String> = objects
+            .into_iter()
+            .map(|o| t.add_object(o).unwrap().to_uuid_string())
+            .collect();
+        assert!(t.commit());
+        ids
+    }
+
+    fn cube(x: f64, size: f64) -> std::sync::Arc<[u8]> {
+        let (a, b) = (x, x + size);
+        hd::build::brep_box([
+            [a, 0.0, 0.0],
+            [b, 0.0, 0.0],
+            [b, size, 0.0],
+            [a, size, 0.0],
+            [a, 0.0, size],
+            [b, 0.0, size],
+            [b, size, size],
+            [a, size, size],
+        ])
+        .unwrap()
+    }
+
+    /// An exact rational circle of radius `r` in the XY plane at height `z`.
+    fn circle(r: f64, z: f64) -> std::sync::Arc<[u8]> {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let pts = [
+            (1.0, 0.0, 1.0),
+            (1.0, 1.0, w),
+            (0.0, 1.0, 1.0),
+            (-1.0, 1.0, w),
+            (-1.0, 0.0, 1.0),
+            (-1.0, -1.0, w),
+            (0.0, -1.0, 1.0),
+            (1.0, -1.0, w),
+            (1.0, 0.0, 1.0),
+        ];
+        let cv: Vec<f64> = pts
+            .iter()
+            .flat_map(|(x, y, wt)| [x * r * wt, y * r * wt, z * wt, *wt])
+            .collect();
+        let knots = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0];
+        hd::build::nurbs_curve(3, true, 3, 9, &cv, &knots).unwrap()
+    }
+
+    fn line(a: [f64; 3], b: [f64; 3]) -> std::sync::Arc<[u8]> {
+        let cv: Vec<f64> = a.iter().chain(b.iter()).copied().collect();
+        hd::build::nurbs_curve(3, false, 2, 2, &cv, &[0.0, 1.0]).unwrap()
+    }
+
+    /// Runs one turn of `calls` against `doc`; the results the model got.
+    fn run(doc: &mut hd::Document, session: &str, calls: &[(&str, &str, Value)]) -> Arc<Fake> {
+        let facts = facts_for(doc);
+        let (mut a, fake) = asked(session, vec![wire("done", &[]), wire("", calls)]);
+        settle(&mut a, doc, &facts);
+        assert_eq!(a.status, "idle", "{:?}", a.lines);
+        fake
+    }
+
+    /// Distances and clearances are OCCT's exact shape-to-shape distance (MEASURED
+    /// ai_modeling.py measure_objects / clearance_report), with their shapes and codes.
+    #[test]
+    fn measurements_are_exact_shape_distances() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let ids = add(
+            &mut doc,
+            &[
+                cube(0.0, 1.0),
+                cube(3.0, 1.0),
+                line([0.0; 3], [1.0, 0.0, 0.0]),
+            ],
+        );
+        let missing = "00000000-0000-0000-0000-0000000000aa";
+        let fake = run(
+            &mut doc,
+            "0000000000000000000000000000ae01",
+            &[
+                (
+                    "m",
+                    "narwhal_measure",
+                    json!({"left":ids[0],"right":ids[1]}),
+                ),
+                (
+                    "c",
+                    "narwhal_measure",
+                    json!({"left":ids[0],"right":ids[2]}),
+                ),
+                (
+                    "n",
+                    "narwhal_measure",
+                    json!({"left":ids[0],"right":missing}),
+                ),
+                (
+                    "r",
+                    "narwhal_clearance_report",
+                    json!({"pairs":[{"left":ids[0],"right":ids[1]}],"threshold":2.5}),
+                ),
+            ],
+        );
+        let m = tool_result(&fake, "m");
+        assert_eq!(m["is_error"], false, "{m}");
+        let d = m["output"]["distance"].as_f64().unwrap();
+        assert!((d - 2.0).abs() < 1e-9, "{m}");
+        assert_eq!(m["output"]["method"], "occt_exact_shape_distance");
+        assert_eq!(m["output"]["within_tolerance"], false);
+        assert_eq!(m["output"]["units"], "Millimeters", "{m}");
+        let c = tool_result(&fake, "c");
+        assert_eq!(c["output"]["code"], "exact_shape_required", "{c}");
+        assert_eq!(c["is_error"], true);
+        let n = tool_result(&fake, "n");
+        assert_eq!(n["output"]["code"], "object_not_found", "{n}");
+        let r = tool_result(&fake, "r");
+        assert_eq!(r["is_error"], false, "{r}");
+        let row = &r["output"]["pairs"][0];
+        assert!(
+            (row["distance"].as_f64().unwrap() - 2.0).abs() < 1e-9,
+            "{r}"
+        );
+        assert_eq!(row["violation"], true, "2.0 is inside 2.5: {r}");
+    }
+
+    /// Curve samples are exact openNURBS evaluations; a comparison measures each curve's
+    /// points to the other's exact wire.
+    #[test]
+    fn curve_reads_evaluate_the_exact_curve() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let ids = add(
+            &mut doc,
+            &[
+                circle(2.0, 0.0),
+                line([0.0; 3], [4.0, 0.0, 0.0]),
+                line([0.0, 0.0, 1.5], [4.0, 0.0, 1.5]),
+                cube(0.0, 1.0),
+            ],
+        );
+        let fake = run(
+            &mut doc,
+            "0000000000000000000000000000ae02",
+            &[
+                (
+                    "s",
+                    "narwhal_curve_samples",
+                    json!({"object_id":ids[0],"sample_count":9,"from_fraction":0.0,"to_fraction":1.0}),
+                ),
+                (
+                    "k",
+                    "narwhal_compare_curves",
+                    json!({"left":ids[1],"right":ids[2],"sample_count":8}),
+                ),
+                (
+                    "x",
+                    "narwhal_curve_samples",
+                    json!({"object_id":ids[3],"sample_count":8,"from_fraction":0.0,"to_fraction":1.0}),
+                ),
+            ],
+        );
+        let s = tool_result(&fake, "s");
+        assert_eq!(s["is_error"], false, "{s}");
+        let o = &s["output"];
+        assert_eq!(o["degree"], 2);
+        assert_eq!(o["closed"], true, "{o}");
+        assert_eq!(o["planar"], true, "{o}");
+        assert_eq!(o["control_point_count"], 9);
+        for row in o["samples"].as_array().unwrap() {
+            let p: Vec<f64> = serde_json::from_value(row[1].clone()).unwrap();
+            let t: Vec<f64> = serde_json::from_value(row[2].clone()).unwrap();
+            let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
+            assert!((r - 2.0).abs() < 1e-12, "on the exact circle: {row}");
+            assert!((p[0] * t[0] + p[1] * t[1]).abs() < 1e-9, "tangent: {row}");
+            let k = row[3].as_f64().unwrap();
+            assert!((k - 0.5).abs() < 1e-9, "curvature 1/r: {row}");
+        }
+        let k = tool_result(&fake, "k");
+        assert_eq!(k["is_error"], false, "{k}");
+        assert_eq!(k["output"]["control_point_counts"], json!([2, 2]), "{k}");
+        assert!(k.to_string().contains("1.5"), "the exact 1.5 offset: {k}");
+        let x = tool_result(&fake, "x");
+        assert_eq!(x["output"]["code"], "curve_inspection_unavailable", "{x}");
+    }
+
+    /// A curve detail page carries the exact homogeneous control points; a lineage read
+    /// reports the object's master and recipe facts; unported kinds stay refused by name.
+    #[test]
+    fn curve_pages_and_lineage_are_answered() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let mut ids = add(&mut doc, &[circle(2.0, 0.0), cube(0.0, 1.0)]);
+        // An exact master that records its recipe (as an app producer stores it).
+        let bytes = doc
+            .exact_shape_of(hd::Id::parse_uuid(&ids[1]).unwrap())
+            .unwrap();
+        let o = doc
+            .object_from_master(
+                hd::Master::measure(bytes).unwrap(),
+                doc.current_layer(),
+                Some(r#"{"kind":"box","size":[1,1,1]}"#),
+            )
+            .unwrap();
+        let mut t = doc.begin("recipe");
+        ids[1] = t.add_object(o).unwrap().to_uuid_string();
+        assert!(t.commit());
+        let fake = run(
+            &mut doc,
+            "0000000000000000000000000000ae03",
+            &[
+                (
+                    "p",
+                    "narwhal_curve_detail_page",
+                    json!({"object_id":ids[0],"page_kind":"control_points","start":0,"limit":4}),
+                ),
+                (
+                    "q",
+                    "narwhal_curve_detail_page",
+                    json!({"object_id":ids[1],"page_kind":"control_points","start":0,"limit":4}),
+                ),
+                ("l", "narwhal_recipe_lineage", json!({"object_id":ids[1]})),
+                ("i", "narwhal_inspect", json!({"object_id":ids[1]})),
+            ],
+        );
+        let p = tool_result(&fake, "p");
+        assert_eq!(p["is_error"], false, "{p}");
+        let text = p["output"].to_string();
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        assert!(
+            text.contains(&format!("{}", 2.0 * w)),
+            "a homogeneous control point [2w, 2w, 0, w]: {p}"
+        );
+        let q = tool_result(&fake, "q");
+        assert_eq!(q["output"]["code"], "curve_required", "{q}");
+        let l = tool_result(&fake, "l");
+        assert_eq!(l["is_error"], false, "{l}");
+        assert_eq!(
+            l["output"]["exactness_status"], "exact_master_present",
+            "{l}"
+        );
+        let i = tool_result(&fake, "i");
+        assert_eq!(i["output"]["code"], "not_implemented_in_native_host", "{i}");
     }
 }
