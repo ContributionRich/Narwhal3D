@@ -11,6 +11,7 @@ mod group_restore;
 mod history;
 mod isolate_state;
 mod load_jobs;
+pub mod master_read_leases;
 pub mod master_store;
 mod object_registry;
 pub mod observation;
