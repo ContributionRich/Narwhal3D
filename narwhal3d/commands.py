@@ -9875,6 +9875,8 @@ class OffsetCmd(Command):
                 return "Offset failed" + (f": {why}" if why else " (degenerate)"), True
             dist = best[1]
         results = []
+        # DERIVED: BothSides=No caps between the original curve and its offset;
+        # BothSides=Yes caps between the +dist and -dist offset curves.
         per_side_cap = "None" if both_sides else cap
         for d in ([dist, -dist] if both_sides else [dist]):
             try:

@@ -243,30 +243,42 @@ def _build_curve_from_segments(segments):
 
 
 def cap_offset_pair(first_curve, second_curve, cap="Flat"):
-    """Close two open offset curves into one closed exact ``PolyCurve`` using Rust caps."""
+    """Close two open offset curves into one closed exact ``PolyCurve`` using Rust caps.
+
+    DERIVED: BothSides=No joins the original curve and its single offset; BothSides=Yes
+    joins the +distance and -distance offset curves. Python only extracts endpoints/tangents
+    and builds the ``rhino3dm.PolyCurve`` from Rust's closed-loop plan.
+    """
     cap_style = str(cap).lower()
     if cap_style not in ("flat", "round"):
         raise ValueError(f"unsupported cap style '{cap}'")
-    if bool(first_curve.IsClosed) or bool(second_curve.IsClosed):
-        raise ValueError("Offset: Cap cannot be applied to a closed curve")
-    a_start = _pt(first_curve.PointAtStart)
-    a_end = _pt(first_curve.PointAtEnd)
-    b_start = _pt(second_curve.PointAtStart)
-    b_end = _pt(second_curve.PointAtEnd)
-    t_start = _scale(_pt(first_curve.TangentAtStart), -1.0)
-    t_end = _pt(first_curve.TangentAtEnd)
-
-    native = _native_offset_corners()
-    end_spec = native.offset_cap(a_end, b_end, t_end, cap=cap_style)
-    start_spec = native.offset_cap(b_start, a_start, t_start, cap=cap_style)
+    # rhino3dm.Curve owns endpoints, tangents, IsClosed, Duplicate, Reverse, and PolyCurve.Append.
+    reverse_second, is_closed, end_spec, start_spec = _native_offset_corners().offset_cap_pair(
+        _pt(first_curve.PointAtStart),
+        _pt(first_curve.PointAtEnd),
+        _pt(first_curve.TangentAtStart),
+        _pt(first_curve.TangentAtEnd),
+        bool(first_curve.IsClosed),
+        _pt(second_curve.PointAtStart),
+        _pt(second_curve.PointAtEnd),
+        _pt(second_curve.TangentAtStart),
+        _pt(second_curve.TangentAtEnd),
+        bool(second_curve.IsClosed),
+        cap=cap_style,
+    )
+    if not is_closed:
+        raise RuntimeError("Offset: capped polycurve failed Rust closure verification")
 
     pc = r3.PolyCurve()
     pc.Append(first_curve.Duplicate())
     pc.Append(_segment_to_curve(end_spec))
-    rev = second_curve.Duplicate()
-    rev.Reverse()
-    pc.Append(rev)
+    other = second_curve.Duplicate()
+    if reverse_second:
+        other.Reverse()
+    pc.Append(other)
     pc.Append(_segment_to_curve(start_spec))
+    if not bool(pc.IsClosed):
+        raise RuntimeError("Offset: capped polycurve failed rhino3dm closure verification")
     return pc
 
 
