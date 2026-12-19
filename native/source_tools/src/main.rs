@@ -34,6 +34,38 @@ fn run() -> Result<(), String> {
         }
         return Ok(());
     }
+    if args.first().map(String::as_str) == Some("occt-patches") {
+        // occt-patches check --source <occt-src> | apply --source <writable build copy>
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (mode, source) = match (
+            args.get(1).map(String::as_str),
+            args.get(2).map(String::as_str),
+            args.get(3),
+        ) {
+            (Some(m @ ("check" | "apply")), Some("--source"), Some(s)) if args.len() == 4 => {
+                (m, PathBuf::from(s))
+            }
+            _ => return Err("usage: occt-patches check|apply --source <dir>".into()),
+        };
+        let patches = occt_patches::load_pinned(&root)?;
+        let scratch = std::env::temp_dir().join(format!("nw-occt-patches-{}", std::process::id()));
+        let result = if mode == "check" {
+            occt_patches::check_applies(&source, &patches, &scratch)
+        } else {
+            let r = occt_patches::apply_in_place(&source, &patches, &scratch);
+            let _ = std::fs::remove_dir_all(&scratch);
+            r
+        };
+        match result {
+            Ok(n) if mode == "check" => println!("OCCT patch series: {n} patches apply in order"),
+            Ok(n) => println!("OCCT patch series: {n} patches applied"),
+            Err(e) => {
+                eprintln!("OCCT PATCH SERIES FAILED: {e}");
+                std::process::exit(1)
+            }
+        }
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("selection-core") {
         std::process::exit(selection_core::cli_main(&args[1..]));
     }

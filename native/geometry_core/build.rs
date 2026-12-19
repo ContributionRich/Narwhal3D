@@ -997,6 +997,16 @@ fn main() {
 
     verify_source_markers(&source_dir);
     verify_optional_checkout_identity(&source_dir);
+    // OCCT built with the occt_patches series (README there): its headers have a
+    // file the series adds. Headers and libraries must match anyway (ABI), so the
+    // tests that pin the patched kernel's results key on this.
+    println!("cargo::rustc-check-cfg=cfg(occt_patched)");
+    if source_dir
+        .join("src/ModelingAlgorithms/TKFillet/ChFiKPart/ChFiKPart_ComputeData_FilCoaxial.hxx")
+        .is_file()
+    {
+        println!("cargo:rustc-cfg=occt_patched");
+    }
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo did not provide OUT_DIR"));
     let msvc = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");

@@ -1309,7 +1309,14 @@ mod tests {
             ("split_piece", format!(r#"{{"kind":"split_piece","a":{square},"curves":[[{{"ctype":"line","a":[2,-1,0],"b":[2,4,0]}},null]],"signature":{{"area":5,"centroid":[1,1.5,0]}}}}"#)),
         ] {
             let r = replay_recipe(json.as_bytes(), 0).expect_err(&json);
-            assert_eq!(r.code, ERROR_POLICY_REFUSED, "{json}: {}", r.detail);
+            // MEASURED: with the OCCT patch series (occt_patches/README.md) the kernel
+            // itself fails the 6 wall in a 10 cube instead of returning it unshelled
+            let expected = if cfg!(occt_patched) && json.contains(r#""thickness":6"#) {
+                crate::ERROR_KERNEL_FAILURE
+            } else {
+                ERROR_POLICY_REFUSED
+            };
+            assert_eq!(r.code, expected, "{json}: {}", r.detail);
             assert!(r.detail.contains(&format!("{kind:?}")), "{json}: {}", r.detail);
         }
         // The same split with the true signature (6 x 3 left piece: area 6, centroid (1, 1.5))

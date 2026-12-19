@@ -1,0 +1,71 @@
+# OCCT patch series
+
+`mitcad-occt-8.0.1.series` holds 578 patches to the official OpenCASCADE
+Technology (OCCT) source at tag `V8_0_1` (commit
+`b8f597c677811d1f9f4d8a97f5ae2825c0353a42`, the revision `build.rs` pins), applied
+in the order they appear.
+
+## Origin and licence
+
+The patches come from the MitCad project, https://github.com/mitcad/Mitcad,
+directory `third_party/vcpkg-ports/opencascade`, commit
+`946268f51f7b6e47a353f7806323ef9e3675457b` (2026-12-18). Credit for them goes
+to the MitCad contributors. MitCad's own repository is MIT-licensed, but these
+patches modify OCCT, so they are under **OCCT's licence**:
+`LGPL-2.1-only WITH OCCT-exception-1.0`. Each patch says so in its header. See
+`licenses/LGPL-2.1-or-later.txt` and `licenses/OCCT-exception-1.0.txt`.
+
+The series file is the patches' bytes, unchanged. Each patch is preceded by a
+`#### PATCH <name> <sha256>` line.
+
+## What they change
+
+Most of them (about 400) fix fillets and chamfers (`ChFi3d`, `ChFiKPart`,
+`BRepBlend`, `BlendFunc`). The rest fix:
+
+- offsets and thick solids (`BRepOffset`, about 60);
+- `ShapeUpgrade_UnifySameDomain`, `ShapeFix`, `BRepCheck`, booleans and
+  classification (speed and correctness);
+- safety when memory allocation fails (`Standard`, `NCollection`,
+  `OSD_ThreadPool`);
+- a few meshing, HLR, STEP-reader, OpenGL and font fixes.
+
+Several patches change public OCCT headers, including `NCollection` containers
+in `TKernel` and `CSLib_Class2d`. So the patched libraries are **not ABI-compatible**
+with binaries built against unpatched OCCT headers, such as the
+`cadquery-ocp-novtk` wheel's Python bindings. Use them only with code built
+against these patched headers.
+
+## Left out
+
+Six of MitCad's patches are not in the series:
+
+| patch | why |
+|---|---|
+| 0001 to 0005 | vcpkg/CMake packaging patches; not needed by our build |
+| 1521-chfi3d-ball-staying-put-at-a-plane-walked-its-point-contact-along-no-edge | MEASURED regression. It routes a fillet along a convex plane/cylinder edge, where the cylinder is an earlier rounding of the same radius, away from OCCT's analytic particular case. A box with two adjacent r=1 fillets keeps its face types and volume, but its maximum edge tolerance grows from 1e-7 to 1e-4. Narwhal's local-move session then no longer reproduces its stateless result (volume differs by 0.0147 mm³). Found by prefix bisection of the whole series against `geometry_core`'s tests. |
+| 2582, 4821, 4863, 5276, 5380 | don't apply without 1521 |
+
+## Checking the series
+
+```bash
+scripts/source_tools.sh occt-patches check --source vendor/occt-src   # copies touched files, never edits the source
+scripts/source_tools.sh occt-patches apply --source <writable OCCT copy>
+```
+
+The `check` command reads the series and verifies the SHA-256 pinned in
+`native/source_tools/src/occt_patches.rs`, each patch's own hash and its licence
+header. It then applies every patch in order to a scratch copy of the files the
+series touches. It fails, naming the first patch that does not apply. Run it on
+every OCCT bump. A patch that no longer applies must be re-based, dropped (with
+the reason recorded above), or confirmed to be in the new OCCT upstream.
+
+To change the series, update this README and the pinned hash in the same commit.
+
+## Status
+
+The trial is done and the gate runtime is unchanged. Narwhal still loads the
+unpatched OCCT libraries from the locked `cadquery-ocp-novtk` wheel. Shipping the
+patched kernel means building OCCT from this source plus the series, and loading
+those libraries in place of the wheel's (see the ABI note above). The release
+notices must then name these patches.
