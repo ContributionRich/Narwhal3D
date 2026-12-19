@@ -7785,11 +7785,12 @@
         ],
         "mutants": [
           "native/automation_core/src/mcp_private_lifecycle.rs plan_private_config deletes directory when launch_attempted=true and app_state=absent: unused_config_is_deleted_and_ambiguous_or_live_app_retains, cli_round_trip_duplicate_keys_and_malformed_state_refused, compiled_helper_private_config_retention_both_dispatch_routes, and spike/test_automation_host.py::CliTests::test_ambiguous_spawn_preserves_config RED, restored GREEN",
+          "native/automation_core/src/mcp_private_lifecycle.rs reap_step WaitFinal returns Err(ERR_UNREAPED_CHILD) immediately on first child timeout instead of reaping remaining children: unreapable_child_does_not_skip_other_child_and_enforces_two_second_phases and compiled_helper_reap_owned_escalation_and_unreaped_second_child RED, restored GREEN",
           "scripts/narwhal_mcp.py PrivateConfig.__exit__ deletes directory on app_state==running or ambiguous launch_attempted: test_ready_eof_preserves_app_and_config and test_ambiguous_spawn_preserves_config RED"
         ]
       },
       "issue": 818,
-      "note": "Inline: deleted the Python phase/escalation deadline loops in reap_owned and retention state machine branches in PrivateConfig.__exit__ (scripts/narwhal_mcp.py); thin Popen/tempdir host wrappers remain because subprocess.Popen handles and tempfile.mkdtemp live in the Python supervisor."
+      "note": "Inline: deleted the Python phase/escalation deadline loops in reap_owned and retention state machine branches in PrivateConfig.__exit__ (scripts/narwhal_mcp.py), and moved the pure-mocked reaping/bad-reply unit tests out of spike/test_automation_host.py into Rust (reap_owned_kill_fallback_and_unowned_untouched, unreapable_child_does_not_skip_other_child_and_enforces_two_second_phases, reap_state_machine_handles_empty_already_exited_and_step_bound, tests/mcp_private_lifecycle.rs); minimal Popen/tempdir host wrappers and real-process/tempdir production-caller tests remain."
     }
   ],
   "tooling_entries": [
