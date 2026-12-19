@@ -209,6 +209,31 @@ fn snap_rect_snaps_each_edge_within_the_threshold() {
 }
 
 #[test]
+fn snap_rect_snaps_adjacent_edges_flush() {
+    let target = rect(0.0, 0.0, 100.0, 100.0);
+    // Right edge to the neighbour's left edge: side-by-side panels.
+    assert_eq!(
+        snap_rect(rect(105.0, 40.0, 20.0, 20.0), &[target], 12.0),
+        rect(100.0, 40.0, 20.0, 20.0)
+    );
+    // Left edge to the neighbour's right edge.
+    assert_eq!(
+        snap_rect(rect(-25.0, 40.0, 20.0, 20.0), &[target], 12.0),
+        rect(-20.0, 40.0, 20.0, 20.0)
+    );
+    // Bottom edge to the neighbour's top edge: stacked panels.
+    assert_eq!(
+        snap_rect(rect(40.0, 105.0, 20.0, 20.0), &[target], 12.0),
+        rect(40.0, 100.0, 20.0, 20.0)
+    );
+    // Top edge to the neighbour's bottom edge.
+    assert_eq!(
+        snap_rect(rect(40.0, -25.0, 20.0, 20.0), &[target], 12.0),
+        rect(40.0, -20.0, 20.0, 20.0)
+    );
+}
+
+#[test]
 fn snap_rect_refuses_invalid_inputs() {
     let target = rect(0.0, 0.0, 100.0, 100.0);
     let dragged = rect(5.0, 5.0, 20.0, 20.0);

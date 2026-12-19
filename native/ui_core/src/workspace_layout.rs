@@ -667,7 +667,9 @@ fn parse_toolbar(value: &Value) -> Result<ToolbarPlacement, WorkspaceError> {
 /// Snap a dragged floating rectangle to nearby rectangle edges.
 ///
 /// Each edge independently snaps to the nearest candidate edge within
-/// `threshold`; the size is preserved, so a snapped rectangle only moves.
+/// `threshold`, whether the edges match (left to left, right to right) or are
+/// adjacent (right to left, left to right), so side-by-side panels snap flush.
+/// The size is preserved, so a snapped rectangle only moves.
 pub fn snap_rect(rect: Rect, candidates: &[Rect], threshold: f64) -> Rect {
     if !rect.is_valid() || !threshold.is_finite() || threshold <= 0.0 {
         return rect;
@@ -682,6 +684,8 @@ pub fn snap_rect(rect: Rect, candidates: &[Rect], threshold: f64) -> Rect {
                 candidate.right() - rect.right(),
                 candidate.right() - rect.width,
             ),
+            (candidate.x - rect.right(), candidate.x - rect.width),
+            (candidate.right() - rect.x, candidate.right()),
         ] {
             if delta.abs() < best_x {
                 best_x = delta.abs();
@@ -694,6 +698,8 @@ pub fn snap_rect(rect: Rect, candidates: &[Rect], threshold: f64) -> Rect {
                 candidate.bottom() - rect.bottom(),
                 candidate.bottom() - rect.height,
             ),
+            (candidate.y - rect.bottom(), candidate.y - rect.height),
+            (candidate.bottom() - rect.y, candidate.bottom()),
         ] {
             if delta.abs() < best_y {
                 best_y = delta.abs();
