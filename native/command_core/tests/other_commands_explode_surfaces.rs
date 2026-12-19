@@ -1170,6 +1170,52 @@ fn plan_validate_rejects_structural_and_provenance_tampering() {
 }
 
 #[test]
+fn single_face_result_group_is_rejected_and_not_reported_as_exploded() {
+    let mut session = session_at_service();
+    let single_face_reply = ServiceReplyV1 {
+        schema_version: 1,
+        correlation: service_corr(41, 1),
+        result: FamilyServiceResultV1::FacesExploded {
+            groups: vec![FaceGroupV1 {
+                source_id: OBJ_CYL,
+                source_layer: LAYER_A,
+                faces: vec![exact_face(
+                    b"CYLINDER:single",
+                    ExactAuthorityV1::OcctMasterWithRecipe,
+                    true,
+                )],
+            }],
+            already_single_ids: Vec::new(),
+        },
+    };
+    let err = session
+        .feed(reply_event(41, 3, single_face_reply))
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCodeV1::ReplyMismatch);
+    assert_eq!(err.field, FamilyFieldV1::FaceResult);
+    assert_eq!(session.pending_service(), Some(&service_corr(41, 1)));
+    assert!(!session.is_complete());
+
+    let plan = ready_plan(session.feed(cylinder_reply(41, 3, 1)).unwrap());
+
+    // Direct PlanV1::validate check: a single-face result group must not be admitted as exploded.
+    let mut single_face_plan = plan.clone();
+    let FamilyPlanV1::SurfaceExplode { face_groups, .. } = &mut single_face_plan.family;
+    face_groups[0].faces.truncate(1);
+    let err = single_face_plan.validate().unwrap_err();
+    assert_eq!(err.code, ErrorCodeV1::ReplyMismatch);
+    assert_eq!(err.field, FamilyFieldV1::FaceResult);
+
+    // Zero-face result group is likewise rejected.
+    let mut empty_face_plan = plan;
+    let FamilyPlanV1::SurfaceExplode { face_groups, .. } = &mut empty_face_plan.family;
+    face_groups[0].faces.clear();
+    let err = empty_face_plan.validate().unwrap_err();
+    assert_eq!(err.code, ErrorCodeV1::ReplyMismatch);
+    assert_eq!(err.field, FamilyFieldV1::FaceResult);
+}
+
+#[test]
 fn select_subset_oversized_refusal_and_output_instance_limit_controls() {
     let cyl = exact_surface_fact(OBJ_CYL, 3, LAYER_A, 3, OperandObjectKindV1::Solid);
     let single = exact_surface_fact(OBJ_SINGLE, 4, LAYER_B, 1, OperandObjectKindV1::Surface);
