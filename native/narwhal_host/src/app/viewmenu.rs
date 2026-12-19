@@ -227,7 +227,7 @@ mod tests {
 
     /// The title menu lists the Blender app's five catalog display modes (MEASURED ui.py
     /// caption menu over views.DISPLAY_MODES), ticks the pane's, sets an implemented one
-    /// and refuses X-Ray by name (ui.py `set_display_mode`).
+    /// and sets the natively built X-Ray (NEW; the Blender app refuses it).
     #[test]
     fn title_menu_lists_every_catalog_display_mode() {
         let mut a = four_views();
@@ -248,21 +248,15 @@ mod tests {
         // The Display panel lists the implemented ones (ui.py `_draw_display_panel`).
         assert_eq!(
             a.hud.chrome_state.display.modes,
-            ["Wireframe", "Shaded", "Rendered", "Ghosted"]
+            ["Wireframe", "Shaded", "Rendered", "Ghosted", "X-Ray"]
         );
         assert_eq!(a.hud.chrome_state.display.viewports[0].1, "Ghosted");
         open(&mut a, 0);
         pick(&mut a, Row::Display("Rendered"));
         assert_eq!(a.scene.views[0].mode, Mode::Rendered);
         open(&mut a, 0);
+        // NEW natively: X-Ray (the Blender app refuses it).
         pick(&mut a, Row::Display("X-Ray"));
-        assert_eq!(a.scene.views[0].mode, Mode::Rendered, "unchanged");
-        assert!(a
-            .hud
-            .cmd
-            .transcript()
-            .last()
-            .unwrap()
-            .contains("the X-Ray display mode is not implemented yet"));
+        assert_eq!(a.scene.views[0].mode, Mode::XRay);
     }
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `narwhal-host [FILE.3dm] [--headless --out FRAME.png] [--size WxH] [--mode shaded|wireframe]
+//! `narwhal-host [FILE.3dm] [--headless --out FRAME.png] [--size WxH] [--mode shaded|wireframe|rendered|ghosted|x-ray]
 //!               [--pick X,Y]... [--frames N] [--write-fixture PATH]
 //!               [--type TEXT] [--cursor X,Y] [--click X,Y]... [--exit-after-frames N]
 //!               [--recipe FILE.json]... [--master FILE.brep]... [--maximize] [--bare]`

@@ -75,13 +75,21 @@ pub enum Mode {
     Rendered,
     /// Shaded faces at `GHOSTED_XRAY_ALPHA` over each other and the grid, edges shown.
     Ghosted,
+    /// NEW (OURS): shaded faces at [`XRAY_ALPHA`] that still hide the grid, with every
+    /// edge and curve drawn through every face (wires not depth-tested).
+    XRay,
 }
 
 impl Mode {
     /// The implemented modes in the Blender app's catalog order (`views.DISPLAY_MODES`
     /// filtered on `implemented`, as its Display panel lists them).
-    pub const IMPLEMENTED: [Mode; 4] =
-        [Mode::Wireframe, Mode::Shaded, Mode::Rendered, Mode::Ghosted];
+    pub const IMPLEMENTED: [Mode; 5] = [
+        Mode::Wireframe,
+        Mode::Shaded,
+        Mode::Rendered,
+        Mode::Ghosted,
+        Mode::XRay,
+    ];
 
     /// The mode's catalog name (pure_core display_modes `_MODE_NAMES`).
     pub fn name(self) -> &'static str {
@@ -90,6 +98,7 @@ impl Mode {
             Mode::Shaded => "Shaded",
             Mode::Rendered => "Rendered",
             Mode::Ghosted => "Ghosted",
+            Mode::XRay => "X-Ray",
         }
     }
 
@@ -126,6 +135,8 @@ pub fn parse_mode(text: &str) -> Result<Mode, String> {
             dm::DISPLAY_MODE_SHADED => Ok(Mode::Shaded),
             dm::DISPLAY_MODE_RENDERED => Ok(Mode::Rendered),
             dm::DISPLAY_MODE_GHOSTED => Ok(Mode::Ghosted),
+            // NEW natively (the Blender app refuses it).
+            dm::DISPLAY_MODE_XRAY => Ok(Mode::XRay),
             id => Err(format!(
                 "the {} display mode is not implemented yet",
                 MODE_NAMES.get(id as usize).unwrap_or(&"?")
@@ -151,6 +162,8 @@ pub fn parse_mode(text: &str) -> Result<Mode, String> {
 pub const RENDERED_BACKGROUND: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
 /// MEASURED pure_core display_modes `GHOSTED_XRAY_ALPHA` (Blender `xray_alpha`).
 pub const GHOSTED_ALPHA: f32 = narwhal_pure_core::display_modes::GHOSTED_XRAY_ALPHA as f32;
+/// OURS: X-Ray's face opacity (mostly shaded; what is behind still shows).
+pub const XRAY_ALPHA: f32 = 0.7;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -445,6 +458,10 @@ pub struct Renderer {
     glass_tris: Vec<[Vertex; 3]>,
     glass_buffer: Option<wgpu::Buffer>,
     lines: wgpu::RenderPipeline,
+    /// X-Ray: wires drawn through every face (no depth test).
+    lines_through: wgpu::RenderPipeline,
+    /// X-Ray: blended faces that write depth (the grid stays behind them).
+    xray_glass: wgpu::RenderPipeline,
     /// Rendered mode: white faces (opaque and glass) and the white pane fill.
     white: wgpu::RenderPipeline,
     white_glass: wgpu::RenderPipeline,
@@ -527,7 +544,14 @@ impl Renderer {
             immediate_size: 0,
         });
         let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4];
-        let blended = |topology, fragment: &str, bias: i32, depth: bool, glass: bool| {
+        // `write_glass`: a blended pipeline that still writes depth (X-Ray faces, drawn
+        // sorted back to front, so nearer faces blend over farther ones).
+        let blended_w = |topology,
+                         fragment: &str,
+                         bias: i32,
+                         depth: bool,
+                         glass: bool,
+                         write_glass: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(fragment),
                 layout: Some(&pl),
@@ -557,7 +581,7 @@ impl Renderer {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH,
-                    depth_write_enabled: Some(depth && !glass),
+                    depth_write_enabled: Some(depth && (!glass || write_glass)),
                     depth_compare: Some(if depth {
                         wgpu::CompareFunction::LessEqual
                     } else {
@@ -578,6 +602,9 @@ impl Renderer {
                 cache: None,
             })
         };
+        let blended = |topology, fragment: &str, bias: i32, depth: bool, glass: bool| {
+            blended_w(topology, fragment, bias, depth, glass, false)
+        };
         let pipeline = |topology, fragment: &str, bias: i32, depth: bool| {
             blended(topology, fragment, bias, depth, false)
         };
@@ -593,6 +620,15 @@ impl Renderer {
         // Faces are pushed back slightly so their own edges draw on top.
         let lit = pipeline(wgpu::PrimitiveTopology::TriangleList, "fs_lit", 2, true);
         let lines = pipeline(wgpu::PrimitiveTopology::LineList, "fs_flat", 0, true);
+        let lines_through = pipeline(wgpu::PrimitiveTopology::LineList, "fs_flat", 0, false);
+        let xray_glass = blended_w(
+            wgpu::PrimitiveTopology::TriangleList,
+            "fs_lit",
+            2,
+            true,
+            true,
+            true,
+        );
         let white = pipeline(wgpu::PrimitiveTopology::TriangleList, "fs_white", 2, true);
         let white_glass = blended(
             wgpu::PrimitiveTopology::TriangleList,
@@ -726,6 +762,8 @@ impl Renderer {
             glass_tris: Vec::new(),
             glass_buffer: None,
             lines,
+            lines_through,
+            xray_glass,
             white,
             white_glass,
             fill,
@@ -998,14 +1036,19 @@ impl Renderer {
         gpu.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
         // Transparent faces back to front from this view's eye (shifted coordinates).
-        let ghosted = mode == Mode::Ghosted;
+        let ghosted = matches!(mode, Mode::Ghosted | Mode::XRay);
+        let ghost_alpha = if mode == Mode::XRay {
+            XRAY_ALPHA
+        } else {
+            GHOSTED_ALPHA
+        };
         let glass_buffer = if ghosted {
             &self.ghost_buffer
         } else {
             &self.glass_buffer
         };
         let glass = match (glass_buffer, mode) {
-            (Some(b), Mode::Shaded | Mode::Rendered | Mode::Ghosted) => {
+            (Some(b), Mode::Shaded | Mode::Rendered | Mode::Ghosted | Mode::XRay) => {
                 let eye = [
                     (e[0] - o[0]) as f32,
                     (e[1] - o[1]) as f32,
@@ -1034,7 +1077,7 @@ impl Renderer {
                     sorted.extend_from_slice(&self.opaque_tris);
                     for t in &mut sorted {
                         for v in t.iter_mut() {
-                            v.color[3] = v.color[3].min(GHOSTED_ALPHA);
+                            v.color[3] = v.color[3].min(ghost_alpha);
                         }
                     }
                 }
@@ -1176,6 +1219,8 @@ impl Renderer {
             if let Some((b, n)) = glass {
                 pass.set_pipeline(if mode == Mode::Rendered {
                     &self.white_glass
+                } else if mode == Mode::XRay {
+                    &self.xray_glass
                 } else {
                     &self.glass
                 });
@@ -1187,9 +1232,14 @@ impl Renderer {
                 pass.set_vertex_buffer(0, p.buffer.slice(..));
                 pass.draw(0..p.count, 0..1);
             }
-            pass.set_pipeline(&self.lines);
+            // NEW X-Ray: every edge and curve shows through every face.
+            pass.set_pipeline(if mode == Mode::XRay {
+                &self.lines_through
+            } else {
+                &self.lines
+            });
             let wires = match mode {
-                Mode::Shaded | Mode::Ghosted => &self.wires,
+                Mode::Shaded | Mode::Ghosted | Mode::XRay => &self.wires,
                 Mode::Wireframe => &self.wires_wireframe,
                 Mode::Rendered => &self.wires_rendered,
             };
