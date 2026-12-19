@@ -519,6 +519,10 @@ pub enum PatchError {
     },
     #[error("boundary edge {edge} is degenerate (length {length:.3e})")]
     DegenerateEdge { edge: usize, length: f64 },
+    #[error(
+        "boundary edge {edge} ('{name}') is a rational curve; exact rational boundary edges are not supported yet (refusing rather than approximating a non-matching G0 edge)"
+    )]
+    RationalBoundaryEdge { edge: usize, name: String },
     #[error("conflicting constraints: {detail} (max violation {max_violation:.4e})")]
     ConflictingConstraints {
         detail: String,

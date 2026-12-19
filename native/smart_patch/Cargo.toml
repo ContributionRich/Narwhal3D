@@ -1,17 +1,26 @@
+[package]
+name = "patch_core"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+rust-version = "1.85"
+publish = false
+description = "Deterministic NURBS smart-patch solver: boundary/interior constrained energy minimisation, continuity analysis, projection and trimming"
+
+[dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+thiserror = "=2.0.21"
+
 [workspace]
 resolver = "2"
 members = [
-    "crates/patch_core",
     "crates/patch_cli",
     "crates/patch_ffi",
     "crates/patch_ui",
 ]
-
-# patch_ui is kept in the workspace, but it is the primary product.  It is
-# listed separately so headless builds (CI, the FFI, the CLI) can exclude it
-# with `--exclude patch_ui` without paying for a windowing stack.
 default-members = [
-    "crates/patch_core",
+    ".",
     "crates/patch_cli",
     "crates/patch_ffi",
     "crates/patch_ui",
@@ -24,10 +33,9 @@ license = "GPL-3.0-or-later"
 rust-version = "1.85"
 
 [workspace.dependencies]
-patch_core = { path = "crates/patch_core" }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-thiserror = "2.0"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+thiserror = "=2.0.21"
 
 [profile.release]
 codegen-units = 1

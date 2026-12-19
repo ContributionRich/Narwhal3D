@@ -261,8 +261,17 @@ pub fn build_layout(spec: &PatchSpec) -> Result<LoopLayout, PatchError> {
         e.curve
             .validate()
             .map_err(|m| PatchError::InvalidInput(format!("edge {idx}: {m}")))?;
-        if e.flip && e.curve.is_rational() {
-            // Reverse of a rational curve is fine; validation above is enough.
+        if e.curve.is_rational() {
+            // The solver produces a polynomial tensor-product patch.  Fitting
+            // a rational edge would move the patch boundary away from the
+            // supplied exact curve, so refuse it explicitly by name instead
+            // of reporting an approximate G0 match.
+            let name = if e.name.trim().is_empty() {
+                format!("edge {idx}")
+            } else {
+                e.name.clone()
+            };
+            return Err(PatchError::RationalBoundaryEdge { edge: idx, name });
         }
         if e.natural {
             if let Some(nb) = e.neighbour {
@@ -767,7 +776,8 @@ fn exact_boundary_controls(
     target_knots: &[f64],
 ) -> Option<Vec<Vec3>> {
     if curve.is_rational() {
-        // Rational boundary curves are sampled and fitted.
+        // Rational boundary edges are refused in build_layout before reaching
+        // the fitter; keep this defensive refusal so none can be fitted here.
         return None;
     }
     if curve.degree > target_degree {
@@ -930,7 +940,8 @@ fn build_side_controls(
                 return Ok((ctrl, true));
             }
         }
-        // Rational / incompatible curves are sampled and fitted.
+        // Incompatible polynomial curves (composite sides, non-matching knot
+        // grids) are sampled and fitted; rational edges were refused earlier.
         let ctrl = fit_samples(samples, degree, knots)?;
         Ok::<(Vec<Vec3>, bool), PatchError>((ctrl, false))
     };

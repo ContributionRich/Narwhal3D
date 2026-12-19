@@ -7,7 +7,7 @@
 //! `fuzz` command and the popup's stress-test action, so a seed always
 //! reproduces the same case.
 
-use crate::demo::{bezier, circle};
+use crate::demo::{bezier, closed_loop};
 use crate::math::*;
 use crate::nurbs::*;
 use crate::solver::solve;
@@ -374,10 +374,15 @@ pub fn make_case(seed: u64) -> FuzzCase {
         FuzzFamily::Tube => {
             spec = PatchSpec {
                 edges: vec![
-                    BoundaryEdge::free(circle(Vec3::new(0.0, 0.0, 0.0), scale, 1.0))
+                    BoundaryEdge::free(closed_loop(Vec3::new(0.0, 0.0, 0.0), scale, scale, 8))
                         .with_name("rail0"),
-                    BoundaryEdge::free(circle(Vec3::new(0.0, 0.0, 1.2 * scale), 0.65 * scale, 1.0))
-                        .with_name("rail1"),
+                    BoundaryEdge::free(closed_loop(
+                        Vec3::new(0.0, 0.0, 1.2 * scale),
+                        0.65 * scale,
+                        0.65 * scale,
+                        8,
+                    ))
+                    .with_name("rail1"),
                 ],
                 ..Default::default()
             };

@@ -1,6 +1,6 @@
 //! Dependency-free software preview renderer.
 //!
-//! The popup uploads the resulting RGBA buffer as an egui texture, the CLI
+//! The host UI uploads the resulting RGBA buffer as its own texture, the CLI
 //! writes it as a PPM, and tests compare deterministic pixels.  It is a small
 //! z-buffer rasteriser: shaded surface, zebra isophotes, Gaussian-curvature
 //! colour map, control net, iso-parameter lines, boundary curves, curvature

@@ -76,6 +76,7 @@ fn error_code_for(err: &PatchError) -> i32 {
         | PatchError::OpenLoop { .. }
         | PatchError::DegenerateEdge { .. }
         | PatchError::MissingNeighbour { .. }
+        | PatchError::RationalBoundaryEdge { .. }
         | PatchError::Unsupported(_) => SP_ERR_JSON,
         PatchError::ConflictingConstraints { .. }
         | PatchError::RankDeficient(_)

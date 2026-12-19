@@ -1,94 +1,36 @@
-//! Smart Patch popup entry point.
+//! Headless smoke driver for the host-neutral Smart Patch UI layer.
 //!
-//! `patch_ui` opens the always-on-top egui window by default.  `--headless`
-//! runs the same UI code against an egui context without a window (used by CI
-//! and the smoke tests), and `--screenshot FILE` captures the first rendered
-//! frame to a PPM file.
+//! The popup itself is rendered by the application's own UI layer.  This
+//! binary exercises the controller state machine, every popup command and
+//! the latest-only preview worker without opening a window.
 
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+use std::time::{Duration, Instant};
 
-mod app;
-mod controller;
-mod persist;
-mod preview;
+use patch_core::demo;
+use patch_core::math::Vec3;
+use patch_core::render::RenderOptions;
+use patch_core::spec::{AnalysisOptions, Continuity, ProjectionMode, ReferenceCloud};
+use patch_ui::controller::{Command, PatchController};
+use patch_ui::preview::PreviewWorker;
 
-use std::path::PathBuf;
-
-fn flag(args: &[String], name: &str) -> Option<String> {
-    args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone())
+fn wait_for_solve(controller: &mut PatchController) {
+    let start = Instant::now();
+    while controller.is_solving() && start.elapsed() < Duration::from_secs(10) {
+        controller.poll();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!controller.is_solving(), "worker solve did not finish");
 }
 
-fn main() -> eframe::Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let config = flag(&args, "--config")
-        .map(PathBuf::from)
-        .unwrap_or_else(persist::config_path);
-    if args.iter().any(|a| a == "--headless") {
-        headless(&config);
-        return Ok(());
-    }
-    let screenshot = flag(&args, "--screenshot").map(PathBuf::from);
-    let demo = flag(&args, "--demo");
-    let shading = flag(&args, "--shading");
-    let cv_net = args.iter().any(|a| a == "--cv-net");
-    let comb = args.iter().any(|a| a == "--comb");
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1000.0, 900.0])
-            .with_min_inner_size([640.0, 480.0])
-            .with_title("Smart Patch")
-            // The popup must stay above the 3D viewport it edits.
-            .with_always_on_top(),
-        ..Default::default()
-    };
-    eframe::run_native(
-        "Smart Patch",
-        options,
-        Box::new(move |cc| {
-            let mut a = app::PatchApp::new(cc, config);
-            let mode = match shading.as_deref() {
-                Some("flat") => Some(patch_core::render::ShadingMode::Flat),
-                Some("zebra") => Some(patch_core::render::ShadingMode::Zebra),
-                Some("gaussian") => Some(patch_core::render::ShadingMode::Gaussian),
-                Some("normals") => Some(patch_core::render::ShadingMode::Normals),
-                Some("shaded") => Some(patch_core::render::ShadingMode::Smooth),
-                _ => None,
-            };
-            a.apply_startup_options(demo.as_deref(), mode, cv_net, comb);
-            if let Some(path) = screenshot {
-                a = a.with_screenshot(path);
-            }
-            Ok(Box::new(a))
-        }),
-    )
-}
-
-/// Window-free smoke run: execute the real UI code and exercise every
-/// controller command, then print a summary.  Exits non-zero on failure.
-fn headless(config: &std::path::Path) {
-    use app::PatchApp;
-    use controller::Command;
-    use patch_core::math::Vec3;
-    use patch_core::spec::{AnalysisOptions, Continuity, ProjectionMode, ReferenceCloud};
-
-    let ctx = egui::Context::default();
-    let mut a = PatchApp::headless(config.to_path_buf());
-    a.controller.deterministic_history();
-    let input = || egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1200.0, 900.0),
-        )),
-        ..Default::default()
-    };
-    for _ in 0..2 {
-        let _ = ctx.run(input(), |ctx| a.ui(ctx));
-    }
+fn main() {
+    let mut controller = PatchController::with_worker(demo::four_sided());
+    controller.deterministic_history();
+    wait_for_solve(&mut controller);
     assert!(
-        a.controller.result.is_some(),
+        controller.result.is_some(),
         "headless solve did not produce a result"
     );
-    a.controller.selected_cv = Some((1, 1));
+    controller.selected_cv = Some((1, 1));
     let commands = vec![
         Command::SetAuto(true),
         Command::SetAuto(false),
@@ -134,18 +76,39 @@ fn headless(config: &std::path::Path) {
         Command::ClearNeighbours,
     ];
     for cmd in commands {
-        a.command(cmd);
-        let _ = ctx.run(input(), |ctx| a.ui(ctx));
+        controller.apply(cmd);
+        wait_for_solve(&mut controller);
     }
+    let result = controller
+        .result
+        .clone()
+        .expect("controller has a solved result");
+    let mut preview = PreviewWorker::spawn();
+    preview.submit(controller.revision(), result, RenderOptions::default());
+    let start = Instant::now();
+    let frame = loop {
+        if let Some(frame) = preview.try_latest() {
+            break frame;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "preview worker did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert_eq!(frame.revision, controller.revision());
+    assert!(frame.image.width > 0 && frame.image.height > 0);
+    controller.mark_preview_rendered();
     assert_eq!(
-        a.controller.preview_revision(),
-        a.controller.revision(),
+        controller.preview_revision(),
+        controller.revision(),
         "preview did not catch up with the controller"
     );
     println!(
-        "headless ok: {} commands, {} solves, preview revision {}",
-        a.controller.revision(),
-        a.controller.revision(),
-        a.controller.preview_revision()
+        "headless ok: {} commands, preview revision {} ({}x{})",
+        controller.revision(),
+        controller.preview_revision(),
+        frame.image.width,
+        frame.image.height
     );
 }

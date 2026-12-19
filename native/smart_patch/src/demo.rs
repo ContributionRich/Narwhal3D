@@ -148,13 +148,38 @@ pub fn sweep_two_edges() -> PatchSpec {
     }
 }
 
-/// A closed tube between two closed rational-circle rails; `periodic_u` is
+/// Closed polynomial periodic cubic B-spline rail in the plane `z = center.z`.
+/// The first three control points are repeated at the end so the curve closes
+/// with matching end derivatives; it carries unit weights and is therefore an
+/// exact polynomial boundary edge that the solver can represent.
+pub fn closed_loop(center: Vec3, radius_x: f64, radius_y: f64, segments: usize) -> NurbsCurve {
+    let segments = segments.max(4);
+    let mut control: Vec<Vec3> = (0..segments)
+        .map(|k| {
+            let a = std::f64::consts::TAU * k as f64 / segments as f64;
+            Vec3::new(
+                center.x + radius_x * a.cos(),
+                center.y + radius_y * a.sin(),
+                center.z,
+            )
+        })
+        .collect();
+    let wrap: Vec<Vec3> = control.iter().take(3).copied().collect();
+    control.extend(wrap);
+    let degree = 3usize;
+    let knots: Vec<f64> = (0..control.len() + degree + 1).map(|i| i as f64).collect();
+    NurbsCurve::new(degree, knots, control)
+}
+
+/// A closed tube between two closed polynomial rails; `periodic_u` is
 /// detected/forced by the layout.
 pub fn closed_tube() -> PatchSpec {
     let mut spec = PatchSpec {
         edges: vec![
-            BoundaryEdge::free(circle(Vec3::new(0.0, 0.0, 0.0), 1.0, 1.0)).with_name("bottom_rail"),
-            BoundaryEdge::free(circle(Vec3::new(0.0, 0.0, 1.2), 0.65, 1.0)).with_name("top_rail"),
+            BoundaryEdge::free(closed_loop(Vec3::new(0.0, 0.0, 0.0), 1.0, 1.0, 8))
+                .with_name("bottom_rail"),
+            BoundaryEdge::free(closed_loop(Vec3::new(0.0, 0.0, 1.2), 0.65, 0.65, 8))
+                .with_name("top_rail"),
         ],
         ..Default::default()
     };

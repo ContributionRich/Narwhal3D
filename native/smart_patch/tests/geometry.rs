@@ -5,6 +5,44 @@ use patch_core::math::Vec3;
 use patch_core::solver::solve;
 use patch_core::spec::*;
 
+#[test]
+fn rational_boundary_edges_are_refused_by_name() {
+    // A rational circle/arc edge must never be silently refitted as a
+    // polynomial G0 approximation.  The refusal carries the edge name.
+    let mut spec = four_sided();
+    spec.edges[0] = BoundaryEdge::free(circle(Vec3::new(0.0, 0.0, 0.0), 1.0, 1.0))
+        .with_name("exact_bottom_circle");
+    match solve(&spec) {
+        Err(PatchError::RationalBoundaryEdge { edge, name }) => {
+            assert_eq!(edge, 0);
+            assert_eq!(name, "exact_bottom_circle");
+            let message = PatchError::RationalBoundaryEdge { edge, name }.to_string();
+            assert!(message.contains("exact_bottom_circle"), "{message}");
+            assert!(message.contains("rational"), "{message}");
+        }
+        other => panic!("expected rational boundary refusal, got {other:?}"),
+    }
+    // Closed polynomial tube rails remain solvable.
+    let mut rational_tube = closed_tube();
+    rational_tube.edges[1].curve = circle(Vec3::new(0.0, 0.0, 1.2), 0.65, 1.0);
+    match solve(&rational_tube) {
+        Err(PatchError::RationalBoundaryEdge { edge, name }) => {
+            assert_eq!(edge, 1);
+            assert_eq!(name, "top_rail");
+        }
+        other => panic!("expected named rational refusal, got {other:?}"),
+    }
+    // An unnamed rational edge is named by its index.
+    rational_tube.edges[1].name.clear();
+    match solve(&rational_tube) {
+        Err(PatchError::RationalBoundaryEdge { edge, name }) => {
+            assert_eq!(edge, 1);
+            assert_eq!(name, "edge 1");
+        }
+        other => panic!("expected indexed rational refusal, got {other:?}"),
+    }
+}
+
 fn ok(spec: &PatchSpec) -> PatchResult {
     solve(spec).unwrap_or_else(|e| panic!("solve failed: {e:?}"))
 }

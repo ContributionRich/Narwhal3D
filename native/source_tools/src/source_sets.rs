@@ -150,6 +150,43 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/create_control_curve_v1.rs",
 ];
 
+const SMART_PATCH_SOURCES: &[&str] = &[
+    "native/smart_patch/.gitignore",
+    "native/smart_patch/Cargo.lock",
+    "native/smart_patch/Cargo.toml",
+    "native/smart_patch/MUTATIONS.md",
+    "native/smart_patch/README.md",
+    "native/smart_patch/crates/patch_cli/Cargo.toml",
+    "native/smart_patch/crates/patch_cli/src/main.rs",
+    "native/smart_patch/crates/patch_cli/tests/cli.rs",
+    "native/smart_patch/crates/patch_ffi/Cargo.toml",
+    "native/smart_patch/crates/patch_ffi/src/lib.rs",
+    "native/smart_patch/crates/patch_ffi/tests/abi.rs",
+    "native/smart_patch/crates/patch_ui/Cargo.toml",
+    "native/smart_patch/crates/patch_ui/src/controller.rs",
+    "native/smart_patch/crates/patch_ui/src/lib.rs",
+    "native/smart_patch/crates/patch_ui/src/main.rs",
+    "native/smart_patch/crates/patch_ui/src/persist.rs",
+    "native/smart_patch/crates/patch_ui/src/preview.rs",
+    "native/smart_patch/src/analyze.rs",
+    "native/smart_patch/src/boundary.rs",
+    "native/smart_patch/src/demo.rs",
+    "native/smart_patch/src/energy.rs",
+    "native/smart_patch/src/fuzz.rs",
+    "native/smart_patch/src/lib.rs",
+    "native/smart_patch/src/math.rs",
+    "native/smart_patch/src/nurbs.rs",
+    "native/smart_patch/src/project.rs",
+    "native/smart_patch/src/refine.rs",
+    "native/smart_patch/src/render.rs",
+    "native/smart_patch/src/solver.rs",
+    "native/smart_patch/src/spec.rs",
+    "native/smart_patch/tests/fuzz.rs",
+    "native/smart_patch/tests/geometry.rs",
+    "native/smart_patch/tests/proptest.rs",
+    "native/smart_patch/tests/smoke.rs",
+];
+
 const COMPLETENESS_SOURCES: &[&str] = &[
     "docs/UI_DESIGNER_BUNDLE.md",
     "narwhal3d/native_cmdbar.py",
@@ -898,6 +935,10 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_native_cdr.py",
         ],
     ),
+    (
+        "the public allowlist includes the native smart-patch solver core, host-neutral UI controller, CLI and C ABI",
+        SMART_PATCH_SOURCES,
+    ),
 ];
 
 #[cfg(test)]
@@ -1020,6 +1061,40 @@ mod host_core_registration_tests {
             "Rust host-sdk minimal example",
         ] {
             assert!(gate.contains(suite), "gate missing {suite}");
+        }
+    }
+
+    #[test]
+    fn smart_patch_publication_audit_and_group_closure() {
+        let config = config();
+        let native = strings(&config["NATIVE_FILES"]);
+        let required = strings(&config["REQUIRED"]);
+        for path in SMART_PATCH_SOURCES {
+            assert!(native.iter().any(|p| p == path), "publication missing {path}");
+            assert!(required.iter().any(|p| p == path), "audit missing {path}");
+            assert!(root().join(path).is_file(), "source missing {path}");
+        }
+        assert!(PROJECT_SOURCE_GROUPS
+            .iter()
+            .any(|(_, paths)| *paths == SMART_PATCH_SOURCES));
+        assert!(!native
+            .iter()
+            .any(|p| p.starts_with("native/smart_patch/target/")));
+        let lock = root().join("native/smart_patch/Cargo.lock");
+        let lock_text = std::fs::read_to_string(lock).unwrap();
+        assert!(lock_text.contains("name = \"patch_core\""), "solver core crate not locked");
+        for removed in [
+            "eframe",
+            "egui",
+            "winit",
+            "wgpu",
+            "criterion",
+            "proptest",
+        ] {
+            assert!(
+                !lock_text.contains(&format!("name = \"{removed}\"")),
+                "unexpected dependency {removed} in smart-patch lock"
+            );
         }
     }
 

@@ -1,24 +1,43 @@
 # Smart Patch
 
-A standalone Rust workspace for filling a boundary loop with a smooth NURBS
-surface: constrained energy minimisation, continuity analysis against
-neighbour surfaces, automatic knot refinement, a live egui popup, a headless
-CLI and a C ABI.
+A native Rust boundary-surface engine: fills a boundary loop with a smooth
+NURBS surface using constrained energy minimisation, continuity analysis
+against neighbour surfaces and automatic knot refinement.
 
-This workspace is a rework of the Smart Patch engine from PR #1102 into one
-self-contained native workspace.  It contains no Python, does not touch
-`native/pure_core`, and keeps all geometry and solving in Rust.
+The solver core is the root `patch_core` crate at `native/smart_patch`, so the
+application can link it directly as a path dependency.  The workspace also
+contains a headless CLI, a C ABI and a host-neutral UI controller.  There is
+no Python in this workspace, `native/pure_core` is untouched, and all geometry
+and solving stay in Rust.
 
-![popup](docs/screenshots/popup_default.png)
+## Crates and workspace layout
 
-## Crates
+| crate | path | what it is |
+|---|---|---|
+| `patch_core` | `native/smart_patch` | Pure Rust geometry, solver and analysis. `#![forbid(unsafe_code)]`, deterministic, no UI or host dependencies. |
+| `patch_ui` | `crates/patch_ui` | Host-neutral popup state machine (`Command` / `PatchController`), settings persistence and latest-only preview worker. No egui, winit or wgpu dependency. |
+| `patch_cli` | `crates/patch_cli` | Headless runner: `solve`, `render`, `fuzz`, `bench`, `report`, `demo`. |
+| `patch_ffi` | `crates/patch_ffi` | `cdylib` + `rlib` C ABI: opaque handle, JSON in/out, `catch_unwind`, explicit free/destroy. |
 
-| crate | what it is |
-|---|---|
-| `patch_core` | Pure Rust geometry, solver and analysis. `#![forbid(unsafe_code)]`, deterministic, no UI or host dependencies. |
-| `patch_ui` | The egui/eframe popup with a live preview. Talks to the core only through the controller command interface. |
-| `patch_cli` | Headless runner: `solve`, `render`, `fuzz`, `bench`, `report`, `demo`. |
-| `patch_ffi` | `cdylib` + `rlib` C ABI: opaque handle, JSON in/out, `catch_unwind`, explicit free/destroy. |
+The repository has no single `native/Cargo.toml` workspace: existing native
+crates such as `native/ui_core`, `native/command_core` and
+`native/picture_trace` each carry their own workspace root.  This crate
+follows that convention and makes the solver core the root package at
+`native/smart_patch`, so the application can link it directly as
+`patch_core = { path = "../smart_patch" }`.  The workspace pins the same
+locked registry versions already used by the existing native crates
+(`serde 1.0.229`, `serde_json 1.0.154`, `thiserror 2.0.21`).  Its
+`Cargo.lock` is 155 lines and contains only those dependencies and their
+transitive closure.
+
+The popup chrome is driven by the application's own UI layer rather than a
+second windowing stack: the host renders controls from `patch_ui`'s
+`PatchController` commands and uploads the software-rendered preview image
+from `patch_ui`'s preview worker.  The application's UI is `native/ui_core`
+plus the Blender host, which is not an egui application, so a separate
+eframe window cannot drive it.  This PR does not wire that host UI or touch
+the application/host FFI; that integration belongs with the app UI layer.
+`patch_ui` therefore ships the controller contract, not an egui window.
 
 `patch_core` modules: `math` (Vec3/Vec4, small dense and banded linear
 algebra), `nurbs` (rational curves and surfaces, basis derivatives, knot
@@ -32,26 +51,22 @@ metrics), `analyze` (reports), `refine` (auto knot insertion), `render`
 ## Build and run
 
 ```sh
-cargo run -p patch_ui                  # the always-on-top popup
-cargo run -p patch_ui -- --headless     # window-free UI smoke run
-cargo run -p patch_ui -- --screenshot popup.ppm   # capture one frame
-
-cargo test --workspace                 # all tests
-cargo run -p patch_cli -- report       # metrics table for every demo
-cargo run -p patch_cli -- solve --demo four-g2 --output result.json
-cargo run -p patch_cli -- render --demo tube --shading zebra --out tube.ppm
-cargo run -p patch_cli -- fuzz --cases 1000 --seed 0
-cargo bench -p patch_core --bench solve
+# from native/smart_patch
+cargo test --workspace --locked     # core, CLI, FFI, UI controller
+cargo run --locked -p patch_ui      # headless controller + preview smoke
+cargo run --locked -p patch_cli -- report
+cargo run --locked -p patch_cli -- solve --demo four-g2 --output result.json
+cargo run --locked -p patch_cli -- render --demo tube --shading zebra --out tube.ppm
+cargo run --locked -p patch_cli -- fuzz --cases 1000 --seed 0
+cargo run --locked -p patch_cli -- bench --runs 3
 ```
 
-The popup persists its spec and display settings in
-`~/.config/smart-patch/popup.json` (override with `--config FILE`).  The CLI
-writes PPM previews; convert them with any image tool.
-
-The popup is always-on-top of the 3D viewport, keeps all solves on a worker
-thread and all preview renders on a second latest-only worker.  New slider
-input supersedes an in-flight solve; Escape cancels, Enter applies, Cmd+Z /
-Cmd+Y undo and redo.
+`patch_ui` persists its spec and display settings in
+`~/.config/smart-patch/popup.json` (override with `--config FILE`) through
+the `persist` module.  All solves run on a worker thread and all preview
+renders on a second latest-only worker.  New slider input supersedes an
+in-flight solve; Escape cancels, Enter applies, Cmd+Z / Cmd+Y undo and redo,
+and CV picking uses the controller's selected CV plus `render::ScreenProjector`.
 
 ## Mathematical formulation
 
@@ -61,9 +76,13 @@ The result is one polynomial tensor-product B-spline patch
 S(u, v) = sum_i sum_j N_i(u) M_j(v) P_ij,   (u, v) in [0,1]^2
 ```
 
-with clamped knot vectors.  Rational input curves are sampled and fitted to
-this polynomial patch (the patch itself carries unit weights); this is a
-documented limitation, not a silent approximation.
+with clamped knot vectors.  Boundary edges must be polynomial NURBS curves
+(weights all one, or omitted).  Rational boundary edges (circles, arcs and
+other exact conics) are refused explicitly by edge name with the typed
+`PatchError::RationalBoundaryEdge` error: the solver will not resample a
+rational edge and pass an approximate G0 fit off as a match.  Exact rational
+output is a follow-up, and until then a caller must convert a rational edge
+explicitly or supply a polynomial edge.
 
 ### Energy
 
@@ -124,68 +143,43 @@ mismatch is reported as `TwistConflict` and excluded from the edge metric by
 one spline span (`order` spans for Gk), because a corner CV is shared by two
 boundary directions and cannot generally satisfy both neighbours.
 Inside-surface C0/C1/C2 jumps at knot lines, Jacobian/fold checks and
-parameterisation warnings are reported separately.
+parameterisation warnings are reported separately.  `MUTATIONS.md` records a
+G1 continuity-row mutation that makes `tests/geometry.rs` fail.
 
 ## Results
 
-Release build, Apple Silicon, default settings unless noted.  `ms` is the
-solve time reported by the solver.
+Default settings unless noted.  `ms` is the solve time reported by the solver
+and varies with host load.
 
 | demo | mode | pass | max dev | rms | spans | CVs | solve ms |
 |---|---|---|---:|---:|---|---:|---:|
-| four | explicit | pass | 5.1e-16 | 2.2e-16 | 4x4 | 49 | 3.2 |
-| four | auto | pass | 3.1e-16 | 7.5e-17 | 1x1 | 16 | 2.4 |
-| three (collapsed edge) | explicit | pass | 4.5e-16 | 1.6e-16 | 4x4 | 49 | 1.8 |
-| three | auto | pass | 2.2e-16 | 4.6e-17 | 1x1 | 16 | 1.6 |
-| five | explicit | approximation¹ | 2.8e-2 | 5.1e-3 | 4x4 | 49 | 2.5 |
-| five | auto | approximation¹ | 2.2e-3 | 2.8e-4 | 16x16 | 361 | 129.6 |
-| sweep (2 rails) | explicit | pass | 5.4e-16 | 2.1e-16 | 4x4 | 49 | 2.0 |
-| sweep | auto | pass | 0.0 | 0.0 | 1x1 | 16 | 1.3 |
-| tube (periodic) | explicit | coarse² | 2.9e-2 | 1.2e-2 | 4x4 | 49 | 2.1 |
-| tube | auto | pass | 7.5e-4 | 2.5e-4 | 14x1 | 68 | 26.5 |
-| four + interior | explicit | pass | 6.7e-16 | 2.2e-16 | 4x4 | 49 | 15.5 |
-| four + interior | auto | pass | 4.6e-16 | 7.5e-17 | 1x1 | 16 | 17.4 |
-| four G1 neighbour | explicit | pass | 5.1e-16 | 2.2e-16 | 4x4 | 49 | 34.6 |
-| four G1 neighbour | auto | pass | 5.0e-16 | 1.4e-16 | 4x1 | 28 | 148.1 |
-| four G2 neighbour | explicit | pass | 5.1e-16 | 2.2e-16 | 4x4 | 49 | 42.2 |
-| four G2 neighbour | auto | pass | 5.0e-16 | 1.4e-16 | 4x1 | 28 | 152.5 |
+| four | explicit | pass | 5.1e-16 | 2.2e-16 | 4x4 | 49 | 2.8 |
+| four | auto | pass | 3.1e-16 | 7.5e-17 | 1x1 | 16 | 4.9 |
+| three (collapsed edge) | explicit | pass | 4.5e-16 | 1.6e-16 | 4x4 | 49 | 3.0 |
+| three | auto | pass | 2.2e-16 | 4.6e-17 | 1x1 | 16 | 2.9 |
+| five | explicit | FAIL (composite side)¹ | 2.8e-2 | 5.1e-3 | 4x4 | 49 | 3.2 |
+| five | auto | FAIL (composite side)¹ | 2.2e-3 | 2.8e-4 | 16x16 | 361 | 120 |
+| sweep (2 rails) | explicit | pass | 5.4e-16 | 2.1e-16 | 4x4 | 49 | 1.9 |
+| sweep | auto | pass | 0.0 | 0.0 | 1x1 | 16 | 1.5 |
+| tube (polynomial periodic rails) | explicit | FAIL (coarse) | 2.5e-2 | 1.0e-2 | 4x4 | 49 | 2.9 |
+| tube | auto | pass | 4.8e-4 | 1.0e-4 | 9x1 | 48 | 14.3 |
+| four + interior | explicit | pass | 6.7e-16 | 2.2e-16 | 4x4 | 49 | 17.1 |
+| four + interior | auto | pass | 4.6e-16 | 7.5e-17 | 1x1 | 16 | 16.9 |
+| four G1 neighbour | explicit | pass | 5.1e-16 | 2.2e-16 | 4x4 | 49 | 26.9 |
+| four G1 neighbour | auto | pass | 5.0e-16 | 1.4e-16 | 4x1 | 28 | 114 |
+| four G2 neighbour | explicit | pass | 5.1e-16 | 2.2e-16 | 4x4 | 49 | 39.4 |
+| four G2 neighbour | auto | pass | 5.0e-16 | 1.4e-16 | 4x1 | 28 | 127 |
 
 ¹ A five-edge loop grouped onto four tensor-product sides puts a composite
 curve (G0/G1 junction) on one side; a smooth B-spline side approximates it.
-The error is bounded, monotone under refinement and the parameterisation is
-regular.  Exactness would need a multi-span C0 knot at the junction.
-² Four spans are simply too coarse for the rational circle rails; auto fit
-reaches 7.5e-4.
+The result is reported as `FAIL` against the fit tolerance, not as a G0
+match.  Exactness would need a multi-span C0 knot at the junction.
+
+Rational boundary edges are refused with `RationalBoundaryEdge` before any
+fitting; see `tests/geometry.rs`.
 
 G1/G2 neighbour tests: G1 angle 0.00°, G2 curvature mismatch 3.0e-6 at 4x4.
 Continuity was verified for neighbour curvatures -0.4, 0.0, 0.2 and 0.6.
-
-### Benchmarks
-
-```text
-Median solve time (criterion, release, 2 s measurement window):
-
-| benchmark | median |
-|---|---:|
-| 1x1 spans | 2.61 ms |
-| 2x2 spans | 3.61 ms |
-| 4x4 spans | 3.13 ms |
-| 6x6 spans | 3.36 ms |
-| 8x8 spans | 3.43 ms |
-| 4x4 + 0 interior constraints | 3.13 ms |
-| 4x4 + 4 interior constraints | 5.13 ms |
-| 4x4 + 12 interior constraints | 10.02 ms |
-| 4x4 + 24 interior constraints | 16.43 ms |
-| auto four | 2.68 ms |
-| auto tube | 29.49 ms |
-| auto five | 132.91 ms |
-| `solve_json` (G1 neighbour) | 35.54 ms |
-
-Solve time grows roughly linearly with the number of hard constraints (the
-dense Schur complement is at most `max_constraints` square) and stays
-sub-linear in span count for these sizes.  Auto five is the heaviest case
-because it refines to 16x16 before hitting the span cap.
-```
 
 ### Fuzzing
 
@@ -195,43 +189,44 @@ deliberately conflicting constraints, at scales 1e-3, 1 and 1e3:
 
 | cases | solved | typed failures | panics | non-finite | deviation bound exceeded | max ms | mean ms |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1000 | 681 | 319 | 0 | 0 | 0 | 616.9 | 16.2 |
+| 1000 | 681 | 319 | 0 | 0 | 0 | 856.0 | 27.1 |
 
 Every failure was a typed `PatchError` (open loop, degenerate edge,
 conflicting constraints, span cap, …).  The same generator runs as a
-200-case debug test in `crates/patch_core/tests/fuzz.rs` and is fully
-reproducible from the seed.
+200-case debug test in `tests/fuzz.rs` and is fully reproducible from the
+seed.
 
 ## Testing
 
 ```sh
-cargo test --workspace        # core, CLI, FFI, UI
+cargo test --workspace --locked
 cargo test -p patch_core --lib
-cargo test -p patch_core --test geometry      # 3/4/5-sided, periodic, continuity, scale, stress
-cargo test -p patch_core --test proptest      # property-based invariants
+cargo test -p patch_core --test geometry      # 3/4/5-sided, periodic, continuity, scale, stress, rational refusal
+cargo test -p patch_core --test proptest      # deterministic property invariants
 cargo test -p patch_core --test fuzz          # 200 randomized cases
-cargo run -p patch_ui -- --headless           # real UI code, every command
+cargo run --locked -p patch_ui                # host-neutral controller/preview smoke
 ```
 
 | suite | coverage |
 |---|---|
-| `patch_core` unit | basis/derivative finite differences, knot insertion shape preservation, rational circle, banded/KKT solves, projection, layout |
-| `geometry` | 3/4/5-sided, collapsed edge, periodic tube seam, G0/G1/G2/G3 against neighbours at several curvatures, locks, conflicts, duplicate constraints, all-CVs-pinned, tiny/huge scale, typed invalid input, JSON roundtrip, dense/noisy/near-degenerate stress |
-| `proptest` | random four-sided loops (finite results or typed errors), curve and surface knot-insertion invariance |
+| `patch_core` unit | basis/derivative finite differences, knot insertion shape preservation, rational circle evaluation, banded/KKT solves, projection, layout |
+| `geometry` | 3/4/5-sided, collapsed edge, periodic tube seam, rational-edge refusal by name, G0/G1/G2/G3 against neighbours at several curvatures, locks, conflicts, duplicate constraints, all-CVs-pinned, tiny/huge scale, typed invalid input, JSON roundtrip, dense/noisy/near-degenerate stress |
+| `proptest` | deterministic random four-sided loops (finite results or typed errors), curve and surface knot-insertion invariance |
 | `fuzz` | 200 cases in debug; 1000 in the CLI run above |
-| `patch_ui` | controller state machine (undo/redo, coalescing, bounded history, worker supersede, cancel, locks), headless egui UI pass, every control, CV picking, persistence roundtrip |
+| `patch_ui` | controller state machine (undo/redo, coalescing, bounded history, worker supersede, cancel, locks), headless command sweep, preview worker, persistence roundtrip |
 | `patch_cli` | binary end-to-end: help, demo JSON, solve output, PPM render, a small fuzz run, typed invalid input |
 | `patch_ffi` | C ABI roundtrip, error codes, invalid UTF-8/JSON/geometry, null pointers |
 
 ## Known limitations
 
-1. Output is a polynomial B-spline patch: rational boundary curves (circles)
-   are approximated by fitting.  A rational patch representation is the
-   principled fix.
+1. Output is a polynomial B-spline patch: rational boundary curves (circles,
+   arcs) are refused by name with `RationalBoundaryEdge` instead of being
+   approximated.  A rational patch representation or exact rational edge
+   reuse is the principled fix.
 2. A loop with more than four edges mapped onto four tensor-product sides
    puts a composite curve on one side; a C0/G1 junction is approximated by a
-   smooth side (five-sided demo).  A C0 knot with full multiplicity at the
-   junction would make it exact.
+   smooth side (five-sided demo) and reports `FAIL` when outside tolerance.  A
+   C0 knot with full multiplicity at the junction would make it exact.
 3. At patch corners the tangent plane is over-determined by two boundary
    directions.  Corner mismatch is reported as `TwistConflict` and excluded
    from the G1 metric; it is not silently solved.
@@ -244,16 +239,15 @@ cargo run -p patch_ui -- --headless           # real UI code, every command
 7. The solve is serial: the banded direct solve is fast for popup-sized
    patches (~50 ms typical, sub-second for 16x16 auto patches) but does not
    yet use multiple cores.
-8. `patch_ui` preview rendering is a software rasteriser; it is on a worker
-   thread but has no GPU acceleration.
-9. This new workspace is not yet registered in `native/source_tools`
-   publication/audit sets (that registration belongs with the upstream
-   commit).  `native/pure_core` is untouched.
+8. `patch_ui` carries the controller and software preview worker only; the
+   popup chrome is not yet wired into the application UI layer.
+9. The workspace is registered in the `native/source_tools` publication and
+   audit sets.
 
 ## Prioritized improvements
 
-1. Exact rational output patches (carry weights through the solve) to remove
-   the circle/rail approximation.
+1. Exact rational output patches (carry weights through the solve) or exact
+   rational edge reuse, lifting the `RationalBoundaryEdge` refusal.
 2. C0 knot multiplicities at composite side junctions so N-sided loops are
    represented exactly.
 3. True n-sided (Gregory / multi-patch) mapping instead of forcing four sides,
@@ -262,17 +256,17 @@ cargo run -p patch_ui -- --headless           # real UI code, every command
    large auto-span patches.
 5. Continuity as hard KKT rows on the normal derivative instead of predicted
    fixed rows, letting the solver distribute corner error optimally.
-6. GPU preview (wgpu backend) and interactive edge/CV picking with a real
-   3D viewport.
+6. Wire `patch_ui`'s controller and preview worker into the application's own
+   UI layer and trim loop editing.
 7. Trim evaluation and surface-surface intersection for projection workflows.
-8. Register the workspace in `source_tools` publication/audit manifests and
-   add a long-running fuzz corpus to CI.
+8. Add a long-running fuzz corpus to CI.
 
 ## PR #1102 context
 
 PR #1102 proposed a Python smart-patch engine.  The maintainers asked for no
-new Python, geometry in `native/geometry_core` and commands in
-`native/command_core`, exact NURBS, and a split from the view-cube PR #1098.
-This workspace keeps the functionality native and self-contained: geometry and
-solving in `patch_core`, UI in `patch_ui`, host integration points in the CLI
-and FFI.  It does not modify `native/pure_core` or any existing source set.
+new Python, geometry in native Rust, exact NURBS boundaries (never silently
+approximated), and a solver core the application can link.  This workspace
+keeps the functionality native and self-contained: geometry and solving in
+the linkable `native/smart_patch` root crate, a host-neutral popup controller
+in `patch_ui`, headless CLI and C ABI.  It does not modify `native/pure_core`
+or add Python.

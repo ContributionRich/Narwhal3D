@@ -1,12 +1,12 @@
-//! Preview rendering and texture upload.
+//! Preview rendering worker.
 //!
 //! Rendering runs on its own latest-only worker thread so neither the solve
-//! nor the software rasteriser can block the UI thread.  Headless tests can
-//! run it inline instead.
+//! nor the software rasteriser can block the UI thread.  The application UI
+//! layer uploads the resulting image to its own texture; this crate carries
+//! no GPU or GUI toolkit dependency.
 
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 
-use egui::{ColorImage, Context, TextureHandle, TextureOptions};
 use patch_core::render::{render_result, PreviewImage, RenderOptions};
 use patch_core::spec::PatchResult;
 
@@ -106,27 +106,18 @@ impl PreviewWorker {
     }
 }
 
-/// Uploaded preview texture plus bookkeeping.
+/// Rendered preview image plus bookkeeping; the host UI owns the texture.
 #[derive(Default)]
 pub struct PreviewCache {
-    pub texture: Option<TextureHandle>,
     pub image: Option<PreviewImage>,
     pub shown_revision: u64,
     pub render_ms: f64,
 }
 
 impl PreviewCache {
-    pub fn upload(&mut self, ctx: &Context, resp: PreviewResponse) {
-        let w = resp.image.width;
-        let h = resp.image.height;
-        let color = ColorImage::from_rgba_unmultiplied([w, h], &resp.image.rgba);
-        self.texture = Some(ctx.load_texture("patch-preview", color, TextureOptions::LINEAR));
+    pub fn upload(&mut self, resp: PreviewResponse) {
         self.image = Some(resp.image);
         self.shown_revision = resp.revision;
-    }
-
-    pub fn texture_id(&self) -> Option<egui::TextureId> {
-        self.texture.as_ref().map(|t| t.id())
     }
 
     pub fn size(&self) -> [usize; 2] {
