@@ -51,6 +51,14 @@ pub(super) fn names() -> Vec<&'static str> {
     NAMES.iter().map(|(n, _)| *n).collect()
 }
 
+/// NEW: session defaults measured on the reference app: Off, Dot, World.
+#[derive(Clone, Copy, Default)]
+pub(super) struct EvaluateOptions {
+    label: bool,
+    leader: bool,
+    cplane: bool,
+}
+
 /// A running curve tool.
 pub(super) struct Running {
     kind: Kind,
@@ -78,9 +86,7 @@ pub(super) struct Running {
     spacing: Option<f64>,
     asking_spacing: bool,
     dir_pick: bool,
-    /// NEW EvaluatePt `Label`: a leader per point, coordinates in the CPlane or world.
-    label: bool,
-    label_cplane: bool,
+    evaluate: EvaluateOptions,
     /// Dir's session.
     dir: Option<Box<super::dir::Session>>,
 }
@@ -373,15 +379,15 @@ impl Kind {
             Kind::Lines if r.points.len() >= 3 => vec!["Close".into(), "Undo".into()],
             Kind::Lines => vec!["Undo".into()],
             // NEW: Label (leader labels; Style=Dot is refused by name).
-            Kind::EvaluatePt if r.label => vec![
-                "Label=Yes".into(),
-                "Style=Leader".into(),
+            Kind::EvaluatePt if r.evaluate.label => vec![
+                "Label=On".into(),
+                format!("Style={}", if r.evaluate.leader { "Leader" } else { "Dot" }),
                 format!(
                     "CoordinateSystem={}",
-                    if r.label_cplane { "CPlane" } else { "World" }
+                    if r.evaluate.cplane { "CPlane" } else { "World" }
                 ),
             ],
-            Kind::EvaluatePt => vec!["Label=No".into()],
+            Kind::EvaluatePt => vec!["Label=Off".into()],
             Kind::Distribute if r.asking_spacing || r.dir_pick => Vec::new(),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             Kind::CloseCrv => vec![
@@ -534,8 +540,7 @@ impl App {
             spacing: None,
             asking_spacing: false,
             dir_pick: false,
-            label: false,
-            label_cplane: false,
+            evaluate: self.evaluate_options,
             dir: (kind == Kind::Dir).then(Box::default),
         };
         match kind {
@@ -663,12 +668,13 @@ impl App {
                     xyz(q),
                     xyz(local)
                 );
-                if !r.label {
+                if !r.evaluate.label {
                     return self.curve_tool_say(msg, false);
                 }
+                // OURS: use report precision/model units, not annotation style units.
                 // NEW: a leader from the point, its text the coordinates (OURS: the
                 // leader's elbow 2 units along the CPlane's x and y).
-                let text = xyz(if r.label_cplane { local } else { q });
+                let text = xyz(if r.evaluate.cplane { local } else { q });
                 let end = [0, 1, 2].map(|k| q[k] + 2.0 * (x[k] + y[k]));
                 let plane = narwhal_host_document::annotation::AnnotationPlane {
                     origin: q,
@@ -676,13 +682,37 @@ impl App {
                     y_axis: y,
                 };
                 let made = match self.history.authority.as_mut() {
-                    Some(a) => a.step("EvaluatePt", |tx| tx.add_leader(&[q, end], &text, &plane)),
+                    Some(a) => a.step("EvaluatePt", |tx| {
+                        if r.evaluate.leader {
+                            tx.add_leader(&[q, end], &text, &plane)
+                        } else {
+                            tx.add_text_dot(q, &text)
+                        }
+                    }),
                     None => Err("no document".into()),
                 }
-                .and_then(|_| self.history.refresh_all(&mut self.scene.doc));
+                .and_then(|id| self.history.refresh_all(&mut self.scene.doc).map(|_| id));
                 self.scene.rebuild();
                 match made {
-                    Ok(()) => self.curve_tool_say(msg, true),
+                    Ok(id) => {
+                        let kind = if r.evaluate.leader {
+                            "leader"
+                        } else {
+                            "text dot"
+                        };
+                        self.hud.cmd.message(msg);
+                        if let Some(k) = self.scene.doc.objects.iter().position(|o| o.id == id.0) {
+                            self.scene.selected = vec![k as u32];
+                            // Already rebuilt above. A second rebuild clears selection.
+                            self.curve_tool_say(format!("1 {kind} added to selection."), false);
+                            Changed {
+                                geometry: false,
+                                ..edited()
+                            }
+                        } else {
+                            self.curve_tool_say(format!("1 {kind} created."), true)
+                        }
+                    }
                     Err(e) => {
                         msg += &format!("\nEvaluatePt: the label was not added: {e}");
                         self.curve_tool_say(msg, false)
@@ -798,7 +828,19 @@ impl App {
             return self.curve_tool_option(&opt, value);
         }
         if kind.wants_points(r) {
-            if let Some(q) = typed_point(&text) {
+            let mut point = text.as_str();
+            if kind == Kind::EvaluatePt {
+                let key = text.split('=').next().unwrap_or_default();
+                if !r.evaluate.label
+                    && ["Style", "CoordinateSystem"]
+                        .iter()
+                        .any(|k| key.eq_ignore_ascii_case(k))
+                {
+                    return self.curve_tool_say(format!("Unknown command: {key}"), false);
+                }
+                point = point.strip_prefix(['w', 'W']).unwrap_or(point);
+            }
+            if let Some(q) = typed_point(point) {
                 return self.curve_tool_point(q);
             }
             if !text.is_empty() {
@@ -985,30 +1027,30 @@ impl App {
                 quiet()
             }
             (Kind::EvaluatePt, "Label") => {
-                match yes(value, r.label) {
-                    Some(b) => r.label = b,
-                    None => return self.curve_tool_say("Label must be Yes or No".into(), false),
+                match yes(value, r.evaluate.label) {
+                    Some(b) => r.evaluate.label = b,
+                    None => return self.curve_tool_say("Label must be On or Off".into(), false),
                 }
+                self.evaluate_options = r.evaluate;
                 self.ask_curve_tool();
                 quiet()
             }
             (Kind::EvaluatePt, "Style") => {
-                if value.is_some_and(|v| v.eq_ignore_ascii_case("Dot")) {
-                    return self.curve_tool_say(
-                        "EvaluatePt: Style=Dot is not implemented yet (the native document \
-                         cannot build text dots) -- labels are leaders"
-                            .into(),
-                        false,
-                    );
-                }
+                r.evaluate.leader = match value.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                    Some("dot") => false,
+                    Some("leader") => true,
+                    None => !r.evaluate.leader,
+                    _ => return self.curve_tool_say("Style must be Dot or Leader".into(), false),
+                };
+                self.evaluate_options = r.evaluate;
                 self.ask_curve_tool();
                 quiet()
             }
             (Kind::EvaluatePt, "CoordinateSystem") => {
                 match value.as_deref().map(str::to_ascii_lowercase).as_deref() {
-                    Some("world") => r.label_cplane = false,
-                    Some("cplane") => r.label_cplane = true,
-                    None => r.label_cplane = !r.label_cplane,
+                    Some("world") => r.evaluate.cplane = false,
+                    Some("cplane") => r.evaluate.cplane = true,
+                    None => r.evaluate.cplane = !r.evaluate.cplane,
                     _ => {
                         return self.curve_tool_say(
                             "CoordinateSystem must be World or CPlane".into(),
@@ -1016,6 +1058,7 @@ impl App {
                         )
                     }
                 }
+                self.evaluate_options = r.evaluate;
                 self.ask_curve_tool();
                 quiet()
             }
@@ -1870,12 +1913,44 @@ mod tests {
     }
 
     #[test]
+    fn evaluate_pt_dot_gating_persistence_and_draw() {
+        let mut a = app();
+        typed(&mut a, "EvaluatePt\nStyle\nCoordinateSystem\n");
+        assert!(said(&a, "Unknown command: Style"));
+        assert!(said(&a, "Unknown command: CoordinateSystem"));
+        typed(&mut a, "Label=On\nStyle=Leader\nStyle=Dot\nw1,2,3\n");
+        assert!(said(&a, "1 text dot added to selection."));
+        assert_eq!(a.scene.selected, [0]);
+        a.sync();
+        assert!(a.hud.marks.labels.iter().any(|l| l.2 == "1,2,3"));
+        typed(&mut a, "CoordinateSystem\n\nEvaluatePt\n");
+        // X points north, Y west: (1,2,3) projects to (2,-1,3).
+        a.scene.camera_mut().cplane = [[0.; 3], [0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]];
+        typed(&mut a, "w1,2,3\n");
+        assert!(said(
+            &a,
+            "Point in world coordinates = 1,2,3    CPlane coordinates = 2,-1,3"
+        ));
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        let k = a.scene.selected[0] as usize;
+        let Geometry::Annotation { text, .. } = &a.scene.doc.objects[k].geometry else {
+            panic!("expected a dot");
+        };
+        assert_eq!(
+            text.as_ref().unwrap(),
+            &([1., 2., 3.], "2,-1,3".to_string())
+        );
+        typed(&mut a, "Label=Off\n4,5,6\n\nUndo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+    }
+
+    #[test]
     fn evaluate_pt_world_and_cplane() {
         let mut a = app();
         typed(&mut a, "EvaluatePt\n");
         assert!(said(
             &a,
-            "Point to evaluate. Press Enter when done ( Label=No ):"
+            "Point to evaluate. Press Enter when done ( Label=Off ):"
         ));
         typed(&mut a, "1.5,-2,3\n");
         assert!(said(
@@ -1887,12 +1962,16 @@ mod tests {
         typed(&mut a, "Label\n");
         assert!(said(
             &a,
-            "Point to evaluate. Press Enter when done ( Label=Yes  Style=Leader  CoordinateSystem=World ):"
+            "Point to evaluate. Press Enter when done ( Label=On  Style=Dot  CoordinateSystem=World ):"
         ));
-        typed(&mut a, "Style=Dot\n");
-        assert!(said(&a, "EvaluatePt: Style=Dot is not implemented yet"));
+        typed(&mut a, "Style\n");
+        assert!(said(
+            &a,
+            "Point to evaluate. Press Enter when done ( Label=On  Style=Leader"
+        ));
         typed(&mut a, "4,5,6\n");
         assert_eq!(a.scene.doc.objects.len(), 1);
+        assert!(said(&a, "1 leader added to selection."));
         let au = a.history.authority.as_ref().unwrap();
         let id = au.doc.objects().next().expect("leader").id;
         let info = au.doc.annotation_info(id).expect("an annotation");

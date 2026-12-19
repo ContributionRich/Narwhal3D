@@ -131,6 +131,7 @@ pub struct App {
     /// A running annotation command (Text, Leader, Dim*).
     annotating: Option<annot::Pending>,
     tooling: Option<measure::Pending>,
+    evaluate_options: curves1::EvaluateOptions,
     crv_tool: Option<curves1::Running>,
     /// The AutoSave settings (None: this run never autosaves, e.g. tests).
     pub autosave_settings: Option<narwhal_host_document::autosave::AutosaveSettings>,
@@ -817,6 +818,7 @@ impl App {
             capture: None,
             annotating: None,
             tooling: None,
+            evaluate_options: Default::default(),
             crv_tool: None,
             autosave_settings: None,
             prefs_path: None,
