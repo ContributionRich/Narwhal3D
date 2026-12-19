@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Document effects of command_core's curve commands: Fillet and Chamfer between two curves.
+//! Document effects of command_core's curve commands: Fillet and Chamfer between two
+//! curves, and ArcBlend's two-arc blend.
 //! command_core owns the steps, options, refusals and the exact solvers; the host
 //! applies the exact output (new NURBS curves, or exact sub-curves of the fed curve) as ONE
 //! Undo record. A result the native host cannot hold yet (a joined curve of several
@@ -8,7 +9,7 @@ use super::App;
 use crate::commands::Effect;
 use crate::document::{Geometry, NurbsCurve};
 use narwhal_command_core::curve_output::OutputCurve;
-use narwhal_command_core::{fillet, offset, split, trim};
+use narwhal_command_core::{arc_blend, fillet, offset, split, trim};
 use narwhal_host_document as hd;
 use narwhal_pure_core::curve_join::{assemble, Member};
 use narwhal_pure_core::curve_offset::Nc;
@@ -25,6 +26,7 @@ pub(super) fn handles(effect: &Effect) -> bool {
             | Effect::Trim(_)
             | Effect::Divide(_)
             | Effect::Extend(_)
+            | Effect::ArcBlend(_)
             | Effect::Rigid { .. }
             | Effect::MarkCurvature { .. }
     )
@@ -520,6 +522,7 @@ impl App {
     pub(super) fn curve_effect(&mut self, effect: Effect) -> Result<(String, bool), String> {
         match effect {
             Effect::Corner { chamfer, request } => self.corner(chamfer, request),
+            Effect::ArcBlend(request) => self.arc_blend(request),
             Effect::Join(names) => self.join(names),
             Effect::Offset(request) => self.offset(request),
             Effect::Split(request) => self.split(request),
@@ -1169,6 +1172,52 @@ impl App {
         };
         Ok((shown.unwrap_or_default(), true))
     }
+
+    /// ArcBlend: two tangent arcs blending two curves. The request decides the layout:
+    /// a REPLACE action's input is replaced by its group's exact pieces (the trimmed
+    /// remainder, or the whole joined chain when Join and Trim are both on), a DELETE
+    /// action's input is deleted, KEEP leaves it; the new arcs are made from groups 2
+    /// (and 3) — ONE joined object when the Join option is on, one object per arc
+    /// otherwise. ONE Undo record; refusals change nothing.
+    fn arc_blend(&mut self, r: arc_blend::ArcBlendRequest) -> Result<(String, bool), String> {
+        let what = "ArcBlend";
+        let mut remove = Vec::new();
+        let mut made = Vec::new();
+        for (k, action) in r.actions.iter().enumerate() {
+            let Some(name) = r.names.get(k) else { continue };
+            match *action {
+                fillet::REPLACE => {
+                    made.push(group(&r.curves, k as u32, what)?);
+                    remove.push(name.clone());
+                }
+                fillet::DELETE => remove.push(name.clone()),
+                _ => {}
+            }
+        }
+        if r.flags & arc_blend::ADD_BLEND != 0 {
+            made.push(group(&r.curves, 2, what)?);
+            if r.flags & arc_blend::ADD_BLEND2 != 0 {
+                made.push(group(&r.curves, 3, what)?);
+            }
+        }
+        if made.is_empty() && remove.is_empty() {
+            return Ok((String::new(), false));
+        }
+        let color = r
+            .names
+            .first()
+            .map_or(crate::edit::DEFAULT_COLOR, |n| self.color_of(n));
+        let names = self.publish(&remove, made, color)?;
+        // Shown: the first new arc when the blend added arcs (after the replacements),
+        // else the first object (the joined chain that replaced the first input).
+        let repl_count = r.actions.iter().filter(|&&a| a == fillet::REPLACE).count();
+        let shown = if r.flags & arc_blend::ADD_BLEND != 0 {
+            names.get(repl_count).cloned()
+        } else {
+            names.first().cloned()
+        };
+        Ok((shown.unwrap_or_default(), true))
+    }
 }
 
 /// A rounded rectangle as ONE exact closed degree-2 NURBS curve (OURS): each side a
@@ -1344,6 +1393,81 @@ mod tests {
             "{:?}",
             (0..3).map(|k| ends(&a, k)).collect::<Vec<_>>()
         );
+    }
+
+    /// ArcBlend's default (Trim=Yes, Join=No) on two lines meeting at the origin:
+    /// both lines trimmed to the tangent points, two exact tangent arcs added, ONE
+    /// Undo record. The selection fills both object steps; the host feeds their exact
+    /// data and the blend plans itself (the page's type-zero auto mode).
+    #[test]
+    fn arc_blend_trims_both_lines_and_adds_two_exact_arcs_in_one_undo() {
+        let (mut a, l1, l2) = corner();
+        typed(&mut a, "SelAll\nArcBlend\n");
+        assert!(
+            last(&a).contains("two arcs of radius 2.5"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(a.scene.doc.objects.len(), 2, "nothing created before Enter");
+        typed(&mut a, "\n");
+        assert!(last(&a).contains("two-arc blend"), "{}", last(&a));
+        assert_eq!(a.scene.doc.objects.len(), 4, "{:?}", a.hud.cmd.transcript());
+        // The 90-degree corner splits into two 45-degree arcs of radius 2.5 on the
+        // circle about (2.5, 2.5, 0): each an exact rational quadratic, midpoint
+        // weight cos(pi/8).
+        let arcs: Vec<usize> = (0..4)
+            .filter(|k| curve(&a, *k).1.iter().any(|w| (w - 1.0).abs() > 1e-12))
+            .collect();
+        assert_eq!(arcs.len(), 2, "two rational arcs");
+        let qm = 2.5 * (1.0 - std::f64::consts::FRAC_1_SQRT_2);
+        let w = ((1.0 + std::f64::consts::FRAC_1_SQRT_2) / 2.0).sqrt();
+        for k in &arcs {
+            let (cvs, weights) = curve(&a, *k);
+            assert_eq!(cvs.len(), 3, "one exact 45-degree arc: 3 control points");
+            assert!((weights[1] - w).abs() < 1e-9, "weight={}", weights[1]);
+        }
+        let has = |p: P3, q: P3| {
+            (0..4).any(|k| {
+                let (s, e) = ends(&a, k);
+                (near(s, p) && near(e, q)) || (near(s, q) && near(e, p))
+            })
+        };
+        // The chain Q1 -> QM -> Q2: the arcs meet on the corner bisector and each
+        // meets a trimmed line at its tangent point.
+        assert!(has([2.5, 0.0, 0.0], [qm, qm, 0.0]), "arc 1");
+        assert!(has([qm, qm, 0.0], [0.0, 2.5, 0.0]), "arc 2");
+        assert!(has([10.0, 0.0, 0.0], [2.5, 0.0, 0.0]), "trimmed line 1");
+        assert!(has([0.0, 2.5, 0.0], [0.0, 10.0, 0.0]), "trimmed line 2");
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), vec![l1, l2], "one Undo restores both lines");
+    }
+
+    /// ArcBlend with Join=Yes (Trim stays Yes): the trimmed pieces and the two arcs
+    /// become ONE exact polycurve replacing the first input; the second input is
+    /// deleted.
+    #[test]
+    fn arc_blend_join_makes_one_polycurve_and_deletes_the_second_input() {
+        let (mut a, l1, l2) = corner();
+        typed(&mut a, &format!("ArcBlend\nJoin=Yes\n{l1}\n{l2}\n\n"));
+        assert!(
+            last(&a).contains("two-arc blend and joined"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let (class, what) = class_and_what(&a, 0);
+        assert_eq!(class, "ON_PolyCurve", "{what}");
+        // The chain runs from the first line's far end to the second's far end, and
+        // the arcs inside stay rational.
+        let (p, wts) = curve(&a, 0);
+        assert!(near(p[0], [10.0, 0.0, 0.0]), "{:?}", p[0]);
+        assert!(near(*p.last().unwrap(), [0.0, 10.0, 0.0]), "{:?}", p.last());
+        assert!(
+            wts.iter().any(|w| (w - 1.0).abs() > 1e-9),
+            "the arcs stay rational"
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), vec![l1, l2], "one Undo restores both lines");
     }
 
     /// The authority's class and What line of display object `k`.

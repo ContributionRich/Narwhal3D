@@ -17,6 +17,7 @@
 //! "Showing <n> hidden objects." / "No objects are hidden." (and the Unlocking/locked
 //! forms), MEASURED Research13 #160/#161/#181. OURS: typed effect/acknowledgement records,
 //! request ordering, revision binding and the explicit `Unsupported` refusals.
+use crate::arc_blend;
 use crate::array;
 use crate::array_linear;
 use crate::array_polar;
@@ -112,6 +113,8 @@ pub enum CommandId {
     Orient = 71,
     /// `Orient3Pt`: a reference frame of three points onto a target frame.
     Orient3Pt = 72,
+    /// `ArcBlend`: a two-arc blend between two curve ends (NEW: no compatibility twin).
+    ArcBlend = 73,
     Join = 42,
     /// `Fillet` (curves): a tangent arc of a radius between two curves, trimming them.
     Fillet = 40,
@@ -193,6 +196,7 @@ impl CommandId {
             44 => Some(Self::Offset),
             45 => Some(Self::Curvature),
             46 => Some(Self::CrvDeviation),
+            73 => Some(Self::ArcBlend),
             57 => Some(Self::PlanarSrf),
             58 => Some(Self::EdgeSrf),
             59 => Some(Self::Cap),
@@ -881,6 +885,8 @@ impl CommandId {
             // MEASURED round 08 R29; `array_linear::ArrayLinearState` owns the steps.
             Self::ArrayLinear => array_linear::descriptor(),
             Self::CrvDeviation => crv_deviation::descriptor(),
+            // NEW: the reference app's page documents the command; `arc_blend::ArcBlendState` owns the steps.
+            Self::ArcBlend => arc_blend::descriptor(),
             // MEASURED: commands.py RectangleCmd (#320). Dynamic steps/modes are owned by
             // `rectangle::RectangleState`; the descriptor supplies the canonical option list
             // and initial steps.
@@ -1321,6 +1327,12 @@ pub enum EffectKind {
     CreateFilletCurves = 39,
     /// One chamfer, laid out as [`EffectKind::CreateFilletCurves`] (group 2 is the line).
     CreateChamferCurves = 40,
+    /// One arc blend: `nc_session_effect_names` gives the first and second curve;
+    /// `nc_session_effect_points` row 0 is `[action_a, action_b, flags]`
+    /// (`arc_blend::KEEP`, `REPLACE`, `DELETE`; `ADD_BLEND`, `ADD_BLEND2`);
+    /// `nc_session_effect_curve` gives group 0/1 (each name's replacement) and group
+    /// 2/3 (the new arcs). APPLIED text = the display name the message shows.
+    CreateArcBlend = 67,
     /// Surface commands (`surface_cmds`): names = inputs (Sweep1: rail then sections);
     /// points = `SurfaceRequest::rows`. APPLIED text = the created display names.
     CreatePlanarSrf = 55,
@@ -1535,6 +1547,8 @@ pub enum Payload {
     CreateFilletCurves(fillet::CornerRequest),
     /// One chamfer's document change.
     CreateChamferCurves(fillet::CornerRequest),
+    /// One arc blend's document change.
+    CreateArcBlend(arc_blend::ArcBlendRequest),
     /// One surface command's exact build (`surface_cmds`).
     Surface(Box<surface_cmds::SurfaceRequest>),
     Execute(Vec<Arg>),
@@ -1609,6 +1623,7 @@ impl Effect {
             Payload::JoinCurves(_) => EffectKind::JoinCurves,
             Payload::CreateFilletCurves(_) => EffectKind::CreateFilletCurves,
             Payload::CreateChamferCurves(_) => EffectKind::CreateChamferCurves,
+            Payload::CreateArcBlend(_) => EffectKind::CreateArcBlend,
             Payload::Surface(ref r) => r.kind(),
             Payload::Execute(_) => EffectKind::Execute,
         }
@@ -1865,6 +1880,8 @@ pub struct Session {
     curvature: curvature::CurvatureState,
     /// `CrvDeviation` curve selection, SubCrv state, and computed deviation/markers.
     crv_deviation: crv_deviation::CrvDeviationState,
+    /// `ArcBlend` curve selection, SubCrv state and the planned blend.
+    arc_blend: arc_blend::ArcBlendState,
 }
 
 /// Display polylines as exact degree-1 output curves (preview only).
@@ -2021,6 +2038,7 @@ impl Session {
             array_linear: array_linear::ArrayLinearState::default(),
             curvature: curvature_state,
             crv_deviation: crv_deviation::CrvDeviationState::default(),
+            arc_blend: arc_blend::ArcBlendState::default(),
         };
         if command == Some(CommandId::Array) {
             session.array.sync(&mut session.protocol);
@@ -2220,6 +2238,10 @@ impl Session {
             Some(CommandId::CrvDeviation) => {
                 next.crv_deviation
                     .feed_curve(&next.protocol, revision, curve)?
+            }
+            Some(CommandId::ArcBlend) => {
+                next.arc_blend
+                    .feed_curve(&mut next.protocol, revision, curve)?
             }
             _ => return Err(Error::Unsupported),
         };
@@ -2648,6 +2670,19 @@ impl Session {
                                 request,
                                 Transition::Cancelled,
                                 Some("nothing to fillet".into()),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(CommandId::ArcBlend) => match self.arc_blend.payload() {
+                        Some(payload) => payload,
+                        None => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some("ArcBlend: nothing to blend".into()),
                                 clear_selection,
                             );
                             return (self, reply);
@@ -4169,6 +4204,19 @@ impl Session {
         if matches!(self.command, Some(CommandId::Fillet | CommandId::Chamfer)) {
             return Ok(self.corner.snapshot(&self.protocol));
         }
+        if self.command == Some(CommandId::ArcBlend) {
+            // ArcBlend shares the record: role, the step, and the next curve to feed.
+            let st = self.arc_blend.snapshot(&self.protocol);
+            return Ok(divide::DivideSnapshot {
+                step_index: st.step_index,
+                step_count: st.step_count,
+                role: st.role,
+                flags: st.flags,
+                curve_count: st.curve_count,
+                value: 0.0,
+                names: st.names,
+            });
+        }
         if self.command != Some(CommandId::Divide) {
             return Err(Error::Unsupported);
         }
@@ -5404,6 +5452,10 @@ impl Session {
             let step = next.crv_deviation.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::ArcBlend) {
+            let step = next.arc_blend.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::ArrayPolar) {
             let step = next.array_polar.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
@@ -6140,6 +6192,7 @@ impl Session {
             Payload::CreateFilletCurves(request) | Payload::CreateChamferCurves(request) => {
                 &request.names
             }
+            Payload::CreateArcBlend(request) => &request.names,
             _ => &[],
         })
     }
@@ -6267,6 +6320,7 @@ impl Session {
             Payload::CreateOffsetCurve(ref request) => request.rows(),
             Payload::CreateFilletCurves(ref request)
             | Payload::CreateChamferCurves(ref request) => request.rows(),
+            Payload::CreateArcBlend(ref request) => request.rows(),
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
                 if let Some(r) = radius {
@@ -6306,6 +6360,7 @@ impl Session {
             Payload::CreateFilletCurves(request) | Payload::CreateChamferCurves(request) => {
                 request.curves.clone()
             }
+            Payload::CreateArcBlend(request) => request.curves.clone(),
             _ => Vec::new(),
         })
     }
@@ -6797,6 +6852,14 @@ impl Session {
                     return Err(Error::Malformed);
                 }
                 let message = fillet::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                (Transition::Done, message)
+            }
+            (Payload::CreateArcBlend(request), Outcome::Applied { revision, text }) => {
+                if revision <= pending.base_revision || !valid_text(text) {
+                    return Err(Error::Malformed);
+                }
+                let message = arc_blend::applied_message(request, text).ok_or(Error::Malformed)?;
                 next.revision = revision;
                 (Transition::Done, message)
             }

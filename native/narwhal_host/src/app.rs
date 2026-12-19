@@ -1986,6 +1986,7 @@ impl App {
             | Effect::Trim(_)
             | Effect::Divide(_)
             | Effect::Extend(_)
+            | Effect::ArcBlend(_)
             | Effect::MarkCurvature { .. } => Err("a curve effect outside its handler".into()),
             Effect::Point(p) => label(Geometry::Point(p), h, doc, "point"),
             Effect::Line(a, b) => label(Geometry::Curve(line_curve(a, b)), h, doc, "line"),
@@ -2607,6 +2608,20 @@ impl App {
         }
         if let Some(c) = self.tool_command(word) {
             return c;
+        }
+        // ArcBlend is dispatched by name: it is not a catalog entry (the catalog's rows
+        // are measured from the reference app's own command sources; ArcBlend's shape is
+        // not one of them), so the catalog cannot resolve it.
+        if word.trim_start_matches(['_', '-']).eq_ignore_ascii_case("ArcBlend") {
+            self.runner.selection = self.selection_names();
+            let step = self
+                .runner
+                .start_native(narwhal_command_core::engine::CommandId::ArcBlend, "ArcBlend")
+                .expect("start_native always starts");
+            self.hud.cmd.set_last("ArcBlend");
+            let c = self.log(step);
+            changed.geometry |= c.geometry;
+            return changed;
         }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {
             let v = self.hud.bands(self.width, self.height).viewport;

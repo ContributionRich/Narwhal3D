@@ -5,6 +5,7 @@
 //! into one bounded registry; independent sessions never share state. See
 //! `include/command_core.h` for the exact contract and `README.md` for its scope.
 pub mod arc;
+pub mod arc_blend;
 pub mod array;
 pub mod array_linear;
 pub mod array_polar;
@@ -1330,6 +1331,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             engine::Payload::TrimCurves(request) => request.rows()[0],
             engine::Payload::CreateFilletCurves(request)
             | engine::Payload::CreateChamferCurves(request) => request.rows()[0],
+            engine::Payload::CreateArcBlend(request) => request.rows()[0],
             engine::Payload::CreateArrayLinear(request) => {
                 request.offsets.first().copied().unwrap_or([0.0; 3])
             }
