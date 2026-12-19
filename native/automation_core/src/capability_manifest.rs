@@ -41,9 +41,11 @@ pub struct HostHooks {
     pub export_destination: bool,
     pub viewport_capture: bool,
     pub frame_view: bool,
+    #[serde(default)]
+    pub file_actions: bool,
 }
 impl HostHooks {
-    /// All four hooks present. Call ONLY from a host that actually observed
+    /// All hooks present. Call ONLY from a host that actually observed
     /// each hook in the current session; it is never a default for an
     /// unobserved host (omitted hooks must stay unavailable, see lib.rs).
     pub fn present() -> Self {
@@ -52,6 +54,7 @@ impl HostHooks {
             export_destination: true,
             viewport_capture: true,
             frame_view: true,
+            file_actions: true,
         }
     }
     /// No modeling hooks: the metadata-only reader attaches none of them.
@@ -61,6 +64,7 @@ impl HostHooks {
             export_destination: false,
             viewport_capture: false,
             frame_view: false,
+            file_actions: false,
         }
     }
 }
@@ -299,6 +303,24 @@ pub fn manifest(request: &ManifestRequest) -> Result<Value, &'static str> {
                         tool_blockers,
                         modeling_scope,
                         false,
+                    )
+                }
+                "narwhal_save" | "narwhal_save_as" | "narwhal_open" | "narwhal_import" => {
+                    let tool_blockers = if !modeling_scope {
+                        scope_blocker()
+                    } else if !request.hooks.file_actions {
+                        vec!["host_file_action_hook_unavailable".to_string()]
+                    } else {
+                        Vec::new()
+                    };
+                    let kernel = matches!(tool.name.as_str(), "narwhal_open" | "narwhal_import");
+                    // Per-call local confirmation / file-picker consent is
+                    // always required regardless of modeling Build mode.
+                    (
+                        tool_blockers.is_empty(),
+                        tool_blockers,
+                        modeling_scope,
+                        kernel,
                     )
                 }
                 "narwhal_capture_view" => {

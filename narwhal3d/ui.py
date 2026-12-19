@@ -6228,7 +6228,8 @@ def _ai_invalidate(reason="cancelled"):
         if modeling_pending is not None and modeling_pending.get('job') is not None:
             modeling_pending['job'].close()
         for key in ("transport_output", "transport_thread", "read_grant", "consent_scope", "box_pending",
-                            "action_pending", "review_batch", "review_view", "review_drawn_pending", "review_layout_key"):
+                            "action_pending", "review_batch", "review_view", "review_drawn_pending", "review_layout_key",
+                            "file_action_pending"):
             _ai.pop(key, None)
     return cancelled
 
@@ -6375,6 +6376,60 @@ def _ai_advance_review_batch(batch):
                 _ai['state'].add_message('status','Export completed.' if not result['is_error'] else 'Export not completed: '+result['output']['outcome'])
             batch['results'].append(result)
             batch['next']+=1
+            continue
+        if call['name'] in ('narwhal_save', 'narwhal_save_as', 'narwhal_open', 'narwhal_import'):
+            plan = workflow._exchange(dict(op='resolve_call', token=batch['token'], binding=workflow._binding(scope[0]), call_id=call['id']))
+            if plan['kind'] == 'result':
+                batch['results'].append(dict(call_id=call['id'], output=plan['output'], is_error=True))
+                batch['next'] += 1
+                continue
+            from . import ai_modeling
+            kind = call['name'][len('narwhal_'):]
+            _ai['state'].status = 'awaiting_approval'
+            result_index = len(batch['results'])
+            batch['results'].append(None)
+            batch['next'] += 1
+            pending_fa = dict(batch=batch, call_id=call['id'], kind=kind, index=result_index, replay_state={})
+            _ai['file_action_pending'] = pending_fa
+
+            def run_in_app_file_action(*, from_replay=False):
+                if _ai.get('file_action_pending') is not pending_fa:
+                    return False
+                try:
+                    res = ai_modeling.file_action_with_local_consent(
+                        app_state, workflow, batch['token'], call['id'], kind, scope[0],
+                        lambda: _ai_check_review_batch(batch), external=False,
+                        replay=lambda: run_in_app_file_action(from_replay=True),
+                        replay_state=pending_fa['replay_state'])
+                    if res is ai_modeling._FILE_ACTION_PENDING:
+                        return False
+                    if _ai.get('file_action_pending') is pending_fa:
+                        _ai.pop('file_action_pending', None)
+                    batch['results'][result_index] = res
+                    _ai['state'].add_message('status', f"{kind.replace('_', ' ').title()}: {res['output']['outcome']}")
+                    if kind == 'open' and not res['is_error']:
+                        _ai_invalidate('document_replaced')
+                        return False
+                    if from_replay:
+                        _ai_resume_review_batch(batch)
+                        _tag_redraw_bands()
+                    return True
+                except Exception:
+                    if not from_replay:
+                        if _ai.get('file_action_pending') is pending_fa:
+                            _ai.pop('file_action_pending', None)
+                        raise
+                    if _ai.get('file_action_pending') is pending_fa:
+                        _ai.pop('file_action_pending', None)
+                        _ai_invalidate('file_action_failed')
+                        _ai['state'].status = 'error'
+                        _ai['state'].error = 'File action stopped; inspect the document before retrying.'
+                        _ai['state'].add_message('status', _ai['state'].error)
+                        _tag_redraw_bands()
+                    return False
+
+            if not run_in_app_file_action():
+                return False
             continue
         if call['name'] == 'narwhal_capture_view':
             plan = workflow._exchange(dict(op='resolve_call',token=batch['token'],binding=workflow._binding(scope[0]),call_id=call['id']))
@@ -6534,7 +6589,7 @@ def _ai_poll_action_review(pending):
 
 
 def _ai_read_results(workflow, outcome, document_context):
-    if any(call['name'] in ('narwhal_model', 'narwhal_revolved_profile_design','narwhal_negative_space_design','narwhal_export','narwhal_capture_view','narwhal_create_sphere','narwhal_create_cylinder','narwhal_create_cone')
+    if any(call['name'] in ('narwhal_model', 'narwhal_revolved_profile_design','narwhal_negative_space_design','narwhal_export','narwhal_save','narwhal_save_as','narwhal_open','narwhal_import','narwhal_capture_view','narwhal_create_sphere','narwhal_create_cylinder','narwhal_create_cone')
            for call in outcome['response']['tool_calls']):
         return _ai_begin_review_batch(workflow, outcome, document_context)
     from .automation_tools import ApplicationReader

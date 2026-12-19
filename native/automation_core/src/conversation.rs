@@ -135,6 +135,8 @@ pub struct Conversation {
     visual_permits: HashSet<String>,
     exports: crate::export_action::Gate,
     external_exports: crate::export_action::ExternalGate,
+    file_actions: crate::file_action::Gate,
+    external_file_actions: crate::file_action::ExternalGate,
     external_visuals: crate::visual::ExternalGate,
     plan_evidence: crate::plan::Evidence,
     verification: crate::verification::Evidence,
@@ -192,6 +194,8 @@ impl Conversation {
             visual_permits: HashSet::new(),
             exports: crate::export_action::Gate::default(),
             external_exports: crate::export_action::ExternalGate::default(),
+            file_actions: crate::file_action::Gate::default(),
+            external_file_actions: crate::file_action::ExternalGate::default(),
             external_visuals: crate::visual::ExternalGate::default(),
             plan_evidence: crate::plan::Evidence::default(),
             verification: crate::verification::Evidence::default(),
@@ -258,6 +262,8 @@ impl Conversation {
         self.visual_permits.clear();
         self.exports.clear();
         self.external_exports.clear();
+        self.file_actions.clear();
+        self.external_file_actions.clear();
         self.external_visuals.clear();
         self.receipt_timeline.clear();
         self.provider_recovery_enabled = false;
@@ -287,6 +293,8 @@ impl Conversation {
         let (box_objects, box_receipts) = self.verification.capsule_receipts();
         let (export_receipts, _) = self.exports.capsule_exports();
         let (ext_export_receipts, _) = self.external_exports.capsule_exports();
+        let (file_action_receipts, _) = self.file_actions.capsule_file_actions();
+        let (ext_file_action_receipts, _) = self.external_file_actions.capsule_file_actions();
         for obj in modeling.committed_objects.into_iter().chain(box_objects) {
             if let Some(existing) = self
                 .retained_committed_objects
@@ -309,6 +317,8 @@ impl Conversation {
             .chain(box_receipts)
             .chain(export_receipts)
             .chain(ext_export_receipts)
+            .chain(file_action_receipts)
+            .chain(ext_file_action_receipts)
         {
             if !self
                 .retained_receipts
@@ -333,11 +343,19 @@ impl Conversation {
         for event in self.external_exports.drain_timeline_events() {
             self.receipt_timeline.record_export(event);
         }
+        for event in self.file_actions.drain_timeline_events() {
+            self.receipt_timeline.record_file_action(event);
+        }
+        for event in self.external_file_actions.drain_timeline_events() {
+            self.receipt_timeline.record_file_action(event);
+        }
     }
     pub fn receipt_timeline(&self) -> Value {
         let live_authority = self.modeling.has_in_flight()
             || self.exports.has_in_flight()
-            || self.external_exports.has_in_flight();
+            || self.external_exports.has_in_flight()
+            || self.file_actions.has_in_flight()
+            || self.external_file_actions.has_in_flight();
         let unconfirmed_count = self.modeling.consumed_count();
         self.receipt_timeline
             .snapshot(live_authority, unconfirmed_count)
@@ -348,6 +366,8 @@ impl Conversation {
         let mut cancelled_ids = self.modeling.in_flight_call_ids();
         cancelled_ids.extend(self.exports.in_flight_call_ids());
         cancelled_ids.extend(self.external_exports.in_flight_call_ids());
+        cancelled_ids.extend(self.file_actions.in_flight_call_ids());
+        cancelled_ids.extend(self.external_file_actions.in_flight_call_ids());
         if !cancelled_ids.is_empty() || self.pending.is_some() || self.calls.is_some() {
             self.receipt_timeline.record_cancelled(cancelled_ids);
         }
@@ -362,6 +382,8 @@ impl Conversation {
         self.visual_permits.clear();
         self.exports.clear();
         self.external_exports.clear();
+        self.file_actions.clear();
+        self.external_file_actions.clear();
         self.external_visuals.clear();
         self.generation += 1;
         self.pending = None;
@@ -1246,6 +1268,133 @@ impl Conversation {
         lookup["recovery_advice"] = json!(advice);
         Ok(lookup)
     }
+    fn external_file_action_owner(&self, binding: &Binding) -> Result<Token, &'static str> {
+        if binding != &self.binding || !binding.allow_reads {
+            return Err("file_action_context_stale");
+        }
+        Ok(Token {
+            conversation: self.id,
+            generation: self.generation,
+            request: 0,
+        })
+    }
+    pub fn external_file_action(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        kind: crate::file_action::FileActionKind,
+        context: crate::modeling::Context,
+        doc_state: crate::file_action::DocumentState,
+    ) -> Result<Value, &'static str> {
+        let session = self.external_file_action_owner(&binding)?;
+        if context.document_session != binding.document_context {
+            return Err("file_action_context_stale");
+        }
+        if self.used_call_ids.contains(&request_id) {
+            return Err("file_action_replayed_or_budget");
+        }
+        let result = self.external_file_actions.stage(
+            session,
+            request_id.clone(),
+            kind,
+            context,
+            doc_state,
+        )?;
+        self.used_call_ids.insert(request_id);
+        self.sync_receipt_timeline();
+        Ok(result)
+    }
+    pub fn check_external_file_action_context(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        current: crate::modeling::Context,
+    ) -> Result<Value, &'static str> {
+        let session = self.external_file_action_owner(&binding)?;
+        let out = self
+            .external_file_actions
+            .check_fresh(&session, &request_id, &current);
+        self.sync_receipt_timeline();
+        out
+    }
+    pub fn settle_external_file_action_unsaved(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        before: Option<crate::modeling::Context>,
+        current: crate::modeling::Context,
+        proceed: bool,
+        outcome_if_stopped: Option<crate::file_action::Outcome>,
+    ) -> Result<Value, &'static str> {
+        let session = self.external_file_action_owner(&binding)?;
+        let pre = before.as_ref().unwrap_or(&current);
+        let out = self.external_file_actions.settle_unsaved(
+            &session,
+            &request_id,
+            pre,
+            &current,
+            proceed,
+            outcome_if_stopped,
+        );
+        self.sync_receipt_timeline();
+        out
+    }
+    pub fn decide_external_file_action(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        current: crate::modeling::Context,
+        allow: bool,
+    ) -> Result<Value, &'static str> {
+        let session = self.external_file_action_owner(&binding)?;
+        let out = self
+            .external_file_actions
+            .decide_consent(&session, &request_id, &current, allow);
+        self.sync_receipt_timeline();
+        out
+    }
+    pub fn finish_external_file_action(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        current: crate::modeling::Context,
+        outcome: crate::file_action::Outcome,
+        file_bytes: u64,
+        object_count: u64,
+    ) -> Result<Value, &'static str> {
+        let session = self.external_file_action_owner(&binding)?;
+        let out = self.external_file_actions.finish(
+            &session,
+            &request_id,
+            outcome,
+            file_bytes,
+            object_count,
+            &current,
+        );
+        self.sync_receipt_timeline();
+        out
+    }
+    pub fn abort_external_file_action(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+    ) -> Result<Value, &'static str> {
+        let session = self.external_file_action_owner(&binding)?;
+        let out = self.external_file_actions.abort(&session, &request_id);
+        self.sync_receipt_timeline();
+        out
+    }
+    pub fn external_file_action_result(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+    ) -> Result<Value, &'static str> {
+        let session = self.external_file_action_owner(&binding)?;
+        let mut lookup = self.external_file_actions.lookup(&session, &request_id)?;
+        let advice = crate::retry_guidance::for_file_action_lookup(&request_id, &lookup);
+        lookup["recovery_advice"] = json!(advice);
+        Ok(lookup)
+    }
     fn external_visual_owner(&self, binding: &Binding) -> Result<Token, &'static str> {
         if binding != &self.binding || !binding.allow_reads {
             return Err("visual_context_stale");
@@ -1346,13 +1495,16 @@ impl Conversation {
         let stale_code = match domain {
             crate::retry_guidance::Domain::Modeling => "modeling_context_stale",
             crate::retry_guidance::Domain::Export => "export_context_stale",
+            crate::retry_guidance::Domain::FileAction => "file_action_context_stale",
             crate::retry_guidance::Domain::Visual => "visual_context_stale",
             crate::retry_guidance::Domain::Read => "context_stale",
         };
         if binding != self.binding
             || (matches!(
                 domain,
-                crate::retry_guidance::Domain::Export | crate::retry_guidance::Domain::Visual
+                crate::retry_guidance::Domain::Export
+                    | crate::retry_guidance::Domain::FileAction
+                    | crate::retry_guidance::Domain::Visual
             ) && !binding.allow_reads)
         {
             input.publication = crate::retry_guidance::PublicationState::NotApplied;
@@ -1399,6 +1551,22 @@ impl Conversation {
                     Err("export_not_found") => {
                         if self.used_call_ids.contains(&id) {
                             refused(&mut input, "export_replayed_or_budget");
+                        }
+                        crate::retry_guidance::classify(&input)?
+                    }
+                    Err(err) => {
+                        refused(&mut input, err);
+                        crate::retry_guidance::classify(&input)?
+                    }
+                }
+            }
+            crate::retry_guidance::Domain::FileAction => {
+                let session = self.external_file_action_owner(&binding)?;
+                match self.external_file_actions.lookup(&session, &id) {
+                    Ok(lookup) => crate::retry_guidance::for_file_action_lookup(&id, &lookup),
+                    Err("file_action_not_found") => {
+                        if self.used_call_ids.contains(&id) {
+                            refused(&mut input, "file_action_replayed_or_budget");
                         }
                         crate::retry_guidance::classify(&input)?
                     }
@@ -1942,6 +2110,11 @@ impl Conversation {
         if call.name == "narwhal_export" {
             return Ok(json!({"kind":"local_export","arguments":call.arguments}));
         }
+        if let Some(kind) = crate::file_action::FileActionKind::from_tool_name(&call.name) {
+            return Ok(
+                json!({"kind":"local_file_action","action":kind,"arguments":call.arguments}),
+            );
+        }
         if call.name == "narwhal_frame" {
             return Ok(json!({"kind":"frame_objects","arguments":call.arguments}));
         }
@@ -2211,6 +2384,132 @@ impl Conversation {
         let result = self.exports.finish(&token, &call_id, outcome, file_bytes)?;
         self.sync_receipt_timeline();
         Ok(json!({"result":result}))
+    }
+    pub fn stage_file_action(
+        &mut self,
+        token: Token,
+        binding: Binding,
+        call_id: String,
+        context: crate::modeling::Context,
+        doc_state: crate::file_action::DocumentState,
+    ) -> Result<Value, &'static str> {
+        let call = self.resolve_call(&token, binding.clone(), &call_id)?;
+        if self.active_turn_intent == crate::inspection_requests::TurnIntent::Inspect {
+            return Err("inspection_only");
+        }
+        if call["kind"] != "local_file_action" {
+            return Err("not_a_file_action_call");
+        }
+        if context.document_session != binding.document_context {
+            return Err("file_action_context_stale");
+        }
+        let kind: crate::file_action::FileActionKind =
+            serde_json::from_value(call["action"].clone()).map_err(|_| "not_a_file_action_call")?;
+        let out = self
+            .file_actions
+            .stage(token, call_id, kind, context, doc_state)?;
+        self.sync_receipt_timeline();
+        Ok(out)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn settle_file_action_unsaved(
+        &mut self,
+        token: Token,
+        binding: Binding,
+        call_id: String,
+        current: crate::modeling::Context,
+        proceed: bool,
+        outcome_if_stopped: Option<crate::file_action::Outcome>,
+    ) -> Result<Value, &'static str> {
+        self.settle_file_action_unsaved_with_before(
+            token,
+            binding,
+            call_id,
+            None,
+            current,
+            proceed,
+            outcome_if_stopped,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn settle_file_action_unsaved_with_before(
+        &mut self,
+        token: Token,
+        binding: Binding,
+        call_id: String,
+        before: Option<crate::modeling::Context>,
+        current: crate::modeling::Context,
+        proceed: bool,
+        outcome_if_stopped: Option<crate::file_action::Outcome>,
+    ) -> Result<Value, &'static str> {
+        let call = self.resolve_call(&token, binding, &call_id)?;
+        if self.active_turn_intent == crate::inspection_requests::TurnIntent::Inspect {
+            return Err("inspection_only");
+        }
+        if call["kind"] != "local_file_action" {
+            return Err("not_a_file_action_call");
+        }
+        let pre = before.as_ref().unwrap_or(&current);
+        let out = self.file_actions.settle_unsaved(
+            &token,
+            &call_id,
+            pre,
+            &current,
+            proceed,
+            outcome_if_stopped,
+        )?;
+        self.sync_receipt_timeline();
+        Ok(out)
+    }
+    pub fn decide_file_action(
+        &mut self,
+        token: Token,
+        binding: Binding,
+        call_id: String,
+        current: crate::modeling::Context,
+        allow: bool,
+    ) -> Result<Value, &'static str> {
+        let call = self.resolve_call(&token, binding, &call_id)?;
+        if self.active_turn_intent == crate::inspection_requests::TurnIntent::Inspect {
+            return Err("inspection_only");
+        }
+        if call["kind"] != "local_file_action" {
+            return Err("not_a_file_action_call");
+        }
+        let out = self
+            .file_actions
+            .decide_consent(&token, &call_id, &current, allow)?;
+        self.sync_receipt_timeline();
+        Ok(out)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_file_action(
+        &mut self,
+        token: Token,
+        binding: Binding,
+        call_id: String,
+        current: crate::modeling::Context,
+        outcome: crate::file_action::Outcome,
+        file_bytes: u64,
+        object_count: u64,
+    ) -> Result<Value, &'static str> {
+        let call = self.resolve_call(&token, binding, &call_id)?;
+        if self.active_turn_intent == crate::inspection_requests::TurnIntent::Inspect {
+            return Err("inspection_only");
+        }
+        if call["kind"] != "local_file_action" {
+            return Err("not_a_file_action_call");
+        }
+        let result = self.file_actions.finish(
+            &token,
+            &call_id,
+            outcome,
+            file_bytes,
+            object_count,
+            &current,
+        )?;
+        self.sync_receipt_timeline();
+        Ok(json!({"result": result}))
     }
     pub fn stage_box(
         &mut self,
@@ -2605,6 +2904,8 @@ impl Conversation {
                 self.modeling.check_result(&token, result)?;
             } else if call.name == "narwhal_export" {
                 self.exports.verify(&token, result)?;
+            } else if crate::file_action::FileActionKind::from_tool_name(&call.name).is_some() {
+                self.file_actions.verify(&token, result)?;
             } else if call.name == "narwhal_capture_view" {
                 if !self.visual_permits.contains(&call.id) {
                     return Err("viewport_sharing_not_approved");
@@ -2678,7 +2979,13 @@ impl Conversation {
                 result.is_error
                     || matches!(
                         call.name.as_str(),
-                        "narwhal_model" | "narwhal_export" | "narwhal_capture_view"
+                        "narwhal_model"
+                            | "narwhal_export"
+                            | "narwhal_save"
+                            | "narwhal_save_as"
+                            | "narwhal_open"
+                            | "narwhal_import"
+                            | "narwhal_capture_view"
                     )
             })
             .map(|(call, result)| crate::retry_guidance::for_tool_result(&call.name, result))
@@ -2717,6 +3024,10 @@ impl Conversation {
         let (box_objects, box_receipts) = self.verification.capsule_receipts();
         let (export_receipts, export_unresolved) = self.exports.capsule_exports();
         let (ext_export_receipts, ext_export_unresolved) = self.external_exports.capsule_exports();
+        let (file_action_receipts, file_action_unresolved) =
+            self.file_actions.capsule_file_actions();
+        let (ext_file_action_receipts, ext_file_action_unresolved) =
+            self.external_file_actions.capsule_file_actions();
 
         let host_supplied_fp = document_fingerprint.is_some();
         let document = DocumentAnchor {
@@ -2762,6 +3073,8 @@ impl Conversation {
             .chain(box_receipts)
             .chain(export_receipts)
             .chain(ext_export_receipts)
+            .chain(file_action_receipts)
+            .chain(ext_file_action_receipts)
         {
             if seen_receipt_ids.insert((receipt.source, receipt.call_id.clone())) {
                 receipts.push(receipt);
@@ -2796,7 +3109,12 @@ impl Conversation {
                 related_call_id: Some(call_id),
             });
         }
-        for item in export_unresolved.into_iter().chain(ext_export_unresolved) {
+        for item in export_unresolved
+            .into_iter()
+            .chain(ext_export_unresolved)
+            .chain(file_action_unresolved)
+            .chain(ext_file_action_unresolved)
+        {
             if unresolved_work.len() >= MAX_UNRESOLVED_ITEMS {
                 break;
             }
@@ -2883,6 +3201,8 @@ impl Conversation {
             || self.modeling.has_in_flight()
             || self.exports.has_in_flight()
             || self.external_exports.has_in_flight()
+            || self.file_actions.has_in_flight()
+            || self.external_file_actions.has_in_flight()
         {
             return Err("resume_busy");
         }
@@ -3271,6 +3591,50 @@ pub enum Input {
         binding: Binding,
         request_id: String,
     },
+    ExternalFileAction {
+        binding: Binding,
+        request_id: String,
+        kind: crate::file_action::FileActionKind,
+        context: crate::modeling::Context,
+        doc_state: crate::file_action::DocumentState,
+    },
+    CheckExternalFileActionContext {
+        binding: Binding,
+        request_id: String,
+        current: crate::modeling::Context,
+    },
+    SettleExternalFileActionUnsaved {
+        binding: Binding,
+        request_id: String,
+        #[serde(default)]
+        before: Option<crate::modeling::Context>,
+        current: crate::modeling::Context,
+        proceed: bool,
+        #[serde(default)]
+        outcome_if_stopped: Option<crate::file_action::Outcome>,
+    },
+    DecideExternalFileAction {
+        binding: Binding,
+        request_id: String,
+        current: crate::modeling::Context,
+        allow: bool,
+    },
+    FinishExternalFileAction {
+        binding: Binding,
+        request_id: String,
+        current: crate::modeling::Context,
+        outcome: crate::file_action::Outcome,
+        file_bytes: u64,
+        object_count: u64,
+    },
+    AbortExternalFileAction {
+        binding: Binding,
+        request_id: String,
+    },
+    ExternalFileActionResult {
+        binding: Binding,
+        request_id: String,
+    },
     ExternalVisual {
         binding: Binding,
         request_id: String,
@@ -3313,6 +3677,40 @@ pub enum Input {
         call_id: String,
         outcome: crate::export_action::Outcome,
         file_bytes: u64,
+    },
+    StageFileAction {
+        token: Token,
+        binding: Binding,
+        call_id: String,
+        context: crate::modeling::Context,
+        doc_state: crate::file_action::DocumentState,
+    },
+    SettleFileActionUnsaved {
+        token: Token,
+        binding: Binding,
+        call_id: String,
+        #[serde(default)]
+        before: Option<crate::modeling::Context>,
+        current: crate::modeling::Context,
+        proceed: bool,
+        #[serde(default)]
+        outcome_if_stopped: Option<crate::file_action::Outcome>,
+    },
+    DecideFileAction {
+        token: Token,
+        binding: Binding,
+        call_id: String,
+        current: crate::modeling::Context,
+        allow: bool,
+    },
+    FinishFileAction {
+        token: Token,
+        binding: Binding,
+        call_id: String,
+        current: crate::modeling::Context,
+        outcome: crate::file_action::Outcome,
+        file_bytes: u64,
+        object_count: u64,
     },
     ModelingView {
         direction: [f64; 3],
@@ -4456,7 +4854,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 42);
+        assert_eq!(tools.len(), 46);
         assert!(
             tools
                 .iter()

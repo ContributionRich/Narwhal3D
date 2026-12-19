@@ -20,7 +20,7 @@ _CURVE_DETAIL_PAGE_CODES = frozenset((
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.revolved_profile_design', 'narwhal.model', 'narwhal.negative_space_design', 'narwhal.model_result', 'narwhal.model_cancel', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.pinned_read', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result', 'narwhal.receipt_timeline', 'narwhal.recipe_lineage', 'narwhal.surface_net_variation', 'narwhal.reconcile_resume', 'narwhal.draft', 'narwhal.parameter_template', 'narwhal.parameter_answers', 'narwhal.capabilities', 'narwhal.rail_pipe_design', 'narwhal.compare_candidates', 'narwhal.select', 'narwhal.curve_detail_page', 'narwhal.clearance_report', 'narwhal.surface_samples', 'narwhal.section_curve_family', 'narwhal.loft_input_report', 'narwhal.context_pack'))
+    modeling_tools = frozenset(('narwhal.revolved_profile_design', 'narwhal.model', 'narwhal.negative_space_design', 'narwhal.model_result', 'narwhal.model_cancel', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.pinned_read', 'narwhal.export', 'narwhal.export_result', 'narwhal.save', 'narwhal.save_as', 'narwhal.open', 'narwhal.import', 'narwhal.file_action_result', 'narwhal.capture_view', 'narwhal.capture_view_result', 'narwhal.receipt_timeline', 'narwhal.recipe_lineage', 'narwhal.surface_net_variation', 'narwhal.reconcile_resume', 'narwhal.draft', 'narwhal.parameter_template', 'narwhal.parameter_answers', 'narwhal.capabilities', 'narwhal.rail_pipe_design', 'narwhal.compare_candidates', 'narwhal.select', 'narwhal.curve_detail_page', 'narwhal.clearance_report', 'narwhal.surface_samples', 'narwhal.section_curve_family', 'narwhal.loft_input_report', 'narwhal.context_pack'))
     def __init__(self, app, version, document_session, scope_check, *, library_path=None):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -28,6 +28,9 @@ class ModelingReader:
         state = ai_assistant.AssistantState(provider=ai_assistant.set_provider('openai_compatible', 'mcp-local-reviewed', 'http://localhost/v1'))
         self._workflow = ai_assistant.WorkflowSession(state, document_session, allow_reads=True, library_path=library_path)
         self._export_timer = None
+        self._file_action_timer = None
+        self._in_file_action = False
+        self._close_pending = False
         self._visual_pending = None
 
     def validate(self, tool, arguments):
@@ -39,8 +42,9 @@ class ModelingReader:
         try:
             self._workflow._exchange(dict(op='validate_modeling_mcp', name=tool, arguments=arguments))
         except ai_assistant.WorkflowUnavailable as exc:
-            if str(exc) == 'capability_manifest_unsupported_version':
-                raise ReadError('capability_manifest_unsupported_version') from None
+            code = str(exc)
+            if code in ('capability_manifest_unsupported_version', 'path_arguments_not_allowed', 'invalid_file_action_arguments'):
+                raise ReadError(code) from None
             raise ReadError('invalid_arguments') from None
 
     def _retry_advice(self, *, domain, binding, request_id=None, status=None, code=None, is_error=False):
@@ -89,13 +93,14 @@ class ModelingReader:
         Any probe failure reports the hook unavailable, never present.
         """
         hooks = dict(modeling_review=False, export_destination=False,
-                     viewport_capture=False, frame_view=False)
+                     viewport_capture=False, frame_view=False, file_actions=False)
         try:
             import bpy
             background = bool(getattr(bpy.app, 'background', True))
             from . import filedialog
-            hooks['export_destination'] = (not background
-                                           and filedialog.backend() is not None)
+            dialog_ready = (not background and filedialog.backend() is not None)
+            hooks['export_destination'] = dialog_ready
+            hooks['file_actions'] = dialog_ready
             hooks['modeling_review'] = (
                 not background
                 and self._operator_registered(
@@ -183,6 +188,13 @@ class ModelingReader:
                 raise ReadError('object_not_found') from None
         if tool == 'narwhal.export':
             return self._stage_export(arguments)
+        if tool == 'narwhal.file_action_result':
+            try:
+                return self._workflow._exchange(dict(op='external_file_action_result',binding=self._workflow._binding(self._document_session),**arguments))
+            except ai_assistant.WorkflowUnavailable:
+                raise ReadError('object_not_found') from None
+        if tool in ('narwhal.save', 'narwhal.save_as', 'narwhal.open', 'narwhal.import'):
+            return self._stage_file_action(tool, arguments)
         if tool == 'narwhal.compare_candidates':
             try:
                 result = self._workflow._exchange(dict(op='compare_candidates', **arguments))
@@ -329,7 +341,7 @@ class ModelingReader:
                             state.status = 'connected'
             return outcome
         from . import ui
-        if ui._ai.get('external_export_pending') or ui._ai.get('modeling_pending') or ui._ai.get('review_batch') or ui._ai.get('visual_pending') or ui._ai['state'].status == 'sending':
+        if ui._ai.get('external_export_pending') or ui._ai.get('external_file_action_pending') or ui._ai.get('modeling_pending') or ui._ai.get('review_batch') or ui._ai.get('visual_pending') or ui._ai['state'].status == 'sending':
             advice = self._retry_advice(domain='modeling', binding=binding,
                                         request_id=arguments.get('request_id'), status='busy')
             return dict(status='busy', applied=False, recovery_advice=advice)
@@ -357,8 +369,8 @@ class ModelingReader:
     def _stage_export(self,arguments):
         from . import ui
         binding=self._workflow._binding(self._document_session)
-        if self._export_timer is not None or any(ui._ai.get(key) for key in (
-                'modeling_pending','review_batch','visual_pending','external_export_pending')):
+        if self._export_timer is not None or self._file_action_timer is not None or any(ui._ai.get(key) for key in (
+                'modeling_pending','review_batch','visual_pending','external_export_pending','external_file_action_pending')):
             advice = self._retry_advice(domain='export', binding=binding,
                                         request_id=arguments.get('request_id'), status='busy')
             return dict(status='busy',exported=False,recovery_advice=advice)
@@ -401,12 +413,88 @@ class ModelingReader:
             return self._workflow._exchange(dict(op='external_export_result',binding=binding,request_id=arguments['request_id']))
         return descriptor
 
+    def _stage_file_action(self, tool, arguments):
+        from . import ui
+        binding = self._workflow._binding(self._document_session)
+        kind = tool.split('.', 1)[1]
+        if self._file_action_timer is not None or self._export_timer is not None or any(ui._ai.get(key) for key in (
+                'modeling_pending', 'review_batch', 'visual_pending', 'external_export_pending', 'external_file_action_pending')):
+            advice = self._retry_advice(domain='file_action', binding=binding,
+                                        request_id=arguments.get('request_id'), status='busy')
+            return dict(status='busy', completed=False, recovery_advice=advice)
+        doc_state = _file_action_doc_state(self._app)
+        try:
+            descriptor = self._workflow._exchange(dict(
+                op='external_file_action', binding=binding,
+                request_id=arguments['request_id'], kind=kind,
+                context=context(self._app, self._document_session), doc_state=doc_state))
+        except ai_assistant.WorkflowUnavailable as exc:
+            native_code = str(exc) or 'file_action_replayed_or_unavailable'
+            advice = self._retry_advice(domain='file_action', binding=binding,
+                                        request_id=arguments.get('request_id'), status='refused',
+                                        code=native_code, is_error=True)
+            return dict(status='refused', completed=False, code='file_action_replayed_or_unavailable',
+                        guidance='Poll file_action_result with the original request_id; never replay file actions after timeout.',
+                        recovery_advice=advice)
+        if descriptor.get('status') == 'refused':
+            return descriptor
+        pending = dict(reader=self, request_id=arguments['request_id'], kind=kind)
+        ui._ai['external_file_action_pending'] = pending
+        replay_state = {}
+
+        def run_file_action():
+            if self._file_action_timer is not run_file_action or ui._ai.get('external_file_action_pending') is not pending:
+                return None
+            finished = True
+            self._in_file_action = True
+            try:
+                self._scope_check()
+                outcome = file_action_with_local_consent(
+                    self._app, self._workflow, None, arguments['request_id'], kind,
+                    self._document_session, self._scope_check, external=True,
+                    replay=run_file_action, replay_state=replay_state)
+                if outcome is _FILE_ACTION_PENDING:
+                    finished = False
+                    return None
+            except Exception:
+                try:
+                    self._workflow._exchange(dict(
+                        op='abort_external_file_action', binding=binding,
+                        request_id=arguments['request_id']))
+                except Exception:
+                    pass
+            finally:
+                self._in_file_action = False
+                if finished:
+                    self._file_action_timer = None
+                    if ui._ai.get('external_file_action_pending') is pending:
+                        ui._ai.pop('external_file_action_pending', None)
+                    if self._close_pending:
+                        self._close_pending = False
+                        self._workflow.close()
+            return None
+
+        self._file_action_timer = run_file_action
+        try:
+            ui.bpy.app.timers.register(run_file_action, first_interval=.2)
+        except Exception:
+            self._file_action_timer = None
+            if ui._ai.get('external_file_action_pending') is pending:
+                ui._ai.pop('external_file_action_pending', None)
+            self._workflow._exchange(dict(
+                op='abort_external_file_action', binding=binding,
+                request_id=arguments['request_id']))
+            return self._workflow._exchange(dict(
+                op='external_file_action_result', binding=binding,
+                request_id=arguments['request_id']))
+        return descriptor
+
     def _stage_visual(self,arguments):
         from . import ui
         state=ui._ai.get('state')
         binding=self._workflow._binding(self._document_session)
         if any(ui._ai.get(key) for key in (
-                'modeling_pending','review_batch','visual_pending','external_export_pending')) or (
+                'modeling_pending','review_batch','visual_pending','external_export_pending','external_file_action_pending')) or (
                 state is not None and state.status=='sending'):
             advice = self._retry_advice(domain='visual', binding=binding,
                                         request_id=arguments.get('request_id'), status='busy')
@@ -445,7 +533,7 @@ class ModelingReader:
         return descriptor
 
     def close(self):
-        if self._export_timer is not None or self._visual_pending is not None:
+        if self._export_timer is not None or self._file_action_timer is not None or self._visual_pending is not None:
             from . import ui
             if self._export_timer is not None:
                 if ui.bpy.app.timers.is_registered(self._export_timer):
@@ -454,6 +542,13 @@ class ModelingReader:
                 pending=ui._ai.get('external_export_pending')
                 if pending and pending.get('reader') is self:
                     ui._ai.pop('external_export_pending',None)
+            if self._file_action_timer is not None:
+                if ui.bpy.app.timers.is_registered(self._file_action_timer):
+                    ui.bpy.app.timers.unregister(self._file_action_timer)
+                self._file_action_timer = None
+                pending = ui._ai.get('external_file_action_pending')
+                if pending and pending.get('reader') is self:
+                    ui._ai.pop('external_file_action_pending', None)
             if self._visual_pending is not None:
                 visual_pending=ui._ai.get('visual_pending')
                 if visual_pending and visual_pending.get('reader') is self:
@@ -462,6 +557,9 @@ class ModelingReader:
                     if finish_cb is not None and ui.bpy.app.timers.is_registered(finish_cb):
                         ui.bpy.app.timers.unregister(finish_cb)
                 self._visual_pending=None
+        if self._in_file_action:
+            self._close_pending = True
+            return
         self._workflow.close()
 
     def _read_context_pack(self, arguments):
@@ -1191,6 +1289,291 @@ def export_with_local_destination(app, workflow, token, call_id, document_sessio
     completion=dict(op='finish_external_export',binding=binding,request_id=call_id,current=context(app,document_session)) if external else dict(
         op='finish_export',token=token,binding=binding,call_id=call_id)
     return workflow._exchange(dict(**completion,outcome=outcome,file_bytes=size))['result']
+
+
+_FILE_ACTION_PENDING = object()
+
+
+def _file_action_doc_state(app):
+    return dict(
+        has_path=bool(getattr(app, 'doc_path', None)),
+        has_unsaved_changes=bool(app.doc_modified()),
+    )
+
+
+def _save_file_action_path(app, target):
+    """Minimal host save glue preserving exact OCCT masters via file_commands/narwhal_document."""
+    import os
+    from . import file_commands, narwhal_document
+    if file_commands._export_route(target):
+        abs_target = os.path.abspath(os.path.expanduser(target.strip().strip('"')))
+        if app is file_commands._app():
+            ok, msg = file_commands.write_document(target, background=False)
+            return (True, abs_target) if ok else (False, msg)
+        import tempfile
+        temporary = None
+        try:
+            fd, temporary = tempfile.mkstemp(prefix='.narwhal-interchange-', suffix='.3dm',
+                                             dir=os.path.dirname(abs_target))
+            os.close(fd)
+            if not app.model.save(temporary, preview=False) or os.path.getsize(temporary) == 0:
+                return False, 'document_save_failed'
+            os.replace(temporary, abs_target)
+            return True, abs_target
+        except Exception:
+            return False, 'document_save_failed'
+        finally:
+            if temporary and os.path.exists(temporary):
+                os.unlink(temporary)
+    norm, err = file_commands._normalise(target)
+    if err:
+        return False, err
+    if app is file_commands._app():
+        ok, msg = file_commands.write_document(norm, background=False)
+        return (True, norm) if ok else (False, msg)
+    try:
+        ok = narwhal_document.save_model(app.model, norm)
+        if not ok or not os.path.exists(norm) or os.path.getsize(norm) == 0:
+            return False, 'document_save_failed'
+    except Exception:
+        return False, 'document_save_failed'
+    app.model.path = norm
+    app.mark_saved(norm)
+    return True, norm
+
+
+def _ask_save_as_path(app):
+    import os
+    from . import filedialog, file_commands, export_commands
+    start = (getattr(app, 'doc_path', None) or getattr(app, 'suggested_name', None)
+             or os.path.join(filedialog.start_dir(), 'Untitled' + file_commands.EXT))
+    interchange = tuple(item for item in export_commands.EXPORT_FILTERS if item[1] == '*.3dm')
+    filters = (file_commands.NATIVE_PROJECT_FILTER, *interchange)
+    return filedialog.ask_save_path('Save As', start, filters)
+
+
+def file_action_with_local_consent(app, workflow, token, call_id, kind, document_session,
+                                   scope_check, *, external=False, replay=None, replay_state=None):
+    """Host filedialog/document glue for narwhal_save/save_as/open/import.
+
+    Python is required here because filedialog, narwhal_document, import_commands,
+    and AppState live in Python. Rust owns schemas, path-key rejection, per-call
+    local consent state transitions, unsaved-changes guard, and redacted receipts.
+    """
+    import os
+    from . import filedialog, file_commands, import_commands, narwhal_document
+    ai_assistant.WorkflowSession._main_thread()
+    binding = workflow._binding(document_session)
+    scope_check()
+    state = replay_state if replay_state is not None else {}
+
+    def xchg(op_ext, op_in, **fields):
+        payload = dict(op=op_ext, binding=binding, request_id=call_id, **fields) if external else dict(
+            op=op_in, token=token, binding=binding, call_id=call_id, **fields)
+        return workflow._exchange(payload)
+
+    if not state.get('initialized'):
+        doc_state = _file_action_doc_state(app)
+        expected_init = context(app, document_session)
+        if not external:
+            staged = xchg('external_file_action', 'stage_file_action',
+                          context=expected_init, doc_state=doc_state)
+            if staged.get('status') == 'refused':
+                return staged['result']
+        else:
+            fresh = workflow._exchange(dict(
+                op='check_external_file_action_context', binding=binding,
+                request_id=call_id, current=expected_init))
+            if fresh.get('status') != 'fresh':
+                return fresh['result']
+        state['captured_model'] = app.model
+        state['captured_file'] = app.model.file
+        state['expected'] = expected_init
+        state['initialized'] = True
+
+    captured_model, captured_file = state['captured_model'], state['captured_file']
+    expected = state['expected']
+
+    def check_unchanged():
+        scope_check()
+        if app.model is not captured_model or app.model.file is not captured_file or context(app, document_session) != expected:
+            raise ValueError('file_action_context_stale')
+
+    def finish(outcome, file_bytes=0, object_count=0):
+        return xchg('finish_external_file_action', 'finish_file_action',
+                    current=context(app, document_session), outcome=outcome,
+                    file_bytes=int(file_bytes), object_count=int(object_count))['result']
+
+    def ask_popup(title, text, **kwargs):
+        if not state.get('awaiting_popup'):
+            answers = getattr(filedialog, '_answers', None)
+            if isinstance(answers, dict):
+                answers.pop((title, text), None)
+        st, ans = filedialog.ask_yes_no_cancel(title, text, **kwargs)
+        state['awaiting_popup'] = (st == filedialog.PENDING)
+        return st, ans
+
+    try:
+        check_unchanged()
+        if kind == 'save':
+            current_path = getattr(app, 'doc_path', None)
+            if not current_path:
+                return finish('untitled_document')
+            status, answer = ask_popup(
+                'Save document', f'Save changes to {app.doc_title()}?',
+                replay=replay, buttons=('Save', 'Cancel'),
+                detail='Save the active document to its current file path.')
+            if status == filedialog.PENDING:
+                return _FILE_ACTION_PENDING
+            check_unchanged()
+            if status == filedialog.CANCEL or (status == filedialog.OK and answer != 'yes'):
+                return xchg('decide_external_file_action', 'decide_file_action',
+                            current=context(app, document_session), allow=False)['result']
+            if status != filedialog.OK:
+                return finish('unavailable')
+            decision = xchg('decide_external_file_action', 'decide_file_action',
+                            current=context(app, document_session), allow=True)
+            if decision.get('status') != 'consented':
+                return decision['result']
+            ok, saved_target = _save_file_action_path(app, current_path)
+            if not ok:
+                return finish('failed')
+            size = os.path.getsize(saved_target) if saved_target and os.path.exists(saved_target) else 0
+            return finish('completed' if size > 0 else 'failed', file_bytes=size if size > 0 else 0)
+
+        if kind == 'save_as':
+            status, path = _ask_save_as_path(app)
+            check_unchanged()
+            if status == filedialog.CANCEL:
+                return xchg('decide_external_file_action', 'decide_file_action',
+                            current=context(app, document_session), allow=False)['result']
+            if status != filedialog.OK:
+                return finish('unavailable')
+            if not path or not str(path).strip():
+                return finish('failed')
+            decision = xchg('decide_external_file_action', 'decide_file_action',
+                            current=context(app, document_session), allow=True)
+            if decision.get('status') != 'consented':
+                return decision['result']
+            ok, saved_target = _save_file_action_path(app, path)
+            if not ok:
+                return finish('failed')
+            size = os.path.getsize(saved_target) if saved_target and os.path.exists(saved_target) else 0
+            return finish('completed' if size > 0 else 'failed', file_bytes=size if size > 0 else 0)
+
+        if kind == 'open':
+            if app.doc_modified():
+                status, answer = ask_popup(
+                    'Narwhal 3D', f'Save changes to {app.doc_title()}?',
+                    replay=replay, **file_commands._SAVE_QUESTION)
+                if status == filedialog.PENDING:
+                    return _FILE_ACTION_PENDING
+                check_unchanged()
+                if status == filedialog.UNAVAILABLE:
+                    return xchg('settle_external_file_action_unsaved', 'settle_file_action_unsaved',
+                                before=expected, current=context(app, document_session), proceed=False,
+                                outcome_if_stopped='unsaved_changes_refused')['result']
+                if status == filedialog.CANCEL:
+                    return xchg('settle_external_file_action_unsaved', 'settle_file_action_unsaved',
+                                before=expected, current=context(app, document_session), proceed=False,
+                                outcome_if_stopped='canceled')['result']
+                if status != filedialog.OK or answer not in ('yes', 'no'):
+                    return xchg('settle_external_file_action_unsaved', 'settle_file_action_unsaved',
+                                before=expected, current=context(app, document_session), proceed=False,
+                                outcome_if_stopped='failed')['result']
+                if answer == 'yes':
+                    save_path = getattr(app, 'doc_path', None)
+                    if not save_path:
+                        st, save_path = _ask_save_as_path(app)
+                        check_unchanged()
+                        if st == filedialog.CANCEL:
+                            return xchg('settle_external_file_action_unsaved', 'settle_file_action_unsaved',
+                                        before=expected, current=context(app, document_session), proceed=False,
+                                        outcome_if_stopped='canceled')['result']
+                        if st != filedialog.OK or not save_path:
+                            return xchg('settle_external_file_action_unsaved', 'settle_file_action_unsaved',
+                                        before=expected, current=context(app, document_session), proceed=False,
+                                        outcome_if_stopped='unavailable')['result']
+                    ok, _ = _save_file_action_path(app, save_path)
+                    if not ok:
+                        return xchg('settle_external_file_action_unsaved', 'settle_file_action_unsaved',
+                                    before=expected, current=context(app, document_session), proceed=False,
+                                    outcome_if_stopped='failed')['result']
+                after_ctx = context(app, document_session)
+                settlement = xchg('settle_external_file_action_unsaved', 'settle_file_action_unsaved',
+                                  before=expected, current=after_ctx, proceed=True)
+                if settlement.get('status') != 'unsaved_settled':
+                    return settlement['result']
+                expected = after_ctx
+                state['expected'] = after_ctx
+
+            filt = (('Supported files', ' '.join(['*' + file_commands.EXT] + [f'*{e}' for e in import_commands.FORMATS])),
+                    ('Narwhal 3D Projects', '*' + file_commands.EXT),
+                    ('3DM Interchange', '*.3dm'))
+            status, path = filedialog.ask_open_path('Open', filedialog.start_dir(getattr(app, 'doc_path', None)), filt)
+            check_unchanged()
+            if status == filedialog.CANCEL:
+                return xchg('decide_external_file_action', 'decide_file_action',
+                            current=context(app, document_session), allow=False)['result']
+            if status != filedialog.OK:
+                return finish('unavailable')
+            if not path or not str(path).strip():
+                return finish('failed')
+            resolved = os.path.abspath(os.path.expanduser(str(path).strip().strip('"')))
+            root_path, ext = os.path.splitext(resolved)
+            if not ext:
+                resolved += file_commands.EXT
+                ext = file_commands.EXT
+            decision = xchg('decide_external_file_action', 'decide_file_action',
+                            current=context(app, document_session), allow=True)
+            if decision.get('status') != 'consented':
+                return decision['result']
+            if ext.lower() != file_commands.EXT:
+                if ext.lower() not in import_commands.FORMATS or not os.path.exists(resolved):
+                    return finish('failed')
+                new_model, _ = import_commands.open_foreign(resolved)
+                if new_model is None:
+                    return finish('failed')
+                app.set_model(new_model)
+                app.doc_path = None
+                app.mark_saved()
+                app.suggested_name = root_path + file_commands.EXT
+                if app is file_commands._app():
+                    file_commands._rebuild_display()
+                return finish('completed', object_count=new_model.object_count())
+            new_model = narwhal_document.load_model(resolved)
+            narwhal_document.commit_model(app, new_model, resolved)
+            if app is file_commands._app():
+                file_commands._rebuild_display()
+            return finish('completed', object_count=new_model.object_count())
+
+        if kind == 'import':
+            status, path = filedialog.ask_open_path(
+                'Import', filedialog.start_dir(getattr(app, 'doc_path', None)),
+                import_commands.IMPORT_FILTERS)
+            check_unchanged()
+            if status == filedialog.CANCEL:
+                return xchg('decide_external_file_action', 'decide_file_action',
+                            current=context(app, document_session), allow=False)['result']
+            if status != filedialog.OK:
+                return finish('unavailable')
+            if not path or not str(path).strip():
+                return finish('failed')
+            decision = xchg('decide_external_file_action', 'decide_file_action',
+                            current=context(app, document_session), allow=True)
+            if decision.get('status') != 'consented':
+                return decision['result']
+            before_count = app.model.object_count()
+            ok, _ = import_commands.import_into(app.ctx, path)
+            if not ok:
+                return finish('failed')
+            imported_count = max(0, app.model.object_count() - before_count)
+            return finish('completed', object_count=imported_count)
+
+        return finish('failed')
+    except Exception as exc:
+        outcome = 'stale_context' if exc.args and exc.args[0] == 'file_action_context_stale' else 'failed'
+        return finish(outcome)
 
 
 def frame_objects(app, workflow, object_ids, view_direction=None):

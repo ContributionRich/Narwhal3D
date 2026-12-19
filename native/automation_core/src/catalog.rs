@@ -92,6 +92,10 @@ pub fn definitions() -> Vec<ToolDefinition> {
     tools.push(ToolDefinition{name:"narwhal_measure".into(),description:"Measure the minimum distance between two exact analytic solid/surface objects by UUID, in document units. Zero within tolerance means overlapping/touching, not a unified watertight solid. Meshes and objects without exact shapes are refused.".into(),parameters:measurement_schema()});
     tools.push(ToolDefinition{name:"narwhal_capture_view".into(),description:"Inspect appearance using one small JPEG of the active viewport, only after separate local image-sharing consent for this call. No desktop, other panes, paths or URLs. Use at most one capture per response; inspect and revise recognizability/features before declaring a design finished. A snapshot cannot prove exactness or manufacturability.".into(),parameters:schema("narwhal.capture_view")});
     tools.push(ToolDefinition{name:"narwhal_export".into(),description:"Export explicit existing object UUIDs to STEP or 3dm only after a local file-picker choice. The user must choose a NEW destination on every call, even in Build mode. Paths, overwrites, shell and URLs are not accepted. Canceling applies nothing. STEP requires existing qualified exact geometry; export does not verify design quality or solid validity. Never claim a save/export without its successful tool receipt.".into(),parameters:crate::export_action::schema()});
+    tools.push(ToolDefinition{name:"narwhal_save".into(),description:"Save the active document to its current file path after explicit per-call local confirmation. Refused for an untitled document (use narwhal_save_as). No path, file, directory, or URL arguments are accepted; canceling applies nothing. Never claim a save succeeded without its canonical tool receipt.".into(),parameters:crate::file_action::schema()});
+    tools.push(ToolDefinition{name:"narwhal_save_as".into(),description:"Save the active document to a destination chosen locally by the user via the file picker on every call. No path, file, directory, or URL arguments are accepted; canceling applies nothing. Never claim a save succeeded without its canonical tool receipt.".into(),parameters:crate::file_action::schema()});
+    tools.push(ToolDefinition{name:"narwhal_open".into(),description:"Open a document chosen locally by the user via the file picker on every call. If the current document has unsaved changes, the application's normal unsaved-changes prompt runs first and never discards edits silently. No path, file, directory, or URL arguments are accepted; canceling the picker prevents document replacement but does not undo a save already approved at the unsaved-changes prompt.".into(),parameters:crate::file_action::schema()});
+    tools.push(ToolDefinition{name:"narwhal_import".into(),description:"Import geometry from a file chosen locally by the user via the file picker on every call into the active document (one Undo record). No path, file, directory, or URL arguments are accepted; canceling applies nothing.".into(),parameters:crate::file_action::schema()});
     tools.push(ToolDefinition{name:"narwhal_frame".into(),description:"Select and frame explicit existing object UUIDs together in the active viewport. Changes selection/view only, not document geometry. Before visual inspection frame all design components, not just the most recently created eye or marker. Hidden/unavailable objects are refused.".into(),parameters:frame_schema()});
     tools.push(ToolDefinition{name:"narwhal_select".into(),description:"Set/add/remove whole-object selection by explicit UUIDs without moving camera, expanding groups, or mutating geometry. Requires ordered expected_selection_ids snapshot.".into(),parameters:crate::ai_selection::schema()});
     tools.push(ToolDefinition{name:"narwhal_curve_samples".into(),description:"Study an existing curve's actual shape through bounded normalized-parameter point/tangent/curvature samples, degree and control-point count. Works even when full NURBS inspection exceeds its point limit. Fractions refer to curve domain, not arc length. Start with 24 or32 samples; refine interesting fractional intervals. This does not rebuild or change the curve.".into(),parameters:crate::curve_inspection::samples_schema()});
@@ -170,6 +174,10 @@ pub fn validate_measurement(args: &Map<String, Value>) -> Result<(), &'static st
 /// Adding a specialist tool means listing it here, never raising the ceiling.
 pub const SUBSET_ONLY_TOOLS: &[&str] = &[
     crate::capability_manifest::TOOL_NAME,
+    "narwhal_save",
+    "narwhal_save_as",
+    "narwhal_open",
+    "narwhal_import",
     "narwhal_compare_candidates",
     "narwhal_select",
     "narwhal_curve_detail_page",
@@ -192,6 +200,10 @@ pub fn agent_definitions() -> Vec<ToolDefinition> {
                 || matches!(
                     tool.name.as_str(),
                     "narwhal_export"
+                        | "narwhal_save"
+                        | "narwhal_save_as"
+                        | "narwhal_open"
+                        | "narwhal_import"
                         | "narwhal_model"
                         | "narwhal_revolved_profile_design"
                         | "narwhal_inspect"
@@ -230,7 +242,7 @@ pub fn agent_definition(name: &str) -> Option<ToolDefinition> {
 #[test]
 fn current_agent_uses_general_batches_not_legacy_planner_gates() {
     let tools = agent_definitions();
-    assert_eq!(tools.len(), 34);
+    assert_eq!(tools.len(), 38);
     assert!(tools.iter().any(|t| t.name == "narwhal_pinned_read"));
     assert!(tools.iter().any(|t| t.name == "narwhal_capabilities"));
     assert!(tools.iter().any(|t| t.name == "narwhal_groups"));
@@ -363,6 +375,12 @@ pub fn validate(call: &ToolCall) -> Result<(), &'static str> {
     }
     if call.name == "narwhal_export" {
         return crate::export_action::validate(&call.arguments);
+    }
+    if matches!(
+        call.name.as_str(),
+        "narwhal_save" | "narwhal_save_as" | "narwhal_open" | "narwhal_import"
+    ) {
+        return crate::file_action::validate(&call.arguments);
     }
     if call.name == "narwhal_measure" {
         return validate_measurement(&call.arguments);

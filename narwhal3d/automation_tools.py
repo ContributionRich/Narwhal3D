@@ -32,6 +32,7 @@ SAFE_ERRORS = frozenset({
     "tool_not_allowed", "invalid_arguments", "scan_limit", "object_not_found",
     "selection_unavailable", "application_unavailable", "read_failed",
     "result_too_large", "capability_manifest_unsupported_version",
+    "path_arguments_not_allowed", "invalid_file_action_arguments",
 })
 _UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\Z")
 
