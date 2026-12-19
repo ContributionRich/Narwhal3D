@@ -1639,17 +1639,23 @@ impl App {
         for cam in &cams {
             for id in &self.points_on {
                 let p = self.control_points(id);
-                // MEASURED ui.py `_flat_polygon_spans`: a degree-1 curve's polygon lies
-                // on the curve and is not drawn.
-                let straight = self.scene.doc.objects.iter().any(|o| {
-                    &o.id == id && matches!(&o.geometry, Geometry::Curve(c) if c.order == 2)
-                });
-                if !straight {
-                    for line in self.control_polygon(id) {
+                // MEASURED ui.py `_polygon_draw_runs` / `_flat_polygon_spans`: the spans
+                // that lie on the curve are not drawn (all of a degree-1 curve's, those
+                // inside a polycurve's degree-1 segments), the rest in runs
+                // (pure_core split_polygon_runs).
+                let flat = self.flat_polygon_spans(id);
+                for line in self.control_polygon(id) {
+                    let runs = match &flat {
+                        None => vec![[0, line.len() as u32]],
+                        Some(f) => pd::split_polygon_runs(line.len(), false, f)
+                            .unwrap_or_else(|_| vec![[0, line.len() as u32]]),
+                    };
+                    for [start, len] in runs {
+                        let run = &line[start as usize..(start + len) as usize];
                         // The view clips the dashes; a point behind the eye breaks the run.
                         marks.polygon.push((
                             [cam.x0, cam.y0, cam.width, cam.height],
-                            line.iter().map(|w| snap::project(cam, *w)).collect(),
+                            run.iter().map(|w| snap::project(cam, *w)).collect(),
                         ));
                     }
                 }
@@ -3942,6 +3948,63 @@ impl App {
                 out
             }
         }
+    }
+
+    /// The control-polygon spans of `id` that lie on its curve, as grip-index pairs
+    /// (`[a, b, ...]`, the indices `control_points` numbers), or None when none do.
+    /// MEASURED ui.py `_flat_polygon_spans`: every span of a degree-1 curve; for a
+    /// polycurve, the spans inside its degree-1 (line, polyline) segments. A polycurve's
+    /// grips here are its NURBS form's control points, so a span belongs to a segment
+    /// when both its points' Greville parameters lie in the segment's interval (a joint
+    /// point sits exactly on the boundary: the form has full-multiplicity knots there).
+    fn flat_polygon_spans(&self, id: &[u8; 16]) -> Option<Vec<u32>> {
+        let Some(Geometry::Curve(c)) = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| &o.id == id)
+            .map(|o| &o.geometry)
+        else {
+            return None;
+        };
+        let n = c.cvs.len() / 4;
+        if c.order == 2 {
+            return Some(
+                (0..n.saturating_sub(1) as u32)
+                    .flat_map(|i| [i, i + 1])
+                    .collect(),
+            );
+        }
+        let auth = self.history.authority.as_ref()?;
+        let hid = narwhal_host_document::Id(*id);
+        if auth.doc.object(hid)?.geometry.class != "ON_PolyCurve" {
+            return None;
+        }
+        let archive = auth.doc.geometry_archive(hid).ok()?;
+        let leaves = narwhal_host_document::display::polycurve_leaves(&archive).ok()?;
+        let deg = c.order - 1;
+        // openNURBS knots (order + count - 2): Greville i is the mean of knots i..i+deg.
+        let greville: Vec<f64> = (0..n)
+            .map(|i| {
+                c.knots
+                    .get(i..i + deg)
+                    .map_or(f64::NAN, |k| k.iter().sum::<f64>() / deg as f64)
+            })
+            .collect();
+        let tol = 1e-9 * (1.0 + c.knots.iter().fold(0.0f64, |m, k| m.max(k.abs())));
+        let inside = |t: f64, d: [f64; 2]| t >= d[0] - tol && t <= d[1] + tol;
+        let out: Vec<u32> = (0..n.saturating_sub(1))
+            .filter(|&i| {
+                leaves.iter().any(|l| {
+                    l.degree == 1
+                        && inside(greville[i], l.domain)
+                        && inside(greville[i + 1], l.domain)
+                })
+            })
+            .flat_map(|i| [i as u32, i as u32 + 1])
+            .collect();
+        (!out.is_empty()).then_some(out)
     }
 
     fn selected_point_positions(&self) -> Vec<P3> {
@@ -8323,6 +8386,86 @@ mod control_points {
         assert_eq!(a.sel_points, vec![(id, 0)]);
         typed(&mut a, "PointsOff\n");
         assert!(a.points_on.is_empty() && a.sel_points.is_empty());
+    }
+
+    /// MEASURED ui.py `_flat_polygon_spans` / `_polygon_draw_runs`: a joined curve hides
+    /// its control polygon only along its degree-1 segments. Fillet (Join=Yes) of a corner
+    /// makes one polycurve line + arc + line; the arc's polygon (through the corner) is
+    /// drawn, the polygon over the two straight segments is not.
+    #[test]
+    fn a_joined_line_and_arc_hides_the_polygon_only_along_the_line() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n30,-15,0\n-30,-15,0\n");
+        typed(&mut a, "Line\n-30,-15,0\n-30,15,0\n");
+        let names: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
+        typed(
+            &mut a,
+            &format!("Fillet\nRadius=6\nJoin=Yes\n{}\n{}\n", names[0], names[1]),
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+        let auth = a.history.authority.as_ref().unwrap();
+        assert_eq!(auth.doc.object(id).unwrap().geometry.class, "ON_PolyCurve");
+        a.scene.selected = vec![0];
+        typed(&mut a, "PointsOn\n");
+        a.sync();
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let t = crate::render::Offscreen::new(&gpu, W, H);
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, W, H).unwrap();
+        let px = t.read(&gpu);
+        let lit = |p: P3, q: P3| {
+            let (x0, y0) = at(&a, p);
+            let (x1, y1) = at(&a, q);
+            let n = ((x1 - x0).abs().max((y1 - y0).abs())) as i32;
+            (0..=n)
+                .filter(|k| {
+                    let f = *k as f64 / n as f64;
+                    let (x, y) = (x0 + f * (x1 - x0), y0 + f * (y1 - y0));
+                    // The polygon is 1 px wide: look one pixel either side.
+                    (-1i32..=1).any(|d| {
+                        let (x, y) = if (x1 - x0).abs() > (y1 - y0).abs() {
+                            (x.round(), y.round() + d as f64)
+                        } else {
+                            (x.round() + d as f64, y.round())
+                        };
+                        px[((y as u32) * W + x as u32) as usize * 4 + 3] > 0
+                    })
+                })
+                .count()
+        };
+        // All inside the top view. Clear of the 7 px point squares at (30,-15), (3,-15),
+        // (-24,-15), (-30,-15), (-30,-9), (-30,3), (-30,15) (OURS, known: the grips are
+        // the NURBS form's, so a line segment raised to the arc's degree shows a middle
+        // point the Blender host does not).
+        let view = a.scene.views[0].camera;
+        for p in [[30.0, -15.0, 0.0], [-30.0, 15.0, 0.0]] {
+            let (x, y) = at(&a, p);
+            assert!(view.contains(x, y), "{p:?} in the top view");
+        }
+        for (p, q) in [(-21.0, 1.0), (5.0, 27.0)] {
+            assert_eq!(
+                lit([p, -15.0, 0.0], [q, -15.0, 0.0]),
+                0,
+                "no polygon over the line"
+            );
+        }
+        for (p, q) in [(-6.0, 0.0), (6.0, 12.0)] {
+            assert_eq!(
+                lit([-30.0, p, 0.0], [-30.0, q, 0.0]),
+                0,
+                "nor the other line"
+            );
+        }
+        assert!(
+            lit([-28.5, -15.0, 0.0], [-25.5, -15.0, 0.0]) > 0,
+            "the arc's polygon"
+        );
+        assert!(
+            lit([-30.0, -13.5, 0.0], [-30.0, -10.5, 0.0]) > 0,
+            "both arc spans"
+        );
     }
 
     /// Pixels of PointsOn as the Blender host draws them (MEASURED pointdisplay.py /

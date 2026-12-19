@@ -194,6 +194,34 @@ fn bad() -> Error {
     Error::new("malformed display geometry")
 }
 
+/// One leaf segment of a polycurve (nested polycurves flattened): its interval of the
+/// polycurve's parameter and the degree of its own curve (lines and polylines are 1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PolycurveLeaf {
+    pub domain: [f64; 2],
+    pub degree: u32,
+}
+
+/// The leaf segments of an exact ON_PolyCurve archive, in order (display only: which
+/// spans of its control polygon lie on the curve). Anything else is an error.
+pub fn polycurve_leaves(archive: &[u8]) -> Result<Vec<PolycurveLeaf>> {
+    let bytes = ffi::polycurve_leaves(archive)?;
+    let mut r = R { b: &bytes, at: 0 };
+    let n = r.count(20)?;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let domain = [r.f64()?, r.f64()?];
+        out.push(PolycurveLeaf {
+            domain,
+            degree: r.u32()?,
+        });
+    }
+    if r.at != bytes.len() {
+        return Err(bad());
+    }
+    Ok(out)
+}
+
 /// Decode an exact openNURBS geometry archive for display.
 pub fn decode(archive: &[u8]) -> Result<DisplayGeometry> {
     let bytes = ffi::display(archive)?;
