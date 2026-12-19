@@ -11,6 +11,7 @@ pub mod cage_session;
 pub mod check;
 pub mod cone;
 pub mod cap;
+pub mod clipboard_commands;
 pub mod dir_plan;
 pub mod document_usertext;
 pub mod dxf_import;
