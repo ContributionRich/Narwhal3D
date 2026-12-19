@@ -917,6 +917,7 @@ async fn relay_loop(
 /// `server_stdout` selects `Stdio::inherit()` in production CLI mode (so the
 /// Rust MCP server writes directly to the caller's stdout) or a captured pipe in
 /// tests.
+#[cfg_attr(not(windows), allow(clippy::map_identity))]
 pub fn supervise_windows(
     req: &SupervisorRequest,
     runtime: &RuntimePlan,
@@ -1575,7 +1576,7 @@ mod tests {
             format!("{safe} with private payload\n").as_bytes(),
             &mut out,
         );
-        filter.feed(safe[..10].as_bytes(), &mut out);
+        filter.feed(&safe.as_bytes()[..10], &mut out);
         filter.feed(format!("{}\n{safe}\n", &safe[10..]).as_bytes(), &mut out);
         assert_eq!(String::from_utf8(out).unwrap(), format!("{safe}\n"));
         assert!(filter.pending_len() <= MAX_LOG_LINE);
