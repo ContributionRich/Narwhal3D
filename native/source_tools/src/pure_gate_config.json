@@ -210,7 +210,8 @@
       "dim_linear",
       "dim_radius_golden",
       "dim_rotated",
-      "dim_diameter"
+      "dim_diameter",
+      "text_annotation_exact"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -584,7 +585,8 @@
       "native/pure_core/tests/dim_ordinate_golden.rs",
       "native/pure_core/tests/dim_curve_length_golden.rs",
       "native/pure_core/tests/dim_area_exact.rs",
-      "native/pure_core/tests/conics_net.rs"
+      "native/pure_core/tests/conics_net.rs",
+      "native/pure_core/tests/text_annotation_exact.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -657,7 +659,8 @@
       "native/pure_core/src/dim_radius.rs",
       "native/pure_core/src/dim_rotated.rs",
       "native/pure_core/src/dim_diameter.rs",
-      "native/pure_core/src/dim_curve_length.rs"
+      "native/pure_core/src/dim_curve_length.rs",
+      "native/pure_core/src/text_annotation.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {
