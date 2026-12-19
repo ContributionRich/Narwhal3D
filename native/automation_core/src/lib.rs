@@ -51,8 +51,10 @@ pub mod section_curve_family;
 pub mod step_feedback;
 pub mod surface_inspection;
 pub mod surface_net_variation;
+pub mod transport;
 pub mod verification;
 pub mod visual;
+pub mod windows_mcp_supervisor;
 pub mod workspace;
 
 #[cfg(test)]

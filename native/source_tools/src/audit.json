@@ -335,6 +335,8 @@
       "native/automation_core/src/json.rs",
       "native/automation_core/src/lib.rs",
       "native/automation_core/src/mcp_launch_resolution.rs",
+      "native/automation_core/src/windows_mcp_supervisor.rs",
+      "native/automation_core/tests/windows_mcp_supervisor.rs",
       "native/automation_core/src/loft_input_report.rs",
       "native/automation_core/src/main.rs",
       "native/automation_core/src/modeling.rs",

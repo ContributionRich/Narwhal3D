@@ -2,7 +2,8 @@
 //! Public protocol/security runs here; Blender sees only bounded metadata requests.
 mod policy;
 mod protocol;
-mod transport;
+
+use narwhal_automation::transport;
 
 use futures::StreamExt;
 use narwhal_automation::{actions, catalog};
@@ -458,10 +459,20 @@ impl ServerHandler for Server {
 }
 
 fn main() {
-    // Bounded launcher-policy mode: the Python host launcher asks the bundled
-    // binary for a fixed runtime/environment plan (one JSON packet on stdin,
-    // one JSON reply on stdout) before supervising the MCP server. This mode
-    // never connects the bridge and never reads the process environment.
+    // Bounded launcher-policy modes:
+    // - `--windows-mcp-supervisor` (or `windows-mcp-supervisor`): Windows
+    //   authenticated loopback relay and bounded child supervisor. Checked first
+    //   so a `--request-file` path cannot trigger `--mcp-launch-plan`.
+    // - `--mcp-launch-plan`: one JSON packet on stdin, one JSON reply on stdout.
+    let mut args = std::env::args().skip(1);
+    if let Some(first) = args.next()
+        && (first == narwhal_automation::windows_mcp_supervisor::CLI_FLAG
+            || first == "windows-mcp-supervisor")
+    {
+        let rest: Vec<String> = args.collect();
+        let code = narwhal_automation::windows_mcp_supervisor::run_cli(&rest);
+        std::process::exit(code);
+    }
     if std::env::args()
         .skip(1)
         .any(|arg| arg == narwhal_automation::mcp_launch_resolution::CLI_FLAG)

@@ -30,6 +30,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SERVER = ROOT / "native/automation_core/target/debug/narwhal-automation.exe"
 SERVER: Path = DEFAULT_SERVER
+SERVER_EXPLICIT = False
 SESSION = "0123456789abcdef" * 2
 TOKEN = "fedcba9876543210" * 4
 WRONG_TOKEN = "0011223344556677" * 4
@@ -245,48 +246,152 @@ class LoopbackContractTests(unittest.TestCase):
             self.assertTrue(env["PATH"].endswith(sep + r"C:\Windows"))
 
     def test_launcher_accept_single_peer_and_refuse_wrong_token(self):
-        listener, addr = self.cli._bind_loopback_listener()
-        host, port_s = addr.split(":")
-        self.assertEqual(host, "127.0.0.1")
-        port = int(port_s)
-        self.assertGreater(port, 0)
+        import io
+        import shutil
+        self.assertFalse(hasattr(self.cli, "_bind_loopback_listener"))
+        self.assertFalse(hasattr(self.cli, "_accept_authenticated_peer"))
+        rt_stub = self.cli.Runtime(ROOT, ROOT, ROOT, ROOT, "windows-x86_64", "0.4.15")
+        with patch.object(self.cli, "is_windows", return_value=False), self.cli.PrivateConfig() as cfg:
+            with self.assertRaisesRegex(self.cli.LaunchError, "win32"):
+                self.cli._supervise_windows(rt_stub, cfg, io.BytesIO(b""), io.BytesIO(), io.StringIO())
+        with patch.object(self.cli, "is_windows", return_value=True), \
+             patch.object(self.cli, "_planner_binary", side_effect=self.cli.LaunchError(
+                 "required bundled executable missing; ask Main to package the automation runtime")):
+            with self.cli.PrivateConfig() as cfg_missing:
+                with self.assertRaisesRegex(self.cli.LaunchError, "required bundled executable missing"):
+                    self.cli._supervise_windows(rt_stub, cfg_missing, io.BytesIO(b""), io.BytesIO(), io.StringIO())
+                self.assertFalse(cfg_missing.launch_attempted)
+            self.assertFalse(cfg_missing.path.exists())
 
-        def good_peer():
-            with socket.create_connection((host, port), timeout=3) as sock:
-                sock.sendall(AUTH_PREFIX + TOKEN.encode("ascii") + b"\n")
-                ack = recv_line(sock)
-                assert ack == AUTH_OK_PREFIX + TOKEN.encode("ascii"), ack
-
-        t = threading.Thread(target=good_peer, daemon=True)
-        t.start()
-        conn = self.cli._accept_authenticated_peer(listener, TOKEN, time.monotonic() + 3.0)
-        try:
-            t.join(timeout=3)
-            self.assertFalse(t.is_alive())
-            # Listener must be closed immediately after single-peer accept.
-            with self.assertRaises(OSError):
-                socket.create_connection((host, port), timeout=0.5)
-        finally:
-            conn.close()
-
-        # Wrong token must fail closed and close listener.
-        listener2, addr2 = self.cli._bind_loopback_listener()
-        host2, port2_s = addr2.split(":")
-        port2 = int(port2_s)
-
-        def bad_peer():
+        if SERVER_EXPLICIT:
+            if not SERVER.is_file():
+                self.fail(f"explicit --server binary missing: {SERVER}")
+            supervisor = SERVER
+        else:
             try:
-                with socket.create_connection((host2, port2), timeout=3) as sock:
-                    sock.sendall(AUTH_PREFIX + WRONG_TOKEN.encode("ascii") + b"\n")
-                    sock.recv(16)
-            except OSError:
-                pass
+                supervisor = self.cli._planner_binary()
+            except self.cli.LaunchError:
+                if SERVER.is_file():
+                    supervisor = SERVER
+                elif os.environ.get("NARWHAL_REQUIRE_MCP_LAUNCH_PLANNER") == "1":
+                    self.fail("native launch supervisor unavailable in qualification run; "
+                              "stage it at artifacts/automation/<key>/ first")
+                else:
+                    self.skipTest("native launch supervisor unavailable; build native/automation_core first")
 
-        t2 = threading.Thread(target=bad_peer, daemon=True)
-        t2.start()
-        with self.assertRaisesRegex(self.cli.LaunchError, "authentication"):
-            self.cli._accept_authenticated_peer(listener2, TOKEN, time.monotonic() + 3.0)
-        t2.join(timeout=3)
+        def make_exec(d: Path, name: str, body: str) -> Path:
+            py = d / f"{name}.py"
+            py.write_text(body, encoding="utf-8")
+            if sys.platform == "win32":
+                cmd = d / f"{name}.cmd"
+                cmd.write_text(f'@echo off\r\n"{sys.executable}" "{py}" %*\r\n', encoding="utf-8")
+                return cmd
+            sh = d / name
+            sh.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
+            sh.chmod(0o700)
+            return sh
+
+        app_py = (
+            'import os, pathlib, socket, sys, time\n'
+            'cwd = pathlib.Path.cwd()\n'
+            'assert "OPENAI_API_KEY" not in os.environ and "PYTHONPATH" not in os.environ\n'
+            'mode = (cwd / "mode.txt").read_text().strip()\n'
+            'h, p = os.environ["NARWHAL_AUTOMATION_ADDR"].split(":")\n'
+            'lh, lp = os.environ["NARWHAL_AUTOMATION_LIFETIME_ADDR"].split(":")\n'
+            'tok, nonce = os.environ["NARWHAL_AUTOMATION_TOKEN"], os.environ["NARWHAL_AUTOMATION_SESSION"]\n'
+            'def rl(s):\n'
+            '    b = bytearray()\n'
+            '    while (c := s.recv(1)) and c != b"\\n": b.extend(c)\n'
+            '    return bytes(b)\n'
+            'if mode in ("prefix_extra", "wrong_token"):\n'
+            '    t = tok + "EXTRA" if mode == "prefix_extra" else ("0" * 64)\n'
+            '    with socket.create_connection((h, int(p)), timeout=3) as s:\n'
+            '        s.settimeout(1.0)\n'
+            '        s.sendall(b"narwhal-automation-auth-v1 " + t.encode() + b"\\n")\n'
+            '        try: ack = s.recv(128)\n'
+            '        except OSError: ack = b""\n'
+            '        (cwd / "ack.bin").write_bytes(ack)\n'
+            '    sys.exit(0)\n'
+            'with socket.create_connection((h, int(p)), timeout=3) as s:\n'
+            '    s.settimeout(3.0)\n'
+            '    s.sendall(b"narwhal-automation-auth-v1 " + tok.encode() + b"\\n")\n'
+            '    assert rl(s) == b"narwhal-automation-auth-ok-v1 " + tok.encode()\n'
+            '    try: socket.create_connection((h, int(p)), timeout=0.5).close(); (cwd / "p2.txt").write_text("0")\n'
+            '    except OSError: (cwd / "p2.txt").write_text("1")\n'
+            '    with socket.create_connection((lh, int(lp)), timeout=3) as ls:\n'
+            '        ls.settimeout(3.0)\n'
+            '        ls.sendall(b"narwhal-automation-auth-v1 " + tok.encode() + b"\\n")\n'
+            '        assert rl(ls) == b"narwhal-automation-auth-ok-v1 " + tok.encode()\n'
+            '        s.sendall(b"narwhal-automation-ready-v1 " + nonce.encode() + b"\\n")\n'
+            '        if rl(s): s.sendall(b\'{"pong":1}\\n\')\n'
+            '        time.sleep(0.5)\n'
+        )
+        srv_py = (
+            'import os, pathlib, socket, sys\n'
+            'cwd = pathlib.Path.cwd()\n'
+            'assert "OPENAI_API_KEY" not in os.environ and "PYTHONPATH" not in os.environ\n'
+            '(cwd / "srv.mark").write_text("1")\n'
+            'print("SECRET_CANARY=private", file=sys.stderr, flush=True)\n'
+            'print("narwhal automation: initialization_failed", file=sys.stderr, flush=True)\n'
+            'h, p = os.environ["NARWHAL_AUTOMATION_ADDR"].split(":")\n'
+            'tok = os.environ["NARWHAL_AUTOMATION_TOKEN"]\n'
+            'with socket.create_connection((h, int(p)), timeout=3) as s:\n'
+            '    s.settimeout(3.0)\n'
+            '    s.sendall(b"narwhal-automation-auth-v1 " + tok.encode() + b"\\n")\n'
+            '    a = bytearray()\n'
+            '    while (c := s.recv(1)) and c != b"\\n": a.extend(c)\n'
+            '    assert bytes(a) == b"narwhal-automation-auth-ok-v1 " + tok.encode()\n'
+            '    if (line := sys.stdin.buffer.readline()):\n'
+            '        s.sendall(line)\n'
+            '        r = bytearray()\n'
+            '        while (c := s.recv(1)):\n'
+            '            r.extend(c)\n'
+            '            if c == b"\\n": break\n'
+            '        sys.stdout.buffer.write(bytes(r)); sys.stdout.buffer.flush()\n'
+        )
+
+        def run_case(mode: str, payload: bytes):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "launch").mkdir()
+                (root / "launch/bootstrap.py").write_text("#\n", encoding="utf-8")
+                (root / "mode.txt").write_text(mode, encoding="utf-8")
+                rt = self.cli.Runtime(
+                    root, make_exec(root, "app", app_py), make_exec(root, "srv", srv_py),
+                    root / "launch/bootstrap.py", "windows-x86_64", "0.4.15-test",
+                )
+                err_buf, out_buf = io.StringIO(), io.BytesIO()
+                r_fd, w_fd = os.pipe()
+                with os.fdopen(r_fd, "rb", buffering=0) as in_s, os.fdopen(w_fd, "wb", buffering=0) as in_w:
+                    if payload:
+                        in_w.write(payload)
+                    with patch.object(self.cli, "is_windows", return_value=True), \
+                         patch.object(self.cli, "_planner_binary", return_value=supervisor), \
+                         patch.dict(os.environ, {"OPENAI_API_KEY": "private-canary", "PYTHONPATH": r"C:\evil"}):
+                        with self.cli.PrivateConfig() as cfg:
+                            self.addCleanup(shutil.rmtree, cfg.path, True)
+                            t0 = time.monotonic()
+                            if mode == "valid":
+                                rc = self.cli._supervise_windows(rt, cfg, in_s, out_buf, err_buf, 5.0)
+                                self.assertEqual(rc, 0)
+                                self.assertTrue(cfg.launch_attempted)
+                            else:
+                                with self.assertRaisesRegex(self.cli.LaunchError, "authentication"):
+                                    self.cli._supervise_windows(rt, cfg, in_s, out_buf, err_buf, 5.0)
+                                self.assertLess(time.monotonic() - t0, 2.0)
+                if mode == "valid":
+                    self.assertEqual(out_buf.getvalue(), b'{"pong":1}\n')
+                    self.assertEqual((root / "p2.txt").read_text(), "1")
+                    self.assertIn("narwhal automation: initialization_failed", err_buf.getvalue())
+                    self.assertNotIn("SECRET_CANARY", err_buf.getvalue())
+                    self.assertNotIn("private-canary", err_buf.getvalue())
+                else:
+                    self.assertEqual((root / "ack.bin").read_bytes(), b"")
+                    self.assertFalse((root / "srv.mark").exists())
+
+        run_case("valid", b'{"ping":1}\n')
+        run_case("prefix_extra", b"")
+        run_case("wrong_token", b"")
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows MSVC binary E2E requires win32")
@@ -573,7 +678,11 @@ class WindowsBinaryE2ETests(unittest.TestCase):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--server", type=Path, default=DEFAULT_SERVER)
+    parser.add_argument("--server", type=Path, default=None)
     args, remaining = parser.parse_known_args()
-    SERVER = args.server.resolve()
+    if args.server is not None:
+        SERVER = args.server.resolve()
+        SERVER_EXPLICIT = True
+    else:
+        SERVER = DEFAULT_SERVER.resolve()
     unittest.main(argv=[sys.argv[0], *remaining], verbosity=2)

@@ -11,19 +11,15 @@
 //!   verified with constant-time comparison, single-peer acceptance, and
 //!   immediate teardown on disconnect or auth refusal.
 
-#[cfg(any(windows, test))]
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
-#[cfg(any(windows, test))]
 pub const AUTH_PREFIX: &str = "narwhal-automation-auth-v1 ";
-#[cfg(any(windows, test))]
 pub const AUTH_OK_PREFIX: &str = "narwhal-automation-auth-ok-v1 ";
 #[cfg(windows)]
 pub const LISTEN_PREFIX: &str = "narwhal-automation-listen-v1 ";
 #[cfg(any(windows, test))]
 pub const TOKEN_HEX_LEN: usize = 64;
-#[cfg(windows)]
 pub const MAX_AUTH_LINE: usize = 128;
 
 #[cfg(unix)]
@@ -58,7 +54,6 @@ pub fn validate_token(token: &str) -> Result<(), &'static str> {
 }
 
 /// OURS: Constant-time byte-slice comparison for bearer token verification.
-#[cfg(any(windows, test))]
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -72,7 +67,6 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 /// OURS: Strictly parse a loopback IPv4 endpoint (`127.0.0.1:<nonzero-port>`).
 /// Refuses non-loopback IPv4, IPv6, hostnames, whitespace, and port 0.
-#[cfg(any(windows, test))]
 pub fn parse_loopback_addr(raw: &str) -> Result<SocketAddrV4, &'static str> {
     if raw.is_empty() || raw.bytes().any(|b| b.is_ascii_whitespace()) {
         return Err("non_loopback_addr");
@@ -85,7 +79,6 @@ pub fn parse_loopback_addr(raw: &str) -> Result<SocketAddrV4, &'static str> {
 }
 
 /// Format a bearer auth line (`prefix` + `token` + `\n`).
-#[cfg(windows)]
 pub fn format_auth_line(prefix: &str, token: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(prefix.len() + token.len() + 1);
     out.extend_from_slice(prefix.as_bytes());
