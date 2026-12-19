@@ -98,6 +98,8 @@ pub(super) struct Pending {
     /// `OutputLayer` (Project: Current / Input / TargetObject / a layer name;
     /// ExtractPt, ExtractControlPolygon: Current / Input).
     output_layer: String,
+    /// Project `Loose` (a second "Target surface:" step).
+    loose: bool,
 }
 
 /// Rebuild's options (Python RebuildCmd.options; not sticky).
@@ -166,6 +168,7 @@ impl Pending {
             view: super::project::VIEW_DIRECTION.with(|v| v.get()),
             delete_input: false,
             output_layer: "Current".into(),
+            loose: false,
         }
     }
 }
@@ -708,6 +711,7 @@ impl App {
             Tool::ChangeDegree if p.second => "Degree:",
             Tool::ChangeDegree => "Select the objects:",
             Tool::Intersect => "Select objects to intersect:",
+            Tool::Project if p.second => "Target surface:",
             Tool::Project => "Object:",
             Tool::CrvStart | Tool::CrvEnd => "Select curves:",
             Tool::ExtractControlPolygon => "Select curves or surfaces:",
@@ -923,12 +927,13 @@ impl App {
                         p.delete_input = if v.is_empty() { !p.delete_input } else { yes };
                         None
                     }
-                    "loose" if yes => Some(
-                        "Project: Loose=Yes (projecting onto a target surface) is not \
-                         implemented yet in the native host"
-                            .to_string(),
-                    ),
-                    "loose" => None,
+                    "loose" => {
+                        p.loose = if v.is_empty() { !p.loose } else { yes };
+                        if !p.loose {
+                            p.second = false;
+                        }
+                        None
+                    }
                     "outputlayer" => {
                         let raw = option_parts(&text).1.unwrap_or_default();
                         let names = self.layer_names();
@@ -950,11 +955,22 @@ impl App {
                         }
                     }
                     _ => {
-                        // Python: a typed object name is the object, run at once.
+                        // Python: a typed object name is the object, run at once (Loose:
+                        // then the target surface).
+                        let first = p.loose && !p.second;
                         return match self.object_named(&text) {
+                            Some((_, id)) if first => {
+                                let p = self.tooling.as_mut().expect("running");
+                                p.objects = vec![id];
+                                p.second = true;
+                                self.scene.selected.clear();
+                                self.ask_tool();
+                                quiet()
+                            }
                             Some((_, id)) => {
                                 let mut p = self.tooling.take().expect("running");
-                                p.objects = vec![id];
+                                p.objects.truncate(usize::from(p.second));
+                                p.objects.push(id);
                                 self.tool_finish(p)
                             }
                             None => {
@@ -1153,6 +1169,19 @@ impl App {
                 self.ask_tool();
                 quiet()
             }
+            (Tool::Project, false) if p.loose => {
+                p.objects = vec![ids[0]];
+                p.second = true;
+                self.scene.selected.clear();
+                self.ask_tool();
+                quiet()
+            }
+            (Tool::Project, true) => {
+                let mut p = self.tooling.take().expect("running");
+                p.objects.truncate(1);
+                p.objects.push(ids[0]);
+                self.tool_finish(p)
+            }
             _ => {
                 let mut p = self.tooling.take().expect("running");
                 if p.tool != Tool::RemoveFromGroup {
@@ -1335,7 +1364,25 @@ impl App {
             Tool::Rebuild => return self.rebuild(&p),
             Tool::Intersect => return self.intersect(&p.objects, p.copy),
             Tool::Project => {
-                return self.project(p.objects[0], p.view, p.delete_input, &p.output_layer)
+                let target = if p.loose {
+                    p.objects.get(1).copied()
+                } else {
+                    None
+                };
+                if p.loose && target.is_none() {
+                    self.hud.cmd.message(
+                        "Project: select a target surface for Loose projection".to_string(),
+                    );
+                    self.sync();
+                    return quiet();
+                }
+                return self.project(
+                    p.objects[0],
+                    p.view,
+                    p.delete_input,
+                    &p.output_layer,
+                    target,
+                );
             }
             Tool::CrvStart => return self.curve_ends(&p.objects, false),
             Tool::CrvEnd => return self.curve_ends(&p.objects, true),
