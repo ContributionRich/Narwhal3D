@@ -161,6 +161,13 @@ pub fn abi_input_key(
         y: 0,
         text_len: bytes.len() as u32,
         text: buf,
+        area: 0,
+        area_index: 0,
+        region: 0,
+        region_x: 0,
+        region_y: 0,
+        region_width: 0,
+        region_height: 0,
         reserved: 0,
     };
     SdkError::from_status(input_abi::validate(&event))?;

@@ -274,6 +274,7 @@ pub unsafe extern "C" fn narwhal_pure_core_extrude_signed_distance_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use narwhal_detmath::DetMath;
 
     #[test]
     fn default_direction_faces_the_cplane_and_keeps_a_perpendicular_normal() {
@@ -310,7 +311,7 @@ mod tests {
             (0..32)
                 .map(|i| {
                     let t = i as f64 / 32.0 * std::f64::consts::TAU;
-                    f(2.0 * t.cos(), 2.0 * t.sin())
+                    f(2.0 * t.dcos(), 2.0 * t.dsin())
                 })
                 .collect()
         };

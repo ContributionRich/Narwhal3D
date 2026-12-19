@@ -1106,6 +1106,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_loops_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use narwhal_detmath::DetMath;
 
     fn replayed(json: &str) -> Vec<u8> {
         crate::recipe::replay_recipe(json.as_bytes(), 0).expect("the recipe replays")
@@ -1211,7 +1212,7 @@ mod tests {
                     n[0] * x[1] - n[1] * x[0],
                 ];
                 let r = curve["radius"].as_f64().unwrap();
-                let at = |t: f64| [0, 1, 2].map(|k| c[k] + r * (t.cos() * x[k] + t.sin() * y[k]));
+                let at = |t: f64| [0, 1, 2].map(|k| c[k] + r * (t.dcos() * x[k] + t.dsin() * y[k]));
                 (
                     at(curve["start"].as_f64().unwrap()),
                     at(curve["end"].as_f64().unwrap()),
