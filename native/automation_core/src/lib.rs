@@ -27,6 +27,7 @@ pub mod inspection_requests;
 pub mod json;
 pub mod loft_input_report;
 pub mod mcp_launch_resolution;
+pub mod mcp_private_lifecycle;
 pub mod modeling;
 pub mod modeling_cancel;
 pub mod modeling_constraints;

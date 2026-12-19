@@ -459,16 +459,28 @@ impl ServerHandler for Server {
 
 fn main() {
     // Bounded launcher-policy mode: the Python host launcher asks the bundled
-    // binary for a fixed runtime/environment plan (one JSON packet on stdin,
-    // one JSON reply on stdout) before supervising the MCP server. This mode
-    // never connects the bridge and never reads the process environment.
-    if std::env::args()
-        .skip(1)
+    // binary for a fixed runtime/environment/lifecycle plan (one JSON packet on
+    // stdin, one JSON reply on stdout) before or while supervising the MCP
+    // server. This mode never connects the bridge and never reads the process
+    // environment.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args
+        .iter()
         .any(|arg| arg == narwhal_automation::mcp_launch_resolution::CLI_FLAG)
     {
         let stdin = std::io::stdin();
         let stdout = std::io::stdout();
         let code = narwhal_automation::mcp_launch_resolution::run_cli(stdin.lock(), stdout.lock());
+        std::process::exit(code);
+    }
+    if args.as_slice() == ["launch-policy", "mcp-private-lifecycle"]
+        || args
+            .iter()
+            .any(|arg| arg == narwhal_automation::mcp_private_lifecycle::CLI_FLAG)
+    {
+        let stdin = std::io::stdin();
+        let stdout = std::io::stdout();
+        let code = narwhal_automation::mcp_private_lifecycle::run_cli(stdin.lock(), stdout.lock());
         std::process::exit(code);
     }
     let runtime = tokio::runtime::Builder::new_current_thread()
