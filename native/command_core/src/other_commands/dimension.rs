@@ -271,6 +271,14 @@ impl Selection {
     pub fn spans(&self) -> &[EntitySpan] {
         &self.spans
     }
+
+    /// The picked entity that owns `point`, if any.
+    pub fn entity_of_point(&self, point: usize) -> Option<EntitySpan> {
+        self.spans
+            .iter()
+            .copied()
+            .find(|span| point >= span.first && point < span.first + span.count)
+    }
 }
 
 /// The interpretation of a picked set: a measurable dimension or a geometric

@@ -4,10 +4,11 @@
 use narwhal_pure_core::detmath::DetMath;
 
 use narwhal_command_core::other_commands::dimension::{
-    infer, measure, DimError, DimKind, DimSpec, DimState, Entity, Inference, Point2, Selection,
+    infer, measure, Candidate, DimError, DimKind, DimSpec, DimState, Entity, EntityKind, Inference,
+    Point2, Selection,
 };
 use narwhal_command_core::other_commands::dimension_solve::{
-    solve, SolveFailure, SolveRequest, SolverSettings,
+    edited_entities, plan_candidate, solve, SolveFailure, SolveRequest, SolverSettings,
 };
 
 const TOL: f64 = 1.0e-9;
@@ -543,4 +544,111 @@ fn property_angle_targets_converge_for_random_line_pairs() {
             "case {case}: points {points:?} target {target}, got {got}"
         );
     }
+}
+
+// ------------------------------------------------------------- command plan
+
+#[test]
+fn entity_of_point_maps_back_to_its_pick() {
+    let selection = selection(&[
+        Entity::Line {
+            start: point(0.0, 0.0),
+            end: point(2.0, 0.0),
+        },
+        Entity::Point(point(5.0, 5.0)),
+    ]);
+    assert_eq!(
+        selection.entity_of_point(1).expect("span").kind,
+        EntityKind::Line
+    );
+    assert_eq!(
+        selection.entity_of_point(2).expect("span").kind,
+        EntityKind::Point
+    );
+    assert!(selection.entity_of_point(9).is_none());
+}
+
+#[test]
+fn plan_candidate_drives_the_inferred_dimension_and_maps_edits_back() {
+    let selection = selection(&[Entity::Line {
+        start: point(0.0, 0.0),
+        end: point(2.0, 0.0),
+    }]);
+    let inference = infer(&selection).expect("inference");
+    let report = plan_candidate(
+        &selection,
+        &inference.primary,
+        5.0,
+        &[],
+        &[false, false],
+        SolverSettings::default(),
+    )
+    .expect("plan");
+    assert!(report.is_complete(), "{:?}", report.failures);
+    let edits = edited_entities(&selection, &report);
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].span.kind, EntityKind::Line);
+    let length = (edits[0].points[1].x - edits[0].points[0].x)
+        .dhypot(edits[0].points[1].y - edits[0].points[0].y);
+    assert!((length - 5.0).abs() <= 1.0e-8, "length {length}");
+}
+
+#[test]
+fn plan_candidate_keeps_existing_dimensions_and_degrades_a_conflict() {
+    let selection = two_points((0.0, 0.0), (2.0, 0.0));
+    let existing = vec![DimSpec::driving(DimKind::Distance, vec![0, 1], 4.0)];
+    let candidate = Candidate {
+        kind: DimKind::Distance,
+        label: "Distance",
+        points: vec![0, 1],
+        value: 2.0,
+    };
+    let report = plan_candidate(
+        &selection,
+        &candidate,
+        6.0,
+        &existing,
+        &[false, false],
+        SolverSettings::default(),
+    )
+    .expect("plan");
+    assert!(matches!(
+        report.failures[0],
+        SolveFailure::DuplicateConflict { constraint: 1, .. }
+    ));
+    assert_eq!(report.constraints[0].state, DimState::Driving);
+    assert_eq!(report.constraints[1].state, DimState::Reference);
+    let distance =
+        (report.points[1].x - report.points[0].x).dhypot(report.points[1].y - report.points[0].y);
+    assert!((distance - 4.0).abs() <= 1.0e-8, "distance {distance}");
+}
+
+#[test]
+fn edited_entities_skips_entities_the_solve_did_not_move() {
+    let selection = selection(&[
+        Entity::Line {
+            start: point(0.0, 0.0),
+            end: point(2.0, 0.0),
+        },
+        Entity::Point(point(50.0, 50.0)),
+    ]);
+    let candidate = Candidate {
+        kind: DimKind::Distance,
+        label: "Length",
+        points: vec![0, 1],
+        value: 2.0,
+    };
+    let report = plan_candidate(
+        &selection,
+        &candidate,
+        5.0,
+        &[],
+        &[false, false, false],
+        SolverSettings::default(),
+    )
+    .expect("plan");
+    assert!(report.is_complete());
+    let edits = edited_entities(&selection, &report);
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].span.kind, EntityKind::Line);
 }

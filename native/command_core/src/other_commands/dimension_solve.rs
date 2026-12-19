@@ -18,7 +18,9 @@
 
 use narwhal_pure_core::detmath::DetMath;
 
-use super::dimension::{measure, DimError, DimKind, DimSpec, DimState, Point2};
+use super::dimension::{
+    measure, Candidate, DimError, DimKind, DimSpec, DimState, EntitySpan, Point2, Selection,
+};
 use std::fmt;
 
 /// Default residual tolerance for every driving dimension.
@@ -907,6 +909,61 @@ fn run_solve(
             residual: residual_value,
         })
     }
+}
+
+/// One picked entity's point coordinates after a solve.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EntityEdit {
+    /// The entity the points belong to.
+    pub span: EntitySpan,
+    /// New coordinates in the span's order.
+    pub points: Vec<Point2>,
+}
+
+/// Apply an inferred candidate with a typed value on top of existing dimensions.
+///
+/// The candidate becomes a Driving dimension appended after `existing`, which
+/// keep their own states. `locked` has one flag per selection point. A candidate
+/// that cannot be applied comes back as Reference in the report, exactly like
+/// any other rejected dimension.
+pub fn plan_candidate(
+    selection: &Selection,
+    candidate: &Candidate,
+    value: f64,
+    existing: &[DimSpec],
+    locked: &[bool],
+    settings: SolverSettings,
+) -> Result<SolveReport, DimError> {
+    let mut constraints = existing.to_vec();
+    constraints.push(DimSpec::driving(
+        candidate.kind,
+        candidate.points.clone(),
+        value,
+    ));
+    let request = SolveRequest {
+        points: selection.points().to_vec(),
+        locked: locked.to_vec(),
+        constraints,
+    };
+    solve(&request, settings)
+}
+
+/// The picked entities whose points a solve actually moved.
+pub fn edited_entities(selection: &Selection, report: &SolveReport) -> Vec<EntityEdit> {
+    selection
+        .spans()
+        .iter()
+        .filter_map(|span| {
+            let end = span.first.checked_add(span.count)?;
+            let range = span.first..end;
+            let before = selection.points().get(range.clone())?;
+            let after = report.points.get(range)?;
+            (before != after).then(|| EntityEdit {
+                span: *span,
+                points: after.to_vec(),
+            })
+        })
+        .collect()
 }
 
 /// In-place Cholesky solve of `a * x = b`; `a` is row-major `n * n`.

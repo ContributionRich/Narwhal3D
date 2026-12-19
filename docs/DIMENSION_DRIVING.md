@@ -110,6 +110,9 @@ Implemented now (`cargo +1.95.0 test --manifest-path native/command_core/Cargo.t
   bit-identical to the accepted baseline), all points locked, reference/suspended.
 - Contract: malformed requests, determinism, Cholesky, analytic Jacobian against
   finite differences.
+- Command plan: `entity_of_point` maps an index back to its pick,
+  `plan_candidate` applies a typed value on top of existing dimensions, and
+  `edited_entities` returns only the entities a solve moved.
 - Properties: 200 random distance targets and 100 random angle targets converge
   within tolerance.
 
@@ -131,7 +134,8 @@ Not runnable in this environment and still required before the command ships:
 
 ## Follow-ups
 
-1. `Dim` host command registering the inference (reusing #958's prompt/options).
+1. `Dim` host command registering the inference (reusing #958's prompt/options)
+   through `plan_candidate` and `edited_entities`.
 2. Dimension objects with state icons, in-place editing and layer visibility.
 3. Undo/Redo and save/reload coverage.
 4. Arc/circle control-point resizing through the exact bridge.
