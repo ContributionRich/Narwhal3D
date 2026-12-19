@@ -36,7 +36,7 @@ pub const SHELL_FACES_PROMPT: &str = "Select faces to remove from closed polysur
 pub const FACE_PICK: &str = "\u{1}face ";
 
 /// Every surface command this module runs, in the brief's order.
-pub const COMMANDS: [CommandId; 10] = [
+pub const COMMANDS: [CommandId; 12] = [
     CommandId::PlanarSrf,
     CommandId::EdgeSrf,
     CommandId::Cap,
@@ -47,6 +47,8 @@ pub const COMMANDS: [CommandId; 10] = [
     CommandId::OffsetSrf,
     CommandId::Shell,
     CommandId::SrfPt,
+    CommandId::DupEdge,
+    CommandId::DupBorder,
 ];
 
 pub fn is_surface(c: CommandId) -> bool {
@@ -114,6 +116,8 @@ pub fn effect_kind(c: CommandId) -> EffectKind {
         CommandId::Sweep1 => EffectKind::CreateSweep1,
         CommandId::Shell => EffectKind::ShellSolid,
         CommandId::SrfPt => EffectKind::CreateSrfPt,
+        CommandId::DupEdge => EffectKind::DuplicateEdges,
+        CommandId::DupBorder => EffectKind::DuplicateBorder,
         _ => EffectKind::OffsetSrf,
     }
 }
@@ -128,6 +132,14 @@ fn option(name: &str, kind: OptionKind, default: Option<Value>) -> OptionSpec {
 
 fn toggle(name: &str, on: bool) -> OptionSpec {
     option(name, OptionKind::Toggle, Some(Value::Bool(on)))
+}
+
+fn output_layer() -> OptionSpec {
+    option(
+        "OutputLayer",
+        OptionKind::Enum(vec!["Current".into(), "Input".into()]),
+        Some(Value::Text("Current".into())),
+    )
 }
 
 fn mode(name: &str) -> OptionSpec {
@@ -292,6 +304,17 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                 ))
                 .clone()
             }),
+            // MEASURED `_DupEdgesBase` / `DupEdgeCmd` / `DupBorderCmd`.
+            build(
+                "DupEdge",
+                &[("Select surfaces or polysurfaces:", ObjectsMulti)],
+                vec![output_layer()],
+            ),
+            build(
+                "DupBorder",
+                &[("Select surfaces or polysurfaces:", ObjectsMulti)],
+                vec![output_layer()],
+            ),
         ]
     });
     let i = COMMANDS.iter().position(|x| *x == c).unwrap_or(0);
@@ -362,6 +385,11 @@ pub fn payload(
     if names.is_empty() {
         return Err(format!("{name}: nothing selected -- nothing changed"));
     }
+    // DupEdge / DupBorder: `corners` carries OutputLayer (Current / Input).
+    let output_layer = match protocol.option_value("OutputLayer") {
+        Some(Value::Text(t)) => t.clone(),
+        _ => "Current".into(),
+    };
     let mut r = SurfaceRequest {
         command: c,
         names,
@@ -424,6 +452,7 @@ pub fn payload(
                 );
             }
         }
+        CommandId::DupEdge | CommandId::DupBorder => r.corners = output_layer,
         CommandId::Shell => {
             r.distance = number(protocol, "Thickness", 1.0);
             r.faces = state.faces.clone();
@@ -453,6 +482,15 @@ pub fn applied_message(r: &SurfaceRequest, text: &str) -> Option<String> {
     Some(match r.command {
         CommandId::EdgeSrf => format!("Created {text} from {} edge curves", r.names.len()),
         CommandId::Cap => format!("Capped: {text}"),
+        // MEASURED `_DupEdgesBase.execute`: the host APPLIES the curve count.
+        CommandId::DupEdge | CommandId::DupBorder => format!(
+            "Duplicate {} -- {text} curve(s) from the selection",
+            if r.command == CommandId::DupEdge {
+                "Edge"
+            } else {
+                "Border"
+            }
+        ),
         // MEASURED `SrfPtCmd.execute`.
         CommandId::SrfPt => format!(
             "Created {text} ({} surface)",

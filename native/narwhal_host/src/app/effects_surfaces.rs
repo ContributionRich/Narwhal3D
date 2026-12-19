@@ -336,6 +336,59 @@ impl App {
                     json!({"kind": "edge_surface", "curves": curves}),
                 )?]
             }
+            CommandId::DupEdge | CommandId::DupBorder => {
+                // MEASURED `_selected_surface_edges`: the selection in sorted name order, the
+                // EXACT edges of each solid (curves and points have none), DupBorder keeping
+                // only the closed ones.
+                if r.corners == "Input" {
+                    return Err(format!(
+                        "{}: OutputLayer=Input is not implemented in the native host yet",
+                        if r.command == CommandId::DupEdge {
+                            "DupEdge"
+                        } else {
+                            "DupBorder"
+                        }
+                    ));
+                }
+                let mut names = r.names.clone();
+                names.sort();
+                names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+                let mut curves = Vec::new();
+                for n in &names {
+                    let Some(Geometry::Solid(src)) = doc
+                        .objects
+                        .iter()
+                        .find(|o| o.id_string() == *n)
+                        .map(|o| &o.geometry)
+                    else {
+                        continue;
+                    };
+                    for c in crate::exact::edge_curves(src)? {
+                        if r.command == CommandId::DupBorder && !closed(&c) {
+                            continue;
+                        }
+                        curves.push(Geometry::Curve(c));
+                    }
+                }
+                if curves.is_empty() {
+                    return Err(if r.command == CommandId::DupEdge {
+                        "DupEdge: select a surface or polysurface first (a curve or point has \
+                         no edges to duplicate)"
+                    } else {
+                        "DupBorder: the selected surfaces have no closed boundary (a box's \
+                         edges are all open lines)"
+                    }
+                    .into());
+                }
+                let n = curves.len();
+                self.history.replace(
+                    &mut self.scene.doc,
+                    &[],
+                    curves,
+                    crate::edit::DEFAULT_COLOR,
+                )?;
+                return Ok((n.to_string(), true));
+            }
             CommandId::SrfPt => {
                 // MEASURED `bridge.make_srf_pt`: the same native corner checks and messages;
                 // three corners are the exact planar triangle, four the exact bilinear patch
@@ -774,7 +827,7 @@ fn face_normal(a: &Value) -> Option<P3> {
 
 #[cfg(all(test, feature = "exact"))]
 mod tests {
-    use crate::app::tests::{app, last, typed};
+    use crate::app::tests::{app, last, solid, typed};
     use crate::app::App;
     use crate::document::Geometry;
 
@@ -876,6 +929,34 @@ mod tests {
         let (v, i) = last_solid(&a);
         assert_eq!(v["kind"], "edge_surface");
         assert_eq!(i.face_count, 1);
+    }
+
+    #[test]
+    fn dupedge_and_dupborder_duplicate_the_exact_edges() {
+        let mut a = app();
+        let cyl = solid(&mut a, r#"{"kind":"cylinder","radius":2,"height":5}"#);
+        let bx = solid(
+            &mut a,
+            r#"{"kind":"box","dx":1,"dy":1,"dz":1,"xform":[1,0,0,9,0,1,0,0,0,0,1,0,0,0,0,1]}"#,
+        );
+        // MEASURED docstring: a cylinder is 2 closed circles + 1 open seam; a box 12 lines.
+        typed(&mut a, &format!("DupEdge\n{cyl}\n{bx}\n\n"));
+        assert_eq!(last(&a), "Duplicate Edge -- 15 curve(s) from the selection");
+        let edges = a.scene.doc.objects.len();
+        assert_eq!(edges, 2 + 15);
+        typed(&mut a, &format!("DupBorder\n{cyl}\n{bx}\n\n"));
+        assert_eq!(
+            last(&a),
+            "Duplicate Border -- 2 curve(s) from the selection"
+        );
+        // The circles are exact rational curves, not polylines.
+        let Geometry::Curve(c) = &a.scene.doc.objects.last().unwrap().geometry else {
+            panic!("a curve")
+        };
+        assert!(c.order >= 3, "{c:?}");
+        typed(&mut a, &format!("DupBorder\n{bx}\n\n"));
+        assert!(last(&a).contains("have no closed boundary"), "{}", last(&a));
+        assert_eq!(a.scene.doc.objects.len(), edges + 2);
     }
 
     #[test]

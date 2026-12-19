@@ -26,7 +26,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 56] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 58] = [
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -83,6 +83,8 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 56] = [
     CommandId::OffsetSrf,
     CommandId::Shell,
     CommandId::SrfPt,
+    CommandId::DupEdge,
+    CommandId::DupBorder,
 ];
 
 /// A regular polygon's closed vertex loop. MEASURED (bridge.make_polygon and the

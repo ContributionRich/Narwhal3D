@@ -4581,7 +4581,7 @@ mod tests {
     }
 
     #[cfg(feature = "exact")]
-    fn solid(a: &mut App, json: &str) -> String {
+    pub(super) fn solid(a: &mut App, json: &str) -> String {
         let name = a
             .history
             .add(
