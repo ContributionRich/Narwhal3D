@@ -31,6 +31,7 @@ pub mod cage;
 pub mod calc_owned;
 pub mod catenary;
 pub mod check_report;
+pub mod center_mark;
 pub mod circle_modes;
 pub mod coil;
 pub mod command_search;
