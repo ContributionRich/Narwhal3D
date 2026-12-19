@@ -10101,6 +10101,29 @@
       },
       "issue": 674,
       "note": "A1 native view foundation (#674): offline archive-backed SDK attribute batch extraction (attribute_records.cpp) and Rust admission/paging cursor (src/attribute_records.rs) with C ABI header (include/narwhal_attribute_records.h). NarwhalModel._entry remains pending (twin, not retired) until live-view activation."
+    },
+    {
+      "id": "document-state-archive-snapshot",
+      "python_file": "narwhal3d/native_document_mirror.py",
+      "symbols": [
+        "event",
+        "verify"
+      ],
+      "bytes": 2406,
+      "native_adapter": null,
+      "native_replacement": "native/document_mirror/src/document_state_archive.rs narwhal_document_state_archive_extract_v1 / narwhal_document_state_archive_read_v1 / narwhal_document_state_archive_restore_private_v1 / narwhal_document_state_archive_release_v1",
+      "status": "twin",
+      "reachable": "live PyObject snapshot glue (mirror.cpp host_snapshot via narwhal3d/native_document_mirror.py) remains pending until genuine owned-host API exists; offline SDK-only foundation cannot retire it",
+      "evidence": {
+        "tests": [
+          "native/document_mirror/tests/document_state_archive.rs"
+        ],
+        "mutants": [
+          "native/document_mirror/src/document_state_archive.rs serialize_archive zero-fills TAG_SETTINGS payload: abi_sizes_and_literal_round_trip_restore_private_model RED (assertion left == right failed), restored GREEN"
+        ]
+      },
+      "issue": 673,
+      "note": "Offline SDK-only document-state snapshot archive foundation (#673); 0 B Python retired pending genuine owned-host API and Linux openNURBS SDK CI build (document_state_archive.cpp)."
     }
   ],
   "tooling_entries": [
