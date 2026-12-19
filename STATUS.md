@@ -46,17 +46,19 @@ The following modes are implemented:
 - **Shaded**
 - **Rendered**
 - **Ghosted**
-- **Diffuse**, **Chrome** and **Zebra** (diagnostic shading overlays)
+- **Diffuse**, **Chrome**, **Zebra**, **Curvature** and **Min Radius** (diagnostic shading overlays)
 
 They can be selected from:
 
 - the **Display** tab in the right dock;
 - the viewport-title menu opened from a viewport title;
 - the `SetDisplayMode` command, with Active or All viewport scope;
-- `Ctrl+Alt+W`, `Ctrl+Alt+S`, `Ctrl+Alt+R`, `Ctrl+Alt+G`, `Ctrl+Alt+D`, `Ctrl+Alt+C` and `Ctrl+Alt+Z`.
+- `Ctrl+Alt+W`, `Ctrl+Alt+S`, `Ctrl+Alt+R`, `Ctrl+Alt+G`, `Ctrl+Alt+D`, `Ctrl+Alt+C`, `Ctrl+Alt+Z`, `Ctrl+Alt+K` and `Ctrl+Alt+M`.
 
 Diagnostic modes shade the viewport tessellation only; they never change the
-document, selection, Undo history or export geometry.
+document, selection, Undo history or export geometry. Curvature and Min Radius are
+approximate tessellation output, not measurements: exact curvature lives in
+[#978](https://github.com/ContributionRich/Narwhal3D/issues/978) / #1077.
 
 `X-Ray` and other unbuilt reference display modes (`Monochrome`, `Technical`, `Artistic`, `Pen`, `Arctic`, `Raytraced`) are recognized and refused by name ("not implemented yet"). Rendered mode currently uses the bundled viewport renderer and Narwhal's soft ground-shadow pass; it is not a complete photorealistic rendering pipeline.
 

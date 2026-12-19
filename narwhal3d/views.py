@@ -629,8 +629,8 @@ def hit_osnap_panel_row(x, y, boxes):
 # shaded mode", "Rendered Shades the viewport with a simulation of the rendered view",
 # "Ghosted ... translucent", "X-Ray"; SetDisplayMode shortcuts "Ctrl (CMD) + Alt + G
 # Ghosted, R Rendered, S Shaded, W Wireframe, X XRay"; options "Viewport Active / All".
-# Wireframe, Shaded, Rendered, Ghosted (`OURS (#65)` SOLID_GHOSTED), Diffuse and
-# Chrome (`OURS` diagnostic overlays) are implemented in Rust
+# Wireframe, Shaded, Rendered, Ghosted (`OURS (#65)` SOLID_GHOSTED), Diffuse,
+# Chrome, Zebra, Curvature and Min Radius (`OURS` diagnostic overlays) are implemented in Rust
 # (`native/pure_core/src/display_modes.rs`). X-Ray and other built-in reference
 # modes (Technical, Artistic, Pen, Arctic, Raytraced, Monochrome) are recognized and
 # refused by name as "not implemented yet". Diagnostic display is viewport-only
