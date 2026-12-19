@@ -96,4 +96,44 @@ mod tests {
         // ...and the radius line from the centre.
         assert!(ghost_has(&a, [0.0, 0.0, 0.0]));
     }
+
+    #[test]
+    fn arc_previews_the_arc_by_route() {
+        let r = 4.0 / 2f64.sqrt();
+        // StartPoint: the arc through start, end and the cursor (pure_core op 7).
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Arc\nStartPoint\n-4,0,0\n4,0,0\n");
+        top_cursor(&mut a, [0.0, 4.0, 0.0]);
+        assert!(ghost_has(&a, [r, r, 0.0]), "{}", a.prompt());
+        assert!(a.scene.doc.objects.is_empty());
+        // Center (the default): the CCW arc from the start to the cursor's angle (op 8).
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Arc\n0,0,0\n4,0,0\n");
+        top_cursor(&mut a, [0.0, 7.0, 0.0]);
+        assert!(ghost_has(&a, [r, r, 0.0]), "{}", a.prompt());
+        assert!(!ghost_has(&a, [r, -r, 0.0]), "only the swept quarter");
+        assert!(a.scene.doc.objects.is_empty());
+    }
+
+    #[test]
+    fn ellipse_and_polygon_preview_their_shape() {
+        // Ellipse: centre, first axis end, then the ring through the cursor (op 4).
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Ellipse\n0,0,0\n6,0,0\n");
+        top_cursor(&mut a, [0.0, 2.0, 0.0]);
+        assert!(ghost_has(&a, [-6.0, 0.0, 0.0]), "{}", a.prompt());
+        assert!(ghost_has(&a, [0.0, -2.0, 0.0]));
+        // Polygon (inscribed, NumSides=4): corners at the cursor and every quarter turn.
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Polygon\nNumSides\n4\n0,0,0\n");
+        top_cursor(&mut a, [4.0, 0.0, 0.0]);
+        for p in [[0.0, 4.0, 0.0], [-4.0, 0.0, 0.0], [0.0, -4.0, 0.0]] {
+            assert!(ghost_has(&a, p), "{p:?} {}", a.prompt());
+        }
+        assert!(a.scene.doc.objects.is_empty());
+    }
 }

@@ -6557,10 +6557,102 @@ impl Session {
         Ok(next.after(request, step))
     }
 
+    /// Arc / Ellipse / Polygon display-only previews at `cursor`, as `preview.py` draws
+    /// them with the same pure_core sampler ops (`None`: not one of them, or a variant
+    /// without one -- the host's rubber band then shows).
+    fn curve_preview(&self, cursor: [f64; 3]) -> Option<Vec<Vec<[f64; 3]>>> {
+        use narwhal_pure_core::preview_primitives::sample;
+        const N: usize = crate::primitives::PREVIEW_SEGMENTS;
+        let pts: Vec<[f64; 3]> = self
+            .protocol
+            .args
+            .iter()
+            .filter_map(|a| match a {
+                Arg::Point(p) => Some(*p),
+                _ => None,
+            })
+            .collect();
+        let first = *pts.first()?;
+        let flat = |ps: &[[f64; 3]]| ps.iter().flatten().copied().collect::<Vec<f64>>();
+        let rows = |op: u32, d: &[f64], n: usize, flags: u32| sample(op, d, n, flags).ok();
+        match self.command? {
+            // MEASURED preview.preview_arc, by route.
+            CommandId::Arc => {
+                use crate::arc::ArcFlow;
+                Some(match (self.arc_flow, pts.len()) {
+                    (_, 1) => vec![vec![first, cursor]],
+                    (ArcFlow::Center, 2) => {
+                        let d = flat(&[first, pts[1], cursor, self.cplane.z]);
+                        match rows(8, &d, N, 0).and_then(|mut r| r.pop()) {
+                            None => Vec::new(),
+                            Some(a) if a.len() == 2 => vec![vec![first, pts[1]]],
+                            Some(a) => vec![a, vec![first, pts[1]], vec![first, cursor]],
+                        }
+                    }
+                    (ArcFlow::Direction, 2) => vec![vec![first, pts[1]], vec![pts[1], cursor]],
+                    (_, 2) => {
+                        let d = flat(&[first, pts[1], cursor]);
+                        match rows(7, &d, N, 0).and_then(|mut r| r.pop()) {
+                            Some(a) if !a.is_empty() => vec![a],
+                            _ => vec![vec![first, pts[1]], vec![pts[1], cursor]],
+                        }
+                    }
+                    _ => return None,
+                })
+            }
+            // MEASURED preview.preview_ellipse (`picked_ellipse`, op 4), default mode.
+            CommandId::Ellipse if self.ellipse_mode == ellipse::Mode::Default => {
+                let axis = pts.get(1).copied().unwrap_or(first);
+                let axis2 = pts.get(2).copied().unwrap_or(cursor);
+                let n = pts.len().min(3);
+                match n {
+                    1 => Some(vec![vec![first, cursor]]),
+                    2 => {
+                        let d = flat(&[first, axis, axis2, cursor]);
+                        let r = rows(4, &d, N, n as u32)?;
+                        let ring = r.into_iter().next()?;
+                        Some(if ring.len() == 2 {
+                            vec![vec![first, axis], vec![first, cursor]]
+                        } else {
+                            vec![ring, vec![first, cursor]]
+                        })
+                    }
+                    _ => None,
+                }
+            }
+            // MEASURED preview.preview_polygon: the centre variant, its corner at the
+            // cursor (radius and phase in the CPlane), NumSides and Inscribed live.
+            CommandId::Polygon if self.polygon.variant == crate::polygon::Variant::Center => {
+                if pts.len() != 1 {
+                    return None;
+                }
+                let (x, y) = (self.cplane.x, self.cplane.y);
+                let v = sub(cursor, first);
+                let (du, dv) = (dot(v, x), dot(v, y));
+                let radius = narwhal_pure_core::detmath::DetMath::dhypot(du, dv);
+                if !(radius.is_finite() && radius > 0.0) {
+                    return Some(Vec::new());
+                }
+                let mut d = flat(&[first, x, y]);
+                d.extend([
+                    radius,
+                    narwhal_pure_core::detmath::DetMath::datan2(dv, du),
+                    1.0,
+                ]);
+                let sides = self.polygon.num_sides as usize;
+                rows(3, &d, sides, u32::from(self.polygon.inscribed))
+            }
+            _ => None,
+        }
+    }
+
     /// A solid primitive's display-only wireframe at `cursor` (`None`: not one of them).
     pub fn primitive_preview(&self, cursor: [f64; 3]) -> Option<Vec<Vec<[f64; 3]>>> {
         if self.state != State::Active {
             return None;
+        }
+        if let Some(w) = self.curve_preview(cursor) {
+            return Some(w);
         }
         if self.command == Some(CommandId::Cylinder) {
             return Some(self.cylinder_preview(cursor));
