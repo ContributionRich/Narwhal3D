@@ -17,6 +17,7 @@ const MAX_PROVIDER_HINT_BYTES: usize = 512;
 pub enum Domain {
     Modeling,
     Export,
+    FileAction,
     Visual,
     Read,
 }
@@ -26,6 +27,7 @@ impl Domain {
         match self {
             Self::Modeling => Some("narwhal.model_result"),
             Self::Export => Some("narwhal.export_result"),
+            Self::FileAction => Some("narwhal.file_action_result"),
             Self::Visual => Some("narwhal.capture_view_result"),
             Self::Read => None,
         }
@@ -35,6 +37,15 @@ impl Domain {
         match name {
             "narwhal_model" | "narwhal.model" | "narwhal.model_result" => Self::Modeling,
             "narwhal_export" | "narwhal.export" | "narwhal.export_result" => Self::Export,
+            "narwhal_save"
+            | "narwhal_save_as"
+            | "narwhal_open"
+            | "narwhal_import"
+            | "narwhal.save"
+            | "narwhal.save_as"
+            | "narwhal.open"
+            | "narwhal.import"
+            | "narwhal.file_action_result" => Self::FileAction,
             "narwhal_capture_view" | "narwhal.capture_view" | "narwhal.capture_view_result" => {
                 Self::Visual
             }
@@ -175,6 +186,9 @@ fn is_replay_or_pending_code(code: &str) -> bool {
             | "export_already_consumed"
             | "export_replayed_or_unavailable"
             | "export_replayed_or_budget"
+            | "file_action_already_consumed"
+            | "file_action_replayed_or_unavailable"
+            | "file_action_replayed_or_budget"
             | "visual_replayed_or_unavailable"
             | "visual_replayed_or_budget"
     )
@@ -204,6 +218,9 @@ fn is_terminal_refusal(code: &str) -> bool {
         "modeling_rejected"
             | "viewport_sharing_declined"
             | "declined"
+            | "canceled"
+            | "untitled_document"
+            | "unsaved_changes_refused"
             | "existing_destination"
             | "unavailable"
             | "failed"
@@ -230,6 +247,7 @@ fn is_terminal_refusal(code: &str) -> bool {
             | "replayed_tool_call"
             | "modeling_result_mismatch"
             | "export_result_not_canonical"
+            | "file_action_result_not_canonical"
             | "review_result_mismatch"
             | "verification_result_mismatch"
     )
@@ -242,6 +260,7 @@ fn is_stale_or_cancelled(code: &str) -> bool {
             | "stale_modeling_ticket"
             | "stale"
             | "export_context_stale"
+            | "file_action_context_stale"
             | "visual_context_stale"
             | "stale_context"
             | "stale_preconditions"
@@ -266,6 +285,8 @@ fn is_invalid_arguments(code: &str) -> bool {
             | "invalid_modeling_step"
             | "invalid_arguments"
             | "invalid_export_arguments"
+            | "invalid_file_action_arguments"
+            | "path_arguments_not_allowed"
             | "invalid_viewport_arguments"
             | "invalid_framing_input"
             | "invalid_view_direction"
@@ -488,6 +509,7 @@ pub fn for_tool_result(tool_name: &str, result: &ToolResult) -> RecoveryAdvice {
     let publication = if !result.is_error
         && (applied_field == Some(&Value::Bool(true))
             || output.get("exported") == Some(&Value::Bool(true))
+            || output.get("completed") == Some(&Value::Bool(true))
             || output.get("shared") == Some(&Value::Bool(true))
             || domain == Domain::Read)
     {
@@ -557,6 +579,16 @@ pub fn for_export_lookup(request_id: &str, lookup: &Value) -> RecoveryAdvice {
         request_id,
         lookup,
         Some("exporting"),
+    )
+}
+
+pub fn for_file_action_lookup(request_id: &str, lookup: &Value) -> RecoveryAdvice {
+    lookup_advice(
+        Domain::FileAction,
+        "narwhal_save",
+        request_id,
+        lookup,
+        Some("running"),
     )
 }
 

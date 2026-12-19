@@ -17,6 +17,7 @@ pub mod curve_inspection;
 pub mod diagnostics;
 pub mod evidence_contract;
 pub mod export_action;
+pub mod file_action;
 mod group_casefold;
 pub mod group_state;
 pub mod groups;
@@ -732,6 +733,62 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             binding,
             request_id,
         } => conversation.external_export_result(binding, request_id),
+        Input::ExternalFileAction {
+            binding,
+            request_id,
+            kind,
+            context,
+            doc_state,
+        } => conversation.external_file_action(binding, request_id, kind, context, doc_state),
+        Input::CheckExternalFileActionContext {
+            binding,
+            request_id,
+            current,
+        } => conversation.check_external_file_action_context(binding, request_id, current),
+        Input::SettleExternalFileActionUnsaved {
+            binding,
+            request_id,
+            before,
+            current,
+            proceed,
+            outcome_if_stopped,
+        } => conversation.settle_external_file_action_unsaved(
+            binding,
+            request_id,
+            before,
+            current,
+            proceed,
+            outcome_if_stopped,
+        ),
+        Input::DecideExternalFileAction {
+            binding,
+            request_id,
+            current,
+            allow,
+        } => conversation.decide_external_file_action(binding, request_id, current, allow),
+        Input::FinishExternalFileAction {
+            binding,
+            request_id,
+            current,
+            outcome,
+            file_bytes,
+            object_count,
+        } => conversation.finish_external_file_action(
+            binding,
+            request_id,
+            current,
+            outcome,
+            file_bytes,
+            object_count,
+        ),
+        Input::AbortExternalFileAction {
+            binding,
+            request_id,
+        } => conversation.abort_external_file_action(binding, request_id),
+        Input::ExternalFileActionResult {
+            binding,
+            request_id,
+        } => conversation.external_file_action_result(binding, request_id),
         Input::ExternalVisual {
             binding,
             request_id,
@@ -785,6 +842,54 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             outcome,
             file_bytes,
         } => conversation.finish_export(token, binding, call_id, outcome, file_bytes),
+        Input::StageFileAction {
+            token,
+            binding,
+            call_id,
+            context,
+            doc_state,
+        } => conversation.stage_file_action(token, binding, call_id, context, doc_state),
+        Input::SettleFileActionUnsaved {
+            token,
+            binding,
+            call_id,
+            before,
+            current,
+            proceed,
+            outcome_if_stopped,
+        } => conversation.settle_file_action_unsaved_with_before(
+            token,
+            binding,
+            call_id,
+            before,
+            current,
+            proceed,
+            outcome_if_stopped,
+        ),
+        Input::DecideFileAction {
+            token,
+            binding,
+            call_id,
+            current,
+            allow,
+        } => conversation.decide_file_action(token, binding, call_id, current, allow),
+        Input::FinishFileAction {
+            token,
+            binding,
+            call_id,
+            current,
+            outcome,
+            file_bytes,
+            object_count,
+        } => conversation.finish_file_action(
+            token,
+            binding,
+            call_id,
+            current,
+            outcome,
+            file_bytes,
+            object_count,
+        ),
         Input::DecideVisual {
             token,
             binding,
