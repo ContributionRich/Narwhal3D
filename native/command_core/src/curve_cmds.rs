@@ -19,13 +19,14 @@ use crate::text;
 use std::sync::{Arc, OnceLock};
 
 /// Every command this module runs.
-pub const COMMANDS: [CommandId; 6] = [
+pub const COMMANDS: [CommandId; 7] = [
     CommandId::Curve,
     CommandId::CurveThroughPt,
     CommandId::CurveThroughPolyline,
     CommandId::ExtractWireframe,
     CommandId::Catenary,
     CommandId::Conic,
+    CommandId::CurveThroughSrfControlPt,
 ];
 
 pub fn owns(c: CommandId) -> bool {
@@ -39,6 +40,7 @@ pub fn effect_kind(c: CommandId) -> EffectKind {
         CommandId::CurveThroughPolyline => EffectKind::CreateCurveThroughPolyline,
         CommandId::Catenary => EffectKind::CreateCatenary,
         CommandId::Conic => EffectKind::CreateConic,
+        CommandId::CurveThroughSrfControlPt => EffectKind::CreateCurveThroughSrfControlPt,
         _ => EffectKind::ExtractWireframe,
     }
 }
@@ -219,6 +221,33 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                 mode_switches: Vec::new(),
                 step_options: Vec::new(),
             }),
+            // MEASURED `CurveThroughSrfControlPtCmd` (research_preview_14 P33).
+            Arc::new(Descriptor {
+                name: "CurveThroughSrfControlPt".into(),
+                steps: vec![
+                    ("Select surface:".into(), StepKind::Objects),
+                    (
+                        "Select point to draw curve through:".into(),
+                        StepKind::Point,
+                    ),
+                ],
+                variable_points: false,
+                options: vec![
+                    degree(),
+                    choice(
+                        "CurveType",
+                        &["ControlPoint", "Interpolated"],
+                        "Interpolated",
+                    ),
+                    choice("Direction", &["U", "V", "Both"], "U"),
+                    mode("Toggle"),
+                ],
+                preselect_names: 1,
+                cancel_on_empty_set: false,
+                silent_empty_cancel: false,
+                mode_switches: Vec::new(),
+                step_options: Vec::new(),
+            }),
         ]
     });
     let i = COMMANDS.iter().position(|x| *x == c).unwrap_or(0);
@@ -369,6 +398,16 @@ impl CurveState {
                 protocol.set_steps(conic_steps(true));
                 "Conic: pick start, apex, then end".to_string()
             }
+            // MEASURED `CurveThroughSrfControlPtCmd.on_mode`.
+            "Toggle" if protocol.descriptor().name == "CurveThroughSrfControlPt" => {
+                let d = if text_opt(protocol, "Direction", "U") == "U" {
+                    "V"
+                } else {
+                    "U"
+                };
+                protocol.set_option_value("Direction", Value::Text(d.into()));
+                format!("CurveThroughSrfControlPt: Direction={d}")
+            }
             "Tangent" | "Perpendicular" if self.apex_first => {
                 format!("Conic: {name} cannot be combined with Apex mode")
             }
@@ -499,6 +538,25 @@ pub fn payload(c: CommandId, state: &CurveState, protocol: &Protocol) -> Result<
         polyline_count: 0,
         mark_apex: matches!(protocol.option_value("MarkApex"), Some(Value::Bool(true))),
     };
+    if c == CommandId::CurveThroughSrfControlPt {
+        // MEASURED `CurveThroughSrfControlPtCmd.execute`.
+        r.names = names_at(protocol, 0);
+        r.points = points(protocol);
+        r.mode = text_opt(protocol, "Direction", "U");
+        r.interpolated = text_opt(protocol, "CurveType", "Interpolated") == "Interpolated";
+        let d = match protocol.option_value("Degree") {
+            Some(Value::Number(v)) => *v,
+            _ => 3.0,
+        };
+        if !(d.is_finite() && d.fract() == 0.0 && d >= 1.0) {
+            return Err("CurveThroughSrfControlPt: Degree must be a whole number >= 1".into());
+        }
+        r.degree = d.min(1e9) as i64;
+        if r.names.is_empty() || r.points.is_empty() {
+            return Err("CurveThroughSrfControlPt: select a surface".into());
+        }
+        return Ok(Payload::Curves(Box::new(r)));
+    }
     if matches!(c, CommandId::Catenary | CommandId::Conic) {
         r.points = points(protocol);
         if let Some(v) = protocol.args.iter().find_map(|a| match a {
@@ -575,7 +633,8 @@ pub fn applied_message(r: &CurveRequest, text: &str) -> Option<String> {
         | CommandId::ExtractWireframe
         | CommandId::CurveThroughPolyline
         | CommandId::Catenary
-        | CommandId::Conic => text.to_string(),
+        | CommandId::Conic
+        | CommandId::CurveThroughSrfControlPt => text.to_string(),
         _ => format!("Created {text}"),
     })
 }

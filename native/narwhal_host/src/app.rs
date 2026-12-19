@@ -467,7 +467,7 @@ fn closed_planar(c: &crate::document::NurbsCurve) -> bool {
 pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
 
 /// Catalog commands the host runs itself (structure, control points, selection).
-pub const HOST_RUN_COMMANDS: [&str; 55] = [
+pub const HOST_RUN_COMMANDS: [&str; 56] = [
     "Text",
     "Leader",
     "Dim",
@@ -523,6 +523,7 @@ pub const HOST_RUN_COMMANDS: [&str; 55] = [
     "ExtractControlPolygon",
     "ExtractPt",
     "ClearUndo",
+    "CheckForUpdates",
 ];
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
@@ -2609,6 +2610,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.tool_command(word) {
+            return c;
+        }
+        if let Some(c) = self.curve_host_command(word) {
             return c;
         }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {

@@ -106,6 +106,7 @@ extern "C" {
 #define NC_COMMAND_EXTRACT_WIREFRAME 87u /* curve_cmds */
 #define NC_COMMAND_CATENARY 88u /* curve_cmds */
 #define NC_COMMAND_CONIC 89u /* curve_cmds */
+#define NC_COMMAND_CURVE_THROUGH_SRF_CONTROL_PT 90u /* curve_cmds */
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
 #define NC_COMMAND_ORIENT 71u /* two reference points onto two target points; Scale No/1D/3D; TRANSFORM_OBJECTS / COPY_TRANSFORMED */
 #define NC_COMMAND_ORIENT3PT 72u /* three reference points onto three target points; Scale; TRANSFORM_OBJECTS / COPY_TRANSFORMED */
@@ -443,6 +444,7 @@ extern "C" {
 #define NC_EFFECT_EXTRACT_WIREFRAME 83u
 #define NC_EFFECT_CREATE_CATENARY 84u
 #define NC_EFFECT_CREATE_CONIC 85u
+#define NC_EFFECT_CREATE_CURVE_THROUGH_SRF_CONTROL_PT 86u
 
 /* CrvDeviation: role 0/1 select first/second curve (option SubCrv), role 2 host feeds
  * both curves via nc_session_feed_curve, role 3 SubCrv picker active, role 4 markers

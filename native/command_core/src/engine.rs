@@ -144,6 +144,7 @@ pub enum CommandId {
     ExtractWireframe = 87,
     Catenary = 88,
     Conic = 89,
+    CurveThroughSrfControlPt = 90,
 }
 
 impl CommandId {
@@ -218,6 +219,7 @@ impl CommandId {
             87 => Some(Self::ExtractWireframe),
             88 => Some(Self::Catenary),
             89 => Some(Self::Conic),
+            90 => Some(Self::CurveThroughSrfControlPt),
             71 => Some(Self::Orient),
             72 => Some(Self::Orient3Pt),
             42 => Some(Self::Join),
@@ -889,7 +891,8 @@ impl CommandId {
             | Self::CurveThroughPolyline
             | Self::ExtractWireframe
             | Self::Catenary
-            | Self::Conic) => curve_cmds::descriptor(c),
+            | Self::Conic
+            | Self::CurveThroughSrfControlPt) => curve_cmds::descriptor(c),
             // MEASURED: commands.py SplitCmd; `split::SplitState` owns the steps.
             Self::Split => split::descriptor(),
             // MEASURED: commands.py TrimCmd; `trim::TrimState` owns the picks.
@@ -1384,6 +1387,7 @@ pub enum EffectKind {
     ExtractWireframe = 83,
     CreateCatenary = 84,
     CreateConic = 85,
+    CreateCurveThroughSrfControlPt = 86,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -2946,7 +2950,8 @@ impl Session {
                         | CommandId::CurveThroughPolyline
                         | CommandId::ExtractWireframe
                         | CommandId::Catenary
-                        | CommandId::Conic),
+                        | CommandId::Conic
+                        | CommandId::CurveThroughSrfControlPt),
                     ) => match curve_cmds::payload(c, &self.curves, &self.protocol) {
                         Ok(payload) => payload,
                         Err(reason) => {
@@ -5450,7 +5455,10 @@ impl Session {
             let step = next.curves.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
-        if let Some(c @ (CommandId::Catenary | CommandId::Conic)) = self.command {
+        if let Some(
+            c @ (CommandId::Catenary | CommandId::Conic | CommandId::CurveThroughSrfControlPt),
+        ) = self.command
+        {
             let step = next.curves.feed_fixed(c, &mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }

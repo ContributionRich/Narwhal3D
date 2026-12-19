@@ -368,6 +368,11 @@ pub const HOST_GATED: &[(Provider, &str, CommandId)] = &[
     ),
     (Provider::Commands, "catenary", CommandId::Catenary),
     (Provider::Commands, "conic", CommandId::Conic),
+    (
+        Provider::Commands,
+        "curvethroughsrfcontrolpt",
+        CommandId::CurveThroughSrfControlPt,
+    ),
 ];
 
 fn executor_for(

@@ -151,7 +151,50 @@ fn polyline_vertices(c: &NurbsCurve) -> Option<Vec<P3>> {
     })
 }
 
+/// MEASURED `CheckForUpdatesCmd.begin`: the welcome launcher's request file names the
+/// `.show-updates` marker; without it the release page answers.
+fn check_for_updates(request: Option<std::ffi::OsString>) -> String {
+    let Some(request) = request.filter(|r| !r.is_empty()) else {
+        return "Updates are available from the release page for this launch mode.".into();
+    };
+    let marker = std::path::Path::new(&request).with_extension("show-updates");
+    match std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&marker)
+    {
+        Ok(_) => "Opening update controls".into(),
+        // Python's OSError text: "[Errno N] <strerror>: '<path>'".
+        Err(e) => {
+            let text = e.to_string();
+            let reason = text.split(" (os error").next().unwrap_or(&text).to_string();
+            format!(
+                "Could not open update controls: [Errno {}] {reason}: '{}'",
+                e.raw_os_error().unwrap_or(0),
+                marker.display()
+            )
+        }
+    }
+}
+
 impl App {
+    /// Host-run commands of this module (`HOST_RUN_COMMANDS`): CheckForUpdates.
+    pub(super) fn curve_host_command(&mut self, word: &str) -> Option<super::Changed> {
+        let word = word.trim_start_matches(['_', '-']);
+        if !word.eq_ignore_ascii_case("CheckForUpdates") {
+            return None;
+        }
+        self.hud.cmd.set_last("CheckForUpdates");
+        let msg = check_for_updates(std::env::var_os("NARWHAL3D_WELCOME_REQUEST"));
+        self.hud.cmd.message(msg);
+        self.sync();
+        Some(super::Changed {
+            redraw: true,
+            geometry: false,
+            upload: false,
+        })
+    }
+
     fn object_id(&self, name: &str) -> Option<hd::Id> {
         self.scene
             .doc
@@ -264,10 +307,111 @@ impl App {
                     true,
                 ))
             }
+            CommandId::CurveThroughSrfControlPt => self.srf_control_curves(&r),
             CommandId::Catenary => self.catenary(&r),
             CommandId::Conic => self.conic(&r),
             _ => self.extract_wireframe(&r),
         }
+    }
+
+    /// MEASURED `CurveThroughSrfControlPtCmd._resolve_surface` + `.execute`: the face
+    /// nearest the pick (pure_core surface search, `native_surface.nearest_index`), its
+    /// control point nearest the pick, and the U and/or V control rows through it.
+    fn srf_control_curves(&mut self, r: &CurveRequest) -> Result<(String, bool), String> {
+        use narwhal_pure_core::{nearest, surface::nearest_index};
+        let fail = |m: String| format!("CurveThroughSrfControlPt: {m}");
+        let n = &r.names[0];
+        let near = r.points[0];
+        let id = self.object_id(n);
+        let label = format!("'{}'", id.map_or(n.clone(), |id| self.label_of(id)));
+        let faces = match id.and_then(|id| self.geometry_of(id)) {
+            Some(Geometry::Brep { faces, .. }) => faces,
+            Some(Geometry::Solid(_)) => {
+                return Err(fail(format!(
+                    "{label} has an analytic master (display proxy); extracting control points \
+                     from an analytic-master face is not implemented yet"
+                )))
+            }
+            Some(Geometry::Mesh { .. }) => {
+                return Err(fail(format!(
+                    "{label} is a triangulated or faceted proxy, so it has no exact surface \
+                     control points"
+                )))
+            }
+            _ => return Err(fail(format!("{label} is not a surface"))),
+        };
+        if faces.is_empty() {
+            return Err(fail(format!("{label} has no faces")));
+        }
+        let surface = if faces.len() == 1 {
+            &faces[0].surface
+        } else {
+            let feet: Vec<P3> = faces
+                .iter()
+                .map(|f| {
+                    let s = &f.surface;
+                    nearest::closest_on_nurbs_surface(
+                        s.order,
+                        s.count,
+                        s.knots.clone(),
+                        &s.cvs,
+                        s.rational,
+                        near,
+                        TOLERANCE,
+                    )
+                    .map_or([f64::INFINITY; 3], |c| c.point)
+                })
+                .collect();
+            let k = nearest_index(near, &feet).ok_or_else(|| {
+                fail(
+                    "required native surface nearest selector unavailable or pick point is invalid"
+                        .into(),
+                )
+            })?;
+            &faces[k].surface
+        };
+        let [cu, cv] = surface.count;
+        let point = |u: usize, v: usize| -> P3 {
+            let h = &surface.cvs[(u * cv + v) * 4..][..4];
+            let w = if h[3] == 0.0 { 1.0 } else { h[3] };
+            [h[0] / w, h[1] / w, h[2] / w]
+        };
+        let grid: Vec<P3> = (0..cu)
+            .flat_map(|u| (0..cv).map(move |v| (u, v)))
+            .map(|(u, v)| point(u, v))
+            .collect();
+        let k = nearest_index(near, &grid).ok_or_else(|| {
+            fail(
+                "required native surface nearest selector unavailable or pick point is invalid"
+                    .into(),
+            )
+        })?;
+        let (iu, iv) = (k / cv, k % cv);
+        let mut rows = Vec::new();
+        if r.mode == "U" || r.mode == "Both" {
+            rows.push((0..cu).map(|u| point(u, iv)).collect::<Vec<_>>());
+        }
+        if r.mode == "V" || r.mode == "Both" {
+            rows.push((0..cv).map(|v| point(iu, v)).collect::<Vec<_>>());
+        }
+        let mut made = Vec::new();
+        for row in rows {
+            let c = if r.interpolated {
+                interpolated_curve(&row, r.degree, 1, false).map_err(fail)?
+            } else {
+                control_point_curve(&row, r.degree)
+            };
+            made.push(Geometry::Curve(c));
+        }
+        let k = made.len();
+        self.publish_curves("Curve", made, vec![None; k], &[])?;
+        Ok((
+            format!(
+                "Created {k} surface-control curve{}",
+                if k == 1 { "" } else { "s" }
+            ),
+            true,
+        ))
     }
 
     /// MEASURED `CatenaryCmd.execute` (`catenary.make_curve` / `make_mode_curve` are the
@@ -685,6 +829,127 @@ mod tests {
         typed(&mut a, "Conic\n0,0,0\n0,0,0\n5,5,0\n\n");
         assert!(said(&a, "Conic: start and end must be different"));
         assert_eq!(a.scene.doc.objects.len(), 3);
+    }
+
+    /// CurveThroughSrfControlPt (Python twin): the control row through the CV nearest the
+    /// pick, Interpolated by default, Toggle flips U/V, Both makes two curves.
+    #[test]
+    fn curve_through_srf_control_pt_like_python() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        let line = a.scene.doc.objects[0].id_string();
+        typed(
+            &mut a,
+            &format!("CurveThroughSrfControlPt\n{line}\n0,0,0\n"),
+        );
+        assert!(said(
+            &a,
+            &format!(
+                "CurveThroughSrfControlPt: '{}' is not a surface",
+                name_of(&a, 0)
+            )
+        ));
+        // A 4 x 3 bicubic-by-quadratic patch, z = u * v.
+        let (nu, nv) = (4, 3);
+        let mut cvs = Vec::new();
+        for i in 0..nu {
+            for j in 0..nv {
+                cvs.extend([i as f64, j as f64, (i * j) as f64, 1.0]);
+            }
+        }
+        let surface = crate::document::NurbsSurface {
+            order: [4, 3],
+            count: [nu, nv],
+            knots: [vec![0., 0., 0., 1., 1., 1.], vec![0., 0., 1., 1.]],
+            cvs,
+            rational: false,
+        };
+        let face = crate::document::Face {
+            surface,
+            planar: false,
+            outer_loop: Vec::new(),
+            inner_loops: Vec::new(),
+            uv_loops: Default::default(),
+        };
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Brep {
+                    faces: vec![face],
+                    edges: Vec::new(),
+                },
+            )
+            .unwrap();
+        a.scene.rebuild();
+        let s = a.scene.doc.objects[1].id_string();
+        typed(
+            &mut a,
+            &format!("CurveThroughSrfControlPt\n{s}\n2.1,0.9,2\n"),
+        );
+        assert!(
+            said(&a, "Created 1 surface-control curve"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let c = last_curve(&a);
+        // Interpolated through the U row at v = 1: (u, 1, u).
+        let n = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, false).unwrap();
+        let (t0, t1) = n.domain();
+        assert_eq!(
+            (n.point(t0), n.point(t1)),
+            ([0.0, 1.0, 0.0], [3.0, 1.0, 3.0])
+        );
+        typed(
+            &mut a,
+            &format!("CurveThroughSrfControlPt\nToggle\nCurveType=ControlPoint\n{s}\n2.1,0.9,2\n"),
+        );
+        assert!(said(&a, "CurveThroughSrfControlPt: Direction=V"));
+        let c = last_curve(&a);
+        let rows: Vec<f64> = c.cvs.chunks_exact(4).map(|h| h[1]).collect();
+        assert_eq!(rows, vec![0.0, 1.0, 2.0], "the V row at u = 2");
+        assert!(c.cvs.chunks_exact(4).all(|h| h[0] == 2.0));
+        typed(
+            &mut a,
+            &format!("CurveThroughSrfControlPt\nDirection=Both\n{s}\n0,0,0\n"),
+        );
+        assert!(said(&a, "Created 2 surface-control curves"));
+    }
+
+    /// CheckForUpdates (Python CheckForUpdatesCmd): the marker beside the welcome request.
+    #[test]
+    fn check_for_updates_like_python() {
+        assert_eq!(
+            check_for_updates(None),
+            "Updates are available from the release page for this launch mode."
+        );
+        let dir = std::env::temp_dir().join(format!("nw-cfu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let req = dir.join("launch.request");
+        assert_eq!(
+            check_for_updates(Some(req.clone().into())),
+            "Opening update controls"
+        );
+        assert!(dir.join("launch.show-updates").exists());
+        let bad = dir.join("missing").join("x.request");
+        assert_eq!(
+            check_for_updates(Some(bad.into())),
+            format!(
+                "Could not open update controls: [Errno 2] No such file or directory: '{}'",
+                dir.join("missing").join("x.show-updates").display()
+            )
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mut a = app();
+        typed(&mut a, "CheckForUpdates\n");
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l.to_lowercase().contains("update")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
     }
 
     #[test]
