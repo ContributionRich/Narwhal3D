@@ -9,6 +9,7 @@ pub mod array;
 pub mod array_polar;
 pub mod catalog;
 pub mod catalog_abi;
+pub mod coil_command_v1;
 pub mod controller;
 pub mod controller_abi;
 pub mod curve_endpoint_markers_v1;
