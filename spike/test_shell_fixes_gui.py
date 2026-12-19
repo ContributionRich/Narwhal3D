@@ -193,7 +193,8 @@ def run():
             box = next(row[2:] for row in ui._display_panel_boxes['viewports'] if row[1] == name)
             width = box[2] - box[0] - 2 * ui._fpx(7)
             full = f'{name} — {mode}'
-            clipped = ui._clip_text(full, width, size)
+            from narwhal3d import native_text_layout
+            clipped = native_text_layout.ellipsize(full, width, lambda t: ui._text_width(t, size))
             check((clipped, size, design.rgb01(design.RAIL_ACTIVE_TEXT)) in records
                   and ui._text_width(clipped, size) <= width and (not narrow or clipped != full),
                   f'{theme}: active viewport strong text fits; narrow fixture really clips')

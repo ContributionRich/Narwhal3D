@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
 from urllib.parse import urlsplit, urlunsplit
 
-from . import textfield
+from . import native_text_layout as _ntl, textfield
 
 PROVIDERS = (
     ("openai", "OpenAI Chat Completions"),
@@ -466,27 +466,60 @@ def transcript_row_count(box, scale: float = 1.0) -> int:
     return max(0, int(height // (LINE_H * s)))
 
 
+def _layout(state: AssistantState, width: float, measure, scale: float | None = None):
+    editor = field_of(state)
+    t_rev = int(getattr(getattr(getattr(editor, "_native", None), "state", None), "text_revision", 1) or 1)
+    if measure is not state.extra.get("_text_measure_ref"):
+        state.extra["_text_measure_ref"] = measure
+        state.extra["_text_measure_gen"] = int(state.extra.get("_text_measure_gen", 0)) + 1
+    f_rev = max(1, int(state.extra.get("_text_measure_gen", 1)))
+    s = max(0.5, float(state.extra.get("_text_scale", 1.0) if scale is None else scale))
+    ep = _ntl.TextMetricEpoch(1, f_rev, 11.0, s, 1, 1, max(1, t_rev), float(width))
+    sess = state.extra.get("_text_layout_session")
+    if sess is None:
+        sess = state.extra["_text_layout_session"] = _ntl.NativeTextLayoutSession(ep)
+    elif sess.epoch != ep:
+        sess.set_epoch(ep)
+    return sess, ep
+
+
 def input_view(state: AssistantState, box, measure, scale: float = 1.0):
     """Wrapped input geometry shared by drawing and caret hit-testing."""
     s = max(0.5, float(scale))
+    state.extra["_text_scale"] = s
     editor = field_of(state)
     width = max(1.0, box[2] - box[0] - 2 * BOX_PAD * s)
-    spans = textfield.wrap_spans(editor.text, width, measure)
+    sess, ep = _layout(state, width, measure, s)
+    spans = sess.wrap_spans(editor.text, width, measure, epoch=ep)
     line_h = LINE_H * s
     rows = max(1, int(max(0.0, box[3] - box[1] - 2 * BOX_PAD * s) // line_h))
-    _caret_x, caret_line = textfield.caret_xy(spans, editor.text, editor.caret,
-                                             measure, line_h)
+    _cx, caret_line = sess.caret_xy(spans, editor.text, editor.caret, measure, epoch=ep)
     first = max(0, min(caret_line, len(spans) - rows))
     return {"spans": spans, "first": first, "rows": rows, "line_h": line_h,
             "x0": box[0] + BOX_PAD * s, "top": box[3] - BOX_PAD * s,
-            "width": width}
+            "width": width, "scale": s, "epoch": ep, "session": sess}
 
 
 def input_index_at(state: AssistantState, view, x: float, y: float, measure) -> int:
     editor = field_of(state)
     line = view["first"] + int((view["top"] - y) // view["line_h"])
-    return textfield.index_at(view["spans"], editor.text, x - view["x0"], line,
-                              measure)
+    sess, ep = _layout(state, view["width"], measure, view.get("scale"))
+    return sess.index_at(view["spans"], editor.text, float(x) - float(view["x0"]), line, measure, epoch=ep)
+
+
+def input_selection_rects(state: AssistantState, view, measure):
+    editor = field_of(state)
+    sel = editor.selection()
+    if sel is None:
+        return []
+    sess, ep = _layout(state, view["width"], measure, view.get("scale"))
+    return sess.selection_rects(view["spans"], editor.text, sel, measure, epoch=ep)
+
+
+def input_caret_xy(state: AssistantState, view, measure):
+    editor = field_of(state)
+    sess, ep = _layout(state, view["width"], measure, view.get("scale"))
+    return sess.caret_xy(view["spans"], editor.text, editor.caret, measure, epoch=ep)
 
 
 def input_click(state: AssistantState, view, x: float, y: float, measure,
@@ -545,13 +578,13 @@ def input_key(state: AssistantState, kind: str, char: str = "", shift: bool = Fa
         elif kind == "end":
             editor.end(select=shift)
         elif measure is not None and width is not None:
-            spans = textfield.wrap_spans(editor.text, width, measure)
-            x_pos, line = textfield.caret_xy(spans, editor.text, editor.caret,
-                                             measure, 1)
+            sess, ep = _layout(state, float(width), measure)
+            spans = sess.wrap_spans(editor.text, float(width), measure, epoch=ep)
+            x_pos, line = sess.caret_xy(spans, editor.text, editor.caret, measure, epoch=ep)
             target = line + (-1 if kind == "up" else 1)
             if 0 <= target < len(spans):
-                editor.set_caret(textfield.index_at(spans, editor.text, x_pos,
-                                                    target, measure), select=shift)
+                editor.set_caret(sess.index_at(spans, editor.text, x_pos, target, measure, epoch=ep),
+                                 select=shift)
     else:
         addition = {"char": char, "enter": "\n", "paste": char}.get(kind)
         if addition is None:

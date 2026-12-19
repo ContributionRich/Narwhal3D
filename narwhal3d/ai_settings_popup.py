@@ -125,6 +125,7 @@ class PopupModel:
         self.on_revoke = on_revoke
         self.original = config
         self.provider_id = config.provider_id
+        self._text_layout = native_text_layout.SingleLineTextLayout()
         self.fields = {key: textfield.TextField(getattr(config, key), max_chars=limit)
                        for key, limit in (("endpoint", 2048), ("model", 200),
                                           ("credential_env", 200))}
@@ -376,8 +377,11 @@ class PopupModel:
     def _click_field(self, key, x, select=False):
         f = self.fields[key]
         local = x-round(self.controls[key][0]+11*self.scale)+self.field_offset(key)
-        f.set_caret(textfield.index_at([(0, len(f.text))], f.text, local, 0,
-                                      lambda t: self.measure(t, 13*self.scale)), select)
+        idx = self._text_layout.line_index_at(
+            f.text, local, size=13 * self.scale, dpi_scale=self.scale,
+            measure=lambda t: self.measure(t, 13 * self.scale),
+        )
+        f.set_caret(idx, select)
 
     def handle_event(self, event, context=None):
         kind, value = event.type, getattr(event, "value", "")

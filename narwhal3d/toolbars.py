@@ -340,25 +340,24 @@ def sidebar_button_index(buttons, target, preferred=None):
 
 
 def sidebar_tooltip_lines(button, part="command", command_name=None):
-    """HTMLv7 descriptions: primary, alternate action, then actual flyout link.
-
-    ``part`` is retained for API compatibility; the whole cell shows full help.
-    ``command_name`` is only a primary fallback, never an authored-text override.
-    MEASURED: tmp/v7_app.js toolTip; command-only fallbacks are OURS.
-    """
+    """HTMLv7 descriptions: primary, alternate action, then actual flyout link. Rust: `toolbar`."""
+    del part
     if button is None:
         return ()
-    lines = []
-    primary = button.tooltip or button.text or command_name or button.left
-    if primary:
-        lines.append(str(primary) + ("" if button.enabled else " - not implemented yet"))
-    alternate = button.right_tooltip or button.right
-    if alternate:
-        lines.append(f"right-click: {alternate}" +
-                     ("" if button.right_enabled else " - not implemented yet"))
-    if button.link:
-        lines.append(f"◢ opens the {button.link} toolbar")
-    return tuple(lines)
+    res = _native.query(
+        9,
+        is_none=False,
+        text=str(button.text or ""),
+        tooltip=str(button.tooltip or ""),
+        left=button.left,
+        right=button.right,
+        right_tooltip=str(button.right_tooltip or ""),
+        command_name=command_name,
+        link=button.link,
+        enabled=bool(button.enabled),
+        right_enabled=bool(button.right_enabled),
+    )
+    return tuple(res["lines"])
 
 
 def hover_weight(elapsed, duration=.12):

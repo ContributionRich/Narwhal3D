@@ -1,0 +1,14 @@
+{
+  "capture": "pre-retirement Python outputs executed from HEAD ui.py, printdialog.py, toolbars.py (#364)",
+  "command": "python capture_text_fit_golden.py",
+  "fixture_bytes": 92173,
+  "fixture_path": "native/ui_core/tests/data/text_fit_golden.json",
+  "fixture_sha256": "334d2cf8d5bf3923d56fb216e12558e2fab9193b79d67d3c4644c1f12c06173a",
+  "issue": 364,
+  "source_commit": "861dccfde68dfda17e3a21b5859fadc4b97e628b",
+  "sources": {
+    "narwhal3d/ui.py": "8daa90aeb70c616411129f3ea30effc581517c9f07ada151d03490688b44bca9",
+    "narwhal3d/printdialog.py": "25419fd59e376c7e94207399f2b783ff60990495408df2a850af25dd247b7d28",
+    "narwhal3d/toolbars.py": "ca816b385539e6e8740549f03704a0e551a54cfa6013f87092c90780e917debd"
+  }
+}

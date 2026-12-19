@@ -381,18 +381,12 @@ def notes_rect(lay):
 
 
 def wrap(text, width, measure):
-    """Greedy word-wrap of `text` to `width` using `measure(str) -> px`."""
-    lines, cur = [], ""
-    for word in (text or "").split():
-        trial = f"{cur} {word}".strip()
-        if cur and measure(trial) > width:
-            lines.append(cur)
-            cur = word
-        else:
-            cur = trial
-    if cur:
-        lines.append(cur)
-    return lines
+    """Greedy word-wrap of `text` to `width` using `measure(str) -> px`. Rust: `text_metrics`."""
+    from . import native_text_layout
+
+    return native_text_layout.wrap_words(
+        text or "", float(width), measure, mode=native_text_layout.WRAP_WORDS_GREEDY
+    )
 
 
 def hit(lay, x, y):
@@ -446,14 +440,19 @@ def _focus_field(state, rid):
 
 def field_index_at(state, lay, rid, x, measure):
     """The caret index under window-x `x` in field `rid`'s box."""
-    from . import textfield
+    from . import native_text_layout
 
     vr = next((v for r, _l, v in lay.rows if r == rid), None)
     if vr is None:
         return 0
     text = state.edit_text
     x0 = vr.x + FIELD_TEXT_PAD * lay.scale
-    return textfield.index_at([(0, len(text))], text, x - x0, 0, measure)
+    tl = state.extra.get("_text_layout")
+    if tl is None:
+        tl = native_text_layout.SingleLineTextLayout()
+        state.extra["_text_layout"] = tl
+    return tl.line_index_at(text, float(x) - float(x0), size=13.0 * lay.scale,
+                            dpi_scale=lay.scale, measure=measure)
 
 
 def commit_field(state):

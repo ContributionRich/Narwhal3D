@@ -581,6 +581,50 @@ pub fn button_hover_text(
     parts.join("\n")
 }
 
+/// Format sidebar/flyout tooltip paragraph lines for a toolbar button.
+#[allow(clippy::too_many_arguments)]
+pub fn sidebar_tooltip_lines(
+    text: &str,
+    tooltip: &str,
+    left: Option<&str>,
+    right: Option<&str>,
+    right_tooltip: &str,
+    command_name: Option<&str>,
+    link: Option<&str>,
+    enabled: bool,
+    right_enabled: bool,
+) -> Vec<String> {
+    let mut lines = Vec::with_capacity(3);
+    let primary = [Some(tooltip), Some(text), command_name, left]
+        .into_iter()
+        .flatten()
+        .find(|s| !s.is_empty())
+        .unwrap_or("");
+    if !primary.is_empty() {
+        if enabled {
+            lines.push(primary.to_owned());
+        } else {
+            lines.push(format!("{primary} - not implemented yet"));
+        }
+    }
+    let alternate = [Some(right_tooltip), right]
+        .into_iter()
+        .flatten()
+        .find(|s| !s.is_empty())
+        .unwrap_or("");
+    if !alternate.is_empty() {
+        if right_enabled {
+            lines.push(format!("right-click: {alternate}"));
+        } else {
+            lines.push(format!("right-click: {alternate} - not implemented yet"));
+        }
+    }
+    if let Some(link_name) = link.filter(|s| !s.is_empty()) {
+        lines.push(format!("\u{25E2} opens the {link_name} toolbar"));
+    }
+    lines
+}
+
 /// Extract command-line answers from tokenized macro steps after starting `command`.
 /// Returns `None` when the macro does not start `command`, else `Some((answers, has_rest))`.
 pub fn macro_lines_from_steps(steps: &[Value], command: &str) -> Option<(Vec<String>, bool)> {
@@ -708,6 +752,7 @@ fn json_rect(obj: &serde_json::Map<String, Value>, key: &str) -> Result<Rect, u3
 /// - 6: activation_plan
 /// - 7: tab_meta (container, tab_names, default_tab from content.rs)
 /// - 8: coverage (enabled, total from content.rs)
+/// - 9: sidebar_tooltip_lines
 pub fn query(op: u32, input: &[u8]) -> Result<Vec<u8>, u32> {
     let val: Value = serde_json::from_slice(input).map_err(|_| 2u32)?;
     let obj = val.as_object().ok_or(2u32)?;
@@ -849,6 +894,40 @@ pub fn query(op: u32, input: &[u8]) -> Result<Vec<u8>, u32> {
             }
             let (enabled, total) = content::toolbar_coverage(&implemented)?;
             json!({"enabled": enabled, "total": total})
+        }
+        9 => {
+            let is_none = obj.get("is_none").and_then(Value::as_bool).unwrap_or(false);
+            if is_none {
+                json!({"lines": []})
+            } else {
+                let text = obj.get("text").and_then(Value::as_str).unwrap_or("");
+                let tooltip = obj.get("tooltip").and_then(Value::as_str).unwrap_or("");
+                let left = obj.get("left").and_then(Value::as_str);
+                let right = obj.get("right").and_then(Value::as_str);
+                let right_tooltip = obj
+                    .get("right_tooltip")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let command_name = obj.get("command_name").and_then(Value::as_str);
+                let link = obj.get("link").and_then(Value::as_str);
+                let enabled = obj.get("enabled").and_then(Value::as_bool).ok_or(2u32)?;
+                let right_enabled = obj
+                    .get("right_enabled")
+                    .and_then(Value::as_bool)
+                    .ok_or(2u32)?;
+                let lines = sidebar_tooltip_lines(
+                    text,
+                    tooltip,
+                    left,
+                    right,
+                    right_tooltip,
+                    command_name,
+                    link,
+                    enabled,
+                    right_enabled,
+                );
+                json!({"lines": lines})
+            }
         }
         _ => return Err(1),
     };

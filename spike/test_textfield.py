@@ -25,6 +25,12 @@ spec = importlib.util.spec_from_file_location(
 tf = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tf)
 
+ntl_spec = importlib.util.spec_from_file_location(
+    "native_text_layout", os.path.join(ROOT, "narwhal3d", "native_text_layout.py"))
+ntl = importlib.util.module_from_spec(ntl_spec)
+sys.modules["native_text_layout"] = ntl
+ntl_spec.loader.exec_module(ntl)
+
 TF = tf.TextField
 FAILS = []
 COUNT = [0]
@@ -210,8 +216,46 @@ f.set_caret(1)
 f.set_caret(3, select=True)
 check(f.cut() == "bc" and state(f) == ("adef", 1, None), "cut a middle selection")
 
-# -- wrap_spans ---------------------------------------------------------------------
+# -- wrap_spans (via NativeTextLayoutSession; twins retired from textfield.py) --
 print("wrap_spans")
+check(all(not hasattr(tf, name) for name in ("_clamp", "_wrap_paragraph", "wrap_spans", "caret_xy", "index_at", "selection_rects")),
+      "retired layout twins removed from textfield.py")
+
+
+def _sess(width=70.0):
+    return ntl.NativeTextLayoutSession(ntl.TextMetricEpoch(1, 1, 13.0, 1.0, 1, 1, 1, float(width)))
+
+
+def n_wrap_spans(text, width, meas):
+    s = _sess(width)
+    try:
+        return s.wrap_spans(text, float(width), meas)
+    finally:
+        s.close()
+
+
+def n_caret_xy(spans, text, index, meas, lh):
+    s = _sess()
+    try:
+        return s.caret_xy(spans, text, index, meas, lh)
+    finally:
+        s.close()
+
+
+def n_index_at(spans, text, x, line, meas):
+    s = _sess()
+    try:
+        return s.index_at(spans, text, float(x), line, meas)
+    finally:
+        s.close()
+
+
+def n_selection_rects(spans, text, sel, meas):
+    s = _sess()
+    try:
+        return s.selection_rects(spans, text, sel, meas)
+    finally:
+        s.close()
 
 
 def covers(text, spans):
@@ -243,85 +287,85 @@ samples = [
 for text in samples:
     for width in (0, 21, 40, 70, 500):
         for meas, name in ((M, "M"), (W, "W")):
-            check(covers(text, tf.wrap_spans(text, width, meas)),
+            check(covers(text, n_wrap_spans(text, width, meas)),
                   "wrap covers every non-\\n index once, in order: %r w=%d %s"
                   % (text[:20], width, name))
 
-check(tf.wrap_spans("", 70, M) == [(0, 0)], "empty text -> [(0, 0)]")
-check(tf.wrap_spans("a\n\nb", 70, M) == [(0, 1), (2, 2), (3, 4)],
+check(n_wrap_spans("", 70, M) == [(0, 0)], "empty text -> [(0, 0)]")
+check(n_wrap_spans("a\n\nb", 70, M) == [(0, 1), (2, 2), (3, 4)],
       "empty paragraph yields an empty span")
-check(tf.wrap_spans("\n", 70, M) == [(0, 0), (1, 1)], "lone \\n -> two empty lines")
+check(n_wrap_spans("\n", 70, M) == [(0, 0), (1, 1)], "lone \\n -> two empty lines")
 HW = "hello world foo bar"
-check(tf.wrap_spans(HW, 70, M) == [(0, 6), (6, 16), (16, 19)],
+check(n_wrap_spans(HW, 70, M) == [(0, 6), (6, 16), (16, 19)],
       "word wrap at spaces, trailing space stays on its line")
-check(tf.wrap_spans("abcdefghijklmnopqrstuvwxy", 70, M) == [(0, 10), (10, 20), (20, 25)],
+check(n_wrap_spans("abcdefghijklmnopqrstuvwxy", 70, M) == [(0, 10), (10, 20), (20, 25)],
       "a word longer than a line is broken by characters")
-check(tf.wrap_spans("hi abcdefghijklmnop", 70, M) == [(0, 3), (3, 13), (13, 19)],
+check(n_wrap_spans("hi abcdefghijklmnop", 70, M) == [(0, 3), (3, 13), (13, 19)],
       "long word after a short one: wraps first, then breaks")
-check(tf.wrap_spans("iiiiiiiiii mmmm", 40, W) == [(0, 11), (11, 14), (14, 15)],
+check(n_wrap_spans("iiiiiiiiii mmmm", 40, W) == [(0, 11), (11, 14), (14, 15)],
       "wrap uses measure(), not a fixed char width")
-check(tf.wrap_spans("abc   ", 21, M) == [(0, 6)],
+check(n_wrap_spans("abc   ", 21, M) == [(0, 6)],
       "trailing spaces do not force a wrap")
 
 # -- caret_xy -------------------------------------------------------------------------
 print("caret_xy")
-sp = tf.wrap_spans(HW, 70, M)
-check(tf.caret_xy(sp, HW, 6, M, 18) == (0.0, 1), "index at a soft wrap -> start of next line")
-check(tf.caret_xy(sp, HW, 5, M, 18) == (35.0, 0), "index before the wrapping space")
-check(tf.caret_xy(sp, HW, 19, M, 18) == (21.0, 2), "index at text end")
-check(tf.caret_xy(sp, HW, 0, M, 18) == (0.0, 0), "index 0")
+sp = n_wrap_spans(HW, 70, M)
+check(n_caret_xy(sp, HW, 6, M, 18) == (0.0, 1), "index at a soft wrap -> start of next line")
+check(n_caret_xy(sp, HW, 5, M, 18) == (35.0, 0), "index before the wrapping space")
+check(n_caret_xy(sp, HW, 19, M, 18) == (21.0, 2), "index at text end")
+check(n_caret_xy(sp, HW, 0, M, 18) == (0.0, 0), "index 0")
 t = "ab\ncd"
-sp2 = tf.wrap_spans(t, 70, M)
-check(tf.caret_xy(sp2, t, 2, M, 18) == (14.0, 0), "index at paragraph end stays on its line")
-check(tf.caret_xy(sp2, t, 3, M, 18) == (0.0, 1), "index after \\n starts the next line")
+sp2 = n_wrap_spans(t, 70, M)
+check(n_caret_xy(sp2, t, 2, M, 18) == (14.0, 0), "index at paragraph end stays on its line")
+check(n_caret_xy(sp2, t, 3, M, 18) == (0.0, 1), "index after \\n starts the next line")
 t = "a\n\nb"
-sp3 = tf.wrap_spans(t, 70, M)
-check(tf.caret_xy(sp3, t, 2, M, 18) == (0.0, 1), "caret on an empty paragraph")
+sp3 = n_wrap_spans(t, 70, M)
+check(n_caret_xy(sp3, t, 2, M, 18) == (0.0, 1), "caret on an empty paragraph")
 t = "mim\nim"
-sp4 = tf.wrap_spans(t, 500, W)
-check(tf.caret_xy(sp4, t, 2, W, 18) == (14.0, 0), "caret x uses measure (non-uniform)")
-check(tf.caret_xy(sp4, t, 6, W, 18) == (14.0, 1), "caret x is measured from the line start")
+sp4 = n_wrap_spans(t, 500, W)
+check(n_caret_xy(sp4, t, 2, W, 18) == (14.0, 0), "caret x uses measure (non-uniform)")
+check(n_caret_xy(sp4, t, 6, W, 18) == (14.0, 1), "caret x is measured from the line start")
 
 # -- index_at -------------------------------------------------------------------------
 print("index_at")
 one = [(0, 3)]
 # "mim" boundaries with W: 0, 11, 14, 25 ('i' midpoint at 12.5, 'm' at 5.5 / 19.5)
-check(tf.index_at(one, "mim", 12, 0, W) == 1, "click just left of 'i' midpoint -> before it")
-check(tf.index_at(one, "mim", 13, 0, W) == 2, "click just right of 'i' midpoint -> after it")
-check(tf.index_at(one, "mim", 5, 0, W) == 0, "click just left of 'm' midpoint")
-check(tf.index_at(one, "mim", 6, 0, W) == 1, "click just right of 'm' midpoint")
-check(tf.index_at(one, "mim", 18, 0, W) == 2, "nearest boundary uses measure, not char count")
-check(tf.index_at(one, "mim", -50, 0, W) == 0, "click left of the text -> 0")
-check(tf.index_at(one, "mim", 900, 0, W) == 3, "click right of the text -> len")
-check(tf.index_at([(0, 5)], "hello", 17, 0, M) == 2, "single-line usage [(0, len)]")
-check(tf.index_at([(0, 0)], "", 40, 0, M) == 0, "empty text -> 0")
-check(tf.index_at(sp, HW, 1000, 99, M) == 19, "line past the end clamps to the last line")
-check(tf.index_at(sp, HW, 0, -5, M) == 0, "negative line clamps to line 0")
-check(tf.index_at(sp, HW, 15, 1, M) == 8, "click on a middle line maps into it")
-check(tf.index_at(sp, HW, 1000, 0, M) == 5,
+check(n_index_at(one, "mim", 12, 0, W) == 1, "click just left of 'i' midpoint -> before it")
+check(n_index_at(one, "mim", 13, 0, W) == 2, "click just right of 'i' midpoint -> after it")
+check(n_index_at(one, "mim", 5, 0, W) == 0, "click just left of 'm' midpoint")
+check(n_index_at(one, "mim", 6, 0, W) == 1, "click just right of 'm' midpoint")
+check(n_index_at(one, "mim", 18, 0, W) == 2, "nearest boundary uses measure, not char count")
+check(n_index_at(one, "mim", -50, 0, W) == 0, "click left of the text -> 0")
+check(n_index_at(one, "mim", 900, 0, W) == 3, "click right of the text -> len")
+check(n_index_at([(0, 5)], "hello", 17, 0, M) == 2, "single-line usage [(0, len)]")
+check(n_index_at([(0, 0)], "", 40, 0, M) == 0, "empty text -> 0")
+check(n_index_at(sp, HW, 1000, 99, M) == 19, "line past the end clamps to the last line")
+check(n_index_at(sp, HW, 0, -5, M) == 0, "negative line clamps to line 0")
+check(n_index_at(sp, HW, 15, 1, M) == 8, "click on a middle line maps into it")
+check(n_index_at(sp, HW, 1000, 0, M) == 5,
       "past the end of a soft-wrapped line -> stays on that line")
-x, ln = tf.caret_xy(sp, HW, tf.index_at(sp, HW, 1000, 0, M), M, 18)
+x, ln = n_caret_xy(sp, HW, n_index_at(sp, HW, 1000, 0, M), M, 18)
 check(ln == 0, "index_at and caret_xy agree on which line a click lands")
 t = "ab\ncd"
-check(tf.index_at(sp2, t, 1000, 0, M) == 2, "past the end of a paragraph line -> before \\n")
+check(n_index_at(sp2, t, 1000, 0, M) == 2, "past the end of a paragraph line -> before \\n")
 t = "a\n\nb"
-check(tf.index_at(sp3, t, 50, 1, M) == 2, "click on an empty paragraph line")
+check(n_index_at(sp3, t, 50, 1, M) == 2, "click on an empty paragraph line")
 
 # -- selection_rects ---------------------------------------------------------------------
 print("selection_rects")
-check(tf.selection_rects(sp, HW, None, M) == [], "no selection -> no rects")
-check(tf.selection_rects(sp, HW, (2, 18), M) == [(0, 14.0, 42.0), (1, 0.0, 70.0), (2, 0.0, 14.0)],
+check(n_selection_rects(sp, HW, None, M) == [], "no selection -> no rects")
+check(n_selection_rects(sp, HW, (2, 18), M) == [(0, 14.0, 42.0), (1, 0.0, 70.0), (2, 0.0, 14.0)],
       "selection spanning 3 visual lines")
-check(tf.selection_rects(sp, HW, (7, 9), M) == [(1, 7.0, 21.0)], "selection within one line")
-check(tf.selection_rects(sp, HW, (2, 6), M) == [(0, 14.0, 42.0)],
+check(n_selection_rects(sp, HW, (7, 9), M) == [(1, 7.0, 21.0)], "selection within one line")
+check(n_selection_rects(sp, HW, (2, 6), M) == [(0, 14.0, 42.0)],
       "selection ending at a soft wrap does not touch the next line")
 t = "ab\n\ncd"
-sp5 = tf.wrap_spans(t, 70, M)
-check(tf.selection_rects(sp5, t, (1, 5), M) == [(0, 7.0, 14.0), (1, 0.0, 0.0), (2, 0.0, 7.0)],
+sp5 = n_wrap_spans(t, 70, M)
+check(n_selection_rects(sp5, t, (1, 5), M) == [(0, 7.0, 14.0), (1, 0.0, 0.0), (2, 0.0, 7.0)],
       "selected empty paragraph gets a zero-width rect")
 t = "mimi\nmm"
-sp6 = tf.wrap_spans(t, 500, W)
-check(tf.selection_rects(sp6, t, (1, 6), W) == [(0, 11.0, 28.0), (1, 0.0, 11.0)],
+sp6 = n_wrap_spans(t, 500, W)
+check(n_selection_rects(sp6, t, (1, 6), W) == [(0, 11.0, 28.0), (1, 0.0, 11.0)],
       "rect widths use measure (non-uniform)")
 
 print()

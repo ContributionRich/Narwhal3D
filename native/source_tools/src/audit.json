@@ -849,6 +849,8 @@
       "native/ui_core/tests/data/layers_panel_golden.provenance.json",
       "native/ui_core/tests/data/pointer_plan_golden.json",
       "native/ui_core/tests/data/pointer_plan_golden.provenance.json",
+      "native/ui_core/tests/data/text_fit_golden.json",
+      "native/ui_core/tests/data/text_fit_golden.provenance.json",
       "native/ui_core/tests/data/editor27_golden.bin",
       "native/ui_core/tests/cmdbar_completion_layout.rs",
       "native/ui_core/tests/data/editor27_golden.provenance.json",

@@ -32,6 +32,219 @@ pub type Span = (i64, i64);
 
 const SPACE: u32 = 0x20;
 const LF: u32 = 0x0A;
+const ELLIPSIS_UNICODE: u32 = 0x2026;
+
+pub const ELLIPSIZE_EMPTY_WHEN_NONPOSITIVE_WIDTH: u32 = 1 << 0;
+pub const ELLIPSIZE_EMPTY_WHEN_EXHAUSTED: u32 = 1 << 1;
+pub const ELLIPSIZE_FLAG_MASK: u32 =
+    ELLIPSIZE_EMPTY_WHEN_NONPOSITIVE_WIDTH | ELLIPSIZE_EMPTY_WHEN_EXHAUSTED;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WrapWordsMode {
+    Clip = 0,
+    Greedy = 1,
+    RailLabel = 2,
+}
+
+impl WrapWordsMode {
+    pub fn from_u32(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Clip),
+            1 => Some(Self::Greedy),
+            2 => Some(Self::RailLabel),
+            _ => None,
+        }
+    }
+}
+
+/// Exact CPython 3.13 `str.isspace()` code-point set for `str.split()` parity.
+fn is_py_whitespace(cp: u32) -> bool {
+    matches!(
+        cp,
+        0x0009..=0x000D
+            | 0x001C..=0x0020
+            | 0x0085
+            | 0x00A0
+            | 0x1680
+            | 0x2000..=0x200A
+            | 0x2028
+            | 0x2029
+            | 0x202F
+            | 0x205F
+            | 0x3000
+    )
+}
+
+fn split_py_words(text: &[u32]) -> Vec<(usize, usize)> {
+    let mut words = Vec::new();
+    let mut start: Option<usize> = None;
+    for (i, &cp) in text.iter().enumerate() {
+        if is_py_whitespace(cp) {
+            if let Some(s) = start.take() {
+                words.push((s, i));
+            }
+        } else if start.is_none() {
+            start = Some(i);
+        }
+    }
+    if let Some(s) = start {
+        words.push((s, text.len()));
+    }
+    words
+}
+
+/// Ellipsize `text` to fit within `width` using exact substring measurement.
+/// Returns `(prefix_len, append_ellipsis)` so the fitted string is
+/// `text[..prefix_len]` followed by `ellipsis` when `append_ellipsis` is true.
+pub fn try_ellipsize<F: FnMut(&[u32]) -> Result<f64, LayoutError>>(
+    text: &[u32],
+    ellipsis: &[u32],
+    width: f64,
+    flags: u32,
+    measure: &mut F,
+) -> Result<(usize, bool), LayoutError> {
+    if (flags & ELLIPSIZE_EMPTY_WHEN_NONPOSITIVE_WIDTH) != 0 && width <= 0.0 {
+        return Ok((0, false));
+    }
+    if measure(text)? <= width {
+        return Ok((text.len(), false));
+    }
+    let mut len = text.len();
+    let mut buf = Vec::with_capacity(len.saturating_add(ellipsis.len()));
+    while len > 0 {
+        buf.clear();
+        if let Some(prefix) = text.get(..len) {
+            buf.extend_from_slice(prefix);
+        }
+        buf.extend_from_slice(ellipsis);
+        if measure(&buf)? <= width {
+            break;
+        }
+        len -= 1;
+    }
+    if len == 0 && (flags & ELLIPSIZE_EMPTY_WHEN_EXHAUSTED) != 0 {
+        return Ok((0, false));
+    }
+    Ok((len, true))
+}
+
+fn push_line(out_cps: &mut Vec<u32>, out_spans: &mut Vec<Span>, line: &[u32]) {
+    let start = out_cps.len() as i64;
+    out_cps.extend_from_slice(line);
+    let end = out_cps.len() as i64;
+    out_spans.push((start, end));
+}
+
+fn push_clipped_line<F: FnMut(&[u32]) -> Result<f64, LayoutError>>(
+    out_cps: &mut Vec<u32>,
+    out_spans: &mut Vec<Span>,
+    line: &[u32],
+    width: f64,
+    measure: &mut F,
+) -> Result<(), LayoutError> {
+    let ellipsis = [ELLIPSIS_UNICODE];
+    let (prefix_len, append_ellipsis) = try_ellipsize(
+        line,
+        &ellipsis,
+        width,
+        ELLIPSIZE_EMPTY_WHEN_NONPOSITIVE_WIDTH | ELLIPSIZE_EMPTY_WHEN_EXHAUSTED,
+        measure,
+    )?;
+    let start = out_cps.len() as i64;
+    if let Some(prefix) = line.get(..prefix_len) {
+        out_cps.extend_from_slice(prefix);
+    }
+    if append_ellipsis {
+        out_cps.extend_from_slice(&ellipsis);
+    }
+    let end = out_cps.len() as i64;
+    out_spans.push((start, end));
+    Ok(())
+}
+
+/// Word-wrap or fit `text` into lines according to `mode`, returning concatenated
+/// code points and `(start, end)` spans indexing into those code points.
+pub fn try_wrap_words<F: FnMut(&[u32]) -> Result<f64, LayoutError>>(
+    text: &[u32],
+    width: f64,
+    mode: WrapWordsMode,
+    measure: &mut F,
+) -> Result<(Vec<u32>, Vec<Span>), LayoutError> {
+    let mut out_cps = Vec::new();
+    let mut out_spans = Vec::new();
+    match mode {
+        WrapWordsMode::Clip => {
+            let words = split_py_words(text);
+            let Some(&(first_s, first_e)) = words.first() else {
+                return Ok((out_cps, out_spans));
+            };
+            let mut line = text.get(first_s..first_e).unwrap_or_default().to_vec();
+            for &(ws, we) in words.iter().skip(1) {
+                let word = text.get(ws..we).unwrap_or_default();
+                let mut candidate = Vec::with_capacity(line.len() + 1 + word.len());
+                candidate.extend_from_slice(&line);
+                candidate.push(SPACE);
+                candidate.extend_from_slice(word);
+                if measure(&candidate)? <= width {
+                    line = candidate;
+                } else {
+                    push_clipped_line(&mut out_cps, &mut out_spans, &line, width, measure)?;
+                    line.clear();
+                    line.extend_from_slice(word);
+                }
+            }
+            push_clipped_line(&mut out_cps, &mut out_spans, &line, width, measure)?;
+            Ok((out_cps, out_spans))
+        }
+        WrapWordsMode::Greedy => {
+            let words = split_py_words(text);
+            let mut cur: Vec<u32> = Vec::new();
+            for &(ws, we) in &words {
+                let word = text.get(ws..we).unwrap_or_default();
+                if cur.is_empty() {
+                    cur.extend_from_slice(word);
+                } else {
+                    let mut trial = Vec::with_capacity(cur.len() + 1 + word.len());
+                    trial.extend_from_slice(&cur);
+                    trial.push(SPACE);
+                    trial.extend_from_slice(word);
+                    if measure(&trial)? > width {
+                        push_line(&mut out_cps, &mut out_spans, &cur);
+                        cur.clear();
+                        cur.extend_from_slice(word);
+                    } else {
+                        cur = trial;
+                    }
+                }
+            }
+            if !cur.is_empty() {
+                push_line(&mut out_cps, &mut out_spans, &cur);
+            }
+            Ok((out_cps, out_spans))
+        }
+        WrapWordsMode::RailLabel => {
+            if measure(text)? <= width {
+                push_line(&mut out_cps, &mut out_spans, text);
+                return Ok((out_cps, out_spans));
+            }
+            let Some(pos) = text.iter().position(|&c| c == SPACE) else {
+                push_line(&mut out_cps, &mut out_spans, text);
+                return Ok((out_cps, out_spans));
+            };
+            push_line(
+                &mut out_cps,
+                &mut out_spans,
+                text.get(..pos).unwrap_or_default(),
+            );
+            push_line(
+                &mut out_cps,
+                &mut out_spans,
+                text.get(pos + 1..).unwrap_or_default(),
+            );
+            Ok((out_cps, out_spans))
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutError {

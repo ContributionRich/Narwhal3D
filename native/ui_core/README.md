@@ -131,34 +131,37 @@ entry; an unbounded Python route is not available. Genuine allocation exhaustion
 can abort the process like other native allocators; these are not hostile
 process isolation boundaries. No application callbacks run under the native mutex.
 
-## Layout: host-substring metric provider ABI (activation gated on BLF qualification)
+## Layout: host-substring metric provider ABI (activated, #213, #364)
 
-All four default production Python layout helpers in `narwhal3d/textfield.py` remain
-unchanged until Linux/Blender BLF host qualification passes. They retain exact
-non-additive substring measurements, soft-wrap/caret ties, earlier hit-test ties,
-newline highlight behavior, negative/zero-width behavior and NoProgress refusal.
-`native/ui_core/tests/text_metrics_layout.rs` compares results against
-frozen pre-retirement DATA in `native/ui_core/tests/data/host_ui31.json`,
-and `spike/test_ui_core_editor.py` retains the host-adapter boundary smoke.
+The Python layout twins in `narwhal3d/textfield.py` (`wrap_spans`, `caret_xy`,
+`index_at`, `selection_rects`, `_wrap_paragraph`, `_clamp`) and the Python text-fit
+helpers (`_clip_text`, `_fit_panel_text`, `_sidebar_wrap_line`, `_rail_label_lines`,
+`_measure_tab`, `printdialog.wrap`) are retired; all production callers route through
+`narwhal3d/native_text_layout.py` (`NativeTextLayoutSession` / `SingleLineTextLayout`)
+and fail closed when `narwhal_ui_core` or the Text Layout ABI is missing.
+`native/ui_core/tests/text_metrics_layout.rs` compares results against frozen
+pre-retirement DATA in `native/ui_core/tests/data/host_ui31.json` and
+`native/ui_core/tests/data/text_fit_golden.json`, and `spike/test_ui_core_editor.py`
+retains the host-adapter boundary smoke.
 
 `layout_algorithm.rs`, `text_metrics.rs` and `text_metrics_ffi.rs` expose Text Layout
 ABI 1 (`narwhal_ui_text_layout_abi`, `narwhal_ui_text_metrics_create`,
 `narwhal_ui_text_metrics_set_epoch`, `narwhal_ui_text_metrics_stats`,
 `narwhal_ui_text_metrics_destroy`, `narwhal_ui_text_wrap_spans`,
 `narwhal_ui_text_caret_xy`, `narwhal_ui_text_index_at`,
-`narwhal_ui_text_selection_rects`): an exact-substring metric cache with an explicit
+`narwhal_ui_text_selection_rects`, `narwhal_ui_text_ellipsize`,
+`narwhal_ui_text_wrap_words`): an exact-substring metric cache with an explicit
 complete 8-field epoch (font instance, font revision, size, DPI scale, style revision,
 shaping epoch, text revision and wrap width). Each component invalidates the cache on
 `set_epoch`; mismatched epochs fail closed with status `2` without invoking host
 callbacks or returning stale metrics; a provider failure or non-finite width latches
 for that epoch and never invokes the callback twice. No sum of individual glyph widths
 substitutes for shaping. Cache memory is bounded and callbacks run outside the mutex.
-`narwhal3d/native_text_layout.py` provides the Python adapter and BLF comparison hook;
-default caller activation in `textfield.py` remains gated until BLF qualification runs
-on the Linux Blender host. `layout_contract.rs` remains cfg(test) for mutation coverage.
+`narwhal3d/native_text_layout.py` provides the Python adapter and BLF validation hook.
+`layout_contract.rs` remains cfg(test) for mutation coverage.
 The patched runtime now exports a native BLF provider with exactly the
 `NarwhalTextMeasure` ABI (`WM_narwhal_text_measure`, see `docs/NATIVE_PAINTER.md`);
-callers may pass its address instead of a Python callback once they are activated.
+callers may pass its address instead of a Python callback.
 
 ## Draw lists (Draw-list ABI 1, #214)
 
@@ -244,7 +247,8 @@ Exact host-substring text metrics/layout adds
 `narwhal_ui_text_metrics_set_epoch`, `narwhal_ui_text_metrics_stats`,
 `narwhal_ui_text_metrics_destroy`, `narwhal_ui_text_wrap_spans`,
 `narwhal_ui_text_caret_xy`, `narwhal_ui_text_index_at`,
-`narwhal_ui_text_selection_rects` (text layout ABI1), and bounded completion popup layout
+`narwhal_ui_text_selection_rects`, `narwhal_ui_text_ellipsize`,
+`narwhal_ui_text_wrap_words` (text layout ABI1), and bounded completion popup layout
 & immutable revisioned draw/hit-test snapshots add `narwhal_ui_completion_abi`,
 `narwhal_ui_completion_apply`, `narwhal_ui_completion_read`, `narwhal_ui_completion_hit`,
 `narwhal_ui_completion_step` (arrow-key highlight walk over the drawn rows, #362)
