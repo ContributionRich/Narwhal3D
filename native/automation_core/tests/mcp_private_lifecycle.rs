@@ -221,14 +221,55 @@ fn compiled_helper_reap_owned_escalation_and_unreaped_second_child() {
 }
 
 #[test]
+fn compiled_helper_reap_owned_clean_exit_and_empty_children() {
+    let args = ["--mcp-launch-plan"];
+    let (code, empty_reply, _) = invoke_helper(
+        &args,
+        &json!({"op": "reap_owned", "phase": "init", "alive": [], "now_ns": 1}).to_string(),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(empty_reply["value"], json!({"action": "done"}));
+
+    let (code, init, _) = invoke_helper(
+        &args,
+        &json!({"op": "reap_owned", "phase": "init", "alive": [true], "now_ns": 100}).to_string(),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(init["value"]["action"], "terminate_batch");
+    let (code, w0, _) = invoke_helper(
+        &args,
+        &json!({"op": "reap_owned", "phase": "step", "state": init["value"]["state"], "now_ns": 110})
+            .to_string(),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(w0["value"]["action"], "wait");
+    let (code, f0, _) = invoke_helper(
+        &args,
+        &json!({"op": "reap_owned", "phase": "step", "state": w0["value"]["state"], "outcome": "exited", "now_ns": 120})
+            .to_string(),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(f0["value"]["action"], "wait");
+    let (code, done, _) = invoke_helper(
+        &args,
+        &json!({"op": "reap_owned", "phase": "step", "state": f0["value"]["state"], "outcome": "exited", "now_ns": 130})
+            .to_string(),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(done["value"], json!({"action": "done"}));
+}
+
+#[test]
 fn compiled_helper_rejects_malformed_and_unknown_fields() {
-    let (code, reply, _) = invoke_helper(
-        &["launch-policy", "mcp-private-lifecycle"],
+    for bad in [
         r#"{"op":"private_config_retention","launch_attempted":true,"app_state":"absent","extra":1}"#,
-    );
-    assert_eq!(code, 1);
-    assert_eq!(
-        reply,
-        json!({"ok": false, "error": "invalid launch plan request"})
-    );
+        r#"{"op":"reap_owned","phase":"step","state":{"phase":"wait_terminate","child_count":1,"alive":[0,0],"cursor":0,"deadline_ns":100,"awaiting_wait":true,"unreaped":false},"outcome":"exited","now_ns":50}"#,
+    ] {
+        let (code, reply, _) = invoke_helper(&["launch-policy", "mcp-private-lifecycle"], bad);
+        assert_eq!(code, 1);
+        assert_eq!(
+            reply,
+            json!({"ok": false, "error": "invalid launch plan request"})
+        );
+    }
 }

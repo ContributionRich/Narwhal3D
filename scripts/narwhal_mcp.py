@@ -12,7 +12,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import hmac
 import json
-import math
 import os
 from pathlib import Path
 import platform
@@ -358,58 +357,44 @@ class LogFilter:
                     self.dropping = True
 
 
+def _sig(child, kill):
+    try:
+        (child.kill if kill else child.terminate)()
+    except ProcessLookupError:
+        pass
+
+
 def reap_owned(children: Sequence[subprocess.Popen[bytes]]):
     """Signal only Popen handles created here; Rust owns phase/escalation state."""
-    req: dict = {"op": "reap_owned", "phase": "init",
-                 "alive": [child.poll() is None for child in children],
-                 "now_ns": time.monotonic_ns()}
-    for _ in range(3 * len(children) + 2):
+    n = len(children)
+    req: dict = {"op": "reap_owned", "phase": "init", "alive": [c.poll() is None for c in children], "now_ns": time.monotonic_ns()}
+    for _ in range(3 * n + 2):
         step = _planner_rpc(req)
-        action, state = step.get("action"), step.get("state")
-        if action == "done" and set(step) == {"action"}:
+        act, st = step.get("action"), step.get("state")
+        if act == "done" and len(step) == 1:
             return
-        if not isinstance(state, dict):
-            raise LaunchError("native launch planner failed")
-        if action == "terminate_batch":
-            indices = step.get("indices")
-            if not isinstance(indices, list) or any(
-                    type(i) is not int or not (0 <= i < len(children)) for i in indices):
-                raise LaunchError("native launch planner failed")
-            for idx in indices:
-                try:
-                    children[idx].terminate()
-                except ProcessLookupError:
-                    pass
-            req = {"op": "reap_owned", "phase": "step", "state": state, "now_ns": time.monotonic_ns()}
-        elif action == "wait":
-            idx, timeout = step.get("index"), step.get("timeout")
-            if type(idx) is not int or not (0 <= idx < len(children)) \
-                    or type(timeout) not in (int, float) \
-                    or not (math.isfinite(timeout) and 0 <= timeout <= 2.0):
-                raise LaunchError("native launch planner failed")
+        if not isinstance(st, dict):
+            break
+        req, idx = {"op": "reap_owned", "phase": "step", "state": st}, step.get("index")
+        if act == "terminate_batch" and isinstance(step.get("indices"), list) and all(type(i) is int and 0 <= i < n for i in step["indices"]):
+            for i in step["indices"]:
+                _sig(children[i], False)
+        elif act == "kill" and type(idx) is int and 0 <= idx < n:
+            _sig(children[idx], True)
+        elif act == "wait" and type(idx) is int and 0 <= idx < n and type(step.get("timeout")) in (int, float) and 0 <= step["timeout"] <= 2.0:
             try:
-                children[idx].wait(timeout=timeout)
-                outcome = "exited"
+                children[idx].wait(timeout=step["timeout"])
+                req["outcome"] = "exited"
             except subprocess.TimeoutExpired:
-                outcome = "timeout"
-            req = {"op": "reap_owned", "phase": "step", "state": state,
-                   "outcome": outcome, "now_ns": time.monotonic_ns()}
-        elif action == "kill":
-            idx = step.get("index")
-            if type(idx) is not int or not (0 <= idx < len(children)):
-                raise LaunchError("native launch planner failed")
-            try:
-                children[idx].kill()
-            except ProcessLookupError:
-                pass
-            req = {"op": "reap_owned", "phase": "step", "state": state, "now_ns": time.monotonic_ns()}
+                req["outcome"] = "timeout"
         else:
-            raise LaunchError("native launch planner failed")
+            break
+        req["now_ns"] = time.monotonic_ns()
     raise LaunchError("native launch planner failed")
 
 
 class PrivateConfig:
-    """Retain configuration if the app might live; Rust owns retention decision state."""
+    """Retain config if app may live; Rust owns retention state."""
     def __init__(self):
         self.path = Path(tempfile.mkdtemp(prefix="narwhal-mcp-"))
         self.app = None
@@ -419,24 +404,9 @@ class PrivateConfig:
         return self
 
     def __exit__(self, *_exception):
-        app_state = ("absent" if self.app is None else
-                     "running" if self.app.poll() is None else "exited")
-        expected_action = (
-            ("retain_ambiguous_spawn" if self.launch_attempted else "delete_unused")
-            if app_state == "absent" else
-            "retain_live_app" if app_state == "running" else "wait_and_delete_exited_app"
-        )
-        plan = _planner_rpc({
-            "op": "private_config_retention",
-            "launch_attempted": bool(self.launch_attempted),
-            "app_state": app_state,
-        })
-        if (set(plan) != {"action", "retain", "wait_app", "delete_dir", "signal_app"}
-                or plan.get("action") != expected_action
-                or any(type(plan[k]) is not bool for k in ("retain", "wait_app", "delete_dir"))
-                or plan["signal_app"] is not False
-                or plan["retain"] == plan["delete_dir"]
-                or (plan["wait_app"] and plan["retain"])):
+        app_state = "absent" if self.app is None else "running" if self.app.poll() is None else "exited"
+        plan = _planner_rpc({"op": "private_config_retention", "launch_attempted": bool(self.launch_attempted), "app_state": app_state})
+        if type(plan.get("wait_app")) is not bool or type(plan.get("delete_dir")) is not bool or plan.get("signal_app") is not False:
             raise LaunchError("native launch planner failed")
         if plan["wait_app"] and self.app is not None:
             self.app.wait(timeout=0)

@@ -453,7 +453,6 @@ pub fn reap_std_children(children: &mut [Child]) -> Result<(), &'static str> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)]
 struct PrivateConfigRequest {
     op: String,
     launch_attempted: bool,
@@ -462,7 +461,6 @@ struct PrivateConfigRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)]
 struct ReapInitRequest {
     op: String,
     phase: String,
@@ -472,7 +470,6 @@ struct ReapInitRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)]
 struct ReapStepRequest {
     op: String,
     phase: String,
@@ -799,12 +796,64 @@ mod tests {
             r#"{"op":"reap_owned","phase":"step","state":{"phase":"wait_terminate","child_count":2,"alive":[0,0],"cursor":0,"deadline_ns":100,"awaiting_wait":true,"unreaped":false},"outcome":"exited","now_ns":50}"#,
             r#"{"op":"reap_owned","phase":"step","state":{"phase":"wait_terminate","child_count":0,"alive":[],"cursor":0,"deadline_ns":100,"awaiting_wait":false,"unreaped":false},"now_ns":50}"#,
             r#"{"op":"reap_owned","phase":"step","state":{"phase":"wait_terminate","child_count":2,"alive":[],"cursor":0,"deadline_ns":100,"awaiting_wait":false,"unreaped":false},"now_ns":50}"#,
+            r#"{"op":"reap_owned","phase":"step","state":{"phase":"after_terminate","child_count":1,"alive":[0],"cursor":0,"deadline_ns":0,"awaiting_wait":false,"unreaped":false},"outcome":"exited","now_ns":50}"#,
+            r#"{"op":"reap_owned","phase":"step","state":{"phase":"wait_terminate","child_count":1,"alive":[0],"cursor":0,"deadline_ns":100,"awaiting_wait":true,"unreaped":false},"now_ns":50}"#,
+            r#"{"op":"reap_owned","phase":"step","state":{"phase":"wait_terminate","child_count":1,"alive":[0],"cursor":0,"deadline_ns":100,"awaiting_wait":false,"unreaped":false},"outcome":"exited","now_ns":50}"#,
+            r#"{"op":"reap_owned","phase":"step","state":{"phase":"wait_final","child_count":1,"alive":[0],"cursor":0,"deadline_ns":100,"awaiting_wait":false,"unreaped":false},"outcome":"exited","now_ns":50}"#,
+            r#"{"op":"reap_owned","phase":"step","state":{"phase":"wait_final","child_count":1,"alive":[0],"cursor":0,"deadline_ns":100,"awaiting_wait":true,"unreaped":false},"now_ns":50}"#,
             r#"{"op":"nope"}"#,
         ] {
             let mut out = Vec::new();
             assert_eq!(run_cli(bad.as_bytes(), &mut out), 1, "{bad}");
             let reply: Value = serde_json::from_slice(&out).unwrap();
             assert_eq!(reply, json!({"ok": false, "error": ERR_INVALID_REQUEST}));
+        }
+    }
+
+    #[test]
+    fn reap_state_machine_handles_empty_already_exited_and_step_bound() {
+        assert_eq!(reap_init(&[], 10).unwrap(), ReapStep::Done);
+
+        // Already-exited children skip TerminateBatch and WaitTerminate, entering WaitFinal directly.
+        let step = reap_init(&[false, false], 100).unwrap();
+        let ReapStep::Wait {
+            index,
+            timeout,
+            state,
+        } = step
+        else {
+            panic!("expected WaitFinal wait step");
+        };
+        assert_eq!(index, 0);
+        assert!((timeout - 2.0).abs() < 1e-9);
+        assert_eq!(state.phase, ReapPhase::WaitFinal);
+
+        let step = reap_step(state, Some(WaitOutcome::Exited), 150).unwrap();
+        let ReapStep::Wait { index, state, .. } = step else {
+            panic!("expected second child final wait");
+        };
+        assert_eq!(index, 1);
+        assert_eq!(
+            reap_step(state, Some(WaitOutcome::Exited), 200).unwrap(),
+            ReapStep::Done
+        );
+
+        // Over-capacity child list is refused closed.
+        let too_many = vec![true; MAX_CHILDREN + 1];
+        assert_eq!(reap_init(&too_many, 0).unwrap_err(), ERR_INVALID_REQUEST);
+
+        // Every retention decision preserves signal_app=false and retain == !delete_dir.
+        for launch_attempted in [false, true] {
+            for app_state in [
+                AppLifecycleState::Absent,
+                AppLifecycleState::Running,
+                AppLifecycleState::Exited,
+            ] {
+                let plan = plan_private_config(launch_attempted, app_state);
+                assert!(!plan.signal_app);
+                assert_ne!(plan.retain, plan.delete_dir);
+                assert!(!(plan.wait_app && plan.retain));
+            }
         }
     }
 }
