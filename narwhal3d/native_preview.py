@@ -95,6 +95,7 @@ _SIGS = {
     "extrudesrf": ("extrudesrf", [_D, _Z, _PZ, _Z, _D, _Z, _D, _Z, _U32], _M2),
     "truncatedcone": ("truncatedcone", [_U32, _D, _Z, _Z], _M3),
     "curve": ("curve_packet", [_D, _Z, _D, C.c_int32, _U32], _M3),
+    "interpcrv": ("interpcrv", [_D, _Z, _D, C.c_int32, C.c_uint8, _U32], _M3),
     "pyramid": ("pyramid", [_U32, _Z, _U32, _D, _Z], _M3),
     "tube": ("tube", [_D, _Z, _Z, _U32], _M3),
     "srfpt": ("srfpt", [_D, _Z, _D], _M3),
@@ -475,6 +476,17 @@ def curve_packet(args, cursor, max_degree=3, per_span=12):
         raise PreviewInputError("curve preview per_span must be in 0..1024")
     deg_c = max(-2147483648, min(deg, 2147483647))
     return _rows("curve", (_dbuf(_flat(pts)), len(pts), _dbuf(cur), deg_c, span), max_values=3_000_000)
+
+
+def interpcrv(points, cursor):
+    """Display-only InterpCrv preview packet via required Rust C ABI."""
+    _bind("interpcrv")
+    pts = list(points or ())
+    if len(pts) > 2047:
+        raise PreviewInputError("interpcrv preview exceeds 2047 picks")
+    cur = _point(cursor)
+    return _rows("interpcrv", (_dbuf(_flat(pts)), len(pts), _dbuf(cur), 3, 1, 24),
+                 max_rows=1, max_values=3_000_000)
 
 
 def pyramid(stage, plane, center, cursor, sides, *, inscribed=True,
