@@ -1243,5 +1243,46 @@ class GumballExtrudeRealOcctTests(unittest.TestCase):
             )
 
 
+class GumballDragMathNativeTests(unittest.TestCase):
+    """Live ctypes boundary & fail-closed checks for Rust Gumball drag math (#380)."""
+
+    def test_drag_math_live_round_trips_and_edge_cases(self):
+        g, o, x, y, z = gumball, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)
+        p170 = (math.cos(math.radians(170.0)), math.sin(math.radians(170.0)), 0.0)
+        m170 = (math.cos(math.radians(-170.0)), math.sin(math.radians(-170.0)), 0.0)
+        self.assertAlmostEqual(g.rotate_angle(o, z, p170, m170), math.pi / 9.0, places=12)
+        self.assertAlmostEqual(g.rotate_angle(o, z, m170, p170), -math.pi / 9.0, places=12)
+        self.assertAlmostEqual(g.scale_factor(o, y, (0.0, 4.0, 0.0), (0.0, -5.0, 0.0)), 1e-4, places=12)
+        self.assertAlmostEqual(g.scale_from_distance(10.0, -10.0), 1e-4, places=12)
+        self.assertEqual(g.plane_delta(y, (1.0, 2.0, 3.0), (1.0, 50.0, 3.0)), o)
+        self.assertAlmostEqual(g.move_distance((0.0, 0.0), (30.0, 40.0), 10.0, (5.0, 5.0), (11.0, 13.0)), 2.0, places=12)
+        self.assertEqual(g.translation((0.0, 3.0, 4.0), 10.0), (0.0, 6.0, 8.0))
+        self.assertEqual(g.snapped_origin_delta((1.0, 2.0, 3.0), (4.0, 0.0, 5.0)), (3.0, -2.0, 2.0))
+        self.assertEqual(g.free_translation((2.0, 1.0, 0.0), (5.0, -1.0, 3.0)), (3.0, -2.0, 3.0))
+        self.assertAlmostEqual(g.project_onto_axis((1.0, 1.0, 1.0), (0.0, 0.0, 2.0), (9.0, -5.0, 4.0)), 3.0, places=12)
+        self.assertEqual(g.relocate_drag_delta(g.MOVE, (0.0, 2.0, 0.0), (1.0, 2.0, 3.0), (9.0, 7.0, -4.0)), (0.0, 5.0, 0.0))
+        self.assertIsNone(g.relocate_drag_delta(g.ROTATE, z, o, x))
+        self.assertEqual((g.clamp_drag_strength(-5.0), g.apply_drag_strength((4.0, -8.0, 2.0), 25.0)), (1.0, (1.0, -2.0, 0.5)))
+        self.assertEqual(g.scale_axis_direction((1.0, -2.0, 3.0)), (-1.0, 2.0, -3.0))
+        self.assertEqual(g.relocated_origin((1.0, 2.0, 3.0), (4.0, -1.0, 0.5)), (5.0, 1.0, 3.5))
+        self.assertEqual(g.relocate_offset(x, (0.0, 2.0, 0.0)), (1.0, 2.0, 0.0))
+        self.assertTrue(g.is_relocated((0.0, 1e-6, 0.0)))
+        self.assertAlmostEqual(g.shift_rotate_angle(math.radians(50.0)), math.radians(45.0), places=12)
+        Frame = type("_F", (), {"__init__": lambda s, origin, xaxis, yaxis: s.__dict__.update(origin=origin, xaxis=xaxis, yaxis=yaxis)})
+        self.assertAlmostEqual(g.rotate_frame(Frame(o, x, y), z, math.pi / 2.0).xaxis[1], 1.0, places=12)
+
+    def test_missing_or_mismatched_ui_core_fails_closed(self):
+        from narwhal3d import native_textfield
+        with patch.object(gumball, "_bound", None), patch.object(native_textfield, "_loaded_library", None), \
+             patch.dict(os.environ, {"NARWHAL_UI_CORE_LIBRARY": "/nonexistent/narwhal_ui_core.dll"}):
+            for fn in (
+                lambda: gumball.rotate_angle((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
+                lambda: gumball.plane_delta((0.0, 0.0, 1.0), (0.0, 0.0, 0.0), (1.0, 2.0, 3.0)),
+                lambda: gumball.scale_factor((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 0.0, 0.0), (2.0, 0.0, 0.0)),
+                lambda: gumball.pick_scored([]),
+            ):
+                self.assertRaises(gumball.GumballNativeError, fn)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

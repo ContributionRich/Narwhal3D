@@ -211,55 +211,13 @@ SCALE_HANDLE_SIGN = -1.0
 
 
 def scale_axis_direction(axis_dir):
-    """The direction, from the widget origin, in which the Scale handle lies.
-
-    The single source of truth for :data:`SCALE_HANDLE_SIGN`. A scale drag measures
-    the cursor's travel along the handle's own direction, so if this and
-    :func:`_scale_handle` disagreed, dragging the square outward would SHRINK the
-    object. Keeping this as the single source of truth prevents those paths from diverging.
-    """
-    return _mul(axis_dir, SCALE_HANDLE_SIGN)
+    """The direction, from the widget origin, in which the Scale handle lies."""
+    return _call_v3("narwhal_ui_gumball_scale_axis_direction", _c_v3(axis_dir))
 
 #: Axis colours and the origin/menu colour live in Rust (`ui_gumball_widget.rs`).
 
 #: Colour of the handle under the cursor / being dragged. OURS.
 HIGHLIGHT_COLOR = (1.0, 0.85, 0.1, 1.0)
-
-_EPS = 1e-9
-
-
-# ---------------------------------------------------------------------------
-# tiny vector helpers (kept local so this module stays dependency-free, the
-# same reason preview.py has its own)
-# ---------------------------------------------------------------------------
-
-def _sub(a, b):
-    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
-
-
-def _mul(v, s):
-    return (v[0] * s, v[1] * s, v[2] * s)
-
-
-def _dot(a, b):
-    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-
-
-def _cross(a, b):
-    return (a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0])
-
-
-def _length(v):
-    return math.sqrt(_dot(v, v))
-
-
-def _unit(v):
-    n = _length(v)
-    if n < _EPS:
-        return None
-    return (v[0] / n, v[1] / n, v[2] / n)
 
 
 # ---------------------------------------------------------------------------
@@ -274,25 +232,18 @@ def plane_axes(plane):
     return (plane.xaxis, plane.yaxis, plane.zaxis)
 
 
-def _rotate_vec(v, axis, angle):
-    """`v` rotated by `angle` radians about the unit `axis` (Rodrigues)."""
-    c, s = math.cos(angle), math.sin(angle)
-    k = axis
-    kxv = _cross(k, v)
-    kdv = _dot(k, v)
-    return tuple(v[i] * c + kxv[i] * s + k[i] * kdv * (1.0 - c) for i in range(3))
-
-
 def rotate_frame(plane, axis_dir, angle):
-    """`plane` with its x and y axes turned `angle` radians about `axis_dir` (origin
-    kept). When auto-reset is off, this is the frame retained after a rotate drag.
-    Returns a plane of the same type, or `plane` for no turn."""
-    n = _unit(axis_dir)
-    if n is None or abs(angle) < 1e-15:
+    """`plane` with its x and y axes turned `angle` radians about `axis_dir`."""
+    lib = _library()
+    if axis_dir is None:
         return plane
-    x = _rotate_vec(tuple(plane.xaxis), n, angle)
-    y = _rotate_vec(tuple(plane.yaxis), n, angle)
-    return type(plane)(plane.origin, x, y)
+    ox, oy, rot = (_C.c_double * 3)(), (_C.c_double * 3)(), _C.c_uint32(0)
+    _check_status(lib.narwhal_ui_gumball_rotate_frame_axes(
+        _c_v3(plane.xaxis), _c_v3(plane.yaxis), _c_v3(axis_dir),
+        float(angle), ox, oy, _C.byref(rot)), "narwhal_ui_gumball_rotate_frame_axes")
+    if not rot.value:
+        return plane
+    return type(plane)(plane.origin, (ox[0], ox[1], ox[2]), (oy[0], oy[1], oy[2]))
 
 
 #: AutoReset is off by default, so a rotated widget keeps its turned orientation.
@@ -340,19 +291,11 @@ class Handle:
 
 
 def plane_delta(normal, start_world, cursor_world):
-    """The translation of a Move-2D drag: motion with the normal component removed.
-
-    "Drag a Move 2D handle to constrain movement on the plane"
-    (commands/gumball.htm). The cursor moves in space; the object must move only
-    within the plane, so the component along the plane normal is projected out.
-    Returns a world (dx, dy, dz).
-    """
-    d = _sub(cursor_world, start_world)
-    n = _unit(normal) if normal else None
-    if n is None:
-        return d
-    along = _dot(d, n)
-    return (d[0] - n[0] * along, d[1] - n[1] * along, d[2] - n[2] * along)
+    """The translation of a Move-2D drag: motion with the normal component removed."""
+    has_n = 1 if normal else 0
+    return _call_v3("narwhal_ui_gumball_plane_delta",
+                    _c_v3(normal) if has_n else None, has_n,
+                    _c_v3(start_world), _c_v3(cursor_world))
 
 
 def drag_mode(kind, shift=False, ctrl=False):
@@ -656,6 +599,31 @@ def _library():
             _C.POINTER(_ShadeView), _C.POINTER(_C.c_double), _C.POINTER(_C.c_double),
             _C.POINTER(_C.c_uint64)]
         lib.narwhal_ui_gumball_shade.restype = _C.c_uint32
+        _dp = _C.POINTER(_C.c_double)
+        _u32p = _C.POINTER(_C.c_uint32)
+        for name, args in (
+            ("narwhal_ui_gumball_scale_axis_direction", [_dp, _dp]),
+            ("narwhal_ui_gumball_rotate_frame_axes", [_dp, _dp, _dp, _C.c_double, _dp, _dp, _u32p]),
+            ("narwhal_ui_gumball_plane_delta", [_dp, _C.c_uint32, _dp, _dp, _dp]),
+            ("narwhal_ui_gumball_move_distance", [_dp, _dp, _C.c_double, _dp, _dp, _dp]),
+            ("narwhal_ui_gumball_translation", [_dp, _C.c_double, _dp]),
+            ("narwhal_ui_gumball_snapped_origin_delta", [_dp, _dp, _dp]),
+            ("narwhal_ui_gumball_free_translation", [_dp, _dp, _dp]),
+            ("narwhal_ui_gumball_rotate_angle", [_dp, _dp, _dp, _dp, _dp]),
+            ("narwhal_ui_gumball_scale_factor", [_dp, _dp, _dp, _dp, _C.c_double, _dp]),
+            ("narwhal_ui_gumball_scale_from_distance", [_C.c_double, _C.c_double, _C.c_double, _dp]),
+            ("narwhal_ui_gumball_clamp_drag_strength", [_C.c_double, _C.c_uint32, _dp, _u32p]),
+            ("narwhal_ui_gumball_apply_drag_strength", [_dp, _C.c_uint64, _C.c_double, _C.c_uint32, _dp]),
+            ("narwhal_ui_gumball_relocated_origin", [_dp, _dp, _C.c_uint32, _dp]),
+            ("narwhal_ui_gumball_relocate_offset", [_dp, _C.c_uint32, _dp, _dp]),
+            ("narwhal_ui_gumball_is_relocated", [_dp, _C.c_uint32, _u32p]),
+            ("narwhal_ui_gumball_shift_rotate_angle", [_C.c_double, _C.c_double, _dp]),
+            ("narwhal_ui_gumball_project_onto_axis", [_dp, _dp, _dp, _dp, _u32p]),
+            ("narwhal_ui_gumball_relocate_drag_delta", [_C.c_uint32, _dp, _C.c_uint32, _dp, _dp, _dp, _u32p]),
+        ):
+            fn = getattr(lib, name)
+            fn.argtypes = args
+            fn.restype = _C.c_uint32
     except GumballNativeError:
         raise
     except Exception as exc:  # noqa: BLE001 -- refused by name below
@@ -666,6 +634,31 @@ def _library():
 
 def _v3(v):
     return (float(v[0]), float(v[1]), float(v[2]))
+
+
+def _c_v3(v):
+    return (_C.c_double * 3)(float(v[0]), float(v[1]), float(v[2]))
+
+
+def _c_v2(v):
+    return (_C.c_double * 2)(float(v[0]), float(v[1]))
+
+
+def _check_status(status, name):
+    if status != 0:
+        raise GumballNativeError(f"{name} refused input (status={status})")
+
+
+def _call_v3(name, *args):
+    out = (_C.c_double * 3)()
+    _check_status(getattr(_library(), name)(*args, out), name)
+    return (out[0], out[1], out[2])
+
+
+def _call_f64(name, *args):
+    out = _C.c_double(0.0)
+    _check_status(getattr(_library(), name)(*args, _C.byref(out)), name)
+    return out.value
 
 
 def build(origin, plane, size, view_dir=None, proportions=None,
@@ -850,133 +843,68 @@ def shade_solids(handles, perspective, eye, view_dir, active=None, shade_min=0.5
     return positions, colours
 
 # ---------------------------------------------------------------------------
-# drag math -- one function per handle kind
+# drag math -- thin ctypes wrappers into Rust (`native/ui_core`)
 # ---------------------------------------------------------------------------
 
 def move_distance(axis_start_2d, axis_end_2d, axis_world_length,
                   mouse_start, mouse_now):
-    """How far along its axis a Move/Scale drag has travelled, in world units.
-
-    Measured in SCREEN space on purpose. Resolving the cursor onto the CPlane (the
-    way a point pick does) cannot move anything along the CPlane **normal** -- the
-    z arrow would be dead in every axis-aligned pane. Projecting the mouse travel onto the axis *as drawn* works
-    for all three axes, in parallel and perspective panes alike:
-
-        world = (mouse_travel . axis_screen_unit) * world_length / screen_length
-
-    Returns 0.0 when the axis projects to (nearly) nothing -- i.e. you are looking
-    straight down it, where a drag has no unambiguous direction.
-    """
-    if None in (axis_start_2d, axis_end_2d, mouse_start, mouse_now):
+    """How far along its axis a Move/Scale drag has travelled, in world units."""
+    _library()
+    if None in (axis_start_2d, axis_end_2d, mouse_start, mouse_now) or axis_world_length is None:
         return 0.0
-    sx = axis_end_2d[0] - axis_start_2d[0]
-    sy = axis_end_2d[1] - axis_start_2d[1]
-    screen_len = math.hypot(sx, sy)
-    if screen_len < 1e-6 or axis_world_length is None or axis_world_length <= 0:
-        return 0.0
-    ux, uy = sx / screen_len, sy / screen_len
-    travel = ((mouse_now[0] - mouse_start[0]) * ux
-              + (mouse_now[1] - mouse_start[1]) * uy)
-    return travel * axis_world_length / screen_len
+    return _call_f64("narwhal_ui_gumball_move_distance",
+                     _c_v2(axis_start_2d), _c_v2(axis_end_2d), float(axis_world_length),
+                     _c_v2(mouse_start), _c_v2(mouse_now))
 
 
 def translation(axis_dir, distance):
     """The world delta for moving `distance` along `axis_dir`."""
-    u = _unit(axis_dir)
-    if u is None:
-        return (0.0, 0.0, 0.0)
-    return _mul(u, distance)
+    return _call_v3("narwhal_ui_gumball_translation", _c_v3(axis_dir), float(distance))
 
 
 def snapped_origin_delta(widget_origin, snap_point):
-    """The translation that puts the widget ORIGIN exactly on a snap.
-
-    Snappy dragging moves the widget center to the snap point. Adding cursor-to-snap
-    motion instead would leave the center offset by the initial mouse-down distance.
-    """
+    """The translation that puts the widget ORIGIN directly on a snap."""
+    _library()
     if widget_origin is None or snap_point is None:
         return (0.0, 0.0, 0.0)
-    return _sub(snap_point, widget_origin)
+    return _call_v3("narwhal_ui_gumball_snapped_origin_delta",
+                    _c_v3(widget_origin), _c_v3(snap_point))
 
 
 def free_translation(start_world, cursor_world):
-    """The world delta for an ORIGIN-handle drag.
-
-    the reference CAD application: "Drag the Gumball origin point to move the whole object in any
-    direction." Both points come from the pane's CPlane pick, so the motion is
-    free *within that plane* -- which is what "any direction" means for a cursor
-    that lives on the construction plane.
-    """
+    """The world delta for an ORIGIN-handle drag."""
+    _library()
     if start_world is None or cursor_world is None:
         return (0.0, 0.0, 0.0)
-    return _sub(cursor_world, start_world)
+    return _call_v3("narwhal_ui_gumball_free_translation",
+                    _c_v3(start_world), _c_v3(cursor_world))
 
 
 def rotate_angle(origin, axis_dir, start_world, cursor_world):
-    """The signed angle (radians) a Rotate drag has swept about `axis_dir`.
-
-    Both world points are intersections of the mouse ray with the **rotation
-    plane** (the plane through `origin` whose normal is the axis), so the angle is
-    exact rather than a screen-space approximation. The sign follows the
-    right-hand rule about the axis, so dragging the arc the way it is drawn gives
-    a positive angle.
-
-    Returns 0.0 if either point coincides with the origin (no defined angle).
-    """
-    n = _unit(axis_dir)
-    if n is None or origin is None or start_world is None or cursor_world is None:
+    """The signed angle (radians) a Rotate drag has swept about `axis_dir`."""
+    _library()
+    if None in (origin, axis_dir, start_world, cursor_world):
         return 0.0
-    a = _sub(start_world, origin)
-    b = _sub(cursor_world, origin)
-    # drop any component along the axis: only motion IN the rotation plane counts
-    a = _sub(a, _mul(n, _dot(a, n)))
-    b = _sub(b, _mul(n, _dot(b, n)))
-    la, lb = _length(a), _length(b)
-    if la < _EPS or lb < _EPS:
-        return 0.0
-    cos_t = max(-1.0, min(1.0, _dot(a, b) / (la * lb)))
-    angle = math.acos(cos_t)
-    if _dot(_cross(a, b), n) < 0.0:
-        angle = -angle
-    return angle
+    return _call_f64("narwhal_ui_gumball_rotate_angle", _c_v3(origin),
+                     _c_v3(axis_dir), _c_v3(start_world), _c_v3(cursor_world))
 
 
 def scale_factor(origin, axis_dir, start_world, cursor_world, minimum=1e-4):
-    """The Scale1D factor for a drag, about the gumball origin.
-
-    the reference CAD application: "Drag a scale handle to scale in one dimension along the arrow. The
-    Gumball origin is the base point of scaling." So the factor is the ratio of
-    the cursor's distance along the axis to where the drag started:
-
-        factor = (cursor . axis) / (start . axis)
-
-    Clamped at `minimum` and never negative: dragging past the origin in the reference CAD application
-    flattens the object rather than mirroring it ("The object will be made flat
-    in the scaling direction"). Returns 1.0 (no change) when the start had no
-    extent along the axis, because there is no ratio to take.
-    """
-    n = _unit(axis_dir)
-    if n is None or origin is None or start_world is None or cursor_world is None:
+    """The Scale1D factor for a drag, about the gumball origin."""
+    _library()
+    if None in (origin, axis_dir, start_world, cursor_world):
         return 1.0
-    d0 = _dot(_sub(start_world, origin), n)
-    d1 = _dot(_sub(cursor_world, origin), n)
-    if abs(d0) < _EPS:
-        return 1.0
-    f = d1 / d0
-    return max(minimum, f)
+    return _call_f64("narwhal_ui_gumball_scale_factor", _c_v3(origin), _c_v3(axis_dir),
+                     _c_v3(start_world), _c_v3(cursor_world), float(minimum))
 
 
 def scale_from_distance(start_distance, travelled, minimum=1e-4):
-    """Scale1D factor from an axis distance and how far the drag moved along it.
-
-    The screen-space sibling of :func:`scale_factor`, for the same reason
-    :func:`move_distance` is screen-space: a scale handle on the CPlane normal
-    cannot be dragged by a cursor pinned to the CPlane. `start_distance` is where
-    the handle sat along the axis (world units from the origin).
-    """
-    if start_distance is None or abs(start_distance) < _EPS:
+    """Scale1D factor from an axis distance and how far the drag moved along it."""
+    _library()
+    if start_distance is None:
         return 1.0
-    return max(minimum, (start_distance + travelled) / start_distance)
+    return _call_f64("narwhal_ui_gumball_scale_from_distance",
+                     float(start_distance), float(travelled), float(minimum))
 
 
 # ---------------------------------------------------------------------------
@@ -1074,30 +1002,49 @@ MAX_DRAG_STRENGTH = 1000.0
 
 
 def clamp_drag_strength(percent):
-    """A usable drag strength, or None when `percent` is not a number.
-
-    Refuses rather than clamping silently at the ends? No -- it CLAMPS, because the
-    help presents this as a slider and a slider has ends. What it refuses is
-    nonsense (None, text), because that is a caller bug rather than a user choice.
-    """
+    """A usable drag strength, or None when `percent` is not a number."""
+    lib = _library()
     try:
         value = float(percent)
     except (TypeError, ValueError):
         return None
-    return max(MIN_DRAG_STRENGTH, min(MAX_DRAG_STRENGTH, value))
+    out = _C.c_double(0.0)
+    valid = _C.c_uint32(0)
+    _check_status(
+        lib.narwhal_ui_gumball_clamp_drag_strength(value, 1, _C.byref(out), _C.byref(valid)),
+        "narwhal_ui_gumball_clamp_drag_strength",
+    )
+    return out.value if valid.value else None
 
 
 def apply_drag_strength(delta, percent=DEFAULT_DRAG_STRENGTH):
-    """Scale a mouse delta by the drag strength.
-
-    At the documented default of 100 this is the identity, so the ordinary drag is
-    bit-for-bit what it was before this existed -- which is the property that makes
-    the feature safe to add.
-    """
-    scale = (clamp_drag_strength(percent) or DEFAULT_DRAG_STRENGTH) / 100.0
+    """Scale a mouse delta by the drag strength."""
+    lib = _library()
+    try:
+        pct = float(percent)
+        has_pct = 1
+    except (TypeError, ValueError):
+        pct = 0.0
+        has_pct = 0
     if isinstance(delta, (int, float)):
-        return delta * scale
-    return tuple(c * scale for c in delta)
+        buf_in = (_C.c_double * 1)(float(delta))
+        buf_out = (_C.c_double * 1)()
+        _check_status(
+            lib.narwhal_ui_gumball_apply_drag_strength(buf_in, 1, pct, has_pct, buf_out),
+            "narwhal_ui_gumball_apply_drag_strength",
+        )
+        return buf_out[0]
+    vals = [float(c) for c in delta]
+    n = len(vals)
+    if n == 0:
+        return ()
+    buf_in = (_C.c_double * n)(*vals)
+    buf_out = (_C.c_double * n)()
+    _check_status(
+        lib.narwhal_ui_gumball_apply_drag_strength(buf_in, n, pct, has_pct, buf_out),
+        "narwhal_ui_gumball_apply_drag_strength",
+    )
+    return tuple(buf_out[i] for i in range(n))
 
 
 # ---------------------------------------------------------------------------
@@ -1122,22 +1069,26 @@ ZERO_OFFSET = (0.0, 0.0, 0.0)
 
 def relocated_origin(default_origin, offset):
     """The widget origin after a relocation `offset`."""
-    if not offset or not any(offset):
-        return tuple(default_origin)
-    return (default_origin[0] + offset[0],
-            default_origin[1] + offset[1],
-            default_origin[2] + offset[2])
+    has_off = 1 if offset else 0
+    return _call_v3("narwhal_ui_gumball_relocated_origin",
+                    _c_v3(default_origin), _c_v3(offset) if has_off else None, has_off)
 
 
 def relocate_offset(current_offset, delta):
     """Add a relocation `delta` to the offset already in force."""
-    cur = current_offset or ZERO_OFFSET
-    return (cur[0] + delta[0], cur[1] + delta[1], cur[2] + delta[2])
+    has_cur = 1 if current_offset else 0
+    return _call_v3("narwhal_ui_gumball_relocate_offset",
+                    _c_v3(current_offset) if has_cur else None, has_cur, _c_v3(delta))
 
 
 def is_relocated(offset):
     """True when the widget has been moved off its default position."""
-    return bool(offset) and any(abs(c) > 1e-12 for c in offset)
+    has_off = 1 if offset else 0
+    out = _C.c_uint32(0)
+    _check_status(_library().narwhal_ui_gumball_is_relocated(
+        _c_v3(offset) if has_off else None, has_off, _C.byref(out)),
+        "narwhal_ui_gumball_is_relocated")
+    return bool(out.value)
 
 
 # ---------------------------------------------------------------------------
@@ -1242,58 +1193,35 @@ SHIFT_ROTATE_STEP_DEG = 45.0
 
 def shift_rotate_angle(total_rad, step_deg=SHIFT_ROTATE_STEP_DEG):
     """`total_rad` rounded to the nearest whole Shift step (radians in, radians out)."""
-    inc = math.radians(step_deg)
-    return round(total_rad / inc) * inc
+    return _call_f64("narwhal_ui_gumball_shift_rotate_angle",
+                     float(total_rad), float(step_deg))
 
 
 def project_onto_axis(origin, axis_dir, point):
-    """How far `point` lies along `axis_dir` from `origin`, signed. None if degenerate.
-
-    An object snap hands back a world POINT, but a move-arrow drag is
-    one-dimensional: the only thing it can consume is a distance along the arrow.
-    So the snapped point is projected onto the axis line and the component ALONG
-    the axis is what the drag uses -- exactly the constraint the arrow represents.
-    Any part of the snap off the axis is discarded, which is why snapping a
-    constrained move lands on the axis rather than on the snap point itself.
-
-    Returns None for a zero-length axis: there is no "along" to measure, and
-    returning 0.0 would silently read as "the snap is at the origin".
-    """
-    n = _unit(axis_dir) if axis_dir else None
-    if n is None:
+    """How far `point` lies along `axis_dir` from `origin`, signed. None if degenerate."""
+    lib = _library()
+    if not axis_dir:
         return None
-    return _dot(_sub(point, origin), n)
+    out, valid = _C.c_double(0.0), _C.c_uint32(0)
+    _check_status(lib.narwhal_ui_gumball_project_onto_axis(
+        _c_v3(origin), _c_v3(axis_dir), _c_v3(point), _C.byref(out), _C.byref(valid)),
+        "narwhal_ui_gumball_project_onto_axis")
+    return out.value if valid.value else None
 
 
 def relocate_drag_delta(kind, axis_dir, start_world, cursor_world):
-    """Where a relocate gesture moves the widget, or None if the handle has none.
-
-    MEASURED (commands/gumball.htm), both entries verbatim:
-
-      "Move Gumball -- Double-click on an arrow to relocate Gumball along the
-       DIRECTION. Move the mouse and click, or type a distance and press Enter."
-      "Move gumball planar - Double click -- Double-click on a Move 2D handle to
-       relocate Gumball ON THE PLANE."
-
-    So the gesture is constrained exactly as that handle's ordinary drag is: an
-    arrow contributes one axis, a Move-2D handle the plane it names. `axis_dir` is
-    the arrow direction for :data:`MOVE` and the plane NORMAL for :data:`PLANE`,
-    matching what the drag state already stores for each.
-
-    Every other handle returns None. The help documents no relocate gesture for the
-    rotation arcs, the scale handles or the origin, so falling back to a free move
-    would be an invention -- and an invisible one, since it would look like it
-    worked.
-    """
-    if kind == MOVE:
-        d = project_onto_axis(start_world, axis_dir, cursor_world)
-        n = _unit(axis_dir) if axis_dir else None
-        if d is None or n is None:
-            return None
-        return (n[0] * d, n[1] * d, n[2] * d)
-    if kind == PLANE:
-        return plane_delta(axis_dir, start_world, cursor_world)
-    return None
+    """Where a relocate gesture moves the widget, or None if the handle has none."""
+    lib = _library()
+    code = _KIND_CODES.get(kind)
+    if code is None:
+        return None
+    has_dir = 1 if axis_dir else 0
+    out, valid = (_C.c_double * 3)(), _C.c_uint32(0)
+    _check_status(lib.narwhal_ui_gumball_relocate_drag_delta(
+        code, _c_v3(axis_dir) if has_dir else None, has_dir,
+        _c_v3(start_world), _c_v3(cursor_world), out, _C.byref(valid)),
+        "narwhal_ui_gumball_relocate_drag_delta")
+    return (out[0], out[1], out[2]) if valid.value else None
 
 
 # ---------------------------------------------------------------------------

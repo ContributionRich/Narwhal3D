@@ -1218,6 +1218,55 @@ uint32_t narwhal_ui_gumball_shade(
     const double *tris, const double *colors, uint64_t count,
     const NarwhalGumballShadeView *view, double *out_positions, double *out_colors,
     uint64_t *out_count);
+uint32_t narwhal_ui_gumball_scale_axis_direction(
+    const double *axis_dir, double *out_dir);
+uint32_t narwhal_ui_gumball_rotate_frame_axes(
+    const double *xaxis, const double *yaxis, const double *axis_dir,
+    double angle, double *out_xaxis, double *out_yaxis, uint32_t *out_rotated);
+uint32_t narwhal_ui_gumball_plane_delta(
+    const double *normal, uint32_t has_normal, const double *start_world,
+    const double *cursor_world, double *out_delta);
+uint32_t narwhal_ui_gumball_move_distance(
+    const double *axis_start_2d, const double *axis_end_2d,
+    double axis_world_length, const double *mouse_start, const double *mouse_now,
+    double *out_distance);
+uint32_t narwhal_ui_gumball_translation(
+    const double *axis_dir, double distance, double *out_delta);
+uint32_t narwhal_ui_gumball_snapped_origin_delta(
+    const double *widget_origin, const double *snap_point, double *out_delta);
+uint32_t narwhal_ui_gumball_free_translation(
+    const double *start_world, const double *cursor_world, double *out_delta);
+uint32_t narwhal_ui_gumball_rotate_angle(
+    const double *origin, const double *axis_dir, const double *start_world,
+    const double *cursor_world, double *out_angle);
+uint32_t narwhal_ui_gumball_scale_factor(
+    const double *origin, const double *axis_dir, const double *start_world,
+    const double *cursor_world, double minimum, double *out_factor);
+uint32_t narwhal_ui_gumball_scale_from_distance(
+    double start_distance, double travelled, double minimum, double *out_factor);
+uint32_t narwhal_ui_gumball_clamp_drag_strength(
+    double percent, uint32_t has_percent, double *out_clamped,
+    uint32_t *out_valid);
+uint32_t narwhal_ui_gumball_apply_drag_strength(
+    const double *values, uint64_t count, double percent, uint32_t has_percent,
+    double *out_values);
+uint32_t narwhal_ui_gumball_relocated_origin(
+    const double *default_origin, const double *offset, uint32_t has_offset,
+    double *out_origin);
+uint32_t narwhal_ui_gumball_relocate_offset(
+    const double *current_offset, uint32_t has_current, const double *delta,
+    double *out_offset);
+uint32_t narwhal_ui_gumball_is_relocated(
+    const double *offset, uint32_t has_offset, uint32_t *out_relocated);
+uint32_t narwhal_ui_gumball_shift_rotate_angle(
+    double total_rad, double step_deg, double *out_angle);
+uint32_t narwhal_ui_gumball_project_onto_axis(
+    const double *origin, const double *axis_dir, const double *point,
+    double *out_distance, uint32_t *out_valid);
+uint32_t narwhal_ui_gumball_relocate_drag_delta(
+    uint32_t kind, const double *axis_dir, uint32_t has_axis_dir,
+    const double *start_world, const double *cursor_world, double *out_delta,
+    uint32_t *out_valid);
 /* Right Dock ABI 1 (A4 #2): band/tab boxes, Display panel boxes and first-box hit
  * tests (half-open, or closed for the Properties Details button). Status: 0 OK,
  * 1 ERR_ARG (null/non-finite/invalid input, no output written). */
