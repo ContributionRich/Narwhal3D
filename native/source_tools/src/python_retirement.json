@@ -9876,6 +9876,30 @@
       },
       "issue": 200,
       "note": "Retire after one gate qualifies the native default: remove the revert switch and the symbols above together (native_fillet.py's solver bindings go with them; _flat_segments and the host apply stay as host glue)."
+    },
+    {
+      "id": "master-store-whole-byte-python-read-copies",
+      "python_file": "narwhal3d/kernel/__init__.py",
+      "symbols": [
+        "_NativeMasterStore.read"
+      ],
+      "bytes": 455,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/master_read_leases.rs narwhal_master_read_leases_acquire_v1 / narwhal_master_read_leases_info_v1 / narwhal_master_read_leases_read_range_v1 / narwhal_master_read_leases_release_v1",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python _NativeMasterStore.read still handles temporary whole-byte copies via narwhal_master_store_read_v1 pending native IO integration",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/master_read_leases.rs",
+          "native/application_core/src/master_read_leases.rs",
+          "native/application_core/src/master_store_tests.rs"
+        ],
+        "mutants": [
+          "native/application_core/src/master_read_leases.rs closing check bypassed: c_abi_close_rejects_new_acquires_returns_busy_while_open_and_drains_cleanly (tests/master_read_leases.rs:612) and safe_rust_api_round_trip_bounds_and_concurrent_reads (tests/master_read_leases.rs:679) RED, restored GREEN"
+        ]
+      },
+      "issue": 689,
+      "note": "Offline A1 foundation for bounded generation-checked native exact-byte read leases (#689); 0 B Python retired and _DECODED shape cache untouched pending future native IO activation."
     }
   ],
   "tooling_entries": [

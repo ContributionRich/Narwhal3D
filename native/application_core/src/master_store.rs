@@ -68,6 +68,33 @@ pub(crate) struct Entry {
     recipe: Option<Arc<str>>,
 }
 
+impl Entry {
+    /// Exact nonzero generation of this immutable master entry.
+    pub(crate) fn read_lease_generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Exact BinTools payload bytes of this immutable master entry.
+    pub(crate) fn read_lease_data(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// Stored SHA-256 digest of `data`.
+    pub(crate) fn read_lease_sha256(&self) -> &[u8; 32] {
+        &self.sha256
+    }
+
+    /// Shape wrapper type name of this master entry.
+    pub(crate) fn read_lease_wrapper(&self) -> &str {
+        &self.wrapper
+    }
+
+    /// Optional recipe JSON object frozen on this entry.
+    pub(crate) fn read_lease_recipe(&self) -> Option<&str> {
+        self.recipe.as_deref()
+    }
+}
+
 type Table = HashMap<Arc<str>, Arc<Entry>>;
 
 /// The master handle a document object is bound to.
@@ -283,6 +310,35 @@ impl Store {
                 .ok_or(ABSENT),
             _ => Err(INVALID),
         }
+    }
+
+    /// Validate bounded key, exact nonzero expected generation, pinned-byte
+    /// budget, and stored data SHA256 under the store mutex, then clone the
+    /// existing `Arc<Entry>` for a sibling read lease without copying payload bytes.
+    pub(crate) fn acquire_read_lease_entry(
+        &self,
+        key: &[u8],
+        expected: u64,
+        max_pinned_bytes: u64,
+    ) -> Result<Arc<Entry>, i32> {
+        let key = valid_key(key).ok_or(INVALID)?;
+        if expected == 0 {
+            return Err(INVALID);
+        }
+        let entry = self.table.get(key).ok_or(ABSENT)?;
+        if entry.generation != expected {
+            return Err(GENERATION_MISMATCH);
+        }
+        let charge = (entry.data.len() as u64)
+            .checked_add(entry.recipe.as_ref().map_or(0, |r| r.len() as u64))
+            .ok_or(LIMIT)?;
+        if charge > max_pinned_bytes {
+            return Err(LIMIT);
+        }
+        if digest(&entry.data) != entry.sha256 {
+            return Err(CORRUPT);
+        }
+        Ok(Arc::clone(entry))
     }
 
     pub(crate) fn drop_key(&mut self, key: &[u8], expected: u64) -> Result<(), i32> {

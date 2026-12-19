@@ -55,6 +55,32 @@ fn corrupted_bytes_are_refused_not_returned() {
     };
     Arc::make_mut(&mut store.table).insert(Arc::from("m-a"), Arc::new(forged));
     assert_eq!(store.read(b"m-a", 0, 0), Err(CORRUPT));
+    assert_eq!(
+        store
+            .acquire_read_lease_entry(b"m-a", generation, u64::MAX)
+            .err(),
+        Some(CORRUPT)
+    );
+    assert_eq!(
+        store.acquire_read_lease_entry(b"m-a", 0, u64::MAX).err(),
+        Some(INVALID)
+    );
+    assert_eq!(
+        store
+            .acquire_read_lease_entry(b"m-a", generation + 1, u64::MAX)
+            .err(),
+        Some(GENERATION_MISMATCH)
+    );
+    assert_eq!(
+        store
+            .acquire_read_lease_entry(b"m-missing", generation, u64::MAX)
+            .err(),
+        Some(ABSENT)
+    );
+    assert_eq!(
+        store.acquire_read_lease_entry(b"m-a", generation, 4).err(),
+        Some(LIMIT)
+    );
 }
 
 #[test]

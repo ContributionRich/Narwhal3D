@@ -29,6 +29,7 @@ pub use import_layer_plan::{
 mod isolate_state;
 pub mod load_admission;
 mod load_jobs;
+pub mod master_read_leases;
 pub mod master_store;
 pub mod mesh_export_job;
 mod object_registry;
