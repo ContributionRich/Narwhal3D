@@ -172,8 +172,16 @@ pub fn snapper(doc: &Document, exact: &crate::exact::Cache) -> narwhal_host_snap
                 }
                 Geometry::Mesh { vertices, .. } => push(Some(G::MeshVertices(vertices.clone()))),
                 // Exact solids snap to their exact OCCT edges (ends are the vertices).
-                Geometry::Solid(_) => {
-                    for e in exact.edges(&o.id) {
+                // An instance member solid snaps to its own exact edges, already
+                // carried by the instance placement.
+                Geometry::Solid(src) => {
+                    let top = exact.edges(&o.id);
+                    let edges = if top.is_empty() {
+                        exact.member_edges(src)
+                    } else {
+                        top
+                    };
+                    for e in edges {
                         push(curve(e).map(G::Curve));
                     }
                 }

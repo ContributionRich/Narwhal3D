@@ -1038,8 +1038,11 @@ pub fn display_of(doc: &hd::Document, id: hd::Id) -> Result<Option<Geometry>, St
         .is_some_and(|o| o.geometry.instance.is_some())
     {
         let mut parts = Vec::new();
-        for (m, d, color) in doc.instance_display(id).map_err(err)? {
-            if let Some(mut g) = from_display(d) {
+        // A member with an exact OCCT master (or recipe) is carried as that exact solid,
+        // transformed exactly by the placement: its snaps and sub-objects are its real
+        // topology, never the triangulated proxy's.
+        for (m, member, color) in doc.instance_members(id).map_err(err)? {
+            if let Some(mut g) = display_of(doc, member)? {
                 crate::geom::transform(&mut g, &m)?;
                 parts.push((g, color));
             }
