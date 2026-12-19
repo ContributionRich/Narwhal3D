@@ -17,6 +17,7 @@ pub use fragment_import_preflight::{
     narwhal_fragment_import_preflight_abi, narwhal_fragment_import_preflight_prepare_v1,
     narwhal_fragment_import_preflight_read_v1, narwhal_fragment_import_preflight_release_v1,
 };
+pub mod binding_switch_prepare;
 mod bounds_facts;
 mod group_restore;
 mod history;

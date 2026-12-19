@@ -524,3 +524,105 @@ fn a_closed_published_document_leaves_no_document_that_may_claim() {
     );
     assert_eq!(store.binding_owner(), 0);
 }
+
+#[test]
+fn prepare_private_binding_candidate_pins_without_mutating_active_bindings() {
+    let (mut store, g_old) = store_with("old", &[7]);
+    let (g_new, _) = store.put(b"new", &[8], b"TopoDS_Solid").unwrap();
+    store
+        .set_recipe(b"new", g_new, br#"{"candidate":1}"#)
+        .unwrap();
+    store.bind_object(&A, b"old", g_old).unwrap();
+
+    // Empty slice produces an empty candidate even though Store.objects has A -> old.
+    let empty_pins = store
+        .prepare_private_binding_candidate(&[], u64::MAX)
+        .unwrap();
+    assert!(empty_pins.is_empty());
+
+    // Valid candidate pins A -> new without changing active Store.objects A -> old.
+    let pins = store
+        .prepare_private_binding_candidate(&[(A, b"new", g_new)], u64::MAX)
+        .unwrap();
+    assert_eq!(pins.len(), 1);
+    assert_eq!(pins[0].object, A);
+    assert_eq!(&*pins[0].key, "new");
+    assert_eq!(pins[0].generation, g_new);
+    assert_eq!(&*pins[0].data, &[8]);
+    assert_eq!(pins[0].recipe.as_deref(), Some(r#"{"candidate":1}"#));
+    assert_eq!(store.object_master(&A).unwrap().1, g_old);
+
+    // Source key drop leaves the pinned Arc<Entry> intact.
+    store.drop_key(b"new", g_new).unwrap();
+    assert_eq!(store.read(b"new", 0, g_new), Err(ABSENT));
+    assert_eq!(&*pins[0].data, &[8]);
+
+    // Refusals: wrong generation, missing key, nil UUID, duplicate UUID, zero generation, invalid key.
+    assert_eq!(
+        store
+            .prepare_private_binding_candidate(&[(A, b"old", g_old + 1)], u64::MAX)
+            .err(),
+        Some(GENERATION_MISMATCH)
+    );
+    assert_eq!(
+        store
+            .prepare_private_binding_candidate(&[(A, b"missing", 1)], u64::MAX)
+            .err(),
+        Some(ABSENT)
+    );
+    assert_eq!(
+        store
+            .prepare_private_binding_candidate(&[([0; 16], b"old", g_old)], u64::MAX)
+            .err(),
+        Some(INVALID)
+    );
+    assert_eq!(
+        store
+            .prepare_private_binding_candidate(&[(A, b"old", g_old), (A, b"old", g_old)], u64::MAX)
+            .err(),
+        Some(INVALID)
+    );
+    assert_eq!(
+        store
+            .prepare_private_binding_candidate(&[(A, b"old", 0)], u64::MAX)
+            .err(),
+        Some(INVALID)
+    );
+    assert_eq!(
+        store
+            .prepare_private_binding_candidate(&[(A, b"bad key", g_old)], u64::MAX)
+            .err(),
+        Some(INVALID)
+    );
+
+    // Active binding remains A -> old throughout.
+    let (active_key, active_gen) = store.object_master(&A).unwrap();
+    assert_eq!((&*active_key, active_gen), ("old", g_old));
+    assert_eq!(store.read(b"old", 0, g_old).unwrap(), &[7]);
+
+    // Corrupted entry SHA-256 is refused cleanly.
+    let old_entry = store.table.get("old").unwrap().clone();
+    let forged = Entry {
+        generation: g_old,
+        data: Arc::from(&[9u8][..]),
+        sha256: old_entry.sha256,
+        wrapper: old_entry.wrapper.clone(),
+        recipe: None,
+    };
+    Arc::make_mut(&mut store.table).insert(Arc::from("old"), Arc::new(forged));
+    assert_eq!(
+        store
+            .prepare_private_binding_candidate(&[(A, b"old", g_old)], u64::MAX)
+            .err(),
+        Some(CORRUPT)
+    );
+
+    // Budget is enforced before hashing: shared-master candidate exceeding max_pinned_bytes returns LIMIT
+    // even if an entry's SHA-256 would otherwise fail or succeed.
+    assert_eq!(
+        store
+            .prepare_private_binding_candidate(&[(A, b"old", g_old), (B, b"old", g_old)], 1)
+            .err(),
+        Some(LIMIT)
+    );
+}
