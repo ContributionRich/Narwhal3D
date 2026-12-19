@@ -2472,6 +2472,15 @@ pub mod v1 {
                             false,
                         ));
                     }
+                    if error.diagnostic.len() > MAX_TEXT_FIELD_BYTES {
+                        return Err(make_error(
+                            ErrorCodeV1::LimitExceeded,
+                            Some(correlation),
+                            FamilyFieldV1::ServiceReply,
+                            "BlockManager: refusal error diagnostic exceeds text limit",
+                            false,
+                        ));
+                    }
                     self.last_request_id = correlation.request_id;
                     self.phase = Phase::Closed;
                     Ok(StepV1 {
@@ -2491,22 +2500,26 @@ pub mod v1 {
                         compute_snapshot(&definitions, &top_level_instances, Some(correlation))?;
                     let plan_or_no_change =
                         self.build_plan(correlation, &pending.action, &live, &top_level_instances)?;
-                    self.last_request_id = correlation.request_id;
-                    self.phase = Phase::Closed;
                     match plan_or_no_change {
                         Ok(plan) => {
                             plan.validate()?;
+                            self.last_request_id = correlation.request_id;
+                            self.phase = Phase::Closed;
                             Ok(StepV1 {
                                 schema_version: SCHEMA_VERSION_V1,
                                 correlation,
                                 outcome: StepOutcomeV1::Ready { plan },
                             })
                         }
-                        Err(no_change) => Ok(StepV1 {
-                            schema_version: SCHEMA_VERSION_V1,
-                            correlation,
-                            outcome: StepOutcomeV1::NoChange { reason: no_change },
-                        }),
+                        Err(no_change) => {
+                            self.last_request_id = correlation.request_id;
+                            self.phase = Phase::Closed;
+                            Ok(StepV1 {
+                                schema_version: SCHEMA_VERSION_V1,
+                                correlation,
+                                outcome: StepOutcomeV1::NoChange { reason: no_change },
+                            })
+                        }
                     }
                 }
             }
@@ -3401,15 +3414,44 @@ pub mod v1 {
         Ok(post_order)
     }
 
+    fn truncate_utf8_prefix(text: &str, max_bytes: usize) -> &str {
+        if text.len() <= max_bytes {
+            return text;
+        }
+        let mut end = 0usize;
+        for (idx, ch) in text.char_indices() {
+            let next = idx + ch.len_utf8();
+            if next > max_bytes {
+                break;
+            }
+            end = next;
+        }
+        text.get(..end).unwrap_or("")
+    }
+
     fn unique_duplicate_name(base_name: &str, existing_lower: &BTreeSet<String>) -> String {
         let trimmed = strip(base_name);
-        let candidate = format!("{trimmed} Copy");
+        let copy_suffix = " Copy";
+        let max_base = MAX_TEXT_FIELD_BYTES.saturating_sub(copy_suffix.len());
+        let prefix = strip(truncate_utf8_prefix(trimmed, max_base));
+        let candidate = if prefix.is_empty() {
+            "Copy".to_string()
+        } else {
+            format!("{prefix}{copy_suffix}")
+        };
         if !existing_lower.contains(&candidate.to_lowercase()) {
             return candidate;
         }
         let mut suffix = 2usize;
         loop {
-            let numbered = format!("{trimmed} Copy {suffix}");
+            let numbered_suffix = format!(" Copy {suffix}");
+            let max_numbered_base = MAX_TEXT_FIELD_BYTES.saturating_sub(numbered_suffix.len());
+            let numbered_prefix = strip(truncate_utf8_prefix(trimmed, max_numbered_base));
+            let numbered = if numbered_prefix.is_empty() {
+                format!("Copy {suffix}")
+            } else {
+                format!("{numbered_prefix}{numbered_suffix}")
+            };
             if !existing_lower.contains(&numbered.to_lowercase()) {
                 return numbered;
             }
