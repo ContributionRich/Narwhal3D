@@ -104,6 +104,7 @@ _PLANNER_ERRORS = frozenset({
     "unsupported application runtime platform",
     "Windows loopback bridge parameters required",
     "invalid launch plan request",
+    "owned child did not exit after bounded kill",
 })
 _VERSION_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+\-]{0,127}")
 
@@ -357,42 +358,55 @@ class LogFilter:
 
 
 def reap_owned(children: Sequence[subprocess.Popen[bytes]]):
-    """Signal only Popen handles created here; never process names/groups."""
-    alive = []
-    for child in children:
-        if child.poll() is None:
+    """Signal only Popen handles created here; Rust owns phase/escalation state."""
+    req: dict = {"op": "reap_owned", "phase": "init",
+                 "alive": [child.poll() is None for child in children],
+                 "now_ns": time.monotonic_ns()}
+    while True:
+        step = _planner_rpc(req)
+        action, state = step.get("action"), step.get("state")
+        if action == "done" and set(step) == {"action"}:
+            return
+        if not isinstance(state, dict):
+            raise LaunchError("native launch planner failed")
+        if action == "terminate_batch":
+            indices = step.get("indices")
+            if not isinstance(indices, list) or any(
+                    type(i) is not int or not (0 <= i < len(children)) for i in indices):
+                raise LaunchError("native launch planner failed")
+            for idx in indices:
+                try:
+                    children[idx].terminate()
+                except ProcessLookupError:
+                    pass
+            req = {"op": "reap_owned", "phase": "step", "state": state, "now_ns": time.monotonic_ns()}
+        elif action == "wait":
+            idx, timeout = step.get("index"), step.get("timeout")
+            if type(idx) is not int or not (0 <= idx < len(children)) \
+                    or type(timeout) not in (int, float) or not (timeout >= 0):
+                raise LaunchError("native launch planner failed")
             try:
-                child.terminate()
+                children[idx].wait(timeout=timeout)
+                outcome = "exited"
+            except subprocess.TimeoutExpired:
+                outcome = "timeout"
+            req = {"op": "reap_owned", "phase": "step", "state": state,
+                   "outcome": outcome, "now_ns": time.monotonic_ns()}
+        elif action == "kill":
+            idx = step.get("index")
+            if type(idx) is not int or not (0 <= idx < len(children)):
+                raise LaunchError("native launch planner failed")
+            try:
+                children[idx].kill()
             except ProcessLookupError:
                 pass
-            alive.append(child)
-    deadline = time.monotonic() + 2.0
-    for child in alive:
-        try:
-            child.wait(timeout=max(0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            try:
-                child.kill()
-            except ProcessLookupError:
-                pass
-    deadline = time.monotonic() + 2.0
-    unreaped = False
-    for child in children:
-        try:
-            child.wait(timeout=max(0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            unreaped = True
-    if unreaped:
-        # Still reap the other child if one is in OS-level uninterruptible sleep.
-        raise LaunchError("owned child did not exit after bounded kill")
+            req = {"op": "reap_owned", "phase": "step", "state": state, "now_ns": time.monotonic_ns()}
+        else:
+            raise LaunchError("native launch planner failed")
 
 
 class PrivateConfig:
-    """Retain configuration if the app might live; never kill it for cleanup.
-
-    No daemon/PID-based janitor: once detached we cannot safely prove the app has
-    exited. Retained directories require manual cleanup after closing the app.
-    """
+    """Retain configuration if the app might live; Rust owns retention decision state."""
     def __init__(self):
         self.path = Path(tempfile.mkdtemp(prefix="narwhal-mcp-"))
         self.app = None
@@ -402,14 +416,23 @@ class PrivateConfig:
         return self
 
     def __exit__(self, *_exception):
-        if self.app is None:
-            if self.launch_attempted:
-                return  # An interrupted/failed spawn may be ambiguous.
-        elif self.app.poll() is None:
-            return
-        else:
-            self.app.wait(timeout=0)  # Already exited, never signal it.
-        shutil.rmtree(self.path)
+        app_state = ("absent" if self.app is None else
+                     "running" if self.app.poll() is None else "exited")
+        plan = _planner_rpc({
+            "op": "private_config_retention",
+            "launch_attempted": bool(self.launch_attempted),
+            "app_state": app_state,
+        })
+        if (set(plan) != {"action", "retain", "wait_app", "delete_dir", "signal_app"}
+                or any(type(plan[k]) is not bool for k in ("retain", "wait_app", "delete_dir"))
+                or plan["signal_app"] is not False
+                or plan["retain"] == plan["delete_dir"]
+                or (plan["wait_app"] and plan["retain"])):
+            raise LaunchError("native launch planner failed")
+        if plan["wait_app"] and self.app is not None:
+            self.app.wait(timeout=0)
+        if plan["delete_dir"]:
+            shutil.rmtree(self.path)
 
 
 def _bind_loopback_listener() -> tuple[socket.socket, str]:

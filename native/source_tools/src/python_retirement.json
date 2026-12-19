@@ -9876,6 +9876,34 @@
       },
       "issue": 200,
       "note": "Retire after one gate qualifies the native default: remove the revert switch and the symbols above together (native_fillet.py's solver bindings go with them; _flat_segments and the host apply stay as host glue)."
+    },
+    {
+      "id": "mcp-private-lifecycle",
+      "python_file": "scripts/narwhal_mcp.py",
+      "symbols": [
+        "reap_owned",
+        "PrivateConfig"
+      ],
+      "bytes": 1848,
+      "native_adapter": null,
+      "native_replacement": "native/automation_core/src/mcp_private_lifecycle.rs plan_private_config / reap_init / reap_step via narwhal-automation --mcp-launch-plan and launch-policy mcp-private-lifecycle",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: reap_owned and PrivateConfig.__exit__ route unconditionally through _planner_rpc (narwhal-automation --mcp-launch-plan) and fail closed with LaunchError if the native helper is missing, malformed, or returns invalid replies",
+      "evidence": {
+        "tests": [
+          "native/automation_core/src/mcp_private_lifecycle.rs",
+          "native/automation_core/tests/mcp_private_lifecycle.rs",
+          "spike/test_automation_host.py",
+          "spike/test_automation_windows_transport.py"
+        ],
+        "mutants": [
+          "native/automation_core/src/mcp_private_lifecycle.rs plan_private_config deletes directory when launch_attempted=true and app_state=absent: unused_config_is_deleted_and_ambiguous_or_live_app_retains, cli_round_trip_duplicate_keys_and_malformed_state_refused, compiled_helper_private_config_retention_both_dispatch_routes, and spike/test_automation_host.py::CliTests::test_ambiguous_spawn_preserves_config RED, restored GREEN",
+          "scripts/narwhal_mcp.py PrivateConfig.__exit__ deletes directory on app_state==running or ambiguous launch_attempted: test_ready_eof_preserves_app_and_config and test_ambiguous_spawn_preserves_config RED"
+        ]
+      },
+      "issue": 818,
+      "note": "Inline: deleted the Python phase/escalation deadline loops in reap_owned and retention state machine branches in PrivateConfig.__exit__ (scripts/narwhal_mcp.py); thin Popen/tempdir host wrappers remain because subprocess.Popen handles and tempfile.mkdtemp live in the Python supervisor."
     }
   ],
   "tooling_entries": [
