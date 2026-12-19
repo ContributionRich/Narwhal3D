@@ -127,6 +127,8 @@ fn edits_survive_save_and_unchanged_objects_are_written_as_read() {
             color: [1, 2, 3, 255],
             visible: true,
             locked: true,
+            plot_color: None,
+            plot_weight: 0.0,
         })
         .unwrap();
         let mut hidden = tx.document().layers()[3].clone();
@@ -243,6 +245,8 @@ fn deleting_a_layer_of_the_opened_file_is_refused_by_name() {
         color: [0; 4],
         visible: true,
         locked: false,
+        plot_color: None,
+        plot_weight: 0.0,
     })
     .unwrap();
     tx.commit();
@@ -449,4 +453,61 @@ fn saves_carry_the_host_preview_image() {
     let big = s.file("none.3dm");
     doc.save_3dm(&big).unwrap();
     assert_eq!(doc.preview_error(), None);
+}
+
+/// Layer print colour and width are read and saved as openNURBS stores them
+/// (ON_Layer::m_plot_color, UnsetColor = print in the layer colour; m_plot_weight_mm).
+/// `fixtures/layer_print/print.app.3dm` was written by the app's rhino3dm 8.35.0: "Cut"
+/// prints (10, 20, 30) at 0.35 mm, "Plain" has no print colour (PlotColor reads its
+/// colour), "NoPrint" is -1 (not printed).
+#[test]
+fn layer_print_colour_and_width_survive_open_and_save() {
+    if !require_opennurbs() {
+        return;
+    }
+    let src =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/layer_print/print.app.3dm");
+    let doc = Document::open_3dm(&src).unwrap();
+    let by = |d: &Document, n: &str| d.layers().iter().find(|l| l.name == n).unwrap().clone();
+    let cut = by(&doc, "Cut");
+    assert_eq!(
+        (cut.plot_color, cut.plot_weight),
+        (Some([10, 20, 30, 255]), 0.35)
+    );
+    let plain = by(&doc, "Plain");
+    assert_eq!((plain.plot_color, plain.plot_weight), (None, 0.0));
+    assert_eq!(plain.print_color(), [0, 128, 255, 255]);
+    assert_eq!(by(&doc, "NoPrint").plot_weight, -1.0);
+    // edited and new layers save their print settings
+    let s = Scratch::new("layer-print");
+    let mut doc = doc;
+    let mut tx = doc.begin("Layer");
+    tx.set_layer(Layer {
+        plot_color: Some([1, 2, 3, 255]),
+        plot_weight: 0.5,
+        ..plain
+    })
+    .unwrap();
+    let added = tx
+        .add_layer(Layer {
+            id: Id::new_random(),
+            name: "New".into(),
+            parent: Id::NIL,
+            color: [9, 9, 9, 255],
+            visible: true,
+            locked: false,
+            plot_color: Some([4, 5, 6, 255]),
+            plot_weight: 0.25,
+        })
+        .unwrap();
+    tx.commit();
+    let out = s.file("print.3dm");
+    doc.save_3dm(&out).unwrap();
+    let again = Document::open_3dm(&out).unwrap();
+    assert_eq!(again.layers(), doc.layers());
+    let p = by(&again, "Plain");
+    assert_eq!((p.plot_color, p.plot_weight), (Some([1, 2, 3, 255]), 0.5));
+    let n = again.layer(added).unwrap();
+    assert_eq!((n.plot_color, n.plot_weight), (Some([4, 5, 6, 255]), 0.25));
+    assert_eq!(by(&again, "Cut").plot_color, Some([10, 20, 30, 255]));
 }

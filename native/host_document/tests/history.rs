@@ -59,6 +59,8 @@ fn command(doc: &mut Document, rng: &mut Rng, geometry: &Arc<[u8]>) -> (bool, &'
                     color: [9, 9, 9, 255],
                     visible: true,
                     locked: false,
+                    plot_color: None,
+                    plot_weight: 0.0,
                 })
                 .unwrap();
             }

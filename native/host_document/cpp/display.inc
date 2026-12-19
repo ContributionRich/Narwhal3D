@@ -451,3 +451,112 @@ extern "C" uint8_t* nhd_build_instance(const uint8_t* id16, const double* m16, s
     });
     return r;
 }
+
+// DXF export classification of one curve, as export_commands._dxf_entities reads it
+// through rhino3dm: a polycurve is exploded (recursively) into its segments; then each is
+// IsLinear(ON_ZERO_TOLERANCE) and open -> 0 LINE (p0, p1); IsPolyline with > 1 point ->
+// 1 POLYLINE (closed u8, count, points); IsArc(nullptr, &arc, ON_ZERO_TOLERANCE) in a
+// horizontal plane (R12 CIRCLE/ARC carry no extrusion direction) -> 2 CIRCLE
+// when arc.IsCircle() or 3 ARC (plane origin, plane z, radius, start, end); anything else
+// -> 4 OTHER (closed u8, domain t0 t1, the segment's own archive for the Rust chordal
+// approximation). Output: u32 count, then the records.
+static void dxf_segments(const ON_Curve& c, std::vector<std::unique_ptr<ON_Curve>>& out) {
+    if (const ON_PolyCurve* pc = ON_PolyCurve::Cast(&c)) {
+        for (int i = 0; i < pc->Count(); ++i)
+            if (const ON_Curve* s = pc->SegmentCurve(i)) dxf_segments(*s, out);
+        return;
+    }
+    out.emplace_back(c.DuplicateCurve());
+}
+
+extern "C" uint8_t* nhd_curve_dxf(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto curve = typed_from<ON_Curve>(Bytes(bytes, bytes + n), "curve");
+        std::vector<std::unique_ptr<ON_Curve>> segs;
+        dxf_segments(*curve, segs);
+        Out o;
+        o.u32(static_cast<uint32_t>(segs.size()));
+        auto pt = [&](const ON_3dPoint& p) { o.f64(p.x); o.f64(p.y); o.f64(p.z); };
+        for (const auto& s : segs) {
+            if (!s) throw std::runtime_error("a polycurve segment could not be copied");
+            ON_SimpleArray<ON_3dPoint> pts;
+            ON_Arc arc;
+            if (s->IsLinear(ON_ZERO_TOLERANCE) && !s->IsClosed()) {
+                o.u8(0); pt(s->PointAtStart()); pt(s->PointAtEnd());
+            } else if (s->IsPolyline(&pts) > 1) {
+                o.u8(1); o.u8(s->IsClosed() ? 1 : 0); o.u32(static_cast<uint32_t>(pts.Count()));
+                for (int i = 0; i < pts.Count(); ++i) pt(pts[i]);
+            } else if (s->IsArc(nullptr, &arc, ON_ZERO_TOLERANCE) &&
+                       std::fabs(std::fabs(arc.plane.zaxis.z) - 1.0) < 1e-12) {
+                o.u8(arc.IsCircle() ? 2 : 3);
+                pt(arc.plane.origin); pt(ON_3dPoint(arc.plane.zaxis)); o.f64(arc.radius);
+                pt(s->PointAtStart()); pt(s->PointAtEnd());
+            } else {
+                const ON_Interval d = s->Domain();
+                o.u8(4); o.u8(s->IsClosed() ? 1 : 0); o.f64(d[0]); o.f64(d[1]);
+                o.blob(archive_of(*s));
+            }
+        }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
+// DXF import curves, built as import_commands._dxf_from_dict builds them through rhino3dm:
+// kind 0 LINE -> ON_LineCurve(p0, p1).NurbsCurve() (bridge.make_line); 1 CIRCLE ->
+// ON_Circle (World XY, radius) GetNurbForm, then translated to the centre (make_circle);
+// 2 ARC -> ON_Arc(start, mid, end) GetNurbForm (make_arc via NurbsCurve.CreateFromArc);
+// 3 POLYLINE -> ON_PolylineCurve of the points; for SVG/PDF plans (_plan_imported) also
+// 4 LINE -> ON_LineCurve and 5 CONIC (below). `v` holds the doubles in that order.
+extern "C" uint8_t* nhd_build_dxf_curve(int kind, const double* v, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto P = [&](size_t i) { return ON_3dPoint(v[i], v[i + 1], v[i + 2]); };
+        if (kind == 0 && n == 6) {
+            std::unique_ptr<ON_NurbsCurve> nc(ON_LineCurve(P(0), P(3)).NurbsCurve());
+            if (!nc) throw std::runtime_error("the line has no NURBS form");
+            r = give(archive_of(*nc), size);
+        } else if (kind == 1 && n == 4) {
+            ON_Circle c;
+            c.radius = v[3];
+            ON_NurbsCurve nc;
+            if (!c.GetNurbForm(nc)) throw std::runtime_error("the circle has no NURBS form");
+            nc.Transform(ON_Xform::TranslationTransformation(v[0], v[1], v[2]));
+            r = give(archive_of(nc), size);
+        } else if (kind == 2 && n == 9) {
+            ON_Arc a(P(0), P(3), P(6));
+            a.plane.UpdateEquation();
+            if (!a.IsValid()) throw std::runtime_error("failed to build an arc from the three points");
+            ON_NurbsCurve nc;
+            if (!a.GetNurbForm(nc) || !nc.IsValid()) throw std::runtime_error("failed to convert the arc to a curve");
+            r = give(archive_of(nc), size);
+        } else if (kind == 3 && n % 3 == 0 && n >= 6) {
+            ON_3dPointArray pts;
+            for (size_t i = 0; i < n; i += 3) pts.Append(P(i));
+            ON_PolylineCurve pc(pts);
+            r = give(archive_of(pc), size);
+        } else if (kind == 4 && n == 6) {
+            // SVG/PDF plan "line": r3.LineCurve, kept a line curve
+            ON_LineCurve lc(P(0), P(3));
+            r = give(archive_of(lc), size);
+        } else if (kind == 5 && n == 27) {
+            // SVG/PDF plan "conic": the unit circle's NURBS form (its knots), with the nine
+            // planned (x, y, w) control points set homogeneous as rhino3dm's Points[i] does
+            ON_Circle c;
+            c.plane.origin = ON_3dPoint(0, 0, 0);
+            c.radius = 1.0;
+            c.plane.UpdateEquation();
+            ON_NurbsCurve nc;
+            if (!c.GetNurbForm(nc) || nc.CVCount() != 9) throw std::runtime_error("the conic has no 9-point NURBS form");
+            for (int i = 0; i < 9; ++i) {
+                const double x = v[3 * i], y = v[3 * i + 1], w = v[3 * i + 2];
+                nc.SetCV(i, ON_4dPoint(x * w, y * w, 0.0, w));
+            }
+            r = give(archive_of(nc), size);
+        } else {
+            throw std::runtime_error("invalid DXF curve request");
+        }
+    });
+    return r;
+}

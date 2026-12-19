@@ -567,6 +567,8 @@ fn construct(
                 color: [c[0], c[1], c[2], 255],
                 visible: true,
                 locked: false,
+                plot_color: None,
+                plot_weight: 0.0,
             })
         }
         Action::CreateGroup { object_ids, name } => {

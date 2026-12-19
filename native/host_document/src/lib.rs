@@ -27,12 +27,15 @@ pub mod audit;
 pub mod autosave;
 mod codec;
 pub mod display;
+pub mod dxf;
+pub mod dxf_import;
 mod ffi;
 mod history;
 mod io;
 pub mod properties;
 pub mod read_only_model;
 pub mod states;
+pub mod vector_import;
 pub use audit::{AuditIssue, AuditKind};
 pub use io::{step_unit, DEFAULT_MESH_ANGLE_DEG, MESH_DERIVED};
 pub use properties::{GeometryFacts, Representation, WhatReport};
@@ -585,6 +588,19 @@ pub struct Layer {
     pub color: Color,
     pub visible: bool,
     pub locked: bool,
+    /// ON_Layer::m_plot_color: the print colour, `None` (ON_Color::UnsetColor) prints in
+    /// the layer colour (ON_Layer::PlotColor) -- the app's new-layer default.
+    pub plot_color: Option<Color>,
+    /// ON_Layer::m_plot_weight_mm: the print width in mm, 0 the default width, -1 not
+    /// printed (0 for a new layer, as the app's).
+    pub plot_weight: f64,
+}
+
+impl Layer {
+    /// ON_Layer::PlotColor: the stored print colour, else the layer colour.
+    pub fn print_color(&self) -> Color {
+        self.plot_color.unwrap_or(self.color)
+    }
 }
 
 /// The document. Mutate only through a [`Transaction`].
@@ -658,6 +674,56 @@ impl Document {
     pub fn open_3dm(path: &Path) -> Result<Self> {
         let native = ffi::Model::open(path)?;
         Self::from_native(native, Some(path.to_path_buf()))
+    }
+
+    /// Load step of `.3dm` Open (the app's `bridge.rehydrate_document`): every object that
+    /// names an exact master (`Narwhal3D:KernelShape`) but has none gets it rebuilt from its
+    /// stored recipe by `replay` (recipe JSON -> exact BinTools) and measured by OCCT. Call
+    /// once, right after opening and before any edit: it is part of the load, so it records
+    /// no Undo step and leaves the document unmodified. An object with no recipe, an
+    /// unresolvable `native_master_ref`, or a recipe that does not replay keeps its brep
+    /// and is reported by name (one line each); nothing is approximated.
+    pub fn restore_masters(
+        &mut self,
+        mut replay: impl FnMut(&str) -> std::result::Result<Vec<u8>, String>,
+    ) -> Vec<String> {
+        let mut lost = Vec::new();
+        for id in self.order.clone() {
+            let object = &self.objects[&id];
+            if object.master.is_some() || object.geometry.user_string(MASTER_KEY).is_none() {
+                continue;
+            }
+            let name = if object.attributes.name.is_empty() {
+                format!("object {id:?}")
+            } else {
+                format!("{} ({id:?})", object.attributes.name)
+            };
+            let built = match object.geometry.recipe() {
+                None => Err("it has no recipe".to_string()),
+                Some(raw) => match recipe::ref_sha(raw) {
+                    Some(sha) => self.ref_bytes.get(&sha).map(|b| b.to_vec()).ok_or_else(|| {
+                        format!(
+                            "its native_master_ref {} is not in this file",
+                            &sha[..sha.len().min(16)]
+                        )
+                    }),
+                    None => replay(raw),
+                },
+            };
+            match built.and_then(|bytes| {
+                Master::measure(bytes.into()).map_err(|e| e.message().to_string())
+            }) {
+                Ok(master) => {
+                    self.ref_bytes
+                        .insert(narwhal::hex(&master.sha256), master.bintools.clone());
+                    self.objects.get_mut(&id).expect("listed").master = Some(master);
+                }
+                Err(why) => lost.push(format!(
+                    "{name} keeps its brep without an exact master: {why}"
+                )),
+            }
+        }
+        lost
     }
 
     fn from_native(native: ffi::Model, path: Option<PathBuf>) -> Result<Self> {
