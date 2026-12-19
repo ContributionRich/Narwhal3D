@@ -1,0 +1,15 @@
+[package]
+name = "narwhal-host-prefs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[dependencies]
+narwhal-application-core = { path = "../application_core" }
+narwhal-host-snaps = { path = "../host_snaps" }
+serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
+
+[profile.dev]
+debug = 0
+incremental = false
