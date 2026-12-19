@@ -150,7 +150,7 @@ fn modeling_manifest_generates_variants_from_live_schema() {
             assert!(actual_fields.contains(&required.as_str().unwrap()), "{op}");
         }
     }
-    // Independent expected discriminator set (24 current batch actions).
+    // Independent expected discriminator set (26 current batch actions).
     let expected: BTreeSet<&str> = [
         "undo",
         "point",
@@ -176,6 +176,8 @@ fn modeling_manifest_generates_variants_from_live_schema() {
         "attributes",
         "create_layer",
         "create_group",
+        "update_group",
+        "ungroup",
     ]
     .into_iter()
     .collect();
@@ -247,7 +249,10 @@ fn separate_batch_restrictions_are_pinned_and_enforced() {
         .unwrap();
     for variant in variants {
         let op = variant["op"].as_str().unwrap();
-        let expected = matches!(op, "undo" | "create_layer" | "create_group");
+        let expected = matches!(
+            op,
+            "undo" | "create_layer" | "create_group" | "update_group" | "ungroup"
+        );
         assert_eq!(variant["separate_batch_only"], expected, "{op}");
     }
     // The validator behind the manifest still refuses mixed batches.

@@ -3527,6 +3527,20 @@ pub enum Input {
         name: Option<String>,
         new_id: String,
     },
+    ValidateUpdateGroup {
+        groups: Vec<crate::group_state::Row>,
+        group_id: String,
+        current_members: Vec<crate::group_state::Member>,
+        add_objects: Vec<crate::group_state::Member>,
+        remove_objects: Vec<crate::group_state::Member>,
+        layers: Vec<crate::workspace::LayerRow>,
+    },
+    ValidateUngroup {
+        groups: Vec<crate::group_state::Row>,
+        group_id: String,
+        current_members: Vec<crate::group_state::Member>,
+        layers: Vec<crate::workspace::LayerRow>,
+    },
     VerifyGroupMembers {
         expected: Vec<String>,
         actual: Vec<String>,

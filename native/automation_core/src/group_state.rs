@@ -130,7 +130,7 @@ mod tests {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Member {
     pub requested_id: String,
@@ -138,6 +138,31 @@ pub struct Member {
     pub locked: bool,
     pub layer_id: Option<String>,
 }
+fn check_member_layers(
+    layers: &[crate::workspace::LayerRow],
+    targets: &[String],
+) -> Result<(), &'static str> {
+    let layer_json = serde_json::to_value(
+        layers
+            .iter()
+            .map(|l| json!({"id":l.id,"parent_id":l.parent_id,"visible":l.visible,"locked":l.locked}))
+            .collect::<Vec<_>>(),
+    )
+    .map_err(|_| "invalid_layers")?;
+    for chunk in targets.chunks(32) {
+        let flags = crate::workspace::layer_flags(
+            serde_json::from_value(layer_json.clone()).map_err(|_| "invalid_layers")?,
+            chunk.to_vec(),
+        )?;
+        for id in chunk {
+            if flags[id]["available"] != true || flags[id]["locked"] != false {
+                return Err("group_member_unavailable");
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn creation(
     groups: Vec<Row>,
     objects: Vec<Member>,
@@ -183,18 +208,7 @@ pub fn creation(
         ids.push(id);
     }
     // layer_flags owns inherited lock/broken-chain semantics; each target batch is bounded.
-    let layer_json=serde_json::to_value(layers.iter().map(|l|json!({"id":l.id,"parent_id":l.parent_id,"visible":l.visible,"locked":l.locked})).collect::<Vec<_>>()).map_err(|_|"invalid_layers")?;
-    for chunk in targets.chunks(32) {
-        let flags = crate::workspace::layer_flags(
-            serde_json::from_value(layer_json.clone()).map_err(|_| "invalid_layers")?,
-            chunk.to_vec(),
-        )?;
-        for id in chunk {
-            if flags[id]["available"] != true || flags[id]["locked"] != false {
-                return Err("group_member_unavailable");
-            }
-        }
-    }
+    check_member_layers(&layers, &targets)?;
     let names: BTreeSet<_> = groups
         .iter()
         .map(|g| crate::group_casefold::fold(&g.name))
@@ -219,13 +233,213 @@ pub fn creation(
     };
     Ok(json!({"name":name,"group_id":new_id.to_ascii_lowercase(),"member_ids":ids}))
 }
+
+fn find_group_row<'a>(groups: &'a [Row], group_id: &str) -> Result<&'a Row, &'static str> {
+    index(groups)?;
+    if !crate::catalog::uuid(group_id)
+        || group_id.eq_ignore_ascii_case("00000000-0000-0000-0000-000000000000")
+    {
+        return Err("invalid_group_id");
+    }
+    groups
+        .iter()
+        .find(|row| row.id.eq_ignore_ascii_case(group_id))
+        .ok_or("group_not_found")
+}
+
+fn is_valid_non_nil_uuid(id: &str) -> bool {
+    crate::catalog::uuid(id) && !id.eq_ignore_ascii_case("00000000-0000-0000-0000-000000000000")
+}
+
+fn collect_current_members(
+    current_members: &[Member],
+) -> Result<(Vec<String>, BTreeSet<String>), &'static str> {
+    if current_members.len() > crate::modeling::MAX_GROUP_MEMBERS {
+        return Err("group_member_limit");
+    }
+    let mut ids = Vec::with_capacity(current_members.len());
+    let mut set = BTreeSet::new();
+    for member in current_members {
+        let id = member.requested_id.to_ascii_lowercase();
+        if !is_valid_non_nil_uuid(&id)
+            || member
+                .object_id
+                .as_ref()
+                .is_none_or(|actual| !actual.eq_ignore_ascii_case(&id))
+        {
+            return Err("object_not_found");
+        }
+        if !set.insert(id.clone()) {
+            return Err("duplicate_group_member");
+        }
+        ids.push(id);
+    }
+    Ok((ids, set))
+}
+
+/// Validate and plan an `update_group` operation against the live group table,
+/// current memberships, candidate add/remove objects, and layer hierarchy.
+///
+/// MEASURED (`RemoveFromGroupCmd` / `UngroupCmd` in `narwhal3d/commands.py`):
+/// removing the last member detaches the object's group-index reference and
+/// preserves the empty group-table row (matching `RemoveFromGroupCmd` and
+/// avoiding `File3dmGroupTable.Delete` index-shift corruption until `Purge Groups`).
+pub fn plan_update(
+    groups: Vec<Row>,
+    group_id: String,
+    current_members: Vec<Member>,
+    add_objects: Vec<Member>,
+    remove_objects: Vec<Member>,
+    layers: Vec<crate::workspace::LayerRow>,
+) -> Result<Value, &'static str> {
+    let target_row = find_group_row(&groups, &group_id)?;
+    if add_objects.is_empty() && remove_objects.is_empty() {
+        return Err("empty_group_update");
+    }
+    if add_objects.len() > crate::modeling::MAX_GROUP_MEMBERS
+        || remove_objects.len() > crate::modeling::MAX_GROUP_MEMBERS
+    {
+        return Err("invalid_modeling_step");
+    }
+    let (current_ids, current_set) = collect_current_members(&current_members)?;
+
+    let mut seen_add = BTreeSet::new();
+    let mut add_ids = Vec::with_capacity(add_objects.len());
+    let mut layer_targets = Vec::new();
+    for obj in &add_objects {
+        let id = obj.requested_id.to_ascii_lowercase();
+        if !is_valid_non_nil_uuid(&id) {
+            return Err("invalid_object_id");
+        }
+        if !seen_add.insert(id.clone()) {
+            return Err("duplicate_group_member");
+        }
+        if obj
+            .object_id
+            .as_ref()
+            .is_none_or(|actual| !actual.eq_ignore_ascii_case(&id))
+        {
+            return Err("object_not_found");
+        }
+        if current_set.contains(&id) {
+            return Err("already_group_member");
+        }
+        if obj.locked {
+            return Err("group_member_unavailable");
+        }
+        layer_targets.push(obj.layer_id.clone().ok_or("group_member_unavailable")?);
+        add_ids.push(id);
+    }
+
+    let mut seen_remove = BTreeSet::new();
+    let mut remove_ids = Vec::with_capacity(remove_objects.len());
+    for obj in &remove_objects {
+        let id = obj.requested_id.to_ascii_lowercase();
+        if !is_valid_non_nil_uuid(&id) {
+            return Err("invalid_object_id");
+        }
+        if !seen_remove.insert(id.clone()) {
+            return Err("duplicate_group_member");
+        }
+        if seen_add.contains(&id) {
+            return Err("conflicting_group_member");
+        }
+        if obj
+            .object_id
+            .as_ref()
+            .is_none_or(|actual| !actual.eq_ignore_ascii_case(&id))
+        {
+            return Err("object_not_found");
+        }
+        if !current_set.contains(&id) {
+            return Err("not_group_member");
+        }
+        if obj.locked {
+            return Err("group_member_unavailable");
+        }
+        layer_targets.push(obj.layer_id.clone().ok_or("group_member_unavailable")?);
+        remove_ids.push(id);
+    }
+
+    if !layer_targets.is_empty() {
+        check_member_layers(&layers, &layer_targets)?;
+    }
+
+    let mut expected_member_ids: Vec<String> = current_ids
+        .into_iter()
+        .filter(|id| !seen_remove.contains(id))
+        .collect();
+    expected_member_ids.extend(add_ids.iter().cloned());
+    if !add_ids.is_empty() && expected_member_ids.len() > crate::modeling::MAX_GROUP_MEMBERS {
+        return Err("group_member_limit");
+    }
+
+    Ok(json!({
+        "group_id": target_row.id.to_ascii_lowercase(),
+        "group_index": target_row.index,
+        "name": target_row.name,
+        "add_ids": add_ids,
+        "remove_ids": remove_ids,
+        "expected_member_ids": expected_member_ids,
+    }))
+}
+
+/// Validate and plan an `ungroup` operation against the live group table,
+/// current memberships, and layer hierarchy.
+///
+/// MEASURED (`UngroupCmd` in `narwhal3d/commands.py`): `Ungroup` detaches all
+/// members from the target group and deliberately preserves the empty group-table
+/// row until `Purge Groups`, avoiding `File3dmGroupTable.Delete` index-shift
+/// hazards and preserving stable `group_id` identities.
+pub fn plan_ungroup(
+    groups: Vec<Row>,
+    group_id: String,
+    current_members: Vec<Member>,
+    layers: Vec<crate::workspace::LayerRow>,
+) -> Result<Value, &'static str> {
+    let target_row = find_group_row(&groups, &group_id)?;
+    if current_members.is_empty() {
+        return Err("group_empty");
+    }
+    let (remove_ids, _) = collect_current_members(&current_members)?;
+    let mut layer_targets = Vec::with_capacity(current_members.len());
+    for obj in &current_members {
+        if obj.locked {
+            return Err("group_member_unavailable");
+        }
+        layer_targets.push(obj.layer_id.clone().ok_or("group_member_unavailable")?);
+    }
+    check_member_layers(&layers, &layer_targets)?;
+
+    Ok(json!({
+        "group_id": target_row.id.to_ascii_lowercase(),
+        "group_index": target_row.index,
+        "name": target_row.name,
+        "remove_ids": remove_ids,
+    }))
+}
+
 pub fn verify_members(expected: Vec<String>, actual: Vec<String>) -> Result<Value, &'static str> {
-    if expected.len() > 64 || actual.len() > 64 {
+    if expected.len() > crate::modeling::MAX_GROUP_MEMBERS
+        || actual.len() > crate::modeling::MAX_GROUP_MEMBERS
+    {
         return Err("modeling_group_unverified");
     }
-    let want: BTreeSet<_> = expected.iter().map(|s| s.to_ascii_lowercase()).collect();
-    let got: BTreeSet<_> = actual.iter().map(|s| s.to_ascii_lowercase()).collect();
-    if want.len() != expected.len() || got.len() != actual.len() || want != got {
+    let mut want = BTreeSet::new();
+    for s in &expected {
+        let low = s.to_ascii_lowercase();
+        if !is_valid_non_nil_uuid(&low) || !want.insert(low) {
+            return Err("modeling_group_unverified");
+        }
+    }
+    let mut got = BTreeSet::new();
+    for s in &actual {
+        let low = s.to_ascii_lowercase();
+        if !is_valid_non_nil_uuid(&low) || !got.insert(low) {
+            return Err("modeling_group_unverified");
+        }
+    }
+    if want != got {
         return Err("modeling_group_unverified");
     }
     Ok(json!({"member_ids":expected.iter().map(|s|s.to_ascii_lowercase()).collect::<Vec<_>>()}))
@@ -352,5 +566,171 @@ mod creation_tests {
             verify_members(vec![uid(1)], vec![uid(1), uid(1)]),
             Err("modeling_group_unverified")
         );
+    }
+
+    #[test]
+    fn update_and_ungroup_plans_enforce_refusals_and_last_member_retention() {
+        let g1 = row(0, 100, "Hull");
+        let m1 = Member {
+            requested_id: uid(10),
+            object_id: Some(uid(10)),
+            locked: false,
+            layer_id: Some(uid(20)),
+        };
+        let m2 = Member {
+            requested_id: uid(11),
+            object_id: Some(uid(11)),
+            locked: false,
+            layer_id: Some(uid(20)),
+        };
+        let m3 = Member {
+            requested_id: uid(12),
+            object_id: Some(uid(12)),
+            locked: false,
+            layer_id: Some(uid(20)),
+        };
+
+        // Unknown group refused.
+        assert_eq!(
+            plan_update(
+                vec![g1.clone()],
+                uid(999),
+                vec![m1.clone()],
+                vec![m2.clone()],
+                vec![],
+                layers(false),
+            ),
+            Err("group_not_found")
+        );
+        assert_eq!(
+            plan_ungroup(vec![g1.clone()], uid(999), vec![m1.clone()], layers(false)),
+            Err("group_not_found")
+        );
+
+        // Empty update refused.
+        assert_eq!(
+            plan_update(
+                vec![g1.clone()],
+                uid(100),
+                vec![m1.clone()],
+                vec![],
+                vec![],
+                layers(false),
+            ),
+            Err("empty_group_update")
+        );
+
+        // Non-member removal refused.
+        assert_eq!(
+            plan_update(
+                vec![g1.clone()],
+                uid(100),
+                vec![m1.clone()],
+                vec![],
+                vec![m2.clone()],
+                layers(false),
+            ),
+            Err("not_group_member")
+        );
+
+        // Already a member refused.
+        assert_eq!(
+            plan_update(
+                vec![g1.clone()],
+                uid(100),
+                vec![m1.clone()],
+                vec![m1.clone()],
+                vec![],
+                layers(false),
+            ),
+            Err("already_group_member")
+        );
+
+        // Same UUID in add and remove refused.
+        assert_eq!(
+            plan_update(
+                vec![g1.clone()],
+                uid(100),
+                vec![m1.clone()],
+                vec![m2.clone()],
+                vec![m2.clone()],
+                layers(false),
+            ),
+            Err("conflicting_group_member")
+        );
+
+        // Duplicate UUID within add or remove refused.
+        assert_eq!(
+            plan_update(
+                vec![g1.clone()],
+                uid(100),
+                vec![m1.clone()],
+                vec![m2.clone(), m2.clone()],
+                vec![],
+                layers(false),
+            ),
+            Err("duplicate_group_member")
+        );
+
+        // Locked object or locked parent layer refused.
+        assert_eq!(
+            plan_update(
+                vec![g1.clone()],
+                uid(100),
+                vec![m1.clone()],
+                vec![member(true)],
+                vec![],
+                layers(false),
+            ),
+            Err("already_group_member")
+        );
+        assert_eq!(
+            plan_update(
+                vec![g1.clone()],
+                uid(100),
+                vec![m1.clone()],
+                vec![m2.clone()],
+                vec![],
+                layers(true),
+            ),
+            Err("group_member_unavailable")
+        );
+
+        // Valid combined add + remove computes deterministic expected_member_ids.
+        let updated = plan_update(
+            vec![g1.clone()],
+            uid(100).to_ascii_uppercase(),
+            vec![m1.clone(), m2.clone()],
+            vec![m3.clone()],
+            vec![m1.clone()],
+            layers(false),
+        )
+        .unwrap();
+        assert_eq!(updated["group_id"], uid(100));
+        assert_eq!(updated["group_index"], 0);
+        assert_eq!(updated["add_ids"], json!([uid(12)]));
+        assert_eq!(updated["remove_ids"], json!([uid(10)]));
+        assert_eq!(updated["expected_member_ids"], json!([uid(11), uid(12)]));
+
+        // Removing the last member yields expected_member_ids == [] (group retained empty).
+        let emptied = plan_update(
+            vec![g1.clone()],
+            uid(100),
+            vec![m1.clone()],
+            vec![],
+            vec![m1.clone()],
+            layers(false),
+        )
+        .unwrap();
+        assert_eq!(emptied["expected_member_ids"], json!([]));
+
+        // Ungroup empty group refused; non-empty group returns all remove_ids.
+        assert_eq!(
+            plan_ungroup(vec![g1.clone()], uid(100), vec![], layers(false)),
+            Err("group_empty")
+        );
+        let ungrouped = plan_ungroup(vec![g1], uid(100), vec![m1, m2], layers(false)).unwrap();
+        assert_eq!(ungrouped["group_id"], uid(100));
+        assert_eq!(ungrouped["remove_ids"], json!([uid(10), uid(11)]));
     }
 }

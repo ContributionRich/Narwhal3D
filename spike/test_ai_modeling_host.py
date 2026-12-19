@@ -1596,6 +1596,89 @@ class ModelingHost(unittest.TestCase):
         self.assertIsNone(result['output']['applied'])
         self.assertFalse(result['output']['rollback_confirmed'])
 
+    def test_update_group_and_ungroup_explicit_uuids_undo_redo_and_refusals(self):
+        rows = self.apply([
+            step('a', dict(op='box', origin=[0, 0, 0], size=[2, 2, 2])),
+            step('b', dict(op='box', origin=[10, 0, 0], size=[2, 2, 2])),
+            step('c', dict(op='box', origin=[20, 0, 0], size=[2, 2, 2])),
+        ])
+        id_a, id_b, id_c = [row['object_id'] for row in rows]
+        reader = ai_modeling.ModelingReader(self.app, 'test', DOC, lambda: None)
+        self.addCleanup(reader.close)
+
+        token, descriptor = self.stage([
+            step('grp', dict(op='create_group', object_ids=[id_a, id_b], name='Hull Pair'))
+        ], continuation=True)
+        created = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(token, [created], DOC)
+        gid = created['output']['group']['group_id']
+
+        # Combined update_group: add id_c and remove id_a -> [id_b, id_c] in one Undo record.
+        undo_before = len(self.ctx.undo.undo_names())
+        token, descriptor = self.stage([
+            step('upd', dict(op='update_group', group_id=gid, add=[id_c], remove=[id_a]))
+        ], continuation=True)
+        updated = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(token, [updated], DOC)
+        self.assertFalse(updated['is_error'], updated)
+        grp_upd = updated['output']['group']
+        self.assertEqual(grp_upd['group_id'], gid)
+        self.assertEqual(grp_upd['member_ids'], [id_b.lower(), id_c.lower()])
+        self.assertEqual(grp_upd['member_count'], 2)
+        self.assertTrue(grp_upd['group_retained'])
+        self.assertEqual(len(self.ctx.undo.undo_names()), undo_before + 1)
+        page = reader.read('narwhal.groups', {'offset': 0, 'limit': 32})
+        self.assertEqual(page['groups'][0]['group_id'], gid)
+        self.assertEqual(page['groups'][0]['member_object_ids'], [id_b.lower(), id_c.lower()])
+
+        # Undo and Redo restore memberships cleanly.
+        self.ctx.undo_last()
+        page_undone = reader.read('narwhal.groups', {'offset': 0, 'limit': 32})
+        self.assertEqual(page_undone['groups'][0]['member_object_ids'], [id_a.lower(), id_b.lower()])
+        self.ctx.redo_last()
+        page_redone = reader.read('narwhal.groups', {'offset': 0, 'limit': 32})
+        self.assertEqual(page_redone['groups'][0]['member_object_ids'], [id_b.lower(), id_c.lower()])
+
+        # Refusals: unknown group, non-member removal, already-present add -> zero Undo records.
+        undo_now = len(self.ctx.undo.undo_names())
+        for label, bad_action, expected_reason in [
+            ('unknown', dict(op='update_group', group_id='99999999-9999-4999-8999-999999999999', add=[id_a], remove=[]), 'group_not_found'),
+            ('non_member', dict(op='update_group', group_id=gid, add=[], remove=[id_a]), 'not_group_member'),
+            ('already_member', dict(op='update_group', group_id=gid, add=[id_b], remove=[]), 'already_group_member'),
+        ]:
+            token, descriptor = self.stage([step(label, bad_action)], continuation=True)
+            res = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+            self.w.record_results(token, [res], DOC)
+            self.assertTrue(res['is_error'], label)
+            self.assertEqual(res['output']['reason'], expected_reason, label)
+            self.assertEqual(len(self.ctx.undo.undo_names()), undo_now)
+
+        # Removing the last members via ungroup detaches all members and retains the empty group row.
+        token, descriptor = self.stage([
+            step('ungrp', dict(op='ungroup', group_id=gid))
+        ], continuation=True)
+        ungrouped = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(token, [ungrouped], DOC)
+        self.assertFalse(ungrouped['is_error'], ungrouped)
+        self.assertEqual(ungrouped['output']['group']['member_count'], 0)
+        self.assertTrue(ungrouped['output']['group']['group_retained'])
+        self.assertEqual(len(self.ctx.undo.undo_names()), undo_now + 1)
+        page_empty = reader.read('narwhal.groups', {'offset': 0, 'limit': 32})
+        self.assertEqual(page_empty['total_count'], 1)
+        self.assertEqual(page_empty['groups'][0]['group_id'], gid)
+        self.assertEqual(page_empty['groups'][0]['member_count'], 0)
+        self.assertEqual(page_empty['groups'][0]['member_object_ids'], [])
+
+        # Repeating ungroup on the already-empty group is refused cleanly.
+        token, descriptor = self.stage([
+            step('ungrp_again', dict(op='ungroup', group_id=gid))
+        ], continuation=True)
+        res_empty = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(token, [res_empty], DOC)
+        self.assertTrue(res_empty['is_error'])
+        self.assertEqual(res_empty['output']['reason'], 'group_empty')
+
+
 
 def host_mutations():
     """Re-break real SDK producers in memory; never edit working source files."""

@@ -222,6 +222,14 @@ pub enum Action {
         object_ids: Vec<String>,
         name: Option<String>,
     },
+    UpdateGroup {
+        group_id: String,
+        add: Vec<String>,
+        remove: Vec<String>,
+    },
+    Ungroup {
+        group_id: String,
+    },
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -254,12 +262,49 @@ fn valid_group_name(name: &str) -> bool {
         && name.len() <= 96
         && !name.chars().any(char::is_control)
 }
+fn valid_existing_group_name(name: &str) -> bool {
+    name.len() <= 256 && !name.chars().any(char::is_control)
+}
+fn unique_disjoint_uuids(add: &[String], remove: &[String]) -> bool {
+    let mut seen_add = HashSet::with_capacity(add.len());
+    for id in add {
+        if !seen_add.insert(id.to_ascii_lowercase()) {
+            return false;
+        }
+    }
+    let mut seen_remove = HashSet::with_capacity(remove.len());
+    for id in remove {
+        let lower = id.to_ascii_lowercase();
+        if seen_add.contains(&lower) || !seen_remove.insert(lower) {
+            return false;
+        }
+    }
+    true
+}
+fn collect_canonical_uuids(
+    values: &[Value],
+) -> Result<(Vec<String>, HashSet<String>), &'static str> {
+    let mut out = Vec::with_capacity(values.len());
+    let mut seen = HashSet::with_capacity(values.len());
+    for item in values {
+        let id = item.as_str().ok_or("modeling_group_unverified")?;
+        if !canonical_non_nil_uuid(id) || !seen.insert(id.to_string()) {
+            return Err("modeling_group_unverified");
+        }
+        out.push(id.to_string());
+    }
+    Ok((out, seen))
+}
 impl Step {
     pub fn is_published_geometry_output(&self) -> bool {
         self.publish
             && !matches!(
                 self.action,
-                Action::Undo { .. } | Action::CreateLayer { .. } | Action::CreateGroup { .. }
+                Action::Undo { .. }
+                    | Action::CreateLayer { .. }
+                    | Action::CreateGroup { .. }
+                    | Action::UpdateGroup { .. }
+                    | Action::Ungroup { .. }
             )
     }
 }
@@ -290,6 +335,8 @@ impl Action {
             Self::Attributes { .. } => "attributes",
             Self::CreateLayer { .. } => "create_layer",
             Self::CreateGroup { .. } => "create_group",
+            Self::UpdateGroup { .. } => "update_group",
+            Self::Ungroup { .. } => "ungroup",
         }
     }
 
@@ -329,6 +376,12 @@ impl Action {
             Self::Loft { sections } => sections.iter().map(String::as_str).collect(),
             Self::Join { sources } => sources.iter().map(String::as_str).collect(),
             Self::CreateGroup { object_ids, .. } => object_ids.iter().map(String::as_str).collect(),
+            Self::UpdateGroup { add, remove, .. } => add
+                .iter()
+                .chain(remove.iter())
+                .map(String::as_str)
+                .collect(),
+            Self::Ungroup { .. } => vec![],
             Self::Cap { source } => vec![source],
             _ => vec![],
         }
@@ -491,6 +544,20 @@ impl Action {
                     && object_ids.iter().all(|id| non_nil_uuid(id))
                     && name.as_ref().is_none_or(|n| valid_group_name(n))
             }
+            Self::UpdateGroup {
+                group_id,
+                add,
+                remove,
+            } => {
+                non_nil_uuid(group_id)
+                    && (!add.is_empty() || !remove.is_empty())
+                    && add.len() <= MAX_GROUP_MEMBERS
+                    && remove.len() <= MAX_GROUP_MEMBERS
+                    && add.iter().all(|id| non_nil_uuid(id))
+                    && remove.iter().all(|id| non_nil_uuid(id))
+                    && unique_disjoint_uuids(add, remove)
+            }
+            Self::Ungroup { group_id } => non_nil_uuid(group_id),
         }
     }
 }
@@ -529,6 +596,22 @@ impl Batch {
         {
             return Err("create_group_must_be_separate_batch");
         }
+        if self
+            .steps
+            .iter()
+            .any(|s| matches!(s.action, Action::UpdateGroup { .. }))
+            && (self.steps.len() != 1 || !self.steps[0].publish || self.steps[0].replace.is_some())
+        {
+            return Err("update_group_must_be_separate_batch");
+        }
+        if self
+            .steps
+            .iter()
+            .any(|s| matches!(s.action, Action::Ungroup { .. }))
+            && (self.steps.len() != 1 || !self.steps[0].publish || self.steps[0].replace.is_some())
+        {
+            return Err("ungroup_must_be_separate_batch");
+        }
         let mut ids = HashSet::new();
         let mut replaced = HashSet::new();
         for step in &self.steps {
@@ -541,8 +624,52 @@ impl Batch {
                 || step.name.trim().is_empty()
                 || step.name.len() > 96
                 || step.name.chars().any(char::is_control)
-                || !step.action.validate(tolerance)
             {
+                return Err("invalid_modeling_step");
+            }
+            match &step.action {
+                Action::Ungroup { group_id } if !non_nil_uuid(group_id) => {
+                    return Err("invalid_group_id");
+                }
+                Action::UpdateGroup {
+                    group_id,
+                    add,
+                    remove,
+                } => {
+                    if !non_nil_uuid(group_id) {
+                        return Err("invalid_group_id");
+                    }
+                    if add.is_empty() && remove.is_empty() {
+                        return Err("empty_group_update");
+                    }
+                    if add.len() > MAX_GROUP_MEMBERS || remove.len() > MAX_GROUP_MEMBERS {
+                        return Err("invalid_modeling_step");
+                    }
+                    if add.iter().any(|id| !non_nil_uuid(id))
+                        || remove.iter().any(|id| !non_nil_uuid(id))
+                    {
+                        return Err("invalid_object_id");
+                    }
+                    let mut seen_add = HashSet::with_capacity(add.len());
+                    for id in add {
+                        if !seen_add.insert(id.to_ascii_lowercase()) {
+                            return Err("duplicate_group_member");
+                        }
+                    }
+                    let mut seen_remove = HashSet::with_capacity(remove.len());
+                    for id in remove {
+                        let lower = id.to_ascii_lowercase();
+                        if !seen_remove.insert(lower.clone()) {
+                            return Err("duplicate_group_member");
+                        }
+                        if seen_add.contains(&lower) {
+                            return Err("conflicting_group_member");
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if !step.action.validate(tolerance) {
                 return Err("invalid_modeling_step");
             }
             if let Action::Attributes { source, .. } = &step.action
@@ -674,6 +801,81 @@ impl Batch {
                     .is_some_and(|expected| actual_name != expected)
                 || group["member_count"].as_u64() != Some(expected_members.len() as u64)
                 || actual_members != expected_members
+            {
+                return Err("modeling_group_unverified");
+            }
+            return Ok(());
+        }
+        if self.steps.len() == 1
+            && let Action::UpdateGroup {
+                group_id,
+                add,
+                remove,
+            } = &self.steps[0].action
+        {
+            if output["applied"] != true || output["objects"] != json!([]) {
+                return Err("modeling_receipt_invalid");
+            }
+            let group = &output["group"];
+            let gid = group["group_id"]
+                .as_str()
+                .ok_or("modeling_group_unverified")?;
+            let actual_name = group["name"].as_str().ok_or("modeling_group_unverified")?;
+            let added = group["added_ids"]
+                .as_array()
+                .ok_or("modeling_group_unverified")?;
+            let removed = group["removed_ids"]
+                .as_array()
+                .ok_or("modeling_group_unverified")?;
+            let members = group["member_ids"]
+                .as_array()
+                .ok_or("modeling_group_unverified")?;
+            let (actual_added, _) = collect_canonical_uuids(added)?;
+            let (actual_removed, _) = collect_canonical_uuids(removed)?;
+            let (actual_members, member_set) = collect_canonical_uuids(members)?;
+            let expected_added: Vec<String> = add.iter().map(|s| s.to_ascii_lowercase()).collect();
+            let expected_removed: Vec<String> =
+                remove.iter().map(|s| s.to_ascii_lowercase()).collect();
+            if group["step"] != self.steps[0].id
+                || group["identity_scope"] != GROUP_IDENTITY_SCOPE
+                || !canonical_non_nil_uuid(gid)
+                || gid != group_id.to_ascii_lowercase()
+                || !valid_existing_group_name(actual_name)
+                || actual_added != expected_added
+                || actual_removed != expected_removed
+                || !expected_added.iter().all(|id| member_set.contains(id))
+                || expected_removed.iter().any(|id| member_set.contains(id))
+                || group["member_count"].as_u64() != Some(actual_members.len() as u64)
+                || group["group_retained"] != json!(true)
+            {
+                return Err("modeling_group_unverified");
+            }
+            return Ok(());
+        }
+        if self.steps.len() == 1
+            && let Action::Ungroup { group_id } = &self.steps[0].action
+        {
+            if output["applied"] != true || output["objects"] != json!([]) {
+                return Err("modeling_receipt_invalid");
+            }
+            let group = &output["group"];
+            let gid = group["group_id"]
+                .as_str()
+                .ok_or("modeling_group_unverified")?;
+            let actual_name = group["name"].as_str().ok_or("modeling_group_unverified")?;
+            let removed = group["removed_ids"]
+                .as_array()
+                .ok_or("modeling_group_unverified")?;
+            let (actual_removed, _) = collect_canonical_uuids(removed)?;
+            if group["step"] != self.steps[0].id
+                || group["identity_scope"] != GROUP_IDENTITY_SCOPE
+                || !canonical_non_nil_uuid(gid)
+                || gid != group_id.to_ascii_lowercase()
+                || !valid_existing_group_name(actual_name)
+                || actual_removed.is_empty()
+                || group["member_ids"] != json!([])
+                || group["member_count"] != json!(0)
+                || group["group_retained"] != json!(true)
             {
                 return Err("modeling_group_unverified");
             }
@@ -962,7 +1164,20 @@ impl Gate {
             } else if result.output["layer"].is_object() {
                 "CAD evidence: approved empty layer was created.".to_string()
             } else if result.output["group"].is_object() {
-                format!("CAD evidence: approved group created with {} member(s).",result.output["group"]["member_count"].as_u64().unwrap_or(0))
+                if result.output["group"].get("added_ids").is_some() {
+                    format!(
+                        "CAD evidence: approved group updated ({} member(s)).",
+                        result.output["group"]["member_count"].as_u64().unwrap_or(0)
+                    )
+                } else if result.output["group"].get("removed_ids").is_some() {
+                    "CAD evidence: approved ungroup detached all members (group retained empty)."
+                        .to_string()
+                } else {
+                    format!(
+                        "CAD evidence: approved group created with {} member(s).",
+                        result.output["group"]["member_count"].as_u64().unwrap_or(0)
+                    )
+                }
             } else {
                 format!("CAD evidence: approved modeling batch applied; {} object result(s) measured at publication. Appearance was not verified.",result.output["objects"].as_array().map_or(0,Vec::len))
             }
@@ -2075,11 +2290,31 @@ pub fn schema() -> Value {
             json!({"object_ids":{"type":"array","items":{"type":"string","format":"uuid"},"minItems":1,"maxItems":MAX_GROUP_MEMBERS,"uniqueItems":true},
             "name":{"type":["string","null"],"minLength":1,"maxLength":96}}),
         ),
+        (
+            "update_group",
+            json!({"group_id":{"type":"string","format":"uuid"},
+            "add":{"type":"array","items":{"type":"string","format":"uuid"},"minItems":0,"maxItems":MAX_GROUP_MEMBERS,"uniqueItems":true},
+            "remove":{"type":"array","items":{"type":"string","format":"uuid"},"minItems":0,"maxItems":MAX_GROUP_MEMBERS,"uniqueItems":true}}),
+        ),
+        (
+            "ungroup",
+            json!({"group_id":{"type":"string","format":"uuid"}}),
+        ),
     ] {
         let mut fields = fields.as_object().unwrap().clone();
         fields.insert("op".into(), json!({"const":op}));
         let required: Vec<_> = fields.keys().map(String::as_str).collect();
         let mut variant = obj(json!(fields), required);
+        if op == "update_group" {
+            variant["description"] = json!(
+                "Add and/or remove explicit existing unlocked object UUIDs on one existing group by stable group_id in its own single-step batch (publish=true, replace=null). At least one of add or remove must be non-empty. Unknown groups, non-member removals, duplicate/already-present adds, overlapping add/remove, and invalid UUIDs are refused. Removing the last member detaches membership while retaining the empty group-table row until Purge Groups."
+            );
+        }
+        if op == "ungroup" {
+            variant["description"] = json!(
+                "Detach all members of one existing non-empty group by stable group_id in its own single-step batch (publish=true, replace=null). Retains the empty group-table row to avoid index-shift hazards until Purge Groups; unknown or already-empty groups are refused."
+            );
+        }
         if op == "loft" {
             variant["description"] = json!(
                 "Constructs an exact smooth surface through section curves. Does NOT cap a closed solid; inspect airtightness before any solid claim."
@@ -2126,7 +2361,7 @@ pub fn schema() -> Value {
     )
 }
 pub fn definition() -> crate::provider::ToolDefinition {
-    crate::provider::ToolDefinition{name:"narwhal_model".into(),parameters:schema(),description:"Exact CAD transaction. nurbs_surface: U/V degree1-7, <=32 controls/axis,256 total, homogeneous U rows/V columns, FULL knots; inspect surface_data before replacement. Not necessarily solid. Curves: smooth cubic interpolation or rational NURBS degree2-7, <=64 homogeneous controls, exact knots. Exact primitives/transforms/extrusion, pipe (cap requires solidity), revolve (solid requires solidity), smooth loft, analytic booleans, connected-Brep Join (not boolean), planar Cap to airtight solid, all-edge fillet/chamfer. Attributes: name/RGB/visibility/unlocked layer UUID; source=replace, publish=true; null preserves. CreateLayer: single-step publish=true,replace=null; explicit root parent_id=null or unlocked visible parent UUID. No delete/reparent/reassign. CreateGroup: single-step publish=true,replace=null; 1-64 existing non-nil UUIDs, stable group_id. Thickness: untransformed extrusion recipes only. Outline: curve/extrusion profile to World XY, not general Brep silhouette. Dependencies use earlier step IDs; inspect existing UUIDs. publish=false: intermediates. replace=null: append; UUID: edit. Review needs approval; Build separate authorization. No file/shell. State unit defaults. Inspect receipts/results; appearance unverified, assemblies not unified.".into()}
+    crate::provider::ToolDefinition{name:"narwhal_model".into(),parameters:schema(),description:"Exact CAD transaction. nurbs_surface: U/V degree1-7, <=32 controls/axis,256 total, homogeneous U rows/V columns, FULL knots; inspect surface_data before replacement. Not necessarily solid. Curves: smooth cubic interpolation or rational NURBS degree2-7, <=64 homogeneous controls, exact knots. Exact primitives/transforms/extrusion, pipe (cap requires solidity), revolve (solid requires solidity), smooth loft, analytic booleans, connected-Brep Join (not boolean), planar Cap to airtight solid, all-edge fillet/chamfer. Attributes: name/RGB/visibility/unlocked layer UUID; source=replace, publish=true; null preserves. CreateLayer: single-step publish=true,replace=null; explicit root parent_id=null or unlocked visible parent UUID. No delete/reparent/reassign. CreateGroup: single-step publish=true,replace=null; 1-64 existing non-nil UUIDs, stable group_id. UpdateGroup/Ungroup: single-step publish=true,replace=null; existing group_id. Thickness: untransformed extrusion recipes only. Outline: curve/extrusion profile to World XY, not general Brep silhouette. Dependencies use earlier step IDs; inspect existing UUIDs. publish=false: intermediates. replace=null: append; UUID: edit. Review needs approval; Build separate authorization. No file/shell. State unit defaults. Inspect receipts/results; appearance unverified, assemblies not unified.".into()}
 }
 
 #[cfg(test)]
