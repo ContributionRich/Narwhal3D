@@ -7762,6 +7762,30 @@
       },
       "issue": 699,
       "note": "Offline V1 foundation for curve-only ExtractControlPolygon exact control-net packets (#699); surface-grid/mesh output stays excluded and 0 B Python retired pending qualified host activation and curve-writer checks."
+    },
+    {
+      "id": "document-mirror-attribute-records-foundation",
+      "python_file": "narwhal3d/model.py",
+      "symbols": [
+        "NarwhalModel._entry"
+      ],
+      "bytes": 1812,
+      "native_adapter": null,
+      "native_replacement": "native/document_mirror/src/attribute_records.rs narwhal_attribute_records_open_v1 / narwhal_attribute_records_next_v1 / narwhal_attribute_records_close_v1 (native/document_mirror/attribute_records.cpp)",
+      "status": "twin",
+      "reachable": "pending live-view activation: NarwhalModel._entry stays live Python until native view activation; offline foundation exposes archive-backed C++ extraction and owned Rust cursor/paging ABI",
+      "evidence": {
+        "tests": [
+          "native/document_mirror/tests/attribute_records.rs",
+          "native/document_mirror/tests/attribute_records_abi.c",
+          "native/document_mirror/src/attribute_records.rs"
+        ],
+        "mutants": [
+          "native/document_mirror/src/attribute_records.rs parse_batch sorts records by display name before storing: independent_literal_ab_file_order_paging_immutability_and_stale_release RED ([B, A] instead of [A, B])"
+        ]
+      },
+      "issue": 674,
+      "note": "A1 native view foundation (#674): offline archive-backed SDK attribute batch extraction (attribute_records.cpp) and Rust admission/paging cursor (src/attribute_records.rs) with C ABI header (include/narwhal_attribute_records.h). NarwhalModel._entry remains pending (twin, not retired) until live-view activation."
     }
   ],
   "tooling_entries": [
