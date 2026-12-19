@@ -161,6 +161,9 @@ pub struct App {
     /// not positions, so a pick survives edits that re-list objects and display
     /// rebuilds (the OCCT numbering does not depend on the tessellation).
     pub sel_parts: Vec<(u128, narwhal_host_select::PartKind, u32)>,
+    /// NEW (not in the Blender app): which sub-object kinds Ctrl+Shift may pick, as
+    /// [vertex, edge, face] (`SubObjectFilter`). All on by default.
+    pub part_kinds: [bool; 3],
     /// Selected control points: object id and control-point index.
     pub sel_points: Vec<([u8; 16], usize)>,
     /// A running SelWindow (false) / SelCrossing (true): its first corner once given.
@@ -820,6 +823,7 @@ impl App {
             sel_points: Vec::new(),
             sel_rect_cmd: None,
             sel_parts: Vec::new(),
+            part_kinds: [true; 3],
             last_created: Vec::new(),
             prev_selection: Vec::new(),
             seen_selection: Vec::new(),
@@ -2510,6 +2514,13 @@ impl App {
             redraw: true,
             ..Default::default()
         };
+        if let Some(result) = self.subobject_filter_command(line) {
+            self.hud.cmd.set_last(line.trim());
+            match result {
+                Ok(msg) | Err(msg) => self.hud.cmd.message(msg),
+            }
+            return changed;
+        }
         if let Some(result) = self.file_command(line) {
             self.hud.cmd.set_last(line.trim());
             self.sync();
@@ -3812,7 +3823,36 @@ impl App {
                 Some(half(0..8) ^ half(8..16).rotate_left(1))
             })
             .collect();
-        crate::mouse::scene(&self.scene, self.mode == Mode::Wireframe, &groups)
+        let mut sc = crate::mouse::scene(&self.scene, self.mode == Mode::Wireframe, &groups);
+        let on = self.part_kinds;
+        for o in &mut sc.objects {
+            o.parts.retain(|p| on[p.kind as usize]);
+        }
+        sc
+    }
+
+    /// NEW: `SubObjectFilter Faces|Edges|Vertices|All` limits Ctrl+Shift sub-object
+    /// picks to one kind (or all). The Blender app has no such filter.
+    fn subobject_filter_command(&mut self, line: &str) -> Option<Result<String, String>> {
+        let mut words = line.split_whitespace();
+        let word = words.next()?.trim_start_matches(['_', '-', '!']);
+        if !word.eq_ignore_ascii_case("subobjectfilter") {
+            return None;
+        }
+        let arg = words.next().unwrap_or("").to_ascii_lowercase();
+        let (kinds, what) = match arg.as_str() {
+            "faces" | "face" => ([false, false, true], "faces only"),
+            "edges" | "edge" => ([false, true, false], "edges only"),
+            "vertices" | "vertex" => ([true, false, false], "vertices only"),
+            "all" => ([true; 3], "all sub-objects"),
+            _ => {
+                return Some(Err(
+                    "SubObjectFilter: type Faces, Edges, Vertices or All".into()
+                ))
+            }
+        };
+        self.part_kinds = kinds;
+        Some(Ok(format!("Sub-object filter: {what}")))
     }
 
     fn set_selected(&mut self, objects: &[u128]) {
@@ -8780,6 +8820,189 @@ mod exact_solids {
         );
     }
 
+    /// Ctrl+Shift pick of one point with the sub-object selection cleared first.
+    fn pick_part(a: &mut App, p: P3) -> Vec<(u128, narwhal_host_select::PartKind, u32)> {
+        a.sel_parts.clear();
+        a.hud.choose_popup = None;
+        let (x, y) = snap::project(a.scene.camera(), p).unwrap();
+        a.click_with(x, y, true, true);
+        a.sel_parts.clone()
+    }
+
+    /// Sub-object ids are OCCT topology, so they survive Save and Open in both formats.
+    #[test]
+    fn subobject_ids_survive_save_and_reopen() {
+        use narwhal_host_select::PartKind;
+        let dir = std::env::temp_dir().join(format!("nw-host-subids-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = std::f64::consts::FRAC_1_SQRT_2 * 2.0;
+        let side = [-s, -s, 2.0];
+        let zoom = |a: &mut App| {
+            a.scene
+                .camera_mut()
+                .zoom_extents([-2.5, -2.5, 0.0], [2.5, 2.5, 4.0]);
+        };
+        for name in ["ids.narwhal", "ids.3dm"] {
+            let mut a = app();
+            zoom(&mut a);
+            let solid = Geometry::Solid(crate::exact::Source::Recipe(
+                r#"{"kind":"cylinder","radius":2,"height":4}"#.into(),
+            ));
+            a.history.add(&mut a.scene.doc, solid).unwrap();
+            a.scene.rebuild();
+            a.sync();
+            let before = pick_part(&mut a, side);
+            assert_eq!(before.len(), 1, "{before:?}");
+            assert_eq!(before[0].1, PartKind::Face);
+            let path = dir.join(name);
+            typed(&mut a, &format!("SaveAs {}\n", path.display()));
+            let mut b = app();
+            typed(&mut b, &format!("Open {}\n", path.display()));
+            zoom(&mut b);
+            b.scene.rebuild();
+            b.sync();
+            let after = pick_part(&mut b, side);
+            assert_eq!(
+                after.iter().map(|p| (p.1, p.2)).collect::<Vec<_>>(),
+                [(before[0].1, before[0].2)],
+                "{name}"
+            );
+        }
+    }
+
+    /// NEW: SubObjectFilter limits Ctrl+Shift picks to one kind. An edge's middle with
+    /// edges only picks the edge directly (no Choose menu); faces only, the face at a
+    /// face's middle; vertices only picks nothing there.
+    #[test]
+    fn subobject_filter_limits_the_picked_kind() {
+        use narwhal_host_select::PartKind;
+        let mut a = app();
+        let solid = Geometry::Solid(crate::exact::Source::Recipe(
+            r#"{"kind":"box","dx":4,"dy":4,"dz":4}"#.into(),
+        ));
+        a.history.add(&mut a.scene.doc, solid).unwrap();
+        a.scene.rebuild();
+        a.sync();
+        typed(&mut a, "SubObjectFilter Edges\n");
+        let got = pick_part(&mut a, [2.0, 0.0, 4.0]);
+        assert!(a.hud.choose_popup.is_none());
+        assert_eq!(
+            got.iter().map(|p| p.1).collect::<Vec<_>>(),
+            [PartKind::Edge]
+        );
+        assert!(
+            pick_part(&mut a, [2.0, 2.0, 4.0]).is_empty(),
+            "no face picks"
+        );
+        typed(&mut a, "SubObjectFilter Faces\n");
+        let got = pick_part(&mut a, [2.0, 2.0, 4.0]);
+        assert_eq!(
+            got.iter().map(|p| p.1).collect::<Vec<_>>(),
+            [PartKind::Face]
+        );
+        typed(&mut a, "SubObjectFilter Vertices\n");
+        assert!(pick_part(&mut a, [2.0, 2.0, 4.0]).is_empty());
+        typed(&mut a, "SubObjectFilter All\n");
+        assert_eq!(a.part_kinds, [true; 3]);
+    }
+
+    /// A non-exact (openNURBS) polysurface has sub-objects too: each face its own slice
+    /// of the drawn mesh, each edge, each corner. A face keeps its id when re-tessellated.
+    #[test]
+    fn subobjects_on_an_opennurbs_polysurface() {
+        use narwhal_host_select::PartKind;
+        let mut a = app();
+        let b = geom::boxed(
+            [0.0; 3],
+            [4.0, 4.0, 0.0],
+            4.0,
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        )
+        .unwrap();
+        assert!(matches!(b, Geometry::Brep { .. }));
+        // Displayed directly: the native document cannot store a general brep yet.
+        a.scene.doc.objects.push(crate::document::Object {
+            id: [7; 16],
+            color: [0, 0, 0, 255],
+            geometry: b,
+        });
+        a.scene.rebuild();
+        a.sync();
+        let k = a.scene.doc.objects.len() - 1;
+        let sc = crate::mouse::scene(&a.scene, false, &[]);
+        let count = |kind| {
+            sc.objects[k]
+                .parts
+                .iter()
+                .filter(|p| p.kind == kind)
+                .count()
+        };
+        assert_eq!(
+            (
+                count(PartKind::Face),
+                count(PartKind::Edge),
+                count(PartKind::Vertex)
+            ),
+            (6, 12, 8)
+        );
+        // Each face's slice lies in that face's plane only.
+        let top = pick_part(&mut a, [2.0, 2.0, 4.0]);
+        assert_eq!(
+            top.iter().map(|p| p.1).collect::<Vec<_>>(),
+            [PartKind::Face]
+        );
+        let part = sc.objects[k]
+            .parts
+            .iter()
+            .find(|p| p.kind == PartKind::Face && p.index == top[0].2)
+            .unwrap();
+        assert!(!part.display.triangles.is_empty());
+        assert!(part
+            .display
+            .triangles
+            .iter()
+            .flatten()
+            .all(|q| (q[2] - 4.0).abs() < 1e-9));
+        a.scene
+            .camera_mut()
+            .zoom_extents([1.9, 1.9, 3.9], [2.1, 2.1, 4.1]);
+        a.scene.rebuild();
+        a.sync();
+        assert_eq!(
+            pick_part(&mut a, [2.0, 2.0, 4.0]),
+            top,
+            "same id re-tessellated"
+        );
+    }
+
+    /// Exact bounds are measured once per solid revision: a second query of the same
+    /// source does no OCCT replay; an edited (moved) solid is measured afresh.
+    #[test]
+    fn exact_bounds_are_cached_per_revision() {
+        use std::sync::atomic::Ordering::Relaxed;
+        // A source no other test uses, so parallel tests cannot pre-fill it.
+        let mut g = Geometry::Solid(crate::exact::Source::Recipe(
+            r#"{"kind":"box","dx":3.25,"dy":1.75,"dz":2.5}"#.into(),
+        ));
+        let first = geom::bounds(&g).expect("bounds");
+        let n = crate::exact::BOUNDS_MEASURED.load(Relaxed);
+        for _ in 0..3 {
+            assert_eq!(geom::bounds(&g), Some(first));
+        }
+        // Other tests may measure their own solids meanwhile; this one is cached, so
+        // re-querying it repeatedly must not add a measurement per call.
+        let after = crate::exact::BOUNDS_MEASURED.load(Relaxed);
+        assert!(after - n < 3, "cached queries replayed ({})", after - n);
+        geom::translate(&mut g, [1.0, 0.0, 0.0]).unwrap();
+        let (lo, _) = geom::bounds(&g).unwrap();
+        assert!(
+            (lo[0] - (first.0[0] + 1.0)).abs() < 1e-9,
+            "a new revision is measured"
+        );
+    }
+
     /// A cursor osnap of one mode near `near` (the point one pixel right of it).
     fn osnap_at(a: &App, m: narwhal_host_snaps::Mode, near: P3) -> Option<P3> {
         let modes = snap::Modes {
@@ -8926,6 +9149,12 @@ mod exact_solids {
         assert!(
             parts.iter().all(|(g, _)| matches!(g, Geometry::Solid(_))),
             "exact members stay exact solids"
+        );
+        // The instance's bounds come from its members' exact shapes.
+        let (lo, hi) = geom::bounds(&o.geometry).expect("instance bounds");
+        assert!(
+            near(lo, [7.0, 0.0, 0.0]) && near(hi, [11.0, 6.0, 4.0]),
+            "{lo:?} {hi:?}"
         );
         let id = o.id;
         assert_eq!(snap_targets(&a, id), 12 + 3, "box and cylinder topology");

@@ -405,8 +405,8 @@ pub fn bounds(g: &Geometry) -> Option<(P3, P3)> {
         Geometry::Curve(c) => from(&c.cvs),
         Geometry::Brep { faces, .. } => faces.iter().for_each(|f| from(&f.surface.cvs)),
         Geometry::Mesh { vertices, .. } => pts.extend(vertices.iter().copied()),
-        // Exact solids have no control net here; see `exact::Cache` display bounds.
-        Geometry::Solid(_) => return None,
+        // Exact solids: the OCCT shape's exact bounds (instance members included).
+        Geometry::Solid(src) => return crate::exact::tight_bounds(src).ok(),
         Geometry::Annotation {
             lines,
             text,

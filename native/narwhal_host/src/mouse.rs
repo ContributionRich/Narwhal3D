@@ -123,5 +123,63 @@ pub fn scene(s: &Scene, wireframe: bool, groups: &[Option<u64>]) -> hs::Scene {
             });
         }
     }
+    // openNURBS polysurfaces (no OCCT master): each brep face is a sub-object with its
+    // own display mesh (the mesh the view draws, split per face), each edge its curve,
+    // and each distinct edge end a vertex. Indices are the decoded brep's face and edge
+    // order, which re-tessellation does not change.
+    let ppu = s.max_ppu();
+    let tol = crate::exact::TOLERANCE_PX / ppu.max(1e-12);
+    for (k, o) in s.doc.objects.iter().enumerate() {
+        let Geometry::Brep { faces, edges } = &o.geometry else {
+            continue;
+        };
+        let parts = &mut objects[k].parts;
+        for (i, f) in faces.iter().enumerate() {
+            let mut sh = crate::tess::Shaded::default();
+            crate::tess::shade_face(f, tol, 0, &mut sh);
+            parts.push(hs::Part {
+                kind: hs::PartKind::Face,
+                index: i as u32,
+                display: hs::Display {
+                    triangles: sh
+                        .triangles
+                        .iter()
+                        .map(|t| t.map(|v| sh.positions[v as usize]))
+                        .collect(),
+                    ..Default::default()
+                },
+            });
+        }
+        let mut ends: Vec<[f64; 3]> = Vec::new();
+        for (i, e) in edges.iter().enumerate() {
+            let pts = crate::tess::sample_curve(e, ppu);
+            for p in [pts.first(), pts.last()].into_iter().flatten() {
+                if !ends
+                    .iter()
+                    .any(|q| (0..3).all(|j| (q[j] - p[j]).abs() < 1e-9))
+                {
+                    ends.push(*p);
+                }
+            }
+            parts.push(hs::Part {
+                kind: hs::PartKind::Edge,
+                index: i as u32,
+                display: hs::Display {
+                    polylines: vec![pts],
+                    ..Default::default()
+                },
+            });
+        }
+        for (i, v) in ends.into_iter().enumerate() {
+            parts.push(hs::Part {
+                kind: hs::PartKind::Vertex,
+                index: i as u32,
+                display: hs::Display {
+                    points: vec![v],
+                    ..Default::default()
+                },
+            });
+        }
+    }
     hs::Scene { objects, wireframe }
 }

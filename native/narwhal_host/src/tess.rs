@@ -577,32 +577,7 @@ pub fn shade(doc: &Document, exact: &crate::exact::Cache, tol: f64) -> Shaded {
             }
             Geometry::Brep { faces, .. } => {
                 for face in faces {
-                    if face.planar && !face.outer_loop.is_empty() {
-                        let sample = |l: &[crate::document::NurbsCurve]| {
-                            let mut loop3: Vec<P3> = Vec::new();
-                            for edge in l {
-                                let pts = sample_curve(edge, 0.0);
-                                loop3.extend_from_slice(&pts[..pts.len().saturating_sub(1)]);
-                            }
-                            loop3
-                        };
-                        let holes: Vec<Vec<P3>> =
-                            face.inner_loops.iter().map(|l| sample(l)).collect();
-                        if out.push_polygon(&sample(&face.outer_loop), &holes, owner) {
-                            continue;
-                        }
-                    }
-                    let us = surface_params(&face.surface, 0);
-                    let vs = surface_params(&face.surface, 1);
-                    if !face.uv_loops.is_empty() {
-                        if let Some((v, t)) = trimmed_face(face, &us, &vs, tol) {
-                            out.push_mesh(&v, &t, owner);
-                            continue;
-                        }
-                    }
-                    if let Some(grid) = surface_grid(&face.surface, &us, &vs) {
-                        out.push_grid(&grid, owner);
-                    }
+                    shade_face(face, tol, owner, &mut out);
                 }
             }
             Geometry::Mesh {
@@ -617,6 +592,37 @@ pub fn shade(doc: &Document, exact: &crate::exact::Cache, tol: f64) -> Shaded {
         out.tint.resize(out.owner.len(), tint);
     }
     out
+}
+
+/// Shades one brep face into `out` (owner `owner`): a planar face by its trimmed
+/// outline, a trimmed face by its trims, else its untrimmed grid. The same mesh the view
+/// draws, so a face picked as a sub-object is highlighted exactly where it is drawn.
+pub fn shade_face(face: &crate::document::Face, tol: f64, owner: u32, out: &mut Shaded) {
+    if face.planar && !face.outer_loop.is_empty() {
+        let sample = |l: &[crate::document::NurbsCurve]| {
+            let mut loop3: Vec<P3> = Vec::new();
+            for edge in l {
+                let pts = sample_curve(edge, 0.0);
+                loop3.extend_from_slice(&pts[..pts.len().saturating_sub(1)]);
+            }
+            loop3
+        };
+        let holes: Vec<Vec<P3>> = face.inner_loops.iter().map(|l| sample(l)).collect();
+        if out.push_polygon(&sample(&face.outer_loop), &holes, owner) {
+            return;
+        }
+    }
+    let us = surface_params(&face.surface, 0);
+    let vs = surface_params(&face.surface, 1);
+    if !face.uv_loops.is_empty() {
+        if let Some((v, t)) = trimmed_face(face, &us, &vs, tol) {
+            out.push_mesh(&v, &t, owner);
+            return;
+        }
+    }
+    if let Some(grid) = surface_grid(&face.surface, &us, &vs) {
+        out.push_grid(&grid, owner);
+    }
 }
 
 /// Builds the wires at the current view's density: curves, brep edges, and an exact
