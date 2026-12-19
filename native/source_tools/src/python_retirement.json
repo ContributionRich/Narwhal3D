@@ -7762,6 +7762,35 @@
       },
       "issue": 699,
       "note": "Offline V1 foundation for curve-only ExtractControlPolygon exact control-net packets (#699); surface-grid/mesh output stays excluded and 0 B Python retired pending qualified host activation and curve-writer checks."
+    },
+    {
+      "id": "insert-knot-command-packets",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "InsertKnotCmd",
+        "InsertKnotCmd.begin",
+        "InsertKnotCmd._curve",
+        "InsertKnotCmd._mark_midpoints",
+        "InsertKnotCmd._insert",
+        "InsertKnotCmd.on_mode",
+        "InsertKnotCmd._feed",
+        "InsertKnotCmd.execute"
+      ],
+      "bytes": 7682,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/insert_knot_command_v1.rs insert_knot_command_v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python InsertKnotCmd in narwhal3d/commands.py still handles production InsertKnot dispatch pending exact SDK knot-insertion qualification and actual-host Undo/reload checks",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/insert_knot_command_v1.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/insert_knot_command_v1.rs emit_pick_packet mirror = t rather than domain_min + domain_max - t: line_domain_0_4_symmetrical_center_automatic_midpoints_and_enter_witnesses RED (assertion left == right failed: left: [1.0], right: [1.0, 3.0]); restored GREEN"
+        ]
+      },
+      "issue": 697,
+      "note": "Offline V1 foundation for InsertKnot repeated-pick, symmetric, and automatic command packets (#697); 0 B Python retired pending qualified SDK/host activation and actual-host Undo/reload checks."
     }
   ],
   "tooling_entries": [
