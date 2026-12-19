@@ -159,8 +159,11 @@ class ExactBoundsTests(unittest.TestCase):
                 worker.main()
             self.assertEqual(len(calls), 3)  # independent master, proxy, recipe
             self.assertTrue(all(call == {'parallel': True} for call in calls))
-            from OCP.OSD import OSD_ThreadPool
-            self.assertEqual(OSD_ThreadPool.DefaultPool_s().NbThreads(), 2)
+            # Exact validation runs in geometry_core's kernel: ITS pool is the bounded one.
+            from narwhal3d import native_geometry
+            with native_geometry._lock:
+                threads = ob._native_distance_fn(native_geometry, "validation_threads")(0)
+            self.assertEqual(threads, 2)
 
 
 def run_tests(names=None):

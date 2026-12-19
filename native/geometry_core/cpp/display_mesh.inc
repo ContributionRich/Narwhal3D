@@ -2,6 +2,10 @@
 // document_proxy_tessellation). DISPLAY ONLY: the mesh is computed on a mesh-free copy
 // of the shape and is never document geometry.
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepAdaptor_CompCurve.hxx>
+#include <BRepTools.hxx>
+#include <OSD_ThreadPool.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <IMeshTools_Parameters.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
@@ -638,6 +642,354 @@ extern "C" std::int32_t narwhal_occt_adapter_planar_normalized_types(
         type = static_cast<int>(GeomAbs_Plane);
       }
       ++counts[type >= 0 && type < 11 ? type : 10];
+    }
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+namespace {
+bool topology_kind(const std::uint32_t kind, TopAbs_ShapeEnum& type) {
+  switch (kind) {
+    case 1: type = TopAbs_FACE; return true;
+    case 2: type = TopAbs_EDGE; return true;
+    case 3: type = TopAbs_VERTEX; return true;
+    default: return false;
+  }
+}
+}  // namespace
+
+// occt_backend.unique_faces / _unique_edges / _unique_vertices: every unique sub-shape of
+// `kind` (1 face, 2 edge, 3 vertex) in TopExp::MapShapes order, each streamed to `sink` as
+// its own BinTools blob (the map key: its location and orientation as first met).
+// Kinds 4 (solid occurrences in explorer order), 5 (a compound's direct children) and 6 (a
+// face's outer wire) are traversals, not unique maps.
+extern "C" std::int32_t narwhal_occt_adapter_subshapes(
+    const std::uint8_t* data, const std::size_t length, const std::uint32_t kind,
+    void* const sink_context, void (*const sink)(void*, const std::uint8_t*, std::size_t)) noexcept {
+  TopAbs_ShapeEnum type = TopAbs_SHAPE;
+  if (data == nullptr || length == 0 || sink == nullptr ||
+      !(kind == 4 || kind == 5 || kind == 6 || topology_kind(kind, type))) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    auto emit = [&](const TopoDS_Shape& part) {
+      const std::string blob = serialize_shape(part);
+      sink(sink_context, reinterpret_cast<const std::uint8_t*>(blob.data()), blob.size());
+    };
+    if (kind == 4) {
+      // occt_backend.solid_components: every solid OCCURRENCE, in TopExp_Explorer order.
+      for (TopExp_Explorer it(shape, TopAbs_SOLID); it.More(); it.Next()) emit(it.Current());
+      return kOk;
+    }
+    if (kind == 5) {
+      // occt_backend.join_unpack: a compound's direct children (TopoDS_Iterator, location
+      // and orientation composed); anything but a compound is kPolicyRefused.
+      if (shape.ShapeType() != TopAbs_COMPOUND) return kPolicyRefused;
+      for (TopoDS_Iterator it(shape); it.More(); it.Next()) emit(it.Value());
+      return kOk;
+    }
+    if (kind == 6) {
+      // occt_backend._boundary: a FACE's outer wire (BRepTools::OuterWire); kPolicyRefused
+      // for anything but a face or a face without one.
+      if (shape.ShapeType() != TopAbs_FACE) return kPolicyRefused;
+      const TopoDS_Wire outer = BRepTools::OuterWire(TopoDS::Face(shape));
+      if (outer.IsNull()) return kPolicyRefused;
+      emit(outer);
+      return kOk;
+    }
+    ShapeMap parts;
+    map_shapes(shape, type, parts);
+    for (int i = 1; i <= parts.Extent(); ++i) {
+      const std::string blob = serialize_shape(parts.FindKey(i));
+      sink(sink_context, reinterpret_cast<const std::uint8_t*>(blob.data()), blob.size());
+    }
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// The unique-map ids (1-based) of the `other` kind related to part `index` of `kind`:
+// below it (a face's edges/vertices, an edge's vertices) in first-met explorer order, or
+// containing it (an edge's faces, a vertex's edges/faces) ascending; the same kind is the
+// part itself. `*count` receives the id count (or the `kind` part count when `index` is
+// out of range: kInvalidArgument); ids are written only when `capacity` holds them all.
+extern "C" std::int32_t narwhal_occt_adapter_incidence(
+    const std::uint8_t* data, const std::size_t length, const std::uint32_t kind,
+    const std::uint64_t index, const std::uint32_t other, std::uint64_t* const out,
+    const std::size_t capacity, std::size_t* const count) noexcept {
+  TopAbs_ShapeEnum type, other_type;
+  if (data == nullptr || length == 0 || count == nullptr || (capacity != 0 && out == nullptr) ||
+      !topology_kind(kind, type) || !topology_kind(other, other_type)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap parts, others;
+    map_shapes(shape, type, parts);
+    map_shapes(shape, other_type, others);
+    *count = static_cast<std::size_t>(parts.Extent());
+    if (index < 1 || index > static_cast<std::uint64_t>(parts.Extent())) return kInvalidArgument;
+    const TopoDS_Shape& part = parts.FindKey(static_cast<int>(index));
+    std::vector<std::uint64_t> ids;
+    if (other == kind) {
+      ids.push_back(index);
+    } else if (other > kind) {
+      // Below: faces (1) hold edges (2) hold vertices (3).
+      for (TopExp_Explorer explorer(part, other_type); explorer.More(); explorer.Next()) {
+        const std::uint64_t id = static_cast<std::uint64_t>(others.FindIndex(explorer.Current()));
+        if (id == 0) return kKernelFailure;
+        if (std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
+      }
+    } else {
+      for (int k = 1; k <= others.Extent(); ++k) {
+        for (TopExp_Explorer explorer(others.FindKey(k), type); explorer.More(); explorer.Next()) {
+          if (explorer.Current().IsSame(part)) {
+            ids.push_back(static_cast<std::uint64_t>(k));
+            break;
+          }
+        }
+      }
+    }
+    *count = ids.size();
+    if (ids.size() > capacity) return kBufferTooSmall;
+    std::copy(ids.begin(), ids.end(), out);
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// One unique part's light facts (occt_backend._face_type_name, edge_at, edge_midpoint,
+// vertex_at, _local_point): out = [type, degenerated, x, y, z]. A face: its
+// GeomAbs_SurfaceType. An edge: its GeomAbs_CurveType, 1 when degenerated, and the point
+// at its parameter midpoint (NaN where a degenerated edge has none). A vertex: its point.
+// `*count` receives the `kind` part count; an out-of-range `index` is kInvalidArgument.
+extern "C" std::int32_t narwhal_occt_adapter_part_info(const std::uint8_t* data,
+                                                       const std::size_t length,
+                                                       const std::uint32_t kind,
+                                                       const std::uint64_t index,
+                                                       double* const out,
+                                                       std::size_t* const count) noexcept {
+  TopAbs_ShapeEnum type;
+  if (data == nullptr || length == 0 || out == nullptr || count == nullptr ||
+      !topology_kind(kind, type)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap parts;
+    map_shapes(shape, type, parts);
+    *count = static_cast<std::size_t>(parts.Extent());
+    if (index < 1 || index > static_cast<std::uint64_t>(parts.Extent())) return kInvalidArgument;
+    const TopoDS_Shape& part = parts.FindKey(static_cast<int>(index));
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    out[0] = 0.0;
+    out[1] = 0.0;
+    out[2] = out[3] = out[4] = nan;
+    if (kind == 1) {
+      out[0] = static_cast<double>(BRepAdaptor_Surface(TopoDS::Face(part)).GetType());
+    } else if (kind == 2) {
+      const TopoDS_Edge edge = TopoDS::Edge(part);
+      out[1] = BRep_Tool::Degenerated(edge) ? 1.0 : 0.0;
+      try {
+        const BRepAdaptor_Curve adaptor(edge);
+        out[0] = static_cast<double>(adaptor.GetType());
+        const gp_Pnt p =
+            adaptor.Value(0.5 * (adaptor.FirstParameter() + adaptor.LastParameter()));
+        out[2] = p.X();
+        out[3] = p.Y();
+        out[4] = p.Z();
+      } catch (const Standard_Failure&) {
+        if (out[1] == 0.0) throw;
+      }
+    } else {
+      const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(part));
+      out[2] = p.X();
+      out[3] = p.Y();
+      out[4] = p.Z();
+    }
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// The FROZEN schema-1 summary volume (occt_backend.document_schema1_volume): plain
+// BRepGProp::VolumeProperties at eps 1e-13, deliberately NOT span_safe_volume -- saved
+// documents recorded this exact algorithm, so it must not follow measurement improvements.
+extern "C" std::int32_t narwhal_occt_adapter_schema1_volume(const std::uint8_t* data,
+                                                            const std::size_t length,
+                                                            double* const out) noexcept {
+  if (data == nullptr || length == 0 || out == nullptr) return kInvalidArgument;
+  try {
+    const TopoDS_Shape shape = deserialize_shape(data, length);
+    GProp_GProps properties;
+    BRepGProp::VolumeProperties(shape, properties, 1e-13);
+    *out = properties.Mass();
+    return std::isfinite(*out) ? kOk : kKernelFailure;
+  } catch (const Standard_Failure&) {
+    return kMalformedBrep;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// This kernel's current BinTools encoding (occt_backend.document_current_binary_format).
+extern "C" std::int32_t narwhal_occt_adapter_binary_format() noexcept {
+  return static_cast<std::int32_t>(BinTools_FormatVersion_CURRENT);
+}
+
+// Bound this kernel's default OCCT thread pool (occt_backend.document_validation_threads):
+// exact validation runs in THIS kernel, so this is the pool its parallel work uses.
+// Returns the pool's resulting thread count; `threads` 0 only reads it.
+extern "C" std::int32_t narwhal_occt_adapter_validation_threads(const std::int32_t threads) noexcept {
+  if (threads < 0) return kInvalidArgument;
+  try {
+    const Handle(OSD_ThreadPool)& pool = OSD_ThreadPool::DefaultPool();
+    if (threads > 0) pool->Init(threads);
+    return static_cast<std::int32_t>(pool->NbThreads());
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// occt_backend.extrusion_kink_parameters: the exact interior G1 breaks (extrusion_kinks, the
+// same one-degree rule extrusion_crease_curves uses) of the 3D curve of the ONE edge in
+// `data` -- none when that curve is not a B-spline. Writes up to `capacity` parameters and
+// returns their count in *count (kBufferTooSmall when more). kPolicyRefused: an undefined
+// one-sided tangent; kInvalidArgument: `data` does not hold exactly one edge.
+extern "C" std::int32_t narwhal_occt_adapter_kink_parameters(const std::uint8_t* data,
+                                                             const std::size_t length,
+                                                             double* const out,
+                                                             const std::size_t capacity,
+                                                             std::size_t* const count) noexcept {
+  if (data == nullptr || length == 0 || count == nullptr || (out == nullptr && capacity != 0)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap edges;
+    map_shapes(shape, TopAbs_EDGE, edges);
+    if (edges.Extent() != 1) return kInvalidArgument;
+    double first = 0.0;
+    double last = 0.0;
+    const Handle(Geom_Curve) curve = BRep_Tool::Curve(TopoDS::Edge(edges.FindKey(1)), first, last);
+    if (curve.IsNull()) return kInvalidArgument;
+    std::vector<double> kinks;
+    if (!extrusion_kinks(curve, kinks)) return kPolicyRefused;
+    *count = kinks.size();
+    if (kinks.size() > capacity) return kBufferTooSmall;
+    std::copy(kinks.begin(), kinks.end(), out);
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// occt_backend.bevel_edge_endpoints: the oriented world end points of unique edge `index`
+// (1-based): out = [first xyz, last xyz] from TopExp::FirstVertex/LastVertex with the
+// edge's own orientation, i.e. its topological walking direction. `*count` receives the
+// edge count; an out-of-range index is kInvalidArgument, a degenerated edge or a missing
+// vertex kPolicyRefused.
+extern "C" std::int32_t narwhal_occt_adapter_edge_ends(const std::uint8_t* data,
+                                                       const std::size_t length,
+                                                       const std::uint64_t index,
+                                                       double* const out,
+                                                       std::size_t* const count) noexcept {
+  if (data == nullptr || length == 0 || out == nullptr || count == nullptr) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap edges;
+    map_shapes(shape, TopAbs_EDGE, edges);
+    *count = static_cast<std::size_t>(edges.Extent());
+    if (index < 1 || index > static_cast<std::uint64_t>(edges.Extent())) return kInvalidArgument;
+    const TopoDS_Edge edge = TopoDS::Edge(edges.FindKey(static_cast<int>(index)));
+    const TopoDS_Vertex first = TopExp::FirstVertex(edge, Standard_True);
+    const TopoDS_Vertex last = TopExp::LastVertex(edge, Standard_True);
+    if (BRep_Tool::Degenerated(edge) || first.IsNull() || last.IsNull()) return kPolicyRefused;
+    const gp_Pnt a = BRep_Tool::Pnt(first);
+    const gp_Pnt b = BRep_Tool::Pnt(last);
+    out[0] = a.X();
+    out[1] = a.Y();
+    out[2] = a.Z();
+    out[3] = b.X();
+    out[4] = b.Y();
+    out[5] = b.Z();
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// occt_backend._loop_samples: `per` points along the ONE wire in `data`, at the midpoints of
+// `per` equal steps of its composite parameter (BRepAdaptor_CompCurve) -> out[3 * per].
+// kInvalidArgument when `data` does not hold exactly one wire or `per` is 0.
+extern "C" std::int32_t narwhal_occt_adapter_wire_samples(const std::uint8_t* data,
+                                                          const std::size_t length,
+                                                          const std::uint32_t per,
+                                                          double* const out) noexcept {
+  if (data == nullptr || length == 0 || out == nullptr || per == 0) return kInvalidArgument;
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap wires;
+    map_shapes(shape, TopAbs_WIRE, wires);
+    if (wires.Extent() != 1) return kInvalidArgument;
+    const BRepAdaptor_CompCurve curve(TopoDS::Wire(wires.FindKey(1)));
+    const double t0 = curve.FirstParameter();
+    const double t1 = curve.LastParameter();
+    for (std::uint32_t k = 0; k < per; ++k) {
+      const gp_Pnt p = curve.Value(t0 + (t1 - t0) * (k + 0.5) / per);
+      out[3 * k] = p.X();
+      out[3 * k + 1] = p.Y();
+      out[3 * k + 2] = p.Z();
     }
     return kOk;
   } catch (const Standard_Failure&) {

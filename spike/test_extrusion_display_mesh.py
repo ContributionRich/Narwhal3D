@@ -86,7 +86,9 @@ source_wire = ob.wire_from_curve(bridge.curve_recipe(curve))
 source_edge = ob._unique_edges(source_wire)[0]
 adaptor = BRepAdaptor_Curve(source_edge)
 source_curve = BRep_Tool.Curve_s(source_edge, adaptor.FirstParameter(), adaptor.LastParameter())
-check(set(ob.extrusion_kink_parameters(source_curve)) == expected_kinks,
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+check(set(ob.extrusion_kink_parameters(BRepBuilderAPI_MakeEdge(source_curve).Edge()))
+      == expected_kinks,
       "all twelve exact trace creases survive stationary span endpoints")
 side_faces = len(expected_kinks) + 1
 faces = ob.face_types(master)
@@ -150,7 +152,8 @@ check(ob.face_types(legacy_master) == {"EXTRUSION": 1, "PLANE": 2}
 legacy_side = next(face for face in ob.unique_faces(legacy_master)
                    if hasattr(BRepAdaptor_Surface(face).Surface().Surface(), "BasisCurve"))
 legacy_basis = BRepAdaptor_Surface(legacy_side).Surface().Surface().BasisCurve()
-check(set(ob.extrusion_kink_parameters(legacy_basis)) == expected_kinks,
+check(set(ob.extrusion_kink_parameters(BRepBuilderAPI_MakeEdge(legacy_basis).Edge()))
+      == expected_kinks,
       "valid stationary legacy surface retains all twelve exact G1 break parameters")
 start = time.perf_counter()
 legacy_verts, legacy_tris, _legacy_edges = bridge.display_tessellation(legacy_master)

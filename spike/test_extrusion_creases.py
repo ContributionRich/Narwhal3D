@@ -25,20 +25,12 @@ def stationary_tangent_tests():
     from OCP.collections import Array1_gp_Pnt, Array1_double, Array1_int
     from OCP.Geom import Geom_BSplineCurve
     from OCP.gp import gp_Pnt
-    import inspect
-    import textwrap
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
 
-    tangent = oc.extrusion_kink_parameters
-    mutation = os.environ.get('TANGENT_MUTATION', '')
-    if mutation in ('first-only', 'left-sign'):
-        source = textwrap.dedent(inspect.getsource(tangent))
-        old, new = (('range(1, curve.Degree() + 1)', 'range(1, 2)') if mutation == 'first-only'
-                    else ('if left_side and order % 2 == 0:', 'if False:'))
-        assert source.count(old) == 1, 'stationary mutation must actually alter the helper'
-        scope = dict(vars(oc))
-        exec(source.replace(old, new), scope)
-        tangent = scope['extrusion_kink_parameters']
-    elif mutation == 'skip':
+    # The one-sided-tangent rule is native (geometry_core extrusion_kinks); its first-order-
+    # only and left-sign mutants are native mutants, recorded in the retirement ledger.
+    tangent = lambda curve: oc.extrusion_kink_parameters(BRepBuilderAPI_MakeEdge(curve).Edge())
+    if os.environ.get('TANGENT_MUTATION', '') == 'skip':
         tangent = lambda curve: []
 
     def native(points, degree, domain, multiplicity):
@@ -375,7 +367,8 @@ on_crease = BRepBuilderAPI_MakeFace(surface, wire, True).Face()
 BRepLib.BuildCurves3d_s(on_crease)
 lo, hi = _BT.UVBounds_s(on_crease)[:2]
 assert lo < 1.0 and hi > 2.0, ('witness must straddle both kinks', lo, hi)
-assert {1.0, 2.0} <= set(oc.extrusion_kink_parameters(surface.BasisCurve()))
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge as _MakeEdge
+assert {1.0, 2.0} <= set(oc.extrusion_kink_parameters(_MakeEdge(surface.BasisCurve()).Edge()))
 records = oc.extrusion_crease_curves(on_crease)
 assert records == [], records
 print('CREASE_ON_TRIM_EDGE a crease that is a trim edge adds no isocurve and no error PASS')
@@ -396,7 +389,8 @@ for shift in (0, -20, 20):
     native_curve = BRepAdaptor_Curve(oc._unique_edges(wire)[0]).BSpline()
     assert abs(native_curve.FirstParameter() - (2 + shift)) < 1e-10
     assert abs(native_curve.LastParameter() - (8 + shift)) < 1e-10
-    assert oc.extrusion_kink_parameters(native_curve) == [], 'support knots are not profile joins'
+    assert oc.extrusion_kink_parameters(_MakeEdge(native_curve).Edge()) == [], \
+        'support knots are not profile joins'
     recipe = dict(kind='extrusion', profile=versioned, dir=[0, 0, 3], solid=True)
     solid = oc.from_recipe(recipe)
     previous = oc.from_recipe(dict(recipe, profile=legacy_profile))

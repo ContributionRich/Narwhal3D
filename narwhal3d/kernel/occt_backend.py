@@ -121,42 +121,32 @@ MAX_RECIPE_DEPTH = 64
 CURVE_TYPES = ("circle", "arc", "line", "polyline", "nurbs", "polycurve")
 
 
-def extrusion_kink_parameters(curve, angle_radians=math.pi / 180.0):
-    """Exact interior G1 breaks, including stationary knot parametrizations.
+def extrusion_kink_parameters(edge):
+    """Exact interior G1 breaks of the 3D curve of ONE edge (none unless a B-spline).
 
     MEASURED reference API Curve.GetNextDiscontinuity: default G1 angle is one
     degree. OCCT evaluates each one-sided derivative at the knot itself. If D1
     vanishes, the first nonzero Dk defines the limiting tangent; on the LEFT its
     sign is (-1) ** (k - 1). No nearby samples or angular tolerance changes.
+    NATIVE (`narwhal_geometry_core_kink_parameters_v1`): the rule `extrusion_crease_curves`
+    applies, so this reports exactly the breaks production creases follow.
     """
-    from OCP.Geom import Geom_BSplineCurve
+    import ctypes
+    from .. import native_geometry
 
-    if not isinstance(curve, Geom_BSplineCurve):
-        return []
-
-    def one_sided_tangent(u, first, last, left_side):
-        for order in range(1, curve.Degree() + 1):
-            tangent = curve.LocalDN(u, first, last, order)
-            if tangent.Magnitude() > 0.0:
-                if left_side and order % 2 == 0:
-                    tangent.Reverse()
-                return tangent
-        raise KernelError(f"extrusion profile has an undefined tangent at {u:g}")
-
-    out = []
-    for i in range(2, curve.NbKnots()):
-        u = curve.Knot(i)
-        # Wrapped/unclamped splines have support knots outside their active
-        # domain. Those are not profile joins and cannot bound native edges.
-        if not curve.FirstParameter() < u < curve.LastParameter():
-            continue
-        # Even a C1 knot can be a geometric cusp when its first derivative is
-        # zero; multiplicity alone cannot establish G1 continuity there.
-        left = one_sided_tangent(u, i - 1, i, True)
-        right = one_sided_tangent(u, i, i + 1, False)
-        if left.Angle(right) >= angle_radians:
-            out.append(u)
-    return out
+    data = _distance_bytes(edge)
+    out = (ctypes.c_double * 16)()
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "kink_parameters")
+        count = int(fn(data, len(data), out, len(out)))
+        if count > len(out):
+            out = (ctypes.c_double * count)()
+            count = int(fn(data, len(data), out, len(out)))
+    if count == -7:
+        raise KernelError("extrusion profile has an undefined tangent")
+    if count < 0:
+        raise KernelError(f"native kink query failed ({count})")
+    return list(out[:count])
 
 
 def extrusion_crease_curves(shape):
@@ -297,20 +287,23 @@ def planar_regions(loops):
 
 
 def _boundary(face):
-    from OCP.BRepTools import BRepTools
-    return BRepTools.OuterWire_s(face)
+    """The face's outer wire. NATIVE (`subshapes_v1` kind 6, BRepTools::OuterWire)."""
+    return _native_parts(_distance_bytes(face), 6)[0]
 
 
 def _loop_samples(loop, per=8):
+    """`per` points per curve of `loop`, at the midpoints of equal composite-parameter steps.
+    NATIVE (`narwhal_geometry_core_wire_samples_v1`, BRepAdaptor_CompCurve)."""
+    import ctypes
+
     pts = []
+    out = (ctypes.c_double * (3 * per))()
     for d in loop:
-        w = wire_from_curve(d)
-        from OCP.BRepAdaptor import BRepAdaptor_CompCurve
-        a = BRepAdaptor_CompCurve(w)
-        t0, t1 = a.FirstParameter(), a.LastParameter()
-        for k in range(per):
-            p = a.Value(t0 + (t1 - t0) * (k + 0.5) / per)
-            pts.append((p.X(), p.Y(), p.Z()))
+        data = _distance_bytes(wire_from_curve(d))
+        status = _native("wire_samples", data, len(data), per, out)
+        if status != 0:
+            raise KernelError(f"native wire samples failed ({status})")
+        pts.extend((out[3 * k], out[3 * k + 1], out[3 * k + 2]) for k in range(per))
     return pts
 
 
@@ -856,23 +849,16 @@ def is_valid(shape):
 def solid_components(shape):
     """Extract exact OCCT solids, validating every connected result before publication.
 
-    Python is SDK glue here: TopExp owns topology traversal, not a Python geometry engine.
+    NATIVE (`narwhal_geometry_core_subshapes_v1` kind 4): every solid occurrence in
+    TopExp_Explorer order, each read back from its own exact BinTools blob.
     """
     _need()
-    from OCP.TopAbs import TopAbs_SOLID
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-
     if not is_valid(shape):
         raise KernelError("boolean result is not valid")
-    explorer = TopExp_Explorer(shape, TopAbs_SOLID)
-    solids = []
-    while explorer.More():
-        solid = TopoDS.Solid(explorer.Current())
+    solids = _native_parts(_distance_bytes(shape), 4)
+    for solid in solids:
         if not is_airtight(solid) or not volume(solid) > 0:
             raise KernelError("boolean component is not airtight with positive volume")
-        solids.append(solid)
-        explorer.Next()
     if not solids:
         raise KernelError("boolean produced no solid -- the inputs may not overlap")
     return solids
@@ -952,10 +938,11 @@ def document_kernel_binding():
 
 
 def document_validation_threads():
-    """Bound exact validation's native parallel work to two threads in its worker."""
-    _need()
-    from OCP.OSD import OSD_ThreadPool
-    OSD_ThreadPool.DefaultPool_s().Init(2)
+    """Bound exact validation's native parallel work to two threads in its worker. NATIVE:
+    validation runs in geometry_core's kernel, so that is the pool bounded."""
+    status = _native("validation_threads", 2)
+    if status != 2:
+        raise KernelError(f"native validation thread bound failed ({status})")
 
 
 def native_master_recipe(shape):
@@ -1018,9 +1005,7 @@ def document_clear_cache_flags(shape):
 
 def document_current_binary_format():
     """Current kernel binary encoding; admission/writer policy lives in document_compat."""
-    _need()
-    from OCP.BinTools import BinTools_FormatVersion
-    return int(BinTools_FormatVersion.BinTools_FormatVersion_CURRENT.value)
+    return _native("binary_format")
 
 
 def document_schema1_volume(shape):
@@ -1029,12 +1014,16 @@ def document_schema1_volume(shape):
     Keep this explicit epsilon and representation when improving normal measurement
     commands. Exact-proxy correlation compares NURBS to NURBS separately. A future
     summary algorithm needs its own codec, not a reinterpretation of saved numbers.
+    NATIVE (`narwhal_geometry_core_schema1_volume_v1`): the same plain BRepGProp call.
     """
-    from OCP.BRepGProp import BRepGProp
-    from OCP.GProp import GProp_GProps
-    properties = GProp_GProps()
-    BRepGProp.VolumeProperties_s(shape, properties, 1e-13)
-    return properties.Mass()
+    import ctypes
+
+    data = _distance_bytes(shape)
+    out = ctypes.c_double(0.0)
+    status = _native("schema1_volume", data, len(data), ctypes.byref(out))
+    if status != 0:
+        raise KernelError(f"native schema-1 volume failed ({status})")
+    return out.value
 
 
 from contextlib import contextmanager as _bounds_contextmanager
@@ -1340,17 +1329,117 @@ ANALYTIC_FACE_TYPES = ("PLANE", "CYLINDER", "SPHERE", "CONE", "TORUS",
 # Analytic fillet, replacing the mesh bevel fallback
 # --------------------------------------------------------------------------
 
-def _unique_edges(shape):
-    """Every edge of `shape`, ONCE. (A `TopExp_Explorer` visits each one twice.)"""
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp
-    from OCP.TopoDS import TopoDS
-    from OCP.collections import (
-        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _Map)
+#: Sub-shape kinds of `narwhal_geometry_core_subshapes_v1` and the class each is read back as.
+_SUBSHAPE_KINDS = {1: "TopoDS_Face", 2: "TopoDS_Edge", 3: "TopoDS_Vertex", 4: "TopoDS_Solid",
+                   5: "TopoDS_Shape", 6: "TopoDS_Wire"}
+#: id(parent) -> (weakref, guard, {kind: [sub-shapes]}): the lists a parent's callers share, so
+#: the same parent yields the very same sub-shape objects on every call.
+_SUBSHAPES = {}
+_SUBSHAPES_ENTRIES = 32
+#: id(sub-shape) -> (weakref, guard, its own BinTools bytes), so a native query on a sub-shape
+#: reuses the blob it was read from instead of serializing it again.
+_SUBSHAPE_BYTES = {}
 
-    emap = _Map()
-    TopExp.MapShapes_s(shape, TopAbs_ShapeEnum.TopAbs_EDGE, emap)
-    return [TopoDS.Edge(emap.FindKey(i)) for i in range(1, emap.Extent() + 1)]
+
+def _native_subshapes(shape, kind):
+    """Every unique sub-shape of `kind` (1 face, 2 edge, 3 vertex) of `shape`, in OCCT's
+    unique-shape map order. NATIVE (`narwhal_geometry_core_subshapes_v1`): each is read back
+    from its own exact BinTools blob, so sub-shapes from one call do not share topology with
+    each other or with `shape` -- ask `incident_ids` for incidence, never `IsSame`."""
+    _need()
+    key, guard = id(shape), _distance_guard(shape)
+    hit = _SUBSHAPES.get(key)
+    if hit is not None and hit[0]() is shape and hit[1] == guard and kind in hit[2]:
+        return list(hit[2][kind])
+    parts = _native_parts(_distance_bytes(shape), kind)
+    if hit is None or hit[0]() is not shape or hit[1] != guard:
+        try:
+            ref = weakref.ref(shape, lambda _r, k=key: _SUBSHAPES.pop(k, None))
+        except TypeError:
+            return parts
+        _SUBSHAPES.pop(key, None)
+        while len(_SUBSHAPES) >= _SUBSHAPES_ENTRIES:
+            _SUBSHAPES.pop(next(iter(_SUBSHAPES)))
+        hit = (ref, guard, {})
+        _SUBSHAPES[key] = hit
+    hit[2][kind] = parts
+    return list(parts)
+
+
+def _native_parts(data, kind):
+    """`narwhal_geometry_core_subshapes_v1` on BinTools `data`: kinds 1-3 the unique maps,
+    4 every solid occurrence in explorer order, 5 a compound's direct children (status -7
+    when `data` is not a compound). Each part is read back from its own exact blob."""
+    import ctypes
+    from .. import native_geometry
+
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "subshapes")
+        n = int(fn(data, len(data), kind, None, 0))
+        if n > 0:
+            out = (ctypes.c_ubyte * n)()
+            n = int(fn(data, len(data), kind, out, n))
+    if n < 0:
+        raise _PartsRefused(n)
+    packed = bytes(out) if n > 0 else b""
+    parts, at = [], 0
+    while at < len(packed):
+        size = int.from_bytes(packed[at:at + 8], "little")
+        blob = packed[at + 8:at + 8 + size]
+        at += 8 + size
+        part = shape_from_bytes(blob, as_type=_SUBSHAPE_KINDS[kind])
+        _remember_subshape_bytes(part, blob)
+        parts.append(part)
+    return parts
+
+
+class _PartsRefused(KernelError):
+    def __init__(self, status):
+        super().__init__(f"native sub-shapes refused ({status})")
+        self.status = status
+
+
+def _remember_subshape_bytes(part, blob):
+    key = id(part)
+    try:
+        ref = weakref.ref(part, lambda _r, k=key: _SUBSHAPE_BYTES.pop(k, None))
+    except TypeError:
+        return
+    _SUBSHAPE_BYTES[key] = (ref, _distance_guard(part), bytes(blob))
+
+
+def incident_ids(shape, kind, index, other):
+    """The 1-based unique-map ids of kind `other` ("face", "edge" or "vertex") related to part
+    `index` of `kind`: the parts below it (a face's edges) in first-met order, or the parts
+    containing it (an edge's faces) ascending. NATIVE (`narwhal_geometry_core_incidence_v1`).
+    This replaces comparing sub-shapes with `IsSame`."""
+    import ctypes
+    from .. import native_geometry
+
+    _need()
+    kinds = {"face": 1, "edge": 2, "vertex": 3}
+    if kind not in kinds or other not in kinds:
+        raise KernelError(f"incidence kinds are face, edge or vertex (got {kind!r}, {other!r})")
+    i = int(index)
+    if i < 1:
+        raise KernelError(f"{kind} {i} is out of range")
+    data = _distance_bytes(shape)
+    detail = ctypes.create_string_buffer(512)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "incidence")
+        n = int(fn(data, len(data), kinds[kind], i, kinds[other], None, 0, detail, 512))
+        out = (ctypes.c_uint64 * max(1, n))()
+        if n > 0:
+            n = int(fn(data, len(data), kinds[kind], i, kinds[other], out, n, detail, 512))
+    if n < 0:
+        raise KernelError(detail.value.decode("utf-8", "replace") or f"native incidence failed ({n})")
+    return [int(out[k]) for k in range(n)]
+
+
+def _unique_edges(shape):
+    """Every edge of `shape`, ONCE. (A `TopExp_Explorer` visits each one twice.) NATIVE
+    (`_native_subshapes`)."""
+    return _native_subshapes(shape, 2)
 
 
 def unique_faces(shape):
@@ -1361,16 +1450,7 @@ def unique_faces(shape):
     would also work for faces (unlike edges, a face is not shared by two parents within one
     solid), but using the same map as `_unique_edges` keeps one convention for "index".
     """
-    _need()
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp
-    from OCP.TopoDS import TopoDS
-    from OCP.collections import (
-        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _Map)
-
-    fmap = _Map()
-    TopExp.MapShapes_s(shape, TopAbs_ShapeEnum.TopAbs_FACE, fmap)
-    return [TopoDS.Face(fmap.FindKey(i)) for i in range(1, fmap.Extent() + 1)]
+    return _native_subshapes(shape, 1)
 
 
 def face_at(shape, index):
@@ -1386,16 +1466,8 @@ def face_at(shape, index):
 
 def _unique_vertices(shape):
     """Every vertex of `shape`, ONCE, in the unique-shape map order (1-based index) -- the
-    same convention as `unique_faces` / `_unique_edges`."""
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp
-    from OCP.TopoDS import TopoDS
-    from OCP.collections import (
-        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _Map)
-
-    vmap = _Map()
-    TopExp.MapShapes_s(shape, TopAbs_ShapeEnum.TopAbs_VERTEX, vmap)
-    return [TopoDS.Vertex(vmap.FindKey(i)) for i in range(1, vmap.Extent() + 1)]
+    same convention as `unique_faces` / `_unique_edges`. NATIVE (`_native_subshapes`)."""
+    return _native_subshapes(shape, 3)
 
 
 def _newell(points):
@@ -1563,13 +1635,41 @@ def planar_polyhedron(shape):
     return vertices, faces, edges
 
 
-def _face_type_name(face):
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
+#: `GeomAbs_SurfaceType` names in enum order, as `_face_type_name` prints them.
+_SURFACE_TYPE_NAMES = ("PLANE", "CYLINDER", "CONE", "SPHERE", "TORUS", "BEZIERSURFACE",
+                       "BSPLINESURFACE", "SURFACEOFREVOLUTION", "SURFACEOFEXTRUSION",
+                       "OFFSETSURFACE", "OTHERSURFACE")
 
+
+def _part_info(shape, kind, index):
+    """`narwhal_geometry_core_part_info_v1`: ``([type, degenerated, x, y, z], None)`` for
+    part `index` of `kind` (1 face, 2 edge, 3 vertex), or ``(None, part count)`` when
+    `index` is out of range."""
+    import ctypes
+
+    data = _distance_bytes(shape)
+    out = (ctypes.c_double * 5)()
+    count = ctypes.c_uint64(0)
+    status = _native("part_info", data, len(data), kind, max(0, int(index)), out,
+                     ctypes.byref(count))
+    if status == -1:
+        return None, int(count.value)
+    if status != 0:
+        raise KernelError(f"native part query failed ({status})")
+    return list(out), None
+
+
+def _face_type_name(face):
+    """The face's surface type (``PLANE``, ``CYLINDER``, ``BSPLINESURFACE`` ...), or
+    ``"not a plane"`` when it cannot be read. NATIVE (`part_info_v1`)."""
     try:
-        return str(BRepAdaptor_Surface(face).GetType()).split("_")[-1].upper()
-    except Exception:  # noqa: BLE001
+        info, _ = _part_info(face, 1, 1)
+    except KernelError:
         return "not a plane"
+    if info is None:
+        return "not a plane"
+    t = int(info[0])
+    return _SURFACE_TYPE_NAMES[t] if 0 <= t < len(_SURFACE_TYPE_NAMES) else "OTHERSURFACE"
 
 
 def subobject_topology(shape, deflection=DISPLAY_DEFLECTION, angle=DISPLAY_ANGLE):
@@ -1633,17 +1733,15 @@ def edge_at(shape, index):
     (`_edge_recipe`: a line stays a ``line``, a circle an ``arc``, else NURBS). Refused by
     name when out of range or degenerated (a point, not a curve)."""
     _need()
-    from OCP.BRep import BRep_Tool
-
-    edges = _unique_edges(shape)
     i = int(index)
-    if i < 1 or i > len(edges):
+    info, count = _part_info(shape, 2, i)
+    if info is None:
         raise KernelError(
-            f"edge index {i} out of range; this shape has {len(edges)} edges numbered "
-            f"1..{len(edges)}")
-    if BRep_Tool.Degenerated_s(edges[i - 1]):
+            f"edge index {i} out of range; this shape has {count} edges numbered "
+            f"1..{count}")
+    if info[1]:
         raise KernelError(f"edge {i} is degenerated (a singular point, not a curve)")
-    return _edge_recipe(edges[i - 1])
+    return _edge_recipe(_unique_edges(shape)[i - 1])
 
 
 #: ChainContinuity levels `edge_chain` knows. Curvature (G2) is named but NOT built:
@@ -1774,41 +1872,38 @@ def face_edge_descriptors(shape, face_index):
 
 def edge_midpoint(shape, index):
     """``(x, y, z)`` at the parameter midpoint of the `index`-th edge. It lies ON the curve;
-    the midpoint of a chord does not, for an arc."""
+    the midpoint of a chord does not, for an arc. NATIVE (`part_info_v1`)."""
     _need()
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-
-    edges = _unique_edges(shape)
     i = int(index)
-    if i != index or not 1 <= i <= len(edges):
-        raise KernelError(f"edge index {index} out of range; this shape has {len(edges)} "
-                          f"edges numbered 1..{len(edges)}")
-    adaptor = BRepAdaptor_Curve(edges[i - 1])
-    return _xyz(adaptor.Value(0.5 * (adaptor.FirstParameter() + adaptor.LastParameter())))
+    info, count = _part_info(shape, 2, i if i == index else 0)
+    if i != index or info is None:
+        if count is None:
+            count = len(_unique_edges(shape))
+        raise KernelError(f"edge index {index} out of range; this shape has {count} "
+                          f"edges numbered 1..{count}")
+    return tuple(info[2:5])
 
 
 def vertex_at(shape, index):
-    """Return the `index`-th (1-based) unique vertex as ``(x, y, z)``."""
+    """Return the `index`-th (1-based) unique vertex as ``(x, y, z)``. NATIVE (`part_info_v1`)."""
     _need()
-    from OCP.BRep import BRep_Tool
-
-    verts = _unique_vertices(shape)
     i = int(index)
-    if i < 1 or i > len(verts):
+    info, count = _part_info(shape, 3, i)
+    if info is None:
         raise KernelError(
-            f"vertex index {i} out of range; this shape has {len(verts)} vertices numbered "
-            f"1..{len(verts)}")
-    p = BRep_Tool.Pnt_s(verts[i - 1])
-    return (p.X(), p.Y(), p.Z())
+            f"vertex index {i} out of range; this shape has {count} vertices numbered "
+            f"1..{count}")
+    return tuple(info[2:5])
 
 
 
 
 def _local_point(vertex):
-    from OCP.BRep import BRep_Tool
-
-    point = BRep_Tool.Pnt_s(vertex)
-    return point.X(), point.Y(), point.Z()
+    """A vertex's exact point. NATIVE (`part_info_v1`)."""
+    info, _ = _part_info(vertex, 3, 1)
+    if info is None:
+        raise KernelError("not a vertex")
+    return tuple(info[2:5])
 
 
 def _native_subobject_json(shape, component, index):
@@ -2493,13 +2588,11 @@ def split_face(face, tool_wires):
     NATIVE (`narwhal_geometry_core_split_face_v1`, OCCT's exact splitter) -- MEASURED: a
     10x10 square cut by an r=3 circle gives 71.7256661176919 + 28.2743338823081, i.e.
     100 - 9pi and 9pi to 1e-14. A tool that does not separate anything leaves the face whole
-    (one piece). Python only serializes the operands and reads the pieces back in order.
+    (one piece). Python only serializes the operands and reads the pieces back in order, each
+    from its own exact BinTools blob.
     """
     _need()
     import ctypes
-    from OCP.TopAbs import TopAbs_FACE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
     from .. import native_geometry
 
     blobs = [bytes(shape_to_bytes(shape, triangles=False)) for shape in (face, *tool_wires)]
@@ -2528,13 +2621,8 @@ def split_face(face, tool_wires):
         raise KernelError("the planar split did not complete")
     if size <= 0:
         raise KernelError(f"native planar split failed ({size})")
-    pieces = shape_from_bytes(bytes(out)[:size])
-    found = []
-    exp = TopExp_Explorer(pieces, TopAbs_FACE)
-    while exp.More():
-        found.append(TopoDS.Face(exp.Current()))
-        exp.Next()
-    return found
+    # The pieces are distinct faces, so their unique map is explorer order.
+    return _native_parts(bytes(out)[:size], 1)
 
 
 
@@ -2668,6 +2756,14 @@ def minimum_distance(left, right):
 _DISTANCE_FNS = {}
 
 
+def _native(name, *args):
+    """One `narwhal_geometry_core_<name>_v1` call under the library lock: its int status."""
+    from .. import native_geometry
+
+    with native_geometry._lock:
+        return int(_native_distance_fn(native_geometry, name)(*args))
+
+
 def _native_distance_fn(native_geometry, name):
     """The native `narwhal_geometry_core_<name>_v1`, its ctypes signature set once per
     loaded library (setting argtypes on every call cost more than a cached query)."""
@@ -2693,6 +2789,17 @@ def _native_distance_fn(native_geometry, name):
         "split_curve_report": [ctypes.c_char_p, sz, ctypes.POINTER(ctypes.c_ubyte), sz,
                                ctypes.c_char_p, sz],
         "face_plane": [ctypes.c_char_p, sz, dp],
+        "schema1_volume": [ctypes.c_char_p, sz, dp],
+        "kink_parameters": [ctypes.c_char_p, sz, dp, sz],
+        "wire_samples": [ctypes.c_char_p, sz, ctypes.c_uint32, dp],
+        "edge_ends": [ctypes.c_char_p, sz, ctypes.c_uint64, dp, ctypes.POINTER(ctypes.c_uint64)],
+        "binary_format": [],
+        "validation_threads": [ctypes.c_uint32],
+        "part_info": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.c_uint64, dp,
+                      ctypes.POINTER(ctypes.c_uint64)],
+        "subshapes": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.POINTER(ctypes.c_ubyte), sz],
+        "incidence": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.c_uint64, ctypes.c_uint32,
+                      ctypes.POINTER(ctypes.c_uint64), sz, ctypes.c_char_p, sz],
         "planar_normalized_types": [ctypes.c_char_p, sz, ctypes.c_double,
                                     ctypes.POINTER(ctypes.c_ubyte), sz],
         "face_uv": [ctypes.c_char_p, sz, dp, sz, ctypes.c_double, dp, sz],
@@ -2741,6 +2848,9 @@ def _distance_bytes(shape):
     hit = _DISTANCE_BYTES.get(key)
     if hit is not None and hit[0]() is shape and hit[1] == guard:
         return hit[2]
+    own = _SUBSHAPE_BYTES.get(key)
+    if own is not None and own[0]() is shape and own[1] == guard:
+        return own[2]
     data = bytes(shape_to_bytes(shape, triangles=False))
     try:
         ref = weakref.ref(shape, lambda _r, k=key: _DISTANCE_BYTES.pop(k, None))
@@ -3125,22 +3235,26 @@ def bevel_edge_endpoints(shape, indices):
     Order is the edge's topological walking direction, not sorted coordinates. Persist these
     coordinates with the radii: map order and even edge orientation may change on replay.
     Closed edges have coincident ends; they support constant, not independent-end laws.
-    This is OCCT inspection/interop, not a Python geometry implementation.
+    NATIVE (`narwhal_geometry_core_edge_ends_v1`): TopExp First/LastVertex on the edge's
+    own orientation.
     """
-    from OCP.BRep import BRep_Tool
-    from OCP.TopExp import TopExp
+    import ctypes
 
-    edges = _unique_edges(shape)
+    data = _distance_bytes(shape)
+    out = (ctypes.c_double * 6)()
+    count = ctypes.c_uint64(0)
     result = {}
     for index in indices:
         i = int(index)
-        if i != index or not 1 <= i <= len(edges):
-            raise KernelError(f"invalid bevel edge index {index}; expected 1..{len(edges)}")
-        edge = edges[i - 1]
-        vertices = (TopExp.FirstVertex_s(edge, True), TopExp.LastVertex_s(edge, True))
-        if BRep_Tool.Degenerated_s(edge) or any(v.IsNull() for v in vertices):
+        status = _native("edge_ends", data, len(data), max(0, i), out, ctypes.byref(count))
+        if i != index or status == -1:
+            edges = int(count.value) if status == -1 else len(_unique_edges(shape))
+            raise KernelError(f"invalid bevel edge index {index}; expected 1..{edges}")
+        if status == -7:
             raise KernelError(f"edge {i} has no usable fillet endpoints")
-        result[i] = [list(BRep_Tool.Pnt_s(v).Coord()) for v in vertices]
+        if status != 0:
+            raise KernelError(f"native edge end query failed ({status})")
+        result[i] = [list(out[0:3]), list(out[3:6])]
     return result
 
 
@@ -3360,16 +3474,15 @@ def join_pack(shapes):
 
 
 def join_unpack(data):
-    """SDK-only direct result extraction, in native report order; no face matching."""
+    """SDK-only direct result extraction, in native report order; no face matching.
+    NATIVE (`narwhal_geometry_core_subshapes_v1` kind 5): the group compound's direct
+    children, each read back from its own exact BinTools blob."""
     _need()
-    from OCP.TopoDS import TopoDS_Iterator
-    from OCP.TopAbs import TopAbs_COMPOUND
-    shape = shape_from_bytes(data)
-    if shape.ShapeType() != TopAbs_COMPOUND:
-        raise KernelError("exact Join output is not a group compound")
-    groups = []
-    iterator = TopoDS_Iterator(shape)
-    while iterator.More():
-        groups.append(iterator.Value())
-        iterator.Next()
-    return groups
+    try:
+        return _native_parts(bytes(data), 5)
+    except _PartsRefused as e:
+        if e.status == -7:
+            raise KernelError("exact Join output is not a group compound") from None
+        if e.status == -5:
+            raise KernelError("the binary BRep could not be read") from None
+        raise

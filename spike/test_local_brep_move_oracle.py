@@ -28,6 +28,8 @@ from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolyg
 from OCP.BRepTools import BRepTools  # noqa: E402
 from OCP.BRepAdaptor import BRepAdaptor_Surface  # noqa: E402
 from OCP.GeomAbs import GeomAbs_BSplineSurface  # noqa: E402
+from OCP.TopAbs import TopAbs_EDGE  # noqa: E402
+from OCP.TopoDS import TopoDS  # noqa: E402
 from OCP.gp import gp_Pnt, gp_Vec  # noqa: E402
 
 ob = orc.ob
@@ -272,6 +274,23 @@ def native_contract():
           and abs(ob.volume(moved) - ob.volume(cylinder) - math.pi * 4.0 * 0.5) <= 1e-9,
           "a cylinder cap moves exactly along the axis (the retired fallback refused it)")
     box = ob.from_recipe({"kind": "box", "dx": 4.0, "dy": 3.0, "dz": 2.0})
+    # Production's native unique_* must follow the oracle's own TopExp::MapShapes order,
+    # part for part: the same vertex points, edge and face centroids, in the same order.
+    filleted = ob.from_recipe({"kind": "fillet", "a": {"kind": "box", "dx": 4.0, "dy": 3.0,
+                                                        "dz": 2.0}, "edges": [1, 2], "size": 0.4})
+    for label, solid in (("box", box), ("filleted box", filleted)):
+        own_faces, own_edges, own_vertices = orc.topology(solid)
+        same = ([orc.point(v) for v in ob._unique_vertices(solid)]
+                == [orc.point(v) for v in own_vertices]
+                and [ob.tight_bbox(e) for e in ob._unique_edges(solid)]
+                == [ob.tight_bbox(e) for e in own_edges]
+                and [ob.surface_centroid(f) for f in ob.unique_faces(solid)]
+                == [ob.surface_centroid(f) for f in own_faces])
+        check(same, f"{label}: native unique faces/edges/vertices follow the MapShapes order")
+        edges_of_1 = ob.incident_ids(solid, "face", 1, "edge")
+        own = [next(i for i, e in enumerate(own_edges, 1) if e.IsSame(child))
+               for child in orc._children(own_faces[0], TopAbs_EDGE, TopoDS.Edge)]
+        check(edges_of_1 == own, f"{label}: incident_ids gives face 1's edges as OCCT walks them")
     for label, solid in (("box", box),
                          ("mirrored box", ob.transform(box, [-1, 0, 0, 0, 0, 1, 0, 0,
                                                              0, 0, 1, 0, 0, 0, 0, 1]))):

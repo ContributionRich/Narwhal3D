@@ -30,7 +30,6 @@ from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakePolygon
 from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
 from OCP.GeomAbs import GeomAbs_BSplineSurface
-from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Pnt, gp_Vec
 
 
@@ -293,21 +292,44 @@ class VariableFilletTests(unittest.TestCase):
         self.assertIn("TORUS", ob.face_types(rounded))
 
     def test_reordered_and_reversed_topology_replay(self):
-        _, result, anchors = variable_box()
-        recipe = kernel.recipe_of(result)
-        unique = ob._unique_edges
-        def reversed_edges(shape):
-            return [TopoDS.Edge(e.Reversed()) for e in reversed(unique(shape))]
-        with patch.object(ob, "_unique_edges", reversed_edges):
-            replay = ob.from_recipe(recipe)
+        """The same box built as an EXTRUSION numbers and orients its edges differently in
+        the native map. Radius ends follow the world anchors, not the edge index or the
+        edge's walking direction, in the live call and in a fresh replay of its recipe."""
+        box = ob.from_recipe({"kind": "box", "dx": 10, "dy": 10, "dz": 10})
+        extruded = ob.from_recipe({"kind": "extrusion", "dir": [0, 0, 10], "solid": True,
+                                   "profile": {"ctype": "polyline", "points": [
+                                       [10, 10, 0], [0, 10, 0], [0, 0, 0], [10, 0, 0],
+                                       [10, 10, 0]]}})
+        box_ends = ob.bevel_edge_endpoints(box, range(1, 13))
+        ext_ends = ob.bevel_edge_endpoints(extruded, range(1, 13))
+        # A box edge whose extrusion twin has another id AND runs the other way.
+        pairs = [(b, j) for b, (p, q) in box_ends.items() for j, (c, d) in ext_ends.items()
+                 if j != b and [p, q] == [d, c]]
+        self.assertTrue(pairs, "the fixture must exercise reordered, reversed topology")
+        b, j = pairs[0]
+        anchors = box_ends[b]
+        radii = (0.5, 1.5)
+        on_box = ob.bevel_edges(box, 1, edge_radii={b: radii})
+        smooth_solid(on_box)
+        endpoint_witness(on_box, anchors, radii)
+        recipes = []
+        real_from_recipe = ob.from_recipe
+
+        def spy(recipe, *args, **kwargs):
+            recipes.append(copy.deepcopy(recipe))
+            return real_from_recipe(recipe, *args, **kwargs)
+
+        with patch.object(ob, "from_recipe", spy):
+            live = ob.bevel_edges(extruded, 1, edge_radii={j: radii},
+                                  edge_endpoints={j: anchors})
+        smooth_solid(live)
+        endpoint_witness(live, anchors, radii)
+        self.assertEqual(recipes[-1]["edges"], [j])
+        # A fresh native replay of the recorded recipe keeps the anchored ends.
+        replay = ob.from_recipe(recipes[-1])
         smooth_solid(replay)
-        endpoint_witness(replay, anchors, (0.5, 1.5))
-        # Explicit anchors also let live callers preserve direction across a reversed source edge.
-        shape = ob.from_recipe({"kind": "box", "dx": 10, "dy": 10, "dz": 10})
-        with patch.object(ob, "_unique_edges", reversed_edges):
-            live = ob.bevel_edges(shape, 1, edge_radii={12: (0.5, 1.5)},
-                                  edge_endpoints={12: anchors})
-        endpoint_witness(live, anchors, (0.5, 1.5))
+        endpoint_witness(replay, anchors, radii)
+        self.assertAlmostEqual(ob.volume(replay), ob.volume(on_box), places=9)
 
     def test_transform_before_and_after_fillet_and_fresh_file_reload(self):
         source = source_box()

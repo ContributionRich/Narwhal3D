@@ -160,6 +160,36 @@ int64_t narwhal_geometry_core_face_uv_v1(const uint8_t*, size_t, const double*, 
  * JSON {label: count} length (written only when capacity holds it), negative on error. */
 int64_t narwhal_geometry_core_planar_normalized_types_v1(const uint8_t*, size_t, double, uint8_t*,
                                                          size_t);
+/* occt_backend.unique_faces/_unique_edges/_unique_vertices: (brep, len, kind 1 face | 2 edge |
+ * 3 vertex, out, capacity) -> packed [u64 LE length][BinTools bytes] per unique sub-shape in
+ * TopExp::MapShapes order; returns the packed length (written only when capacity holds it). */
+int64_t narwhal_geometry_core_subshapes_v1(const uint8_t*, size_t, uint32_t, uint8_t*, size_t);
+/* occt_backend.incident_ids: (brep, len, kind, 1-based index, other kind, out ids, capacity,
+ * detail, detail_cap) -> id count: parts of `other` below the part in first-met order, or
+ * containing it ascending. Negative with a NUL detail when refused (out of range). */
+int64_t narwhal_geometry_core_incidence_v1(const uint8_t*, size_t, uint32_t, uint64_t, uint32_t,
+                                           uint64_t*, size_t, char*, size_t);
+/* Part facts by unique-map id (kind 1 face / 2 edge / 3 vertex, index 1-based) -> out[5] =
+ * [type, degenerated, x, y, z]: GeomAbs surface/curve type, edge parameter midpoint or the
+ * vertex point. -1 with *count = part count when the index is out of range. */
+int64_t narwhal_geometry_core_part_info_v1(const uint8_t*, size_t, uint32_t, uint64_t, double*,
+                                           uint64_t*);
+/* FROZEN schema-1 summary volume: plain BRepGProp::VolumeProperties at 1e-13 into *out. */
+int64_t narwhal_geometry_core_schema1_volume_v1(const uint8_t*, size_t, double*);
+/* This kernel's current BinTools format version. */
+int64_t narwhal_geometry_core_binary_format_v1(void);
+/* Bound this kernel's default OCCT thread pool (0 only reads it) -> its thread count, negative
+ * error. */
+int64_t narwhal_geometry_core_validation_threads_v1(uint32_t);
+/* Exact interior G1 breaks (one degree) of the 3D curve of the ONE edge in the BinTools input
+ * -> count (written when it fits out_cap; none unless a B-spline). -7 undefined tangent. */
+int64_t narwhal_geometry_core_kink_parameters_v1(const uint8_t*, size_t, double*, size_t);
+/* Oriented end points [first xyz, last xyz] of unique edge `index` (1-based) -> 0; -1 with
+ * *count = edge count when out of range; -7 for a degenerated edge or a missing vertex. */
+int64_t narwhal_geometry_core_edge_ends_v1(const uint8_t*, size_t, uint64_t, double*, uint64_t*);
+/* `per` points along the ONE wire in the input at the midpoints of equal composite-parameter
+ * steps -> out[3 * per]; 0 or a negative error. */
+int64_t narwhal_geometry_core_wire_samples_v1(const uint8_t*, size_t, uint32_t, double*);
 /* How each split curve meets a ONE-face surface: UTF-8 JSON {"a": recipe, "curves":
  * [[curve, normal|null], ...]} -> one code per curve into out (0 on the surface, 1 projected
  * along its plane normal, 2 pulled by closest points, 3 misses). Returns the curve count

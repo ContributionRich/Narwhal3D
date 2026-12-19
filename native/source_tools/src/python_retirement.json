@@ -3179,6 +3179,233 @@
       "note": "Deleted the OCP gp_Trsf/BRepBuilderAPI_Transform body; the affine/size validation stays in Python ahead of the native call. Parity before deletion: 30 recipe shapes x 5 matrices (rotation+translation, rotation+uniform scale, mirror, identity, non-uniform scale): 33 byte-identical, 117 identical in face types, tight bbox (1e-9) and area (1e-8), 0 differences; byte differences are BinTools direction renormalization as in the compound packing. MEASURED cost: about 2.5x the in-process OCP call (0.26 ms vs 0.09 ms on the drilled box, 0.94 vs 0.38 ms on a 26-face filleted box) for the BinTools round trip; callers are commit-time moves, not per-frame drags. The result carries no render mesh, as with the general path."
     },
     {
+      "id": "occt-python-unique-subshape-maps",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "unique_faces",
+        "_unique_edges",
+        "_unique_vertices"
+      ],
+      "inline": true,
+      "bytes": 1308,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_subshapes_v1 (TopExp::MapShapes keys, each serialized as its own BinTools blob) and narwhal_geometry_core_incidence_v1 (face/edge/vertex incidence by unique-map id, the replacement for IsSame between sub-shapes)",
+      "status": "retired",
+      "reachable": "Every unique_faces/_unique_edges/_unique_vertices caller (bridge, solid_commands, ui, extrude_preview, launch/check_native) and the new incident_ids",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs",
+          "spike/test_local_brep_move_oracle.py",
+          "spike/test_meshed_master_transform.py"
+        ],
+        "mutants": [
+          "first sub-shape dropped: subshapes_and_incidence_follow_the_unique_maps RED",
+          "a seam's edge counted twice below its face: subshapes_and_incidence_follow_the_unique_maps RED",
+          "a containing face listed twice: subshapes_and_incidence_follow_the_unique_maps RED",
+          "incidence order reversed: test_local_brep_move_oracle RED (2 checks)",
+          "_unique_vertices reading edges: test_local_brep_move_oracle RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the three OCP TopExp.MapShapes/IndexedMap bodies. The sub-shapes are now exact copies read from their own BinTools blobs (cached per parent, so one parent yields the same objects on every call, and each copy's blob is reused for native queries); they no longer share topology with the parent or each other, so incidence goes through incident_ids. Parity before deletion: 60 shapes (30 recipes and their mirrors), 1050 sub-shapes, 947 byte-identical and 103 identical in every per-part query (plane, loops, centroid, types, edge recipe, degenerated flag, bbox, vertex point) and orientation, 0 differences. Two tests inspected live OCP sub-shapes (mesh state, IsSame against the parent) and now take their own TopExp maps: the local B-rep oracle (an independent oracle, now independent of production's maps too, with a new parity check against them) and test_meshed_master_transform (mesh handles live on the master's own faces; copies would pass its no-mesh checks vacuously)."
+    },
+    {
+      "id": "occt-python-part-info",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_face_type_name",
+        "edge_at",
+        "edge_midpoint",
+        "vertex_at",
+        "_local_point"
+      ],
+      "inline": true,
+      "bytes": 1497,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_part_info_v1 (GeomAbs type, degenerated flag, edge parameter midpoint or vertex point by unique-map id)",
+      "status": "retired",
+      "reachable": "Face-type names, edge picking checks, edge midpoints and vertex points used by local BRep moves, edge recipes and snapping",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs",
+          "spike/test_local_brep_move_oracle.py"
+        ],
+        "mutants": [
+          "degenerated edge never flagged: part_info_reads_types_points_and_midpoints RED",
+          "edge midpoint read at the first parameter: part_info_reads_types_points_and_midpoints RED",
+          "face surface type lost: part_info_reads_types_points_and_midpoints RED",
+          "one-past-the-end index accepted: part_info_reads_types_points_and_midpoints RED"
+        ]
+      },
+      "note": "Parity against the OCP implementation on 60 shapes: 1832 identical results and 554 identical refusals with the same messages, 0 differences."
+    },
+    {
+      "id": "occt-python-document-kernel-facts",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "document_validation_threads",
+        "document_current_binary_format",
+        "document_schema1_volume"
+      ],
+      "inline": true,
+      "bytes": 531,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_schema1_volume_v1 (the frozen plain BRepGProp::VolumeProperties at 1e-13), narwhal_geometry_core_binary_format_v1 and narwhal_geometry_core_validation_threads_v1 (bounds the pool of the kernel that actually runs exact validation)",
+      "status": "retired",
+      "reachable": "Document save/open: schema-1 summary volumes, the declared master encoding version, and the two-thread bound in the document, cap and display-preparation workers",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs",
+          "native/geometry_core/src/lib.rs",
+          "spike/test_document_correspondence.py",
+          "spike/test_document_exact_work.py"
+        ],
+        "mutants": [
+          "schema-1 volume at the default epsilon: schema1_volume_stays_the_frozen_raw_integration RED",
+          "schema-1 volume through span_safe_volume: schema1_volume_stays_the_frozen_raw_integration RED",
+          "binary format reported as version 3: schema1_volume_format_and_threads RED",
+          "thread pool never bounded: schema1_volume_format_and_threads RED",
+          "document worker never bounds geometry_core's pool: test_document_exact_work RED (20 != 2, designserver)"
+        ]
+      },
+      "note": "Parity against OCP: 144 schema-1 volumes (recipe replays, mirrored, scaled and single faces) bit-identical; both kernels report BinTools format 4. document_kernel_binding stays as availability glue (it reports the loaded OCP binding itself); document_clear_cache_flags stays with the BinTools handle I/O it prepares."
+    },
+    {
+      "id": "occt-python-extrusion-kink-parameters",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "extrusion_kink_parameters"
+      ],
+      "inline": true,
+      "bytes": 1358,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_kink_parameters_v1 (exact_conversion extrusion_kinks, the rule extrusion_crease_curves already applies natively), on ONE edge instead of an OCP Geom_BSplineCurve handle",
+      "status": "retired",
+      "reachable": "Only the extrusion crease and display-mesh suites call it; production creases and kink splits were already native, so this oracle now reads the production rule",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs",
+          "spike/test_extrusion_creases.py",
+          "spike/test_extrusion_display_mesh.py"
+        ],
+        "mutants": [
+          "first derivative only: test_extrusion_creases stationary tangents RED",
+          "left one-sided tangent never reversed: test_extrusion_creases stationary tangents RED",
+          "only near-reversals count as breaks: kink_parameters_find_the_exact_g1_breaks_of_one_edge RED",
+          "support knots outside the active domain kept: test_extrusion_creases support-knot check RED"
+        ]
+      },
+      "note": "Randomized parity against the OCP implementation (degrees 1-4, repeated poles, mixed multiplicities): 477 identical results with 532 breaks and 123 identical undefined-tangent refusals, 0 differences. The test's Python-source TANGENT_MUTATION hooks (first-only, left-sign) became the native mutants above."
+    },
+    {
+      "id": "occt-python-solid-components-join-unpack",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "solid_components",
+        "join_unpack"
+      ],
+      "inline": true,
+      "bytes": 1614,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_subshapes_v1 kinds 4 (every solid occurrence, TopExp_Explorer order) and 5 (a group compound's direct children, TopoDS_Iterator), each an exact BinTools blob",
+      "status": "retired",
+      "reachable": "Boolean results split into solids (bridge boolean commands) and exact Join group extraction (bridge join)",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs",
+          "spike/test_join_surfaces.py",
+          "spike/test_join_surface_command.py",
+          "spike/test_native_recipe_replay.py"
+        ],
+        "mutants": [
+          "group children read as solids: subshapes_traverse_solids_and_compound_children_in_order RED",
+          "solids read as direct children: subshapes_traverse_solids_and_compound_children_in_order RED",
+          "a non-compound accepted as a group: subshapes_traverse_solids_and_compound_children_in_order RED",
+          "solids in reverse order: subshapes_traverse_solids_and_compound_children_in_order RED"
+        ]
+      },
+      "note": "Parity against the OCP implementation on recipe replays and booleans (one, two and three solids), group compounds and non-compounds: 90 identical results (type, volume, face types, bounds) and 27 identical refusals, 0 differences. Not covered: a compound repeating the same solid twice (explorer occurrences), which no producer makes."
+    },
+    {
+      "id": "occt-python-bevel-edge-endpoints",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "bevel_edge_endpoints"
+      ],
+      "inline": true,
+      "bytes": 598,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_edge_ends_v1 (TopExp::FirstVertex/LastVertex with the unique-map edge's own orientation)",
+      "status": "retired",
+      "reachable": "Variable fillet and chamfer radius handles: solid_commands edge selection, bridge.bevel_edge_endpoints_occt and bevel_edges anchors",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs",
+          "spike/test_variable_edge_fillet.py",
+          "spike/test_fillet_handle_input.py"
+        ],
+        "mutants": [
+          "edge orientation ignored: edge_ends_follow_the_edge_walking_direction RED",
+          "first and last ends swapped: edge_ends_follow_the_edge_walking_direction RED",
+          "degenerated edge accepted: edge_ends_follow_the_edge_walking_direction RED",
+          "one-past-the-end index accepted: edge_ends_follow_the_edge_walking_direction RED"
+        ]
+      },
+      "note": "Parity against the OCP implementation on recipe replays, mirrored, rotated and reversed shapes and single faces (every index plus 0, -1, n+1 and 1.5): 1011 identical results and 645 identical refusals with the same messages, 0 differences."
+    },
+    {
+      "id": "occt-python-split-face-pieces",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "split_face"
+      ],
+      "inline": true,
+      "bytes": 434,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_subshapes_v1 kind 1 on the native split compound (its pieces are distinct faces, so the unique map is explorer order)",
+      "status": "retired",
+      "reachable": "Split and Trim on planar surfaces (bridge.split_planar_surface / trim_planar_surface)",
+      "evidence": {
+        "tests": [
+          "spike/test_kernel.py"
+        ],
+        "mutants": [
+          "last piece dropped: test_kernel RED (2 split checks)",
+          "first piece only: test_kernel RED (2 split checks)"
+        ]
+      },
+      "note": "Only the OCP TopExp_Explorer read-back of the native split result is retired; the split itself was already native. Parity against the OCP read-back on 7 cutter sets (1 to 4 pieces: circles, crossing lines, nested circles, a miss): identical type, area, bounds and order, 0 differences."
+    },
+    {
+      "id": "occt-python-planar-region-boundaries",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_boundary",
+        "_loop_samples",
+        "planar_regions"
+      ],
+      "inline": true,
+      "bytes": 441,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_subshapes_v1 kind 6 (BRepTools::OuterWire) and narwhal_geometry_core_wire_samples_v1 (BRepAdaptor_CompCurve midpoint samples)",
+      "status": "retired",
+      "reachable": "PlanarSrf hole nesting and duplicate-loop collapse (bridge.make_planar_srf through planar_regions)",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs",
+          "spike/test_extrude_preview.py"
+        ],
+        "mutants": [
+          "samples at step starts: wire_samples_and_outer_wires RED",
+          "last wire instead of the outer wire: wire_samples_and_outer_wires RED",
+          "several wires accepted: wire_samples_and_outer_wires RED",
+          "host samples scaled off their loop: test_extrude_preview annular face loops RED",
+          "host boundary is the whole face: test_extrude_preview annular face loops RED"
+        ]
+      },
+      "note": "Parity against the OCP implementation on 7 loop sets (holes, nested islands, duplicates, overlaps, mixed line loops): 33 identical sample, boundary and planar_regions results, 0 differences. Equivalent mutant: the first stored wire instead of BRepTools::OuterWire -- every _boundary input is a single-loop face (face_from_curve_loops([loop])), and the planar_face replay refuses a hole listed first."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

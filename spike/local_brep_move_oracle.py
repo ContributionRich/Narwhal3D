@@ -57,7 +57,9 @@ from OCP.GeomConvert import GeomConvert_CurveToAnaCurve  # noqa: E402
 from OCP.GProp import GProp_GProps  # noqa: E402
 from OCP.Precision import Precision  # noqa: E402
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_IN, TopAbs_VERTEX  # noqa: E402
-from OCP.TopExp import TopExp_Explorer  # noqa: E402
+from OCP.TopExp import TopExp, TopExp_Explorer  # noqa: E402
+from OCP.collections import (  # noqa: E402
+    IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _ShapeMap)
 from OCP.TopoDS import TopoDS  # noqa: E402
 from OCP.gp import gp_Pnt, gp_Pnt2d  # noqa: E402
 
@@ -88,8 +90,18 @@ def stored_tolerance(shape):
                for kind in (TopAbs_VERTEX, TopAbs_EDGE, TopAbs_FACE))
 
 
+def _unique(shape, kind, cast):
+    found = _ShapeMap()
+    TopExp.MapShapes_s(shape, kind, found)
+    return [cast(found.FindKey(i)) for i in range(1, found.Extent() + 1)]
+
+
 def topology(shape):
-    return ob.unique_faces(shape), ob._unique_edges(shape), ob._unique_vertices(shape)
+    """The oracle's OWN unique-shape maps (TopExp::MapShapes, the order production ids use):
+    the parts share topology with `shape`, so `IsSame` relates them. Production's
+    `unique_faces` hands back independent copies and is not used here."""
+    return (_unique(shape, TopAbs_FACE, TopoDS.Face), _unique(shape, TopAbs_EDGE, TopoDS.Edge),
+            _unique(shape, TopAbs_VERTEX, TopoDS.Vertex))
 
 
 def topology_counts(shape):
@@ -234,7 +246,7 @@ def independent_translated_matches(before, after, kind, index, vector, tolerance
 
 def strict_vertex_containment(before, after, kind, index, vector):
     """Old vertices map one-to-one onto new ones: moved ones translated, others fixed."""
-    old_vertices, new_vertices = ob._unique_vertices(before), ob._unique_vertices(after)
+    old_vertices, new_vertices = topology(before)[2], topology(after)[2]
     if len(old_vertices) != len(new_vertices):
         return False
     moved = moved_vertex_indices(before, kind, index)
@@ -261,7 +273,7 @@ def unchanged_faces_preserved(before, after, kind, index):
         _indices(edge, TopAbs_VERTEX, TopoDS.Vertex, vertices))}
     tolerance = max(independent_tolerance(before), stored_tolerance(before),
                     Precision.Confusion_s())
-    candidates = ob.unique_faces(after)
+    candidates = topology(after)[0]
     for face in faces:
         if changed_edges.intersection(_indices(face, TopAbs_EDGE, TopoDS.Edge, edges)):
             continue

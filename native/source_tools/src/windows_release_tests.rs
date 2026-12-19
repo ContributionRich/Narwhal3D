@@ -729,7 +729,7 @@ fn geometry_core_exact_abi_bounded_msvc_thunks_and_hashed_occt_imports() {
         .map(|s| s.to_string())
         .collect();
     required.sort();
-    assert_eq!(required.len(), 64);
+    assert_eq!(required.len(), 73);
     for name in [
         "narwhal_geometry_core_prepare_freeform_v1",
         "narwhal_geometry_core_recipe_replay_v1",

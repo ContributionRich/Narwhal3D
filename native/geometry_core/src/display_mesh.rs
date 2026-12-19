@@ -24,6 +24,54 @@ extern "C" {
         sink_context: *mut c_void,
         sink: unsafe extern "C" fn(*mut c_void, *const f64, usize),
     ) -> i32;
+    fn narwhal_occt_adapter_wire_samples(
+        data: *const u8,
+        length: usize,
+        per: u32,
+        out: *mut f64,
+    ) -> i32;
+    fn narwhal_occt_adapter_edge_ends(
+        data: *const u8,
+        length: usize,
+        index: u64,
+        out: *mut f64,
+        count: *mut usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_kink_parameters(
+        data: *const u8,
+        length: usize,
+        out: *mut f64,
+        capacity: usize,
+        count: *mut usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_schema1_volume(data: *const u8, length: usize, out: *mut f64) -> i32;
+    fn narwhal_occt_adapter_binary_format() -> i32;
+    fn narwhal_occt_adapter_validation_threads(threads: i32) -> i32;
+    fn narwhal_occt_adapter_part_info(
+        data: *const u8,
+        length: usize,
+        kind: u32,
+        index: u64,
+        out: *mut f64,
+        count: *mut usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_subshapes(
+        data: *const u8,
+        length: usize,
+        kind: u32,
+        sink_context: *mut c_void,
+        sink: unsafe extern "C" fn(*mut c_void, *const u8, usize),
+    ) -> i32;
+    fn narwhal_occt_adapter_incidence(
+        data: *const u8,
+        length: usize,
+        kind: u32,
+        index: u64,
+        other: u32,
+        out: *mut u64,
+        capacity: usize,
+        count: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_planar_normalized_types(
         data: *const u8,
         length: usize,
@@ -777,6 +825,507 @@ pub unsafe extern "C" fn narwhal_geometry_core_planar_polyhedron_v1(
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
 
+/// One unique part's light facts: `[type, degenerated, x, y, z]` -- a face's
+/// `GeomAbs_SurfaceType`; an edge's `GeomAbs_CurveType`, degenerated flag and parameter
+/// midpoint; a vertex's point. `Err((code, count))` carries the part count when `index` is
+/// out of range (`ERROR_INVALID_ARGUMENT`).
+pub fn part_info(brep: &[u8], kind: u32, index: u64) -> Result<[f64; 5], (i64, usize)> {
+    let mut out = [0.0f64; 5];
+    let mut count = 0usize;
+    let status = unsafe {
+        narwhal_occt_adapter_part_info(
+            brep.as_ptr(),
+            brep.len(),
+            kind,
+            index,
+            out.as_mut_ptr(),
+            &mut count,
+        )
+    };
+    if status != ADAPTER_OK {
+        return Err((adapter_error(status), count));
+    }
+    Ok(out)
+}
+
+/// [`part_info`]: writes 5 doubles and returns 0; on an out-of-range `index` returns
+/// `ERROR_INVALID_ARGUMENT` with the part count in `*count`; other errors negative.
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for 5 f64s, `count` for one.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_part_info_v1(
+    input: *const u8,
+    input_length: usize,
+    kind: u32,
+    index: u64,
+    output: *mut f64,
+    count: *mut u64,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if input_length == 0
+            || output.is_null()
+            || count.is_null()
+            || !span_metadata_is_valid(input, input_length)
+        {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let brep = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match part_info(brep, kind, index) {
+            Ok(values) => {
+                unsafe {
+                    ptr::copy_nonoverlapping(values.as_ptr(), output, 5);
+                    *count = 0;
+                }
+                0
+            }
+            Err((code, parts)) => {
+                unsafe { *count = parts as u64 };
+                code
+            }
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Most samples one [`wire_samples`] call takes.
+pub const MAX_WIRE_SAMPLES: u32 = 1 << 16;
+
+/// `per` points along the ONE wire in `brep`, at the midpoints of `per` equal steps of its
+/// composite parameter, flattened `xyz`. `ERROR_INVALID_ARGUMENT` unless exactly one wire.
+pub fn wire_samples(brep: &[u8], per: u32) -> Result<Vec<f64>, i64> {
+    if per == 0 || per > MAX_WIRE_SAMPLES {
+        return Err(ERROR_INVALID_ARGUMENT);
+    }
+    let mut out = vec![0.0f64; 3 * per as usize];
+    let status = unsafe {
+        narwhal_occt_adapter_wire_samples(brep.as_ptr(), brep.len(), per, out.as_mut_ptr())
+    };
+    if status != ADAPTER_OK {
+        return Err(adapter_error(status));
+    }
+    Ok(out)
+}
+
+/// [`wire_samples`] into `output` (3 * `per` doubles): 0 or a negative error.
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for 3 * `per` f64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_wire_samples_v1(
+    input: *const u8,
+    input_length: usize,
+    per: u32,
+    output: *mut f64,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if input_length == 0 || output.is_null() || !span_metadata_is_valid(input, input_length) {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let brep = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match wire_samples(brep, per) {
+            Ok(points) => {
+                unsafe { ptr::copy_nonoverlapping(points.as_ptr(), output, points.len()) };
+                0
+            }
+            Err(code) => code,
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Oriented world end points `[first xyz, last xyz]` of unique edge `index` (1-based), in
+/// its topological walking direction. `Err((ERROR_INVALID_ARGUMENT, edge count))` when out
+/// of range; `ERROR_POLICY_REFUSED` for a degenerated edge or a missing vertex.
+pub fn edge_ends(brep: &[u8], index: u64) -> Result<[f64; 6], (i64, usize)> {
+    let mut out = [0.0f64; 6];
+    let mut count = 0usize;
+    let status = unsafe {
+        narwhal_occt_adapter_edge_ends(
+            brep.as_ptr(),
+            brep.len(),
+            index,
+            out.as_mut_ptr(),
+            &mut count,
+        )
+    };
+    if status != ADAPTER_OK {
+        return Err((adapter_error(status), count));
+    }
+    Ok(out)
+}
+
+/// [`edge_ends`]: writes 6 doubles and returns 0; an out-of-range `index` returns
+/// `ERROR_INVALID_ARGUMENT` with the edge count in `*count`; other errors negative.
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for 6 f64s, `count` for one.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_edge_ends_v1(
+    input: *const u8,
+    input_length: usize,
+    index: u64,
+    output: *mut f64,
+    count: *mut u64,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if input_length == 0
+            || output.is_null()
+            || count.is_null()
+            || !span_metadata_is_valid(input, input_length)
+        {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let brep = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match edge_ends(brep, index) {
+            Ok(values) => {
+                unsafe {
+                    ptr::copy_nonoverlapping(values.as_ptr(), output, 6);
+                    *count = 0;
+                }
+                0
+            }
+            Err((code, edges)) => {
+                unsafe { *count = edges as u64 };
+                code
+            }
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// The exact interior G1 breaks of the ONE edge in `brep` (the one-degree rule
+/// `extrusion_crease_curves` uses); empty when its 3D curve is not a B-spline.
+/// `ERROR_POLICY_REFUSED` for an undefined one-sided tangent; `ERROR_INVALID_ARGUMENT` when
+/// `brep` does not hold exactly one edge.
+pub fn kink_parameters(brep: &[u8]) -> Result<Vec<f64>, i64> {
+    let mut out = vec![0.0f64; 16];
+    loop {
+        let mut count = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_kink_parameters(
+                brep.as_ptr(),
+                brep.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut count,
+            )
+        };
+        if status == ADAPTER_BUFFER_TOO_SMALL && count > out.len() {
+            out.resize(count, 0.0);
+            continue;
+        }
+        if status != ADAPTER_OK {
+            return Err(adapter_error(status));
+        }
+        out.truncate(count);
+        return Ok(out);
+    }
+}
+
+/// [`kink_parameters`]: returns the break count, writing them when it fits `output_capacity`
+/// (query with capacity 0), or a negative error.
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for `output_capacity` f64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_kink_parameters_v1(
+    input: *const u8,
+    input_length: usize,
+    output: *mut f64,
+    output_capacity: usize,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if input_length == 0
+            || (output.is_null() && output_capacity != 0)
+            || !span_metadata_is_valid(input, input_length)
+        {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let brep = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match kink_parameters(brep) {
+            Ok(kinks) => {
+                if kinks.len() <= output_capacity {
+                    unsafe { ptr::copy_nonoverlapping(kinks.as_ptr(), output, kinks.len()) };
+                }
+                kinks.len() as i64
+            }
+            Err(code) => code,
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// The FROZEN schema-1 summary volume: plain `BRepGProp::VolumeProperties` at 1e-13,
+/// deliberately not the span-safe measurement (saved documents recorded this algorithm).
+pub fn schema1_volume(brep: &[u8]) -> Result<f64, i64> {
+    let mut out = 0.0f64;
+    let status =
+        unsafe { narwhal_occt_adapter_schema1_volume(brep.as_ptr(), brep.len(), &mut out) };
+    if status != ADAPTER_OK {
+        return Err(adapter_error(status));
+    }
+    Ok(out)
+}
+
+/// [`schema1_volume`] into `*output`; 0 or a negative error.
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for one f64.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_schema1_volume_v1(
+    input: *const u8,
+    input_length: usize,
+    output: *mut f64,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if input_length == 0 || output.is_null() || !span_metadata_is_valid(input, input_length) {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let brep = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match schema1_volume(brep) {
+            Ok(v) => {
+                unsafe { *output = v };
+                0
+            }
+            Err(code) => code,
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// This kernel's current BinTools format version.
+#[no_mangle]
+pub extern "C" fn narwhal_geometry_core_binary_format_v1() -> i64 {
+    i64::from(unsafe { narwhal_occt_adapter_binary_format() })
+}
+
+/// Bounds this kernel's default OCCT thread pool to `threads` (>= 1; 0 only reads it);
+/// returns the pool's resulting thread count, or a negative error.
+#[no_mangle]
+pub extern "C" fn narwhal_geometry_core_validation_threads_v1(threads: u32) -> i64 {
+    let Ok(threads) = i32::try_from(threads) else {
+        return ERROR_INVALID_ARGUMENT;
+    };
+    match unsafe { narwhal_occt_adapter_validation_threads(threads) } {
+        count if count > 0 => i64::from(count),
+        status => adapter_error(status),
+    }
+}
+
+unsafe extern "C" fn collect_blob(context: *mut c_void, bytes: *const u8, count: usize) {
+    if context.is_null() || (bytes.is_null() && count != 0) {
+        return;
+    }
+    let sink = unsafe { &mut *context.cast::<Vec<Vec<u8>>>() };
+    sink.push(if count == 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(bytes, count) }.to_vec()
+    });
+}
+
+/// `occt_backend.unique_faces` / `_unique_edges` / `_unique_vertices`: every unique
+/// sub-shape of `kind` (1 face, 2 edge, 3 vertex) in `TopExp::MapShapes` order, each as its
+/// own exact BinTools blob.
+pub fn subshapes(brep: &[u8], kind: u32) -> Result<Vec<Vec<u8>>, Refusal> {
+    let mut parts: Vec<Vec<u8>> = Vec::new();
+    let status = unsafe {
+        narwhal_occt_adapter_subshapes(
+            brep.as_ptr(),
+            brep.len(),
+            kind,
+            (&mut parts as *mut Vec<Vec<u8>>).cast(),
+            collect_blob,
+        )
+    };
+    if status != ADAPTER_OK {
+        return Err(Refusal {
+            code: adapter_error(status),
+            detail: "the sub-shapes could not be read".into(),
+        });
+    }
+    Ok(parts)
+}
+
+/// Every [`subshapes`] blob packed as `[u64 LE length][bytes]...` (the `compound_v1` input
+/// layout).
+pub fn pack_subshapes(parts: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(parts.iter().map(|p| p.len() + 8).sum());
+    for part in parts {
+        out.extend_from_slice(&(part.len() as u64).to_le_bytes());
+        out.extend_from_slice(part);
+    }
+    out
+}
+
+/// The last query: (input bytes, kind, packed result), kept for the fill call.
+type SubshapeEntry = (Vec<u8>, u32, Vec<u8>);
+
+static LAST_SUBSHAPES: Mutex<Option<SubshapeEntry>> = Mutex::new(None);
+
+/// [`subshapes`] packed by [`pack_subshapes`]: returns the packed length, copying when
+/// `capacity` holds it (the result is kept for the immediate fill call); negative on error.
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for `capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_subshapes_v1(
+    input: *const u8,
+    input_length: usize,
+    kind: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if input_length == 0
+            || !(1..=6).contains(&kind)
+            || !span_metadata_is_valid(input, input_length)
+            || (capacity != 0 && !span_metadata_is_valid(output.cast_const(), capacity))
+        {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let brep = unsafe { std::slice::from_raw_parts(input, input_length) };
+        let mut cache = LAST_SUBSHAPES.lock().unwrap_or_else(|e| e.into_inner());
+        let hit = matches!(&*cache, Some((b, k, _)) if b == brep && *k == kind);
+        if !hit {
+            match subshapes(brep, kind) {
+                Ok(parts) => *cache = Some((brep.to_vec(), kind, pack_subshapes(&parts))),
+                Err(refusal) => return refusal.code,
+            }
+        }
+        let length = cache.as_ref().map_or(0, |entry| entry.2.len());
+        if length > MAX_BUFFER_BYTES {
+            *cache = None;
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        if capacity >= length && length > 0 {
+            if let Some((_, _, packed)) = cache.take() {
+                unsafe { ptr::copy_nonoverlapping(packed.as_ptr(), output, length) };
+            }
+        }
+        length as i64
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// The unique-map ids (1-based) of kind `other` related to part `index` of `kind` (1 face,
+/// 2 edge, 3 vertex): the parts below it in first-met order, or the parts containing it in
+/// ascending order; the same kind is the part itself. Out of range is refused by name.
+pub fn incidence(brep: &[u8], kind: u32, index: u64, other: u32) -> Result<Vec<u64>, Refusal> {
+    let names = ["", "face", "edge", "vertex"];
+    if !(1..=3).contains(&kind) || !(1..=3).contains(&other) {
+        return Err(Refusal {
+            code: ERROR_INVALID_ARGUMENT,
+            detail: "incidence kinds are 1 face, 2 edge, 3 vertex".into(),
+        });
+    }
+    let mut ids = vec![0u64; 64];
+    let mut count = 0usize;
+    let mut status = unsafe {
+        narwhal_occt_adapter_incidence(
+            brep.as_ptr(),
+            brep.len(),
+            kind,
+            index,
+            other,
+            ids.as_mut_ptr(),
+            ids.len(),
+            &mut count,
+        )
+    };
+    if status == 1 {
+        ids = vec![0u64; count];
+        status = unsafe {
+            narwhal_occt_adapter_incidence(
+                brep.as_ptr(),
+                brep.len(),
+                kind,
+                index,
+                other,
+                ids.as_mut_ptr(),
+                ids.len(),
+                &mut count,
+            )
+        };
+    }
+    match status {
+        ADAPTER_OK => {
+            ids.truncate(count);
+            Ok(ids)
+        }
+        -1 => Err(Refusal {
+            code: ERROR_POLICY_REFUSED,
+            detail: format!(
+                "{} {index} is out of range; this shape has {count} {}s",
+                names[kind as usize], names[kind as usize]
+            ),
+        }),
+        _ => Err(Refusal {
+            code: adapter_error(status),
+            detail: "the topology could not be read".into(),
+        }),
+    }
+}
+
+/// [`incidence`]: returns the id count, writing the ids when `capacity` holds them all;
+/// negative with a NUL `detail` on refusal.
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for `capacity` u64s,
+/// `detail` for `detail_capacity` bytes.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_incidence_v1(
+    input: *const u8,
+    input_length: usize,
+    kind: u32,
+    index: u64,
+    other: u32,
+    output: *mut u64,
+    capacity: usize,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        write_detail(detail, detail_capacity, "");
+        if input_length == 0
+            || !span_metadata_is_valid(input, input_length)
+            || (capacity != 0 && !span_metadata_is_valid(output.cast_const(), capacity))
+        {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let brep = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match incidence(brep, kind, index, other) {
+            Err(refusal) => {
+                write_detail(detail, detail_capacity, &refusal.detail);
+                refusal.code
+            }
+            Ok(ids) => {
+                if capacity >= ids.len() && !ids.is_empty() {
+                    unsafe { ptr::copy_nonoverlapping(ids.as_ptr(), output, ids.len()) };
+                }
+                ids.len() as i64
+            }
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
 /// The labels `document_planar_normalized_types` gives each `GeomAbs_SurfaceType`: PLANE and
 /// BSPLINE by name, the rest as Python's OCP prints the enum.
 const NORMALIZED_TYPE_LABELS: [&str; 11] = [
@@ -1223,6 +1772,284 @@ mod tests {
                 (v(&poles[0]), v(poles.last().unwrap()))
             }
         }
+    }
+
+    #[test]
+    fn wire_samples_and_outer_wires() {
+        // An L polyline: parameter 0..1 on the first edge (length 2), 1..2 on the second (3).
+        let wire = crate::recipe_profiles::wire_bytes(
+            br#"{"ctype":"polyline","points":[[0,0,0],[2,0,0],[2,3,0]]}"#,
+            false,
+        )
+        .unwrap();
+        let points = wire_samples(&wire, 4).unwrap();
+        let close = |a: &[f64], b: [f64; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-12);
+        assert!(close(&points[0..3], [0.5, 0.0, 0.0]), "{points:?}");
+        assert!(close(&points[3..6], [1.5, 0.0, 0.0]), "{points:?}");
+        assert!(close(&points[6..9], [2.0, 0.75, 0.0]), "{points:?}");
+        assert!(close(&points[9..12], [2.0, 2.25, 0.0]), "{points:?}");
+        assert_eq!(wire_samples(&wire, 0), Err(ERROR_INVALID_ARGUMENT));
+        let cube = replayed(r#"{"kind":"box","dx":1,"dy":2,"dz":3}"#);
+        assert_eq!(wire_samples(&cube, 4), Err(ERROR_INVALID_ARGUMENT));
+        // A drilled face's OUTER wire is its 4-edge rectangle, never the hole's circle.
+        let drilled = replayed(
+            r#"{"kind":"boolean","op":"DIFFERENCE","a":{"kind":"box","dx":4,"dy":4,"dz":1},"b":{"kind":"cylinder","radius":1,"height":3,"xform":[1,0,0,2, 0,1,0,2, 0,0,1,-1, 0,0,0,1]}}"#,
+        );
+        let holed: Vec<Vec<u8>> = subshapes(&drilled, 1)
+            .unwrap()
+            .into_iter()
+            .filter(|f| subshapes(f, 2).unwrap().len() == 5)
+            .collect();
+        assert_eq!(
+            holed.len(),
+            2,
+            "top and bottom: a rectangle and a circle each"
+        );
+        for face in &holed {
+            let outer = subshapes(face, 6).unwrap();
+            assert_eq!(outer.len(), 1);
+            assert_eq!(subshapes(&outer[0], 2).unwrap().len(), 4);
+        }
+        assert_eq!(subshapes(&cube, 6).unwrap_err().code, ERROR_POLICY_REFUSED);
+    }
+
+    #[test]
+    fn edge_ends_follow_the_edge_walking_direction() {
+        // A degree-1 polyline wire: its two edges walk (0,0,0)->(2,0,0)->(2,3,0).
+        let wire = crate::recipe_profiles::wire_bytes(
+            br#"{"ctype":"polyline","points":[[0,0,0],[2,0,0],[2,3,0]]}"#,
+            false,
+        )
+        .unwrap();
+        let mut ends: Vec<[f64; 6]> = (1..=2).map(|e| edge_ends(&wire, e).unwrap()).collect();
+        ends.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[4].total_cmp(&b[4])));
+        assert_eq!(
+            ends,
+            vec![
+                [0.0, 0.0, 0.0, 2.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0, 2.0, 3.0, 0.0]
+            ]
+        );
+        assert_eq!(edge_ends(&wire, 3), Err((ERROR_INVALID_ARGUMENT, 2)));
+        assert_eq!(edge_ends(&wire, 0), Err((ERROR_INVALID_ARGUMENT, 2)));
+        // Each box face walks one closed loop: its edges' starts are exactly their ends. Half
+        // of the edges run reversed in their face, so ignoring orientation breaks the loop.
+        let cube = replayed(r#"{"kind":"box","dx":1,"dy":2,"dz":3}"#);
+        for face in subshapes(&cube, 1).unwrap() {
+            let ends: Vec<[f64; 6]> = (1..=4).map(|e| edge_ends(&face, e).unwrap()).collect();
+            let key = |p: &[f64]| p.iter().map(|v| v.to_bits()).collect::<Vec<u64>>();
+            let mut starts: Vec<Vec<u64>> = ends.iter().map(|e| key(&e[..3])).collect();
+            let mut stops: Vec<Vec<u64>> = ends.iter().map(|e| key(&e[3..])).collect();
+            starts.sort();
+            stops.sort();
+            assert_eq!(starts, stops, "a face loop does not close");
+            starts.dedup();
+            assert_eq!(starts.len(), 4, "four distinct corners");
+        }
+        // A cone's apex edge is degenerated: no usable ends.
+        let cone = replayed(r#"{"kind":"cone","radius":2,"height":3}"#);
+        let refused = (1..=3)
+            .filter(|&e| matches!(edge_ends(&cone, e), Err((ERROR_POLICY_REFUSED, 3))))
+            .count();
+        assert_eq!(refused, 1);
+    }
+
+    #[test]
+    fn kink_parameters_find_the_exact_g1_breaks_of_one_edge() {
+        let wire = |json: &str| crate::recipe_profiles::wire_bytes(json.as_bytes(), false).unwrap();
+        // A degree-1 corner at knot 1, a 45-degree bend at 2 and a straight knot at 3.
+        let corner = wire(
+            r#"{"ctype":"nurbs","degree":1,"poles":[[0,0,0],[1,0,0],[1,1,0],[2,2,0],[3,3,0]],"knots":[0,1,2,3,4]}"#,
+        );
+        assert_eq!(kink_parameters(&corner).unwrap(), vec![1.0, 2.0]);
+        // A smooth quadratic has no break; a circle is not a B-spline.
+        let smooth = wire(
+            r#"{"ctype":"nurbs","degree":2,"poles":[[0,0,0],[1,0,0],[2,1,0],[3,3,0]],"knots":[0,0,1,2,2]}"#,
+        );
+        assert_eq!(kink_parameters(&smooth).unwrap(), Vec::<f64>::new());
+        let circle = wire(r#"{"ctype":"circle","center":[0,0,0],"normal":[0,0,1],"radius":2}"#);
+        assert_eq!(kink_parameters(&circle).unwrap(), Vec::<f64>::new());
+        // A whole box is not ONE edge.
+        let cube = replayed(r#"{"kind":"box","dx":1,"dy":1,"dz":1}"#);
+        assert_eq!(kink_parameters(&cube), Err(ERROR_INVALID_ARGUMENT));
+        let mut none = [0.0f64; 0];
+        let count = unsafe {
+            narwhal_geometry_core_kink_parameters_v1(
+                corner.as_ptr(),
+                corner.len(),
+                none.as_mut_ptr(),
+                0,
+            )
+        };
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn schema1_volume_format_and_threads() {
+        let cone = replayed(r#"{"kind":"cone","radius":2,"height":3}"#);
+        let v = schema1_volume(&cone).unwrap();
+        assert!((v - std::f64::consts::PI * 4.0).abs() < 1e-9, "{v}");
+        assert!(schema1_volume(b"not a brep").is_err());
+        assert_eq!(narwhal_geometry_core_binary_format_v1(), 4);
+        // OCCT refuses Init while another test's parallel work holds the shared default pool
+        // (ERROR_UNEXPECTED_FAILURE); a worker bounds it at startup, before any such work.
+        let bound = |threads: u32| {
+            for _ in 0..500 {
+                let status = narwhal_geometry_core_validation_threads_v1(threads);
+                if status != ERROR_UNEXPECTED_FAILURE {
+                    return status;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            ERROR_UNEXPECTED_FAILURE
+        };
+        assert_eq!(bound(2), 2);
+        assert_eq!(bound(3), 3);
+        assert_eq!(bound(0), 3, "0 reads the pool without changing it");
+        assert_eq!(bound(2), 2);
+        assert_eq!(bound(0), 2);
+        assert_eq!(
+            narwhal_geometry_core_validation_threads_v1(u32::MAX),
+            ERROR_INVALID_ARGUMENT
+        );
+    }
+
+    #[test]
+    fn part_info_reads_types_points_and_midpoints() {
+        let cone = replayed(r#"{"kind":"cone","radius":2,"height":3}"#);
+        // Faces: GeomAbs_Cone (2) and GeomAbs_Plane (0).
+        let mut types: Vec<f64> = (1..=2)
+            .map(|f| part_info(&cone, 1, f).unwrap()[0])
+            .collect();
+        types.sort_by(f64::total_cmp);
+        assert_eq!(types, vec![0.0, 2.0]);
+        // Edges: the base circle, the seam line and the degenerated apex (which OCCT also
+        // reads as a zero-radius circle, so the base circle is the non-degenerated one).
+        let edges: Vec<[f64; 5]> = (1..=3).map(|e| part_info(&cone, 2, e).unwrap()).collect();
+        assert_eq!(edges.iter().filter(|e| e[1] == 1.0).count(), 1, "{edges:?}");
+        let circle = edges
+            .iter()
+            .find(|e| e[0] == 1.0 && e[1] == 0.0)
+            .expect("a GeomAbs_Circle edge");
+        // The base circle's parameter midpoint is at angle pi on the radius-2 circle.
+        assert!(
+            (circle[2] + 2.0).abs() < 1e-12 && circle[3].abs() < 1e-12,
+            "{circle:?}"
+        );
+        let points: Vec<[f64; 5]> = (1..=2).map(|v| part_info(&cone, 3, v).unwrap()).collect();
+        assert!(points
+            .iter()
+            .any(|p| (p[4] - 3.0).abs() < 1e-12 && p[2].abs() < 1e-12));
+        assert_eq!(
+            part_info(&cone, 2, 4).unwrap_err(),
+            (ERROR_INVALID_ARGUMENT, 3)
+        );
+        assert_eq!(part_info(&cone, 2, 0).unwrap_err().1, 3);
+    }
+
+    #[test]
+    fn subshapes_traverse_solids_and_compound_children_in_order() {
+        let cube = replayed(r#"{"kind":"box","dx":1,"dy":1,"dz":1}"#);
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":1,"height":2}"#);
+        let packed = pack_subshapes(&[cylinder.clone(), cube.clone()]);
+        let n = unsafe {
+            crate::exact_conversion::narwhal_geometry_core_compound_v1(
+                packed.as_ptr(),
+                packed.len(),
+                ptr::null_mut(),
+                0,
+            )
+        };
+        assert!(n > 0, "{n}");
+        let mut group = vec![0u8; n as usize];
+        let wrote = unsafe {
+            crate::exact_conversion::narwhal_geometry_core_compound_v1(
+                packed.as_ptr(),
+                packed.len(),
+                group.as_mut_ptr(),
+                group.len(),
+            )
+        };
+        assert_eq!(wrote, n);
+        // Children and solids come back in order: the cylinder (3 faces), then the box (6).
+        for kind in [4, 5] {
+            let faces: Vec<usize> = subshapes(&group, kind)
+                .unwrap()
+                .iter()
+                .map(|part| subshapes(part, 1).unwrap().len())
+                .collect();
+            assert_eq!(faces, vec![3, 6], "kind {kind}");
+        }
+        // A group of a face and a solid: two children, one solid.
+        let face = subshapes(&cylinder, 1).unwrap().remove(0);
+        let mixed_packed = pack_subshapes(&[face, cube.clone()]);
+        let mut mixed = vec![0u8; 1 << 16];
+        let m = unsafe {
+            crate::exact_conversion::narwhal_geometry_core_compound_v1(
+                mixed_packed.as_ptr(),
+                mixed_packed.len(),
+                mixed.as_mut_ptr(),
+                mixed.len(),
+            )
+        };
+        assert!(m > 0, "{m}");
+        mixed.truncate(m as usize);
+        let faces_of = |kind| -> Vec<usize> {
+            subshapes(&mixed, kind)
+                .unwrap()
+                .iter()
+                .map(|part| subshapes(part, 1).unwrap().len())
+                .collect()
+        };
+        assert_eq!(faces_of(5), vec![1, 6]);
+        assert_eq!(faces_of(4), vec![6]);
+        // A lone solid is one solid, but not a group compound.
+        assert_eq!(subshapes(&cube, 4).unwrap().len(), 1);
+        assert_eq!(subshapes(&cube, 5).unwrap_err().code, ERROR_POLICY_REFUSED);
+        assert_eq!(
+            subshapes(&cube, 7).unwrap_err().code,
+            ERROR_INVALID_ARGUMENT
+        );
+    }
+
+    #[test]
+    fn subshapes_and_incidence_follow_the_unique_maps() {
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":1,"height":2}"#);
+        let counts: Vec<usize> = (1..=3)
+            .map(|k| subshapes(&cylinder, k).unwrap().len())
+            .collect();
+        assert_eq!(
+            counts,
+            vec![3, 3, 2],
+            "faces, edges (2 circles + seam), vertices"
+        );
+        // Each face blob is a FACE whose own faces are just itself.
+        for blob in subshapes(&cylinder, 1).unwrap() {
+            assert_eq!(subshapes(&blob, 1).unwrap().len(), 1);
+        }
+        let packed = pack_subshapes(&subshapes(&cylinder, 3).unwrap());
+        // Two vertex blobs: the first length prefix leaves room for the second.
+        assert!(u64::from_le_bytes(packed[..8].try_into().unwrap()) as usize + 8 < packed.len());
+        // The lateral face holds all 3 edges (the seam once) and both vertices; a cap holds one
+        // circle and one vertex. A circle lies on the wall and one cap.
+        let lateral = (1..=3)
+            .find(|&f| incidence(&cylinder, 1, f, 2).unwrap().len() == 3)
+            .expect("a face with three edges");
+        assert_eq!(incidence(&cylinder, 1, lateral, 3).unwrap().len(), 2);
+        let seam = (1..=3)
+            .find(|&e| incidence(&cylinder, 2, e, 1).unwrap() == vec![lateral])
+            .expect("the seam lies on the wall only");
+        for e in (1..=3).filter(|&e| e != seam) {
+            let faces = incidence(&cylinder, 2, e, 1).unwrap();
+            assert_eq!(faces.len(), 2, "{faces:?}");
+            assert!(faces.windows(2).all(|w| w[0] < w[1]));
+            assert_eq!(incidence(&cylinder, 2, e, 3).unwrap().len(), 1);
+        }
+        assert_eq!(incidence(&cylinder, 3, 1, 3).unwrap(), vec![1]);
+        let err = incidence(&cylinder, 1, 4, 2).unwrap_err();
+        assert_eq!(err.detail, "face 4 is out of range; this shape has 3 faces");
+        assert!(incidence(&cylinder, 0, 1, 2).is_err());
+        assert!(subshapes(b"not a brep", 1).is_err());
     }
 
     #[test]
