@@ -30,6 +30,7 @@ mod docstate;
 mod effects_curves;
 mod effects_move_parts;
 mod effects_surfaces;
+mod effects_sweeps;
 mod extract;
 mod gumball_menu;
 mod input;

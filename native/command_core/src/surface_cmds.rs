@@ -498,12 +498,16 @@ pub fn payload(
             if r.sections.is_empty() {
                 return Err("Sweep1: select at least one cross-section curve".into());
             }
-            if r.sections.len() > 1 {
-                return Err(
-                    "Sweep1: more than one cross-section is not implemented in the \
-                            native host yet"
-                        .into(),
-                );
+            // MEASURED `Sweep1Cmd.execute`: two to four sections take the bounded
+            // Freeform route; `corners` carries the frame style.
+            r.corners = state.style.clone().unwrap_or_else(|| "Freeform".into());
+            let n = r.sections.len();
+            if n > 1 && (r.corners != "Freeform" || n > 4) {
+                return Err(format!(
+                    "Sweep1: {} with {n} cross-sections is not implemented yet; bounded \
+                     Freeform supports two to four. Nothing was created.",
+                    r.corners
+                ));
             }
         }
         CommandId::DupEdge | CommandId::DupBorder => r.corners = output_layer,
@@ -621,9 +625,32 @@ pub struct SurfaceState {
     pub picks: Vec<[f64; 3]>,
     /// MoveFace / MoveEdge: the part picked in the viewport (1-based id).
     pub part: Option<u32>,
+    /// Sweep1's frame style (Freeform / Roadlike), None until one is chosen.
+    pub style: Option<String>,
 }
 
 impl SurfaceState {
+    /// MEASURED `Sweep1Cmd.on_mode`: Freeform / Roadlike set the frame style.
+    pub fn feed_sweep(
+        &mut self,
+        protocol: &mut Protocol,
+        input: Input<'_>,
+        ctx: &Context<'_>,
+    ) -> Result<Step, Error> {
+        let line = match input {
+            Input::Cancel => return Ok(Step::finish(Some("Sweep1 cancelled".into()))),
+            Input::Point(p) => return protocol.feed_point(p).ok_or(Error::Unsupported),
+            Input::CurvePoint(..) => return Err(Error::Malformed),
+            Input::Enter => "",
+            Input::Text(t) | Input::TextWithCursor(t, _) => t,
+        };
+        if let Some(m @ ("Freeform" | "Roadlike")) = protocol.peek_mode(line, ctx) {
+            self.style = Some(m.to_string());
+            return Ok(Step::stay(Some(format!("Sweep1: frame style {m}"))));
+        }
+        Ok(protocol.feed_text(line, ctx))
+    }
+
     /// MEASURED `_MoveSubObjectCmd._feed` / `pick_face` / `MoveEdgeCmd.pick_edge`: a viewport
     /// pick names the part (the click point is never stored); a typed point at "Select a
     /// face/edge" is resolved on the exact solid by the host.

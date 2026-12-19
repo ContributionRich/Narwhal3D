@@ -383,3 +383,47 @@ fn moveface_and_moveedge_steps_picks_and_options_match_python() {
         (vec!["id3".to_string()], vec![4], "None".to_string())
     );
 }
+
+#[test]
+fn sweep1_takes_two_to_four_freeform_sections_in_typed_order() {
+    // MEASURED `Sweep1Cmd`: sections typed one per line, Enter sweeps them in that order.
+    let r = run(
+        CommandId::Sweep1,
+        &[
+            Input::Text("id1"),
+            Input::Text("id3"),
+            Input::Text("id2"),
+            Input::Enter,
+        ],
+    )
+    .1
+    .unwrap();
+    assert_eq!(r.sections, vec!["id3".to_string(), "id2".to_string()]);
+    assert_eq!(r.corners, "Freeform");
+    // Roadlike with two sections, and five sections, are refused by name.
+    let (_, r, m) = run(
+        CommandId::Sweep1,
+        &[
+            Input::Text("id1"),
+            Input::Text("Roadlike"),
+            Input::Text("id3"),
+            Input::Text("id2"),
+            Input::Enter,
+        ],
+    );
+    assert!(r.is_none(), "{r:?} {m}");
+    assert_eq!(
+        m,
+        "Sweep1: Roadlike with 2 cross-sections is not implemented yet; bounded Freeform \
+         supports two to four. Nothing was created."
+    );
+    let mut five = vec![Input::Text("id1")];
+    five.extend(["a", "b", "c", "d", "e"].map(Input::Text));
+    five.push(Input::Enter);
+    let (_, r, m) = run(CommandId::Sweep1, &five);
+    assert!(r.is_none());
+    assert!(
+        m.starts_with("Sweep1: Freeform with 5 cross-sections"),
+        "{m}"
+    );
+}

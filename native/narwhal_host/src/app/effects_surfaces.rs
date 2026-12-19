@@ -497,6 +497,9 @@ impl App {
                 }
                 out
             }
+            CommandId::Sweep1 if r.sections.len() > 1 => {
+                vec![super::effects_sweeps::sweep1_freeform(doc, &r)?]
+            }
             CommandId::Sweep1 => {
                 let rail = curve_named(doc, &r.names[0]).map(typed_profile)?;
                 let section = curve_named(doc, &r.sections[0]).map(typed_profile)?;

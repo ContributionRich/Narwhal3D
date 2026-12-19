@@ -5421,6 +5421,10 @@ impl Session {
                 .feed_move_part(c, &mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::Sweep1) {
+            let step = next.surface.feed_sweep(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::SrfPt) {
             let step = next.surface.feed_srfpt(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
