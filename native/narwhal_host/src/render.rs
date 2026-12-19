@@ -50,6 +50,8 @@ pub fn background() -> [f64; 4] {
 pub fn pane_background(mode: Mode) -> [f64; 4] {
     if mode == Mode::Rendered {
         RENDERED_BACKGROUND
+    } else if let Some(s) = mode.line_style().filter(|s| s.paper) {
+        [s.paint[0] as f64, s.paint[1] as f64, s.paint[2] as f64, 1.0]
     } else {
         background()
     }
@@ -75,13 +77,55 @@ pub enum Mode {
     Rendered,
     /// Shaded faces at `GHOSTED_XRAY_ALPHA` over each other and the grid, edges shown.
     Ghosted,
+    /// NEW (OURS): shaded faces at [`XRAY_ALPHA`] that still hide the grid, with every
+    /// edge and curve drawn through every face (wires not depth-tested).
+    XRay,
+    /// NEW (OURS): hidden-line drawing: white faces hide what is behind them; edges,
+    /// curves, creases and the view's silhouettes in 2 px black ink; grid shown.
+    Technical,
+    /// NEW (OURS): Technical on paper-white, without grid, in 1 px ink.
+    Pen,
+    /// NEW (OURS): a pencil drawing: grainy cream paper, graphite lines in a doubled
+    /// stroke, hidden lines removed.
+    Artistic,
 }
+
+/// How a line-drawing mode ([`Mode::Technical`], [`Mode::Pen`]) paints (OURS).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineStyle {
+    /// Faces (and, when `paper`, the pane) in this sRGB colour.
+    pub paint: [f32; 3],
+    /// Every line in this sRGB colour.
+    pub ink: [f32; 3],
+    /// Pixel offsets each line is drawn at (its width).
+    pub offsets: &'static [(f32, f32)],
+    /// The pane is painted `paint` (no grid) instead of the theme background.
+    pub paper: bool,
+    /// Paper grain: +- this much sRGB noise per pixel on paint.
+    pub grain: f32,
+}
+
+/// OURS: Artistic's cream paper and graphite (sRGB).
+pub const ARTISTIC_PAPER: [f32; 3] = [0.95, 0.93, 0.87];
+pub const ARTISTIC_GRAPHITE: [f32; 3] = [0.30, 0.30, 0.33];
+/// OURS: a 2 px pen (four 1 px passes).
+pub const WIDE: &[(f32, f32)] = &[(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)];
+/// OURS: crease edges are drawn where adjacent display-mesh faces turn more than this.
+pub const CREASE_COS: f32 = 0.766; // cos 40 degrees
 
 impl Mode {
     /// The implemented modes in the Blender app's catalog order (`views.DISPLAY_MODES`
     /// filtered on `implemented`, as its Display panel lists them).
-    pub const IMPLEMENTED: [Mode; 4] =
-        [Mode::Wireframe, Mode::Shaded, Mode::Rendered, Mode::Ghosted];
+    pub const IMPLEMENTED: [Mode; 8] = [
+        Mode::Wireframe,
+        Mode::Shaded,
+        Mode::Rendered,
+        Mode::Ghosted,
+        Mode::XRay,
+        Mode::Technical,
+        Mode::Pen,
+        Mode::Artistic,
+    ];
 
     /// The mode's catalog name (pure_core display_modes `_MODE_NAMES`).
     pub fn name(self) -> &'static str {
@@ -90,12 +134,47 @@ impl Mode {
             Mode::Shaded => "Shaded",
             Mode::Rendered => "Rendered",
             Mode::Ghosted => "Ghosted",
+            Mode::XRay => "X-Ray",
+            Mode::Technical => "Technical",
+            Mode::Pen => "Pen",
+            Mode::Artistic => "Artistic",
         }
     }
 
     /// Faces hide what is behind them (picking and snapping occlude).
     pub fn opaque(self) -> bool {
-        matches!(self, Mode::Shaded | Mode::Rendered)
+        matches!(
+            self,
+            Mode::Shaded | Mode::Rendered | Mode::Technical | Mode::Pen | Mode::Artistic
+        )
+    }
+
+    /// A line-drawing mode's style (OURS), `None` for the others.
+    pub fn line_style(self) -> Option<LineStyle> {
+        match self {
+            Mode::Technical => Some(LineStyle {
+                paint: [1.0; 3],
+                ink: [0.0; 3],
+                offsets: WIDE,
+                paper: false,
+                grain: 0.0,
+            }),
+            Mode::Pen => Some(LineStyle {
+                paint: [1.0; 3],
+                ink: [0.0; 3],
+                offsets: &[(0.0, 0.0)],
+                paper: true,
+                grain: 0.0,
+            }),
+            Mode::Artistic => Some(LineStyle {
+                paint: ARTISTIC_PAPER,
+                ink: ARTISTIC_GRAPHITE,
+                offsets: &[(0.0, 0.0), (1.0, 1.0)],
+                paper: true,
+                grain: 0.035,
+            }),
+            _ => None,
+        }
     }
 }
 
@@ -126,6 +205,11 @@ pub fn parse_mode(text: &str) -> Result<Mode, String> {
             dm::DISPLAY_MODE_SHADED => Ok(Mode::Shaded),
             dm::DISPLAY_MODE_RENDERED => Ok(Mode::Rendered),
             dm::DISPLAY_MODE_GHOSTED => Ok(Mode::Ghosted),
+            // NEW natively (the Blender app refuses it).
+            dm::DISPLAY_MODE_XRAY => Ok(Mode::XRay),
+            dm::DISPLAY_MODE_TECHNICAL => Ok(Mode::Technical),
+            dm::DISPLAY_MODE_PEN => Ok(Mode::Pen),
+            dm::DISPLAY_MODE_ARTISTIC => Ok(Mode::Artistic),
             id => Err(format!(
                 "the {} display mode is not implemented yet",
                 MODE_NAMES.get(id as usize).unwrap_or(&"?")
@@ -151,6 +235,8 @@ pub fn parse_mode(text: &str) -> Result<Mode, String> {
 pub const RENDERED_BACKGROUND: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
 /// MEASURED pure_core display_modes `GHOSTED_XRAY_ALPHA` (Blender `xray_alpha`).
 pub const GHOSTED_ALPHA: f32 = narwhal_pure_core::display_modes::GHOSTED_XRAY_ALPHA as f32;
+/// OURS: X-Ray's face opacity (mostly shaded; what is behind still shows).
+pub const XRAY_ALPHA: f32 = 0.7;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -165,10 +251,14 @@ struct Vertex {
 struct Uniforms {
     view_proj: [f32; 16],
     light: [f32; 4],
+    /// Line modes: face/paper colour (sRGB) and, in `.w`, the grain amplitude.
+    paint: [f32; 4],
+    /// Line modes: the ink colour (sRGB).
+    ink: [f32; 4],
 }
 
 const SHADER: &str = r#"
-struct U { view_proj: mat4x4<f32>, light: vec4<f32> };
+struct U { view_proj: mat4x4<f32>, light: vec4<f32>, paint: vec4<f32>, ink: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
 struct V { @builtin(position) pos: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) color: vec4<f32> };
 @vertex fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec4<f32>) -> V {
@@ -195,6 +285,15 @@ fn out(c: vec3<f32>, a: f32) -> vec4<f32> {
 @fragment fn fs_white(v: V) -> @location(0) vec4<f32> {
   let l = abs(dot(normalize(v.normal), u.light.xyz));
   return out(vec3<f32>(0.35 + 0.65 * l), v.color.a);
+}
+// Line modes: faces and paper in the paint colour, with per-pixel grain.
+@fragment fn fs_paint(v: V) -> @location(0) vec4<f32> {
+  let p = floor(v.pos.xy);
+  let h = fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453) * 2.0 - 1.0;
+  return out(to_linear(clamp(u.paint.rgb + vec3<f32>(h * u.paint.w), vec3<f32>(0.0), vec3<f32>(1.0))), 1.0);
+}
+@fragment fn fs_ink(v: V) -> @location(0) vec4<f32> {
+  return out(to_linear(u.ink.rgb), 1.0);
 }
 // A pane's own background: a full-view triangle in the given colour.
 @vertex fn vs_fill(@builtin(vertex_index) i: u32) -> V {
@@ -445,6 +544,18 @@ pub struct Renderer {
     glass_tris: Vec<[Vertex; 3]>,
     glass_buffer: Option<wgpu::Buffer>,
     lines: wgpu::RenderPipeline,
+    /// X-Ray: wires drawn through every face (no depth test).
+    lines_through: wgpu::RenderPipeline,
+    /// X-Ray: blended faces that write depth (the grid stays behind them).
+    xray_glass: wgpu::RenderPipeline,
+    /// Line modes: faces and the pane in the paint colour, lines in ink.
+    paint_faces: wgpu::RenderPipeline,
+    paint_fill: wgpu::RenderPipeline,
+    ink: wgpu::RenderPipeline,
+    /// Line modes: display-mesh edges between two faces (silhouette and crease
+    /// candidates) and their per-view line buffer.
+    outline_edges: Vec<OutlineEdge>,
+    outline_buffer: Option<wgpu::Buffer>,
     /// Rendered mode: white faces (opaque and glass) and the white pane fill.
     white: wgpu::RenderPipeline,
     white_glass: wgpu::RenderPipeline,
@@ -527,56 +638,62 @@ impl Renderer {
             immediate_size: 0,
         });
         let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4];
-        let blended = |topology, fragment: &str, bias: i32, depth: bool, glass: bool| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(fragment),
-                layout: Some(&pl),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("vs"),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<Vertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &attrs,
-                    })],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(fragment),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: glass.then_some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: Default::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: Some(depth && !glass),
-                    depth_compare: Some(if depth {
-                        wgpu::CompareFunction::LessEqual
-                    } else {
-                        wgpu::CompareFunction::Always
-                    }),
-                    stencil: Default::default(),
-                    bias: wgpu::DepthBiasState {
-                        constant: bias,
-                        slope_scale: if bias != 0 { 1.0 } else { 0.0 },
-                        clamp: 0.0,
+        // `write_glass`: a blended pipeline that still writes depth (X-Ray faces, drawn
+        // sorted back to front, so nearer faces blend over farther ones).
+        let blended_w =
+            |topology, fragment: &str, bias: i32, depth: bool, glass: bool, write_glass: bool| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(fragment),
+                    layout: Some(&pl),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some("vs"),
+                        buffers: &[Some(wgpu::VertexBufferLayout {
+                            array_stride: std::mem::size_of::<Vertex>() as u64,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &attrs,
+                        })],
+                        compilation_options: Default::default(),
                     },
-                }),
-                multisample: wgpu::MultisampleState {
-                    count: SAMPLES,
-                    ..Default::default()
-                },
-                multiview_mask: None,
-                cache: None,
-            })
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: Some(fragment),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend: glass.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                        compilation_options: Default::default(),
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(depth && (!glass || write_glass)),
+                        depth_compare: Some(if depth {
+                            wgpu::CompareFunction::LessEqual
+                        } else {
+                            wgpu::CompareFunction::Always
+                        }),
+                        stencil: Default::default(),
+                        bias: wgpu::DepthBiasState {
+                            constant: bias,
+                            slope_scale: if bias != 0 { 1.0 } else { 0.0 },
+                            clamp: 0.0,
+                        },
+                    }),
+                    multisample: wgpu::MultisampleState {
+                        count: SAMPLES,
+                        ..Default::default()
+                    },
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+        let blended = |topology, fragment: &str, bias: i32, depth: bool, glass: bool| {
+            blended_w(topology, fragment, bias, depth, glass, false)
         };
         let pipeline = |topology, fragment: &str, bias: i32, depth: bool| {
             blended(topology, fragment, bias, depth, false)
@@ -593,6 +710,15 @@ impl Renderer {
         // Faces are pushed back slightly so their own edges draw on top.
         let lit = pipeline(wgpu::PrimitiveTopology::TriangleList, "fs_lit", 2, true);
         let lines = pipeline(wgpu::PrimitiveTopology::LineList, "fs_flat", 0, true);
+        let lines_through = pipeline(wgpu::PrimitiveTopology::LineList, "fs_flat", 0, false);
+        let xray_glass = blended_w(
+            wgpu::PrimitiveTopology::TriangleList,
+            "fs_lit",
+            2,
+            true,
+            true,
+            true,
+        );
         let white = pipeline(wgpu::PrimitiveTopology::TriangleList, "fs_white", 2, true);
         let white_glass = blended(
             wgpu::PrimitiveTopology::TriangleList,
@@ -601,41 +727,47 @@ impl Renderer {
             true,
             true,
         );
+        let paint_faces = pipeline(wgpu::PrimitiveTopology::TriangleList, "fs_paint", 2, true);
+        let ink = pipeline(wgpu::PrimitiveTopology::LineList, "fs_ink", 0, true);
         // The pane fill: no depth test or write (the depth is cleared per frame).
-        let fill = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("fill"),
-            layout: Some(&pl),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_fill"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_flat"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: SAMPLES,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
+        let fill_with = |fragment: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("fill"),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_fill"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(fragment),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: SAMPLES,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let fill = fill_with("fs_flat");
+        let paint_fill = fill_with("fs_paint");
         let (grid_pipelines, grid_uniforms, grid_bind, grid_quad) = grid_resources(device, format);
         let picture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("picture"),
@@ -726,6 +858,13 @@ impl Renderer {
             glass_tris: Vec::new(),
             glass_buffer: None,
             lines,
+            lines_through,
+            xray_glass,
+            paint_faces,
+            paint_fill,
+            ink,
+            outline_edges: Vec::new(),
+            outline_buffer: None,
             white,
             white_glass,
             fill,
@@ -801,6 +940,15 @@ impl Renderer {
         }
         self.shaded = Self::upload(gpu, &v);
         self.opaque_tris = v.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+        self.outline_edges = outline_edges(self.opaque_tris.iter().chain(&self.glass_tris));
+        self.outline_buffer = (!self.outline_edges.is_empty()).then(|| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("outline"),
+                size: (self.outline_edges.len() * 2 * std::mem::size_of::<Vertex>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
         let all = self.opaque_tris.len() + self.glass_tris.len();
         self.ghost_buffer = (all > 0).then(|| {
             gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -986,7 +1134,16 @@ impl Renderer {
         let t = cam.target;
         let d = [e[0] - t[0], e[1] - t[1], e[2] - t[2]];
         let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let style = mode.line_style();
+        let (paint, ink) = style.map_or(([0.0; 4], [0.0; 4]), |s| {
+            (
+                [s.paint[0], s.paint[1], s.paint[2], s.grain],
+                [s.ink[0], s.ink[1], s.ink[2], 1.0],
+            )
+        });
         let u = Uniforms {
+            paint,
+            ink,
             view_proj: cols,
             light: [
                 (d[0] / n) as f32,
@@ -998,14 +1155,19 @@ impl Renderer {
         gpu.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
         // Transparent faces back to front from this view's eye (shifted coordinates).
-        let ghosted = mode == Mode::Ghosted;
+        let ghosted = matches!(mode, Mode::Ghosted | Mode::XRay);
+        let ghost_alpha = if mode == Mode::XRay {
+            XRAY_ALPHA
+        } else {
+            GHOSTED_ALPHA
+        };
         let glass_buffer = if ghosted {
             &self.ghost_buffer
         } else {
             &self.glass_buffer
         };
         let glass = match (glass_buffer, mode) {
-            (Some(b), Mode::Shaded | Mode::Rendered | Mode::Ghosted) => {
+            (Some(b), Mode::Shaded | Mode::Rendered | Mode::Ghosted | Mode::XRay) => {
                 let eye = [
                     (e[0] - o[0]) as f32,
                     (e[1] - o[1]) as f32,
@@ -1034,7 +1196,7 @@ impl Renderer {
                     sorted.extend_from_slice(&self.opaque_tris);
                     for t in &mut sorted {
                         for v in t.iter_mut() {
-                            v.color[3] = v.color[3].min(GHOSTED_ALPHA);
+                            v.color[3] = v.color[3].min(ghost_alpha);
                         }
                     }
                 }
@@ -1078,8 +1240,62 @@ impl Renderer {
         } else {
             (target, None, depth)
         };
-        // MEASURED ui.py `grid_shown_in`: no grid in a Rendered pane.
-        let grid = (mode != Mode::Rendered)
+        // This view's silhouettes (facing flips) and creases, for a line mode.
+        let outline = match (&self.outline_buffer, style) {
+            (Some(b), Some(_)) => {
+                let eye = [
+                    (e[0] - o[0]) as f32,
+                    (e[1] - o[1]) as f32,
+                    (e[2] - o[2]) as f32,
+                ];
+                let f = cam.forward().map(|v| v as f32);
+                let facing = |n: [f32; 3], c: [f32; 3]| -> f32 {
+                    let d = if cam.parallel {
+                        f
+                    } else {
+                        [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]]
+                    };
+                    n[0] * d[0] + n[1] * d[1] + n[2] * d[2]
+                };
+                let mut v = Vec::new();
+                for g in &self.outline_edges {
+                    let silhouette = facing(g.normals[0], g.centres[0])
+                        * facing(g.normals[1], g.centres[1])
+                        < 0.0;
+                    if silhouette || g.crease {
+                        // A coarse mesh's silhouette edge runs diagonally in depth
+                        // under the faces beside it: lift it toward the eye by the
+                        // size of its triangles so the faces do not hide it.
+                        let c = g.centres;
+                        let lift = (0..3)
+                            .map(|k| (c[0][k] - c[1][k]).powi(2))
+                            .sum::<f32>()
+                            .sqrt();
+                        for p in g.ends {
+                            let d = if cam.parallel {
+                                f.map(|v| -v)
+                            } else {
+                                let d = [eye[0] - p[0], eye[1] - p[1], eye[2] - p[2]];
+                                let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-12);
+                                d.map(|v| v / l)
+                            };
+                            let lift = if silhouette { lift } else { 0.0 };
+                            v.push(Vertex {
+                                pos: [0, 1, 2].map(|k| p[k] + d[k] * lift),
+                                normal: [0.0; 3],
+                                color: [0.0, 0.0, 0.0, 1.0],
+                            });
+                        }
+                    }
+                }
+                gpu.queue.write_buffer(b, 0, bytemuck::cast_slice(&v));
+                Some((b, v.len() as u32))
+            }
+            _ => None,
+        };
+        // MEASURED ui.py `grid_shown_in`: no grid in a Rendered pane. OURS: none on
+        // a paper line mode either.
+        let grid = (mode != Mode::Rendered && !style.is_some_and(|s| s.paper))
             .then(|| self.write_grid(gpu, cam, cols))
             .flatten();
         let mut enc = gpu.device.create_command_encoder(&Default::default());
@@ -1151,7 +1367,16 @@ impl Renderer {
                 pass.set_pipeline(&self.fill);
                 pass.draw(0..3, 0..1);
             }
+            if style.is_some_and(|s| s.paper) {
+                pass.set_pipeline(&self.paint_fill);
+                pass.draw(0..3, 0..1);
+            }
             match (mode, &self.shaded) {
+                (Mode::Technical | Mode::Pen | Mode::Artistic, Some(s)) => {
+                    pass.set_pipeline(&self.paint_faces);
+                    pass.set_vertex_buffer(0, s.buffer.slice(..));
+                    pass.draw(0..s.count, 0..1);
+                }
                 (Mode::Shaded, Some(s)) => {
                     pass.set_pipeline(&self.lit);
                     pass.set_vertex_buffer(0, s.buffer.slice(..));
@@ -1176,20 +1401,66 @@ impl Renderer {
             if let Some((b, n)) = glass {
                 pass.set_pipeline(if mode == Mode::Rendered {
                     &self.white_glass
+                } else if mode == Mode::XRay {
+                    &self.xray_glass
                 } else {
                     &self.glass
                 });
                 pass.set_vertex_buffer(0, b.slice(..));
                 pass.draw(0..n, 0..1);
             }
+            // Line modes: see-through faces are painted too (hidden lines stay hidden),
+            // then every line in ink at each pixel offset.
+            if let Some(st) = style {
+                if let (Some(b), false) = (&self.glass_buffer, self.glass_tris.is_empty()) {
+                    gpu.queue
+                        .write_buffer(b, 0, bytemuck::cast_slice(&self.glass_tris));
+                    pass.set_pipeline(&self.paint_faces);
+                    pass.set_vertex_buffer(0, b.slice(..));
+                    pass.draw(0..self.glass_tris.len() as u32 * 3, 0..1);
+                }
+                pass.set_pipeline(&self.ink);
+                for &(dx, dy) in st.offsets {
+                    pass.set_viewport(
+                        cam.x0 as f32 + dx,
+                        cam.y0 as f32 + dy,
+                        cam.width as f32,
+                        cam.height as f32,
+                        0.0,
+                        1.0,
+                    );
+                    if let Some(b) = &self.wires {
+                        pass.set_vertex_buffer(0, b.buffer.slice(..));
+                        pass.draw(0..b.count, 0..1);
+                    }
+                    if let Some((b, n)) = outline {
+                        pass.set_vertex_buffer(0, b.slice(..));
+                        pass.draw(0..n, 0..1);
+                    }
+                }
+                pass.set_viewport(
+                    cam.x0 as f32,
+                    cam.y0 as f32,
+                    cam.width as f32,
+                    cam.height as f32,
+                    0.0,
+                    1.0,
+                );
+            }
             if let Some(p) = &self.preview {
                 pass.set_pipeline(&self.lit);
                 pass.set_vertex_buffer(0, p.buffer.slice(..));
                 pass.draw(0..p.count, 0..1);
             }
-            pass.set_pipeline(&self.lines);
+            // NEW X-Ray: every edge and curve shows through every face.
+            pass.set_pipeline(if mode == Mode::XRay {
+                &self.lines_through
+            } else {
+                &self.lines
+            });
             let wires = match mode {
-                Mode::Shaded | Mode::Ghosted => &self.wires,
+                Mode::Shaded | Mode::Ghosted | Mode::XRay => &self.wires,
+                Mode::Technical | Mode::Pen | Mode::Artistic => &None,
                 Mode::Wireframe => &self.wires_wireframe,
                 Mode::Rendered => &self.wires_rendered,
             };
@@ -1210,6 +1481,57 @@ impl Renderer {
         }
         gpu.queue.submit([enc.finish()]);
     }
+}
+
+/// A display-mesh edge shared by two triangles: a silhouette where one faces the eye
+/// and the other does not, a crease where they turn sharply (display only).
+struct OutlineEdge {
+    ends: [[f32; 3]; 2],
+    normals: [[f32; 3]; 2],
+    centres: [[f32; 3]; 2],
+    crease: bool,
+}
+
+type OpenEdge = ([[f32; 3]; 2], [f32; 3], [f32; 3]);
+
+/// The edges shared by two of `tris` (matched by position, so separately tessellated
+/// faces meet), with each side's mean shading normal and centroid.
+fn outline_edges<'a>(tris: impl Iterator<Item = &'a [Vertex; 3]>) -> Vec<OutlineEdge> {
+    let key = |p: [f32; 3]| p.map(|v| (v * 4096.0).round() as i64);
+    let mut open: std::collections::HashMap<([i64; 3], [i64; 3]), OpenEdge> = Default::default();
+    let mut out = Vec::new();
+    for t in tris {
+        let mut n = [0f32; 3];
+        let mut c = [0f32; 3];
+        for v in t {
+            for k in 0..3 {
+                n[k] += v.normal[k];
+                c[k] += v.pos[k] / 3.0;
+            }
+        }
+        let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-12);
+        let n = n.map(|v| v / l);
+        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+            let (pa, pb) = (t[a].pos, t[b].pos);
+            let (ka, kb) = (key(pa), key(pb));
+            if ka == kb {
+                continue;
+            }
+            let k = if ka < kb { (ka, kb) } else { (kb, ka) };
+            if let Some((ends, n0, c0)) = open.remove(&k) {
+                let d = n0[0] * n[0] + n0[1] * n[1] + n0[2] * n[2];
+                out.push(OutlineEdge {
+                    ends,
+                    normals: [n0, n],
+                    centres: [c0, c],
+                    crease: d < CREASE_COS,
+                });
+            } else {
+                open.insert(k, ([pa, pb], n, c));
+            }
+        }
+    }
+    out
 }
 
 /// Line-list vertices for `wires`, each coloured by its owner (`colors`).

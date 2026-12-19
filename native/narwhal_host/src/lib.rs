@@ -79,6 +79,10 @@ pub fn mode_name(m: Mode) -> &'static str {
         Mode::Wireframe => "wireframe",
         Mode::Rendered => "rendered",
         Mode::Ghosted => "ghosted",
+        Mode::XRay => "x-ray",
+        Mode::Technical => "technical",
+        Mode::Pen => "pen",
+        Mode::Artistic => "artistic",
     }
 }
 
@@ -89,6 +93,10 @@ pub fn mode_named(name: &str) -> Option<Mode> {
         "wireframe" => Some(Mode::Wireframe),
         "rendered" => Some(Mode::Rendered),
         "ghosted" => Some(Mode::Ghosted),
+        "x-ray" => Some(Mode::XRay),
+        "technical" => Some(Mode::Technical),
+        "pen" => Some(Mode::Pen),
+        "artistic" => Some(Mode::Artistic),
         _ => None,
     }
 }
@@ -1270,6 +1278,286 @@ mod pane_modes {
         ui::TEST_THEME.with(|c| c.set(None));
     }
 
+    /// A 10 x 10 x 2 box mesh over x -11..-1, y -5..5, z 0..2 and black lines: one at
+    /// z = -1 under the box (behind it from the Top), one in the open; a Top view of it
+    /// in `mode`: (camera, width, RGBA8).
+    fn mode_shot(mode: Mode, extra: Vec<document::Object>) -> (camera::Camera, u32, Vec<u8>) {
+        let line = |a: [f64; 3], b: [f64; 3], id: u8| document::Object {
+            id: [id; 16],
+            color: [0, 0, 0, 255],
+            geometry: document::Geometry::Curve(document::NurbsCurve {
+                order: 2,
+                knots: vec![0.0, 1.0],
+                cvs: vec![a[0], a[1], a[2], 1.0, b[0], b[1], b[2], 1.0],
+                rational: false,
+            }),
+        };
+        let (x0, x1, y0, y1, z0, z1) = (-11.0, -1.0, -5.0, 5.0, 0.0, 2.0);
+        let vertices = vec![
+            [x0, y0, z0],
+            [x1, y0, z0],
+            [x1, y1, z0],
+            [x0, y1, z0],
+            [x0, y0, z1],
+            [x1, y0, z1],
+            [x1, y1, z1],
+            [x0, y1, z1],
+        ];
+        let triangles = vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        let mut objects = vec![
+            document::Object {
+                id: [1; 16],
+                color: [40, 90, 200, 255],
+                geometry: document::Geometry::Mesh {
+                    vertices,
+                    triangles,
+                },
+            },
+            line([-9.0, -2.5, -1.0], [-3.0, -2.5, -1.0], 2),
+            line([2.0, 3.5, 0.0], [8.0, 3.5, 0.0], 3),
+        ];
+        objects.extend(extra);
+        let mut scene = Scene::new(
+            Document {
+                objects,
+                ..Default::default()
+            },
+            201.0,
+            201.0,
+        );
+        scene.active = 0;
+        scene.maximize(true);
+        scene.views[0].mode = mode;
+        scene.views[0].camera.parallel = true;
+        scene.views[0].camera.rotation = camera::VIEW_TOP;
+        scene.views[0].camera.cplane = camera::CPLANE_TOP;
+        scene.views[0]
+            .camera
+            .zoom_extents([-12.0, -6.0, 0.0], [12.0, 6.0, 0.0]);
+        let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+        let (w, _h, px, _depth) = scene.render_readback(&gpu, 0).unwrap();
+        (scene.views[0].camera, w, px)
+    }
+
+    /// RGB at `p` in a [`mode_shot`].
+    fn shot_rgb(s: &(camera::Camera, u32, Vec<u8>), p: [f64; 3]) -> [i32; 3] {
+        let (x, y) = snap::project(&s.0, p).unwrap();
+        let k = (y as usize * s.1 as usize + x as usize) * 4;
+        [s.2[k] as i32, s.2[k + 1] as i32, s.2[k + 2] as i32]
+    }
+
+    /// The darkest RGB sum within 1 px of `p` in a [`mode_shot`].
+    fn shot_darkest(s: &(camera::Camera, u32, Vec<u8>), p: [f64; 3]) -> i32 {
+        let (x, y) = snap::project(&s.0, p).unwrap();
+        (-1i32..=1)
+            .flat_map(|dy| (-1i32..=1).map(move |dx| (dx, dy)))
+            .map(|(dx, dy)| {
+                let k = ((y as i32 + dy) as usize * s.1 as usize + (x as i32 + dx) as usize) * 4;
+                s.2[k] as i32 + s.2[k + 1] as i32 + s.2[k + 2] as i32
+            })
+            .min()
+            .unwrap()
+    }
+
+    /// NEW X-Ray (OURS, built natively; the Blender app refuses it): the line behind
+    /// the box draws over it (hidden in Shaded); the
+    /// faces are more opaque than Ghosted's; and unlike Ghosted the grid stays behind
+    /// the faces.
+    #[test]
+    fn xray_draws_every_wire_through_semi_transparent_faces() {
+        ui::TEST_THEME.with(|c| c.set(Some(narwhal_ui_core::theme::ThemeId::Light)));
+        let sum = |c: [i32; 3]| c[0] + c[1] + c[2];
+        let shaded = mode_shot(Mode::Shaded, vec![]);
+        let ghosted = mode_shot(Mode::Ghosted, vec![]);
+        let xray = mode_shot(Mode::XRay, vec![]);
+        let behind = [-5.0, -2.5, 2.0];
+        let face = [-5.5, 1.5, 2.0];
+        // The line behind the box: hidden in Shaded, drawn over the face in X-Ray.
+        let s = shot_rgb(&shaded, face);
+        assert!(
+            shot_darkest(&shaded, behind) + 6 >= sum(s),
+            "Shaded hides it"
+        );
+        assert!(
+            shot_darkest(&xray, behind) + 100 < sum(shot_rgb(&xray, face)),
+            "X-Ray draws it over the face: {}",
+            shot_darkest(&xray, behind)
+        );
+        // Semi-transparent, more opaque than Ghosted: between the background and the
+        // shaded face, nearer the face than Ghosted's.
+        let bg = ui::token("VIEWPORT_BG").map(|v| (v * 255.0).round() as i32);
+        let (x, g) = (shot_rgb(&xray, face), shot_rgb(&ghosted, face));
+        for k in (0..3).filter(|&k| (s[k] - bg[k]).abs() > 30) {
+            assert!(
+                (x[k] - s[k]).abs() > 5 && (x[k] - s[k]).abs() + 5 < (g[k] - s[k]).abs(),
+                "channel {k}: X-Ray {x:?} between shaded {s:?} and Ghosted {g:?}"
+            );
+        }
+        // The major grid line at x = -10 under the box: through Ghosted, not through X-Ray.
+        let (on, off) = ([-10.0, -1.0, 2.0], [-9.5, -1.0, 2.0]);
+        assert!(
+            shot_darkest(&ghosted, on) + 10 < sum(shot_rgb(&ghosted, off)),
+            "Ghosted shows the grid"
+        );
+        assert!(
+            shot_darkest(&xray, on) + 4 >= sum(shot_rgb(&xray, off)),
+            "X-Ray keeps the grid behind the faces"
+        );
+        ui::TEST_THEME.with(|c| c.set(None));
+    }
+
+    /// A face with no edges bulging up from y = -5.5 to its crest at y = -3.5 (z = 1)
+    /// and back, over x 2..8: from the Top its only outline is the silhouette at the
+    /// crest, interior to the surface.
+    fn bump() -> document::Object {
+        let mut cvs = Vec::new();
+        for (y, z) in [(-5.5, 0.0), (-1.5, 1.0), (-5.5, 2.0)] {
+            for x in [2.0, 8.0] {
+                cvs.extend([x, y, z, 1.0]);
+            }
+        }
+        document::Object {
+            id: [9; 16],
+            color: [40, 90, 200, 255],
+            geometry: document::Geometry::Brep {
+                faces: vec![document::Face {
+                    surface: document::NurbsSurface {
+                        order: [3, 2],
+                        count: [3, 2],
+                        knots: [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 1.0]],
+                        cvs,
+                        rational: false,
+                    },
+                    planar: false,
+                    outer_loop: vec![],
+                    inner_loops: vec![],
+                    uv_loops: vec![],
+                }],
+                edges: vec![],
+            },
+        }
+    }
+
+    /// Ink across the line at `p` (a column of 5 px): the sum of each pixel's
+    /// darkness, 1.0 per fully black pixel.
+    fn ink_across(s: &(camera::Camera, u32, Vec<u8>), p: [f64; 3]) -> f64 {
+        let (x, y) = snap::project(&s.0, p).unwrap();
+        (-2i32..=2)
+            .map(|dy| {
+                let k = ((y as i32 + dy) as usize * s.1 as usize + x as usize) * 4;
+                1.0 - (s.2[k] as f64 + s.2[k + 1] as f64 + s.2[k + 2] as f64) / 765.0
+            })
+            .sum()
+    }
+
+    /// NEW Technical and Pen (OURS, built natively): white faces hide the line
+    /// behind the box; the box's edges and the bump's view silhouette (which has no
+    /// edge) draw in black ink; Technical keeps the grid and draws 2 px lines, Pen is
+    /// paper-white without grid in 1 px lines.
+    #[test]
+    fn technical_and_pen_draw_hidden_line_ink() {
+        ui::TEST_THEME.with(|c| c.set(Some(narwhal_ui_core::theme::ThemeId::Light)));
+        let sum = |c: [i32; 3]| c[0] + c[1] + c[2];
+        let shaded = mode_shot(Mode::Shaded, vec![bump()]);
+        let tech = mode_shot(Mode::Technical, vec![bump()]);
+        let pen = mode_shot(Mode::Pen, vec![bump()]);
+        let (face, behind, edge) = ([-5.5, 1.5, 2.0], [-5.0, -2.5, 2.0], [-1.0, 1.5, 2.0]);
+        let crest = [5.0, -3.5, 1.0];
+        let open_line = [5.5, 3.5, 0.0];
+        for (s, name) in [(&tech, "Technical"), (&pen, "Pen")] {
+            assert_eq!(shot_rgb(s, face), [255, 255, 255], "{name}: white face");
+            assert!(
+                shot_darkest(s, behind) >= 3 * 250,
+                "{name}: hidden line removed"
+            );
+            // (A 1 px Pen line on a pixel boundary is two half-covered pixels.)
+            let ink = if name == "Pen" { 600 } else { 150 };
+            assert!(shot_darkest(s, edge) < ink, "{name}: ink edge");
+            assert!(
+                shot_darkest(s, crest) < ink,
+                "{name}: silhouette at the crest"
+            );
+        }
+        // Shaded has no line at the crest (the surface has no edge there).
+        assert!(
+            shot_darkest(&shaded, crest) + 30 > sum(shot_rgb(&shaded, [5.0, -4.5, 1.0])),
+            "no silhouette in Shaded"
+        );
+        // Technical: the theme background and its grid; Pen: paper, no grid.
+        let bg = ui::token("VIEWPORT_BG").map(|v| (v * 255.0).round() as i32);
+        let bg = [bg[0], bg[1], bg[2]];
+        assert_eq!(shot_rgb(&tech, [4.5, 1.5, 0.0]), bg);
+        assert!(
+            shot_darkest(&tech, [3.0, 1.5, 0.0]) + 10 < sum(bg),
+            "Technical grid"
+        );
+        assert_eq!(shot_rgb(&pen, [4.5, 1.5, 0.0]), [255, 255, 255], "paper");
+        assert!(
+            shot_darkest(&pen, [3.0, 1.5, 0.0]) >= 3 * 253,
+            "no grid on paper"
+        );
+        // Line weight: Technical about twice Pen's ink across the same line (Technical
+        // over the grey theme background, so each black pixel adds less).
+        // (Against a 5 px column of the same pane away from lines and grid.)
+        let ink = |s| ink_across(s, open_line) - ink_across(s, [5.5, 2.5, 0.0]);
+        let (t, p) = (ink(&tech), ink(&pen));
+        assert!(
+            p > 0.3 && p < 1.2 && t > 1.7 * p,
+            "ink: Technical {t} Pen {p}"
+        );
+        ui::TEST_THEME.with(|c| c.set(None));
+    }
+
+    /// NEW Artistic (OURS, built natively): cream paper with per-pixel grain (Pen's
+    /// paper is flat), graphite (not black) lines, and hidden lines removed.
+    #[test]
+    fn artistic_draws_graphite_on_grainy_paper() {
+        ui::TEST_THEME.with(|c| c.set(Some(narwhal_ui_core::theme::ThemeId::Light)));
+        let art = mode_shot(Mode::Artistic, vec![]);
+        let pen = mode_shot(Mode::Pen, vec![]);
+        // A 10 x 10 block of open paper: mean colour and spread of the red channel.
+        let block = |s: &(camera::Camera, u32, Vec<u8>)| {
+            let (x, y) = snap::project(&s.0, [5.0, -3.0, 0.0]).unwrap();
+            let px: Vec<[i32; 3]> = (0..100)
+                .map(|i| {
+                    let k = ((y as usize + i / 10) * s.1 as usize + x as usize + i % 10) * 4;
+                    [s.2[k] as i32, s.2[k + 1] as i32, s.2[k + 2] as i32]
+                })
+                .collect();
+            let mean = [0, 1, 2].map(|c| px.iter().map(|p| p[c]).sum::<i32>() / 100);
+            let spread =
+                px.iter().map(|p| p[0]).max().unwrap() - px.iter().map(|p| p[0]).min().unwrap();
+            (mean, spread)
+        };
+        let (m, spread) = block(&art);
+        assert!(m[0] > 225 && m[0] > m[2] + 10, "cream paper {m:?}");
+        assert!(spread >= 6, "grain: red spread {spread}");
+        assert_eq!(block(&pen).1, 0, "Pen's paper is flat");
+        // Graphite edge: dark but not black.
+        let edge = shot_darkest(&art, [-1.0, 1.5, 2.0]);
+        assert!(edge > 120 && edge < 450, "graphite edge {edge}");
+        // Hidden line removed: nothing darker than the paper's grain over the line
+        // behind the box.
+        assert!(
+            shot_darkest(&art, [-5.0, -2.5, 2.0]) > 3 * 200,
+            "hidden line removed"
+        );
+        ui::TEST_THEME.with(|c| c.set(None));
+    }
+
     /// Typed display modes resolve like the Blender app's (pure_core `lookup_mode` and
     /// ui.py `set_display_mode` messages).
     #[test]
@@ -1278,13 +1566,13 @@ mod pane_modes {
         assert_eq!(parse_mode("rendered"), Ok(Mode::Rendered));
         assert_eq!(parse_mode("_Ghosted"), Ok(Mode::Ghosted));
         assert_eq!(parse_mode("sh"), Ok(Mode::Shaded));
+        assert_eq!(parse_mode("XRay"), Ok(Mode::XRay));
+        assert_eq!(parse_mode("Technical"), Ok(Mode::Technical));
+        assert_eq!(parse_mode("pen"), Ok(Mode::Pen));
+        assert_eq!(parse_mode("Artistic"), Ok(Mode::Artistic));
         assert_eq!(
-            parse_mode("XRay"),
-            Err("the X-Ray display mode is not implemented yet".into())
-        );
-        assert_eq!(
-            parse_mode("Technical"),
-            Err("the Technical display mode is not implemented yet".into())
+            parse_mode("Arctic"),
+            Err("the Arctic display mode is not implemented yet".into())
         );
         assert_eq!(parse_mode(""), Err("no display mode given".into()));
         assert!(parse_mode("bogus")
@@ -1539,8 +1827,8 @@ mod pane_modes {
         u.views[k].mode = W;
         u.restore_layout(&old.to_string()).unwrap();
         assert!(u.views.iter().all(|v| v.mode == W));
-        // An unknown name (Rendered is a mode now: pure_core display_modes POLICIES).
-        old["views"][0]["mode"] = "x-ray".into();
+        // An unknown name (Arctic is recognised but not built natively yet).
+        old["views"][0]["mode"] = "arctic".into();
         let before = u.layout_json();
         assert!(u.restore_layout(&old.to_string()).is_err());
         assert_eq!(u.layout_json(), before, "a refused layout changes nothing");
