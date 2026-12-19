@@ -1547,6 +1547,14 @@ uint32_t narwhal_ui_layers_panel_filter(
 uint32_t narwhal_ui_layers_panel_interact(
     const NarwhalLayersInteractRequest *request, size_t request_bytes,
     NarwhalLayersInteractReply *reply_out, size_t reply_bytes);
+/* Gumball policy ABI 1 (#381): mode, menu, copy-toggle, numeric-entry,
+ * alignment, snappy, tooltip/drag-label, and relocate-gesture policy.
+ * Status: 0 OK, 1 bad descriptor/pointer/alignment/overlap/unknown op,
+ * 2 invalid UTF-8/JSON schema, 3 output buffer too short. */
+uint32_t narwhal_ui_gumball_policy_abi(void);
+uint32_t narwhal_ui_gumball_policy_eval(
+    uint32_t op, const uint8_t *input, size_t input_len,
+    uint8_t *output, size_t output_capacity, size_t *required_out);
 
 #ifdef __cplusplus
 }

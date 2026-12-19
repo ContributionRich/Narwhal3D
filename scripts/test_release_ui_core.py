@@ -139,6 +139,8 @@ EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_gumball_move_distance',
  'narwhal_ui_gumball_pick',
  'narwhal_ui_gumball_plane_delta',
+ 'narwhal_ui_gumball_policy_abi',
+ 'narwhal_ui_gumball_policy_eval',
  'narwhal_ui_gumball_project_onto_axis',
  'narwhal_ui_gumball_relocate_drag_delta',
  'narwhal_ui_gumball_relocate_offset',
@@ -266,7 +268,7 @@ def ui_rpc(ok):
     return call
 
 
-def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capabilities=7, content=1, cmdbar=1, completion=1, text_layout=1, keymap_policy=1, theme=1, curve_pass=1, grid_render=1, sidebar_layout=1, library_panel=1, ai_panel=1, statusbar=1, nav=1, toolbar=1, viewport_chrome=1, object_properties=1, grid_settings=1, orbit_pivot=1, rebuild_popup=1, report_panel=1, snap_marker=1, picture_ghost=1, preview_pass=1, grip_visibility=1, hover_highlight=1, sweep_marker=1, gumball_widget=1, right_dock=1, popup_paint=1, selection_gesture=1, layers_panel=1, pointer=1):
+def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capabilities=7, content=1, cmdbar=1, completion=1, text_layout=1, keymap_policy=1, theme=1, curve_pass=1, grid_render=1, sidebar_layout=1, library_panel=1, ai_panel=1, statusbar=1, nav=1, toolbar=1, viewport_chrome=1, object_properties=1, grid_settings=1, orbit_pivot=1, rebuild_popup=1, report_panel=1, snap_marker=1, picture_ghost=1, preview_pass=1, grip_visibility=1, hover_highlight=1, sweep_marker=1, gumball_widget=1, gumball_policy=1, right_dock=1, popup_paint=1, selection_gesture=1, layers_panel=1, pointer=1):
     """Synthetic mapped PE32+ with distinct, nonoverlapping export tables/code.
 
     The table layout is sized from the export list, so adding exports never needs a
@@ -321,6 +323,7 @@ def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capab
                  "narwhal_ui_hover_highlight_abi": hover_highlight,
                  "narwhal_ui_sweep_marker_abi": sweep_marker,
                  "narwhal_ui_gumball_widget_abi": gumball_widget,
+                 "narwhal_ui_gumball_policy_abi": gumball_policy,
                  "narwhal_ui_right_dock_abi": right_dock,
                  "narwhal_ui_popup_paint_abi": popup_paint,
                  "narwhal_ui_text_layout_abi": text_layout,

@@ -1,0 +1,30 @@
+{
+  "description": "Pre-retirement Python Gumball mode, menu, copy-toggle, numeric-entry, alignment, snappy, tooltip/drag_label, and relocate-gesture policy parity trace captured from narwhal3d/gumball.py and narwhal3d/ui.py before Rust port (#381).",
+  "source_commit": "180e660327f5faea70f6699964876a84af354acb",
+  "source_files": [
+    "narwhal3d/gumball.py",
+    "narwhal3d/ui.py"
+  ],
+  "source_sha256": {
+    "narwhal3d/gumball.py": "a75bac46a2d464123419efad9e5505c67a1909d814d693ca60c8c3f8c7003fa9",
+    "narwhal3d/ui.py": "89ac693a864ded9a817810d357642ab55320df129df0ac4461a1bc455328cee3"
+  },
+  "capture_command": "python -B capture_gumball_policy_trace.py",
+  "interpreter": "3.13.17 (tags/v3.13.17:64e080d, Oct 21 2026, 14:08:53) [MSC v.1944 64 bit (AMD64)]",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "data_path": "native/ui_core/tests/data/gumball_policy_trace.json",
+  "data_bytes": 47983,
+  "data_sha256": "266d1510fdbd6247885b93607334c1dd381ba7d818ed61b416f06c6bb85e9733",
+  "counts": {
+    "mode_cases": 16,
+    "numeric_cases": 16,
+    "alignment_cases": 10,
+    "copy_cases": 8,
+    "alt_release_cases": 7,
+    "menu_entries": 15,
+    "menu_row_states": 2,
+    "tooltip_cases": 8,
+    "drag_label_cases": 128,
+    "double_click_events": 9
+  }
+}

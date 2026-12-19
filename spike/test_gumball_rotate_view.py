@@ -106,7 +106,7 @@ class GumballRotateViewTests(unittest.TestCase):
 
     def test_ui_wiring_present_for_menu_checked_state_and_orbit_dispatch(self):
         ui_src = (ROOT / "narwhal3d" / "ui.py").read_text(encoding="utf-8")
-        self.assertIn('elif key == "rotate_view_around":', ui_src)
+        self.assertIn('if action == "toggle_rotate_view_around":', ui_src)
         self.assertIn("gumball_rotate_view_around()", ui_src)
         self.assertIn("set_gumball_rotate_view_around(not gumball_rotate_view_around())", ui_src)
         self.assertIn("_resolve_rotate_pivot(sp.region_3d)", ui_src)

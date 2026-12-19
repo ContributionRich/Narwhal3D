@@ -379,8 +379,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g37: - five dead host-wrapper smokes (calc, bearing, svgpath, unitformat, macro_plan) now Rust-pinned.
 // and g37-offset: + native curve Offset Blender host suite; - the retired Python Offset dispatch suites.
 // and g37-hooks: native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
+// and #381: + Rust UI-core gumball policy suite.
 const REVIEWED_DISPATCH_SHA: &str =
-    "1d4d1c9f8154cca6565d1b0d77fd7bbb9775be03634b1947dace0f0ace398f11";
+    "73ff0dec7d0065b213c62c9e8c6118b3a2b22071ffd7b62dd1a0dfefc8096157";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -408,7 +409,8 @@ const REVIEWED_DISPATCH_SHA: &str =
 // g37: + command-bar text selection live GUI suite (#1028).
 // g37 (#1073): + application-core real-kernel STEP export job against the gate-built geometry core.
 // g37-hooks: + native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
-const REVIEWED_ADDITIONS: [&str; 159] = [
+// #381: + Rust UI-core gumball policy suite.
+const REVIEWED_ADDITIONS: [&str; 160] = [
     r#"    run "Rust welcome entry build" cargo +1.95.0 build --release \
         --manifest-path native/welcome/Cargo.toml --locked --offline
 "#,
@@ -746,6 +748,9 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    run "Rust UI-core selection gesture" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_selection_gesture.py
+"#,
+    r#"    run "Rust UI-core gumball policy" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+        "$PYTHON" -B spike/test_gumball_policy.py
 "#,
     r#"    run "Rust UI-core curve pass" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_curve_pass.py
