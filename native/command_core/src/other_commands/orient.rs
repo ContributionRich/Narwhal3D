@@ -1768,11 +1768,9 @@ pub mod v1 {
                     match self.operation {
                         OrientOperationV1::Orient3Point => {
                             if enabled && self.target_points.len() >= 2 {
-                                let _ = plan_scale_witness(
-                                    self.operation,
+                                check_scale_ratio_non_overflow(
                                     &self.source_points,
                                     &self.target_points,
-                                    OrientScaleModeV1::ThreeD,
                                     Some(correlation),
                                 )?;
                             }
@@ -1912,11 +1910,9 @@ pub mod v1 {
                         OrientOperationV1::Orient3Point => {
                             if let Some(flag) = parse_bool_token(val) {
                                 if flag && self.target_points.len() >= 2 {
-                                    let _ = plan_scale_witness(
-                                        self.operation,
+                                    check_scale_ratio_non_overflow(
                                         &self.source_points,
                                         &self.target_points,
-                                        OrientScaleModeV1::ThreeD,
                                         Some(correlation),
                                     )?;
                                 }
@@ -1958,11 +1954,9 @@ pub mod v1 {
                         let next =
                             !matches!(self.options.scale, OrientScaleOptionV1::ThreePoint(true));
                         if next && self.target_points.len() >= 2 {
-                            let _ = plan_scale_witness(
-                                self.operation,
+                            check_scale_ratio_non_overflow(
                                 &self.source_points,
                                 &self.target_points,
-                                OrientScaleModeV1::ThreeD,
                                 Some(correlation),
                             )?;
                         }
@@ -2095,11 +2089,9 @@ pub mod v1 {
                         self.complete_points_and_request(correlation, candidate_targets)
                     } else {
                         if self.options.scale.effective_mode() != OrientScaleModeV1::No {
-                            let _ = plan_scale_witness(
-                                self.operation,
+                            check_scale_ratio_non_overflow(
                                 &self.source_points,
                                 &candidate_targets,
-                                self.options.scale.effective_mode(),
                                 Some(correlation),
                             )?;
                         }
@@ -2981,6 +2973,42 @@ pub mod v1 {
         Ok(unit_direction_checked(cp, correlation, field)?.is_some())
     }
 
+    /// Pre-`Target3` overflow guard for `Orient3Pt` when `Scale=Yes`.
+    ///
+    /// Rejects `NonFinite` only when a baseline length is non-finite or when a
+    /// non-degenerate pair (`ref_len >= 1e-9 && tgt_len >= 1e-9`) overflows or
+    /// underflows `tgt_len / ref_len`. Zero/degenerate baselines (`< 1e-9`) are
+    /// allowed to proceed to `Target3` so `complete_points_and_request` refuses
+    /// them with `StepOutcomeV1::Refused { error: CollinearTriple, terminal: true }`.
+    fn check_scale_ratio_non_overflow(
+        source_points: &[Point3],
+        target_points: &[Point3],
+        correlation: Option<CorrelationV1>,
+    ) -> Result<(), ErrorV1> {
+        let (Some(&r1), Some(&r2)) = (source_points.first(), source_points.get(1)) else {
+            return Ok(());
+        };
+        let (Some(&t1), Some(&t2)) = (target_points.first(), target_points.get(1)) else {
+            return Ok(());
+        };
+        let ref_len = dist_finite(r1, r2, correlation, FamilyFieldV1::SourcePoints)?;
+        let tgt_len = dist_finite(t1, t2, correlation, FamilyFieldV1::TargetPoints)?;
+        if ref_len < 1.0e-9 || tgt_len < 1.0e-9 {
+            return Ok(());
+        }
+        let ratio = tgt_len / ref_len;
+        if !ratio.is_finite() || ratio == 0.0 {
+            return Err(make_error(
+                ErrorCodeV1::NonFinite,
+                correlation,
+                FamilyFieldV1::ScaleMode,
+                "computed scale ratio overflows or underflows finite coordinates",
+                false,
+            ));
+        }
+        Ok(())
+    }
+
     /// Selects the defining point pair `[0, 1]` and computes the scale ratio.
     ///
     /// For `Orient3Pt`, the third point defines plane orientation only; the
@@ -3023,12 +3051,21 @@ pub mod v1 {
         };
         let ref_len = dist_finite(r_a, r_b, correlation, FamilyFieldV1::SourcePoints)?;
         let tgt_len = dist_finite(t_a, t_b, correlation, FamilyFieldV1::TargetPoints)?;
-        if ref_len <= 0.0 || !ref_len.is_finite() || !tgt_len.is_finite() {
+        if ref_len <= 0.0 {
             return Err(make_error(
                 ErrorCodeV1::CoincidentPair,
                 correlation,
                 FamilyFieldV1::SourcePoints,
                 "reference scale witness pair distance must be positive and finite",
+                false,
+            ));
+        }
+        if tgt_len <= 0.0 {
+            return Err(make_error(
+                ErrorCodeV1::CoincidentPair,
+                correlation,
+                FamilyFieldV1::TargetPoints,
+                "target scale witness pair distance must be positive and finite",
                 false,
             ));
         }

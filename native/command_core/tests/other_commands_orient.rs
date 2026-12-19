@@ -1450,3 +1450,61 @@ fn reachable_bounds_exact_and_over_and_helper_validation() {
         ErrorCodeV1::LimitExceeded
     );
 }
+
+#[test]
+fn orient3pt_scale_yes_with_coincident_r1_r2_or_t1_t2_refuses_as_collinear_triple() {
+    // T1 == T2 with Scale=Yes pre-enabled must proceed past Target2 and refuse terminally
+    // as CollinearTriple at Target3 (not Err(NonFinite) at Target2).
+    let (mut s_t, _) = Session::begin(begin_input_3pt(vec![operand_a()])).unwrap();
+    s_t.feed(parsed(
+        41,
+        2,
+        ParsedInputV1::Family(FamilyOptionActionV1::Scale(true)),
+    ))
+    .unwrap();
+    s_t.feed(pt(41, 3, [0.0, 0.0, 0.0])).unwrap();
+    s_t.feed(pt(41, 4, [1.0, 0.0, 0.0])).unwrap();
+    s_t.feed(pt(41, 5, [0.0, 1.0, 0.0])).unwrap();
+    s_t.feed(pt(41, 6, [10.0, 0.0, 0.0])).unwrap();
+    let step_t2 = s_t.feed(pt(41, 7, [10.0, 0.0, 0.0])).unwrap();
+    assert_eq!(expect_await_input(&step_t2).1, OrientPromptStageV1::Target3);
+    let refused_t = s_t.feed(pt(41, 8, [0.0, 5.0, 0.0])).unwrap();
+    assert!(s_t.is_closed());
+    match refused_t.outcome {
+        StepOutcomeV1::Refused { error, terminal } => {
+            assert!(terminal);
+            assert_eq!(error.code, ErrorCodeV1::CollinearTriple);
+        }
+        other => panic!("expected terminal Refused CollinearTriple, got {other:?}"),
+    }
+
+    // R1 == R2 with Scale=Yes toggled after Target2 must also refuse as CollinearTriple at Target3.
+    let (mut s_r, _) = Session::begin(begin_input_3pt(vec![operand_a()])).unwrap();
+    s_r.feed(pt(41, 2, [0.0, 0.0, 0.0])).unwrap();
+    s_r.feed(pt(41, 3, [0.0, 0.0, 0.0])).unwrap();
+    s_r.feed(pt(41, 4, [0.0, 1.0, 0.0])).unwrap();
+    s_r.feed(pt(41, 5, [10.0, 0.0, 0.0])).unwrap();
+    s_r.feed(pt(41, 6, [11.0, 0.0, 0.0])).unwrap();
+    assert!(s_r
+        .feed(parsed(
+            41,
+            7,
+            ParsedInputV1::Family(FamilyOptionActionV1::Scale(true))
+        ))
+        .is_ok());
+    assert!(s_r
+        .feed(parsed(41, 8, ParsedInputV1::Text("Scale=No".to_string())))
+        .is_ok());
+    assert!(s_r
+        .feed(parsed(41, 9, ParsedInputV1::Text("Scale".to_string())))
+        .is_ok());
+    let refused_r = s_r.feed(pt(41, 10, [10.0, 5.0, 0.0])).unwrap();
+    assert!(s_r.is_closed());
+    match refused_r.outcome {
+        StepOutcomeV1::Refused { error, terminal } => {
+            assert!(terminal);
+            assert_eq!(error.code, ErrorCodeV1::CollinearTriple);
+        }
+        other => panic!("expected terminal Refused CollinearTriple, got {other:?}"),
+    }
+}
