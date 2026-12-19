@@ -230,8 +230,13 @@ def _dxf_entities(curve, tol, k):
         return (p.X * k, p.Y * k, p.Z * k)
 
     if isinstance(curve, r3.PolyCurve):
+        from . import native_nearest
+
+        segs = curve.Explode()
+        if not segs:
+            raise native_nearest.DxfApproxRefused("not written: empty PolyCurve")
         out, exact = [], True
-        for seg in curve.Explode():
+        for seg in segs:
             e, ex = _dxf_entities(seg, tol, k)
             out += e
             exact = exact and ex
