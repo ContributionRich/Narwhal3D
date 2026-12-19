@@ -8,6 +8,7 @@
 pub mod dir_plan;
 pub mod document_usertext;
 pub mod edgesrf;
+pub mod explode_block;
 pub mod history_commands;
 pub mod mode_plan;
 pub mod mode_swaps;
