@@ -487,29 +487,46 @@ void write_model_to_file(
     const uint64_t seq = temp_seq.fetch_add(1, std::memory_order_relaxed);
     const std::string temp_path = target + ".nwm-tmp-" + std::to_string(seq);
 
+    struct TempFileGuard {
+        FILE* fp = nullptr;
+        std::string path;
+        bool committed = false;
+        void close() noexcept {
+            if (fp) {
+                ON::CloseFile(fp);
+                fp = nullptr;
+            }
+        }
+        ~TempFileGuard() {
+            close();
+            if (!committed && !path.empty()) {
+                (void)std::remove(path.c_str());
+            }
+        }
+    };
+
     ON_wString log_text;
     ON_TextLog log(log_text);
-    FILE* fp = ON::OpenFile(temp_path.c_str(), "wb");
-    if (!fp) throw std::runtime_error("native write failed: the file cannot be created");
+    TempFileGuard guard{ON::OpenFile(temp_path.c_str(), "wb"), temp_path, false};
+    if (!guard.fp) throw std::runtime_error("native write failed: the file cannot be created");
     bool ok = false;
     {
-        ON_BinaryFile file(ON::archive_mode::write3dm, fp);
+        ON_BinaryFile file(ON::archive_mode::write3dm, guard.fp);
         const ON_wString full_path(written_for.c_str());
         file.SetArchiveFullPath(static_cast<const wchar_t*>(full_path));
         ok = write_model.Write(file, 8, &log);
     }
-    ON::CloseFile(fp);
+    guard.close();
     if (!ok) {
-        (void)std::remove(temp_path.c_str());
         throw std::runtime_error("native write failed: " + log_to_string(log_text));
     }
 #if defined(_WIN32)
     (void)std::remove(target.c_str());
 #endif
     if (std::rename(temp_path.c_str(), target.c_str()) != 0) {
-        (void)std::remove(temp_path.c_str());
         throw std::runtime_error("native write failed: cannot commit destination file");
     }
+    guard.committed = true;
 }
 
 std::shared_ptr<OwnedMirrorCore> lookup_core(uint64_t sdk_model) {

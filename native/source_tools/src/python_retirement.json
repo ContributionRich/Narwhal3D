@@ -7781,7 +7781,7 @@
           "native/document_mirror/owned_mirror_facade.cpp"
         ],
         "mutants": [
-          "native/document_mirror/src/owned_mirror_facade.rs lookup_slot generation check replaced with `if false`: reused_slot_rejects_stale_owner_and_lease_tokens, write_copy_leaves_source_revision_properties_and_records_unchanged, and unavailable_default_backend_and_slot_capacity_limits_refuse_cleanly RED, restored GREEN"
+          "native/document_mirror/src/owned_mirror_facade.rs lookup_slot generation check `let generation_matches = entry.generation == decoded.generation;` replaced with `let generation_matches = true;`: reused_slot_rejects_stale_owner_and_lease_tokens, write_copy_leaves_source_revision_properties_and_records_unchanged, and unavailable_default_backend_and_slot_capacity_limits_refuse_cleanly RED, restored GREEN"
         ]
       },
       "issue": 663,

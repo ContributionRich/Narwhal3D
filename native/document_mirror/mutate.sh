@@ -422,8 +422,8 @@ rust_mutant snapshot-admits-missing-settings - \
 rust_mutant snapshot-admits-trailing-bytes - \
     'if at != bytes.len() {' 'if false {'
 rust_mutant facade-drops-generation-check - \
-    $'let entry = slot.entry.as_mut().ok_or(STALE)?;\n    if entry.generation != decoded.generation {' \
-    $'let entry = slot.entry.as_mut().ok_or(STALE)?;\n    if false {'
+    'let generation_matches = entry.generation == decoded.generation;' \
+    'let generation_matches = true;'
 
 echo "rebuilding unmodified sources"
 ( cd "$HERE" && CARGO_TARGET_DIR="$WORK/clean-target" nice -n 19 cargo test --offline -j "${CARGO_BUILD_JOBS:-2}" ) > "$WORK/clean-cargo.log" 2>&1 \

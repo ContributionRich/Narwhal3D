@@ -220,7 +220,8 @@ fn decode_token(token: u64) -> Result<DecodedToken, i32> {
 fn lookup_slot(slots: &mut [SlotState], decoded: DecodedToken) -> Result<&mut MirrorEntry, i32> {
     let slot = slots.get_mut(decoded.slot_idx).ok_or(STALE)?;
     let entry = slot.entry.as_mut().ok_or(STALE)?;
-    if entry.generation != decoded.generation {
+    let generation_matches = entry.generation == decoded.generation;
+    if !generation_matches {
         return Err(STALE);
     }
     Ok(entry)
