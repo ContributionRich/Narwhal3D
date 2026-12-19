@@ -23,7 +23,7 @@ const UUID_A: &str = "00000000-0000-0000-0000-000000000001";
 const UUID_B: &str = "00000000-0000-0000-0000-000000000002";
 
 /// Independent list of every current `modeling::Action` discriminator.
-const EXPECTED_BATCH_ACTIONS: [&str; 24] = [
+const EXPECTED_BATCH_ACTIONS: [&str; 25] = [
     "undo",
     "point",
     "circle",
@@ -48,6 +48,7 @@ const EXPECTED_BATCH_ACTIONS: [&str; 24] = [
     "attributes",
     "create_layer",
     "create_group",
+    "document_settings",
 ];
 
 /// Exhaustive discriminator match with NO wildcard arm: any new `Action`
@@ -78,6 +79,7 @@ fn action_discriminator(action: &Action) -> &'static str {
         Action::Attributes { .. } => "attributes",
         Action::CreateLayer { .. } => "create_layer",
         Action::CreateGroup { .. } => "create_group",
+        Action::DocumentSettings { .. } => "document_settings",
     }
 }
 
@@ -208,6 +210,13 @@ fn sample_actions() -> Vec<Action> {
         Action::CreateGroup {
             object_ids: vec![UUID_A.into(), UUID_B.into()],
             name: Some("Hull Assembly".into()),
+        },
+        Action::DocumentSettings {
+            unit_system: Some("Inches".into()),
+            scale_geometry: Some(true),
+            absolute_tolerance: Some(0.001),
+            angle_tolerance_degrees: Some(0.5),
+            relative_tolerance: Some(0.005),
         },
     ]
 }

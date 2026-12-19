@@ -3532,6 +3532,10 @@ pub enum Input {
         name: Option<String>,
         new_id: String,
     },
+    PlanDocumentSettings {
+        action: crate::modeling::Action,
+        current: crate::document_settings::CurrentDocumentSettings,
+    },
     VerifyGroupMembers {
         expected: Vec<String>,
         actual: Vec<String>,
