@@ -146,7 +146,9 @@ class ResponsiveExit(unittest.TestCase):
             ops=SimpleNamespace(wm=SimpleNamespace(quit_blender=self.host_quit)),
             app=SimpleNamespace(timers=SimpleNamespace(is_registered=timers.__contains__, unregister=timers.remove)))
         ns = dict(__package__='narwhal3d', bpy=bpy, app_state=app, os=os,
-                  _autosave_last=[__import__('datetime').datetime.now()], redraw_cmdbar=lambda: None)
+                  _autosave_last=[__import__('datetime').datetime.now()], redraw_cmdbar=lambda: None,
+                  # Options > AutoSave interval (ui.py reads it through the preferences module).
+                  preferences=SimpleNamespace(autosave_minutes=lambda: 20))
         source = ast.unparse(ast.Module(body=nodes, type_ignores=[]))
         if NATIVE_UI_MUTATION:
             old, new = NATIVE_UI_MUTATION
