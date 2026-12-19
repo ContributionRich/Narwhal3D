@@ -629,10 +629,12 @@ def hit_osnap_panel_row(x, y, boxes):
 # shaded mode", "Rendered Shades the viewport with a simulation of the rendered view",
 # "Ghosted ... translucent", "X-Ray"; SetDisplayMode shortcuts "Ctrl (CMD) + Alt + G
 # Ghosted, R Rendered, S Shaded, W Wireframe, X XRay"; options "Viewport Active / All".
-# Wireframe, Shaded, Rendered, and Ghosted (`OURS (#65)` SOLID_GHOSTED) are implemented
-# in Rust (`native/pure_core/src/display_modes.rs`). X-Ray and other built-in reference
+# Wireframe, Shaded, Rendered, Ghosted (`OURS (#65)` SOLID_GHOSTED), Diffuse,
+# Chrome, Zebra, Curvature and Min Radius (`OURS` diagnostic overlays) are implemented in Rust
+# (`native/pure_core/src/display_modes.rs`). X-Ray and other built-in reference
 # modes (Technical, Artistic, Pen, Arctic, Raytraced, Monochrome) are recognized and
-# refused by name as "not implemented yet".
+# refused by name as "not implemented yet". Diagnostic display is viewport-only
+# tessellation output, never a measurement path.
 
 #: (name, Ctrl+Alt shortcut letter, implemented, Blender shading type)
 #: Derived directly from Rust `native_display_modes.catalog()` so menus and
@@ -673,6 +675,11 @@ def display_mode_for_shading(shading_type, lit=False, show_xray=False, xray_alph
         show_xray=bool(show_xray),
         xray_alpha=float(xray_alpha),
     )
+
+
+def diagnostic_style(mode_id):
+    """Rust-owned shader parameters and color ramps for a diagnostic mode, or None."""
+    return native_display_modes.diagnostic_style(mode_id)
 
 
 # ---------------------------------------------------------------------------
