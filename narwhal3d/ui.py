@@ -12995,8 +12995,10 @@ def set_display_mode(area, name):
       visible (`OURS (#65)`). Picking and selection remain on the real document geometry.
     * X-Ray -> recognized and explicitly refused as "not implemented yet" until opaque
       shading with curves, points, and isocurves drawn through surfaces is built.
-    * Diffuse/Chrome -> neutral Workbench base plus the diagnostic POST_VIEW overlay
-      (`draw_diagnostic_shading`); parameters and color ramps come from Rust.
+    * Diffuse/Chrome/Zebra/Curvature/Min Radius -> neutral Workbench base plus the
+      diagnostic POST_VIEW overlay (`draw_diagnostic_shading`); parameters and color
+      ramps come from Rust. Curvature and Min Radius are approximate tessellation
+      output for display, never a measurement path (#978/#1077 are exact).
     """
     policy, err = views.display_mode_policy(name)
     if policy is None:
@@ -13166,6 +13168,15 @@ void main()
     vec3 R = reflect(-V, N);
     float band = smoothstep(0.0, 0.12, abs(sin(R.y * stripe_frequency)));
     color = mix(ramp_low.rgb, ramp_high.rgb, band);
+  } else if (style == 3 || style == 4) {
+    /* Curvature / Min Radius: approximate per-pixel normal variation.
+     * Tessellation output for display only; exact curvature is #978/#1077. */
+    float t = clamp((length(dFdx(N)) + length(dFdy(N))) * curvature_scale, 0.0, 1.0);
+    if (style == 4) {
+      t = 1.0 - t;
+    }
+    color = t < 0.5 ? mix(ramp_low.rgb, ramp_mid.rgb, t * 2.0)
+                   : mix(ramp_mid.rgb, ramp_high.rgb, (t - 0.5) * 2.0);
   } else {
     color = ramp_mid.rgb;
   }
