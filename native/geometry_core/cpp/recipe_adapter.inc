@@ -473,6 +473,11 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_boolean(
         }
       } catch (...) {
       }
+      // Stray internal edges and one-sided seams the merge leaves (boolean_cleanup.inc).
+      try {
+        clean_boolean_result(result, a, b);
+      } catch (...) {
+      }
     }
     replay.stack.push_back(result);
     return kOk;

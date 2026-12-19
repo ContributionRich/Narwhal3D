@@ -967,6 +967,8 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/cap_adapter.inc");
     println!("cargo:rerun-if-changed=cpp/exact_budget.inc");
     println!("cargo:rerun-if-changed=cpp/exact_conversion.inc");
+    println!("cargo:rerun-if-changed=cpp/boolean_cleanup.inc");
+    println!("cargo:rerun-if-changed=cpp/face_integral.inc");
     println!("cargo:rerun-if-changed=cpp/recipe_adapter.inc");
     println!("cargo:rerun-if-changed=cpp/recipe_profiles.inc");
     println!("cargo:rerun-if-changed=cpp/recipe_composite.inc");
