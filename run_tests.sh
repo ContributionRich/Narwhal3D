@@ -1030,6 +1030,7 @@ BLENDER_SUITES=(
     spike/test_ai_join_cap_host.py
     spike/test_join_surface_command.py
     spike/test_ai_modeling_host.py
+    spike/test_ai_curve_ops_host.py
     spike/test_ai_nurbs_surface_host.py
     spike/test_async_display_host.py
     spike/test_native_scene_publish.py

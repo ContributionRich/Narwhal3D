@@ -170,7 +170,9 @@ fn apply_field_update(action: &mut Action, update: StepFieldUpdate) -> Result<()
             StepFieldUpdate::Height { value },
         ) => *height = value,
         (
-            Action::Extrude { distance, .. } | Action::Thickness { distance, .. },
+            Action::Extrude { distance, .. }
+            | Action::Thickness { distance, .. }
+            | Action::OffsetCurve { distance, .. },
             StepFieldUpdate::Distance { value },
         ) => *distance = value,
         (Action::Box { size, .. }, StepFieldUpdate::Size { value }) => *size = value,
@@ -218,6 +220,9 @@ fn apply_field_update(action: &mut Action, update: StepFieldUpdate) -> Result<()
             | Action::Bevel { source, .. }
             | Action::Thickness { source, .. }
             | Action::Outline { source }
+            | Action::OffsetCurve { source, .. }
+            | Action::SplitCurve { source, .. }
+            | Action::TrimCurve { source, .. }
             | Action::Attributes { source, .. },
             StepFieldUpdate::Source { value },
         ) => *source = value,

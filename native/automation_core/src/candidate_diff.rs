@@ -636,6 +636,7 @@ fn is_sequence_field(op: &str, key: &str) -> bool {
             | ("nurbs_surface", "knots_u" | "knots_v")
             | ("loft", "sections")
             | ("join", "sources")
+            | ("split_curve", "parameters")
             | ("create_group", "object_ids")
     )
 }
@@ -742,7 +743,7 @@ fn classify_action_field(op: &str, key: &str) -> ChangeCategory {
         ("attributes" | "create_layer" | "create_group", "name") => ChangeCategory::OutputName,
         ("attributes", "layer_id" | "color" | "visible")
         | ("create_layer", "parent_id" | "color") => ChangeCategory::Attribute,
-        (_, "source" | "left" | "right" | "sections" | "sources" | "object_ids") => {
+        (_, "source" | "left" | "right" | "cutter" | "sections" | "sources" | "object_ids") => {
             ChangeCategory::Reference
         }
         _ => ChangeCategory::GeometryParameter,

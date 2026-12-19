@@ -134,6 +134,7 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
         if !tolerance.is_finite() || tolerance <= 0. {
             return Err("invalid_tolerance");
         }
+        modeling::check_receipt_budget(&output)?;
         batch.validate(tolerance)?;
         batch.check_output(&output, tolerance)?;
         if require_planar {

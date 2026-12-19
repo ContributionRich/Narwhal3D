@@ -377,23 +377,33 @@ impl ConstraintEnvelope {
             .get("objects")
             .and_then(Value::as_array)
             .ok_or("modeling_receipt_invalid")?;
-        let mut by_step: BTreeMap<&str, &Value> = BTreeMap::new();
+        let mut by_step: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
         for fact in objects {
             let Some(step_id) = fact.get("step").and_then(Value::as_str) else {
                 return Err("modeling_receipt_invalid");
             };
-            if by_step.insert(step_id, fact).is_some() {
+            let entry = by_step.entry(step_id).or_default();
+            if !entry.is_empty()
+                && !batch
+                    .steps
+                    .iter()
+                    .find(|s| s.id == step_id)
+                    .is_some_and(|s| matches!(s.action, Action::SplitCurve { .. }))
+            {
                 return Err("modeling_receipt_invalid");
             }
+            entry.push(fact);
         }
         for item in &self.checks {
-            let Some(fact) = by_step.get(item.step_id.as_str()).copied() else {
+            let Some(facts) = by_step.get(item.step_id.as_str()) else {
                 return Err("constraint_receipt_missing_step");
             };
-            if fact.get("valid").and_then(Value::as_bool) != Some(true) {
-                return Err("modeling_receipt_invalid");
+            for fact in facts {
+                if fact.get("valid").and_then(Value::as_bool) != Some(true) {
+                    return Err("modeling_receipt_invalid");
+                }
+                item.check.evaluate(fact, doc_tolerance)?;
             }
-            item.check.evaluate(fact, doc_tolerance)?;
         }
         Ok(ConstraintReport {
             satisfied: true,
@@ -461,4 +471,69 @@ pub fn schema() -> Value {
         "required": ["checks"],
         "additionalProperties": false
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modeling::{Action, Step};
+
+    #[test]
+    fn split_curve_multi_piece_constraint_evaluation() {
+        let batch = Batch {
+            label: "split-constraints".into(),
+            steps: vec![
+                Step {
+                    id: "c".into(),
+                    name: "C".into(),
+                    publish: false,
+                    replace: None,
+                    action: Action::Curve {
+                        points: vec![
+                            [0.0, 0.0, 0.0],
+                            [2.0, 3.0, 0.0],
+                            [5.0, 2.0, 0.0],
+                            [8.0, 0.0, 0.0],
+                        ],
+                        closed: false,
+                    },
+                },
+                Step {
+                    id: "sp".into(),
+                    name: "Sp".into(),
+                    publish: true,
+                    replace: None,
+                    action: Action::SplitCurve {
+                        source: "c".into(),
+                        parameters: vec![0.5],
+                    },
+                },
+            ],
+        };
+        let env = ConstraintEnvelope {
+            checks: vec![StepConstraint {
+                step_id: "sp".into(),
+                check: ConstraintCheck::Curve {
+                    require_closed: Some(false),
+                    min_degree: Some(3),
+                    max_degree: None,
+                },
+            }],
+        };
+        let output = json!({
+            "applied": true,
+            "objects": [
+                {"step": "sp", "valid": true, "type": "NurbsCurve", "degree": 3, "closed": false},
+                {"step": "sp", "valid": true, "type": "NurbsCurve", "degree": 3, "closed": false}
+            ]
+        });
+        assert!(env.evaluate(&batch, &output, 0.001).is_ok());
+
+        let mut bad_piece = output;
+        bad_piece["objects"][1]["closed"] = json!(true);
+        assert_eq!(
+            env.evaluate(&batch, &bad_piece, 0.001),
+            Err("constraint_curve_closure_unmet")
+        );
+    }
 }

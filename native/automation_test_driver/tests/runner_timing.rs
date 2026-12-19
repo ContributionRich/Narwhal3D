@@ -368,8 +368,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and ChangeDegree exact save/host suites and selection-core artifact verification.
 // and issue #338 (document-observer build, qualification, staging, and contract tests to Rust).
 // and the plain-Python copy-set rollback suite (spike/test_copy_set_rollback.py, #493).
+// #1051: + curve offset/split/trim modeling batch host suite (BLENDER_SUITES).
 const REVIEWED_DISPATCH_SHA: &str =
-    "d52e63419d9085dc36da617370a257751afd043789e069584983366ee45fee46";
+    "eab949fcadab1d2fc507cc8555c12686d3928730b8a34ccd9166470c66ea5d0a";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -387,7 +388,7 @@ const REVIEWED_DISPATCH_SHA: &str =
 // #565: + OffsetSrf BothSides host suite (BLENDER_SUITES).
 // #617: + native Loft command host suite (BLENDER_SUITES).
 // Divide exact stations: - the sampled-polyline divide adapter suite (adapter deleted).
-const REVIEWED_ADDITIONS: [&str; 153] = [
+const REVIEWED_ADDITIONS: [&str; 154] = [
     r#"    spike/test_changedegree.py
 "#,
     r#"    spike/test_changedegree_host.py
@@ -820,6 +821,9 @@ fi
             --manifest-path native/platform_host/Cargo.toml --all-targets --locked --offline -- -D warnings
         run "Rust platform-host tests" cargo +1.95.0 test \
             --manifest-path native/platform_host/Cargo.toml --locked --offline
+"#,
+    // #1051: curve offset/split/trim modeling batch host suite.
+    r#"    spike/test_ai_curve_ops_host.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

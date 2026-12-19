@@ -1498,6 +1498,7 @@
       "native/automation_core/tests/wave30_candidate_diff.rs",
       "native/automation_core/tests/wave30_loft_input_report.rs",
       "spike/test_ai_modeling_host.py",
+      "spike/test_ai_curve_ops_host.py",
       "spike/test_mcp_visual_consent.py",
       "spike/test_ai_organic_control_net.py",
       "spike/test_ai_nurbs_surface_host.py",
