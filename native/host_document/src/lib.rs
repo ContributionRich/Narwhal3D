@@ -378,6 +378,8 @@ pub struct Material {
     pub id: Id,
     pub name: String,
     pub diffuse: Color,
+    /// openNURBS `ON_Material::Transparency`: 0 opaque .. 1 fully clear.
+    pub transparency: f64,
 }
 
 /// What `Transaction::purge` deleted.
@@ -619,6 +621,9 @@ pub struct Document {
     revision: u64,
     changed: BTreeSet<Id>,
     modified: bool,
+    /// The edit state ([`Document::edit_state`]) last saved or opened; None: never (a
+    /// recovered document).
+    pub(crate) saved_state: Option<u64>,
     contract: Option<NarwhalContract>,
     /// sha256 hex -> exact master bytes, for `native_master_ref` recipes (never pruned:
     /// Undo may bring back a recipe naming any of them, as kernel._REF_BYTES).
@@ -689,6 +694,7 @@ impl Document {
             revision: 0,
             changed: BTreeSet::new(),
             modified: false,
+            saved_state: Some(0),
             contract: None,
             ref_bytes: HashMap::new(),
         };
@@ -710,7 +716,7 @@ impl Document {
         self.write_3dm(path, &overrides)?;
         self.embed_preview(path);
         self.path = Some(path.to_path_buf());
-        self.modified = false;
+        self.mark_saved(self.edit_state());
         Ok(())
     }
 
@@ -906,9 +912,22 @@ impl Document {
     pub(crate) fn set_recovered(&mut self, original: Option<PathBuf>) {
         self.path = original;
         self.modified = true;
+        self.saved_state = None;
     }
+    /// Changed since open/save? Undo or Redo back to the saved state counts as unchanged.
     pub fn is_modified(&self) -> bool {
         self.modified
+    }
+    /// The current edit state: equal to an earlier value exactly when Undo/Redo has
+    /// returned the document to that point (a cancelled transaction leaves it unchanged).
+    pub fn edit_state(&self) -> u64 {
+        self.history.state()
+    }
+    /// Records that the document as it was at `state` is on disk (a save that captured
+    /// it earlier, e.g. on another thread). Unmodified only if nothing changed since.
+    pub fn mark_saved(&mut self, state: u64) {
+        self.saved_state = Some(state);
+        self.modified = state != self.edit_state();
     }
     pub fn narwhal_contract(&self) -> Option<&NarwhalContract> {
         self.contract.as_ref()
@@ -1158,6 +1177,14 @@ impl Document {
             .find(|m| m.id == material && material != Id::NIL))
     }
 
+    /// The transparency an object displays with: its render material's (by material
+    /// source), 0 (opaque) without one.
+    pub fn object_transparency(&self, id: Id, parent: Option<Id>) -> Result<f64> {
+        Ok(self
+            .object_material(id, parent)?
+            .map_or(0.0, |m| m.transparency))
+    }
+
     /// A new block instance of `definition` placed by row-major `xform` (the reference application's Insert);
     /// add it with `Transaction::add_object`.
     pub fn new_instance(&self, definition: Id, xform: &[f64; 16], layer: Id) -> Result<Object> {
@@ -1293,6 +1320,231 @@ impl Document {
         Ok(out)
     }
 
+    /// DeleteFace (OURS): object `id` with `faces` (0-based OCCT face order of its master)
+    /// removed, as a replacement for the same object (same id and attributes). Its master
+    /// is the exact open shell geometry_core returns, its document form is rebuilt from that
+    /// master (an open polysurface, never a solid), and its recipe is dropped: the old
+    /// recipe would rebuild the faces that are gone. Commit with
+    /// `Transaction::replace_object` for one Undo. An object without a master is refused.
+    pub fn object_without_faces(&self, id: Id, faces: &[u32]) -> Result<Object> {
+        let source = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        let master = source.master.as_ref().ok_or_else(|| {
+            Error::new("not implemented yet: DeleteFace needs an exact OCCT master")
+        })?;
+        let open = occt::delete_faces(&master.bintools, faces, self.bintools_format())?;
+        let mut out =
+            self.object_from_master(Master::measure(open.into())?, source.attributes.layer, None)?;
+        out.id = source.id;
+        out.attributes = source.attributes.clone();
+        Ok(out)
+    }
+
+    /// The exact bounding box `[xmin, ymin, zmin, xmax, ymax, zmax]` of object `id`,
+    /// measured by OCCT on its exact shape (geometry_core's master summary: optimal box,
+    /// exact far-plane distances for non-elementary faces). Refused when it has no exact
+    /// shape.
+    pub fn exact_bounds(&self, id: Id) -> Result<[f64; 6]> {
+        let m = Master::measure(self.exact_shape_of(id)?)?;
+        let b = m
+            .summary
+            .get("bounds")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| Error::new("no exact bounds"))?;
+        let mut out = [0.0; 6];
+        for (k, v) in b.iter().enumerate().take(6) {
+            out[k] = v.as_f64().ok_or_else(|| Error::new("no exact bounds"))?;
+        }
+        Ok(out)
+    }
+
+    /// The exact OCCT shape of object `id`: its master, an exact brep form, or a curve's
+    /// exact wire. Refused by name when it has none (never approximated).
+    pub fn exact_shape_of(&self, id: Id) -> Result<Arc<[u8]>> {
+        let o = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        if let Some(m) = &o.master {
+            return Ok(m.bintools.clone());
+        }
+        if o.geometry.class.contains("Curve") {
+            let nhc = ffi::nhc(&self.geometry_archive(id)?)?;
+            return Ok(occt::exact_shape_from_nhc(&nhc)?.into());
+        }
+        Ok(self.exact_master(id)?.bintools)
+    }
+
+    /// Split (OURS): surface, polysurface or solid object `id` cut exactly by `cutters` (curves or surfaces) through
+    /// OCCT; with `pick`, the piece nearest it is dropped (Trim). The pieces as new objects
+    /// with `id`'s attributes (new ids, exact masters, no recipe). Commit with one
+    /// transaction (delete `id`, add the pieces) for one Undo. Refused by name when the
+    /// cutters do not separate it. A polysurface piece stays one polysurface.
+    pub fn split_surface(
+        &self,
+        id: Id,
+        cutters: &[Id],
+        pick: Option<[f64; 3]>,
+    ) -> Result<Vec<Object>> {
+        if cutters.is_empty() {
+            return Err(Error::new("refused: no cutting objects"));
+        }
+        let shape = self.exact_shape_of(id)?;
+        let tools: Vec<Arc<[u8]>> = cutters
+            .iter()
+            .map(|c| self.exact_shape_of(*c))
+            .collect::<Result<_>>()?;
+        let refs: Vec<&[u8]> = tools.iter().map(|t| &t[..]).collect();
+        let tools = occt::compound(&refs)?;
+        self.split_by_tools(id, &shape, &tools, pick)
+    }
+
+    /// Split Isocurve (OURS): the one surface `id` split exactly along its own isocurves
+    /// through `points` (`direction` 0 U, 1 V, 2 both); every piece keeps the surface.
+    pub fn split_isocurve(
+        &self,
+        id: Id,
+        points: &[[f64; 3]],
+        direction: u32,
+    ) -> Result<Vec<Object>> {
+        let shape = self.exact_shape_of(id)?;
+        let tools = occt::isocurve_tools(&shape, points, direction, self.bintools_format())?;
+        self.split_by_tools(id, &shape, &tools, None)
+    }
+
+    fn split_by_tools(
+        &self,
+        id: Id,
+        shape: &[u8],
+        tools: &[u8],
+        pick: Option<[f64; 3]>,
+    ) -> Result<Vec<Object>> {
+        let source = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        occt::surface_split(shape, tools, pick, self.bintools_format())?
+            .into_iter()
+            .map(|piece| {
+                let mut o = self.object_from_master(
+                    Master::measure(piece.into())?,
+                    source.attributes.layer,
+                    None,
+                )?;
+                let id = o.id;
+                o.attributes = source.attributes.clone();
+                o.id = id;
+                Ok(o)
+            })
+            .collect()
+    }
+
+    /// Join (OURS) of surfaces and polysurfaces `ids` (selection order) by sewing their
+    /// existing boundaries exactly (geometry_core join_mapped: no healing, no refit) within
+    /// `tolerance`. Each group of two or more inputs becomes one new object (first member's
+    /// attributes; a closed group is a solid), returned with its members. Inputs that join
+    /// nothing are not returned. Refused by name, nothing changes, when OCCT refuses.
+    pub fn join_surfaces(&self, ids: &[Id], tolerance: f64) -> Result<Vec<(Vec<Id>, Object)>> {
+        let shapes: Vec<Arc<[u8]>> = ids
+            .iter()
+            .map(|id| self.exact_shape_of(*id))
+            .collect::<Result<_>>()?;
+        let pack = |which: &[usize]| -> Result<Vec<u8>> {
+            let refs: Vec<&[u8]> = which.iter().map(|&i| &shapes[i][..]).collect();
+            occt::compound(&refs)
+        };
+        let all: Vec<usize> = (0..ids.len()).collect();
+        let (_, groups) = occt::join_mapped(&pack(&all)?, tolerance)?;
+        let mut out = Vec::new();
+        for (members, closed) in groups {
+            if members.len() < 2 {
+                continue;
+            }
+            let which: Vec<usize> = members.iter().map(|&m| m as usize).collect();
+            if which.iter().any(|&i| i >= ids.len()) {
+                return Err(Error::new("exact Join reported an unknown input"));
+            }
+            // The group rebuilt alone, so its result does not depend on unrelated inputs.
+            let (data, alone) = occt::join_mapped(&pack(&which)?, tolerance)?;
+            if alone.len() != 1 || alone[0].0.len() != which.len() || alone[0].1 != closed {
+                return Err(Error::new("exact Join group isolation failed"));
+            }
+            let part = occt::compound_parts(&data, self.bintools_format())?
+                .pop()
+                .ok_or_else(|| Error::new("exact Join gave no result"))?;
+            let first = &self.objects[&ids[which[0]]];
+            let mut o = self.object_from_master(
+                Master::measure(part.into())?,
+                first.attributes.layer,
+                None,
+            )?;
+            let id = o.id;
+            o.attributes = first.attributes.clone();
+            o.id = id;
+            out.push((which.iter().map(|&i| ids[i]).collect(), o));
+        }
+        Ok(out)
+    }
+
+    /// Rotate or scale parts (OURS): object `id` with `parts` (0-based OCCT order of its
+    /// master) of `kind` (1 face, 2 edge, 3 vertex) moved by the row-major similarity `m`
+    /// (world coordinates; about a point `p` pass `T(p) * L * T(-p)`), adjacent faces
+    /// re-solved exactly. Returned as a replacement for the same object (same id and
+    /// attributes), exact document form rebuilt from the new master, recipe dropped (it would
+    /// rebuild the old shape). Commit with `Transaction::replace_object` for one Undo. An
+    /// object without a master, or an edit that cannot stay exact, is refused by name.
+    pub fn object_with_transformed_parts(
+        &self,
+        id: Id,
+        kind: u32,
+        parts: &[u32],
+        m: &[f64; 16],
+    ) -> Result<Object> {
+        let source = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        let master = source.master.as_ref().ok_or_else(|| {
+            Error::new("not implemented yet: moving parts needs an exact OCCT master")
+        })?;
+        let moved = occt::part_transform(&master.bintools, kind, parts, m, self.bintools_format())?;
+        let mut out = self.object_from_master(
+            Master::measure(moved.into())?,
+            source.attributes.layer,
+            None,
+        )?;
+        out.id = source.id;
+        out.attributes = source.attributes.clone();
+        Ok(out)
+    }
+
+    /// Control points of a trimmed surface (OURS): object `id` (one face, exact master) with
+    /// control points of its NURBS surface moved (`[i, j, dx, dy, dz]`, 0-based U and V
+    /// indices; a plane is its 2 x 2 degree-1 NURBS), trims kept as their exact 2D curves.
+    /// Returned as a replacement for the same object (same id and attributes), exact
+    /// document form rebuilt, recipe dropped. Commit with `Transaction::replace_object` for
+    /// one Undo. Refused by name when there is no master or a trim cannot stay valid.
+    pub fn object_with_moved_points(&self, id: Id, moves: &[[f64; 5]]) -> Result<Object> {
+        let source = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        let master = source.master.as_ref().ok_or_else(|| {
+            Error::new("not implemented yet: control points of a trimmed surface need an exact OCCT master")
+        })?;
+        let edited = occt::face_points(&master.bintools, moves, self.bintools_format())?;
+        let mut out = self.object_from_master(
+            Master::measure(edited.into())?,
+            source.attributes.layer,
+            None,
+        )?;
+        out.id = source.id;
+        out.attributes = source.attributes.clone();
+        Ok(out)
+    }
+
     fn bintools_format(&self) -> u32 {
         self.contract
             .as_ref()
@@ -1311,6 +1563,33 @@ impl Document {
         for object in self.objects() {
             let own = object.master.as_ref().map(|m| narwhal::hex(&m.sha256));
             let mut bytes: Option<Arc<[u8]>> = None;
+            // A plain .3dm holds no master: an object whose document form is the triangulated
+            // stand-in gets its exact form there, or the save is refused by name. Display
+            // triangles are never written as a solid's geometry.
+            if let (false, Some(master), Some("triangulated")) = (
+                narwhal,
+                &object.master,
+                object.geometry.user_string(DOCUMENT_FORM_KEY),
+            ) {
+                let exact = exact_document_form(&master.bintools).map_err(|why| {
+                    let name = if object.attributes.name.is_empty() {
+                        "(unnamed)"
+                    } else {
+                        &object.attributes.name
+                    };
+                    Error::new(format!(
+                        "refused: {name} has no exact .3dm form, only display triangles ({why}); save it as .narwhal"
+                    ))
+                })?;
+                let mut form: Arc<[u8]> =
+                    ffi::set_user_string(&exact, DOCUMENT_FORM_KEY, Some("exact"))?.into();
+                for (k, v) in &object.geometry.user_strings {
+                    if k != DOCUMENT_FORM_KEY {
+                        form = ffi::set_user_string(&form, k, Some(v))?.into();
+                    }
+                }
+                bytes = Some(form);
+            }
             if let Some(sha) = object.geometry.recipe().and_then(recipe::ref_sha) {
                 if narwhal && own.as_deref() == Some(sha.as_str()) {
                     refs_kept += 1;
@@ -1320,14 +1599,11 @@ impl Document {
                         &sha[..sha.len().min(16)])))?;
                     let embedded =
                         recipe::embed(object.geometry.recipe().unwrap_or_default(), data)?;
-                    bytes = Some(
-                        ffi::set_user_string(
-                            &self.geometry_archive(object.id)?,
-                            RECIPE_KEY,
-                            Some(&embedded),
-                        )?
-                        .into(),
-                    );
+                    let base = match &bytes {
+                        Some(b) => b.clone(),
+                        None => self.geometry_archive(object.id)?,
+                    };
+                    bytes = Some(ffi::set_user_string(&base, RECIPE_KEY, Some(&embedded))?.into());
                 }
             }
             if narwhal {
@@ -1518,6 +1794,19 @@ pub mod build {
             return Err(Error::new("NURBS surface data has the wrong size"));
         }
         Ok(ffi::nurbs_surface(rational, order, count, cv, knots_u, knots_v)?.into())
+    }
+    /// An exact polycurve (ON_PolyCurve) of curve segment archives in order, each kept
+    /// as it is; every segment must start where the previous one ends.
+    pub fn poly_curve(segments: &[&[u8]]) -> Result<Arc<[u8]>> {
+        if segments.len() < 2 {
+            return Err(Error::new("a polycurve needs at least two segments"));
+        }
+        let mut plan = (segments.len() as u32).to_le_bytes().to_vec();
+        for c in segments {
+            plan.extend_from_slice(&(c.len() as u32).to_le_bytes());
+            plan.extend_from_slice(c);
+        }
+        Ok(ffi::build_poly_curve(&plan)?.into())
     }
     /// A point object (ON_Point).
     pub fn point(p: [f64; 3]) -> Result<Arc<[u8]>> {

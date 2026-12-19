@@ -11,14 +11,16 @@ use std::ptr;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub mod cap;
+pub mod delete_faces;
 pub mod display_mesh;
-
 pub mod document_master;
 pub mod exact_conversion;
+pub mod face_points;
 pub mod freeform;
 pub mod freeform_math;
 pub mod height_field;
 pub mod join;
+pub mod part_transform;
 pub mod preparation;
 pub mod recipe;
 pub mod recipe_batch;
@@ -27,6 +29,7 @@ pub mod recipe_composite;
 pub mod recipe_profiles;
 pub mod recipe_surfaces;
 pub mod step;
+pub mod surface_split;
 pub mod surfacing;
 
 pub const ABI_VERSION: u32 = 4;

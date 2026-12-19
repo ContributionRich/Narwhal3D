@@ -96,6 +96,10 @@ extern "C" Output* hs_tess(const unsigned char* bytes, size_t len, double tol, u
       }
     }
     out[iso_slot]=n_isos;
+    // Topological vertices in TopExp::MapShapes order (geometry_core's component numbering).
+    TopTools_IndexedMapOfShape vertices; TopExp::MapShapes(shape,TopAbs_VERTEX,vertices);
+    out.push_back(vertices.Extent());
+    for(int i=1;i<=vertices.Extent();++i) point(out,BRep_Tool::Pnt(TopoDS::Vertex(vertices(i))));
     return result.release();
  } catch(...) { return nullptr; }
 }

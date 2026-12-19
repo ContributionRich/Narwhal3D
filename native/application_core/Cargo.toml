@@ -13,7 +13,7 @@ crate-type = ["cdylib", "rlib"]
 narwhal-platform-host = { path = "../platform_host" }
 base64 = "=0.22.1"
 flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"] }
-serde = { version = "=1.0.229", features = ["derive", "rc"] }
+serde = { version = "=1.0.230", features = ["derive", "rc"] }
 serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
 sha2 = "=0.10.9"
 # Command sessions (#203/#205) ship inside this already-packaged library; their

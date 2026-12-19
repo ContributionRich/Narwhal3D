@@ -7,7 +7,9 @@
 pub mod app;
 pub mod authority;
 pub mod automation;
+pub mod buttons;
 pub mod camera;
+pub mod clip;
 pub mod cmdline;
 pub mod commands;
 pub mod document;
@@ -15,8 +17,11 @@ pub mod edit;
 pub mod exact;
 pub mod geom;
 pub mod gumball;
+pub mod layout;
 pub mod mouse;
 pub mod pick;
+pub mod prefs;
+pub mod preview;
 pub mod render;
 pub mod select;
 pub mod snap;
@@ -27,7 +32,7 @@ pub mod ui;
 use camera::Camera;
 use document::Document;
 use render::{Gpu, Mode, Renderer};
-use tess::{Shaded, Wires};
+use tess::{Shaded, Wires, P3};
 
 /// A loaded document with its display data and view.
 pub struct Scene {
@@ -47,6 +52,12 @@ pub struct Scene {
     pub selected: Vec<u32>,
     /// Display data of exact OCCT solids at the current view scale.
     pub exact: exact::Cache,
+    /// Each view's rectangle as fractions of the area ([`layout`]), parallel to `views`.
+    pub rects: Vec<layout::Rect>,
+    /// A running drag's shaded preview (display only; see [`preview`]).
+    pub preview: tess::Shaded,
+    /// The preview changed since the renderer last took it.
+    pub preview_dirty: bool,
     wire_ppu: f64,
 }
 
@@ -55,6 +66,25 @@ pub struct Scene {
 pub struct View {
     pub name: String,
     pub camera: Camera,
+    /// This pane's display mode (Rhino keeps one per viewport).
+    pub mode: Mode,
+}
+
+/// The layout file's name for a display mode (OURS).
+pub fn mode_name(m: Mode) -> &'static str {
+    match m {
+        Mode::Shaded => "shaded",
+        Mode::Wireframe => "wireframe",
+    }
+}
+
+/// The display mode a [`mode_name`] names.
+pub fn mode_named(name: &str) -> Option<Mode> {
+    match name {
+        "shaded" => Some(Mode::Shaded),
+        "wireframe" => Some(Mode::Wireframe),
+        _ => None,
+    }
 }
 
 /// OURS: pixels between the four viewports.
@@ -82,6 +112,7 @@ impl Scene {
             .map(|n| View {
                 name: n.to_string(),
                 camera: Camera::named(n, width, height).expect("a default named view"),
+                mode: Mode::Shaded,
             })
             .collect();
         let mut scene = Self {
@@ -93,6 +124,9 @@ impl Scene {
             maximized: false,
             area: [0.0, 0.0, width, height],
             selected: Vec::new(),
+            preview: Default::default(),
+            preview_dirty: false,
+            rects: layout::four(),
             exact,
             wire_ppu: 0.0,
         };
@@ -137,24 +171,191 @@ impl Scene {
         self.refresh_wires();
     }
 
-    /// Sizes each view: a 2x2 grid of the area, or the active view filling it.
+    /// Sizes each view from its layout rectangle ([`Scene::rects`]; internal edges leave
+    /// a [`VIEW_GAP`]), or the active view filling the area when maximized.
     pub fn layout_views(&mut self) {
         let [x0, y0, w, h] = self.area;
-        let (hw, hh) = (
-            ((w - VIEW_GAP) / 2.0).max(1.0),
-            ((h - VIEW_GAP) / 2.0).max(1.0),
-        );
+        let g = VIEW_GAP / 2.0;
         for (k, v) in self.views.iter_mut().enumerate() {
             let c = &mut v.camera;
             if self.maximized {
                 (c.x0, c.y0, c.width, c.height) = (x0, y0, w, h);
-            } else {
-                let (col, row) = ((k % 2) as f64, (k / 2) as f64);
-                c.x0 = x0 + col * (hw + VIEW_GAP);
-                c.y0 = y0 + row * (hh + VIEW_GAP);
-                (c.width, c.height) = (hw, hh);
+                continue;
             }
+            let r = self.rects.get(k).copied().unwrap_or([0.0, 0.0, 1.0, 1.0]);
+            let inset = |f: f64, lo: bool| match (f > 1e-9 && f < 1.0 - 1e-9, lo) {
+                (false, _) => 0.0,
+                (true, true) => g,
+                (true, false) => -g,
+            };
+            let (l, t) = (
+                x0 + r[0] * w + inset(r[0], true),
+                y0 + r[1] * h + inset(r[1], true),
+            );
+            let (rr, b) = (
+                x0 + r[2] * w + inset(r[2], false),
+                y0 + r[3] * h + inset(r[3], false),
+            );
+            (c.x0, c.y0, c.width, c.height) = (l, t, (rr - l).max(1.0), (b - t).max(1.0));
         }
+    }
+
+    /// SplitViewportHorizontal (`true`) / SplitViewportVertical: the active view splits;
+    /// the new half is a copy of it (camera and construction plane) and becomes active.
+    pub fn split_view(&mut self, horizontal: bool) -> Result<(), String> {
+        if self.maximized {
+            self.maximize(false);
+        }
+        let k = layout::split(&mut self.rects, self.active, horizontal)?;
+        let copy = self.views[self.active].clone();
+        self.views.push(copy);
+        self.active = k;
+        self.layout_views();
+        self.refresh_wires();
+        Ok(())
+    }
+
+    /// CloseViewport: the active view closes; a neighbour takes its space and becomes
+    /// active.
+    pub fn close_view(&mut self) -> Result<(), String> {
+        if self.maximized {
+            self.maximize(false);
+        }
+        let k = self.active;
+        let before = self.rects.clone();
+        layout::close(&mut self.rects, k)?;
+        self.views.remove(k);
+        // The grown neighbour: the first view whose rectangle changed.
+        let grown = (0..self.rects.len())
+            .find(|&j| self.rects[j] != before[if j < k { j } else { j + 1 }])
+            .unwrap_or(0);
+        self.active = grown;
+        self.layout_views();
+        self.refresh_wires();
+        Ok(())
+    }
+
+    /// The layout as JSON (OURS): each pane's rectangle, camera and construction plane,
+    /// the active pane and whether it is maximized. Saved with the document.
+    pub fn layout_json(&self) -> String {
+        let views: Vec<serde_json::Value> = self
+            .views
+            .iter()
+            .zip(&self.rects)
+            .map(|(v, r)| {
+                let c = &v.camera;
+                serde_json::json!({"name": v.name, "rect": r, "target": c.target,
+                    "rotation": c.rotation, "distance": c.distance, "parallel": c.parallel,
+                    "cplane": c.cplane, "mode": mode_name(v.mode)})
+            })
+            .collect();
+        serde_json::json!({"version": 1, "active": self.active, "maximized": self.maximized,
+            "views": views})
+        .to_string()
+    }
+
+    /// Restores a [`Scene::layout_json`] layout. A malformed one changes nothing.
+    pub fn restore_layout(&mut self, json: &str) -> Result<(), String> {
+        use serde_json::Value;
+        let bad = || "viewport layout: unsupported or malformed".to_string();
+        let l: Value = serde_json::from_str(json).map_err(|e| format!("viewport layout: {e}"))?;
+        let nums = |v: &Value, n: usize| -> Option<Vec<f64>> {
+            let a = v.as_array()?;
+            (a.len() == n).then(|| a.iter().map(Value::as_f64).collect::<Option<Vec<_>>>())?
+        };
+        let p3 = |v: &Value| nums(v, 3).map(|n| [n[0], n[1], n[2]]);
+        struct V {
+            name: String,
+            rect: layout::Rect,
+            target: P3,
+            rotation: [f64; 4],
+            distance: f64,
+            parallel: bool,
+            cplane: [P3; 4],
+            mode: Option<Mode>,
+        }
+        let parse = |v: &Value| -> Option<V> {
+            let r = nums(&v["rect"], 4)?;
+            let q = nums(&v["rotation"], 4)?;
+            let cp = v["cplane"].as_array().filter(|a| a.len() == 4)?;
+            let rect = [r[0], r[1], r[2], r[3]];
+            let ok = rect.iter().all(|x| (0.0..=1.0).contains(x)) && r[0] < r[2] && r[1] < r[3];
+            let distance = v["distance"].as_f64().filter(|d| *d > 0.0)?;
+            ok.then_some(())?;
+            Some(V {
+                name: v["name"].as_str()?.to_string(),
+                rect,
+                target: p3(&v["target"])?,
+                rotation: [q[0], q[1], q[2], q[3]],
+                distance,
+                parallel: v["parallel"].as_bool()?,
+                cplane: [p3(&cp[0])?, p3(&cp[1])?, p3(&cp[2])?, p3(&cp[3])?],
+                // Absent in layouts saved before per-pane modes; an unknown name is malformed.
+                mode: match &v["mode"] {
+                    Value::Null => None,
+                    m => Some(mode_named(m.as_str()?)?),
+                },
+            })
+        };
+        if l["version"].as_u64() != Some(1) {
+            return Err(bad());
+        }
+        let views: Vec<V> = l["views"]
+            .as_array()
+            .ok_or_else(bad)?
+            .iter()
+            .map(parse)
+            .collect::<Option<_>>()
+            .ok_or_else(bad)?;
+        let active = l["active"].as_u64().ok_or_else(bad)? as usize;
+        if views.is_empty() || active >= views.len() {
+            return Err(bad());
+        }
+        let l_maximized = l["maximized"].as_bool().unwrap_or(false);
+        let (w, h) = (self.area[2], self.area[3]);
+        let current = self.views[self.active].mode;
+        self.views = views
+            .iter()
+            .map(|v| {
+                let mut camera = Camera::named("Perspective", w, h).expect("a named view");
+                camera.target = v.target;
+                camera.rotation = v.rotation;
+                camera.distance = v.distance;
+                camera.parallel = v.parallel;
+                camera.cplane = v.cplane;
+                View {
+                    name: v.name.clone(),
+                    camera,
+                    mode: v.mode.unwrap_or(current),
+                }
+            })
+            .collect();
+        self.rects = views.iter().map(|v| v.rect).collect();
+        self.active = active;
+        self.maximized = l_maximized;
+        self.layout_views();
+        self.refresh_wires();
+        Ok(())
+    }
+
+    /// The default four views (4View after splits or closes).
+    pub fn four_views(&mut self) {
+        let (w, h) = (self.area[2], self.area[3]);
+        // OURS: the new panes take the active pane's display mode.
+        let mode = self.views[self.active].mode;
+        self.views = FOUR_VIEWS
+            .iter()
+            .map(|n| View {
+                name: n.to_string(),
+                camera: Camera::named(n, w, h).expect("a default named view"),
+                mode,
+            })
+            .collect();
+        self.rects = layout::four();
+        self.active = 1;
+        self.maximized = false;
+        self.layout_views();
+        self.refresh_wires();
     }
 
     /// Finest on-screen scale over the visible views (pixels per world unit).
@@ -242,7 +443,7 @@ impl Scene {
                 // OURS: black (the default layer colour) would shade as a silhouette; faces
                 // fall back to a neutral material grey.
                 let c = if !wires && c[0] + c[1] + c[2] < 0.15 {
-                    [0.8, 0.8, 0.8, 1.0]
+                    [0.8, 0.8, 0.8, c[3]]
                 } else {
                     c
                 };
@@ -265,7 +466,8 @@ impl Scene {
         depth: &wgpu::TextureView,
     ) {
         for (i, k) in self.visible_views().into_iter().enumerate() {
-            renderer.draw_view(gpu, &self.views[k].camera, target, depth, i == 0);
+            let v = &self.views[k];
+            renderer.draw_view(gpu, &v.camera, v.mode, target, depth, i == 0);
         }
     }
 
@@ -283,27 +485,323 @@ impl Scene {
             &self.shaded,
             &self.colors(renderer.mode, false),
         );
-        renderer.set_wires(gpu, &self.wires, &self.colors(renderer.mode, true));
+        renderer.set_wires(
+            gpu,
+            &self.wires,
+            &self.colors(Mode::Shaded, true),
+            &self.colors(Mode::Wireframe, true),
+        );
+        renderer.set_preview(gpu, &self.preview);
+    }
+
+    /// Sets the drag preview (empty: none).
+    pub fn set_preview(&mut self, preview: tess::Shaded) {
+        if !(preview.triangles.is_empty() && self.preview.triangles.is_empty()) {
+            self.preview = preview;
+            self.preview_dirty = true;
+        }
     }
 
     /// The file preview: the Perspective view (layout slot 1) rendered alone into a
     /// `width` x `height` offscreen frame in display `mode`. RGBA8 rows, top to bottom.
     pub fn thumbnail(&self, gpu: &Gpu, mode: render::Mode, width: u32, height: u32) -> Vec<u8> {
-        let mut renderer = Renderer::new(gpu, render::FORMAT);
+        let mut renderer = Renderer::new(gpu, render::viewport_format(gpu));
         renderer.mode = mode;
         self.upload(gpu, &mut renderer);
-        let mut cam = self.views[1].camera;
+        // The first Perspective view (else the active one).
+        let k = self
+            .views
+            .iter()
+            .position(|v| v.name == "Perspective")
+            .unwrap_or(self.active);
+        let mut cam = self.views[k].camera;
         cam.x0 = 0.0;
         cam.y0 = 0.0;
         cam.width = width as f64;
         cam.height = height as f64;
         let target = render::Offscreen::new(gpu, width, height);
-        renderer.draw_view(gpu, &cam, &target.color_view, &target.depth_view, true);
+        renderer.draw_view(
+            gpu,
+            &cam,
+            mode,
+            &target.color_view,
+            &target.depth_view,
+            true,
+        );
         target.read(gpu)
     }
 
     pub fn pick(&self, x: f64, y: f64) -> Option<pick::Pick> {
         let cam = &self.views[self.view_at(x, y).unwrap_or(self.active)].camera;
         pick::pick(cam, &self.shaded, &self.wires, x, y)
+    }
+}
+
+#[cfg(test)]
+mod pane_modes {
+    use super::*;
+
+    /// Each pane draws in its own display mode: the same pane renders differently when
+    /// only its mode changes, and a neighbour's mode does not leak into it.
+    #[test]
+    fn each_pane_draws_in_its_own_display_mode() {
+        let dir = std::env::temp_dir().join(format!("nh-pane-modes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fixture.3dm");
+        document::write_fixture(&path).unwrap();
+        let doc = document::open(&path).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let (w, h) = (256u32, 256u32);
+        let mut scene = Scene::new(doc, w as f64, h as f64);
+        // Every pane looks at a small patch inside the box's face (box centre 5,5,5).
+        for v in &mut scene.views {
+            v.camera.zoom_extents([5.3, 5.3, 4.8], [5.7, 5.7, 5.2]);
+        }
+        let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+        let mut renderer = Renderer::new(&gpu, render::viewport_format(&gpu));
+        scene.upload(&gpu, &mut renderer);
+        let frame = |scene: &Scene| {
+            let t = render::Offscreen::new(&gpu, w, h);
+            scene.draw(&gpu, &renderer, &t.color_view, &t.depth_view);
+            t.read(&gpu)
+        };
+        let cams: Vec<Camera> = scene.views.iter().map(|v| v.camera).collect();
+        let centre = |px: &[u8], k: usize| {
+            let c = &cams[k];
+            let (x, y) = (
+                (c.x0 + c.width / 2.0) as usize,
+                (c.y0 + c.height / 2.0) as usize,
+            );
+            let i = (y * w as usize + x) * 4;
+            [px[i], px[i + 1], px[i + 2]]
+        };
+        let (top, front) = (0, 2);
+        scene.views[top].mode = Mode::Wireframe;
+        scene.views[front].mode = Mode::Shaded;
+        let a = frame(&scene);
+        scene.views[top].mode = Mode::Shaded;
+        scene.views[front].mode = Mode::Wireframe;
+        let b = frame(&scene);
+        assert_ne!(centre(&a, top), centre(&b, top), "Top follows its own mode");
+        assert_ne!(
+            centre(&a, front),
+            centre(&b, front),
+            "Front follows its own mode"
+        );
+        // Same mode, same pixels: the neighbour's mode changed, Top's did not.
+        scene.views[front].mode = Mode::Shaded;
+        let c = frame(&scene);
+        assert_eq!(centre(&b, top), centre(&c, top));
+        // A shaded pane shows the face; a wireframe pane shows the background through it.
+        let bg = render::BACKGROUND.map(|v| (v * 255.0).round() as i32);
+        let is_bg = |p: [u8; 3]| (0..3).all(|k| (p[k] as i32 - bg[k]).abs() <= 3);
+        assert!(is_bg(centre(&a, top)), "{:?}", centre(&a, top));
+        assert!(!is_bg(centre(&a, front)), "{:?}", centre(&a, front));
+        // Wire colours follow the pane too: the red box's edge x = 10 seen from Top is
+        // drawn red in wireframe and dark in shaded (over the red face).
+        scene.views[top]
+            .camera
+            .zoom_extents([9.5, 4.5, 9.8], [10.5, 5.5, 10.2]);
+        let c = scene.views[top].camera;
+        let row_has = |px: &[u8], want: &dyn Fn([u8; 3]) -> bool| {
+            let y = (c.y0 + c.height / 2.0) as usize;
+            (c.x0 as usize..(c.x0 + c.width) as usize).any(|x| {
+                let i = (y * w as usize + x) * 4;
+                want([px[i], px[i + 1], px[i + 2]])
+            })
+        };
+        let red = |p: [u8; 3]| p[0] > 150 && p[1] < 60 && p[2] < 60;
+        let dark = |p: [u8; 3]| p.iter().all(|v| *v < 50);
+        scene.views[top].mode = Mode::Wireframe;
+        let px = frame(&scene);
+        assert!(
+            row_has(&px, &red),
+            "wireframe: the edge in the object colour"
+        );
+        assert!(!row_has(&px, &dark), "wireframe: no dark edge");
+        scene.views[top].mode = Mode::Shaded;
+        assert!(row_has(&frame(&scene), &dark), "shaded: the edge is dark");
+    }
+
+    /// Anti-aliasing: a slanted red box edge in a wireframe view blends with the grey
+    /// background (partial-coverage pixels), which a single-sampled line never does.
+    #[test]
+    fn wires_are_anti_aliased() {
+        let dir = std::env::temp_dir().join(format!("nh-aa-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fixture.3dm");
+        document::write_fixture(&path).unwrap();
+        let doc = document::open(&path).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let (w, h) = (256u32, 256u32);
+        let mut scene = Scene::new(doc, w as f64, h as f64);
+        scene.maximize(true);
+        let k = scene.active;
+        scene.views[k].mode = Mode::Wireframe;
+        scene.views[k].camera.zoom_extents([0.0; 3], [10.0; 3]);
+        let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+        let mut renderer = Renderer::new(&gpu, render::viewport_format(&gpu));
+        scene.upload(&gpu, &mut renderer);
+        let t = render::Offscreen::new(&gpu, w, h);
+        scene.draw(&gpu, &renderer, &t.color_view, &t.depth_view);
+        let px = t.read(&gpu);
+        let blended = px
+            .chunks_exact(4)
+            .filter(|p| {
+                // A grey-to-red (160,160,160)-(200,0,0) mixture: red rises as green and
+                // blue fall together (the red X axis is darker than the background).
+                p[0] >= 158 && p[1] > 20 && p[1] < 140 && (p[1] as i32 - p[2] as i32).abs() <= 3
+            })
+            .count();
+        assert!(blended > 20, "{blended} blended edge pixels");
+    }
+
+    /// A render-material transparency shows what is behind: a half-clear blue square
+    /// over an opaque red one blends the two, an opaque blue square hides the red, and
+    /// the result does not depend on the document order (glass is sorted per view).
+    #[test]
+    fn transparent_faces_blend_with_what_is_behind() {
+        fn quad(z: f64, color: [u8; 4], id: u8) -> document::Object {
+            document::Object {
+                id: [id; 16],
+                color,
+                geometry: document::Geometry::Mesh {
+                    vertices: vec![
+                        [-5.0, -5.0, z],
+                        [5.0, -5.0, z],
+                        [5.0, 5.0, z],
+                        [-5.0, 5.0, z],
+                    ],
+                    triangles: vec![[0, 1, 2], [0, 2, 3]],
+                },
+            }
+        }
+        let centre = |objects: Vec<document::Object>| -> [u8; 4] {
+            let doc = Document {
+                objects,
+                locked: Default::default(),
+            };
+            let (w, h) = (64u32, 64u32);
+            let mut scene = Scene::new(doc, w as f64, h as f64);
+            scene.active = 0; // Top: parallel, looking down -Z.
+            scene.maximize(true);
+            scene.views[0]
+                .camera
+                .zoom_extents([-5.0, -5.0, 0.0], [5.0, 5.0, 1.0]);
+            let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+            let mut renderer = Renderer::new(&gpu, render::viewport_format(&gpu));
+            scene.upload(&gpu, &mut renderer);
+            let t = render::Offscreen::new(&gpu, w, h);
+            scene.draw(&gpu, &renderer, &t.color_view, &t.depth_view);
+            let px = t.read(&gpu);
+            let at = ((h / 2 + 3) * w + w / 2 + 3) as usize * 4;
+            [px[at], px[at + 1], px[at + 2], px[at + 3]]
+        };
+        let red = [200, 0, 0, 255];
+        let opaque = centre(vec![quad(0.0, red, 1), quad(1.0, [0, 0, 200, 255], 2)]);
+        assert!(
+            opaque[0] < 10 && opaque[2] > 60,
+            "opaque blue hides red: {opaque:?}"
+        );
+        for objects in [
+            vec![quad(0.0, red, 1), quad(1.0, [0, 0, 200, 128], 2)],
+            vec![quad(1.0, [0, 0, 200, 128], 2), quad(0.0, red, 1)],
+        ] {
+            let p = centre(objects);
+            assert!(
+                p[0] > 30 && p[2] > 30,
+                "half-clear blue over red blends: {p:?}"
+            );
+        }
+        // Two glass layers: the nearer (green) must be blended last, so it dominates.
+        let green = [0, 200, 0, 128];
+        let redglass = [200, 0, 0, 128];
+        for objects in [
+            vec![quad(1.0, green, 1), quad(0.0, redglass, 2)],
+            vec![quad(0.0, redglass, 2), quad(1.0, green, 1)],
+        ] {
+            let p = centre(objects);
+            assert!(p[1] > p[0] + 20, "the nearer glass is drawn last: {p:?}");
+        }
+        // Glass behind an opaque face is hidden by it (depth test still applies).
+        let behind = centre(vec![quad(1.0, red, 1), quad(0.0, [0, 0, 200, 128], 2)]);
+        assert!(
+            behind[2] < 10 && behind[0] > 60,
+            "glass behind red is hidden: {behind:?}"
+        );
+    }
+
+    /// Shading is linear light: a 50 % grey (sRGB 128) face lit at cos 0.5 (factor
+    /// 0.35 + 0.65 * 0.5) shows sRGB(lin(128/255) * 0.675) = 107, not the gamma-space
+    /// 128 * 0.675 = 86. The
+    /// shader-encoded fallback (a surface with no sRGB view) matches the sRGB target.
+    #[test]
+    fn shading_is_linear_light_on_both_target_kinds() {
+        let tilt = 60f64.to_radians();
+        let (c, s) = (tilt.cos() * 5.0, tilt.sin() * 5.0);
+        let quad = document::Object {
+            id: [1; 16],
+            color: [128, 128, 128, 255],
+            geometry: document::Geometry::Mesh {
+                vertices: vec![[-5.0, -c, -s], [5.0, -c, -s], [5.0, c, s], [-5.0, c, s]],
+                triangles: vec![[0, 1, 2], [0, 2, 3]],
+            },
+        };
+        let doc = Document {
+            objects: vec![quad],
+            locked: Default::default(),
+        };
+        let (w, h) = (64u32, 64u32);
+        let mut scene = Scene::new(doc, w as f64, h as f64);
+        scene.active = 0;
+        scene.maximize(true);
+        scene.views[0].camera.zoom_extents([-8.0; 3], [8.0; 3]);
+        let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+        let t = render::Offscreen::new(&gpu, w, h);
+        let mut shown = vec![];
+        for (format, view) in [
+            (render::viewport_format(&gpu), &t.color_view),
+            (render::UI_FORMAT, &t.ui_view),
+        ] {
+            let mut renderer = Renderer::new(&gpu, format);
+            scene.upload(&gpu, &mut renderer);
+            scene.draw(&gpu, &renderer, view, &t.depth_view);
+            let px = t.read(&gpu);
+            let at = |x: u32, y: u32| px[((y * w + x) * 4) as usize];
+            // Inside the face, clear of its edges and the grid (which shows through no
+            // opaque face).
+            shown.push(at(w / 2 + 6, h / 2 + 2) as i32);
+        }
+        for face in shown {
+            assert!((face - 107).abs() <= 2, "lit face {face}");
+        }
+    }
+
+    /// Display modes are saved per pane with the layout; a layout saved before per-pane
+    /// modes keeps the current mode, and an unknown mode name is refused.
+    #[test]
+    fn pane_modes_round_trip_through_the_layout() {
+        let mut s = Scene::new(Document::default(), 400.0, 300.0);
+        s.views[2].mode = Mode::Wireframe;
+        let saved = s.layout_json();
+        let mut t = Scene::new(Document::default(), 400.0, 300.0);
+        t.restore_layout(&saved).unwrap();
+        let modes: Vec<Mode> = t.views.iter().map(|v| v.mode).collect();
+        use Mode::{Shaded as S, Wireframe as W};
+        assert_eq!(modes, [S, S, W, S]);
+        // Older layouts have no "mode": the current active pane's mode applies.
+        let mut old: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        for v in old["views"].as_array_mut().unwrap() {
+            v.as_object_mut().unwrap().remove("mode");
+        }
+        let mut u = Scene::new(Document::default(), 400.0, 300.0);
+        let k = u.active;
+        u.views[k].mode = W;
+        u.restore_layout(&old.to_string()).unwrap();
+        assert!(u.views.iter().all(|v| v.mode == W));
+        old["views"][0]["mode"] = "rendered".into();
+        let before = u.layout_json();
+        assert!(u.restore_layout(&old.to_string()).is_err());
+        assert_eq!(u.layout_json(), before, "a refused layout changes nothing");
     }
 }

@@ -12,6 +12,9 @@ use serde_json::{json, Value};
 
 const LAYER_STATES_KEY: &str = "Narwhal3D:LayerStates";
 const SELECTIONS_KEY: &str = "Narwhal3D:NamedSelections";
+/// The native host's viewport layout (OURS: JSON of each pane's rectangle, camera and
+/// construction plane), saved with the document like Rhino saves its viewports.
+const VIEWPORTS_KEY: &str = "Narwhal3D:Viewports";
 
 /// One layer's remembered settings.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +51,29 @@ fn id_of(v: &Value) -> Option<Id> {
 }
 
 impl Document {
+    /// The saved viewport layout (the host's JSON), if the file has one.
+    pub fn viewport_layout(&self) -> Option<&str> {
+        self.document_text
+            .iter()
+            .find(|(k, _)| k == VIEWPORTS_KEY)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Records the viewport layout for the next save. View state is not an edit: no Undo
+    /// record and the document does not become modified (OURS).
+    pub fn set_viewport_layout(&mut self, json: &str) {
+        match self
+            .document_text
+            .iter_mut()
+            .find(|(k, _)| k == VIEWPORTS_KEY)
+        {
+            Some((_, v)) => *v = json.to_owned(),
+            None => self
+                .document_text
+                .push((VIEWPORTS_KEY.to_owned(), json.to_owned())),
+        }
+    }
+
     /// The file's layer states (malformed entries are skipped).
     pub fn layer_states(&self) -> Vec<LayerState> {
         let Some(Value::Array(states)) = reserved(self, LAYER_STATES_KEY) else {

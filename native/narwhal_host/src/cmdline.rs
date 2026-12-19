@@ -13,6 +13,8 @@ use narwhal_ui_core::routing::{self, ConsoleAction, Event, Key, Text, TextSource
 
 /// Transcript lines kept (OURS).
 pub const TRANSCRIPT_LIMIT: usize = 500;
+/// Recent commands kept for the middle-button popup (OURS).
+pub const RECENT_LIMIT: usize = 12;
 pub const PROMPT: &str = "Command:";
 
 /// What the host must do after a key.
@@ -39,6 +41,10 @@ pub struct CommandLine {
     field: TextField,
     transcript: Vec<String>,
     last: Option<String>,
+    /// Commands run, most recent first, each once.
+    recent: Vec<String>,
+    /// Text an input method is composing (not yet committed), shown at the caret.
+    preedit: String,
     /// A command is running (`CONSOLE_ACTIVE_COMMAND`): Space no longer repeats.
     pub active: bool,
 }
@@ -63,6 +69,8 @@ impl CommandLine {
             field: TextField::new(&[], false, None),
             transcript: Vec::new(),
             last: None,
+            recent: Vec::new(),
+            preedit: String::new(),
             active: false,
         }
     }
@@ -136,9 +144,26 @@ impl CommandLine {
         self.field.insert(&points(one_line.trim_end()));
     }
 
-    /// Remember `name` as the Enter/Space repeat target.
+    /// Remember `name` as the Enter/Space repeat target and the newest recent command.
     pub fn set_last(&mut self, name: &str) {
         self.last = Some(name.to_string());
+        self.recent.retain(|r| r != name);
+        self.recent.insert(0, name.to_string());
+        self.recent.truncate(RECENT_LIMIT);
+    }
+
+    /// Commands run, most recent first, each once (at most [`RECENT_LIMIT`]).
+    pub fn recent(&self) -> &[String] {
+        &self.recent
+    }
+
+    /// The input method's composition (empty when none).
+    pub fn preedit(&self) -> &str {
+        &self.preedit
+    }
+
+    pub fn set_preedit(&mut self, text: &str) {
+        self.preedit = text.to_string();
     }
 
     fn submit(&mut self, line: String) -> Outcome {

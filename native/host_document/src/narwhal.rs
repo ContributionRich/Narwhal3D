@@ -165,7 +165,7 @@ impl Document {
         let (snapshot, contract) = self.narwhal_snapshot()?;
         self.preview_error = snapshot.write(path)?;
         self.path = Some(path.to_path_buf());
-        self.modified = false;
+        self.mark_saved(self.edit_state());
         self.contract = Some(contract);
         Ok(())
     }

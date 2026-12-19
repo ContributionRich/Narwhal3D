@@ -9,16 +9,43 @@ use bytemuck::{Pod, Zeroable};
 use narwhal_ui_core::grid_render::GridSettings;
 use wgpu::util::DeviceExt;
 
-pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// The viewport's target format: sRGB, so shading and blending happen in linear light
+/// and the hardware encodes on write (the MSAA resolve and glass blend are linear too).
+pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// The format the viewport renders an [`Offscreen`] frame in on this device: [`FORMAT`]
+/// where texture views may reinterpret sRGB (`DownlevelFlags::VIEW_FORMATS`), else the
+/// plain [`UI_FORMAT`] with the shader encoding sRGB itself (the GL backend).
+pub fn viewport_format(gpu: &Gpu) -> wgpu::TextureFormat {
+    if gpu
+        .adapter
+        .get_downlevel_capabilities()
+        .flags
+        .contains(wgpu::DownlevelFlags::VIEW_FORMATS)
+    {
+        FORMAT
+    } else {
+        UI_FORMAT
+    }
+}
 
-/// OURS: viewport colours (linear 0..1).
+/// The 2D chrome's format: the same texels viewed without sRGB encoding (its colours
+/// are already display values).
+pub const UI_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// OURS: multisample anti-aliasing of the viewport (edges and silhouettes), resolved
+/// into the target. 4 is the count every wgpu backend supports for these formats.
+pub const SAMPLES: u32 = 4;
+
+/// OURS: viewport colours as displayed (sRGB-encoded 0..1; the shader decodes them to
+/// linear light, so a flat colour shows exactly as written).
 pub const BACKGROUND: [f64; 4] = [0.627, 0.627, 0.627, 1.0];
 const GRID_MINOR: [f32; 4] = [0.55, 0.55, 0.55, 1.0];
 const GRID_MAJOR: [f32; 4] = [0.45, 0.45, 0.45, 1.0];
 const AXIS_X: [f32; 4] = [0.6, 0.1, 0.1, 1.0];
 const AXIS_Y: [f32; 4] = [0.1, 0.5, 0.1, 1.0];
 pub const SELECTED: [f32; 4] = [1.0, 1.0, 0.0, 1.0];
+/// OURS: a drag preview's shaded colour (the selection yellow).
+pub const PREVIEW: [f32; 4] = SELECTED;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -48,10 +75,22 @@ struct V { @builtin(position) pos: vec4<f32>, @location(0) normal: vec3<f32>, @l
 @vertex fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec4<f32>) -> V {
   var o: V; o.pos = u.view_proj * vec4<f32>(p, 1.0); o.normal = n; o.color = c; return o;
 }
-@fragment fn fs_flat(v: V) -> @location(0) vec4<f32> { return v.color; }
+// Colours arrive sRGB-encoded (as displayed) and are lit in linear light. light.w is 1
+// when the target cannot encode (a non-sRGB surface): the shader encodes instead.
+fn to_linear(c: vec3<f32>) -> vec3<f32> {
+  return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+fn to_srgb(c: vec3<f32>) -> vec3<f32> {
+  return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
+}
+fn out(c: vec3<f32>, a: f32) -> vec4<f32> {
+  if (u.light.w > 0.5) { return vec4<f32>(to_srgb(c), a); }
+  return vec4<f32>(c, a);
+}
+@fragment fn fs_flat(v: V) -> @location(0) vec4<f32> { return out(to_linear(v.color.rgb), v.color.a); }
 @fragment fn fs_lit(v: V) -> @location(0) vec4<f32> {
   let l = abs(dot(normalize(v.normal), u.light.xyz));
-  return vec4<f32>(v.color.rgb * (0.35 + 0.65 * l), 1.0);
+  return out(to_linear(v.color.rgb) * (0.35 + 0.65 * l), v.color.a);
 }
 "#;
 
@@ -122,6 +161,10 @@ struct Buffer {
 
 pub struct Renderer {
     lit: wgpu::RenderPipeline,
+    glass: wgpu::RenderPipeline,
+    /// Transparent triangles (alpha < 1), re-sorted back to front for each view.
+    glass_tris: Vec<[Vertex; 3]>,
+    glass_buffer: Option<wgpu::Buffer>,
     lines: wgpu::RenderPipeline,
     backdrop: wgpu::RenderPipeline,
     uniforms: wgpu::Buffer,
@@ -129,8 +172,15 @@ pub struct Renderer {
     origin: P3,
     grid: Option<Buffer>,
     shaded: Option<Buffer>,
+    /// Wires coloured for shaded views and for wireframe views (per-pane display mode).
     wires: Option<Buffer>,
+    wires_wireframe: Option<Buffer>,
+    /// A drag's shaded preview (drawn in every display mode, OURS colour).
+    preview: Option<Buffer>,
     pub mode: Mode,
+    format: wgpu::TextureFormat,
+    /// The multisampled colour and depth targets, made for the target's size.
+    msaa: std::cell::RefCell<Option<(wgpu::Extent3d, wgpu::TextureView, wgpu::TextureView)>>,
 }
 
 fn f32v(p: P3, o: P3) -> [f32; 3] {
@@ -181,7 +231,7 @@ impl Renderer {
             immediate_size: 0,
         });
         let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4];
-        let pipeline = |topology, fragment: &str, bias: i32, depth: bool| {
+        let blended = |topology, fragment: &str, bias: i32, depth: bool, glass: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(fragment),
                 layout: Some(&pl),
@@ -198,7 +248,11 @@ impl Renderer {
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
                     entry_point: Some(fragment),
-                    targets: &[Some(format.into())],
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: glass.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
                     compilation_options: Default::default(),
                 }),
                 primitive: wgpu::PrimitiveState {
@@ -207,7 +261,7 @@ impl Renderer {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH,
-                    depth_write_enabled: Some(depth),
+                    depth_write_enabled: Some(depth && !glass),
                     depth_compare: Some(if depth {
                         wgpu::CompareFunction::LessEqual
                     } else {
@@ -220,11 +274,26 @@ impl Renderer {
                         clamp: 0.0,
                     },
                 }),
-                multisample: Default::default(),
+                multisample: wgpu::MultisampleState {
+                    count: SAMPLES,
+                    ..Default::default()
+                },
                 multiview_mask: None,
                 cache: None,
             })
         };
+        let pipeline = |topology, fragment: &str, bias: i32, depth: bool| {
+            blended(topology, fragment, bias, depth, false)
+        };
+        // Transparent faces: depth-tested against the opaque scene, not written, blended
+        // back to front (sorted per view in `draw_view`).
+        let glass = blended(
+            wgpu::PrimitiveTopology::TriangleList,
+            "fs_lit",
+            2,
+            true,
+            true,
+        );
         // Faces are pushed back slightly so their own edges draw on top.
         let lit = pipeline(wgpu::PrimitiveTopology::TriangleList, "fs_lit", 2, true);
         let lines = pipeline(wgpu::PrimitiveTopology::LineList, "fs_flat", 0, true);
@@ -232,6 +301,9 @@ impl Renderer {
         let backdrop = pipeline(wgpu::PrimitiveTopology::LineList, "fs_flat", 0, false);
         Self {
             lit,
+            glass,
+            glass_tris: Vec::new(),
+            glass_buffer: None,
             lines,
             backdrop,
             uniforms,
@@ -239,8 +311,12 @@ impl Renderer {
             origin: [0.0; 3],
             grid: None,
             shaded: None,
+            preview: None,
             wires: None,
+            wires_wireframe: None,
             mode: Mode::Shaded,
+            format,
+            msaa: Default::default(),
         }
     }
 
@@ -261,38 +337,62 @@ impl Renderer {
     pub fn set_scene(&mut self, gpu: &Gpu, origin: P3, shaded: &Shaded, colors: &[[f32; 4]]) {
         self.origin = origin;
         let mut v = Vec::with_capacity(shaded.triangles.len() * 3);
+        self.glass_tris.clear();
         for (k, t) in shaded.triangles.iter().enumerate() {
             let c = tinted(colors[shaded.owner[k] as usize], shaded.tint.get(k));
-            for &i in t {
+            let tri = t.map(|i| {
                 let n = shaded.normals[i as usize];
-                v.push(Vertex {
+                Vertex {
                     pos: f32v(shaded.positions[i as usize], origin),
                     normal: [n[0] as f32, n[1] as f32, n[2] as f32],
                     color: c,
-                });
+                }
+            });
+            if c[3] < 1.0 {
+                self.glass_tris.push(tri);
+            } else {
+                v.extend(tri);
             }
         }
         self.shaded = Self::upload(gpu, &v);
+        self.glass_buffer = (!self.glass_tris.is_empty()).then(|| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("glass"),
+                size: (self.glass_tris.len() * 3 * std::mem::size_of::<Vertex>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
         self.grid = Self::upload(gpu, &grid_vertices(origin));
     }
 
-    /// Uploads the wires (rebuilt when the view density changes).
-    pub fn set_wires(&mut self, gpu: &Gpu, wires: &Wires, colors: &[[f32; 4]]) {
-        let mut v = Vec::new();
-        for k in 0..wires.owner.len() {
-            let c = tinted(colors[wires.owner[k] as usize], wires.tint.get(k));
-            let (a, b) = (wires.offsets[k] as usize, wires.offsets[k + 1] as usize);
-            for s in a..b - 1 {
-                for p in [wires.points[s], wires.points[s + 1]] {
-                    v.push(Vertex {
-                        pos: f32v(p, self.origin),
-                        normal: [0.0; 3],
-                        color: c,
-                    });
-                }
+    /// Uploads a drag's shaded preview (OURS: the selection highlight yellow, lit).
+    pub fn set_preview(&mut self, gpu: &Gpu, preview: &Shaded) {
+        let mut v = Vec::with_capacity(preview.triangles.len() * 3);
+        for t in &preview.triangles {
+            for &i in t {
+                let n = preview.normals[i as usize];
+                v.push(Vertex {
+                    pos: f32v(preview.positions[i as usize], self.origin),
+                    normal: [n[0] as f32, n[1] as f32, n[2] as f32],
+                    color: PREVIEW,
+                });
             }
         }
-        self.wires = Self::upload(gpu, &v);
+        self.preview = Self::upload(gpu, &v);
+    }
+
+    /// Uploads the wires (rebuilt when the view density changes): once with the shaded
+    /// views' colours and once with the wireframe views' colours.
+    pub fn set_wires(
+        &mut self,
+        gpu: &Gpu,
+        wires: &Wires,
+        shaded: &[[f32; 4]],
+        wireframe: &[[f32; 4]],
+    ) {
+        self.wires = Self::upload(gpu, &wire_vertices(wires, shaded, self.origin));
+        self.wires_wireframe = Self::upload(gpu, &wire_vertices(wires, wireframe, self.origin));
     }
 
     /// Clears the target and draws one view.
@@ -303,15 +403,17 @@ impl Renderer {
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
     ) {
-        self.draw_view(gpu, cam, target, depth, true);
+        self.draw_view(gpu, cam, self.mode, target, depth, true);
     }
 
-    /// Draws one view into its rect (`cam.x0, y0, width, height`), clearing the whole
-    /// target first when `clear` (the first view of a frame).
+    /// Draws one view into its rect (`cam.x0, y0, width, height`) in display `mode`,
+    /// clearing the whole target first when `clear` (the first view of a frame).
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_view(
         &self,
         gpu: &Gpu,
         cam: &Camera,
+        mode: Mode,
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
         clear: bool,
@@ -333,19 +435,98 @@ impl Renderer {
         let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         let u = Uniforms {
             view_proj: cols,
-            light: [(d[0] / n) as f32, (d[1] / n) as f32, (d[2] / n) as f32, 0.0],
+            light: [
+                (d[0] / n) as f32,
+                (d[1] / n) as f32,
+                (d[2] / n) as f32,
+                if self.format.is_srgb() { 0.0 } else { 1.0 },
+            ],
         };
         gpu.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
+        // Transparent faces back to front from this view's eye (shifted coordinates).
+        let glass = match (&self.glass_buffer, mode) {
+            (Some(b), Mode::Shaded) => {
+                let eye = [
+                    (e[0] - o[0]) as f32,
+                    (e[1] - o[1]) as f32,
+                    (e[2] - o[2]) as f32,
+                ];
+                let far = |t: &[Vertex; 3]| -> f32 {
+                    if cam.parallel {
+                        let f = cam.forward();
+                        let c = [0, 1, 2].map(|k| (t[0].pos[k] + t[1].pos[k] + t[2].pos[k]) / 3.0);
+                        // Along the view direction: larger is farther.
+                        c[0] * f[0] as f32 + c[1] * f[1] as f32 + c[2] * f[2] as f32
+                    } else {
+                        (0..3)
+                            .map(|k| {
+                                let c = (t[0].pos[k] + t[1].pos[k] + t[2].pos[k]) / 3.0 - eye[k];
+                                c * c
+                            })
+                            .sum()
+                    }
+                };
+                let mut sorted = self.glass_tris.clone();
+                sorted.sort_by(|a, b| far(b).total_cmp(&far(a)));
+                gpu.queue.write_buffer(b, 0, bytemuck::cast_slice(&sorted));
+                Some((b, sorted.len() as u32 * 3))
+            }
+            _ => None,
+        };
+        // Multisampled targets for the target's size (the passed depth is single-sampled
+        // and not used): every view draws into them and resolves into `target`.
+        let size = target.texture().size();
+        let mut msaa = self.msaa.borrow_mut();
+        if msaa.as_ref().is_none_or(|(s, _, _)| *s != size) {
+            let make = |format, label| {
+                gpu.device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some(label),
+                        size,
+                        mip_level_count: 1,
+                        sample_count: SAMPLES,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                        view_formats: &[],
+                    })
+                    .create_view(&Default::default())
+            };
+            *msaa = Some((
+                size,
+                make(self.format, "msaa colour"),
+                make(DEPTH, "msaa depth"),
+            ));
+        }
+        let (_, msaa_color, msaa_depth) = msaa.as_ref().expect("made above");
+        // Single-sampled (SAMPLES = 1): straight into the target and its depth.
+        let (color_view, resolve, depth_view) = if SAMPLES > 1 {
+            (msaa_color, Some(target), msaa_depth)
+        } else {
+            (target, None, depth)
+        };
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         {
-            let [r, g, b, a] = BACKGROUND;
+            let [r, g, b, a] = if self.format.is_srgb() {
+                let lin = |c: f64| {
+                    if c <= 0.04045 {
+                        c / 12.92
+                    } else {
+                        ((c + 0.055) / 1.055).powf(2.4)
+                    }
+                };
+                let [r, g, b, a] = BACKGROUND;
+                [lin(r), lin(g), lin(b), a]
+            } else {
+                BACKGROUND
+            };
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
+                    view: color_view,
                     depth_slice: None,
-                    resolve_target: None,
+                    resolve_target: resolve,
                     ops: wgpu::Operations {
                         load: if clear {
                             wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a })
@@ -356,7 +537,7 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: depth,
+                    view: depth_view,
                     depth_ops: Some(wgpu::Operations {
                         load: if clear {
                             wgpu::LoadOp::Clear(1.0)
@@ -394,19 +575,52 @@ impl Renderer {
                 pass.set_vertex_buffer(0, g.buffer.slice(..));
                 pass.draw(0..g.count, 0..1);
             }
-            if let (Mode::Shaded, Some(s)) = (self.mode, &self.shaded) {
+            if let (Mode::Shaded, Some(s)) = (mode, &self.shaded) {
                 pass.set_pipeline(&self.lit);
                 pass.set_vertex_buffer(0, s.buffer.slice(..));
                 pass.draw(0..s.count, 0..1);
             }
+            if let Some((b, n)) = glass {
+                pass.set_pipeline(&self.glass);
+                pass.set_vertex_buffer(0, b.slice(..));
+                pass.draw(0..n, 0..1);
+            }
+            if let Some(p) = &self.preview {
+                pass.set_pipeline(&self.lit);
+                pass.set_vertex_buffer(0, p.buffer.slice(..));
+                pass.draw(0..p.count, 0..1);
+            }
             pass.set_pipeline(&self.lines);
-            if let Some(b) = &self.wires {
+            let wires = match mode {
+                Mode::Shaded => &self.wires,
+                Mode::Wireframe => &self.wires_wireframe,
+            };
+            if let Some(b) = wires {
                 pass.set_vertex_buffer(0, b.buffer.slice(..));
                 pass.draw(0..b.count, 0..1);
             }
         }
         gpu.queue.submit([enc.finish()]);
     }
+}
+
+/// Line-list vertices for `wires`, each coloured by its owner (`colors`).
+fn wire_vertices(wires: &Wires, colors: &[[f32; 4]], origin: P3) -> Vec<Vertex> {
+    let mut v = Vec::new();
+    for k in 0..wires.owner.len() {
+        let c = tinted(colors[wires.owner[k] as usize], wires.tint.get(k));
+        let (a, b) = (wires.offsets[k] as usize, wires.offsets[k + 1] as usize);
+        for s in a..b - 1 {
+            for p in [wires.points[s], wires.points[s + 1]] {
+                v.push(Vertex {
+                    pos: f32v(p, origin),
+                    normal: [0.0; 3],
+                    color: c,
+                });
+            }
+        }
+    }
+    v
 }
 
 /// CPlane grid lines from ui_core's default settings; positive half-axes coloured.
@@ -449,7 +663,10 @@ pub struct Offscreen {
     pub width: u32,
     pub height: u32,
     color: wgpu::Texture,
+    /// The viewport's view of the frame ([`viewport_format`]).
     pub color_view: wgpu::TextureView,
+    /// The chrome's view of the same frame ([`UI_FORMAT`]).
+    pub ui_view: wgpu::TextureView,
     pub depth_view: wgpu::TextureView,
 }
 
@@ -484,14 +701,25 @@ impl Offscreen {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: FORMAT,
+            format: UI_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
+            view_formats: if viewport_format(gpu) == FORMAT {
+                &[FORMAT]
+            } else {
+                &[]
+            },
         });
+        let view = |format| {
+            color.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(format),
+                ..Default::default()
+            })
+        };
         Self {
             width,
             height,
-            color_view: color.create_view(&Default::default()),
+            color_view: view(viewport_format(gpu)),
+            ui_view: view(UI_FORMAT),
             color,
             depth_view: depth_view(gpu, width, height),
         }

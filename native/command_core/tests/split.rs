@@ -3,7 +3,8 @@
 //! reference messages. Expected cut points are closed forms (a tangent touch, a collinear
 //! overlap's ends, a diameter's crossings), never the code under test.
 use narwhal_command_core::curve_input::{
-    CurveData, CURVE_CLOSED, CURVE_MISSING, CURVE_NOT_A_CURVE, CURVE_SINGLE_SURFACE,
+    CurveData, CURVE_CLOSED, CURVE_HOST_SPLITS_EXACT, CURVE_MISSING, CURVE_NOT_A_CURVE,
+    CURVE_SINGLE_SURFACE,
 };
 use narwhal_command_core::engine::{
     CommandId, EffectKind, Error, Input, Outcome, Payload, Reply, Session, Transition,
@@ -367,6 +368,36 @@ fn isocurve_validates_the_target_and_hands_the_points_to_the_host() {
         },
     );
     assert_eq!(done.message, "One surface split into 4 pieces.");
+}
+
+#[test]
+fn a_polysurface_goes_to_the_host_only_when_it_splits_exactly() {
+    // A host that splits polysurfaces exactly flags them: Curve mode plans them.
+    let (mut d, _) = Drive::with(&["Poly"]);
+    d.curve(not_curve("Poly", CURVE_HOST_SPLITS_EXACT));
+    d.line("V");
+    d.line("");
+    let r = d.curve(line_curve("V", [4.0, -5.0, 0.0], [4.0, 5.0, 0.0]));
+    let req = request(&r);
+    assert_eq!(req.items[0].kind, ITEM_SURFACE);
+    assert_eq!(req.names, vec!["Poly", "V"]);
+    // ...but Isocurve still needs one single surface.
+    let (mut d, _) = Drive::with(&["Poly"]);
+    d.curve(not_curve("Poly", CURVE_HOST_SPLITS_EXACT));
+    let msg = d.line("Isocurve").message;
+    assert!(msg.starts_with("Poly: splitting POLYSURFACES"), "{msg}");
+    // A host without the flag keeps the refusal by name.
+    let (mut d, _) = Drive::with(&["Poly"]);
+    d.curve(not_curve("Poly", 0));
+    d.line("V");
+    d.line("");
+    let r = d.curve(line_curve("V", [4.0, -5.0, 0.0], [4.0, 5.0, 0.0]));
+    assert!(r.effect.is_none());
+    assert!(
+        r.message.contains("Poly: splitting POLYSURFACES"),
+        "{}",
+        r.message
+    );
 }
 
 #[test]

@@ -26,7 +26,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 35] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 54] = [
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -62,6 +62,25 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 35] = [
     CommandId::Loft,
     CommandId::FilletEdge,
     CommandId::ChamferEdge,
+    CommandId::Scale2D,
+    CommandId::Scale1D,
+    CommandId::Rotate3D,
+    CommandId::Fillet,
+    CommandId::Chamfer,
+    CommandId::Join,
+    CommandId::Offset,
+    CommandId::Split,
+    CommandId::Trim,
+    CommandId::Curvature,
+    CommandId::CrvDeviation,
+    CommandId::Sphere,
+    CommandId::Cone,
+    CommandId::Torus,
+    CommandId::Ellipsoid,
+    CommandId::TruncatedCone,
+    CommandId::Pyramid,
+    CommandId::TruncatedPyramid,
+    CommandId::Tube,
 ];
 
 /// A regular polygon's closed vertex loop. MEASURED (bridge.make_polygon and the
@@ -117,6 +136,25 @@ pub enum Effect {
     /// Base corners, height and the CPlane the height was given in.
     Box([f64; 3], [f64; 3], f64, CPlane),
     Delete(Vec<String>),
+    /// Fillet / Chamfer between two curves: command_core's exact output curves.
+    /// Join the named curves end to end (selection order).
+    Join(Vec<String>),
+    /// Offset one curve (command_core's request; pure_core computes it exactly).
+    Offset(narwhal_command_core::offset::OffsetRequest),
+    /// Cut curves at command_core's planned intervals.
+    Split(narwhal_command_core::split::SplitRequest),
+    /// Keep command_core's spans of the picked curve.
+    Trim(narwhal_command_core::trim::TrimRequest),
+    /// Curvature's MarkCurvature: the evaluated point and its curvature circles.
+    MarkCurvature {
+        point: [f64; 3],
+        circles: Vec<narwhal_pure_core::curvature::CurvatureCircle>,
+        report: String,
+    },
+    Corner {
+        chamfer: bool,
+        request: narwhal_command_core::fillet::CornerRequest,
+    },
     /// Object mode for the named objects (1 hidden, 2 locked).
     SetMode(Vec<String>, u8),
     /// Every object in mode `.0` back to normal (Show: 1, Unlock: 2).
@@ -142,6 +180,8 @@ pub enum Effect {
     PlanarSurface([[f64; 3]; 4]),
     /// Centre, radius, height, frame x and y.
     Cylinder([f64; 3], f64, f64, [[f64; 3]; 2]),
+    /// An exact solid primitive (Sphere..Tube).
+    Primitive(narwhal_command_core::primitives::PrimitiveRequest),
     Divide(narwhal_command_core::divide::DivideRequest),
     Extend(narwhal_command_core::extend::ExtendRequest),
     /// Exact OCCT solids/surfaces from curves (recipes replayed by geometry_core).
@@ -186,6 +226,9 @@ struct Active {
     effect: Option<(u64, u64)>,
     /// ExtrudeCrv: the reference curve's start and plane were reported.
     framed: bool,
+    /// The pending effect's sticky `(radius, height)`, remembered once it is applied.
+    remember: Option<[f64; 2]>,
+    id: CommandId,
 }
 
 pub struct Runner {
@@ -197,6 +240,12 @@ pub struct Runner {
     pub selection: Vec<String>,
     /// The active view's construction plane (typed coordinates are CPlane coordinates).
     pub cplane: CPlane,
+    /// Curvature on a polysurface: every face's exact surface; each picked point measures
+    /// the face whose surface comes nearest it (OURS).
+    pub curvature_faces: Vec<narwhal_command_core::curvature::CurvatureTarget>,
+    /// Sphere/Cone/Cylinder: the `(radius, height)` each last USED, its next `<default>`s
+    /// (MEASURED `_StickySizeMixin`, per command class for the process).
+    sticky: Vec<(CommandId, [f64; 2])>,
 }
 
 impl Default for Runner {
@@ -226,6 +275,8 @@ impl Runner {
             revision: 1,
             selection: Vec::new(),
             cplane: CPlane::WORLD_TOP,
+            curvature_faces: Vec::new(),
+            sticky: Vec::new(),
         }
     }
 
@@ -247,6 +298,11 @@ impl Runner {
         self.active
             .as_ref()
             .and_then(|a| a.session.protocol().current_kind())
+    }
+
+    /// A solid primitive's (or Cylinder's) display-only wireframe at the cursor.
+    pub fn primitive_preview(&self, at: [f64; 3]) -> Option<Vec<Vec<[f64; 3]>>> {
+        self.active.as_ref()?.session.primitive_preview(at)
     }
 
     /// Points the running command has collected (rubber-band preview).
@@ -314,12 +370,22 @@ impl Runner {
                 session = s;
             }
         }
+        if narwhal_command_core::primitives::owns(id) {
+            session = session.enable_primitive_modes();
+        }
+        if let Some(&(_, [r, h])) = self.sticky.iter().find(|(c, _)| *c == id) {
+            if let Ok(s) = session.set_primitive_sticky(r, h) {
+                session = s;
+            }
+        }
         self.active = Some(Active {
             name: entry.name.clone(),
             session,
             prompt: String::new(),
             effect: None,
             framed: false,
+            remember: None,
+            id,
         });
         self.apply(reply, &mut step);
         Some(step)
@@ -339,6 +405,11 @@ impl Runner {
                     .effect
                     .expect("an effect transition carries its effect");
                 a.effect = Some((e.request, e.id));
+                a.remember = match &e.payload {
+                    Payload::CreatePrimitive(r) => r.sticky,
+                    Payload::CreateCylinder(_, r, h, _) => Some([*r, *h]),
+                    _ => None,
+                };
                 step.effect = match e.payload {
                     Payload::CreatePoint(p) => Some(Effect::Point(p)),
                     Payload::CreateLine(a, b) => Some(Effect::Line(a, b)),
@@ -417,8 +488,30 @@ impl Runner {
                     }
                     Payload::CreatePlanarSurface(c) => Some(Effect::PlanarSurface(c)),
                     Payload::CreateCylinder(c, r, h, xy) => Some(Effect::Cylinder(c, r, h, xy)),
+                    Payload::CreatePrimitive(r) => Some(Effect::Primitive(*r)),
                     Payload::CreateDivide(r) => Some(Effect::Divide(r)),
                     Payload::CreateExtend(r) => Some(Effect::Extend(r)),
+                    Payload::JoinCurves(names) => Some(Effect::Join(names)),
+                    Payload::CreateOffsetCurve(request) => Some(Effect::Offset(request)),
+                    Payload::CreateSplit(request) => Some(Effect::Split(request)),
+                    Payload::TrimCurves(request) => Some(Effect::Trim(request)),
+                    Payload::MarkCurvature {
+                        point,
+                        circles,
+                        report,
+                    } => Some(Effect::MarkCurvature {
+                        point,
+                        circles,
+                        report,
+                    }),
+                    Payload::CreateFilletCurves(request) => Some(Effect::Corner {
+                        chamfer: false,
+                        request,
+                    }),
+                    Payload::CreateChamferCurves(request) => Some(Effect::Corner {
+                        chamfer: true,
+                        request,
+                    }),
                     Payload::ExtrudeCrv(r) => Some(Effect::ExtrudeCrv(r)),
                     Payload::CreateRevolve(r) => Some(Effect::Revolve(r)),
                     Payload::CreatePipe(r) => Some(Effect::Pipe(r)),
@@ -520,6 +613,13 @@ impl Runner {
         };
         if changed {
             self.revision += 1;
+            if let Some(a) = self.active.as_ref() {
+                if let Some(v) = a.remember {
+                    let id = a.id;
+                    self.sticky.retain(|(c, _)| *c != id);
+                    self.sticky.push((id, v));
+                }
+            }
         }
         let revision = self.revision;
         self.ack(Outcome::Applied { revision, text }, &mut step);
@@ -570,7 +670,99 @@ impl Runner {
         self.feed(Input::CurvePoint(start, normal))
     }
 
+    /// Trim's pick, when the session waits for the host to name the object under it
+    /// (`trim::ROLE_TARGET`).
+    pub fn wanted_target(&self) -> Option<[f64; 3]> {
+        let a = self.active.as_ref()?;
+        if a.effect.is_some() || self.active_name() != Some("Trim") {
+            return None;
+        }
+        let st = a.session.divide_state().ok()?;
+        (st.role == narwhal_command_core::trim::ROLE_TARGET)
+            .then(|| a.session.preview_points().ok()?.last().copied())
+            .flatten()
+    }
+
+    /// CrvDeviation's next curve to feed as exact data, if it waits for one.
+    pub fn wanted_deviation_curve(&self) -> Option<String> {
+        let a = self.active.as_ref()?;
+        if a.effect.is_some() {
+            return None;
+        }
+        let st = a.session.crv_deviation_state().ok()?;
+        (st.role == narwhal_command_core::crv_deviation::ROLE_CURVES)
+            .then(|| st.names.get(st.curve_count).cloned())
+            .flatten()
+    }
+
+    /// Curvature's chosen object while it has no exact target yet.
+    pub fn wanted_curvature_target(&self) -> Option<String> {
+        let a = self.active.as_ref()?;
+        let st = a.session.curvature_state().ok()?;
+        if st.target.is_some() {
+            return None;
+        }
+        st.selected_name.clone()
+    }
+
+    /// Attaches the exact curve Curvature measures; false when the session refuses it.
+    pub fn set_curvature_target(
+        &mut self,
+        target: narwhal_command_core::curvature::CurvatureTarget,
+    ) -> bool {
+        let Some(a) = self.active.as_mut() else {
+            return false;
+        };
+        match a.session.set_curvature_target(target) {
+            Ok(session) => {
+                a.session = session;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
     /// Feeds the exact curve [`Runner::wanted_curve`] asked for.
+    /// The document data a primitive construction mode waits for (AroundCurve, FitPoints).
+    pub fn wanted_primitive(&self) -> Option<narwhal_command_core::primitives::Wanted> {
+        self.active.as_ref()?.session.primitive_wanted()
+    }
+
+    /// Answers [`Self::wanted_primitive`].
+    pub fn feed_primitive_data(
+        &mut self,
+        data: narwhal_command_core::primitives::Supplied,
+    ) -> Step {
+        let mut step = Step {
+            messages: Vec::new(),
+            effect: None,
+        };
+        let Some(a) = self.active.as_ref() else {
+            return step;
+        };
+        self.request += 1;
+        let ctx = Context {
+            cplane: self.cplane,
+            ..Default::default()
+        };
+        match a
+            .session
+            .feed_primitive_data(self.request, self.revision, data, &ctx)
+        {
+            Ok((session, reply)) => {
+                if let Some(a) = self.active.as_mut() {
+                    a.session = session;
+                }
+                self.apply(reply, &mut step);
+            }
+            Err(e) => {
+                step.messages.push(error_text(e, "data"));
+                self.active = None;
+            }
+        }
+        step
+    }
+
     pub fn feed_curve(&mut self, curve: narwhal_command_core::curve_input::CurveData) -> Step {
         let mut step = Step {
             messages: Vec::new(),
@@ -601,6 +793,34 @@ impl Runner {
             messages: Vec::new(),
             effect: None,
         };
+        let at = match &input {
+            Input::Point(p) => Some(*p),
+            // a typed point is in CPlane coordinates
+            Input::Text(t) | Input::TextWithCursor(t, _) => {
+                let v: Vec<f64> = t.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                (v.len() == 3 && t.split(',').count() == 3)
+                    .then(|| self.cplane.to_world(v[0], v[1], v[2]))
+            }
+            _ => None,
+        };
+        let curvature = self
+            .active
+            .as_ref()
+            .is_some_and(|a| a.session.curvature_state().is_ok());
+        if let (Some(p), true) = (at, curvature && self.curvature_faces.len() > 1) {
+            let nearest = self
+                .curvature_faces
+                .iter()
+                .filter_map(|f| {
+                    let q = f.evaluate_nearest(p).ok()?.point();
+                    let d = (0..3).map(|k| (q[k] - p[k]).powi(2)).sum::<f64>();
+                    Some((d, f.clone()))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((_, f)) = nearest {
+                self.set_curvature_target(f);
+            }
+        }
         let Some(a) = self.active.as_ref() else {
             return step;
         };

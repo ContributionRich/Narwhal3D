@@ -381,6 +381,20 @@ impl HostUi {
         [[x, y, w, h], b(2.0), b(1.0)]
     }
 
+    /// The visible viewport (index into `marks.views`) whose title is at window pixel
+    /// `x, y`. OURS: the title's box is its text (estimated at 0.6 em per character,
+    /// at least four em wide) plus the inset on every side. A pane too small to hold
+    /// its title box twice over in each direction has no clickable title.
+    pub fn view_title_at(&self, x: f64, y: f64) -> Option<usize> {
+        self.marks.views.iter().position(|(r, name)| {
+            let w = (name.chars().count() as f64 * 0.6 * FONT_PX).max(4.0 * FONT_PX)
+                + 2.0 * VIEW_TITLE_INSET;
+            let h = FONT_PX + 2.0 * VIEW_TITLE_INSET;
+            let (x0, y0) = (r[0], r[1]);
+            r[2] >= 2.0 * w && r[3] >= 2.0 * h && x >= x0 && x < x0 + w && y >= y0 && y < y0 + h
+        })
+    }
+
     pub fn click(&mut self, x: f64, y: f64, width: u32, height: u32) -> Click {
         if self.review.is_some() {
             let [card, allow, deny] = self.review_rects(width, height);
@@ -648,7 +662,16 @@ impl HostUi {
             ..Default::default()
         });
         let input_x = PAD_X + segments.iter().map(|s| s.width).sum::<f64>();
-        let caret_x = measure(&self.cmd.prefix(self.cmd.caret()), FONT_PX);
+        // An input method's composition draws at the caret, underlined, with the caret
+        // after it (OURS: the composition's own cursor is not shown).
+        let preedit = self.cmd.preedit().to_string();
+        let before_x = measure(&self.cmd.prefix(self.cmd.caret()), FONT_PX);
+        let preedit_w = if preedit.is_empty() {
+            0.0
+        } else {
+            measure(&preedit, FONT_PX)
+        };
+        let caret_x = before_x + preedit_w;
         let sel = self.cmd.selection();
         let (sx0, sx1) = sel.map_or((0.0, 0.0), |(a, b)| {
             (
@@ -701,9 +724,21 @@ impl HostUi {
                         l.text(x, base, FONT_PX, 0, c, text.as_bytes())?;
                         x += seg.width;
                     }
-                    let text = self.cmd.text();
                     let c = token("CONSOLE_INPUT");
-                    l.text(input_x, base, FONT_PX, 0, c, text.as_bytes())?;
+                    if preedit.is_empty() {
+                        l.text(input_x, base, FONT_PX, 0, c, self.cmd.text().as_bytes())?;
+                    } else {
+                        let k = self.cmd.caret();
+                        let all = self.cmd.text();
+                        let head = self.cmd.prefix(k);
+                        let tail = &all[head.len()..];
+                        l.text(input_x, base, FONT_PX, 0, c, head.as_bytes())?;
+                        let px = input_x + before_x;
+                        l.text(px, base, FONT_PX, 0, c, preedit.as_bytes())?;
+                        l.rect([px, base + 2.0, px + preedit_w, base + 3.0], c)?;
+                        let tx = px + preedit_w;
+                        l.text(tx, base, FONT_PX, 0, c, tail.as_bytes())?;
+                    }
                 }
                 cmdbar::ITEM_SELECTION_RECT => l.rect(r, token("ACCENT_SOFT"))?,
                 cmdbar::ITEM_CARET_RECT => l.rect(r, token("CONSOLE_INPUT"))?,
@@ -1019,6 +1054,44 @@ mod tests {
             Click::Completion("LineThroughPoints".into())
         );
         assert_eq!(ui.click(x, 50.0, 640, 400), Click::Viewport);
+    }
+
+    /// An input method's composition draws at the caret, between the typed text before
+    /// and after it, underlined; the caret moves past it.
+    #[test]
+    fn ime_preedit_draws_at_the_caret_underlined() {
+        let mut ui = HostUi::new();
+        ui.cmd.paste("ab");
+        ui.cmd.key(narwhal_ui_core::routing::Key::Left, 0, "");
+        ui.cmd.set_preedit("\u{3042}\u{3044}");
+        let list = decode_v4(&ui.encode(640, 400, &mut mono).unwrap()).unwrap();
+        let texts: Vec<(f32, String)> = list
+            .ops
+            .iter()
+            .filter_map(|o| match o {
+                narwhal_ui_paint_wgpu::PaintOp::Text { x, text, .. } => Some((*x, text.clone())),
+                _ => None,
+            })
+            .collect();
+        let at = |s: &str| texts.iter().find(|t| t.1 == s).map(|t| t.0).expect(s);
+        let (a, p, b) = (at("a"), at("\u{3042}\u{3044}"), at("b"));
+        assert_eq!(p - a, 7.0, "after the caret's prefix");
+        assert_eq!(b - p, 14.0, "the rest follows the composition");
+        let underline = list.ops.iter().any(|o| match o {
+            narwhal_ui_paint_wgpu::PaintOp::Rect { rect, .. } => {
+                rect[0] == p
+                    && (rect[2] - rect[0] - 14.0).abs() < 1e-3
+                    && (rect[3] - rect[1]).abs() <= 1.0
+            }
+            _ => false,
+        });
+        assert!(underline, "the composition is underlined");
+        ui.cmd.set_preedit("");
+        let list = decode_v4(&ui.encode(640, 400, &mut mono).unwrap()).unwrap();
+        let typed = list.ops.iter().any(
+            |o| matches!(o, narwhal_ui_paint_wgpu::PaintOp::Text { text, .. } if text == "ab"),
+        );
+        assert!(typed, "no composition: the line draws whole");
     }
 
     fn pane_x(ui: &HostUi, id: &str) -> f64 {

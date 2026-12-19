@@ -268,7 +268,7 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
     }
     app.resize(args.size.0, args.size.1);
     let target = Offscreen::new(&gpu, args.size.0, args.size.1);
-    let mut overlay = narwhal_host::ui::Overlay::new(&gpu, narwhal_host::render::FORMAT)?;
+    let mut overlay = narwhal_host::ui::Overlay::new(&gpu, narwhal_host::render::UI_FORMAT)?;
     overlay.register_icons(&gpu, &mut app.hud);
     // Lay the UI out once so clicks hit-test what a frame would show.
     overlay.list(&mut app.hud, args.size.0, args.size.1)?;
@@ -276,7 +276,7 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
         replay(&mut app, std::slice::from_ref(e));
         overlay.list(&mut app.hud, args.size.0, args.size.1)?;
     }
-    let mut renderer = Renderer::new(&gpu, narwhal_host::render::FORMAT);
+    let mut renderer = Renderer::new(&gpu, narwhal_host::render::viewport_format(&gpu));
     renderer.mode = app.mode;
     app.scene.upload(&gpu, &mut renderer);
     app.scene
@@ -284,7 +284,7 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
     overlay.paint(
         &gpu,
         &mut app.hud,
-        &target.color_view,
+        &target.ui_view,
         args.size.0,
         args.size.1,
     )?;
@@ -325,10 +325,11 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
 mod window {
     use super::*;
     use narwhal_host::app::{Changed, Clipboard};
+    use narwhal_host::buttons::{Button, Release};
     use narwhal_host::camera::{rmb_action, scroll_action, Nav, MOD_ALT, MOD_CTRL, MOD_SHIFT};
     use narwhal_ui_core::routing::Key as RKey;
     use winit::application::ApplicationHandler;
-    use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+    use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
     use winit::event_loop::{ActiveEventLoop, EventLoop};
     use winit::keyboard::{Key, ModifiersState, NamedKey};
     use winit::window::{Window, WindowId};
@@ -369,7 +370,11 @@ mod window {
         live: Option<Live>,
         mods: ModifiersState,
         cursor: (f64, f64),
-        rmb: Option<(f64, f64)>,
+        /// Right/middle presses: drags navigate, stationary clicks are commands.
+        buttons: narwhal_host::buttons::Buttons,
+        /// An input method is composing (its keys are not typed).
+        preedit: bool,
+        started: Instant,
         error: Option<String>,
         exit_after: Option<u32>,
         presented: u32,
@@ -417,7 +422,33 @@ mod window {
         (k, text)
     }
 
+    /// A shortcut key's keymap name ("S", "F1", "DEL"), when it can be one.
+    fn shortcut_name(key: &Key) -> Option<String> {
+        match key {
+            Key::Character(c) if c.chars().count() == 1 => Some(c.to_uppercase()),
+            Key::Named(NamedKey::Delete) => Some("DEL".into()),
+            Key::Named(n) => {
+                let f = format!("{n:?}");
+                (f.len() <= 3 && f.starts_with('F') && f[1..].parse::<u8>().is_ok()).then_some(f)
+            }
+            _ => None,
+        }
+    }
+
     impl Win {
+        fn now_ms(&self) -> f64 {
+            self.started.elapsed().as_secs_f64() * 1e3
+        }
+
+        /// ui_core keymap MOD_* bits.
+        fn shortcut_mods(&self) -> u32 {
+            use narwhal_ui_core::keymap_policy::{MOD_ALT, MOD_CTRL, MOD_OSKEY, MOD_SHIFT};
+            (if self.mods.control_key() { MOD_CTRL } else { 0 })
+                | (if self.mods.shift_key() { MOD_SHIFT } else { 0 })
+                | (if self.mods.alt_key() { MOD_ALT } else { 0 })
+                | (if self.mods.super_key() { MOD_OSKEY } else { 0 })
+        }
+
         fn routing_mods(&self) -> u32 {
             use narwhal_ui_core::routing::{ALT, CTRL, OSKEY, SHIFT};
             (if self.mods.control_key() { CTRL } else { 0 })
@@ -434,6 +465,11 @@ mod window {
 
         fn apply(&mut self, c: Changed) {
             if let Some(live) = &mut self.live {
+                if std::mem::take(&mut self.app.scene.preview_dirty) {
+                    live.renderer
+                        .set_preview(&live.gpu, &self.app.scene.preview);
+                    live.window.request_redraw();
+                }
                 if c.upload || c.geometry {
                     live.renderer.mode = self.app.mode;
                     self.app.scene.upload(&live.gpu, &mut live.renderer);
@@ -458,9 +494,13 @@ mod window {
                     }
                 };
                 let view = frame.texture.create_view(&Default::default());
+                let viewport = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+                    format: live.config.view_formats.first().copied(),
+                    ..Default::default()
+                });
                 self.app
                     .scene
-                    .draw(&live.gpu, &live.renderer, &view, &live.depth);
+                    .draw(&live.gpu, &live.renderer, &viewport, &live.depth);
                 let (w, h) = (live.config.width, live.config.height);
                 if let Err(e) = live
                     .overlay
@@ -534,6 +574,14 @@ mod window {
                 .copied()
                 .find(|f| !f.is_srgb())
                 .unwrap_or(caps.formats[0]);
+            let srgb_view = Some(format.add_srgb_suffix()).filter(|s| {
+                *s != format
+                    && gpu
+                        .adapter()
+                        .get_downlevel_capabilities()
+                        .flags
+                        .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS)
+            });
             let config = wgpu::SurfaceConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 format,
@@ -542,10 +590,15 @@ mod window {
                 present_mode: wgpu::PresentMode::AutoVsync,
                 desired_maximum_frame_latency: 2,
                 alpha_mode: caps.alpha_modes[0],
-                view_formats: vec![],
+                // The viewport draws through an sRGB view of the surface (linear light,
+                // hardware encoding) where the adapter allows one; the chrome draws
+                // through the plain view.
+                view_formats: srgb_view.into_iter().collect(),
                 color_space: wgpu::SurfaceColorSpace::Auto,
             };
             surface.configure(&gpu.device, &config);
+            // Composed text (CJK, dead keys) arrives as Ime::Commit.
+            window.set_ime_allowed(true);
             self.app.resize(config.width, config.height);
             let mut overlay = match narwhal_host::ui::Overlay::new(&gpu, format) {
                 Ok(o) => o,
@@ -562,7 +615,7 @@ mod window {
                 replay(&mut self.app, std::slice::from_ref(&e));
                 let _ = overlay.list(&mut self.app.hud, config.width, config.height);
             }
-            let mut renderer = Renderer::new(&gpu, format);
+            let mut renderer = Renderer::new(&gpu, srgb_view.unwrap_or(format));
             renderer.mode = self.app.mode;
             self.app.scene.upload(&gpu, &mut renderer);
             let depth = depth_view(&gpu, config.width, config.height);
@@ -577,9 +630,23 @@ mod window {
             });
         }
 
-        fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+            self.handle(el, id, event);
+            // Exit/Close (typed, menu or the close button) once nothing unsaved is lost.
+            if self.app.exit_approved() {
+                el.exit();
+            }
+        }
+    }
+
+    impl Win {
+        fn handle(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
             match event {
-                WindowEvent::CloseRequested => el.exit(),
+                // Vetoed (the window stays) while unsaved changes wait for an answer.
+                WindowEvent::CloseRequested => {
+                    let c = self.app.request_exit();
+                    self.apply(c);
+                }
                 WindowEvent::Resized(size) => {
                     if let Some(live) = &mut self.live {
                         live.config.width = size.width.max(1);
@@ -608,7 +675,22 @@ mod window {
                     self.apply(c);
                 }
                 WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                    let (key, text) = route_key(&event.logical_key, event.text.as_deref());
+                    // Application shortcuts first (Ctrl+S, F1, Delete on an idle line...).
+                    if let Some(name) = shortcut_name(&event.logical_key) {
+                        if let Some(c) = self.app.shortcut(&name, self.shortcut_mods()) {
+                            self.apply(c);
+                            return;
+                        }
+                    }
+                    let (key, mut text) = route_key(&event.logical_key, event.text.as_deref());
+                    // A chord's text is not typed (Alt+X is not "x"), nor a composing key.
+                    if self.mods.control_key()
+                        || self.mods.alt_key()
+                        || self.mods.super_key()
+                        || self.preedit
+                    {
+                        text.clear();
+                    }
                     let mut mods = self.routing_mods();
                     if event.repeat {
                         mods |= narwhal_ui_core::routing::REPEAT;
@@ -617,10 +699,12 @@ mod window {
                     self.apply(c);
                 }
                 WindowEvent::CursorMoved { position, .. } => {
-                    let (dx, dy) = (position.x - self.cursor.0, position.y - self.cursor.1);
                     self.cursor = (position.x, position.y);
-                    if self.rmb.is_some() {
-                        let nav = rmb_action(self.mods());
+                    for (b, dx, dy) in self.buttons.motion(position.x, position.y) {
+                        let nav = match b {
+                            Button::Right => rmb_action(self.mods()),
+                            Button::Middle => narwhal_host::buttons::middle_action(self.mods()),
+                        };
                         let cam = self.app.scene.camera_mut();
                         match nav {
                             Nav::Rotate => cam.orbit(dx, dy),
@@ -646,9 +730,32 @@ mod window {
                         }
                         // Navigating a viewport makes it the active one.
                         self.app.activate_at(x, y);
-                        self.rmb = Some(self.cursor)
+                        let now = self.now_ms();
+                        self.buttons.press(Button::Right, x, y, now);
                     }
-                    (MouseButton::Right, ElementState::Released) => self.rmb = None,
+                    (MouseButton::Right, ElementState::Released) => {
+                        let now = self.now_ms();
+                        let c = match self.buttons.release(Button::Right, now) {
+                            Release::Enter => self.app.right_click(),
+                            Release::ContextMenu => self.app.context_menu(),
+                            _ => return,
+                        };
+                        self.apply(c);
+                    }
+                    (MouseButton::Middle, ElementState::Pressed) => {
+                        let (x, y) = self.cursor;
+                        // Navigating a viewport makes it the active one.
+                        self.app.activate_at(x, y);
+                        let now = self.now_ms();
+                        self.buttons.press(Button::Middle, x, y, now);
+                    }
+                    (MouseButton::Middle, ElementState::Released) => {
+                        let now = self.now_ms();
+                        if self.buttons.release(Button::Middle, now) == Release::MiddleClick {
+                            let c = self.app.middle_click();
+                            self.apply(c);
+                        }
+                    }
                     (MouseButton::Left, ElementState::Pressed) => {
                         let (x, y) = self.cursor;
                         let (shift, ctrl) = (self.mods.shift_key(), self.mods.control_key());
@@ -676,6 +783,31 @@ mod window {
                     let c = self.app.cursor(x, y);
                     self.apply(c);
                 }
+                WindowEvent::Focused(false) => {
+                    // Releases and modifier changes will not arrive while unfocused.
+                    self.buttons.clear();
+                    self.mods = ModifiersState::empty();
+                    self.preedit = false;
+                    let c = self.app.focus_lost();
+                    self.apply(c);
+                }
+                WindowEvent::Ime(ime) => match ime {
+                    Ime::Preedit(text, _) => {
+                        self.preedit = !text.is_empty();
+                        let c = self.app.preedit(&text);
+                        self.apply(c);
+                    }
+                    Ime::Commit(text) => {
+                        self.preedit = false;
+                        let c = self.app.commit_text(&text);
+                        self.apply(c);
+                    }
+                    Ime::Enabled | Ime::Disabled => {
+                        self.preedit = false;
+                        let c = self.app.preedit("");
+                        self.apply(c);
+                    }
+                },
                 WindowEvent::RedrawRequested => {
                     self.redraw();
                     if let (Some(n), Some(live)) = (self.exit_after, &self.live) {
@@ -728,6 +860,10 @@ mod window {
                 app.offer_recovery(&settings);
             }
             app.autosave_settings = Some(settings);
+            match narwhal_host::prefs::path() {
+                Ok(path) => app.load_prefs(path),
+                Err(e) => eprintln!("narwhal-host: {e}"),
+            }
         }
         app.clipboard = Box::new(SystemClipboard {
             system: arboard::Clipboard::new().ok(),
@@ -738,13 +874,19 @@ mod window {
             live: None,
             mods: ModifiersState::empty(),
             cursor: (0.0, 0.0),
-            rmb: None,
+            buttons: Default::default(),
+            preedit: false,
+            started: Instant::now(),
             error: None,
             exit_after: args.exit_after,
             presented: 0,
             events: args.events,
         };
         el.run_app(&mut win).map_err(|e| e.to_string())?;
+        // A clean exit: preferences written, the recovery file finished (deleted).
+        if let Err(e) = win.app.save_prefs() {
+            eprintln!("narwhal-host: Preferences: {e}");
+        }
         if let Err(e) = win.app.autosave_finish() {
             eprintln!("narwhal-host: AutoSave: {e}");
         }

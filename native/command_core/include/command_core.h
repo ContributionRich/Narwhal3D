@@ -80,6 +80,14 @@ extern "C" {
 #define NC_COMMAND_CHAMFER 41u /* Fillet's protocol with Distances; effect CHAMFER_CURVES */
 #define NC_COMMAND_TRIM 43u /* cutting curves, then picks: each pick trims (TRIM_CURVES) and the session continues */
 #define NC_COMMAND_CRV_DEVIATION 46u /* two curves (with SubCrv), report min/max deviation and markers until Enter */
+#define NC_COMMAND_SPHERE 47u /* exact solid primitive */
+#define NC_COMMAND_CONE 48u /* exact solid primitive */
+#define NC_COMMAND_TORUS 49u /* exact solid primitive */
+#define NC_COMMAND_ELLIPSOID 50u /* exact solid primitive */
+#define NC_COMMAND_TRUNCATED_CONE 51u /* exact solid primitive */
+#define NC_COMMAND_PYRAMID 52u /* exact solid primitive */
+#define NC_COMMAND_TRUNCATED_PYRAMID 53u /* exact solid primitive */
+#define NC_COMMAND_TUBE 54u /* exact solid primitive */
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
 #define NC_COMMAND_CURVATURE 45u /* #978: exact curve/surface curvature reporting and MarkCurvature */
 
@@ -103,6 +111,7 @@ extern "C" {
 #define NC_CURVE_SEGMENT_START 64u /* the first segment of the polycurve fed next, same name */
 #define NC_CURVE_SEGMENT_END 128u  /* the last segment of the polycurve fed next, same name */
 #define NC_CURVE_SINGLE_SURFACE 256u /* with NC_CURVE_NOT_A_CURVE: one single surface (Split) */
+#define NC_CURVE_HOST_SPLITS_EXACT 512u /* with NC_CURVE_NOT_A_CURVE: the host splits/trims this polysurface or solid exactly */
 #define NC_CURVE_MAX_DEGREE 31u
 #define NC_CURVE_MAX_CVS 65536u
 
@@ -386,6 +395,15 @@ extern "C" {
  * {radius_0, 0, 0}, ...} for 0, 1, or 2 curvature circles; point[] = evaluated_point.
  * APPLIED: revision > effect_revision, text = display name(s). */
 #define NC_EFFECT_MARK_CURVATURE 44u
+/* Solid primitives: nc_session_effect_points gives {center, x, y, z, params...} (primitives.rs). */
+#define NC_EFFECT_CREATE_SPHERE 45u
+#define NC_EFFECT_CREATE_CONE 46u
+#define NC_EFFECT_CREATE_TORUS 47u
+#define NC_EFFECT_CREATE_ELLIPSOID 48u
+#define NC_EFFECT_CREATE_TRUNCATED_CONE 49u
+#define NC_EFFECT_CREATE_PYRAMID 50u
+#define NC_EFFECT_CREATE_TRUNCATED_PYRAMID 51u
+#define NC_EFFECT_CREATE_TUBE 52u
 
 /* CrvDeviation: role 0/1 select first/second curve (option SubCrv), role 2 host feeds
  * both curves via nc_session_feed_curve, role 3 SubCrv picker active, role 4 markers

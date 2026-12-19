@@ -31,6 +31,9 @@ pub struct Authority {
     pub pending_copies: Vec<(hd::Id, [f64; 16])>,
     /// The exact archive for the next NEW object (a Box's `brep_box`).
     pub pending_archive: Option<std::sync::Arc<[u8]>>,
+    /// Exact archives for the next NEW objects in order, after `pending_archive` (a
+    /// Join's polycurves, which the display's NURBS form cannot rebuild).
+    pub pending_archives: std::collections::VecDeque<std::sync::Arc<[u8]>>,
     /// Where new objects go (the reference application's current layer; not an Undo step). `None` or a
     /// deleted layer means the first layer.
     pub current_layer: Option<hd::Id>,
@@ -107,6 +110,7 @@ impl Authority {
             pending_xform: None,
             pending_copies: Vec::new(),
             pending_archive: None,
+            pending_archives: Default::default(),
             current_layer: None,
         })
     }
@@ -127,6 +131,7 @@ impl Authority {
                 pending_xform: None,
                 pending_copies: Vec::new(),
                 pending_archive: None,
+                pending_archives: Default::default(),
                 current_layer: None,
             },
             shown,
@@ -140,6 +145,7 @@ impl Authority {
             pending_xform: None,
             pending_copies: Vec::new(),
             pending_archive: None,
+            pending_archives: Default::default(),
             current_layer: None,
         }
     }
@@ -449,6 +455,7 @@ impl Authority {
         let shift = self.pending_xform.take();
         let mut copies = std::mem::take(&mut self.pending_copies).into_iter();
         let mut archive = self.pending_archive.take();
+        let mut queued = std::mem::take(&mut self.pending_archives);
         let layer = self.layer()?;
         let mut objects = Vec::new();
         for o in added {
@@ -491,8 +498,20 @@ impl Authority {
                     };
                     self.master_object(source, layer)?
                 }
-                _ => {
+                // The same object edited in place (control points, Flip...): its new
+                // exact geometry with ALL its attributes (name, layer, colour, groups).
+                (Some(old), None) => {
+                    let attributes = old.attributes.clone();
                     let bytes = match archive.take() {
+                        Some(a) => a,
+                        None => encode(&o.geometry)?,
+                    };
+                    let mut new = self.doc.new_object(bytes, attributes.layer).map_err(err)?;
+                    new.attributes = attributes;
+                    new
+                }
+                _ => {
+                    let bytes = match archive.take().or_else(|| queued.pop_front()) {
                         Some(a) => a,
                         None => encode(&o.geometry)?,
                     };
@@ -816,13 +835,37 @@ impl Authority {
                 hd::properties::Representation::Mesh => "mesh",
                 hd::properties::Representation::MeshDerived => "faceted (mesh-derived)",
                 hd::properties::Representation::MissingMaster =>
-                    "its exact master is missing: the display is not the geometry",
+                    "its exact master is missing: the display is not the geometry \
+                     (SaveAs a .3dm keeps it as it is; a .narwhal save refuses it)",
                 hd::properties::Representation::Instance => "block instance",
                 hd::properties::Representation::Other => "not geometry",
             }
         ));
+        // A legacy stand-in: display triangles with no master to be the geometry.
+        if o.master.is_none()
+            && o.geometry.user_string(hd::DOCUMENT_FORM_KEY) == Some("triangulated")
+        {
+            out.push_str("; faceted legacy geometry (a triangulated stand-in, no exact form)");
+        }
         Ok(out)
     }
+}
+
+/// The save refusals the user can act on, with the way out (OURS wording).
+pub fn save_hint(error: &str, path: &Path) -> String {
+    if error.contains("save it as .narwhal") {
+        return format!(
+            "{error}. To keep the exact solid, type: SaveAs {}",
+            path.with_extension("narwhal").display()
+        );
+    }
+    if error.contains("claims an exact master but none is registered") {
+        return format!(
+            "{error}. Its exact master is missing (What shows it): type SaveAs {} to keep it as it is, or delete it",
+            path.with_extension("3dm").display()
+        );
+    }
+    error.to_string()
 }
 
 fn has_ext(path: &Path, exts: &[&str]) -> bool {
@@ -872,18 +915,28 @@ fn surface(s: &hd::display::NurbsSurface) -> NurbsSurface {
 /// The display geometry of one authority object, from host_document's decoder. `None`
 /// for what the host does not draw (point clouds, unsupported classes).
 pub fn display_of(doc: &hd::Document, id: hd::Id) -> Result<Option<Geometry>, String> {
-    // An OCCT master is the geometry: draw it from the exact solid (its recipe when it
-    // has one, else the BinTools bytes), never from the triangulated proxy.
+    // An OCCT master is the geometry: when an object has one it is what is drawn. Its
+    // recipe (how it was built, which the edit commands compose) is the display source
+    // only while it rebuilds exactly that master; a recipe that disagrees with the master
+    // loses. Without a master, the recipe; never the triangulated proxy.
     if let Some(o) = doc.object(id) {
-        if let Some(recipe) = o.geometry.recipe() {
-            return Ok(Some(Geometry::Solid(crate::exact::Source::Recipe(
-                recipe.to_string(),
-            ))));
-        }
-        if let Some(m) = &o.master {
-            return Ok(Some(Geometry::Solid(crate::exact::Source::Master(
-                m.bintools.to_vec(),
-            ))));
+        match (&o.master, o.geometry.recipe()) {
+            (Some(m), Some(recipe)) if rebuilds_cached(recipe, m) => {
+                return Ok(Some(Geometry::Solid(crate::exact::Source::Recipe(
+                    recipe.to_string(),
+                ))));
+            }
+            (Some(m), _) => {
+                return Ok(Some(Geometry::Solid(crate::exact::Source::Master(
+                    m.bintools.to_vec(),
+                ))));
+            }
+            (None, Some(recipe)) => {
+                return Ok(Some(Geometry::Solid(crate::exact::Source::Recipe(
+                    recipe.to_string(),
+                ))));
+            }
+            (None, None) => {}
         }
     }
     if doc
@@ -1172,6 +1225,29 @@ pub fn layer_shown(doc: &hd::Document, mut id: hd::Id) -> bool {
     true
 }
 
+/// [`crate::exact::rebuilds`], remembered per (master digest, recipe) so the replay runs
+/// once per change, not on every decode. Bounded: cleared past 4096 entries.
+fn rebuilds_cached(recipe: &str, m: &hd::Master) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Seen = HashMap<([u8; 32], String), bool>;
+    static SEEN: OnceLock<Mutex<Seen>> = OnceLock::new();
+    let key = (m.sha256, recipe.to_string());
+    let seen = SEEN.get_or_init(Default::default);
+    if let Some(&v) = seen.lock().ok().and_then(|g| g.get(&key).copied()).as_ref() {
+        return v;
+    }
+    let v = crate::exact::rebuilds(recipe, &m.bintools);
+    if let Ok(mut g) = seen.lock() {
+        if g.len() >= 4096 {
+            g.clear();
+        }
+        g.insert(key, v);
+    }
+    REPLAYS.with(|n| n.set(n.get() + 1));
+    v
+}
+
 /// The display cache for a whole authority document, in document order.
 pub fn display_cache(doc: &hd::Document) -> Result<crate::document::Document, String> {
     let mut out = crate::document::Document::default();
@@ -1216,6 +1292,29 @@ pub fn locked_ids(
 thread_local! {
     /// Objects decoded for display on this thread (tests measure incremental refresh).
     pub static DECODED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Recipe-vs-master replays run on this thread (the check is cached).
+    pub static REPLAYS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Shown objects the host cannot draw yet, by openNURBS class (see [`take_undrawn`]).
+    static UNDRAWN: std::cell::RefCell<std::collections::BTreeMap<String, usize>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// The objects decoded on this thread since the last call that could not be drawn
+/// (point clouds, unsupported classes), counted by class. Never silently dropped: the
+/// app reports them.
+pub fn take_undrawn() -> Vec<(String, usize)> {
+    UNDRAWN.with(|u| std::mem::take(&mut *u.borrow_mut()).into_iter().collect())
+}
+
+/// The report for [`take_undrawn`]'s counts (None: everything was drawn).
+pub fn undrawn_message(counts: &[(String, usize)]) -> Option<String> {
+    (!counts.is_empty()).then(|| {
+        let list: Vec<String> = counts.iter().map(|(c, n)| format!("{n} {c}")).collect();
+        format!(
+            "Not drawn (not supported by the native host yet): {}",
+            list.join(", ")
+        )
+    })
 }
 
 /// One object as displayed: `None` when hidden (itself or its layers) or not drawable.
@@ -1236,11 +1335,15 @@ pub fn display_object(doc: &hd::Document, id: hd::Id) -> Result<Option<Object>, 
     }
     DECODED.with(|n| n.set(n.get() + 1));
     let Some(geometry) = display_of(doc, id)? else {
+        UNDRAWN.with(|u| *u.borrow_mut().entry(o.geometry.class.clone()).or_default() += 1);
         return Ok(None);
     };
     // By layer / object / material / parent (host_document `object_color`; "by
     // parent" outside a block draws by layer).
-    let color = doc.object_color(id, None).map_err(err)?;
+    let mut color = doc.object_color(id, None).map_err(err)?;
+    // OURS: shaded faces carry the render material's transparency as alpha.
+    let clear = doc.object_transparency(id, None).map_err(err)?;
+    color[3] = ((1.0 - clear) * 255.0).round() as u8;
     Ok(Some(Object {
         id: id.0,
         color,

@@ -350,3 +350,71 @@ fn the_current_and_the_last_layer_cannot_be_deleted() {
     let e = tx.delete_layer(current).unwrap_err();
     assert!(e.message().contains("current layer"), "{e}");
 }
+
+/// The dirty flag follows the Undo history: Undo back to the saved point is clean, a new
+/// edit after Undo is not (even at the same depth), a cancelled command changes nothing,
+/// and a save that captured an earlier state leaves later edits dirty.
+#[test]
+fn modified_tracks_the_saved_point_through_undo_and_redo() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("dirty");
+    let f = s.file("dirty.3dm");
+    let mut doc = Document::new().unwrap();
+    assert!(!doc.is_modified(), "a new document is clean");
+    let layer0 = doc.layers()[0].id;
+    let add = |doc: &mut Document, name: &str| {
+        let layer = doc.layers()[0].id;
+        let mut o = doc.new_object(curve(), layer).unwrap();
+        o.attributes.name = name.into();
+        let mut tx = doc.begin("add");
+        tx.add_object(o).unwrap();
+        assert!(tx.commit());
+    };
+    add(&mut doc, "a");
+    assert!(doc.is_modified());
+    doc.save_3dm(&f).unwrap();
+    assert!(!doc.is_modified(), "saved");
+    add(&mut doc, "b");
+    assert!(doc.is_modified());
+    doc.undo().unwrap();
+    assert!(!doc.is_modified(), "Undo back to the saved point is clean");
+    doc.undo().unwrap();
+    assert!(doc.is_modified(), "Undo past the saved point is dirty");
+    doc.redo().unwrap();
+    assert!(!doc.is_modified(), "Redo back to the saved point is clean");
+    // A different edit at the same Undo depth is not the saved state.
+    add(&mut doc, "c");
+    doc.undo().unwrap();
+    add(&mut doc, "d");
+    doc.undo().unwrap();
+    assert!(!doc.is_modified());
+    add(&mut doc, "e");
+    assert!(doc.is_modified(), "a new edit after Undo is dirty");
+    // A cancelled command leaves the flag alone.
+    doc.save_3dm(&f).unwrap();
+    let o = doc.new_object(curve(), layer0).unwrap();
+    let mut tx = doc.begin("cancelled");
+    tx.add_object(o).unwrap();
+    tx.cancel();
+    assert!(!doc.is_modified());
+    // A save that captured an earlier state (written while editing continued).
+    let captured = doc.edit_state();
+    add(&mut doc, "f");
+    doc.mark_saved(captured);
+    assert!(
+        doc.is_modified(),
+        "the edit made during the save is unsaved"
+    );
+    doc.undo().unwrap();
+    assert!(!doc.is_modified());
+    // Records trimmed by the Undo limit: an empty Undo stack is not the saved state.
+    let mut doc = Document::new().unwrap();
+    doc.set_undo_limit(1);
+    add(&mut doc, "a");
+    add(&mut doc, "b");
+    doc.undo().unwrap();
+    assert!(!doc.can_undo());
+    assert!(doc.is_modified(), "\"a\" is still unsaved");
+}

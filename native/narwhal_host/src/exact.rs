@@ -48,7 +48,11 @@ pub struct FaceMesh {
 pub struct Display {
     pub faces: Vec<FaceMesh>,
     pub edges: Vec<Vec<P3>>,
+    /// Each drawn edge's `TopExp::MapShapes` index (degenerate edges are not drawn).
+    pub edge_ids: Vec<u32>,
     pub isos: Vec<Vec<P3>>,
+    /// Topological vertices in `TopExp::MapShapes` order.
+    pub vertices: Vec<P3>,
 }
 
 /// Tessellates one solid for display at `units_per_pixel` (a conservative lower bound
@@ -83,7 +87,9 @@ pub fn tessellate(id: &str, source: &Source, units_per_pixel: f64) -> Result<Dis
             })
             .collect(),
         edges: o.edges.iter().map(|e| e.points.clone()).collect(),
+        edge_ids: o.edges.iter().map(|e| e.topology_index).collect(),
         isos: o.isos.iter().map(|e| e.points.clone()).collect(),
+        vertices: o.vertices.clone(),
     })
 }
 
@@ -235,8 +241,9 @@ pub fn brep_bytes(source: &Source) -> Result<Vec<u8>, String> {
 /// geometry_core component kinds (`COMPONENT_FACE` / `COMPONENT_EDGE`).
 pub const COMPONENT_FACE: u32 = 1;
 pub const COMPONENT_EDGE: u32 = 2;
+pub const COMPONENT_VERTEX: u32 = 3;
 
-/// Moves one face or edge (`index` 0-based, in `TopExp::MapShapes` order as displayed)
+/// Moves one face, edge or vertex (`index` 0-based, in `TopExp::MapShapes` order as displayed)
 /// of a solid by `v` through geometry_core's exact topology-local reconstruction; the
 /// result is an OCCT master (the recipe no longer describes it). Refusals by name.
 #[cfg(feature = "exact")]
@@ -312,6 +319,12 @@ pub fn edge_curves(_source: &Source) -> Result<Vec<crate::document::NurbsCurve>,
 #[cfg(not(feature = "exact"))]
 pub fn bevel_edge_targets(_query: &str) -> Result<serde_json::Value, String> {
     Err("exact OCCT solids need a native host built with the `exact` feature".into())
+}
+
+/// Whether `recipe` rebuilds exactly the master `bintools` (byte-identical replay).
+/// Without the exact kernel nothing can be checked: false (the master wins).
+pub fn rebuilds(recipe: &str, bintools: &[u8]) -> bool {
+    replay(recipe).is_ok_and(|b| b == bintools)
 }
 
 #[cfg(not(feature = "exact"))]
@@ -402,10 +415,21 @@ fn parse(json: &str) -> Result<serde_json::Map<String, serde_json::Value>, Strin
 }
 
 /// Translates a solid exactly: a recipe's outer `xform` becomes `T(v) * xform` (only its
-/// translation column changes). A BinTools master cannot be transformed here.
+/// translation column changes); an OCCT master (no recipe) moves in OCCT
+/// ([`transform_master`]).
 pub fn translate(source: &Source, v: P3) -> Result<Source, String> {
-    let Source::Recipe(json) = source else {
-        return Err("moving OCCT master solids is not implemented in the native host yet".into());
+    let json = match source {
+        Source::Recipe(json) => json,
+        Source::Master(bytes) => {
+            let mut m = [0.0; 16];
+            for k in 0..4 {
+                m[5 * k] = 1.0;
+            }
+            for (k, d) in v.iter().enumerate() {
+                m[4 * k + 3] = *d;
+            }
+            return transform_master(bytes, &m).map(Source::Master);
+        }
     };
     let mut m = parse(json)?;
     let mut x: Vec<f64> = match m.get("xform") {
@@ -428,13 +452,13 @@ pub fn translate(source: &Source, v: P3) -> Result<Source, String> {
     Ok(Source::Recipe(serde_json::Value::Object(m).to_string()))
 }
 
-/// The recipe solid under the row-major affine `t`: its `xform` becomes `t * xform`.
-/// An OCCT master (no recipe) refuses by name.
+/// The solid under the row-major affine `t`: a recipe's `xform` becomes `t * xform`; an
+/// OCCT master (no recipe) is transformed in OCCT ([`transform_master`]) -- no recipe is
+/// invented for it.
 pub fn transform(source: &Source, t: &[f64; 16]) -> Result<Source, String> {
-    let Source::Recipe(json) = source else {
-        return Err(
-            "transforming OCCT master solids is not implemented in the native host yet".into(),
-        );
+    let json = match source {
+        Source::Recipe(json) => json,
+        Source::Master(bytes) => return transform_master(bytes, t).map(Source::Master),
     };
     let mut m = parse(json)?;
     let x: Vec<f64> = match m.get("xform") {
@@ -457,26 +481,78 @@ pub fn transform(source: &Source, t: &[f64; 16]) -> Result<Source, String> {
     Ok(Source::Recipe(serde_json::Value::Object(m).to_string()))
 }
 
-/// The exact Boolean of recipe solids (`op`: UNION, DIFFERENCE or INTERSECTION), folded
-/// left to right as geometry_core's boolean node composes.
+/// The exact Boolean of solids (`op`: UNION, DIFFERENCE or INTERSECTION), folded left to
+/// right as geometry_core's boolean node composes. Recipe operands give a recipe tree.
+/// With an OCCT master operand (no recipe) the same tree, the master as its exact BinTools
+/// bytes (`native_master`), is replayed by OCCT NOW and the result is a master: the solid
+/// had no recipe, so its result gets none either.
 pub fn boolean(op: &str, operands: &[&Source]) -> Result<Source, String> {
+    let masters = operands.iter().any(|s| matches!(s, Source::Master(_)));
     let mut tree: Option<serde_json::Value> = None;
     for s in operands {
-        let Source::Recipe(json) = s else {
-            return Err(
-                "Booleans of OCCT master solids are not implemented in the native host yet".into(),
-            );
+        let node = match s {
+            Source::Recipe(json) => serde_json::Value::Object(parse(json)?),
+            Source::Master(bytes) => {
+                use base64::Engine as _;
+                let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+                serde_json::json!({"kind": "native_master", "data": data})
+            }
         };
-        let node = serde_json::Value::Object(parse(json)?);
         tree = Some(match tree {
             None => node,
             Some(a) => serde_json::json!({"kind": "boolean", "op": op, "a": a, "b": node}),
         });
     }
     match tree {
+        Some(t) if operands.len() >= 2 && masters => replay(&t.to_string()).map(Source::Master),
         Some(t) if operands.len() >= 2 => Ok(Source::Recipe(t.to_string())),
         _ => Err("a Boolean needs at least two solids".into()),
     }
+}
+
+/// An OCCT master moved by the row-major affine `m` in OCCT (geometry_core
+/// `transform_brep_v1`: a similarity through gp_Trsf, a non-uniform scale or shear through
+/// gp_GTrsf to exact B-spline faces), as BinTools at the document's default format.
+#[cfg(feature = "exact")]
+pub fn transform_master(bytes: &[u8], m: &[f64; 16]) -> Result<Vec<u8>, String> {
+    extern "C" {
+        fn narwhal_geometry_core_transform_brep_v1(
+            input: *const u8,
+            length: usize,
+            matrix: *const f64,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+    }
+    let format = narwhal_host_document::DEFAULT_BINTOOLS_FORMAT;
+    let call = |out: *mut u8, cap: usize| unsafe {
+        narwhal_geometry_core_transform_brep_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            m.as_ptr(),
+            format,
+            out,
+            cap,
+        )
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n <= 0 {
+        return Err(match n {
+            -1 => "the transform is singular or not affine".to_string(),
+            _ => format!("OCCT could not transform the solid ({n})"),
+        });
+    }
+    let mut out = vec![0u8; n as usize];
+    if call(out.as_mut_ptr(), out.len()) != n {
+        return Err("the transformed solid changed size".into());
+    }
+    Ok(out)
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn transform_master(_: &[u8], _: &[f64; 16]) -> Result<Vec<u8>, String> {
+    Err("transforming OCCT master solids needs a native host built with the `exact` feature".into())
 }
 
 /// A conservative lower bound on world units per pixel over `lo..hi` for a perspective
@@ -521,11 +597,12 @@ mod tests {
             x,
             vec![0., -1., 0., 6., 1., 0., 0., 7., 0., 0., 1., 8., 0., 0., 0., 1.]
         );
+        // Not BinTools: OCCT refuses (no fallback); without OCCT it refuses by name.
         assert!(translate(&Source::Master(vec![1]), [1.0; 3]).is_err());
     }
 
     #[test]
-    fn boolean_nests_recipes_left_to_right_and_refuses_masters() {
+    fn boolean_nests_recipes_left_to_right_and_replays_masters() {
         let a = Source::Recipe(r#"{"kind":"box","dx":1,"dy":1,"dz":1}"#.into());
         let b = Source::Recipe(r#"{"kind":"sphere","radius":1}"#.into());
         let c = Source::Recipe(r#"{"kind":"cylinder","radius":1,"height":1}"#.into());
@@ -538,7 +615,37 @@ mod tests {
         assert_eq!(t["a"]["a"]["kind"], "box");
         assert_eq!(t["a"]["b"]["kind"], "sphere");
         assert!(boolean("UNION", &[&a]).is_err());
+        // A master operand replays now: bytes that are not BinTools are refused.
         assert!(boolean("UNION", &[&a, &Source::Master(vec![0])]).is_err());
+    }
+
+    /// A master (no recipe) moves in OCCT: Move's translation is the same exact transform.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn a_master_translates_through_the_occt_transform() {
+        let bytes = replay(r#"{"kind":"box","dx":1,"dy":2,"dz":3}"#).unwrap();
+        let Source::Master(moved) =
+            translate(&Source::Master(bytes.clone()), [4.0, 0.0, 0.0]).unwrap()
+        else {
+            panic!("stays a master")
+        };
+        let m = [
+            1., 0., 0., 4., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ];
+        assert_eq!(moved, transform_master(&bytes, &m).unwrap());
+        assert_ne!(moved, bytes);
+        let d = tessellate("t", &Source::Master(moved), 0.01).unwrap();
+        let lo = d
+            .faces
+            .iter()
+            .flat_map(|f| f.vertices.iter().map(|v| v[0]))
+            .fold(f64::MAX, f64::min);
+        assert_eq!(lo, 4.0);
+        // A singular map is refused by name, never approximated.
+        let flat = [
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 0., 0., 0., 0., 0., 1.,
+        ];
+        assert!(transform(&Source::Master(bytes), &flat).is_err());
     }
 
     #[cfg(not(feature = "exact"))]

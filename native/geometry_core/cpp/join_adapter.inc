@@ -3,6 +3,9 @@
 // shape healing or boundary extension is permitted here.
 #include <Geom2dConvert.hxx>
 #include <Geom2d_TrimmedCurve.hxx>
+#include <Geom2dAPI_ProjectPointOnCurve.hxx>
+#include <BSplCLib.hxx>
+#include <Geom2d_BSplineCurve.hxx>
 namespace {
 struct JoinRefusal {};
 struct JoinTrace {
@@ -27,6 +30,34 @@ std::string join_binding_bytes(TopoDS_Shape shape) {
   }
   return serialize_shape(shape);
 }
+// The distance from `p` to the 2-D curve `c` over [f, l] (its interior extrema and ends).
+double join_distance_2d(const gp_Pnt2d& p,const Handle(Geom2d_Curve)& c,double f,double l) {
+  double best=std::min(p.Distance(c->Value(f)),p.Distance(c->Value(l)));
+  Geom2dAPI_ProjectPointOnCurve projection(p,c,f,l);
+  if (projection.NbPoints()>0) best=std::min(best,projection.LowerDistance());
+  return best;
+}
+// Whether two trims trace the same image in their face's parameter space: the same directed
+// end points, and every sample of each lying on the other within 1e-9. A pcurve that was only
+// re-cut or re-parametrized passes; a trim whose shape moved does not.
+bool join_same_image(const TopoDS_Edge& e1,const TopoDS_Face& f1,const TopoDS_Edge& e2,const TopoDS_Face& f2) {
+  constexpr double tolerance=1e-9;
+  constexpr int samples=64;
+  double a0,a1,b0,b1;
+  const auto c1=BRep_Tool::CurveOnSurface(e1,f1,a0,a1);
+  const auto c2=BRep_Tool::CurveOnSurface(e2,f2,b0,b1);
+  if (c1.IsNull() || c2.IsNull()) return false;
+  const bool r1=e1.Orientation()==TopAbs_REVERSED, r2=e2.Orientation()==TopAbs_REVERSED;
+  if (c1->Value(r1?a1:a0).Distance(c2->Value(r2?b1:b0))>tolerance ||
+      c1->Value(r1?a0:a1).Distance(c2->Value(r2?b0:b1))>tolerance) return false;
+  for (int k=0;k<=samples;++k) {
+    const double t=static_cast<double>(k)/samples;
+    if (join_distance_2d(c1->Value(a0+(a1-a0)*t),c2,b0,b1)>tolerance) return false;
+    if (join_distance_2d(c2->Value(b0+(b1-b0)*t),c1,a0,a1)>tolerance) return false;
+  }
+  return true;
+}
+// Each trim of `a` has one trim of `b` with the same image (join_same_image), one to one.
 bool join_same_trims(const TopoDS_Face& a,const TopoDS_Face& b) {
   std::vector<TopoDS_Edge> edges;
   for (TopExp_Explorer ex(b,TopAbs_EDGE);ex.More();ex.Next()) edges.push_back(TopoDS::Edge(ex.Current()));
@@ -34,25 +65,10 @@ bool join_same_trims(const TopoDS_Face& a,const TopoDS_Face& b) {
   std::size_t count=0;
   for (TopExp_Explorer ex(a,TopAbs_EDGE);ex.More();ex.Next()) {
     ++count; const auto old=TopoDS::Edge(ex.Current());
-    double first,last; const auto curve=BRep_Tool::CurveOnSurface(old,a,first,last);
-    if (curve.IsNull()) return false;
     bool found=false;
-    for (std::size_t i=0;i<edges.size();++i) {
-      if (used[i]) continue;
-      double f,l; const auto c=BRep_Tool::CurveOnSurface(edges[i],b,f,l);
-      bool same=curve==c;
-      if (!same && !c.IsNull() && first==f && last==l) {
-        const auto x=Geom2dConvert::CurveToBSplineCurve(new Geom2d_TrimmedCurve(curve,first,last));
-        const auto y=Geom2dConvert::CurveToBSplineCurve(new Geom2d_TrimmedCurve(c,f,l));
-        same=x->Degree()==y->Degree() && x->NbPoles()==y->NbPoles() && x->NbKnots()==y->NbKnots();
-        for (int k=1;same && k<=x->NbPoles();++k)
-          same=x->Pole(k).SquareDistance(y->Pole(k))==0. && x->Weight(k)==y->Weight(k);
-        for (int k=1;same && k<=x->NbKnots();++k)
-          same=x->Knot(k)==y->Knot(k) && x->Multiplicity(k)==y->Multiplicity(k);
-      }
-      if (same && first==f && last==l && old.Orientation()==edges[i].Orientation()) {
-        used[i]=true; found=true; break;
-      }
+    for (std::size_t i=0;i<edges.size() && !found;++i) {
+      if (used[i] || !join_same_image(old,a,edges[i],b)) continue;
+      used[i]=true; found=true;
     }
     if (!found) return false;
   }
@@ -366,4 +382,37 @@ extern "C" std::int32_t narwhal_occt_adapter_join_first_group(
     if (!it.More()) return kInvalidArgument;
     return copy_serialized(serialize_shape(it.Value()),output,capacity,required);
   } catch (...) {return kUnexpectedFailure;}
+}
+
+// Test support for join_same_trims: a unit square face against (1) its own copy, (2) a copy
+// whose bottom trim is the same segment re-parametrized as a B-spline over [0, 2], and (3) a
+// copy whose bottom trim is moved by 1e-6. Bit k set when case k+1 is judged as expected:
+// 1 and 2 the same trims, 3 different. Returns -1 on a construction failure.
+extern "C" std::int32_t narwhal_occt_adapter_join_same_trims_probe() noexcept {
+  try {
+    const TopoDS_Face face=BRepBuilderAPI_MakeFace(gp_Pln(gp::XOY()),0.,1.,0.,1.).Face();
+    auto changed=[&](bool move) {
+      const TopoDS_Face copy=TopoDS::Face(BRepBuilderAPI_Copy(face,true,false).Shape());
+      for (TopExp_Explorer ex(copy,TopAbs_EDGE);ex.More();ex.Next()) {
+        const TopoDS_Edge edge=TopoDS::Edge(ex.Current());
+        double f,l; const auto c=BRep_Tool::CurveOnSurface(edge,copy,f,l);
+        const gp_Pnt2d p=c->Value(f), q=c->Value(l);
+        if (std::abs(p.Y())>1e-12 || std::abs(q.Y())>1e-12) continue;  // the bottom trim
+        Handle(Geom2d_BSplineCurve) n=Geom2dConvert::CurveToBSplineCurve(new Geom2d_TrimmedCurve(c,f,l));
+        TColStd_Array1OfReal knots(1,n->NbKnots()); n->Knots(knots);
+        BSplCLib::Reparametrize(0.,2.,knots); n->SetKnots(knots);
+        if (move) n->Translate(gp_Vec2d(0.,1e-6));
+        BRep_Builder b; b.UpdateEdge(edge,n,copy,BRep_Tool::Tolerance(edge));
+        b.Range(edge,copy,0.,2.);
+        return copy;
+      }
+      throw JoinRefusal{};
+    };
+    const TopoDS_Face same=TopoDS::Face(BRepBuilderAPI_Copy(face,true,false).Shape());
+    std::int32_t bits=0;
+    if (join_same_trims(face,same)) bits|=1;
+    if (join_same_trims(face,changed(false))) bits|=2;
+    if (!join_same_trims(face,changed(true))) bits|=4;
+    return bits;
+  } catch (...) { return -1; }
 }

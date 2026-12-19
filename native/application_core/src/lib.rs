@@ -51,7 +51,7 @@ pub use step_export_job::{
     narwhal_step_export_job_start_v1,
 };
 mod table;
-mod user_settings;
+pub mod user_settings;
 mod validation_shards;
 mod wire;
 mod worker_lease;

@@ -36,12 +36,18 @@ pub(crate) enum Change {
 pub struct Record {
     pub name: String,
     pub(crate) changes: Vec<Change>,
+    /// The edit state this record produces (unique per document; see [`History::state`]).
+    pub(crate) state: u64,
 }
 
 pub(crate) struct History {
     undo: Vec<Record>,
     redo: Vec<Record>,
     limit: usize,
+    /// The last state handed out.
+    issued: u64,
+    /// The state with nothing left to undo (0, or the newest record trimmed away).
+    floor: u64,
 }
 
 impl History {
@@ -50,7 +56,14 @@ impl History {
             undo: Vec::new(),
             redo: Vec::new(),
             limit: limit.max(1),
+            issued: 0,
+            floor: 0,
         }
+    }
+    /// The document's edit state: the newest record still undoable, so Undo back to a
+    /// saved point returns that point's state and a new edit after Undo makes a new one.
+    pub fn state(&self) -> u64 {
+        self.undo.last().map_or(self.floor, |r| r.state)
     }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
@@ -74,10 +87,13 @@ impl History {
     fn trim(&mut self) {
         if self.undo.len() > self.limit {
             let excess = self.undo.len() - self.limit;
+            self.floor = self.undo[excess - 1].state;
             self.undo.drain(..excess);
         }
     }
-    fn push(&mut self, record: Record) {
+    fn push(&mut self, mut record: Record) {
+        self.issued += 1;
+        record.state = self.issued;
         self.undo.push(record);
         self.redo.clear();
         self.trim();
@@ -165,6 +181,7 @@ pub(crate) fn undo(doc: &mut Document) -> Result<String> {
     }
     let name = record.name.clone();
     doc.history.redo.push(record);
+    doc.modified = doc.saved_state != Some(doc.history.state());
     Ok(name)
 }
 
@@ -179,6 +196,7 @@ pub(crate) fn redo(doc: &mut Document) -> Result<String> {
     }
     let name = record.name.clone();
     doc.history.undo.push(record);
+    doc.modified = doc.saved_state != Some(doc.history.state());
     Ok(name)
 }
 
@@ -945,6 +963,7 @@ impl<'a> Transaction<'a> {
                 id,
                 name: name.to_owned(),
                 diffuse,
+                transparency: 0.0,
             });
             Ok(())
         })?;
@@ -970,6 +989,23 @@ impl<'a> Transaction<'a> {
                 .ok_or_else(|| Error::new("no such material"))?;
             m.name = name.to_owned();
             m.diffuse = diffuse;
+            Ok(())
+        })
+    }
+
+    /// Set a material's transparency (0 opaque .. 1 fully clear); outside 0..1 refused.
+    pub fn set_material_transparency(&mut self, id: Id, transparency: f64) -> Result<()> {
+        if !(0.0..=1.0).contains(&transparency) {
+            return Err(Error::new(
+                "refused: transparency is 0 (opaque) to 1 (clear)",
+            ));
+        }
+        self.change_tables(|t| {
+            t.materials
+                .iter_mut()
+                .find(|m| m.id == id)
+                .ok_or_else(|| Error::new("no such material"))?
+                .transparency = transparency;
             Ok(())
         })
     }
@@ -1465,7 +1501,11 @@ impl<'a> Transaction<'a> {
             return false;
         }
         let name = std::mem::take(&mut self.name);
-        self.doc.history.push(Record { name, changes });
+        self.doc.history.push(Record {
+            name,
+            changes,
+            state: 0,
+        });
         true
     }
 

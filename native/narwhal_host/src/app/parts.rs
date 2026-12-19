@@ -9,48 +9,172 @@ use crate::exact;
 use narwhal_host_select::PartKind;
 
 impl App {
-    /// Moves the one picked face or edge by the translation `m` (row-major); returns how
+    /// Moves the picked faces, edges and vertices by the translation `m` (row-major); returns how
     /// many objects changed.
     pub(super) fn move_parts(&mut self, m: &[f64; 16]) -> Result<usize, String> {
         let identity_part =
             (0..3).all(|r| (0..3).all(|c| m[4 * r + c] == f64::from(u8::from(r == c))));
         if !identity_part || m[12] != 0.0 || m[13] != 0.0 || m[14] != 0.0 || m[15] != 1.0 {
-            return Err(
-                "rotating or scaling faces and edges of a solid is not implemented yet".into(),
-            );
+            return self.transform_parts(m);
         }
         let v = [m[3], m[7], m[11]];
-        let [(obj, kind, index)] = self.sel_parts[..] else {
-            return Err("moving several faces or edges at once is not implemented yet".into());
-        };
-        let component = match kind {
-            PartKind::Face => exact::COMPONENT_FACE,
-            PartKind::Edge => exact::COMPONENT_EDGE,
-            PartKind::Vertex => {
-                return Err("moving a vertex of a solid is not implemented yet".into());
+        // Per solid, its picked parts moved in turn (the exact local move keeps the
+        // topology and its MapShapes numbering, which geometry_core verifies).
+        let mut moved: Vec<([u8; 16], exact::Source)> = Vec::new();
+        for &(obj, kind, index) in &self.sel_parts {
+            let component = match kind {
+                PartKind::Face => exact::COMPONENT_FACE,
+                PartKind::Edge => exact::COMPONENT_EDGE,
+                PartKind::Vertex => exact::COMPONENT_VERTEX,
+            };
+            let o = self
+                .scene
+                .doc
+                .objects
+                .get(obj as usize)
+                .ok_or("the picked object is gone")?;
+            let source = match moved.iter().find(|(id, _)| *id == o.id) {
+                Some((_, s)) => s.clone(),
+                None => match &o.geometry {
+                    Geometry::Solid(s) => s.clone(),
+                    _ => {
+                        return Err("moving faces and edges of surfaces and meshes is not \
+                                    implemented yet"
+                            .into())
+                    }
+                },
+            };
+            let next = exact::move_component(&source, component, index, v)?;
+            match moved.iter_mut().find(|(id, _)| *id == o.id) {
+                Some(e) => e.1 = next,
+                None => moved.push((o.id, next)),
             }
-        };
-        let o = self
+        }
+        let names: Vec<String> = self
             .scene
             .doc
             .objects
-            .get(obj as usize)
-            .ok_or("the picked object is gone")?;
-        let Geometry::Solid(source) = &o.geometry else {
-            return Err(
-                "moving faces and edges of surfaces and meshes is not implemented yet".into(),
-            );
-        };
-        let moved = exact::move_component(source, component, index, v)?;
-        let name = o.id_string();
-        let n = self.history.modify(&mut self.scene.doc, &[name], |g| {
-            *g = Geometry::Solid(moved.clone());
-            Ok(())
-        })?;
+            .iter()
+            .filter(|o| moved.iter().any(|(id, _)| *id == o.id))
+            .map(|o| o.id_string())
+            .collect();
+        let n = self
+            .history
+            .modify_each(&mut self.scene.doc, &names, |id, g| {
+                let (_, s) = moved.iter().find(|(i, _)| i == id).ok_or("lost")?;
+                *g = Geometry::Solid(s.clone());
+                Ok(())
+            })?;
         if n > 0 {
             self.scene.rebuild();
         }
         Ok(n)
+    }
+
+    /// Rotate / scale (any similarity about its own pivot, as the world matrix `m`) of
+    /// the picked parts through host_document's exact `object_with_transformed_parts`
+    /// (adjacent faces re-solved by geometry_core), ONE Undo step for every solid.
+    /// Its refusals ("refused: ...") pass through by name; nothing changes then.
+    fn transform_parts(&mut self, m: &[f64; 16]) -> Result<usize, String> {
+        let mut per: Vec<(narwhal_host_document::Id, u32, Vec<u32>)> = Vec::new();
+        for &(obj, kind, index) in &self.sel_parts {
+            let k = match kind {
+                PartKind::Face => 1,
+                PartKind::Edge => 2,
+                PartKind::Vertex => 3,
+            };
+            let o = self
+                .scene
+                .doc
+                .objects
+                .get(obj as usize)
+                .ok_or("the picked object is gone")?;
+            let id = narwhal_host_document::Id(o.id);
+            match per.iter_mut().find(|(i, _, _)| *i == id) {
+                Some((_, pk, _)) if *pk != k => {
+                    return Err("rotating or scaling different kinds of parts of one solid \
+                                together is not implemented yet"
+                        .into())
+                }
+                Some((_, _, v)) => v.push(index),
+                None => per.push((id, k, vec![index])),
+            }
+        }
+        let a = self
+            .history
+            .authority
+            .as_mut()
+            .ok_or("no document: edits need the native document")?;
+        let mut objects = Vec::new();
+        for (id, kind, parts) in &per {
+            objects.push(
+                a.doc
+                    .object_with_transformed_parts(*id, *kind, parts, m)
+                    .map_err(|e| e.message().to_string())?,
+            );
+        }
+        let mut tx = a.doc.begin("TransformParts");
+        for o in objects {
+            tx.replace_object(o).map_err(|e| e.message().to_string())?;
+        }
+        tx.commit();
+        self.history.refresh(&mut self.scene.doc)?;
+        self.scene.rebuild();
+        Ok(per.len())
+    }
+
+    /// Delete (with faces picked) and DeleteFace: each solid loses its picked faces as
+    /// ONE Undo step, through host_document's exact `object_without_faces` (geometry_core
+    /// removes the faces from the OCCT master; the result is an open polysurface with no
+    /// recipe). Picked edges or vertices are refused by name, nothing changes.
+    pub(super) fn delete_faces(&mut self) -> Result<(String, bool), String> {
+        let mut per: Vec<(narwhal_host_document::Id, Vec<u32>)> = Vec::new();
+        for &(obj, kind, index) in &self.sel_parts {
+            if kind != PartKind::Face {
+                return Err(
+                    "deleting edges and vertices of a solid is not implemented yet \
+                            (pick faces only)"
+                        .into(),
+                );
+            }
+            let o = self
+                .scene
+                .doc
+                .objects
+                .get(obj as usize)
+                .ok_or("the picked object is gone")?;
+            let id = narwhal_host_document::Id(o.id);
+            match per.iter_mut().find(|(i, _)| *i == id) {
+                Some((_, f)) => f.push(index),
+                None => per.push((id, vec![index])),
+            }
+        }
+        if per.is_empty() {
+            return Err("pick faces first (Ctrl+Shift+click)".into());
+        }
+        let a = self
+            .history
+            .authority
+            .as_mut()
+            .ok_or("no document: edits need the native document")?;
+        let mut objects = Vec::new();
+        for (id, faces) in &per {
+            objects.push(
+                a.doc
+                    .object_without_faces(*id, faces)
+                    .map_err(|e| e.message().to_string())?,
+            );
+        }
+        let n: usize = per.iter().map(|(_, f)| f.len()).sum();
+        let mut tx = a.doc.begin("DeleteFace");
+        for o in objects {
+            tx.replace_object(o).map_err(|e| e.message().to_string())?;
+        }
+        tx.commit();
+        self.history.refresh(&mut self.scene.doc)?;
+        self.sel_parts.clear();
+        self.scene.rebuild();
+        Ok((n.to_string(), true))
     }
 
     /// The bounding-box centre of the picked parts' drawn points.

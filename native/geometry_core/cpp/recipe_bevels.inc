@@ -707,7 +707,7 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_bevel_sections(
 }
 
 // occt_backend.bevel_edges. laws == null: Add(size, edge) per chosen edge. Otherwise
-// (fillet only) Add(edge) per chosen edge, then per chosen edge SetRadius on its contour
+// Add(edge) per chosen edge, then per chosen edge SetRadius on its contour (a chamfer: Add(laws[2k], edge))
 // with laws[2k], laws[2k+1] (already oriented by Rust). trim_and_join == 0 extracts
 // only the exact newly generated bevel/corner faces as a TopoDS_Compound. Replaces the
 // top shape.
@@ -715,8 +715,7 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_bevel(
     void* const context, const std::uint32_t chamfer, const double size,
     const std::uint64_t* const chosen, const std::size_t count, const double* const laws,
     const std::uint32_t trim_and_join) noexcept {
-  if (chosen == nullptr || count == 0 || chamfer > 1 || trim_and_join > 1 ||
-      (chamfer == 1 && laws != nullptr)) {
+  if (chosen == nullptr || count == 0 || chamfer > 1 || trim_and_join > 1) {
     return kInvalidArgument;
   }
   return replay_guard(context, [&](RecipeReplay& replay) {
@@ -726,7 +725,9 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_bevel(
     TopoDS_Shape result;
     if (chamfer == 1) {
       BRepFilletAPI_MakeChamfer mk(shape);
-      for (std::size_t k = 0; k < count; ++k) mk.Add(size, bevel_edge(edges, chosen[k]));
+      // one distance per edge (laws[2k] == laws[2k + 1], checked in Rust), else `size`
+      for (std::size_t k = 0; k < count; ++k)
+        mk.Add(laws != nullptr ? laws[2 * k] : size, bevel_edge(edges, chosen[k]));
       mk.Build();
       if (!mk.IsDone()) return kKernelFailure;
       result = mk.Shape();
