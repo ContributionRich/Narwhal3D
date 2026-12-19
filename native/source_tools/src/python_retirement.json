@@ -10362,6 +10362,57 @@
       },
       "issue": 665,
       "note": "Offline A1 IO foundation for exact selected-object 3DM dependency-closure writer (#665); 0 B Python retired pending qualified host activation and Linux openNURBS SDK qualification."
+    },
+    {
+      "id": "windows-mcp-loopback-auth",
+      "python_file": "scripts/narwhal_mcp.py",
+      "symbols": [
+        "_bind_loopback_listener",
+        "_accept_authenticated_peer"
+      ],
+      "bytes": 3667,
+      "native_adapter": null,
+      "native_replacement": "native/automation_core/src/windows_mcp_supervisor.rs bind_loopback_listener and accept_authenticated_peer_with_clock",
+      "status": "retired",
+      "reachable": "none: deleted from scripts/narwhal_mcp.py; Windows loopback binding and constant-time bearer-token peer acceptance execute in narwhal-automation --windows-mcp-supervisor",
+      "evidence": {
+        "tests": [
+          "native/automation_core/src/windows_mcp_supervisor.rs",
+          "native/automation_core/tests/windows_mcp_supervisor.rs",
+          "spike/test_automation_windows_transport.py"
+        ],
+        "mutants": [
+          "native/automation_core/src/windows_mcp_supervisor.rs constant_time_eq(line, &expected) -> line.starts_with(&expected): literal 0123456789abcdefEXTRA unit test, compiled subprocess test, and spike/test_automation_windows_transport.py production-caller check all RED",
+          "python_retirement reintroduction: restoring _bind_loopback_listener or _accept_authenticated_peer in scripts/narwhal_mcp.py fails ledger check"
+        ]
+      },
+      "issue": 819,
+      "note": "Removed _bind_loopback_listener, _accept_authenticated_peer, AUTH_PREFIX, AUTH_OK_PREFIX, MAX_AUTH_LINE, hmac, and select from scripts/narwhal_mcp.py."
+    },
+    {
+      "id": "windows-mcp-supervisor",
+      "python_file": "scripts/narwhal_mcp.py",
+      "symbols": [
+        "_supervise_windows"
+      ],
+      "bytes": 11940,
+      "native_adapter": null,
+      "native_replacement": "native/automation_core/src/windows_mcp_supervisor.rs supervise_windows via narwhal-automation --windows-mcp-supervisor",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: the Python Windows select/thread relay loop, readiness handshake, and child supervision engine were deleted; _supervise_windows retains only minimal PrivateConfig/stdio subprocess glue invoking narwhal-automation --windows-mcp-supervisor while Windows host activation is pending qualification",
+      "evidence": {
+        "tests": [
+          "native/automation_core/src/windows_mcp_supervisor.rs",
+          "native/automation_core/tests/windows_mcp_supervisor.rs",
+          "spike/test_automation_windows_transport.py"
+        ],
+        "mutants": [
+          "native/automation_core/src/windows_mcp_supervisor.rs constant_time_eq(line, &expected) -> line.starts_with(&expected): literal 0123456789abcdefEXTRA unit test, compiled subprocess test, and spike/test_automation_windows_transport.py production-caller check all RED"
+        ]
+      },
+      "issue": 819,
+      "note": "Inline: the Python Windows loopback relay/auth/lifecycle supervisor body (scripts/narwhal_mcp.py lines 505-795 at public checkpoint) was deleted and replaced by narwhal-automation --windows-mcp-supervisor; _supervise_windows remains only as minimal subprocess compatibility glue."
     }
   ],
   "tooling_entries": [

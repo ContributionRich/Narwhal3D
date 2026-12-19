@@ -57,6 +57,10 @@ pub mod transcript_evidence;
 pub mod verification;
 pub mod visual;
 pub mod workflow_checkpoints;
+pub mod transport;
+pub mod verification;
+pub mod visual;
+pub mod windows_mcp_supervisor;
 pub mod workspace;
 
 #[cfg(test)]

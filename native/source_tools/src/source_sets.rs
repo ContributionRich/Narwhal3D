@@ -389,6 +389,8 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "spike/test_automation_startup.py",
     "spike/test_group_discovery.py",
     "spike/test_automation_windows_transport.py",
+    "native/automation_core/src/windows_mcp_supervisor.rs",
+    "native/automation_core/tests/windows_mcp_supervisor.rs",
     "spike/test_boolean_multiple.py",
     "spike/test_brep_picker_source_cache.py",
     "spike/test_curve_display_copy_explode.py",

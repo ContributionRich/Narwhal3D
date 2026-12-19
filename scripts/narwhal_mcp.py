@@ -10,14 +10,13 @@ from __future__ import annotations
 import argparse
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-import hmac
+import io
 import json
 import os
 from pathlib import Path
 import platform
 import re
 import secrets
-import select
 import selectors
 import shutil
 import signal
@@ -32,9 +31,6 @@ from typing import BinaryIO, TextIO
 ROOT = Path(__file__).resolve().parents[1]
 OPT_IN = "new-app-read-only-v1"
 READY_PREFIX = b"narwhal-automation-ready-v1 "
-AUTH_PREFIX = b"narwhal-automation-auth-v1 "
-AUTH_OK_PREFIX = b"narwhal-automation-auth-ok-v1 "
-MAX_AUTH_LINE = 128
 MAX_PENDING = 65_536
 CONSENT = (
     "Read-only consent: this launches a NEW visible Narwhal app. Its initial "
@@ -397,402 +393,254 @@ class PrivateConfig:
         self.path = Path(tempfile.mkdtemp(prefix="narwhal-mcp-"))
         self.app = None
         self.launch_attempted = False
+        self.app_exited = False
 
     def __enter__(self):
         return self
 
     def __exit__(self, *_exception):
         if self.app is None:
-            if self.launch_attempted:
+            if self.launch_attempted and not self.app_exited:
                 return  # An interrupted/failed spawn may be ambiguous.
         elif self.app.poll() is None:
             return
         else:
             self.app.wait(timeout=0)  # Already exited, never signal it.
-        shutil.rmtree(self.path)
+        if self.path.exists():
+            shutil.rmtree(self.path)
 
 
-def _bind_loopback_listener() -> tuple[socket.socket, str]:
-    """OURS: Bind a single-peer private loopback TCP listener strictly on 127.0.0.1:0."""
-    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+_SUPERVISOR_ERRORS = frozenset({
+    "Windows loopback transport requires win32",
+    "non-loopback bind refused",
+    "non-loopback peer refused",
+    "private application exited; read session closed",
+    "bridge authentication failed",
+    "application readiness timed out; check Main's bootstrap hook and UI readiness",
+    "client input exceeded bounded startup/relay queue",
+    "invalid host lifetime signal",
+    "application host disconnected before readiness",
+    "invalid application readiness handshake",
+    "owned child did not exit after bounded kill",
+    "required bundled executable missing; ask Main to package the automation runtime",
+    "unsupported application runtime platform",
+    "Windows loopback bridge parameters required",
+    "invalid launch plan request",
+    "launch/transport failed (details suppressed)",
+})
+_STATE_LAUNCH_ATTEMPTED = "narwhal-supervisor-state: launch_attempted"
+_STATE_NO_LAUNCH = "narwhal-supervisor-state: no_launch"
+_STATE_APP_EXITED = "narwhal-supervisor-state: app_exited"
+_STATE_SERVER_EXITED = "narwhal-supervisor-state: server_exited"
+_ERROR_LINE_PREFIX = "narwhal-supervisor-error: "
+
+
+def _stream_fileno(stream) -> int | None:
     try:
-        listener.bind(("127.0.0.1", 0))
-        listener.listen(1)
-        host, port = listener.getsockname()
-        if host != "127.0.0.1" or port == 0:
-            raise LaunchError("non-loopback bind refused")
-        listener.setblocking(False)
-        return listener, f"{host}:{port}"
-    except Exception:
-        listener.close()
-        raise
-
-
-def _accept_authenticated_peer(listener: socket.socket, token: str, deadline: float,
-                               app: subprocess.Popen[bytes] | None = None,
-                               check_abort=None,
-                               peer_proc: subprocess.Popen[bytes] | None = None) -> socket.socket | None:
-    """OURS: Accept ONE loopback peer with constant-time bearer token auth and close listener.
-
-    Returns None if `check_abort()` signals an early client EOF/SIGINT cancel.
-    Enforces the single absolute `deadline` across accept, every read, and ack send.
-    """
-    conn = None
-    try:
-        while True:
-            if check_abort is not None and check_abort():
-                return None
-            if app is not None and app.poll() is not None:
-                raise LaunchError("private application exited; read session closed")
-            if peer_proc is not None and peer_proc.poll() is not None:
-                raise LaunchError("bridge authentication failed")
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise LaunchError("application readiness timed out; check Main's bootstrap hook and UI readiness")
-            ready, _, _ = select.select([listener], [], [], min(0.05, remaining))
-            if not ready:
-                continue
-            conn, peer = listener.accept()
-            break
-        listener.close()
-        if peer[0] != "127.0.0.1":
-            raise LaunchError("non-loopback peer refused")
-        try:
-            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        except OSError:
-            pass
-        line = bytearray()
-        while True:
-            if check_abort is not None and check_abort():
-                return None
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise LaunchError("bridge authentication failed")
-            conn.settimeout(min(0.05, remaining))
-            try:
-                byte = conn.recv(1)
-            except TimeoutError:
-                continue
-            if not byte:
-                raise LaunchError("bridge authentication failed")
-            if byte == b"\n":
-                break
-            if len(line) >= MAX_AUTH_LINE:
-                raise LaunchError("bridge authentication failed")
-            line.extend(byte)
-        expected = AUTH_PREFIX + token.encode("ascii")
-        if not hmac.compare_digest(bytes(line), expected):
-            raise LaunchError("bridge authentication failed")
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise LaunchError("bridge authentication failed")
-        conn.settimeout(remaining)
-        conn.sendall(AUTH_OK_PREFIX + token.encode("ascii") + b"\n")
-        conn.setblocking(False)
-        result = conn
-        conn = None
-        return result
-    except LaunchError:
-        raise
-    except OSError:
-        raise LaunchError("bridge authentication failed") from None
-    finally:
-        listener.close()
-        if conn is not None:
-            conn.close()
+        return stream.fileno()
+    except (AttributeError, OSError, io.UnsupportedOperation, ValueError):
+        return None
 
 
 def _supervise_windows(runtime: Runtime, config: PrivateConfig, input_stream: BinaryIO,
                        output_stream: BinaryIO, errors: TextIO,
                        startup_timeout: float = 60.0, *, modeling: bool = False) -> int:
-    """OURS: Windows loopback TCP byte relay + process lifecycle supervision.
+    """OURS: Minimal Windows subprocess compatibility glue for the Rust supervisor.
 
-    Preserves the one-new-app-per-launch model, read-only default policy,
-    PrivateConfig retention, and immediate teardown on disconnect/revocation.
+    The Windows loopback listener, constant-time bearer-token authentication,
+    readiness handshake, bounded byte relay, and child lifecycle supervision
+    live in `native/automation_core/src/windows_mcp_supervisor.rs`
+    (`narwhal-automation --windows-mcp-supervisor`). Python retains only this
+    thin `PrivateConfig`/stdio compatibility wrapper while Windows native host
+    activation is pending qualification.
     """
     if not is_windows():
         raise LaunchError("Windows loopback transport requires win32")
-    children: list[subprocess.Popen[bytes]] = []
-    bridge_listener = life_listener = server_listener = None
-    app_conn = life_conn = server_conn = None
-    server = None
-    stderr_thread = None
+    supervisor = _planner_binary()
+    request_payload = {
+        "op": "supervise",
+        "runtime": {
+            "root": str(runtime.root),
+            "app": str(runtime.app),
+            "server": str(runtime.server),
+            "bootstrap": str(runtime.bootstrap),
+            "key": runtime.key,
+            "version": runtime.version,
+        },
+        "private_dir": str(config.path),
+        "startup_timeout": float(startup_timeout),
+        "modeling": bool(modeling),
+    }
+    req_path: Path | None = None
+    proc = None
     old_sigint = None
     cancelled = False
-    stop_event = threading.Event()
-    buf_cond = threading.Condition()
-    pending_stdin = bytearray()
-    stdin_eof = False
-    stdin_overflow = False
-    stdin_write_failed = False
+    t_in: threading.Thread | None = None
+    t_out: threading.Thread | None = None
+    output_failed = False
 
     def cancel(_signum, _frame):
         nonlocal cancelled
         cancelled = True
-        stop_event.set()
-        with buf_cond:
-            buf_cond.notify_all()
-
-    def abort_code() -> int | None:
-        if cancelled:
-            return 130
-        with buf_cond:
-            if stdin_overflow:
-                raise LaunchError("client input exceeded bounded startup/relay queue")
-            if stdin_eof and not pending_stdin:
-                return 0
-        return None
-
-    def read_client_input():
-        nonlocal stdin_eof, stdin_overflow
-        read_fn = getattr(input_stream, "read1", None) or getattr(input_stream, "read", None)
-        try:
-            while not stop_event.is_set():
-                chunk = read_fn(4096) if read_fn is not None else b""
-                with buf_cond:
-                    if not chunk:
-                        stdin_eof = True
-                        buf_cond.notify_all()
-                        return
-                    if len(pending_stdin) + len(chunk) > MAX_PENDING:
-                        stdin_overflow = True
-                        stop_event.set()
-                        buf_cond.notify_all()
-                        return
-                    pending_stdin.extend(chunk)
-                    buf_cond.notify_all()
-        except OSError:
-            with buf_cond:
-                stdin_eof = True
-                buf_cond.notify_all()
-
-    def write_server_stdin(pipe: BinaryIO):
-        nonlocal stdin_write_failed
-        try:
-            while True:
-                with buf_cond:
-                    while not pending_stdin and not stdin_eof and not stop_event.is_set():
-                        buf_cond.wait(timeout=0.05)
-                    if stop_event.is_set():
-                        return
-                    if pending_stdin:
-                        chunk = bytes(pending_stdin[:4096])
-                        del pending_stdin[:len(chunk)]
-                        buf_cond.notify_all()
-                    elif stdin_eof:
-                        return
-                    else:
-                        continue
-                pipe.write(chunk)
-                pipe.flush()
-        except OSError:
-            stdin_write_failed = True
-        finally:
+        if proc is not None and proc.poll() is None:
             try:
-                pipe.close()
-            except OSError:
+                proc.send_signal(getattr(signal, "CTRL_BREAK_EVENT", signal.SIGINT))
+            except (OSError, ValueError):
                 pass
-
-    def drain_stderr(pipe: BinaryIO):
-        filt = LogFilter(errors)
-        try:
-            while True:
-                chunk = pipe.read(4096)
-                if not chunk:
-                    return
-                filt.feed(chunk)
-        except OSError:
-            return
 
     try:
         old_sigint = signal.signal(signal.SIGINT, cancel)
-        nonce = secrets.token_hex(16)
-        app_token = secrets.token_hex(32)
-        bridge_listener, bridge_addr = _bind_loopback_listener()
-        life_listener, life_addr = _bind_loopback_listener()
-        env = application_environment(
-            runtime, config.path, None, nonce, os.environ,
-            bridge_addr=bridge_addr, lifetime_addr=life_addr, token=app_token,
-        )
-        if modeling:
-            env["NARWHAL_AUTOMATION_OPT_IN"] = "new-app-reviewed-modeling-v1"
+        req_fd, req_name = tempfile.mkstemp(prefix="narwhal-win-sup-", suffix=".json")
+        req_path = Path(req_name)
+        with os.fdopen(req_fd, "w", encoding="utf-8") as req_file:
+            json.dump(request_payload, req_file)
+        if cancelled:
+            return 130
+        stdin_arg = input_stream if _stream_fileno(input_stream) is not None else subprocess.PIPE
+        stdout_arg = output_stream if _stream_fileno(output_stream) is not None else subprocess.PIPE
         creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        # Retain configuration by default once supervisor launch is attempted;
+        # clear only if the supervisor reports no GUI launch occurred or exited.
         config.launch_attempted = True
-        app = config.app = subprocess.Popen(
-            [str(runtime.app), "--factory-startup", "--disable-autoexec", "--python", str(runtime.bootstrap)],
-            cwd=runtime.root, env=env,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            close_fds=True, creationflags=creationflags,
-        )
-        reader_thread = threading.Thread(target=read_client_input, daemon=True)
-        reader_thread.start()
-        deadline = time.monotonic() + startup_timeout
-        app_conn = _accept_authenticated_peer(
-            bridge_listener, app_token, deadline, app,
-            check_abort=lambda: abort_code() is not None,
-        )
-        bridge_listener = None
-        if app_conn is None:
-            return abort_code() or 0
-        life_conn = _accept_authenticated_peer(
-            life_listener, app_token, deadline, app,
-            check_abort=lambda: abort_code() is not None,
-        )
-        life_listener = None
-        if life_conn is None:
-            return abort_code() or 0
-        expected = READY_PREFIX + nonce.encode("ascii") + b"\n"
-        ready_buf = bytearray()
-        while bytes(ready_buf) != expected:
-            code = abort_code()
-            if code is not None:
-                return code
-            if app.poll() is not None:
-                raise LaunchError("private application exited; read session closed")
-            if time.monotonic() >= deadline:
-                raise LaunchError("application readiness timed out; check Main's bootstrap hook and UI readiness")
-            readable, _, _ = select.select([app_conn, life_conn], [], [], 0.05)
-            if life_conn in readable:
-                if life_conn.recv(1):
-                    raise LaunchError("invalid host lifetime signal")
-                print("narwhal automation: read_session_closed_relaunch_session",
-                      file=errors, flush=True)
-                return 0
-            if app_conn in readable:
-                chunk = app_conn.recv(len(expected) + 1 - len(ready_buf))
-                if not chunk:
-                    raise LaunchError("application host disconnected before readiness")
-                ready_buf.extend(chunk)
-                if not expected.startswith(ready_buf):
-                    raise LaunchError("invalid application readiness handshake")
-        server_token = secrets.token_hex(32)
-        server_listener, server_addr = _bind_loopback_listener()
-        server_env = {
-            "NARWHAL_AUTOMATION_ADDR": server_addr,
-            "NARWHAL_AUTOMATION_TOKEN": server_token,
-            "NARWHAL_AUTOMATION_SESSION": nonce,
-            **({"SYSTEMROOT": os.environ["SYSTEMROOT"]} if "SYSTEMROOT" in os.environ else {}),
-            **({"NARWHAL_AUTOMATION_MODELING": "reviewed-v1"} if modeling else {}),
-        }
-        server = subprocess.Popen(
-            [str(runtime.server)], cwd=runtime.root, env=server_env,
-            stdin=subprocess.PIPE, stdout=output_stream, stderr=subprocess.PIPE,
-            close_fds=True, creationflags=creationflags,
-        )
-        children.append(server)
-        assert server.stdin is not None and server.stderr is not None
-        stderr_thread = threading.Thread(target=drain_stderr, args=(server.stderr,), daemon=True)
-        stderr_thread.start()
-        server_conn = _accept_authenticated_peer(
-            server_listener, server_token, time.monotonic() + 5.0, app,
-            check_abort=lambda: abort_code() is not None,
-            peer_proc=server,
-        )
-        server_listener = None
-        if server_conn is None:
-            return abort_code() or 0
-        writer_thread = threading.Thread(target=write_server_stdin, args=(server.stdin,), daemon=True)
-        writer_thread.start()
-        to_app = bytearray()
-        to_server = bytearray()
-        while True:
-            code = abort_code()
-            if code is not None:
-                return code
-            if app.poll() is not None:
-                raise LaunchError("private application exited; read session closed")
-            if server.poll() is not None:
-                return server.returncode
-            if stdin_write_failed:
-                return server.poll() if server.poll() is not None else 0
-            rlist = [life_conn]
-            if len(to_server) < MAX_PENDING:
-                rlist.append(app_conn)
-            if len(to_app) < MAX_PENDING:
-                rlist.append(server_conn)
-            wlist = []
-            if to_app:
-                wlist.append(app_conn)
-            if to_server:
-                wlist.append(server_conn)
-            readable, writable, _ = select.select(rlist, wlist, [], 0.05)
-            if life_conn in readable:
-                if life_conn.recv(1):
-                    raise LaunchError("invalid host lifetime signal")
-                print("narwhal automation: read_session_closed_relaunch_session",
-                      file=errors, flush=True)
-                return 0
-            if app_conn in readable:
+        try:
+            proc = subprocess.Popen(
+                [str(supervisor), "--windows-mcp-supervisor", "--request-file", str(req_path)],
+                stdin=stdin_arg,
+                stdout=stdout_arg,
+                stderr=subprocess.PIPE,
+                bufsize=0,
+                creationflags=creationflags,
+            )
+        except (OSError, subprocess.SubprocessError):
+            config.launch_attempted = False
+            raise LaunchError("native windows supervisor unavailable") from None
+        if cancelled:
+            cancel(None, None)
+            return 130
+        if stdin_arg == subprocess.PIPE and proc.stdin is not None:
+            def forward_stdin(pipe: BinaryIO):
+                read_fn = getattr(input_stream, "read1", None) or getattr(input_stream, "read", None)
                 try:
-                    chunk = app_conn.recv(min(4096, MAX_PENDING - len(to_server)))
-                except (BlockingIOError, InterruptedError):
-                    chunk = None
-                except OSError:
-                    chunk = b""
-                if chunk == b"":
-                    return 0
-                if chunk:
-                    to_server.extend(chunk)
-            if server_conn in readable:
-                try:
-                    chunk = server_conn.recv(min(4096, MAX_PENDING - len(to_app)))
-                except (BlockingIOError, InterruptedError):
-                    chunk = None
-                except OSError:
-                    chunk = b""
-                if chunk == b"":
-                    return server.poll() if server.poll() is not None else 0
-                if chunk:
-                    to_app.extend(chunk)
-            if app_conn in writable and to_app:
-                try:
-                    sent = app_conn.send(to_app[:4096])
-                except (BlockingIOError, InterruptedError):
-                    sent = None
-                except OSError:
-                    return 0
-                if sent == 0:
-                    return 0
-                if sent:
-                    del to_app[:sent]
-            if server_conn in writable and to_server:
-                try:
-                    sent = server_conn.send(to_server[:4096])
-                except (BlockingIOError, InterruptedError):
-                    sent = None
-                except OSError:
-                    return 0
-                if sent == 0:
-                    return 0
-                if sent:
-                    del to_server[:sent]
-    finally:
-        stop_event.set()
-        with buf_cond:
-            buf_cond.notify_all()
-        for sock in (bridge_listener, life_listener, server_listener, app_conn, life_conn, server_conn):
-            if sock is not None:
-                try:
-                    sock.close()
+                    while not cancelled and proc.poll() is None:
+                        chunk = read_fn(4096) if read_fn is not None else b""
+                        if not chunk:
+                            break
+                        pipe.write(chunk)
+                        pipe.flush()
                 except OSError:
                     pass
-        if server is not None and server.stdin is not None:
+                finally:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
+
+            t_in = threading.Thread(target=forward_stdin, args=(proc.stdin,), daemon=True)
+            t_in.start()
+        if stdout_arg == subprocess.PIPE and proc.stdout is not None:
+            def forward_stdout(pipe: BinaryIO):
+                nonlocal output_failed
+                try:
+                    while True:
+                        chunk = pipe.read(4096)
+                        if not chunk:
+                            return
+                        view = memoryview(chunk)
+                        while view:
+                            written = output_stream.write(view)
+                            if written is None:
+                                break
+                            if written <= 0:
+                                output_failed = True
+                                return
+                            view = view[written:]
+                        output_stream.flush()
+                except OSError:
+                    output_failed = True
+                    return
+                finally:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
+
+            t_out = threading.Thread(target=forward_stdout, args=(proc.stdout,), daemon=True)
+            t_out.start()
+        supervisor_error = None
+        server_exited = False
+        assert proc.stderr is not None
+        while True:
+            raw_line = proc.stderr.readline(512)
+            if not raw_line:
+                break
+            if not raw_line.endswith(b"\n"):
+                supervisor_error = "native windows supervisor failed"
+                break
+            line = raw_line.rstrip(b"\r\n").decode("utf-8", errors="replace")
+            if line in SAFE_LOGS:
+                print(line, file=errors, flush=True)
+            elif line == _STATE_LAUNCH_ATTEMPTED:
+                config.launch_attempted = True
+            elif line == _STATE_NO_LAUNCH:
+                config.launch_attempted = False
+            elif line == _STATE_APP_EXITED:
+                config.app_exited = True
+            elif line == _STATE_SERVER_EXITED:
+                server_exited = True
+            elif line.startswith(_ERROR_LINE_PREFIX):
+                msg = line[len(_ERROR_LINE_PREFIX):]
+                supervisor_error = msg if msg in _SUPERVISOR_ERRORS else "native windows supervisor failed"
+            else:
+                supervisor_error = "native windows supervisor failed"
+        if cancelled:
             try:
-                server.stdin.close()
+                proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                pass
+            if t_out is not None:
+                t_out.join(timeout=1.0)
+            if t_in is not None:
+                t_in.join(timeout=1.0)
+            return 130
+        rc = proc.wait()
+        if t_out is not None:
+            t_out.join()
+        if t_in is not None:
+            t_in.join(timeout=1.0)
+        if cancelled:
+            return 130
+        if supervisor_error is not None:
+            raise LaunchError(supervisor_error)
+        if output_failed:
+            raise LaunchError("native windows supervisor failed")
+        if rc not in (0, 130) and not server_exited:
+            raise LaunchError("native windows supervisor failed")
+        return rc
+    finally:
+        if old_sigint is not None:
+            signal.signal(signal.SIGINT, old_sigint)
+        if proc is not None:
+            for stream in (proc.stderr, proc.stdout):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=4.5)
+                except (OSError, subprocess.SubprocessError):
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=2)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+        if req_path is not None:
+            try:
+                req_path.unlink(missing_ok=True)
             except OSError:
                 pass
-        try:
-            reap_owned(children)
-        finally:
-            if stderr_thread is not None:
-                stderr_thread.join(timeout=1.0)
-            if server is not None and server.stderr is not None:
-                try:
-                    server.stderr.close()
-                except OSError:
-                    pass
-            if old_sigint is not None:
-                signal.signal(signal.SIGINT, old_sigint)
 
 
 def supervise(runtime: Runtime, config: PrivateConfig, input_stream: BinaryIO,
