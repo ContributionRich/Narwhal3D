@@ -21,13 +21,16 @@ pub(super) enum Row {
     Close,
 }
 
-pub(super) const ROWS: [Row; 10] = [
+pub(super) const ROWS: [Row; 12] = [
     Row::Projection,
     Row::Display("Wireframe"),
     Row::Display("Shaded"),
     Row::Display("Rendered"),
     Row::Display("Ghosted"),
     Row::Display("X-Ray"),
+    // NEW natively (not in the Blender app's catalog menu).
+    Row::Display("Technical"),
+    Row::Display("Pen"),
     Row::Maximize,
     Row::SplitHorizontal,
     Row::SplitVertical,
@@ -248,7 +251,15 @@ mod tests {
         // The Display panel lists the implemented ones (ui.py `_draw_display_panel`).
         assert_eq!(
             a.hud.chrome_state.display.modes,
-            ["Wireframe", "Shaded", "Rendered", "Ghosted", "X-Ray"]
+            [
+                "Wireframe",
+                "Shaded",
+                "Rendered",
+                "Ghosted",
+                "X-Ray",
+                "Technical",
+                "Pen"
+            ]
         );
         assert_eq!(a.hud.chrome_state.display.viewports[0].1, "Ghosted");
         open(&mut a, 0);
@@ -258,5 +269,10 @@ mod tests {
         // NEW natively: X-Ray (the Blender app refuses it).
         pick(&mut a, Row::Display("X-Ray"));
         assert_eq!(a.scene.views[0].mode, Mode::XRay);
+        for (n, m) in [("Technical", Mode::Technical), ("Pen", Mode::Pen)] {
+            open(&mut a, 0);
+            pick(&mut a, Row::Display(n));
+            assert_eq!(a.scene.views[0].mode, m);
+        }
     }
 }
