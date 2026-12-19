@@ -18,6 +18,7 @@ pub mod dim;
 pub mod dim_aligned;
 pub mod dim_angle;
 pub mod dim_radius;
+pub mod dim_rotated;
 pub mod dir_plan;
 pub mod document_usertext;
 pub mod dxf_export;
