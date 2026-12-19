@@ -607,9 +607,10 @@ impl Authority {
         let layer = self.layer()?;
         let step = has_ext(path, &["step", "stp"]);
         let mesh = has_ext(path, &["stl", "obj"]);
-        if !step && !mesh && !has_ext(path, &["3dm", "narwhal"]) {
+        let vector = has_ext(path, &["dxf"]);
+        if !step && !mesh && !vector && !has_ext(path, &["3dm", "narwhal"]) {
             return Err(format!(
-                "refused: importing {} is not implemented yet (STEP, STL, OBJ, .3dm and .narwhal are)",
+                "refused: importing {} is not implemented yet (STEP, STL, OBJ, DXF, .3dm and .narwhal are)",
                 path.display()
             ));
         }
@@ -618,6 +619,8 @@ impl Authority {
             t.import_step(path, layer)
         } else if mesh {
             t.import_mesh_file(path, layer).map(|(ids, _note)| ids)
+        } else if vector {
+            t.import_foreign(path, layer).map(|(ids, _message)| ids)
         } else {
             t.insert_file(path, None)
         };
@@ -625,6 +628,28 @@ impl Authority {
             Ok(ids) => {
                 t.commit();
                 Ok(ids.len())
+            }
+            Err(e) => {
+                t.cancel();
+                Err(e.message().to_string())
+            }
+        }
+    }
+
+    /// Import as the app's Import command words it: a foreign vector file (.dxf) through
+    /// host_document's `import_foreign`, ONE Undo step, returning the app's message; every
+    /// other format through [`Authority::import`].
+    pub fn import_message(&mut self, path: &Path) -> Result<String, String> {
+        if !has_ext(path, &["dxf"]) {
+            let n = self.import(path)?;
+            return Ok(format!("Imported {n} object(s) from {}", path.display()));
+        }
+        let layer = self.layer()?;
+        let mut t = self.doc.begin("Import");
+        match t.import_foreign(path, layer) {
+            Ok((_, message)) => {
+                t.commit();
+                Ok(message)
             }
             Err(e) => {
                 t.cancel();
@@ -1538,4 +1563,26 @@ pub fn refresh_changed(
     let before = std::mem::take(&mut shown.pictures);
     shown.pictures = pictures(doc, shown, &before, &changed);
     Ok(())
+}
+
+#[cfg(test)]
+mod import_tests {
+    /// Import <file>.dxf goes through host_document's DXF import, ONE Undo step, and
+    /// prints the app's message.
+    #[test]
+    fn dxf_import_reports_the_apps_message() {
+        if !narwhal_host_document::opennurbs_available() {
+            return;
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../host_document/tests/fixtures/dxf_import/mixed.dxf");
+        let mut a = super::Authority::new().unwrap();
+        let msg = a.import_message(&path).unwrap();
+        assert!(
+            msg.starts_with("Imported 7 object(s) from mixed.dxf: 2 arcs, 1 circle"),
+            "{msg}"
+        );
+        assert_eq!(a.doc.object_ids().len(), 7);
+        assert_eq!(a.doc.undo_count(), 1);
+    }
 }

@@ -28,6 +28,7 @@ pub mod autosave;
 mod codec;
 pub mod display;
 pub mod dxf;
+pub mod dxf_import;
 mod ffi;
 mod history;
 mod io;

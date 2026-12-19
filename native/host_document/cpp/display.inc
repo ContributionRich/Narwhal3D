@@ -502,3 +502,42 @@ extern "C" uint8_t* nhd_curve_dxf(const uint8_t* bytes, size_t n, size_t* size, 
     });
     return r;
 }
+
+// DXF import curves, built as import_commands._dxf_from_dict builds them through rhino3dm:
+// kind 0 LINE -> ON_LineCurve(p0, p1).NurbsCurve() (bridge.make_line); 1 CIRCLE ->
+// ON_Circle (World XY, radius) GetNurbForm, then translated to the centre (make_circle);
+// 2 ARC -> ON_Arc(start, mid, end) GetNurbForm (make_arc via NurbsCurve.CreateFromArc);
+// 3 POLYLINE -> ON_PolylineCurve of the points. `v` holds the doubles in that order.
+extern "C" uint8_t* nhd_build_dxf_curve(int kind, const double* v, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto P = [&](size_t i) { return ON_3dPoint(v[i], v[i + 1], v[i + 2]); };
+        if (kind == 0 && n == 6) {
+            std::unique_ptr<ON_NurbsCurve> nc(ON_LineCurve(P(0), P(3)).NurbsCurve());
+            if (!nc) throw std::runtime_error("the line has no NURBS form");
+            r = give(archive_of(*nc), size);
+        } else if (kind == 1 && n == 4) {
+            ON_Circle c;
+            c.radius = v[3];
+            ON_NurbsCurve nc;
+            if (!c.GetNurbForm(nc)) throw std::runtime_error("the circle has no NURBS form");
+            nc.Transform(ON_Xform::TranslationTransformation(v[0], v[1], v[2]));
+            r = give(archive_of(nc), size);
+        } else if (kind == 2 && n == 9) {
+            ON_Arc a(P(0), P(3), P(6));
+            a.plane.UpdateEquation();
+            if (!a.IsValid()) throw std::runtime_error("failed to build an arc from the three points");
+            ON_NurbsCurve nc;
+            if (!a.GetNurbForm(nc) || !nc.IsValid()) throw std::runtime_error("failed to convert the arc to a curve");
+            r = give(archive_of(nc), size);
+        } else if (kind == 3 && n % 3 == 0 && n >= 6) {
+            ON_3dPointArray pts;
+            for (size_t i = 0; i < n; i += 3) pts.Append(P(i));
+            ON_PolylineCurve pc(pts);
+            r = give(archive_of(pc), size);
+        } else {
+            throw std::runtime_error("invalid DXF curve request");
+        }
+    });
+    return r;
+}

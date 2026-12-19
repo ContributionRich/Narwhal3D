@@ -1135,9 +1135,7 @@ impl App {
             .collect();
         let a = self.history.authority.as_mut().expect("set above");
         let done = match word {
-            "import" => a
-                .import(&path)
-                .map(|n| format!("Imported {n} object(s) from {}", path.display())),
+            "import" => a.import_message(&path),
             "export" if ids.is_empty() => Err("select objects first".into()),
             "export" => a.export(&ids, &path).map(|m| {
                 m.unwrap_or_else(|| {
