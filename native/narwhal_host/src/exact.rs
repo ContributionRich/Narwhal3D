@@ -231,8 +231,36 @@ pub fn edge_curves(source: &Source) -> Result<Vec<crate::document::NurbsCurve>, 
 
 /// A solid's exact axis-aligned bounds from its OCCT shape (geometry_core
 /// `tight_bbox_v1`: the true extremes of curved faces, not of a display mesh).
-#[cfg(feature = "exact")]
+/// Measured bounds per exact source (a source is one object revision: any edit makes a
+/// new one), so gumball and selection frames do not replay a recipe on every call.
+/// Cleared when it passes [`BOUNDS_CACHE_LIMIT`] entries.
+static BOUNDS: std::sync::Mutex<Option<HashMap<Source, (P3, P3)>>> = std::sync::Mutex::new(None);
+/// OURS: entries before the bounds cache is cleared.
+pub const BOUNDS_CACHE_LIMIT: usize = 512;
+/// How many times bounds were measured in OCCT (tests: a cached call measures nothing).
+pub static BOUNDS_MEASURED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A solid's exact bounds ([`measure_bounds`]), cached per source.
 pub fn tight_bounds(source: &Source) -> Result<(P3, P3), String> {
+    let mut lock = BOUNDS.lock().unwrap_or_else(|e| e.into_inner());
+    let map = lock.get_or_insert_with(HashMap::new);
+    if let Some(b) = map.get(source) {
+        return Ok(*b);
+    }
+    drop(lock);
+    let b = measure_bounds(source)?;
+    let mut lock = BOUNDS.lock().unwrap_or_else(|e| e.into_inner());
+    let map = lock.get_or_insert_with(HashMap::new);
+    if map.len() >= BOUNDS_CACHE_LIMIT {
+        map.clear();
+    }
+    map.insert(source.clone(), b);
+    Ok(b)
+}
+
+#[cfg(feature = "exact")]
+fn measure_bounds(source: &Source) -> Result<(P3, P3), String> {
+    BOUNDS_MEASURED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     extern "C" {
         fn narwhal_geometry_core_tight_bbox_v1(
             data: *const u8,
@@ -256,7 +284,7 @@ pub fn tight_bounds(source: &Source) -> Result<(P3, P3), String> {
 }
 
 #[cfg(not(feature = "exact"))]
-pub fn tight_bounds(_source: &Source) -> Result<(P3, P3), String> {
+fn measure_bounds(_source: &Source) -> Result<(P3, P3), String> {
     Err("exact solids need the exact build".into())
 }
 

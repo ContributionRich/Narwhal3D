@@ -8321,6 +8321,32 @@ mod exact_solids {
         );
     }
 
+    /// Exact bounds are measured once per solid revision: a second query of the same
+    /// source does no OCCT replay; an edited (moved) solid is measured afresh.
+    #[test]
+    fn exact_bounds_are_cached_per_revision() {
+        use std::sync::atomic::Ordering::Relaxed;
+        // A source no other test uses, so parallel tests cannot pre-fill it.
+        let mut g = Geometry::Solid(crate::exact::Source::Recipe(
+            r#"{"kind":"box","dx":3.25,"dy":1.75,"dz":2.5}"#.into(),
+        ));
+        let first = geom::bounds(&g).expect("bounds");
+        let n = crate::exact::BOUNDS_MEASURED.load(Relaxed);
+        for _ in 0..3 {
+            assert_eq!(geom::bounds(&g), Some(first));
+        }
+        // Other tests may measure their own solids meanwhile; this one is cached, so
+        // re-querying it repeatedly must not add a measurement per call.
+        let after = crate::exact::BOUNDS_MEASURED.load(Relaxed);
+        assert!(after - n < 3, "cached queries replayed ({})", after - n);
+        geom::translate(&mut g, [1.0, 0.0, 0.0]).unwrap();
+        let (lo, _) = geom::bounds(&g).unwrap();
+        assert!(
+            (lo[0] - (first.0[0] + 1.0)).abs() < 1e-9,
+            "a new revision is measured"
+        );
+    }
+
     /// A cursor osnap of one mode near `near` (the point one pixel right of it).
     fn osnap_at(a: &App, m: narwhal_host_snaps::Mode, near: P3) -> Option<P3> {
         let modes = snap::Modes {
