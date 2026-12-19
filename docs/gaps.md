@@ -144,6 +144,7 @@ Status: **Mostly missing**.
 |---|---|---|
 | Wireframe/Shaded/Rendered viewport modes | Partial | Additional settings, saved presets, consistent reset behavior |
 | Ghosted/X-Ray | Partial | Ghosted implemented via Rust shading policy (`OURS:` alpha/overlay values) and Picture display support; true X-Ray (opaque shading with curves, points, and isocurves visible through surfaces) remains refused as "not implemented yet" |
+| Diagnostic display (Diffuse, Chrome, Zebra) | Partial | `OURS` POST_VIEW overlay over viewport tessellation with Rust-owned parameters and color ramps (#1119); Curvature and Min Radius follow in the same issue. Approximate display only, never a measurement path |
 | Materials/textures/lights/environments | Missing | Document types, editors, persistence, import/export |
 | Render output | Missing | Settings, camera/output workflow, color management and file output |
 | View capture | Missing | Clipboard/file actions and predictable resolution/framing |

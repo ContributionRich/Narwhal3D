@@ -1,4 +1,5 @@
-"""Pure + native DLL tests for Ghosted display mode and X-Ray/Monochrome refusal (#65).
+"""Pure + native DLL tests for display modes: Ghosted, X-Ray refusal (#65) and
+diagnostic Diffuse/Chrome/Zebra shading (#1119).
 
 Runs under plain python (no Blender/bpy required) with NARWHAL_PURE_CORE
 pointing at the compiled narwhal_pure_core shared library.
@@ -44,6 +45,7 @@ def _load_real_ui_display_fns(fake_bpy_objects):
         "display_mode_of",
         "display_mode_of_space",
         "rendered_picture_objects",
+        "_space_key",
     }
     selected = [
         node for node in tree.body
@@ -58,6 +60,7 @@ def _load_real_ui_display_fns(fake_bpy_objects):
         "views": views,
         "VIEWPORT_BG": (0.2, 0.2, 0.2, 1.0),
         "pane_label": lambda _area: "Perspective",
+        "_diagnostic_display_modes": {},
         "bpy": types.SimpleNamespace(data=types.SimpleNamespace(objects=fake_bpy_objects)),
     }
     exec(compile(mod_ast, ui_path, "exec"), ns)
@@ -118,7 +121,7 @@ def _():
     before = ndm._native_calls
     cat = ndm.catalog()
     assert ndm._native_calls > before, "catalog did not invoke native DLL"
-    assert len(cat) == 5, len(cat)
+    assert len(cat) == 8, len(cat)
     assert tuple((p.name, p.shortcut, p.implemented, p.shading) for p in cat) == views.DISPLAY_MODES
     assert views.DISPLAY_MODES == (
         ("Wireframe", "W", True, "WIREFRAME"),
@@ -126,6 +129,9 @@ def _():
         ("Rendered", "R", True, "SOLID_LIT"),
         ("Ghosted", "G", True, "SOLID_GHOSTED"),
         ("X-Ray", "X", False, None),
+        ("Diffuse", "D", True, "DIAGNOSTIC_DIFFUSE"),
+        ("Chrome", "C", True, "DIAGNOSTIC_CHROME"),
+        ("Zebra", "Z", True, "DIAGNOSTIC_ZEBRA"),
     ), views.DISPLAY_MODES
 
 
@@ -150,6 +156,20 @@ def _():
     assert xray.shortcut == "X"
     assert xray.implemented is False
     assert xray.shading is None
+
+
+@check("Diagnostic styles come from Rust with finite parameters and ramp colors")
+def _():
+    by_name = {p.name: p for p in ndm.catalog()}
+    for name, want_style in (("Diffuse", 0), ("Chrome", 1), ("Zebra", 2)):
+        before = ndm._native_calls
+        style = ndm.diagnostic_style(by_name[name].mode_id)
+        assert ndm._native_calls > before, f"{name} style did not invoke native DLL"
+        assert style is not None and style.style == want_style, (name, style)
+        assert 0.0 <= style.ambient <= 1.0
+        for ramp in (style.ramp_low, style.ramp_mid, style.ramp_high):
+            assert len(ramp) == 4 and all(0.0 <= v <= 1.0 for v in ramp), (name, ramp)
+    assert ndm.diagnostic_style(by_name["Shaded"].mode_id) is None
 
 
 @check("Wireframe, Shaded, and Rendered preserve default shading policies")
@@ -187,6 +207,14 @@ def _():
         ("wi", "Wireframe", "WIREFRAME"),
         ("r", "Rendered", "SOLID_LIT"),
         ("re", "Rendered", "SOLID_LIT"),
+        ("Diffuse", "Diffuse", "DIAGNOSTIC_DIFFUSE"),
+        ("_diff", "Diffuse", "DIAGNOSTIC_DIFFUSE"),
+        ("d", "Diffuse", "DIAGNOSTIC_DIFFUSE"),
+        ("Chrome", "Chrome", "DIAGNOSTIC_CHROME"),
+        ("ch", "Chrome", "DIAGNOSTIC_CHROME"),
+        ("Zebra", "Zebra", "DIAGNOSTIC_ZEBRA"),
+        ("_zeb", "Zebra", "DIAGNOSTIC_ZEBRA"),
+        ("z", "Zebra", "DIAGNOSTIC_ZEBRA"),
     )
     for query, want_name, want_shading in implemented_cases:
         mode, err = views.display_mode(query)
@@ -226,7 +254,7 @@ def _():
         assert mode is None and err == "no display mode given", (empty, mode, err)
 
 
-@check("Native shortcut lookup resolves W/S/R/G/X and ignores unknown letters")
+@check("Native shortcut lookup resolves W/S/R/G/X/D/C and ignores unknown letters")
 def _():
     assert ndm.by_shortcut("W").name == "Wireframe"
     assert ndm.by_shortcut("S").name == "Shaded"
@@ -235,6 +263,10 @@ def _():
     assert ndm.by_shortcut("g").name == "Ghosted"
     assert ndm.by_shortcut("X").name == "X-Ray"
     assert ndm.by_shortcut("X").implemented is False
+    assert ndm.by_shortcut("D").name == "Diffuse"
+    assert ndm.by_shortcut("d").name == "Diffuse"
+    assert ndm.by_shortcut("C").name == "Chrome"
+    assert ndm.by_shortcut("Z").name == "Zebra"
     assert ndm.by_shortcut("M") is None
 
 
@@ -287,6 +319,9 @@ def _():
         "Ghosted",
         "Wireframe",
         "Ghosted",
+        "Diffuse",
+        "Chrome",
+        "Zebra",
         "Shaded",
     )
     for mode_name in sequence:
@@ -315,6 +350,12 @@ def _():
         elif mode_name == "Wireframe":
             assert sh.type == "WIREFRAME" and sh.show_xray is False
             assert ov.show_wireframes is False and ov.wireframe_threshold == 1.0
+            assert pics == [], pics
+        elif mode_name in ("Diffuse", "Chrome", "Zebra"):
+            assert sh.type == "SOLID" and sh.light == "FLAT" and sh.show_xray is False
+            assert sh.show_cavity is False and sh.show_shadows is False
+            assert sh.color_type == "SINGLE"
+            assert ov.show_wireframes is False and ov.wireframe_threshold == 0.0
             assert pics == [], pics
 
     # Refusals must not mutate active viewport shading or redraw count.

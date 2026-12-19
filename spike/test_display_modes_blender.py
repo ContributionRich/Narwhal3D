@@ -56,6 +56,9 @@ transitions = (
     "Shaded",
     "Rendered",
     "Wireframe",
+    "Diffuse",
+    "Chrome",
+    "Zebra",
     "Shaded",
 )
 for idx, mode in enumerate(transitions):
@@ -85,6 +88,14 @@ for idx, mode in enumerate(transitions):
     elif mode == "Rendered":
         state_ok = (
             sh.type == "SOLID"
+            and bool(sh.show_xray) is False
+            and sh.color_type == "SINGLE"
+            and bool(ov.show_wireframes) is False
+        )
+    elif mode in ("Diffuse", "Chrome", "Zebra"):
+        state_ok = (
+            sh.type == "SOLID"
+            and sh.light == "FLAT"
             and bool(sh.show_xray) is False
             and sh.color_type == "SINGLE"
             and bool(ov.show_wireframes) is False
