@@ -40,6 +40,7 @@ auto.decide(&mut doc, &facts, allow)?;
 | `narwhal.groups` | `automation_core::groups::discover_groups` over host_document's group table |
 | `create_group` op in `narwhal.model` | `automation_core::group_state::creation` (the Blender path's `validate_create_group`): one group + memberships in one Undo record, members verified |
 | EXTENSION (OURS) `ungroup` op in `narwhal.model` | `{op:"ungroup", sources:[uuid...]}`: locked or ungrouped objects refused before review; the card lists each object's groups; one Undo record |
+| EXTENSION `narwhal.history` (#1258) | read-only: Undo/Redo records with stable step IDs and the current position |
 | EXTENSION `narwhal.view` (#1046), `narwhal.show_panel` + `narwhal.ui_state` (#1049) | view-only: queued `HostAction`s, no Undo |
 
 The host drains `auto.take_actions()` every frame and performs each `HostAction`

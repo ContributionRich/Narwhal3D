@@ -510,3 +510,33 @@ impl HostAutomation {
         self.tools().iter().any(|t| t == "narwhal.model")
     }
 }
+
+/// EXTENSION (#1258): most records returned per list.
+pub const MAX_HISTORY_STEPS: usize = 64;
+
+/// `narwhal.history`: the Undo and Redo records with stable step IDs. `undo` is oldest first
+/// and ends at the current position; `redo` lists what Redo would apply, nearest first.
+pub(crate) fn history(doc: &Document, args: &Map<String, Value>) -> Result<Value, &'static str> {
+    if !args.is_empty() {
+        return Err("invalid_arguments");
+    }
+    let (undo, redo) = doc.history_steps();
+    let rows = |v: &[(u64, &str)], from_end: bool| -> Vec<Value> {
+        let take: Vec<&(u64, &str)> = if from_end {
+            v.iter()
+                .skip(v.len().saturating_sub(MAX_HISTORY_STEPS))
+                .collect()
+        } else {
+            v.iter().take(MAX_HISTORY_STEPS).collect()
+        };
+        take.into_iter()
+            .map(|(id, name)| json!({"step_id":id,"label":text(name)}))
+            .collect()
+    };
+    Ok(json!({
+        "undo": rows(&undo, true), "undo_total": undo.len(), "undo_truncated": undo.len() > MAX_HISTORY_STEPS,
+        "redo": rows(&redo, false), "redo_total": redo.len(), "redo_truncated": redo.len() > MAX_HISTORY_STEPS,
+        "current_step_id": undo.last().map(|(id, _)| json!(id)).unwrap_or(Value::Null),
+        "provenance": provenance("host_document_history"),
+    }))
+}

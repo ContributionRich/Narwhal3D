@@ -1770,6 +1770,11 @@ impl Document {
     pub fn redo_name(&self) -> Option<&str> {
         self.history.redo_name()
     }
+    /// The Undo records oldest first and the Redo records in the order Redo applies them, each
+    /// as (stable edit-state ID, name). The IDs are unique per document and survive other edits.
+    pub fn history_steps(&self) -> (Vec<(u64, &str)>, Vec<(u64, &str)>) {
+        self.history.steps()
+    }
     pub fn undo_count(&self) -> usize {
         self.history.undo_len()
     }

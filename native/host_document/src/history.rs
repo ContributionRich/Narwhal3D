@@ -77,6 +77,17 @@ impl History {
     pub fn redo_name(&self) -> Option<&str> {
         self.redo.last().map(|r| r.name.as_str())
     }
+    /// Undo records oldest first, then Redo records in the order Redo applies them, each as
+    /// (edit state it produces, name).
+    pub fn steps(&self) -> (Vec<(u64, &str)>, Vec<(u64, &str)>) {
+        fn row(r: &Record) -> (u64, &str) {
+            (r.state, r.name.as_str())
+        }
+        (
+            self.undo.iter().map(row).collect(),
+            self.redo.iter().rev().map(row).collect(),
+        )
+    }
     pub fn undo_len(&self) -> usize {
         self.undo.len()
     }
