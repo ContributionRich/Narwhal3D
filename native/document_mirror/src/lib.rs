@@ -871,6 +871,7 @@ pub unsafe extern "C" fn nwm_free(buffer: NwmBuffer) {
 pub mod owned_mirror_facade;
 pub mod attribute_records;
 pub mod document_state_archive;
+pub mod geometry_records;
 pub mod snapshot;
 pub mod table_reference_admission;
 

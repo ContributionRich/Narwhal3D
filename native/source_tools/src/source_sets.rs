@@ -962,6 +962,15 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "the public allowlist includes A1 geometry-records foundation sources and tests",
+        &[
+            "native/document_mirror/include/narwhal_geometry_records.h",
+            "native/document_mirror/src/geometry_records.rs",
+            "native/document_mirror/geometry_records.cpp",
+            "native/document_mirror/tests/geometry_records.rs",
+        ],
+    ),
+    (
         "the public allowlist includes bounded AI Assistant state and transport tests",
         &["spike/test_ai_assistant.py", "spike/test_ai_transport.py"],
     ),
