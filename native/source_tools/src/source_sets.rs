@@ -125,6 +125,8 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/other_commands_hatch.rs",
     "native/command_core/src/other_commands/cone.rs",
     "native/command_core/tests/other_commands_cone.rs",
+    "native/command_core/src/other_commands/truncated_cone.rs",
+    "native/command_core/tests/other_commands_truncated_cone.rs",
     "native/command_core/src/extrude.rs",
     "native/command_core/src/polygon.rs",
     "native/command_core/tests/polygon.rs",
