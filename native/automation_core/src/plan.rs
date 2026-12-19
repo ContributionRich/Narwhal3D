@@ -143,36 +143,8 @@ fn identifier(s: &str) -> bool {
 fn point(p: &[f64; 3]) -> bool {
     p.iter().all(|x| x.is_finite() && x.abs() <= 1e6)
 }
-// MEASURED source: narwhal3d/units.py UNIT_MEMBERS/UNIT_SCALE_MM. Membership
-// only: no conversion, guessed custom scale, or interpretation of None/Unset.
 pub(crate) fn fixed_scale_unit(name: &str) -> bool {
-    matches!(
-        name,
-        "Angstroms"
-            | "Nanometers"
-            | "Microns"
-            | "Millimeters"
-            | "Centimeters"
-            | "Decimeters"
-            | "Meters"
-            | "Dekameters"
-            | "Hectometers"
-            | "Kilometers"
-            | "Megameters"
-            | "Gigameters"
-            | "Microinches"
-            | "Mils"
-            | "Inches"
-            | "Feet"
-            | "Yards"
-            | "Miles"
-            | "PrinterPoints"
-            | "PrinterPicas"
-            | "NauticalMiles"
-            | "AstronomicalUnits"
-            | "LightYears"
-            | "Parsecs"
-    )
+    crate::document_settings::fixed_scale_unit(name)
 }
 fn positive(x: f64) -> bool {
     x.is_finite() && x > 0. && x <= 1e6

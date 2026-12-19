@@ -47,6 +47,9 @@ pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "attributes",
     "create_layer",
     "create_group",
+    // Intentionally excludes `document_settings`: `ScopeGrantSpec` only scopes
+    // object UUIDs (`sources`/`replacements`), whereas `document_settings`
+    // mutates whole-document units/tolerances and can scale all objects.
 ];
 
 pub fn is_supported_operation(op: &str) -> bool {

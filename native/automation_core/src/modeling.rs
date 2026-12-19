@@ -222,6 +222,18 @@ pub enum Action {
         object_ids: Vec<String>,
         name: Option<String>,
     },
+    DocumentSettings {
+        #[serde(default)]
+        unit_system: Option<String>,
+        #[serde(default)]
+        scale_geometry: Option<bool>,
+        #[serde(default)]
+        absolute_tolerance: Option<f64>,
+        #[serde(default)]
+        angle_tolerance_degrees: Option<f64>,
+        #[serde(default)]
+        relative_tolerance: Option<f64>,
+    },
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -259,7 +271,10 @@ impl Step {
         self.publish
             && !matches!(
                 self.action,
-                Action::Undo { .. } | Action::CreateLayer { .. } | Action::CreateGroup { .. }
+                Action::Undo { .. }
+                    | Action::CreateLayer { .. }
+                    | Action::CreateGroup { .. }
+                    | Action::DocumentSettings { .. }
             )
     }
 }
@@ -290,6 +305,7 @@ impl Action {
             Self::Attributes { .. } => "attributes",
             Self::CreateLayer { .. } => "create_layer",
             Self::CreateGroup { .. } => "create_group",
+            Self::DocumentSettings { .. } => "document_settings",
         }
     }
 
@@ -491,6 +507,20 @@ impl Action {
                     && object_ids.iter().all(|id| non_nil_uuid(id))
                     && name.as_ref().is_none_or(|n| valid_group_name(n))
             }
+            Self::DocumentSettings {
+                unit_system,
+                scale_geometry,
+                absolute_tolerance,
+                angle_tolerance_degrees,
+                relative_tolerance,
+            } => crate::document_settings::validate_action_fields(
+                unit_system.as_deref(),
+                *scale_geometry,
+                *absolute_tolerance,
+                *angle_tolerance_degrees,
+                *relative_tolerance,
+            )
+            .is_ok(),
         }
     }
 }
@@ -529,9 +559,33 @@ impl Batch {
         {
             return Err("create_group_must_be_separate_batch");
         }
+        if self
+            .steps
+            .iter()
+            .any(|s| matches!(s.action, Action::DocumentSettings { .. }))
+            && (self.steps.len() != 1 || !self.steps[0].publish || self.steps[0].replace.is_some())
+        {
+            return Err("document_settings_must_be_separate_batch");
+        }
         let mut ids = HashSet::new();
         let mut replaced = HashSet::new();
         for step in &self.steps {
+            if let Action::DocumentSettings {
+                unit_system,
+                scale_geometry,
+                absolute_tolerance,
+                angle_tolerance_degrees,
+                relative_tolerance,
+            } = &step.action
+            {
+                crate::document_settings::validate_action_fields(
+                    unit_system.as_deref(),
+                    *scale_geometry,
+                    *absolute_tolerance,
+                    *angle_tolerance_degrees,
+                    *relative_tolerance,
+                )?;
+            }
             if step.id.is_empty()
                 || step.id.len() > 48
                 || !step
@@ -678,6 +732,14 @@ impl Batch {
                 return Err("modeling_group_unverified");
             }
             return Ok(());
+        }
+        if self.steps.len() == 1 && matches!(self.steps[0].action, Action::DocumentSettings { .. })
+        {
+            return crate::document_settings::check_receipt_fields(
+                &self.steps[0].id,
+                &self.steps[0].action,
+                output,
+            );
         }
         let objects = output["objects"]
             .as_array()
@@ -963,6 +1025,18 @@ impl Gate {
                 "CAD evidence: approved empty layer was created.".to_string()
             } else if result.output["group"].is_object() {
                 format!("CAD evidence: approved group created with {} member(s).",result.output["group"]["member_count"].as_u64().unwrap_or(0))
+            } else if result.output["document_settings"].is_object() {
+                let ds = &result.output["document_settings"];
+                let units = ds["unit_system"].as_str().unwrap_or("unknown");
+                if ds["geometry_scaled"].as_bool() == Some(true) {
+                    format!(
+                        "CAD evidence: approved document settings updated ({units}; geometry and exact masters scaled)."
+                    )
+                } else {
+                    format!(
+                        "CAD evidence: approved document settings updated ({units}; geometry not scaled)."
+                    )
+                }
             } else {
                 format!("CAD evidence: approved modeling batch applied; {} object result(s) measured at publication. Appearance was not verified.",result.output["objects"].as_array().map_or(0,Vec::len))
             }
@@ -1122,6 +1196,11 @@ impl Gate {
         if self.records.contains_key(&call_id) {
             return Err("modeling_call_replayed");
         }
+        let document_settings_summary = if batch.steps.len() == 1 {
+            crate::document_settings::approval_summary(&batch.steps[0].action, &context)?
+        } else {
+            None
+        };
         self.serial += 1;
         let ticket = Ticket {
             owner,
@@ -1133,9 +1212,12 @@ impl Gate {
         } else {
             State::Awaiting
         };
-        let result = json!({"status":if state==State::Approved {"modeling_approved"}else{"modeling_review_required"},
+        let mut result = json!({"status":if state==State::Approved {"modeling_approved"}else{"modeling_review_required"},
             "ticket":ticket,"batch":batch,"constraints":constraints,"context":context,"mode":self.mode,"require_planar":self.require_planar,"scope_revision":scope_revision,
             "impact_targets":batch.targets()});
+        if let Some(summary) = document_settings_summary {
+            result["document_settings_summary"] = json!(summary);
+        }
         self.records.insert(
             call_id.clone(),
             Record {
@@ -1464,6 +1546,16 @@ impl Gate {
         let mut constraint_report = None;
         if !is_error {
             r.batch.check_output(&output, r.context.tolerance)?;
+            if r.batch.steps.len() == 1
+                && matches!(r.batch.steps[0].action, Action::DocumentSettings { .. })
+            {
+                crate::document_settings::check_receipt(
+                    &r.batch.steps[0].id,
+                    &r.batch.steps[0].action,
+                    &output,
+                    &r.context,
+                )?;
+            }
             if r.require_planar {
                 check_planar_output(&output)?;
             }
@@ -2075,6 +2167,16 @@ pub fn schema() -> Value {
             json!({"object_ids":{"type":"array","items":{"type":"string","format":"uuid"},"minItems":1,"maxItems":MAX_GROUP_MEMBERS,"uniqueItems":true},
             "name":{"type":["string","null"],"minLength":1,"maxLength":96}}),
         ),
+        (
+            "document_settings",
+            json!({
+                "unit_system":{"type":["string","null"],"minLength":1,"maxLength":64,"description":"Target fixed-scale UnitSystem name (e.g. Millimeters, Centimeters, Meters, Inches, Feet). Non-unit placeholders (None, Unset) and CustomUnits are refused."},
+                "scale_geometry":{"type":["boolean","null"],"description":"Required explicit boolean when unit_system is specified: true scales all geometry, exact masters, and unedited absolute tolerance to preserve physical size; false leaves numbers unchanged."},
+                "absolute_tolerance":{"type":["number","null"],"exclusiveMinimum":0,"maximum":1e6,"description":"Document absolute tolerance in target model units ([1e-12, 1e6])."},
+                "angle_tolerance_degrees":{"type":["number","null"],"exclusiveMinimum":0,"maximum":90.0,"description":"Document angle tolerance in degrees ([1e-6, 90])."},
+                "relative_tolerance":{"type":["number","null"],"exclusiveMinimum":0,"maximum":1.0,"description":"Document relative tolerance ratio ([1e-9, 1])."}
+            }),
+        ),
     ] {
         let mut fields = fields.as_object().unwrap().clone();
         fields.insert("op".into(), json!({"const":op}));
@@ -2115,6 +2217,11 @@ pub fn schema() -> Value {
                 "Create one empty layer in its own single-step batch (publish=true, replace=null), distinct from assigning objects via attributes. Specify parent_id=null for a root layer or an existing unlocked visible parent layer UUID. Duplicate sibling names, locked/hidden parents, deletion, reparenting and mass reassignment are refused."
             );
         }
+        if op == "document_settings" {
+            variant["description"] = json!(
+                "Update document unit system and/or tolerances (absolute, angle in degrees, relative) in its own single-step batch (publish=true, replace=null). Changing unit_system requires an explicit boolean scale_geometry (true scales geometry and exact masters with display proxies; false keeps numbers unchanged); the approval card shows whether geometry is scaled."
+            );
+        }
         variants.push(variant);
     }
     obj(
@@ -2126,7 +2233,7 @@ pub fn schema() -> Value {
     )
 }
 pub fn definition() -> crate::provider::ToolDefinition {
-    crate::provider::ToolDefinition{name:"narwhal_model".into(),parameters:schema(),description:"Exact CAD transaction. nurbs_surface: U/V degree1-7, <=32 controls/axis,256 total, homogeneous U rows/V columns, FULL knots; inspect surface_data before replacement. Not necessarily solid. Curves: smooth cubic interpolation or rational NURBS degree2-7, <=64 homogeneous controls, exact knots. Exact primitives/transforms/extrusion, pipe (cap requires solidity), revolve (solid requires solidity), smooth loft, analytic booleans, connected-Brep Join (not boolean), planar Cap to airtight solid, all-edge fillet/chamfer. Attributes: name/RGB/visibility/unlocked layer UUID; source=replace, publish=true; null preserves. CreateLayer: single-step publish=true,replace=null; explicit root parent_id=null or unlocked visible parent UUID. No delete/reparent/reassign. CreateGroup: single-step publish=true,replace=null; 1-64 existing non-nil UUIDs, stable group_id. Thickness: untransformed extrusion recipes only. Outline: curve/extrusion profile to World XY, not general Brep silhouette. Dependencies use earlier step IDs; inspect existing UUIDs. publish=false: intermediates. replace=null: append; UUID: edit. Review needs approval; Build separate authorization. No file/shell. State unit defaults. Inspect receipts/results; appearance unverified, assemblies not unified.".into()}
+    crate::provider::ToolDefinition{name:"narwhal_model".into(),parameters:schema(),description:"Exact CAD transaction. nurbs_surface: U/V degree1-7, <=32 controls/axis,256 total, homogeneous U rows/V columns, FULL knots; inspect surface_data before replacement. Not necessarily solid. Curves: smooth cubic interpolation or rational NURBS degree2-7, <=64 homogeneous controls, exact knots. Exact primitives/transforms/extrusion, pipe (cap requires solidity), revolve (solid requires solidity), smooth loft, analytic booleans, connected-Brep Join (not boolean), planar Cap to airtight solid, all-edge fillet/chamfer. Attributes: name/RGB/visibility/unlocked layer UUID; source=replace, publish=true; null preserves. CreateLayer: single-step publish=true,replace=null; explicit root parent_id=null or unlocked visible parent UUID. No delete/reparent/reassign. CreateGroup: single-step publish=true,replace=null; 1-64 existing non-nil UUIDs, stable group_id. DocumentSettings: single-step publish=true,replace=null; unit_system with explicit scale_geometry boolean and/or tolerances. Thickness: untransformed extrusion recipes only. Outline: curve/extrusion profile to World XY, not general Brep silhouette. Dependencies use earlier step IDs; inspect existing UUIDs. publish=false: intermediates. replace=null: append; UUID: edit. Review needs approval; Build separate authorization. No file/shell. State unit defaults. Inspect receipts/results; appearance unverified, assemblies not unified.".into()}
 }
 
 #[cfg(test)]
