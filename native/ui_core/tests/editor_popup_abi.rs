@@ -1065,6 +1065,7 @@ uint32_t probe(uint64_t h, NarwhalPopupRequest *r, NarwhalPopupRow *rows,
         .args([
             "-std=c11",
             "-Werror",
+            "-Wcomment",
             "-fsyntax-only",
             "-I",
             env!("CARGO_MANIFEST_DIR"),

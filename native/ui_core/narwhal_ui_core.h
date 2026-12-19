@@ -974,8 +974,8 @@ uint32_t narwhal_ui_picture_ghost_layout(
  * StrokeOut=56 bytes on 64-bit targets. All buffers are caller-owned, aligned,
  * and pairwise non-overlapping.
  * Status: 0 OK, 1 ERR_ARG (zero writes), 3 ERR_SHORT (when output capacity is
- * too small, writes needed counts to *out_stroke_count/*out_endpoint_count and
- * leaves out_strokes/out_endpoints untouched). */
+ * too small, writes needed counts to *out_stroke_count and *out_endpoint_count,
+ * and leaves out_strokes/out_endpoints untouched). */
 typedef struct NarwhalPreviewColorInput {
     double theme_wire[3];
     double operation_color[4];
