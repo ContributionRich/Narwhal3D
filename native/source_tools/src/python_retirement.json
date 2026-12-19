@@ -7762,6 +7762,28 @@
       },
       "issue": 699,
       "note": "Offline V1 foundation for curve-only ExtractControlPolygon exact control-net packets (#699); surface-grid/mesh output stays excluded and 0 B Python retired pending qualified host activation and curve-writer checks."
+    },
+    {
+      "id": "document-mirror-geometry-records-foundation",
+      "python_file": "narwhal3d/model.py",
+      "symbols": [
+        "NarwhalModel._entry"
+      ],
+      "bytes": 1850,
+      "native_adapter": "narwhal3d/native_document_mirror.py",
+      "native_replacement": "native/document_mirror/src/geometry_records.rs narwhal_geometry_records_open_v1 / narwhal_geometry_records_next_v1 / narwhal_geometry_records_close_v1",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; NarwhalModel._entry remains the live Python wrapper until live native view activation",
+      "evidence": {
+        "tests": [
+          "native/document_mirror/tests/geometry_records.rs"
+        ],
+        "mutants": [
+          "native/document_mirror/src/geometry_records.rs allow missing BinTools and relabel DISPLAY_PROXY span as authority: missing_occt_master_bintools_refuses_p_uuid_even_with_proxy_key_and_recipe RED and filtered_admission_and_uninit_page_buffer_and_refusal_overlap_guard RED"
+        ]
+      },
+      "issue": 675,
+      "note": "A1 native view foundation (#675): offline discriminated SDK_GEOMETRY and OCCT_MASTER page API (narwhal_geometry_records_open_v1, next_v1, close_v1) verified by Rust C-ABI/safe-wrapper tests; openNURBS SDK glue (native/document_mirror/geometry_records.cpp, exporting nwm_test_geometry_records_sdk) requires Linux openNURBS static archives/CI to build and execute. Live NarwhalModel._entry geometry wrapper retirement stays pending live native view activation."
     }
   ],
   "tooling_entries": [
