@@ -1445,3 +1445,30 @@ fn reachable_resource_bounds_exact_admission_and_plus_one_rejection() {
         ErrorCodeV1::LimitExceeded
     );
 }
+
+#[test]
+fn step_validate_rejects_zero_and_negative_service_request_tolerance() {
+    let make_step = |absolute_tolerance: f64| StepV1 {
+        schema_version: 1,
+        correlation: corr(69, 2),
+        outcome: StepOutcomeV1::AwaitService {
+            request: ServiceRequestV1 {
+                schema_version: 1,
+                correlation: service_corr(69, 1),
+                request: FamilyServiceRequestV1::CapExactOpenings {
+                    operands: vec![open_cappable_operand(ID_B, 1, b"B")],
+                    absolute_tolerance,
+                },
+            },
+        },
+    };
+
+    assert_eq!(make_step(DEFAULT_CAP_TOLERANCE_V1).validate(), Ok(()));
+
+    for bad_tol in [0.0, -0.0, -1e-6] {
+        let err = make_step(bad_tol).validate().unwrap_err();
+        assert_eq!(err.code, ErrorCodeV1::UnsupportedRoute);
+        assert_eq!(err.field, FamilyFieldV1::AbsoluteTolerance);
+        assert!(!err.retryable);
+    }
+}
