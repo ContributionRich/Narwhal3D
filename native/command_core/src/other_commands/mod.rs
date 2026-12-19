@@ -21,6 +21,7 @@ pub mod history_commands;
 pub mod hydrostatics;
 pub mod layer_states_session;
 pub mod leader;
+pub mod join_surfaces;
 pub mod mode_plan;
 pub mod mode_swaps;
 pub mod obj_export;
