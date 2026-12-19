@@ -17,6 +17,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -191,25 +192,6 @@ void emit_index_ref(
     entry.field = field;
     entry.flags = flags;
     refs.push_back(std::move(entry));
-}
-
-void emit_material_refs(
-    std::vector<CrossRefEntry>& refs,
-    ExtractionBudget& budget,
-    const char* src_table,
-    const ON_UUID& src_id,
-    const ON_RenderingAttributes& ra) {
-    for (int mi = 0; mi < ra.m_materials.Count(); ++mi) {
-        const ON_MaterialRef& mr = ra.m_materials[mi];
-        if (!ON_UuidIsNil(mr.m_material_id)) {
-            emit_uuid_ref(refs, budget, src_table, src_id, "RenderMaterial", "material_ref_id", mr.m_material_id);
-        }
-        if (!ON_UuidIsNil(mr.m_material_backface_id)) {
-            emit_uuid_ref(
-                refs, budget, src_table, src_id, "RenderMaterial", "material_backface_ref_id",
-                mr.m_material_backface_id);
-        }
-    }
 }
 
 void emit_uuid_ref(

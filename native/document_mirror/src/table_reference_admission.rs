@@ -1434,29 +1434,28 @@ pub unsafe extern "C" fn narwhal_table_reference_admission_read_diagnostics_v1(
     if capacity > 0 && !span_is_valid(output, capacity) {
         return -(STATUS_INVALID as i64);
     }
-    let result = catch_unwind(AssertUnwindSafe(
-        || -> Result<(usize, Option<Arc<[u8]>>), i32> {
-            let store = lock_store()?;
-            match store.tokens.get(&token) {
-                Some(entry) => {
-                    let len = entry.bytes.len();
-                    let copy_arc = if len <= capacity && len > 0 {
-                        Some(Arc::clone(&entry.bytes))
-                    } else {
-                        None
-                    };
-                    Ok((len, copy_arc))
-                }
-                None => {
-                    if token != 0 && token_epoch(token) != 0 && token_epoch(token) < store.epoch {
-                        Err(STATUS_STALE)
-                    } else {
-                        Err(STATUS_ABSENT)
-                    }
+    type ReadPayload = (usize, Option<Arc<[u8]>>);
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<ReadPayload, i32> {
+        let store = lock_store()?;
+        match store.tokens.get(&token) {
+            Some(entry) => {
+                let len = entry.bytes.len();
+                let copy_arc = if len <= capacity && len > 0 {
+                    Some(Arc::clone(&entry.bytes))
+                } else {
+                    None
+                };
+                Ok((len, copy_arc))
+            }
+            None => {
+                if token != 0 && token_epoch(token) != 0 && token_epoch(token) < store.epoch {
+                    Err(STATUS_STALE)
+                } else {
+                    Err(STATUS_ABSENT)
                 }
             }
-        },
-    ));
+        }
+    }));
     match result {
         Ok(Ok((needed, maybe_bytes))) => {
             if let Some(bytes) = maybe_bytes {
