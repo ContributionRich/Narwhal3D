@@ -600,4 +600,68 @@ mod tests {
         assert!(a.hud.failed_images.contains(&bad));
         overlay.paint(&gpu, &mut a.hud, &t.ui_view, w, h).unwrap();
     }
+
+    /// Curved NURBS assets use tight exact curve bounds for selection/base centre and
+    /// thumbnail framing (Perspective camera), never the loose control-point hull.
+    #[test]
+    fn library_curve_bounds_and_thumbnail_framing_ignore_control_hull() {
+        let wave = crate::document::NurbsCurve {
+            order: 4,
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            cvs: vec![
+                0.0, 0.0, 0.0, 1.0, //
+                2.0, 0.0, 60.0, 1.0, //
+                5.0, 0.0, -40.0, 1.0, //
+                8.0, 0.0, 0.0, 1.0, //
+            ],
+            rational: false,
+        };
+        let s19 = 19.0_f64.sqrt();
+        let eval_z = |t: f64| 180.0 * t - 480.0 * t * t + 300.0 * t * t * t;
+        let want_zmin = eval_z((8.0 + s19) / 15.0);
+        let want_zmax = eval_z((8.0 - s19) / 15.0);
+        let want_center_z = 0.5 * (want_zmin + want_zmax);
+
+        let doc = Document {
+            objects: vec![crate::document::Object {
+                id: [11; 16],
+                color: [20, 80, 160, 255],
+                geometry: crate::document::Geometry::Curve(wave),
+            }],
+            ..Default::default()
+        };
+        let (w, h) = (320u32, 240u32);
+        let mut a = App::new(Scene::new(doc, w as f64, h as f64), Mode::Shaded, h);
+        a.scene.selected.push(0);
+
+        // Selection / base centre matches tight exact bounds, not control-hull centre (Z=10).
+        let centre = a.selection_centre().expect("selection centre");
+        assert!((centre[0] - 4.0).abs() < 1e-9, "{centre:?}");
+        assert!(centre[1].abs() < 1e-9, "{centre:?}");
+        assert!(
+            (centre[2] - want_center_z).abs() < 1e-9,
+            "got z={}, expected {want_center_z} (hull centre is 10.0)",
+            centre[2]
+        );
+        assert!((10.0 - want_center_z).abs() > 0.9);
+
+        // Thumbnail rendering uses the tight-framed Perspective camera, not the loose control hull.
+        let persp = &a.scene.views[1].camera;
+        assert!(
+            (persp.target[2] - want_center_z).abs() < 1e-9,
+            "thumbnail camera target z={}, expected {want_center_z}",
+            persp.target[2]
+        );
+        let mut hull_cam = *persp;
+        hull_cam.zoom_extents([0.0, 0.0, -40.0], [8.0, 0.0, 60.0]);
+        assert!(
+            persp.distance < hull_cam.distance * 0.5,
+            "tight distance {} should be much smaller than hull {}",
+            persp.distance,
+            hull_cam.distance
+        );
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let thumb = a.scene.thumbnail(&gpu, Mode::Shaded, 128, 128);
+        assert_eq!(thumb.len(), 128 * 128 * 4);
+    }
 }

@@ -117,6 +117,41 @@ pub const WIRE_REBUILD_FACTOR: f64 = 1.5;
 /// OURS: the scale exact solids are first tessellated at, only to find the extents.
 const BOOTSTRAP_UNITS_PER_PIXEL: f64 = 1.0;
 
+/// Scene extents for initial view and thumbnail framing: display bounds unioned with
+/// exact tight bounds (`geom::bounds` via `pure_core`) for curves and points, skipping
+/// exact OCCT solid re-measurement during bootstrap.
+fn framing_bounds(doc: &Document, shaded: &Shaded, wires: &Wires) -> Option<(P3, P3)> {
+    let mut out = tess::bounds(shaded, wires);
+    let mut merge = |b: (P3, P3)| {
+        out = Some(match out {
+            None => b,
+            Some((lo, hi)) => (
+                [0, 1, 2].map(|i| lo[i].min(b.0[i])),
+                [0, 1, 2].map(|i| hi[i].max(b.1[i])),
+            ),
+        });
+    };
+    fn walk_non_solid(g: &document::Geometry, merge: &mut impl FnMut((P3, P3))) {
+        match g {
+            document::Geometry::Curve(_) | document::Geometry::Point(_) => {
+                if let Some(b) = geom::bounds(g) {
+                    merge(b);
+                }
+            }
+            document::Geometry::Instance(parts) => {
+                for (p, _) in parts {
+                    walk_non_solid(p, merge);
+                }
+            }
+            _ => {}
+        }
+    }
+    for o in &doc.objects {
+        walk_non_solid(&o.geometry, &mut merge);
+    }
+    out
+}
+
 impl Scene {
     pub fn new(doc: Document, width: f64, height: f64) -> Self {
         let mut exact = exact::Cache::default();
@@ -148,7 +183,7 @@ impl Scene {
             wire_ppu: 0.0,
         };
         scene.layout_views();
-        if let Some((lo, hi)) = tess::bounds(&scene.shaded, &scene.wires) {
+        if let Some((lo, hi)) = framing_bounds(&scene.doc, &scene.shaded, &scene.wires) {
             for v in &mut scene.views {
                 v.camera.zoom_extents(lo, hi);
             }
@@ -1832,5 +1867,79 @@ mod pane_modes {
         let before = u.layout_json();
         assert!(u.restore_layout(&old.to_string()).is_err());
         assert_eq!(u.layout_json(), before, "a refused layout changes nothing");
+    }
+
+    /// Initial scene / thumbnail camera framing for curved NURBS uses tight exact curve
+    /// bounds (`geom::bounds` -> `pure_core`), never the loose control-point hull and
+    /// never under-shooting extrema between coarse bootstrap wire samples.
+    #[test]
+    fn scene_and_thumbnail_framing_use_tight_curve_bounds() {
+        let wave = document::NurbsCurve {
+            order: 4,
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            cvs: vec![
+                0.0, 0.0, 0.0, 1.0, //
+                2.0, 0.0, 60.0, 1.0, //
+                5.0, 0.0, -40.0, 1.0, //
+                8.0, 0.0, 0.0, 1.0, //
+            ],
+            rational: false,
+        };
+        let s19 = 19.0_f64.sqrt();
+        let eval_z = |t: f64| 180.0 * t - 480.0 * t * t + 300.0 * t * t * t;
+        let want_zmin = eval_z((8.0 + s19) / 15.0);
+        let want_zmax = eval_z((8.0 - s19) / 15.0);
+        let want_lo = [0.0, 0.0, want_zmin];
+        let want_hi = [8.0, 0.0, want_zmax];
+
+        let doc = Document {
+            objects: vec![document::Object {
+                id: [9; 16],
+                color: [10, 40, 90, 255],
+                geometry: document::Geometry::Curve(wave),
+            }],
+            ..Default::default()
+        };
+        let scene = Scene::new(doc, 800.0, 600.0);
+        let persp = &scene.views[1].camera;
+
+        let mut want_cam = Camera::named("Perspective", 800.0, 600.0).unwrap();
+        want_cam.x0 = persp.x0;
+        want_cam.y0 = persp.y0;
+        want_cam.width = persp.width;
+        want_cam.height = persp.height;
+        want_cam.zoom_extents(want_lo, want_hi);
+
+        let mut hull_cam = want_cam;
+        hull_cam.zoom_extents([0.0, 0.0, -40.0], [8.0, 0.0, 60.0]);
+        assert!(
+            persp.distance < hull_cam.distance * 0.5,
+            "tight distance {} should be much smaller than hull {}",
+            persp.distance,
+            hull_cam.distance
+        );
+        for i in 0..3 {
+            assert!(
+                (persp.target[i] - want_cam.target[i]).abs() < 1e-9,
+                "target[{i}]: {} vs {}",
+                persp.target[i],
+                want_cam.target[i]
+            );
+        }
+        assert!(
+            (persp.distance - want_cam.distance).abs() < 1e-9,
+            "distance: {} vs {}",
+            persp.distance,
+            want_cam.distance
+        );
+
+        // Coarse bootstrap wire samples strictly under-shoot the analytical extremum,
+        // confirming framing used exact `geom::bounds`, not only `tess::bounds`.
+        let (_tess_lo, tess_hi) = tess::bounds(&scene.shaded, &scene.wires).unwrap();
+        assert!(
+            tess_hi[2] < want_zmax - 1e-5,
+            "coarse wire samples {} should lie strictly inside exact {want_zmax}",
+            tess_hi[2]
+        );
     }
 }
