@@ -30,7 +30,7 @@ pub const MAX_DASHES: usize = 256;
 pub const MAX_GRADIENT_STOPS: usize = 256;
 pub const MAX_DISPLAY_SEGMENTS: usize = 262_144;
 pub const MAX_PAIR_CHECKS: usize = 5_000_000;
-const MAX_NURBS_SUBDIV_WORK: usize = 200_000;
+const MAX_NURBS_SUBDIV_WORK: usize = 16_384;
 const MAX_ADAPTIVE_QUAD_EVALS: usize = 4_096;
 
 const COPLANAR_BASE_TOL: f64 = 1e-7;
@@ -3157,7 +3157,27 @@ fn intersect_arc_arc_2d(
     let dy = c2[1] - c1[1];
     let d = dx.hypot(dy);
     let tol = 1e-9 * r1.max(r2).max(1.0);
-    if d > r1 + r2 + tol || d < (r1 - r2).abs() - tol || d <= tol {
+    if d > r1 + r2 + tol || d < (r1 - r2).abs() - tol {
+        return Vec::new();
+    }
+    if d <= tol {
+        if (r1 - r2).abs() <= tol {
+            let mut out = Vec::new();
+            for ang in [a0, a1, b0, b1] {
+                if let (Some(u1), Some(u2)) = (
+                    arc_parameter_for_angle(ang, a0, a1),
+                    arc_parameter_for_angle(ang, b0, b1),
+                ) {
+                    if !out
+                        .iter()
+                        .any(|&(eu1, _): &(f64, f64)| (eu1 - u1).abs() <= 1e-7)
+                    {
+                        out.push((u1, u2));
+                    }
+                }
+            }
+            return out;
+        }
         return Vec::new();
     }
     let a = (r1 * r1 - r2 * r2 + d * d) / (2.0 * d);
@@ -3623,6 +3643,42 @@ fn subdiv_intersect_2d(
 }
 
 fn intersect_nurbs_involved_2d(a: &Seg2d, b: &Seg2d) -> Result<Vec<(f64, f64)>, HatchError> {
+    if let (
+        Seg2d::Nurbs {
+            curve_3d: ca,
+            pts_2d: pa,
+            weights: wa,
+        },
+        Seg2d::Nurbs {
+            curve_3d: cb,
+            pts_2d: pb,
+            weights: wb,
+        },
+    ) = (a, b)
+    {
+        if pa.len() == pb.len()
+            && !pa.is_empty()
+            && ca.order == cb.order
+            && ca.rational == cb.rational
+        {
+            let same_fwd = pa.iter().zip(pb).all(|(&x, &y)| dist2(x, y) <= 1e-7)
+                && wa.iter().zip(wb).all(|(&u, &v)| (u - v).abs() <= 1e-7);
+            if same_fwd {
+                return Ok(vec![(0.0, 0.0), (1.0, 1.0)]);
+            }
+            let same_rev = pa
+                .iter()
+                .zip(pb.iter().rev())
+                .all(|(&x, &y)| dist2(x, y) <= 1e-7)
+                && wa
+                    .iter()
+                    .zip(wb.iter().rev())
+                    .all(|(&u, &v)| (u - v).abs() <= 1e-7);
+            if same_rev {
+                return Ok(vec![(0.0, 1.0), (1.0, 0.0)]);
+            }
+        }
+    }
     let sa = SubCurve2d::from_seg(a)?;
     let sb = SubCurve2d::from_seg(b)?;
     let mut raw = Vec::new();
@@ -3925,7 +3981,7 @@ fn seg2d_outgoing_tangent_and_curvature(
             let curv = if speed_sq > 1e-24 {
                 let ddx = dot3(ddp, plane.x_axis);
                 let ddy = dot3(ddp, plane.y_axis);
-                let cross = (tx * ddy - ty * ddx) * dir_sign;
+                let cross = tx * ddy - ty * ddx;
                 cross / (speed_sq * speed_sq.sqrt())
             } else {
                 0.0
@@ -4428,7 +4484,8 @@ pub fn hatch_from_boundary_curves(
         }
     }
 
-    // Add standalone closed loops (e.g. non-intersecting circle inside a box).
+    // Add standalone closed loops (e.g. non-intersecting circle inside a box),
+    // deduplicating geometrically coincident standalone loops.
     for sc in standalone_loops {
         let sa = curve_signed_area_in_plane(&sc, &plane, 0)?.abs();
         if sa <= AREA_EPS {
@@ -4436,6 +4493,23 @@ pub fn hatch_from_boundary_curves(
         }
         let mut s2 = Vec::new();
         collect_boundary_segs(&sc, &plane, &mut s2)?;
+        let probe = find_probe_point_for_loop(&sc, &plane)?;
+        let mut is_dup = false;
+        for existing in &pos_faces {
+            if (existing.signed_area - sa).abs() <= AREA_EPS {
+                let on_same = existing
+                    .segs_2d
+                    .iter()
+                    .any(|es| point_on_seg2d_with_plane(probe, es, &plane, 1e-6).unwrap_or(false));
+                if on_same {
+                    is_dup = true;
+                    break;
+                }
+            }
+        }
+        if is_dup {
+            continue;
+        }
         let companion_idx = pos_faces.len();
         pos_faces.push(ArrangementFace {
             signed_area: sa,
@@ -4564,33 +4638,35 @@ fn merge_selected_boundary_faces(
     pos_faces: &[ArrangementFace],
     hole_cycles: &[ArrangementFace],
     face_hole_indices: &[Vec<usize>],
-    face_regions: &[HatchRegion],
+    _face_regions: &[HatchRegion],
     edges: &[ArrangementEdge],
     outgoing: &[Vec<HalfEdgeDir>],
     plane: &PlaneFrame,
 ) -> Result<Vec<HatchRegion>, HatchError> {
     let selected_set: HashSet<usize> = selected_indices.iter().copied().collect();
-    let mut out_regions = Vec::new();
     let mut dir_counts: Vec<[usize; 2]> = vec![[0, 0]; edges.len()];
-    let mut carried_standalone_holes: Vec<HatchLoop> = Vec::new();
+    let mut outer_loops: Vec<(HatchLoop, f64, Vec<Seg2d>)> = Vec::new();
+    let mut hole_loops: Vec<(HatchLoop, f64)> = Vec::new();
     let mut absorbed_standalone: HashSet<usize> = HashSet::new();
-    let mut arr_count = 0usize;
+    let mut unabsorbed_standalone_indices: Vec<usize> = Vec::new();
 
     for &idx in selected_indices {
         let Some(face) = pos_faces.get(idx) else {
             continue;
         };
         if !face.half_edges.is_empty() {
-            arr_count += 1;
             for &(eidx, fwd) in &face.half_edges {
                 let slot = usize::from(!fwd);
                 if let Some(c) = dir_counts.get_mut(eidx).and_then(|arr| arr.get_mut(slot)) {
                     *c += 1;
                 }
             }
+        } else {
+            unabsorbed_standalone_indices.push(idx);
         }
-        // Include both sides of hole boundaries in cancellation accounting:
+        // Include both sides of hole boundaries in unified cancellation accounting:
         // - arrangement hole cycles cancel against selected inner arrangement faces
+        //   (and any partial-selection remainder is reconstructed in `hole_loops`)
         // - standalone hole cycles cancel when their companion disk is also selected
         if let Some(h_indices) = face_hole_indices.get(idx) {
             for &hci in h_indices {
@@ -4604,80 +4680,41 @@ fn merge_selected_boundary_faces(
                                 *c += 1;
                             }
                         }
-                    } else if hc
-                        .companion_pos
-                        .is_some_and(|pf_idx| selected_set.contains(&pf_idx))
-                    {
-                        if let Some(pf_idx) = hc.companion_pos {
+                    } else if let Some(pf_idx) = hc.companion_pos {
+                        if selected_set.contains(&pf_idx) {
                             absorbed_standalone.insert(pf_idx);
+                        } else {
+                            hole_loops.push((
+                                HatchLoop {
+                                    curve: hc.loop_3d.clone(),
+                                    plane: *plane,
+                                },
+                                hc.signed_area.abs(),
+                            ));
                         }
-                    } else {
-                        carried_standalone_holes.push(HatchLoop {
-                            curve: hc.loop_3d.clone(),
-                            plane: *plane,
-                        });
                     }
                 }
             }
         }
     }
 
-    for &idx in selected_indices {
-        let Some(face) = pos_faces.get(idx) else {
+    for idx in unabsorbed_standalone_indices {
+        if absorbed_standalone.contains(&idx) {
             continue;
-        };
-        if face.half_edges.is_empty() && !absorbed_standalone.contains(&idx) {
-            if let Some(mut reg) = face_regions.get(idx).cloned() {
-                if let Some(h_indices) = face_hole_indices.get(idx) {
-                    let mut kept_holes = Vec::new();
-                    for (hi, hole) in reg.holes.into_iter().enumerate() {
-                        let cancelled = h_indices
-                            .get(hi)
-                            .and_then(|&hci| hole_cycles.get(hci))
-                            .and_then(|hc| hc.companion_pos)
-                            .is_some_and(|pf_idx| absorbed_standalone.contains(&pf_idx));
-                        if !cancelled {
-                            kept_holes.push(hole);
-                        }
-                    }
-                    reg.holes = kept_holes;
-                }
-                out_regions.push(reg);
-            }
+        }
+        if let Some(face) = pos_faces.get(idx) {
+            outer_loops.push((
+                HatchLoop {
+                    curve: face.loop_3d.clone(),
+                    plane: *plane,
+                },
+                face.signed_area.abs(),
+                face.segs_2d.clone(),
+            ));
         }
     }
 
-    if arr_count == 0 {
-        return Ok(out_regions);
-    }
-    if arr_count == 1 {
-        for &idx in selected_indices {
-            if let Some(face) = pos_faces.get(idx) {
-                if !face.half_edges.is_empty() {
-                    if let Some(mut reg) = face_regions.get(idx).cloned() {
-                        if let Some(h_indices) = face_hole_indices.get(idx) {
-                            let mut kept = Vec::new();
-                            for (hi, hole) in reg.holes.into_iter().enumerate() {
-                                let cancelled = h_indices
-                                    .get(hi)
-                                    .and_then(|&hci| hole_cycles.get(hci))
-                                    .and_then(|hc| hc.companion_pos)
-                                    .is_some_and(|pf_idx| absorbed_standalone.contains(&pf_idx));
-                                if !cancelled {
-                                    kept.push(hole);
-                                }
-                            }
-                            reg.holes = kept;
-                        }
-                        out_regions.push(reg);
-                    }
-                }
-            }
-        }
-        return Ok(out_regions);
-    }
-
-    // Cancel twin half-edges shared by two selected faces.
+    // Cancel twin half-edges shared by two selected faces (including arrangement hole boundaries).
     let mut surviving = vec![[false; 2]; edges.len()];
     for (eidx, counts) in dir_counts.iter().enumerate() {
         let fwd_n = counts[0];
@@ -4695,8 +4732,6 @@ fn merge_selected_boundary_faces(
 
     // Reconstruct boundary loops from surviving directed half-edges.
     let mut used = vec![[false; 2]; edges.len()];
-    let mut outer_loops: Vec<(HatchLoop, f64, Vec<Seg2d>)> = Vec::new();
-    let mut hole_loops: Vec<(HatchLoop, f64)> = Vec::new();
 
     for (start_edge, surv) in surviving.iter().enumerate() {
         for start_fwd in [true, false] {
@@ -4805,11 +4840,6 @@ fn merge_selected_boundary_faces(
         }
     }
 
-    for ch in carried_standalone_holes {
-        let ha = ch.exact_area()?;
-        hole_loops.push((ch, ha));
-    }
-
     // Assign each hole loop to its smallest enclosing outer loop.
     let mut merged: Vec<HatchRegion> = outer_loops
         .iter()
@@ -4837,8 +4867,7 @@ fn merge_selected_boundary_faces(
         }
     }
 
-    out_regions.extend(merged);
-    Ok(out_regions)
+    Ok(merged)
 }
 
 /// Unified entry point: dispatches between closed-curve nesting (`Boundary=No`)

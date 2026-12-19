@@ -727,3 +727,129 @@ fn self_crossing_bowtie_upside_down_circle_multilobe_nurbs_and_shared_hole_merge
     assert_eq!(outer_only[0].regions[0].holes.len(), 1);
     assert!((outer_only[0].exact_area().unwrap() - (100.0 - PI)).abs() < 1e-10);
 }
+
+#[test]
+fn adversarial_r1_reversed_nurbs_curvature_standalone_outer_combine_and_coincident_circles() {
+    let table = HatchPatternTable::new_with_defaults();
+
+    // 1. Reversed NURBS half-edge curvature tiebreaker:
+    //    Two cubic Bezier arches share exact outgoing tangent (0, +1) when traversed in reverse
+    //    from (-1, 0), so minimal cycle separation relies on exact reversed signed curvature.
+    //    Area = \int_0^1 3h*t*(1-t)*(12t - 12t^2) dt = 1.2 * h.
+    let tight_nurbs = ExactCurve3d::nurbs(
+        4,
+        false,
+        vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        vec![
+            1.0, 0.0, 0.0, 1.0, 1.0, 2.0, 0.0, 1.0, -1.0, 2.0, 0.0, 1.0, -1.0, 0.0, 0.0, 1.0,
+        ],
+    );
+    let base = ExactCurve3d::line([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let wide_nurbs = ExactCurve3d::nurbs(
+        4,
+        false,
+        vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        vec![
+            1.0, 0.0, 0.0, 1.0, 1.0, 4.0, 0.0, 1.0, -1.0, 4.0, 0.0, 1.0, -1.0, 0.0, 0.0, 1.0,
+        ],
+    );
+    let crescent_faces = hatch_from_boundary_curves(
+        &[base, tight_nurbs, wide_nurbs],
+        &[],
+        &HatchOptions {
+            boundary: true,
+            all_regions: true,
+            ..HatchOptions::default()
+        },
+        &table,
+    )
+    .expect("reversed tangent NURBS faces must separate cleanly");
+    assert_eq!(crescent_faces.len(), 2);
+    let mut areas: Vec<f64> = crescent_faces
+        .iter()
+        .map(|h| h.exact_area().unwrap())
+        .collect();
+    areas.sort_by(f64::total_cmp);
+    assert!((areas[0] - 2.4).abs() < 1e-10);
+    assert!((areas[1] - 2.4).abs() < 1e-10);
+
+    // 2. Standalone outer circle C enclosing split square S (cut by chord x=0):
+    //    AllRegions=true + CombineRegions=true must merge into Area(C) with 0 holes.
+    let outer_c = ExactCurve3d::circle(PlaneFrame::WORLD_XY, 10.0);
+    let inner_sq = ExactCurve3d::rectangle(PlaneFrame::WORLD_XY, [-3.0, -3.0], [3.0, 3.0]);
+    let inner_cut = ExactCurve3d::line([0.0, -3.0, 0.0], [0.0, 3.0, 0.0]);
+    let merged_all = hatch_from_boundary_curves(
+        &[outer_c.clone(), inner_sq.clone(), inner_cut.clone()],
+        &[],
+        &HatchOptions {
+            boundary: true,
+            all_regions: true,
+            combine_regions: true,
+            ..HatchOptions::default()
+        },
+        &table,
+    )
+    .expect("standalone outer circle + split inner square combine cleanly");
+    assert_eq!(merged_all.len(), 1);
+    assert_eq!(merged_all[0].regions.len(), 1);
+    assert!(merged_all[0].regions[0].holes.is_empty());
+    assert!((merged_all[0].exact_area().unwrap() - PI * 100.0).abs() < 1e-10);
+
+    // Partial selection inside standalone outer circle C: C + S_left selected, S_right unselected.
+    let merged_partial = hatch_from_boundary_curves(
+        &[outer_c, inner_sq, inner_cut],
+        &[[8.0, 0.0, 0.0], [-1.5, 0.0, 0.0]],
+        &HatchOptions {
+            boundary: true,
+            all_regions: false,
+            combine_regions: true,
+            ..HatchOptions::default()
+        },
+        &table,
+    )
+    .expect("partial merge leaves unselected half-square as hole");
+    assert_eq!(merged_partial.len(), 1);
+    assert_eq!(merged_partial[0].regions.len(), 1);
+    assert_eq!(merged_partial[0].regions[0].holes.len(), 1);
+    assert!((merged_partial[0].exact_area().unwrap() - (PI * 100.0 - 18.0)).abs() < 1e-10);
+
+    // 3. Coincident circles in Boundary=No (CrossingCurves) and Boundary=Yes (deduplicated).
+    let c_dup = ExactCurve3d::circle(PlaneFrame::WORLD_XY, 3.0);
+    assert!(matches!(
+        hatch_from_closed_curves(
+            &[c_dup.clone(), c_dup.clone()],
+            &HatchOptions::default(),
+            &table
+        ),
+        Err(HatchError::CrossingCurves { a: 0, b: 1 })
+    ));
+
+    let dedup_boundary = hatch_from_boundary_curves(
+        &[c_dup.clone(), c_dup],
+        &[],
+        &HatchOptions {
+            boundary: true,
+            all_regions: true,
+            ..HatchOptions::default()
+        },
+        &table,
+    )
+    .expect("coincident circles deduplicate in Boundary=Yes");
+    assert_eq!(dedup_boundary.len(), 1);
+    assert!((dedup_boundary[0].exact_area().unwrap() - PI * 9.0).abs() < 1e-10);
+
+    let nurbs_c = rational_circle_nurbs(PlaneFrame::WORLD_XY, 2.5);
+    let dedup_nurbs = hatch_from_boundary_curves(
+        &[nurbs_c.clone(), nurbs_c],
+        &[],
+        &HatchOptions {
+            boundary: true,
+            all_regions: true,
+            ..HatchOptions::default()
+        },
+        &table,
+    )
+    .expect("coincident NURBS circles deduplicate in Boundary=Yes");
+    assert_eq!(dedup_nurbs.len(), 1);
+    assert!((dedup_nurbs[0].exact_area().unwrap() - PI * 6.25).abs() < 1e-10);
+}
