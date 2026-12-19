@@ -1537,3 +1537,131 @@ fn cut_named_refusal_contradictory_ack_and_paste_admission_controls() {
         .expect("1 decoded output fits with 65,535 operands");
     assert!(matches!(room_ready.outcome, StepOutcomeV1::Ready { .. }));
 }
+
+#[test]
+fn plan_validate_refuses_empty_token_and_invalid_recipe_paste_outputs() {
+    let cases = [
+        ("empty token", vec![exact_solid(b"", true)]),
+        (
+            "recipe_valid=false",
+            vec![exact_solid(b"faceted-only", false)],
+        ),
+        (
+            "mixed exact then empty token",
+            vec![exact_solid(b"exact-1", true), exact_solid(b"", true)],
+        ),
+        (
+            "mixed exact then recipe_valid=false",
+            vec![
+                exact_solid(b"exact-1", true),
+                exact_solid(b"faceted-2", false),
+            ],
+        ),
+    ];
+
+    for (label, paste_outputs) in cases {
+        let fresh_id_count = paste_outputs.len() as u32;
+        let plan = PlanV1 {
+            schema_version: SCHEMA_VERSION_V1,
+            correlation: corr(SESSION_S, 2, DOC_D, REV_R),
+            expected_operands: Vec::new(),
+            consume_ids: Vec::new(),
+            history_intent: HistoryIntentV1::ExistingSingleRecordOnApply,
+            family: FamilyPlanV1::ClipboardCommand {
+                operation: ClipboardOperationV1::Paste,
+                source_ids: Vec::new(),
+                encoded_or_decoded_fragment_ref: b"frag".to_vec(),
+                write_ack_request: None,
+                paste_outputs,
+                fresh_id_count,
+            },
+        };
+        let err = plan
+            .validate()
+            .expect_err(&format!("{label}: expected PlanV1::validate refusal"));
+        assert_eq!(
+            err.code,
+            ErrorCodeV1::ExactFragmentRefused,
+            "{label}: expected ExactFragmentRefused"
+        );
+        assert_eq!(
+            err.field,
+            FamilyFieldV1::ExactObjects,
+            "{label}: expected ExactObjects field"
+        );
+    }
+}
+
+#[test]
+fn paste_decode_reply_refuses_empty_token_and_invalid_recipe_and_closes_session() {
+    let cases = [
+        ("empty token", vec![exact_solid(b"", true)]),
+        (
+            "recipe_valid=false",
+            vec![exact_solid(b"faceted-only", false)],
+        ),
+        (
+            "mixed exact then empty token",
+            vec![exact_solid(b"exact-1", true), exact_solid(b"", true)],
+        ),
+        (
+            "mixed exact then recipe_valid=false",
+            vec![
+                exact_solid(b"exact-1", true),
+                exact_solid(b"faceted-2", false),
+            ],
+        ),
+    ];
+
+    for (label, exact_objects) in cases {
+        let (mut session, begin_step) = Session::begin(begin_input(
+            ClipboardOperationV1::Paste,
+            vec![],
+            Some(b"header".to_vec()),
+        ))
+        .unwrap_or_else(|e| panic!("{label}: begin failed: {e:?}"));
+        assert!(
+            matches!(begin_step.outcome, StepOutcomeV1::AwaitService { .. }),
+            "{label}: expected AwaitService"
+        );
+
+        let step = session
+            .feed(service_reply_event(
+                SESSION_S,
+                2,
+                1,
+                FamilyServiceKindV1::DecodeFragment,
+                FamilyServiceResultV1::Decoded {
+                    fragment_ref: b"frag-bad".to_vec(),
+                    exact_objects,
+                },
+            ))
+            .unwrap_or_else(|e| panic!("{label}: expected terminal Refused step, got Err({e:?})"));
+
+        assert!(
+            session.is_closed(),
+            "{label}: session must close on ExactFragmentRefused"
+        );
+        match step.outcome {
+            StepOutcomeV1::Refused { error, terminal } => {
+                assert!(terminal, "{label}: refusal must be terminal");
+                assert_eq!(
+                    error.code,
+                    ErrorCodeV1::ExactFragmentRefused,
+                    "{label}: expected ExactFragmentRefused"
+                );
+                assert_eq!(
+                    error.field,
+                    FamilyFieldV1::ExactObjects,
+                    "{label}: expected ExactObjects field"
+                );
+            }
+            other => panic!("{label}: expected Refused (no document effect), got {other:?}"),
+        }
+
+        let after_close = session
+            .feed(parsed_event(3, ParsedInputV1::Enter))
+            .expect_err("closed session must reject further events");
+        assert_eq!(after_close.code, ErrorCodeV1::AlreadyComplete);
+    }
+}
