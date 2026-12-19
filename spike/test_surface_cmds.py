@@ -254,6 +254,70 @@ for solid_opt, label_opt in ((True, "Solid=Yes"), (False, "Solid=No (default)"))
           f"SplitAtTangents=Yes ({label_opt}) splits tangent NURBS edge into +1 lateral face "
           f"({m_no and len(ob.unique_faces(m_no))} -> {m_yes and len(ob.unique_faces(m_yes))}; {msg_st!r})")
 
+# Issue #482: PlanarSrf from a PolyCurve with a line (0,0,0)->(5,0,0) + tangent arc r=2 to (7,2,0)
+# + line (7,2,0)->(7,5,0) (tangent at (7,2,0) too) + closing 90-deg corners: ExtrudeSrf
+# SplitAtTangents=No merges both tangent joins (3 lateral faces: 1 merged + 2 planar), while
+# SplitAtTangents=Yes splits them into {PLANE: 4, CYLINDER: 1} (5 lateral faces) and records
+# split_at_tangents across native recipe replay.
+tan_arc_srf_loop = r3.PolyCurve()
+for seg in (
+    L((0, 0, 0), (5, 0, 0)),
+    r3.Arc(
+        r3.Point3d(5, 0, 0),
+        r3.Point3d(5.0 + math.sqrt(2.0), 2.0 - math.sqrt(2.0), 0.0),
+        r3.Point3d(7, 2, 0),
+    ).ToNurbsCurve(),
+    L((7, 2, 0), (7, 5, 0)),
+    L((7, 5, 0), (0, 5, 0)),
+    L((0, 5, 0), (0, 0, 0)),
+):
+    tan_arc_srf_loop.Append(seg)
+tan_arc_srf = bridge.make_planar_srf([tan_arc_srf_loop])[0]
+ctx_ta_no, _ = run("extrudesrf", [("ta_srf", tan_arc_srf)], ["ta_srf", "10"],
+                   opts_=[("Solid", False)])
+ctx_ta_yes, msg_ta = run("extrudesrf", [("ta_srf", tan_arc_srf)],
+                         ["ta_srf", "SplitAtTangents=Yes", "10"],
+                         opts_=[("Solid", False)])
+m_ta_no = kernel.master_of(ctx_ta_no.added[0]) if ctx_ta_no.added else None
+m_ta_yes = kernel.master_of(ctx_ta_yes.added[0]) if ctx_ta_yes.added else None
+rec_ta_yes = kernel.recipe_of(ctx_ta_yes.added[0]) if ctx_ta_yes.added else None
+rep_ta_yes = ob.from_recipe(rec_ta_yes) if rec_ta_yes is not None else None
+want_ta_area = (5.0 + math.pi + 3.0 + 7.0 + 5.0) * 10.0
+check(m_ta_no is not None and m_ta_yes is not None and rep_ta_yes is not None
+      and len(ob.unique_faces(m_ta_no)) == 3
+      and ob.face_types(m_ta_yes) == {"PLANE": 4, "CYLINDER": 1}
+      and ob.face_types(rep_ta_yes) == {"PLANE": 4, "CYLINDER": 1}
+      and (rec_ta_yes or {}).get("split_at_tangents") is True
+      and rel(ob.mass_properties(m_ta_no, solid=False)["area"], want_ta_area) < 1e-12
+      and rel(ob.mass_properties(m_ta_yes, solid=False)["area"], want_ta_area) < 1e-12,
+      f"Issue #482 ExtrudeSrf PolyCurve tangent join: 3 merged -> {{PLANE:4, CYLINDER:1}} ({msg_ta!r})")
+
+# Real interior C0 corner in a NURBS boundary edge splits in SplitAtTangents=No (distance & ToBoundary).
+kink_edge = r3.NurbsCurve(3, False, 2, 3)
+for idx, pt in enumerate([(0, 0, 0), (5, 0, 0), (5, 5, 0)]):
+    kink_edge.Points[idx] = r3.Point4d(*pt, 1.0)
+for idx, kv in enumerate([0.0, 0.5, 1.0]):
+    kink_edge.Knots[idx] = kv
+kink_loop = r3.PolyCurve()
+kink_loop.Append(kink_edge)
+kink_loop.Append(L((5, 5, 0), (0, 0, 0)))
+kink_srf = bridge.make_planar_srf([kink_loop])[0]
+ctx_kink_no, _ = run("extrudesrf", [("kink_srf", kink_srf)], ["kink_srf", "4"],
+                     opts_=[("Solid", False)])
+m_kink_no = kernel.master_of(ctx_kink_no.added[0]) if ctx_kink_no.added else None
+rec_kink_no = kernel.recipe_of(ctx_kink_no.added[0]) if ctx_kink_no.added else None
+rep_kink_no = ob.from_recipe(rec_kink_no) if rec_kink_no is not None else None
+kink_wall_sq = poly([(-5, -5, 6), (10, -5, 6), (10, 10, 6), (-5, 10, 6), (-5, -5, 6)])
+kink_wall = bridge.make_planar_srf([kink_wall_sq])[0]
+ctx_kink_tb, _ = run("extrudesrf", [("kink_srf", kink_srf), ("Wall", kink_wall)],
+                     ["kink_srf", "ToBoundary", "Wall"], opts_=[("Solid", False)])
+m_kink_tb = kernel.master_of(ctx_kink_tb.added[0]) if ctx_kink_tb.added else None
+check(m_kink_no is not None and rep_kink_no is not None and m_kink_tb is not None
+      and len(ob.unique_faces(m_kink_no)) == 3
+      and len(ob.unique_faces(rep_kink_no)) == 3
+      and len(ob.unique_faces(m_kink_tb)) == 3,
+      "ExtrudeSrf SplitAtTangents=No splits interior C0 corner in NURBS edge (distance, replay, ToBoundary)")
+
 wall_sq = poly([(-5, -5, 6), (15, -5, 6), (15, 15, 6), (-5, 15, 6), (-5, -5, 6)])
 wall_srf = bridge.make_planar_srf([wall_sq])[0]
 ctx_tb, msg = run("extrudesrf", [("holed_srf", holed), ("Wall", wall_srf)],
