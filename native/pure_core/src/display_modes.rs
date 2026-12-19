@@ -9,12 +9,11 @@
 //! and Blender viewport shading readback classification.
 //!
 //! It also registers the diagnostic display modes (`Diffuse`, `Chrome`,
-//! `Zebra`, ...)
-//! with their shader parameters and color ramps. Diagnostic modes are
-//! draw-only overlays over the viewport tessellation and are **off by
-//! default**: they live in their own registry, are absent from the canonical
-//! shortcut catalog, and nothing selects or draws them until the native host
-//! enables them.
+//! `Zebra`, `Curvature`, `Min Radius`) with their shader parameters and color
+//! ramps. Diagnostic modes are draw-only overlays over the viewport
+//! tessellation and are **off by default**: they live in their own registry,
+//! are absent from the canonical shortcut catalog, and nothing selects or
+//! draws them until the native host enables them.
 
 use crate::{checked_slice, raw_span_is_valid};
 use std::mem::size_of;
@@ -216,18 +215,22 @@ pub fn policy_by_id(mode_id: u32) -> Option<DisplayModePolicy> {
 pub const DIAGNOSTIC_MODE_ID_BASE: u32 = 0x100;
 
 /// Number of registered diagnostic display modes.
-pub const DIAGNOSTIC_MODE_COUNT: usize = 3;
+pub const DIAGNOSTIC_MODE_COUNT: usize = 5;
 
 /// Diagnostic display-mode IDs (stable registry order).
 pub const DIAGNOSTIC_DIFFUSE: u32 = DIAGNOSTIC_MODE_ID_BASE;
 pub const DIAGNOSTIC_CHROME: u32 = DIAGNOSTIC_MODE_ID_BASE + 1;
 pub const DIAGNOSTIC_ZEBRA: u32 = DIAGNOSTIC_MODE_ID_BASE + 2;
+pub const DIAGNOSTIC_CURVATURE: u32 = DIAGNOSTIC_MODE_ID_BASE + 3;
+pub const DIAGNOSTIC_MIN_RADIUS: u32 = DIAGNOSTIC_MODE_ID_BASE + 4;
 
 /// Diagnostic shader style tags (`DiagnosticMode::style`), one per diagnostic
 /// display mode. The host shader glue switches on these; it owns no parameters.
 pub const STYLE_DIFFUSE: u32 = 0;
 pub const STYLE_CHROME: u32 = 1;
 pub const STYLE_ZEBRA: u32 = 2;
+pub const STYLE_CURVATURE: u32 = 3;
+pub const STYLE_MIN_RADIUS: u32 = 4;
 
 /// Diffuse diagnostic style (`OURS`): matte lambert ramp with a small ambient
 /// floor so faces turned away from the key light stay readable.
@@ -251,6 +254,28 @@ pub const ZEBRA_AMBIENT: f64 = 0.0;
 pub const ZEBRA_RAMP_LOW: [f64; 4] = [0.02, 0.02, 0.02, 1.0];
 pub const ZEBRA_RAMP_MID: [f64; 4] = [0.5, 0.5, 0.5, 1.0];
 pub const ZEBRA_RAMP_HIGH: [f64; 4] = [0.98, 0.98, 0.98, 1.0];
+
+/// Curvature diagnostic style (`OURS`): maps approximate per-pixel normal
+/// variation from flat (blue) through green to high curvature (red).
+///
+/// Display only: this shades the viewport tessellation and is never a
+/// measurement. Exact curvature is #978 / #1077.
+pub const CURVATURE_SCALE: f64 = 12.0;
+pub const CURVATURE_AMBIENT: f64 = 0.0;
+pub const CURVATURE_RAMP_LOW: [f64; 4] = [0.10, 0.25, 0.75, 1.0];
+pub const CURVATURE_RAMP_MID: [f64; 4] = [0.15, 0.70, 0.25, 1.0];
+pub const CURVATURE_RAMP_HIGH: [f64; 4] = [0.85, 0.10, 0.08, 1.0];
+
+/// Min Radius diagnostic style (`OURS`): the same approximate normal
+/// variation, inverted so a small radius (high curvature) reads red.
+///
+/// Display only: this is not a minimum-radius measurement; the exact value is
+/// a measurement path, not this overlay.
+pub const MIN_RADIUS_SCALE: f64 = 12.0;
+pub const MIN_RADIUS_AMBIENT: f64 = 0.0;
+pub const MIN_RADIUS_RAMP_LOW: [f64; 4] = [0.85, 0.10, 0.08, 1.0];
+pub const MIN_RADIUS_RAMP_MID: [f64; 4] = [0.90, 0.75, 0.10, 1.0];
+pub const MIN_RADIUS_RAMP_HIGH: [f64; 4] = [0.10, 0.25, 0.75, 1.0];
 
 /// One registered diagnostic display mode.
 ///
@@ -338,6 +363,28 @@ pub const DIAGNOSTIC_MODES: [DiagnosticMode; DIAGNOSTIC_MODE_COUNT] = [
         ZEBRA_RAMP_MID,
         ZEBRA_RAMP_HIGH,
     ),
+    diagnostic_mode(
+        DIAGNOSTIC_CURVATURE,
+        "Curvature",
+        STYLE_CURVATURE,
+        0.0,
+        CURVATURE_SCALE,
+        CURVATURE_AMBIENT,
+        CURVATURE_RAMP_LOW,
+        CURVATURE_RAMP_MID,
+        CURVATURE_RAMP_HIGH,
+    ),
+    diagnostic_mode(
+        DIAGNOSTIC_MIN_RADIUS,
+        "Min Radius",
+        STYLE_MIN_RADIUS,
+        0.0,
+        MIN_RADIUS_SCALE,
+        MIN_RADIUS_AMBIENT,
+        MIN_RADIUS_RAMP_LOW,
+        MIN_RADIUS_RAMP_MID,
+        MIN_RADIUS_RAMP_HIGH,
+    ),
 ];
 
 /// Return the registered diagnostic mode with `id`, if any.
@@ -345,22 +392,28 @@ pub fn diagnostic_mode_by_id(id: u32) -> Option<DiagnosticMode> {
     DIAGNOSTIC_MODES.iter().copied().find(|m| m.id == id)
 }
 
-/// Resolve a diagnostic-mode name (case-insensitive, `_`/`-`/space stripped).
-pub fn lookup_diagnostic_mode(text: &str) -> Option<DiagnosticMode> {
-    let normalized: String = text
-        .trim()
-        .trim_start_matches(['_', '-'])
+/// Trimmed, `_`/`-`/space separators stripped (leading macro prefix or
+/// between words, e.g. `Min_Radius`, `Min-Radius`, `Min Radius`), lowercased.
+fn normalize_mode_text(text: &str) -> String {
+    text.trim()
         .chars()
-        .filter(|&c| c != '-' && c != ' ')
+        .filter(|&c| c != '-' && c != ' ' && c != '_')
         .flat_map(char::to_lowercase)
-        .collect();
+        .collect()
+}
+
+/// Resolve a registered diagnostic-mode name (case-insensitive, `_`/`-`/space
+/// stripped). Unlike `lookup_mode` this is an exact-name registry lookup: the
+/// modes are off by default, so no prefix ever selects one.
+pub fn lookup_diagnostic_mode(text: &str) -> Option<DiagnosticMode> {
+    let normalized = normalize_mode_text(text);
     if normalized.is_empty() {
         return None;
     }
     DIAGNOSTIC_MODES
         .iter()
         .copied()
-        .find(|m| m.name.to_lowercase() == normalized)
+        .find(|m| normalize_mode_text(m.name) == normalized)
 }
 
 /// C ABI shader parameters for one diagnostic display mode.
@@ -845,7 +898,7 @@ mod tests {
 
     #[test]
     fn diagnostic_modes_are_registered_off_by_default() {
-        assert_eq!(DIAGNOSTIC_MODE_COUNT, 3);
+        assert_eq!(DIAGNOSTIC_MODE_COUNT, 5);
         // The canonical shortcut catalog is unchanged, so no diagnostic mode
         // is selectable, listed in the panel or drawn by the existing host.
         assert_eq!(narwhal_pure_core_display_mode_count(), 5);
@@ -867,6 +920,8 @@ mod tests {
         assert_eq!(DIAGNOSTIC_MODES[0].id, DIAGNOSTIC_DIFFUSE);
         assert_eq!(DIAGNOSTIC_MODES[1].id, DIAGNOSTIC_CHROME);
         assert_eq!(DIAGNOSTIC_MODES[2].id, DIAGNOSTIC_ZEBRA);
+        assert_eq!(DIAGNOSTIC_MODES[3].id, DIAGNOSTIC_CURVATURE);
+        assert_eq!(DIAGNOSTIC_MODES[4].id, DIAGNOSTIC_MIN_RADIUS);
         // No diagnostic mode hijacks an existing Ctrl+Alt shortcut.
         assert!(policy_by_shortcut(b'D').is_none());
         assert!(policy_by_shortcut(b'C').is_none());
@@ -905,6 +960,23 @@ mod tests {
         assert_eq!(zebra.ramp_mid, [0.5, 0.5, 0.5, 1.0]);
         assert_eq!(zebra.ramp_high, [0.98, 0.98, 0.98, 1.0]);
 
+        let curvature = diagnostic_style_by_id(DIAGNOSTIC_CURVATURE).unwrap();
+        assert_eq!(curvature.mode_id, 0x103);
+        assert_eq!(curvature.style, 3);
+        assert_eq!(curvature.curvature_scale, 12.0);
+        assert_eq!(curvature.ambient, 0.0);
+        assert_eq!(curvature.ramp_low, [0.10, 0.25, 0.75, 1.0]);
+        assert_eq!(curvature.ramp_mid, [0.15, 0.70, 0.25, 1.0]);
+        assert_eq!(curvature.ramp_high, [0.85, 0.10, 0.08, 1.0]);
+
+        let min_radius = diagnostic_style_by_id(DIAGNOSTIC_MIN_RADIUS).unwrap();
+        assert_eq!(min_radius.mode_id, 0x104);
+        assert_eq!(min_radius.style, 4);
+        assert_eq!(min_radius.curvature_scale, 12.0);
+        assert_eq!(min_radius.ramp_low, [0.85, 0.10, 0.08, 1.0]);
+        assert_eq!(min_radius.ramp_mid, [0.90, 0.75, 0.10, 1.0]);
+        assert_eq!(min_radius.ramp_high, [0.10, 0.25, 0.75, 1.0]);
+
         // Catalog IDs never alias a diagnostic style.
         for mode_id in 0..TOTAL_MODE_COUNT as u32 {
             assert!(diagnostic_style_by_id(mode_id).is_none(), "{mode_id}");
@@ -926,6 +998,41 @@ mod tests {
             narwhal_pure_core_display_mode_diagnostic_style(DIAGNOSTIC_DIFFUSE, ptr::null_mut())
         };
         assert_eq!(rc_null, DISPLAY_MODE_ERR_INVALID);
+    }
+
+    #[test]
+    fn diagnostic_lookup_is_exact_name_only_and_separator_insensitive() {
+        let diffuse = diagnostic_mode_by_id(DIAGNOSTIC_DIFFUSE).unwrap();
+        for query in [
+            "Diffuse",
+            "diffuse",
+            "DIFFUSE",
+            " Diffuse ",
+            "_Diffuse",
+            "-Diffuse",
+        ] {
+            assert_eq!(lookup_diagnostic_mode(query), Some(diffuse), "{query}");
+        }
+        let min_radius = diagnostic_mode_by_id(DIAGNOSTIC_MIN_RADIUS).unwrap();
+        for query in [
+            "Min Radius",
+            "MinRadius",
+            "minradius",
+            "min-radius",
+            "min radius",
+            "Min_Radius",
+            "min_radius",
+            "_Min Radius",
+            "MIN RADIUS",
+        ] {
+            assert_eq!(lookup_diagnostic_mode(query), Some(min_radius), "{query}");
+        }
+        // Exact names only: prefixes never select an off-by-default mode.
+        for query in [
+            "", "   ", "_-", "D", "Di", "C", "Cu", "ch", "DiffuseX", "XDiffuse",
+        ] {
+            assert_eq!(lookup_diagnostic_mode(query), None, "{query}");
+        }
     }
 
     #[test]
