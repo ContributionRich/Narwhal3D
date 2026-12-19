@@ -370,7 +370,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the plain-Python copy-set rollback suite (spike/test_copy_set_rollback.py, #493).
 // and issue #381: + Rust UI-core gumball policy suite.
 const REVIEWED_DISPATCH_SHA: &str =
-    "cb92834c296f7c64ebd61024e3dedf765a4b4853443fd41458";
+    "cb92834c296f7c64ebd61024e35c84551806b0e3dedf765a4b4853443fd41458";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,

@@ -27,9 +27,9 @@
 //!
 //! Status codes:
 //! - `0`: OK (`*required_out == written_bytes`)
-//! - `1`: bad descriptor / null or unaligned pointer / overlap / unknown op (nothing written)
+//! - `1`: bad descriptor / null or unaligned pointer / overlap / unknown op / input or capacity exceeds `MAX_BYTES` (nothing written)
 //! - `2`: invalid UTF-8 or JSON schema
-//! - `3`: output buffer too short (`*required_out` set to needed length) or input/capacity exceeds `MAX_BYTES`
+//! - `3`: output buffer too short (`*required_out` set to needed length)
 
 use crate::gumball_policy::{
     alignment_is_implemented, alignment_not_implemented_message, alt_release_ends_copy,
