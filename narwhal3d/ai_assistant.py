@@ -698,6 +698,63 @@ def workspace_groups(offset, limit, total_count, total_objects, groups, objects,
     return result["page"]
 
 
+def _assert_strict_json_types(root):
+    """Reject Python tuples/subclasses/cycles before json.dumps coerces them."""
+    active = set()
+    stack = [(root, False)]
+    nodes = 0
+    while stack:
+        value, exiting = stack.pop()
+        if exiting:
+            active.discard(id(value))
+            continue
+        nodes += 1
+        if nodes > 1024:
+            raise WorkflowUnavailable("invalid_workspace_snapshot")
+        if value is None or type(value) in (bool, int, float, str):
+            continue
+        if type(value) is list:
+            vid = id(value)
+            if vid in active:
+                raise WorkflowUnavailable("invalid_workspace_snapshot")
+            active.add(vid)
+            stack.append((value, True))
+            stack.extend((item, False) for item in value)
+            continue
+        if type(value) is dict:
+            vid = id(value)
+            if vid in active:
+                raise WorkflowUnavailable("invalid_workspace_snapshot")
+            active.add(vid)
+            stack.append((value, True))
+            for key, item in value.items():
+                if type(key) is not str:
+                    raise WorkflowUnavailable("invalid_workspace_snapshot")
+                stack.append((item, False))
+            continue
+        raise WorkflowUnavailable("invalid_workspace_snapshot")
+
+
+def validate_workspace_snapshot(snapshot, *, library_path=None):
+    """Read-only native workspace snapshot schema check; no document state created."""
+    import ctypes
+    WorkflowSession._main_thread()
+    _assert_strict_json_types(snapshot)
+    raw = json.dumps({"op": "validate_workspace_snapshot", "snapshot": snapshot},
+                     ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    if len(raw) > 1_048_576:
+        raise WorkflowUnavailable("invalid_workspace_snapshot")
+    lib = _load_workflow_library(library_path)
+    output = ctypes.create_string_buffer(524_288)
+    size = lib.narwhal_workflow_json(0, raw, len(raw), output, len(output))
+    if not 0 < size <= len(output):
+        raise WorkflowUnavailable("invalid_workspace_snapshot")
+    result = json.loads(output.raw[:size].decode("utf-8"))
+    if result.get("status") != "workspace_snapshot_validated":
+        raise WorkflowUnavailable(result.get("code", "invalid_workspace_snapshot"))
+    return result["snapshot"]
+
+
 class WorkflowSession:
     """Thin main-thread orchestration around Rust-owned conversation policy.
 

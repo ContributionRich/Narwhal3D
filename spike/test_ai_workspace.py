@@ -68,10 +68,53 @@ class WorkspaceTests(unittest.TestCase):
         with fixture(ready=False) as (reader, _app, ui, _frame):
             ui.get_cplane=lambda _:self.fail("fallback read")
             self.assertFalse(reader.read("narwhal.workspace", {})["cplane"]["available"])
-        with fixture() as (reader, _app, ui, _frame):
+        with fixture() as (reader, app, ui, _frame):
             ui.active_pane_area=lambda:None
             ui.get_cplane=lambda _:self.fail("fallback read")
-            self.assertFalse(reader.read("narwhal.workspace", {})["cplane"]["available"])
+            res = reader.read("narwhal.workspace", {})
+            self.assertEqual(res["cplane"], {"available": False, "reason": "workspace_snapshot_unavailable"})
+            self.assertEqual(res["view"], {"available": False, "reason": "workspace_snapshot_unavailable"})
+            self.assertTrue(res["active_command"]["phase"]["available"])
+            self.assertEqual(res["active_command"]["phase"]["value"], "idle")
+
+    def test_viewport_populated_without_defer_env_or_in_background_and_respects_defer(self):
+        with fixture("Custom") as (reader, app, ui, frame):
+            with patch.dict(sys.modules, {"bpy": types.SimpleNamespace(app=types.SimpleNamespace(background=True))}), \
+                 patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("NARWHAL3D_UI_READY", None)
+                os.environ.pop("NARWHAL3D_DEFER_FIRST_PRESENT", None)
+                result = reader.read("narwhal.workspace", {})
+                self.assertTrue(result["cplane"]["available"])
+                self.assertEqual(result["cplane"]["value"], {k: list(v) for k, v in frame.__dict__.items()})
+                self.assertTrue(result["view"]["available"])
+                self.assertEqual(result["view"]["value"], {"name": "Custom", "projection": "ORTHO"})
+                self.assertEqual(result["active_command"]["phase"]["value"], "idle")
+
+                os.environ["NARWHAL3D_DEFER_FIRST_PRESENT"] = "1"
+                deferred = reader.read("narwhal.workspace", {})
+                self.assertEqual(deferred["cplane"], {"available": False, "reason": "ui_snapshot_not_connected"})
+                self.assertEqual(deferred["view"], {"available": False, "reason": "ui_snapshot_not_connected"})
+
+    def test_rust_snapshot_validator_rejects_malformed_ui_snapshot(self):
+        with fixture() as (reader, app, ui, _frame):
+            ui.get_cplane = lambda _a: types.SimpleNamespace(
+                origin=(0, 0), xaxis=(1, 0, 0), yaxis=(0, 1, 0), zaxis=(0, 0, 1))
+            with self.assertRaisesRegex(tools.ReadError, "^read_failed$"):
+                reader.read("narwhal.workspace", {})
+            bad_reader = tools.ApplicationReader(
+                app, "fixture",
+                workspace_snapshot=lambda: {
+                    "cplane": None,
+                    "view": {"name": "x" * 257, "projection": "PERSP"},
+                    "command_phase": None,
+                })
+            with self.assertRaisesRegex(tools.ReadError, "^read_failed$"):
+                bad_reader.read("narwhal.workspace", {})
+            cyclic = {"view": None, "command_phase": None}
+            cyclic["cplane"] = cyclic
+            cyclic_reader = tools.ApplicationReader(app, "fixture", workspace_snapshot=lambda: cyclic)
+            with self.assertRaisesRegex(tools.ReadError, "^read_failed$"):
+                cyclic_reader.read("narwhal.workspace", {})
 
     def test_pending_option_precedes_step_and_variable_point_phase(self):
         with fixture() as (reader, app, _ui, _frame):
@@ -170,12 +213,18 @@ def mutations():
         value=original(self)
         if value is not None: value["cplane"]=dict(zip(("origin","xaxis","yaxis","zaxis"),map(list,FRAMES["Top"])))
         return value
+    def fabricated_world_top_without_viewport(self):
+        value=original(self)
+        if value is not None and value["cplane"] is None:
+            value["cplane"]=dict(zip(("origin","xaxis","yaxis","zaxis"),map(list,FRAMES["Top"])))
+        return value
     original_components=workspace.WorkspaceSnapshots.components
     def proxy_components(self, **kwargs):
         if self._ui()._selected_subobjects:
             return {"components":[{"object_id":str(uuid.UUID(int=1)),"component_type":"Face","component_index":1}],"truncated":False}
         return original_components(self, **kwargs)
     variants=[("wrong_plane","workspace",wrong_plane,"test_standard_and_arbitrary_planes_are_copied_not_guessed"),
+              ("fabricated_world_top_without_viewport","workspace",fabricated_world_top_without_viewport,"test_unavailable_ui_or_pane_never_reads_fallback"),
               ("stale_identity","current",lambda _self:True,"test_document_replacement_refuses_retained_reader"),
               ("proxy_component_substitution","components",proxy_components,"test_empty_selection_known_nonempty_proxy_or_stale_mapping_unavailable")]
     for label,name,mutant,test in variants:

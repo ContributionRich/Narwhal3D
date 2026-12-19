@@ -411,6 +411,7 @@
       "native/automation_core/tests/wave30_clearance_report.rs",
       "native/automation_core/tests/wave30_curve_authoring.rs",
       "native/automation_core/tests/wave_expanded_rail_pipe_design.rs",
+      "native/automation_core/tests/workspace_snapshot_policy.rs",
       "native/automation_test_driver/Cargo.lock",
       "native/automation_test_driver/Cargo.toml",
       "native/automation_test_driver/README.md",

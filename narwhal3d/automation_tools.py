@@ -442,15 +442,17 @@ class ApplicationReader:
         if snapshot_reader is None and self._snapshots.ready():
             snapshot_reader = self._snapshots.workspace
         if snapshot_reader is not None:
+            from .ai_assistant import WorkflowUnavailable, validate_workspace_snapshot
             snapshot = snapshot_reader()
-            self._validate_workspace_snapshot(snapshot)
-            frame = snapshot["cplane"] if snapshot is not None else None
-            view = snapshot["view"] if snapshot is not None else None
-            phase = snapshot["command_phase"] if snapshot is not None else None
-            # Copy only after the whole snapshot passes its exact bounded schema.
-            result["cplane"] = self._workspace_value(
-                {key: list(value) for key, value in frame.items()} if frame is not None else None)
-            result["view"] = self._workspace_value(dict(view) if view is not None else None)
+            try:
+                validated = validate_workspace_snapshot(snapshot)
+            except WorkflowUnavailable:
+                raise ReadError("read_failed") from None
+            frame = validated["cplane"] if validated is not None else None
+            view = validated["view"] if validated is not None else None
+            phase = validated["command_phase"] if validated is not None else None
+            result["cplane"] = self._workspace_value(frame)
+            result["view"] = self._workspace_value(view)
             result["active_command"]["phase"] = self._workspace_value(phase)
         if self._snapshots.ready():
             index = int(model.current_layer_index)
@@ -462,33 +464,6 @@ class ApplicationReader:
         if not self._snapshots.current():
             raise ReadError("application_unavailable")
         return result
-
-    @staticmethod
-    def _validate_workspace_snapshot(snapshot):
-        if snapshot is None:
-            return
-        if (type(snapshot) is not dict or len(snapshot) != 3
-                or set(snapshot) != {"cplane", "view", "command_phase"}):
-            raise ReadError("read_failed")
-        frame, view, phase = snapshot["cplane"], snapshot["view"], snapshot["command_phase"]
-        if frame is not None:
-            if (type(frame) is not dict or len(frame) != 4
-                    or set(frame) != {"origin", "xaxis", "yaxis", "zaxis"}):
-                raise ReadError("read_failed")
-            for vector in frame.values():
-                if type(vector) is not list or len(vector) != 3:
-                    raise ReadError("read_failed")
-                for coordinate in vector:
-                    if type(coordinate) not in (int, float) or not math.isfinite(coordinate):
-                        raise ReadError("read_failed")
-        if view is not None:
-            if (type(view) is not dict or len(view) != 2 or set(view) != {"name", "projection"}
-                    or type(view["name"]) is not str or len(view["name"]) > MAX_NAME
-                    or type(view["projection"]) is not str
-                    or view["projection"] not in {"PERSP", "ORTHO", "CAMERA"}):
-                raise ReadError("read_failed")
-        if phase is not None and (type(phase) is not str or len(phase) > 64):
-            raise ReadError("read_failed")
 
     def _workspace_value(self, value):
         if value is None:
