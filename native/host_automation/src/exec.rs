@@ -176,6 +176,7 @@ pub(crate) fn decide_model(
     let layer = facts.current_layer.ok_or("modeling_context_unavailable")?;
     let undo_name = format!("AI {}", batch.label);
     let before = doc.undo_count();
+    let state = doc.edit_state();
     // MEASURED (ai_modeling publish_steps): token = "<conversation>:<serial>".
     let token = format!("{}:{}", ticket.owner.conversation, ticket.serial);
     let outcome = run(
@@ -195,7 +196,7 @@ pub(crate) fn decide_model(
             match conversation.modeling_publication(ticket, binding, output, false) {
                 Ok(v) => {
                     if doc.undo_count() > before {
-                        auto.note_published(doc);
+                        auto.note_published(doc, state);
                     }
                     Ok(v)
                 }
