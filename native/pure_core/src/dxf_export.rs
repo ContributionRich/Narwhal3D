@@ -417,7 +417,7 @@ impl Default for SchemeOptions {
 /// Color specification for DXF layers and entities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayerColor {
-    /// Concrete AutoCAD Color Index (`1..=255`).
+    /// Concrete ACI colour index (`1..=255`).
     Aci(u8),
     /// 24-bit RGB color; mapped to nearest standard ACI via `aci_colors` when needed.
     Rgb([u8; 3]),

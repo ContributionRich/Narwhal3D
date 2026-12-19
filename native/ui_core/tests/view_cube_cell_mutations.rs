@@ -45,7 +45,7 @@ fn run(root: &Path, label: &str, green: bool) {
         .arg("--target-dir")
         .arg(root.join("target"))
         .args(["-j", "1", "--lib", TEST, "--", "--exact", "--nocapture"]);
-    // `timeout` exists in the Linux gate; macOS has no coreutils timeout.
+    // `timeout` exists in the Linux gate; some hosts lack coreutils timeout.
     let timed = Command::new("timeout")
         .arg("--version")
         .output()
