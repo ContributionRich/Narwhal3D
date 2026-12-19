@@ -10263,6 +10263,29 @@
       },
       "issue": 666,
       "note": "Offline V1 foundation for exact layer snapshot/replacement with hierarchy and index gaps (#666). Rust policy, validation, lifecycle, and NWLYR01 wire contract are exercised by native/document_mirror/tests/layer_archive.rs; native/document_mirror/layer_archive.cpp (including narwhal_layer_archive_sdk_self_test_v1) is openNURBS C++ SDK glue deferred for Linux CI/build.sh wiring, with 0 B Python retired pending qualified native history consumer."
+    },
+    {
+      "id": "selected-3dm-dependency-closure-writer",
+      "python_file": "narwhal3d/export_commands.py",
+      "symbols": [
+        "_export_3dm"
+      ],
+      "bytes": 1022,
+      "native_adapter": null,
+      "native_replacement": "native/document_mirror/src/selected_archive.rs narwhal_selected_archive_prepare_v1 / narwhal_selected_archive_write_v1 / narwhal_selected_archive_diagnostics_v1 / narwhal_selected_archive_release_v1 + native/document_mirror/selected_archive.cpp",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python narwhal3d/export_commands.py::_export_3dm still handles production .3dm export pending qualified host activation and Linux openNURBS SDK round-trip checks",
+      "evidence": {
+        "tests": [
+          "native/document_mirror/tests/selected_archive.rs"
+        ],
+        "mutants": [
+          "native/document_mirror/src/selected_archive.rs plan_closure drops obj.material_uuid dependency: literal_exact_sdk_a_on_layer2_material3_group1_excludes_unrelated_b (left: 1 != right: 2) and transitive_closure_annotations_blocks_parents_and_cycles RED, restored GREEN",
+          "native/document_mirror/src/selected_archive.rs admit_object_representation bypasses missing-master proxy refusal (REPR_MASTER_PROXY + AUTHORITY_NONE -> Ok): proxy_p_missing_master_and_bintools_refuse_by_uuid_and_keep_destination (left: 0 != right: 2) and transitive_closure_annotations_blocks_parents_and_cycles RED, restored GREEN"
+        ]
+      },
+      "issue": 665,
+      "note": "Offline A1 IO foundation for exact selected-object 3DM dependency-closure writer (#665); 0 B Python retired pending qualified host activation and Linux openNURBS SDK qualification."
     }
   ],
   "tooling_entries": [
