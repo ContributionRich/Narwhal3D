@@ -1088,14 +1088,18 @@ fn only_defined_visible_functions_count_as_exports() {
         assert!(read(&file[..len]).is_err(), "cut at {len}");
     }
     // A file this test did not write: the C library exports `getpid`.
-    let maps = fs::read_to_string("/proc/self/maps").unwrap();
-    let libc = maps
-        .lines()
-        .filter_map(|line| line.split_whitespace().nth(5))
-        .find(|path| path.contains("/libc.so") || path.contains("/libc-"))
-        .expect("libc is mapped");
-    let exports = exported_functions(Path::new(libc)).unwrap();
-    assert!(exports.contains("getpid") && exports.contains("malloc"));
+    // /proc is Linux-only; the ELF fixture checks above stand on every platform.
+    #[cfg(target_os = "linux")]
+    {
+        let maps = fs::read_to_string("/proc/self/maps").unwrap();
+        let libc = maps
+            .lines()
+            .filter_map(|line| line.split_whitespace().nth(5))
+            .find(|path| path.contains("/libc.so") || path.contains("/libc-"))
+            .expect("libc is mapped");
+        let exports = exported_functions(Path::new(libc)).unwrap();
+        assert!(exports.contains("getpid") && exports.contains("malloc"));
+    }
 }
 
 /// Just enough of an AppDir to reach the packaged runtime's own checks.
