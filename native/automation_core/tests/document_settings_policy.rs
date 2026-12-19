@@ -728,3 +728,57 @@ fn gate_approval_summary_impact_report_and_receipt_checks_cover_both_scaling_mod
     assert_eq!(ext["status"], "modeling_review_required");
     assert!(ext["document_settings_summary"].is_object());
 }
+
+#[test]
+fn tolerance_only_receipt_succeeds_on_custom_units_none_and_unset_documents() {
+    for doc_units in ["CustomUnits", "None", "Unset"] {
+        let mut gate = Gate::default();
+        let ctx = context(doc_units, 0.01, 0);
+        let batch = settings_batch(
+            "Tighten tolerance only",
+            None,
+            None,
+            Some(0.002),
+            Some(0.5),
+            Some(0.005),
+        );
+        let staged = gate
+            .stage(
+                owner(),
+                format!("tol-only-{doc_units}"),
+                batch.clone(),
+                ctx.clone(),
+            )
+            .expect("stage tolerance-only batch");
+        let ticket: Ticket = serde_json::from_value(staged["ticket"].clone()).unwrap();
+        gate.decide(&ticket, &ctx, true).unwrap();
+        gate.consume(&ticket, &ctx).unwrap();
+
+        let receipt = json!({
+            "applied": true,
+            "label": "Tighten tolerance only",
+            "objects": [],
+            "document_settings": {
+                "step": "doc_settings",
+                "unit_system": doc_units,
+                "previous_unit_system": doc_units,
+                "unit_changed": false,
+                "scale_geometry": null,
+                "geometry_scaled": false,
+                "scale_factor": 1.0,
+                "scaled_object_count": 0,
+                "scaled_master_count": 0,
+                "absolute_tolerance": 0.002,
+                "angle_tolerance_degrees": 0.5,
+                "relative_tolerance": 0.005,
+            },
+            "units": doc_units,
+            "undo": "AI Tighten tolerance only",
+            "undo_serial": 11,
+            "visual_quality_evaluated": false,
+        });
+        assert_eq!(batch.check_output(&receipt, 0.01), Ok(()));
+        gate.publication(&ticket, receipt, false)
+            .expect("Gate::publication accepts tolerance-only receipt");
+    }
+}

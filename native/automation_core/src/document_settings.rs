@@ -517,12 +517,11 @@ pub(crate) fn approx_eq(actual: f64, expected: f64) -> bool {
     (actual - expected).abs() <= expected.abs() * 1e-11
 }
 
-/// Verify the host execution receipt for an approved `Action::DocumentSettings` step.
-pub fn check_receipt(
+/// Context-independent host receipt validation shared by `Batch::check_output` and `check_receipt`.
+pub fn check_receipt_fields(
     step_id: &str,
     action: &Action,
     output: &Value,
-    context: &Context,
 ) -> Result<(), &'static str> {
     let Action::DocumentSettings {
         unit_system,
@@ -537,23 +536,24 @@ pub fn check_receipt(
     if output["applied"] != true || output["objects"] != serde_json::json!([]) {
         return Err("modeling_receipt_invalid");
     }
-    let summary =
-        approval_summary(action, context)?.ok_or("modeling_document_settings_unverified")?;
     let ds = &output["document_settings"];
-    if !ds.is_object() {
-        return Err("modeling_document_settings_unverified");
-    }
-    if ds["step"].as_str() != Some(step_id) {
+    if !ds.is_object() || ds["step"].as_str() != Some(step_id) {
         return Err("modeling_document_settings_unverified");
     }
     let actual_units = ds["unit_system"]
         .as_str()
         .ok_or("modeling_document_settings_unverified")?;
-    if actual_units != summary.target_units {
+    if actual_units.is_empty()
+        || actual_units.len() > 64
+        || actual_units.chars().any(char::is_control)
+    {
         return Err("modeling_document_settings_unverified");
     }
-    if ds["unit_changed"].as_bool() != Some(summary.unit_changed) {
-        return Err("modeling_document_settings_unverified");
+    if let Some(requested_unit) = unit_system {
+        let canon_expected = canonical_unit_system(requested_unit)?;
+        if actual_units != canon_expected {
+            return Err("modeling_document_settings_unverified");
+        }
     }
     let actual_scale_opt = match &ds["scale_geometry"] {
         Value::Bool(b) => Some(*b),
@@ -563,17 +563,21 @@ pub fn check_receipt(
     if actual_scale_opt != *scale_geometry {
         return Err("modeling_document_settings_unverified");
     }
-    if ds["geometry_scaled"].as_bool() != Some(summary.will_scale_geometry) {
+    let geometry_scaled = ds["geometry_scaled"]
+        .as_bool()
+        .ok_or("modeling_document_settings_unverified")?;
+    let unit_changed = ds["unit_changed"]
+        .as_bool()
+        .ok_or("modeling_document_settings_unverified")?;
+    if (unit_system.is_none() && unit_changed)
+        || geometry_scaled != (unit_changed && *scale_geometry == Some(true))
+    {
         return Err("modeling_document_settings_unverified");
     }
-    let actual_factor = ds["scale_factor"]
+    let factor = ds["scale_factor"]
         .as_f64()
         .ok_or("modeling_document_settings_unverified")?;
-    let expected_factor = summary.scale_factor.unwrap_or(1.0);
-    if !actual_factor.is_finite()
-        || actual_factor <= 0.0
-        || !approx_eq(actual_factor, expected_factor)
-    {
+    if !factor.is_finite() || factor <= 0.0 || (!geometry_scaled && !approx_eq(factor, 1.0)) {
         return Err("modeling_document_settings_unverified");
     }
     let scaled_objects = ds["scaled_object_count"]
@@ -582,21 +586,18 @@ pub fn check_receipt(
     let scaled_masters = ds["scaled_master_count"]
         .as_u64()
         .ok_or("modeling_document_settings_unverified")?;
-    if !summary.will_scale_geometry && (scaled_objects != 0 || scaled_masters != 0) {
+    if !geometry_scaled && (scaled_objects != 0 || scaled_masters != 0) {
         return Err("modeling_document_settings_unverified");
     }
     let actual_abs = ds["absolute_tolerance"]
         .as_f64()
         .ok_or("modeling_document_settings_unverified")?;
     validate_absolute_tolerance(actual_abs).map_err(|_| "modeling_document_settings_unverified")?;
-    if let Some(expected_abs) = absolute_tolerance {
-        if !approx_eq(actual_abs, *expected_abs) {
-            return Err("modeling_document_settings_unverified");
-        }
-    } else if !approx_eq(actual_abs, summary.expected_absolute_tolerance) {
+    if let Some(expected_abs) = absolute_tolerance
+        && !approx_eq(actual_abs, *expected_abs)
+    {
         return Err("modeling_document_settings_unverified");
     }
-
     let actual_angle = ds["angle_tolerance_degrees"]
         .as_f64()
         .ok_or("modeling_document_settings_unverified")?;
@@ -607,7 +608,6 @@ pub fn check_receipt(
     {
         return Err("modeling_document_settings_unverified");
     }
-
     let actual_rel = ds["relative_tolerance"]
         .as_f64()
         .ok_or("modeling_document_settings_unverified")?;
@@ -617,12 +617,44 @@ pub fn check_receipt(
     {
         return Err("modeling_document_settings_unverified");
     }
+    Ok(())
+}
 
-    if let Some(raw_unit) = unit_system {
-        let canon = canonical_unit_system(raw_unit)?;
-        if actual_units != canon {
-            return Err("modeling_document_settings_unverified");
-        }
+/// Verify the host execution receipt for an approved `Action::DocumentSettings` step
+/// against the staged `Context`.
+pub fn check_receipt(
+    step_id: &str,
+    action: &Action,
+    output: &Value,
+    context: &Context,
+) -> Result<(), &'static str> {
+    check_receipt_fields(step_id, action, output)?;
+    let Action::DocumentSettings {
+        absolute_tolerance, ..
+    } = action
+    else {
+        return Err("modeling_receipt_invalid");
+    };
+    let summary =
+        approval_summary(action, context)?.ok_or("modeling_document_settings_unverified")?;
+    let ds = &output["document_settings"];
+    if ds["unit_system"].as_str() != Some(summary.target_units.as_str())
+        || ds["unit_changed"].as_bool() != Some(summary.unit_changed)
+    {
+        return Err("modeling_document_settings_unverified");
+    }
+    let actual_factor = ds["scale_factor"]
+        .as_f64()
+        .ok_or("modeling_document_settings_unverified")?;
+    let expected_factor = summary.scale_factor.unwrap_or(1.0);
+    if !approx_eq(actual_factor, expected_factor) {
+        return Err("modeling_document_settings_unverified");
+    }
+    let actual_abs = ds["absolute_tolerance"]
+        .as_f64()
+        .ok_or("modeling_document_settings_unverified")?;
+    if absolute_tolerance.is_none() && !approx_eq(actual_abs, summary.expected_absolute_tolerance) {
+        return Err("modeling_document_settings_unverified");
     }
     Ok(())
 }
