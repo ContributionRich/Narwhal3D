@@ -339,11 +339,33 @@ fn refit_rail(c: &NurbsCurve, tolerance: f64) -> Result<NurbsCurve, String> {
     Err("exceeded the maximum refit iterations".into())
 }
 
+/// The tolerance `RefitRails` refits to: the DOCUMENT's absolute tolerance --
+/// `narwhal_host_document`'s `Document::units().1`, the openNURBS
+/// `m_ModelUnitsAndTolerances.m_absolute_tolerance` that the Units dialog writes and
+/// today's app reads through `units.document_tolerance` (MEASURED: narwhal3d/units.py
+/// -- the document's value when it is positive and finite, else the documented
+/// default). The OURS constant is only the no-document-of-record fallback (a session
+/// built without the openNURBS glue, whose edits are not saved anyway).
+pub(super) fn refit_tolerance(authority: Option<&crate::authority::Authority>) -> f64 {
+    authority
+        .and_then(|a| {
+            let t = a.doc.units().1;
+            (t.is_finite() && t > 0.0).then_some(t)
+        })
+        .unwrap_or(crate::commands::DOCUMENT_TOLERANCE)
+}
+
 /// NEW in the native host: Sweep2 (`Sweep2Cmd` / `sweep.sweep2`). The section's start
 /// follows the first rail and its end the second (pure_core `compute_sweep2` frames and
 /// scales at its default stations), each placed copy exact; the surface is the Smooth
-/// (Normal) loft through them without re-alignment, an exact OCCT face.
-pub(super) fn sweep2(doc: &Document, r: &SurfaceRequest) -> Result<Geometry, String> {
+/// (Normal) loft through them without re-alignment, an exact OCCT face. `tolerance` is
+/// the document's absolute tolerance ([`refit_tolerance`]) that RefitRails refits the
+/// rails to before the sweep.
+pub(super) fn sweep2(
+    doc: &Document,
+    r: &SurfaceRequest,
+    tolerance: f64,
+) -> Result<Geometry, String> {
     use narwhal_pure_core::nearest::Nurbs;
     use narwhal_pure_core::sweep_frames::compute_sweep2;
     let which = ["First rail curve", "Second rail curve"];
@@ -366,11 +388,10 @@ pub(super) fn sweep2(doc: &Document, r: &SurfaceRequest) -> Result<Geometry, Str
     let refitted: Vec<NurbsCurve>;
     let rails: Vec<&NurbsCurve> =
         if r.flag(narwhal_command_core::surface_cmds::SURFACE_REFIT_RAILS) {
-            let tol = crate::commands::DOCUMENT_TOLERANCE;
             refitted = vec![
-                refit_rail(rails[0], tol)
+                refit_rail(rails[0], tolerance)
                     .map_err(|e| format!("Sweep2: RefitRails {e}. Nothing was created."))?,
-                refit_rail(rails[1], tol)
+                refit_rail(rails[1], tolerance)
                     .map_err(|e| format!("Sweep2: RefitRails {e}. Nothing was created."))?,
             ];
             refitted.iter().collect()
@@ -729,5 +750,114 @@ mod tests {
         assert!(last(&a).starts_with("Created "), "{:?}", a.hud.cmd.transcript());
         let d = distances(&a, &[0.0, 2.0, 1.0, 10.0, 4.0, 2.0]);
         assert!(d.iter().all(|d| *d < 1e-6), "{d:?}");
+    }
+
+    /// Set the authoritative document's absolute tolerance -- the Units dialog's
+    /// field -- through one transaction, the way `App::apply_units` does.
+    fn set_doc_tolerance(a: &mut crate::app::App, tolerance: f64) {
+        let auth = a.history.authority.as_mut().unwrap();
+        let mut t = auth.doc.begin("Q7-fix test");
+        t.set_tolerance(tolerance).unwrap();
+        t.commit();
+    }
+
+    /// Q7-fix: the refit budget follows the DOCUMENT's tolerance -- the same rail
+    /// refitted under document tolerances 0.001 and 0.1 gives DIFFERENT
+    /// control-point counts, the looser one FEWER, and each refit still stays within
+    /// its own tolerance.
+    #[test]
+    fn refit_rail_control_point_count_follows_the_document_tolerance() {
+        let mut a = app();
+        // The arch of `refit_rail_keeps_a_smooth_rail_within_tolerance`: exactly
+        // representable as a cubic, so every budget reproduces it to ~0 and the
+        // doubling search accepts the FIRST budget -- the counts are then exactly the
+        // hand-derived budgets of `refit_initial_point_count`. The arch's length is
+        // (1/2) * the integral of sqrt(25 + u^2) over [0, 4] ~= 11.0, and the budget
+        // is ceil((L/tol)^(1/4) * 4) because cubic spline error scales as O(h^4):
+        // 41 points at tol 0.001 vs 13 at tol 0.1. A 100x looser tolerance must
+        // therefore need FEWER control points.
+        let arch = NurbsCurve {
+            order: 3,
+            knots: vec![0.0, 0.0, 1.0, 1.0],
+            cvs: vec![0.0, 0.0, 0.0, 1.0, 5.0, 0.0, 4.0, 1.0, 10.0, 0.0, 0.0, 1.0],
+            rational: false,
+        };
+        set_doc_tolerance(&mut a, 0.001);
+        let tight_tol = super::refit_tolerance(a.history.authority.as_ref());
+        assert!(
+            (tight_tol - 0.001).abs() < 1e-15,
+            "the document reports {tight_tol}, not 0.001"
+        );
+        let tight = super::refit_rail(&arch, tight_tol).unwrap();
+        set_doc_tolerance(&mut a, 0.1);
+        let loose_tol = super::refit_tolerance(a.history.authority.as_ref());
+        assert!(
+            (loose_tol - 0.1).abs() < 1e-15,
+            "the document reports {loose_tol}, not 0.1"
+        );
+        let loose = super::refit_rail(&arch, loose_tol).unwrap();
+        let (nt, nl) = (tight.cvs.len() / 4, loose.cvs.len() / 4);
+        assert!(
+            nl < nt,
+            "loose tolerance gave {nl} control points, tight {nt}: the count did not \
+             follow the document tolerance"
+        );
+        // Each refit is faithful to ITS tolerance -- the two-sided measure the refit
+        // search itself accepts on.
+        let dt = two_sided_deviation(&arch, &tight);
+        let dl = two_sided_deviation(&arch, &loose);
+        assert!(dt <= 0.001, "tight deviation {dt} exceeds 0.001");
+        assert!(dl <= 0.1, "loose deviation {dl} exceeds 0.1");
+    }
+
+    /// Q7-fix: the Sweep2 command consumes the DOCUMENT's absolute tolerance -- with
+    /// RefitRails=Yes the same rails swept under document tolerances 0.001 and 0.1
+    /// give DIFFERENT exact surfaces, so the hard-coded constant this replaces would
+    /// make the two runs identical.
+    #[test]
+    fn sweep2_refit_rails_sweeps_differently_under_different_document_tolerances() {
+        let mut a = app();
+        // A tolerance-sensitive rail: a 65-point polyline sampling the parabola
+        // x = 10t, z = 8t(1-t) (the arch's shape; its kinks turn ~1.2 degrees per
+        // vertex, so a cubic refit converges at 0.001 easily). The two tolerances
+        // leave DIFFERENT geometry behind: the tight refit tracks the polyline's
+        // wiggles (the polyline sits ~4e-4 off the parabola), the loose one rounds
+        // them onto the smooth parabola -- different frames, different placed
+        // sections. Plus a straight second rail and the arch section the other
+        // acceptance tests use.
+        let rail_pts: Vec<[f64; 3]> = (0..=64)
+            .map(|i| {
+                let t = f64::from(i) / 64.0;
+                [10.0 * t, 0.0, 8.0 * t * (1.0 - t)]
+            })
+            .collect();
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Curve(crate::geom::polyline(&rail_pts)),
+            )
+            .unwrap();
+        a.sync();
+        typed(&mut a, "Line\n0,4,0\n10,8,0\n");
+        add_arch(&mut a, [[0.0, 0.0, 0.0], [0.0, 2.0, 2.0], [0.0, 4.0, 0.0]]);
+        let n: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
+        let recipe_of_last = |a: &crate::app::App| -> String {
+            match &a.scene.doc.objects.last().unwrap().geometry {
+                Geometry::Solid(crate::exact::Source::Recipe(j)) => j.clone(),
+                g => panic!("not an exact solid: {g:?}"),
+            }
+        };
+        let run = |a: &mut crate::app::App, doc_tol: f64| -> String {
+            set_doc_tolerance(a, doc_tol);
+            typed(a, &format!("Sweep2\n{}\n{}\nRefitRails\n{}\n\n", n[0], n[1], n[2]));
+            assert!(last(a).starts_with("Created "), "{:?}", a.hud.cmd.transcript());
+            recipe_of_last(a)
+        };
+        let tight = run(&mut a, 0.001);
+        let loose = run(&mut a, 0.1);
+        assert_ne!(
+            tight, loose,
+            "the sweep ignored the document tolerance: both runs made the same surface"
+        );
     }
 }
