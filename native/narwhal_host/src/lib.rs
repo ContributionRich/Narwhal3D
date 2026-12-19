@@ -81,6 +81,7 @@ pub fn mode_name(m: Mode) -> &'static str {
         Mode::XRay => "x-ray",
         Mode::Technical => "technical",
         Mode::Pen => "pen",
+        Mode::Artistic => "artistic",
     }
 }
 
@@ -94,6 +95,7 @@ pub fn mode_named(name: &str) -> Option<Mode> {
         "x-ray" => Some(Mode::XRay),
         "technical" => Some(Mode::Technical),
         "pen" => Some(Mode::Pen),
+        "artistic" => Some(Mode::Artistic),
         _ => None,
     }
 }
@@ -1505,6 +1507,43 @@ mod pane_modes {
         ui::TEST_THEME.with(|c| c.set(None));
     }
 
+    /// NEW Artistic (OURS, built natively): cream paper with per-pixel grain (Pen's
+    /// paper is flat), graphite (not black) lines, and hidden lines removed.
+    #[test]
+    fn artistic_draws_graphite_on_grainy_paper() {
+        ui::TEST_THEME.with(|c| c.set(Some(narwhal_ui_core::theme::ThemeId::Light)));
+        let art = mode_shot(Mode::Artistic, vec![]);
+        let pen = mode_shot(Mode::Pen, vec![]);
+        // A 10 x 10 block of open paper: mean colour and spread of the red channel.
+        let block = |s: &(camera::Camera, u32, Vec<u8>)| {
+            let (x, y) = snap::project(&s.0, [5.0, -3.0, 0.0]).unwrap();
+            let px: Vec<[i32; 3]> = (0..100)
+                .map(|i| {
+                    let k = ((y as usize + i / 10) * s.1 as usize + x as usize + i % 10) * 4;
+                    [s.2[k] as i32, s.2[k + 1] as i32, s.2[k + 2] as i32]
+                })
+                .collect();
+            let mean = [0, 1, 2].map(|c| px.iter().map(|p| p[c]).sum::<i32>() / 100);
+            let spread =
+                px.iter().map(|p| p[0]).max().unwrap() - px.iter().map(|p| p[0]).min().unwrap();
+            (mean, spread)
+        };
+        let (m, spread) = block(&art);
+        assert!(m[0] > 225 && m[0] > m[2] + 10, "cream paper {m:?}");
+        assert!(spread >= 6, "grain: red spread {spread}");
+        assert_eq!(block(&pen).1, 0, "Pen's paper is flat");
+        // Graphite edge: dark but not black.
+        let edge = shot_darkest(&art, [-1.0, 1.5, 2.0]);
+        assert!(edge > 120 && edge < 450, "graphite edge {edge}");
+        // Hidden line removed: nothing darker than the paper's grain over the line
+        // behind the box.
+        assert!(
+            shot_darkest(&art, [-5.0, -2.5, 2.0]) > 3 * 200,
+            "hidden line removed"
+        );
+        ui::TEST_THEME.with(|c| c.set(None));
+    }
+
     /// Typed display modes resolve like the Blender app's (pure_core `lookup_mode` and
     /// ui.py `set_display_mode` messages).
     #[test]
@@ -1516,6 +1555,7 @@ mod pane_modes {
         assert_eq!(parse_mode("XRay"), Ok(Mode::XRay));
         assert_eq!(parse_mode("Technical"), Ok(Mode::Technical));
         assert_eq!(parse_mode("pen"), Ok(Mode::Pen));
+        assert_eq!(parse_mode("Artistic"), Ok(Mode::Artistic));
         assert_eq!(
             parse_mode("Arctic"),
             Err("the Arctic display mode is not implemented yet".into())

@@ -85,6 +85,9 @@ pub enum Mode {
     Technical,
     /// NEW (OURS): Technical on paper-white, without grid, in 1 px ink.
     Pen,
+    /// NEW (OURS): a pencil drawing: grainy cream paper, graphite lines in a doubled
+    /// stroke, hidden lines removed.
+    Artistic,
 }
 
 /// How a line-drawing mode ([`Mode::Technical`], [`Mode::Pen`]) paints (OURS).
@@ -102,6 +105,9 @@ pub struct LineStyle {
     pub grain: f32,
 }
 
+/// OURS: Artistic's cream paper and graphite (sRGB).
+pub const ARTISTIC_PAPER: [f32; 3] = [0.95, 0.93, 0.87];
+pub const ARTISTIC_GRAPHITE: [f32; 3] = [0.30, 0.30, 0.33];
 /// OURS: a 2 px pen (four 1 px passes).
 pub const WIDE: &[(f32, f32)] = &[(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)];
 /// OURS: crease edges are drawn where adjacent display-mesh faces turn more than this.
@@ -110,7 +116,7 @@ pub const CREASE_COS: f32 = 0.766; // cos 40 degrees
 impl Mode {
     /// The implemented modes in the Blender app's catalog order (`views.DISPLAY_MODES`
     /// filtered on `implemented`, as its Display panel lists them).
-    pub const IMPLEMENTED: [Mode; 7] = [
+    pub const IMPLEMENTED: [Mode; 8] = [
         Mode::Wireframe,
         Mode::Shaded,
         Mode::Rendered,
@@ -118,6 +124,7 @@ impl Mode {
         Mode::XRay,
         Mode::Technical,
         Mode::Pen,
+        Mode::Artistic,
     ];
 
     /// The mode's catalog name (pure_core display_modes `_MODE_NAMES`).
@@ -130,6 +137,7 @@ impl Mode {
             Mode::XRay => "X-Ray",
             Mode::Technical => "Technical",
             Mode::Pen => "Pen",
+            Mode::Artistic => "Artistic",
         }
     }
 
@@ -137,7 +145,7 @@ impl Mode {
     pub fn opaque(self) -> bool {
         matches!(
             self,
-            Mode::Shaded | Mode::Rendered | Mode::Technical | Mode::Pen
+            Mode::Shaded | Mode::Rendered | Mode::Technical | Mode::Pen | Mode::Artistic
         )
     }
 
@@ -157,6 +165,13 @@ impl Mode {
                 offsets: &[(0.0, 0.0)],
                 paper: true,
                 grain: 0.0,
+            }),
+            Mode::Artistic => Some(LineStyle {
+                paint: ARTISTIC_PAPER,
+                ink: ARTISTIC_GRAPHITE,
+                offsets: &[(0.0, 0.0), (1.0, 1.0)],
+                paper: true,
+                grain: 0.035,
             }),
             _ => None,
         }
@@ -194,6 +209,7 @@ pub fn parse_mode(text: &str) -> Result<Mode, String> {
             dm::DISPLAY_MODE_XRAY => Ok(Mode::XRay),
             dm::DISPLAY_MODE_TECHNICAL => Ok(Mode::Technical),
             dm::DISPLAY_MODE_PEN => Ok(Mode::Pen),
+            dm::DISPLAY_MODE_ARTISTIC => Ok(Mode::Artistic),
             id => Err(format!(
                 "the {} display mode is not implemented yet",
                 MODE_NAMES.get(id as usize).unwrap_or(&"?")
@@ -1356,7 +1372,7 @@ impl Renderer {
                 pass.draw(0..3, 0..1);
             }
             match (mode, &self.shaded) {
-                (Mode::Technical | Mode::Pen, Some(s)) => {
+                (Mode::Technical | Mode::Pen | Mode::Artistic, Some(s)) => {
                     pass.set_pipeline(&self.paint_faces);
                     pass.set_vertex_buffer(0, s.buffer.slice(..));
                     pass.draw(0..s.count, 0..1);
@@ -1444,7 +1460,7 @@ impl Renderer {
             });
             let wires = match mode {
                 Mode::Shaded | Mode::Ghosted | Mode::XRay => &self.wires,
-                Mode::Technical | Mode::Pen => &None,
+                Mode::Technical | Mode::Pen | Mode::Artistic => &None,
                 Mode::Wireframe => &self.wires_wireframe,
                 Mode::Rendered => &self.wires_rendered,
             };
