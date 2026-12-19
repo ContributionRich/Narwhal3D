@@ -830,6 +830,7 @@ pub unsafe extern "C" fn nwm_free(buffer: NwmBuffer) {
     }
 }
 
+pub mod definition_bundle;
 pub mod snapshot;
 
 #[cfg(test)]
