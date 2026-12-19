@@ -921,7 +921,12 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
     ),
     (
         "the public allowlist includes the stage-S2 native document save shadow suite",
-        &["spike/test_native_document_mirror_shadow.py"],
+        &[
+            "native/application_core/src/shadow_job_queue.rs",
+            "native/application_core/include/narwhal_shadow_job_queue.h",
+            "native/application_core/tests/shadow_job_queue.rs",
+            "spike/test_native_document_mirror_shadow.py",
+        ],
     ),
     (
         "the public allowlist includes bounded AI Assistant state and transport tests",

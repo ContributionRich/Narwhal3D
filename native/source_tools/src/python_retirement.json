@@ -9926,6 +9926,34 @@
       },
       "issue": 688,
       "note": "Offline A1 save-IO foundation (#688): portable staging manifest, SHA-256 member mapping, immutable records, validation-before-pack ordering, and BUSY lease-drain lifecycle are implemented in native/application_core; live Python consumers remain read-only pending host activation (0 B Python changed)."
+    },
+    {
+      "id": "a8-save-shadow-job-queue",
+      "python_file": "narwhal3d/native_document_mirror.py",
+      "symbols": [
+        "_record",
+        "take_notices",
+        "shadow_capture",
+        "_shadow_worker",
+        "shadow_wait",
+        "_shadow_exit"
+      ],
+      "bytes": 5774,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/shadow_job_queue.rs narwhal_shadow_job_queue_enqueue_v1 narwhal_shadow_job_queue_complete_v1 narwhal_shadow_job_queue_take_v1 narwhal_shadow_job_queue_close_v1 narwhal_shadow_job_queue_drain_v1",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; narwhal3d/native_document_mirror.py and narwhal3d/mirror_job.py still handle production save shadow dispatch and mirror subprocess execution",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/shadow_job_queue.rs",
+          "spike/test_native_document_mirror_shadow.py"
+        ],
+        "mutants": [
+          "native/application_core/src/shadow_job_queue.rs evaluate_report promotes malformed/truncated supervisor report to OUTCOME_MATCHED: malformed_truncated_reports_and_markers_never_become_equal RED, restored GREEN"
+        ]
+      },
+      "issue": 687,
+      "note": "Offline V1 foundation for A8 save shadow bounded 1-active/1-newest-pending work queue and sanitized outcome/notice ownership (#687); existing mirror_job.py subprocess payload and live Python consumers remain nonretired (0 B Python changed)."
     }
   ],
   "tooling_entries": [

@@ -186,7 +186,7 @@ fn app_source(root: &Path) -> PathBuf {
         &source.join("native/application_core/Cargo.toml"),
         b"source fixture",
     );
-    for name in ["command_core", "pure_core", "startup"] {
+    for name in ["command_core", "document_mirror", "pure_core", "startup"] {
         put(
             &source.join("native").join(name).join("Cargo.toml"),
             name.as_bytes(),

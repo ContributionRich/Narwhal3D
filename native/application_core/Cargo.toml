@@ -2,7 +2,7 @@
 name = "narwhal-application-core"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.95"
 publish = false
 
 [lib]
@@ -25,6 +25,8 @@ narwhal-startup = { path = "../startup" }
 narwhal-pure-core = { path = "../pure_core", default-features = false }
 # The app's settings-file and data-folder locations, shared with native/host_document.
 narwhal-app-paths = { path = "../app_paths" }
+# Canonical NWMRC01 record-stream comparison (#687).
+narwhal-document-mirror = { path = "../document_mirror" }
 
 [profile.dev]
 debug = 0

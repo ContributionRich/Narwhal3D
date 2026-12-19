@@ -34,9 +34,10 @@ const COMMAND_SESSION_PROBE: &str = concat!(
     "print(s.first.prompt, r.transition, r.effect_kind, r.point, sep='|')\n",
 );
 
-const SOURCE_CRATES: [&str; 4] = [
+const SOURCE_CRATES: [&str; 5] = [
     "native/application_core",
     "native/command_core",
+    "native/document_mirror",
     "native/pure_core",
     "native/startup",
 ];
