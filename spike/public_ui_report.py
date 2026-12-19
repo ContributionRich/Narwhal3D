@@ -164,6 +164,7 @@ def _inspect(layout_was_ready):
           len(catalog_keys) == len(reviewed_commands)
           and frozenset(ui.COMMANDS) == reviewed_commands
           and (menu_enabled, menu_total) == (len(reviewed_commands), 583),
+          and (menu_enabled, menu_total) == (len(reviewed_commands), 561),
           f"{menu_enabled}/{menu_total}")
     file_labels = [row[1] for row in menubar.resource_rows("File") if row[0] != "sep"]
     help_groups = {row[1] for row in menubar.resource_rows("Help")

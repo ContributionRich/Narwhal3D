@@ -223,6 +223,7 @@ int main(void) {
     entry.reason = (uint8_t *)reason;
     entry.reason_capacity = sizeof reason;
     CHECK(nc_catalog_count() == 225);
+    CHECK(nc_catalog_count() == 201);
     CHECK(nc_catalog_resolve((const uint8_t *)"m", 1, &entry) == NC_OK);
     CHECK(entry.executor == NC_EXECUTOR_HOST && entry.key_len == 4 && memcmp(key, "move", 4) == 0);
     NcCatalogConfig cfg = {NC_ABI_VERSION, sizeof cfg, 1, 7,
@@ -238,6 +239,9 @@ int main(void) {
     CHECK(nc_catalog_entry(224, &entry) == NC_OK && entry.name_len == 16 && memcmp(cname, "TruncatedPyramid", 16) == 0);
     CHECK(entry.executor == NC_EXECUTOR_UNAVAILABLE && entry.reason_len > 0);
     CHECK(nc_catalog_entry(225, &entry) == NC_NOT_FOUND);
+    CHECK(nc_catalog_entry(200, &entry) == NC_OK && entry.name_len == 16 && memcmp(cname, "TruncatedPyramid", 16) == 0);
+    CHECK(entry.executor == NC_EXECUTOR_UNAVAILABLE && entry.reason_len > 0);
+    CHECK(nc_catalog_entry(201, &entry) == NC_NOT_FOUND);
     char options[32], amessage[96];
     NcCatalogAlias alias;
     memset(&alias, 0, sizeof alias);
@@ -820,6 +824,34 @@ int main(void) {
     sel.rows_capacity = 2;
     CHECK(nc_selection_compute(&sel) == NC_OK && sel.rows_len == 1 && rows[0] == 0);
     CHECK(sel.apply == NC_APPLY_VIEWPORT);
+
+    /* SelBadObjects (#999): selects visible, unlocked invalid objects only. */
+    NcSelectionObject bad_objs[3] = {
+        {(const uint8_t *)"Good", 4, NC_OBJECT_BREP, 0, 6, 0, NULL, 0, NULL, 0, NULL, 0},
+        {(const uint8_t *)"Bad", 3, NC_OBJECT_BREP, NC_OBJECT_INVALID, 1, 0, NULL, 0, NULL, 0, NULL, 0},
+        {(const uint8_t *)"HidBad", 6, NC_OBJECT_CURVE, NC_OBJECT_INVALID | NC_OBJECT_HIDDEN, 0, 0, NULL, 0, NULL, 0, NULL, 0}
+    };
+    uint32_t bad_rows[3];
+    uint8_t bad_report[64];
+    NcSelectionRequest bad_sel;
+    memset(&bad_sel, 0, sizeof bad_sel);
+    bad_sel.version = NC_ABI_VERSION;
+    bad_sel.size = sizeof bad_sel;
+    bad_sel.command = NC_SELECT_BAD_OBJECTS;
+    bad_sel.objects = bad_objs;
+    bad_sel.object_count = 3;
+    bad_sel.rows = bad_rows;
+    bad_sel.rows_capacity = 3;
+    bad_sel.report = bad_report;
+    bad_sel.report_capacity = sizeof bad_report;
+    CHECK(nc_selection_compute(&bad_sel) == NC_OK && bad_sel.rows_len == 1 && bad_rows[0] == 1);
+    CHECK(bad_sel.apply == NC_APPLY_DOCUMENT);
+    uint32_t bad_wanted[1] = {bad_rows[0]};
+    bad_sel.wanted = bad_wanted;
+    bad_sel.wanted_count = 1;
+    CHECK(nc_selection_report(&bad_sel) == NC_OK && bad_sel.has_report == 1);
+    CHECK(bad_sel.report_len == strlen("1 surface added to selection."));
+    CHECK(memcmp(bad_report, "1 surface added to selection.", bad_sel.report_len) == 0);
 
     /* Polygon (#321): nc_session_polygon_state reports live state and CreatePolygon points. */
     NcSessionConfig polygoning = {NC_ABI_VERSION, sizeof polygoning, NC_COMMAND_POLYGON, 0, 9, NULL};

@@ -63,6 +63,7 @@ EXPECTED_MENUS = (
 EXPECTED_RUNNABLE_COUNTS = {
     "File": 9,
     "Edit": 66,
+    "Edit": 53,
     "View": 15,
     "Curve": 48,
     "Surface": 15,

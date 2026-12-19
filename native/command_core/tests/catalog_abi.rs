@@ -135,6 +135,7 @@ fn catalog_abi_contract() {
     }
     let mut out = Out::new(64);
     assert_eq!(unsafe { nc_catalog_entry(225, &mut out.record) }, NOT_FOUND);
+    assert_eq!(unsafe { nc_catalog_entry(201, &mut out.record) }, NOT_FOUND);
 
     // Resolution follows the Rust resolver; nothing matched is NOT_FOUND.
     let (status, out) = resolve("m");
@@ -378,6 +379,7 @@ fn the_reported_registration_order_is_the_listing_order() {
     assert_eq!(configure(0, &[6, 1, 2, 3, 4, 5, 7, 8]), OK);
     let mut out = Out::new(64);
     assert_eq!(unsafe { nc_catalog_entry(192, &mut out.record) }, OK);
+    assert_eq!(unsafe { nc_catalog_entry(176, &mut out.record) }, OK);
     assert_eq!(
         (out.key(), out.record.provider),
         ("export", PROVIDER_EXPORT)
@@ -385,5 +387,8 @@ fn the_reported_registration_order_is_the_listing_order() {
     assert_eq!(unsafe { nc_catalog_entry(193, &mut out.record) }, OK);
     assert_eq!(out.key(), "import");
     assert_eq!(nc_catalog_count(), 225);
+    assert_eq!(unsafe { nc_catalog_entry(177, &mut out.record) }, OK);
+    assert_eq!(out.key(), "import");
+    assert_eq!(nc_catalog_count(), 201);
     assert_eq!(configure(0, &ALL), OK);
 }
