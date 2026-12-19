@@ -11,8 +11,9 @@ use narwhal_application_core::user_settings as us;
 use narwhal_host_chrome::panels::ai::AiKey;
 use narwhal_host_chrome::panels::dialog::DialogKey;
 use narwhal_host_chrome::Action as ChromeAction;
+use narwhal_host_document as hd;
 use narwhal_ui_core::routing::Key;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::sync::Arc;
 
 fn redraw() -> Changed {
@@ -234,17 +235,199 @@ impl App {
 
     fn after_ai_step(&mut self, step: crate::ai::Step) -> Changed {
         let mut c = redraw();
-        if step.document && self.refresh_display().is_ok() {
-            self.seen_revision = self
-                .history
-                .authority
-                .as_ref()
-                .map_or(self.seen_revision, |a| a.doc.revision());
-            c.upload = true;
+        let mut step = step;
+        loop {
+            if step.document && self.refresh_display().is_ok() {
+                self.seen_revision = self
+                    .history
+                    .authority
+                    .as_ref()
+                    .map_or(self.seen_revision, |a| a.doc.revision());
+                c.upload = true;
+            }
+            // A frame/selection call waits for the App (it owns views and selection).
+            let Some((kind, args)) = self.assistant.as_ref().and_then(Assistant::host_request)
+            else {
+                break;
+            };
+            let answer = if kind == "frame_objects" {
+                self.ai_frame_objects(&args)
+            } else {
+                self.ai_select_objects(&args)
+            };
+            let facts = self.host_facts();
+            let (Some(ai), Some(auth)) = (self.assistant.as_mut(), self.history.authority.as_mut())
+            else {
+                break;
+            };
+            step = ai.deliver_host(&mut auth.doc, &facts, answer);
         }
         self.sync_ai_panel();
         self.sync();
         c
+    }
+
+    /// One exchange with the conversation's workflow session.
+    fn ai_session_rpc(&self, request: &Value) -> Result<Value, String> {
+        let a = self.assistant.as_ref().ok_or("view_unavailable")?;
+        a.session_rpc(request)
+    }
+
+    /// MEASURED ai_modeling.py `select_objects`: the session plans the selection from the
+    /// current selection, the requested objects' state and the layer table; the App
+    /// selects exactly the planned objects. No camera, geometry or Undo change.
+    fn ai_select_objects(&mut self, args: &Value) -> Result<Value, String> {
+        const MAX_SCAN: usize = 10_000;
+        const MAX_SELECTION: usize = 64;
+        const NIL: &str = "00000000-0000-0000-0000-000000000000";
+        let doc = &self
+            .history
+            .authority
+            .as_ref()
+            .ok_or("selection_unavailable")?
+            .doc;
+        if doc.object_ids().len() > MAX_SCAN {
+            return Err("scan_limit".into());
+        }
+        let shown: Vec<[u8; 16]> = self.scene.doc.objects.iter().map(|o| o.id).collect();
+        let selected = self.scene.selected_ids();
+        let truncated = selected.len() > MAX_SELECTION;
+        let current: Vec<String> = selected
+            .iter()
+            .take(MAX_SELECTION)
+            .map(|id| hd::Id(*id).to_uuid_string())
+            .collect();
+        let candidates: Vec<Value> = args["object_ids"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .map(|v| {
+                let text = v.as_str().unwrap_or("");
+                let o = hd::Id::parse_uuid(text).and_then(|id| doc.object(id));
+                let present = o.is_some_and(|o| shown.contains(&o.id.0));
+                json!({"requested_id":text,
+                    "object_id":o.map(|o| o.id.to_uuid_string()),
+                    "layer_id":o.and_then(|o| doc.layer(o.attributes.layer))
+                        .map(|l| l.id.to_uuid_string()),
+                    "hidden":o.is_some_and(|o| o.attributes.hidden()),
+                    "locked":o.is_some_and(|o| o.attributes.locked()),
+                    "display_present":present,"display_visible":present})
+            })
+            .collect();
+        let layers: Vec<Value> = doc
+            .layers()
+            .iter()
+            .map(|l| {
+                let parent = l.parent.to_uuid_string();
+                json!({"id":l.id.to_uuid_string(),
+                    "parent_id":if parent == NIL { Value::Null } else { json!(parent) },
+                    "visible":l.visible,"locked":l.locked})
+            })
+            .collect();
+        let plan = crate::ai::rpc(
+            0,
+            &json!({"op":"plan_selection","mode":args["mode"],"object_ids":args["object_ids"],
+                "expected_selection_ids":args["expected_selection_ids"],
+                "expected_selection_token":args.get("expected_selection_token"),
+                "current_selection_ids":current,"current_selection_truncated":truncated,
+                "current_selection_token":null,"candidates":candidates,"layers":layers}),
+        )?;
+        let mut ids = Vec::new();
+        for v in plan["selected_ids"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        {
+            match v.as_str().and_then(hd::Id::parse_uuid) {
+                Some(id) if shown.contains(&id.0) => ids.push(id.0),
+                _ => return Err("display_unavailable".into()),
+            }
+        }
+        self.scene.reselect(&ids);
+        Ok(plan)
+    }
+
+    /// MEASURED ai_modeling.py `frame_objects`: the objects' exact bounds (OCCT, never
+    /// display meshes), the session's view basis for a requested direction, the objects
+    /// selected and zoomed to, and in perspective the session's conservative fit. The
+    /// active viewport only; the document is not changed.
+    fn ai_frame_objects(&mut self, args: &Value) -> Result<Value, String> {
+        let ids: Vec<String> = args["object_ids"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .map(|v| v.as_str().unwrap_or("").to_string())
+            .collect();
+        let doc = &self
+            .history
+            .authority
+            .as_ref()
+            .ok_or("view_unavailable")?
+            .doc;
+        let shown: Vec<[u8; 16]> = self.scene.doc.objects.iter().map(|o| o.id).collect();
+        let mut bounds = Vec::new();
+        let mut picked = Vec::new();
+        for text in &ids {
+            let id = hd::Id::parse_uuid(text)
+                .filter(|id| doc.object(*id).is_some())
+                .ok_or("object_not_found")?;
+            if !shown.contains(&id.0) {
+                return Err("display_unavailable".into());
+            }
+            let b = doc.exact_bounds(id).map_err(|e| e.message().to_string())?;
+            bounds.push([[b[0], b[1], b[2]], [b[3], b[4], b[5]]]);
+            picked.push(id.0);
+        }
+        if bounds.is_empty() {
+            return Err("object_not_found".into());
+        }
+        let direction = args.get("view_direction").filter(|d| !d.is_null());
+        let rotation = match direction {
+            Some(d) => {
+                let r = self.ai_session_rpc(&json!({"op":"modeling_view","direction":d}))?;
+                let m: [[f64; 3]; 3] = serde_json::from_value(r["rotation_rows"].clone())
+                    .map_err(|_| "view_unavailable")?;
+                Some(quaternion(m))
+            }
+            None => None,
+        };
+        let lo: [f64; 3] =
+            std::array::from_fn(|i| bounds.iter().map(|b| b[0][i]).fold(f64::INFINITY, f64::min));
+        let hi: [f64; 3] = std::array::from_fn(|i| {
+            bounds
+                .iter()
+                .map(|b| b[1][i])
+                .fold(f64::NEG_INFINITY, f64::max)
+        });
+        self.scene.reselect(&picked);
+        let cam = self.scene.camera_mut();
+        if let Some(q) = rotation {
+            cam.rotation = q;
+            cam.parallel = false;
+        }
+        cam.zoom_extents(lo, hi);
+        if !cam.parallel {
+            // The projection's x/y scales (window_matrix[0][0], [1][1]): the view rows
+            // are unit vectors, so each scaled row's length is its scale.
+            let m = cam.view_projection();
+            let scale =
+                |r: usize| (m[4 * r].powi(2) + m[4 * r + 1].powi(2) + m[4 * r + 2].powi(2)).sqrt();
+            let fit = self.ai_session_rpc(
+                &json!({"op":"modeling_frame","bounds":bounds,"projection":[scale(0),scale(1)]}),
+            )?;
+            let center: [f64; 3] =
+                serde_json::from_value(fit["center"].clone()).map_err(|_| "view_unavailable")?;
+            let distance = fit["distance"].as_f64().ok_or("view_unavailable")?;
+            let cam = self.scene.camera_mut();
+            cam.target = center;
+            cam.distance = cam.distance.max(distance);
+        }
+        Ok(
+            json!({"framed":true,"object_ids":ids,"scope":"active_viewport",
+            "document_mutated":false,"view_direction":direction}),
+        )
     }
 
     fn sync_ai_panel(&mut self) {
@@ -265,6 +448,47 @@ impl App {
             }
         }
     }
+}
+
+/// A rotation matrix (rows) as the camera's `(w, x, y, z)` quaternion (view to world,
+/// as Blender's `Matrix.to_quaternion`).
+fn quaternion(m: [[f64; 3]; 3]) -> [f64; 4] {
+    let t = m[0][0] + m[1][1] + m[2][2];
+    let q = if t > 0.0 {
+        let s = (t + 1.0).sqrt() * 2.0;
+        [
+            0.25 * s,
+            (m[2][1] - m[1][2]) / s,
+            (m[0][2] - m[2][0]) / s,
+            (m[1][0] - m[0][1]) / s,
+        ]
+    } else if m[0][0] > m[1][1] && m[0][0] > m[2][2] {
+        let s = (1.0 + m[0][0] - m[1][1] - m[2][2]).sqrt() * 2.0;
+        [
+            (m[2][1] - m[1][2]) / s,
+            0.25 * s,
+            (m[0][1] + m[1][0]) / s,
+            (m[0][2] + m[2][0]) / s,
+        ]
+    } else if m[1][1] > m[2][2] {
+        let s = (1.0 + m[1][1] - m[0][0] - m[2][2]).sqrt() * 2.0;
+        [
+            (m[0][2] - m[2][0]) / s,
+            (m[0][1] + m[1][0]) / s,
+            0.25 * s,
+            (m[1][2] + m[2][1]) / s,
+        ]
+    } else {
+        let s = (1.0 + m[2][2] - m[0][0] - m[1][1]).sqrt() * 2.0;
+        [
+            (m[1][0] - m[0][1]) / s,
+            (m[0][2] + m[2][0]) / s,
+            (m[1][2] + m[2][1]) / s,
+            0.25 * s,
+        ]
+    };
+    let n = q.iter().map(|c| c * c).sum::<f64>().sqrt();
+    q.map(|c| c / n)
 }
 
 /// The native Save dialog for an AI export's NEW destination (MEASURED ai_modeling.py:
@@ -458,5 +682,168 @@ mod tests {
         assert!(fake.1.lock().unwrap()[1]
             .to_string()
             .contains("data:image/jpeg;base64,"));
+    }
+
+    /// Selection and framing calls are carried out by the App on its own selection and
+    /// active view (MEASURED ai_modeling.py select_objects / frame_objects), with no
+    /// card, no document change and no Undo record.
+    #[test]
+    fn the_app_selects_and_frames_for_the_assistant() {
+        let mut a = app();
+        a.ai_config.model = "fixture".into();
+        a.ai_config.include_selection = true;
+        a.ensure_authority().unwrap();
+        let ids: Vec<String> = {
+            let doc = &mut a.history.authority.as_mut().unwrap().doc;
+            let layer = doc.current_layer();
+            let boxes: Vec<_> = [0.0, 40.0]
+                .iter()
+                .map(|x: &f64| {
+                    let (lo, hi) = (*x, x + 2.0);
+                    let b = hd::build::brep_box([
+                        [lo, 0.0, 0.0],
+                        [hi, 0.0, 0.0],
+                        [hi, 2.0, 0.0],
+                        [lo, 2.0, 0.0],
+                        [lo, 0.0, 2.0],
+                        [hi, 0.0, 2.0],
+                        [hi, 2.0, 2.0],
+                        [lo, 2.0, 2.0],
+                    ])
+                    .unwrap();
+                    doc.new_object(b, layer).unwrap()
+                })
+                .collect();
+            let mut t = doc.begin("fixture");
+            let ids = boxes
+                .into_iter()
+                .map(|o| t.add_object(o).unwrap().to_uuid_string())
+                .collect();
+            assert!(t.commit());
+            ids
+        };
+        a.refresh_display().unwrap();
+        a.seen_revision = a.history.authority.as_ref().unwrap().doc.revision();
+        let fake = Arc::new(Fake(
+            Mutex::new(vec![
+                wire("Framed.", &[]),
+                wire(
+                    "",
+                    &[
+                        (
+                            "s",
+                            "narwhal_select",
+                            json!({"mode":"replace","object_ids":[ids[0]],
+                                "expected_selection_ids":[]}),
+                        ),
+                        (
+                            "f",
+                            "narwhal_frame",
+                            json!({"object_ids":[ids[1]],"view_direction":[1.0,0.0,0.0]}),
+                        ),
+                    ],
+                ),
+            ]),
+            Mutex::new(Vec::new()),
+        ));
+        a.ai_transport = Some(fake.clone());
+        a.hud.chrome_state.ai.message = "show it".into();
+        let undos = a.history.authority.as_ref().unwrap().doc.undo_count();
+        a.ai_send();
+        settle(&mut a);
+        let body = fake.1.lock().unwrap().last().unwrap().clone();
+        let tool = |id: &str| -> Value {
+            let m = body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["role"] == "tool" && m["tool_call_id"] == id)
+                .cloned()
+                .unwrap();
+            serde_json::from_str(m["content"].as_str().unwrap()).unwrap()
+        };
+        let (s, f) = (tool("s"), tool("f"));
+        assert_eq!(s["is_error"], false, "{s}");
+        assert_eq!(f["is_error"], false, "{f}");
+        assert_eq!(f["output"]["framed"], true, "{f}");
+        // Framing selects what it frames: the second box, looked at from +X.
+        let picked = hd::Id::parse_uuid(&ids[1]).unwrap().0;
+        assert_eq!(a.scene.selected_ids(), vec![picked]);
+        let cam = a.scene.camera();
+        assert!(
+            (cam.target[0] - 41.0).abs() < 1e-9 && (cam.target[2] - 1.0).abs() < 1e-9,
+            "centred on the exact bounds: {:?}",
+            cam.target
+        );
+        // The session's conservative perspective fit (modeling::framing) holds.
+        let m = cam.view_projection();
+        let sx = (m[0].powi(2) + m[1].powi(2) + m[2].powi(2)).sqrt();
+        let sy = (m[4].powi(2) + m[5].powi(2) + m[6].powi(2)).sqrt();
+        let fit = 3f64.sqrt() * (1.0 + sx.max(sy).powi(2)).sqrt() * 1.15;
+        assert!(cam.distance >= fit - 1e-9, "{} < {fit}", cam.distance);
+        let fwd = cam.forward();
+        assert!((fwd[0] + 1.0).abs() < 1e-9, "looking along -X: {fwd:?}");
+        assert!(!cam.parallel);
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            undos,
+            "no document change"
+        );
+        assert!(a
+            .hud
+            .chrome_state
+            .ai
+            .lines
+            .contains(&("assistant".into(), "Framed.".into())));
+    }
+
+    /// A selection call alone selects exactly the planned objects.
+    #[test]
+    fn a_selection_call_selects_the_planned_objects() {
+        let mut a = app();
+        a.ai_config.model = "fixture".into();
+        a.ai_config.include_selection = true;
+        a.ensure_authority().unwrap();
+        let id = {
+            let doc = &mut a.history.authority.as_mut().unwrap().doc;
+            let layer = doc.current_layer();
+            let cv = [0.0, 0.0, 0.0, 3.0, 0.0, 0.0];
+            let c = hd::build::nurbs_curve(3, false, 2, 2, &cv, &[0.0, 1.0]).unwrap();
+            let o = doc.new_object(c, layer).unwrap();
+            let mut t = doc.begin("fixture");
+            let id = t.add_object(o).unwrap();
+            assert!(t.commit());
+            id
+        };
+        a.refresh_display().unwrap();
+        a.seen_revision = a.history.authority.as_ref().unwrap().doc.revision();
+        let fake = Arc::new(Fake(
+            Mutex::new(vec![
+                wire("Selected.", &[]),
+                wire(
+                    "",
+                    &[(
+                        "s",
+                        "narwhal_select",
+                        json!({"mode":"replace","object_ids":[id.to_uuid_string()],
+                            "expected_selection_ids":[]}),
+                    )],
+                ),
+            ]),
+            Mutex::new(Vec::new()),
+        ));
+        a.ai_transport = Some(fake.clone());
+        a.hud.chrome_state.ai.message = "select".into();
+        a.ai_send();
+        settle(&mut a);
+        let body = fake.1.lock().unwrap().last().unwrap().to_string();
+        assert_eq!(
+            a.scene.selected_ids(),
+            vec![id.0],
+            "{:?} {}",
+            a.hud.chrome_state.ai.lines,
+            fake.1.lock().unwrap().len()
+        );
+        assert!(body.contains("tool_call_id"), "the result was sent: {body}");
     }
 }
