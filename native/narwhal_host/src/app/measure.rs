@@ -742,7 +742,7 @@ impl App {
     }
 
     /// The object a typed name answers (its name, else its id string).
-    fn object_named(&self, text: &str) -> Option<(u32, hd::Id)> {
+    pub(super) fn object_named(&self, text: &str) -> Option<(u32, hd::Id)> {
         let a = self.history.authority.as_ref()?;
         self.scene
             .doc
