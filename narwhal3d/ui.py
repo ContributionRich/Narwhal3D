@@ -6778,10 +6778,6 @@ def _ai_finish_modeling(pending, result):
         _ai['document_identity'] = (app_state, app_state.model, app_state.model.file)
     text = ('Built ' + output['label'] + ' — ' + str(len(output['objects'])) + ' objects; one Undo step.'
             if not result['is_error'] else 'Modeling stopped: ' + output.get('code', 'unknown outcome'))
-    if output.get('document_settings') and not result['is_error']:
-        ds = output['document_settings']
-        scale_note = 'geometry scaled' if ds.get('geometry_scaled') else 'geometry not scaled'
-        text = f"Updated {output['label']} ({ds['unit_system']}; {scale_note}) — one Undo step."
     if output.get('undo_performed'):
         text = output['label'] + ' — restored the preceding document state.'
     _ai['state'].add_message('status', text)
@@ -6793,8 +6789,6 @@ def _ai_finish_modeling(pending, result):
                 ai_modeling.frame_objects(app_state,workflow,[row['object_id'] for row in output['objects']])
             except Exception:
                 _ai['state'].add_message('status','Modeling applied; some results could not be framed in the active view.')
-        elif output.get('document_settings'):
-            redraw_cmdbar()
         else:
             from .commands import ZoomCmd
             ZoomCmd()._zoom(selected=True)
@@ -6820,19 +6814,10 @@ class NARWHAL_OT_ai_modeling_approval(bpy.types.Operator):
         descriptor = self._pending['descriptor']
         self.layout.label(text=descriptor['batch']['label'] + ' — ' + descriptor['context']['units'])
         self.layout.label(text='One transaction / Undo step. Cancel applies nothing.')
-        ds_summary = descriptor.get('document_settings_summary')
-        if ds_summary:
-            for line in ds_summary.get('lines', ()):
-                self.layout.label(text=line)
-            if ds_summary.get('will_scale_geometry'):
-                self.layout.label(text='Rescales existing geometry and exact masters (Cancel changes nothing).')
-            else:
-                self.layout.label(text='Changes document settings without scaling geometry (Cancel changes nothing).')
-        else:
-            for step in descriptor['batch']['steps']:
-                action = step['action']
-                self.layout.label(text=step['name'] + ': ' + str(action))
-            self.layout.label(text='Replaces only explicitly listed UUIDs; other results are new objects.')
+        for step in descriptor['batch']['steps']:
+            action = step['action']
+            self.layout.label(text=step['name'] + ': ' + str(action))
+        self.layout.label(text='Replaces only explicitly listed UUIDs; other results are new objects.')
     def execute(self, context):
         try:
             return {'FINISHED'} if _ai_apply_modeling(True, self._pending) else {'CANCELLED'}

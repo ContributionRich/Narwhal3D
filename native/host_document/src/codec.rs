@@ -133,6 +133,8 @@ impl Writer {
 pub(crate) struct Export {
     pub units: u32,
     pub tolerance: f64,
+    pub angle_tolerance_radians: f64,
+    pub relative_tolerance: f64,
     pub layers: Vec<Layer>,
     pub objects: Vec<Object>,
     pub current_layer: Id,
@@ -158,6 +160,8 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
     }
     let units = r.u32()?;
     let tolerance = r.f64()?;
+    let angle_tolerance_radians = r.f64()?;
+    let relative_tolerance = r.f64()?;
     let mut layers = Vec::new();
     let mut by_index = HashMap::new();
     for _ in 0..r.u32()? {
@@ -311,6 +315,8 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
     Ok(Export {
         units,
         tolerance,
+        angle_tolerance_radians,
+        relative_tolerance,
         layers,
         objects,
         current_layer,
@@ -373,6 +379,8 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
     let mut w = Writer::default();
     w.u32(doc.units);
     w.f64(doc.tolerance);
+    w.f64(doc.angle_tolerance_radians);
+    w.f64(doc.relative_tolerance);
     w.u32(doc.layers.len() as u32);
     for layer in &doc.layers {
         w.id(layer.id);

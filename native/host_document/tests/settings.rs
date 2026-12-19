@@ -198,6 +198,76 @@ fn unit_change_scales_on_yes_keeps_numbers_on_no_and_keeps_the_tolerance() {
 }
 
 #[test]
+fn document_settings_updates_units_and_tolerances_atomically_in_one_undo_record() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("set-doc-settings");
+    let src = fixture(&s);
+    let mut doc = Document::open_3dm(&src).unwrap();
+    let orig_angle = doc.angle_tolerance_degrees();
+    let orig_rel = doc.relative_tolerance();
+    let before = doc.undo_count();
+
+    // Invalid tolerance refuses without changing units, tolerances, geometry, or Undo.
+    {
+        let mut tx = doc.begin("Bad settings");
+        assert!(tx
+            .set_document_settings(Some(UNITS_INCHES), true, Some(-0.01), None, None)
+            .is_err());
+        assert!(tx
+            .set_document_settings(Some(UNITS_INCHES), true, None, Some(0.0), None)
+            .is_err());
+        assert!(tx
+            .set_document_settings(Some(UNITS_INCHES), true, None, None, Some(f64::NAN))
+            .is_err());
+        assert!(!tx.commit());
+    }
+    assert_eq!(doc.undo_count(), before);
+    assert_eq!(doc.units(), (UNITS_MILLIMETERS, 0.001));
+    assert_eq!(point(&doc, 1), [1.0, 0.0, 0.0]);
+
+    // Combined units + scaling + all tolerances commits in ONE Undo record.
+    let mut tx = doc.begin("Document settings");
+    let factor = tx
+        .set_document_settings(
+            Some(UNITS_METERS),
+            true,
+            Some(0.0005),
+            Some(0.5),
+            Some(0.005),
+        )
+        .unwrap();
+    assert!((factor - 0.001).abs() < 1e-12);
+    assert!(tx.commit());
+    assert_eq!(doc.undo_count(), before + 1);
+    assert_eq!(doc.units(), (UNITS_METERS, 0.0005));
+    assert!((doc.angle_tolerance_degrees() - 0.5).abs() < 1e-12);
+    assert!((doc.relative_tolerance() - 0.005).abs() < 1e-12);
+    assert!(near(&point(&doc, 1), &[0.001, 0.0, 0.0]));
+
+    // Save + reopen persists all tolerances.
+    let out = s.file("doc-settings.3dm");
+    doc.save_3dm(&out).unwrap();
+    let reopened = Document::open_3dm(&out).unwrap();
+    assert_eq!(reopened.units(), (UNITS_METERS, 0.0005));
+    assert!((reopened.angle_tolerance_degrees() - 0.5).abs() < 1e-12);
+    assert!((reopened.relative_tolerance() - 0.005).abs() < 1e-12);
+
+    // One Undo restores units, all tolerances, and geometry together; Redo reapplies all.
+    doc.undo().unwrap();
+    assert_eq!(doc.units(), (UNITS_MILLIMETERS, 0.001));
+    assert!((doc.angle_tolerance_degrees() - orig_angle).abs() < 1e-12);
+    assert!((doc.relative_tolerance() - orig_rel).abs() < 1e-12);
+    assert_eq!(point(&doc, 1), [1.0, 0.0, 0.0]);
+    doc.redo().unwrap();
+    assert_eq!(doc.units(), (UNITS_METERS, 0.0005));
+    assert!((doc.angle_tolerance_degrees() - 0.5).abs() < 1e-12);
+    assert!((doc.relative_tolerance() - 0.005).abs() < 1e-12);
+    assert!(near(&point(&doc, 1), &[0.001, 0.0, 0.0]));
+}
+
+#[test]
 fn document_and_object_user_text() {
     if !require_opennurbs() {
         return;

@@ -52,4 +52,7 @@ mutant ungroup-not-grouped-admitted src/extension.rs 's/return Err\("object_not_
 mutant ungroup-locked-admitted src/extension.rs 's/fn ungroupable\(doc: &Document, id: Id\) -> Result<\(\), &.static str> \{\n    deletable\(doc, id\)\?;/fn ungroupable(doc: \&Document, id: Id) -> Result<(), \&'"'"'static str> {\n    let _ = deletable;/'
 mutant ungroup-keeps-groups src/extension.rs 's/        o\.attributes\.groups\.clear\(\);\n//'
 mutant ungroup-card-no-groups src/extension.rs 's/"groups":o\.map\(\|o\| o\.attributes\.groups\.iter\(\)/"groups":o.map(|o| o.attributes.groups.iter().take(0)/'
+mutant document-settings-refused src/exec.rs 's/\| Action::DocumentSettings \{ \.\. \} => continue,/            => continue,\n            Action::DocumentSettings { .. } => "native_kernel_operation_unavailable",/'
+mutant document-settings-ignores-scale src/exec.rs 's/tx\.set_document_settings\(\n\s*target_unit_code,\n\s*plan\.will_scale_geometry,/tx.set_document_settings(\n            target_unit_code,\n            false,/'
+mutant document-settings-preserves-refusal-lost src/lib.rs 's/if exec::is_document_settings_refusal\(code\) \{/if false && exec::is_document_settings_refusal(code) {/'
 exit $fail

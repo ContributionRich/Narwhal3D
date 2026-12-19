@@ -109,6 +109,47 @@ pub fn unit_name(units: u32) -> &'static str {
     }
 }
 
+/// Inverse of [`unit_name`] for the 24 fixed-scale openNURBS `ON::LengthUnitSystem` values.
+/// Refuses placeholders (`None`/`Unset`), `CustomUnits`, and unknown unit names (`None`).
+pub fn unit_code(name: &str) -> Option<u32> {
+    match name {
+        "Microns" => Some(1),
+        "Millimeters" => Some(2),
+        "Centimeters" => Some(3),
+        "Meters" => Some(4),
+        "Kilometers" => Some(5),
+        "Microinches" => Some(6),
+        "Mils" => Some(7),
+        "Inches" => Some(8),
+        "Feet" => Some(9),
+        "Miles" => Some(10),
+        "Angstroms" => Some(12),
+        "Nanometers" => Some(13),
+        "Decimeters" => Some(14),
+        "Dekameters" => Some(15),
+        "Hectometers" => Some(16),
+        "Megameters" => Some(17),
+        "Gigameters" => Some(18),
+        "Yards" => Some(19),
+        "PrinterPoints" | "PrintersPoints" => Some(20),
+        "PrinterPicas" | "PrintersPicas" => Some(21),
+        "NauticalMiles" => Some(22),
+        "AstronomicalUnits" => Some(23),
+        "LightYears" => Some(24),
+        "Parsecs" => Some(25),
+        _ => None,
+    }
+}
+
+fn validated_extra_tolerances(doc: &Document) -> Result<(f64, f64), &'static str> {
+    let angle_deg = doc.angle_tolerance_degrees();
+    let rel = doc.relative_tolerance();
+    if !angle_deg.is_finite() || angle_deg <= 0.0 || !rel.is_finite() || rel <= 0.0 {
+        return Err("read_failed");
+    }
+    Ok((angle_deg, rel))
+}
+
 fn text(s: &str) -> String {
     s.chars().take(MAX_NAME).collect()
 }
@@ -320,16 +361,21 @@ pub(crate) fn read(
             "blender_version": "",
             "permissions": {"read_only": true, "mutations": false},
         })),
-        "narwhal.document_summary" => Ok(json!({
-            "object_count": doc.object_ids().len(),
-            "layer_count": doc.layers().len(),
-            "unit_system": unit_name(units),
-            "tolerance": tolerance,
-            "current_layer_index": current_layer_index,
-            "title": text(&facts.title),
-            "modified": doc.is_modified(),
-            "revision": Value::Null,
-        })),
+        "narwhal.document_summary" => {
+            let (angle_tolerance_degrees, relative_tolerance) = validated_extra_tolerances(doc)?;
+            Ok(json!({
+                "object_count": doc.object_ids().len(),
+                "layer_count": doc.layers().len(),
+                "unit_system": unit_name(units),
+                "tolerance": tolerance,
+                "angle_tolerance_degrees": angle_tolerance_degrees,
+                "relative_tolerance": relative_tolerance,
+                "current_layer_index": current_layer_index,
+                "title": text(&facts.title),
+                "modified": doc.is_modified(),
+                "revision": Value::Null,
+            }))
+        }
         "narwhal.objects" => {
             let ids = doc.object_ids();
             Ok(page(
@@ -437,8 +483,11 @@ pub(crate) fn read(
             })
         }
         "narwhal.workspace" => {
+            let (angle_tolerance_degrees, relative_tolerance) = validated_extra_tolerances(doc)?;
             let mut result = json!({
                 "unit_system": unit_name(units), "tolerance": tolerance,
+                "angle_tolerance_degrees": angle_tolerance_degrees,
+                "relative_tolerance": relative_tolerance,
                 "current_layer_index": current_layer_index,
                 "active_command": {"busy": facts.active_command.is_some(),
                     "name": facts.active_command.as_deref().map(text),
@@ -602,4 +651,29 @@ pub(crate) fn history(doc: &Document, args: &Map<String, Value>) -> Result<Value
         "current_step_id": undo.last().map(|(id, _)| json!(id)).unwrap_or(Value::Null),
         "provenance": provenance("host_document_history"),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use narwhal_automation::document_settings::UNIT_SCALE_MM;
+
+    #[test]
+    fn unit_code_roundtrips_all_24_fixed_units_and_refuses_placeholders() {
+        for (name, _) in UNIT_SCALE_MM {
+            let code = unit_code(name).expect(name);
+            let round = unit_name(code);
+            assert!(
+                round == name
+                    || (name == "PrinterPoints" && round == "PrintersPoints")
+                    || (name == "PrinterPicas" && round == "PrintersPicas"),
+                "{name} -> {code} -> {round}"
+            );
+        }
+        assert_eq!(unit_code("PrintersPoints"), Some(20));
+        assert_eq!(unit_code("PrintersPicas"), Some(21));
+        for refused in ["None", "Unset", "CustomUnits", "Furlongs", ""] {
+            assert_eq!(unit_code(refused), None, "{refused}");
+        }
+    }
 }

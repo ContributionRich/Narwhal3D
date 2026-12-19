@@ -158,8 +158,11 @@ pub fn canonical_unit_system(raw: &str) -> Result<&'static str, &'static str> {
         "ft" | "foot" | "feet" => Ok("Feet"),
         "yd" | "yard" => Ok("Yards"),
         "mi" | "mile" => Ok("Miles"),
-        "printerpoint" | "printer point" | "printer points" => Ok("PrinterPoints"),
-        "printerpica" | "printer pica" | "printer picas" => Ok("PrinterPicas"),
+        "printerpoint" | "printer point" | "printer points" | "printerspoint"
+        | "printerspoints" => Ok("PrinterPoints"),
+        "printerpica" | "printer pica" | "printer picas" | "printerspica" | "printerspicas" => {
+            Ok("PrinterPicas")
+        }
         "nauticalmile" | "nautical mile" | "nautical miles" => Ok("NauticalMiles"),
         "au" | "astronomicalunit" | "astronomical unit" | "astronomical units" => {
             Ok("AstronomicalUnits")
@@ -685,6 +688,8 @@ mod tests {
         }
         assert_eq!(canonical_unit_system("mm"), Ok("Millimeters"));
         assert_eq!(canonical_unit_system("inches"), Ok("Inches"));
+        assert_eq!(canonical_unit_system("PrintersPoints"), Ok("PrinterPoints"));
+        assert_eq!(canonical_unit_system("PrintersPicas"), Ok("PrinterPicas"));
         assert_eq!(canonical_unit_system("None"), Err("non_unit_placeholder"));
         assert_eq!(canonical_unit_system("Unset"), Err("non_unit_placeholder"));
         assert_eq!(

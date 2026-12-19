@@ -369,7 +369,16 @@ impl HostAutomation {
                 if let Some(ext) = extension::parse(args)? {
                     return self.stage_extension(doc, facts, ext);
                 }
-                modeling::validate_mcp(tool, args).map_err(|_| "invalid_arguments")?;
+                if let Err(code) = modeling::validate_mcp(tool, args) {
+                    if exec::is_document_settings_refusal(code) {
+                        let req_id = args.get("request_id").and_then(Value::as_str);
+                        let advice = self.advice(req_id, "refused", Some(code), true);
+                        return Ok(
+                            json!({"status":"refused","applied":false,"code":code,"recovery_advice":advice}),
+                        );
+                    }
+                    return Err("invalid_arguments");
+                }
                 self.stage_model(doc, facts, args)
             }
             "narwhal.model_result" => {
@@ -483,6 +492,12 @@ impl HostAutomation {
                 "guidance":"This operation is not implemented in the native host yet; do not retry it."}),
             );
         }
+        if let Some(code) = exec::document_settings_refusal(doc, &batch) {
+            let advice = self.advice(Some(&request_id), "refused", Some(code), true);
+            return Ok(
+                json!({"status":"refused","applied":false,"code":code,"recovery_advice":advice}),
+            );
+        }
         let constraints = match args.get("constraints") {
             Some(c) if !c.is_null() => {
                 Some(serde_json::from_value(c.clone()).map_err(|_| "invalid_arguments")?)
@@ -516,7 +531,7 @@ impl HostAutomation {
                 request_id: request_id.clone(),
                 kind: ReviewKind::Model,
                 label: batch.label.clone(),
-                summary: exec::summary(&batch),
+                summary: exec::summary(&batch, staged.get("document_settings_summary")),
             },
             ticket: Some(ticket),
             batch: serde_json::to_value(&batch).map_err(|_| "read_failed")?,

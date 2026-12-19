@@ -1226,3 +1226,423 @@ fn history_read_lists_labelled_steps_and_the_current_position() {
         assert_eq!(r.err("narwhal.history", bad), "invalid_arguments");
     }
 }
+
+#[test]
+fn document_settings_reads_edits_scales_rolls_back_and_undoes_atomically() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+
+    // 1. Read initial units & all three tolerances via document_summary and workspace.
+    let summary = r.ok("narwhal.document_summary", json!({}));
+    let ws = r.ok("narwhal.workspace", json!({}));
+    assert_eq!(summary["unit_system"], ws["unit_system"]);
+    assert_eq!(summary["tolerance"], ws["tolerance"]);
+    assert_eq!(
+        summary["angle_tolerance_degrees"],
+        ws["angle_tolerance_degrees"]
+    );
+    assert_eq!(summary["relative_tolerance"], ws["relative_tolerance"]);
+    assert!(summary["angle_tolerance_degrees"].as_f64().unwrap() > 0.0);
+    assert!(summary["relative_tolerance"].as_f64().unwrap() > 0.0);
+
+    let ds_step = |unit_system: Value,
+                   scale_geometry: Value,
+                   abs_tol: Value,
+                   angle_deg: Value,
+                   rel_tol: Value| {
+        step(
+            "ds",
+            "Document settings",
+            true,
+            Value::Null,
+            json!({
+                "op": "document_settings",
+                "unit_system": unit_system,
+                "scale_geometry": scale_geometry,
+                "absolute_tolerance": abs_tol,
+                "angle_tolerance_degrees": angle_deg,
+                "relative_tolerance": rel_tol,
+            }),
+        )
+    };
+
+    // If a fresh document starts in "None", scaling is refused before review while
+    // tolerance-only and unscaled unit assignment succeed.
+    if summary["unit_system"] == "None" {
+        let undo_before = r.doc.undo_count();
+        let refused = r.ok(
+            "narwhal.model",
+            json!({"request_id":"ds-none-scale","batch":ds_step(json!("Millimeters"), json!(true), Value::Null, Value::Null, Value::Null)}),
+        );
+        assert_eq!(refused["status"], "refused", "{refused}");
+        assert_eq!(
+            refused["code"], "current_unit_scale_unavailable_for_scaling",
+            "{refused}"
+        );
+        assert_eq!(r.doc.undo_count(), undo_before);
+    }
+
+    // Set baseline Millimeters + known tolerances (unscaled).
+    let init = r.model(
+        "ds-init",
+        ds_step(
+            json!("Millimeters"),
+            json!(false),
+            json!(0.01),
+            json!(1.0),
+            json!(0.01),
+        ),
+        true,
+    );
+    assert_eq!(init["is_error"], false, "{init}");
+
+    // Create a 10x10x10 box at [0,0,0].
+    let box1_res = r.model(
+        "ds-box1",
+        step(
+            "b1",
+            "Box1",
+            true,
+            Value::Null,
+            json!({"op":"box","origin":[0,0,0],"size":[10,10,10]}),
+        ),
+        true,
+    );
+    let box1_id = Id::parse_uuid(
+        box1_res["output"]["objects"][0]["object_id"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let box_bounds = |r: &Rig, id: Id| {
+        let bytes = r.doc.geometry_archive(id).unwrap();
+        narwhal_host_document::geometry_facts(&bytes).unwrap().0
+    };
+    assert_eq!(box_bounds(&r, box1_id), [0.0, 0.0, 0.0, 10.0, 10.0, 10.0]);
+
+    // 2. Refused / invalid inputs produce named refusal codes with zero doc/undo change.
+    let undo_before = r.doc.undo_count();
+    let rev_before = r.doc.revision();
+    for (rid, batch, expected_code) in [
+        (
+            "bad-unit",
+            ds_step(
+                json!("Furlongs"),
+                json!(true),
+                Value::Null,
+                Value::Null,
+                Value::Null,
+            ),
+            "unknown_unit_system",
+        ),
+        (
+            "bad-none",
+            ds_step(
+                json!("None"),
+                json!(false),
+                Value::Null,
+                Value::Null,
+                Value::Null,
+            ),
+            "non_unit_placeholder",
+        ),
+        (
+            "bad-custom",
+            ds_step(
+                json!("CustomUnits"),
+                json!(false),
+                Value::Null,
+                Value::Null,
+                Value::Null,
+            ),
+            "custom_units_unsupported",
+        ),
+        (
+            "bad-missing-scale",
+            ds_step(
+                json!("Inches"),
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                Value::Null,
+            ),
+            "scale_geometry_required_on_unit_change",
+        ),
+        (
+            "bad-scale-no-unit",
+            ds_step(
+                Value::Null,
+                json!(true),
+                json!(0.001),
+                Value::Null,
+                Value::Null,
+            ),
+            "scale_geometry_requires_unit_system",
+        ),
+        (
+            "bad-empty",
+            ds_step(
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                Value::Null,
+            ),
+            "empty_document_settings_update",
+        ),
+        (
+            "bad-abs-zero",
+            ds_step(
+                Value::Null,
+                Value::Null,
+                json!(0.0),
+                Value::Null,
+                Value::Null,
+            ),
+            "invalid_absolute_tolerance",
+        ),
+        (
+            "bad-abs-neg",
+            ds_step(
+                Value::Null,
+                Value::Null,
+                json!(-0.01),
+                Value::Null,
+                Value::Null,
+            ),
+            "invalid_absolute_tolerance",
+        ),
+        (
+            "bad-angle",
+            ds_step(
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                json!(180.0),
+                Value::Null,
+            ),
+            "invalid_angle_tolerance",
+        ),
+        (
+            "bad-rel",
+            ds_step(
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                json!(2.0),
+            ),
+            "invalid_relative_tolerance",
+        ),
+    ] {
+        let v = r.ok("narwhal.model", json!({"request_id":rid,"batch":batch}));
+        assert_eq!(v["status"], "refused", "{rid}: {v}");
+        assert_eq!(v["code"], expected_code, "{rid}: {v}");
+        assert_eq!(v["applied"], false, "{rid}: {v}");
+        assert!(r.auto.pending_review().is_none());
+    }
+    assert_eq!(r.doc.undo_count(), undo_before);
+    assert_eq!(r.doc.revision(), rev_before);
+
+    // 3. Denied approval leaves document and Undo untouched.
+    let denied = r.model(
+        "ds-deny",
+        ds_step(
+            json!("Meters"),
+            json!(true),
+            json!(0.001),
+            Value::Null,
+            Value::Null,
+        ),
+        false,
+    );
+    assert_eq!(denied["output"]["code"], "modeling_rejected");
+    assert_eq!(r.doc.undo_count(), undo_before);
+    assert_eq!(r.doc.units().0, narwhal_host_document::UNITS_MILLIMETERS);
+    assert_eq!(box_bounds(&r, box1_id), [0.0, 0.0, 0.0, 10.0, 10.0, 10.0]);
+
+    // 4. Unscaled unit change keeps geometry numbers unchanged in ONE Undo record.
+    let unscaled = r.model(
+        "ds-unscaled",
+        ds_step(
+            json!("Centimeters"),
+            json!(false),
+            Value::Null,
+            Value::Null,
+            Value::Null,
+        ),
+        true,
+    );
+    assert_eq!(unscaled["is_error"], false, "{unscaled}");
+    assert_eq!(
+        unscaled["output"]["document_settings"]["geometry_scaled"],
+        false
+    );
+    assert_eq!(unscaled["output"]["document_settings"]["scale_factor"], 1.0);
+    assert_eq!(r.doc.undo_count(), undo_before + 1);
+    assert_eq!(
+        r.doc.units(),
+        (narwhal_host_document::UNITS_CENTIMETERS, 0.01)
+    );
+    assert_eq!(box_bounds(&r, box1_id), [0.0, 0.0, 0.0, 10.0, 10.0, 10.0]);
+
+    // 5. Combined unit + scaling + tolerances in ONE request & ONE Undo record.
+    let staged = r.ok(
+        "narwhal.model",
+        json!({
+            "request_id": "ds-scaled",
+            "batch": ds_step(json!("Inches"), json!(true), Value::Null, json!(0.5), json!(0.005)),
+        }),
+    );
+    assert_eq!(staged["status"], "awaiting_local_review");
+    let review = r.auto.pending_review().unwrap().clone();
+    assert_eq!(
+        review.summary["document_settings_summary"]["will_scale_geometry"],
+        true
+    );
+    r.auto.decide(&mut r.doc, &r.facts, true).unwrap();
+    let scaled_res =
+        r.ok("narwhal.model_result", json!({"request_id":"ds-scaled"}))["result"].clone();
+    assert_eq!(scaled_res["is_error"], false, "{scaled_res}");
+    let ds = &scaled_res["output"]["document_settings"];
+    let expected_factor = 10.0 / 25.4;
+    assert_eq!(ds["unit_system"], "Inches");
+    assert_eq!(ds["geometry_scaled"], true);
+    assert!((ds["scale_factor"].as_f64().unwrap() - expected_factor).abs() < 1e-12);
+    assert_eq!(ds["scaled_object_count"], 1);
+    assert_eq!(r.doc.undo_count(), undo_before + 2);
+    assert_eq!(r.doc.units().0, narwhal_host_document::UNITS_INCHES);
+    assert!((r.doc.units().1 - 0.01 * expected_factor).abs() < 1e-12);
+    assert!((r.doc.angle_tolerance_degrees() - 0.5).abs() < 1e-12);
+    assert!((r.doc.relative_tolerance() - 0.005).abs() < 1e-12);
+
+    let scaled_box = box_bounds(&r, box1_id);
+    for (got, want) in scaled_box.iter().zip([
+        0.0,
+        0.0,
+        0.0,
+        10.0 * expected_factor,
+        10.0 * expected_factor,
+        10.0 * expected_factor,
+    ]) {
+        assert!((got - want).abs() < 1e-9, "got={got} want={want}");
+    }
+
+    let read_after = r.ok("narwhal.document_summary", json!({}));
+    assert_eq!(read_after["unit_system"], "Inches");
+    assert!((read_after["tolerance"].as_f64().unwrap() - 0.01 * expected_factor).abs() < 1e-12);
+    assert!((read_after["angle_tolerance_degrees"].as_f64().unwrap() - 0.5).abs() < 1e-12);
+    assert!((read_after["relative_tolerance"].as_f64().unwrap() - 0.005).abs() < 1e-12);
+
+    // 6. Single Undo restores units, all tolerances, AND geometry; Redo reapplies all.
+    let undo_mcp = r.model(
+        "ds-undo",
+        step(
+            "u",
+            "Undo settings",
+            true,
+            Value::Null,
+            json!({"op":"undo"}),
+        ),
+        true,
+    );
+    assert_eq!(undo_mcp["output"]["undo_performed"], true, "{undo_mcp}");
+    assert_eq!(r.doc.undo_count(), undo_before + 1);
+    assert_eq!(
+        r.doc.units(),
+        (narwhal_host_document::UNITS_CENTIMETERS, 0.01)
+    );
+    assert!((r.doc.angle_tolerance_degrees() - 1.0).abs() < 1e-12);
+    assert!((r.doc.relative_tolerance() - 0.01).abs() < 1e-12);
+    assert_eq!(box_bounds(&r, box1_id), [0.0, 0.0, 0.0, 10.0, 10.0, 10.0]);
+
+    let redo_mcp = r.model(
+        "ds-redo",
+        step(
+            "r",
+            "Redo settings",
+            true,
+            Value::Null,
+            json!({"op":"redo"}),
+        ),
+        true,
+    );
+    assert_eq!(redo_mcp["output"]["redo_performed"], true, "{redo_mcp}");
+    assert_eq!(r.doc.undo_count(), undo_before + 2);
+    assert_eq!(r.doc.units().0, narwhal_host_document::UNITS_INCHES);
+    assert!((r.doc.angle_tolerance_degrees() - 0.5).abs() < 1e-12);
+    assert!((r.doc.relative_tolerance() - 0.005).abs() < 1e-12);
+    for (got, want) in box_bounds(&r, box1_id).iter().zip([
+        0.0,
+        0.0,
+        0.0,
+        10.0 * expected_factor,
+        10.0 * expected_factor,
+        10.0 * expected_factor,
+    ]) {
+        assert!((got - want).abs() < 1e-9, "got={got} want={want}");
+    }
+
+    // 7. Tolerance-only edit + explicit absolute_tolerance with scaling both work in 1 Undo.
+    let tol_only = r.model(
+        "ds-tol",
+        ds_step(
+            Value::Null,
+            Value::Null,
+            json!(0.002),
+            json!(0.25),
+            json!(0.0025),
+        ),
+        true,
+    );
+    assert_eq!(tol_only["is_error"], false, "{tol_only}");
+    assert_eq!(r.doc.undo_count(), undo_before + 3);
+    assert!((r.doc.units().1 - 0.002).abs() < 1e-12);
+    assert!((r.doc.angle_tolerance_degrees() - 0.25).abs() < 1e-12);
+    assert!((r.doc.relative_tolerance() - 0.0025).abs() < 1e-12);
+    r.doc.undo().unwrap();
+    assert!((r.doc.angle_tolerance_degrees() - 0.5).abs() < 1e-12);
+    r.doc.redo().unwrap();
+
+    // 8. Mid-operation scaling failure (second object has an un-transformable master)
+    // rolls back the first scaled object, units, tolerances, and adds zero Undo records.
+    let mut master_obj = r.doc.object(box1_id).unwrap().clone();
+    master_obj.id = Id::new_random();
+    master_obj.master = Some(narwhal_host_document::Master::new(
+        std::sync::Arc::from(b"not-valid-bintools".as_slice()),
+        serde_json::Map::new(),
+    ));
+    let mut tx = r.doc.begin("Add master");
+    tx.add_object(master_obj).unwrap();
+    assert!(tx.commit());
+
+    let pre_fail_undo = r.doc.undo_count();
+    let pre_fail_units = r.doc.units();
+    let pre_fail_angle = r.doc.angle_tolerance_degrees();
+    let pre_fail_rel = r.doc.relative_tolerance();
+    let pre_fail_box = box_bounds(&r, box1_id);
+    let failed = r.model(
+        "ds-mid-fail",
+        ds_step(
+            json!("Millimeters"),
+            json!(true),
+            json!(0.05),
+            json!(2.0),
+            json!(0.02),
+        ),
+        true,
+    );
+    assert_eq!(failed["is_error"], true, "{failed}");
+    assert_eq!(
+        failed["output"]["reason"], "exact_master_scaling_failed",
+        "{failed}"
+    );
+    assert_eq!(failed["output"]["rollback_confirmed"], true, "{failed}");
+    assert_eq!(r.doc.undo_count(), pre_fail_undo);
+    assert_eq!(r.doc.units(), pre_fail_units);
+    assert_eq!(r.doc.angle_tolerance_degrees(), pre_fail_angle);
+    assert_eq!(r.doc.relative_tolerance(), pre_fail_rel);
+    assert_eq!(box_bounds(&r, box1_id), pre_fail_box);
+}
