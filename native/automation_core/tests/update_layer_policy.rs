@@ -499,6 +499,50 @@ fn update_layer_review_binding_receipt_verification_undo_and_manifest() {
         false,
     )
     .unwrap();
+
+    // Non-rename edit (color only) preserves pre-existing imported names without failing valid_layer_name.
+    let color_only_batch: Batch = serde_json::from_value(json!({
+        "label": "Recolor imported layer",
+        "steps": [{
+            "id": "recolor",
+            "name": "Recolor",
+            "publish": true,
+            "replace": null,
+            "action": {
+                "op": "update_layer",
+                "layer_id": CHILD,
+                "color": [10, 20, 30]
+            }
+        }]
+    }))
+    .unwrap();
+    let imported_receipt = json!({
+        "applied": true,
+        "label": "Recolor imported layer",
+        "objects": [],
+        "layer": {
+            "step": "recolor",
+            "layer_id": CHILD,
+            "name": "Imported::Legacy ",
+            "parent_id": ROOT,
+            "color": [10, 20, 30, 255],
+            "visible": true,
+            "locked": false,
+            "inherited_visible": true,
+            "inherited_locked": false,
+            "is_current": false,
+            "object_count": 0
+        },
+        "units": "Millimeters",
+        "undo": "AI Recolor imported layer",
+        "undo_serial": 18,
+        "assembly": false,
+        "visual_quality_evaluated": false
+    });
+    assert_eq!(
+        color_only_batch.check_output(&imported_receipt, 0.001),
+        Ok(())
+    );
     assert_eq!(gate.evidence()["last_undo"], true);
 
     // Capability manifest, MCP validator, and scoped authority all register `update_layer`.

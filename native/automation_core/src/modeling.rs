@@ -764,8 +764,9 @@ impl Batch {
                 && layer["step"] == step.id
                 && crate::workspace::valid_parent_id(actual_id)
                 && actual_id.eq_ignore_ascii_case(layer_id)
-                && crate::workspace::valid_layer_name(actual_name)
-                && name.as_ref().is_none_or(|expected| actual_name == expected)
+                && name.as_ref().is_none_or(|expected| {
+                    crate::workspace::valid_layer_name(actual_name) && actual_name == expected
+                })
                 && valid_color
                 && color.is_none_or(|rgb| layer["color"] == json!([rgb[0], rgb[1], rgb[2], 255]))
                 && visible.is_none_or(|expected| actual_visible == expected)

@@ -1821,8 +1821,8 @@ class NarwhalModel:
             return None
         snap = held[0]
         fresh = self._snapshot_document({}, {})
-        for field in ('settings', 'strings', 'layers', 'groups', 'materials',
-                      'material_layers', 'linetypes', 'linetype_layers'):
+        for field in ('settings', 'strings', 'layers', 'current_layer_id', 'groups',
+                      'materials', 'material_layers', 'linetypes', 'linetype_layers'):
             setattr(snap, field, getattr(fresh, field))
         return snap
 

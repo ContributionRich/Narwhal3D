@@ -1477,6 +1477,20 @@ class ModelingHost(unittest.TestCase):
         self.assertTrue(sib_row['visible_local'])
         self.assertFalse(sib_row['locked_local'])
 
+        # Precaught undo snapshot refreshes current_layer_id when current layer changed before note_change().
+        default_idx = 0
+        self.m.precapture_snapshot(lambda: (len(self.m.file.Objects), len(self.m.file.Layers)))
+        self.m.set_current_layer(default_idx)
+        token, descriptor = self.stage([step('recolor_cur', dict(
+            op='update_layer', layer_id=work_id, make_current=True,
+        ))], continuation=True)
+        precap_res = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(token, [precap_res], DOC)
+        self.assertFalse(precap_res['is_error'], precap_res)
+        self.assertEqual(self.m.current_layer_index, work_idx)
+        self.ctx.undo_last()
+        self.assertEqual(self.m.current_layer_index, default_idx)
+
     def test_create_group_explicit_uuids_undo_redo_save_and_rollback(self):
         rows = self.apply([
             step('a', dict(op='box', origin=[0, 0, 0], size=[2, 2, 2])),
