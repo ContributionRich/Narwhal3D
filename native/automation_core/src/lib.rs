@@ -1,6 +1,7 @@
 //! Native CAD conversation backend. No HTTP, Blender, command or kernel access.
 pub mod actions;
 pub mod ai_selection;
+pub mod allowlisted_commands;
 pub mod approval_lifecycle;
 pub mod box_action;
 pub mod candidate_workspace;
@@ -505,6 +506,21 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     if let Input::CompileRailPipeDesign { request } = request {
         let packet = rail_pipe_design::compile(&request)?;
         return Ok(json!({"status":"rail_pipe_design_compiled","packet":packet}));
+    }
+    if let Input::PlanAllowlistedCommand { command, tolerance } = request {
+        let modeling::Action::Command {
+            name,
+            options,
+            points,
+            objects,
+        } = command
+        else {
+            return Err("command_not_allowlisted");
+        };
+        let plan = allowlisted_commands::plan_command_action(
+            &name, &options, &points, &objects, tolerance,
+        )?;
+        return Ok(json!({"status":"allowlisted_command_planned","plan":plan}));
     }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());

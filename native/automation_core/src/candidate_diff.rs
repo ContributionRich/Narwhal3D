@@ -637,6 +637,7 @@ fn is_sequence_field(op: &str, key: &str) -> bool {
             | ("loft", "sections")
             | ("join", "sources")
             | ("create_group", "object_ids")
+            | ("command", "points" | "objects")
     )
 }
 
@@ -742,7 +743,7 @@ fn classify_action_field(op: &str, key: &str) -> ChangeCategory {
         ("attributes" | "create_layer" | "create_group", "name") => ChangeCategory::OutputName,
         ("attributes", "layer_id" | "color" | "visible")
         | ("create_layer", "parent_id" | "color") => ChangeCategory::Attribute,
-        (_, "source" | "left" | "right" | "sections" | "sources" | "object_ids") => {
+        (_, "source" | "left" | "right" | "sections" | "sources" | "object_ids" | "objects") => {
             ChangeCategory::Reference
         }
         _ => ChangeCategory::GeometryParameter,

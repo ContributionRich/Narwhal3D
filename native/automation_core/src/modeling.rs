@@ -222,6 +222,12 @@ pub enum Action {
         object_ids: Vec<String>,
         name: Option<String>,
     },
+    Command {
+        name: String,
+        options: BTreeMap<String, Value>,
+        points: Vec<[f64; 3]>,
+        objects: Vec<String>,
+    },
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -290,6 +296,7 @@ impl Action {
             Self::Attributes { .. } => "attributes",
             Self::CreateLayer { .. } => "create_layer",
             Self::CreateGroup { .. } => "create_group",
+            Self::Command { .. } => "command",
         }
     }
 
@@ -329,6 +336,7 @@ impl Action {
             Self::Loft { sections } => sections.iter().map(String::as_str).collect(),
             Self::Join { sources } => sources.iter().map(String::as_str).collect(),
             Self::CreateGroup { object_ids, .. } => object_ids.iter().map(String::as_str).collect(),
+            Self::Command { objects, .. } => objects.iter().map(String::as_str).collect(),
             Self::Cap { source } => vec![source],
             _ => vec![],
         }
@@ -491,6 +499,15 @@ impl Action {
                     && object_ids.iter().all(|id| non_nil_uuid(id))
                     && name.as_ref().is_none_or(|n| valid_group_name(n))
             }
+            Self::Command {
+                name,
+                options,
+                points,
+                objects,
+            } => crate::allowlisted_commands::validate_command_action(
+                name, options, points, objects, tol,
+            )
+            .is_ok(),
         }
     }
 }
@@ -541,8 +558,20 @@ impl Batch {
                 || step.name.trim().is_empty()
                 || step.name.len() > 96
                 || step.name.chars().any(char::is_control)
-                || !step.action.validate(tolerance)
             {
+                return Err("invalid_modeling_step");
+            }
+            if let Action::Command {
+                name,
+                options,
+                points,
+                objects,
+            } = &step.action
+            {
+                crate::allowlisted_commands::validate_command_action(
+                    name, options, points, objects, tolerance,
+                )?;
+            } else if !step.action.validate(tolerance) {
                 return Err("invalid_modeling_step");
             }
             if let Action::Attributes { source, .. } = &step.action
@@ -785,6 +814,17 @@ impl Batch {
             }
             if matches!(step.action, Action::Cap { .. }) && fact["airtight"] != true {
                 return Err("modeling_cap_solid_unverified");
+            }
+            if let Action::Command {
+                name,
+                options,
+                points,
+                ..
+            } = &step.action
+            {
+                crate::allowlisted_commands::verify_command_receipt(
+                    name, options, points, fact, tolerance,
+                )?;
             }
             self.check_cylinder_subtraction(step, output, fact, tolerance, fallback_source_volume)?;
         }
@@ -2075,6 +2115,10 @@ pub fn schema() -> Value {
             json!({"object_ids":{"type":"array","items":{"type":"string","format":"uuid"},"minItems":1,"maxItems":MAX_GROUP_MEMBERS,"uniqueItems":true},
             "name":{"type":["string","null"],"minLength":1,"maxLength":96}}),
         ),
+        (
+            "command",
+            crate::allowlisted_commands::action_schema_fields(),
+        ),
     ] {
         let mut fields = fields.as_object().unwrap().clone();
         fields.insert("op".into(), json!({"const":op}));
@@ -2113,6 +2157,11 @@ pub fn schema() -> Value {
         if op == "create_layer" {
             variant["description"] = json!(
                 "Create one empty layer in its own single-step batch (publish=true, replace=null), distinct from assigning objects via attributes. Specify parent_id=null for a root layer or an existing unlocked visible parent layer UUID. Duplicate sibling names, locked/hidden parents, deletion, reparenting and mass reassignment are refused."
+            );
+        }
+        if op == "command" {
+            variant["description"] = json!(
+                "Run one allowlisted non-interactive exact-CAD registry command (Line, Circle, Polyline, Arc, Plane) with strictly typed options, finite 3D points, and explicit object UUIDs inside the batch's single Undo record. Unlisted commands, unknown options, wrong option types, missing/extra points, and unexpected prompts are refused by name; no paths, shell, URLs, or faceted fallback."
             );
         }
         variants.push(variant);
