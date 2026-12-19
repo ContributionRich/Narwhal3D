@@ -1,8 +1,9 @@
 //! Behaviour of the workspace layout document and its docking geometry.
 
 use crate::workspace_layout::{
-    dock_target, snap_rect, DockArea, PanelPlacement, Rect, ToolbarPlacement, ViewportLayout,
-    WorkspaceError, WorkspaceLayout, MAX_ID_BYTES, WORKSPACE_VERSION,
+    dock_regions, dock_target, snap_rect, DockArea, DockMetrics, PanelPlacement, Rect,
+    ToolbarPlacement, ViewportLayout, WorkspaceError, WorkspaceLayout, MAX_ID_BYTES,
+    WORKSPACE_VERSION,
 };
 
 fn panel(id: &str, dock: DockArea, order: u32) -> PanelPlacement {
@@ -293,4 +294,99 @@ fn enums_round_trip_through_their_ids() {
     }
     assert_eq!(ViewportLayout::Two.panes(), 2);
     assert_eq!(DockArea::parse("middle"), None);
+}
+
+#[test]
+fn dock_regions_lay_out_the_default_workspace() {
+    let layout = WorkspaceLayout::default_layout();
+    let area = rect(0.0, 0.0, 1600.0, 1000.0);
+    let regions = dock_regions(&layout, area, DockMetrics::default()).expect("regions");
+    assert_eq!(regions.left, Some(rect(0.0, 0.0, 240.0, 1000.0)));
+    assert_eq!(regions.right, Some(rect(1320.0, 0.0, 280.0, 1000.0)));
+    assert_eq!(regions.top, None);
+    assert_eq!(regions.bottom, None);
+    assert_eq!(regions.viewport, rect(240.0, 0.0, 1080.0, 1000.0));
+}
+
+#[test]
+fn dock_regions_allocate_top_and_bottom_between_the_columns() {
+    let mut layout = WorkspaceLayout::default_layout();
+    layout.panels.push(panel("console", DockArea::Bottom, 0));
+    layout.panels.push(panel("ribbon", DockArea::Top, 0));
+    let regions = dock_regions(
+        &layout,
+        rect(0.0, 0.0, 1600.0, 1000.0),
+        DockMetrics::default(),
+    )
+    .expect("regions");
+    assert_eq!(regions.top, Some(rect(240.0, 0.0, 1080.0, 120.0)));
+    assert_eq!(regions.bottom, Some(rect(240.0, 820.0, 1080.0, 180.0)));
+    assert_eq!(regions.viewport, rect(240.0, 120.0, 1080.0, 700.0));
+}
+
+#[test]
+fn dock_regions_skip_hidden_panels() {
+    let mut layout = WorkspaceLayout::default_layout();
+    for entry in &mut layout.panels {
+        if entry.dock == DockArea::Right {
+            entry.visible = false;
+        }
+    }
+    let regions = dock_regions(
+        &layout,
+        rect(0.0, 0.0, 1000.0, 800.0),
+        DockMetrics::default(),
+    )
+    .expect("regions");
+    assert_eq!(regions.right, None);
+    assert_eq!(regions.viewport, rect(240.0, 0.0, 760.0, 800.0));
+}
+
+#[test]
+fn dock_regions_clamp_to_keep_the_viewport() {
+    let layout = WorkspaceLayout::default_layout();
+    let regions = dock_regions(
+        &layout,
+        rect(0.0, 0.0, 400.0, 300.0),
+        DockMetrics::default(),
+    )
+    .expect("regions");
+    // Left keeps only 160 of its 240 request; right has no room at all.
+    assert_eq!(regions.left, Some(rect(0.0, 0.0, 160.0, 300.0)));
+    assert_eq!(regions.right, None);
+    assert_eq!(regions.viewport, rect(160.0, 0.0, 240.0, 300.0));
+}
+
+#[test]
+fn dock_regions_omit_everything_in_a_tiny_area() {
+    let layout = WorkspaceLayout::default_layout();
+    let regions = dock_regions(
+        &layout,
+        rect(0.0, 0.0, 100.0, 100.0),
+        DockMetrics::default(),
+    )
+    .expect("regions");
+    assert_eq!(regions.left, None);
+    assert_eq!(regions.right, None);
+    assert_eq!(regions.viewport, rect(0.0, 0.0, 100.0, 100.0));
+}
+
+#[test]
+fn dock_regions_refuse_invalid_areas_and_metrics() {
+    let layout = WorkspaceLayout::default_layout();
+    let invalid = Rect {
+        x: f64::NAN,
+        y: 0.0,
+        width: 100.0,
+        height: 100.0,
+    };
+    assert_eq!(dock_regions(&layout, invalid, DockMetrics::default()), None);
+    let metrics = DockMetrics {
+        min_viewport: 1.0,
+        ..DockMetrics::default()
+    };
+    assert_eq!(
+        dock_regions(&layout, rect(0.0, 0.0, 1000.0, 800.0), metrics),
+        None
+    );
 }

@@ -124,9 +124,11 @@ one. Performance is measured on the full registry before release.
 ## Tests
 
 `cargo +1.95.0 test --manifest-path native/ui_core/Cargo.toml --locked --lib workspace_layout`
-runs 13 tests: default round-trip, stable exported JSON, structural/panel parse
+runs 19 tests: default round-trip, stable exported JSON, structural/panel parse
 errors, duplicate and order validation, id/rect limits, logical-pixel storage,
-snapping, docking targets, dock ordering, reset and enum round-trips.
+snapping, docking targets, dock ordering, reset, enum round-trips, and the
+dock-region layout (default, top/bottom, hidden panels, clamping to the minimum
+viewport, tiny areas and invalid inputs).
 
 Not runnable here: real window moves, palette interaction, Settings UI, and the
 Hi-DPI matrix above (Linux/Windows hosts). They remain required before release.

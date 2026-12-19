@@ -728,6 +728,173 @@ pub fn dock_target(rect: Rect, viewport: Rect, threshold: f64) -> Option<DockAre
     best.map(|(_, area)| area)
 }
 
+/// Requested dock sizes, in logical pixels, and the minimum size the central
+/// viewport keeps when space runs short.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DockMetrics {
+    /// Left dock width.
+    pub left_width: f64,
+    /// Right dock width.
+    pub right_width: f64,
+    /// Bottom dock height.
+    pub bottom_height: f64,
+    /// Top dock height.
+    pub top_height: f64,
+    /// Minimum width and height kept for the central viewport.
+    pub min_viewport: f64,
+}
+
+impl Default for DockMetrics {
+    fn default() -> Self {
+        Self {
+            left_width: 240.0,
+            right_width: 280.0,
+            bottom_height: 180.0,
+            top_height: 120.0,
+            min_viewport: 240.0,
+        }
+    }
+}
+
+/// Concrete rectangles for one workspace rendered into an area.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DockRegions {
+    /// Left dock, when a visible panel is docked there.
+    pub left: Option<Rect>,
+    /// Right dock.
+    pub right: Option<Rect>,
+    /// Bottom dock.
+    pub bottom: Option<Rect>,
+    /// Top dock.
+    pub top: Option<Rect>,
+    /// Remaining central viewport.
+    pub viewport: Rect,
+}
+
+/// Lay out a workspace document in `area`.
+///
+/// Only visible, docked panels create a dock. Space is allocated in the fixed
+/// order left, right, top, bottom, each dock clamped so the viewport keeps
+/// `metrics.min_viewport`; a dock smaller than [`MIN_PANEL_SIZE`] is omitted
+/// (its panels stay assigned and the host can float them). Left and right span
+/// the full height; top and bottom span the width between them.
+///
+/// Returns `None` when `area` is not a valid rectangle.
+pub fn dock_regions(
+    layout: &WorkspaceLayout,
+    area: Rect,
+    metrics: DockMetrics,
+) -> Option<DockRegions> {
+    let sizes_finite = [
+        metrics.left_width,
+        metrics.right_width,
+        metrics.top_height,
+        metrics.bottom_height,
+    ]
+    .iter()
+    .all(|value| value.is_finite() && *value >= 0.0);
+    if !area.is_valid()
+        || !metrics.min_viewport.is_finite()
+        || metrics.min_viewport < MIN_PANEL_SIZE
+        || !sizes_finite
+    {
+        return None;
+    }
+    let present = |dock: DockArea| {
+        layout
+            .panels
+            .iter()
+            .any(|panel| panel.visible && panel.dock == dock)
+    };
+    let mut remaining_width = area.width;
+    let mut remaining_height = area.height;
+
+    let allocate = |requested: f64, remaining: &mut f64, keep: f64| -> Option<f64> {
+        let budget = (*remaining - keep).max(0.0);
+        let size = requested.clamp(0.0, budget);
+        if size < MIN_PANEL_SIZE {
+            return None;
+        }
+        *remaining -= size;
+        Some(size)
+    };
+
+    let left = if present(DockArea::Left) {
+        allocate(
+            metrics.left_width,
+            &mut remaining_width,
+            metrics.min_viewport,
+        )
+    } else {
+        None
+    };
+    let right = if present(DockArea::Right) {
+        allocate(
+            metrics.right_width,
+            &mut remaining_width,
+            metrics.min_viewport,
+        )
+    } else {
+        None
+    };
+    let top = if present(DockArea::Top) {
+        allocate(
+            metrics.top_height,
+            &mut remaining_height,
+            metrics.min_viewport,
+        )
+    } else {
+        None
+    };
+    let bottom = if present(DockArea::Bottom) {
+        allocate(
+            metrics.bottom_height,
+            &mut remaining_height,
+            metrics.min_viewport,
+        )
+    } else {
+        None
+    };
+
+    let left_width = left.unwrap_or(0.0);
+    let top_height = top.unwrap_or(0.0);
+    let inner_width = remaining_width;
+    let inner_height = remaining_height;
+
+    Some(DockRegions {
+        left: left.map(|width| Rect {
+            x: area.x,
+            y: area.y,
+            width,
+            height: area.height,
+        }),
+        right: right.map(|width| Rect {
+            x: area.right() - width,
+            y: area.y,
+            width,
+            height: area.height,
+        }),
+        top: top.map(|height| Rect {
+            x: area.x + left_width,
+            y: area.y,
+            width: inner_width,
+            height,
+        }),
+        bottom: bottom.map(|height| Rect {
+            x: area.x + left_width,
+            y: area.bottom() - height,
+            width: inner_width,
+            height,
+        }),
+        viewport: Rect {
+            x: area.x + left_width,
+            y: area.y + top_height,
+            width: inner_width,
+            height: inner_height,
+        },
+    })
+}
+
 /// Reason a workspace document was rejected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkspaceError {
