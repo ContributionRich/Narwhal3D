@@ -64,7 +64,7 @@ const MAX_CVS: usize = 1 << 16;
 const MAX_ORDER: usize = 32;
 /// The deepest recursion the export runs; `curve_curve` asks for 40. A deeper request is
 /// left to the Python, so the native stack stays small on any caller's thread.
-const MAX_DEPTH: usize = 64;
+pub(crate) const MAX_DEPTH: usize = 64;
 const S: usize = 4; // homogeneous stride of every stored control point
 
 // openNURBS's literals, kept verbatim
@@ -363,19 +363,19 @@ fn de_boor(cv_dim: usize, order: usize, cv: &mut [f64], knots: &[f64], side: i32
 
 /// A NURBS curve in openNURBS form, owned (a split produces new ones).
 #[derive(Clone)]
-struct Curve {
-    order: usize,
-    cv_count: usize,
-    rational: bool,
-    cvs: Vec<f64>,
-    knots: Vec<f64>,
+pub(crate) struct Curve {
+    pub(crate) order: usize,
+    pub(crate) cv_count: usize,
+    pub(crate) rational: bool,
+    pub(crate) cvs: Vec<f64>,
+    pub(crate) knots: Vec<f64>,
 }
 
 /// A curve's evaluator and its domain.
-struct Piece<'a> {
+pub(crate) struct Piece<'a> {
     eval: Eval<'a>,
-    t0: f64,
-    t1: f64,
+    pub(crate) t0: f64,
+    pub(crate) t1: f64,
 }
 
 enum Eval<'a> {
@@ -389,7 +389,7 @@ enum Eval<'a> {
 /// A curve the recursion splits: a NURBS curve, a polyline or a line, each split into its
 /// own kind as openNURBS does.
 #[derive(Clone)]
-enum Shape {
+pub(crate) enum Shape {
     Nurbs(Curve),
     Polyline(Polyline),
     Line(Line),
@@ -398,7 +398,7 @@ enum Shape {
 }
 
 impl Shape {
-    fn piece(&self) -> Option<Piece<'_>> {
+    pub(crate) fn piece(&self) -> Option<Piece<'_>> {
         match self {
             Shape::Nurbs(c) => c.piece(),
             Shape::Polyline(p) => p.piece(),
@@ -408,7 +408,7 @@ impl Shape {
         }
     }
 
-    fn bbox(&self) -> Option<(P3, P3)> {
+    pub(crate) fn bbox(&self) -> Option<(P3, P3)> {
         match self {
             Shape::Nurbs(c) => c.bbox(),
             Shape::Polyline(p) => point_list_bbox(p.points.iter().map(|&q| Some(q))),
@@ -443,7 +443,7 @@ impl Curve {
         order + cv_count - 2
     }
 
-    fn piece(&self) -> Option<Piece<'_>> {
+    pub(crate) fn piece(&self) -> Option<Piece<'_>> {
         let eval = Nurbs::new(self.order, &self.knots, &self.cvs, self.rational)?;
         Some(Piece {
             eval: Eval::Nurbs(eval),
@@ -541,7 +541,7 @@ impl Curve {
     }
 
     /// `ON_NurbsCurve::GetBBox` (`ON_GetPointListBoundingBox` over the control points).
-    fn bbox(&self) -> Option<(P3, P3)> {
+    pub(crate) fn bbox(&self) -> Option<(P3, P3)> {
         point_list_bbox(self.cvs.chunks_exact(S).map(|cv| {
             if self.rational {
                 if cv[3] == 0.0 {
@@ -631,7 +631,7 @@ fn normalized_parameter_at(d: (f64, f64), t: f64) -> f64 {
 /// An `ON_PolylineCurve` with `m_dim` 3: `m_pline` and `m_t`, always the same length.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Polyline {
-    points: Vec<P3>,
+    pub(crate) points: Vec<P3>,
     t: Vec<f64>,
 }
 
@@ -652,7 +652,7 @@ impl Polyline {
     }
 
     /// A piece only on an increasing domain; the Python answers any other.
-    fn piece(&self) -> Option<Piece<'_>> {
+    pub(crate) fn piece(&self) -> Option<Piece<'_>> {
         let (t0, t1) = self.domain();
         is_increasing((t0, t1)).then_some(Piece {
             eval: Eval::Polyline(self),
@@ -923,14 +923,14 @@ impl Polyline {
 /// An `ON_LineCurve`: `m_line` (`from`, `to`) and `m_t`, increasing.
 #[derive(Clone, Debug)]
 pub(crate) struct Line {
-    from: P3,
-    to: P3,
-    t0: f64,
-    t1: f64,
+    pub(crate) from: P3,
+    pub(crate) to: P3,
+    pub(crate) t0: f64,
+    pub(crate) t1: f64,
 }
 
 impl Line {
-    fn piece(&self) -> Option<Piece<'_>> {
+    pub(crate) fn piece(&self) -> Option<Piece<'_>> {
         is_increasing((self.t0, self.t1)).then_some(Piece {
             eval: Eval::Line(self),
             t0: self.t0,
@@ -940,7 +940,7 @@ impl Line {
 
     /// `ON_LineCurve::Evaluate(t, 0, ...)`, behind `PointAt`: `ON_Line::PointAt` at the
     /// normalised parameter (1 exactly at `m_t[1]`).
-    fn point(&self, t: f64) -> P3 {
+    pub(crate) fn point(&self, t: f64) -> P3 {
         let s = if t == self.t1 {
             1.0
         } else {
@@ -1217,7 +1217,7 @@ fn arc_split(a: &Arc, t: f64) -> Option<(Arc, Arc)> {
 #[derive(Clone)]
 pub(crate) struct Poly {
     t: Vec<f64>,
-    segments: Vec<Shape>,
+    pub(crate) segments: Vec<Shape>,
 }
 
 /// A [`Poly`] ready to evaluate: its segments' evaluators and domains.
@@ -1230,7 +1230,7 @@ impl PolyEval<'_> {
     /// `ON_PolyCurve::Evaluate(t, 0, 3, v, 0, nullptr)`: the segment from
     /// `ON_NurbsSpanIndex(2, count + 1, m_t, t, 0, 0)`, `t` mapped from `[m_t[i], m_t[i+1]]`
     /// onto the segment's domain as openNURBS maps it, then the segment's own `Evaluate`.
-    fn point(&self, t: f64) -> P3 {
+    pub(crate) fn point(&self, t: f64) -> P3 {
         let i = span_index(2, self.segments.len() + 1, self.t, t, 0, 0);
         let segment = &self.segments[i];
         let (s0, s1) = (segment.t0, segment.t1);
@@ -1341,7 +1341,7 @@ impl Poly {
 
     /// A piece only where every segment has one (an increasing domain) and the domain
     /// increases; the Python answers any other.
-    fn piece(&self) -> Option<Piece<'_>> {
+    pub(crate) fn piece(&self) -> Option<Piece<'_>> {
         let segments = self
             .segments
             .iter()
@@ -1360,7 +1360,7 @@ impl Poly {
 
     /// `ON_PolyCurve::GetBBox`: each segment's box, grown into one (the same minima and
     /// maxima as `ON_GetPointListBoundingBox` growing the box segment by segment).
-    fn bbox(&self) -> Option<(P3, P3)> {
+    pub(crate) fn bbox(&self) -> Option<(P3, P3)> {
         let mut out: Option<(P3, P3)> = None;
         for segment in &self.segments {
             let (lo, hi) = segment.bbox()?;
@@ -1478,7 +1478,7 @@ impl Poly {
 }
 
 impl Piece<'_> {
-    fn point(&self, t: f64) -> P3 {
+    pub(crate) fn point(&self, t: f64) -> P3 {
         match &self.eval {
             Eval::Nurbs(n) => n.point(t),
             Eval::Polyline(p) => p.point(t),
@@ -1530,7 +1530,7 @@ impl Piece<'_> {
 // ---------------------------------------------------------------------------
 
 /// `_point_line_dist`.
-fn point_line_dist(p: P3, a: P3, b: P3) -> f64 {
+pub(crate) fn point_line_dist(p: P3, a: P3, b: P3) -> f64 {
     let (ux, uy, uz) = (b[0] - a[0], b[1] - a[1], b[2] - a[2]);
     let ulen = (ux * ux + uy * uy + uz * uz).sqrt();
     if ulen < 1e-15 {
@@ -1759,10 +1759,10 @@ pub(crate) fn line_line(a0: P3, a1: P3, b0: P3, b1: P3) -> (bool, f64, f64) {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Hit {
-    point: P3,
-    t_a: f64,
-    t_b: f64,
+pub(crate) struct Hit {
+    pub(crate) point: P3,
+    pub(crate) t_a: f64,
+    pub(crate) t_b: f64,
 }
 
 /// `_newton`: `(t_a, t_b, gap, point)`.
@@ -1900,7 +1900,7 @@ fn dedupe(mut hits: Vec<Hit>, tol: f64) -> Vec<Hit> {
 }
 
 /// `curve_curve`'s point hits: `_subdivide` then `_dedupe`.
-fn point_hits(a: &Shape, b: &Shape, tol: f64, max_depth: usize) -> Option<Vec<Hit>> {
+pub(crate) fn point_hits(a: &Shape, b: &Shape, tol: f64, max_depth: usize) -> Option<Vec<Hit>> {
     let mut hits = Vec::new();
     subdivide(a, b, tol, 0, max_depth, &mut hits)?;
     Some(dedupe(hits, tol))
@@ -2060,7 +2060,7 @@ unsafe fn write_hits(
 /// One curve from its encoded record: a NURBS curve (checked as `read_curve` checks the
 /// arrays) or a 3-D polyline with 2 to `MAX_CVS` points, strictly increasing parameters
 /// and every value `ON_IS_VALID`. Anything else is `ERR_INPUT`, for the Python.
-fn shape_from_record(data: &[u8]) -> Result<Shape, i32> {
+pub(crate) fn shape_from_record(data: &[u8]) -> Result<Shape, i32> {
     shape_at_depth(data, 0)
 }
 
