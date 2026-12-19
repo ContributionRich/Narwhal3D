@@ -1589,3 +1589,30 @@ fn review_fixes_and_cplane_basis_controls() {
         .validate()
         .is_ok());
 }
+
+#[test]
+fn service_reply_validate_rejects_zero_and_negative_cone_radius() {
+    for bad_radius in [0.0, -2.5] {
+        let reply = ServiceReplyV1 {
+            schema_version: SCHEMA_VERSION_V1,
+            correlation: ServiceCorrelationV1 {
+                session_id: SESSION,
+                service_request_id: 1,
+                document_id: DOC,
+                base_revision: REV,
+                kind: FamilyServiceKindV1::ResolveConeFrame,
+            },
+            result: FamilyServiceResultV1::ConeResolved {
+                frame: CPlaneFrameV1::WORLD_TOP,
+                radius: bad_radius,
+                height: 3.0,
+            },
+        };
+        let err = reply
+            .validate()
+            .expect_err("zero or negative ConeResolved radius must be refused");
+        assert_eq!(err.code, ErrorCodeV1::NonPositiveRadius);
+        assert_eq!(err.field, FamilyFieldV1::Radius);
+        assert!(!err.retryable);
+    }
+}
