@@ -8039,6 +8039,91 @@ mod exact_solids {
         assert!(close(i, [2.0, 0.0, 4.0]), "{i:?}");
     }
 
+    /// A picked face keeps its id (the OCCT `TopExp::MapShapes` index) when the solid is
+    /// re-tessellated at a finer view scale and across Undo/Redo: the id is topology,
+    /// not a triangle number.
+    #[test]
+    fn subobject_ids_survive_retessellation_and_undo() {
+        use narwhal_host_select::PartKind;
+        let mut a = app();
+        let solid = Geometry::Solid(crate::exact::Source::Recipe(
+            r#"{"kind":"cylinder","radius":2,"height":4}"#.into(),
+        ));
+        a.scene
+            .camera_mut()
+            .zoom_extents([-2.5, -2.5, 0.0], [2.5, 2.5, 4.0]);
+        a.history.add(&mut a.scene.doc, solid).unwrap();
+        a.scene.rebuild();
+        a.sync();
+        let s = std::f64::consts::FRAC_1_SQRT_2 * 2.0;
+        // Mid-height on the side, facing the camera, and the top face's middle.
+        let side = [-s, -s, 2.0];
+        let pick = |a: &mut App, p: P3| -> (u128, PartKind, u32) {
+            a.sel_parts.clear();
+            let (x, y) = snap::project(a.scene.camera(), p).unwrap();
+            a.click_with(x, y, true, true);
+            assert_eq!(a.sel_parts.len(), 1, "{:?}", a.sel_parts);
+            a.sel_parts[0]
+        };
+        let tris = |a: &App| -> usize {
+            a.scene
+                .exact
+                .get(&a.scene.doc.objects[0].id)
+                .unwrap()
+                .faces
+                .iter()
+                .map(|f| f.triangles.len())
+                .sum()
+        };
+        let face = pick(&mut a, side);
+        let top = pick(&mut a, [0.0, 0.0, 4.0]);
+        assert_eq!(face.1, PartKind::Face);
+        assert_ne!(face.2, top.2, "different faces, different ids");
+        let before = tris(&a);
+        // Zoom far in: the solid is re-tessellated finer.
+        a.scene
+            .camera_mut()
+            .zoom_extents([-s - 0.05, -s - 0.05, 1.95], [-s + 0.05, -s + 0.05, 2.05]);
+        a.scene.rebuild();
+        a.sync();
+        assert!(
+            tris(&a) > before,
+            "re-tessellated ({before} -> {})",
+            tris(&a)
+        );
+        assert_eq!(
+            pick(&mut a, side),
+            face,
+            "same face id after re-tessellation"
+        );
+        // The id names the face the triangles belong to: every one on radius 2.
+        let parts = crate::mouse::scene(&a.scene, false, &[]);
+        let p = parts.objects[0]
+            .parts
+            .iter()
+            .find(|p| p.kind == PartKind::Face && p.index == face.2)
+            .unwrap();
+        assert!(p
+            .display
+            .triangles
+            .iter()
+            .flatten()
+            .all(|q| (q[0].hypot(q[1]) - 2.0).abs() < 1e-6));
+        // Undo + Redo rebuilds the solid: the same point picks the same id.
+        a.scene
+            .camera_mut()
+            .zoom_extents([-2.5, -2.5, 0.0], [2.5, 2.5, 4.0]);
+        a.undo(false);
+        a.undo(true);
+        a.sync();
+        let again = pick(&mut a, [0.0, 0.0, 4.0]);
+        assert_eq!(
+            (again.1, again.2),
+            (top.1, top.2),
+            "same face id after Undo/Redo"
+        );
+    }
+
     /// A cursor osnap of one mode near `near` (the point one pixel right of it).
     fn osnap_at(a: &App, m: narwhal_host_snaps::Mode, near: P3) -> Option<P3> {
         let modes = snap::Modes {
