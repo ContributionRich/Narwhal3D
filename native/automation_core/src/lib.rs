@@ -272,6 +272,31 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             "plan": workspace::validate_create_layer(layers, &name, parent_id.as_deref())?,
         }));
     }
+    if let Input::ValidateUpdateLayer {
+        layers,
+        current_layer_id,
+        layer_id,
+        name,
+        color,
+        visible,
+        locked,
+        make_current,
+    } = request
+    {
+        return Ok(json!({
+            "status": "update_layer_validated",
+            "plan": workspace::validate_update_layer(workspace::UpdateLayerInput {
+                layers,
+                current_layer_id: current_layer_id.as_deref(),
+                layer_id: &layer_id,
+                name: name.as_deref(),
+                color,
+                visible,
+                locked,
+                make_current,
+            })?,
+        }));
+    }
     if let Input::CheckPrimitiveGeometry { arguments, facts } = request {
         return arguments.check_geometry(facts);
     }

@@ -571,5 +571,60 @@ mod tests {
             )
             .is_err()
         );
+        // External MCP update_layer stays gated behind explicit modeling opt-in
+        // and enforces the same batch schema and refusal policy as narwhal_model.
+        let valid_update_layer = json!({
+            "request_id": "mcp-update-layer-1",
+            "batch": {
+                "label": "Rename layer",
+                "steps": [{
+                    "id": "ul",
+                    "name": "Update layer",
+                    "publish": true,
+                    "replace": null,
+                    "action": {
+                        "op": "update_layer",
+                        "layer_id": "12345678-1234-1234-1234-123456789abc",
+                        "name": "Details"
+                    }
+                }]
+            }
+        });
+        assert_eq!(
+            narwhal_automation::modeling::validate_mcp(
+                "narwhal.model",
+                valid_update_layer.as_object().unwrap()
+            ),
+            Ok(())
+        );
+        let noop_update_layer = json!({
+            "request_id": "mcp-update-layer-2",
+            "batch": {
+                "label": "Noop",
+                "steps": [{
+                    "id": "ul",
+                    "name": "Update layer",
+                    "publish": true,
+                    "replace": null,
+                    "action": {
+                        "op": "update_layer",
+                        "layer_id": "12345678-1234-1234-1234-123456789abc"
+                    }
+                }]
+            }
+        });
+        assert_eq!(
+            narwhal_automation::modeling::validate_mcp(
+                "narwhal.model",
+                noop_update_layer.as_object().unwrap()
+            ),
+            Err("empty_layer_update")
+        );
+        if !modeling_enabled() {
+            assert_eq!(
+                validate_arguments("narwhal.model", valid_update_layer.as_object().unwrap()),
+                Err("tool_not_allowed")
+            );
+        }
     }
 }

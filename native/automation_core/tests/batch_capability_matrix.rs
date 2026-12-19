@@ -23,7 +23,7 @@ const UUID_A: &str = "00000000-0000-0000-0000-000000000001";
 const UUID_B: &str = "00000000-0000-0000-0000-000000000002";
 
 /// Independent list of every current `modeling::Action` discriminator.
-const EXPECTED_BATCH_ACTIONS: [&str; 24] = [
+const EXPECTED_BATCH_ACTIONS: [&str; 25] = [
     "undo",
     "point",
     "circle",
@@ -47,6 +47,7 @@ const EXPECTED_BATCH_ACTIONS: [&str; 24] = [
     "outline",
     "attributes",
     "create_layer",
+    "update_layer",
     "create_group",
 ];
 
@@ -77,6 +78,7 @@ fn action_discriminator(action: &Action) -> &'static str {
         Action::Outline { .. } => "outline",
         Action::Attributes { .. } => "attributes",
         Action::CreateLayer { .. } => "create_layer",
+        Action::UpdateLayer { .. } => "update_layer",
         Action::CreateGroup { .. } => "create_group",
     }
 }
@@ -204,6 +206,14 @@ fn sample_actions() -> Vec<Action> {
             name: "Details".into(),
             parent_id: None,
             color: Some([40, 80, 160]),
+        },
+        Action::UpdateLayer {
+            layer_id: UUID_A.into(),
+            name: Some("Renamed".into()),
+            color: Some([10, 20, 30]),
+            visible: Some(true),
+            locked: Some(false),
+            make_current: Some(true),
         },
         Action::CreateGroup {
             object_ids: vec![UUID_A.into(), UUID_B.into()],

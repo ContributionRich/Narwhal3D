@@ -218,6 +218,19 @@ pub enum Action {
         parent_id: Option<String>,
         color: Option<[u8; 3]>,
     },
+    UpdateLayer {
+        layer_id: String,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        color: Option<[u8; 3]>,
+        #[serde(default)]
+        visible: Option<bool>,
+        #[serde(default)]
+        locked: Option<bool>,
+        #[serde(default)]
+        make_current: Option<bool>,
+    },
     CreateGroup {
         object_ids: Vec<String>,
         name: Option<String>,
@@ -259,7 +272,10 @@ impl Step {
         self.publish
             && !matches!(
                 self.action,
-                Action::Undo { .. } | Action::CreateLayer { .. } | Action::CreateGroup { .. }
+                Action::Undo { .. }
+                    | Action::CreateLayer { .. }
+                    | Action::UpdateLayer { .. }
+                    | Action::CreateGroup { .. }
             )
     }
 }
@@ -289,6 +305,7 @@ impl Action {
             Self::Outline { .. } => "outline",
             Self::Attributes { .. } => "attributes",
             Self::CreateLayer { .. } => "create_layer",
+            Self::UpdateLayer { .. } => "update_layer",
             Self::CreateGroup { .. } => "create_group",
         }
     }
@@ -356,6 +373,26 @@ impl Action {
                     && parent_id
                         .as_deref()
                         .is_none_or(crate::workspace::valid_parent_id)
+            }
+            Self::UpdateLayer {
+                layer_id,
+                name,
+                color,
+                visible,
+                locked,
+                make_current,
+            } => {
+                crate::workspace::valid_parent_id(layer_id)
+                    && (name.is_some()
+                        || color.is_some()
+                        || visible.is_some()
+                        || locked.is_some()
+                        || *make_current == Some(true))
+                    && name
+                        .as_deref()
+                        .is_none_or(crate::workspace::valid_layer_name)
+                    && !(*make_current == Some(true)
+                        && (*visible == Some(false) || *locked == Some(true)))
             }
             Self::Outline { .. } => true,
             Self::Revolve {
@@ -524,6 +561,17 @@ impl Batch {
         if self
             .steps
             .iter()
+            .any(|s| matches!(s.action, Action::UpdateLayer { .. }))
+            && !matches!(
+                self.steps.as_slice(),
+                [step] if step.publish && step.replace.is_none()
+            )
+        {
+            return Err("update_layer_must_be_separate_batch");
+        }
+        if self
+            .steps
+            .iter()
             .any(|s| matches!(s.action, Action::CreateGroup { .. }))
             && (self.steps.len() != 1 || !self.steps[0].publish || self.steps[0].replace.is_some())
         {
@@ -532,6 +580,39 @@ impl Batch {
         let mut ids = HashSet::new();
         let mut replaced = HashSet::new();
         for step in &self.steps {
+            if let Action::UpdateLayer {
+                layer_id,
+                name,
+                color,
+                visible,
+                locked,
+                make_current,
+            } = &step.action
+            {
+                if !crate::workspace::valid_parent_id(layer_id) {
+                    return Err("invalid_layer_id");
+                }
+                if name.is_none()
+                    && color.is_none()
+                    && visible.is_none()
+                    && locked.is_none()
+                    && *make_current != Some(true)
+                {
+                    return Err("empty_layer_update");
+                }
+                if name
+                    .as_deref()
+                    .is_some_and(|n| !crate::workspace::valid_layer_name(n))
+                {
+                    return Err("invalid_layer_name");
+                }
+                if *make_current == Some(true) && *visible == Some(false) {
+                    return Err("current_layer_cannot_be_hidden");
+                }
+                if *make_current == Some(true) && *locked == Some(true) {
+                    return Err("current_layer_cannot_be_locked");
+                }
+            }
             if step.id.is_empty()
                 || step.id.len() > 48
                 || !step
@@ -634,6 +715,75 @@ impl Batch {
                 && layer["inherited_visible"] == true
                 && layer["inherited_locked"] == false
                 && layer["object_count"] == 0;
+            return if valid {
+                Ok(())
+            } else {
+                Err("modeling_layer_unverified")
+            };
+        }
+        if let [step] = self.steps.as_slice()
+            && let Action::UpdateLayer {
+                layer_id,
+                name,
+                color,
+                visible,
+                locked,
+                make_current,
+            } = &step.action
+        {
+            let layer = &output["layer"];
+            let actual_id = layer["layer_id"]
+                .as_str()
+                .ok_or("modeling_layer_unverified")?;
+            let actual_name = layer["name"].as_str().ok_or("modeling_layer_unverified")?;
+            let actual_color = layer["color"]
+                .as_array()
+                .ok_or("modeling_layer_unverified")?;
+            let actual_visible = layer["visible"]
+                .as_bool()
+                .ok_or("modeling_layer_unverified")?;
+            let actual_locked = layer["locked"]
+                .as_bool()
+                .ok_or("modeling_layer_unverified")?;
+            let actual_inherited_visible = layer["inherited_visible"]
+                .as_bool()
+                .ok_or("modeling_layer_unverified")?;
+            let actual_inherited_locked = layer["inherited_locked"]
+                .as_bool()
+                .ok_or("modeling_layer_unverified")?;
+            let actual_is_current = layer["is_current"]
+                .as_bool()
+                .ok_or("modeling_layer_unverified")?;
+            let valid_color = actual_color.len() == 4
+                && actual_color
+                    .iter()
+                    .all(|c| c.as_u64().is_some_and(|v| v <= 255));
+            let valid = output["applied"] == true
+                && output.get("undo_performed").is_none_or(|v| v == false)
+                && output["objects"] == json!([])
+                && layer["step"] == step.id
+                && crate::workspace::valid_parent_id(actual_id)
+                && actual_id.eq_ignore_ascii_case(layer_id)
+                && crate::workspace::valid_layer_name(actual_name)
+                && name.as_ref().is_none_or(|expected| actual_name == expected)
+                && valid_color
+                && color.is_none_or(|rgb| layer["color"] == json!([rgb[0], rgb[1], rgb[2], 255]))
+                && visible.is_none_or(|expected| actual_visible == expected)
+                && locked.is_none_or(|expected| actual_locked == expected)
+                && (*make_current != Some(true)
+                    || (actual_is_current
+                        && actual_visible
+                        && !actual_locked
+                        && actual_inherited_visible
+                        && !actual_inherited_locked))
+                && (!actual_is_current || (actual_visible && !actual_locked))
+                && layer.get("parent_id").is_some_and(|pid| {
+                    pid.is_null()
+                        || pid.as_str().is_some_and(|s| {
+                            crate::workspace::valid_parent_id(s)
+                                && !s.eq_ignore_ascii_case(actual_id)
+                        })
+                });
             return if valid {
                 Ok(())
             } else {
@@ -960,7 +1110,14 @@ impl Gate {
             } else if result.output["undo_performed"]==true {
                 "CAD evidence: latest approved AI change was undone.".to_string()
             } else if result.output["layer"].is_object() {
-                "CAD evidence: approved empty layer was created.".to_string()
+                if matches!(
+                    r.batch.steps.first().map(|s| &s.action),
+                    Some(Action::UpdateLayer { .. })
+                ) {
+                    "CAD evidence: approved layer update was applied.".to_string()
+                } else {
+                    "CAD evidence: approved empty layer was created.".to_string()
+                }
             } else if result.output["group"].is_object() {
                 format!("CAD evidence: approved group created with {} member(s).",result.output["group"]["member_count"].as_u64().unwrap_or(0))
             } else {
@@ -2071,6 +2228,17 @@ pub fn schema() -> Value {
             }),
         ),
         (
+            "update_layer",
+            json!({
+                "layer_id":{"type":"string","format":"uuid"},
+                "name":{"type":["string","null"],"minLength":1,"maxLength":96},
+                "color":{"type":["array","null"],"items":{"type":"integer","minimum":0,"maximum":255},"minItems":3,"maxItems":3},
+                "visible":{"type":["boolean","null"]},
+                "locked":{"type":["boolean","null"]},
+                "make_current":{"type":["boolean","null"],"description":"Set true to make this layer current (must stay visible and unlocked); null or false leaves current layer unchanged."}
+            }),
+        ),
+        (
             "create_group",
             json!({"object_ids":{"type":"array","items":{"type":"string","format":"uuid"},"minItems":1,"maxItems":MAX_GROUP_MEMBERS,"uniqueItems":true},
             "name":{"type":["string","null"],"minLength":1,"maxLength":96}}),
@@ -2078,7 +2246,11 @@ pub fn schema() -> Value {
     ] {
         let mut fields = fields.as_object().unwrap().clone();
         fields.insert("op".into(), json!({"const":op}));
-        let required: Vec<_> = fields.keys().map(String::as_str).collect();
+        let required: Vec<_> = if op == "update_layer" {
+            vec!["op", "layer_id"]
+        } else {
+            fields.keys().map(String::as_str).collect()
+        };
         let mut variant = obj(json!(fields), required);
         if op == "loft" {
             variant["description"] = json!(
@@ -2115,6 +2287,11 @@ pub fn schema() -> Value {
                 "Create one empty layer in its own single-step batch (publish=true, replace=null), distinct from assigning objects via attributes. Specify parent_id=null for a root layer or an existing unlocked visible parent layer UUID. Duplicate sibling names, locked/hidden parents, deletion, reparenting and mass reassignment are refused."
             );
         }
+        if op == "update_layer" {
+            variant["description"] = json!(
+                "Update one existing layer's name, RGB color, visibility, lock state, or current-layer status in its own single-step batch (publish=true, replace=null). Null or absent optional fields preserve existing values; at least one update must be requested. Sibling name uniqueness is enforced. Hiding or locking the current layer, or making a hidden or locked layer current without unhiding/unlocking it, is refused. Reparenting and deletion are refused."
+            );
+        }
         variants.push(variant);
     }
     obj(
@@ -2126,7 +2303,7 @@ pub fn schema() -> Value {
     )
 }
 pub fn definition() -> crate::provider::ToolDefinition {
-    crate::provider::ToolDefinition{name:"narwhal_model".into(),parameters:schema(),description:"Exact CAD transaction. nurbs_surface: U/V degree1-7, <=32 controls/axis,256 total, homogeneous U rows/V columns, FULL knots; inspect surface_data before replacement. Not necessarily solid. Curves: smooth cubic interpolation or rational NURBS degree2-7, <=64 homogeneous controls, exact knots. Exact primitives/transforms/extrusion, pipe (cap requires solidity), revolve (solid requires solidity), smooth loft, analytic booleans, connected-Brep Join (not boolean), planar Cap to airtight solid, all-edge fillet/chamfer. Attributes: name/RGB/visibility/unlocked layer UUID; source=replace, publish=true; null preserves. CreateLayer: single-step publish=true,replace=null; explicit root parent_id=null or unlocked visible parent UUID. No delete/reparent/reassign. CreateGroup: single-step publish=true,replace=null; 1-64 existing non-nil UUIDs, stable group_id. Thickness: untransformed extrusion recipes only. Outline: curve/extrusion profile to World XY, not general Brep silhouette. Dependencies use earlier step IDs; inspect existing UUIDs. publish=false: intermediates. replace=null: append; UUID: edit. Review needs approval; Build separate authorization. No file/shell. State unit defaults. Inspect receipts/results; appearance unverified, assemblies not unified.".into()}
+    crate::provider::ToolDefinition{name:"narwhal_model".into(),parameters:schema(),description:"Exact CAD transaction. nurbs_surface: U/V degree1-7, <=32 controls/axis,256 total, homogeneous U rows/V columns, FULL knots; inspect surface_data before replacement. Not necessarily solid. Curves: smooth cubic interpolation or rational NURBS degree2-7, <=64 homogeneous controls, exact knots. Exact primitives/transforms/extrusion, pipe (cap requires solidity), revolve (solid requires solidity), smooth loft, analytic booleans, connected-Brep Join (not boolean), planar Cap to airtight solid, all-edge fillet/chamfer. Attributes: name/RGB/visibility/unlocked layer UUID; source=replace, publish=true; null preserves. CreateLayer: single-step publish=true,replace=null; explicit root parent_id=null or unlocked visible parent UUID. UpdateLayer: single-step publish=true,replace=null; existing layer_id UUID, optional name/color/visible/locked/make_current (null preserves); refuses hiding/locking current layer. No delete/reparent/reassign. CreateGroup: single-step publish=true,replace=null; 1-64 existing non-nil UUIDs, stable group_id. Thickness: untransformed extrusion recipes only. Outline: curve/extrusion profile to World XY, not general Brep silhouette. Dependencies use earlier step IDs; inspect existing UUIDs. publish=false: intermediates. replace=null: append; UUID: edit. Review needs approval; Build separate authorization. No file/shell. State unit defaults. Inspect receipts/results; appearance unverified, assemblies not unified.".into()}
 }
 
 #[cfg(test)]

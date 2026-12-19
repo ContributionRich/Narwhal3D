@@ -184,7 +184,10 @@ fn published_geometry_step_ids(batch: &Batch) -> HashSet<&str> {
             s.publish
                 && !matches!(
                     s.action,
-                    Action::Undo { .. } | Action::CreateLayer { .. } | Action::CreateGroup { .. }
+                    Action::Undo { .. }
+                        | Action::CreateLayer { .. }
+                        | Action::UpdateLayer { .. }
+                        | Action::CreateGroup { .. }
                 )
         })
         .map(|s| s.id.as_str())
