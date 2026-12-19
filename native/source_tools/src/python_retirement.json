@@ -9954,6 +9954,30 @@
       },
       "issue": 687,
       "note": "Offline V1 foundation for A8 save shadow bounded 1-active/1-newest-pending work queue and sanitized outcome/notice ownership (#687); existing mirror_job.py subprocess payload and live Python consumers remain nonretired (0 B Python changed)."
+    },
+    {
+      "id": "save-coordinator-staged-markers-receipts",
+      "python_file": "narwhal3d/save_queue.py",
+      "symbols": [
+        "_snapshot",
+        "_mark_saved_as_staged"
+      ],
+      "bytes": 1169,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/save_state_receipts.rs narwhal_save_state_receipts_capture_v1 / narwhal_save_state_receipts_complete_v1 / narwhal_save_state_receipts_read_v1 / narwhal_save_state_receipts_release_v1",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python narwhal3d/save_queue.py::_snapshot and _mark_saved_as_staged still compare staged context/history tuples and assign saved markers pending qualified host integration",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/save_state_receipts.rs",
+          "spike/test_save_queue.py"
+        ],
+        "mutants": [
+          "native/application_core/src/save_state_receipts.rs evaluate_decision uses completion current_markers (state11) instead of receipt.staged_markers (state10): stage_d_state10_edit11_complete_marks_10_modified_and_undo10_reads_unmodified, uncertain_generation_markers_survive_capture_and_clear, and safe_rust_wrapper_and_concurrent_receipts_preserve_isolation RED (3 failed, 6 passed), restored GREEN (9 passed)"
+        ]
+      },
+      "issue": 686,
+      "note": "Offline V1 foundation for A1 save-coordinator staged-history markers and native completion receipts (#686); 0 B Python retired pending qualified host activation and spike/test_save_queue.py runtime verification."
     }
   ],
   "tooling_entries": [

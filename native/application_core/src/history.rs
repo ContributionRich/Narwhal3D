@@ -426,6 +426,32 @@ impl Registry {
         }
         h.masters.get(&payload).copied().ok_or(NO_MASTERS)
     }
+
+    /// Read-only snapshot of the staged/current save-state history markers from
+    /// `Header` for `save_state_receipts` (#686). Refuses `HISTORY_UNKNOWN` if
+    /// `history` is not live; changes nothing.
+    pub(crate) fn save_markers(&self, history: u64) -> std::result::Result<SaveMarkers, i32> {
+        let h = self.histories.get(&history).ok_or(HISTORY_UNKNOWN)?;
+        let header = h.header();
+        Ok(SaveMarkers {
+            top_serial: header.top_serial,
+            state_id: header.state_id,
+            uncertain: header.uncertain,
+            generation: header.generation,
+            captured: header.captured,
+            pending: h.pending.is_some(),
+        })
+    }
+}
+/// Subset of `Header` fields used by `save_state_receipts` (#686).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SaveMarkers {
+    pub(crate) top_serial: u64,
+    pub(crate) state_id: u64,
+    pub(crate) uncertain: bool,
+    pub(crate) generation: u64,
+    pub(crate) captured: bool,
+    pub(crate) pending: bool,
 }
 impl History {
     fn header(&self) -> Header {

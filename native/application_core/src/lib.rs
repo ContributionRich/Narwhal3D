@@ -44,6 +44,7 @@ pub use runtime_hash::{
 };
 mod runtime_images;
 mod save_jobs;
+pub mod save_state_receipts;
 mod selection_state;
 pub mod shadow_job_queue;
 pub use shadow_job_queue::{
