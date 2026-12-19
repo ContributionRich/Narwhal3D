@@ -47,6 +47,9 @@ pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "attributes",
     "create_layer",
     "create_group",
+    // Intentionally excludes `update_group` and `ungroup`: `ScopeGrantSpec` only
+    // scopes object UUIDs (`sources`/`replacements`), not group table UUIDs or
+    // existing multi-member group memberships.
 ];
 
 pub fn is_supported_operation(op: &str) -> bool {

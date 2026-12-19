@@ -378,6 +378,7 @@
       "native/automation_core/tests/review_group_state_wire.rs",
       "native/automation_core/src/group_casefold.rs",
       "native/automation_core/tests/create_group_policy.rs",
+      "native/automation_core/tests/edit_group_policy.rs",
       "native/automation_core/tests/cross_provider_recovery.rs",
       "native/automation_core/tests/fixtures/modeling_quality_v1.json",
       "native/automation_core/tests/group_discovery.rs",

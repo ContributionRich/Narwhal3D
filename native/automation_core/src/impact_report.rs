@@ -99,6 +99,8 @@ pub enum ImpactKind {
     NewObject,
     LayerCreation,
     GroupCreation,
+    GroupUpdate,
+    Ungroup,
     UndoLastAiBatch,
 }
 
@@ -285,6 +287,8 @@ fn action_op_name(action: &Action) -> &'static str {
         Action::Attributes { .. } => "attributes",
         Action::CreateLayer { .. } => "create_layer",
         Action::CreateGroup { .. } => "create_group",
+        Action::UpdateGroup { .. } => "update_group",
+        Action::Ungroup { .. } => "ungroup",
     }
 }
 
@@ -319,6 +323,8 @@ fn classify_step_impact(step: &Step) -> (ImpactKind, bool, bool, Vec<String>) {
         }
         Action::CreateLayer { .. } => (ImpactKind::LayerCreation, false, false, Vec::new()),
         Action::CreateGroup { .. } => (ImpactKind::GroupCreation, false, false, Vec::new()),
+        Action::UpdateGroup { .. } => (ImpactKind::GroupUpdate, false, false, Vec::new()),
+        Action::Ungroup { .. } => (ImpactKind::Ungroup, false, false, Vec::new()),
         Action::Undo { .. } => (ImpactKind::UndoLastAiBatch, false, false, Vec::new()),
         _ => {
             if step.replace.is_some() {
@@ -351,7 +357,11 @@ pub fn classify_batch(batch: &Batch) -> BatchClassification {
         } else if step.publish
             && !matches!(
                 step.action,
-                Action::Undo { .. } | Action::CreateLayer { .. } | Action::CreateGroup { .. }
+                Action::Undo { .. }
+                    | Action::CreateLayer { .. }
+                    | Action::CreateGroup { .. }
+                    | Action::UpdateGroup { .. }
+                    | Action::Ungroup { .. }
             )
         {
             new_outputs.push(step.id.clone());
@@ -518,7 +528,11 @@ pub fn build_report(
             let creates_new_object = step.replace.is_none()
                 && !matches!(
                     step.action,
-                    Action::Undo { .. } | Action::CreateLayer { .. } | Action::CreateGroup { .. }
+                    Action::Undo { .. }
+                        | Action::CreateLayer { .. }
+                        | Action::CreateGroup { .. }
+                        | Action::UpdateGroup { .. }
+                        | Action::Ungroup { .. }
                 );
             proposed_outputs.push(ProposedOutput {
                 step_id: step.id.clone(),
