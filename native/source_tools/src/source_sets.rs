@@ -765,6 +765,15 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         &["spike/test_native_document_mirror_shadow.py"],
     ),
     (
+        "the public allowlist includes exact material archive and transactional replacement sources",
+        &[
+            "native/document_mirror/include/narwhal_material_archive.h",
+            "native/document_mirror/src/material_archive.rs",
+            "native/document_mirror/tests/material_archive.rs",
+            "native/document_mirror/material_archive.cpp",
+        ],
+    ),
+    (
         "the public allowlist includes bounded AI Assistant state and transport tests",
         &["spike/test_ai_assistant.py", "spike/test_ai_transport.py"],
     ),

@@ -7762,6 +7762,31 @@
       },
       "issue": 699,
       "note": "Offline V1 foundation for curve-only ExtractControlPolygon exact control-net packets (#699); surface-grid/mesh output stays excluded and 0 B Python retired pending qualified host activation and curve-writer checks."
+    },
+    {
+      "id": "document-mirror-material-archive-replace",
+      "python_file": "narwhal3d/model.py",
+      "symbols": [
+        "NarwhalModel.material_records",
+        "NarwhalModel._replace_material_table"
+      ],
+      "bytes": 1795,
+      "native_adapter": null,
+      "native_replacement": "native/document_mirror/src/material_archive.rs narwhal_material_archive_snapshot_v1 and narwhal_material_archive_replace_v1",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; NarwhalModel.material_records and NarwhalModel._replace_material_table remain active in production Undo/restore pending native history and live host integration",
+      "evidence": {
+        "tests": [
+          "native/document_mirror/tests/material_archive.rs",
+          "native/document_mirror/material_archive.cpp",
+          "native/document_mirror/test_parity.py"
+        ],
+        "mutants": [
+          "native/document_mirror/src/material_archive.rs admit_and_validate renumbers M3 -> 0 without remap: literal_slot3_gaps_sources_and_transactional_replace assertion RED (left: 0, right: 3), restored GREEN"
+        ]
+      },
+      "issue": 668,
+      "note": "Offline A1 foundation for exact material archives and transactional reference-safe replacement (#668); 0 B Python retired pending native history integration and Linux SDK build/qualification."
     }
   ],
   "tooling_entries": [
