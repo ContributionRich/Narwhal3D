@@ -651,6 +651,11 @@ impl Polyline {
         &self.t
     }
 
+    /// Polyline vertices `m_pline`.
+    pub(crate) fn points(&self) -> &[P3] {
+        &self.points
+    }
+
     /// A piece only on an increasing domain; the Python answers any other.
     fn piece(&self) -> Option<Piece<'_>> {
         let (t0, t1) = self.domain();

@@ -60,6 +60,7 @@ pub mod dim_radius;
 pub mod dim_rotated;
 pub mod dim_diameter;
 pub mod dim_ordinate;
+pub mod dim_curve_length;
 pub mod direction_arrows;
 pub mod display;
 pub mod display_modes;
