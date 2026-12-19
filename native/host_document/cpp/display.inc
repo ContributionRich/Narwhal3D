@@ -451,3 +451,54 @@ extern "C" uint8_t* nhd_build_instance(const uint8_t* id16, const double* m16, s
     });
     return r;
 }
+
+// DXF export classification of one curve, as export_commands._dxf_entities reads it
+// through rhino3dm: a polycurve is exploded (recursively) into its segments; then each is
+// IsLinear(ON_ZERO_TOLERANCE) and open -> 0 LINE (p0, p1); IsPolyline with > 1 point ->
+// 1 POLYLINE (closed u8, count, points); IsArc(nullptr, &arc, ON_ZERO_TOLERANCE) in a
+// horizontal plane (R12 CIRCLE/ARC carry no extrusion direction) -> 2 CIRCLE
+// when arc.IsCircle() or 3 ARC (plane origin, plane z, radius, start, end); anything else
+// -> 4 OTHER (closed u8, domain t0 t1, the segment's own archive for the Rust chordal
+// approximation). Output: u32 count, then the records.
+static void dxf_segments(const ON_Curve& c, std::vector<std::unique_ptr<ON_Curve>>& out) {
+    if (const ON_PolyCurve* pc = ON_PolyCurve::Cast(&c)) {
+        for (int i = 0; i < pc->Count(); ++i)
+            if (const ON_Curve* s = pc->SegmentCurve(i)) dxf_segments(*s, out);
+        return;
+    }
+    out.emplace_back(c.DuplicateCurve());
+}
+
+extern "C" uint8_t* nhd_curve_dxf(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto curve = typed_from<ON_Curve>(Bytes(bytes, bytes + n), "curve");
+        std::vector<std::unique_ptr<ON_Curve>> segs;
+        dxf_segments(*curve, segs);
+        Out o;
+        o.u32(static_cast<uint32_t>(segs.size()));
+        auto pt = [&](const ON_3dPoint& p) { o.f64(p.x); o.f64(p.y); o.f64(p.z); };
+        for (const auto& s : segs) {
+            if (!s) throw std::runtime_error("a polycurve segment could not be copied");
+            ON_SimpleArray<ON_3dPoint> pts;
+            ON_Arc arc;
+            if (s->IsLinear(ON_ZERO_TOLERANCE) && !s->IsClosed()) {
+                o.u8(0); pt(s->PointAtStart()); pt(s->PointAtEnd());
+            } else if (s->IsPolyline(&pts) > 1) {
+                o.u8(1); o.u8(s->IsClosed() ? 1 : 0); o.u32(static_cast<uint32_t>(pts.Count()));
+                for (int i = 0; i < pts.Count(); ++i) pt(pts[i]);
+            } else if (s->IsArc(nullptr, &arc, ON_ZERO_TOLERANCE) &&
+                       std::fabs(std::fabs(arc.plane.zaxis.z) - 1.0) < 1e-12) {
+                o.u8(arc.IsCircle() ? 2 : 3);
+                pt(arc.plane.origin); pt(ON_3dPoint(arc.plane.zaxis)); o.f64(arc.radius);
+                pt(s->PointAtStart()); pt(s->PointAtEnd());
+            } else {
+                const ON_Interval d = s->Domain();
+                o.u8(4); o.u8(s->IsClosed() ? 1 : 0); o.f64(d[0]); o.f64(d[1]);
+                o.blob(archive_of(*s));
+            }
+        }
+        r = give(o.b, size);
+    });
+    return r;
+}

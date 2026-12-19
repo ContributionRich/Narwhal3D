@@ -483,7 +483,7 @@ fn format_g(x: f64) -> String {
 }
 
 /// ON::LengthUnitSystem -> the rhino3dm UnitSystem name the app prints.
-fn unit_name(units: u32) -> &'static str {
+pub(crate) fn unit_name(units: u32) -> &'static str {
     match units {
         0 => "None",
         1 => "Microns",

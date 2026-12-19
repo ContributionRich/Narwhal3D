@@ -10783,6 +10783,15 @@ mod exchange {
         assert!(part.exists(), "the selection is written as a new .3dm");
         let dxf = scratch("x.dxf");
         typed(&mut a, &format!("Export {}\n", dxf.display()));
+        // DXF writes the line exactly (#1139; export_commands._export_dxf's message).
+        assert!(
+            last(&a).starts_with("Exported 1 DXF entity to"),
+            "{}",
+            last(&a)
+        );
+        assert!(std::fs::read_to_string(&dxf).unwrap().contains("\nLINE\n"));
+        let svg = scratch("x.svg");
+        typed(&mut a, &format!("Export {}\n", svg.display()));
         assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
         typed(&mut a, "Import\n");
         assert!(last(&a).contains("Import <path>"), "{}", last(&a));
