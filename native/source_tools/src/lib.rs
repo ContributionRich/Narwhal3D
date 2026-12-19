@@ -8,6 +8,7 @@ pub mod gate_runner;
 pub mod geometry_artifact_receipt;
 pub mod linux_assemble;
 pub mod linux_release;
+pub mod occt_patches;
 pub mod pdf_bundle;
 pub mod pe_appicon;
 pub mod policy;

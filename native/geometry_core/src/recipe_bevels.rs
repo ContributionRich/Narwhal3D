@@ -3035,6 +3035,63 @@ mod tests {
             .unwrap_or_else(|r| panic!("{json}: {}", r.detail))
     }
 
+    /// Cases the OCCT patch series (occt_patches/README.md) turns from a refusal into
+    /// an exact solid. MEASURED on V8_0_1 with and without the series. Unpatched, each
+    /// must stay an explicit refusal, never a wrong solid.
+    const PATCH_SERIES_CASES: &[(&str, &str)] = &[
+        (
+            // every edge at half the box's smallest side: the 10 x 30 faces vanish
+            "box_all_edges_r5",
+            r#"{"kind":"fillet","a":{"kind":"box","dx":10,"dy":20,"dz":30},"size":5,"edges":[1,2,3,4,5,6,7,8,9,10,11,12]}"#,
+        ),
+        (
+            // a 2 thick plate, every edge r1.2: top and bottom roundings overlap and
+            // consume the sides (unpatched: an invalid solid with 8 free edges)
+            "thin_plate_all_edges_r1_2",
+            r#"{"kind":"fillet","a":{"kind":"box","dx":20,"dy":20,"dz":2},"size":1.2,"edges":[1,2,3,4,5,6,7,8,9,10,11,12]}"#,
+        ),
+    ];
+
+    #[test]
+    #[cfg(occt_patched)]
+    fn occt_patch_series_makes_these_exact() {
+        let expected = [
+            // (faces, plane, cylinder, sphere, bspline, volume, relative tolerance)
+            (18, 2, 8, 8, 0, 4879.79326579064, 1.0e-9),
+            // the overlapping roundings are smooth walked NURBS blends, not facets
+            // (their volume follows the walk's approximation tolerance: MEASURED
+            // 755.79108 here, 755.79110 from BRepFilletAPI directly)
+            (22, 2, 12, 0, 8, 755.7910849257945, 1.0e-6),
+        ];
+        for ((name, json), (faces, plane, cylinder, sphere, bspline, volume, relative)) in
+            PATCH_SERIES_CASES.iter().zip(expected)
+        {
+            let facts = inspect(&replayed(json));
+            assert_eq!(facts.valid, 1, "{name}");
+            assert_eq!(facts.airtight, 1, "{name}");
+            assert_eq!(facts.face_count, faces, "{name}");
+            assert_eq!(facts.plane_faces, plane, "{name}");
+            assert_eq!(facts.cylinder_faces, cylinder, "{name}");
+            assert_eq!(facts.sphere_faces, sphere, "{name}");
+            assert_eq!(facts.bspline_faces, bspline, "{name}");
+            assert_eq!(facts.bezier_faces, 0, "{name}");
+            assert!(
+                (facts.volume - volume).abs() <= relative * volume,
+                "{name}: {}",
+                facts.volume
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(not(occt_patched))]
+    fn unpatched_occt_refuses_the_patch_series_cases() {
+        for (name, json) in PATCH_SERIES_CASES {
+            let refusal = crate::recipe::replay_recipe(json.as_bytes(), 0).expect_err(name);
+            assert!(!refusal.detail.is_empty(), "{name}");
+        }
+    }
+
     /// `out[p][e]`: distance from point `p` to unique edge `e` (map order).
     fn edge_distances(bytes: &[u8], points: &[[f64; 3]]) -> Vec<Vec<f64>> {
         let call = |out: &mut [f64]| unsafe {
