@@ -23,7 +23,7 @@ _ERR_UNKNOWN = 2
 _ERR_AMBIGUOUS = 3
 _ERR_SHORT = 4
 
-_CATALOG_COUNT = 7
+_CATALOG_COUNT = 8
 _MODE_NAMES = (
     "Wireframe",
     "Shaded",
@@ -32,6 +32,7 @@ _MODE_NAMES = (
     "X-Ray",
     "Diffuse",
     "Chrome",
+    "Zebra",
     "Technical",
     "Artistic",
     "Pen",
@@ -41,9 +42,9 @@ _MODE_NAMES = (
 )
 _SHADING_NAMES = (
     "WIREFRAME", "SOLID", "SOLID_LIT", "SOLID_GHOSTED", None,
-    "DIAGNOSTIC_DIFFUSE", "DIAGNOSTIC_CHROME",
+    "DIAGNOSTIC_DIFFUSE", "DIAGNOSTIC_CHROME", "DIAGNOSTIC_ZEBRA",
 )
-_DIAGNOSTIC_STYLES = ("DIFFUSE", "CHROME")
+_DIAGNOSTIC_STYLES = ("DIFFUSE", "CHROME", "ZEBRA")
 _SENTINEL_U32 = 0xA5A55A5A
 _SENTINEL_SIZE = 0xDEAD_BEEF
 
