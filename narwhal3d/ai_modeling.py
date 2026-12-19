@@ -258,7 +258,7 @@ class ModelingReader:
             except Exception:
                 raise ReadError('selection_unavailable') from None
         if tool == 'narwhal.inspect':
-            return inspect_object(self._app, arguments['object_id'])
+            return inspect_object(self._app, arguments['object_id'], include_edges=True)
         if tool == 'narwhal.pinned_read':
             result = execute_pinned_read(self._app, self._workflow, self._document_session, arguments)
             self._scope_check()
@@ -709,19 +709,60 @@ def inspect_geometry(geom, tolerance, *, probe_profile=False, surface_net=True):
                      airtight=occt.is_airtight(shape), solid=occt.is_airtight(shape),
                      volume=occt.volume(shape), face_types=occt.face_types(shape),
                      recipe_kind=recipe['kind'])
+        if recipe.get('kind') in ('fillet', 'chamfer') and isinstance(recipe.get('edges'), list):
+            facts['bevel_edges'] = [int(i) for i in recipe['edges']]
     return facts
 
 
-def inspect_object(app, object_id, *, surface_net=True):
+def inspect_object(app, object_id, *, surface_net=True, include_edges=False):
     ai_assistant.WorkflowSession._main_thread()
     obj = app.model.file.Objects.FindId(object_id)
     if obj is None:
         return dict(object_id=object_id, code='object_not_found', available=False)
     layer = app.model.file.Layers[obj.Attributes.LayerIndex]
-    return dict(object_id=object_id, name=obj.Attributes.Name,
+    info = dict(object_id=object_id, name=obj.Attributes.Name,
                 attributes=dict(layer_id=str(layer.Id), color=list(obj.Attributes.ObjectColor),
                                 color_source=str(obj.Attributes.ColorSource), visible=bool(obj.Attributes.Visible)),
                 **inspect_geometry(obj.Geometry, app.model.absolute_tolerance(), probe_profile=True, surface_net=surface_net))
+    if include_edges:
+        import json
+        import rhino3dm as r3
+        from . import kernel
+        from .automation_tools import document_revision_token
+        from .kernel import occt_backend as occt
+        try:
+            rev = document_revision_token(app, object_id)
+        except Exception:
+            rev = None
+        if rev is not None:
+            info['revision_token'] = rev
+        if isinstance(obj.Geometry, (r3.Brep, r3.Extrusion)) and info.get('valid'):
+            recipe = kernel.recipe_of(obj.Geometry)
+            shape = kernel.master_of(obj.Geometry)
+            if shape is None and recipe is not None:
+                shape = occt.from_recipe(recipe)
+            if shape is not None:
+                raw_edges = occt.edge_curves(shape)
+                bounded = []
+                used_bytes = 2
+                for edge in raw_edges[:256]:
+                    poles = edge.get('poles') or []
+                    endpoints = ([list(poles[0]), list(poles[-1])]
+                                 if len(poles) >= 2 else [list(poles[0]), list(poles[0])] if poles else [])
+                    row = dict(edge_index=int(edge['index']), endpoints=endpoints,
+                               degree=int(edge.get('degree', 1)),
+                               closed=bool(len(poles) >= 2 and poles[0] == poles[-1]))
+                    if rev is not None:
+                        row['source_revision'] = rev
+                    row_bytes = len(json.dumps(row, ensure_ascii=True, separators=(',', ':')).encode('ascii')) + (1 if bounded else 0)
+                    if used_bytes + row_bytes > 8192:
+                        break
+                    bounded.append(row)
+                    used_bytes += row_bytes
+                info['edge_count'] = len(raw_edges)
+                info['edges'] = bounded
+                info['edges_truncated'] = len(bounded) < len(raw_edges)
+    return info
 
 
 def execute_pinned_read(app, workflow, document_session, arguments):
@@ -1462,7 +1503,7 @@ def clearance_report(app, workflow, document_session, pairs, threshold, *, scope
         return dict(available=False, complete=False, incomplete=False, code=code, geometry_changed=False)
 
 
-def _construct(action, resolve, tolerance=1e-6):
+def _construct(action, resolve, tolerance=1e-6, *, app=None, workflow=None):
     from . import bridge, cplane, kernel
     import rhino3dm as r3
     import math
@@ -1516,8 +1557,45 @@ def _construct(action, resolve, tolerance=1e-6):
         return bridge.extrude_curve(resolve(action['source']), action['distance'],
                                     direction=[direction.X, direction.Y, direction.Z], solid=action['solid'])
     if op == 'bevel':
-        result = bridge.bevel_edges_occt(resolve(action['source']), action['size'], chamfer=action['chamfer'])
-        if result is None or kernel.recipe_of(result) is None:
+        edges_spec = action.get('edges')
+        if edges_spec is None:
+            result = bridge.bevel_edges_occt(resolve(action['source']), action['size'], chamfer=action['chamfer'])
+            if result is None or kernel.recipe_of(result) is None:
+                raise ValueError('analytic_bevel_unavailable')
+            return result
+        # Host SDK glue only: OCCT BRepFilletAPI and rhino3dm object lookup live
+        # in Python/ctypes; Rust owns revision-pinning, bounds, and duplicate checks.
+        if workflow is None:
+            raise ValueError('analytic_bevel_unavailable')
+        from .automation_tools import document_revision_token
+        source_id = action['source']
+        source_geom = resolve(source_id)
+        operand = bridge._occt_operand(source_geom)
+        if operand is None:
+            raise ValueError('analytic_bevel_unavailable')
+        raw_edges = bridge._occt().edge_curves(operand)
+        available_indices = [int(edge['index']) for edge in raw_edges]
+        current_revision = None
+        if app is not None:
+            try:
+                current_revision = document_revision_token(app, source_id)
+            except Exception:
+                current_revision = None
+        plan = workflow._exchange(dict(
+            op='plan_bevel_edges',
+            source_id=source_id,
+            size=action['size'],
+            chamfer=action['chamfer'],
+            tolerance=tolerance,
+            current_revision=current_revision,
+            edge_count=len(available_indices),
+            available_indices=available_indices,
+            edges=edges_spec,
+        ))
+        result = bridge.bevel_edges_occt(
+            source_geom, plan['size'], chamfer=plan['chamfer'], edge_indices=plan['edge_indices'])
+        recipe = kernel.recipe_of(result) if result is not None else None
+        if result is None or recipe is None or recipe.get('edges') != plan['edge_indices']:
             raise ValueError('analytic_bevel_unavailable')
         return result
     if op in ('thickness', 'outline'):
@@ -1978,7 +2056,7 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                 if action.get('visible') is not None:
                     changes.append(('Visible', action['visible']))
                 attribute_changes[step['id']] = changes
-            geom = _construct(action, resolve, expected['tolerance'])
+            geom = _construct(action, resolve, expected['tolerance'], app=app, workflow=workflow)
             facts[step['id']] = inspect_geometry(geom, expected['tolerance'])
             if action['op'] == 'boolean' and action['kind'] == 'difference':
                 left_id = action['left']
@@ -2126,7 +2204,13 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
             'constraint_unavailable_aesthetic', 'constraint_unavailable_global_continuity',
             'unknown_constraint_check',
             'absent_subtraction_not_reported_as_hole',
-            'subtraction_evidence_unavailable') else 'exact_operation_or_publication_failed'
+            'subtraction_evidence_unavailable',
+            'invalid_bevel_size', 'bevel_edges_empty', 'bevel_edges_limit',
+            'bevel_selected_edges_require_existing_source',
+            'unknown_bevel_edge_index', 'invalid_bevel_source_revision',
+            'stale_bevel_source_revision', 'duplicate_bevel_edge',
+            'modeling_bevel_recipe_unverified', 'modeling_bevel_edges_unverified',
+            'modeling_bevel_analytic_surface_unverified') else 'exact_operation_or_publication_failed'
         from .display_prepare import DisplayPreparationError
         if isinstance(failure, DisplayPreparationError):
             # Stable refusal codes, not worker stderr/paths, may reach the provider.

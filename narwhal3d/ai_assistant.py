@@ -1099,7 +1099,7 @@ class WorkflowSession:
         if plan['kind'] in ('geometry_inspection', 'geometry_measurement'):
             from .ai_modeling import inspect_object, measure_objects
             try:
-                output = (inspect_object(reader._app, plan['arguments']['object_id'])
+                output = (inspect_object(reader._app, plan['arguments']['object_id'], include_edges=True)
                           if plan['kind'] == 'geometry_inspection' else
                           measure_objects(reader._app, plan['arguments']['left'], plan['arguments']['right']))
             except Exception:  # SDK boundary; never publish raw/private exception data
