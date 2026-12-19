@@ -8417,6 +8417,26 @@ def _paint_gpu():
     return gpu
 
 
+def _logical_line_width(physical, pixel_size):
+    """The `line_width_set` argument that restores a `line_width_get()` value.
+
+    Blender's getter returns PHYSICAL pixels (width x pixel size) but the setter takes
+    LOGICAL pixels and multiplies again, so `set(get())` doubled the width at pixel
+    size 2 (bug #161)."""
+    p = float(pixel_size)
+    return float(physical) / p if p > 0.0 else float(physical)
+
+
+def _restore_line_width(gpu_mod, saved):
+    """Put back a width saved with `gpu_mod.state.line_width_get()`, exactly. A
+    recording's own `gpu` keeps logical widths, so only the host's is divided."""
+    if _RECORDER is not None and gpu_mod is _RECORDER.gpu:
+        gpu_mod.state.line_width_set(saved)
+        return
+    gpu_mod.state.line_width_set(
+        _logical_line_width(saved, bpy.context.preferences.system.pixel_size))
+
+
 def _paint_blf():
     if _RECORDER is not None:
         return _RECORDER.blf
@@ -13294,7 +13314,7 @@ def draw_rebuild_preview():
                 _line_batch(shader, aa, coords).draw(shader)
     finally:
         gpu.state.blend_set(previous_blend)
-        gpu.state.line_width_set(previous_width)
+        _restore_line_width(gpu, previous_width)
 
 
 class NARWHAL_OT_units_dialog(Operator):
@@ -19205,7 +19225,7 @@ def draw_command_preview():
         # A preview is cosmetic; never let it break the viewport draw.
         print(f"[narwhal3d] preview draw failed: {e!r}")
     finally:
-        gpu.state.line_width_set(prev_width)
+        _restore_line_width(gpu, prev_width)
         gpu.state.blend_set(prev_blend)
 
 
@@ -21362,7 +21382,7 @@ def _draw_sweep_orientation_guides(area, region, rv3d):
             _draw_rect(shader, *m.rect, PREVIEW_COLOR)
             _draw_text(m.text_x, m.text_y, m.label, size=m.text_size, color=PREVIEW_COLOR)
     finally:
-        gpu.state.line_width_set(width); gpu.state.blend_set(blend)
+        _restore_line_width(gpu, width); gpu.state.blend_set(blend)
     return len(snap.markers)
 
 

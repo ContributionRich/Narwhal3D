@@ -509,6 +509,7 @@ if [[ -d "$ROOT/native/ui_core" ]] && command -v cargo >/dev/null 2>&1; then
         "$PYTHON" -B spike/test_ui_theme_abi.py
     run "Rust UI-core statusbar" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_statusbar.py
+    run "UI line-width restore (#161)" "$PYTHON" -B spike/test_line_width_restore.py
     run "Rust UI-core sweep markers" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_sweep_markers.py
     run "Rust UI-core post-test source binding" scripts/source_tools.sh ui-gate --library "$UI_CORE_LIBRARY"

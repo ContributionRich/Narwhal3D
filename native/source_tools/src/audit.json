@@ -2208,6 +2208,7 @@
       "native/ui_core/tests/data/statusbar370_golden.json",
       "native/ui_core/tests/data/statusbar370_provenance.json",
       "spike/test_ui_statusbar.py",
+      "spike/test_line_width_restore.py",
       "narwhal3d/native_navigation.py",
       "native/ui_core/src/navigation.rs",
       "native/ui_core/src/navigation_ffi.rs",
