@@ -229,6 +229,37 @@ pub fn edge_curves(source: &Source) -> Result<Vec<crate::document::NurbsCurve>, 
         .collect()
 }
 
+/// A solid's exact axis-aligned bounds from its OCCT shape (geometry_core
+/// `tight_bbox_v1`: the true extremes of curved faces, not of a display mesh).
+#[cfg(feature = "exact")]
+pub fn tight_bounds(source: &Source) -> Result<(P3, P3), String> {
+    extern "C" {
+        fn narwhal_geometry_core_tight_bbox_v1(
+            data: *const u8,
+            length: usize,
+            parallel: u32,
+            out: *mut f64,
+        ) -> i64;
+    }
+    let bytes = match source {
+        Source::Recipe(json) => replay(json)?,
+        Source::Master(b) => b.clone(),
+    };
+    let mut b = [0f64; 6];
+    let status = unsafe {
+        narwhal_geometry_core_tight_bbox_v1(bytes.as_ptr(), bytes.len(), 0, b.as_mut_ptr())
+    };
+    if status != 0 {
+        return Err(format!("the solid's bounds cannot be measured ({status})"));
+    }
+    Ok(([b[0], b[1], b[2]], [b[3], b[4], b[5]]))
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn tight_bounds(_source: &Source) -> Result<(P3, P3), String> {
+    Err("exact solids need the exact build".into())
+}
+
 /// The BinTools bytes of a solid (a recipe replayed exactly).
 #[cfg(feature = "exact")]
 pub fn brep_bytes(source: &Source) -> Result<Vec<u8>, String> {

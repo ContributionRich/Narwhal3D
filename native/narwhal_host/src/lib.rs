@@ -364,7 +364,7 @@ impl Scene {
     }
 
     /// Finest on-screen scale over the visible views (pixels per world unit).
-    fn max_ppu(&self) -> f64 {
+    pub(crate) fn max_ppu(&self) -> f64 {
         self.visible_views()
             .into_iter()
             .map(|k| self.views[k].camera.pixels_per_unit())
