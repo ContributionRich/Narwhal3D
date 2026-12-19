@@ -2952,7 +2952,7 @@ impl Session {
                         | CommandId::Catenary
                         | CommandId::Conic
                         | CommandId::CurveThroughSrfControlPt),
-                    ) => match curve_cmds::payload(c, &self.curves, &self.protocol) {
+                    ) => match curve_cmds::payload(c, &self.curves, &self.protocol, self.cplane.z) {
                         Ok(payload) => payload,
                         Err(reason) => {
                             self.state = State::Finished;
