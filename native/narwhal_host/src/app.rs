@@ -1159,7 +1159,10 @@ impl App {
         let path = path.ok_or(
             "Open: type \"Open <path>\" (the file dialog is not implemented in the native host yet)",
         )?;
-        let (authority, shown) = crate::authority::Authority::open(&path)?;
+        let (authority, shown, lost) = crate::authority::Authority::open_reported(&path)?;
+        for line in lost {
+            self.hud.cmd.message(format!("Open: {line}"));
+        }
         let n = shown.objects.len();
         self.scene.doc = shown;
         self.scene.selected.clear();
@@ -10815,6 +10818,72 @@ mod exchange {
         assert_eq!(m.summary["airtight"], serde_json::Value::Bool(true));
         typed(&mut b, "Undo\n");
         assert_eq!(b.scene.doc.objects.len(), 0);
+    }
+
+    /// #1138: a .3dm keeps only the recipe, so Open replays it (the app's
+    /// rehydrate_document): a filleted box reopens with an exact master, exports STEP with
+    /// its analytic fillet faces, and exports STL/OBJ from the master. Opening records no
+    /// Undo step and leaves the document unmodified. A recipe that does not replay keeps
+    /// the brep and is reported by name.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn open_3dm_replays_recipes_into_masters() {
+        let mut a = app();
+        let recipe = r#"{"kind":"fillet","size":1.0,"a":{"kind":"box","dx":10,"dy":8,"dz":6}}"#;
+        let solid = Geometry::Solid(crate::exact::Source::Recipe(recipe.into()));
+        a.history.add(&mut a.scene.doc, solid).unwrap();
+        let file = scratch("fillet.3dm");
+        typed(&mut a, &format!("Save {}\n", file.display()));
+        assert!(last(&a).starts_with("Saved"), "{}", last(&a));
+
+        let mut b = app();
+        typed(&mut b, &format!("Open {}\n", file.display()));
+        assert_eq!(b.scene.doc.objects.len(), 1, "{}", last(&b));
+        let d = doc(&b);
+        let m = d.object(d.object_ids()[0]).unwrap().master.as_ref();
+        let m = m.expect("Open rebuilt the exact master from the recipe");
+        assert_eq!(m.summary["airtight"], serde_json::Value::Bool(true));
+        assert!(!d.is_modified() && !d.can_undo(), "Open is not an edit");
+        typed(&mut b, "SelAll\n");
+        let step = scratch("fillet.step");
+        typed(&mut b, &format!("Export {}\n", step.display()));
+        let text = std::fs::read_to_string(&step).unwrap_or_else(|_| last(&b));
+        assert!(
+            text.contains("CYLINDRICAL_SURFACE") && text.contains("SPHERICAL_SURFACE"),
+            "{}",
+            last(&b)
+        );
+        for ext in ["stl", "obj"] {
+            let mesh = scratch(&format!("fillet.{ext}"));
+            typed(&mut b, &format!("Export {}\n", mesh.display()));
+            assert!(mesh.exists(), "{ext}: {}", last(&b));
+        }
+
+        // An invalid recipe: the object stays, without a master, and Open names it.
+        let mut hdoc = narwhal_host_document::Document::open_3dm(&file).unwrap();
+        let id = hdoc.object_ids()[0];
+        let broken = hdoc
+            .with_geometry_user_string(
+                id,
+                narwhal_host_document::RECIPE_KEY,
+                Some(r#"{"kind":"nonsense"}"#),
+            )
+            .unwrap();
+        let mut t = hdoc.begin("x");
+        t.replace_object(broken).unwrap();
+        t.commit();
+        let bad = scratch("bad.3dm");
+        hdoc.save_3dm(&bad).unwrap();
+        let mut c = app();
+        typed(&mut c, &format!("Open {}\n", bad.display()));
+        assert_eq!(c.scene.doc.objects.len(), 1);
+        let d = doc(&c);
+        assert!(d.object(d.object_ids()[0]).unwrap().master.is_none());
+        let said = c.hud.cmd.transcript().join("\n");
+        assert!(
+            said.contains("keeps its brep without an exact master"),
+            "{said}"
+        );
     }
 }
 

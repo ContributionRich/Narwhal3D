@@ -135,10 +135,24 @@ impl Authority {
     /// Opens `path` as the authority, plus its display cache. Every displayed object
     /// must be an authority object (same ids).
     pub fn open(path: &Path) -> Result<(Self, crate::document::Document), String> {
+        Self::open_reported(path).map(|(a, shown, _)| (a, shown))
+    }
+
+    /// [`Authority::open`] plus one line per object whose exact master could not be
+    /// rebuilt from its `.3dm` recipe (it keeps its brep). `.3dm` Open replays every stored
+    /// recipe with geometry_core, as the app's Open does (`bridge.rehydrate_document`), so a
+    /// fillet or boolean reopens as an exact master; `.narwhal` carries its masters.
+    pub fn open_reported(
+        path: &Path,
+    ) -> Result<(Self, crate::document::Document, Vec<String>), String> {
+        let mut lost = Vec::new();
         let doc = if is_narwhal(path) {
             hd::Document::open_narwhal(path)
         } else {
-            hd::Document::open_3dm(path)
+            hd::Document::open_3dm(path).map(|mut d| {
+                lost = d.restore_masters(crate::exact::replay);
+                d
+            })
         }
         .map_err(err)?;
         let shown = display_cache(&doc)?;
@@ -154,6 +168,7 @@ impl Authority {
                 current_layer: None,
             },
             shown,
+            lost,
         ))
     }
 
