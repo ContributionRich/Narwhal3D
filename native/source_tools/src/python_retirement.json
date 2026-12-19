@@ -7762,6 +7762,30 @@
       },
       "issue": 699,
       "note": "Offline V1 foundation for curve-only ExtractControlPolygon exact control-net packets (#699); surface-grid/mesh output stays excluded and 0 B Python retired pending qualified host activation and curve-writer checks."
+    },
+    {
+      "id": "document-mirror-owned-c-facade",
+      "python_file": "narwhal3d/mirror_job.py",
+      "symbols": [
+        "_resave_explains",
+        "run"
+      ],
+      "bytes": 4932,
+      "native_adapter": null,
+      "native_replacement": "native/document_mirror/src/owned_mirror_facade.rs narwhal_owned_mirror_facade_open_v1",
+      "status": "twin",
+      "reachable": "runtime save-shadow/native-write job orchestration in narwhal3d/mirror_job.py and narwhal3d/native_document_mirror.py still drives CPython _narwhal_document_mirror; CPython-free C v1 facade and SDK core (#663) landed with 0 B Python retired pending qualified Linux openNURBS host activation",
+      "evidence": {
+        "tests": [
+          "native/document_mirror/tests/owned_mirror_facade.rs",
+          "native/document_mirror/owned_mirror_facade.cpp"
+        ],
+        "mutants": [
+          "native/document_mirror/src/owned_mirror_facade.rs lookup_slot generation check replaced with `if false`: reused_slot_rejects_stale_owner_and_lease_tokens, write_copy_leaves_source_revision_properties_and_records_unchanged, and unavailable_default_backend_and_slot_capacity_limits_refuse_cleanly RED, restored GREEN"
+        ]
+      },
+      "issue": 663,
+      "note": "CPython-free owned C v1 facade (open/retain/records/write_copy/close) and SDK-only core (#663); CPython read/write/capsule_release in mirror.cpp route to the same core, while Python loader/mirror_job and live-document authority remain pending."
     }
   ],
   "tooling_entries": [

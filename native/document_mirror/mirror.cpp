@@ -17,6 +17,7 @@
 // Rust half (src/lib.rs) digests, compares and plans. Geometry is an exact openNURBS
 // archive throughout: nothing is tessellated, approximated or reconstructed.
 #include "bindings.h"
+#include "include/owned_mirror_facade.h"
 #include <pybind11/conduit/pybind11_conduit_v1.h>
 #include <dlfcn.h>
 #include <algorithm>
@@ -53,6 +54,17 @@ ON_XMLNode& ON_GetRdkDocNode(const ON_3dmRenderSettings& rs);
 // Ours (static openNURBS, opennurbs_render_content.cpp): what ONX_ModelPrivate's reader calls
 // on each render content it adds to a model. Only ever applied to the mirror's own copies.
 void SetModel(const ON_RenderContent& rc, ONX_Model& model);
+// SDK-only core helpers defined in owned_mirror_facade.cpp (no Python.h).
+void nwm_owned_mirror_sdk_set_hooks(
+    std::vector<unsigned char> (*records_fn)(const ONX_Model&),
+    std::unique_ptr<ONX_Model> (*clone_fn)(const ONX_Model&));
+std::shared_ptr<ONX_Model> nwm_owned_mirror_sdk_borrow_model(uint64_t token);
+void nwm_owned_mirror_sdk_write_private(
+    const ONX_Model& source,
+    const std::string& target,
+    const std::string& written_for,
+    std::unique_ptr<ONX_Model> (*clone_fn)(const ONX_Model&));
+std::string nwm_owned_mirror_last_error();
 
 namespace {
 constexpr size_t max_stream = 512u * 1024 * 1024;
@@ -1085,13 +1097,14 @@ Bytes ids(const ONX_Model& model) {
 }
 
 struct Mirror {
-    std::unique_ptr<ONX_Model> model;
+    std::shared_ptr<ONX_Model> model;
     std::vector<std::string> uncarried;     // live tables this mirror does NOT carry
     unsigned long long generation = 0, rebuilds = 0, publications = 0;
     std::string last_report;
     NwmCache* cache = nwm_cache_new();      // Rust-owned per-id digests of the MIRROR side
     std::string fingerprint;                // live document-state fingerprint at the last check
     unsigned long long full_period = 64, since_full = 0;
+    uint64_t facade_token = 0;              // owned C facade handle when opened via read()
     // Every access to the mirror holds this lock (lock_mirror / without_gil); mutators and
     // ONX_Model::Write (const, but UpdateRDKUserData and NewRevision change the model) hold it
     // exclusively. The Mirror itself lives as long as its capsule, and every caller holds a
@@ -1100,7 +1113,10 @@ struct Mirror {
     Mirror() = default;
     Mirror(const Mirror&) = delete;
     Mirror& operator=(const Mirror&) = delete;
-    ~Mirror() { nwm_cache_free(cache); }
+    ~Mirror() {
+        if (facade_token != 0) (void)narwhal_owned_mirror_facade_close_v1(facade_token);
+        nwm_cache_free(cache);
+    }
 };
 
 void append_object(ONX_Model& mirror, const Row& row, const ONX_Model* source = nullptr) {
@@ -1522,7 +1538,14 @@ template <class F> PyObject* guard(F&& body) {
 }
 
 void capsule_release(PyObject* capsule) noexcept {
-    delete static_cast<Mirror*>(PyCapsule_GetPointer(capsule, capsule_name));
+    auto* m = static_cast<Mirror*>(PyCapsule_GetPointer(capsule, capsule_name));
+    if (m) {
+        if (m->facade_token != 0) {
+            (void)narwhal_owned_mirror_facade_close_v1(m->facade_token);
+            m->facade_token = 0;
+        }
+        delete m;
+    }
     PyErr_Clear();
 }
 
@@ -1825,7 +1848,7 @@ PyObject* write(PyObject*, PyObject* args) {
         const std::string target(path);
         const std::string written_for(archive_path ? archive_path : path);
         without_gil([&] {
-            // Exclusive: ONX_Model::Write changes the model (RDK user data, revision history).
+            // Exclusive: preserves serialized concurrent-write/mutator ordering for live mirrors.
             std::unique_lock<std::shared_mutex> lock(m.lock);
             if (!m.model) throw std::runtime_error("mirror was dropped and is unavailable");
             if (!m.uncarried.empty()) {
@@ -1833,41 +1856,66 @@ PyObject* write(PyObject*, PyObject* args) {
                 for (const auto& name : m.uncarried) names += (names.empty() ? "" : ", ") + name;
                 throw std::runtime_error("native write refused: the mirror does not carry " + names);
             }
-            ON_wString log_text;
-            ON_TextLog log(log_text);
-            FILE* fp = ON::OpenFile(target.c_str(), "wb");
-            if (!fp) throw std::runtime_error("native write failed: the file cannot be created");
-            bool ok = false;
-            {
-                ON_BinaryFile file(ON::archive_mode::write3dm, fp);
-                const ON_wString full_path(written_for.c_str());   // UTF-8
-                file.SetArchiveFullPath(static_cast<const wchar_t*>(full_path));
-                ok = m.model->Write(file, 8, &log);
+            nwm_owned_mirror_sdk_set_hooks(
+                [](const ONX_Model& model) { return records(model); },
+                [](const ONX_Model& model) { return build_model(model, model); });
+            if (m.facade_token != 0 &&
+                (m.publications != 0 || m.model != nwm_owned_mirror_sdk_borrow_model(m.facade_token))) {
+                (void)narwhal_owned_mirror_facade_close_v1(m.facade_token);
+                m.facade_token = 0;
             }
-            ON::CloseFile(fp);
-            if (!ok) throw std::runtime_error("native write failed: " + log_string(log_text));
+            if (m.facade_token != 0) {
+                narwhal_owned_mirror_write_copy_request_v1_t req{};
+                req.abi_version = NARWHAL_OMF_ABI_VERSION;
+                req.record_size = static_cast<uint32_t>(sizeof(req));
+                req.token = m.facade_token;
+                req.path = reinterpret_cast<const uint8_t*>(target.data());
+                req.path_len = static_cast<uint64_t>(target.size());
+                req.archive_path = reinterpret_cast<const uint8_t*>(written_for.data());
+                req.archive_path_len = static_cast<uint64_t>(written_for.size());
+                const int32_t rc = narwhal_owned_mirror_facade_write_copy_v1(&req);
+                if (rc != NARWHAL_OMF_OK) {
+                    const std::string err = nwm_owned_mirror_last_error();
+                    throw std::runtime_error(err.empty() ? "native write failed (status " + std::to_string(rc) + ")" : err);
+                }
+            } else {
+                nwm_owned_mirror_sdk_write_private(*m.model, target, written_for, [](const ONX_Model& src) {
+                    return build_model(src, src);
+                });
+            }
         });
         Py_RETURN_NONE;
     });
 }
 
-// Native .3dm reader (ONX_Model::Read) into a mirror owned by our runtime. Everything the
-// file holds is read, so a read mirror carries every table it was read with.
+// Native .3dm reader (ONX_Model::Read) routed through the CPython-free owned mirror facade.
+// Everything the file holds is read, so a read mirror carries every table it was read with.
 PyObject* read(PyObject*, PyObject* args) {
     const char* path;
     if (!PyArg_ParseTuple(args, "s", &path)) return nullptr;
     return guard([&]() -> PyObject* {
         auto m = std::make_unique<Mirror>();
-        auto model = std::make_unique<ONX_Model>();
         const std::string source(path);
         without_gil([&] {                   // new objects only: nothing shared until the capsule exists
-            ON_wString log_text;
-            ON_TextLog log(log_text);
-            if (!model->Read(source.c_str(), &log))
-                throw std::runtime_error("native read failed: " + log_string(log_text));
-            load_cache(*m, *model);         // also refuses render lights / malformed rows by name
+            nwm_owned_mirror_sdk_set_hooks(
+                [](const ONX_Model& model) { return records(model); },
+                [](const ONX_Model& model) { return build_model(model, model); });
+            narwhal_owned_mirror_open_request_v1_t req{};
+            req.abi_version = NARWHAL_OMF_ABI_VERSION;
+            req.record_size = static_cast<uint32_t>(sizeof(req));
+            req.path = reinterpret_cast<const uint8_t*>(source.data());
+            req.path_len = static_cast<uint64_t>(source.size());
+            narwhal_owned_mirror_open_result_v1_t res{};
+            const int32_t rc = narwhal_owned_mirror_facade_open_v1(&req, &res);
+            if (rc != NARWHAL_OMF_OK) {
+                const std::string err = nwm_owned_mirror_last_error();
+                throw std::runtime_error(err.empty() ? "native read failed (status " + std::to_string(rc) + ")" : err);
+            }
+            m->facade_token = res.token;
+            m->model = nwm_owned_mirror_sdk_borrow_model(res.token);
+            if (!m->model) throw std::runtime_error("native read failed: opened model unavailable");
+            load_cache(*m, *m->model);     // also refuses render lights / malformed rows by name
         });
-        m->model = std::move(model);
         m->generation = 1;
         auto* capsule = PyCapsule_New(m.get(), capsule_name, capsule_release);
         if (capsule) m.release();

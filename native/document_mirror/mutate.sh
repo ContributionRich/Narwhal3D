@@ -111,8 +111,11 @@ host_red() {   # host_red NAME DIR CASE
 cpp_mutant() {   # cpp_mutant NAME CASE OLD NEW [OLD NEW]...
     local name="$1" case="$2"; shift 2
     local dir="$WORK/$name"; mkdir -p "$dir"
-    cp "$HERE/mirror.cpp" "$dir/mirror.cpp"
-    patch_file "$dir/mirror.cpp" "$name" "$@"
+    cp "$HERE/mirror.cpp" "$HERE/owned_mirror_facade.cpp" "$dir/"
+    cp -r "$HERE/include" "$dir/"
+    local target="$dir/mirror.cpp"
+    grep -qF -- "$1" "$target" || target="$dir/owned_mirror_facade.cpp"
+    patch_file "$target" "$name" "$@"
     "$HERE/build.sh" --source "$dir/mirror.cpp" --out "$dir" --rust-target "$SHARED_TARGET" > "$dir/build.out" 2>&1 \
         || { echo "build failed, not a kill: $name" >&2; cat "$dir/build.out" >&2; exit 1; }
     host_red "$name" "$dir" "$case"
@@ -121,8 +124,11 @@ cpp_mutant() {   # cpp_mutant NAME CASE OLD NEW [OLD NEW]...
 ref_mutant() {   # ref_mutant NAME CASE OLD NEW [OLD NEW]...: mirror.cpp under the native component fixtures
     local name="$1" case="$2"; shift 2
     local dir="$WORK/$name"; mkdir -p "$dir"
-    cp "$HERE/mirror.cpp" "$HERE/test_reference_transfer.cpp" "$dir/"   # the fixture includes "mirror.cpp"
-    patch_file "$dir/mirror.cpp" "$name" "$@"
+    cp "$HERE/mirror.cpp" "$HERE/owned_mirror_facade.cpp" "$HERE/test_reference_transfer.cpp" "$dir/"   # the fixture includes "mirror.cpp"
+    cp -r "$HERE/include" "$dir/"
+    local target="$dir/mirror.cpp"
+    grep -qF -- "$1" "$target" || target="$dir/owned_mirror_facade.cpp"
+    patch_file "$target" "$name" "$@"
     "$HERE/build.sh" --source "$dir/test_reference_transfer.cpp" --out "$dir" --rust-target "$SHARED_TARGET" > "$dir/build.out" 2>&1 \
         || { echo "build failed, not a kill: $name" >&2; cat "$dir/build.out" >&2; exit 1; }
     host_red "$name" "$dir" "$case"
@@ -131,9 +137,10 @@ ref_mutant() {   # ref_mutant NAME CASE OLD NEW [OLD NEW]...: mirror.cpp under t
 rust_mutant() {   # rust_mutant NAME HOSTCASE|- OLD NEW [OLD NEW]...
     local name="$1" case="$2"; shift 2
     local dir="$WORK/$name"; mkdir -p "$dir"
-    cp -r "$HERE/Cargo.toml" "$HERE/Cargo.lock" "$HERE/rust-toolchain.toml" "$HERE/src" "$dir/"
+    cp -r "$HERE/Cargo.toml" "$HERE/Cargo.lock" "$HERE/rust-toolchain.toml" "$HERE/src" "$HERE/tests" "$HERE/include" "$dir/"
     local target="$dir/src/lib.rs"
     grep -qF -- "$1" "$target" || target="$dir/src/snapshot.rs"
+    grep -qF -- "$1" "$target" || target="$dir/src/owned_mirror_facade.rs"
     patch_file "$target" "$name" "$@"
     set +e
     CARGO_TARGET_DIR="$dir/rust-target" nice -n 19 cargo test --offline -j "${CARGO_BUILD_JOBS:-2}" \
@@ -185,11 +192,11 @@ rust_mutant plan-ignores-changed test_publication_edit_sequence \
 
 # ---------------------------------------------------- stage 3: native write/read parity
 cpp_mutant writer-drops-user-strings parity:test_native_write_then_rhino3dm_read \
-    'ok = m.model->Write(file, 8, &log);' \
-    '{ ONX_ModelComponentIterator it(*m.model, ON_ModelComponent::Type::ModelGeometry);
+    'ok = write_model.Write(file, 8, &log);' \
+    '{ ONX_ModelComponentIterator it(write_model, ON_ModelComponent::Type::ModelGeometry);
           for (auto ref = it.FirstComponentReference(); !ref.IsEmpty(); ref = it.NextComponentReference())
               if (auto* c = ON_ModelGeometryComponent::Cast(ref.ModelComponent())) if (auto* g = c->ExclusiveGeometry()) g->PurgeUserData(); }
-                ok = m.model->Write(file, 8, &log);'
+                ok = write_model.Write(file, 8, &log);'
 cpp_mutant reader-skips-layers parity:test_rhino3dm_write_then_native_read \
     'if (!model->Read(source.c_str(), &log))' \
     'if (!model->Read(source.c_str(), ~static_cast<unsigned int>(ON_3dmArchiveTableType::layer_table), 0, &log))'
@@ -414,6 +421,9 @@ rust_mutant snapshot-admits-missing-settings - \
     'for required in [TAG_PROPERTIES, TAG_SETTINGS] {' 'for required in [TAG_PROPERTIES] {'
 rust_mutant snapshot-admits-trailing-bytes - \
     'if at != bytes.len() {' 'if false {'
+rust_mutant facade-drops-generation-check - \
+    $'let entry = slot.entry.as_mut().ok_or(STALE)?;\n    if entry.generation != decoded.generation {' \
+    $'let entry = slot.entry.as_mut().ok_or(STALE)?;\n    if false {'
 
 echo "rebuilding unmodified sources"
 ( cd "$HERE" && CARGO_TARGET_DIR="$WORK/clean-target" nice -n 19 cargo test --offline -j "${CARGO_BUILD_JOBS:-2}" ) > "$WORK/clean-cargo.log" 2>&1 \

@@ -830,6 +830,7 @@ pub unsafe extern "C" fn nwm_free(buffer: NwmBuffer) {
     }
 }
 
+pub mod owned_mirror_facade;
 pub mod snapshot;
 
 #[cfg(test)]

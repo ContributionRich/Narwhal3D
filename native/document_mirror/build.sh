@@ -63,15 +63,23 @@ CARGO_TARGET_DIR="$TARGET" nice -n 19 cargo build --offline --release --quiet -j
     --manifest-path "$CRATE/Cargo.toml" > "$OUT/cargo.log" 2>&1 || { cat "$OUT/cargo.log" >&2; exit 1; }
 POLICY="$TARGET/release/libnarwhal_document_mirror.a"
 LIBRARY="$OUT/_narwhal_document_mirror.so"
+FACADE_DIR="$(dirname "$SOURCE")"
+FACADE_SRC="$FACADE_DIR/owned_mirror_facade.cpp"
+[[ -f "$FACADE_SRC" ]] || FACADE_SRC="$HERE/owned_mirror_facade.cpp"
+EXTRA_SOURCES=()
+if [[ "$(realpath -m "$SOURCE")" != "$(realpath -m "$FACADE_SRC")" ]]; then
+    EXTRA_SOURCES+=("$FACADE_SRC")
+fi
 # One bounded compiler job under a private lock, 1 GiB/no-swap scope and a timeout.
 flock -w 300 "$MWORK/compile.lock" \
     systemd-run --user --scope --quiet -p MemoryMax=1024M -p MemorySwapMax=0 \
     timeout --kill-after=5s 300s nice -n 19 \
     g++ -std=c++17 -O2 -fPIC -shared -fvisibility=hidden -Wall -Wextra -Wno-unused-parameter \
         -Wl,--exclude-libs,ALL \
+        -I"$FACADE_DIR" -I"$HERE" -I"$TREE/src/lib/opennurbs" \
         -I"$PYINC" -I"$TREE/src/bindings" -I"$TREE/src/lib/pybind11/include" \
-        "$SOURCE" -Wl,--start-group "${ARCHIVES[@]}" "$POLICY" -Wl,--end-group -lpthread -ldl -lm \
+        "$SOURCE" "${EXTRA_SOURCES[@]}" -Wl,--start-group "${ARCHIVES[@]}" "$POLICY" -Wl,--end-group -lpthread -ldl -lm \
         -o "$LIBRARY.tmp" 2> "$OUT/build.log" || { cat "$OUT/build.log" >&2; exit 1; }
 mv "$LIBRARY.tmp" "$LIBRARY"
-grep -E "mirror\.cpp.*(warning|error)" "$OUT/build.log" >&2 || true
+grep -E "(mirror|owned_mirror_facade)\.cpp.*(warning|error)" "$OUT/build.log" >&2 || true
 echo "MIRROR_LIBRARY $LIBRARY $(sha256sum "$LIBRARY" | cut -d' ' -f1)"
