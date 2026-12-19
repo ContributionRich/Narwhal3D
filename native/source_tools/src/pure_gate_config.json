@@ -181,6 +181,7 @@
       "curve_offset",
       "curve_join",
       "sweep_frames",
+      "tangent_joins",
       "conics_net",
       "dxf_export_plan",
       "vector_export_job",
@@ -513,6 +514,7 @@
       "native/pure_core/tests/preview_compute_mesh_record.rs",
       "native/pure_core/tests/preview_compute_trim_loop_display.rs",
       "native/pure_core/tests/divide_golden.rs",
+      "native/pure_core/tests/tangent_joins.rs",
       "native/pure_core/tests/conics_net.rs",
       "native/pure_core/tests/dxf_export_plan.h",
       "native/pure_core/tests/dxf_export_plan.rs",
@@ -607,7 +609,8 @@
       "native/pure_core/src/curve_offset.rs",
       "native/pure_core/src/curve_join.rs",
       "native/pure_core/src/stl_export.rs",
-      "native/pure_core/src/obj_export.rs"
+      "native/pure_core/src/obj_export.rs",
+      "native/pure_core/src/tangent_joins.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {
