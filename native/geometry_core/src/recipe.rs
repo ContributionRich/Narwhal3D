@@ -730,7 +730,9 @@ fn apply_transform(replay: &Replay, kind: &str, value: &Value) -> Result<(), Ref
     replay.check(status, kind)
 }
 
-/// `occt_backend.transform` for a NON-similarity affine map (non-uniform scale, shear):
+/// `occt_backend.transform`: a similarity (rotation/reflection times one uniform scale)
+/// through `BRepBuilderAPI_Transform`, every surface kept as it is. A NON-similarity affine
+/// map (non-uniform scale, shear) through
 /// `BRepBuilderAPI_GTransform` on a mesh-free copy (every face becomes an exact B-spline),
 /// then, when `recognise`, each face that IS still a plane / cylinder / cone / sphere /
 /// torus rebuilt as that surface (`ANALYTIC_RECOGNITION_TOL`). A singular matrix is refused.
@@ -738,7 +740,10 @@ pub fn general_transform(shape: &[u8], m: &[f64; 16], recognise: bool) -> Result
     if m.iter().any(|v| !v.is_finite()) {
         return Err(refuse("a transform matrix must be finite"));
     }
-    if determinant(m).abs() < 1e-15 {
+    // A similarity (rotation/reflection times one uniform scale) goes through
+    // BRepBuilderAPI_Transform and keeps every surface; anything else through GTransform.
+    let similarity = is_similarity(m, 1e-12);
+    if !similarity && determinant(m).abs() < 1e-15 {
         return Err(refuse(
             "the transform flattens the solid (its matrix is singular) -- a zero scale cannot be applied to a solid",
         ));
@@ -756,7 +761,7 @@ pub fn general_transform(shape: &[u8], m: &[f64; 16], recognise: bool) -> Result
         narwhal_occt_adapter_replay_transform(
             replay.0,
             m.as_ptr(),
-            0,
+            u32::from(similarity),
             u32::from(recognise),
             ANALYTIC_RECOGNITION_TOL,
         )
@@ -764,7 +769,11 @@ pub fn general_transform(shape: &[u8], m: &[f64; 16], recognise: bool) -> Result
     if status != ADAPTER_OK {
         return Err(Refusal {
             code: adapter_error(status),
-            detail: "could not apply the non-uniform transform".into(),
+            detail: if similarity {
+                "the transform did not complete".into()
+            } else {
+                "could not apply the non-uniform transform".into()
+            },
         });
     }
     serialize_top(&replay)
@@ -2198,6 +2207,25 @@ mod general_transform_tests {
         let ell = facts(&general_transform(&cylinder, &STRETCH, true).unwrap());
         assert_eq!(&ell[..5], &[1, 1, 1, 3, 2], "{ell:?}");
         assert_eq!(ell[10], 1, "{ell:?}");
+        // A rotation + translation + uniform scale is a similarity: BRepBuilderAPI_Transform
+        // keeps the cylinder a CYLINDER even with recognition off (GTransform would make
+        // every face a B-spline), and a mirror is a similarity too.
+        let (c, s) = (0.6, 0.8);
+        let turn = [c, -s, 0., 4., s, c, 0., -2., 0., 0., 1., 7., 0., 0., 0., 1.];
+        let scaled = turn.map(|v| v * 2.0);
+        let mut scaled = scaled;
+        scaled[3] = 4.;
+        scaled[7] = -2.;
+        scaled[11] = 7.;
+        scaled[15] = 1.;
+        let mirror = [
+            -1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ];
+        for m in [turn, scaled, mirror] {
+            let moved = facts(&general_transform(&cylinder, &m, false).unwrap());
+            assert_eq!(moved[5], 1, "one CYLINDER face kept analytic: {moved:?}");
+            assert_eq!(moved[4], 2, "two PLANE caps: {moved:?}");
+        }
         // A singular matrix is refused by name.
         let mut flat = STRETCH;
         flat[5] = 0.;

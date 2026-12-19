@@ -136,11 +136,30 @@ int64_t narwhal_geometry_core_subobject_topology_v1(const uint8_t*, size_t, doub
  * NUL detail ("the object is not one closed solid", "edge 3 is CURVED", ...). */
 int64_t narwhal_geometry_core_planar_polyhedron_v1(const uint8_t*, size_t, double*, size_t, char*, size_t);
 /* occt_backend.local_subobject_signature / _local_tolerances: (brep, len, component 0 tolerances
- * | 1 face | 2 edge | 3 vertex | 4 local_continuity_report, 1-based index, out, capacity,
+ * | 1 face | 2 edge | 3 vertex | 4 local_continuity_report | 5 edge_adjacent_face_indices,
+ * 1-based index, out, capacity,
  * detail, detail_cap) -> UTF-8 JSON
  * length (written only when capacity holds it), or negative error with detail. */
 int64_t narwhal_geometry_core_subobject_signature_v1(const uint8_t*, size_t, uint32_t, uint64_t,
                                                      uint8_t*, size_t, char*, size_t);
+/* occt_backend.face_loops / _edge_recipe / _edge_dict: (brep, len, nurbs_only, out, capacity,
+ * detail, detail_cap) -> UTF-8 JSON [[curve...] per loop] length (written only when capacity holds
+ * it). A FACE gives outer then holes in walking order, a larger shape every unique face's loops,
+ * an EDGE [[itself]]; each curve keeps its type (line/arc) unless nurbs_only. Negative: error. */
+int64_t narwhal_geometry_core_face_loops_v1(const uint8_t*, size_t, uint32_t, uint8_t*, size_t,
+                                            char*, size_t);
+/* occt_backend.face_plane: (face brep, len, out[12] origin x y outward-normal) -> 1 planar,
+ * 0 not planar, negative error. */
+int64_t narwhal_geometry_core_face_plane_v1(const uint8_t*, size_t, double*);
+/* occt_backend.face_uv_info + point_uv_on_face: (face brep, len, points xyz, count, tol, out,
+ * capacity = 6 + 2*count) -> out [u0 u1 v0 v1 u_period v_period, (u v) per point]; returns the
+ * value count or a negative error. A shape holding exactly one face is accepted. */
+int64_t narwhal_geometry_core_face_uv_v1(const uint8_t*, size_t, const double*, size_t, double,
+                                         double*, size_t);
+/* occt_backend.document_planar_normalized_types: (brep, len, tolerance, out, capacity) -> UTF-8
+ * JSON {label: count} length (written only when capacity holds it), negative on error. */
+int64_t narwhal_geometry_core_planar_normalized_types_v1(const uint8_t*, size_t, double, uint8_t*,
+                                                         size_t);
 /* How each split curve meets a ONE-face surface: UTF-8 JSON {"a": recipe, "curves":
  * [[curve, normal|null], ...]} -> one code per curve into out (0 on the surface, 1 projected
  * along its plane normal, 2 pulled by closest points, 3 misses). Returns the curve count

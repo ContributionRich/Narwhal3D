@@ -527,11 +527,12 @@ def transform(shape, matrix, *, recognise=True):
     fourth row must be (0, 0, 0, 1). A non-affine matrix is REFUSED rather than silently
     truncated, because a silently dropped row would place the master somewhere the user
     cannot see.
+
+    NATIVE (`narwhal_geometry_core_general_transform_v1`): a similarity goes through
+    `BRepBuilderAPI_Transform` (every surface kept as it is), any other affine map through
+    `BRepBuilderAPI_GTransform` (see `_general_transform`).
     """
     _need()
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
-    from OCP.gp import gp_Trsf
-
     m = list(matrix)
     if len(m) == 4 and all(hasattr(r, "__len__") for r in m):
         m = [float(v) for row in m for v in row]
@@ -544,22 +545,7 @@ def transform(shape, matrix, *, recognise=True):
         raise KernelError(
             f"only affine transforms can be applied to a solid; this matrix's last row "
             f"is {tuple(last)}, not (0, 0, 0, 1)")
-    if not is_similarity(m):
-        return _general_transform(shape, m, recognise=recognise)
-    trsf = gp_Trsf()
-    trsf.SetValues(m[0], m[1], m[2], m[3],
-                   m[4], m[5], m[6], m[7],
-                   m[8], m[9], m[10], m[11])
-    try:
-        builder = BRepBuilderAPI_Transform(shape, trsf, True)
-        builder.Build()
-        if not builder.IsDone():
-            raise KernelError("the transform did not complete")
-        return builder.Shape()
-    except KernelError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"could not transform the solid: {e}") from e
+    return _general_transform(shape, m, recognise=recognise)
 
 
 def reverse(shape):
@@ -1276,29 +1262,22 @@ def document_planar_normalized_types(shape, tolerance):
 
     A transformed planar patch can decode as PLANE in a saved master and as a
     near-planar BSPLINE when its recipe is replayed. Never alter either surface.
+    NATIVE (`narwhal_geometry_core_planar_normalized_types_v1`).
     """
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.GeomAbs import GeomAbs_SurfaceType
-    from OCP.GeomLib import GeomLib_IsPlanarSurface
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-    counts = {}
-    exp = TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE)
-    while exp.More():
-        face = TopoDS.Face(exp.Current())
-        kind = BRepAdaptor_Surface(face).GetType()
-        if kind == GeomAbs_SurfaceType.GeomAbs_BSplineSurface:
-            surface = BRep_Tool.Surface_s(face)
-            label = "PLANE" if GeomLib_IsPlanarSurface(surface, tolerance).IsPlanar() else "BSPLINE"
-        elif kind == GeomAbs_SurfaceType.GeomAbs_Plane:
-            label = "PLANE"
-        else:
-            label = str(kind)
-        counts[label] = counts.get(label, 0) + 1
-        exp.Next()
-    return counts
+    import ctypes
+    import json
+    from .. import native_geometry
+
+    data = _distance_bytes(shape)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "planar_normalized_types")
+        n = int(fn(data, len(data), float(tolerance), None, 0))
+        if n > 0:
+            out = (ctypes.c_ubyte * n)()
+            n = int(fn(data, len(data), float(tolerance), out, n))
+    if n <= 0:
+        raise KernelError(f"native planar recognition failed ({n})")
+    return json.loads(bytes(out))
 
 
 #: Surface-type names in the order `narwhal_geometry_core_shape_facts_v1` counts them.
@@ -2307,34 +2286,32 @@ def face_from_curve_loops(loops):
     return _downcast(from_recipe({"kind": "planar_face", "loops": list(loops)}))
 
 
+def _native_loops(shape, nurbs_only=False):
+    """`narwhal_geometry_core_face_loops_v1`: a FACE's loops, or an EDGE as ``[[curve]]``."""
+    import ctypes
+    import json
+    from .. import native_geometry
+
+    data = _distance_bytes(shape)
+    detail = ctypes.create_string_buffer(512)
+    flag = 1 if nurbs_only else 0
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "face_loops")
+        n = int(fn(data, len(data), flag, None, 0, detail, 512))
+        if n > 0:
+            out = (ctypes.c_ubyte * n)()
+            n = int(fn(data, len(data), flag, out, n, detail, 512))
+    if n <= 0:
+        raise KernelError(detail.value.decode("utf-8", "replace")
+                          or f"native face loops failed ({n})")
+    return json.loads(bytes(out))
+
+
 def _edge_dict(edge):
     """One edge as a serialized EUCLIDEAN NURBS dict (as `edge_curves`), in the direction
-    the edge is walked in its wire (a REVERSED edge's curve is reversed)."""
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-    from OCP.Geom import Geom_TrimmedCurve
-    from OCP.GeomConvert import GeomConvert
-    from OCP.TopAbs import TopAbs_REVERSED
-
-    adaptor = BRepAdaptor_Curve(edge)
-    first, last = adaptor.FirstParameter(), adaptor.LastParameter()
-    curve = BRep_Tool.Curve_s(edge, first, last)
-    bs = GeomConvert.CurveToBSplineCurve_s(Geom_TrimmedCurve(curve, first, last))
-    if edge.Orientation() == TopAbs_REVERSED:
-        bs.Reverse()
-    n = bs.NbPoles()
-    poles, weights = [], []
-    for i in range(1, n + 1):
-        q = bs.Pole(i)
-        poles.append([q.X(), q.Y(), q.Z()])
-        weights.append(bs.Weight(i))
-    flat = []
-    for i in range(1, bs.NbKnots() + 1):
-        flat.extend([bs.Knot(i)] * bs.Multiplicity(i))
-    if len(flat) == n + bs.Degree() + 1:
-        flat = flat[1:-1]
-    return {"ctype": "nurbs", "degree": bs.Degree(), "poles": poles, "weights": weights,
-            "knots": flat, "periodic": False}
+    the edge is walked in its wire (a REVERSED edge's curve is reversed). NATIVE
+    (`face_loops_v1` with every edge written as NURBS)."""
+    return _native_loops(edge, nurbs_only=True)[0][0]
 
 
 def visible_outlines(shapes, normal, xaxis, tangent_edges=True):
@@ -2396,30 +2373,12 @@ def visible_outlines(shapes, normal, xaxis, tangent_edges=True):
 def face_loops(face):
     """The face's boundary as ``[outer_loop, hole_loop, ...]``, each a list of serialized
     curves in WALKING order (`BRepTools_WireExplorer`), so consecutive curves join end to
-    start -- exactly the input `face_from_curve_loops` and a rhino3dm polycurve need."""
-    _need()
-    from OCP.BRepTools import BRepTools, BRepTools_WireExplorer
-    from OCP.TopAbs import TopAbs_WIRE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
+    start -- exactly the input `face_from_curve_loops` and a rhino3dm polycurve need.
 
-    outer = BRepTools.OuterWire_s(face)
-    wires = [outer]
-    exp = TopExp_Explorer(face, TopAbs_WIRE)
-    while exp.More():
-        w = TopoDS.Wire(exp.Current())
-        if not w.IsSame(outer):
-            wires.append(w)
-        exp.Next()
-    out = []
-    for w in wires:
-        loop = []
-        we = BRepTools_WireExplorer(w, face)
-        while we.More():
-            loop.append(_edge_recipe(we.Current()))
-            we.Next()
-        out.append(loop)
-    return out
+    NATIVE (`narwhal_geometry_core_face_loops_v1`): each edge keeps its type in walking
+    direction (`_edge_recipe`)."""
+    _need()
+    return _native_loops(face)
 
 
 def _edge_recipe(edge):
@@ -2430,34 +2389,9 @@ def _edge_recipe(edge):
     When `face_loops` emitted NURBS for every edge, a recipe built on
     it (an extruded holed square) came back from a reload with every wall a
     SURFACEOFEXTRUSION -- {EXTRUSION: 5, PLANE: 2} where it was {PLANE: 6, CYLINDER: 1}.
-    A line must be serialized as a line and a circle as a circle.
+    A line must be serialized as a line and a circle as a circle. NATIVE (`face_loops_v1`).
     """
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-    from OCP.GeomAbs import GeomAbs_Circle, GeomAbs_Line
-    from OCP.TopAbs import TopAbs_REVERSED
-
-    a = BRepAdaptor_Curve(edge)
-    t0, t1 = a.FirstParameter(), a.LastParameter()
-    rev = edge.Orientation() == TopAbs_REVERSED
-
-    def xyz(p):
-        return [p.X(), p.Y(), p.Z()]
-
-    kind = a.GetType()
-    if kind == GeomAbs_Line:
-        p, q = xyz(a.Value(t0)), xyz(a.Value(t1))
-        return {"ctype": "line", "a": q if rev else p, "b": p if rev else q}
-    if kind == GeomAbs_Circle:
-        c = a.Circle()
-        ax = c.Position()
-        n, x = xyz(ax.Direction()), xyz(ax.XDirection())
-        if rev:
-            # walking backwards: flip the normal (so y flips) and negate the angles
-            n = [-v for v in n]
-            t0, t1 = -t1, -t0
-        return {"ctype": "arc", "center": xyz(ax.Location()), "normal": n, "xaxis": x,
-                "radius": c.Radius(), "start": t0, "end": t1}
-    return _edge_dict(edge)
+    return _native_loops(edge)[0][0]
 
 
 def face_plane(face):
@@ -2468,61 +2402,40 @@ def face_plane(face):
     ``xdir x ydir`` only for a right-handed (`Direct`) plane. A MIRRORED solid has
     left-handed planes, so every face normal of a mirrored box came back INWARD (BRepGProp
     gives the true outward normal, and it disagreed on all six faces).
+
+    NATIVE (`narwhal_geometry_core_face_plane_v1`).
     """
     _need()
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.GeomAbs import GeomAbs_Plane
-    from OCP.TopAbs import TopAbs_REVERSED
+    import ctypes
+    from .. import native_geometry
 
-    surf = BRepAdaptor_Surface(face)
-    if surf.GetType() != GeomAbs_Plane:
+    data = _distance_bytes(face)
+    out = (ctypes.c_double * 12)()
+    with native_geometry._lock:
+        status = int(_native_distance_fn(native_geometry, "face_plane")(data, len(data), out))
+    if status < 0:
+        raise KernelError(f"native face plane failed ({status})")
+    if status == 0:
         return None
-    ax = surf.Plane().Position()
-
-    def t(v):
-        return (v.X(), v.Y(), v.Z())
-
-    x, y = t(ax.XDirection()), t(ax.YDirection())
-    n = (x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0])
-    if face.Orientation() == TopAbs_REVERSED:
-        n = (-n[0], -n[1], -n[2])
-    return t(ax.Location()), t(ax.XDirection()), t(ax.YDirection()), n
+    v = list(out)
+    return tuple(v[0:3]), tuple(v[3:6]), tuple(v[6:9]), tuple(v[9:12])
 
 
 def edge_adjacent_face_indices(shape, edge_index):
     """Return 1-based ``unique_faces(shape)`` indices incident to 1-based ``edge_index``.
 
     OURS: Returned in ascending 1-based face index order so ``MoveEdge`` can echo
-    which face is "first" and "second" in its prompt and status line.
+    which face is "first" and "second" in its prompt and status line. NATIVE
+    (`subobject_signature_v1` component 5).
     """
     _need()
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
-    from OCP.TopExp import TopExp
-    from OCP.TopoDS import TopoDS
-    from OCP.collections import (
-        IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher as _Ancestors,
-        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _Map,
-    )
-
-    edges = _unique_edges(shape)
     i = int(edge_index)
-    if i < 1 or i > len(edges):
-        raise KernelError(f"edge {i} is out of range; this shape has {len(edges)} edges")
-    target = edges[i - 1]
-
-    edge_faces_map = _Ancestors()
-    TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, edge_faces_map)
-    if not edge_faces_map.Contains(target):
-        return []
-
-    face_map = _Map()
-    TopExp.MapShapes_s(shape, TopAbs_FACE, face_map)
-    indices = set()
-    for ancestor in edge_faces_map.FindFromKey(target):
-        idx = face_map.FindIndex(TopoDS.Face(ancestor))
-        if idx > 0:
-            indices.add(int(idx))
-    return sorted(indices)
+    try:
+        return [int(f) for f in _native_subobject_json(shape, 5, max(i, 0))]
+    except KernelError as exc:
+        # The native id is unsigned: name the caller's own (negative) id in the refusal.
+        head, sep, tail = str(exc).partition(";")
+        raise KernelError(f"edge {i} is out of range;{tail}" if sep and i < 0 else str(exc)) from None
 
 
 def edge_adjacent_face_planes(shape, edge_index):
@@ -2670,17 +2583,28 @@ def face_signature(face):
     return {"area": mp["area"], "centroid": [float(v) for v in surface_centroid(face)]}
 
 
-def face_uv_info(face):
-    """Return ``(u0, u1, v0, v1, u_period, v_period)`` for `face`."""
-    _need()
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepTools import BRepTools
+def _native_face_uv(face, points=(), tol=1e-7):
+    """`narwhal_geometry_core_face_uv_v1`: ``[u0, u1, v0, v1, u_period, v_period, (u, v)...]``."""
+    import ctypes
+    from .. import native_geometry
 
-    u0, u1, v0, v1 = BRepTools.UVBounds_s(face)
-    surf = BRep_Tool.Surface_s(face)
-    u_period = float(surf.UPeriod()) if surf.IsUPeriodic() else 0.0
-    v_period = float(surf.VPeriod()) if surf.IsVPeriodic() else 0.0
-    return float(u0), float(u1), float(v0), float(v1), u_period, v_period
+    data = _distance_bytes(face)
+    flat = [float(c) for p in points for c in (p[0], p[1], p[2])]
+    count = len(flat) // 3
+    out = (ctypes.c_double * (6 + 2 * count))()
+    source = (ctypes.c_double * max(1, len(flat)))(*flat)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "face_uv")
+        status = int(fn(data, len(data), source, count, float(tol), out, 6 + 2 * count))
+    if status != 6 + 2 * count:
+        raise KernelError(f"native face parameters failed ({status})")
+    return list(out)
+
+
+def face_uv_info(face):
+    """Return ``(u0, u1, v0, v1, u_period, v_period)`` for `face`. NATIVE (`face_uv_v1`)."""
+    _need()
+    return tuple(_native_face_uv(face)[:6])
 
 
 def face_normal_samples(shape, u_fractions, v_fractions):
@@ -2715,16 +2639,11 @@ def face_normal_samples(shape, u_fractions, v_fractions):
 
 
 def point_uv_on_face(face, point, tol=1e-7):
-    """Project a 3-D `point` onto `face`'s exact underlying surface, returning ``(u, v)``."""
+    """Project a 3-D `point` onto `face`'s exact underlying surface, returning ``(u, v)``.
+    NATIVE (`face_uv_v1`, `ShapeAnalysis_Surface::ValueOfUV`)."""
     _need()
-    from OCP.BRep import BRep_Tool
-    from OCP.ShapeAnalysis import ShapeAnalysis_Surface
-    from OCP.gp import gp_Pnt
-
-    surf = BRep_Tool.Surface_s(face)
-    sas = ShapeAnalysis_Surface(surf)
-    uv = sas.ValueOfUV(gp_Pnt(float(point[0]), float(point[1]), float(point[2])), float(tol))
-    return float(uv.X()), float(uv.Y())
+    uv = _native_face_uv(face, [point], tol)
+    return uv[6], uv[7]
 
 
 def minimum_distance(left, right):
@@ -2773,6 +2692,12 @@ def _native_distance_fn(native_geometry, name):
         "planar_polyhedron": [ctypes.c_char_p, sz, dp, sz, ctypes.c_char_p, sz],
         "split_curve_report": [ctypes.c_char_p, sz, ctypes.POINTER(ctypes.c_ubyte), sz,
                                ctypes.c_char_p, sz],
+        "face_plane": [ctypes.c_char_p, sz, dp],
+        "planar_normalized_types": [ctypes.c_char_p, sz, ctypes.c_double,
+                                    ctypes.POINTER(ctypes.c_ubyte), sz],
+        "face_uv": [ctypes.c_char_p, sz, dp, sz, ctypes.c_double, dp, sz],
+        "face_loops": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.POINTER(ctypes.c_ubyte), sz,
+                       ctypes.c_char_p, sz],
         "subobject_signature": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.c_uint64,
                                 ctypes.POINTER(ctypes.c_ubyte), sz, ctypes.c_char_p, sz],
         "subobject_topology": [ctypes.c_char_p, sz, ctypes.c_double, ctypes.c_double, dp, sz,

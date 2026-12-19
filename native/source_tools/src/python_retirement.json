@@ -3066,6 +3066,119 @@
       "note": "Deleted the OCP TopExp_Explorer ancestor scan and BRep_Tool.Continuity_s loop. Parity before deletion: 30 recipe shapes, identical reports. Ancestors now come from TopExp::MapShapesAndUniqueAncestors (distinct faces, as the Python IsSame scan counted)."
     },
     {
+      "id": "occt-python-face-loops-and-plane",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "face_loops",
+        "_edge_recipe",
+        "_edge_dict",
+        "face_plane"
+      ],
+      "inline": true,
+      "bytes": 3496,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_face_loops_v1 (BRepTools_WireExplorer walk, typed line/arc/NURBS edges in walking direction, nurbs_only for _edge_dict) and narwhal_geometry_core_face_plane_v1 (outward x cross y normal, flipped for a reversed face)",
+      "status": "retired",
+      "reachable": "Face boundary extraction for extrude/cap/duplicate-border (bridge.face_loops, extrude_preview), edge_at, STEP edge import, and every face_plane caller (CPlane, Gumball, extrude, ui)",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs",
+          "spike/test_local_brep_move_oracle.py",
+          "spike/test_extrude_preview.py"
+        ],
+        "mutants": [
+          "reversed arc normal not flipped: face_loops_walk_closed_loops_with_their_holes RED",
+          "reversed arc angles not negated: face_loops_walk_closed_loops_with_their_holes RED",
+          "reversed NURBS edge not reversed: face_loops_walk_closed_loops_with_their_holes RED",
+          "reversed line not swapped: face_loops_walk_closed_loops_with_their_holes RED",
+          "hole wires dropped: face_loops_walk_closed_loops_with_their_holes and test_extrude_preview RED",
+          "reversed face normal not flipped: test_local_brep_move_oracle RED (box and mirrored box outward normals)",
+          "Direction() used instead of x cross y: face_plane_gives_the_outward_normal_of_left_handed_planes RED"
+        ]
+      },
+      "issue": null,
+      "note": "Parity before deletion: 30 recipe shapes and their mirrors (60), every face's loops and plane, every edge's _edge_recipe/_edge_dict and edge_at including out-of-range ids: 1880 identical, 0 differences, 134 matching refusals. Faces whose loops hold a degenerated pole edge with no 3-D curve (sphere, partial revolve of an arc) made the retired Python SEGFAULT the process inside OCP (null curve into Geom_TrimmedCurve); native refuses them with a KernelError instead. Cone apex edges read as zero-radius arcs in both, identically. face_plane costs about 10 us per call (Python OCP was about 19 us)."
+    },
+    {
+      "id": "occt-python-edge-adjacent-faces",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "edge_adjacent_face_indices"
+      ],
+      "inline": true,
+      "bytes": 1037,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/cpp/display_mesh.inc narwhal_occt_adapter_edge_faces via narwhal_geometry_core_subobject_signature_v1 component 5 (recipe_bevels.rs)",
+      "status": "retired",
+      "reachable": "MoveEdge first/second face prompts (solid_commands) and edge_adjacent_face_planes",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe_bevels.rs"
+        ],
+        "mutants": [
+          "edge index shifted by one: subobject_signatures_measure_one_part_and_refuse_by_name RED",
+          "a seam's face counted twice: subobject_signatures_measure_one_part_and_refuse_by_name RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP MapShapesAndAncestors/IndexedMap scan. Parity before deletion: 60 shapes (30 recipes and their mirrors), every edge id from -1 to count+1: 474 identical, 180 identical refusals including the message (a negative id is named as given)."
+    },
+    {
+      "id": "occt-python-face-uv-and-planar-types",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "face_uv_info",
+        "point_uv_on_face",
+        "document_planar_normalized_types"
+      ],
+      "inline": true,
+      "bytes": 1792,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_face_uv_v1 (BRepTools::UVBounds, located surface periods, ShapeAnalysis_Surface::ValueOfUV per point) and narwhal_geometry_core_planar_normalized_types_v1 (BRepAdaptor type counts, GeomLib_IsPlanarSurface for B-spline faces)",
+      "status": "retired",
+      "reachable": "SplitIsocurve/Split at isocurve planning (bridge.split_surface_isocurve) and the document worker's legacy recipe-type recognition (document_worker._planar_normalized_types)",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs"
+        ],
+        "mutants": [
+          "U/V periods swapped: face_uv_reads_bounds_periods_and_projects_points RED",
+          "projected (u, v) swapped: face_uv_reads_bounds_periods_and_projects_points RED",
+          "flat B-spline not recognised: planar_normalized_types_label_by_type_and_recognise_flat_bsplines RED",
+          "recognition never applied at the given tolerance: planar_normalized_types_label_by_type_and_recognise_flat_bsplines RED",
+          "type labels shifted: planar_normalized_types_label_by_type_and_recognise_flat_bsplines RED"
+        ]
+      },
+      "issue": null,
+      "note": "Parity before deletion: face_uv on every face of 30 recipe shapes and their mirrored+translated copies, UV bounds, periods and 4 random points at two tolerances each: 2286 identical, 0 differences; planar types on 30 shapes, their NURBS conversions and rotated copies at 3 tolerances: 270 identical. Not mutation-covered: the surface's location (BRep_Tool::Surface of a located face) -- no producer here makes a located face (transform and recipe xforms bake the geometry), so dropping the location is equivalent on every reachable input; Python used the same located overload."
+    },
+    {
+      "id": "occt-python-similarity-transform",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "transform"
+      ],
+      "inline": true,
+      "bytes": 713,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe.rs general_transform / narwhal_geometry_core_general_transform_v1: a similarity now takes the same BRepBuilderAPI_Transform (copy) path recipe xforms use; non-similarities keep GTransform",
+      "status": "retired",
+      "reachable": "bridge.transform_geometry master moves, subobject-replay deltas and every occt_backend.transform caller",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe.rs",
+          "spike/test_meshed_master_transform.py",
+          "spike/test_local_brep_move_oracle.py"
+        ],
+        "mutants": [
+          "similarity routed through GTransform: recipe.rs general_transform test RED (cylinder no longer a CYLINDER)",
+          "similarity left unmoved in occt_backend.transform: test_meshed_master_transform RED (4) and test_local_brep_move_oracle RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP gp_Trsf/BRepBuilderAPI_Transform body; the affine/size validation stays in Python ahead of the native call. Parity before deletion: 30 recipe shapes x 5 matrices (rotation+translation, rotation+uniform scale, mirror, identity, non-uniform scale): 33 byte-identical, 117 identical in face types, tight bbox (1e-9) and area (1e-8), 0 differences; byte differences are BinTools direction renormalization as in the compound packing. MEASURED cost: about 2.5x the in-process OCP call (0.26 ms vs 0.09 ms on the drilled box, 0.94 vs 0.38 ms on a 26-face filleted box) for the BinTools round trip; callers are commit-time moves, not per-frame drags. The result carries no render mesh, as with the general path."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

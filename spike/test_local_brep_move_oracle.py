@@ -271,6 +271,20 @@ def native_contract():
           and ob.face_types(moved) == {"CYLINDER": 1, "PLANE": 2}
           and abs(ob.volume(moved) - ob.volume(cylinder) - math.pi * 4.0 * 0.5) <= 1e-9,
           "a cylinder cap moves exactly along the axis (the retired fallback refused it)")
+    box = ob.from_recipe({"kind": "box", "dx": 4.0, "dy": 3.0, "dz": 2.0})
+    for label, solid in (("box", box),
+                         ("mirrored box", ob.transform(box, [-1, 0, 0, 0, 0, 1, 0, 0,
+                                                             0, 0, 1, 0, 0, 0, 0, 1]))):
+        lo, hi = ob.tight_bbox(solid)
+        centre = [(a + b) / 2.0 for a, b in zip(lo, hi)]
+        outward = []
+        for face in ob.unique_faces(solid):
+            normal = ob.face_plane(face)[3]
+            at = ob.surface_centroid(face)
+            outward.append(sum(n * (p - c) for n, p, c in zip(normal, at, centre)) > 0.0)
+        # Half of a box's mapped faces are REVERSED, and a mirror makes every plane
+        # left-handed: face_plane must still give the outward normal on all six.
+        check(outward == [True] * 6, f"{label}: face_plane normals all point outward ({outward})")
     for scale in (1e-3, 1.0, 1e3):
         tolerances = ob._local_tolerances(orc.parent_shape(scale))
         check(0.0 < tolerances["compare"] < tolerances["build"] <= tolerances["sew"],
