@@ -1256,6 +1256,21 @@ impl<'a> Transaction<'a> {
         objects.into_iter().map(|o| self.add_object(o)).collect()
     }
 
+    /// Import an STL or OBJ file as MESH objects on `layer` (the app's `_read_stl` /
+    /// `_read_obj`). One Undo record. Returns the new objects and the app's note.
+    pub fn import_mesh_file(
+        &mut self,
+        path: &std::path::Path,
+        layer: Id,
+    ) -> Result<(Vec<Id>, &'static str)> {
+        let (objects, note) = self.doc.objects_from_mesh_file(path, layer)?;
+        let ids = objects
+            .into_iter()
+            .map(|o| self.add_object(o))
+            .collect::<Result<Vec<_>>>()?;
+        Ok((ids, note))
+    }
+
     /// Insert another .3dm/.narwhal: its objects as loose objects (`as_block` None) or as
     /// a new block definition named `name` with one instance placed by row-major `xform`.
     /// OURS (our documented rule): objects keep their layers by full path (missing layers

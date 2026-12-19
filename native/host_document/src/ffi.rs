@@ -254,6 +254,14 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_build_mesh(
+            verts: *const f64,
+            nv: u32,
+            faces: *const u32,
+            nf: u32,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_build_mesh_proxy(
             verts: *const f64,
             nv: u32,
@@ -599,6 +607,16 @@ mod imp {
     pub fn build_instance(id: &[u8; 16], m: &[f64; 16]) -> Result<Vec<u8>, Error> {
         call!(nhd_build_instance(id.as_ptr(), m.as_ptr()))
     }
+    /// A document MESH object (`bridge.mesh_from_triangles`): `faces` are 4 indices each,
+    /// the last equal to the third for a triangle.
+    pub fn build_mesh(verts: &[f64], faces: &[u32]) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_mesh(
+            verts.as_ptr(),
+            (verts.len() / 3) as u32,
+            faces.as_ptr(),
+            (faces.len() / 4) as u32
+        ))
+    }
     pub fn build_mesh_proxy(verts: &[f64], tris: &[u32]) -> Result<Vec<u8>, Error> {
         call!(nhd_build_mesh_proxy(
             verts.as_ptr(),
@@ -807,6 +825,9 @@ mod imp {
         no()
     }
     pub fn build_mesh_proxy(_: &[f64], _: &[u32]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn build_mesh(_: &[f64], _: &[u32]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn build_instance(_: &[u8; 16], _: &[f64; 16]) -> Result<Vec<u8>, Error> {

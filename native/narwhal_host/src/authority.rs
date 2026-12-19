@@ -553,15 +553,18 @@ impl Authority {
     pub fn import(&mut self, path: &Path) -> Result<usize, String> {
         let layer = self.layer()?;
         let step = has_ext(path, &["step", "stp"]);
-        if !step && !has_ext(path, &["3dm", "narwhal"]) {
+        let mesh = has_ext(path, &["stl", "obj"]);
+        if !step && !mesh && !has_ext(path, &["3dm", "narwhal"]) {
             return Err(format!(
-                "refused: importing {} is not implemented yet (STEP, .3dm and .narwhal are)",
+                "refused: importing {} is not implemented yet (STEP, STL, OBJ, .3dm and .narwhal are)",
                 path.display()
             ));
         }
         let mut t = self.doc.begin("Import");
         let made = if step {
             t.import_step(path, layer)
+        } else if mesh {
+            t.import_mesh_file(path, layer).map(|(ids, _note)| ids)
         } else {
             t.insert_file(path, None)
         };
@@ -606,15 +609,19 @@ impl Authority {
     }
 
     /// Export `ids` by extension: STEP (exact masters only; faceted or master-less objects
-    /// are refused by name) or binary STL (mesh objects only). Nothing else is written.
-    pub fn export(&self, ids: &[hd::Id], path: &Path) -> Result<(), String> {
+    /// are refused by name), or binary STL / OBJ meshed as the app meshes them (document
+    /// tolerance, 15 degrees). Returns the app's message for the mesh formats.
+    pub fn export(&self, ids: &[hd::Id], path: &Path) -> Result<Option<String>, String> {
         if has_ext(path, &["step", "stp"]) {
-            self.doc.export_step(ids, path).map_err(err)
-        } else if has_ext(path, &["stl"]) {
-            self.doc.export_stl(ids, path).map_err(err)
+            self.doc.export_step(ids, path).map(|()| None).map_err(err)
+        } else if has_ext(path, &["stl", "obj"]) {
+            self.doc
+                .export_mesh_file(ids, path, None, None)
+                .map(Some)
+                .map_err(err)
         } else {
             Err(format!(
-                "refused: exporting {} is not implemented yet (STEP and STL are)",
+                "refused: exporting {} is not implemented yet (STEP, STL and OBJ are)",
                 path.display()
             ))
         }

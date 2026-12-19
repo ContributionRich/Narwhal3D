@@ -34,7 +34,7 @@ pub mod properties;
 pub mod read_only_model;
 pub mod states;
 pub use audit::{AuditIssue, AuditKind};
-pub use io::{step_unit, MESH_DERIVED, STL_HEADER};
+pub use io::{step_unit, DEFAULT_MESH_ANGLE_DEG, MESH_DERIVED};
 pub use properties::{GeometryFacts, Representation, WhatReport};
 mod narwhal;
 mod occt;
