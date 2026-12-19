@@ -20,6 +20,7 @@ _MAX_VERTS = 1_048_576
 
 _OK = 0
 _ERR_SHORT = 1
+_ERR_CLOSED = -2
 
 _CORNER_CODES = {
     "sharp": 0,
@@ -130,11 +131,22 @@ def _binding():
                 _F64P, ctypes.c_size_t, _SIZEP,
             ]
             fn_polycurve.restype = ctypes.c_int32
+
+            fn_cap_pair = lib.narwhal_pure_core_offset_cap_pair_v1
+            fn_cap_pair.argtypes = [
+                _F64P, _F64P, _F64P, _F64P, ctypes.c_uint32,
+                _F64P, _F64P, _F64P, _F64P, ctypes.c_uint32,
+                ctypes.c_uint32,
+                _U32P, _U32P,
+                _U32P, ctypes.c_size_t,
+                _F64P, ctypes.c_size_t, _SIZEP,
+            ]
+            fn_cap_pair.restype = ctypes.c_int32
         except (AttributeError, OSError) as exc:
             raise NativeOffsetCornersError(
                 f"required Offset corners native library missing or stale: {path}: {exc}"
             ) from exc
-        fns = (fn_poly, fn_cap, fn_loose, fn_loose_poly, fn_polycurve)
+        fns = (fn_poly, fn_cap, fn_loose, fn_loose_poly, fn_polycurve, fn_cap_pair)
         _cache = (signature, fns, lib)
         return fns
 
@@ -338,6 +350,56 @@ def offset_cap(p0, p1, outward_tangent, cap="Flat"):
     segs = _unpack_segments([out_kind.value], pts_buf, 1, int(out_doubles.value))
     _native_calls += 1
     return segs[0]
+
+
+def offset_cap_pair(
+    a_start, a_end, a_start_tan, a_end_tan, a_closed,
+    b_start, b_end, b_start_tan, b_end_tan, b_closed,
+    cap="Flat",
+):
+    """Plan and validate open-end caps for two curves in Rust (`offset_cap_pair_v1`)."""
+    global _native_calls
+    code = _CAP_CODES.get(str(cap).lower())
+    if code is None:
+        raise ValueError(f"unsupported cap style: {cap!r}")
+    fn_cap_pair = _binding()[5]
+    ba0, ba1 = _pack_vec3(a_start, "a_start"), _pack_vec3(a_end, "a_end")
+    bat0, bat1 = _pack_vec3(a_start_tan, "a_start_tan"), _pack_vec3(a_end_tan, "a_end_tan")
+    bb0, bb1 = _pack_vec3(b_start, "b_start"), _pack_vec3(b_end, "b_end")
+    bbt0, bbt1 = _pack_vec3(b_start_tan, "b_start_tan"), _pack_vec3(b_end_tan, "b_end_tan")
+
+    rev_second = ctypes.c_uint32(0)
+    is_closed = ctypes.c_uint32(0)
+    out_doubles = ctypes.c_size_t(0)
+    rc = fn_cap_pair(
+        ba0, ba1, bat0, bat1, 1 if a_closed else 0,
+        bb0, bb1, bbt0, bbt1, 1 if b_closed else 0,
+        code,
+        ctypes.byref(rev_second), ctypes.byref(is_closed),
+        None, 0, None, 0, ctypes.byref(out_doubles),
+    )
+    if rc == _ERR_CLOSED:
+        raise ValueError("Offset: Cap cannot be applied to a closed curve")
+    if rc != _ERR_SHORT:
+        raise ValueError(f"native offset cap pair rejected input (status {rc})")
+
+    need_doubles = int(out_doubles.value)
+    if need_doubles == 0:
+        raise NativeOffsetCornersError("native offset cap pair returned empty sizing")
+    kinds_buf = (ctypes.c_uint32 * 2)()
+    pts_buf = (ctypes.c_double * need_doubles)()
+    rc = fn_cap_pair(
+        ba0, ba1, bat0, bat1, 1 if a_closed else 0,
+        bb0, bb1, bbt0, bbt1, 1 if b_closed else 0,
+        code,
+        ctypes.byref(rev_second), ctypes.byref(is_closed),
+        kinds_buf, 2, pts_buf, need_doubles, ctypes.byref(out_doubles),
+    )
+    if rc != _OK:
+        raise NativeOffsetCornersError(f"native offset cap pair failed on fill pass ({rc})")
+    segs = _unpack_segments(kinds_buf, pts_buf, 2, int(out_doubles.value))
+    _native_calls += 1
+    return bool(rev_second.value), bool(is_closed.value), segs[0], segs[1]
 
 
 def offset_loose_polyline(verts, normal, distance, closed=False):

@@ -217,6 +217,39 @@ class TestNativeOffsetCornersABI(unittest.TestCase):
             self.assertLess(abs(_dist(pt, center) - 0.5), 1e-9)
         self.assertLess(_dist(mid, (4.5, 0.5, 0.0)), 1e-12)
 
+    def test_cap_pair_abi_end_matching_closed_loop_and_closed_refusal(self):
+        # Line (0,0)->(10,0) with BothSides=Yes offsets (0,1)->(10,1) and (0,-1)->(10,-1).
+        rev_second, is_closed, end_cap, start_cap = native_offset_corners.offset_cap_pair(
+            (0.0, 1.0, 0.0), (10.0, 1.0, 0.0), (1.0, 0.0, 0.0), (1.0, 0.0, 0.0), False,
+            (0.0, -1.0, 0.0), (10.0, -1.0, 0.0), (1.0, 0.0, 0.0), (1.0, 0.0, 0.0), False,
+            cap="Round",
+        )
+        self.assertTrue(rev_second)
+        self.assertTrue(is_closed)
+        self.assertEqual(end_cap[0], "arc")
+        self.assertEqual(start_cap[0], "arc")
+        self.assertLess(_dist(end_cap[2], (11.0, 0.0, 0.0)), 1e-12)
+        self.assertLess(_dist(start_cap[2], (-1.0, 0.0, 0.0)), 1e-12)
+
+        # Anti-parallel second curve does not reverse.
+        rev2, closed2, flat_end, flat_start = native_offset_corners.offset_cap_pair(
+            (0.0, 1.0, 0.0), (10.0, 1.0, 0.0), (1.0, 0.0, 0.0), (1.0, 0.0, 0.0), False,
+            (10.0, -1.0, 0.0), (0.0, -1.0, 0.0), (-1.0, 0.0, 0.0), (-1.0, 0.0, 0.0), False,
+            cap="Flat",
+        )
+        self.assertFalse(rev2)
+        self.assertTrue(closed2)
+        self.assertEqual(flat_end, ("line", (10.0, 1.0, 0.0), (10.0, -1.0, 0.0)))
+        self.assertEqual(flat_start, ("line", (0.0, -1.0, 0.0), (0.0, 1.0, 0.0)))
+
+        # Closed curve refused by name without fallback.
+        with self.assertRaisesRegex(ValueError, "closed curve"):
+            native_offset_corners.offset_cap_pair(
+                (2.0, 0.0, 0.0), (2.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 1.0, 0.0), True,
+                (3.0, 0.0, 0.0), (3.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 1.0, 0.0), False,
+                cap="Flat",
+            )
+
     def test_loose_polyline_offsets_segments_independently(self):
         # Polyline (0,0)-(4,0)-(4,4) with d=1: (0,1)->(4,1) and (3,0)->(3,4)
         verts = [(0.0, 0.0, 0.0), (4.0, 0.0, 0.0), (4.0, 4.0, 0.0)]
@@ -600,6 +633,88 @@ class TestOffsetOptionsRhino3dm(unittest.TestCase):
         self.assertIsNone(refused.curve)
         self.assertIn("Cap", refused.warning)
 
+    def test_issue_511_cap_flat_and_round_exact_areas_and_g1_both_sides(self):
+        def _polycurve_area(pc):
+            signed_area = 0.0
+            for i in range(pc.SegmentCount):
+                seg = pc.SegmentCurve(i)
+                p0, p1 = seg.PointAtStart, seg.PointAtEnd
+                signed_area += 0.5 * (p0.X * p1.Y - p0.Y * p1.X)
+                a = seg.TryGetArc()
+                if a is not None:
+                    dom = seg.Domain
+                    mid = seg.PointAt(0.5 * (dom.T0 + dom.T1))
+                    cx, cy = p1.X - p0.X, p1.Y - p0.Y
+                    sx, sy = mid.X - 0.5 * (p0.X + p1.X), mid.Y - 0.5 * (p0.Y + p1.Y)
+                    sign = -1.0 if (cx * sy - cy * sx) >= 0.0 else 1.0
+                    r = float(a.Radius)
+                    ang = float(a.AngleRadians)
+                    signed_area += sign * 0.5 * r * r * (ang - math.sin(ang))
+            return abs(signed_area)
+
+        def _tan_angle(t0, t1):
+            a = (t0.X, t0.Y, t0.Z)
+            b = (t1.X, t1.Y, t1.Z)
+            c = _cross(a, b)
+            return math.atan2(
+                math.sqrt(sum(x * x for x in c)),
+                sum(x * y for x, y in zip(a, b)),
+            )
+
+        line = r3.LineCurve(r3.Point3d(0.0, 0.0, 0.0), r3.Point3d(10.0, 0.0, 0.0))
+
+        # BothSides=No, Cap=Flat: area 10.0
+        no_flat = self.offset.curve_offset(line, 1.0, cap="Flat")
+        self.assertIsNotNone(no_flat.curve)
+        self.assertTrue(no_flat.curve.IsClosed)
+        self.assertEqual(no_flat.curve.SegmentCount, 4)
+        self.assertLess(abs(_polycurve_area(no_flat.curve) - 10.0), 1e-12)
+
+        # BothSides=No, Cap=Round: half-circle arcs r=0.5 centered at (0,0.5) & (10,0.5), area 10 + pi*0.25, G1
+        no_round = self.offset.curve_offset(line, 1.0, cap="Round")
+        self.assertIsNotNone(no_round.curve)
+        self.assertTrue(no_round.curve.IsClosed)
+        self.assertEqual(no_round.curve.SegmentCount, 4)
+        self.assertLess(abs(_polycurve_area(no_round.curve) - (10.0 + math.pi * 0.25)), 1e-9)
+        for seg_idx, expected_center in ((1, (10.0, 0.5, 0.0)), (3, (0.0, 0.5, 0.0))):
+            seg = no_round.curve.SegmentCurve(seg_idx)
+            self.assertEqual(seg.Degree, 2)
+            self.assertTrue(seg.IsRational)
+            arc = seg.TryGetArc()
+            self.assertIsNotNone(arc)
+            self.assertLess(abs(float(arc.Radius) - 0.5), 1e-9)
+            self.assertLess(_dist((arc.Center.X, arc.Center.Y, arc.Center.Z), expected_center), 1e-9)
+        for i in range(4):
+            s0 = no_round.curve.SegmentCurve(i)
+            s1 = no_round.curve.SegmentCurve((i + 1) % 4)
+            self.assertLess(_tan_angle(s0.TangentAtEnd, s1.TangentAtStart), 1e-9)
+
+        # BothSides=Yes, Cap=Flat: 4 lines, area 20.0
+        off_pos = self.offset.curve_offset(line, 1.0, cap="None").curve
+        off_neg = self.offset.curve_offset(line, -1.0, cap="None").curve
+        yes_flat = self.offset.cap_offset_pair(off_pos, off_neg, cap="Flat")
+        self.assertTrue(yes_flat.IsClosed)
+        self.assertEqual(yes_flat.SegmentCount, 4)
+        self.assertLess(abs(_polycurve_area(yes_flat) - 20.0), 1e-12)
+
+        # BothSides=Yes, Cap=Round: arcs r=1 centered at (0,0) & (10,0), area 20 + pi, G1
+        yes_round = self.offset.cap_offset_pair(off_pos, off_neg, cap="Round")
+        self.assertTrue(yes_round.IsClosed)
+        self.assertEqual(yes_round.SegmentCount, 4)
+        self.assertLess(abs(_polycurve_area(yes_round) - (20.0 + math.pi)), 1e-9)
+        for seg_idx, expected_center in ((1, (10.0, 0.0, 0.0)), (3, (0.0, 0.0, 0.0))):
+            seg = yes_round.SegmentCurve(seg_idx)
+            self.assertEqual(seg.Degree, 2)
+            self.assertTrue(seg.IsRational)
+            arc = seg.TryGetArc()
+            self.assertIsNotNone(arc)
+            self.assertLess(abs(float(arc.Radius) - 1.0), 1e-9)
+            self.assertLess(_dist((arc.Center.X, arc.Center.Y, arc.Center.Z), expected_center), 1e-9)
+        for i in range(4):
+            s0 = yes_round.SegmentCurve(i)
+            s1 = yes_round.SegmentCurve((i + 1) % 4)
+            self.assertLess(_tan_angle(s0.TangentAtEnd, s1.TangentAtStart), 1e-9)
+
     def test_loose_preserves_degree_and_control_point_count(self):
         nurbs = r3.NurbsCurve.CreateControlPointCurve(
             [
@@ -739,6 +854,38 @@ class TestOffsetOptionsRhino3dm(unittest.TestCase):
         self.assertTrue(done_refuse)
         self.assertIn("Trim=No", msg_refuse)
         self.assertIn("not implemented yet", msg_refuse)
+        self.assertEqual(len(ctx.added), added_before)
+        self.assertEqual(len(mdl.file.Objects), objects_before)
+
+        # 6. OffsetCmd BothSides=Yes + Cap=Flat and Cap=Round, closed-input refusal, and one Undo step.
+        ctx.add(r3.LineCurve(r3.Point3d(0.0, 0.0, 0.0), r3.Point3d(10.0, 0.0, 0.0)), "Line10", idx2)
+        cmd_yes = self.commands.OffsetCmd()
+        cmd_yes.feed("Line10", ctx)
+        cmd_yes.feed("BothSides=Yes", ctx)
+        cmd_yes.feed("Cap=Round", ctx)
+        cmd_yes.feed("Distance=1", ctx)
+        msg_yes, done_yes = cmd_yes.feed("5,2,0", ctx)
+        self.assertTrue(done_yes)
+        self.assertIn("both sides", msg_yes)
+        self.assertTrue(ctx.added[-1].IsClosed)
+        self.assertEqual(ctx.added[-1].SegmentCount, 4)
+        self.assertEqual(ctx.added_layers[-1], idx2)
+
+        # Closed input refused by name in OffsetCmd without adding anything.
+        ctx.add(
+            r3.NurbsCurve.CreateFromCircle(r3.Circle(r3.Point3d(0.0, 0.0, 0.0), 2.0)),
+            "ClosedCirc",
+            idx2,
+        )
+        added_before = len(ctx.added)
+        objects_before = len(mdl.file.Objects)
+        cmd_closed = self.commands.OffsetCmd()
+        cmd_closed.feed("ClosedCirc", ctx)
+        cmd_closed.feed("Cap=Flat", ctx)
+        msg_closed, done_closed = cmd_closed.feed("5,0,0", ctx)
+        self.assertTrue(done_closed)
+        self.assertIn("Cap", msg_closed)
+        self.assertIn("closed curve", msg_closed)
         self.assertEqual(len(ctx.added), added_before)
         self.assertEqual(len(mdl.file.Objects), objects_before)
 

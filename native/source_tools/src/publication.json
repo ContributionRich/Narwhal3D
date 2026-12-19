@@ -1722,6 +1722,8 @@
       "native/pure_core/src/sweep_frames.rs",
       "native/pure_core/tests/sweep_frames.rs",
       "native/pure_core/src/offset_corners.rs",
+      "native/pure_core/src/offset_cap.rs",
+      "native/pure_core/tests/offset_cap.rs",
       "native/pure_core/src/solid_constraints.rs",
       "native/pure_core/src/edgepick.rs",
       "native/pure_core/src/bevel_options.rs",
