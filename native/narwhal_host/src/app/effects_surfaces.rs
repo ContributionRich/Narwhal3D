@@ -578,6 +578,42 @@ impl App {
                 }
                 out
             }
+            CommandId::Shell if r.flag(sc::SURFACE_EDIT_THICKNESS) => {
+                // MATCH ShellCmd.execute: the durable recipe is the history. DeleteInput
+                // only applies to creation; preserve the shell's identity and attributes.
+                let n = &r.names[0];
+                let mut recipe = recipe_named(doc, n)?;
+                let faces = serde_json::from_value::<Vec<i64>>(recipe["remove"].clone())
+                    .unwrap_or_default();
+                let (remove, thickness) = narwhal_pure_core::offset_shell::validate_shell_edit(
+                    recipe["kind"] == "shell",
+                    recipe["a"].is_object(),
+                    &faces,
+                    recipe["thickness"].as_f64().unwrap_or_default(),
+                    r.distance,
+                )
+                .map_err(|_| format!("Shell: {n} has no shell history or the recipe is invalid"))?;
+                recipe["remove"] = json!(remove);
+                recipe["thickness"] = json!(thickness);
+                let json = recipe.to_string();
+                let master = crate::exact::replay(&json)?;
+                #[cfg(not(feature = "exact"))]
+                let _ = master;
+                #[cfg(feature = "exact")]
+                {
+                    let info = inspect_brep(&master)?;
+                    if info.valid != 1 || info.airtight != 1 {
+                        return Err("Shell: not a closed solid -- try a thinner wall".into());
+                    }
+                }
+                let made = Geometry::Solid(crate::exact::Source::Recipe(json));
+                self.history
+                    .modify(&mut self.scene.doc, &r.names, |geometry| {
+                        *geometry = made.clone();
+                        Ok(())
+                    })?;
+                return Ok((n.clone(), true));
+            }
             CommandId::Shell => {
                 // MEASURED `bridge.shell_occt`: the picked faces (1-based topology ids) and
                 // the faces nearest the picked points are removed; recipe `shell`.
@@ -825,29 +861,47 @@ fn face_normal(a: &Value) -> Option<P3> {
     (l > 1e-12).then(|| n.map(|v| v / l))
 }
 
+#[cfg(feature = "exact")]
+/// geometry_core's ABI-1 inspection record (`NarwhalBrepInspectionV1`).
+#[repr(C)]
+#[derive(Default, Debug)]
+struct Inspection {
+    struct_size: u32,
+    abi_version: u32,
+    valid: u32,
+    airtight: u32,
+    face_count: u64,
+    edge_count: u64,
+    vertex_count: u64,
+    volume: f64,
+    kinds: [u64; 11],
+}
+#[cfg(feature = "exact")]
+extern "C" {
+    fn narwhal_geometry_core_inspect_brep(p: *const u8, n: usize, out: *mut Inspection) -> i32;
+}
+
+#[cfg(feature = "exact")]
+fn inspect_brep(bytes: &[u8]) -> Result<Inspection, String> {
+    let mut i = Inspection {
+        struct_size: std::mem::size_of::<Inspection>() as u32,
+        abi_version: 1,
+        ..Default::default()
+    };
+    let status = unsafe { narwhal_geometry_core_inspect_brep(bytes.as_ptr(), bytes.len(), &mut i) };
+    if status != 0 {
+        return Err(format!("Shell: BRep inspection failed ({status})"));
+    }
+    Ok(i)
+}
+
 #[cfg(all(test, feature = "exact"))]
 mod tests {
     use crate::app::tests::{app, last, solid, typed};
     use crate::app::App;
     use crate::document::Geometry;
 
-    /// geometry_core's ABI-1 inspection record (`NarwhalBrepInspectionV1`).
-    #[repr(C)]
-    #[derive(Default, Debug)]
-    struct Inspection {
-        struct_size: u32,
-        abi_version: u32,
-        valid: u32,
-        airtight: u32,
-        face_count: u64,
-        edge_count: u64,
-        vertex_count: u64,
-        volume: f64,
-        kinds: [u64; 11],
-    }
-    extern "C" {
-        fn narwhal_geometry_core_inspect_brep(p: *const u8, n: usize, out: *mut Inspection) -> i32;
-    }
+    use super::{inspect_brep, Inspection};
 
     /// The last object's recipe and its OCCT inspection.
     fn last_solid(a: &App) -> (serde_json::Value, Inspection) {
@@ -856,15 +910,7 @@ mod tests {
             panic!("{:?} {:?}", o.geometry, a.hud.cmd.transcript())
         };
         let bytes = crate::exact::replay(j).unwrap();
-        let mut i = Inspection {
-            struct_size: std::mem::size_of::<Inspection>() as u32,
-            abi_version: 1,
-            ..Default::default()
-        };
-        assert_eq!(
-            unsafe { narwhal_geometry_core_inspect_brep(bytes.as_ptr(), bytes.len(), &mut i) },
-            0
-        );
+        let i = inspect_brep(&bytes).unwrap();
         (serde_json::from_str(j).unwrap(), i)
     }
 
@@ -1195,6 +1241,85 @@ mod tests {
             "DeleteInput=Yes replaces the box"
         );
         assert_open_top_shell(&a);
+    }
+
+    #[test]
+    fn shell_edit_thickness_replays_history_in_place() {
+        let mut a = app();
+        let b = add_box(&mut a);
+        typed(&mut a, &format!("Shell\n{b}\n"));
+        let prompt = a.runner.prompt().unwrap();
+        assert!(
+            prompt.contains("Thickness=1")
+                && prompt.contains("DeleteInput=Yes")
+                && prompt.contains("EditThickness"),
+            "{prompt}"
+        );
+        typed(&mut a, "Thickness\n");
+        assert_eq!(a.runner.prompt().unwrap(), "Thickness <1.000>:");
+        typed(&mut a, "\nDeleteInput\n");
+        assert!(a.runner.prompt().unwrap().contains("DeleteInput=No"));
+        typed(&mut a, "5,5,4\n\n");
+        assert_open_top_shell(&a);
+        let shell = name(&a, 1);
+        let (before, _) = last_solid(&a);
+        typed(&mut a, &format!("Shell\n{b}\n0,5,2\nEditThickness\n"));
+        assert!(a
+            .runner
+            .prompt()
+            .unwrap()
+            .starts_with("Select shells with history for editing thickness"));
+        typed(&mut a, &format!("{shell}\n2\n"));
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        assert_eq!(name(&a, 0), b);
+        assert_eq!(name(&a, 1), shell);
+        let (after, i) = last_solid(&a);
+        assert_eq!(after["a"], before["a"]);
+        assert_eq!(after["remove"], before["remove"]);
+        assert_eq!(i.airtight, 1);
+        assert!(
+            (i.volume - (400.0 - 6.0 * 6.0 * 2.0)).abs() < 1e-6,
+            "{i:?} {}",
+            last(&a)
+        );
+        let Geometry::Solid(s) = &a.scene.doc.objects[1].geometry else {
+            unreachable!()
+        };
+        let d = crate::exact::tessellate("edited", s, 0.1).unwrap();
+        assert!(d
+            .faces
+            .iter()
+            .any(|f| f.vertices.iter().all(|p| (p[2] - 2.0).abs() < 1e-9)));
+        typed(&mut a, "Undo\n");
+        assert_eq!(last_solid(&a).0, before);
+    }
+
+    #[test]
+    fn shell_edit_thickness_refuses_purged_history() {
+        use crate::exact::Source;
+        let mut a = app();
+        let b = add_box(&mut a);
+        typed(&mut a, &format!("Shell\n{b}\n5,5,4\n\n"));
+        let shell = name(&a, 0);
+        let master = crate::exact::replay(&last_solid(&a).0.to_string()).unwrap();
+        let bare = Geometry::Solid(Source::Master(master));
+        a.scene.doc.objects[0].geometry = bare.clone();
+        typed(&mut a, &format!("Shell\nEditThickness\n{shell}\n2\n"));
+        assert!(last(&a).contains("without a recipe"), "{}", last(&a));
+        assert_eq!(a.scene.doc.objects[0].geometry, bare);
+    }
+
+    #[test]
+    fn shell_edit_thickness_refuses_unrelated_recipe() {
+        let mut a = app();
+        let b = add_box(&mut a);
+        let before = last_solid(&a).0;
+        typed(&mut a, &format!("Shell\nEditThickness\n{b}\n2\n"));
+        assert!(last(&a).contains("no shell history"), "{}", last(&a));
+        assert_eq!(last_solid(&a).0, before);
+        typed(&mut a, &format!("Shell\nEditThickness\n{b}\n-1\n"));
+        assert!(last(&a).contains("must be positive"), "{}", last(&a));
+        assert_eq!(last_solid(&a).0, before);
     }
 
     #[test]

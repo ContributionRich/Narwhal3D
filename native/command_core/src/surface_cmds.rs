@@ -18,6 +18,7 @@ use crate::protocol::{
 };
 use std::sync::{Arc, OnceLock};
 
+pub const SURFACE_EDIT_THICKNESS: u32 = 32;
 pub const SURFACE_SOLID: u32 = 1;
 pub const SURFACE_BOTH_SIDES: u32 = 2;
 pub const SURFACE_DELETE_INPUT: u32 = 4;
@@ -455,6 +456,17 @@ pub fn payload(
         CommandId::DupEdge | CommandId::DupBorder => r.corners = output_layer,
         CommandId::Shell => {
             r.distance = number(protocol, "Thickness", 1.0);
+            if state.edit_thickness {
+                if r.names.len() != 1 {
+                    return Err("Shell: select one shell with history".into());
+                }
+                if let Some(Arg::Number(t)) = protocol.args.get(1) {
+                    r.distance = *t;
+                }
+                narwhal_pure_core::offset_shell::validate_shell_thickness(r.distance, 0.0)
+                    .map_err(|_| "Shell: the shell thickness must be positive".to_string())?;
+                r.flags |= SURFACE_EDIT_THICKNESS;
+            }
             r.faces = state.faces.clone();
             r.picks = state.picks.clone();
         }
@@ -504,6 +516,10 @@ pub fn applied_message(r: &SurfaceRequest, text: &str) -> Option<String> {
             format!("Created {text} (h={})", crate::text::format_g(r.distance))
         }
         // MEASURED `ShellCmd.execute`: f"Created {display} (thickness {t}, {n} face(s) removed)".
+        CommandId::Shell if r.flag(SURFACE_EDIT_THICKNESS) => format!(
+            "Updated {text} (thickness {})",
+            crate::text::format_num(r.distance)
+        ),
         CommandId::Shell => format!(
             "Created {text} (thickness {}, {} face(s) removed)",
             crate::text::format_num(r.distance),
@@ -538,6 +554,7 @@ pub struct SurfaceState {
     pub flip: bool,
     /// ThroughPoint chosen: the second step asks for a point.
     pub through: bool,
+    pub edit_thickness: bool,
     /// Shell: picked face ids and points.
     pub faces: Vec<u32>,
     pub picks: Vec<[f64; 3]>,
@@ -658,7 +675,8 @@ impl SurfaceState {
         ctx: &Context<'_>,
     ) -> Result<Step, Error> {
         const NAME: &str = "Shell";
-        let at_faces = protocol.step_index == 1 && !protocol.has_pending_option();
+        let at_faces =
+            !self.edit_thickness && protocol.step_index == 1 && !protocol.has_pending_option();
         let picked = |s: &Self| {
             Step::stay(Some(format!(
                 "{} face(s) picked -- press Enter when done",
@@ -702,9 +720,21 @@ impl SurfaceState {
         }
         let raw = strip(line);
         if protocol.peek_mode(line, ctx) == Some("EditThickness") {
-            return Ok(Step::stay(Some(format!(
-                "{NAME}: EditThickness is not implemented in the native host yet"
-            ))));
+            // MATCH ShellCmd.on_mode: abandon creation, including any preselected solid.
+            self.edit_thickness = true;
+            self.faces.clear();
+            self.picks.clear();
+            protocol.args.clear();
+            protocol.clear_pending_multi();
+            protocol.step_index = 0;
+            protocol.set_steps(vec![
+                (
+                    "Select shells with history for editing thickness:".into(),
+                    StepKind::Objects,
+                ),
+                ("New shell thickness:".into(), StepKind::Number),
+            ]);
+            return Ok(Step::stay(None));
         }
         if at_faces && raw.is_empty() {
             if self.faces.is_empty() && self.picks.is_empty() {

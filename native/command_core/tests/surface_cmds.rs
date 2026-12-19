@@ -173,6 +173,32 @@ fn offsetsrf_options_then_enter() {
 }
 
 #[test]
+fn shell_edit_thickness_cancels_or_discards_creation_picks() {
+    let edit = Input::Text("EditThickness");
+    let (_, effect, msg) = run(CommandId::Shell, &[edit, Input::Cancel]);
+    assert!(effect.is_none());
+    assert_eq!(msg, "Shell cancelled");
+    let face = format!("{}id7 3", sc::FACE_PICK);
+    let (prompts, effect, _) = run(
+        CommandId::Shell,
+        &[
+            Input::Text("id7"),
+            Input::Text(&face),
+            Input::Point([1.0; 3]),
+            edit,
+            Input::Text("id8"),
+            Input::Text("2.5"),
+        ],
+    );
+    assert!(prompts[5].starts_with("New shell thickness"));
+    let r = effect.unwrap();
+    assert!(r.flag(sc::SURFACE_EDIT_THICKNESS));
+    assert_eq!(r.names, ["id8"]);
+    assert_eq!(r.distance, 2.5);
+    assert!(r.faces.is_empty() && r.picks.is_empty());
+}
+
+#[test]
 fn shell_face_step_matches_python() {
     let pick = |owner: &str, id: u32| format!("{}{owner} {id}", sc::FACE_PICK);
     let (a, b) = (pick("id7", 3), pick("other", 2));
