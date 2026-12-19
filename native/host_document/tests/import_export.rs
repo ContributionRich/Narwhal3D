@@ -277,49 +277,35 @@ fn stl_and_obj_export_meshes_as_the_app_does() {
         "{e}"
     );
     assert!(!s.file("c.stl").exists());
-    // The master-less cylinder brep (r 5 about (25, 5), z 0..10) is meshed from its exact
-    // shape at the given tolerance: every vertex ON the surface, every chord within it.
-    let tol = 0.01;
+    // As the app (`bridge._occt_operand`): a master-less brep or extrusion has no exact
+    // shape to mesh, so the export is refused by name and nothing is written (the meshing
+    // of exact masters is held by `mesh_export_of_exact_masters_uses_the_master`).
     let cyl = s.file("cyl.stl");
-    doc.export_mesh_file(&[oid(4)], &cyl, Some(tol), Some(15.0))
-        .unwrap();
-    let facets = stl_facets(&std::fs::read(&cyl).unwrap());
-    let mut wall = 0;
-    for [_, a, b, c] in &facets {
-        for p in [a, b, c] {
-            assert!(radial(*p, 25.0, 5.0) <= 5.0 + 1e-5 && (-1e-5..=10.0 + 1e-5).contains(&p[2]));
-        }
-        let on_wall = [a, b, c]
-            .iter()
-            .all(|p| (radial(**p, 25.0, 5.0) - 5.0).abs() < 1e-5)
-            && (a[2] - b[2]).abs().max((a[2] - c[2]).abs()) > 1e-6;
-        if on_wall {
-            wall += 1;
-            for (p, q) in [(a, b), (b, c), (c, a)] {
-                let m = [
-                    (p[0] + q[0]) / 2.0,
-                    (p[1] + q[1]) / 2.0,
-                    (p[2] + q[2]) / 2.0,
-                ];
-                assert!(
-                    radial(m, 25.0, 5.0) >= 5.0 - tol - 1e-5,
-                    "a chord leaves the tolerance"
-                );
-            }
-        }
-    }
-    assert!(wall > 0, "the wall was meshed");
+    let e = doc
+        .export_mesh_file(&[oid(6), oid(4), oid(8)], &cyl, None, None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains(
+            "mesh export REFUSED, nothing written: no exact shape behind cylinder, extrusion"
+        ),
+        "{e}"
+    );
+    assert!(!cyl.exists());
     // OBJ: one o-record per object, its name, faces cumulative in the file.
     let obj = s.file("m.obj");
     let message = doc
-        .export_mesh_file(&[oid(6), oid(8)], &obj, None, None)
+        .export_mesh_file(&[oid(6), oid(1)], &obj, None, None)
         .unwrap();
     assert!(message.contains("(OBJ, "), "{message}");
     let back = narwhal_pure_core::obj::decode_obj_meshes(&std::fs::read(&obj).unwrap()).unwrap();
     let names: Vec<&[u8]> = back.iter().map(|m| m.name.as_slice()).collect();
-    assert_eq!(names, [&b"mesh"[..], &b"extrusion"[..]]);
+    assert_eq!(names, [&b"mesh"[..]]);
     assert_eq!(back[0].faces.len(), 3);
-    assert!(back[1].faces.len() > 8, "the extrusion is meshed");
+    assert!(
+        message.contains("NOT written (OBJ holds meshes only): "),
+        "{message}"
+    );
     assert!(!std::fs::read_dir(s.file("")).unwrap().any(|e| e
         .unwrap()
         .file_name()
@@ -424,6 +410,12 @@ fn stl_and_obj_import_as_mesh_objects_in_one_record() {
         })
         .collect();
     assert_eq!(counts, [2, 3]);
+    // Stored as the app stores them: the quad stays ONE quad, the pentagon a 3-triangle fan.
+    let faces: Vec<(u32, u32)> = ids
+        .iter()
+        .map(|id| target.mesh_face_counts(*id).unwrap())
+        .collect();
+    assert_eq!(faces, [(0, 1), (3, 0)]);
     assert!(target.undo().unwrap().contains("Import"));
     assert!(
         target.object(ids[0]).is_none(),

@@ -220,14 +220,13 @@ impl Document {
                     meshes.push((name, vertices, triangles));
                 }
                 "ON_Brep" | "ON_Extrusion" => {
-                    let shape = match &o.master {
-                        Some(m) => Ok(m.bintools.to_vec()),
-                        None => self.exact_shape(*id),
-                    };
-                    let Ok(shape) = shape else {
+                    // Same as the app's `bridge._occt_operand`: the exact master only. A
+                    // plain openNURBS brep with no master is refused, not meshed from its brep.
+                    let Some(m) = &o.master else {
                         refused.push(name);
                         continue;
                     };
+                    let shape = m.bintools.to_vec();
                     let (verts, tris) = occt::export_mesh(&shape, tolerance, angle.to_radians())?;
                     let welded = narwhal_pure_core::weld::weld_mesh(&verts, &tris, EXPORT_WELD_TOL)
                         .ok_or_else(|| Error::new("the export mesh could not be welded"))?;

@@ -254,6 +254,12 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_mesh_face_counts(
+            bytes: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_build_mesh(
             verts: *const f64,
             nv: u32,
@@ -609,6 +615,9 @@ mod imp {
     }
     /// A document MESH object (`bridge.mesh_from_triangles`): `faces` are 4 indices each,
     /// the last equal to the third for a triangle.
+    pub fn mesh_face_counts(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_mesh_face_counts(bytes.as_ptr(), bytes.len()))
+    }
     pub fn build_mesh(verts: &[f64], faces: &[u32]) -> Result<Vec<u8>, Error> {
         call!(nhd_build_mesh(
             verts.as_ptr(),
@@ -825,6 +834,9 @@ mod imp {
         no()
     }
     pub fn build_mesh_proxy(_: &[f64], _: &[u32]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn mesh_face_counts(_: &[u8]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn build_mesh(_: &[f64], _: &[u32]) -> Result<Vec<u8>, Error> {

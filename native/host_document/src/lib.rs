@@ -1629,6 +1629,13 @@ impl Document {
     /// An object's exact geometry decoded for display (curves, surfaces, breps with every
     /// trim loop, meshes, points).
     /// Annotations carry their document description (style sizes, definition points).
+    /// A mesh object's (triangle, quad) face counts, as openNURBS stores them.
+    pub fn mesh_face_counts(&self, id: Id) -> Result<(u32, u32)> {
+        let b = ffi::mesh_face_counts(&self.geometry_archive(id)?)?;
+        let u = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        Ok((u(0), u(4)))
+    }
+
     pub fn display(&self, id: Id) -> Result<display::DisplayGeometry> {
         let mut d = display::decode(&self.geometry_archive(id)?)?;
         if let display::DisplayGeometry::Annotation(a) = &mut d {
