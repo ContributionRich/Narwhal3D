@@ -1509,4 +1509,57 @@ mod tests {
         assert!(ghost_has(&a, [2.0, 0.0, 0.0]), "the live span");
         assert!(a.scene.doc.objects.is_empty());
     }
+
+    /// Session::curve_preview's remaining variants (preview.py `_variant_preview`,
+    /// `preview_polygon` Edge, `preview_arraypolar`).
+    #[test]
+    fn polygon_star_previews_both_stages() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        // Star stage 1: the live polygon with a corner at the cursor (NumSides=4).
+        typed(&mut a, "Polygon\nNumSides\n4\nStar\n0,0,0\n");
+        top_cursor(&mut a, [4.0, 0.0, 0.0]);
+        assert!(ghost_has(&a, [0.0, 4.0, 0.0]), "{}", a.prompt());
+        // Stage 2: alternating radii, the inner corner at the cursor's radius.
+        typed(&mut a, "4,0,0\n");
+        top_cursor(&mut a, [1.0, 1.0, 0.0]);
+        assert!(ghost_has(&a, [-1.0, 1.0, 0.0]), "{}", a.prompt());
+    }
+
+    #[test]
+    fn polygon_edge_previews_the_polygon_on_the_edge() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Polygon\nNumSides\n4\nEdge\n0,0,0\n");
+        top_cursor(&mut a, [4.0, 0.0, 0.0]);
+        assert!(ghost_has(&a, [4.0, 4.0, 0.0]), "{}", a.prompt());
+        assert!(ghost_has(&a, [0.0, 4.0, 0.0]));
+    }
+
+    #[test]
+    fn ellipse_diameter_and_foci_preview_the_ellipse() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Ellipse\nDiameter\n-4,0,0\n4,0,0\n");
+        top_cursor(&mut a, [0.0, 2.0, 0.0]);
+        assert!(ghost_has(&a, [0.0, -2.0, 0.0]), "{}", a.prompt());
+        // FromFoci: foci (+-3, 0), the cursor on the curve at (5, 0): b = 4.
+        typed(&mut a, "\u{1b}Ellipse\nFromFoci\n-3,0,0\n3,0,0\n");
+        top_cursor(&mut a, [5.0, 0.0, 0.0]);
+        assert!(ghost_has(&a, [0.0, 4.0, 0.0]), "{}", a.prompt());
+        assert!(a.scene.doc.objects.is_empty());
+    }
+
+    #[test]
+    fn arraypolar_previews_its_angle_guide() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n1,0,0\n2,0,0\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "ArrayPolar\n0,0,0\n4\n");
+        top_cursor(&mut a, [5.0, 0.0, 0.0]);
+        assert!(ghost_has(&a, [0.0, 5.0, 0.0]), "{}", a.prompt());
+        assert!(ghost_has(&a, [-5.0, 0.0, 0.0]));
+    }
 }
