@@ -197,6 +197,8 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "native/ui_core/src/ui_ai_settings_popup.rs",
     "native/ui_core/tests/ui_ai_settings_popup.rs",
     "native/ui_core/tests/data/ai_settings_popup_golden.json",
+    "native/ui_core/tests/data/gumball_drag_golden.json",
+    "native/ui_core/tests/data/gumball_drag_golden.provenance.json",
     "native/ui_core/tests/data/gumball_widget_golden.json",
     "native/ui_core/tests/data/right_dock_golden.json",
     "spike/test_ui_sweep_markers.py",
