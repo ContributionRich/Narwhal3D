@@ -10217,6 +10217,29 @@
       },
       "issue": 668,
       "note": "Offline A1 foundation for exact material archives and transactional reference-safe replacement (#668); 0 B Python retired pending native history integration and Linux SDK build/qualification."
+    },
+    {
+      "id": "import-narwhal-block-definition-refusal",
+      "python_file": "narwhal3d/import_commands.py",
+      "symbols": [
+        "_read_narwhal"
+      ],
+      "bytes": 629,
+      "native_adapter": null,
+      "native_replacement": "native/document_mirror/src/definition_bundle.rs narwhal_definition_bundle_extract_v1, narwhal_definition_bundle_replace_v1, narwhal_definition_bundle_read_v1, narwhal_definition_bundle_release_v1",
+      "status": "twin",
+      "reachable": "foundation implemented / import activation pending: _read_narwhal still refuses block definitions and instances in production until history/table consumer qualifies",
+      "evidence": {
+        "tests": [
+          "native/document_mirror/tests/definition_bundle.rs",
+          "native/document_mirror/definition_bundle.cpp"
+        ],
+        "mutants": [
+          "native/document_mirror/src/definition_bundle.rs encode_object_record writes identity 4x4 matrix instead of obj.xform: literal_d_curve_a_and_instance_i_translate_10_roundtrip_and_replace (xform[3]=0.0 vs 10.0) and nested_d2_to_d_orders_dependencies_and_root_scoping_works RED, restored GREEN"
+        ]
+      },
+      "issue": 670,
+      "note": "Offline foundation implemented (#670) for exact block-definition/member closure bundles (629-byte block-refusal guard in _read_narwhal); 0 B Python retired and production refusal preserved until history/table consumer qualifies."
     }
   ],
   "tooling_entries": [

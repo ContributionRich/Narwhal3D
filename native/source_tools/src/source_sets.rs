@@ -989,6 +989,15 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "the public allowlist includes #670 exact block-definition/member closure bundles",
+        &[
+            "native/document_mirror/include/narwhal_definition_bundle.h",
+            "native/document_mirror/src/definition_bundle.rs",
+            "native/document_mirror/tests/definition_bundle.rs",
+            "native/document_mirror/definition_bundle.cpp",
+        ],
+    ),
+    (
         "the public allowlist includes bounded AI Assistant state and transport tests",
         &["spike/test_ai_assistant.py", "spike/test_ai_transport.py"],
     ),
