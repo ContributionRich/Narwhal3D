@@ -1625,17 +1625,23 @@ impl App {
         for cam in &cams {
             for id in &self.points_on {
                 let p = self.control_points(id);
-                // MEASURED ui.py `_flat_polygon_spans`: a degree-1 curve's polygon lies
-                // on the curve and is not drawn.
-                let straight = self.scene.doc.objects.iter().any(|o| {
-                    &o.id == id && matches!(&o.geometry, Geometry::Curve(c) if c.order == 2)
-                });
-                if !straight {
-                    for line in self.control_polygon(id) {
+                // MEASURED ui.py `_polygon_draw_runs` / `_flat_polygon_spans`: the spans
+                // that lie on the curve are not drawn (all of a degree-1 curve's, those
+                // inside a polycurve's degree-1 segments), the rest in runs
+                // (pure_core split_polygon_runs).
+                let flat = self.flat_polygon_spans(id);
+                for line in self.control_polygon(id) {
+                    let runs = match &flat {
+                        None => vec![[0, line.len() as u32]],
+                        Some(f) => pd::split_polygon_runs(line.len(), false, f)
+                            .unwrap_or_else(|_| vec![[0, line.len() as u32]]),
+                    };
+                    for [start, len] in runs {
+                        let run = &line[start as usize..(start + len) as usize];
                         // The view clips the dashes; a point behind the eye breaks the run.
                         marks.polygon.push((
                             [cam.x0, cam.y0, cam.width, cam.height],
-                            line.iter().map(|w| snap::project(cam, *w)).collect(),
+                            run.iter().map(|w| snap::project(cam, *w)).collect(),
                         ));
                     }
                 }
@@ -2611,6 +2617,22 @@ impl App {
             ));
         }
         Ok(done.join("; "))
+    }
+
+    /// MEASURED narwhal3d/ui.py `_wanted_pick_cursor` / `_wants_point`: the pointer is
+    /// PICK_CURSOR ("CROSSHAIR") over a viewport while the running command takes a
+    /// clicked point there (commands.CLICKABLE_KINDS: POINT and DISTANCE steps; the
+    /// SelWindow / SelCrossing corners are POINT steps there), else the default arrow.
+    pub fn pick_cursor(&self, x: f64, y: f64) -> bool {
+        let clickable = self.sel_rect_cmd.is_some()
+            || matches!(
+                self.runner.step_kind(),
+                Some(StepKind::Point | StepKind::Distance | StepKind::DistanceOrPoint)
+            );
+        clickable
+            && self.hud.choose_popup.is_none()
+            && self.hud.dialog.is_none()
+            && self.scene.view_at(x, y).is_some()
     }
 
     /// FilletEdge / ChamferEdge waiting for edges.
@@ -3930,6 +3952,63 @@ impl App {
         }
     }
 
+    /// The control-polygon spans of `id` that lie on its curve, as grip-index pairs
+    /// (`[a, b, ...]`, the indices `control_points` numbers), or None when none do.
+    /// MEASURED ui.py `_flat_polygon_spans`: every span of a degree-1 curve; for a
+    /// polycurve, the spans inside its degree-1 (line, polyline) segments. A polycurve's
+    /// grips here are its NURBS form's control points, so a span belongs to a segment
+    /// when both its points' Greville parameters lie in the segment's interval (a joint
+    /// point sits exactly on the boundary: the form has full-multiplicity knots there).
+    fn flat_polygon_spans(&self, id: &[u8; 16]) -> Option<Vec<u32>> {
+        let Some(Geometry::Curve(c)) = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| &o.id == id)
+            .map(|o| &o.geometry)
+        else {
+            return None;
+        };
+        let n = c.cvs.len() / 4;
+        if c.order == 2 {
+            return Some(
+                (0..n.saturating_sub(1) as u32)
+                    .flat_map(|i| [i, i + 1])
+                    .collect(),
+            );
+        }
+        let auth = self.history.authority.as_ref()?;
+        let hid = narwhal_host_document::Id(*id);
+        if auth.doc.object(hid)?.geometry.class != "ON_PolyCurve" {
+            return None;
+        }
+        let archive = auth.doc.geometry_archive(hid).ok()?;
+        let leaves = narwhal_host_document::display::polycurve_leaves(&archive).ok()?;
+        let deg = c.order - 1;
+        // openNURBS knots (order + count - 2): Greville i is the mean of knots i..i+deg.
+        let greville: Vec<f64> = (0..n)
+            .map(|i| {
+                c.knots
+                    .get(i..i + deg)
+                    .map_or(f64::NAN, |k| k.iter().sum::<f64>() / deg as f64)
+            })
+            .collect();
+        let tol = 1e-9 * (1.0 + c.knots.iter().fold(0.0f64, |m, k| m.max(k.abs())));
+        let inside = |t: f64, d: [f64; 2]| t >= d[0] - tol && t <= d[1] + tol;
+        let out: Vec<u32> = (0..n.saturating_sub(1))
+            .filter(|&i| {
+                leaves.iter().any(|l| {
+                    l.degree == 1
+                        && inside(greville[i], l.domain)
+                        && inside(greville[i + 1], l.domain)
+                })
+            })
+            .flat_map(|i| [i as u32, i as u32 + 1])
+            .collect();
+        (!out.is_empty()).then_some(out)
+    }
+
     fn selected_point_positions(&self) -> Vec<P3> {
         self.sel_points
             .iter()
@@ -4542,34 +4621,105 @@ impl App {
         }
     }
 
-    /// MEASURED narwhal3d/ui.py `_update_hover_pick` / `_hover_target` /
-    /// `draw_hover_pick`: while the running command waits for objects (or a name), the
-    /// object under the cursor is outlined in HOVER_PICK_COLOR in the view under the
-    /// cursor (ui_core `ui_hover_highlight_snapshot`: 1 px lines). OURS: a solid
-    /// outlines its display wires (edges and isocurves), where the Blender host draws
-    /// its edges only.
+    /// MEASURED narwhal3d/ui.py `hover_pick` / `_hover_target` / `draw_hover_pick`,
+    /// drawn in HOVER_PICK_COLOR in every view (ui_core `ui_hover_highlight_snapshot`:
+    /// 1 px lines, faces at FACE_FILL_ALPHA, vertices as squares):
+    /// - an open "Choose object" menu: the candidate of the row under the cursor (and
+    ///   nothing else while the menu is open);
+    /// - an edge prompt (FilletEdge / ChamferEdge): the edge under the cursor;
+    /// - a step waiting for objects (or a name): the object under the cursor.
+    ///
+    /// OURS: an object outlines its display wires (a solid's edges and isocurves),
+    /// where the Blender host draws a solid's edges only.
     fn hover_marks(&self, marks: &mut Marks) {
-        if !matches!(
+        let cams: Vec<&crate::camera::Camera> = self
+            .scene
+            .visible_views()
+            .into_iter()
+            .map(|k| &self.scene.views[k].camera)
+            .collect();
+        let mut lines: Vec<Vec<P3>> = Vec::new();
+        let mut tris: Vec<[P3; 3]> = Vec::new();
+        let mut points: Vec<P3> = Vec::new();
+        let object_wires = |k: u32, lines: &mut Vec<Vec<P3>>| {
+            let w = &self.scene.wires;
+            for (i, owner) in w.owner.iter().enumerate() {
+                if *owner == k {
+                    let (a, b) = (w.offsets[i] as usize, w.offsets[i + 1] as usize);
+                    lines.push(w.points[a..b].to_vec());
+                }
+            }
+        };
+        if self.hud.choose_popup.is_some() {
+            marks.choose_hover = self.cursor.and_then(|(x, y)| self.hud.choose_row_at(x, y));
+            let Some((cands, _)) = &self.choosing else {
+                return;
+            };
+            match marks.choose_hover.and_then(|k| cands.get(k)).map(|c| c.key) {
+                Some(narwhal_host_select::Key::Object(k)) => object_wires(k as u32, &mut lines),
+                Some(narwhal_host_select::Key::Part(obj, kind, index)) => {
+                    let parts = crate::mouse::scene(&self.scene, false, &[]);
+                    if let Some(p) = parts
+                        .objects
+                        .get(obj as usize)
+                        .and_then(|o| o.parts.iter().find(|p| p.kind == kind && p.index == index))
+                    {
+                        lines.extend(p.display.polylines.iter().cloned());
+                        if kind == narwhal_host_select::PartKind::Face {
+                            tris.extend(p.display.triangles.iter().copied());
+                        }
+                        points.extend(p.display.points.iter().copied());
+                    }
+                }
+                None => {}
+            }
+        } else if self.picking_edges() {
+            let Some((x, y)) = self.cursor else { return };
+            let Some((name, e)) = self.edge_at(x, y) else {
+                return;
+            };
+            if let Some(line) = self
+                .scene
+                .doc
+                .objects
+                .iter()
+                .find(|o| o.id_string() == name)
+                .and_then(|o| self.scene.exact.get(&o.id))
+                .and_then(|d| d.edges.get(e - 1))
+            {
+                lines.push(line.clone());
+            }
+        } else if matches!(
             self.runner.step_kind(),
             Some(StepKind::Objects | StepKind::ObjectsMulti | StepKind::Name)
         ) {
-            return;
+            let Some((x, y)) = self.cursor else { return };
+            let Some(k) = self.pick_object(x, y) else {
+                return;
+            };
+            object_wires(k, &mut lines);
         }
-        let Some((x, y)) = self.cursor else { return };
-        let (Some(k), Some(cam)) = (self.pick_object(x, y), self.view_camera(x, y)) else {
-            return;
-        };
-        let w = &self.scene.wires;
-        for (i, owner) in w.owner.iter().enumerate() {
-            if *owner != k {
-                continue;
-            }
-            let (a, b) = (w.offsets[i] as usize, w.offsets[i + 1] as usize);
-            for s in w.points[a..b].windows(2) {
-                if let (Some(p), Some(q)) = (snap::project(cam, s[0]), snap::project(cam, s[1])) {
-                    if let Some(seg) = clip(cam, p, q) {
-                        marks.hover.push(seg);
+        for cam in cams {
+            let inside = |s: (f64, f64)| cam.contains(s.0, s.1);
+            for line in &lines {
+                for s in line.windows(2) {
+                    if let (Some(p), Some(q)) = (snap::project(cam, s[0]), snap::project(cam, s[1]))
+                    {
+                        if let Some(seg) = clip(cam, p, q) {
+                            marks.hover.push(seg);
+                        }
                     }
+                }
+            }
+            for t in &tris {
+                let q: Vec<_> = t.iter().filter_map(|v| snap::project(cam, *v)).collect();
+                if q.len() == 3 && q.iter().all(|s| inside(*s)) {
+                    marks.hover_tris.push([q[0], q[1], q[2]]);
+                }
+            }
+            for v in &points {
+                if let Some(s) = snap::project(cam, *v).filter(|s| inside(*s)) {
+                    marks.hover_points.push(s);
                 }
             }
         }
@@ -8311,6 +8461,86 @@ mod control_points {
         assert!(a.points_on.is_empty() && a.sel_points.is_empty());
     }
 
+    /// MEASURED ui.py `_flat_polygon_spans` / `_polygon_draw_runs`: a joined curve hides
+    /// its control polygon only along its degree-1 segments. Fillet (Join=Yes) of a corner
+    /// makes one polycurve line + arc + line; the arc's polygon (through the corner) is
+    /// drawn, the polygon over the two straight segments is not.
+    #[test]
+    fn a_joined_line_and_arc_hides_the_polygon_only_along_the_line() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n30,-15,0\n-30,-15,0\n");
+        typed(&mut a, "Line\n-30,-15,0\n-30,15,0\n");
+        let names: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
+        typed(
+            &mut a,
+            &format!("Fillet\nRadius=6\nJoin=Yes\n{}\n{}\n", names[0], names[1]),
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+        let auth = a.history.authority.as_ref().unwrap();
+        assert_eq!(auth.doc.object(id).unwrap().geometry.class, "ON_PolyCurve");
+        a.scene.selected = vec![0];
+        typed(&mut a, "PointsOn\n");
+        a.sync();
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let t = crate::render::Offscreen::new(&gpu, W, H);
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, W, H).unwrap();
+        let px = t.read(&gpu);
+        let lit = |p: P3, q: P3| {
+            let (x0, y0) = at(&a, p);
+            let (x1, y1) = at(&a, q);
+            let n = ((x1 - x0).abs().max((y1 - y0).abs())) as i32;
+            (0..=n)
+                .filter(|k| {
+                    let f = *k as f64 / n as f64;
+                    let (x, y) = (x0 + f * (x1 - x0), y0 + f * (y1 - y0));
+                    // The polygon is 1 px wide: look one pixel either side.
+                    (-1i32..=1).any(|d| {
+                        let (x, y) = if (x1 - x0).abs() > (y1 - y0).abs() {
+                            (x.round(), y.round() + d as f64)
+                        } else {
+                            (x.round() + d as f64, y.round())
+                        };
+                        px[((y as u32) * W + x as u32) as usize * 4 + 3] > 0
+                    })
+                })
+                .count()
+        };
+        // All inside the top view. Clear of the 7 px point squares at (30,-15), (3,-15),
+        // (-24,-15), (-30,-15), (-30,-9), (-30,3), (-30,15) (OURS, known: the grips are
+        // the NURBS form's, so a line segment raised to the arc's degree shows a middle
+        // point the Blender host does not).
+        let view = a.scene.views[0].camera;
+        for p in [[30.0, -15.0, 0.0], [-30.0, 15.0, 0.0]] {
+            let (x, y) = at(&a, p);
+            assert!(view.contains(x, y), "{p:?} in the top view");
+        }
+        for (p, q) in [(-21.0, 1.0), (5.0, 27.0)] {
+            assert_eq!(
+                lit([p, -15.0, 0.0], [q, -15.0, 0.0]),
+                0,
+                "no polygon over the line"
+            );
+        }
+        for (p, q) in [(-6.0, 0.0), (6.0, 12.0)] {
+            assert_eq!(
+                lit([-30.0, p, 0.0], [-30.0, q, 0.0]),
+                0,
+                "nor the other line"
+            );
+        }
+        assert!(
+            lit([-28.5, -15.0, 0.0], [-25.5, -15.0, 0.0]) > 0,
+            "the arc's polygon"
+        );
+        assert!(
+            lit([-30.0, -13.5, 0.0], [-30.0, -10.5, 0.0]) > 0,
+            "both arc spans"
+        );
+    }
+
     /// Pixels of PointsOn as the Blender host draws them (MEASURED pointdisplay.py /
     /// ui.py): a control point is a 7 px square with a white centre and a
     /// CONTROL_POINT outline; the control polygon is dashed 4 on / 4 off; a degree-1
@@ -8444,6 +8674,179 @@ mod control_points {
             (0..3).all(|i| (px[k + i] as f64 - hp[i] * 255.0).abs() < 12.0)
         });
         assert!(orange, "outlined in HOVER_PICK_COLOR");
+    }
+
+    /// MEASURED ui.py `_wanted_pick_cursor`: the crosshair only while a point is wanted
+    /// and only over a viewport.
+    #[test]
+    fn the_pointer_is_a_crosshair_while_a_point_is_wanted_over_a_viewport() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        let (x, y) = at(&a, [0.0, 0.0, 0.0]);
+        assert!(!a.pick_cursor(x, y), "idle: the arrow");
+        typed(&mut a, "Line\n");
+        assert!(a.pick_cursor(x, y), "Line's start point");
+        assert!(
+            !a.pick_cursor(1.0, (H - 2) as f64),
+            "the status bar: the arrow"
+        );
+        typed(&mut a, "0,0,0\n");
+        assert!(a.pick_cursor(x, y), "its end point");
+        typed(&mut a, "4,0,0\n");
+        typed(&mut a, "Circle\n0,0,0\n");
+        assert!(a.pick_cursor(x, y), "a radius (DISTANCE) step");
+        typed(&mut a, "2\n");
+        a.scene.selected.clear();
+        typed(&mut a, "Delete\n");
+        assert!(a.prompt().starts_with("Select objects"));
+        assert!(!a.pick_cursor(x, y), "an object step: the arrow");
+    }
+
+    /// MEASURED ui.py `_hover_target` edge prompts / `draw_hover_pick`: while
+    /// FilletEdge waits for edges, the exact edge under the cursor (only that edge) is
+    /// drawn in HOVER_PICK_COLOR, in every view.
+    #[test]
+    fn an_edge_prompt_highlights_the_edge_under_the_cursor() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Cylinder\n0,0,0\n2\n5\n");
+        a.scene.rebuild();
+        let front = a.scene.views[2].camera;
+        let (x, y) = snap::project(&front, [0.5, 0.0, 5.0]).unwrap();
+        a.cursor(x, y);
+        assert!(a.hud.marks.hover.is_empty(), "idle: nothing");
+        typed(&mut a, "FilletEdge\n");
+        a.cursor(x, y);
+        assert!(!a.hud.marks.hover.is_empty(), "the rim under the cursor");
+        // Only the top rim: in Front every hover segment there lies on z = 5.
+        let (_, top) = snap::project(&front, [0.0, 0.0, 5.0]).unwrap();
+        let in_front: Vec<_> = a
+            .hud
+            .marks
+            .hover
+            .iter()
+            .filter(|s| front.contains(s[0].0, s[0].1))
+            .collect();
+        assert!(!in_front.is_empty());
+        assert!(
+            in_front
+                .iter()
+                .all(|s| (s[0].1 - top).abs() < 1.0 && (s[1].1 - top).abs() < 1.0),
+            "only the top rim"
+        );
+        // ...and in the other views too (Top: the rim's circle).
+        let top_view = a.scene.views[0].camera;
+        assert!(a
+            .hud
+            .marks
+            .hover
+            .iter()
+            .any(|s| top_view.contains(s[0].0, s[0].1)));
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let t = crate::render::Offscreen::new(&gpu, W, H);
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, W, H).unwrap();
+        let px = t.read(&gpu);
+        let hp = crate::ui::HOVER_PICK_COLOR;
+        let (qx, qy) = snap::project(&front, [-1.5, 0.0, 5.0]).unwrap();
+        let orange = (-1i32..=1).any(|dy| {
+            let k = (((qy as i32 + dy) as u32) * W + qx as u32) as usize * 4;
+            (0..3).all(|i| (px[k + i] as f64 - hp[i] * 255.0).abs() < 12.0)
+        });
+        assert!(orange, "the rim in HOVER_PICK_COLOR");
+        a.cursor(x + 60.0, y);
+        assert!(a.hud.marks.hover.is_empty(), "off the edges");
+    }
+
+    /// MEASURED ui.py `hover_pick` / selection_menu.highlighted and shell_popup's theme
+    /// (ui_core popup_paint_snapshot): the "Choose object" row under the cursor fills in
+    /// ACCENT (label BAR_TEXT_STRONG) and its candidate is drawn in HOVER_PICK_COLOR,
+    /// in every view; nothing else hovers while the menu is open.
+    #[test]
+    fn the_choose_object_menu_highlights_the_hovered_row_and_its_candidate() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n-6,0,0\n6,0,0\n");
+        typed(&mut a, "Line\n0,-6,0\n0,6,0\n");
+        a.scene.selected.clear();
+        let (x, y) = at(&a, [0.0, 0.0, 0.0]);
+        a.click(x, y);
+        let (m, rows) = a.hud.choose_popup.clone().expect("two lines: the menu");
+        assert_eq!(rows.len(), 2);
+        let Some(narwhal_host_select::Key::Object(k)) = a.choosing.as_ref().map(|c| c.0[0].key)
+        else {
+            panic!("an object candidate")
+        };
+        let Geometry::Curve(c) = &a.scene.doc.objects[k as usize].geometry else {
+            panic!()
+        };
+        let horizontal = c.cvs[1].abs() < 1e-9 && c.cvs[5].abs() < 1e-9;
+        // Left of and above the click: clear of the menu (it opens down and right).
+        let (on, off) = if horizontal {
+            ([-4.0, 0.0, 0.0], [0.0, 4.0, 0.0])
+        } else {
+            ([0.0, 4.0, 0.0], [-4.0, 0.0, 0.0])
+        };
+        // Off the rows: no highlight at all (not even the object under the cursor).
+        a.cursor(x, y);
+        assert_eq!(a.hud.marks.choose_hover, None);
+        assert!(a.hud.marks.hover.is_empty(), "the menu is open: no hover");
+        let r = narwhal_ui_core::layer_popup::menu_row(m, 0);
+        let (rx, ry) = (r[0] + r[2] - 6.0, r[1] + r[3] / 2.0);
+        a.cursor(rx, ry);
+        assert_eq!(a.hud.marks.choose_hover, Some(0));
+        assert!(!a.hud.marks.hover.is_empty(), "row 0's candidate");
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let t = crate::render::Offscreen::new(&gpu, W, H);
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, W, H).unwrap();
+        let px = t.read(&gpu);
+        let near = |x: f64, y: f64, c: [f64; 4]| {
+            (-1i32..=1).any(|d| {
+                let k = (((y as i32 + d) as u32) * W + (x as i32 + d) as u32) as usize * 4;
+                (0..3).all(|i| (px[k + i] as f64 - c[i] * 255.0).abs() < 12.0)
+            })
+        };
+        let hp = crate::ui::HOVER_PICK_COLOR;
+        let (ox, oy) = at(&a, on);
+        let (fx, fy) = at(&a, off);
+        assert!(
+            near(ox, oy, hp),
+            "the hovered candidate in HOVER_PICK_COLOR"
+        );
+        assert!(!near(fx, fy, hp), "the other candidate is not highlighted");
+        let k = ((ry as u32) * W + rx as u32) as usize * 4;
+        let acc = crate::ui::token("ACCENT");
+        assert!(
+            (0..3).all(|i| (px[k + i] as f64 - acc[i] * 255.0).abs() < 3.0),
+            "the hovered row in ACCENT: {:?}",
+            &px[k..k + 4]
+        );
+        let r1 = narwhal_ui_core::layer_popup::menu_row(m, 1);
+        let k1 = (((r1[1] + r1[3] / 2.0) as u32) * W + (r1[0] + r1[2] - 6.0) as u32) as usize * 4;
+        assert!(
+            (0..3).any(|i| (px[k1 + i] as f64 - acc[i] * 255.0).abs() > 30.0),
+            "the other row is not"
+        );
+        // A hovered face and vertex (a sub-object candidate): the face at FACE_FILL_ALPHA,
+        // the vertex an 8 px square, both HOVER_PICK_COLOR.
+        a.hud.marks.hover_tris = vec![[(500.0, 250.0), (600.0, 250.0), (500.0, 320.0)]];
+        a.hud.marks.hover_points = vec![(560.0, 200.0)];
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, W, H).unwrap();
+        let px = t.read(&gpu);
+        let get = |x: u32, y: u32| {
+            let k = (y * W + x) as usize * 4;
+            [px[k], px[k + 1], px[k + 2], px[k + 3]]
+        };
+        let face = get(520, 260);
+        let alpha = face[3] as f64 / 255.0;
+        assert!((alpha - 0.35).abs() < 0.03, "face alpha {alpha} {face:?}");
+        let v = get(563, 203);
+        assert!(
+            (0..3).all(|i| (v[i] as f64 - hp[i] * 255.0).abs() < 12.0) && v[3] == 255,
+            "vertex square {v:?}"
+        );
+        assert_eq!(get(565, 200)[3], 0, "not wider than 8 px");
     }
 
     /// The HUD marks in the Blender host's colours and sizes (MEASURED narwhal3d/ui.py):

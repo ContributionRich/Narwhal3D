@@ -60,6 +60,10 @@ pub const SNAP_MARKER_COLOR: [f64; 4] = [0.80, 0.10, 0.40, 1.0];
 pub const SNAP_MARKER_PX: f64 = 7.0;
 /// MEASURED narwhal3d/ui.py HOVER_PICK_COLOR: the object a selection step would take.
 pub const HOVER_PICK_COLOR: [f64; 4] = [1.0, 0.55, 0.15, 1.0];
+/// MEASURED ui_core ui_hover_highlight_snapshot POINT_SQUARE_HALF_PX / FACE_FILL_ALPHA.
+pub const HOVER_POINT_HALF_PX: f64 =
+    narwhal_ui_core::ui_hover_highlight_snapshot::POINT_SQUARE_HALF_PX;
+pub const HOVER_FACE_ALPHA: f64 = narwhal_ui_core::ui_hover_highlight_snapshot::FACE_FILL_ALPHA;
 /// MEASURED narwhal3d/ui.py WINDOW_RECT_COLOR, CROSSING_RECT_COLOR,
 /// SELECTION_RECT_FILL_ALPHA and SELECTION_RECT_STROKE_PX.
 pub const WINDOW_RECT_COLOR: [f64; 4] = [0.20, 0.45, 0.95, 1.0];
@@ -225,6 +229,12 @@ pub struct Marks {
     pub labels: Vec<((f64, f64), Rgba, String)>,
     /// The object a selection step would take, outlined (window pixels).
     pub hover: Vec<[(f64, f64); 2]>,
+    /// The hovered face (Choose-object row) filled, and hovered vertices as squares, in
+    /// HOVER_PICK_COLOR (ui_core `ui_hover_highlight_snapshot`).
+    pub hover_tris: Vec<[(f64, f64); 3]>,
+    pub hover_points: Vec<(f64, f64)>,
+    /// The "Choose object" row under the cursor (drawn highlighted).
+    pub choose_hover: Option<usize>,
     /// The active object snap: position and its name.
     pub snap: Option<((f64, f64), &'static str)>,
     /// Visible viewports: window rect `[x0, y0, width, height]` and title.
@@ -344,6 +354,15 @@ impl HostUi {
             dialog: None,
             sel_rect: None,
         }
+    }
+
+    /// The row of the open "Choose object" menu under window pixel (x, y).
+    pub fn choose_row_at(&self, x: f64, y: f64) -> Option<usize> {
+        let (at, rows) = self.choose_popup.as_ref()?;
+        (0..rows.len()).find(|&k| {
+            let r = layer_popup::menu_row(*at, k);
+            x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]
+        })
     }
 
     /// Turns the chrome on; `registered` are the command keys the host can run.
@@ -753,6 +772,24 @@ impl HostUi {
             }
             l.line_width(1.0)?;
         }
+        // MEASURED ui.py draw_hover_pick (ui_core `ui_hover_highlight_snapshot`):
+        // vertex squares of half POINT_SQUARE_HALF_PX, faces at FACE_FILL_ALPHA, then
+        // the lines, all in HOVER_PICK_COLOR.
+        for (x, y) in &self.marks.hover_points {
+            let hs = HOVER_POINT_HALF_PX;
+            l.rect(flip([x - hs, y - hs, x + hs, y + hs]), HOVER_PICK_COLOR)?;
+        }
+        if !self.marks.hover_tris.is_empty() {
+            let v: Vec<f32> = self
+                .marks
+                .hover_tris
+                .iter()
+                .flatten()
+                .flat_map(|&(x, y)| [x as f32, (h - y) as f32])
+                .collect();
+            let [r, g, b, _] = HOVER_PICK_COLOR;
+            l.tris(&v, [r, g, b, HOVER_FACE_ALPHA])?;
+        }
         for [(x0, y0), (x1, y1)] in &self.marks.hover {
             l.lines(
                 &[*x0 as f32, (h - y0) as f32, *x1 as f32, (h - y1) as f32],
@@ -1014,12 +1051,20 @@ impl HostUi {
             l.rect(r(frame), token("CONSOLE_BG"))?;
             for (k, label) in rows.iter().enumerate() {
                 let q = layer_popup::menu_row(*at, k);
+                // MEASURED shell_popup.py theme / ui_core popup_paint_snapshot: the
+                // hovered row fills in ACCENT with its label in BAR_TEXT_STRONG.
+                let ink = if self.marks.choose_hover == Some(k) {
+                    l.rect(r(q), token("ACCENT"))?;
+                    token("BAR_TEXT_STRONG")
+                } else {
+                    token("CONSOLE_TEXT")
+                };
                 l.text(
                     q[0] + 10.0,
                     h - (q[1] + 16.0),
                     FONT_PX,
                     0,
-                    token("CONSOLE_TEXT"),
+                    ink,
                     label.as_bytes(),
                 )?;
             }
