@@ -1795,10 +1795,13 @@ fn import_mesh(bytes: &[u8]) -> Result<WeldedMesh, FileError> {
     import_mesh_inner(bytes)
 }
 
+/// An indexed triangle mesh: vertices and triangles.
+pub type StlMesh = (Vec<[f64; 3]>, Vec<[u32; 3]>);
+
 /// The app's STL import (`native_stl.decode_stl_mesh`): every triangle of a binary or ASCII
 /// STL, validated for the destination's float32 range and welded by exact coordinates.
 /// `Err` carries the native refusal code.
-pub fn import_stl_mesh(bytes: &[u8]) -> Result<(Vec<[f64; 3]>, Vec<[u32; 3]>), i64> {
+pub fn import_stl_mesh(bytes: &[u8]) -> Result<StlMesh, i64> {
     import_mesh_inner(bytes).map_err(|e| e.0)
 }
 
