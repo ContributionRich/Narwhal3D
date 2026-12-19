@@ -1053,3 +1053,142 @@ fn cancel_at_every_prompt_emits_no_plan_and_v1_controls_reject_cleanly() {
         StepOutcomeV1::AwaitInput { .. }
     ));
 }
+
+#[test]
+fn plan_validate_failure_leaves_session_open_and_duplicate_bounds_near_max_name() {
+    // 1. Near-MAX_TEXT_FIELD_BYTES definition name (with multi-byte UTF-8) produces a bounded
+    //    auto-duplicate suggestion that validates cleanly in PlanV1.
+    let target_id = def_id(10);
+    let mut long_name = "ä".repeat((MAX_TEXT_FIELD_BYTES - 2) / 2);
+    long_name.push('Z');
+    assert!(long_name.len() <= MAX_TEXT_FIELD_BYTES);
+    assert!(long_name.len() + " Copy".len() > MAX_TEXT_FIELD_BYTES);
+
+    let long_defs = vec![BlockDefinitionFactV1 {
+        definition_id: target_id,
+        name: long_name,
+        description: String::new(),
+        url: String::new(),
+        members: Vec::new(),
+    }];
+    let (mut s_dup, _) = Session::begin(make_input(
+        SESSION_1,
+        long_defs.clone(),
+        Vec::new(),
+        BlockQueryV1::default(),
+    ))
+    .expect("begin near-max duplicate");
+    let dup_prompt = s_dup
+        .feed(parsed_event(
+            SESSION_1,
+            2,
+            ParsedInputV1::Action(BlockActionV1::Duplicate {
+                definition_id: target_id,
+                new_name: None,
+            }),
+        ))
+        .expect("duplicate prompt");
+    let suggested = match dup_prompt.outcome {
+        StepOutcomeV1::AwaitInput {
+            prompt:
+                FamilyPromptV1 {
+                    suggested_name: Some(name),
+                    ..
+                },
+            ..
+        } => {
+            assert!(name.len() <= MAX_TEXT_FIELD_BYTES);
+            assert!(name.ends_with(" Copy"));
+            name
+        }
+        other => panic!("expected AwaitDuplicateName, got {other:?}"),
+    };
+    let svc_step = s_dup
+        .feed(parsed_event(SESSION_1, 3, ParsedInputV1::Enter))
+        .expect("accept bounded suggestion");
+    let req_id = match svc_step.outcome {
+        StepOutcomeV1::AwaitService { request } => request.correlation.service_request_id,
+        other => panic!("expected AwaitService, got {other:?}"),
+    };
+    let ready = s_dup
+        .feed(service_reply(
+            SESSION_1,
+            4,
+            req_id,
+            FamilyServiceKindV1::ResolveBlockAction,
+            long_defs,
+            Vec::new(),
+        ))
+        .expect("bounded duplicate plan succeeds");
+    assert!(matches!(
+        ready.outcome,
+        StepOutcomeV1::Ready {
+            plan: PlanV1 {
+                family: FamilyPlanV1::Duplicate { ref new_name, .. },
+                ..
+            }
+        } if *new_name == suggested
+    ));
+
+    // 2. If PlanV1::validate() fails inside handle_service_reply (e.g., 21_846 instances
+    //    fits in BlockStateVerified < 65_536, while DeleteDefinition plan counts 3x + 1 > 65_536),
+    //    feed() must return Err(LimitExceeded) without mutating watermark or closing the session.
+    let small_defs = vec![BlockDefinitionFactV1 {
+        definition_id: target_id,
+        name: "HeavyBlock".to_string(),
+        description: String::new(),
+        url: String::new(),
+        members: Vec::new(),
+    }];
+    let (mut s_heavy, _) = Session::begin(make_input(
+        SESSION_2,
+        small_defs.clone(),
+        Vec::new(),
+        BlockQueryV1::default(),
+    ))
+    .expect("begin heavy delete");
+    s_heavy
+        .feed(parsed_event(
+            SESSION_2,
+            2,
+            ParsedInputV1::Action(BlockActionV1::Delete {
+                definition_id: target_id,
+            }),
+        ))
+        .expect("delete confirm");
+    let svc_heavy = s_heavy
+        .feed(parsed_event(SESSION_2, 3, ParsedInputV1::Confirm(true)))
+        .expect("confirm heavy delete");
+    let heavy_req_id = match svc_heavy.outcome {
+        StepOutcomeV1::AwaitService { request } => request.correlation.service_request_id,
+        other => panic!("expected AwaitService, got {other:?}"),
+    };
+
+    let mut many_instances = Vec::with_capacity(21_846);
+    for i in 1u32..=21_846 {
+        let mut id = [0u8; 16];
+        id[0] = 0x77;
+        id[12..16].copy_from_slice(&i.to_be_bytes());
+        many_instances.push(inst(id, target_id, true, false));
+    }
+    let err = s_heavy
+        .feed(service_reply(
+            SESSION_2,
+            4,
+            heavy_req_id,
+            FamilyServiceKindV1::ResolveBlockAction,
+            small_defs,
+            many_instances,
+        ))
+        .expect_err("oversized plan must fail validation");
+    assert_eq!(err.code, ErrorCodeV1::LimitExceeded);
+    assert!(!s_heavy.is_closed());
+    assert_eq!(s_heavy.last_accepted_request_id(), 3);
+
+    // Session remains usable and can still Cancel cleanly at request_id 4.
+    let cancel_step = s_heavy
+        .feed(parsed_event(SESSION_2, 4, ParsedInputV1::Cancel))
+        .expect("cancel after failed plan validation must succeed");
+    assert_eq!(cancel_step.outcome, StepOutcomeV1::Cancelled);
+    assert!(s_heavy.is_closed());
+}
