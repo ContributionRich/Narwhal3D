@@ -211,6 +211,8 @@ fn apply_field_update(action: &mut Action, update: StepFieldUpdate) -> Result<()
         ) => *closed = value,
         (
             Action::Transform { source, .. }
+            | Action::Mirror { source, .. }
+            | Action::Array { source, .. }
             | Action::Revolve { source, .. }
             | Action::Pipe { source, .. }
             | Action::Extrude { source, .. }

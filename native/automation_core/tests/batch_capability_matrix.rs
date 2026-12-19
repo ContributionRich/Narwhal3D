@@ -23,7 +23,7 @@ const UUID_A: &str = "00000000-0000-0000-0000-000000000001";
 const UUID_B: &str = "00000000-0000-0000-0000-000000000002";
 
 /// Independent list of every current `modeling::Action` discriminator.
-const EXPECTED_BATCH_ACTIONS: [&str; 24] = [
+const EXPECTED_BATCH_ACTIONS: [&str; 26] = [
     "undo",
     "point",
     "circle",
@@ -35,6 +35,8 @@ const EXPECTED_BATCH_ACTIONS: [&str; 24] = [
     "cylinder",
     "cone",
     "transform",
+    "mirror",
+    "array",
     "revolve",
     "pipe",
     "extrude",
@@ -65,6 +67,8 @@ fn action_discriminator(action: &Action) -> &'static str {
         Action::Cylinder { .. } => "cylinder",
         Action::Cone { .. } => "cone",
         Action::Transform { .. } => "transform",
+        Action::Mirror { .. } => "mirror",
+        Action::Array { .. } => "array",
         Action::Revolve { .. } => "revolve",
         Action::Pipe { .. } => "pipe",
         Action::Extrude { .. } => "extrude",
@@ -147,6 +151,20 @@ fn sample_actions() -> Vec<Action> {
             center: [0.0, 0.0, 0.0],
             rotation_degrees: 45.0,
             axis: [0.0, 0.0, 1.0],
+        },
+        Action::Mirror {
+            source: UUID_A.into(),
+            origin: [0.0, 0.0, 0.0],
+            normal: [1.0, 0.0, 0.0],
+        },
+        Action::Array {
+            source: UUID_A.into(),
+            kind: narwhal_automation::mirror_array::ArrayKind::Linear,
+            count: 3,
+            offset: Some([10.0, 0.0, 0.0]),
+            axis_origin: None,
+            axis_direction: None,
+            angle_degrees: None,
         },
         Action::Revolve {
             source: UUID_A.into(),
