@@ -342,6 +342,18 @@ pub(super) fn curvature_radius(c: &NurbsCurve, t: f64) -> (f64, Option<P3>) {
     )
 }
 
+/// One object's radius measurement at a pick (Python `_measure_at`).
+struct Measured {
+    /// `inf` on a straight curve or a plane; None where a face has no single radius.
+    radius: Option<f64>,
+    centre: Option<P3>,
+    /// The curvature circle's plane normal (a curve's radial x tangent, a face's axis).
+    normal: Option<P3>,
+    foot: P3,
+    /// "curve", or the face's surface type.
+    kind: &'static str,
+}
+
 impl Kind {
     fn name(self) -> &'static str {
         NAMES.iter().find(|(_, k)| *k == self).expect("named").0
@@ -1286,45 +1298,75 @@ impl App {
                 }
             }
         };
-        // (distance, name, id, t, foot, size) of the nearest curve.
-        let mut best: Option<(f64, hd::Id, f64, P3, f64)> = None;
-        let mut surfaces = 0;
+        // Python `_measure_at` per candidate: a curve's exact curvature at its closest
+        // point, a surface's / solid's nearest face through OCCT (geometry_core
+        // `nearest_face_v1`, the face's own analytic radius). Nearest wins; on a TIE (the
+        // document tolerance) a curve beats a surface -- a curve drawn on a face is what
+        // a pick on it means.
+        let tol = self
+            .history
+            .authority
+            .as_ref()
+            .map_or(0.0, |a| a.doc.units().1);
+        // (distance, id, measurement, size, is_curve)
+        let mut best: Option<(f64, hd::Id, Measured, f64, bool)> = None;
         for id in candidates {
-            let c = match self.geometry_of(id) {
-                Some(Geometry::Curve(c)) if nurbs(&c).is_some() => c,
+            let (d, m, size, is_curve) = match self.geometry_of(id) {
+                Some(Geometry::Curve(c)) if nurbs(&c).is_some() => {
+                    let n = nurbs(&c).expect("checked");
+                    let hit = narwhal_pure_core::nearest::search(&n, q, is_closed(&c));
+                    let (t0, t1) = n.domain();
+                    let pts: Vec<P3> = (0..=64)
+                        .map(|i| n.point(t0 + (t1 - t0) * i as f64 / 64.0))
+                        .collect();
+                    let (mut lo, mut hi) = (pts[0], pts[0]);
+                    for p in &pts {
+                        for k in 0..3 {
+                            lo[k] = lo[k].min(p[k]);
+                            hi[k] = hi[k].max(p[k]);
+                        }
+                    }
+                    let (radius, centre) = curvature_radius(&c, hit.t);
+                    let [_, tan] = n.point_and_tangent(hit.t);
+                    // The curvature circle's plane normal: radial x tangent.
+                    let normal = centre.map(|ctr| {
+                        let x = sub(hit.point, ctr);
+                        [
+                            x[1] * tan[2] - x[2] * tan[1],
+                            x[2] * tan[0] - x[0] * tan[2],
+                            x[0] * tan[1] - x[1] * tan[0],
+                        ]
+                    });
+                    let m = Measured {
+                        radius: Some(radius),
+                        centre,
+                        normal,
+                        foot: hit.point,
+                        kind: "curve",
+                    };
+                    (hit.distance, m, dist(lo, hi), true)
+                }
                 Some(Geometry::Brep { .. } | Geometry::Solid(_)) => {
-                    surfaces += 1;
-                    continue;
+                    let Some(m) = self.face_radius_at(id, q) else {
+                        continue;
+                    };
+                    m
                 }
                 _ => continue,
             };
-            let n = nurbs(&c).expect("checked");
-            let hit = narwhal_pure_core::nearest::search(&n, q, is_closed(&c));
-            let (t0, t1) = n.domain();
-            let pts: Vec<P3> = (0..=64)
-                .map(|i| n.point(t0 + (t1 - t0) * i as f64 / 64.0))
-                .collect();
-            let (mut lo, mut hi) = (pts[0], pts[0]);
-            for p in &pts {
-                for k in 0..3 {
-                    lo[k] = lo[k].min(p[k]);
-                    hi[k] = hi[k].max(p[k]);
-                }
-            }
-            let size = dist(lo, hi);
-            if best.as_ref().is_none_or(|b| hit.distance < b.0) {
-                best = Some((hit.distance, id, hit.t, hit.point, size));
+            let better = match &best {
+                None => true,
+                Some(b) => d < b.0 - tol || (d <= b.0 + tol && is_curve && !b.4),
+            };
+            if better {
+                best = Some((d, id, m, size, is_curve));
             }
         }
-        let Some((d, id, t, foot, size)) = best else {
-            let msg = if surfaces > 0 {
-                format!(
-                    "{cmd}: measuring a surface's radius is not implemented in the native host yet"
-                )
-            } else {
-                format!("{cmd}: no curve or surface to measure there")
-            };
-            return self.curve_tool_say(msg, false);
+        let Some((d, id, m, size, _)) = best else {
+            return self.curve_tool_say(
+                format!("{cmd}: no curve or surface to measure there"),
+                false,
+            );
         };
         let name = self.label_of(id);
         if d > (0.05 * size).max(1e-9) {
@@ -1339,10 +1381,15 @@ impl App {
         if let Some(r) = self.crv_tool.as_mut() {
             r.reported += 1;
         }
-        let Some(Geometry::Curve(c)) = self.geometry_of(id) else {
-            unreachable!("a curve")
+        let Some(radius) = m.radius else {
+            return self.curve_tool_say(
+                format!(
+                    "{cmd}: {name}'s {} surface has no single radius there",
+                    m.kind.to_lowercase()
+                ),
+                false,
+            );
         };
-        let (radius, centre) = curvature_radius(&c, t);
         if radius.is_infinite() {
             return self.curve_tool_say("Radius of curvature is infinite.".into(), false);
         }
@@ -1367,18 +1414,13 @@ impl App {
             format!("{dia}    {rad}")
         };
         if mark {
+            // Python `_mark`: a point at the foot + the curvature circle through it.
             let layer = self.layer_id_of(id);
+            let foot = m.foot;
             let mut out = vec![Geometry::Point(foot)];
-            let n = nurbs(&c).expect("checked");
-            let [_, tan] = n.point_and_tangent(t);
-            match centre {
-                Some(ctr) => {
+            match (m.centre, m.normal) {
+                (Some(ctr), Some(nrm)) => {
                     let x = sub(foot, ctr);
-                    let nrm = [
-                        x[1] * tan[2] - x[2] * tan[1],
-                        x[2] * tan[0] - x[0] * tan[2],
-                        x[0] * tan[1] - x[1] * tan[0],
-                    ];
                     let y = [
                         nrm[1] * x[2] - nrm[2] * x[1],
                         nrm[2] * x[0] - nrm[0] * x[2],
@@ -1394,7 +1436,7 @@ impl App {
                         msg += " (point marked)";
                     }
                 }
-                None => msg += " (point marked; no single curvature circle here)",
+                _ => msg += " (point marked; no single curvature circle here)",
             }
             let k = out.len();
             if let Err(e) = self.add_named(cmd, out, vec![layer; k]) {
@@ -1403,6 +1445,28 @@ impl App {
             return self.curve_tool_say(msg, true);
         }
         self.curve_tool_say(msg, false)
+    }
+
+    /// A surface's or solid's nearest face at `q` (Python `nearest_face_radius` on the
+    /// object's exact OCCT shape): `(distance, measurement, size, false)`, or None when no
+    /// face can be measured (Python skips the object).
+    fn face_radius_at(&self, id: hd::Id, q: P3) -> Option<(f64, Measured, f64, bool)> {
+        let a = self.history.authority.as_ref()?;
+        let bytes = a.doc.exact_shape_of(id).ok()?;
+        let source = crate::exact::Source::Master(bytes.to_vec());
+        let f = crate::exact::nearest_face_radius(&source, q).ok()??;
+        let (lo, hi) = crate::exact::tight_bounds(&source).ok()?;
+        let m = Measured {
+            radius: f.radius,
+            centre: f.center,
+            normal: f.axis,
+            foot: f.foot,
+            kind: crate::exact::FACE_TYPES
+                .get(f.kind as usize)
+                .copied()
+                .unwrap_or("OTHERSURFACE"),
+        };
+        Some((f.distance, m, dist(lo, hi), false))
     }
 
     /// Distribute along a CPlane axis (Python `DistributeCmd._distribute_along`): each
@@ -1799,6 +1863,56 @@ mod tests {
         a.sync();
         typed(&mut a, "JoinCopy\n");
         assert!(said(&a, "JoinCopy: select at least two objects to join"));
+    }
+
+    /// Python `nearest_face_radius`: a solid's / surface's face radius through OCCT.
+    #[test]
+    fn radius_on_solid_and_surface_faces_is_the_exact_face_radius() {
+        let mut a = app();
+        typed(&mut a, "Cylinder\n0,0,0\n2\n5\n");
+        typed(&mut a, "Box\n10,0,0\n13,2,0\n4\n");
+        typed(&mut a, "Sphere\n20,0,0\n1.5\n");
+        a.scene.selected.clear();
+        a.sync();
+        typed(&mut a, "Radius\n2,0,2.5\n");
+        assert!(
+            said(&a, "Radius = 2    Diameter = 4"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "0.5,0,5\n");
+        assert!(said(&a, "Radius of curvature is infinite."));
+        typed(&mut a, "21.5,0,0\n");
+        assert!(
+            said(&a, "Radius = 1.5    Diameter = 3"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "\n");
+        let n = a.scene.doc.objects.len();
+        // A box face (a document brep, measured through its exact OCCT form): a plane.
+        typed(&mut a, "Diameter\nMarkDiameter=Yes\n13,1,2\n");
+        assert!(said(&a, "Radius of curvature is infinite."));
+        // MarkDiameter on the cylinder wall: a point and the exact circle through it.
+        typed(&mut a, "0,-2,1\n");
+        assert!(
+            said(&a, "Diameter = 4    Radius = 2 (marked)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.scene.doc.objects.len(), n + 2);
+        let c = curve(&a, n + 1);
+        let e = nurbs(&c).expect("circle");
+        let (t0, t1) = e.domain();
+        for i in 0..8 {
+            let p = e.point(t0 + (t1 - t0) * i as f64 / 8.0);
+            assert!(
+                ((p[0] * p[0] + p[1] * p[1]).sqrt() - 2.0).abs() < 1e-9
+                    && (p[2] - 1.0).abs() < 1e-9,
+                "{p:?}"
+            );
+        }
+        typed(&mut a, "\n");
     }
 
     #[test]
