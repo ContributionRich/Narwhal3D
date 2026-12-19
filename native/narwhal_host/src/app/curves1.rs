@@ -25,9 +25,12 @@ pub(super) enum Kind {
     MatchCrvDir,
     InsertKnot,
     JoinCopy,
+    Radius,
+    Diameter,
+    Distribute,
 }
 
-const NAMES: [(&str, Kind); 7] = [
+const NAMES: [(&str, Kind); 10] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -35,6 +38,9 @@ const NAMES: [(&str, Kind); 7] = [
     ("MatchCrvDir", Kind::MatchCrvDir),
     ("InsertKnot", Kind::InsertKnot),
     ("JoinCopy", Kind::JoinCopy),
+    ("Radius", Kind::Radius),
+    ("Diameter", Kind::Diameter),
+    ("Distribute", Kind::Distribute),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -56,6 +62,15 @@ pub(super) struct Running {
     /// InsertKnot options.
     midpoints: bool,
     symmetrical: bool,
+    /// Radius / Diameter: `SelectCurve` asked for the curve (`limit` once chosen),
+    /// `Mark<primary>`, and `Units`.
+    select_curve: bool,
+    limit: Option<hd::Id>,
+    mark: bool,
+    units: &'static str,
+    /// Distribute `Mode=Center`, and the objects to distribute.
+    center: bool,
+    set: Vec<hd::Id>,
 }
 
 fn quiet() -> Changed {
@@ -225,6 +240,95 @@ fn direction_refusal(code: i32) -> &'static str {
     }
 }
 
+/// `analysis.curvature_radius`: `(radius, centre)` of the osculating circle at `t`;
+/// infinite (no centre) where the curve is straight. An arc or circle answers its OWN
+/// radius (Python `TryGetArc`).
+pub(super) fn curvature_radius(c: &NurbsCurve, t: f64) -> (f64, Option<P3>) {
+    let n = nurbs(c).expect("a curve");
+    let pts: Vec<P3> = c
+        .cvs
+        .chunks_exact(4)
+        .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+        .collect();
+    let size = pts.iter().map(|p| dist(*p, pts[0])).fold(0.0, f64::max);
+    let cross = |a: P3, b: P3| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let norm = |a: P3| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    // IsLinear: every control point on the chord.
+    let chord = sub(pts[pts.len() - 1], pts[0]);
+    if norm(chord) > 0.0
+        && pts
+            .iter()
+            .all(|p| norm(cross(sub(*p, pts[0]), chord)) / norm(chord) <= 1e-12 * size.max(1.0))
+    {
+        return (f64::INFINITY, None);
+    }
+    // TryGetArc: an exact arc or circle is equidistant from one centre everywhere.
+    let (t0, t1) = n.domain();
+    let samples: Vec<P3> = (0..=32)
+        .map(|i| n.point(t0 + (t1 - t0) * i as f64 / 32.0))
+        .collect();
+    let (a, m, b) = (samples[0], samples[11], samples[21]);
+    if crate::geom::arc3(a, m, b).is_some() {
+        let centre_of = || {
+            // The arc's centre: equidistant from its three points, in their plane.
+            let (u, v) = (sub(m, a), sub(b, a));
+            let nn = cross(u, v);
+            let d = 2.0 * (nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2]);
+            let uu = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+            let vv = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+            let k = cross(nn, u);
+            let l = cross(v, nn);
+            [
+                a[0] + (vv * k[0] + uu * l[0]) / d,
+                a[1] + (vv * k[1] + uu * l[1]) / d,
+                a[2] + (vv * k[2] + uu * l[2]) / d,
+            ]
+        };
+        let ctr = centre_of();
+        let r = dist(a, ctr);
+        let nrm = cross(sub(m, a), sub(b, a));
+        let on = samples.iter().all(|p| {
+            let d = sub(*p, ctr);
+            (dist(*p, ctr) - r).abs() <= 1e-10 * r
+                && (d[0] * nrm[0] + d[1] * nrm[1] + d[2] * nrm[2]).abs() <= 1e-10 * r * norm(nrm)
+        });
+        if on {
+            return (r, Some(ctr));
+        }
+    }
+    let [p, d1, d2] = n.derivatives(t);
+    let s2 = d1[0] * d1[0] + d1[1] * d1[1] + d1[2] * d1[2];
+    if s2 == 0.0 {
+        return (f64::INFINITY, None);
+    }
+    // Curvature vector: (d2 - (d2.T)T) / |d1|^2.
+    let dt = (d2[0] * d1[0] + d2[1] * d1[1] + d2[2] * d1[2]) / s2;
+    let k = [
+        (d2[0] - dt * d1[0]) / s2,
+        (d2[1] - dt * d1[1]) / s2,
+        (d2[2] - dt * d1[2]) / s2,
+    ];
+    let mag = norm(k);
+    if mag <= 1e-12 {
+        return (f64::INFINITY, None);
+    }
+    let r = 1.0 / mag;
+    (
+        r,
+        Some([
+            p[0] + k[0] * r * r,
+            p[1] + k[1] * r * r,
+            p[2] + k[2] * r * r,
+        ]),
+    )
+}
+
 impl Kind {
     fn name(self) -> &'static str {
         NAMES.iter().find(|(_, k)| *k == self).expect("named").0
@@ -248,6 +352,20 @@ impl Kind {
                 format!("Midpoints={}", yn(r.midpoints)),
                 format!("Symmetrical={}", yn(r.symmetrical)),
             ],
+            Kind::Radius | Kind::Diameter => vec![
+                "SelectCurve".into(),
+                format!("Mark{}={}", self.name(), yn(r.mark)),
+                format!("Units={}", r.units),
+                "SubCrv".into(),
+            ],
+            Kind::Distribute => vec![
+                "XAxis".into(),
+                "YAxis".into(),
+                "ZAxis".into(),
+                "Direction".into(),
+                format!("Mode={}", if r.center { "Center" } else { "Gap" }),
+                "Spacing=Automatic".into(),
+            ],
             _ => Vec::new(),
         }
     }
@@ -268,11 +386,20 @@ impl Kind {
             }
             Kind::InsertKnot => "Select curve or surface for knot insertion:",
             Kind::JoinCopy => "Select objects to join:",
+            Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
+            Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
+            Kind::Diameter => {
+                "Select point on curve for diameter measurement. Press Enter when done:"
+            }
+            Kind::Distribute if r.first.is_some() => "Direction:",
+            Kind::Distribute => "Select objects to distribute:",
         }
     }
     fn wants_points(self, r: &Running) -> bool {
         matches!(self, Kind::Points | Kind::Lines | Kind::EvaluatePt)
-            || (self == Kind::InsertKnot && r.first.is_some())
+            || (matches!(self, Kind::InsertKnot | Kind::Distribute) && r.first.is_some())
+            || (matches!(self, Kind::Radius | Kind::Diameter)
+                && (!r.select_curve || r.limit.is_some()))
     }
 }
 
@@ -338,12 +465,30 @@ impl App {
             tolerance: 0.0,
             midpoints: false,
             symmetrical: false,
+            select_curve: false,
+            limit: None,
+            mark: false,
+            units: "ModelUnits",
+            center: false,
+            set: Vec::new(),
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
             Kind::CloseCrv if !ids.is_empty() => return Some(self.close_curves(&r, &ids)),
             Kind::JoinCopy if !ids.is_empty() => return Some(self.join_copy(&ids)),
             Kind::InsertKnot if !ids.is_empty() => r.first = Some(ids[0]),
+            // Distribute stores the set in `first` (non-None: at the Direction step).
+            Kind::Distribute if !ids.is_empty() => {
+                r.first = Some(ids[0]);
+                r.set = ids.clone();
+            }
+            Kind::Radius | Kind::Diameter if ids.len() == 1 => {
+                if let Some(msg) = self.preselected_circle(ids[0]) {
+                    self.hud.cmd.message(msg);
+                    self.sync();
+                    return Some(quiet());
+                }
+            }
             _ => {}
         }
         self.crv_tool = Some(r);
@@ -436,6 +581,11 @@ impl App {
                 let id = r.first.expect("curve chosen");
                 self.insert_knots_at(id, Some(q))
             }
+            Kind::Radius | Kind::Diameter => self.radius_at(q),
+            Kind::Distribute => self.curve_tool_end(
+                "Distribute: free Direction pick is not implemented yet".into(),
+                false,
+            ),
             _ => quiet(),
         }
     }
@@ -462,6 +612,17 @@ impl App {
                 let reference = r.first.expect("chosen");
                 self.crv_tool = None;
                 self.match_curve_direction(reference, &ids)
+            }
+            Kind::Radius | Kind::Diameter => {
+                r.limit = Some(ids[0]);
+                self.ask_curve_tool();
+                quiet()
+            }
+            Kind::Distribute => {
+                r.first = Some(ids[0]);
+                r.set = ids;
+                self.ask_curve_tool();
+                quiet()
             }
             Kind::InsertKnot => {
                 r.first = Some(ids[0]);
@@ -507,7 +668,9 @@ impl App {
                     self.add_lines(pts)
                 }
                 // "Press Enter when done": after a report Enter finishes.
-                Kind::EvaluatePt if r.reported > 0 => self.curve_tool_end(String::new(), false),
+                Kind::EvaluatePt | Kind::Radius | Kind::Diameter if r.reported > 0 => {
+                    self.curve_tool_end(String::new(), false)
+                }
                 Kind::InsertKnot => self.curve_tool_end(String::new(), false),
                 _ => self.curve_tool_cancel(),
             };
@@ -602,6 +765,77 @@ impl App {
             (Kind::InsertKnot, "Automatic") => {
                 let id = r.first.expect("curve chosen");
                 self.insert_knots_at(id, None)
+            }
+            (Kind::Radius | Kind::Diameter, "SelectCurve") => {
+                if r.select_curve {
+                    let m = format!("{name}: SelectCurve is chosen before the first pick");
+                    return self.curve_tool_say(m, false);
+                }
+                r.select_curve = true;
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::Radius | Kind::Diameter, o) if o.starts_with("Mark") => {
+                match yes(value, r.mark) {
+                    Some(b) => r.mark = b,
+                    None => return self.curve_tool_say(format!("{o} must be Yes or No"), false),
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::Radius | Kind::Diameter, "Units") => {
+                let v = value.unwrap_or_default();
+                let msg = match super::measure::AREA_UNIT_CHOICES
+                    .iter()
+                    .find(|c| c.0.eq_ignore_ascii_case(&v))
+                {
+                    Some(("Liter", ..)) => {
+                        r.units = "ModelUnits";
+                        Some(format!("{name}: Liter is a volume unit, not a length unit"))
+                    }
+                    Some((c, ..)) => {
+                        r.units = c;
+                        None
+                    }
+                    None => Some(format!("Unknown answer \"{v}\"")),
+                };
+                if let Some(m) = msg {
+                    return self.curve_tool_say(m, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::Distribute, "Mode") => {
+                match value.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                    Some("gap") => r.center = false,
+                    Some("center") => r.center = true,
+                    _ => return self.curve_tool_say("Mode must be Gap or Center".into(), false),
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::Distribute, "Spacing") => {
+                if value.is_some_and(|v| v.eq_ignore_ascii_case("Automatic")) {
+                    self.ask_curve_tool();
+                    return quiet();
+                }
+                self.curve_tool_end(
+                    "Distribute: Spacing=Distance is not implemented yet".into(),
+                    false,
+                )
+            }
+            (Kind::Distribute, "Direction") => self.curve_tool_end(
+                "Distribute: Direction pick is not implemented yet".into(),
+                false,
+            ),
+            (Kind::Distribute, axis) if r.first.is_none() => {
+                self.curve_tool_say(format!("Distribute: select objects before {axis}"), false)
+            }
+            (Kind::Distribute, axis) => {
+                let ids = std::mem::take(&mut r.set);
+                let center = r.center;
+                let axis = axis.to_string();
+                self.distribute(&ids, &axis, center)
             }
             _ => self.curve_tool_say(
                 format!("{name}: the {opt} option is not implemented yet"),
@@ -947,6 +1181,329 @@ impl App {
         self.curve_tool_say(format!("{name}: knot{s} inserted at {shown}"), out != c)
     }
 
+    fn unit_code(&self) -> u32 {
+        self.history
+            .authority
+            .as_ref()
+            .map_or(0, |a| a.doc.units().0)
+    }
+
+    /// Radius / Diameter `begin`: ONE preselected circle reports at once.
+    fn preselected_circle(&mut self, id: hd::Id) -> Option<String> {
+        let Some(Geometry::Curve(c)) = self.geometry_of(id) else {
+            return None;
+        };
+        if !is_closed(&c) {
+            return None;
+        }
+        let (r, Some(_)) = curvature_radius(&c, nurbs(&c)?.domain().0) else {
+            return None;
+        };
+        // An arc answer for a closed curve is its circle (curvature alone is not).
+        let n = nurbs(&c)?;
+        let (t0, t1) = n.domain();
+        let probe = curvature_radius(&c, (t0 + t1) / 2.0);
+        let circle = (0..8).all(|i| {
+            let t = t0 + (t1 - t0) * i as f64 / 8.0;
+            let [p, ..] = n.derivatives(t);
+            probe
+                .1
+                .is_some_and(|ctr| (dist(p, ctr) - r).abs() <= 1e-10 * r)
+        });
+        if !circle {
+            return None;
+        }
+        let unit = format!(" {}", super::measure::unit_name(self.unit_code()));
+        Some(format!(
+            "Diameter = {}{unit}\nRadius = {}{unit}",
+            num(2.0 * r),
+            num(r)
+        ))
+    }
+
+    /// One Radius / Diameter pick (Python `_CurvatureRadiusCmd.execute`).
+    fn radius_at(&mut self, q: P3) -> Changed {
+        let r = self.crv_tool.as_ref().expect("running");
+        let (kind, limit, mark, units) = (r.kind, r.limit, r.mark, r.units);
+        let cmd = kind.name();
+        let candidates: Vec<hd::Id> = match limit {
+            Some(id) => vec![id],
+            None => {
+                let sel = self.selected_ids();
+                if sel.is_empty() {
+                    self.scene
+                        .doc
+                        .objects
+                        .iter()
+                        .map(|o| hd::Id(o.id))
+                        .collect()
+                } else {
+                    sel
+                }
+            }
+        };
+        // (distance, name, id, t, foot, size) of the nearest curve.
+        let mut best: Option<(f64, hd::Id, f64, P3, f64)> = None;
+        let mut surfaces = 0;
+        for id in candidates {
+            let c = match self.geometry_of(id) {
+                Some(Geometry::Curve(c)) if nurbs(&c).is_some() => c,
+                Some(Geometry::Brep { .. } | Geometry::Solid(_)) => {
+                    surfaces += 1;
+                    continue;
+                }
+                _ => continue,
+            };
+            let n = nurbs(&c).expect("checked");
+            let hit = narwhal_pure_core::nearest::search(&n, q, is_closed(&c));
+            let (t0, t1) = n.domain();
+            let pts: Vec<P3> = (0..=64)
+                .map(|i| n.point(t0 + (t1 - t0) * i as f64 / 64.0))
+                .collect();
+            let (mut lo, mut hi) = (pts[0], pts[0]);
+            for p in &pts {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(p[k]);
+                    hi[k] = hi[k].max(p[k]);
+                }
+            }
+            let size = dist(lo, hi);
+            if best.as_ref().is_none_or(|b| hit.distance < b.0) {
+                best = Some((hit.distance, id, hit.t, hit.point, size));
+            }
+        }
+        let Some((d, id, t, foot, size)) = best else {
+            let msg = if surfaces > 0 {
+                format!(
+                    "{cmd}: measuring a surface's radius is not implemented in the native host yet"
+                )
+            } else {
+                format!("{cmd}: no curve or surface to measure there")
+            };
+            return self.curve_tool_say(msg, false);
+        };
+        let name = self.label_of(id);
+        if d > (0.05 * size).max(1e-9) {
+            return self.curve_tool_say(
+                format!(
+                    "{cmd}: that point is not on a curve or surface (nearest is {name}, {} away)",
+                    num(d)
+                ),
+                false,
+            );
+        }
+        if let Some(r) = self.crv_tool.as_mut() {
+            r.reported += 1;
+        }
+        let Some(Geometry::Curve(c)) = self.geometry_of(id) else {
+            unreachable!("a curve")
+        };
+        let (radius, centre) = curvature_radius(&c, t);
+        if radius.is_infinite() {
+            return self.curve_tool_say("Radius of curvature is infinite.".into(), false);
+        }
+        let (factor, unit) = match super::measure::AREA_UNIT_CHOICES
+            .iter()
+            .find(|c| c.0 == units)
+        {
+            Some((_, plural, m)) if *m > 0.0 => {
+                let model = super::measure::meters_per_unit(self.unit_code());
+                (model / m, format!(" {plural}"))
+            }
+            _ => (1.0, String::new()),
+        };
+        let v = radius * factor;
+        let (rad, dia) = (
+            format!("Radius = {}{unit}", num(v)),
+            format!("Diameter = {}{unit}", num(2.0 * v)),
+        );
+        let mut msg = if kind == Kind::Radius {
+            format!("{rad}    {dia}")
+        } else {
+            format!("{dia}    {rad}")
+        };
+        if mark {
+            let layer = self.layer_id_of(id);
+            let mut out = vec![Geometry::Point(foot)];
+            let n = nurbs(&c).expect("checked");
+            let [_, tan] = n.point_and_tangent(t);
+            match centre {
+                Some(ctr) => {
+                    let x = sub(foot, ctr);
+                    let nrm = [
+                        x[1] * tan[2] - x[2] * tan[1],
+                        x[2] * tan[0] - x[0] * tan[2],
+                        x[0] * tan[1] - x[1] * tan[0],
+                    ];
+                    let y = [
+                        nrm[1] * x[2] - nrm[2] * x[1],
+                        nrm[2] * x[0] - nrm[0] * x[2],
+                        nrm[0] * x[1] - nrm[1] * x[0],
+                    ];
+                    let (lx, ly) = (dist(x, [0.0; 3]), dist(y, [0.0; 3]));
+                    if lx > 0.0 && ly > 0.0 {
+                        let ux = [x[0] / lx, x[1] / lx, x[2] / lx];
+                        let uy = [y[0] / ly, y[1] / ly, y[2] / ly];
+                        out.push(Geometry::Curve(crate::geom::circle(ctr, radius, ux, uy)));
+                        msg += " (marked)";
+                    } else {
+                        msg += " (point marked)";
+                    }
+                }
+                None => msg += " (point marked; no single curvature circle here)",
+            }
+            let k = out.len();
+            if let Err(e) = self.add_named(cmd, out, vec![layer; k]) {
+                return self.curve_tool_say(format!("{cmd}: {e}"), false);
+            }
+            return self.curve_tool_say(msg, true);
+        }
+        self.curve_tool_say(msg, false)
+    }
+
+    /// Distribute along a CPlane axis (Python `DistributeCmd._distribute_along`): each
+    /// object (groups move together) translated exactly, ONE Undo record.
+    fn distribute(&mut self, ids: &[hd::Id], axis: &str, center: bool) -> Changed {
+        use narwhal_pure_core::bounding_box::Frame;
+        use narwhal_pure_core::distribute::{distribute_objects, DistributeAxis, DistributeMode};
+        let a = self.history.authority.as_ref().expect("ensured");
+        // The selection plus its transitive group closure, in document order.
+        let objects: Vec<(hd::Id, Vec<hd::Id>)> = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .filter_map(|o| {
+                let id = hd::Id(o.id);
+                a.doc.object(id).map(|d| (id, d.attributes.groups.clone()))
+            })
+            .collect();
+        let mut wanted: Vec<hd::Id> = ids.to_vec();
+        let mut groups: Vec<hd::Id> = Vec::new();
+        loop {
+            let before = (wanted.len(), groups.len());
+            for (id, gs) in &objects {
+                if wanted.contains(id) || gs.iter().any(|g| groups.contains(g)) {
+                    if !wanted.contains(id) {
+                        wanted.push(*id);
+                    }
+                    for g in gs {
+                        if !groups.contains(g) {
+                            groups.push(*g);
+                        }
+                    }
+                }
+            }
+            if (wanted.len(), groups.len()) == before {
+                break;
+            }
+        }
+        let targets: Vec<&(hd::Id, Vec<hd::Id>)> = objects
+            .iter()
+            .filter(|(id, _)| wanted.contains(id))
+            .collect();
+        if targets.len() < 3 {
+            return self.curve_tool_end(
+                format!(
+                    "Distribute: requires at least 3 objects (groups count as one; got {})",
+                    targets.len()
+                ),
+                false,
+            );
+        }
+        let mut bounds = Vec::new();
+        let (mut offsets, mut gids) = (vec![0usize], Vec::new());
+        for (id, gs) in &targets {
+            match a.doc.exact_bounds(*id) {
+                Ok(b) => bounds.extend_from_slice(&b),
+                Err(e) => {
+                    let m = format!("Distribute: {}: {}", self.label_of(*id), e.message());
+                    return self.curve_tool_end(m, false);
+                }
+            }
+            gids.extend(
+                gs.iter()
+                    .filter_map(|g| groups.iter().position(|x| x == g))
+                    .map(|k| k as i32),
+            );
+            offsets.push(gids.len());
+        }
+        let [o, x, y, z] = self.scene.camera().cplane;
+        let frame = Frame {
+            origin: o,
+            xaxis: x,
+            yaxis: y,
+            zaxis: z,
+        };
+        let ax = match axis {
+            "XAxis" => DistributeAxis::X,
+            "YAxis" => DistributeAxis::Y,
+            _ => DistributeAxis::Z,
+        };
+        let mode = if center {
+            DistributeMode::Center
+        } else {
+            DistributeMode::Gap
+        };
+        let (deltas, units) = match distribute_objects(&bounds, &offsets, &gids, frame, ax, mode) {
+            Ok(v) => v,
+            Err(-5) => {
+                return self.curve_tool_end(
+                    "Distribute: Distribute requires at least 3 objects (groups count as one)"
+                        .into(),
+                    false,
+                )
+            }
+            Err(-2) => {
+                return self.curve_tool_end(
+                    "Distribute: invalid bounding-box coordinates, groups, or CPlane frame".into(),
+                    false,
+                )
+            }
+            Err(c) => {
+                return self.curve_tool_end(
+                    format!("Distribute: Distribute native protocol failure ({c})"),
+                    false,
+                )
+            }
+        };
+        let moves: Vec<(hd::Id, P3)> = targets
+            .iter()
+            .zip(&deltas)
+            .filter(|(_, d)| **d != [0.0; 3])
+            .map(|((id, _), d)| (*id, *d))
+            .collect();
+        let names: Vec<String> = moves
+            .iter()
+            .filter_map(|(id, _)| self.display_name(*id))
+            .collect();
+        if let Some(a) = self.history.authority.as_mut() {
+            a.pending_xforms = moves
+                .iter()
+                .map(|(id, d)| (id.0, crate::geom::translation(*d)))
+                .collect();
+        }
+        let r = self
+            .history
+            .modify_each(&mut self.scene.doc, &names, |id, g| {
+                let d = moves.iter().find(|(k, _)| k.0 == *id).map(|(_, d)| *d);
+                crate::geom::translate(g, d.unwrap_or([0.0; 3]))
+            });
+        if let Some(a) = self.history.authority.as_mut() {
+            a.pending_xforms.clear();
+        }
+        self.scene.rebuild();
+        if let Err(e) = r {
+            return self.curve_tool_end(format!("Distribute: {e}"), false);
+        }
+        let mode = if center { "Center" } else { "Gap" };
+        let moved = moves.len();
+        self.curve_tool_end(
+            format!("Distributed {units} item(s) along {axis} ({mode}; moved {moved})"),
+            moved > 0,
+        )
+    }
+
     /// JoinCopy (Python JoinCopyCmd): Join, keeping the inputs.
     fn join_copy(&mut self, ids: &[hd::Id]) -> Changed {
         let names: Vec<String> = ids.iter().filter_map(|id| self.display_name(*id)).collect();
@@ -1198,5 +1755,132 @@ mod tests {
         a.sync();
         typed(&mut a, "JoinCopy\n");
         assert!(said(&a, "JoinCopy: select at least two objects to join"));
+    }
+
+    #[test]
+    fn radius_and_diameter_like_python() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "Radius\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(
+            t.contains("Diameter = 4 millimeters\nRadius = 2 millimeters"),
+            "{t}"
+        );
+        assert!(a.crv_tool.is_none());
+        a.scene.selected.clear();
+        a.sync();
+        typed(&mut a, "Radius\n0,2,0\n\n");
+        assert!(said(&a, "Radius = 2    Diameter = 4"));
+        // A degree-3 curve through points: the analytic curvature at the pick.
+        typed(&mut a, "Line\n10,0,0\n20,0,0\n");
+        typed(&mut a, "Diameter\n");
+        assert!(said(
+            &a,
+            "Select point on curve for diameter measurement. Press Enter when done ( SelectCurve  MarkDiameter=No  Units=ModelUnits  SubCrv ):"
+        ));
+        typed(&mut a, "0,2,0\n");
+        assert!(
+            said(&a, "Diameter = 4    Radius = 2"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "15,0,0\n");
+        assert!(said(&a, "Radius of curvature is infinite."));
+        typed(&mut a, "Units=Liter\n");
+        assert!(said(
+            &a,
+            "Diameter: Liter is a volume unit, not a length unit"
+        ));
+        typed(&mut a, "Units=Centimeter\nMarkDiameter=Yes\n0,-2,0\n");
+        assert!(
+            said(
+                &a,
+                "Diameter = 0.4 centimeters    Radius = 0.2 centimeters (marked)"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.scene.doc.objects.len(), 4, "a point and a circle");
+        let Geometry::Point(p) = a.scene.doc.objects[2].geometry else {
+            panic!("a point")
+        };
+        assert!(dist(p, [0.0, -2.0, 0.0]) < 1e-9);
+        let c = curve(&a, 3);
+        let (r, ctr) = curvature_radius(&c, 0.0);
+        assert!((r - 2.0).abs() < 1e-12 && dist(ctr.unwrap(), [0.0; 3]) < 1e-12);
+        typed(&mut a, "50,50,0\n");
+        assert!(said(
+            &a,
+            "Diameter: that point is not on a curve or surface (nearest is "
+        ));
+        typed(&mut a, "\n");
+        assert!(a.crv_tool.is_none(), "Enter after a report finishes");
+    }
+
+    #[test]
+    fn curvature_of_a_free_curve() {
+        // y = x^2 as a degree-2 Bezier: curvature at the vertex is 2, radius 1/2.
+        let c = NurbsCurve {
+            order: 3,
+            knots: vec![0.0, 0.0, 1.0, 1.0],
+            cvs: vec![-1.0, 1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0],
+            rational: false,
+        };
+        let (r, ctr) = curvature_radius(&c, 0.5);
+        assert!((r - 0.5).abs() < 1e-12, "{r}");
+        assert!(dist(ctr.unwrap(), [0.0, 0.5, 0.0]) < 1e-12);
+    }
+
+    #[test]
+    fn distribute_gap_along_x() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        typed(&mut a, "Line\n2,1,0\n5,1,0\n");
+        typed(&mut a, "Line\n8,2,0\n10,2,0\n");
+        a.scene.selected = vec![0, 1, 2];
+        a.sync();
+        typed(&mut a, "Distribute\n");
+        assert!(said(
+            &a,
+            "Direction ( XAxis  YAxis  ZAxis  Direction  Mode=Gap  Spacing=Automatic ):"
+        ));
+        typed(&mut a, "XAxis\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(
+            said(&a, "Distributed 3 item(s) along XAxis (Gap; moved 1)"),
+            "{t}"
+        );
+        let k = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| matches!(&o.geometry, Geometry::Curve(c) if c.cvs[1] == 1.0))
+            .unwrap();
+        let c = curve(&a, k);
+        // Gap: (10 - 6) / 2 between the boxes, so the middle line starts at 3.
+        assert!(dist([c.cvs[0], c.cvs[1], c.cvs[2]], [3.0, 1.0, 0.0]) < 1e-12);
+        // The authoritative document moved too (not only the display).
+        let id = hd::Id(a.scene.doc.objects[k].id);
+        let b = a
+            .history
+            .authority
+            .as_ref()
+            .unwrap()
+            .doc
+            .exact_bounds(id)
+            .unwrap();
+        assert!((b[0] - 3.0).abs() < 1e-6, "{b:?}");
+        typed(&mut a, "Undo\n");
+        a.scene.selected = vec![0, 1];
+        a.sync();
+        typed(&mut a, "Distribute\nXAxis\n");
+        assert!(said(
+            &a,
+            "Distribute: requires at least 3 objects (groups count as one; got 2)"
+        ));
     }
 }

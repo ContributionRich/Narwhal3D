@@ -35,6 +35,9 @@ pub struct Authority {
     /// MODIFIES (Move, Rotate, Scale, Mirror): breps and meshes from a file are
     /// transformed exactly in the authority, not re-encoded.
     pub pending_xform: Option<[f64; 16]>,
+    /// [`Self::pending_xform`] per modified object (Distribute: a different move each),
+    /// taking precedence over it.
+    pub pending_xforms: Vec<([u8; 16], [f64; 16])>,
     /// For the next edit's ADDED objects, in order: the authority object each one copies
     /// and the row-major affine transform applied to it (Copy, arrays, copied
     /// transforms), so a copy keeps the source's exact archive, trims included.
@@ -123,6 +126,7 @@ impl Authority {
         Ok(Self {
             doc: hd::Document::new().map_err(err)?,
             pending_xform: None,
+            pending_xforms: Vec::new(),
             pending_copies: Vec::new(),
             pending_archive: None,
             pending_archives: Default::default(),
@@ -146,6 +150,7 @@ impl Authority {
             Self {
                 doc,
                 pending_xform: None,
+                pending_xforms: Vec::new(),
                 pending_copies: Vec::new(),
                 pending_archive: None,
                 pending_archives: Default::default(),
@@ -162,6 +167,7 @@ impl Authority {
         Self {
             doc,
             pending_xform: None,
+            pending_xforms: Vec::new(),
             pending_copies: Vec::new(),
             pending_archive: None,
             pending_archives: Default::default(),
@@ -473,7 +479,8 @@ impl Authority {
     /// An object that is both removed and added (same id) is a modification. Nothing
     /// changes on failure.
     pub fn apply(&mut self, removed: &[Object], added: &[Object]) -> Result<(), String> {
-        let shift = self.pending_xform.take();
+        let all = self.pending_xform.take();
+        let each = std::mem::take(&mut self.pending_xforms);
         let mut copies = std::mem::take(&mut self.pending_copies).into_iter();
         let mut archive = self.pending_archive.take();
         let mut queued = std::mem::take(&mut self.pending_archives);
@@ -483,6 +490,11 @@ impl Authority {
         let mut objects = Vec::new();
         for o in added {
             let id = hd::Id(o.id);
+            let shift = each
+                .iter()
+                .find(|(k, _)| *k == o.id)
+                .map(|(_, m)| *m)
+                .or(all);
             let mut object = match (self.doc.object(id), shift) {
                 // A recipe solid moves by its recipe: replayed under the composed
                 // transform into a fresh master and proxy (the old proxy is not
