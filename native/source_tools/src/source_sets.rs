@@ -412,6 +412,10 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "spike/test_welcome_v44.py",
     "spike/test_windows_build.py",
     "spike/test_windows_release.py",
+    "native/document_mirror/include/narwhal_group_archive.h",
+    "native/document_mirror/src/group_archive.rs",
+    "native/document_mirror/tests/group_archive.rs",
+    "native/document_mirror/group_archive.cpp",
 ];
 
 const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
