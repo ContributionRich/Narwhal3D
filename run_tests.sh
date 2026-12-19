@@ -483,6 +483,9 @@ if [[ -d "$ROOT/native/ui_core" ]] && command -v cargo >/dev/null 2>&1; then
     run "Rust UI-core source gate" scripts/source_tools.sh ui-gate --target-dir "$UI_CORE_TARGET"
     # All later host/Blender callers require this same source-qualified core.
     export NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY"
+    # Dependents need only the source-qualified library above; its behaviour suites run
+    # in their own group so one failing suite cannot block every later group (KEEP_GOING).
+    gate_group ui-core-tests --after ui-core --uses heavy
     for suite in editor popup_failure; do
         run "Rust UI-core $suite" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
             "$PYTHON" -B "spike/test_ui_core_$suite.py"

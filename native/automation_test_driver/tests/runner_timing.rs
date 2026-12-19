@@ -265,8 +265,9 @@ const PREFLIGHTS: [(&str, &str); 3] = [
 // g38 OCCT patches (a00c15eb): re-pinned after the "OCCT patch series applies" gate line.
 // g38: re-pinned after the exact narwhal_host step (supervisor build + --features exact).
 // g38: re-pinned after the #161 line-width restore suite (b248da30).
+// g38: re-pinned after splitting ui-core behaviour suites into ui-core-tests (KEEP_GOING edges).
 const REVIEWED_BASE_DISPATCH_SHA: &str =
-    "363fc56a6b134378c22161389e6b0d8cadc314bd3585037ffb7d48e980d75881";
+    "58c7cbaf4db297d20ec121bcb8285b8976bac004e6b51c60bed39a47718dba01";
 // The mirror host suites run under the installed snapshot SDK (the only host the mirror
 // admits): its install, the disposable app copy with its SDK-qualified observer, the adapter
 // qualification under that SDK and the hook-mutation SDK options are additions; the four
@@ -379,7 +380,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g37-offset: + native curve Offset Blender host suite; - the retired Python Offset dispatch suites.
 // and g37-hooks: native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
 const REVIEWED_DISPATCH_SHA: &str =
-    "34cf593eeb9821820806156763de1618a35a50b28eb75ed1ea706be63d4d755a";
+    "3737ee226aea7fd1803415fe0acd7505d771c2458ba8d31d416e065c6185d4e0";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
