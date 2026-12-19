@@ -719,6 +719,75 @@ fn replace_updates_existing_instance_transforms_and_define_block_clears_redo() {
 }
 
 #[test]
+fn non_affine_matrix_pipe_names_whitespace_fallback_and_stale_preconditions_rejected() {
+    // 1. Lossless escaping distinguishes "A|B" from "A_B" across NWBLK1 export/import.
+    let mut builder = BlockDocument::new();
+    let id = builder
+        .define_block(
+            "A|B",
+            [0.0, 0.0, 0.0],
+            vec![BlockMemberSpec {
+                name: "Part|1".into(),
+                geometry: ExactGeometry::point_exact([1.0, 2.0, 3.0]).expect("pt"),
+                layer: "L|1".into(),
+            }],
+        )
+        .expect("define");
+    let encoded = encode_external_model(builder.definition(id).expect("def")).expect("encode");
+    let mut obj_id = 1;
+    let decoded =
+        decode_external_model(&encoded, "Fallback", "pipe.nwblk", &mut obj_id).expect("decode");
+    assert_eq!(decoded.name, "A|B");
+    assert_eq!(decoded.members[0].name, "Part|1");
+    assert_eq!(decoded.members[0].layer, "L|1");
+
+    // 2. Whitespace-only fallback with no NAME record rejects without advancing next_obj_id.
+    let mut obj_id_2 = 50;
+    let no_name = b"NWBLK1\nBASE 0 0 0\nMEMBER p|Default|POINT 0 0 0\n";
+    let err = decode_external_model(no_name, "   ", "noname.nwblk", &mut obj_id_2)
+        .expect_err("whitespace fallback must fail");
+    assert_eq!(err, BlockError::EmptyDefinitionName);
+    assert_eq!(obj_id_2, 50);
+
+    // 3. Non-affine matrix with bottom row [0, 0, 0, 2] is rejected cleanly.
+    let non_affine = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 2.0],
+    ];
+    let pt = ExactGeometry::point_exact([0.0, 0.0, 0.0]).expect("pt");
+    assert!(matches!(
+        pt.transformed(&non_affine),
+        Err(BlockError::InvalidGeometry { .. })
+    ));
+    let mut bad_pt = pt;
+    bad_pt.transform = non_affine;
+    assert!(matches!(
+        builder.define_block(
+            "BadMat",
+            [0.0, 0.0, 0.0],
+            vec![BlockMemberSpec {
+                name: "Bad".into(),
+                geometry: bad_pt,
+                layer: "Default".into(),
+            }],
+        ),
+        Err(BlockError::InvalidGeometry { .. })
+    ));
+
+    // 4. Stale precondition checks detect layer or base drift before apply.
+    assert!(matches!(
+        builder.verify_insert_preconditions("A|B", "OtherLayer", [0.0, 0.0, 0.0], false),
+        Err(BlockError::StalePlan { .. })
+    ));
+    assert!(matches!(
+        builder.verify_insert_preconditions("A|B", "Default", [9.0, 0.0, 0.0], false),
+        Err(BlockError::StalePlan { .. })
+    ));
+}
+
+#[test]
 fn insert_three_times_yields_use_count_three_and_undo_removes_only_last() {
     let mut doc = BlockDocument::new();
     doc.set_current_layer("Fasteners").expect("layer");

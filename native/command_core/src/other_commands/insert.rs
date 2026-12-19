@@ -200,7 +200,7 @@ pub mod v1 {
                 code,
                 correlation,
                 field,
-                diagnostic: diagnostic.into(),
+                diagnostic: bound_utf8_text(diagnostic.into(), MAX_TEXT_BYTES),
                 retryable,
             }
         }
@@ -373,7 +373,7 @@ pub mod v1 {
             base_point: Point3,
             member_count: usize,
             exact_members_preserved: bool,
-            source_sha256: Option<[u8; 32]>,
+            source_sha256: [u8; 32],
         },
         ExternalModelConflict {
             incoming_name: String,
@@ -381,7 +381,7 @@ pub mod v1 {
             base_point: Point3,
             member_count: usize,
             exact_members_preserved: bool,
-            source_sha256: Option<[u8; 32]>,
+            source_sha256: [u8; 32],
         },
         NamedRefusal(NamedRefusal),
     }
@@ -459,9 +459,9 @@ pub mod v1 {
                     "Block definition already exists (KeepExisting/Replace/KeepBoth):"
                 }
                 Self::InsertionPoint => "Insertion point:",
-                Self::ScaleUniform => "Scale factor <1>:",
-                Self::ScaleXyz => "Scale X, Y, Z <1, 1, 1>:",
-                Self::RotationAngle => "Rotation angle <0>:",
+                Self::ScaleUniform => "Scale factor:",
+                Self::ScaleXyz => "Scale X, Y, Z:",
+                Self::RotationAngle => "Rotation angle:",
             }
         }
     }
@@ -619,14 +619,35 @@ pub mod v1 {
                     transform,
                     preserve_exact_analytic_members,
                 } => {
-                    if source_file.is_none() && source_sha256.is_some() {
-                        return Err(ErrorV1::new(
-                            ErrorCodeV1::InvalidIdentity,
-                            corr,
-                            FamilyFieldV1::Plan,
-                            "Insert: source digest requires a source file path",
-                            false,
-                        ));
+                    match (&source_file, &source_sha256) {
+                        (None, Some(_)) => {
+                            return Err(ErrorV1::new(
+                                ErrorCodeV1::InvalidIdentity,
+                                corr,
+                                FamilyFieldV1::Plan,
+                                "Insert: source digest requires a source file path",
+                                false,
+                            ));
+                        }
+                        (Some(_), None) => {
+                            return Err(ErrorV1::new(
+                                ErrorCodeV1::InvalidIdentity,
+                                corr,
+                                FamilyFieldV1::Plan,
+                                "Insert: external file plan requires a non-nil source SHA-256 digest",
+                                false,
+                            ));
+                        }
+                        (Some(_), Some(digest)) if *digest == [0u8; 32] => {
+                            return Err(ErrorV1::new(
+                                ErrorCodeV1::InvalidIdentity,
+                                corr,
+                                FamilyFieldV1::Plan,
+                                "Insert: external file source SHA-256 digest cannot be nil",
+                                false,
+                            ));
+                        }
+                        _ => {}
                     }
                     if *link_mode != DefinitionLinkModeV1::Embedded {
                         return Err(ErrorV1::new(
@@ -695,6 +716,15 @@ pub mod v1 {
                         FamilyFieldV1::Angle,
                         "Insert: rotation angle in radians is not finite",
                     )?;
+                    if (angle_degrees.to_radians() - *angle_radians).abs() > TRANSFORM_VERIFY_TOL {
+                        return Err(ErrorV1::new(
+                            ErrorCodeV1::ReplyMismatch,
+                            corr,
+                            FamilyFieldV1::Angle,
+                            "Insert: angle_degrees and angle_radians disagree",
+                            false,
+                        ));
+                    }
                     if !cplane.is_finite() {
                         return Err(ErrorV1::new(
                             ErrorCodeV1::NonFinite,
@@ -892,6 +922,20 @@ pub mod v1 {
                 StageV1::RotationAngle => Some(FamilyPromptV1::RotationAngle),
                 StageV1::Service | StageV1::Closed => None,
             }
+        }
+
+        /// Live prompt label reflecting the current defaults that `Enter` will use.
+        pub fn prompt_text(&self) -> Option<String> {
+            let prompt = self.prompt()?;
+            let [sx, sy, sz] = self.options.scale;
+            Some(match prompt {
+                FamilyPromptV1::ScaleUniform => format!("Scale factor <{sx}>:"),
+                FamilyPromptV1::ScaleXyz => format!("Scale X, Y, Z <{sx}, {sy}, {sz}>:"),
+                FamilyPromptV1::RotationAngle => {
+                    format!("Rotation angle <{}>:", self.options.angle_degrees)
+                }
+                _ => prompt.text().to_owned(),
+            })
         }
 
         /// True once the session reached `Ready`, `Cancelled`, or a terminal `Refused`.
@@ -1139,26 +1183,38 @@ pub mod v1 {
                 }
                 InsertOptionV1::ScaleMode(mode) => {
                     self.options.scale_mode = mode;
+                    if mode == ScaleModeV1::Uniform {
+                        let [sx, _, _] = self.options.scale;
+                        self.options.scale = [sx, sx, sx];
+                    }
                     Ok(self.await_current())
                 }
                 InsertOptionV1::ScaleUniform(value) => {
                     let scale = [value, value, value];
-                    if let Err(err) = validate_scale(scale, Some(self.correlation)) {
-                        return Ok(StepOutcomeV1::Refused {
-                            error: err,
-                            terminal: false,
-                        });
+                    match validate_scale(scale, Some(self.correlation)) {
+                        Ok(()) => {}
+                        Err(err) if err.code == ErrorCodeV1::NonFinite => return Err(err),
+                        Err(err) => {
+                            return Ok(StepOutcomeV1::Refused {
+                                error: err,
+                                terminal: false,
+                            });
+                        }
                     }
                     self.options.scale_mode = ScaleModeV1::Uniform;
                     self.options.scale = scale;
                     Ok(self.await_current())
                 }
                 InsertOptionV1::ScaleXyz(xyz) => {
-                    if let Err(err) = validate_scale(xyz, Some(self.correlation)) {
-                        return Ok(StepOutcomeV1::Refused {
-                            error: err,
-                            terminal: false,
-                        });
+                    match validate_scale(xyz, Some(self.correlation)) {
+                        Ok(()) => {}
+                        Err(err) if err.code == ErrorCodeV1::NonFinite => return Err(err),
+                        Err(err) => {
+                            return Ok(StepOutcomeV1::Refused {
+                                error: err,
+                                terminal: false,
+                            });
+                        }
                     }
                     self.options.scale_mode = ScaleModeV1::Xyz;
                     self.options.scale = xyz;
@@ -1222,6 +1278,9 @@ pub mod v1 {
                         if let Some(xyz) = parse_xyz_csv(word) {
                             return self.handle_scale_xyz(xyz);
                         }
+                    }
+                    if let Ok(value) = word.parse::<f64>() {
+                        return self.handle_uniform_scale(value);
                     }
                     Ok(self.non_terminal_refusal(
                         ErrorCodeV1::UnsupportedRoute,
@@ -1482,11 +1541,15 @@ pub mod v1 {
                 ));
             }
             let scale = [value, value, value];
-            if let Err(err) = validate_scale(scale, Some(self.correlation)) {
-                return Ok(StepOutcomeV1::Refused {
-                    error: err,
-                    terminal: false,
-                });
+            match validate_scale(scale, Some(self.correlation)) {
+                Ok(()) => {}
+                Err(err) if err.code == ErrorCodeV1::NonFinite => return Err(err),
+                Err(err) => {
+                    return Ok(StepOutcomeV1::Refused {
+                        error: err,
+                        terminal: false,
+                    });
+                }
             }
             self.options.scale_mode = ScaleModeV1::Uniform;
             self.options.scale = scale;
@@ -1502,11 +1565,15 @@ pub mod v1 {
                     "Insert: scale is not the current prompt",
                 ));
             }
-            if let Err(err) = validate_scale(xyz, Some(self.correlation)) {
-                return Ok(StepOutcomeV1::Refused {
-                    error: err,
-                    terminal: false,
-                });
+            match validate_scale(xyz, Some(self.correlation)) {
+                Ok(()) => {}
+                Err(err) if err.code == ErrorCodeV1::NonFinite => return Err(err),
+                Err(err) => {
+                    return Ok(StepOutcomeV1::Refused {
+                        error: err,
+                        terminal: false,
+                    });
+                }
             }
             self.options.scale_mode = ScaleModeV1::Xyz;
             self.options.scale = xyz;
@@ -1717,12 +1784,20 @@ pub mod v1 {
                             terminal: true,
                         });
                     }
+                    if source_sha256 == [0u8; 32] {
+                        return Err(self.error(
+                            ErrorCodeV1::InvalidIdentity,
+                            Some(*event),
+                            FamilyFieldV1::ServiceReply,
+                            "Insert: external model source SHA-256 digest cannot be nil",
+                        ));
+                    }
                     let key = trimmed.to_lowercase();
                     if let Some(existing) = self.existing_definitions.get(&key) {
                         self.pending = None;
                         self.pending_conflict = Some(PendingConflict {
                             path,
-                            source_sha256,
+                            source_sha256: Some(source_sha256),
                             incoming_name: trimmed.to_owned(),
                             existing_name: existing.name.clone(),
                             base_point,
@@ -1735,7 +1810,7 @@ pub mod v1 {
                         definition_name: trimmed.to_owned(),
                         base_point,
                         source_file: Some(path),
-                        source_sha256,
+                        source_sha256: Some(source_sha256),
                         conflict_resolution: None,
                     });
                     self.stage = StageV1::InsertionPoint;
@@ -1783,10 +1858,18 @@ pub mod v1 {
                             terminal: true,
                         });
                     }
+                    if source_sha256 == [0u8; 32] {
+                        return Err(self.error(
+                            ErrorCodeV1::InvalidIdentity,
+                            Some(*event),
+                            FamilyFieldV1::ServiceReply,
+                            "Insert: external model conflict SHA-256 digest cannot be nil",
+                        ));
+                    }
                     self.pending = None;
                     self.pending_conflict = Some(PendingConflict {
                         path,
-                        source_sha256,
+                        source_sha256: Some(source_sha256),
                         incoming_name: trimmed_in.to_owned(),
                         existing_name: trimmed_ex.to_owned(),
                         base_point,
@@ -1837,7 +1920,21 @@ pub mod v1 {
 
         let scaled = mat4_mul(&s_mat, &t_neg_base);
         let rotated = mat4_mul(&r_mat, &scaled);
-        Ok(mat4_mul(&t_ins, &rotated))
+        let full = mat4_mul(&t_ins, &rotated);
+        for row in full {
+            for value in row {
+                if !value.is_finite() {
+                    return Err(ErrorV1::new(
+                        ErrorCodeV1::NonFinite,
+                        correlation,
+                        FamilyFieldV1::Plan,
+                        "Insert: computed transform overflows to non-finite value",
+                        false,
+                    ));
+                }
+            }
+        }
+        Ok(full)
     }
 
     fn translation_matrix(delta: Point3) -> Matrix4 {
@@ -1957,10 +2054,19 @@ pub mod v1 {
         if iter.next().is_some() {
             return None;
         }
-        if !x.is_finite() || !y.is_finite() || !z.is_finite() {
-            return None;
-        }
         Some([x, y, z])
+    }
+
+    fn bound_utf8_text(mut text: String, max_bytes: usize) -> String {
+        if text.len() <= max_bytes {
+            return text;
+        }
+        let mut end = max_bytes;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text
     }
 
     fn next_available_name(
@@ -1970,7 +2076,10 @@ pub mod v1 {
         let trimmed = strip(base_name);
         let mut counter = 1u64;
         loop {
-            let candidate = format!("{trimmed} {counter:02}");
+            let suffix = format!(" {counter:02}");
+            let max_prefix = MAX_TEXT_BYTES.saturating_sub(suffix.len());
+            let prefix = bound_utf8_text(trimmed.to_owned(), max_prefix);
+            let candidate = format!("{prefix}{suffix}");
             if !existing.contains_key(&candidate.to_lowercase()) {
                 return candidate;
             }
@@ -2308,6 +2417,15 @@ pub mod v1 {
                 ));
             }
         }
+        if !input.family.cplane.is_finite() {
+            return Err(ErrorV1::new(
+                ErrorCodeV1::NonFinite,
+                corr,
+                FamilyFieldV1::CPlane,
+                "Insert: family cplane is not finite",
+                false,
+            ));
+        }
         normalize_axis(input.family.cplane.z_axis, corr)?;
 
         let mut payload_bytes = 0usize;
@@ -2335,6 +2453,18 @@ pub mod v1 {
             })?;
 
         validate_scale(input.family.options.scale, corr)?;
+        if input.family.options.scale_mode == ScaleModeV1::Uniform {
+            let [sx, sy, sz] = input.family.options.scale;
+            if sx != sy || sy != sz {
+                return Err(ErrorV1::new(
+                    ErrorCodeV1::InvalidScale,
+                    corr,
+                    FamilyFieldV1::Scale,
+                    "Insert: uniform scale mode requires equal X, Y, Z defaults",
+                    false,
+                ));
+            }
+        }
         validate_finite_scalar(
             input.family.options.angle_degrees,
             corr,

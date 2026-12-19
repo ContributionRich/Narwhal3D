@@ -334,7 +334,7 @@ fn external_file_conflict_keep_both_and_unreadable_file_refusal() {
             base_point: [0.0, 0.0, 0.0],
             member_count: 3,
             exact_members_preserved: true,
-            source_sha256: Some([7u8; 32]),
+            source_sha256: [7u8; 32],
         },
     });
     assert!(matches!(
@@ -532,7 +532,7 @@ fn cancel_at_every_prompt_leaves_session_closed_with_no_plan() {
             base_point: [0.0, 0.0, 0.0],
             member_count: 2,
             exact_members_preserved: true,
-            source_sha256: None,
+            source_sha256: [9u8; 32],
         },
     });
     assert_eq!(
@@ -601,4 +601,148 @@ fn newer_or_older_document_revision_is_rejected_as_stale() {
         ))
         .expect_err("older revision must reject");
     assert_eq!(err.code, ErrorCodeV1::StaleRevision);
+}
+
+#[test]
+fn validation_and_edge_cases_nonfinite_text_keepboth_limit_and_prompt_defaults() {
+    // 1. Non-finite family cplane rejected at begin even when frame is None.
+    let mut bad_input = make_input(1, REVISION, CPlaneFrameV1::WORLD_TOP);
+    bad_input.family.cplane.origin = [f64::NAN, 0.0, 0.0];
+    assert_eq!(
+        Session::begin(bad_input)
+            .expect_err("non-finite origin")
+            .code,
+        ErrorCodeV1::NonFinite
+    );
+
+    // 2. Non-finite scale text ("Scale=inf" and "1,inf,1") preserves request_id for retry.
+    let mut driver = Driver::new(CPlaneFrameV1::WORLD_TOP);
+    let saved = driver.next_request;
+    let err = driver
+        .try_feed(ParsedInputV1::Text("Scale=inf".into()))
+        .expect_err("Scale=inf must error NonFinite");
+    assert_eq!(err.code, ErrorCodeV1::NonFinite);
+    assert_eq!(driver.next_request, saved);
+
+    driver.feed(ParsedInputV1::Option(InsertOptionV1::ScaleXyz([
+        2.0, 3.0, 4.0,
+    ])));
+    driver.feed(ParsedInputV1::Option(InsertOptionV1::Angle(30.0)));
+    driver.feed(ParsedInputV1::DefinitionName("Bracket_M6".into()));
+    driver.feed(ParsedInputV1::Point([0.0, 0.0, 0.0]));
+    assert_eq!(
+        driver.session.prompt_text().as_deref(),
+        Some("Scale X, Y, Z <2, 3, 4>:")
+    );
+
+    let saved_scale_req = driver.next_request;
+    let err = driver
+        .try_feed(ParsedInputV1::Text("1,inf,1".into()))
+        .expect_err("1,inf,1 must error NonFinite");
+    assert_eq!(err.code, ErrorCodeV1::NonFinite);
+    assert_eq!(driver.next_request, saved_scale_req);
+
+    // Switching back to Uniform resets scale uniformly and updates live prompt_text.
+    driver.feed(ParsedInputV1::Option(InsertOptionV1::ScaleMode(
+        ScaleModeV1::Uniform,
+    )));
+    assert_eq!(
+        driver.session.prompt_text().as_deref(),
+        Some("Scale factor <2>:")
+    );
+    driver.feed(ParsedInputV1::Enter);
+    assert_eq!(
+        driver.session.prompt_text().as_deref(),
+        Some("Rotation angle <30>:")
+    );
+    let ready = driver.feed(ParsedInputV1::Enter);
+    let mut plan = match ready.outcome {
+        StepOutcomeV1::Ready { plan } => plan,
+        other => panic!("expected Ready, got {other:?}"),
+    };
+    plan.validate().expect("valid plan");
+
+    // 3. Plan validation catches mismatched angle_degrees vs angle_radians.
+    let FamilyPlanV1::Insert {
+        ref mut angle_degrees,
+        ..
+    } = plan.family;
+    *angle_degrees = 90.0;
+    assert_eq!(
+        plan.validate().expect_err("mismatched angle").code,
+        ErrorCodeV1::ReplyMismatch
+    );
+
+    // 4. KeepBoth on a MAX_TEXT_BYTES-length name stays within MAX_TEXT_BYTES.
+    let long_name = "A".repeat(MAX_TEXT_BYTES);
+    let mut long_input = make_input(1, REVISION, CPlaneFrameV1::WORLD_TOP);
+    long_input.family.existing_definitions = vec![DefinitionSummaryV1 {
+        name: long_name.clone(),
+        base_point: [0.0, 0.0, 0.0],
+        member_count: 1,
+    }];
+    let (mut long_sess, _) = Session::begin(long_input).expect("begin long");
+    let step = long_sess
+        .feed(event(
+            correlation_for(SESSION, 2, REVISION),
+            ParsedInputV1::Option(InsertOptionV1::File("/tmp/long.nwblk".into())),
+        ))
+        .expect("file");
+    let req = match step.outcome {
+        StepOutcomeV1::AwaitService { request } => request,
+        other => panic!("expected AwaitService, got {other:?}"),
+    };
+    long_sess
+        .feed(reply_event(
+            correlation_for(SESSION, 3, REVISION),
+            ServiceReplyV1 {
+                schema_version: SCHEMA_VERSION,
+                correlation: req.correlation,
+                result: FamilyServiceResultV1::ExternalModelConflict {
+                    incoming_name: long_name.clone(),
+                    existing_name: long_name,
+                    base_point: [0.0, 0.0, 0.0],
+                    member_count: 1,
+                    exact_members_preserved: true,
+                    source_sha256: [5u8; 32],
+                },
+            },
+        ))
+        .expect("conflict");
+    long_sess
+        .feed(event(
+            correlation_for(SESSION, 4, REVISION),
+            ParsedInputV1::ConflictResolution(ConflictResolutionV1::KeepBoth),
+        ))
+        .expect("keep both");
+    long_sess
+        .feed(event(
+            correlation_for(SESSION, 5, REVISION),
+            ParsedInputV1::Point([0.0, 0.0, 0.0]),
+        ))
+        .expect("point");
+    long_sess
+        .feed(event(
+            correlation_for(SESSION, 6, REVISION),
+            ParsedInputV1::Enter,
+        ))
+        .expect("scale");
+    let long_ready = long_sess
+        .feed(event(
+            correlation_for(SESSION, 7, REVISION),
+            ParsedInputV1::Enter,
+        ))
+        .expect("angle");
+    match long_ready.outcome {
+        StepOutcomeV1::Ready { plan } => {
+            plan.validate()
+                .expect("bounded KeepBoth plan must validate");
+            let FamilyPlanV1::Insert {
+                definition_name, ..
+            } = plan.family;
+            assert!(definition_name.len() <= MAX_TEXT_BYTES);
+            assert!(definition_name.ends_with(" 01"));
+        }
+        other => panic!("expected Ready, got {other:?}"),
+    }
 }

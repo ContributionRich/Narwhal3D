@@ -373,9 +373,10 @@ impl ExactGeometry {
         if self.is_tessellated {
             return Err(BlockError::TessellatedGeometryRefused);
         }
-        validate_finite_matrix(matrix, "transform")?;
+        validate_affine_matrix(matrix, "transform")?;
+        validate_affine_matrix(&self.transform, "geometry.transform")?;
         let combined = mat4_mul(matrix, &self.transform);
-        validate_finite_matrix(&combined, "combined_transform")?;
+        validate_affine_matrix(&combined, "combined_transform")?;
         Ok(Self {
             kind: self.kind,
             recipe: self.recipe.clone(),
@@ -388,6 +389,7 @@ impl ExactGeometry {
     /// Map a local-recipe point into world coordinates using this object's exact transform.
     pub fn world_point(&self, local: Point3) -> Result<Point3, BlockError> {
         validate_finite_point(local, "local_point")?;
+        validate_affine_matrix(&self.transform, "geometry.transform")?;
         let out = transform_point(&self.transform, local);
         validate_finite_point(out, "world_point")?;
         Ok(out)
@@ -586,6 +588,9 @@ pub enum BlockError {
         name: String,
     },
     EmptyLayerName,
+    StalePlan {
+        reason: String,
+    },
     NothingToUndo,
     NothingToRedo,
 }
@@ -643,6 +648,7 @@ impl fmt::Display for BlockError {
                 )
             }
             Self::EmptyLayerName => write!(f, "Insert: layer name cannot be empty"),
+            Self::StalePlan { reason } => write!(f, "Insert: stale plan: {reason}"),
             Self::NothingToUndo => write!(f, "Nothing to undo"),
             Self::NothingToRedo => write!(f, "Nothing to redo"),
         }
@@ -761,7 +767,7 @@ impl BlockDocument {
             if spec.geometry.is_tessellated {
                 return Err(BlockError::TessellatedGeometryRefused);
             }
-            validate_finite_matrix(&spec.geometry.transform, "member.transform")?;
+            validate_affine_matrix(&spec.geometry.transform, "member.transform")?;
             let id = next_obj;
             next_obj = next_obj.saturating_add(1);
             let member_layer = if spec.layer.trim().is_empty() {
@@ -850,6 +856,41 @@ impl BlockDocument {
     /// Number of Redo steps currently recorded.
     pub fn redo_depth(&self) -> usize {
         self.redo_stack.len()
+    }
+
+    /// Verify that a planned insertion's captured layer and definition base point still match
+    /// the live document before applying.
+    pub fn verify_insert_preconditions(
+        &self,
+        definition_name: &str,
+        expected_layer: &str,
+        expected_base_point: Point3,
+        is_external: bool,
+    ) -> Result<(), BlockError> {
+        if self.current_layer != expected_layer {
+            return Err(BlockError::StalePlan {
+                reason: format!(
+                    "active layer changed from '{expected_layer}' to '{}'",
+                    self.current_layer
+                ),
+            });
+        }
+        if !is_external {
+            let def = self.definition_by_name(definition_name).ok_or_else(|| {
+                BlockError::UnknownDefinition {
+                    requested: definition_name.to_owned(),
+                    suggestions: self.suggest_definitions(definition_name),
+                }
+            })?;
+            if def.base_point != expected_base_point {
+                return Err(BlockError::StalePlan {
+                    reason: format!(
+                        "definition '{definition_name}' base point changed since planning"
+                    ),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Return close-match definition names for `query`, deterministically ranked.
@@ -1274,7 +1315,7 @@ pub fn build_insert_transform(
     let scaled = mat4_mul(&s_mat, &t_neg_base);
     let rotated = mat4_mul(&r_mat, &scaled);
     let full = mat4_mul(&t_ins, &rotated);
-    validate_finite_matrix(&full, "insert_transform")?;
+    validate_affine_matrix(&full, "insert_transform")?;
     Ok(full)
 }
 
@@ -1380,7 +1421,7 @@ fn validate_finite_point(point: Point3, field: &str) -> Result<(), BlockError> {
     Ok(())
 }
 
-fn validate_finite_matrix(matrix: &Matrix4, field: &str) -> Result<(), BlockError> {
+fn validate_affine_matrix(matrix: &Matrix4, field: &str) -> Result<(), BlockError> {
     for row in matrix {
         for value in row {
             if !value.is_finite() {
@@ -1389,6 +1430,12 @@ fn validate_finite_matrix(matrix: &Matrix4, field: &str) -> Result<(), BlockErro
                 });
             }
         }
+    }
+    let [_, _, _, [r30, r31, r32, r33]] = *matrix;
+    if r30 != 0.0 || r31 != 0.0 || r32 != 0.0 || r33 != 1.0 {
+        return Err(BlockError::InvalidGeometry {
+            reason: format!("{field} must be an affine matrix with bottom row [0, 0, 0, 1]"),
+        });
     }
     Ok(())
 }
@@ -1532,18 +1579,18 @@ pub fn encode_external_model(def: &BlockDefinition) -> Result<Vec<u8>, BlockErro
     let mut out = String::new();
     let [bx, by, bz] = def.base_point;
     out.push_str("NWBLK1\n");
-    out.push_str(&format!("NAME {}\n", sanitize_field(trimmed)));
+    out.push_str(&format!("NAME {}\n", escape_field(trimmed)));
     out.push_str(&format!("BASE {bx} {by} {bz}\n"));
     for member in &def.members {
         if member.geometry.is_tessellated {
             return Err(BlockError::TessellatedGeometryRefused);
         }
-        validate_finite_matrix(&member.geometry.transform, "member.transform")?;
+        validate_affine_matrix(&member.geometry.transform, "member.transform")?;
         let recipe_str = encode_recipe(&member.geometry)?;
         out.push_str(&format!(
             "MEMBER {}|{}|{}\n",
-            sanitize_field(&member.name),
-            sanitize_field(&member.layer),
+            escape_field(&member.name),
+            escape_field(&member.layer),
             recipe_str
         ));
         if member.geometry.transform != MAT4_IDENTITY {
@@ -1564,8 +1611,56 @@ pub fn encode_external_model(def: &BlockDefinition) -> Result<Vec<u8>, BlockErro
     Ok(encoded)
 }
 
-fn sanitize_field(text: &str) -> String {
-    text.replace(['\r', '\n', '|'], "_")
+fn escape_field(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            '|' => out.push_str("%7C"),
+            '\n' => out.push_str("%0A"),
+            '\r' => out.push_str("%0D"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn unescape_field(text: &str, path_display: &str) -> Result<String, BlockError> {
+    if !text.contains('%') {
+        return Ok(text.to_owned());
+    }
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0usize;
+    while let Some(&b) = bytes.get(idx) {
+        if b == b'%' {
+            let Some(hex_slice) = bytes.get(idx + 1..idx + 3) else {
+                return Err(BlockError::InvalidExternalModel {
+                    path: path_display.to_owned(),
+                    reason: "truncated percent-escape in metadata field".into(),
+                });
+            };
+            let hex_str =
+                std::str::from_utf8(hex_slice).map_err(|_| BlockError::InvalidExternalModel {
+                    path: path_display.to_owned(),
+                    reason: "invalid percent-escape in metadata field".into(),
+                })?;
+            let decoded =
+                u8::from_str_radix(hex_str, 16).map_err(|_| BlockError::InvalidExternalModel {
+                    path: path_display.to_owned(),
+                    reason: "invalid hex escape in metadata field".into(),
+                })?;
+            out.push(decoded);
+            idx += 3;
+        } else {
+            out.push(b);
+            idx += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| BlockError::InvalidExternalModel {
+        path: path_display.to_owned(),
+        reason: "decoded metadata field is not valid UTF-8".into(),
+    })
 }
 
 fn encode_recipe(geo: &ExactGeometry) -> Result<String, BlockError> {
@@ -1682,19 +1777,30 @@ fn read_external_model_file(
         }
     }
     let mut probe = [0u8; 6];
-    let probe_len = file
-        .read(&mut probe)
-        .map_err(|err| BlockError::FileReadFailed {
-            path: path_display.clone(),
-            reason: err.to_string(),
-        })?;
+    let mut probe_len = 0usize;
+    while probe_len < probe.len() {
+        let Some(slot) = probe.get_mut(probe_len..) else {
+            break;
+        };
+        match file.read(slot) {
+            Ok(0) => break,
+            Ok(n) => probe_len += n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => {
+                return Err(BlockError::FileReadFailed {
+                    path: path_display,
+                    reason: err.to_string(),
+                });
+            }
+        }
+    }
     if probe_len == 0 {
         return Err(BlockError::InvalidExternalModel {
             path: path_display,
             reason: "external model file is empty".into(),
         });
     }
-    if probe.get(..probe_len) != Some(b"NWBLK1") {
+    if probe_len < probe.len() || probe.get(..probe_len) != Some(b"NWBLK1") {
         return Err(BlockError::InvalidExternalModel {
             path: path_display,
             reason: "unrecognized external model header".into(),
@@ -1772,10 +1878,10 @@ pub fn decode_external_model(
         if let Some(rest) = line.strip_prefix("NAME ") {
             let trimmed = rest.trim();
             if !trimmed.is_empty() {
-                name = Some(trimmed.to_owned());
+                name = Some(unescape_field(trimmed, path_display)?);
             }
         } else if let Some(rest) = line.strip_prefix("BASE ") {
-            let nums = parse_f64_list(rest, 3, path_display)?;
+            let nums = parse_f64_iter(rest.split_whitespace(), 3, path_display)?;
             let [bx, by, bz] = match nums.as_slice() {
                 [bx, by, bz] => [*bx, *by, *bz],
                 _ => {
@@ -1787,22 +1893,33 @@ pub fn decode_external_model(
             };
             base_point = Some([bx, by, bz]);
         } else if let Some(rest) = line.strip_prefix("MEMBER ") {
-            let parts: Vec<&str> = rest.splitn(3, '|').collect();
-            let [m_name, m_layer, m_recipe] = match parts.as_slice() {
-                [m_name, m_layer, m_recipe] => [*m_name, *m_layer, *m_recipe],
-                _ => {
-                    return Err(BlockError::InvalidExternalModel {
-                        path: path_display.to_owned(),
-                        reason: "MEMBER line must have name|layer|recipe".into(),
-                    })
-                }
-            };
+            let mut split = rest.splitn(3, '|');
+            let m_name_raw = split
+                .next()
+                .ok_or_else(|| BlockError::InvalidExternalModel {
+                    path: path_display.to_owned(),
+                    reason: "MEMBER line must have name|layer|recipe".into(),
+                })?;
+            let m_layer_raw = split
+                .next()
+                .ok_or_else(|| BlockError::InvalidExternalModel {
+                    path: path_display.to_owned(),
+                    reason: "MEMBER line must have name|layer|recipe".into(),
+                })?;
+            let m_recipe = split
+                .next()
+                .ok_or_else(|| BlockError::InvalidExternalModel {
+                    path: path_display.to_owned(),
+                    reason: "MEMBER line must have name|layer|recipe".into(),
+                })?;
+            let m_name = unescape_field(m_name_raw.trim(), path_display)?;
+            let m_layer = unescape_field(m_layer_raw.trim(), path_display)?;
             let geometry = decode_recipe(m_recipe, path_display)?;
             let id = local_next_obj;
             local_next_obj = local_next_obj.saturating_add(1);
             members.push(BlockMember {
                 id,
-                name: m_name.trim().to_owned(),
+                name: m_name,
                 geometry,
                 layer: if m_layer.trim().is_empty() {
                     "Default".to_owned()
@@ -1817,7 +1934,7 @@ pub fn decode_external_model(
                     reason: "XFORM must follow a MEMBER line".into(),
                 });
             };
-            let nums = parse_f64_list(rest, 16, path_display)?;
+            let nums = parse_f64_iter(rest.split_whitespace(), 16, path_display)?;
             let matrix = match nums.as_slice() {
                 [m00, m01, m02, m03, m10, m11, m12, m13, m20, m21, m22, m23, m30, m31, m32, m33] => {
                     [
@@ -1834,6 +1951,7 @@ pub fn decode_external_model(
                     })
                 }
             };
+            validate_affine_matrix(&matrix, "xform")?;
             last_member.geometry.transform = matrix;
         } else {
             return Err(BlockError::InvalidExternalModel {
@@ -1850,7 +1968,13 @@ pub fn decode_external_model(
         });
     }
 
-    let resolved_name = name.unwrap_or_else(|| fallback_name.to_owned());
+    let resolved_name = name
+        .unwrap_or_else(|| fallback_name.to_owned())
+        .trim()
+        .to_owned();
+    if resolved_name.is_empty() {
+        return Err(BlockError::EmptyDefinitionName);
+    }
     let resolved_base = base_point.unwrap_or([0.0, 0.0, 0.0]);
     validate_finite_point(resolved_base, "base_point")?;
     *next_obj_id = local_next_obj;
@@ -1864,13 +1988,13 @@ pub fn decode_external_model(
     })
 }
 
-fn parse_f64_list(
-    text: &str,
+fn parse_f64_iter<'a>(
+    tokens: impl Iterator<Item = &'a str>,
     expected_len: usize,
     path_display: &str,
 ) -> Result<Vec<f64>, BlockError> {
     let mut out = Vec::with_capacity(expected_len);
-    for token in text.split_whitespace() {
+    for token in tokens {
         if out.len() >= expected_len {
             return Err(BlockError::InvalidExternalModel {
                 path: path_display.to_owned(),
@@ -1904,24 +2028,22 @@ fn decode_recipe(text: &str, path_display: &str) -> Result<ExactGeometry, BlockE
             path: path_display.to_owned(),
             reason: "empty member recipe".into(),
         })?;
-    let rest: Vec<&str> = tokens.collect();
-    let rest_joined = rest.join(" ");
     match tag {
-        "POINT" => match parse_f64_list(&rest_joined, 3, path_display)?.as_slice() {
+        "POINT" => match parse_f64_iter(tokens, 3, path_display)?.as_slice() {
             [x, y, z] => ExactGeometry::point_exact([*x, *y, *z]),
             _ => Err(BlockError::InvalidExternalModel {
                 path: path_display.to_owned(),
                 reason: "invalid POINT recipe".into(),
             }),
         },
-        "LINE" => match parse_f64_list(&rest_joined, 6, path_display)?.as_slice() {
+        "LINE" => match parse_f64_iter(tokens, 6, path_display)?.as_slice() {
             [x1, y1, z1, x2, y2, z2] => ExactGeometry::line_exact([*x1, *y1, *z1], [*x2, *y2, *z2]),
             _ => Err(BlockError::InvalidExternalModel {
                 path: path_display.to_owned(),
                 reason: "invalid LINE recipe".into(),
             }),
         },
-        "CIRCLE" => match parse_f64_list(&rest_joined, 7, path_display)?.as_slice() {
+        "CIRCLE" => match parse_f64_iter(tokens, 7, path_display)?.as_slice() {
             [cx, cy, cz, nx, ny, nz, r] => {
                 ExactGeometry::circle_exact([*cx, *cy, *cz], [*nx, *ny, *nz], *r)
             }
@@ -1930,14 +2052,14 @@ fn decode_recipe(text: &str, path_display: &str) -> Result<ExactGeometry, BlockE
                 reason: "invalid CIRCLE recipe".into(),
             }),
         },
-        "BOX" => match parse_f64_list(&rest_joined, 6, path_display)?.as_slice() {
+        "BOX" => match parse_f64_iter(tokens, 6, path_display)?.as_slice() {
             [x1, y1, z1, x2, y2, z2] => ExactGeometry::box_exact([*x1, *y1, *z1], [*x2, *y2, *z2]),
             _ => Err(BlockError::InvalidExternalModel {
                 path: path_display.to_owned(),
                 reason: "invalid BOX recipe".into(),
             }),
         },
-        "CYLINDER" => match parse_f64_list(&rest_joined, 8, path_display)?.as_slice() {
+        "CYLINDER" => match parse_f64_iter(tokens, 8, path_display)?.as_slice() {
             [bx, by, bz, ax, ay, az, r, h] => {
                 ExactGeometry::cylinder_exact([*bx, *by, *bz], [*ax, *ay, *az], *r, *h)
             }
@@ -1946,7 +2068,7 @@ fn decode_recipe(text: &str, path_display: &str) -> Result<ExactGeometry, BlockE
                 reason: "invalid CYLINDER recipe".into(),
             }),
         },
-        "CONE" => match parse_f64_list(&rest_joined, 8, path_display)?.as_slice() {
+        "CONE" => match parse_f64_iter(tokens, 8, path_display)?.as_slice() {
             [ax, ay, az, dx, dy, dz, ha, h] => {
                 ExactGeometry::cone_exact([*ax, *ay, *az], [*dx, *dy, *dz], *ha, *h)
             }
@@ -1955,7 +2077,7 @@ fn decode_recipe(text: &str, path_display: &str) -> Result<ExactGeometry, BlockE
                 reason: "invalid CONE recipe".into(),
             }),
         },
-        "SPHERE" => match parse_f64_list(&rest_joined, 4, path_display)?.as_slice() {
+        "SPHERE" => match parse_f64_iter(tokens, 4, path_display)?.as_slice() {
             [cx, cy, cz, r] => ExactGeometry::sphere_exact([*cx, *cy, *cz], *r),
             _ => Err(BlockError::InvalidExternalModel {
                 path: path_display.to_owned(),
@@ -1963,15 +2085,30 @@ fn decode_recipe(text: &str, path_display: &str) -> Result<ExactGeometry, BlockE
             }),
         },
         "BREP" => {
-            let [kind_tok, faces_tok, payload_tok] = match rest.as_slice() {
-                [k, f, p] => [*k, *f, *p],
-                _ => {
-                    return Err(BlockError::InvalidExternalModel {
-                        path: path_display.to_owned(),
-                        reason: "invalid BREP recipe".into(),
-                    })
-                }
-            };
+            let kind_tok = tokens
+                .next()
+                .ok_or_else(|| BlockError::InvalidExternalModel {
+                    path: path_display.to_owned(),
+                    reason: "invalid BREP recipe".into(),
+                })?;
+            let faces_tok = tokens
+                .next()
+                .ok_or_else(|| BlockError::InvalidExternalModel {
+                    path: path_display.to_owned(),
+                    reason: "invalid BREP recipe".into(),
+                })?;
+            let payload_tok = tokens
+                .next()
+                .ok_or_else(|| BlockError::InvalidExternalModel {
+                    path: path_display.to_owned(),
+                    reason: "invalid BREP recipe".into(),
+                })?;
+            if tokens.next().is_some() {
+                return Err(BlockError::InvalidExternalModel {
+                    path: path_display.to_owned(),
+                    reason: "invalid BREP recipe: excess fields".into(),
+                });
+            }
             let kind = match kind_tok.parse::<u8>() {
                 Ok(0) => GeometryKind::Point,
                 Ok(1) => GeometryKind::Curve,
