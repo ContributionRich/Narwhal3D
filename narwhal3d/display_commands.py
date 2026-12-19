@@ -4,7 +4,7 @@ MEASURED (options/view_displaymode_options.htm, SetDisplayMode): "Command-line o
 Viewport: Active Sets the display mode for only the active viewport. All Sets the display
 mode for all viewports. Mode Lists all of the current display modes in the model."
 Shortcuts "Ctrl (CMD) + Alt + G Ghosted, R Rendered, S Shaded, W Wireframe, X XRay".
-Additional OURS shortcut letters: D Diffuse and C Chrome.
+Additional OURS shortcut letters: D Diffuse, C Chrome and Z Zebra.
 
 Wireframe, Shaded, Rendered, Ghosted, Diffuse and Chrome are implemented via the
 Rust display-mode policy (`native/pure_core/src/display_modes.rs`). X-Ray and other

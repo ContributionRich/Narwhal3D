@@ -46,14 +46,14 @@ The following modes are implemented:
 - **Shaded**
 - **Rendered**
 - **Ghosted**
-- **Diffuse** and **Chrome** (diagnostic shading overlays)
+- **Diffuse**, **Chrome** and **Zebra** (diagnostic shading overlays)
 
 They can be selected from:
 
 - the **Display** tab in the right dock;
 - the viewport-title menu opened from a viewport title;
 - the `SetDisplayMode` command, with Active or All viewport scope;
-- `Ctrl+Alt+W`, `Ctrl+Alt+S`, `Ctrl+Alt+R`, `Ctrl+Alt+G`, `Ctrl+Alt+D` and `Ctrl+Alt+C`.
+- `Ctrl+Alt+W`, `Ctrl+Alt+S`, `Ctrl+Alt+R`, `Ctrl+Alt+G`, `Ctrl+Alt+D`, `Ctrl+Alt+C` and `Ctrl+Alt+Z`.
 
 Diagnostic modes shade the viewport tessellation only; they never change the
 document, selection, Undo history or export geometry.
