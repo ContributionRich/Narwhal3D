@@ -211,6 +211,9 @@ pub enum Action {
         layer_id: Option<String>,
         color: Option<[u8; 3]>,
         visible: Option<bool>,
+        /// Key to value; a null value removes the key.
+        #[serde(default)]
+        user_text: Option<BTreeMap<String, Option<String>>>,
     },
     CreateLayer {
         name: String,
@@ -299,13 +302,19 @@ impl Action {
             layer_id,
             color,
             visible,
+            user_text,
             ..
         } = self
         else {
             return true;
         };
         let attrs = &fact["attributes"];
-        name.as_ref().is_none_or(|n| fact["name"] == *n)
+        user_text.as_ref().is_none_or(|edits| {
+            edits.iter().all(|(k, v)| match v {
+                Some(v) => attrs["user_text"][k] == *v,
+                None => attrs["user_text"].get(k).is_none_or(Value::is_null),
+            })
+        }) && name.as_ref().is_none_or(|n| fact["name"] == *n)
             && layer_id.as_ref().is_none_or(|id| attrs["layer_id"] == *id)
             && visible.is_none_or(|v| attrs["visible"] == v)
             && color.is_none_or(|rgb| {
@@ -341,9 +350,14 @@ impl Action {
                 layer_id,
                 color,
                 visible,
+                user_text,
                 ..
             } => {
-                (name.is_some() || layer_id.is_some() || color.is_some() || visible.is_some())
+                (name.is_some()
+                    || layer_id.is_some()
+                    || color.is_some()
+                    || visible.is_some()
+                    || user_text.is_some())
                     && name.as_ref().is_none_or(|n| {
                         !n.trim().is_empty() && n.len() <= 96 && !n.chars().any(char::is_control)
                     })
@@ -544,6 +558,13 @@ impl Batch {
                 || !step.action.validate(tolerance)
             {
                 return Err("invalid_modeling_step");
+            }
+            if let Action::Attributes {
+                user_text: Some(edits),
+                ..
+            } = &step.action
+            {
+                user_text_limits(edits)?;
             }
             if let Action::Attributes { source, .. } = &step.action
                 && (!step.publish
@@ -1845,6 +1866,31 @@ pub fn mcp_schema(name: &str) -> Value {
         _ => crate::catalog::schema("narwhal.object_summary"),
     }
 }
+/// Bounds of the attribute user text one `attributes` step may set or remove.
+pub const USER_TEXT_MAX_KEYS: usize = 16;
+pub const USER_TEXT_MAX_KEY_BYTES: usize = 64;
+pub const USER_TEXT_MAX_VALUE_BYTES: usize = 1024;
+
+fn user_text_limits(edits: &BTreeMap<String, Option<String>>) -> Result<(), &'static str> {
+    if edits.len() > USER_TEXT_MAX_KEYS {
+        return Err("user_text_over_16_keys");
+    }
+    for (k, v) in edits {
+        if k.is_empty() || k.len() > USER_TEXT_MAX_KEY_BYTES || k.chars().any(char::is_control) {
+            return Err("invalid_user_text_key_1_to_64_bytes");
+        }
+        if let Some(v) = v {
+            if v.len() > USER_TEXT_MAX_VALUE_BYTES {
+                return Err("user_text_value_over_1024_bytes");
+            }
+            if v.contains('\0') {
+                return Err("invalid_user_text_value");
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result<(), &'static str> {
     if name == "narwhal.revolved_profile_design" {
         return crate::revolved_profile_design::validate_mcp(args);
@@ -2060,7 +2106,8 @@ pub fn schema() -> Value {
             "name":{"type":["string","null"],"minLength":1,"maxLength":96},
             "layer_id":{"type":["string","null"],"format":"uuid"},
             "color":{"type":["array","null"],"items":{"type":"integer","minimum":0,"maximum":255},"minItems":3,"maxItems":3},
-            "visible":{"type":["boolean","null"]}}),
+            "visible":{"type":["boolean","null"]},
+            "user_text":{"type":["object","null"],"maxProperties":16,"description":"Object user text: key (1-64 bytes) to value (up to 1024 bytes); null removes the key. Replaces nothing else.","additionalProperties":{"type":["string","null"],"maxLength":1024}}}),
         ),
         (
             "create_layer",
@@ -2126,7 +2173,7 @@ pub fn schema() -> Value {
     )
 }
 pub fn definition() -> crate::provider::ToolDefinition {
-    crate::provider::ToolDefinition{name:"narwhal_model".into(),parameters:schema(),description:"Exact CAD transaction. nurbs_surface: U/V degree1-7, <=32 controls/axis,256 total, homogeneous U rows/V columns, FULL knots; inspect surface_data before replacement. Not necessarily solid. Curves: smooth cubic interpolation or rational NURBS degree2-7, <=64 homogeneous controls, exact knots. Exact primitives/transforms/extrusion, pipe (cap requires solidity), revolve (solid requires solidity), smooth loft, analytic booleans, connected-Brep Join (not boolean), planar Cap to airtight solid, all-edge fillet/chamfer. Attributes: name/RGB/visibility/unlocked layer UUID; source=replace, publish=true; null preserves. CreateLayer: single-step publish=true,replace=null; explicit root parent_id=null or unlocked visible parent UUID. No delete/reparent/reassign. CreateGroup: single-step publish=true,replace=null; 1-64 existing non-nil UUIDs, stable group_id. Thickness: untransformed extrusion recipes only. Outline: curve/extrusion profile to World XY, not general Brep silhouette. Dependencies use earlier step IDs; inspect existing UUIDs. publish=false: intermediates. replace=null: append; UUID: edit. Review needs approval; Build separate authorization. No file/shell. State unit defaults. Inspect receipts/results; appearance unverified, assemblies not unified.".into()}
+    crate::provider::ToolDefinition{name:"narwhal_model".into(),parameters:schema(),description:"Exact CAD transaction. nurbs_surface: U/V degree1-7, <=32 controls/axis,256 total, homogeneous U rows/V columns, FULL knots; inspect surface_data before replacement. Not necessarily solid. Curves: smooth cubic interpolation or rational NURBS degree2-7, <=64 homogeneous controls, exact knots. Exact primitives/transforms/extrusion, pipe (cap requires solidity), revolve (solid requires solidity), smooth loft, analytic booleans, connected-Brep Join (not boolean), planar Cap to airtight solid, all-edge fillet/chamfer. Attributes: name/RGB/visibility/unlocked layer UUID/user_text (<=16 keys of 1-64 bytes, values <=1024 bytes, null removes a key); source=replace, publish=true; null preserves. CreateLayer: single-step publish=true,replace=null; explicit root parent_id=null or unlocked visible parent UUID. No delete/reparent/reassign. CreateGroup: single-step publish=true,replace=null; 1-64 existing non-nil UUIDs, stable group_id. Thickness: untransformed extrusion recipes only. Outline: curve/extrusion profile to World XY, not general Brep silhouette. Dependencies use earlier step IDs; inspect existing UUIDs. publish=false: intermediates. replace=null: append; UUID: edit. Review needs approval; Build separate authorization. No file/shell. State unit defaults. Inspect receipts/results; appearance unverified, assemblies not unified.".into()}
 }
 
 #[cfg(test)]
@@ -2218,6 +2265,46 @@ mod tests {
             let action: Action = serde_json::from_value(v).unwrap();
             assert!(!action.validate(0.01), "{path}");
         }
+    }
+
+    #[test]
+    fn user_text_edits_are_bounded_and_verified_against_the_receipt() {
+        let id = "00000000-0000-0000-0000-000000000001";
+        let batch = |user_text: Value| -> Batch {
+            serde_json::from_value(
+                json!({"label":"Text","steps":[{"id":"t","name":"Text","publish":true,"replace":id,
+                "action":{"op":"attributes","source":id,"user_text":user_text}}]}),
+            )
+            .unwrap()
+        };
+        let ok = batch(json!({"a":"1","b":"two","gone":null}));
+        assert_eq!(ok.validate(0.01), Ok(()));
+        let receipt = json!({"attributes":{"user_text":{"a":"1","b":"two"}}});
+        assert!(ok.steps[0].action.attributes_verified(&receipt));
+        for bad in [
+            json!({"attributes":{"user_text":{"a":"1"}}}),
+            json!({"attributes":{"user_text":{"a":"1","b":"two","gone":"x"}}}),
+            json!({"attributes":{"user_text":{"a":"9","b":"two"}}}),
+        ] {
+            assert!(!ok.steps[0].action.attributes_verified(&bad));
+        }
+        let many: serde_json::Map<String, Value> =
+            (0..17).map(|i| (format!("k{i}"), json!("v"))).collect();
+        for (edits, code) in [
+            (Value::Object(many), "user_text_over_16_keys"),
+            (json!({"": "v"}), "invalid_user_text_key_1_to_64_bytes"),
+            (
+                json!({"k".repeat(65): "v"}),
+                "invalid_user_text_key_1_to_64_bytes",
+            ),
+            (
+                json!({"k": "v".repeat(1025)}),
+                "user_text_value_over_1024_bytes",
+            ),
+        ] {
+            assert_eq!(batch(edits).validate(0.01), Err(code));
+        }
+        assert_eq!(batch(json!({"k": "v".repeat(1024)})).validate(0.01), Ok(()));
     }
 
     #[test]

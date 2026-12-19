@@ -295,6 +295,7 @@ fn classify_step_impact(step: &Step) -> (ImpactKind, bool, bool, Vec<String>) {
             layer_id,
             color,
             visible,
+            user_text,
             ..
         } => {
             let mut fields = Vec::new();
@@ -309,6 +310,9 @@ fn classify_step_impact(step: &Step) -> (ImpactKind, bool, bool, Vec<String>) {
             }
             if visible.is_some() {
                 fields.push("visible".to_string());
+            }
+            if user_text.is_some() {
+                fields.push("user_text".to_string());
             }
             let kind = if fields.len() == 1 && fields.first().is_some_and(|f| f == "name") {
                 ImpactKind::NameOnly

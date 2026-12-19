@@ -181,6 +181,7 @@ fn output_name_changes_are_distinguished_from_geometry_parameter_changes() {
                 layer_id: None,
                 color: Some([10, 20, 30]),
                 visible: Some(true),
+                user_text: None,
             },
         }],
     };
@@ -197,6 +198,7 @@ fn output_name_changes_are_distinguished_from_geometry_parameter_changes() {
                 layer_id: None,
                 color: Some([10, 20, 40]),
                 visible: Some(true),
+                user_text: None,
             },
         }],
     };

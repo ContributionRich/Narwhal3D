@@ -1050,3 +1050,80 @@ fn view_actions_and_ui_state_go_through_the_host_queue() {
     assert!(m.auto.tools().iter().any(|t| t == "narwhal.ui_state"));
     assert!(!m.auto.tools().iter().any(|t| t == "narwhal.view"));
 }
+
+#[test]
+fn attributes_batch_sets_and_removes_user_text_in_one_undo_step() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    let id = new_box(&mut r, "ut1", [0.0; 3]);
+    let attrs = |source: &str, user_text: Value| {
+        step(
+            "a",
+            "Text",
+            true,
+            json!(source),
+            json!({"op":"attributes","source":source,"user_text":user_text}),
+        )
+    };
+    let lookup = |r: &Rig, id: &str, key: &str| -> Option<String> {
+        r.doc
+            .object(Id::parse_uuid(id).unwrap())?
+            .attributes
+            .user_strings
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+    };
+    let published = |done: &Value| {
+        done["output"]["objects"][0]["object_id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let before = r.doc.undo_count();
+    let done = r.model(
+        "ut2",
+        attrs(&id, json!({"part":"A-1","note":"first"})),
+        true,
+    );
+    assert_eq!(done["is_error"], false, "{done}");
+    assert_eq!(r.doc.undo_count(), before + 1, "one Undo record");
+    let id = published(&done);
+    assert_eq!(lookup(&r, &id, "part").as_deref(), Some("A-1"));
+    assert_eq!(lookup(&r, &id, "note").as_deref(), Some("first"));
+    assert_eq!(
+        lookup(&r, &id, "Part").as_deref(),
+        Some("box"),
+        "untouched keys stay"
+    );
+    assert_eq!(
+        done["output"]["objects"][0]["attributes"]["user_text"]["part"],
+        "A-1"
+    );
+
+    let done = r.model("ut3", attrs(&id, json!({"note":null,"part":"A-2"})), true);
+    let id = published(&done);
+    assert_eq!(lookup(&r, &id, "note"), None, "null removes the key");
+    assert_eq!(lookup(&r, &id, "part").as_deref(), Some("A-2"));
+
+    // The wire protocol maps every validation failure to invalid_arguments; the limits are
+    // named in the tool schema and the specific codes are pinned in automation_core.
+    for (rid, edits) in [
+        ("ut4", json!({"k":"v".repeat(1025)})),
+        ("ut5", json!({"":"v"})),
+        ("ut7", json!({"k".repeat(65):"v"})),
+    ] {
+        let n = r.doc.undo_count();
+        let refused = r.err(
+            "narwhal.model",
+            json!({"request_id":rid,"batch":attrs(&id, edits)}),
+        );
+        assert_eq!(refused, "invalid_arguments");
+        assert_eq!(r.doc.undo_count(), n, "a refusal records nothing");
+    }
+    let unapproved = r.model("ut6", attrs(&id, json!({"part":"never"})), false);
+    assert_ne!(unapproved["is_error"], false, "{unapproved}");
+    assert_eq!(lookup(&r, &id, "part").as_deref(), Some("A-2"));
+}
