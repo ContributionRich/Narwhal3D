@@ -497,6 +497,7 @@ impl App {
                 }
                 out
             }
+            CommandId::Sweep2 => vec![super::effects_sweeps::sweep2(doc, &r)?],
             CommandId::Sweep1 if r.sections.len() > 1 => {
                 vec![super::effects_sweeps::sweep1_freeform(doc, &r)?]
             }

@@ -5,6 +5,7 @@
 //! section wires go to geometry_core's `prepare_freeform_v1`, which maps each section's
 //! physical start point to its native rail parameter; the result is the
 //! `sweep1_freeform_approx` version-1 recipe (one exact open face, replayed by OCCT).
+//! Sweep2 (NEW in the native host, see [`sweep2`]) lives here too.
 //! OURS: no `source_provenance` (the host document has no source UUID/hash binding yet).
 use super::effects_surfaces::typed_profile;
 use crate::document::{Document, Geometry, NurbsCurve};
@@ -216,6 +217,140 @@ pub(super) fn sweep1_freeform(doc: &Document, r: &SurfaceRequest) -> Result<Geom
     super::exact_solid("Sweep1", recipe).map_err(fail)
 }
 
+/// Rhino `IsLinear(1e-9)`: every control point on the chord of the first and last.
+fn is_linear(c: &NurbsCurve) -> bool {
+    let p: Vec<P3> = c
+        .cvs
+        .chunks_exact(4)
+        .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+        .collect();
+    let (Some(a), Some(b)) = (p.first(), p.last()) else {
+        return false;
+    };
+    let ab = sub(*b, *a);
+    let l = dot(ab, ab).sqrt();
+    l > 1e-9
+        && p.iter().all(|q| {
+            let aq = sub(*q, *a);
+            let t = dot(aq, ab) / (l * l);
+            let d = sub(aq, ab.map(|v| v * t));
+            dot(d, d).sqrt() <= 1e-9
+        })
+}
+
+fn sub(a: P3, b: P3) -> P3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn dot(a: P3, b: P3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: P3, b: P3) -> P3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// MEASURED `sweep.sweep2_sections`: `PlaneToPlane(plane0, frame) * Scale`, the scale
+/// uniform about the section start, or (MaintainHeight) `Scale(plane0, sx, 1, 1)`.
+fn place_section(
+    c: &NurbsCurve,
+    base: &narwhal_pure_core::sweep_frames::Frame,
+    to: &narwhal_pure_core::sweep_frames::Frame,
+    anchor: P3,
+    sx: f64,
+    maintain_height: bool,
+) -> NurbsCurve {
+    let (bz, tz) = (cross(base.x, base.y), cross(to.x, to.y));
+    let mut out = c.clone();
+    for h in out.cvs.chunks_exact_mut(4) {
+        let w = h[3];
+        let mut q = [h[0] / w, h[1] / w, h[2] / w];
+        if !maintain_height {
+            q = [0, 1, 2].map(|k| anchor[k] + sx * (q[k] - anchor[k]));
+        }
+        let d = sub(q, base.origin);
+        let (mut u, v, t) = (dot(d, base.x), dot(d, base.y), dot(d, bz));
+        if maintain_height {
+            u *= sx;
+        }
+        let p = [0, 1, 2].map(|k| to.origin[k] + u * to.x[k] + v * to.y[k] + t * tz[k]);
+        h[0] = p[0] * w;
+        h[1] = p[1] * w;
+        h[2] = p[2] * w;
+    }
+    out
+}
+
+/// MEASURED `native_sweep_frames._raise_error`.
+fn frames_error(code: i32) -> String {
+    match code {
+        -5 => "sweep: the rail has no tangent at a station".into(),
+        -8 => "sweep2: the section's endpoints coincide, so it cannot span two rails (its \
+               start follows rail A and its end follows rail B)"
+            .into(),
+        -9 => "sweep2: the two rails meet at a station, so the section has zero width there".into(),
+        c => format!("sweep_frames native protocol failure ({c})"),
+    }
+}
+
+/// NEW in the native host: Sweep2 (`Sweep2Cmd` / `sweep.sweep2`). The section's start
+/// follows the first rail and its end the second (pure_core `compute_sweep2` frames and
+/// scales at its default stations), each placed copy exact; the surface is the Smooth
+/// (Normal) loft through them without re-alignment, an exact OCCT face.
+pub(super) fn sweep2(doc: &Document, r: &SurfaceRequest) -> Result<Geometry, String> {
+    use narwhal_pure_core::nearest::Nurbs;
+    use narwhal_pure_core::sweep_frames::compute_sweep2;
+    let which = ["First rail curve", "Second rail curve"];
+    let mut rails = Vec::new();
+    for (k, n) in r.names.iter().take(2).enumerate() {
+        rails.push(curve(doc, n).map_err(|e| {
+            format!(
+                "Sweep2: {} is not valid ({e}). Nothing was created.",
+                which[k]
+            )
+        })?);
+    }
+    let section = curve(doc, &r.sections[0])
+        .map_err(|e| format!("Sweep2: Shape curve 1 is invalid ({e}). Nothing was created."))?;
+    let fail = |e: String| format!("Sweep2 failed: {e}");
+    fn nurbs(c: &NurbsCurve) -> Result<Nurbs<'_>, String> {
+        Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
+            .ok_or_else(|| "a rail is not a valid curve".to_string())
+    }
+    let (a, b) = (
+        nurbs(rails[0]).map_err(fail)?,
+        nurbs(rails[1]).map_err(fail)?,
+    );
+    let (p0, p1) = ends(section);
+    let res = compute_sweep2(
+        &a,
+        is_linear(rails[0]),
+        &b,
+        is_linear(rails[1]),
+        p0,
+        p1,
+        0,
+        crate::commands::DOCUMENT_TOLERANCE,
+    )
+    .map_err(|c| fail(frames_error(c)))?;
+    let maintain = r.flag(narwhal_command_core::surface_cmds::SURFACE_MAINTAIN_HEIGHT);
+    let curves: Vec<Value> = res
+        .frames
+        .iter()
+        .zip(&res.scales)
+        .map(|(f, sx)| place_section(section, &res.base_frame, f, p0, *sx, maintain))
+        .map(|c| super::nurbs_profile(&c))
+        .collect();
+    super::exact_solid(
+        "Sweep2",
+        json!({"kind": "loft", "curves": curves, "style": "Normal", "closed": false,
+            "start_point": null, "end_point": null}),
+    )
+    .map_err(fail)
+}
+
 #[cfg(all(test, feature = "exact"))]
 mod tests {
     use crate::app::tests::{app, last, typed};
@@ -298,6 +433,70 @@ mod tests {
             "{}",
             last(&a)
         );
+        assert_eq!(a.scene.doc.objects.len(), count);
+    }
+
+    /// Distances from `q` (flat xyz triples) to the exact surface of the last object.
+    fn distances(a: &crate::app::App, q: &[f64]) -> Vec<f64> {
+        extern "C" {
+            fn narwhal_geometry_core_distances_v1(
+                data: *const u8,
+                length: usize,
+                points: *const f64,
+                count: usize,
+                out: *mut f64,
+            ) -> i64;
+        }
+        let o = a.scene.doc.objects.last().unwrap();
+        let Geometry::Solid(crate::exact::Source::Recipe(j)) = &o.geometry else {
+            panic!("{:?} {:?}", o.geometry, a.hud.cmd.transcript())
+        };
+        let bytes = crate::exact::replay(j).unwrap();
+        let mut d = vec![1.0f64; q.len() / 3];
+        let status = unsafe {
+            narwhal_geometry_core_distances_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                q.as_ptr(),
+                d.len(),
+                d.as_mut_ptr(),
+            )
+        };
+        assert!(status >= 0, "{status}");
+        d
+    }
+
+    /// Two diverging straight rails 4 apart at x = 0 and 8 apart at x = 10, and an arch of
+    /// height 1 spanning them at x = 0: by default the arch scales in width AND height (top
+    /// at z = 2 at the far end); MaintainHeight keeps its height (z = 1).
+    #[test]
+    fn sweep2_spans_both_rails_and_maintain_height_keeps_the_height() {
+        let mut a = app();
+        for l in ["0,0,0\n10,0,0", "0,4,0\n10,8,0"] {
+            typed(&mut a, &format!("Line\n{l}\n"));
+        }
+        add_arch(&mut a, [[0.0, 0.0, 0.0], [0.0, 2.0, 2.0], [0.0, 4.0, 0.0]]);
+        let n: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
+        let run = |a: &mut crate::app::App, opt: &str| {
+            typed(a, &format!("Sweep2\n{}\n{}\n{opt}{}\n\n", n[0], n[1], n[2]));
+            assert!(
+                last(a).starts_with("Created "),
+                "{:?}",
+                a.hud.cmd.transcript()
+            );
+        };
+        run(&mut a, "");
+        let d = distances(&a, &[0.0, 2.0, 1.0, 10.0, 4.0, 2.0, 5.0, 3.0, 1.5]);
+        assert!(d.iter().all(|d| *d < 1e-6), "{d:?}");
+        run(&mut a, "MaintainHeight\n");
+        let d = distances(&a, &[0.0, 2.0, 1.0, 10.0, 4.0, 1.0, 5.0, 3.0, 1.0]);
+        assert!(d.iter().all(|d| *d < 1e-6), "{d:?}");
+        // A closed section cannot span two rails (MEASURED message).
+        add_arch(&mut a, [[0.0, 0.0, 0.0], [0.0, 2.0, 2.0], [0.0, 0.0, 0.0]]);
+        let closed = a.scene.doc.objects.last().unwrap().id_string();
+        let count = a.scene.doc.objects.len();
+        typed(&mut a, &format!("Sweep2\n{}\n{}\n{closed}\n\n", n[0], n[1]));
+        assert!(last(&a).contains("endpoints coincide"), "{}", last(&a));
         assert_eq!(a.scene.doc.objects.len(), count);
     }
 }

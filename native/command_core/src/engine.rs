@@ -139,6 +139,7 @@ pub enum CommandId {
     DupBorder = 68,
     MoveFace = 55,
     MoveEdge = 56,
+    Sweep2 = 69,
 }
 
 impl CommandId {
@@ -209,6 +210,7 @@ impl CommandId {
             68 => Some(Self::DupBorder),
             55 => Some(Self::MoveFace),
             56 => Some(Self::MoveEdge),
+            69 => Some(Self::Sweep2),
             71 => Some(Self::Orient),
             72 => Some(Self::Orient3Pt),
             42 => Some(Self::Join),
@@ -876,7 +878,8 @@ impl CommandId {
             | Self::DupEdge
             | Self::DupBorder
             | Self::MoveFace
-            | Self::MoveEdge) => surface_cmds::descriptor(c),
+            | Self::MoveEdge
+            | Self::Sweep2) => surface_cmds::descriptor(c),
             // MEASURED: commands.py SplitCmd; `split::SplitState` owns the steps.
             Self::Split => split::descriptor(),
             // MEASURED: commands.py TrimCmd; `trim::TrimState` owns the picks.
@@ -1150,8 +1153,7 @@ pub enum Transition {
 /// moves its row out of these tables; the numbering is written down in the crate README.
 /// 55-56 and 69-70: the remaining native-parity reservations (worker B: MoveFace,
 /// MoveEdge; then the rest of its range); the branch that implements one removes its row.
-pub const RESERVED_COMMAND_IDS: &[(u32, &str)] =
-    &[(69, "parity worker B range"), (70, "parity worker B range")];
+pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[(70, "parity worker B range")];
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
 pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[];
@@ -1336,6 +1338,7 @@ pub enum EffectKind {
     DuplicateBorder = 66,
     MoveFace = 53,
     MoveEdge = 54,
+    CreateSweep2 = 67,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -2898,7 +2901,8 @@ impl Session {
                         | CommandId::DupEdge
                         | CommandId::DupBorder
                         | CommandId::MoveFace
-                        | CommandId::MoveEdge),
+                        | CommandId::MoveEdge
+                        | CommandId::Sweep2),
                     ) => {
                         match surface_cmds::payload(c, &self.surface, &self.protocol, self.cplane.z)
                         {

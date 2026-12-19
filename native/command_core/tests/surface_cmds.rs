@@ -427,3 +427,68 @@ fn sweep1_takes_two_to_four_freeform_sections_in_typed_order() {
         "{m}"
     );
 }
+
+#[test]
+fn sweep2_steps_options_and_refusals_match_python() {
+    // MEASURED `Sweep2Cmd.steps` / `options`.
+    let (p, r, _) = run(
+        CommandId::Sweep2,
+        &[
+            Input::Text("a"),
+            Input::Text("b"),
+            Input::Text("MaintainHeight"),
+            Input::Text("s"),
+            Input::Enter,
+        ],
+    );
+    let heads: Vec<_> = p.iter().map(|s| s.split(" (").next().unwrap()).collect();
+    assert_eq!(
+        heads[..3],
+        [
+            "Select first rail",
+            "Select second rail",
+            "Select cross-section curves. Press Enter when done"
+        ]
+    );
+    assert!(
+        p[0].contains("MaintainHeight=No") && p[0].contains("RefitRails=No"),
+        "{}",
+        p[0]
+    );
+    let r = r.unwrap_or_else(|| panic!("{p:?}"));
+    assert_eq!(
+        (r.names.clone(), r.sections.clone()),
+        (
+            vec!["a".to_string(), "b".to_string()],
+            vec!["s".to_string()]
+        )
+    );
+    assert!(r.flag(sc::SURFACE_MAINTAIN_HEIGHT));
+    // Two sections, and a rail given again as the only section, are refused by name.
+    let (_, r, m) = run(
+        CommandId::Sweep2,
+        &[
+            Input::Text("a"),
+            Input::Text("b"),
+            Input::Text("s"),
+            Input::Text("t"),
+            Input::Enter,
+        ],
+    );
+    assert!(r.is_none());
+    assert_eq!(m, "Sweep2: sweeping through 2 cross-sections is not implemented yet -- one cross-section is. Nothing was created.");
+    let (_, r, m) = run(
+        CommandId::Sweep2,
+        &[
+            Input::Text("a"),
+            Input::Text("b"),
+            Input::Text("a"),
+            Input::Enter,
+        ],
+    );
+    assert!(r.is_none());
+    assert_eq!(
+        m,
+        "Sweep2: no cross-section curve was selected. Nothing was created."
+    );
+}
