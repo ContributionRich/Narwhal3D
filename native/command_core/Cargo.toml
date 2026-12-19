@@ -13,3 +13,4 @@ crate-type = ["rlib", "staticlib"]
 
 [dependencies]
 narwhal-pure-core = { path = "../pure_core", default-features = false }
+narwhal-document-core = { path = "../document_core" }
