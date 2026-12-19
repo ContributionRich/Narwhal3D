@@ -5,6 +5,7 @@
 //! `nc_mode_plan` drives `mode_swaps` and `selected_modes` (#729, #730),
 //! `nc_planarsrf_plan` drives `planarsrf` (#715), and `nc_dir_plan` decides `Dir`. Every other module still requires
 //! separately qualified host integration.
+pub mod add_objects_to_block;
 pub mod attribute_usertext;
 pub mod cage_session;
 pub mod dir_plan;
