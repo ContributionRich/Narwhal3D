@@ -137,6 +137,8 @@ pub enum CommandId {
     SrfPt = 66,
     DupEdge = 67,
     DupBorder = 68,
+    MoveFace = 55,
+    MoveEdge = 56,
 }
 
 impl CommandId {
@@ -205,6 +207,8 @@ impl CommandId {
             66 => Some(Self::SrfPt),
             67 => Some(Self::DupEdge),
             68 => Some(Self::DupBorder),
+            55 => Some(Self::MoveFace),
+            56 => Some(Self::MoveEdge),
             71 => Some(Self::Orient),
             72 => Some(Self::Orient3Pt),
             42 => Some(Self::Join),
@@ -870,7 +874,9 @@ impl CommandId {
             | Self::Shell
             | Self::SrfPt
             | Self::DupEdge
-            | Self::DupBorder) => surface_cmds::descriptor(c),
+            | Self::DupBorder
+            | Self::MoveFace
+            | Self::MoveEdge) => surface_cmds::descriptor(c),
             // MEASURED: commands.py SplitCmd; `split::SplitState` owns the steps.
             Self::Split => split::descriptor(),
             // MEASURED: commands.py TrimCmd; `trim::TrimState` owns the picks.
@@ -1144,18 +1150,11 @@ pub enum Transition {
 /// moves its row out of these tables; the numbering is written down in the crate README.
 /// 55-56 and 69-70: the remaining native-parity reservations (worker B: MoveFace,
 /// MoveEdge; then the rest of its range); the branch that implements one removes its row.
-pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
-    (55, "parity worker B (MoveFace)"),
-    (56, "parity worker B (MoveEdge)"),
-    (69, "parity worker B range"),
-    (70, "parity worker B range"),
-];
+pub const RESERVED_COMMAND_IDS: &[(u32, &str)] =
+    &[(69, "parity worker B range"), (70, "parity worker B range")];
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
-pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
-    (53, "parity worker B (MoveFace)"),
-    (54, "parity worker B (MoveEdge)"),
-];
+pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -1335,6 +1334,8 @@ pub enum EffectKind {
     CreateSrfPt = 64,
     DuplicateEdges = 65,
     DuplicateBorder = 66,
+    MoveFace = 53,
+    MoveEdge = 54,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -2895,7 +2896,9 @@ impl Session {
                         | CommandId::Shell
                         | CommandId::SrfPt
                         | CommandId::DupEdge
-                        | CommandId::DupBorder),
+                        | CommandId::DupBorder
+                        | CommandId::MoveFace
+                        | CommandId::MoveEdge),
                     ) => {
                         match surface_cmds::payload(c, &self.surface, &self.protocol, self.cplane.z)
                         {
@@ -5410,6 +5413,12 @@ impl Session {
         }
         if self.command == Some(CommandId::Array) {
             let step = next.array.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if let Some(c @ (CommandId::MoveFace | CommandId::MoveEdge)) = self.command {
+            let step = next
+                .surface
+                .feed_move_part(c, &mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::SrfPt) {

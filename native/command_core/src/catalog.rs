@@ -350,6 +350,8 @@ pub const HOST_GATED: &[(Provider, &str, CommandId)] = &[
     (Provider::Surface, "srfpt", CommandId::SrfPt),
     (Provider::Commands, "dupedge", CommandId::DupEdge),
     (Provider::Commands, "dupborder", CommandId::DupBorder),
+    (Provider::Solid, "moveface", CommandId::MoveFace),
+    (Provider::Solid, "moveedge", CommandId::MoveEdge),
 ];
 
 fn executor_for(

@@ -100,6 +100,8 @@ extern "C" {
 #define NC_COMMAND_SRF_PT 66u /* surface_cmds */
 #define NC_COMMAND_DUP_EDGE 67u /* surface_cmds */
 #define NC_COMMAND_DUP_BORDER 68u /* surface_cmds */
+#define NC_COMMAND_MOVE_FACE 55u /* surface_cmds */
+#define NC_COMMAND_MOVE_EDGE 56u /* surface_cmds */
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
 #define NC_COMMAND_ORIENT 71u /* two reference points onto two target points; Scale No/1D/3D; TRANSFORM_OBJECTS / COPY_TRANSFORMED */
 #define NC_COMMAND_ORIENT3PT 72u /* three reference points onto three target points; Scale; TRANSFORM_OBJECTS / COPY_TRANSFORMED */
@@ -431,6 +433,8 @@ extern "C" {
 #define NC_EFFECT_CREATE_SRF_PT 64u
 #define NC_EFFECT_DUPLICATE_EDGES 65u
 #define NC_EFFECT_DUPLICATE_BORDER 66u
+#define NC_EFFECT_MOVE_FACE 53u
+#define NC_EFFECT_MOVE_EDGE 54u
 
 /* CrvDeviation: role 0/1 select first/second curve (option SubCrv), role 2 host feeds
  * both curves via nc_session_feed_curve, role 3 SubCrv picker active, role 4 markers

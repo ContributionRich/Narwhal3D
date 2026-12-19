@@ -247,6 +247,9 @@ impl App {
     }
 
     pub(super) fn surface_effect(&mut self, r: SurfaceRequest) -> Result<(String, bool), String> {
+        if matches!(r.command, CommandId::MoveFace | CommandId::MoveEdge) {
+            return self.move_part_effect(r);
+        }
         let doc = &self.scene.doc;
         let mut remove: Vec<String> = Vec::new();
         let mut self_remove: Vec<String> = Vec::new();

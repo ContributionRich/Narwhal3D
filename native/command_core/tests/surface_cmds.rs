@@ -306,3 +306,80 @@ fn dupedge_dupborder_steps_and_output_layer_match_python() {
     .unwrap();
     assert_eq!(r.corners, "Input");
 }
+
+#[test]
+fn moveface_and_moveedge_steps_picks_and_options_match_python() {
+    let (a, b) = ([0.0, 0.0, 10.0], [0.0, 0.0, 12.0]);
+    // MEASURED `MoveFaceCmd.steps`: a viewport face pick, then from / to.
+    let pick = format!("{}id1 6", sc::FACE_PICK);
+    let (p, r, _) = run(
+        CommandId::MoveFace,
+        &[
+            Input::Text("id1"),
+            Input::Text(&pick),
+            Input::Point(a),
+            Input::Point(b),
+        ],
+    );
+    let heads: Vec<_> = p.iter().map(|s| s.split(" (").next().unwrap()).collect();
+    assert_eq!(
+        heads,
+        [
+            "Select faces",
+            "Select a face",
+            "Point to move from",
+            "To point"
+        ]
+    );
+    assert!(p[1].contains("DirectionConstraint=None"), "{}", p[1]);
+    assert!(p[1].contains("DeleteBoundary=No"), "{}", p[1]);
+    let r = r.unwrap();
+    assert_eq!(
+        (r.names.clone(), r.faces.clone(), r.picks.clone()),
+        (vec!["id1".to_string()], vec![6], vec![a, b])
+    );
+    assert_eq!(r.corners, "None");
+    assert_eq!(
+        sc::applied_message(&r, "6 of id1 by 0,0,2").as_deref(),
+        Some("Moved face 6 of id1 by 0,0,2")
+    );
+    // A face of another object is refused and the prompt stays.
+    let other = format!("{}id9 2", sc::FACE_PICK);
+    let (p, r, m) = run(
+        CommandId::MoveFace,
+        &[Input::Text("id1"), Input::Text(&other)],
+    );
+    assert!(r.is_none());
+    assert_eq!(m, "MoveFace: that face belongs to id9, not to id1");
+    assert!(p[2].starts_with("Select a face ("), "{p:?}");
+    // A typed point on the face, and DirectionConstraint=Normal.
+    let r = run(
+        CommandId::MoveFace,
+        &[
+            Input::Text("id1"),
+            Input::Text("DirectionConstraint"),
+            Input::Text("Normal"),
+            Input::Text("5,5,10"),
+            Input::Point(a),
+            Input::Point(b),
+        ],
+    )
+    .1
+    .unwrap();
+    assert_eq!(r.faces, Vec::<u32>::new());
+    assert_eq!(r.picks, vec![[5.0, 5.0, 10.0], a, b]);
+    assert_eq!(r.corners, "Normal");
+    // MoveEdge: an edge clicked at the first prompt names the solid AND the edge.
+    let pick = format!("{}id3 4", sc::EDGE_PICK);
+    let (p, r, _) = run(
+        CommandId::MoveEdge,
+        &[Input::Text(&pick), Input::Point(a), Input::Point(b)],
+    );
+    assert!(p[0].starts_with("Select edges ("), "{p:?}");
+    assert!(p[1].starts_with("Point to move from ("), "{p:?}");
+    let r = r.unwrap();
+    assert_eq!(
+        (r.names.clone(), r.faces.clone(), r.corners.clone()),
+        (vec!["id3".to_string()], vec![4], "None".to_string())
+    );
+}
