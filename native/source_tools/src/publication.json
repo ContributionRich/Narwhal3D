@@ -684,6 +684,7 @@
       "spike/test_planar_area.py",
       "native/source_tools/tests/ui_asset_admission.rs",
       "native/source_tools/tests/gpu_shaders.rs",
+      "native/source_tools/tests/painter_line_width.rs",
       "spike/test_surface_mass.py",
       "spike/test_cmdbar_native_paint_gui.py"
     ]

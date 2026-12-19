@@ -24,6 +24,7 @@
 #include "DNA_ID_enums.h"
 #include "DNA_image_types.h"
 #include "DNA_screen_types.h"
+#include "DNA_userdef_types.h"
 #include "DNA_windowmanager_types.h"
 #include "GPU_batch.hh"
 #include "GPU_context.hh"
@@ -232,6 +233,12 @@ struct Target {
   bool inline_pass = false;
 };
 
+/* The logical width that GPU_line_width() turns back into `physical` at `pixelsize`. */
+static float painter_logical_line_width(const float physical, const float pixelsize)
+{
+  return (pixelsize > 0.0f) ? physical / pixelsize : physical;
+}
+
 /* Same state contract as the window overlay pass: pixel-space ortho, no scissor,
  * alpha blending; everything is restored on exit, the framebuffer is never rebound.
  * A region target gets exactly the viewport and projection its own draw pass uses
@@ -271,6 +278,10 @@ class PainterGPUState {
     GPU_write_mask(GPU_WRITE_COLOR);
     GPU_face_culling(GPU_CULL_NONE);
     GPU_stencil_test(GPU_STENCIL_NONE);
+    /* A list starts at line width 1 (the recorder's `_line_width = 1.0`; it records
+     * LINE_WIDTH only on a change). Without this a list inherited whatever width the
+     * last paint left, and markers and dashes drew 2x, 4x... too thick (bug #161). */
+    GPU_line_width(1.0f);
   }
   ~PainterGPUState()
   {
@@ -281,7 +292,10 @@ class PainterGPUState {
     GPU_scissor(scissor_[0], scissor_[1], scissor_[2], scissor_[3]);
     GPU_scissor_test(false);
     GPU_blend(blend_);
-    GPU_line_width(line_width_);
+    /* GPU_line_width_get() is PHYSICAL (width x U.pixelsize) but GPU_line_width() takes
+     * LOGICAL pixels and multiplies again: restoring get() as-is doubled the width on
+     * every paint at pixel size 2 (bug #161). Undo the factor so the restore is exact. */
+    GPU_line_width(painter_logical_line_width(line_width_, U.pixelsize));
     GPU_depth_test(depth_);
     GPU_write_mask(mask_);
     GPU_face_culling(cull_);
