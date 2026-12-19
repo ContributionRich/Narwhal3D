@@ -454,7 +454,7 @@ pub mod unix {
             return false;
         }
         // SO_ACCEPTCONN reads 0 on a connected stream and nonzero on a listener.
-        // macOS answers EINVAL for connected sockets instead of 0, so an
+        // Some platforms answer EINVAL for connected sockets instead of 0, so an
         // unreadable value is not listening; only a read nonzero value refuses.
         if sockopt(fd, libc::SO_TYPE) != Some(libc::SOCK_STREAM)
             || sockopt(fd, libc::SO_ACCEPTCONN).is_some_and(|listening| listening != 0)

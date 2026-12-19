@@ -410,8 +410,8 @@ mod tests {
     fn read_input_refuses_symlink_and_missing() {
         let root = std::env::temp_dir().join(format!("ui-asset-admission-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
-        // The admission walk refuses any symlinked ancestor; on macOS temp_dir is
-        // reached through /var -> /private/var, so admit the resolved path.
+        // The admission walk refuses any symlinked ancestor; the temp dir may be
+        // reached through a symlinked ancestor, so admit the resolved path.
         let root = fs::canonicalize(&root).unwrap();
         let safe = root.join("safe.png");
         fs::write(&safe, b"bytes").unwrap();
