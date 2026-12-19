@@ -68,7 +68,46 @@ pub const SELECTION_RECT_FILL_ALPHA: f64 = 0.16;
 pub const SELECTION_RECT_STROKE_PX: f64 = 2.0;
 /// Baseline above a row's bottom edge.
 const BASELINE: f64 = 5.0;
-pub const THEME: ThemeId = ThemeId::Dark;
+/// MEASURED narwhal3d/design.py `DEFAULT_THEME`: the Blender app opens Light.
+pub const DEFAULT_THEME: ThemeId = ThemeId::Light;
+
+/// The theme the Blender app chooses (narwhal3d/design.py `theme_name`): a valid
+/// `NARWHAL3D_THEME` (trimmed, any case: ui_core `normalize_theme_name`, which
+/// design.py calls), else the saved `theme` preference (preferences.py `get`,
+/// choices exactly "light" / "dark"), else [`DEFAULT_THEME`].
+pub fn resolve_theme(env: Option<&str>, saved: Option<&str>) -> ThemeId {
+    if let Some(t) = env.and_then(narwhal_ui_core::theme::normalize_theme_name) {
+        return t;
+    }
+    match saved {
+        Some("light") => ThemeId::Light,
+        Some("dark") => ThemeId::Dark,
+        _ => DEFAULT_THEME,
+    }
+}
+
+static THEME_CELL: std::sync::OnceLock<ThemeId> = std::sync::OnceLock::new();
+#[cfg(test)]
+thread_local! {
+    /// Tests pick a theme per thread (the process theme is chosen once).
+    pub static TEST_THEME: std::cell::Cell<Option<ThemeId>> = const { std::cell::Cell::new(None) };
+}
+
+/// The host's theme, chosen once at start like design.py's module-level `THEME`.
+pub fn theme() -> ThemeId {
+    #[cfg(test)]
+    if let Some(t) = TEST_THEME.with(|c| c.get()) {
+        return t;
+    }
+    *THEME_CELL.get_or_init(|| {
+        let env = std::env::var("NARWHAL3D_THEME").ok();
+        let saved = crate::prefs::path()
+            .ok()
+            .map(|p| narwhal_application_core::user_settings::read_preferences(&p))
+            .and_then(|m| m.get("theme").and_then(|v| v.as_str()).map(str::to_owned));
+        resolve_theme(env.as_deref(), saved.as_deref())
+    })
+}
 
 pub fn band_height() -> u32 {
     STATUS_H + COMMAND_H
@@ -80,7 +119,7 @@ pub fn viewport_height(height: u32) -> u32 {
 }
 
 pub fn token(name: &str) -> [f64; 4] {
-    let c = token_rgb(THEME, name).unwrap_or([255, 0, 255]);
+    let c = token_rgb(theme(), name).unwrap_or([255, 0, 255]);
     [
         c[0] as f64 / 255.0,
         c[1] as f64 / 255.0,
@@ -291,7 +330,10 @@ impl HostUi {
                 .collect(),
             layout: None,
             chrome: None,
-            chrome_state: ChromeState::default(),
+            chrome_state: ChromeState {
+                theme: theme(),
+                ..ChromeState::default()
+            },
             review: None,
             pending_images: Vec::new(),
             failed_images: Default::default(),
@@ -743,7 +785,7 @@ impl HostUi {
         }
 
         let b = self.bands(width, height);
-        golden::draw_statusbar(&mut l, THEME, &self.cells(), w, 0.0, b.status_h)?;
+        golden::draw_statusbar(&mut l, theme(), &self.cells(), w, 0.0, b.status_h)?;
 
         // Command line.
         let y0 = b.console[1];
@@ -1235,6 +1277,46 @@ mod tests {
             |o| matches!(o, narwhal_ui_paint_wgpu::PaintOp::Text { text, .. } if text == "ab"),
         );
         assert!(typed, "no composition: the line draws whole");
+    }
+
+    /// MEASURED narwhal3d/design.py `theme_name` / `DEFAULT_THEME`: env first (any
+    /// case, trimmed), then the saved preference (exact), else Light.
+    #[test]
+    fn the_theme_is_chosen_like_the_blender_app() {
+        use ThemeId::{Dark, Light};
+        assert_eq!(resolve_theme(None, None), Light);
+        assert_eq!(resolve_theme(Some(""), None), Light);
+        assert_eq!(resolve_theme(Some(" DARK "), None), Dark);
+        assert_eq!(resolve_theme(Some("dark"), Some("light")), Dark);
+        assert_eq!(resolve_theme(Some("light"), Some("dark")), Light);
+        assert_eq!(resolve_theme(Some("blue"), Some("dark")), Dark);
+        assert_eq!(resolve_theme(None, Some("Dark")), Light);
+        assert_eq!(resolve_theme(Some("blue"), Some("x")), Light);
+    }
+
+    /// The chrome follows the host theme: the command console's background is the
+    /// theme's CONSOLE_BG (narwhal3d/design.py palettes via ui_core theme.rs: light
+    /// F7F9FC, dark 262626), and the docked chrome is given the same theme.
+    #[test]
+    fn the_console_and_chrome_draw_in_the_chosen_theme() {
+        for (t, want) in [
+            (ThemeId::Light, [0xF7, 0xF9, 0xFC]),
+            (ThemeId::Dark, [0x26, 0x26, 0x26]),
+        ] {
+            TEST_THEME.with(|c| c.set(Some(t)));
+            let mut ui = HostUi::new();
+            assert_eq!(ui.chrome_state.theme, t);
+            let list = decode_v4(&ui.encode(640, 400, &mut mono).unwrap()).unwrap();
+            let want = want.map(|v| v as f32 / 255.0);
+            let found = list.ops.iter().any(|o| match o {
+                narwhal_ui_paint_wgpu::PaintOp::Rect { rect, color } => {
+                    rect[2] - rect[0] > 300.0 && (0..3).all(|k| (color[k] - want[k]).abs() < 1e-3)
+                }
+                _ => false,
+            });
+            assert!(found, "{t:?}: console background {want:?}");
+        }
+        TEST_THEME.with(|c| c.set(None));
     }
 
     fn pane_x(ui: &HostUi, id: &str) -> f64 {

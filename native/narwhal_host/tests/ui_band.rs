@@ -236,14 +236,19 @@ fn a_typed_line_is_drawn_and_undo_removes_it() {
     let f = fx.frame(&["--type", "Line\\n0,-25,0\\n40,-25,0\\n"]);
     // The exact line's midpoint is drawn in the theme WIRE colour: MEASURED
     // narwhal3d/ui.py `_curve_colour_map` / `WIRE_COLOR` (a curve on a black layer
-    // draws in design.WIRE). On the host's dark theme that is light (C9D1DB) over the
-    // dark VIEWPORT_BG, so the line is at least 40 lighter than the same pixel
-    // without it (a 1-pixel line straddling two rows resolves to part coverage).
+    // draws in design.WIRE). In either theme WIRE contrasts with VIEWPORT_BG (light,
+    // the default per design.py DEFAULT_THEME: black over AAB5C1; dark: C9D1DB over
+    // 2C2C2C), so the line moves every channel at least 40 toward WIRE from the same
+    // pixel without it (a 1-pixel line straddling two rows resolves to part coverage).
+    let wire = rgb(ui::token("WIRE"));
     let (mx, my) = narwhal_host::snap::project(scene.camera(), [20.0, -25.0, 0.0]).unwrap();
     let dark = (-2..=2).any(|dy: i32| {
         let (x, y) = (mx as u32, (my as i32 + dy) as u32);
         let (c, b) = (px(&f, x, y), px(&base, x, y));
-        (0..3).all(|k| c[k] as i32 - b[k] as i32 >= 40)
+        (0..3).all(|k| {
+            let toward = (wire[k] as i32 - b[k] as i32).signum();
+            (c[k] as i32 - b[k] as i32) * toward >= 40
+        })
     });
     assert!(dark, "line drawn at its midpoint");
     assert!(above_band(&f) != above_band(&base));

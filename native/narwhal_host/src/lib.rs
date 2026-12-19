@@ -730,9 +730,17 @@ mod pane_modes {
         let blended = px
             .chunks_exact(4)
             .filter(|p| {
-                // A grey-to-red (160,160,160)-(200,0,0) mixture: red rises as green and
-                // blue fall together (the red X axis is darker than the background).
-                p[0] >= 158 && p[1] > 20 && p[1] < 140 && (p[1] as i32 - p[2] as i32).abs() <= 3
+                // A background-to-red (200,0,0) mixture: every channel lies on the line
+                // between the theme background (MEASURED design.py DEFAULT_THEME light,
+                // VIEWPORT_BG AAB5C1) and the edge colour, partway along it.
+                let bg = render::background().map(|v| v * 255.0);
+                let edge = [200.0, 0.0, 0.0];
+                let t = (bg[1] - p[1] as f64) / bg[1];
+                (0.15..0.85).contains(&t)
+                    && (0..3).all(|c| {
+                        let want = bg[c] + (edge[c] - bg[c]) * t;
+                        (p[c] as f64 - want).abs() <= 12.0
+                    })
             })
             .count();
         assert!(blended > 20, "{blended} blended edge pixels");
@@ -902,6 +910,70 @@ mod pane_modes {
             hot[0] > 150.0 && (0.8..0.9).contains(&ratio),
             "selected wire {hot:?}"
         );
+    }
+
+    /// The viewport follows the host theme (MEASURED narwhal3d/grid_render.py `draw`
+    /// and ui.py `WIRE_COLOR`: design VIEWPORT_BG and WIRE; Light by default,
+    /// design.py `DEFAULT_THEME`): light AAB5C1 background with a black wire, dark
+    /// 2C2C2C with C9D1DB.
+    #[test]
+    fn the_viewport_draws_in_each_theme() {
+        for (t, bg, wire) in [
+            (
+                narwhal_ui_core::theme::ThemeId::Light,
+                [0xAA, 0xB5, 0xC1],
+                [0x00, 0x00, 0x00],
+            ),
+            (
+                narwhal_ui_core::theme::ThemeId::Dark,
+                [0x2C, 0x2C, 0x2C],
+                [0xC9, 0xD1, 0xDB],
+            ),
+        ] {
+            ui::TEST_THEME.with(|c| c.set(Some(t)));
+            let doc = Document {
+                objects: vec![document::Object {
+                    id: [1; 16],
+                    color: [0, 0, 0, 255],
+                    geometry: document::Geometry::Curve(document::NurbsCurve {
+                        order: 2,
+                        knots: vec![0.0, 1.0],
+                        cvs: vec![-6.5, 2.5, 0.0, 1.0, -1.5, 2.5, 0.0, 1.0],
+                        rational: false,
+                    }),
+                }],
+                ..Default::default()
+            };
+            let mut scene = Scene::new(doc, 201.0, 201.0);
+            scene.active = 0;
+            scene.maximize(true);
+            scene.views[0].mode = Mode::Wireframe;
+            scene.views[0]
+                .camera
+                .zoom_extents([-12.0, -6.0, 0.0], [12.0, 6.0, 0.0]);
+            let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+            let (w, _h, px) = scene.capture(&gpu, 0).unwrap();
+            let cam = scene.views[0].camera;
+            let near = |p: [f64; 3], want: [i32; 3]| {
+                let (x, y) = snap::project(&cam, p).unwrap();
+                let mut d = i32::MAX;
+                for dy in -1i32..=1 {
+                    for dx in -1i32..=1 {
+                        let k =
+                            ((y as i32 + dy) as usize * w as usize + (x as i32 + dx) as usize) * 4;
+                        let e = (0..3)
+                            .map(|i| (px[k + i] as i32 - want[i]).abs())
+                            .max()
+                            .unwrap();
+                        d = d.min(e);
+                    }
+                }
+                d
+            };
+            assert!(near([-9.5, -4.5, 0.0], bg) <= 3, "{t:?} background");
+            assert!(near([-4.0, 2.5, 0.0], wire) <= 6, "{t:?} wire");
+        }
+        ui::TEST_THEME.with(|c| c.set(None));
     }
 
     /// Perspective views sort glass by distance from the eye: of two half-clear layers

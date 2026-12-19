@@ -41,7 +41,7 @@ pub const SAMPLES: u32 = 4;
 /// host takes the viewport background, grid and axis colours from the theme tokens
 /// (narwhal3d/grid_render.py `draw`: design.VIEWPORT_BG, GRID_MINOR, GRID_MAJOR,
 /// AXIS_X, AXIS_Y; ui.py `VIEWPORT_BG`), so these read the host's theme
-/// ([`crate::ui::THEME`]) the same way.
+/// ([`crate::ui::theme`]) the same way.
 pub fn background() -> [f64; 4] {
     crate::ui::token("VIEWPORT_BG")
 }
