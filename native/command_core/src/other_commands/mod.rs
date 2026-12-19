@@ -32,6 +32,7 @@ pub mod ellipsoid;
 pub mod explode_surfaces;
 pub mod groups;
 pub mod hatch;
+pub mod export_with_origin;
 pub mod history_commands;
 pub mod hydrostatics;
 pub mod join_surfaces;
