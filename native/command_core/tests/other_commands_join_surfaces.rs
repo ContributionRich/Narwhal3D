@@ -1371,3 +1371,31 @@ fn v1_resource_bounds_and_nonfinite_controls() {
     let plan = ready_plan(step);
     assert_eq!(plan.validate(), Ok(()));
 }
+
+#[test]
+fn service_request_validate_refuses_single_operand_join() {
+    let single_operand_request = ServiceRequestV1 {
+        schema_version: SCHEMA_VERSION_V1,
+        correlation: service_corr(41, 1),
+        request: FamilyServiceRequestV1::JoinSurfaceGroups {
+            ordered_operands: vec![surface_op(F0, 1, LAYER_A, b"f0")],
+            surface_tolerance: 0.02,
+        },
+    };
+
+    let err = single_operand_request.validate().unwrap_err();
+    assert_eq!(err.code, ErrorCodeV1::TooFewSurfaces);
+    assert_eq!(err.field, FamilyFieldV1::OrderedOperands);
+    assert!(!err.retryable);
+
+    let step = StepV1 {
+        schema_version: SCHEMA_VERSION_V1,
+        correlation: corr(41, 2),
+        outcome: StepOutcomeV1::AwaitService {
+            request: single_operand_request,
+        },
+    };
+    let step_err = step.validate().unwrap_err();
+    assert_eq!(step_err.code, ErrorCodeV1::TooFewSurfaces);
+    assert_eq!(step_err.field, FamilyFieldV1::OrderedOperands);
+}
