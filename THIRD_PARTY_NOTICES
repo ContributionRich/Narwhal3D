@@ -103,7 +103,7 @@ SOFTWARE.
 
 10. MitCad geometry-kernel facade code
 --------------------------------------
-Use: `native/geometry_core/cpp/face_integral.inc` (span-wise Gauss area and volume integration, from MitCad's `geometry/analysis/src/face_integral.cpp`) and `native/geometry_core/cpp/boolean_cleanup.inc` (internal-edge removal and single-curve seams after a boolean, from `geometry/src/boolean.cpp`) are ported from MitCad, adapted to Narwhal's OCCT adapter. The OCCT patch series in `native/geometry_core/occt_patches/` is separate: it modifies OCCT and stays under OCCT's licence.
+Use: `native/geometry_core/cpp/face_integral.inc` (span-wise Gauss area and volume integration, from MitCad's `geometry/analysis/src/face_integral.cpp`) `native/geometry_core/cpp/boolean_cleanup.inc` (internal-edge removal and single-curve seams after a boolean, from `geometry/src/boolean.cpp`) and `native/geometry_core/cpp/canonical_walked.inc` (walked fillet and chamfer faces put back on their analytic surfaces, from `canonical_walked` in `geometry/src/canonical.cpp`) are ported from MitCad, adapted to Narwhal's OCCT adapter. The OCCT patch series in `native/geometry_core/occt_patches/` is separate: it modifies OCCT and stays under OCCT's licence.
 Source: https://github.com/mitcad/Mitcad (commit 946268f51f7b6e47a353f7806323ef9e3675457b)
 License: MIT. The complete license text follows.
 

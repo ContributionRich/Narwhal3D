@@ -101,6 +101,24 @@
 #include <gp_Pln.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
+// canonical_walked.inc
+#include <BRepLib.hxx>
+#include <BRep_TEdge.hxx>
+#include <BRep_TVertex.hxx>
+#include <ElCLib.hxx>
+#include <GeomAPI_ProjectPointOnSurf.hxx>
+#include <GeomProjLib.hxx>
+#include <Geom_ConicalSurface.hxx>
+#include <Geom_CylindricalSurface.hxx>
+#include <Geom_ElementarySurface.hxx>
+#include <Geom_Plane.hxx>
+#include <Geom_SphericalSurface.hxx>
+#include <Geom_ToroidalSurface.hxx>
+#include <Standard_ErrorHandler.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
+#include <TopTools_ListOfShape.hxx>
+#include <gp_Lin.hxx>
+#include <map>
 
 #include <algorithm>
 #include <array>
@@ -382,6 +400,7 @@ bool is_airtight(const TopoDS_Shape& shape) {
 }
 
 #include "face_integral.inc"
+#include "canonical_walked.inc"
 
 // Faces OCCT's integration rules lose spans on, measured span by span instead
 // (narwhal_span_integral, ported from MitCad, mitcad#139/#140).
@@ -4067,7 +4086,9 @@ TopoDS_Shape make_fixture() {
     if (!fillet.IsDone()) {
       throw std::runtime_error("fixture fillet failed");
     }
-    shape = fillet.Shape();
+    // (Walked faces and edges on their exact surfaces and curves, as every bevel the
+    // adapter replays: canonical_walked.inc.)
+    shape = canonical_walked(shape, fillet.Shape(), {1.0});
   }
   if (!is_airtight(shape)) {
     throw std::runtime_error("fixture is not airtight");

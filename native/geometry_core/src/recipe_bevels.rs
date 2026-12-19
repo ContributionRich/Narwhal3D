@@ -3196,6 +3196,83 @@ mod tests {
         }
     }
 
+    extern "C" {
+        fn narwhal_occt_adapter_bevel_exactness(
+            data: *const u8,
+            length: usize,
+            radius: f64,
+            out: *mut f64,
+        ) -> i32;
+    }
+
+    /// (max edge tolerance, [plane, cylinder, cone, sphere, torus, spline], torus radius error)
+    fn bevel_exactness(bytes: &[u8], radius: f64) -> (f64, [u64; 6], f64) {
+        let mut out = [0.0; 8];
+        let status = unsafe {
+            narwhal_occt_adapter_bevel_exactness(
+                bytes.as_ptr(),
+                bytes.len(),
+                radius,
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status, 0);
+        let kinds = [out[1], out[2], out[3], out[4], out[5], out[6]].map(|n| n as u64);
+        (out[0], kinds, out[7])
+    }
+
+    /// MEASURED (OCCT 8.0.1): OCCT has no analytic construction for a rounding or a bevel
+    /// between a coaxial cylinder and cone, so it walks one: a B-spline ring whose edges
+    /// carry a 4.26e-5 tolerance. canonical_walked (cpp/canonical_walked.inc, after
+    /// MitCad) puts the rounding on its exact torus (at the asked radius) and the bevel on
+    /// its exact cone, with exact circle edges at the confusion tolerance.
+    #[test]
+    fn walked_cylinder_cone_blends_come_back_analytic() {
+        let union = r#"{"kind":"boolean","op":"UNION","a":{"kind":"cylinder","radius":5,"height":10},"b":{"kind":"cone","radius":5,"height":10,"xform":[1,0,0,0, 0,1,0,0, 0,0,1,10, 0,0,0,1]}}"#;
+        let solid = replayed(union);
+        let on_circle = edge_distances(&solid, &[[0.0, 5.0, 10.0]]);
+        let joins: Vec<usize> = on_circle[0]
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| **d < 1e-9)
+            .map(|(i, _)| i + 1)
+            .collect();
+        assert_eq!(joins.len(), 1, "{on_circle:?}");
+        let edge = joins[0];
+        for (kind, expected) in [
+            ("fillet", [1, 1, 1, 0, 1, 0]),
+            ("chamfer", [1, 1, 2, 0, 0, 0]),
+        ] {
+            let json = format!(r#"{{"kind":"{kind}","a":{union},"size":1,"edges":[{edge}]}}"#);
+            let bytes = replayed(&json);
+            let facts = inspect(&bytes);
+            assert_eq!((facts.valid, facts.airtight), (1, 1), "{kind}");
+            let (tolerance, kinds, radius_error) = bevel_exactness(&bytes, 1.0);
+            assert_eq!(kinds, expected, "{kind}: face kinds");
+            assert!(tolerance <= 1.0e-7, "{kind}: edge tolerance {tolerance:e}");
+            assert!(
+                radius_error <= 1.0e-12,
+                "{kind}: torus radius off by {radius_error:e}"
+            );
+        }
+    }
+
+    /// The move fixture's two adjacent r=1 fillets. MEASURED: with MitCad patch 1521
+    /// the kernel walks the second one's corner ball and leaves 1e-4 on its exact
+    /// circle edges, its pole's degenerated edge and their vertices (1e-7 without it);
+    /// canonical_walked brings every one back to 1e-7. (Trivially 1e-7 on the
+    /// unpatched kernel; the case that can fail is the patched one.)
+    #[test]
+    fn adjacent_fillets_keep_confusion_tolerance() {
+        let json = r#"{"kind":"fillet","a":{"kind":"fillet","a":{"kind":"box","dx":20,"dy":10,"dz":33.8393},"size":1,"edges":[4]},"size":1,"edges":[13]}"#;
+        let bytes = replayed(json);
+        let facts = inspect(&bytes);
+        assert_eq!((facts.valid, facts.airtight), (1, 1));
+        let (tolerance, kinds, _) = bevel_exactness(&bytes, 1.0);
+        assert_eq!(kinds, [6, 3, 0, 1, 0, 0]);
+        assert!(tolerance <= 1.0e-7, "edge tolerance {tolerance:e}");
+    }
+
     /// `out[p][e]`: distance from point `p` to unique edge `e` (map order).
     fn edge_distances(bytes: &[u8], points: &[[f64; 3]]) -> Vec<Vec<f64>> {
         let call = |out: &mut [f64]| unsafe {
