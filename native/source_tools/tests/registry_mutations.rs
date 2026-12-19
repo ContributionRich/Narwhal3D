@@ -110,7 +110,7 @@ impl MutationOps for FakeMutationOps {
 }
 
 #[test]
-fn all_43_mutant_anchors_match_live_application_core_sources_uniquely() {
+fn all_52_mutant_anchors_match_live_application_core_sources_uniquely() {
     let root = pure_gate::project_root();
     let crate_dir = root.join("native/application_core");
     let modes = [
@@ -118,7 +118,7 @@ fn all_43_mutant_anchors_match_live_application_core_sources_uniquely() {
         (MutationMode::Witness, 7usize),
         (MutationMode::Live, 2usize),
         (MutationMode::Sharing, 7usize),
-        (MutationMode::Observation, 16usize),
+        (MutationMode::Observation, 25usize),
     ];
     let mut total = 0usize;
     let mut all_names = BTreeSet::new();
@@ -143,7 +143,7 @@ fn all_43_mutant_anchors_match_live_application_core_sources_uniquely() {
             total += 1;
         }
     }
-    assert_eq!(total, 43);
+    assert_eq!(total, 52);
 }
 
 #[test]

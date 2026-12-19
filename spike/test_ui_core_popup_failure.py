@@ -57,7 +57,7 @@ class PopupHostFailureSmokeTests(unittest.TestCase):
         self.win = _win()
         self.ctx = NS(window=self.win, region=NS(type="WINDOW", width=1000, height=800))
         PKG.ui = NS(_text_width=lambda t, s: len(t) * s, app_state=NS(log=self.messages.append))
-        PKG.uiscale = NS(current=lambda: 1)
+        PKG.uiscale = NS(current=lambda: 1, valid_percent=lambda percent: True)
         self.reg = po(popup, "register")
         self.reg.start()
         self._reset()

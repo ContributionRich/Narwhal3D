@@ -63,6 +63,8 @@ def _load_ui_sweep_consumer():
         "_sweep_direction_markers",
         "_draw_sweep_orientation_guides",
         "_sweep_orientation_click",
+        "_restore_line_width",
+        "_logical_line_width",
     }
     nodes = []
     for node in tree.body:
@@ -146,6 +148,8 @@ def _load_ui_sweep_consumer():
         "PREVIEW_COLOR": (0.1, 0.7, 0.9, 1.0),
         "app_state": app_state,
         "_paint_gpu": lambda: fake_gpu,
+        # The guides draw through the recording gpu, which keeps logical widths (#161).
+        "_RECORDER": types.SimpleNamespace(gpu=fake_gpu),
         "_paint_shader": lambda: fake_shader,
         "_paint_batch_for_shader": lambda: (lambda _sh, kind, data: _FakeBatch(kind, data)),
         "_draw_rect": lambda _sh, x0, y0, x1, y1, color: drawn_rects.append((x0, y0, x1, y1, color)),
