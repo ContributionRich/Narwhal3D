@@ -1,0 +1,700 @@
+//! `Curve`, `CurveThroughPt`, `CurveThroughPolyline` and `ExtractWireframe`: the host half
+//! of command_core's `curve_cmds` sessions. Ported from the Python twins
+//! (`narwhal3d/commands.py` CurveCmd, CurveThroughPtCmd, CurveThroughPolylineCmd,
+//! ExtractWireframeCmd and `bridge.make_polyline` / `_make_periodic_curve` /
+//! `make_interpolated_curve` / `extract_wireframe`): the same exact NURBS, names
+//! (`Curve<n>`, `Wireframe<n>`), layers and messages, ONE Undo record per command.
+//!
+//! OURS (intended differences, reported):
+//! - A curve "is a polyline" when it is degree 1 (rhino3dm `IsPolyline` also accepts a
+//!   higher-degree curve made only of straight spans; the native document has none).
+//! - Degree 1 is the native polyline (chord-length knots); rhino3dm answers a
+//!   PolylineCurve / LineCurve there.
+//! - Object names in messages are the object's name, else its id string.
+
+use super::App;
+use crate::document::{Geometry, NurbsCurve};
+use crate::tess::P3;
+use narwhal_command_core::curve_cmds::CurveRequest;
+use narwhal_command_core::engine::CommandId;
+use narwhal_host_document as hd;
+
+fn curve(ctrl: &[P3], knots: Vec<f64>, degree: usize) -> NurbsCurve {
+    NurbsCurve {
+        order: degree + 1,
+        knots,
+        cvs: ctrl.iter().flat_map(|p| [p[0], p[1], p[2], 1.0]).collect(),
+        rational: false,
+    }
+}
+
+/// rhino3dm `NurbsCurve.CreateControlPointCurve(points, max(1, min(degree, n - 1)))`:
+/// clamped, uniform integer knots `0..n - degree` (MEASURED with rhino3dm 8.17: five
+/// points at degree 3 give `[0, 0, 0, 1, 2, 2, 2]`).
+pub(crate) fn control_point_curve(pts: &[P3], degree: i64) -> NurbsCurve {
+    let n = pts.len();
+    let d = (degree.min(n as i64 - 1)).max(1) as usize;
+    if d == 1 {
+        // rhino3dm answers a PolylineCurve / LineCurve: the native polyline form.
+        return crate::geom::polyline(pts);
+    }
+    let spans = n - d;
+    let mut knots = vec![0.0; d];
+    knots.extend((1..spans).map(|i| i as f64));
+    knots.extend(std::iter::repeat_n(spans as f64, d));
+    curve(pts, knots, d)
+}
+
+/// `bridge._make_periodic_curve`: wrap the first `degree` points, uniform knots `0, 1, ...`.
+pub(crate) fn periodic_curve(pts: &[P3], degree: i64) -> Result<NurbsCurve, String> {
+    if pts.len() < 3 {
+        return Err(format!(
+            "a closed (periodic) curve needs at least 3 points (got {})",
+            pts.len()
+        ));
+    }
+    let d = degree.min(pts.len() as i64).max(1) as usize;
+    let ctrl: Vec<P3> = pts.iter().chain(&pts[..d]).copied().collect();
+    let knots = (0..ctrl.len() + d - 1).map(|i| i as f64).collect();
+    Ok(curve(&ctrl, knots, d))
+}
+
+/// MEASURED `_document_tolerance` default.
+const TOLERANCE: f64 = 0.01;
+
+/// MEASURED `native_coil.catenary_plan` / `catenary_mode_plan` error tables.
+fn catenary_error(reason: u32, mode: bool) -> &'static str {
+    match (mode, reason) {
+        (_, 1) => "catenary parameters must be finite; tolerance must be positive",
+        (_, 2) => "direction must be non-zero",
+        (false, 3) => "the supported catenary needs equal-height endpoints",
+        (false, 4) => "ThroughPoint must be the positive midpoint sag on the catenary axis",
+        (false, 5) | (true, 8) => "requested catenary tolerance was not achieved",
+        (true, 3) => {
+            "catenary endpoints must have a non-zero horizontal span perpendicular to the axis"
+        }
+        (true, 4) => "unsupported catenary mode",
+        (true, 5) => "catenary length must be greater than the chord length between endpoints",
+        (true, 6) => "catenary parameter must be positive",
+        (true, 7) => "catenary apex must lie strictly below both endpoints along the catenary axis",
+        _ => "catenary arithmetic could not resolve a finite curve",
+    }
+}
+
+/// MEASURED `native_conic_modes` status messages.
+fn conic_error(e: narwhal_pure_core::conic_modes::ConicNetError) -> &'static str {
+    use narwhal_pure_core::conic_modes::ConicNetError as E;
+    match e {
+        E::CoincidentEnds => "start and end must be different",
+        E::InvalidThroughPoint => {
+            "the through point must lie in the conic plane inside the control triangle"
+        }
+        E::HyperbolaEndOnAxis => "end must lie off the center-focus axis",
+        E::InvalidInput => "invalid conic, parabola, or hyperbola inputs",
+    }
+}
+
+fn interp_error(code: i32) -> String {
+    match code {
+        // interpolate.rs ERR_SIZE.
+        -3 => "interpolation exceeds the native size or degree limit (2048)".into(),
+        _ => "native interpolation refused invalid or non-finite input".into(),
+    }
+}
+
+/// `bridge.make_interpolated_curve(points, degree, style, polyline=...)`.
+pub(crate) fn interpolated_curve(
+    pts: &[P3],
+    degree: i64,
+    style: u8,
+    polyline: bool,
+) -> Result<NurbsCurve, String> {
+    use narwhal_pure_core::interpolate as ip;
+    let kept = if polyline {
+        ip::normalize_closed_polyline(pts)
+    } else {
+        pts
+    };
+    let (ctrl, knots, p) = if kept.len() != pts.len() {
+        if degree != 3 {
+            return Err(format!(
+                "InterpCrv: closed interpolation at degree {degree} is not implemented yet; \
+                 closed curves are built at degree 3"
+            ));
+        }
+        ip::solve_closed(kept, style).map_err(interp_error)?
+    } else {
+        if degree < 1 {
+            return Err(format!("degree must be >= 1 (got {degree})"));
+        }
+        if degree % 2 == 0 {
+            return Err(format!(
+                "interpolation degree must be ODD (got {degree}); the reference CAD \
+                 application's own CreateInterpolatedCurve documents 'Degree must be odd' \
+                 and works best at 3"
+            ));
+        }
+        ip::solve_open(kept, degree.min(2049) as usize, style).map_err(interp_error)?
+    };
+    // rhino3dm's knot array omits the first and last of the full vector.
+    let inner = knots[1..knots.len() - 1].to_vec();
+    Ok(curve(&ctrl, inner, p))
+}
+
+/// `bridge._polyline_vertices` for the native document: a degree-1 curve's vertices.
+fn polyline_vertices(c: &NurbsCurve) -> Option<Vec<P3>> {
+    (c.order == 2).then(|| {
+        c.cvs
+            .chunks_exact(4)
+            .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+            .collect()
+    })
+}
+
+impl App {
+    fn object_id(&self, name: &str) -> Option<hd::Id> {
+        self.scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == name)
+            .map(|o| hd::Id(o.id))
+    }
+
+    /// Publishes `made` (named `base<n>` on `layers`) and removes `remove`, one Undo record.
+    fn publish_curves(
+        &mut self,
+        base: &str,
+        made: Vec<Geometry>,
+        layers: Vec<Option<hd::Id>>,
+        remove: &[String],
+    ) -> Result<Vec<String>, String> {
+        let attrs = self.history.named(base, layers);
+        let names: Vec<String> = attrs.iter().filter_map(|a| a.name.clone()).collect();
+        self.history.set_new_attrs(attrs, Vec::new());
+        let r = self.history.replace(
+            &mut self.scene.doc,
+            remove,
+            made,
+            crate::edit::DEFAULT_COLOR,
+        );
+        self.scene.rebuild();
+        r.map(|_| names)
+    }
+
+    pub(super) fn curves_effect(&mut self, r: CurveRequest) -> Result<(String, bool), String> {
+        match r.command {
+            CommandId::Curve => {
+                let c = if r.closed {
+                    periodic_curve(&r.points, r.degree)?
+                } else {
+                    control_point_curve(&r.points, r.degree)
+                };
+                let expected = r.degree.min(r.points.len() as i64 - 1) as usize;
+                if !r.closed && c.order - 1 != expected {
+                    return Err("Curve: requested NURBS degree could not be constructed".into());
+                }
+                let names =
+                    self.publish_curves("Curve", vec![Geometry::Curve(c)], vec![None], &[])?;
+                Ok((names[0].clone(), true))
+            }
+            CommandId::CurveThroughPt => {
+                let mut pts: Vec<P3> = Vec::new();
+                for n in &r.names {
+                    let id = self.object_id(n);
+                    match id.and_then(|id| self.geometry_of(id)) {
+                        Some(Geometry::Point(p)) => {
+                            if !pts.contains(&p) {
+                                pts.push(p);
+                            }
+                        }
+                        _ => {
+                            let label = id.map_or(n.clone(), |id| self.label_of(id));
+                            return Err(format!("CurveThroughPt: '{label}' is not a point object"));
+                        }
+                    }
+                }
+                if pts.len() < 2 {
+                    return Err(
+                        "CurveThroughPt: at least two distinct point objects are required".into(),
+                    );
+                }
+                let c = if r.interpolated {
+                    interpolated_curve(&pts, r.degree, r.knots, false)
+                        .map_err(|e| format!("CurveThroughPt: {e}"))?
+                } else {
+                    control_point_curve(&pts, r.degree)
+                };
+                let names =
+                    self.publish_curves("Curve", vec![Geometry::Curve(c)], vec![None], &[])?;
+                Ok((
+                    format!("Created {} from {} distinct points", names[0], pts.len()),
+                    true,
+                ))
+            }
+            CommandId::CurveThroughPolyline => {
+                let mut made = Vec::new();
+                for n in &r.names {
+                    let id = self.object_id(n);
+                    let vertices = match id.and_then(|id| self.geometry_of(id)) {
+                        Some(Geometry::Curve(c)) => polyline_vertices(&c),
+                        _ => None,
+                    };
+                    let Some(v) = vertices.filter(|v| v.len() >= 2) else {
+                        let label = id.map_or(n.clone(), |id| self.label_of(id));
+                        return Err(format!("CurveThroughPolyline: '{label}' is not a polyline"));
+                    };
+                    let c = if r.interpolated {
+                        interpolated_curve(&v, r.degree, r.knots, true)
+                            .map_err(|e| format!("CurveThroughPolyline: {e}"))?
+                    } else {
+                        control_point_curve(&v, r.degree)
+                    };
+                    made.push(Geometry::Curve(c));
+                }
+                let k = made.len();
+                let remove = if r.delete_input {
+                    r.names.clone()
+                } else {
+                    Vec::new()
+                };
+                self.publish_curves("Curve", made, vec![None; k], &remove)?;
+                Ok((
+                    format!("Created {k} curve{}", if k == 1 { "" } else { "s" }),
+                    true,
+                ))
+            }
+            CommandId::Catenary => self.catenary(&r),
+            CommandId::Conic => self.conic(&r),
+            _ => self.extract_wireframe(&r),
+        }
+    }
+
+    /// MEASURED `CatenaryCmd.execute` (`catenary.make_curve` / `make_mode_curve` are the
+    /// pure_core planners; tolerance = the document's 0.01).
+    fn catenary(&mut self, r: &CurveRequest) -> Result<(String, bool), String> {
+        use narwhal_pure_core::{catenary as cm, coil};
+        let p = &r.points;
+        let planned = if r.mode == "ThroughPoint" {
+            coil::catenary_through_curve(p[0], p[1], p[2], p[3], TOLERANCE)
+                .map(|c| (c, p[3]))
+                .map_err(|e| catenary_error(e, false))
+        } else {
+            let (mode, apex) = match r.mode.as_str() {
+                "Length" => (cm::CATENARY_MODE_LENGTH, None),
+                "Parameter" => (cm::CATENARY_MODE_PARAMETER, None),
+                _ => (cm::CATENARY_MODE_APEX, p.get(3).copied()),
+            };
+            let v = if apex.is_some() { 0.0 } else { r.value };
+            cm::catenary_mode_curve(mode, p[0], p[1], p[2], v, apex, TOLERANCE)
+                .map_err(|e| catenary_error(e, true))
+        };
+        let ((poles, knots, deviation), apex) = planned.map_err(|e| format!("Catenary: {e}"))?;
+        let mut c = curve(&poles, knots, 3);
+        let output = if r.polyline_count >= 2 {
+            let n = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, false)
+                .ok_or("Catenary: the planned curve is not a valid NURBS")?;
+            let (t0, t1) = n.domain();
+            let k = r.polyline_count as usize;
+            let pts: Vec<P3> = (0..k)
+                .map(|i| n.point(t0 + (t1 - t0) * i as f64 / (k - 1) as f64))
+                .collect();
+            c = crate::geom::polyline(&pts);
+            "Polyline"
+        } else {
+            "Smooth"
+        };
+        let mut made = vec![Geometry::Curve(c)];
+        let attrs_cat = self.history.named("Catenary", [None]);
+        let display = attrs_cat[0].name.clone().unwrap_or_default();
+        let mut attrs = attrs_cat;
+        if r.mark_apex {
+            made.push(Geometry::Point(apex));
+            attrs.extend(self.history.named("Point", [None]));
+        }
+        self.history.set_new_attrs(attrs, Vec::new());
+        let res = self
+            .history
+            .add_all(&mut self.scene.doc, made, crate::edit::DEFAULT_COLOR);
+        self.scene.rebuild();
+        res?;
+        Ok((
+            format!(
+                "Created {display} ({output}; approximate NURBS deviation {})",
+                narwhal_pure_core::coords_message::py_format_g_prec(deviation, 3)
+            ),
+            true,
+        ))
+    }
+
+    /// MEASURED `ConicCmd.execute` (`conics.make_conic` / `rho_from_point`, pure_core).
+    fn conic(&mut self, r: &CurveRequest) -> Result<(String, bool), String> {
+        use narwhal_pure_core::conic_modes as cm;
+        let (s, e, a) = (r.points[0], r.points[1], r.points[2]);
+        let net = if r.value.is_nan() {
+            cm::conic_rho_from_point(s, e, a, r.points[3])
+                .and_then(|n| cm::conic_from_rho(s, e, a, n.meta[6]))
+        } else {
+            cm::conic_from_rho(s, e, a, r.value)
+        };
+        let net = net.map_err(|err| format!("Conic: {}", conic_error(err)))?;
+        let rho = net.meta[6];
+        let c = NurbsCurve {
+            order: 3,
+            knots: net.knots.to_vec(),
+            cvs: net.homogeneous.to_vec(),
+            rational: net.is_rational,
+        };
+        let names = self.publish_curves("Conic", vec![Geometry::Curve(c)], vec![None], &[])?;
+        Ok((
+            format!(
+                "Created {} (rho {}, exact rational quadratic)",
+                names[0],
+                narwhal_pure_core::coords_message::py_format_g(rho)
+            ),
+            true,
+        ))
+    }
+
+    /// MEASURED `ExtractWireframeCmd.execute` + `bridge.extract_wireframe`.
+    fn extract_wireframe(&mut self, r: &CurveRequest) -> Result<(String, bool), String> {
+        let mut made = Vec::new();
+        let mut layers = Vec::new();
+        let mut sources: Vec<&str> = Vec::new();
+        for n in &r.names {
+            let Some(id) = self.object_id(n) else {
+                continue;
+            };
+            let (curves, source) = match self.geometry_of(id) {
+                Some(Geometry::Solid(src)) => (crate::exact::edge_curves(&src)?, "master"),
+                Some(Geometry::Brep { edges, .. }) => (edges, "brep"),
+                _ => continue,
+            };
+            if curves.is_empty() {
+                continue;
+            }
+            if !sources.contains(&source) {
+                sources.push(source);
+            }
+            let layer = if r.input_layer {
+                self.layer_id_of(id)
+            } else {
+                None
+            };
+            layers.extend(std::iter::repeat_n(layer, curves.len()));
+            made.extend(curves.into_iter().map(Geometry::Curve));
+        }
+        if made.is_empty() {
+            return Err(
+                "ExtractWireframe: nothing to extract -- select a surface or \
+                        polysurface (a curve is already a wireframe)"
+                    .into(),
+            );
+        }
+        let k = made.len();
+        self.publish_curves("Wireframe", made, layers, &[])?;
+        sources.sort_unstable();
+        let how = sources.join("+");
+        let detail = if how == "master" {
+            "the ANALYTIC edges of the kernel master".to_string()
+        } else {
+            format!("edges from {how}")
+        };
+        Ok((
+            format!("Extracted {k} wireframe curve(s) -- {detail}"),
+            true,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{app, typed};
+    use super::*;
+
+    fn said(a: &App, line: &str) -> bool {
+        a.hud.cmd.transcript().iter().any(|l| l.starts_with(line))
+    }
+
+    fn last_curve(a: &App) -> NurbsCurve {
+        match &a.scene.doc.objects.last().expect("an object").geometry {
+            Geometry::Curve(c) => c.clone(),
+            g => panic!("not a curve: {g:?}"),
+        }
+    }
+
+    fn name_of(a: &App, k: usize) -> String {
+        let id = hd::Id(a.scene.doc.objects[k].id);
+        a.label_of(id)
+    }
+
+    /// Curve (Python CurveCmd + bridge.make_polyline): rhino3dm's clamped integer knots,
+    /// the Python name, Undo of a pick, sticky Degree, and the periodic Close.
+    #[test]
+    fn curve_like_python() {
+        let mut a = app();
+        typed(
+            &mut a,
+            "Curve\n0,0,0\n1,0,0\n2,1,0\nUndo\n2,1,0\n3,0,0\n4,2,0\n\n",
+        );
+        assert!(said(&a, "Curve: removed the last point (2 left)"));
+        assert!(said(&a, "Created Curve1"), "{:?}", a.hud.cmd.transcript());
+        let c = last_curve(&a);
+        // MEASURED rhino3dm CreateControlPointCurve(5 points, 3).
+        assert_eq!(
+            (c.order, c.knots.clone()),
+            (4, vec![0., 0., 0., 1., 2., 2., 2.])
+        );
+        assert_eq!(name_of(&a, 0), "Curve1");
+        typed(&mut a, "Curve\nDegree=2\n0,0,0\n1,0,0\n\n");
+        assert_eq!(last_curve(&a).order, 2, "two points drop the degree to 1");
+        // Degree=2 persists after the commit.
+        typed(&mut a, "Curve\n0,0,0\n1,0,0\n1,1,0\n0,1,0\nClose\n");
+        let c = last_curve(&a);
+        assert_eq!(c.order, 3, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(c.cvs.len() / 4, 6, "4 unique + 2 wrapped");
+        assert_eq!(c.knots, (0..7).map(f64::from).collect::<Vec<_>>());
+        typed(&mut a, "Curve\n0,0,0\n\n");
+        assert!(said(&a, "Need at least 2 points"));
+        assert_eq!(a.scene.doc.objects.len(), 3);
+    }
+
+    /// CurveThroughPt / CurveThroughPolyline (Python twins): distinct points, the
+    /// exact interpolant through them, DeleteInput in the same record, refusals by name.
+    #[test]
+    fn curve_through_points_and_polylines_like_python() {
+        let mut a = app();
+        for p in ["0,0,0", "1,2,0", "3,1,0", "1,2,0", "5,0,0"] {
+            typed(&mut a, &format!("Point\n{p}\n"));
+        }
+        a.scene.selected = (0..5).collect();
+        a.sync();
+        typed(&mut a, "CurveThroughPt\n");
+        assert!(
+            said(&a, "Created Curve1 from 4 distinct points"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(last_curve(&a).knots, vec![0., 0., 0., 1., 1., 1.]);
+        a.scene.selected.clear();
+        a.sync();
+        let ids: Vec<String> = [0, 1, 2, 4]
+            .map(|k| a.scene.doc.objects[k].id_string())
+            .into();
+        typed(
+            &mut a,
+            &format!(
+                "CurveThroughPt\nCurveType=Interpolated\n{}\n\n",
+                ids.join("\n")
+            ),
+        );
+        let c = last_curve(&a);
+        let n = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, false)
+            .expect("valid");
+        let (t0, t1) = n.domain();
+        assert!(n.point(t0) == [0.0, 0.0, 0.0] && n.point(t1) == [5.0, 0.0, 0.0]);
+        typed(
+            &mut a,
+            &format!(
+                "CurveThroughPt\nCurveType=Interpolated\nDegree=2\n{}\n{}\n\n",
+                ids[0], ids[1]
+            ),
+        );
+        assert!(
+            said(
+                &a,
+                "CurveThroughPt: interpolation degree must be ODD (got 2)"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        a.scene.selected = vec![5];
+        a.sync();
+        typed(&mut a, "CurveThroughPt\n");
+        let bad = format!("CurveThroughPt: '{}' is not a point object", name_of(&a, 5));
+        assert!(said(&a, &bad), "{:?}", a.hud.cmd.transcript());
+
+        let before = a.scene.doc.objects.len();
+        typed(&mut a, "Polyline\n0,0,0\n4,0,0\n4,3,0\n0,3,0\n\n");
+        let pl = a.scene.doc.objects[before].id_string();
+        typed(
+            &mut a,
+            &format!("CurveThroughPolyline\nDeleteInput=Yes\n{pl}\n\n"),
+        );
+        assert!(said(&a, "Created 1 curve"), "{:?}", a.hud.cmd.transcript());
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            before + 1,
+            "the polyline went in the same step"
+        );
+        assert_eq!(last_curve(&a).order, 4);
+        assert!(a.history.undo(&mut a.scene.doc));
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            before + 1,
+            "one Undo restores the input"
+        );
+        assert_eq!(a.scene.doc.objects[before].id_string(), pl);
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "CurveThroughPolyline\n");
+        let bad = format!(
+            "CurveThroughPolyline: '{}' is not a polyline",
+            name_of(&a, 0)
+        );
+        assert!(said(&a, &bad), "{:?}", a.hud.cmd.transcript());
+    }
+
+    /// ExtractWireframe (Python ExtractWireframeCmd): the master's exact edges, named
+    /// `Wireframe<n>` on the current layer (or each input's), one Undo record.
+    #[test]
+    fn extract_wireframe_like_python() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "ExtractWireframe\n");
+        assert!(said(
+            &a,
+            "ExtractWireframe: nothing to extract -- select a surface or"
+        ));
+        let bx = super::super::tests::solid(
+            &mut a,
+            r#"{"kind":"box","dx":1,"dy":1,"dz":1,"xform":[1,0,0,9,0,1,0,0,0,0,1,0,0,0,0,1]}"#,
+        );
+        let k = a.scene.doc.objects.len() - 1;
+        let id = hd::Id(a.scene.doc.objects[k].id);
+        let au = a.history.authority.as_mut().unwrap();
+        let settings = au.doc.layers()[0].clone();
+        let mut t = au.doc.begin("Layer");
+        let layer = t.add_layer_path("Other", &settings).unwrap();
+        t.commit();
+        au.set_properties(&[id], None, Some(layer)).unwrap();
+        a.scene.selected.clear();
+        a.sync();
+        typed(
+            &mut a,
+            &format!("ExtractWireframe\nOutputLayer=Input\n{bx}\n\n"),
+        );
+        assert!(
+            said(
+                &a,
+                "Extracted 12 wireframe curve(s) -- the ANALYTIC edges of the kernel master"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.scene.doc.objects.len(), 2 + 12);
+        assert_eq!(name_of(&a, 2), "Wireframe1");
+        let w = hd::Id(a.scene.doc.objects[13].id);
+        assert_eq!(a.layer_id_of(w), Some(layer));
+        assert!(a.history.undo(&mut a.scene.doc));
+        assert_eq!(a.scene.doc.objects.len(), 2);
+    }
+
+    /// Catenary (Python CatenaryCmd): Enter takes the default axis, the pure_core planner's
+    /// exact cubic, Output=Polyline sampling, MarkApex in the same Undo record.
+    #[test]
+    fn catenary_like_python() {
+        let mut a = app();
+        typed(&mut a, "Catenary\n0,0,0\n10,0,0\n\n5,3,0\n");
+        let msg = "Created Catenary1 (Smooth; approximate NURBS deviation ";
+        assert!(said(&a, msg), "{:?}", a.hud.cmd.transcript());
+        let c = last_curve(&a);
+        assert_eq!(c.order, 4);
+        let n = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, false)
+            .expect("valid");
+        let (t0, t1) = n.domain();
+        let near = |p: P3, q: P3| (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9);
+        assert!(near(n.point(t0), [0.0; 3]) && near(n.point(t1), [10.0, 0.0, 0.0]));
+        assert!(
+            near(n.point(0.5 * (t0 + t1)), [5.0, 3.0, 0.0]),
+            "the sag point"
+        );
+        typed(
+            &mut a,
+            "Catenary\nOutput=Polyline\nPointCount=5\nMarkApex=Yes\n0,0,0\n10,0,0\n\n5,3,0\n",
+        );
+        assert!(said(
+            &a,
+            "Created Catenary2 (Polyline; approximate NURBS deviation "
+        ));
+        assert_eq!(a.scene.doc.objects.len(), 3);
+        assert_eq!(
+            a.scene.doc.objects[2].geometry,
+            Geometry::Point([5.0, 3.0, 0.0])
+        );
+        assert_eq!(name_of(&a, 2), "Point1");
+        match &a.scene.doc.objects[1].geometry {
+            Geometry::Curve(c) => assert_eq!((c.order, c.cvs.len() / 4), (2, 5)),
+            g => panic!("{g:?}"),
+        }
+        assert!(a.history.undo(&mut a.scene.doc));
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            1,
+            "curve and apex in one Undo record"
+        );
+        typed(&mut a, "Catenary\n0,0,0\n10,0,0\n\n5,-3,0\n");
+        assert!(said(
+            &a,
+            "Catenary: ThroughPoint must be the positive midpoint sag on the catenary axis"
+        ));
+        typed(&mut a, "Catenary\nMode=Length\n0,0,0\n10,0,0\n\n5\n");
+        assert!(said(
+            &a,
+            "Catenary: catenary length must be greater than the chord length between endpoints"
+        ));
+    }
+
+    /// Conic (Python ConicCmd): Enter at the rho prompt is 0.5, a typed rho, Apex order,
+    /// a curvature point, and the exact rational quadratic.
+    #[test]
+    fn conic_like_python() {
+        let mut a = app();
+        typed(&mut a, "Conic\n0,0,0\n10,0,0\n5,5,0\n\n");
+        assert!(
+            said(&a, "Created Conic1 (rho 0.5, exact rational quadratic)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let c = last_curve(&a);
+        assert_eq!((c.order, c.knots.clone()), (3, vec![0., 0., 1., 1.]));
+        assert!(
+            (c.cvs[7] - 1.0).abs() < 1e-12,
+            "rho 0.5: the middle weight is 1"
+        );
+        typed(&mut a, "Conic\nApex\n0,0,0\n5,5,0\n10,0,0\n0.25\n");
+        assert!(said(&a, "Conic: pick start, apex, then end"));
+        assert!(said(
+            &a,
+            "Created Conic2 (rho 0.25, exact rational quadratic)"
+        ));
+        let c = last_curve(&a);
+        assert!((c.cvs[7] - 1.0 / 3.0).abs() < 1e-12, "{c:?}");
+        assert!(
+            (c.cvs[4] / c.cvs[7] - 5.0).abs() < 1e-12,
+            "the apex is the middle CV"
+        );
+        typed(&mut a, "Conic\n0,0,0\n10,0,0\n5,5,0\n5,2.5,0\n");
+        assert!(
+            said(&a, "Created Conic3 (rho "),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "Conic\n0,0,0\n0,0,0\n5,5,0\n\n");
+        assert!(said(&a, "Conic: start and end must be different"));
+        assert_eq!(a.scene.doc.objects.len(), 3);
+    }
+
+    #[test]
+    fn control_point_knots_match_rhino3dm() {
+        let p = |x: f64| [x, x * x, 0.0];
+        let c = control_point_curve(&[p(0.), p(1.), p(2.)], 1);
+        assert_eq!(c, crate::geom::polyline(&[p(0.), p(1.), p(2.)]));
+        let c = control_point_curve(&[p(0.), p(1.), p(2.)], 3);
+        assert_eq!((c.order, c.knots), (3, vec![0., 0., 1., 1.]));
+        let c = control_point_curve(&[p(0.), p(1.), p(2.), p(3.), p(4.), p(5.)], 2);
+        assert_eq!(c.knots, vec![0., 0., 1., 2., 3., 4., 4.]);
+    }
+}

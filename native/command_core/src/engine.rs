@@ -22,6 +22,7 @@ use crate::array_linear;
 use crate::array_polar;
 use crate::crv_deviation;
 use crate::curvature;
+use crate::curve_cmds;
 use crate::divide;
 use crate::ellipse;
 use crate::extend;
@@ -137,6 +138,12 @@ pub enum CommandId {
     SrfPt = 66,
     DupEdge = 67,
     DupBorder = 68,
+    Curve = 84,
+    CurveThroughPt = 85,
+    CurveThroughPolyline = 86,
+    ExtractWireframe = 87,
+    Catenary = 88,
+    Conic = 89,
 }
 
 impl CommandId {
@@ -205,6 +212,12 @@ impl CommandId {
             66 => Some(Self::SrfPt),
             67 => Some(Self::DupEdge),
             68 => Some(Self::DupBorder),
+            84 => Some(Self::Curve),
+            85 => Some(Self::CurveThroughPt),
+            86 => Some(Self::CurveThroughPolyline),
+            87 => Some(Self::ExtractWireframe),
+            88 => Some(Self::Catenary),
+            89 => Some(Self::Conic),
             71 => Some(Self::Orient),
             72 => Some(Self::Orient3Pt),
             42 => Some(Self::Join),
@@ -871,6 +884,12 @@ impl CommandId {
             | Self::SrfPt
             | Self::DupEdge
             | Self::DupBorder) => surface_cmds::descriptor(c),
+            c @ (Self::Curve
+            | Self::CurveThroughPt
+            | Self::CurveThroughPolyline
+            | Self::ExtractWireframe
+            | Self::Catenary
+            | Self::Conic) => curve_cmds::descriptor(c),
             // MEASURED: commands.py SplitCmd; `split::SplitState` owns the steps.
             Self::Split => split::descriptor(),
             // MEASURED: commands.py TrimCmd; `trim::TrimState` owns the picks.
@@ -1149,12 +1168,36 @@ pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
     (56, "parity worker B (MoveEdge)"),
     (69, "parity worker B range"),
     (70, "parity worker B range"),
+    (73, "parity worker C range (g39-curves-1)"),
+    (74, "parity worker C range (g39-curves-1)"),
+    (75, "parity worker C range (g39-curves-1)"),
+    (76, "parity worker C range (g39-curves-1)"),
+    (77, "parity worker C range (g39-curves-1)"),
+    (78, "parity worker C range (g39-curves-1)"),
+    (79, "parity worker C range (g39-curves-1)"),
+    (80, "parity worker C range (g39-curves-1)"),
+    (81, "parity worker C range (g39-curves-1)"),
+    (82, "parity worker C range (g39-curves-1)"),
+    (83, "parity worker C range (g39-curves-1)"),
 ];
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
 pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
     (53, "parity worker B (MoveFace)"),
     (54, "parity worker B (MoveEdge)"),
+    (67, "parity worker C range"),
+    (68, "parity worker C range"),
+    (69, "parity worker C range"),
+    (70, "parity worker C range"),
+    (71, "parity worker C range"),
+    (72, "parity worker C range"),
+    (73, "parity worker C range"),
+    (74, "parity worker C range"),
+    (75, "parity worker C range"),
+    (76, "parity worker C range"),
+    (77, "parity worker C range"),
+    (78, "parity worker C range"),
+    (79, "parity worker C range"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1335,6 +1378,12 @@ pub enum EffectKind {
     CreateSrfPt = 64,
     DuplicateEdges = 65,
     DuplicateBorder = 66,
+    CreateControlCurve = 80,
+    CreateCurveThroughPt = 81,
+    CreateCurveThroughPolyline = 82,
+    ExtractWireframe = 83,
+    CreateCatenary = 84,
+    CreateConic = 85,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1537,6 +1586,8 @@ pub enum Payload {
     CreateChamferCurves(fillet::CornerRequest),
     /// One surface command's exact build (`surface_cmds`).
     Surface(Box<surface_cmds::SurfaceRequest>),
+    /// One curve command's exact build (`curve_cmds`).
+    Curves(Box<curve_cmds::CurveRequest>),
     Execute(Vec<Arg>),
 }
 
@@ -1610,6 +1661,7 @@ impl Effect {
             Payload::CreateFilletCurves(_) => EffectKind::CreateFilletCurves,
             Payload::CreateChamferCurves(_) => EffectKind::CreateChamferCurves,
             Payload::Surface(ref r) => r.kind(),
+            Payload::Curves(ref r) => r.kind(),
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -1851,6 +1903,7 @@ pub struct Session {
     /// `Offset`'s OutputLayer bookkeeping.
     offset: offset::OffsetState,
     surface: surface_cmds::SurfaceState,
+    curves: curve_cmds::CurveState,
     /// `Split` mode, chosen objects and fed curves.
     split: split::SplitState,
     /// `Trim` cutters, fed data, the pending pick and the trim count.
@@ -2014,6 +2067,7 @@ impl Session {
             extend: extend::ExtendState::default(),
             offset: offset::OffsetState::default(),
             surface: surface_cmds::SurfaceState::default(),
+            curves: curve_cmds::CurveState::default(),
             split: split::SplitState::default(),
             trim: trim::TrimState::default(),
             corner: fillet::CornerState::new(command == Some(CommandId::Chamfer)),
@@ -2074,7 +2128,7 @@ impl Session {
         if self.state == State::Finished {
             return Err(Error::Closed);
         }
-        if self.command != Some(CommandId::Polyline) {
+        if !matches!(self.command, Some(CommandId::Polyline | CommandId::Curve)) {
             return Err(Error::Unsupported);
         }
         if !tolerance.is_finite() || tolerance <= 0.0 {
@@ -2082,6 +2136,7 @@ impl Session {
         }
         let mut next = self.clone();
         next.polyline.tolerance = tolerance;
+        next.curves.tolerance = tolerance;
         Ok(next)
     }
 
@@ -2349,6 +2404,8 @@ impl Session {
         let prompt = if self.state == State::Active {
             if self.command == Some(CommandId::Polyline) {
                 crate::polyline::prompt(&self.protocol)
+            } else if self.command == Some(CommandId::Curve) {
+                curve_cmds::curve_prompt(&self.protocol)
             } else if let Some(c) = self.command.filter(|c| crate::primitives::owns(*c)) {
                 let base = self.prims.prompt(c, &self.protocol);
                 self.protocol
@@ -2883,6 +2940,26 @@ impl Session {
                             }
                         }
                     }
+                    Some(
+                        c @ (CommandId::Curve
+                        | CommandId::CurveThroughPt
+                        | CommandId::CurveThroughPolyline
+                        | CommandId::ExtractWireframe
+                        | CommandId::Catenary
+                        | CommandId::Conic),
+                    ) => match curve_cmds::payload(c, &self.curves, &self.protocol) {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
                     Some(
                         c @ (CommandId::PlanarSrf
                         | CommandId::EdgeSrf
@@ -4261,6 +4338,8 @@ impl Session {
             Some(CommandId::OffsetSrf) => &["Distance"],
             // MEASURED `_DupEdgesBase._sticky_output_layer` (per command).
             Some(CommandId::DupEdge | CommandId::DupBorder) => &["OutputLayer"],
+            // MEASURED `CurveCmd._recorded`: the degree persists after a commit.
+            Some(CommandId::Curve) => &["Degree"],
             _ => &[],
         }
     }
@@ -5365,6 +5444,14 @@ impl Session {
         }
         if self.command == Some(CommandId::Polyline) {
             let step = next.polyline.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Curve) {
+            let step = next.curves.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if let Some(c @ (CommandId::Catenary | CommandId::Conic)) = self.command {
+            let step = next.curves.feed_fixed(c, &mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::Pipe) {
@@ -6898,6 +6985,14 @@ impl Session {
                 next.revision = revision;
                 (Transition::Done, message)
             }
+            (Payload::Curves(request), Outcome::Applied { revision, text }) => {
+                if revision <= pending.base_revision || !valid_text(text) {
+                    return Err(Error::Malformed);
+                }
+                let message = curve_cmds::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                (Transition::Done, message)
+            }
             (Payload::Surface(request), Outcome::Applied { revision, text }) => {
                 if revision <= pending.base_revision || !valid_text(text) {
                     return Err(Error::Malformed);
@@ -7115,6 +7210,9 @@ impl Session {
                         reason.to_owned()
                     };
                     (Transition::Failed, message)
+                } else if matches!(pending.payload, Payload::Curves(_)) && !reason.is_empty() {
+                    // MEASURED: the Python curve commands answer their refusal verbatim.
+                    (Transition::Failed, reason.to_owned())
                 } else {
                     let reason = if reason.is_empty() {
                         "the document refused the change"

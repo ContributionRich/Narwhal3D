@@ -400,10 +400,12 @@ fn native_is_claimed_only_for_implemented_commands_with_the_adapter_enabled() {
         .map(|(_, _, id)| *id)
         .collect();
     assert_eq!(gated[0], CommandId::Polyline);
-    // The surface commands (surface_cmds) are performed only by the native host.
-    assert!(gated[1..]
-        .iter()
-        .all(|id| narwhal_command_core::surface_cmds::is_surface(*id)));
+    // The surface and curve commands (surface_cmds, curve_cmds) are performed only by the
+    // native host.
+    assert!(gated[1..].iter().all(|id| {
+        narwhal_command_core::surface_cmds::is_surface(*id)
+            || narwhal_command_core::curve_cmds::owns(*id)
+    }));
     let ungated: Vec<_> = want
         .iter()
         .filter(|(_, id)| !gated.contains(id))

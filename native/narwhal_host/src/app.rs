@@ -25,6 +25,7 @@ mod ai_panel;
 mod annot;
 mod clipboard;
 mod ctxmenu;
+mod curve_cmds;
 mod dialogs;
 mod docstate;
 mod effects_curves;
@@ -1966,6 +1967,7 @@ impl App {
         }
         let effect = match effect {
             Effect::Surface(r) => return self.surface_effect(*r),
+            Effect::Curves(r) => return self.curves_effect(*r),
             e => e,
         };
         if effects_curves::handles(&effect) {
@@ -2115,6 +2117,7 @@ impl App {
             }
             Effect::Rigid { .. } => Err("a curve effect outside its handler".into()),
             Effect::Surface(_) => Err("a surface effect outside its handler".into()),
+            Effect::Curves(_) => Err("a curve effect outside its handler".into()),
             Effect::SetMode(names, mode) => {
                 let a = h.authority.as_mut().ok_or("no document")?;
                 let ids: Vec<_> = names

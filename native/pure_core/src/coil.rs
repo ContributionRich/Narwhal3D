@@ -326,6 +326,29 @@ pub(crate) fn solve_symmetric_catenary_parameter(half: f64, sag: f64) -> Option<
     Some(a)
 }
 
+/// Control points, openNURBS knots and the achieved deviation of a planned catenary.
+pub type CatenaryCurve = (Vec<[f64; 3]>, Vec<f64>, f64);
+
+/// `Catenary` ThroughPoint (`native_coil.catenary_plan`): the cubic's control points, its
+/// openNURBS knots (`count + 2`) and the achieved deviation; Err is the reason code.
+pub fn catenary_through_curve(
+    start: [f64; 3],
+    end: [f64; 3],
+    axis_point: [f64; 3],
+    through: [f64; 3],
+    tolerance: f64,
+) -> Result<CatenaryCurve, u32> {
+    catenary_plan(start, end, axis_point, through, tolerance)
+        .map(|p| {
+            (
+                p.poles.iter().map(|v| v.0).collect(),
+                p.knots,
+                p.max_deviation,
+            )
+        })
+        .map_err(|r| r as u32)
+}
+
 fn catenary_plan(
     start: [f64; 3],
     end: [f64; 3],

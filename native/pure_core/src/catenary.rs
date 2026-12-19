@@ -398,6 +398,39 @@ pub struct CatenaryModePlan {
     arc_length: f64,
 }
 
+/// `Catenary` Length / Parameter / Apex (`native_coil.catenary_mode_plan`): control
+/// points, openNURBS knots, achieved deviation and the analytic apex; Err is the reason code.
+pub fn catenary_mode_curve(
+    mode: u32,
+    start: [f64; 3],
+    end: [f64; 3],
+    axis_point: [f64; 3],
+    scalar_value: f64,
+    apex_point: Option<[f64; 3]>,
+    tolerance: f64,
+) -> Result<(crate::coil::CatenaryCurve, [f64; 3]), u32> {
+    plan_catenary_mode(
+        mode,
+        start,
+        end,
+        axis_point,
+        scalar_value,
+        apex_point,
+        tolerance,
+    )
+    .map(|p| {
+        (
+            (
+                p.poles.iter().map(|v| v.0).collect(),
+                p.knots,
+                p.max_deviation,
+            ),
+            p.apex.0,
+        )
+    })
+    .map_err(|r| r as u32)
+}
+
 pub fn plan_catenary_mode(
     mode: u32,
     start: [f64; 3],
