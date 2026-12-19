@@ -8039,6 +8039,162 @@ mod exact_solids {
         assert!(close(i, [2.0, 0.0, 4.0]), "{i:?}");
     }
 
+    /// A cursor osnap of one mode near `near` (the point one pixel right of it).
+    fn osnap_at(a: &App, m: narwhal_host_snaps::Mode, near: P3) -> Option<P3> {
+        let modes = snap::Modes {
+            osnap: true,
+            suspend: false,
+            first_point: true,
+            grid: false,
+            ortho: false,
+            grid_spacing: 1.0,
+        };
+        let mut s = narwhal_host_snaps::Settings::default();
+        s.only(m);
+        let (x, y) = snap::project(a.scene.camera(), near).unwrap();
+        snap::snap(
+            a.scene.camera(),
+            &a.scene.doc,
+            &a.scene.exact,
+            None,
+            x + 1.0,
+            y,
+            modes,
+            (None, None),
+            &s,
+        )
+        .filter(|s| matches!(s.kind, Some(snap::SnapKind::Osnap(_))))
+        .map(|s| s.point)
+    }
+
+    fn near(p: P3, q: P3) -> bool {
+        (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9)
+    }
+
+    /// Snap targets of one object, from the snapper the host builds.
+    fn snap_targets(a: &App, id: [u8; 16]) -> usize {
+        snap::snapper(&a.scene.doc, &a.scene.exact)
+            .targets()
+            .iter()
+            .filter(|t| t.object == u128::from_le_bytes(id))
+            .count()
+    }
+
+    /// A cylinder's snap targets are its exact topological edges (two circles and the
+    /// seam), never its display mesh, however finely that mesh is cut.
+    #[test]
+    fn exact_solid_snap_targets_are_its_topology_not_its_triangles() {
+        let mut a = app();
+        let src =
+            crate::exact::Source::Recipe(r#"{"kind":"cylinder","radius":2,"height":4}"#.into());
+        a.history
+            .add(&mut a.scene.doc, Geometry::Solid(src.clone()))
+            .unwrap();
+        a.scene.rebuild();
+        let id = a.scene.doc.objects[0].id;
+        let tris: usize = a
+            .scene
+            .exact
+            .get(&id)
+            .unwrap()
+            .faces
+            .iter()
+            .map(|f| f.triangles.len())
+            .sum();
+        let topology = crate::exact::edge_curves(&src).unwrap().len();
+        assert_eq!(topology, 3, "two circles and the seam");
+        assert!(
+            tris > 3 * topology,
+            "the display mesh has many facets ({tris})"
+        );
+        assert_eq!(snap_targets(&a, id), topology);
+    }
+
+    /// A box with every edge filleted snaps to its exact topology: End at the corner of
+    /// the flat top (a topological vertex) and Cen of a corner-sphere arc (its centre).
+    #[test]
+    fn object_snaps_on_a_filleted_box() {
+        let mut a = app();
+        let src = crate::exact::Source::Recipe(
+            r#"{"kind":"fillet","size":0.5,"a":{"kind":"box","dx":4,"dy":4,"dz":4}}"#.into(),
+        );
+        a.history
+            .add(&mut a.scene.doc, Geometry::Solid(src.clone()))
+            .unwrap();
+        a.scene.rebuild();
+        let id = a.scene.doc.objects[0].id;
+        assert_eq!(
+            snap_targets(&a, id),
+            crate::exact::edge_curves(&src).unwrap().len()
+        );
+        let e = osnap_at(&a, narwhal_host_snaps::Mode::End, [0.5, 0.5, 4.0]).expect("End");
+        assert!(near(e, [0.5, 0.5, 4.0]), "{e:?}");
+        let s = std::f64::consts::FRAC_1_SQRT_2 * 0.5;
+        let c = osnap_at(&a, narwhal_host_snaps::Mode::Cen, [0.5, 0.5 - s, 3.5 + s]).expect("Cen");
+        assert!(near(c, [0.5, 0.5, 3.5]), "{c:?}");
+    }
+
+    /// A block instance whose members are exact solids snaps to the members' exact OCCT
+    /// edges carried by the instance placement (rotated and moved here), never to the
+    /// members' triangulated proxies.
+    #[test]
+    fn object_snaps_on_exact_block_instance_members() {
+        use narwhal_host_document as hd;
+        let mut a = app();
+        let solid = |r: &str| Geometry::Solid(crate::exact::Source::Recipe(r.into()));
+        a.history
+            .add(
+                &mut a.scene.doc,
+                solid(r#"{"kind":"box","dx":2,"dy":3,"dz":4}"#),
+            )
+            .unwrap();
+        a.history
+            .add(
+                &mut a.scene.doc,
+                solid(r#"{"kind":"cylinder","radius":1,"height":2,"xform":[1,0,0,5,0,1,0,0,0,0,1,0,0,0,0,1]}"#),
+            )
+            .unwrap();
+        let members: Vec<hd::Id> = a.scene.doc.objects.iter().map(|o| hd::Id(o.id)).collect();
+        // 90 degrees about Z, then 10 along X.
+        let xf = [
+            0.0, -1.0, 0.0, 10.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ];
+        let au = a.history.authority.as_mut().unwrap();
+        let layer = au.layer().unwrap();
+        let placed = au
+            .step("Block", |t| {
+                let (def, _) = t.create_block("B", [0.0; 3], &members)?;
+                let o = t.document().new_instance(def, &xf, layer)?;
+                t.add_object(o)
+            })
+            .unwrap();
+        a.refresh_display().unwrap();
+        a.scene
+            .camera_mut()
+            .zoom_extents([5.0, -1.0, 0.0], [12.0, 7.0, 4.0]);
+        let o = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id == placed.0)
+            .expect("the placed instance");
+        let Geometry::Instance(parts) = &o.geometry else {
+            panic!("{:?}", o.geometry)
+        };
+        assert!(
+            parts.iter().all(|(g, _)| matches!(g, Geometry::Solid(_))),
+            "exact members stay exact solids"
+        );
+        let id = o.id;
+        assert_eq!(snap_targets(&a, id), 12 + 3, "box and cylinder topology");
+        // Box corner (2,3,4) -> (7,2,4); cylinder top centre (5,0,2) -> (10,5,2).
+        let e = osnap_at(&a, narwhal_host_snaps::Mode::End, [7.0, 2.0, 4.0]).expect("End");
+        assert!(near(e, [7.0, 2.0, 4.0]), "{e:?}");
+        let c = osnap_at(&a, narwhal_host_snaps::Mode::Cen, [10.0, 5.0, 2.0]).expect("Cen");
+        assert!(near(c, [10.0, 5.0, 2.0]), "{c:?}");
+    }
+
     /// ExtrudeCrv of a circle with Solid=Yes: an exact extrusion recipe of the circle's
     /// NURBS form, 3 faces (cylinder + 2 planar caps), never facets.
     #[test]

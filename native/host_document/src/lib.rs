@@ -1235,6 +1235,16 @@ impl Document {
         &self,
         id: Id,
     ) -> Result<Vec<([f64; 16], display::DisplayGeometry, Color)>> {
+        self.instance_members(id)?
+            .into_iter()
+            .map(|(m, member, color)| Ok((m, self.display(member)?, color)))
+            .collect()
+    }
+
+    /// A block instance's leaf members (nested instances flattened), each with the
+    /// placement that carries it (row-major) and its resolved colour. Callers that need
+    /// a member's exact OCCT master (snaps, sub-objects) use this, not the display.
+    pub fn instance_members(&self, id: Id) -> Result<Vec<([f64; 16], Id, Color)>> {
         let mut out = Vec::new();
         let identity = [
             1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
@@ -1249,7 +1259,7 @@ impl Document {
         outer: &[f64; 16],
         top: Id,
         depth: usize,
-        out: &mut Vec<([f64; 16], display::DisplayGeometry, Color)>,
+        out: &mut Vec<([f64; 16], Id, Color)>,
     ) -> Result<()> {
         if depth > 32 {
             return Err(Error::new(
@@ -1277,11 +1287,7 @@ impl Document {
             if m.geometry.instance.is_some() {
                 self.instance_parts(*member, &xform, top, depth + 1, out)?;
             } else {
-                out.push((
-                    xform,
-                    self.display(*member)?,
-                    self.object_color(*member, Some(top))?,
-                ));
+                out.push((xform, *member, self.object_color(*member, Some(top))?));
             }
         }
         Ok(())

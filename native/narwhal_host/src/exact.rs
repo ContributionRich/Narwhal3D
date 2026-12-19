@@ -18,7 +18,7 @@ use crate::document::{Document, Geometry};
 pub type P3 = [f64; 3];
 
 /// The exact source of a solid.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
     /// A geometry_core recipe tree (`{"kind": ..., "xform": [16]}`), replayed exactly.
     Recipe(String),
@@ -347,12 +347,27 @@ pub struct Cache {
     map: HashMap<[u8; 16], (Source, Shown)>,
     /// Exact edge curves per solid (for object snaps); kept across view-scale changes.
     edges: HashMap<[u8; 16], (Source, Arc<Vec<crate::document::NurbsCurve>>)>,
+    /// Exact solids that are block-instance members (already carried by the instance
+    /// placement), keyed by their exact source: display and exact edge curves.
+    members: HashMap<Source, (Shown, Arc<Vec<crate::document::NurbsCurve>>)>,
 }
 
 impl Cache {
     /// A solid's exact edge curves (empty when they could not be read).
     pub fn edges(&self, id: &[u8; 16]) -> &[crate::document::NurbsCurve] {
         self.edges.get(id).map_or(&[], |(_, e)| e.as_slice())
+    }
+
+    /// An instance member solid's exact edge curves (empty when unknown).
+    pub fn member_edges(&self, source: &Source) -> &[crate::document::NurbsCurve] {
+        self.members.get(source).map_or(&[], |(_, e)| e.as_slice())
+    }
+
+    /// An instance member solid's display.
+    pub fn member(&self, source: &Source) -> Option<&Display> {
+        self.members
+            .get(source)
+            .and_then(|(d, _)| d.as_ref().ok().map(|d| d.as_ref()))
     }
 
     pub fn get(&self, id: &[u8; 16]) -> Option<&Display> {
@@ -383,7 +398,25 @@ impl Cache {
         }
         let mut changed = false;
         let mut live = Vec::new();
+        let mut live_members = std::collections::HashSet::new();
         for o in &doc.objects {
+            if let Geometry::Instance(parts) = &o.geometry {
+                for (g, _) in parts {
+                    let Geometry::Solid(source) = g else { continue };
+                    live_members.insert(source.clone());
+                    if self.members.contains_key(source) && !rescale {
+                        continue;
+                    }
+                    let edges = match self.members.get(source) {
+                        Some((_, e)) => e.clone(),
+                        None => Arc::new(edge_curves(source).unwrap_or_default()),
+                    };
+                    let id = format!("{}-member", o.id_string());
+                    let display = tessellate(&id, source, self.units_per_pixel).map(Arc::new);
+                    self.members.insert(source.clone(), (display, edges));
+                    changed = true;
+                }
+            }
             let Geometry::Solid(source) = &o.geometry else {
                 continue;
             };
@@ -403,7 +436,9 @@ impl Cache {
         let before = self.map.len();
         self.map.retain(|id, _| live.contains(id));
         self.edges.retain(|id, _| live.contains(id));
-        changed || self.map.len() != before
+        let members = self.members.len();
+        self.members.retain(|s, _| live_members.contains(s));
+        changed || self.map.len() != before || self.members.len() != members
     }
 }
 

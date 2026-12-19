@@ -568,8 +568,8 @@ pub fn shade(doc: &Document, exact: &crate::exact::Cache, tol: f64) -> Shaded {
     let mut out = Shaded::default();
     for (owner, id, geometry, tint) in flatten(doc) {
         match geometry {
-            Geometry::Solid(_) => {
-                if let Some(d) = exact.get(id) {
+            Geometry::Solid(s) => {
+                if let Some(d) = exact.get(id).or_else(|| exact.member(s)) {
                     for f in &d.faces {
                         out.push_mesh(&f.vertices, &f.triangles, owner);
                     }
@@ -641,8 +641,8 @@ pub fn wires(doc: &Document, pixels_per_unit: f64, exact: &crate::exact::Cache) 
                     push(sample_curve(e, pixels_per_unit), owner, &mut out);
                 }
             }
-            Geometry::Solid(_) => {
-                if let Some(d) = exact.get(id) {
+            Geometry::Solid(s) => {
+                if let Some(d) = exact.get(id).or_else(|| exact.member(s)) {
                     for line in d.edges.iter().chain(&d.isos) {
                         push(line.clone(), owner, &mut out);
                     }
