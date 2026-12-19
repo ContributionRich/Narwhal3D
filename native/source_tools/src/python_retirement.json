@@ -10240,6 +10240,29 @@
       },
       "issue": 670,
       "note": "Offline foundation implemented (#670) for exact block-definition/member closure bundles (629-byte block-refusal guard in _read_narwhal); 0 B Python retired and production refusal preserved until history/table consumer qualifies."
+    },
+    {
+      "id": "a1-layer-archive-snapshot-replace",
+      "python_file": "narwhal3d/model.py",
+      "symbols": [
+        "NarwhalModel.layer_records",
+        "NarwhalModel._replace_layer_table"
+      ],
+      "bytes": 1483,
+      "native_adapter": null,
+      "native_replacement": "native/document_mirror/src/layer_archive.rs narwhal_layer_archive_snapshot_v1 narwhal_layer_archive_replace_v1 narwhal_layer_archive_read_v1 narwhal_layer_archive_release_v1",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python NarwhalModel.layer_records and NarwhalModel._replace_layer_table remain active pending native history consumer qualification",
+      "evidence": {
+        "tests": [
+          "native/document_mirror/tests/layer_archive.rs"
+        ],
+        "mutants": [
+          "native/document_mirror/src/layer_archive.rs extract_entries_from_raw writes NIL_UUID for parent_id: independent_literal_acceptance_gaps_hierarchy_userdata_current_layer, refuses_missing_parent_cycle_duplicate_uuid_and_dangling_refs_without_replacement, and concurrent_isolated_stores_are_safe RED, restored GREEN"
+        ]
+      },
+      "issue": 666,
+      "note": "Offline V1 foundation for exact layer snapshot/replacement with hierarchy and index gaps (#666). Rust policy, validation, lifecycle, and NWLYR01 wire contract are exercised by native/document_mirror/tests/layer_archive.rs; native/document_mirror/layer_archive.cpp (including narwhal_layer_archive_sdk_self_test_v1) is openNURBS C++ SDK glue deferred for Linux CI/build.sh wiring, with 0 B Python retired pending qualified native history consumer."
     }
   ],
   "tooling_entries": [

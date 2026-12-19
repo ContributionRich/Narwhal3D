@@ -876,6 +876,7 @@ pub mod render_bundle;
 pub mod resource_bundle;
 pub mod material_archive;
 pub mod definition_bundle;
+pub mod layer_archive;
 pub mod snapshot;
 pub mod table_reference_admission;
 
