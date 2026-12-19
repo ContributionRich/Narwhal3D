@@ -85,6 +85,7 @@ pub mod obj;
 pub mod offset;
 mod offset_boundary;
 pub mod offset_corners;
+pub mod offset_loose;
 pub mod offset_shell;
 pub mod options_coerce;
 pub mod options_ffi;

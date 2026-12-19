@@ -130,11 +130,21 @@ def _binding():
                 _F64P, ctypes.c_size_t, _SIZEP,
             ]
             fn_polycurve.restype = ctypes.c_int32
+
+            fn_loose_nurbs = lib.narwhal_pure_core_offset_loose_nurbs_v1
+            fn_loose_nurbs.argtypes = [
+                _F64P, ctypes.c_size_t,
+                _F64P, ctypes.c_size_t,
+                ctypes.c_uint32, ctypes.c_uint32,
+                _F64P, ctypes.c_double,
+                _F64P, ctypes.c_size_t, _SIZEP,
+            ]
+            fn_loose_nurbs.restype = ctypes.c_int32
         except (AttributeError, OSError) as exc:
             raise NativeOffsetCornersError(
                 f"required Offset corners native library missing or stale: {path}: {exc}"
             ) from exc
-        fns = (fn_poly, fn_cap, fn_loose, fn_loose_poly, fn_polycurve)
+        fns = (fn_poly, fn_cap, fn_loose, fn_loose_poly, fn_polycurve, fn_loose_nurbs)
         _cache = (signature, fns, lib)
         return fns
 
@@ -410,6 +420,59 @@ def offset_loose_points(points, tangents, normal, distance, closed=False):
         if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
             raise NativeOffsetCornersError("native loose offset returned non-finite coordinate")
         result.append((x, y, z))
+    _native_calls += 1
+    return result
+
+
+def offset_loose_nurbs(cvs, knots, degree, rational, normal, distance):
+    """Solve Greville edit-point Loose=Yes NURBS offset in Rust, preserving degree, knots, and weights."""
+    global _native_calls
+    deg = int(degree)
+    if not 1 <= deg < 32:
+        raise ValueError(f"NURBS degree out of bounds: {degree}")
+    cv_list = list(cvs)
+    knot_list = [float(k) for k in knots]
+    cv_count = len(cv_list)
+    if cv_count <= deg or cv_count > _MAX_VERTS:
+        raise ValueError(f"control-point count out of bounds: {cv_count}")
+    if len(knot_list) != cv_count + deg - 1:
+        raise ValueError("knot count must match cv_count + degree - 1")
+    if not all(math.isfinite(k) for k in knot_list):
+        raise ValueError("non-finite knot value")
+    flat_cvs = []
+    for cv in cv_list:
+        if len(cv) != 4:
+            raise ValueError("every homogeneous CV must have 4 coordinates")
+        vals = (float(cv[0]), float(cv[1]), float(cv[2]), float(cv[3]))
+        if not all(math.isfinite(v) for v in vals) or vals[3] <= 0.0:
+            raise ValueError("invalid homogeneous CV coordinate or weight")
+        flat_cvs.extend(vals)
+    dist = float(distance)
+    if not math.isfinite(dist):
+        raise ValueError("offset distance must be finite")
+    norm_buf = _pack_vec3(normal, "normal")
+    cv_buf = (ctypes.c_double * len(flat_cvs))(*flat_cvs)
+    knot_buf = (ctypes.c_double * len(knot_list))(*knot_list)
+    need = cv_count * 4
+    out_buf = (ctypes.c_double * need)()
+    out_doubles = ctypes.c_size_t(0)
+    rc = _binding()[5](
+        cv_buf, cv_count, knot_buf, len(knot_list),
+        deg, 1 if rational else 0, norm_buf, dist,
+        out_buf, need, ctypes.byref(out_doubles),
+    )
+    if rc != _OK:
+        raise ValueError(f"native loose NURBS offset rejected input (status {rc})")
+    if int(out_doubles.value) != need:
+        raise NativeOffsetCornersError("native loose NURBS offset returned mismatched length")
+    result = []
+    for i in range(cv_count):
+        base = i * 4
+        cv = (float(out_buf[base]), float(out_buf[base + 1]),
+              float(out_buf[base + 2]), float(out_buf[base + 3]))
+        if not all(math.isfinite(v) for v in cv):
+            raise NativeOffsetCornersError("native loose NURBS offset returned non-finite CV")
+        result.append(cv)
     _native_calls += 1
     return result
 

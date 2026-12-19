@@ -341,6 +341,136 @@ class TestNativeOffsetCornersABI(unittest.TestCase):
                 [()], (0.0, 0.0, 1.0), -1.0, corner="Round", trim=True, closed=False
             )
 
+    @staticmethod
+    def _eval_nurbs(cvs, knots, degree, u):
+        """Independent Cox-de Boor rational evaluator for ABI test verification."""
+        n = len(cvs)
+        full_knots = [knots[0]] + list(knots) + [knots[-1]]
+        t_min, t_max = knots[degree - 1], knots[n - 1]
+        if u >= t_max:
+            span = n - 1
+            while span > degree and full_knots[span] == full_knots[span + 1]:
+                span -= 1
+        else:
+            span = degree
+            while span < n - 1 and not (full_knots[span] <= u < full_knots[span + 1]):
+                span += 1
+        basis = [0.0] * (degree + 1)
+        basis[0] = 1.0
+        left = [0.0] * (degree + 1)
+        right = [0.0] * (degree + 1)
+        for j in range(1, degree + 1):
+            left[j] = u - full_knots[span + 1 - j]
+            right[j] = full_knots[span + j] - u
+            saved = 0.0
+            for r in range(j):
+                den = right[r + 1] + left[j - r]
+                tmp = basis[r] / den if den != 0.0 else 0.0
+                basis[r] = saved + right[r + 1] * tmp
+                saved = left[j - r] * tmp
+            basis[j] = saved
+        sx = sy = sz = sw = 0.0
+        for j in range(degree + 1):
+            cx, cy, cz, cw = cvs[span - degree + j]
+            b = basis[j]
+            sx += b * cx
+            sy += b * cy
+            sz += b * cz
+            sw += b * cw
+        return (sx / sw, sy / sw, sz / sw)
+
+    def test_loose_nurbs_degree3_7cv_preserves_knots_and_moves_greville_edit_points(self):
+        pts = [
+            (0.0, 0.0, 0.0), (1.2, 2.4, 0.0), (2.8, 3.1, 0.0), (4.5, 1.4, 0.0),
+            (6.0, -0.8, 0.0), (7.8, 0.6, 0.0), (9.5, 2.2, 0.0),
+        ]
+        cvs = [(x, y, z, 1.0) for x, y, z in pts]
+        knots = [-1.0, -1.0, -1.0, -0.2, 0.7, 2.1, 3.5, 3.5, 3.5]
+        out_cvs = native_offset_corners.offset_loose_nurbs(
+            cvs, knots, 3, False, (0.0, 0.0, 1.0), 2.0
+        )
+        self.assertEqual(len(out_cvs), 7)
+        for cv in out_cvs:
+            self.assertAlmostEqual(cv[3], 1.0, places=15)
+        eps = 1e-7
+        for i in range(7):
+            g = sum(knots[i:i + 3]) / 3.0
+            e_in = self._eval_nurbs(cvs, knots, 3, g)
+            u_lo = max(knots[2], g - eps)
+            u_hi = min(knots[6], g + eps)
+            p_lo = self._eval_nurbs(cvs, knots, 3, u_lo)
+            p_hi = self._eval_nurbs(cvs, knots, 3, u_hi)
+            tx, ty, tz = _sub(p_hi, p_lo)
+            tm = math.sqrt(tx * tx + ty * ty + tz * tz)
+            nx, ny, nz = _cross((0.0, 0.0, 1.0), (tx / tm, ty / tm, tz / tm))
+            expected = (e_in[0] + 2.0 * nx, e_in[1] + 2.0 * ny, e_in[2] + 2.0 * nz)
+            e_out = self._eval_nurbs(out_cvs, knots, 3, g)
+            self.assertLess(_dist(e_out, expected), 1e-7)
+
+    def test_loose_nurbs_rational_degree2_9cv_circle_offset_1_exact_1000_samples(self):
+        r = 5.0
+        s2 = math.sqrt(0.5)
+        raw = [
+            (r, 0.0, 0.0, 1.0), (r, r, 0.0, s2), (0.0, r, 0.0, 1.0),
+            (-r, r, 0.0, s2), (-r, 0.0, 0.0, 1.0), (-r, -r, 0.0, s2),
+            (0.0, -r, 0.0, 1.0), (r, -r, 0.0, s2), (r, 0.0, 0.0, 1.0),
+        ]
+        cvs = [(x * w, y * w, z * w, w) for x, y, z, w in raw]
+        knots = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0]
+        out_cvs = native_offset_corners.offset_loose_nurbs(
+            cvs, knots, 2, True, (0.0, 0.0, -1.0), 1.0
+        )
+        self.assertEqual(len(out_cvs), 9)
+        for (_, _, _, w_in), (_, _, _, w_out) in zip(cvs, out_cvs):
+            self.assertAlmostEqual(w_in, w_out, places=15)
+        for i in range(1001):
+            u = 4.0 * i / 1000.0
+            px, py, pz = self._eval_nurbs(out_cvs, knots, 2, u)
+            self.assertLess(abs(pz), 1e-12)
+            self.assertLess(abs(math.hypot(px, py) - (r + 1.0)), 1e-9)
+
+    def test_loose_l_polyline_10x10_two_unjoined_lines(self):
+        verts = [(0.0, 0.0, 0.0), (10.0, 0.0, 0.0), (10.0, 10.0, 0.0)]
+        segs = native_offset_corners.offset_loose_polyline(
+            verts, (0.0, 0.0, 1.0), -1.0, closed=False
+        )
+        self.assertEqual(len(segs), 2)
+        self.assertEqual([s[0] for s in segs], ["line", "line"])
+        self.assertLess(_dist(segs[0][1], (0.0, -1.0, 0.0)), 1e-12)
+        self.assertLess(_dist(segs[0][2], (10.0, -1.0, 0.0)), 1e-12)
+        self.assertLess(_dist(segs[1][1], (11.0, 0.0, 0.0)), 1e-12)
+        self.assertLess(_dist(segs[1][2], (11.0, 10.0, 0.0)), 1e-12)
+
+    def test_loose_nurbs_refuses_invalid_inputs(self):
+        knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+        cvs = [(0.0, 0.0, 0.0, 1.0), (1.0, 2.0, 0.0, 0.0), (3.0, 2.0, 0.0, 1.0), (4.0, 0.0, 0.0, 1.0)]
+        with self.assertRaises(ValueError):
+            native_offset_corners.offset_loose_nurbs(cvs, knots, 3, True, (0.0, 0.0, 1.0), 1.0)
+        good = [(0.0, 0.0, 0.0, 1.0), (1.0, 2.0, 0.0, 1.0), (3.0, 2.0, 0.0, 1.0), (4.0, 0.0, 0.0, 1.0)]
+        with self.assertRaises(ValueError):
+            native_offset_corners.offset_loose_nurbs(good, knots[:-1], 3, False, (0.0, 0.0, 1.0), 1.0)
+        with self.assertRaises(ValueError):
+            native_offset_corners.offset_loose_nurbs(good, knots, 3, False, (0.0, 0.0, 0.0), 1.0)
+
+    def test_loose_nurbs_periodic_cubic_preserves_closure_and_edit_points(self):
+        m, deg = 14, 3
+        cvs = []
+        for i in range(m):
+            ang = math.tau * i / m
+            rad = 4.0 + 0.35 * math.cos(3.0 * ang)
+            cvs.append((rad * math.cos(ang), rad * math.sin(ang), 0.0, 1.0))
+        cvs.extend(cvs[:deg])
+        knots = [float(k) for k in range(-2, m + 3)]
+        out_cvs = native_offset_corners.offset_loose_nurbs(
+            cvs, knots, deg, False, (0.0, 0.0, 1.0), -0.5
+        )
+        self.assertEqual(len(out_cvs), m + deg)
+        for j in range(deg):
+            self.assertEqual(out_cvs[j], out_cvs[m + j])
+        t0, t1 = knots[deg - 1], knots[len(cvs) - 1]
+        self.assertLess(_dist(self._eval_nurbs(out_cvs, knots, deg, t0)[:3],
+                               self._eval_nurbs(out_cvs, knots, deg, t1)[:3]), 1e-12)
+
 
 @unittest.skipUnless(HAS_RHINO3DM, "rhino3dm not installed on this host")
 class TestOffsetOptionsRhino3dm(unittest.TestCase):
@@ -741,6 +871,103 @@ class TestOffsetOptionsRhino3dm(unittest.TestCase):
         self.assertIn("not implemented yet", msg_refuse)
         self.assertEqual(len(ctx.added), added_before)
         self.assertEqual(len(mdl.file.Objects), objects_before)
+
+    def test_issue_501_loose_degree3_7cv_circle_and_l_polyline(self):
+        # 1. Degree-3 NURBS with 7 control points, offset 2 with Loose=Yes.
+        nurbs = r3.NurbsCurve(3, False, 4, 7)
+        pts = [
+            (0.0, 0.0, 0.0), (1.2, 2.4, 0.0), (2.8, 3.1, 0.0), (4.5, 1.4, 0.0),
+            (6.0, -0.8, 0.0), (7.8, 0.6, 0.0), (9.5, 2.2, 0.0),
+        ]
+        for i, p in enumerate(pts):
+            nurbs.Points[i] = r3.Point4d(*p, 1.0)
+        knots = [-1.0, -1.0, -1.0, -0.2, 0.7, 2.1, 3.5, 3.5, 3.5]
+        for i, k in enumerate(knots):
+            nurbs.Knots[i] = k
+
+        res = self.offset.curve_offset(nurbs, 2.0, (0.0, 0.0, 1.0), loose=True)
+        self.assertIsNotNone(res.curve)
+        self.assertEqual(res.curve.Degree, 3)
+        self.assertEqual(len(res.curve.Points), 7)
+        self.assertEqual([float(res.curve.Knots[i]) for i in range(len(res.curve.Knots))], knots)
+        for i in range(7):
+            g = sum(knots[i:i + 3]) / 3.0
+            ep = nurbs.PointAt(g)
+            tan = nurbs.TangentAt(g)
+            nx, ny, nz = _cross((0.0, 0.0, 1.0), (tan.X, tan.Y, tan.Z))
+            nm = math.sqrt(nx * nx + ny * ny + nz * nz)
+            expected = (ep.X + 2.0 * nx / nm, ep.Y + 2.0 * ny / nm, ep.Z + 2.0 * nz / nm)
+            out_p = res.curve.PointAt(g)
+            self.assertLess(_dist((out_p.X, out_p.Y, out_p.Z), expected), 1e-9)
+
+        # 2. Rational degree-2 circle (9 CVs) of radius 5, offset 1 outward.
+        r = 5.0
+        circ = r3.NurbsCurve.CreateFromCircle(r3.Circle(r3.Point3d(0.0, 0.0, 0.0), r))
+        self.assertEqual(circ.Degree, 2)
+        self.assertEqual(len(circ.Points), 9)
+        in_knots = [float(circ.Knots[i]) for i in range(len(circ.Knots))]
+        in_weights = [float(circ.Points[i].W) for i in range(9)]
+        cres = self.bridge.offset_curve(circ, 1.0, plane_normal=(0.0, 0.0, 1.0), loose=True)
+        self.assertIsNotNone(cres.curve)
+        self.assertEqual(cres.curve.Degree, 2)
+        self.assertEqual(len(cres.curve.Points), 9)
+        self.assertEqual([float(cres.curve.Knots[i]) for i in range(len(cres.curve.Knots))], in_knots)
+        for i in range(9):
+            self.assertAlmostEqual(float(cres.curve.Points[i].W), in_weights[i], places=15)
+        dom = cres.curve.Domain
+        for i in range(1001):
+            u = dom.T0 + (dom.T1 - dom.T0) * i / 1000.0
+            p = cres.curve.PointAt(u)
+            self.assertLess(abs(math.hypot(p.X, p.Y) - (r + 1.0)), 1e-9)
+
+        # 3. L polyline (0,0)->(10,0)->(10,10): two separate unjoined LineCurves.
+        l_poly = r3.PolylineCurve([
+            r3.Point3d(0.0, 0.0, 0.0),
+            r3.Point3d(10.0, 0.0, 0.0),
+            r3.Point3d(10.0, 10.0, 0.0),
+        ])
+        lres = self.offset.curve_offset(l_poly, -1.0, (0.0, 0.0, 1.0), loose=True)
+        self.assertEqual(len(lres.curves), 2)
+        self.assertTrue(all(isinstance(c, r3.LineCurve) for c in lres.curves))
+
+    def test_issue_501_offset_cmd_loose_hides_and_refuses_corner_tolerance_and_one_undo(self):
+        mdl = self.model.NarwhalModel()
+        l_poly = r3.PolylineCurve([
+            r3.Point3d(0.0, 0.0, 0.0),
+            r3.Point3d(10.0, 0.0, 0.0),
+            r3.Point3d(10.0, 10.0, 0.0),
+        ])
+        mdl.add_object(l_poly, "L10", 0)
+        ctx = self.commands.NarwhalContext(mdl)
+        before_count = len(mdl.file.Objects)
+
+        cmd = self.commands.OffsetCmd()
+        cmd.begin(ctx)
+        cmd.feed("L10", ctx)
+        self.assertIn("Corner=", cmd.prompt)
+        self.assertIn("Tolerance=", cmd.prompt)
+
+        msg_loose, done_loose = cmd.feed("Loose=Yes", ctx)
+        self.assertFalse(done_loose)
+        self.assertTrue(cmd.opt.get("Loose"))
+        self.assertNotIn("Corner", cmd.prompt)
+        self.assertNotIn("Tolerance", cmd.prompt)
+
+        for bad in ("Corner=Round", "Tolerance=0.01", "Corner", "Tolerance"):
+            msg_bad, done_bad = cmd.feed(bad, ctx)
+            self.assertFalse(done_bad)
+            opt_name = bad.split("=")[0]
+            self.assertIn(opt_name, msg_bad)
+            self.assertIn("Loose=Yes", msg_bad)
+
+        msg_exec, done_exec = cmd.feed("5,-2,0", ctx)
+        self.assertTrue(done_exec)
+        self.assertEqual(len(mdl.file.Objects), before_count + 2)
+        self.assertTrue(ctx.undo.can_undo)
+        undone = ctx.undo.undo(ctx.model.snapshot(), restore=ctx.model.restore)
+        self.assertIsNotNone(undone)
+        self.assertEqual(len(mdl.file.Objects), before_count)
+        self.assertFalse(ctx.undo.can_undo)
 
 
 if __name__ == "__main__":

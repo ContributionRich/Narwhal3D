@@ -272,32 +272,9 @@ def cap_offset_pair(first_curve, second_curve, cap="Flat"):
 
 def _offset_loose(curve, distance, n, tolerance=1e-3):
     """Loose=Yes: offset polyline/polycurve segments individually (segments
-    break apart at corners) and move smooth NURBS edit-point normals in Rust,
-    preserving exact degree, rationality, weights, and knots."""
-    circle = curve.TryGetCircle()
-    if circle is not None:
-        return _offset_circle(curve, circle, distance, n, tolerance)
-    arc = curve.TryGetArc()
-    if arc is not None:
-        return _offset_arc(curve, arc, distance, n, tolerance)
-    if _is_linear(curve):
-        return _offset_line(curve, distance, n)
-
-    verts = _polyline_verts(curve)
-    if verts is not None and len(verts) >= 2:
-        closed = _dist(verts[0], verts[-1]) < 1e-9
-        try:
-            segs = _native_offset_corners().offset_loose_polyline(
-                verts, n, distance, closed=closed
-            )
-        except (ValueError, RuntimeError) as exc:
-            return OffsetResult(None, True, 0.0, str(exc))
-        curves = [_segment_to_curve(seg) for seg in segs]
-        if not curves:
-            return OffsetResult(None, True, 0.0, "degenerate loose polyline offset")
-        return OffsetResult(curves[0], True, 0.0, "", curves=tuple(curves))
-
-    if isinstance(curve, r3.PolyCurve) and curve.SegmentCount >= 2:
+    break apart at corners) and solve Greville edit-point NURBS offsets in
+    Rust, preserving exact degree, rationality, weights, and knots."""
+    if isinstance(curve, r3.PolyCurve) and curve.SegmentCount >= 1:
         out_curves = []
         all_exact = True
         worst_dev = 0.0
@@ -319,46 +296,82 @@ def _offset_loose(curve, distance, n, tolerance=1e-3):
             curves=tuple(out_curves),
         )
 
-    nurbs = curve if isinstance(curve, r3.NurbsCurve) else curve.ToNurbsCurve()
+    if _is_linear(curve):
+        return _offset_line(curve, distance, n)
+
+    verts = _polyline_verts(curve)
+    if verts is not None and len(verts) >= 2:
+        closed = _dist(verts[0], verts[-1]) < 1e-9
+        try:
+            segs = _native_offset_corners().offset_loose_polyline(
+                verts, n, distance, closed=closed
+            )
+        except (ValueError, RuntimeError) as exc:
+            return OffsetResult(None, True, 0.0, str(exc))
+        curves = [_segment_to_curve(seg) for seg in segs]
+        if not curves:
+            return OffsetResult(None, True, 0.0, "degenerate loose polyline offset")
+        return OffsetResult(curves[0], True, 0.0, "", curves=tuple(curves))
+
+    circle = curve.TryGetCircle()
+    arc = curve.TryGetArc() if circle is None else None
+    if not isinstance(curve, r3.NurbsCurve):
+        if circle is not None:
+            return _offset_circle(curve, circle, distance, n, 1e-12)
+        if arc is not None:
+            return _offset_arc(curve, arc, distance, n, 1e-12)
+        nurbs = curve.ToNurbsCurve()
+    else:
+        nurbs = curve
+
     if nurbs is None or len(nurbs.Points) < 2:
         return OffsetResult(None, False, 0.0, "cannot convert curve to NURBS for Loose offset")
+
+    if circle is not None:
+        r = circle.Radius
+        center = (circle.Center.X, circle.Center.Y, circle.Center.Z)
+        p0 = _pt(curve.PointAt(curve.Domain.T0))
+        q = _offset_point(curve, curve.Domain.T0, distance, n)
+        if _signed_radius(center, p0, q) <= 1e-12:
+            return OffsetResult(None, True, 0.0,
+                                f"inward offset {abs(distance)} >= radius {r}; the "
+                                f"offset degenerates")
+    elif arc is not None:
+        r = arc.Radius
+        center = (arc.Center.X, arc.Center.Y, arc.Center.Z)
+        p0 = _pt(curve.PointAt(curve.Domain.T0))
+        q = _offset_point(curve, curve.Domain.T0, distance, n)
+        if _signed_radius(center, p0, q) <= 1e-12:
+            return OffsetResult(None, True, 0.0,
+                                f"inward offset {abs(distance)} >= radius {r}; "
+                                f"degenerate")
+
     rational = bool(nurbs.IsRational)
-    pts = []
-    weights = []
+    cvs = []
     for i in range(len(nurbs.Points)):
         p = nurbs.Points[i]
         w = float(p.W) if rational else 1.0
-        if rational and abs(w) < 1e-15:
+        if rational and w <= 1e-15:
             return OffsetResult(None, False, 0.0, "degenerate zero control-point weight")
-        pts.append((p.X / w, p.Y / w, p.Z / w) if rational else (p.X, p.Y, p.Z))
-        weights.append(w)
-
+        cvs.append((float(p.X), float(p.Y), float(p.Z), w))
     knots = [float(nurbs.Knots[i]) for i in range(len(nurbs.Knots))]
     deg = int(nurbs.Degree)
-    dom = nurbs.Domain
-    tangents = []
-    for i in range(len(pts)):
-        g = _greville(knots, i, deg) if deg >= 1 and i + deg <= len(knots) else dom.T0
-        g = min(max(g, dom.T0), dom.T1)
-        tangents.append(_pt(nurbs.TangentAt(g)))
 
     try:
-        moved = _native_offset_corners().offset_loose_points(
-            pts, tangents, n, distance, closed=bool(nurbs.IsClosed)
+        solved_cvs = _native_offset_corners().offset_loose_nurbs(
+            cvs, knots, deg, rational, n, distance
         )
     except (ValueError, RuntimeError) as exc:
         return OffsetResult(None, False, 0.0, str(exc))
-    out = r3.NurbsCurve(3, rational, nurbs.Order, len(moved))
-    for i, (pt, w) in enumerate(zip(moved, weights)):
-        if rational:
-            out.Points[i] = r3.Point4d(pt[0] * w, pt[1] * w, pt[2] * w, w)
-        else:
-            out.Points[i] = r3.Point4d(pt[0], pt[1], pt[2], 1.0)
+
+    out = r3.NurbsCurve(3, rational, nurbs.Order, len(solved_cvs))
+    for i, cv in enumerate(solved_cvs):
+        out.Points[i] = r3.Point4d(*cv)
     for i in range(len(nurbs.Knots)):
         out.Knots[i] = nurbs.Knots[i]
-    exact = _is_linear(curve)
-    dev = 0.0 if exact else _offset_deviation(curve, out, distance, n)
-    return OffsetResult(out, exact, dev, "" if exact else "loose edit-point offset")
+    dev = _offset_deviation(curve, out, distance, n)
+    exact = (circle is not None or arc is not None) and dev <= 1e-9
+    return OffsetResult(out, exact, 0.0 if exact else dev, "" if exact else "loose edit-point offset")
 
 
 def _offset_polyline(verts, distance, n, corner, *, trim=True):
@@ -685,7 +698,3 @@ def surface_offset(surface, distance, tolerance=1e-2, max_refine=6):
     return OffsetResult(off, planar, dev,
                         f"surface offset approximated to {dev:.3e} > "
                         f"tolerance {tolerance}")
-
-
-def _greville(knots, i, degree):
-    return sum(knots[i:i + degree]) / float(degree)
