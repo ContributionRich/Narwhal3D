@@ -191,6 +191,8 @@ pub struct App {
     )>,
     /// The pane whose title menu is open (it uses the choose popup).
     view_menu: Option<usize>,
+    /// The last left press on a viewport title: when, and which pane (double-click).
+    last_title: Option<(std::time::Instant, usize)>,
     /// The open context or middle-button menu's row actions (it uses the choose popup).
     popup_actions: Option<Vec<ctxmenu::Action>>,
     /// The Gumball menu's settings (relocation, alignment, dragging).
@@ -810,6 +812,7 @@ impl App {
             press: None,
             choosing: None,
             view_menu: None,
+            last_title: None,
             popup_actions: None,
             gum_menu: Default::default(),
             isolated: Vec::new(),
@@ -1006,6 +1009,10 @@ impl App {
         }
         if name.eq_ignore_ascii_case("CloseViewport") {
             return Some(s.close_view().map_err(|e| format!("CloseViewport: {e}")));
+        }
+        if name.eq_ignore_ascii_case("3View") {
+            s.three_views();
+            return Some(Ok(()));
         }
         if name.eq_ignore_ascii_case("4View") {
             if s.views.len() != 4 || s.rects != crate::layout::four() {
@@ -5502,6 +5509,11 @@ mod tests {
         // 4View while maximized first shows the four views again.
         typed(&mut a, "MaxViewport\n4View\n");
         assert!(!a.scene.maximized);
+        // 3View (NEW): three panes, Perspective active.
+        typed(&mut a, "MaxViewport\n3View\n");
+        assert!(!a.scene.maximized);
+        assert_eq!(a.scene.rects, crate::layout::three());
+        assert!(!a.scene.camera().parallel);
     }
 
     #[test]

@@ -24,6 +24,17 @@ pub fn four() -> Vec<Rect> {
     ]
 }
 
+/// The 3View arrangement (NEW, MEASURED help: "parallel world top and world front
+/// views and a world perspective view"; OURS: Top over Front on the left half,
+/// Perspective filling the right half).
+pub fn three() -> Vec<Rect> {
+    vec![
+        [0.0, 0.0, 0.5, 0.5],
+        [0.5, 0.0, 1.0, 1.0],
+        [0.0, 0.5, 0.5, 1.0],
+    ]
+}
+
 /// Splits view `k` in half: `horizontal` stacks the halves (the original keeps the top),
 /// else side by side (it keeps the left). The new view's rect is pushed last.
 pub fn split(rects: &mut Vec<Rect>, k: usize, horizontal: bool) -> Result<usize, String> {
