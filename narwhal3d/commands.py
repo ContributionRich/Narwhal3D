@@ -8750,9 +8750,10 @@ class ExtrudeSrfCmd(_StickyDistanceMixin, _ExtrudeStepsMixin, Command):
     of the surface edges in a straight line"; "A planar surface extrudes vertically to the
     surface plane by default. If the surface is not planar, the default extrusion direction
     is the z direction of the active CPlane"; prompt "Extrusion distance". Built options:
-    BothSides, Solid, DeleteInput. Direction / ToBoundary / SplitAtTangents are declared and
-    report not implemented. Solid defaults No, DeleteInput No (MEASURED: research_all_13
-    and research_preview_14 P38 both show "Solid=No  DeleteInput=No")."""
+    Direction, BothSides, Solid, DeleteInput, ToBoundary, SplitAtTangents, SetBasePoint.
+    OURS: non-tangent (real) boundary corners split in both SplitAtTangents modes.
+    Solid defaults No, DeleteInput No (MEASURED: research_all_13 and research_preview_14 P38
+    both show "Solid=No  DeleteInput=No")."""
     name = "ExtrudeSrf"
     description = "Extrude a surface straight. Select it, then a distance."
     steps = [("Select surfaces to Extrude:", OBJECTS), ("Extrusion distance:", DISTANCE)]

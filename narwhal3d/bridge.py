@@ -3636,6 +3636,30 @@ def _polycurve_segment_recipes(crv):
     return out
 
 
+def _serialize_polycurve_runs(runs, *, version=None):
+    """Serialize grouped PolyCurve leaf runs, merging multi-segment runs into NURBS."""
+    out = []
+    for run in runs:
+        if len(run) == 1:
+            d = curve_recipe(run[0])
+            if d is None:
+                return None
+            if version is not None:
+                d = _version_extrusion_profiles(d, version=version)
+            out.append(d)
+        else:
+            sub = r3.PolyCurve()
+            for seg in run:
+                sub.Append(seg)
+            d = _nurbs_curve_recipe(sub)
+            if d is None:
+                return None
+            if version is not None:
+                d = _version_extrusion_profiles(d, version=version)
+            out.append(d)
+    return out[0] if len(out) == 1 else {"ctype": "polycurve", "segments": out}
+
+
 def _revolve_profile_recipe(curve, *, split_at_tangents=False, angle_tolerance_rad=None,
                             axis=None):
     """Serialize a Revolve profile according to ``SplitAtTangents``.
@@ -3684,28 +3708,186 @@ def _revolve_profile_recipe(curve, *, split_at_tangents=False, angle_tolerance_r
                 runs[-1].append(leaves[idx + 1])
             else:
                 runs.append([leaves[idx + 1]])
-        out = []
-        for run in runs:
-            if len(run) == 1:
-                d = curve_recipe(run[0])
-                if d is None:
-                    return None
-                if split_at_tangents:
-                    d = _version_extrusion_profiles(d, version=2)
-                out.append(d)
-            else:
-                sub = r3.PolyCurve()
-                for seg in run:
-                    sub.Append(seg)
-                d = _nurbs_curve_recipe(sub)
-                if d is None:
-                    return None
-                out.append(d)
-        return out[0] if len(out) == 1 else {"ctype": "polycurve", "segments": out}
+        return _serialize_polycurve_runs(runs, version=2 if split_at_tangents else None)
     d = curve_recipe(curve)
     if split_at_tangents and d is not None:
         return _version_extrusion_profiles(d, version=2)
     return d
+
+
+def _extrusion_profile_recipe(curve, *, split_at_tangents=False, angle_tolerance_rad=None):
+    """Serialize an extrusion profile according to ``SplitAtTangents`` (Issue #482).
+
+    `rhino3dm` owns the PolyCurve leaf traversal and segment end tangents; Rust
+    (`native_extrude_plan.plan_tangent_splits`) classifies joins and returns the
+    split indices (`SplitAtTangents=Yes`: tangent joins + corners; `No`: corners
+    only, keeping tangent joins merged as one exact rational NURBS span).
+    """
+    try:
+        from . import native_extrude_plan
+    except ImportError:  # loaded by file path (spike suites)
+        import native_extrude_plan
+
+    tol = math.pi / 180.0 if angle_tolerance_rad is None else float(angle_tolerance_rad)
+    kink_ver = 2 if split_at_tangents else 1
+    if isinstance(curve, r3.PolyCurve):
+        leaves = _ordered_polycurve_leaves(curve)
+        if leaves is None:
+            return None
+        if len(leaves) == 1:
+            d = curve_recipe(leaves[0])
+            return _version_extrusion_profiles(d, version=kink_ver) if d is not None else None
+        is_closed = (
+            bool(curve.IsClosed)
+            and leaves[0].PointAtStart.DistanceTo(leaves[-1].PointAtEnd) <= 1e-6
+        )
+        join_pairs = (
+            [(idx, (idx + 1) % len(leaves)) for idx in range(len(leaves))]
+            if is_closed
+            else [(idx, idx + 1) for idx in range(len(leaves) - 1)]
+        )
+        join_tangents = []
+        for i0, i1 in join_pairs:
+            t0 = leaves[i0].TangentAtEnd
+            t1 = leaves[i1].TangentAtStart
+            join_tangents.append(((t0.X, t0.Y, t0.Z), (t1.X, t1.Y, t1.Z)))
+        split_indices = set(
+            native_extrude_plan.plan_tangent_splits(
+                join_tangents,
+                angle_tolerance_rad=tol,
+                split_at_tangents=bool(split_at_tangents),
+            )
+        )
+        if is_closed and not split_indices:
+            runs = [list(leaves)]
+        else:
+            if is_closed and (len(leaves) - 1) not in split_indices:
+                shift = min(split_indices) + 1
+                leaves = leaves[shift:] + leaves[:shift]
+                split_indices = {(idx - shift) % len(leaves) for idx in split_indices}
+            runs = [[leaves[0]]]
+            for idx in range(len(leaves) - 1):
+                if idx in split_indices:
+                    runs.append([leaves[idx + 1]])
+                else:
+                    runs[-1].append(leaves[idx + 1])
+        return _serialize_polycurve_runs(runs, version=kink_ver)
+    d = curve_recipe(curve)
+    return _version_extrusion_profiles(d, version=kink_ver) if d is not None else None
+
+
+def _curve_from_recipe_dict(spec):
+    """Reconstruct a `rhino3dm.Curve` from a serialized curve recipe dict, or None."""
+    if not isinstance(spec, dict):
+        return None
+    ctype = spec.get("ctype")
+    if ctype == "line":
+        return r3.LineCurve(r3.Point3d(*spec["a"]), r3.Point3d(*spec["b"]))
+    if ctype == "polyline":
+        pts = spec.get("points") or []
+        if len(pts) < 2:
+            return None
+        if len(pts) == 2:
+            return r3.LineCurve(r3.Point3d(*pts[0]), r3.Point3d(*pts[1]))
+        return r3.PolylineCurve([r3.Point3d(*p) for p in pts])
+    if ctype == "arc":
+        cx, cy, cz = (float(v) for v in spec["center"])
+        nx, ny, nz = (float(v) for v in spec["normal"])
+        xx, xy, xz = (float(v) for v in spec["xaxis"])
+        yx, yy, yz = ny * xz - nz * xy, nz * xx - nx * xz, nx * xy - ny * xx
+        rad = float(spec["radius"])
+        t0, t1 = float(spec["start"]), float(spec["end"])
+        tm = 0.5 * (t0 + t1)
+
+        def _arc_pt(ang):
+            ca, sa = math.cos(ang), math.sin(ang)
+            return r3.Point3d(
+                cx + rad * (ca * xx + sa * yx),
+                cy + rad * (ca * xy + sa * yy),
+                cz + rad * (ca * xz + sa * yz),
+            )
+
+        return r3.Arc(_arc_pt(t0), _arc_pt(tm), _arc_pt(t1)).ToNurbsCurve()
+    if ctype == "nurbs":
+        poles = spec["poles"]
+        weights = spec.get("weights") or [1.0] * len(poles)
+        knots = spec["knots"]
+        degree = int(spec["degree"])
+        rational = any(abs(float(w) - 1.0) > 1e-15 for w in weights)
+        nc = r3.NurbsCurve(3, rational, degree + 1, len(poles))
+        for idx, (pt, wt) in enumerate(zip(poles, weights)):
+            w = float(wt)
+            nc.Points[idx] = r3.Point4d(pt[0] * w, pt[1] * w, pt[2] * w, w)
+        for idx, kv in enumerate(knots):
+            nc.Knots[idx] = float(kv)
+        return nc
+    if ctype == "polycurve":
+        pc = r3.PolyCurve()
+        for seg in spec.get("segments") or ():
+            sub = _curve_from_recipe_dict(seg)
+            if sub is None:
+                return None
+            pc.Append(sub)
+        return pc
+    return None
+
+
+def _has_nurbs_profile(node):
+    """Return True when a recipe tree contains any serialized `nurbs` profile dict."""
+    if isinstance(node, list):
+        return any(_has_nurbs_profile(item) for item in node)
+    if isinstance(node, dict):
+        if node.get("ctype") == "nurbs":
+            return True
+        return any(_has_nurbs_profile(value) for value in node.values())
+    return False
+
+
+def _planar_face_split_at_tangents_recipe(base, *, split_at_tangents=False,
+                                           angle_tolerance_rad=None):
+    """Merge tangent-joined polycurve segments in `planar_face` loops when `SplitAtTangents=No`."""
+    if split_at_tangents or not isinstance(base, dict) or base.get("kind") != "planar_face":
+        return base, False
+    loops = base.get("loops") or []
+    new_loops = []
+    changed = False
+    for loop in loops:
+        if len(loop) == 1 and isinstance(loop[0], dict) and loop[0].get("ctype") == "polycurve":
+            segs = loop[0].get("segments") or []
+        elif len(loop) > 1:
+            segs = loop
+        else:
+            new_loops.append(loop)
+            continue
+        if len(segs) < 2:
+            new_loops.append(loop)
+            continue
+        pc = r3.PolyCurve()
+        ok = True
+        for seg in segs:
+            crv = _curve_from_recipe_dict(seg)
+            if crv is None:
+                ok = False
+                break
+            pc.Append(crv)
+        if not ok or pc.SegmentCount < 2:
+            new_loops.append(loop)
+            continue
+        merged = _extrusion_profile_recipe(
+            pc, split_at_tangents=False, angle_tolerance_rad=angle_tolerance_rad
+        )
+        if merged is None:
+            new_loops.append(loop)
+            continue
+        after_count = len(merged["segments"]) if merged.get("ctype") == "polycurve" else 1
+        if after_count < len(segs):
+            changed = True
+            new_loops.append([merged])
+        else:
+            new_loops.append(loop)
+    if not changed:
+        return base, False
+    return dict(base, loops=new_loops), True
 
 
 def _version_extrusion_profiles(record, version=1):
@@ -3756,7 +3938,8 @@ def extrude_curve(curve, distance, direction=None, both=False, solid=True, draft
     if occt is None:
         raise ValueError("extruding with options needs the OCCT kernel, which is not "
                          "installed")
-    profile = curve_recipe(curve)
+    profile = _extrusion_profile_recipe(
+        curve, split_at_tangents=bool(split_at_tangents))
     if profile is None:
         raise ValueError("the curve could not be carried to the kernel")
     if direction is None:
@@ -3767,10 +3950,11 @@ def extrude_curve(curve, distance, direction=None, both=False, solid=True, draft
     if d == 0.0:
         raise ValueError("the extrusion distance must not be zero")
     vec = [direction[0] * d, direction[1] * d, direction[2] * d]
-    kink_ver = 2 if split_at_tangents else 1
     recipe = {"kind": "extrusion",
-              "profile": _version_extrusion_profiles(profile, version=kink_ver),
+              "profile": profile,
               "dir": vec, "both": bool(both), "solid": bool(solid)}
+    if split_at_tangents:
+        recipe["split_at_tangents"] = True
     if draft_deg not in (None, 0, 0.0):
         recipe.update(draft=float(draft_deg), corners=str(corners), flip=bool(flip))
     try:
@@ -3857,8 +4041,9 @@ def extrude_curve_to_boundary(curve, boundary_geom, direction=None, both=False, 
         raise ValueError("ToBoundary cannot be combined with BothSides")
     if draft_deg not in (None, 0, 0.0):
         raise ValueError("ToBoundary cannot be combined with DraftAngle yet")
-    profile = curve_recipe(curve)
-    if profile is None:
+    versioned_profile = _extrusion_profile_recipe(
+        curve, split_at_tangents=bool(split_at_tangents))
+    if versioned_profile is None:
         raise ValueError("the curve could not be carried to the kernel")
     if direction is None:
         direction = profile_normal(curve) if curve.IsClosed else None
@@ -3867,8 +4052,6 @@ def extrude_curve_to_boundary(curve, boundary_geom, direction=None, both=False, 
     bnd_shape, bnd_recipe = _exact_surface_operand(boundary_geom, occt)
     if bnd_shape is None or not bnd_recipe:
         raise ValueError("the boundary object has no exact surface to extrude to")
-    kink_ver = 2 if split_at_tangents else 1
-    versioned_profile = _version_extrusion_profiles(profile, version=kink_ver)
     recipe = {
         "kind": "extrude_to_boundary",
         "source_kind": "curve",
@@ -8533,7 +8716,13 @@ def make_extrude_srf(geom, distance, direction=None, both=False, solid=True,
     if abs(d) <= 0.0:
         raise ValueError("the extrusion distance must not be zero")
     vec = [direction[0] * d, direction[1] * d, direction[2] * d]
-    rebuild_base = split_profile_kinks or (split_at_tangents and base.get("kind") == "planar_face")
+    merged_tangents = False
+    if not split_at_tangents and base.get("kind") == "planar_face":
+        base, merged_tangents = _planar_face_split_at_tangents_recipe(
+            base, split_at_tangents=False)
+    rebuild_base = (split_profile_kinks or merged_tangents
+                    or (base.get("kind") == "planar_face"
+                        and (split_at_tangents or _has_nurbs_profile(base.get("loops")))))
     if rebuild_base:
         if base.get("kind") != "planar_face":
             raise ValueError("profile kink splitting requires an exact planar region recipe")
@@ -8580,8 +8769,13 @@ def make_extrude_srf_to_boundary(geom, boundary_geom, direction=None, both=False
         if pl is None:
             raise ValueError("a non-planar surface needs an extrusion direction")
         direction = pl[3]
-    if split_at_tangents and base.get("kind") == "planar_face":
-        base = _version_extrusion_profiles(base, version=2)
+    if base.get("kind") == "planar_face":
+        if split_at_tangents:
+            base = _version_extrusion_profiles(base, version=2)
+        else:
+            base, _ = _planar_face_split_at_tangents_recipe(base, split_at_tangents=False)
+            if _has_nurbs_profile(base.get("loops")):
+                base = _version_extrusion_profiles(base, version=1)
     recipe = {
         "kind": "extrude_to_boundary",
         "source_kind": "shape",

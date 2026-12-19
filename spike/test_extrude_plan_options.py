@@ -80,6 +80,47 @@ for normal, want in (((0, 0, -1), (0, 0, 1)), ((0, -0.6, -0.8), (0, 0.6, 0.8)),
     got = native_extrude_plan.default_direction(normal, (0, 0, 1))
     check(got == want, f"default_direction({normal}) faces the CPlane ({got})")
 
+# Issue #482 live C ABI tangent-join classification and split planning
+line_arc_joins = [((1.0, 0.0, 0.0), (1.0, 0.0, 0.0))]
+check(
+    native_extrude_plan.classify_tangent_joins(line_arc_joins) == [True],
+    "classify_tangent_joins identifies line+tangent-arc join as tangent",
+)
+check(
+    native_extrude_plan.plan_tangent_splits(line_arc_joins, split_at_tangents=False) == [],
+    "SplitAtTangents=No keeps line+tangent-arc join merged (0 splits)",
+)
+check(
+    native_extrude_plan.plan_tangent_splits(line_arc_joins, split_at_tangents=True) == [0],
+    "SplitAtTangents=Yes splits line+tangent-arc join ([0])",
+)
+l_corner_joins = [((5.0, 0.0, 0.0), (0.0, 5.0, 0.0))]
+check(
+    native_extrude_plan.classify_tangent_joins(l_corner_joins) == [False],
+    "classify_tangent_joins identifies 90-deg L-corner as non-tangent corner",
+)
+check(
+    native_extrude_plan.plan_tangent_splits(l_corner_joins, split_at_tangents=False) == [0]
+    and native_extrude_plan.plan_tangent_splits(l_corner_joins, split_at_tangents=True) == [0],
+    "90-deg L-corner splits in both SplitAtTangents modes (OURS)",
+)
+mixed_joins = [
+    ((1.0, 0.0, 0.0), (1.0, 0.0, 0.0)),
+    ((0.0, 1.0, 0.0), (-1.0, 0.0, 0.0)),
+    ((-1.0, 0.0, 0.0), (-1.0, 0.0, 0.0)),
+]
+check(
+    native_extrude_plan.plan_tangent_splits(mixed_joins, split_at_tangents=False) == [1]
+    and native_extrude_plan.plan_tangent_splits(mixed_joins, split_at_tangents=True) == [0, 1, 2],
+    "mixed tangent/corner joins split only corners for No and all joins for Yes",
+)
+try:
+    native_extrude_plan.plan_tangent_splits(line_arc_joins, angle_tolerance_rad=-0.1)
+    bad_tol_refused = False
+except ValueError:
+    bad_tol_refused = True
+check(bad_tol_refused, "plan_tangent_splits refuses negative angle tolerance")
+
 
 # ---------------------------------------------------------------------------
 # Isolated ExtrudeCmd / ExtrudeSrfCmd wiring tests (works with or without rhino3dm)

@@ -598,7 +598,7 @@ fn extract_safe_parameters(
             }
             ("extrusion" | "extrude_to_boundary" | "prism", "both" | "solid")
             | ("extrusion", "flip")
-            | ("extrude_to_boundary" | "prism", "split_at_tangents")
+            | ("extrusion" | "extrude_to_boundary" | "prism", "split_at_tangents")
             | ("fillet" | "chamfer", "trim_and_join")
             | ("polyhedron", "open") => {
                 if let Some(b) = flag_bool(value) {
