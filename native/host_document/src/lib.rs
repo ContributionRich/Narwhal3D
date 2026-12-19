@@ -35,6 +35,7 @@ mod io;
 pub mod properties;
 pub mod read_only_model;
 pub mod states;
+pub mod vector_import;
 pub use audit::{AuditIssue, AuditKind};
 pub use io::{step_unit, DEFAULT_MESH_ANGLE_DEG, MESH_DERIVED};
 pub use properties::{GeometryFacts, Representation, WhatReport};

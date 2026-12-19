@@ -607,10 +607,10 @@ impl Authority {
         let layer = self.layer()?;
         let step = has_ext(path, &["step", "stp"]);
         let mesh = has_ext(path, &["stl", "obj"]);
-        let vector = has_ext(path, &["dxf"]);
+        let vector = has_ext(path, &["dxf", "svg", "pdf", "ai"]);
         if !step && !mesh && !vector && !has_ext(path, &["3dm", "narwhal"]) {
             return Err(format!(
-                "refused: importing {} is not implemented yet (STEP, STL, OBJ, DXF, .3dm and .narwhal are)",
+                "refused: importing {} is not implemented yet (STEP, STL, OBJ, DXF, SVG, PDF, AI, .3dm and .narwhal are)",
                 path.display()
             ));
         }
@@ -636,11 +636,11 @@ impl Authority {
         }
     }
 
-    /// Import as the app's Import command words it: a foreign vector file (.dxf) through
+    /// Import as the app's Import command words it: a foreign vector file (.dxf, .svg, .pdf, .ai) through
     /// host_document's `import_foreign`, ONE Undo step, returning the app's message; every
     /// other format through [`Authority::import`].
     pub fn import_message(&mut self, path: &Path) -> Result<String, String> {
-        if !has_ext(path, &["dxf"]) {
+        if !has_ext(path, &["dxf", "svg", "pdf", "ai"]) {
             let n = self.import(path)?;
             return Ok(format!("Imported {n} object(s) from {}", path.display()));
         }

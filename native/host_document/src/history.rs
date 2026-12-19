@@ -1368,8 +1368,8 @@ impl<'a> Transaction<'a> {
         Ok((ids, note))
     }
 
-    /// Import a foreign file the app's way (import_commands.import_into): `.dxf` (more
-    /// formats follow). Each source layer is found by name or created (top level, the
+    /// Import a foreign file the app's way (import_commands.import_into): `.dxf`,
+    /// `.svg`, `.pdf` and `.ai`. Each source layer is found by name or created (top level, the
     /// file's colour); objects without a layer go on `layer`. One Undo record. Returns the
     /// new objects and the app's message; nothing importable is refused with its message.
     pub fn import_foreign(
@@ -1386,6 +1386,8 @@ impl<'a> Transaction<'a> {
         }
         let got = match ext.as_deref() {
             Some("dxf") => self.doc.read_dxf(path)?,
+            Some("svg") => self.doc.read_svg(path)?,
+            Some("pdf" | "ai") => self.doc.read_pdf_ai(path)?,
             _ => {
                 return Err(Error::new(format!(
                     "refused: importing {} is not implemented yet",

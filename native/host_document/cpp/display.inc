@@ -507,7 +507,8 @@ extern "C" uint8_t* nhd_curve_dxf(const uint8_t* bytes, size_t n, size_t* size, 
 // kind 0 LINE -> ON_LineCurve(p0, p1).NurbsCurve() (bridge.make_line); 1 CIRCLE ->
 // ON_Circle (World XY, radius) GetNurbForm, then translated to the centre (make_circle);
 // 2 ARC -> ON_Arc(start, mid, end) GetNurbForm (make_arc via NurbsCurve.CreateFromArc);
-// 3 POLYLINE -> ON_PolylineCurve of the points. `v` holds the doubles in that order.
+// 3 POLYLINE -> ON_PolylineCurve of the points; for SVG/PDF plans (_plan_imported) also
+// 4 LINE -> ON_LineCurve and 5 CONIC (below). `v` holds the doubles in that order.
 extern "C" uint8_t* nhd_build_dxf_curve(int kind, const double* v, size_t n, size_t* size, char** error) {
     uint8_t* r = nullptr;
     guard(error, [&] {
@@ -535,6 +536,24 @@ extern "C" uint8_t* nhd_build_dxf_curve(int kind, const double* v, size_t n, siz
             for (size_t i = 0; i < n; i += 3) pts.Append(P(i));
             ON_PolylineCurve pc(pts);
             r = give(archive_of(pc), size);
+        } else if (kind == 4 && n == 6) {
+            // SVG/PDF plan "line": r3.LineCurve, kept a line curve
+            ON_LineCurve lc(P(0), P(3));
+            r = give(archive_of(lc), size);
+        } else if (kind == 5 && n == 27) {
+            // SVG/PDF plan "conic": the unit circle's NURBS form (its knots), with the nine
+            // planned (x, y, w) control points set homogeneous as rhino3dm's Points[i] does
+            ON_Circle c;
+            c.plane.origin = ON_3dPoint(0, 0, 0);
+            c.radius = 1.0;
+            c.plane.UpdateEquation();
+            ON_NurbsCurve nc;
+            if (!c.GetNurbForm(nc) || nc.CVCount() != 9) throw std::runtime_error("the conic has no 9-point NURBS form");
+            for (int i = 0; i < 9; ++i) {
+                const double x = v[3 * i], y = v[3 * i + 1], w = v[3 * i + 2];
+                nc.SetCV(i, ON_4dPoint(x * w, y * w, 0.0, w));
+            }
+            r = give(archive_of(nc), size);
         } else {
             throw std::runtime_error("invalid DXF curve request");
         }
