@@ -33,6 +33,10 @@ pub mod grid_settings;
 mod grid_settings_ffi;
 #[cfg(test)]
 mod grid_settings_tests;
+pub mod gumball_policy;
+mod gumball_policy_ffi;
+#[cfg(test)]
+mod gumball_policy_tests;
 pub mod keymap_policy;
 mod keymap_policy_ffi;
 #[cfg(test)]

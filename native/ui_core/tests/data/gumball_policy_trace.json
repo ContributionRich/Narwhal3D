@@ -1,0 +1,2096 @@
+{
+  "schema": 1,
+  "mode_cases": [
+    {
+      "mode": "move",
+      "implemented": true,
+      "not_implemented_messages": {
+        "none": "Gumball: the move mode is not implemented yet",
+        "rotate": "Gumball: the move mode is not implemented yet",
+        "move": "Gumball: the move mode is not implemented yet"
+      },
+      "snappy_applies": false
+    },
+    {
+      "mode": "rotate",
+      "implemented": true,
+      "not_implemented_messages": {
+        "none": "Gumball: the rotate mode is not implemented yet",
+        "rotate": "Gumball: the rotate mode is not implemented yet",
+        "move": "Gumball: the rotate mode is not implemented yet"
+      },
+      "snappy_applies": false
+    },
+    {
+      "mode": "scale",
+      "implemented": true,
+      "not_implemented_messages": {
+        "none": "Gumball: the scale mode is not implemented yet",
+        "rotate": "Gumball: the scale mode is not implemented yet",
+        "move": "Gumball: the scale mode is not implemented yet"
+      },
+      "snappy_applies": false
+    },
+    {
+      "mode": "origin",
+      "implemented": true,
+      "not_implemented_messages": {
+        "none": "Gumball: the origin mode is not implemented yet",
+        "rotate": "Gumball: the origin mode is not implemented yet",
+        "move": "Gumball: the origin mode is not implemented yet"
+      },
+      "snappy_applies": true
+    },
+    {
+      "mode": "plane",
+      "implemented": true,
+      "not_implemented_messages": {
+        "none": "Gumball: the plane mode is not implemented yet",
+        "rotate": "Gumball: the plane mode is not implemented yet",
+        "move": "Gumball: the plane mode is not implemented yet"
+      },
+      "snappy_applies": false
+    },
+    {
+      "mode": "scale2d",
+      "implemented": true,
+      "not_implemented_messages": {
+        "none": "Gumball: the scale2d mode is not implemented yet",
+        "rotate": "Gumball: the scale2d mode is not implemented yet",
+        "move": "Gumball: the scale2d mode is not implemented yet"
+      },
+      "snappy_applies": false
+    },
+    {
+      "mode": "scale3d",
+      "implemented": true,
+      "not_implemented_messages": {
+        "none": "Gumball: the scale3d mode is not implemented yet",
+        "rotate": "Gumball: the scale3d mode is not implemented yet",
+        "move": "Gumball: the scale3d mode is not implemented yet"
+      },
+      "snappy_applies": false
+    },
+    {
+      "mode": "menu",
+      "implemented": true,
+      "not_implemented_messages": {
+        "none": "Gumball: the menu mode is not implemented yet",
+        "rotate": "Gumball: the menu mode is not implemented yet",
+        "move": "Gumball: the menu mode is not implemented yet"
+      },
+      "snappy_applies": false
+    },
+    {
+      "mode": "extrude",
+      "implemented": false,
+      "not_implemented_messages": {
+        "none": "Gumball: Ctrl-drag Extrude is not implemented yet",
+        "rotate": "Gumball: Ctrl-drag Rotate (straight loft between angles) is not implemented yet",
+        "move": "Gumball: Ctrl-drag Extrude is not implemented yet"
+      },
+      "snappy_applies": false
+    },
+    {
+      "mode": "extrude_axis",
+      "implemented": true,
+      "not_implemented_messages": {
+        "none": "Gumball: the extrude_axis mode is not implemented yet",
+        "rotate": "Gumball: the extrude_axis mode is not implemented yet",
+        "move": "Gumball: the extrude_axis mode is not implemented yet"
+      },
+      "snappy_applies": false
+    },
+    {
+      "mode": "extrude_plane",
+      "implemented": true,
+      "not_implemented_messages": {
+        "none": "Gumball: the extrude_plane mode is not implemented yet",
+        "rotate": "Gumball: the extrude_plane mode is not implemented yet",
+        "move": "Gumball: the extrude_plane mode is not implemented yet"
+      },
+      "snappy_applies": false
+    },
+    {
+      "mode": "extrude_scale",
+      "implemented": true,
+      "not_implemented_messages": {
+        "none": "Gumball: the extrude_scale mode is not implemented yet",
+        "rotate": "Gumball: the extrude_scale mode is not implemented yet",
+        "move": "Gumball: the extrude_scale mode is not implemented yet"
+      },
+      "snappy_applies": false
+    },
+    {
+      "mode": "extrude_open",
+      "implemented": true,
+      "not_implemented_messages": {
+        "none": "Gumball: the extrude_open mode is not implemented yet",
+        "rotate": "Gumball: the extrude_open mode is not implemented yet",
+        "move": "Gumball: the extrude_open mode is not implemented yet"
+      },
+      "snappy_applies": false
+    },
+    {
+      "mode": "extrude_both",
+      "implemented": false,
+      "not_implemented_messages": {
+        "none": "Gumball: Shift-drag Both Sides from the dot is not implemented yet",
+        "rotate": "Gumball: Shift-drag Both Sides from the dot is not implemented yet",
+        "move": "Gumball: Shift-drag Both Sides from the dot is not implemented yet"
+      },
+      "snappy_applies": false
+    },
+    {
+      "mode": "cut",
+      "implemented": false,
+      "not_implemented_messages": {
+        "none": "Gumball: the Cut handle is not implemented yet",
+        "rotate": "Gumball: the Cut handle is not implemented yet",
+        "move": "Gumball: the Cut handle is not implemented yet"
+      },
+      "snappy_applies": false
+    },
+    {
+      "mode": "unknown_mode",
+      "implemented": false,
+      "not_implemented_messages": {
+        "none": "Gumball: the unknown_mode mode is not implemented yet",
+        "rotate": "Gumball: the unknown_mode mode is not implemented yet",
+        "move": "Gumball: the unknown_mode mode is not implemented yet"
+      },
+      "snappy_applies": false
+    }
+  ],
+  "numeric_cases": [
+    {
+      "mode": "move",
+      "kind": "distance",
+      "prompts": {
+        "None": "Distance:",
+        "0": "Distance (x):",
+        "1": "Distance (y):",
+        "2": "Distance (z):"
+      },
+      "not_available_message": "Gumball: the move handle does not take a typed value"
+    },
+    {
+      "mode": "rotate",
+      "kind": "angle",
+      "prompts": {
+        "None": "Angle (deg):",
+        "0": "Angle (deg) (x):",
+        "1": "Angle (deg) (y):",
+        "2": "Angle (deg) (z):"
+      },
+      "not_available_message": "Gumball: the rotate handle does not take a typed value"
+    },
+    {
+      "mode": "scale",
+      "kind": "factor",
+      "prompts": {
+        "None": "Scale factor:",
+        "0": "Scale factor (x):",
+        "1": "Scale factor (y):",
+        "2": "Scale factor (z):"
+      },
+      "not_available_message": "Gumball: the scale handle does not take a typed value"
+    },
+    {
+      "mode": "origin",
+      "kind": null,
+      "prompts": {
+        "None": null,
+        "0": null,
+        "1": null,
+        "2": null
+      },
+      "not_available_message": "Gumball: the origin handle does not take a typed value"
+    },
+    {
+      "mode": "plane",
+      "kind": null,
+      "prompts": {
+        "None": null,
+        "0": null,
+        "1": null,
+        "2": null
+      },
+      "not_available_message": "Gumball: a Move-2D handle takes a typed scale factor only with Shift -- Shift+click it instead"
+    },
+    {
+      "mode": "scale2d",
+      "kind": "factor",
+      "prompts": {
+        "None": "Scale factor:",
+        "0": "Scale factor (yz):",
+        "1": "Scale factor (xz):",
+        "2": "Scale factor (xy):"
+      },
+      "not_available_message": "Gumball: the scale2d handle does not take a typed value"
+    },
+    {
+      "mode": "scale3d",
+      "kind": "factor",
+      "prompts": {
+        "None": "Scale factor:",
+        "0": "Scale factor (x):",
+        "1": "Scale factor (y):",
+        "2": "Scale factor (z):"
+      },
+      "not_available_message": "Gumball: the scale3d handle does not take a typed value"
+    },
+    {
+      "mode": "menu",
+      "kind": null,
+      "prompts": {
+        "None": null,
+        "0": null,
+        "1": null,
+        "2": null
+      },
+      "not_available_message": "Gumball: the menu handle does not take a typed value"
+    },
+    {
+      "mode": "extrude",
+      "kind": null,
+      "prompts": {
+        "None": null,
+        "0": null,
+        "1": null,
+        "2": null
+      },
+      "not_available_message": "Gumball: the extrude handle does not take a typed value"
+    },
+    {
+      "mode": "extrude_axis",
+      "kind": null,
+      "prompts": {
+        "None": null,
+        "0": null,
+        "1": null,
+        "2": null
+      },
+      "not_available_message": "Gumball: the extrude_axis handle does not take a typed value"
+    },
+    {
+      "mode": "extrude_plane",
+      "kind": null,
+      "prompts": {
+        "None": null,
+        "0": null,
+        "1": null,
+        "2": null
+      },
+      "not_available_message": "Gumball: the extrude_plane handle does not take a typed value"
+    },
+    {
+      "mode": "extrude_scale",
+      "kind": null,
+      "prompts": {
+        "None": null,
+        "0": null,
+        "1": null,
+        "2": null
+      },
+      "not_available_message": "Gumball: the extrude_scale handle does not take a typed value"
+    },
+    {
+      "mode": "extrude_open",
+      "kind": null,
+      "prompts": {
+        "None": null,
+        "0": null,
+        "1": null,
+        "2": null
+      },
+      "not_available_message": "Gumball: the extrude_open handle does not take a typed value"
+    },
+    {
+      "mode": "extrude_both",
+      "kind": null,
+      "prompts": {
+        "None": null,
+        "0": null,
+        "1": null,
+        "2": null
+      },
+      "not_available_message": "Gumball: the extrude_both handle does not take a typed value"
+    },
+    {
+      "mode": "cut",
+      "kind": null,
+      "prompts": {
+        "None": null,
+        "0": null,
+        "1": null,
+        "2": null
+      },
+      "not_available_message": "Gumball: the cut handle does not take a typed value"
+    },
+    {
+      "mode": "unknown_mode",
+      "kind": null,
+      "prompts": {
+        "None": null,
+        "0": null,
+        "1": null,
+        "2": null
+      },
+      "not_available_message": "Gumball: the unknown_mode handle does not take a typed value"
+    }
+  ],
+  "alignment_cases": [
+    {
+      "input": null,
+      "canonical": null,
+      "implemented": false,
+      "not_implemented_none": "Gumball: the None alignment is not implemented yet",
+      "not_implemented_mesh": "Gumball: the None alignment is not implemented yet"
+    },
+    {
+      "input": "",
+      "canonical": null,
+      "implemented": false,
+      "not_implemented_none": "Gumball: the  alignment is not implemented yet",
+      "not_implemented_mesh": "Gumball: the  alignment is not implemented yet"
+    },
+    {
+      "input": "  ",
+      "canonical": null,
+      "implemented": false,
+      "not_implemented_none": "Gumball: the    alignment is not implemented yet",
+      "not_implemented_mesh": "Gumball: the    alignment is not implemented yet"
+    },
+    {
+      "input": "CPlane",
+      "canonical": "CPlane",
+      "implemented": true,
+      "not_implemented_none": "Gumball: the CPlane alignment is not implemented yet",
+      "not_implemented_mesh": "Gumball: the CPlane alignment is not implemented yet"
+    },
+    {
+      "input": "cplane",
+      "canonical": "CPlane",
+      "implemented": true,
+      "not_implemented_none": "Gumball: the cplane alignment is not implemented yet",
+      "not_implemented_mesh": "Gumball: the cplane alignment is not implemented yet"
+    },
+    {
+      "input": "  object ",
+      "canonical": "Object",
+      "implemented": true,
+      "not_implemented_none": "Gumball: Align to Object is not implemented yet because the per-object frame is unavailable",
+      "not_implemented_mesh": "Gumball: Align to Object is not implemented yet for Mesh"
+    },
+    {
+      "input": "WORLD",
+      "canonical": "World",
+      "implemented": true,
+      "not_implemented_none": "Gumball: the WORLD alignment is not implemented yet",
+      "not_implemented_mesh": "Gumball: the WORLD alignment is not implemented yet"
+    },
+    {
+      "input": "view",
+      "canonical": "View",
+      "implemented": true,
+      "not_implemented_none": "Gumball: the view alignment is not implemented yet",
+      "not_implemented_mesh": "Gumball: the view alignment is not implemented yet"
+    },
+    {
+      "input": "View",
+      "canonical": "View",
+      "implemented": true,
+      "not_implemented_none": "Gumball: the View alignment is not implemented yet",
+      "not_implemented_mesh": "Gumball: the View alignment is not implemented yet"
+    },
+    {
+      "input": "Custom",
+      "canonical": null,
+      "implemented": false,
+      "not_implemented_none": "Gumball: the Custom alignment is not implemented yet",
+      "not_implemented_mesh": "Gumball: the Custom alignment is not implemented yet"
+    }
+  ],
+  "copy_cases": [
+    {
+      "kind": "move",
+      "available": true,
+      "not_available_message": "Gumball: copy while dragging is only implemented for the move handles, not for move"
+    },
+    {
+      "kind": "rotate",
+      "available": false,
+      "not_available_message": "Gumball: copy while dragging is only implemented for the move handles, not for rotate"
+    },
+    {
+      "kind": "scale",
+      "available": false,
+      "not_available_message": "Gumball: copy while dragging is only implemented for the move handles, not for scale"
+    },
+    {
+      "kind": "origin",
+      "available": true,
+      "not_available_message": "Gumball: copy while dragging is only implemented for the move handles, not for origin"
+    },
+    {
+      "kind": "plane",
+      "available": true,
+      "not_available_message": "Gumball: copy while dragging is only implemented for the move handles, not for plane"
+    },
+    {
+      "kind": "extrude_handle",
+      "available": false,
+      "not_available_message": "Gumball: copy while dragging is only implemented for the move handles, not for extrude_handle"
+    },
+    {
+      "kind": "menu",
+      "available": false,
+      "not_available_message": "Gumball: copy while dragging is only implemented for the move handles, not for menu"
+    },
+    {
+      "kind": "unknown_kind",
+      "available": false,
+      "not_available_message": "Gumball: copy while dragging is only implemented for the move handles, not for unknown_kind"
+    }
+  ],
+  "toggle_copy": {
+    "from_false": true,
+    "from_true": false
+  },
+  "alt_release_cases": [
+    {
+      "held_ms": 0.0,
+      "hold_ms": 250.0,
+      "ends_copy": false
+    },
+    {
+      "held_ms": 249.9,
+      "hold_ms": 250.0,
+      "ends_copy": false
+    },
+    {
+      "held_ms": 250.0,
+      "hold_ms": 250.0,
+      "ends_copy": true
+    },
+    {
+      "held_ms": 500.0,
+      "hold_ms": 250.0,
+      "ends_copy": true
+    },
+    {
+      "held_ms": 100.0,
+      "hold_ms": 100.0,
+      "ends_copy": true
+    },
+    {
+      "held_ms": null,
+      "hold_ms": 250.0,
+      "ends_copy": false
+    },
+    {
+      "held_ms": "not_a_number",
+      "hold_ms": 250.0,
+      "ends_copy": false
+    }
+  ],
+  "relocate_cases": {
+    "relocated_origin": [
+      {
+        "default": [
+          1.0,
+          2.0,
+          3.0
+        ],
+        "offset": null,
+        "result": [
+          1.0,
+          2.0,
+          3.0
+        ]
+      },
+      {
+        "default": [
+          1.0,
+          2.0,
+          3.0
+        ],
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "result": [
+          1.0,
+          2.0,
+          3.0
+        ]
+      },
+      {
+        "default": [
+          1.0,
+          2.0,
+          3.0
+        ],
+        "offset": [
+          4.5,
+          -2.0,
+          0.25
+        ],
+        "result": [
+          5.5,
+          0.0,
+          3.25
+        ]
+      }
+    ],
+    "relocate_offset": [
+      {
+        "current": null,
+        "delta": [
+          1.0,
+          -2.0,
+          3.0
+        ],
+        "result": [
+          1.0,
+          -2.0,
+          3.0
+        ]
+      },
+      {
+        "current": [
+          1.0,
+          2.0,
+          3.0
+        ],
+        "delta": [
+          -0.5,
+          4.0,
+          -3.0
+        ],
+        "result": [
+          0.5,
+          6.0,
+          0.0
+        ]
+      }
+    ],
+    "is_relocated": [
+      {
+        "offset": null,
+        "result": false
+      },
+      {
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "result": false
+      },
+      {
+        "offset": [
+          1e-13,
+          0.0,
+          0.0
+        ],
+        "result": false
+      },
+      {
+        "offset": [
+          1e-11,
+          0.0,
+          0.0
+        ],
+        "result": true
+      },
+      {
+        "offset": [
+          0.0,
+          -0.5,
+          0.0
+        ],
+        "result": true
+      }
+    ],
+    "relocate_drag_delta": [
+      {
+        "kind": "move",
+        "axis_dir": [
+          2.0,
+          0.0,
+          0.0
+        ],
+        "start": [
+          1.0,
+          2.0,
+          3.0
+        ],
+        "cursor": [
+          6.0,
+          9.0,
+          -4.0
+        ],
+        "result": [
+          5.0,
+          0.0,
+          0.0
+        ]
+      },
+      {
+        "kind": "move",
+        "axis_dir": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "start": [
+          1.0,
+          2.0,
+          3.0
+        ],
+        "cursor": [
+          6.0,
+          9.0,
+          -4.0
+        ],
+        "result": null
+      },
+      {
+        "kind": "plane",
+        "axis_dir": [
+          0.0,
+          0.0,
+          2.0
+        ],
+        "start": [
+          1.0,
+          2.0,
+          3.0
+        ],
+        "cursor": [
+          6.0,
+          9.0,
+          10.0
+        ],
+        "result": [
+          5.0,
+          7.0,
+          0.0
+        ]
+      },
+      {
+        "kind": "rotate",
+        "axis_dir": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "start": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "cursor": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "result": null
+      },
+      {
+        "kind": "scale",
+        "axis_dir": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "start": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "cursor": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "result": null
+      }
+    ]
+  },
+  "menu_entries": [
+    [
+      "Relocate Gumball",
+      "relocate",
+      true
+    ],
+    [
+      "Reset Gumball",
+      "reset",
+      true
+    ],
+    [
+      "AutoReset Gumball",
+      "autoreset",
+      true
+    ],
+    [
+      "Gumball On",
+      "on",
+      true
+    ],
+    [
+      "Gumball Off",
+      "off",
+      true
+    ],
+    [
+      "Align to CPlane",
+      "align_cplane",
+      true
+    ],
+    [
+      "Align to Object",
+      "align_object",
+      true
+    ],
+    [
+      "Align to World",
+      "align_world",
+      true
+    ],
+    [
+      "Align to View",
+      "align_view",
+      true
+    ],
+    [
+      "Snappy Dragging",
+      "snappy",
+      true
+    ],
+    [
+      "Smooth Dragging",
+      "smooth",
+      true
+    ],
+    [
+      "Merge faces after extrude",
+      "merge_faces",
+      false
+    ],
+    [
+      "Rotate View Around Gumball",
+      "rotate_view_around",
+      true
+    ],
+    [
+      "Drag Strength",
+      "drag_strength",
+      true
+    ],
+    [
+      "Settings...",
+      "settings",
+      false
+    ]
+  ],
+  "menu_keys": [
+    "relocate",
+    "reset",
+    "autoreset",
+    "on",
+    "off",
+    "align_cplane",
+    "align_object",
+    "align_world",
+    "align_view",
+    "snappy",
+    "smooth",
+    "merge_faces",
+    "rotate_view_around",
+    "drag_strength",
+    "settings"
+  ],
+  "menu_lookup_cases": [
+    {
+      "key": "relocate",
+      "entry": [
+        "Relocate Gumball",
+        "relocate",
+        true
+      ],
+      "implemented": true,
+      "not_implemented_message": "Gumball: Relocate Gumball is not implemented yet"
+    },
+    {
+      "key": "reset",
+      "entry": [
+        "Reset Gumball",
+        "reset",
+        true
+      ],
+      "implemented": true,
+      "not_implemented_message": "Gumball: Reset Gumball is not implemented yet"
+    },
+    {
+      "key": "autoreset",
+      "entry": [
+        "AutoReset Gumball",
+        "autoreset",
+        true
+      ],
+      "implemented": true,
+      "not_implemented_message": "Gumball: AutoReset Gumball is not implemented yet"
+    },
+    {
+      "key": "on",
+      "entry": [
+        "Gumball On",
+        "on",
+        true
+      ],
+      "implemented": true,
+      "not_implemented_message": "Gumball: Gumball On is not implemented yet"
+    },
+    {
+      "key": "off",
+      "entry": [
+        "Gumball Off",
+        "off",
+        true
+      ],
+      "implemented": true,
+      "not_implemented_message": "Gumball: Gumball Off is not implemented yet"
+    },
+    {
+      "key": "align_cplane",
+      "entry": [
+        "Align to CPlane",
+        "align_cplane",
+        true
+      ],
+      "implemented": true,
+      "not_implemented_message": "Gumball: Align to CPlane is not implemented yet"
+    },
+    {
+      "key": "align_object",
+      "entry": [
+        "Align to Object",
+        "align_object",
+        true
+      ],
+      "implemented": true,
+      "not_implemented_message": "Gumball: Align to Object is not implemented yet"
+    },
+    {
+      "key": "align_world",
+      "entry": [
+        "Align to World",
+        "align_world",
+        true
+      ],
+      "implemented": true,
+      "not_implemented_message": "Gumball: Align to World is not implemented yet"
+    },
+    {
+      "key": "align_view",
+      "entry": [
+        "Align to View",
+        "align_view",
+        true
+      ],
+      "implemented": true,
+      "not_implemented_message": "Gumball: Align to View is not implemented yet"
+    },
+    {
+      "key": "snappy",
+      "entry": [
+        "Snappy Dragging",
+        "snappy",
+        true
+      ],
+      "implemented": true,
+      "not_implemented_message": "Gumball: Snappy Dragging is not implemented yet"
+    },
+    {
+      "key": "smooth",
+      "entry": [
+        "Smooth Dragging",
+        "smooth",
+        true
+      ],
+      "implemented": true,
+      "not_implemented_message": "Gumball: Smooth Dragging is not implemented yet"
+    },
+    {
+      "key": "merge_faces",
+      "entry": [
+        "Merge faces after extrude",
+        "merge_faces",
+        false
+      ],
+      "implemented": false,
+      "not_implemented_message": "Gumball: Merge faces after extrude is not implemented yet"
+    },
+    {
+      "key": "rotate_view_around",
+      "entry": [
+        "Rotate View Around Gumball",
+        "rotate_view_around",
+        true
+      ],
+      "implemented": true,
+      "not_implemented_message": "Gumball: Rotate View Around Gumball is not implemented yet"
+    },
+    {
+      "key": "drag_strength",
+      "entry": [
+        "Drag Strength",
+        "drag_strength",
+        true
+      ],
+      "implemented": true,
+      "not_implemented_message": "Gumball: Drag Strength is not implemented yet"
+    },
+    {
+      "key": "settings",
+      "entry": [
+        "Settings...",
+        "settings",
+        false
+      ],
+      "implemented": false,
+      "not_implemented_message": "Gumball: Settings... is not implemented yet"
+    },
+    {
+      "key": "nonexistent_key",
+      "entry": null,
+      "implemented": false,
+      "not_implemented_message": "Gumball: 'nonexistent_key' is not a Gumball menu entry"
+    }
+  ],
+  "menu_row_states": [
+    {
+      "name": "defaults",
+      "state": {
+        "enabled": true,
+        "snappy": true,
+        "alignment": "CPlane",
+        "drag_strength": 100.0,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "autoreset": false,
+        "rotate_view_around": false
+      },
+      "rows": [
+        {
+          "key": "relocate",
+          "text": "Relocate Gumball",
+          "separator_after": false
+        },
+        {
+          "key": "reset",
+          "text": "Reset Gumball",
+          "separator_after": true
+        },
+        {
+          "key": "autoreset",
+          "text": "AutoReset Gumball",
+          "separator_after": false
+        },
+        {
+          "key": "on",
+          "text": "Gumball On  *",
+          "separator_after": false
+        },
+        {
+          "key": "off",
+          "text": "Gumball Off",
+          "separator_after": false
+        },
+        {
+          "key": "align_cplane",
+          "text": "Align to CPlane  *",
+          "separator_after": false
+        },
+        {
+          "key": "align_object",
+          "text": "Align to Object",
+          "separator_after": false
+        },
+        {
+          "key": "align_world",
+          "text": "Align to World",
+          "separator_after": false
+        },
+        {
+          "key": "align_view",
+          "text": "Align to View",
+          "separator_after": true
+        },
+        {
+          "key": "snappy",
+          "text": "Snappy Dragging  *",
+          "separator_after": false
+        },
+        {
+          "key": "smooth",
+          "text": "Smooth Dragging",
+          "separator_after": true
+        },
+        {
+          "key": "merge_faces",
+          "text": "Merge faces after extrude",
+          "separator_after": false
+        },
+        {
+          "key": "rotate_view_around",
+          "text": "Rotate View Around Gumball",
+          "separator_after": false
+        },
+        {
+          "key": "drag_strength",
+          "text": "Drag Strength (100%)",
+          "separator_after": true
+        },
+        {
+          "key": "settings",
+          "text": "Settings...",
+          "separator_after": false
+        }
+      ]
+    },
+    {
+      "name": "custom_active",
+      "state": {
+        "enabled": false,
+        "snappy": false,
+        "alignment": "Object",
+        "drag_strength": 25.5,
+        "offset": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "autoreset": true,
+        "rotate_view_around": true
+      },
+      "rows": [
+        {
+          "key": "relocate",
+          "text": "Relocate Gumball  *",
+          "separator_after": false
+        },
+        {
+          "key": "reset",
+          "text": "Reset Gumball",
+          "separator_after": true
+        },
+        {
+          "key": "autoreset",
+          "text": "AutoReset Gumball  *",
+          "separator_after": false
+        },
+        {
+          "key": "on",
+          "text": "Gumball On",
+          "separator_after": false
+        },
+        {
+          "key": "off",
+          "text": "Gumball Off  *",
+          "separator_after": false
+        },
+        {
+          "key": "align_cplane",
+          "text": "Align to CPlane",
+          "separator_after": false
+        },
+        {
+          "key": "align_object",
+          "text": "Align to Object  *",
+          "separator_after": false
+        },
+        {
+          "key": "align_world",
+          "text": "Align to World",
+          "separator_after": false
+        },
+        {
+          "key": "align_view",
+          "text": "Align to View",
+          "separator_after": true
+        },
+        {
+          "key": "snappy",
+          "text": "Snappy Dragging",
+          "separator_after": false
+        },
+        {
+          "key": "smooth",
+          "text": "Smooth Dragging  *",
+          "separator_after": true
+        },
+        {
+          "key": "merge_faces",
+          "text": "Merge faces after extrude",
+          "separator_after": false
+        },
+        {
+          "key": "rotate_view_around",
+          "text": "Rotate View Around Gumball  *",
+          "separator_after": false
+        },
+        {
+          "key": "drag_strength",
+          "text": "Drag Strength (25.5%)",
+          "separator_after": true
+        },
+        {
+          "key": "settings",
+          "text": "Settings...",
+          "separator_after": false
+        }
+      ]
+    }
+  ],
+  "tooltip_cases": [
+    {
+      "kind": "move",
+      "lines": [
+        "Drag to move along the axis",
+        "Click to type a distance (Shift reverses)",
+        "Tap Alt while dragging to copy",
+        "Double-click to relocate the Gumball along the axis",
+        "Ctrl to extrude along the axis"
+      ]
+    },
+    {
+      "kind": "rotate",
+      "lines": [
+        "Drag to rotate about the axis",
+        "Click to type an angle",
+        "Ctrl to loft between angles - not implemented"
+      ]
+    },
+    {
+      "kind": "scale",
+      "lines": [
+        "Drag to scale along the axis",
+        "Shift to Scale3D",
+        "Click to type a scale factor",
+        "Ctrl to extrude face inward/outward"
+      ]
+    },
+    {
+      "kind": "origin",
+      "lines": [
+        "Drag to move freely",
+        "Tap Alt while dragging to copy"
+      ]
+    },
+    {
+      "kind": "plane",
+      "lines": [
+        "Drag to move on the plane",
+        "Shift to Scale2D",
+        "Tap Alt while dragging to copy",
+        "Double-click to relocate the Gumball on the plane",
+        "Ctrl to extrude on the plane"
+      ]
+    },
+    {
+      "kind": "extrude_handle",
+      "lines": [
+        "Drag to extrude along the axis",
+        "Ctrl to extrude open along the axis",
+        "Shift Both Sides - not implemented yet"
+      ]
+    },
+    {
+      "kind": "menu",
+      "lines": [
+        "Click to open the Gumball menu"
+      ]
+    },
+    {
+      "kind": "unknown_kind",
+      "lines": []
+    }
+  ],
+  "drag_label_cases": [
+    {
+      "kind": "move",
+      "axis": null,
+      "amount": 0.0,
+      "label": "Gumball: moved 0 along free"
+    },
+    {
+      "kind": "move",
+      "axis": null,
+      "amount": 2.5,
+      "label": "Gumball: moved 2.5 along free"
+    },
+    {
+      "kind": "move",
+      "axis": null,
+      "amount": -1.25,
+      "label": "Gumball: moved -1.25 along free"
+    },
+    {
+      "kind": "move",
+      "axis": null,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: moved 0.785398 along free"
+    },
+    {
+      "kind": "move",
+      "axis": 0,
+      "amount": 0.0,
+      "label": "Gumball: moved 0 along x"
+    },
+    {
+      "kind": "move",
+      "axis": 0,
+      "amount": 2.5,
+      "label": "Gumball: moved 2.5 along x"
+    },
+    {
+      "kind": "move",
+      "axis": 0,
+      "amount": -1.25,
+      "label": "Gumball: moved -1.25 along x"
+    },
+    {
+      "kind": "move",
+      "axis": 0,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: moved 0.785398 along x"
+    },
+    {
+      "kind": "move",
+      "axis": 1,
+      "amount": 0.0,
+      "label": "Gumball: moved 0 along y"
+    },
+    {
+      "kind": "move",
+      "axis": 1,
+      "amount": 2.5,
+      "label": "Gumball: moved 2.5 along y"
+    },
+    {
+      "kind": "move",
+      "axis": 1,
+      "amount": -1.25,
+      "label": "Gumball: moved -1.25 along y"
+    },
+    {
+      "kind": "move",
+      "axis": 1,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: moved 0.785398 along y"
+    },
+    {
+      "kind": "move",
+      "axis": 2,
+      "amount": 0.0,
+      "label": "Gumball: moved 0 along z"
+    },
+    {
+      "kind": "move",
+      "axis": 2,
+      "amount": 2.5,
+      "label": "Gumball: moved 2.5 along z"
+    },
+    {
+      "kind": "move",
+      "axis": 2,
+      "amount": -1.25,
+      "label": "Gumball: moved -1.25 along z"
+    },
+    {
+      "kind": "move",
+      "axis": 2,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: moved 0.785398 along z"
+    },
+    {
+      "kind": "scale",
+      "axis": null,
+      "amount": 0.0,
+      "label": "Gumball: scaled 0 along free"
+    },
+    {
+      "kind": "scale",
+      "axis": null,
+      "amount": 2.5,
+      "label": "Gumball: scaled 2.5 along free"
+    },
+    {
+      "kind": "scale",
+      "axis": null,
+      "amount": -1.25,
+      "label": "Gumball: scaled -1.25 along free"
+    },
+    {
+      "kind": "scale",
+      "axis": null,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: scaled 0.785398 along free"
+    },
+    {
+      "kind": "scale",
+      "axis": 0,
+      "amount": 0.0,
+      "label": "Gumball: scaled 0 along x"
+    },
+    {
+      "kind": "scale",
+      "axis": 0,
+      "amount": 2.5,
+      "label": "Gumball: scaled 2.5 along x"
+    },
+    {
+      "kind": "scale",
+      "axis": 0,
+      "amount": -1.25,
+      "label": "Gumball: scaled -1.25 along x"
+    },
+    {
+      "kind": "scale",
+      "axis": 0,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: scaled 0.785398 along x"
+    },
+    {
+      "kind": "scale",
+      "axis": 1,
+      "amount": 0.0,
+      "label": "Gumball: scaled 0 along y"
+    },
+    {
+      "kind": "scale",
+      "axis": 1,
+      "amount": 2.5,
+      "label": "Gumball: scaled 2.5 along y"
+    },
+    {
+      "kind": "scale",
+      "axis": 1,
+      "amount": -1.25,
+      "label": "Gumball: scaled -1.25 along y"
+    },
+    {
+      "kind": "scale",
+      "axis": 1,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: scaled 0.785398 along y"
+    },
+    {
+      "kind": "scale",
+      "axis": 2,
+      "amount": 0.0,
+      "label": "Gumball: scaled 0 along z"
+    },
+    {
+      "kind": "scale",
+      "axis": 2,
+      "amount": 2.5,
+      "label": "Gumball: scaled 2.5 along z"
+    },
+    {
+      "kind": "scale",
+      "axis": 2,
+      "amount": -1.25,
+      "label": "Gumball: scaled -1.25 along z"
+    },
+    {
+      "kind": "scale",
+      "axis": 2,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: scaled 0.785398 along z"
+    },
+    {
+      "kind": "rotate",
+      "axis": null,
+      "amount": 0.0,
+      "label": "Gumball: rotated 0 deg about free"
+    },
+    {
+      "kind": "rotate",
+      "axis": null,
+      "amount": 2.5,
+      "label": "Gumball: rotated 143.239 deg about free"
+    },
+    {
+      "kind": "rotate",
+      "axis": null,
+      "amount": -1.25,
+      "label": "Gumball: rotated -71.6197 deg about free"
+    },
+    {
+      "kind": "rotate",
+      "axis": null,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: rotated 45 deg about free"
+    },
+    {
+      "kind": "rotate",
+      "axis": 0,
+      "amount": 0.0,
+      "label": "Gumball: rotated 0 deg about x"
+    },
+    {
+      "kind": "rotate",
+      "axis": 0,
+      "amount": 2.5,
+      "label": "Gumball: rotated 143.239 deg about x"
+    },
+    {
+      "kind": "rotate",
+      "axis": 0,
+      "amount": -1.25,
+      "label": "Gumball: rotated -71.6197 deg about x"
+    },
+    {
+      "kind": "rotate",
+      "axis": 0,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: rotated 45 deg about x"
+    },
+    {
+      "kind": "rotate",
+      "axis": 1,
+      "amount": 0.0,
+      "label": "Gumball: rotated 0 deg about y"
+    },
+    {
+      "kind": "rotate",
+      "axis": 1,
+      "amount": 2.5,
+      "label": "Gumball: rotated 143.239 deg about y"
+    },
+    {
+      "kind": "rotate",
+      "axis": 1,
+      "amount": -1.25,
+      "label": "Gumball: rotated -71.6197 deg about y"
+    },
+    {
+      "kind": "rotate",
+      "axis": 1,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: rotated 45 deg about y"
+    },
+    {
+      "kind": "rotate",
+      "axis": 2,
+      "amount": 0.0,
+      "label": "Gumball: rotated 0 deg about z"
+    },
+    {
+      "kind": "rotate",
+      "axis": 2,
+      "amount": 2.5,
+      "label": "Gumball: rotated 143.239 deg about z"
+    },
+    {
+      "kind": "rotate",
+      "axis": 2,
+      "amount": -1.25,
+      "label": "Gumball: rotated -71.6197 deg about z"
+    },
+    {
+      "kind": "rotate",
+      "axis": 2,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: rotated 45 deg about z"
+    },
+    {
+      "kind": "plane",
+      "axis": null,
+      "amount": 0.0,
+      "label": "Gumball: moved 0 in the plane plane"
+    },
+    {
+      "kind": "plane",
+      "axis": null,
+      "amount": 2.5,
+      "label": "Gumball: moved 2.5 in the plane plane"
+    },
+    {
+      "kind": "plane",
+      "axis": null,
+      "amount": -1.25,
+      "label": "Gumball: moved -1.25 in the plane plane"
+    },
+    {
+      "kind": "plane",
+      "axis": null,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: moved 0.785398 in the plane plane"
+    },
+    {
+      "kind": "plane",
+      "axis": 0,
+      "amount": 0.0,
+      "label": "Gumball: moved 0 in the yz plane"
+    },
+    {
+      "kind": "plane",
+      "axis": 0,
+      "amount": 2.5,
+      "label": "Gumball: moved 2.5 in the yz plane"
+    },
+    {
+      "kind": "plane",
+      "axis": 0,
+      "amount": -1.25,
+      "label": "Gumball: moved -1.25 in the yz plane"
+    },
+    {
+      "kind": "plane",
+      "axis": 0,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: moved 0.785398 in the yz plane"
+    },
+    {
+      "kind": "plane",
+      "axis": 1,
+      "amount": 0.0,
+      "label": "Gumball: moved 0 in the xz plane"
+    },
+    {
+      "kind": "plane",
+      "axis": 1,
+      "amount": 2.5,
+      "label": "Gumball: moved 2.5 in the xz plane"
+    },
+    {
+      "kind": "plane",
+      "axis": 1,
+      "amount": -1.25,
+      "label": "Gumball: moved -1.25 in the xz plane"
+    },
+    {
+      "kind": "plane",
+      "axis": 1,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: moved 0.785398 in the xz plane"
+    },
+    {
+      "kind": "plane",
+      "axis": 2,
+      "amount": 0.0,
+      "label": "Gumball: moved 0 in the xy plane"
+    },
+    {
+      "kind": "plane",
+      "axis": 2,
+      "amount": 2.5,
+      "label": "Gumball: moved 2.5 in the xy plane"
+    },
+    {
+      "kind": "plane",
+      "axis": 2,
+      "amount": -1.25,
+      "label": "Gumball: moved -1.25 in the xy plane"
+    },
+    {
+      "kind": "plane",
+      "axis": 2,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: moved 0.785398 in the xy plane"
+    },
+    {
+      "kind": "scale2d",
+      "axis": null,
+      "amount": 0.0,
+      "label": "Gumball: scaled 0 in the plane plane"
+    },
+    {
+      "kind": "scale2d",
+      "axis": null,
+      "amount": 2.5,
+      "label": "Gumball: scaled 2.5 in the plane plane"
+    },
+    {
+      "kind": "scale2d",
+      "axis": null,
+      "amount": -1.25,
+      "label": "Gumball: scaled -1.25 in the plane plane"
+    },
+    {
+      "kind": "scale2d",
+      "axis": null,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: scaled 0.785398 in the plane plane"
+    },
+    {
+      "kind": "scale2d",
+      "axis": 0,
+      "amount": 0.0,
+      "label": "Gumball: scaled 0 in the yz plane"
+    },
+    {
+      "kind": "scale2d",
+      "axis": 0,
+      "amount": 2.5,
+      "label": "Gumball: scaled 2.5 in the yz plane"
+    },
+    {
+      "kind": "scale2d",
+      "axis": 0,
+      "amount": -1.25,
+      "label": "Gumball: scaled -1.25 in the yz plane"
+    },
+    {
+      "kind": "scale2d",
+      "axis": 0,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: scaled 0.785398 in the yz plane"
+    },
+    {
+      "kind": "scale2d",
+      "axis": 1,
+      "amount": 0.0,
+      "label": "Gumball: scaled 0 in the xz plane"
+    },
+    {
+      "kind": "scale2d",
+      "axis": 1,
+      "amount": 2.5,
+      "label": "Gumball: scaled 2.5 in the xz plane"
+    },
+    {
+      "kind": "scale2d",
+      "axis": 1,
+      "amount": -1.25,
+      "label": "Gumball: scaled -1.25 in the xz plane"
+    },
+    {
+      "kind": "scale2d",
+      "axis": 1,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: scaled 0.785398 in the xz plane"
+    },
+    {
+      "kind": "scale2d",
+      "axis": 2,
+      "amount": 0.0,
+      "label": "Gumball: scaled 0 in the xy plane"
+    },
+    {
+      "kind": "scale2d",
+      "axis": 2,
+      "amount": 2.5,
+      "label": "Gumball: scaled 2.5 in the xy plane"
+    },
+    {
+      "kind": "scale2d",
+      "axis": 2,
+      "amount": -1.25,
+      "label": "Gumball: scaled -1.25 in the xy plane"
+    },
+    {
+      "kind": "scale2d",
+      "axis": 2,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: scaled 0.785398 in the xy plane"
+    },
+    {
+      "kind": "scale3d",
+      "axis": null,
+      "amount": 0.0,
+      "label": "Gumball: scaled 0 in three dimensions"
+    },
+    {
+      "kind": "scale3d",
+      "axis": null,
+      "amount": 2.5,
+      "label": "Gumball: scaled 2.5 in three dimensions"
+    },
+    {
+      "kind": "scale3d",
+      "axis": null,
+      "amount": -1.25,
+      "label": "Gumball: scaled -1.25 in three dimensions"
+    },
+    {
+      "kind": "scale3d",
+      "axis": null,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: scaled 0.785398 in three dimensions"
+    },
+    {
+      "kind": "scale3d",
+      "axis": 0,
+      "amount": 0.0,
+      "label": "Gumball: scaled 0 in three dimensions"
+    },
+    {
+      "kind": "scale3d",
+      "axis": 0,
+      "amount": 2.5,
+      "label": "Gumball: scaled 2.5 in three dimensions"
+    },
+    {
+      "kind": "scale3d",
+      "axis": 0,
+      "amount": -1.25,
+      "label": "Gumball: scaled -1.25 in three dimensions"
+    },
+    {
+      "kind": "scale3d",
+      "axis": 0,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: scaled 0.785398 in three dimensions"
+    },
+    {
+      "kind": "scale3d",
+      "axis": 1,
+      "amount": 0.0,
+      "label": "Gumball: scaled 0 in three dimensions"
+    },
+    {
+      "kind": "scale3d",
+      "axis": 1,
+      "amount": 2.5,
+      "label": "Gumball: scaled 2.5 in three dimensions"
+    },
+    {
+      "kind": "scale3d",
+      "axis": 1,
+      "amount": -1.25,
+      "label": "Gumball: scaled -1.25 in three dimensions"
+    },
+    {
+      "kind": "scale3d",
+      "axis": 1,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: scaled 0.785398 in three dimensions"
+    },
+    {
+      "kind": "scale3d",
+      "axis": 2,
+      "amount": 0.0,
+      "label": "Gumball: scaled 0 in three dimensions"
+    },
+    {
+      "kind": "scale3d",
+      "axis": 2,
+      "amount": 2.5,
+      "label": "Gumball: scaled 2.5 in three dimensions"
+    },
+    {
+      "kind": "scale3d",
+      "axis": 2,
+      "amount": -1.25,
+      "label": "Gumball: scaled -1.25 in three dimensions"
+    },
+    {
+      "kind": "scale3d",
+      "axis": 2,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: scaled 0.785398 in three dimensions"
+    },
+    {
+      "kind": "origin",
+      "axis": null,
+      "amount": 0.0,
+      "label": "Gumball: moved freely on the construction plane"
+    },
+    {
+      "kind": "origin",
+      "axis": null,
+      "amount": 2.5,
+      "label": "Gumball: moved freely on the construction plane"
+    },
+    {
+      "kind": "origin",
+      "axis": null,
+      "amount": -1.25,
+      "label": "Gumball: moved freely on the construction plane"
+    },
+    {
+      "kind": "origin",
+      "axis": null,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: moved freely on the construction plane"
+    },
+    {
+      "kind": "origin",
+      "axis": 0,
+      "amount": 0.0,
+      "label": "Gumball: moved freely on the construction plane"
+    },
+    {
+      "kind": "origin",
+      "axis": 0,
+      "amount": 2.5,
+      "label": "Gumball: moved freely on the construction plane"
+    },
+    {
+      "kind": "origin",
+      "axis": 0,
+      "amount": -1.25,
+      "label": "Gumball: moved freely on the construction plane"
+    },
+    {
+      "kind": "origin",
+      "axis": 0,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: moved freely on the construction plane"
+    },
+    {
+      "kind": "origin",
+      "axis": 1,
+      "amount": 0.0,
+      "label": "Gumball: moved freely on the construction plane"
+    },
+    {
+      "kind": "origin",
+      "axis": 1,
+      "amount": 2.5,
+      "label": "Gumball: moved freely on the construction plane"
+    },
+    {
+      "kind": "origin",
+      "axis": 1,
+      "amount": -1.25,
+      "label": "Gumball: moved freely on the construction plane"
+    },
+    {
+      "kind": "origin",
+      "axis": 1,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: moved freely on the construction plane"
+    },
+    {
+      "kind": "origin",
+      "axis": 2,
+      "amount": 0.0,
+      "label": "Gumball: moved freely on the construction plane"
+    },
+    {
+      "kind": "origin",
+      "axis": 2,
+      "amount": 2.5,
+      "label": "Gumball: moved freely on the construction plane"
+    },
+    {
+      "kind": "origin",
+      "axis": 2,
+      "amount": -1.25,
+      "label": "Gumball: moved freely on the construction plane"
+    },
+    {
+      "kind": "origin",
+      "axis": 2,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: moved freely on the construction plane"
+    },
+    {
+      "kind": "extrude_axis",
+      "axis": null,
+      "amount": 0.0,
+      "label": "Gumball: extrude_axis"
+    },
+    {
+      "kind": "extrude_axis",
+      "axis": null,
+      "amount": 2.5,
+      "label": "Gumball: extrude_axis"
+    },
+    {
+      "kind": "extrude_axis",
+      "axis": null,
+      "amount": -1.25,
+      "label": "Gumball: extrude_axis"
+    },
+    {
+      "kind": "extrude_axis",
+      "axis": null,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: extrude_axis"
+    },
+    {
+      "kind": "extrude_axis",
+      "axis": 0,
+      "amount": 0.0,
+      "label": "Gumball: extrude_axis"
+    },
+    {
+      "kind": "extrude_axis",
+      "axis": 0,
+      "amount": 2.5,
+      "label": "Gumball: extrude_axis"
+    },
+    {
+      "kind": "extrude_axis",
+      "axis": 0,
+      "amount": -1.25,
+      "label": "Gumball: extrude_axis"
+    },
+    {
+      "kind": "extrude_axis",
+      "axis": 0,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: extrude_axis"
+    },
+    {
+      "kind": "extrude_axis",
+      "axis": 1,
+      "amount": 0.0,
+      "label": "Gumball: extrude_axis"
+    },
+    {
+      "kind": "extrude_axis",
+      "axis": 1,
+      "amount": 2.5,
+      "label": "Gumball: extrude_axis"
+    },
+    {
+      "kind": "extrude_axis",
+      "axis": 1,
+      "amount": -1.25,
+      "label": "Gumball: extrude_axis"
+    },
+    {
+      "kind": "extrude_axis",
+      "axis": 1,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: extrude_axis"
+    },
+    {
+      "kind": "extrude_axis",
+      "axis": 2,
+      "amount": 0.0,
+      "label": "Gumball: extrude_axis"
+    },
+    {
+      "kind": "extrude_axis",
+      "axis": 2,
+      "amount": 2.5,
+      "label": "Gumball: extrude_axis"
+    },
+    {
+      "kind": "extrude_axis",
+      "axis": 2,
+      "amount": -1.25,
+      "label": "Gumball: extrude_axis"
+    },
+    {
+      "kind": "extrude_axis",
+      "axis": 2,
+      "amount": 0.7853981633974483,
+      "label": "Gumball: extrude_axis"
+    }
+  ],
+  "double_click_trace": [
+    {
+      "key": [
+        "move",
+        0
+      ],
+      "now": 10.0,
+      "is_double_click": false,
+      "new_last_time": 10.0,
+      "new_last_key": [
+        "move",
+        0
+      ]
+    },
+    {
+      "key": [
+        "move",
+        0
+      ],
+      "now": 10.2,
+      "is_double_click": true,
+      "new_last_time": 0.0,
+      "new_last_key": null
+    },
+    {
+      "key": [
+        "move",
+        0
+      ],
+      "now": 10.35,
+      "is_double_click": false,
+      "new_last_time": 10.35,
+      "new_last_key": [
+        "move",
+        0
+      ]
+    },
+    {
+      "key": [
+        "move",
+        0
+      ],
+      "now": 10.6,
+      "is_double_click": true,
+      "new_last_time": 0.0,
+      "new_last_key": null
+    },
+    {
+      "key": [
+        "move",
+        0
+      ],
+      "now": 12.0,
+      "is_double_click": false,
+      "new_last_time": 12.0,
+      "new_last_key": [
+        "move",
+        0
+      ]
+    },
+    {
+      "key": [
+        "move",
+        1
+      ],
+      "now": 12.1,
+      "is_double_click": false,
+      "new_last_time": 12.1,
+      "new_last_key": [
+        "move",
+        1
+      ]
+    },
+    {
+      "key": [
+        "move",
+        1
+      ],
+      "now": 12.6,
+      "is_double_click": true,
+      "new_last_time": 0.0,
+      "new_last_key": null
+    },
+    {
+      "key": null,
+      "now": 13.0,
+      "is_double_click": false,
+      "new_last_time": 13.0,
+      "new_last_key": null
+    },
+    {
+      "key": null,
+      "now": 13.1,
+      "is_double_click": false,
+      "new_last_time": 13.1,
+      "new_last_key": null
+    }
+  ]
+}

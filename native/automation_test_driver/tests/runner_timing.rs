@@ -368,8 +368,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and ChangeDegree exact save/host suites and selection-core artifact verification.
 // and issue #338 (document-observer build, qualification, staging, and contract tests to Rust).
 // and the plain-Python copy-set rollback suite (spike/test_copy_set_rollback.py, #493).
+// and issue #381: + Rust UI-core gumball policy suite.
 const REVIEWED_DISPATCH_SHA: &str =
-    "d52e63419d9085dc36da617370a257751afd043789e069584983366ee45fee46";
+    "cb92834c296f7c64ebd61024e3dedf765a4b4853443fd41458";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -387,7 +388,7 @@ const REVIEWED_DISPATCH_SHA: &str =
 // #565: + OffsetSrf BothSides host suite (BLENDER_SUITES).
 // #617: + native Loft command host suite (BLENDER_SUITES).
 // Divide exact stations: - the sampled-polyline divide adapter suite (adapter deleted).
-const REVIEWED_ADDITIONS: [&str; 153] = [
+const REVIEWED_ADDITIONS: [&str; 154] = [
     r#"    spike/test_changedegree.py
 "#,
     r#"    spike/test_changedegree_host.py
@@ -711,6 +712,9 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    run "Rust UI-core selection gesture" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_selection_gesture.py
+"#,
+    r#"    run "Rust UI-core gumball policy" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+        "$PYTHON" -B spike/test_gumball_policy.py
 "#,
     r#"    run "Rust UI-core curve pass" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_curve_pass.py

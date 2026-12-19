@@ -84,6 +84,8 @@
     "narwhal_ui_group_candidates_v1",
     "narwhal_ui_gumball_build",
     "narwhal_ui_gumball_pick",
+    "narwhal_ui_gumball_policy_abi",
+    "narwhal_ui_gumball_policy_eval",
     "narwhal_ui_gumball_shade",
     "narwhal_ui_gumball_widget_abi",
     "narwhal_ui_hover_highlight_abi",
@@ -244,6 +246,9 @@
     "tests/ui_hover_highlight_snapshot.rs",
     "src/ui_sweep_marker_draw_hit.rs",
     "src/ui_gumball_widget.rs",
+    "src/gumball_policy.rs",
+    "src/gumball_policy_ffi.rs",
+    "src/gumball_policy_tests.rs",
     "src/ui_right_dock.rs",
     "tests/ui_sweep_marker_draw_hit.rs",
     "tests/ui_gumball_widget.rs",
@@ -357,7 +362,9 @@
     "tests/data/layers_panel_golden.json",
     "tests/data/layers_panel_golden.provenance.json",
     "tests/data/pointer_plan_golden.json",
-    "tests/data/pointer_plan_golden.provenance.json"
+    "tests/data/pointer_plan_golden.provenance.json",
+    "tests/data/gumball_policy_trace.json",
+    "tests/data/gumball_policy_trace.provenance.json"
   ],
   "windows_constant_exports": {
     "narwhal_editor_abi": 1,
@@ -391,6 +398,7 @@
     "narwhal_ui_statusbar_abi": 1,
     "narwhal_ui_sweep_marker_abi": 1,
     "narwhal_ui_gumball_widget_abi": 1,
+    "narwhal_ui_gumball_policy_abi": 1,
     "narwhal_ui_right_dock_abi": 1,
     "narwhal_ui_print_dialog_abi": 1,
     "narwhal_ui_ai_settings_popup_abi": 1,

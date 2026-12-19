@@ -7762,6 +7762,115 @@
       },
       "issue": 699,
       "note": "Offline V1 foundation for curve-only ExtractControlPolygon exact control-net packets (#699); surface-grid/mesh output stays excluded and 0 B Python retired pending qualified host activation and curve-writer checks."
+    },
+    {
+      "id": "gumball-policy-tables",
+      "python_file": "narwhal3d/gumball.py",
+      "symbols": [
+        "IMPLEMENTED_MODES",
+        "ALIGNMENTS",
+        "EXTRUDE_MODES",
+        "NUMERIC_PROMPTS",
+        "COPYABLE_KINDS",
+        "MENU_ENTRIES",
+        "MENU_KEYS",
+        "SNAPPY_MODES",
+        "TOOLTIPS"
+      ],
+      "bytes": 2340,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/gumball_policy.rs tables_json via narwhal_ui_gumball_policy_eval",
+      "status": "retired",
+      "reachable": "none: gumball.py exposes policy tables lazily via __getattr__ from narwhal_ui_gumball_policy_eval(0); missing or mismatched ui_core raises GumballNativeError with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/gumball_policy_tests.rs",
+          "native/ui_core/tests/data/gumball_policy_trace.json",
+          "spike/test_gumball_policy.py",
+          "spike/test_gumball_extrude_face.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/gumball_policy.rs add extrude to IMPLEMENTED_MODES: Rust hand_derived_mode_truthfulness_and_refusals and frozen_pre_retirement_python_parity_trace_matches_exactly RED; live Python spike/test_gumball_policy.py and spike/test_gumball_extrude_face.py RED; restored GREEN"
+        ]
+      },
+      "issue": 381,
+      "note": "Retired Python policy tables from narwhal3d/gumball.py; exposed lazily via __getattr__ backed by narwhal_ui_core."
+    },
+    {
+      "id": "gumball-policy-wrappers-inline",
+      "python_file": "narwhal3d/gumball.py",
+      "symbols": [
+        "mode_is_implemented",
+        "mode_not_implemented_message",
+        "numeric_kind",
+        "numeric_prompt",
+        "numeric_not_available_message",
+        "canonical_alignment",
+        "alignment_is_implemented",
+        "alignment_not_implemented_message",
+        "copy_is_available",
+        "copy_not_available_message",
+        "toggle_copy",
+        "alt_release_ends_copy",
+        "relocated_origin",
+        "relocate_offset",
+        "is_relocated",
+        "relocate_drag_delta",
+        "menu_entry",
+        "menu_is_implemented",
+        "menu_not_implemented_message",
+        "snappy_applies",
+        "tooltip",
+        "drag_label"
+      ],
+      "bytes": 7734,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/gumball_policy.rs narwhal_ui_gumball_policy_eval",
+      "status": "retired",
+      "reachable": "none: all 22 policy functions in narwhal3d/gumball.py forward directly to narwhal_ui_gumball_policy_eval in narwhal_ui_core and fail closed with GumballNativeError",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/gumball_policy_tests.rs",
+          "native/ui_core/tests/data/gumball_policy_trace.json",
+          "spike/test_gumball_policy.py",
+          "spike/test_gumball_extrude_face.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/gumball_policy.rs add extrude to IMPLEMENTED_MODES: Rust hand_derived_mode_truthfulness_and_refusals and frozen_pre_retirement_python_parity_trace_matches_exactly RED; live Python spike/test_gumball_policy.py and spike/test_gumball_extrude_face.py RED; restored GREEN"
+        ]
+      },
+      "issue": 381,
+      "note": "Inline retirement: deleted Python mode, numeric, alignment, copy-toggle, relocate, menu, snappy, tooltip, and drag-label policy bodies in narwhal3d/gumball.py; thin ctypes wrappers remain and fail closed with GumballNativeError.",
+      "inline": true
+    },
+    {
+      "id": "ui-gumball-policy-inline",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "_gumball_is_double_click",
+        "_gumball_relocate_begin",
+        "_gumball_relocate_commit",
+        "_draw_gumball_menu_into",
+        "_gumball_menu_action"
+      ],
+      "bytes": 3392,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/gumball_policy.rs narwhal_ui_gumball_policy_eval",
+      "status": "retired",
+      "reachable": "none: host glue functions in narwhal3d/ui.py call gumball.double_click_step, relocate_begin_prompt, relocate_commit_message, menu_rows, and menu_action backed by narwhal_ui_core",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/gumball_policy_tests.rs",
+          "native/ui_core/tests/data/gumball_policy_trace.json",
+          "spike/test_gumball_policy.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/gumball_policy.rs add extrude to IMPLEMENTED_MODES: Rust hand_derived_mode_truthfulness_and_refusals RED; live Python spike/test_gumball_policy.py RED; restored GREEN"
+        ]
+      },
+      "issue": 381,
+      "note": "Inline retirement: deleted double-click timing, relocate prompt/commit formatting, menu row formatting, and menu action dispatch policy bodies in narwhal3d/ui.py; Blender bpy operator/layout/app_state host glue remains.",
+      "inline": true
     }
   ],
   "tooling_entries": [

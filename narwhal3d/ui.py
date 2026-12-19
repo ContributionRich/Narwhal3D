@@ -22919,12 +22919,7 @@ def _gumball_begin(area, space, region, mouse_x, mouse_y, shift=False, ctrl=Fals
 #: double-click speed, which we cannot read; reusing one constant at least keeps the
 #: app internally consistent.
 def _gumball_is_double_click(key, now=None):
-    """True when this press on handle `key` completes a double-click on it.
-
-    A third rapid press starts a new pair rather than counting as another
-    double-click, exactly as `title_click` does -- otherwise click-click-click
-    would relocate twice.
-    """
+    """True when this press on handle `key` completes a double-click on it (Rust policy)."""
     global _last_gumball_click
 
     if now is None:
@@ -22932,20 +22927,23 @@ def _gumball_is_double_click(key, now=None):
 
         now = time.monotonic()
     last_t, last_key = _last_gumball_click
-    _last_gumball_click = (now, key)
-    if key is not None and last_key == key and (now - last_t) <= DOUBLE_CLICK_SECONDS:
-        _last_gumball_click = (0.0, None)
-        return True
-    return False
+    step = gumball.double_click_step(
+        last_t,
+        list(last_key) if isinstance(last_key, tuple) else last_key,
+        list(key) if isinstance(key, tuple) else key,
+        now,
+        DOUBLE_CLICK_SECONDS,
+    )
+    new_key = step["new_last_key"]
+    _last_gumball_click = (
+        float(step["new_last_time"]),
+        tuple(new_key) if isinstance(new_key, list) else new_key,
+    )
+    return bool(step["is_double_click"])
 
 
 def _gumball_relocate_begin(area, space, region, mouse_x, mouse_y):
-    """Arm a relocate gesture if a MOVE arrow or Move-2D handle is under the cursor.
-
-    Returns the message to log, or None when the gesture does not apply -- either
-    because no handle is there or because the handle has no documented relocate
-    (see `gumball.relocate_drag_delta`).
-    """
+    """Arm a relocate gesture if a supported handle is under the cursor."""
     global _gumball_relocate
 
     if not _gumball_enabled or area is None or region is None or space is None:
@@ -22956,13 +22954,14 @@ def _gumball_relocate_begin(area, space, region, mouse_x, mouse_y):
     origin, plane, _size = frame
     hit = _gumball_pick(handles, region, space.region_3d,
                         (mouse_x - region.x, mouse_y - region.y))
-    if hit is None or hit.kind not in (gumball.MOVE, gumball.PLANE, gumball.ROTATE):
+    if hit is None:
+        return None
+    prompt = gumball.relocate_begin_prompt(hit.kind, hit.label or hit.kind)
+    if prompt is None:
         return None
     axes = gumball.plane_axes(plane)
     axis_dir = axes[hit.axis]
     if hit.kind == gumball.ROTATE:
-        # Double-clicking a rotation arc turns only the Gumball around that axis. The
-        # object does not move; the widget's kept orientation (`_gumball_turn`) does.
         start = _ray_plane_point(space, region, mouse_x - region.x,
                                  mouse_y - region.y, origin, axis_dir)
         if start is None:
@@ -22973,11 +22972,7 @@ def _gumball_relocate_begin(area, space, region, mouse_x, mouse_y):
             "label": hit.label or hit.kind, "start": start, "plane0": plane,
             "turn0": _gumball_turn, "sel": frozenset(selection_names()),
         }
-        return (f"Turn the Gumball on {hit.label or hit.kind}: move the mouse and click "
-                "(the object does not move)")
-    # The gesture is measured from the widget ORIGIN, not from the cursor: "relocate
-    # Gumball along the direction" means the widget travels along the axis, and the
-    # projection of the cursor onto that axis is where it goes.
+        return prompt
     _gumball_relocate = {
         "kind": hit.kind,
         "axis": hit.axis,
@@ -22987,8 +22982,7 @@ def _gumball_relocate_begin(area, space, region, mouse_x, mouse_y):
         "offset0": _gumball_offset,
         "label": hit.label or hit.kind,
     }
-    return (f"Relocate the Gumball on {hit.label or hit.kind}: move the mouse and "
-            "click  (typing a distance is not implemented yet)")
+    return prompt
 
 
 def _gumball_relocate_motion(mouse_x, mouse_y):
@@ -23040,27 +23034,15 @@ def _gumball_relocate_motion(mouse_x, mouse_y):
 
 
 def _gumball_relocate_commit():
-    """The committing click. Returns the line to log.
-
-    The preview has already been applied to `_gumball_offset`, so committing is just
-    letting go of the gesture -- there is nothing to bake. Nothing in the DOCUMENT
-    changed, which is why no undo record is opened anywhere in this gesture.
-    """
+    """The committing click. Returns the line to log."""
     global _gumball_relocate
 
     st = _gumball_relocate
     _gumball_relocate = None
     if st is None:
         return None
-    if st["kind"] == gumball.ROTATE:
-        import math as _m
-        return (f"Gumball turned {_m.degrees(st.get('angle', 0.0)):g} deg about "
-                f"{'xyz'[st['axis']]}  (Reset Gumball to undo)")
-    if not gumball.is_relocated(_gumball_offset):
-        return "Gumball is at its default position"
-    off = _gumball_offset
-    return (f"Gumball relocated to offset "
-            f"{off[0]:g},{off[1]:g},{off[2]:g}  (Reset Gumball to undo)")
+    return gumball.relocate_commit_message(
+        st["kind"], st.get("axis"), _gumball_offset, st.get("angle", 0.0))
 
 
 def _gumball_relocate_cancel():
@@ -23078,39 +23060,15 @@ def _gumball_relocate_cancel():
 
 
 def _draw_gumball_menu_into(layout):
-    """Draw the Gumball menu's rows into `layout`.
-
-    Factored out of `NARWHAL_MT_gumball.draw` so the status-bar pane's right-click can
-    show the SAME menu. Verified: "Right-click the pane to show the Gumball menu" --
-    the same menu, so it must be the same code, not a second list that can drift.
-    """
-    for label, key, implemented in gumball.MENU_ENTRIES:
-        text = label
-        # show the state of the things that HAVE one, so the menu is a readout
-        # as well as a set of actions
-        if key == "on":
-            text = f"{label}  {'*' if gumball_enabled() else ''}".rstrip()
-        elif key == "off":
-            text = f"{label}  {'*' if not gumball_enabled() else ''}".rstrip()
-        elif key == "snappy":
-            text = f"{label}  {'*' if gumball_snappy() else ''}".rstrip()
-        elif key == "smooth":
-            text = f"{label}  {'*' if not gumball_snappy() else ''}".rstrip()
-        elif key.startswith("align_"):
-            want = key.split("_", 1)[1]
-            if gumball_alignment().lower() == want:
-                text = f"{label}  *"
-        elif key == "drag_strength":
-            text = f"{label} ({gumball_drag_strength():g}%)"
-        elif key == "relocate" and gumball.is_relocated(gumball_offset()):
-            text = f"{label}  *"
-        elif key == "autoreset":
-            text = f"{label}  {'*' if gumball_autoreset() else ''}".rstrip()
-        elif key == "rotate_view_around":
-            text = f"{label}  {'*' if gumball_rotate_view_around() else ''}".rstrip()
-        op = layout.operator("narwhal.gumball_menu", text=text)
-        op.entry = key
-        if key in ("reset", "align_view", "smooth", "drag_strength"):
+    """Draw the Gumball menu's rows into `layout` from Rust policy."""
+    for row in gumball.menu_rows(
+        gumball_enabled(), gumball_snappy(), gumball_alignment(),
+        gumball_drag_strength(), gumball.is_relocated(gumball_offset()),
+        gumball_autoreset(), gumball_rotate_view_around(),
+    ):
+        op = layout.operator("narwhal.gumball_menu", text=row["text"])
+        op.entry = row["key"]
+        if row["separator_after"]:
             layout.separator()
 
 
@@ -23301,67 +23259,33 @@ def show_context_menu(kind):
 
 
 def _gumball_menu_action(key):
-    """Perform Gumball menu entry `key`. Returns the message to log.
-
-    Every branch either changes real state or says it cannot -- the five entries
-    `gumball.MENU_ENTRIES` marks unimplemented all land in the last return.
-    """
-    if not gumball.menu_is_implemented(key):
-        return gumball.menu_not_implemented_message(key)
-
-    if key == "reset":
-        # "Restores the default placement and orientation for the gumball."
-        changed = reset_gumball()
-        return ("Gumball reset to its default position" if changed
-                else "Gumball is already at its default position")
-    if key == "relocate":
-        # "Drag to relocate gumball widget away from its default position." The
-        # gesture lives on the HANDLES -- see `_gumball_relocate_begin`: "Double-click
-        # on an arrow to relocate Gumball along the direction." the reference CAD application ALSO has a
-        # GumballRelocate command that asks for the new location outright; that needs
-        # a point-input command; this reports the available handle gesture rather than
-        # pretending to start an unsupported command.
-        return ("Relocate the Gumball by double-clicking a move arrow or a Move-2D "
-                "handle" + ("  (currently relocated -- Reset Gumball to undo)"
-                            if gumball.is_relocated(gumball_offset()) else ""))
-    if key == "on":
-        set_gumball(True)
-        return "Gumball on"
-    if key == "off":
-        set_gumball(False)
-        return "Gumball off"
-    if key.startswith("align_"):
-        want = {"align_cplane": "CPlane", "align_object": "Object",
-                "align_world": "World", "align_view": "View"}.get(key)
-        if want is None:
-            return gumball.alignment_not_implemented_message(key)
+    """Perform Gumball menu entry `key` via Rust policy. Returns the message to log."""
+    plan = gumball.menu_action(key, gumball.is_relocated(gumball_offset()))
+    action = plan.get("action")
+    if action == "reset":
+        return plan["message_if_changed"] if reset_gumball() else plan["message_if_unchanged"]
+    if action in ("info", "none"):
+        return plan["message"]
+    if action == "set_enabled":
+        set_gumball(bool(plan["value"]))
+        return plan["message"]
+    if action == "set_alignment":
+        want = plan["alignment"]
         got = set_gumball_alignment(want)
         if got is None:
             return gumball.alignment_not_implemented_message(
                 want, reason=gumball_alignment_refusal(want))
         return f"Gumball aligned to {got}"
-    if key == "autoreset":
+    if action == "toggle_autoreset":
         on = set_gumball_autoreset(not gumball_autoreset())
-        return ("AutoReset Gumball on: after a rotation the Gumball re-aligns" if on
-                else "AutoReset Gumball off: the Gumball keeps a rotation")
-    if key == "rotate_view_around":
+        return plan["message_if_on"] if on else plan["message_if_off"]
+    if action == "toggle_rotate_view_around":
         on = set_gumball_rotate_view_around(not gumball_rotate_view_around())
-        return ("Rotate View Around Gumball on: orbiting uses the Gumball origin when visible" if on
-                else "Rotate View Around Gumball off: orbiting uses the view center")
-    if key == "snappy":
-        set_gumball_snappy(True)
-        return "Snappy dragging: object snaps are used while dragging"
-    if key == "smooth":
-        set_gumball_snappy(False)
-        return "Smooth dragging: object snaps are ignored while dragging"
-    if key == "drag_strength":
-        # the reference CAD application opens a slider; we have no dialog, so the command line asks -- which
-        # is where every other numeric value in this app is typed.
-        #
-        # Set as the active command DIRECTLY rather than through `start_command`,
-        # because `GumballDragStrengthCmd` is deliberately not in the registry (it is
-        # not a the reference CAD application command name, so it must not be typeable or autocomplete to).
-        # Same precedent as `GumballNumericCmd`.
+        return plan["message_if_on"] if on else plan["message_if_off"]
+    if action == "set_snappy":
+        set_gumball_snappy(bool(plan["value"]))
+        return plan["message"]
+    if action == "open_drag_strength":
         app_state.active_command = commands.GumballDragStrengthCmd()
         _open_command_line()
         redraw_cmdbar()

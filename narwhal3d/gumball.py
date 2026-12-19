@@ -14,6 +14,7 @@ and project-specific proportions are centralized in :data:`PROPORTIONS`.
 from __future__ import annotations
 
 import ctypes as _C
+import json as _json
 import math
 
 from . import native_gumball_extrude
@@ -66,25 +67,13 @@ CUT = "cut"
 #: because the menu it opens exists -- see MENU_ENTRIES.
 MENU = "menu"
 
-#: Which modes we can actually perform. Anything else must be reported, not done.
-IMPLEMENTED_MODES = frozenset({MOVE, ROTATE, SCALE, ORIGIN, PLANE,
-                               SCALE_2D, SCALE_3D, MENU})
-
-#: The four alignments `GumballAlignment` documents (commands/gumball.htm,
-#: "Gumball menu"), and whether we build each. MEASURED names; the flags are our
-#: honest record of what is implemented.
-#:
-#: `Object` computes a deterministic right-handed orthonormal frame in
-#: `native/pure_core` (`native_gumball_frame.py`) for planar curves/surfaces/faces,
-#: non-planar curves (start tangent + stabilized normal/binormal), and oriented
-#: solid primitives with known axis/frame recipes, while explicitly refusing
-#: unsupported object types and multi-selection without a shared object frame.
-ALIGNMENTS = {
-    "CPlane": True,
-    "Object": True,
-    "World": True,
-    "View": True,
-}
+#: Which modes we can actually perform and menu/tooltip tables live in Rust
+#: (`native/ui_core/src/gumball_policy.rs`) and are exposed lazily via
+#: :func:`__getattr__`.
+_POLICY_TABLE_ATTRS = frozenset({
+    "IMPLEMENTED_MODES", "EXTRUDE_MODES", "ALIGNMENTS", "NUMERIC_PROMPTS",
+    "COPYABLE_KINDS", "MENU_ENTRIES", "MENU_KEYS", "SNAPPY_MODES", "TOOLTIPS",
+})
 
 #: the reference CAD application's default. "the reference CAD application's standard viewports come with construction planes that
 #: correspond to the viewport", and the Gumball follows the CPlane unless told
@@ -392,38 +381,20 @@ EXTRUDE_PLANE = "extrude_plane"
 #: OURS: Ctrl-drag on a scale handle measures drag along the selected planar
 #: face's outward normal and extrudes it inward/outward via exact push/pull.
 EXTRUDE_SCALE = "extrude_scale"
-#: All implemented Gumball extrude drag modes.
-EXTRUDE_MODES = frozenset({EXTRUDE_AXIS, EXTRUDE_PLANE, EXTRUDE_SCALE, EXTRUDE_OPEN})
 
 
 def mode_is_implemented(mode):
     """True if :func:`drag_mode` returned something we can actually perform."""
-    return mode in IMPLEMENTED_MODES or mode in EXTRUDE_MODES
+    return bool(_policy_eval(1, {"mode": mode})["implemented"])
 
 
 def mode_not_implemented_message(mode, kind=None):
     """Explain an unavailable Narwhal Gumball mode without substituting behavior."""
-    if mode == EXTRUDE_BOTH:
-        return "Gumball: Shift-drag Both Sides from the dot is not implemented yet"
-    if mode == EXTRUDE:
-        if kind == ROTATE:
-            return "Gumball: Ctrl-drag Rotate (straight loft between angles) is not implemented yet"
-        return "Gumball: Ctrl-drag Extrude is not implemented yet"
-    if mode == CUT:
-        return "Gumball: the Cut handle is not implemented yet"
-    return f"Gumball: the {mode} mode is not implemented yet"
+    return _policy_eval(1, {"mode": mode, "kind": kind})["not_implemented_message"]
 
 
 # ---------------------------------------------------------------------------
 # numeric entry: click a handle, then type a value
-#
-# commands/gumball.htm, "Common operations": "Numeric input -- Click on any
-# handle. Type a number for distance, rotation angle, or scale factor." And per
-# handle, explicitly:
-#   move handle   -- "Click on the move handle to type the moving distance."
-#   rotate handle -- "Click on the rotate handle to type the rotation angle."
-#   scale handle  -- "Click on a scale handle to type a scale factor."
-#   Move-2D       -- "Shift + click on the Move 2D handle to type a scale factor."
 # ---------------------------------------------------------------------------
 
 NUMERIC_DISTANCE = "distance"
@@ -431,146 +402,60 @@ NUMERIC_ANGLE = "angle"
 NUMERIC_FACTOR = "factor"
 
 
+def _opt_axis_int(axis):
+    return axis if isinstance(axis, int) and not isinstance(axis, bool) else None
+
+
 def numeric_kind(mode):
-    """What a typed number MEANS for `mode`, or None if the reference CAD application documents none.
-
-    `None` is a real answer, not a gap to paper over. A plain click on a Move-2D
-    handle is the case that matters: the reference CAD application documents Shift+click there (a scale
-    factor) but **not** an unmodified click, and a planar move has no single
-    direction a lone number could describe. Inventing one would put geometry
-    somewhere the user did not ask for, so the caller must refuse instead.
-    """
-    if mode == MOVE:
-        return NUMERIC_DISTANCE
-    if mode == ROTATE:
-        return NUMERIC_ANGLE
-    if mode in (SCALE, SCALE_2D):
-        return NUMERIC_FACTOR
-    if mode == SCALE_3D:
-        # DERIVED, not quoted: the per-handle line covers a plain click on a
-        # scale handle, and the "Common operations" line says "any handle", so a
-        # Shift+click (Scale3D) taking a factor follows. Flagged because it is an
-        # inference from two sentences rather than one statement.
-        return NUMERIC_FACTOR
-    return None
-
-
-#: Prompt wording. **OURS** -- the help says a number is typed but never shows
-#: the prompt, so these are our phrasing in the reference CAD application's style, not measured strings.
-NUMERIC_PROMPTS = {
-    NUMERIC_DISTANCE: "Distance",
-    NUMERIC_ANGLE: "Angle (deg)",
-    NUMERIC_FACTOR: "Scale factor",
-}
+    """What a typed number MEANS for `mode`, or None if none is documented."""
+    return _policy_eval(2, {"mode": mode})["kind"]
 
 
 def numeric_prompt(mode, axis=None):
-    """The command-line prompt for a numeric-entry click, or None.
-
-    Includes which handle was clicked, because with four viewports and three axes
-    the widget alone does not make that obvious.
-    """
-    kind = numeric_kind(mode)
-    if kind is None:
-        return None
-    base = NUMERIC_PROMPTS[kind]
-    if mode in (PLANE, SCALE_2D) and isinstance(axis, int):
-        where = "".join("xyz"[i] for i in sorted(((axis + 1) % 3,
-                                                  (axis + 2) % 3)))
-    elif isinstance(axis, int):
-        where = "xyz"[axis]
-    else:
-        where = None
-    return f"{base} ({where}):" if where else f"{base}:"
+    """The command-line prompt for a numeric-entry click, or None."""
+    return _policy_eval(2, {"mode": mode, "axis": _opt_axis_int(axis)})["prompt"]
 
 
 def numeric_not_available_message(mode):
     """Explain why a clicked handle cannot take a typed number."""
-    if mode == PLANE:
-        return ("Gumball: a Move-2D handle takes a typed scale factor only with "
-                "Shift -- Shift+click it instead")
-    if mode == ORIGIN:
-        return "Gumball: the origin handle does not take a typed value"
-    return f"Gumball: the {mode} handle does not take a typed value"
+    return _policy_eval(2, {"mode": mode})["not_available_message"]
 
 
 # ---------------------------------------------------------------------------
 # alignment: which frame the widget's axes follow (GumballAlignment)
-#
-# commands/gumball.htm, "Gumball menu", quoted:
-#   Align to CPlane -- "Gumball widgets align to the construction plane xyz
-#       directions. The Gumball origin will be at the CPlane oriented bounding box
-#       center of the object."
-#   Align to World  -- "Gumball widgets align to world xyz directions. The Gumball
-#       origin will be at the World oriented bounding box center of the object."
-#   Align to View   -- "Gumball widgets align to the view plane of the current
-#       viewport."
-#   Align to Object -- "Gumball widgets align to the object. The default alignment
-#       is different for different object types."
-#       OURS: per-object frames are computed in `native/pure_core` (`gumball_frame.rs`)
-#       for planar curves/surfaces/faces, non-planar curves (start tangent + stabilized
-#       normal/binormal), Picture frames, and primitive solid recipes; unsupported
-#       object types and multi-selection refuse explicitly with no silent fallback.
-#
-# Note the second sentence of CPlane and World: the alignment decides the frame
-# the BOUNDING BOX is measured in as well as the axis directions. `ui._oriented_gumball_center`
-# already takes a frame, so returning the frame here is enough to get both.
 # ---------------------------------------------------------------------------
 
 def canonical_alignment(name):
-    """Map any casing of an alignment name to its declared spelling, or None.
-
-    Needed because the command line is case-insensitive but the declared keys are
-    not plain capitalised words: ``str.capitalize()`` turns "CPlane" into
-    "Cplane" and the lookup then misses. A dedicated fold avoids that whole class
-    of bug -- and it bit immediately when this was written with `.capitalize()`.
-    """
-    key = str(name or "").strip().lower()
-    for declared in ALIGNMENTS:
-        if declared.lower() == key:
-            return declared
-    return None
+    """Map any casing of an alignment name to its declared spelling, or None."""
+    arg = None if name is None else str(name)
+    return _policy_eval(3, {"name": arg})["canonical"]
 
 
 def frame_for_alignment(name, cplane_frame=None, world_frame=None,
                         view_frame=None, object_frame=None):
-    """The frame the widget should use, or None if we cannot build it.
-
-    The candidate frames are passed IN rather than looked up: this module is
-    deliberately dependency-free (no `cplane`, no `bpy`, no rhino3dm), and the
-    caller already knows all four. Any object with `origin`/`xaxis`/`yaxis` works.
-
-    Returns None for an alignment we do not implement, or when the caller could
-    not supply the frame it needs -- the caller then reports rather than silently
-    falling back, because a Gumball quietly using the wrong frame is exactly the
-    sort of thing nobody notices until geometry lands in the wrong place.
-    """
+    """The frame the widget should use, or None if we cannot build it."""
     key = canonical_alignment(name)
     if key == "CPlane":
         return cplane_frame
     if key == "Object":
         return object_frame
     if key == "World":
-        return world_frame          # "world xyz directions"
+        return world_frame
     if key == "View":
         return view_frame
-    return None                     # an unknown name
+    return None
 
 
 def alignment_is_implemented(name):
     """True if `name` is an alignment we can actually honour."""
-    key = canonical_alignment(name)
-    return bool(key and ALIGNMENTS.get(key, False))
+    arg = None if name is None else str(name)
+    return bool(_policy_eval(3, {"name": arg})["implemented"])
 
 
 def alignment_not_implemented_message(name, reason=None):
     """Explain an unavailable alignment without silently using another frame."""
-    if canonical_alignment(name) == "Object":
-        if reason:
-            return f"Gumball: Align to Object is not implemented yet for {reason}"
-        return ("Gumball: Align to Object is not implemented yet because the "
-                "per-object frame is unavailable")
-    return f"Gumball: the {name} alignment is not implemented yet"
+    arg = None if name is None else str(name)
+    return _policy_eval(3, {"name": arg, "reason": reason})["not_implemented_message"]
 
 
 # ---------------------------------------------------------------------------
@@ -632,6 +517,7 @@ class _ShadeView(_C.Structure):
 
 
 _bound = None
+_policy_tables_cache = None
 
 
 def _library():
@@ -656,12 +542,67 @@ def _library():
             _C.POINTER(_ShadeView), _C.POINTER(_C.c_double), _C.POINTER(_C.c_double),
             _C.POINTER(_C.c_uint64)]
         lib.narwhal_ui_gumball_shade.restype = _C.c_uint32
+        lib.narwhal_ui_gumball_policy_abi.argtypes = []
+        lib.narwhal_ui_gumball_policy_abi.restype = _C.c_uint32
+        if lib.narwhal_ui_gumball_policy_abi() != 1:
+            raise GumballNativeError("narwhal_ui_gumball_policy_abi mismatch")
+        lib.narwhal_ui_gumball_policy_eval.argtypes = [
+            _C.c_uint32, _C.c_void_p, _C.c_size_t, _C.c_void_p, _C.c_size_t,
+            _C.POINTER(_C.c_size_t)]
+        lib.narwhal_ui_gumball_policy_eval.restype = _C.c_uint32
     except GumballNativeError:
         raise
     except Exception as exc:  # noqa: BLE001 -- refused by name below
         raise GumballNativeError(f"native Gumball widget unavailable: {exc}") from exc
     _bound = lib
     return lib
+
+
+def _policy_eval(op, payload):
+    lib = _library()
+    raw = _json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    in_buf = _C.create_string_buffer(raw, len(raw)) if raw else None
+    out_cap = 4096
+    out_buf = _C.create_string_buffer(out_cap)
+    required = _C.c_size_t(0)
+    rc = lib.narwhal_ui_gumball_policy_eval(
+        op, in_buf, len(raw), out_buf, out_cap, _C.byref(required))
+    if rc == 3 and required.value > out_cap:
+        out_cap = required.value
+        out_buf = _C.create_string_buffer(out_cap)
+        rc = lib.narwhal_ui_gumball_policy_eval(
+            op, in_buf, len(raw), out_buf, out_cap, _C.byref(required))
+    if rc != 0:
+        raise GumballNativeError(
+            f"narwhal_ui_gumball_policy_eval refused (op={op}, status={rc})")
+    return _json.loads(out_buf.raw[:required.value].decode("utf-8"))
+
+
+def _policy_tables():
+    global _policy_tables_cache
+    lib = _library()
+    if _policy_tables_cache is not None and _policy_tables_cache[0] is lib:
+        return _policy_tables_cache[1]
+    raw = _policy_eval(0, {})
+    parsed = {
+        "IMPLEMENTED_MODES": frozenset(raw["implemented_modes"]),
+        "EXTRUDE_MODES": frozenset(raw["extrude_modes"]),
+        "ALIGNMENTS": dict(raw["alignments"]),
+        "NUMERIC_PROMPTS": dict(raw["numeric_prompts"]),
+        "COPYABLE_KINDS": frozenset(raw["copyable_kinds"]),
+        "MENU_ENTRIES": tuple((lbl, key, impl) for lbl, key, impl in raw["menu_entries"]),
+        "MENU_KEYS": tuple(raw["menu_keys"]),
+        "SNAPPY_MODES": tuple(raw["snappy_modes"]),
+        "TOOLTIPS": {k: tuple(v) for k, v in raw["tooltips"].items()},
+    }
+    _policy_tables_cache = (lib, parsed)
+    return parsed
+
+
+def __getattr__(name):
+    if name in _POLICY_TABLE_ATTRS:
+        return _policy_tables()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _v3(v):
@@ -994,62 +935,36 @@ def scale_from_distance(start_distance, travelled, minimum=1e-4):
 # appears under the Move handle, the Move 2D handle and the Extrude handle.
 # ---------------------------------------------------------------------------
 
-#: Handle kinds whose drag is a pure TRANSLATION, so leaving a copy behind is just
-#: the negative of what has been applied so far. Copy on a rotate or a scale would
-#: need the inverse of that transform instead, which is a different job -- so those
-#: report rather than doing something approximate.
-COPYABLE_KINDS = frozenset({MOVE, PLANE, ORIGIN})
-
-
 def copy_is_available(kind):
     """Whether Alt-tap copy works for a drag of `kind`."""
-    return kind in COPYABLE_KINDS
+    return bool(_policy_eval(4, {"kind": kind})["available"])
 
 
 def copy_not_available_message(kind):
-    """Why Alt-tap copy is refused for `kind`. Rule 4: say it, do not approximate."""
-    return (f"Gumball: copy while dragging is only implemented for the move "
-            f"handles, not for {kind}")
+    """Why Alt-tap copy is refused for `kind`."""
+    return _policy_eval(4, {"kind": kind})["not_available_message"]
 
 
 def toggle_copy(was_on):
-    """Tap Alt during a drag. Returns the new copy-mode state.
-
-    Trivial on purpose: the VALUE of having it here is that the rule -- tap to
-    enter, tap again to leave -- is stated and tested in one place rather than
-    implied by an `if` in the middle of the modal.
-    """
-    return not was_on
+    """Tap Alt during a drag. Returns the new copy-mode state."""
+    return bool(_policy_eval(5, {"was_on": bool(was_on)})["copy_on"])
 
 
-#: How long Alt must be DOWN for its release to leave copy mode again.
-#:
-#: Alt supports both gestures: a tap toggles copy mode, while a hold is momentary.
-#:
-#: A tap and a hold cannot be told apart at PRESS time, only at release, by how long
-#: the key was down. That is the same shape `navigate.rmb_release_action` already uses
-#: for the right button (click vs drag, decided at release), which is why this lives
-#: next to the toggle rather than being improvised in the modal.
-#:
-#: The THRESHOLD is OURS -- the reference CAD application publishes no number. 250 ms deliberately equals
-#: `navigate.DEFAULT_CONTEXT_MENU_DELAY_MS` so the app has ONE idea of how long a tap
-#: is, rather than two that can drift apart.
+#: How long Alt must be DOWN for its release to leave copy mode again. OURS.
 ALT_HOLD_MS = 250
 
 
 def alt_release_ends_copy(held_ms, hold_ms=ALT_HOLD_MS):
-    """True when RELEASING Alt should leave copy mode.
-
-    A HOLD (``held_ms >= hold_ms``) is momentary, so releasing ends it. A TAP is a
-    toggle, so releasing changes nothing and copy mode persists until the next tap.
-    Non-numeric input is treated as a tap -- the safe answer, because it leaves the
-    user in the mode they can see and get out of by tapping.
-    """
-    try:
-        held = float(held_ms)
-    except (TypeError, ValueError):
-        return False
-    return held >= float(hold_ms)
+    """True when RELEASING Alt should leave copy mode."""
+    if isinstance(held_ms, bool):
+        arg = int(held_ms)
+    elif isinstance(held_ms, (int, float)):
+        arg = float(held_ms) if math.isfinite(held_ms) else None
+    elif held_ms is None or isinstance(held_ms, str):
+        arg = held_ms
+    else:
+        arg = str(held_ms)
+    return bool(_policy_eval(6, {"held_ms": arg, "hold_ms": float(hold_ms)})["ends_copy"])
 
 
 # ---------------------------------------------------------------------------
@@ -1122,121 +1037,75 @@ ZERO_OFFSET = (0.0, 0.0, 0.0)
 
 def relocated_origin(default_origin, offset):
     """The widget origin after a relocation `offset`."""
-    if not offset or not any(offset):
-        return tuple(default_origin)
-    return (default_origin[0] + offset[0],
-            default_origin[1] + offset[1],
-            default_origin[2] + offset[2])
+    res = _policy_eval(7, {
+        "action": "origin",
+        "default_origin": list(_v3(default_origin)),
+        "offset": None if not offset else list(_v3(offset)),
+    })["origin"]
+    return tuple(res)
 
 
 def relocate_offset(current_offset, delta):
     """Add a relocation `delta` to the offset already in force."""
-    cur = current_offset or ZERO_OFFSET
-    return (cur[0] + delta[0], cur[1] + delta[1], cur[2] + delta[2])
+    res = _policy_eval(7, {
+        "action": "offset",
+        "current_offset": None if not current_offset else list(_v3(current_offset)),
+        "delta": list(_v3(delta)),
+    })["offset"]
+    return tuple(res)
 
 
 def is_relocated(offset):
     """True when the widget has been moved off its default position."""
-    return bool(offset) and any(abs(c) > 1e-12 for c in offset)
-
-
-# ---------------------------------------------------------------------------
-# THE GUMBALL MENU  (the "menu ball" / bunny tail)
-#
-#   "Click on the circle to show the Gumball menu. The same menu can be accessed
-#    from the Gumball pane on the status bar."
-#   "The alternative way of showing the Gumball menu: Right-click and hold on any
-#    part of the Gumball widget. When the page icon appears, release the right
-#    mouse button."  (and the timing is the Options > Mouse right-button delay,
-#    which `navigate.rmb_release_action` already implements)
-#
-# Every entry below is quoted from the help's own "Gumball menu" list, in its order.
-# `implemented` is our honest record; a False entry is SHOWN and reports itself,
-# because a menu that hides what the reference CAD application offers misrepresents the widget.
-# ---------------------------------------------------------------------------
-
-#: (label, key, implemented). The order is the help's.
-MENU_ENTRIES = (
-    ("Relocate Gumball", "relocate", True),
-    ("Reset Gumball", "reset", True),
-    ("AutoReset Gumball", "autoreset", True),
-    ("Gumball On", "on", True),
-    ("Gumball Off", "off", True),
-    ("Align to CPlane", "align_cplane", True),
-    ("Align to Object", "align_object", True),
-    ("Align to World", "align_world", True),
-    ("Align to View", "align_view", True),
-    ("Snappy Dragging", "snappy", True),
-    ("Smooth Dragging", "smooth", True),
-    ("Merge faces after extrude", "merge_faces", False),
-    ("Rotate View Around Gumball", "rotate_view_around", True),
-    ("Drag Strength", "drag_strength", True),
-    ("Settings...", "settings", False),
-)
-
-MENU_KEYS = tuple(key for _label, key, _impl in MENU_ENTRIES)
+    return bool(_policy_eval(7, {
+        "action": "is_relocated",
+        "offset": None if not offset else list(_v3(offset)),
+    })["relocated"])
 
 
 def menu_entry(key):
     """``(label, key, implemented)`` for `key`, or None."""
-    for entry in MENU_ENTRIES:
-        if entry[1] == key:
-            return entry
-    return None
+    entry = _policy_eval(8, {"key": key})["entry"]
+    return None if entry is None else tuple(entry)
 
 
 def menu_is_implemented(key):
-    entry = menu_entry(key)
-    return bool(entry and entry[2])
+    return bool(_policy_eval(8, {"key": key})["implemented"])
 
 
 def menu_not_implemented_message(key):
     """What to report for a menu entry we do not have."""
-    entry = menu_entry(key)
-    if entry is None:
-        return f"Gumball: {key!r} is not a Gumball menu entry"
-    return f"Gumball: {entry[0]} is not implemented yet"
+    return _policy_eval(8, {"key": key})["not_implemented_message"]
 
 
-# ---------------------------------------------------------------------------
-# DRAGGING AND OBJECT SNAPS
-#
-#   "Snappy Dragging -- Object snaps are used while dragging."
-#   "Smooth Dragging -- Object snaps are ignored while dragging."
-# ---------------------------------------------------------------------------
+def menu_rows(enabled, snappy, alignment, drag_strength, is_relocated_flag,
+              autoreset, rotate_view_around):
+    """Rendered Gumball menu rows from Rust policy."""
+    return _policy_eval(9, {
+        "enabled": bool(enabled),
+        "snappy": bool(snappy),
+        "alignment": str(alignment),
+        "drag_strength": float(drag_strength),
+        "is_relocated": bool(is_relocated_flag),
+        "autoreset": bool(autoreset),
+        "rotate_view_around": bool(rotate_view_around),
+    })["rows"]
 
-#: Snappy dragging is the default. The setting is a two-state choice between using
-#: object snaps and ignoring them, so one boolean represents it.
+
+def menu_action(key, is_relocated_flag=False):
+    """Structured Gumball menu action plan from Rust policy."""
+    return _policy_eval(10, {"key": key, "is_relocated": bool(is_relocated_flag)})
+
+
 DEFAULT_SNAPPY_DRAGGING = True
 
 
-#: The drag modes where "Snaps to object snap locations" has a meaning we can
-#: honour. ORIGIN tracks a real world POINT as the drag runs, so a snap simply
-#: replaces that point: the snapped point IS the new location.
-#:
-#: ROTATE is deliberately absent (owner report #157, OURS): object snaps jumping
-#: around a rotation arc fought the angle the user was dragging. Rotation is
-#: constrained by Shift angle steps instead (:func:`shift_rotate_angle`).
-#:
-#: MOVE axis arrows and PLANE squares do not snap. Axis snapping would project a snap
-#: location onto the arrow and cause jumps; planar handles intentionally drag smoothly.
-#:
-#: The three SCALE modes are deliberately absent, and that is a SCOPE limit stated
-#: out loud rather than an oversight: a scale drag consumes a RATIO and an object
-#: snap supplies a LOCATION, so there is no honest reading of "snap to" for one.
-#: the reference CAD application's option text says nothing about scaling either. Deciding it here, in one
-#: pure place, is what stops the UI from quietly snapping a scale.
-SNAPPY_MODES = (ORIGIN,)
-
-
 def snappy_applies(mode):
-    """True when "Snappy gumball" affects drag `mode`. See :data:`SNAPPY_MODES`."""
-    return mode in SNAPPY_MODES
+    """True when "Snappy gumball" affects drag `mode`."""
+    return bool(_policy_eval(1, {"mode": mode})["snappy_applies"])
 
 
-#: Shift-drag on a rotate arc snaps the angle to whole steps of this size. OURS
-#: (owner report #157): the reference documentation is silent on Shift while
-#: rotating, and the owner asked for 45-degree increments, not the 90-degree ortho angle.
+#: Shift-drag on a rotate arc snaps the angle to whole steps of this size. OURS.
 SHIFT_ROTATE_STEP_DEG = 45.0
 
 
@@ -1247,18 +1116,7 @@ def shift_rotate_angle(total_rad, step_deg=SHIFT_ROTATE_STEP_DEG):
 
 
 def project_onto_axis(origin, axis_dir, point):
-    """How far `point` lies along `axis_dir` from `origin`, signed. None if degenerate.
-
-    An object snap hands back a world POINT, but a move-arrow drag is
-    one-dimensional: the only thing it can consume is a distance along the arrow.
-    So the snapped point is projected onto the axis line and the component ALONG
-    the axis is what the drag uses -- exactly the constraint the arrow represents.
-    Any part of the snap off the axis is discarded, which is why snapping a
-    constrained move lands on the axis rather than on the snap point itself.
-
-    Returns None for a zero-length axis: there is no "along" to measure, and
-    returning 0.0 would silently read as "the snap is at the origin".
-    """
+    """How far `point` lies along `axis_dir` from `origin`, signed. None if degenerate."""
     n = _unit(axis_dir) if axis_dir else None
     if n is None:
         return None
@@ -1266,107 +1124,53 @@ def project_onto_axis(origin, axis_dir, point):
 
 
 def relocate_drag_delta(kind, axis_dir, start_world, cursor_world):
-    """Where a relocate gesture moves the widget, or None if the handle has none.
-
-    MEASURED (commands/gumball.htm), both entries verbatim:
-
-      "Move Gumball -- Double-click on an arrow to relocate Gumball along the
-       DIRECTION. Move the mouse and click, or type a distance and press Enter."
-      "Move gumball planar - Double click -- Double-click on a Move 2D handle to
-       relocate Gumball ON THE PLANE."
-
-    So the gesture is constrained exactly as that handle's ordinary drag is: an
-    arrow contributes one axis, a Move-2D handle the plane it names. `axis_dir` is
-    the arrow direction for :data:`MOVE` and the plane NORMAL for :data:`PLANE`,
-    matching what the drag state already stores for each.
-
-    Every other handle returns None. The help documents no relocate gesture for the
-    rotation arcs, the scale handles or the origin, so falling back to a free move
-    would be an invention -- and an invisible one, since it would look like it
-    worked.
-    """
-    if kind == MOVE:
-        d = project_onto_axis(start_world, axis_dir, cursor_world)
-        n = _unit(axis_dir) if axis_dir else None
-        if d is None or n is None:
-            return None
-        return (n[0] * d, n[1] * d, n[2] * d)
-    if kind == PLANE:
-        return plane_delta(axis_dir, start_world, cursor_world)
-    return None
+    """Where a relocate gesture moves the widget, or None if the handle has none."""
+    res = _policy_eval(7, {
+        "action": "drag_delta",
+        "kind": kind,
+        "axis_dir": None if not axis_dir else list(_v3(axis_dir)),
+        "start_world": list(_v3(start_world)),
+        "cursor_world": list(_v3(cursor_world)),
+    })["delta"]
+    return None if res is None else tuple(res)
 
 
-# ---------------------------------------------------------------------------
-# TOOLTIPS  (commands/gumball.htm)
-#
-#   "To show tooltip for handle actions -- Point the mouse cursor to a handle to
-#    show the tooltip for actions and modifier keys. The actions and modifier keys
-#    can vary based on the selected object type."
-#
-# Each line below is transcribed from that page's per-handle sections. Only actions
-# WE implement are listed as actions; the modifier keys the reference CAD application documents but we do
-# not perform are named as not implemented, so the tooltip cannot promise more than
-# the widget does.
-# ---------------------------------------------------------------------------
+def double_click_step(last_time, last_key, key, now, window_seconds):
+    """Evaluate the double-click timing window in Rust."""
+    return _policy_eval(13, {
+        "last_time": float(last_time),
+        "last_key": last_key,
+        "key": key,
+        "now": float(now),
+        "window_seconds": float(window_seconds),
+    })
 
-TOOLTIPS = {
-    MOVE: ("Drag to move along the axis",
-           "Click to type a distance (Shift reverses)",
-           "Tap Alt while dragging to copy",
-           "Double-click to relocate the Gumball along the axis",
-           "Ctrl to extrude along the axis"),
-    PLANE: ("Drag to move on the plane",
-            "Shift to Scale2D",
-            "Tap Alt while dragging to copy",
-            "Double-click to relocate the Gumball on the plane",
-            "Ctrl to extrude on the plane"),
-    ROTATE: ("Drag to rotate about the axis",
-             "Click to type an angle",
-             "Ctrl to loft between angles - not implemented"),
-    SCALE: ("Drag to scale along the axis",
-            "Shift to Scale3D",
-            "Click to type a scale factor",
-            "Ctrl to extrude face inward/outward"),
-    ORIGIN: ("Drag to move freely",
-             "Tap Alt while dragging to copy"),
-    EXTRUDE_HANDLE: ("Drag to extrude along the axis",
-                     "Ctrl to extrude open along the axis",
-                     "Shift Both Sides - not implemented yet"),
-    MENU: ("Click to open the Gumball menu",),
-}
+
+def relocate_begin_prompt(kind, label=None):
+    """Return the relocate begin prompt for `kind`, or None if unsupported."""
+    return _policy_eval(14, {"step": "begin", "kind": kind, "label": label})["prompt"]
+
+
+def relocate_commit_message(kind, axis, offset, angle_rad=0.0):
+    """Return the relocate commit log message from Rust policy."""
+    return _policy_eval(14, {
+        "step": "commit",
+        "kind": kind,
+        "axis": _opt_axis_int(axis),
+        "offset": list(_v3(offset)),
+        "angle_rad": float(angle_rad),
+    })["message"]
 
 
 def tooltip(kind):
     """The tooltip lines for a handle `kind`, or () when it has none."""
-    return tuple(TOOLTIPS.get(kind, ()))
+    return tuple(_policy_eval(11, {"kind": kind})["lines"])
 
 
 def drag_label(kind, axis, amount):
     """Return an unambiguous one-line readout for a finished drag."""
-    name = "xyz"[axis] if isinstance(axis, int) else "free"
-    if kind == MOVE:
-        return f"Gumball: moved {amount:g} along {name}"
-    if kind == SCALE:
-        return f"Gumball: scaled {amount:g} along {name}"
-    if kind == ROTATE:
-        return f"Gumball: rotated {math.degrees(amount):g} deg about {name}"
-    if kind == PLANE:
-        # `axis` is the axis the plane is NORMAL to, so name the two it spans.
-        if isinstance(axis, int):
-            spanned = "".join("xyz"[i] for i in
-                              sorted(((axis + 1) % 3, (axis + 2) % 3)))
-        else:
-            spanned = "plane"
-        return f"Gumball: moved {amount:g} in the {spanned} plane"
-    if kind == SCALE_2D:
-        if isinstance(axis, int):
-            spanned = "".join("xyz"[i] for i in
-                              sorted(((axis + 1) % 3, (axis + 2) % 3)))
-        else:
-            spanned = "plane"
-        return f"Gumball: scaled {amount:g} in the {spanned} plane"
-    if kind == SCALE_3D:
-        return f"Gumball: scaled {amount:g} in three dimensions"
-    if kind == ORIGIN:
-        return "Gumball: moved freely on the construction plane"
-    return f"Gumball: {kind}"
+    return _policy_eval(12, {
+        "kind": kind,
+        "axis": _opt_axis_int(axis),
+        "amount": float(amount),
+    })["label"]
