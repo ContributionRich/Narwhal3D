@@ -992,3 +992,61 @@ fn resource_bounds_nonfinite_and_plan_validation_controls() {
         ErrorCodeV1::ZeroHeight
     );
 }
+
+#[test]
+fn plan_validation_and_resolved_reply_reject_non_positive_base_and_end_radius() {
+    let mut driver = Driver::new();
+    let req = driver.reach_service([0.0; 3], 2.0, 3.0, 1.0);
+
+    for bad in [0.0, -1.0] {
+        let mut bad_reply = resolve(&req);
+        if let FamilyServiceResultV1::FrustumResolved {
+            ref mut base_radius,
+            ..
+        } = bad_reply.result
+        {
+            *base_radius = bad;
+        }
+        let err = driver.try_reply(bad_reply).unwrap_err();
+        assert_eq!(err.code, ErrorCodeV1::InvalidBaseRadius);
+        assert_eq!(err.field, FamilyFieldV1::BaseRadius);
+    }
+
+    for bad in [0.0, -0.5] {
+        let mut bad_reply = resolve(&req);
+        if let FamilyServiceResultV1::FrustumResolved {
+            ref mut end_radius, ..
+        } = bad_reply.result
+        {
+            *end_radius = bad;
+        }
+        let err = driver.try_reply(bad_reply).unwrap_err();
+        assert_eq!(err.code, ErrorCodeV1::InvalidEndRadius);
+        assert_eq!(err.field, FamilyFieldV1::EndRadius);
+    }
+
+    let plan = ready(&driver.reply(resolve(&req)));
+
+    for bad in [0.0, -1.0] {
+        let mut bad_base = plan.clone();
+        let FamilyPlanV1::TruncatedCone {
+            ref mut base_radius,
+            ..
+        } = bad_base.family;
+        *base_radius = bad;
+        let err = bad_base.validate().unwrap_err();
+        assert_eq!(err.code, ErrorCodeV1::InvalidBaseRadius);
+        assert_eq!(err.field, FamilyFieldV1::BaseRadius);
+    }
+
+    for bad in [0.0, -0.5] {
+        let mut bad_end = plan.clone();
+        let FamilyPlanV1::TruncatedCone {
+            ref mut end_radius, ..
+        } = bad_end.family;
+        *end_radius = bad;
+        let err = bad_end.validate().unwrap_err();
+        assert_eq!(err.code, ErrorCodeV1::InvalidEndRadius);
+        assert_eq!(err.field, FamilyFieldV1::EndRadius);
+    }
+}
