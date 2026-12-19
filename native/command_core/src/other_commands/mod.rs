@@ -15,6 +15,7 @@ pub mod clipboard_commands;
 pub mod dir_plan;
 pub mod document_usertext;
 pub mod dxf_import;
+pub mod dxf_export;
 pub mod edgesrf;
 pub mod ellipsoid;
 pub mod groups;

@@ -131,6 +131,8 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/other_commands_cone.rs",
     "native/command_core/src/other_commands/truncated_cone.rs",
     "native/command_core/tests/other_commands_truncated_cone.rs",
+    "native/command_core/src/other_commands/dxf_export.rs",
+    "native/command_core/tests/other_commands_dxf_export.rs",
     "native/command_core/src/extrude.rs",
     "native/command_core/src/polygon.rs",
     "native/command_core/tests/polygon.rs",
@@ -669,6 +671,8 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/surface.rs",
             "native/pure_core/src/surface_display.rs",
             "native/pure_core/src/dxf_approx.rs",
+            "native/pure_core/src/dxf_export.rs",
+            "native/pure_core/tests/dxf_export.rs",
             "native/pure_core/src/handlecurve_spec.rs",
             "native/pure_core/src/picture_frame.rs",
             "native/pure_core/src/picture_metadata.rs",
@@ -678,7 +682,6 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/check_report.rs",
             "native/pure_core/tests/check_report.rs",
             "native/pure_core/src/preview_compute_plane_loop_projection.rs",
-
             "native/pure_core/src/plane_fit.rs",
             "native/pure_core/src/surface_mass.rs",
             "native/pure_core/src/area_moments.rs",
@@ -1119,7 +1122,9 @@ mod host_core_registration_tests {
         let c = config();
         assert!(strings(&c["NATIVE_FILES"]).iter().any(|p| p == path));
         assert!(strings(&c["REQUIRED"]).iter().any(|p| p == path));
-        assert!(PROJECT_SOURCE_GROUPS.iter().any(|(_, paths)| paths.contains(&path)));
+        assert!(PROJECT_SOURCE_GROUPS
+            .iter()
+            .any(|(_, paths)| paths.contains(&path)));
     }
 
     fn wiring_problems(build: &str, gate: &str) -> Vec<&'static str> {
@@ -1200,7 +1205,10 @@ mod host_core_registration_tests {
         let native = strings(&config["NATIVE_FILES"]);
         let required = strings(&config["REQUIRED"]);
         for path in HOST_SDK_SOURCES {
-            assert!(native.iter().any(|p| p == path), "publication missing {path}");
+            assert!(
+                native.iter().any(|p| p == path),
+                "publication missing {path}"
+            );
             assert!(required.iter().any(|p| p == path), "audit missing {path}");
             assert!(root().join(path).is_file(), "source missing {path}");
         }
@@ -1227,7 +1235,10 @@ mod host_core_registration_tests {
         let native = strings(&config["NATIVE_FILES"]);
         let required = strings(&config["REQUIRED"]);
         for path in COMMAND_CORE_SOURCES {
-            assert!(native.iter().any(|p| p == path), "publication missing {path}");
+            assert!(
+                native.iter().any(|p| p == path),
+                "publication missing {path}"
+            );
             assert!(required.iter().any(|p| p == path), "audit missing {path}");
             assert!(root().join(path).is_file(), "source missing {path}");
         }

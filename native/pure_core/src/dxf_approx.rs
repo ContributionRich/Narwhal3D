@@ -114,6 +114,24 @@ fn square(x: f64) -> Result<f64, Declined> {
     }
 }
 
+/// Euclidean distance from `p` to the closed chord segment `a`..`b`.
+pub(crate) fn chord_distance(a: P3, b: P3, p: P3) -> Result<f64, i32> {
+    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+    let l2 = match (square(ab[0]), square(ab[1]), square(ab[2])) {
+        (Ok(x), Ok(y), Ok(z)) => x + y + z,
+        _ => return Err(NOT_FINITE),
+    };
+    let s = if l2 == 0.0 {
+        0.0
+    } else {
+        let dot = py_sum([ab[0] * ap[0], ab[1] * ap[1], ab[2] * ap[2]].into_iter());
+        py_max(0.0, py_min(1.0, dot / l2))
+    };
+    let foot = [a[0] + ab[0] * s, a[1] + ab[1] * s, a[2] + ab[2] * s];
+    Ok(dist3(p, foot))
+}
+
 /// `_approx_points(curve, tol, t0, t1, depth)`. Python returns `[a, b]` at a leaf and joins
 /// `left[:-1] + right`; the dropped point and the kept one are both `PointAt(tm)`, so the
 /// list is each leaf's start in order and then the last leaf's end, `PointAt(t1)`. Only the
@@ -131,17 +149,8 @@ fn approx(
     let mut worst = 0.0;
     for f in [0.25, 0.5, 0.75] {
         let p = point(curve, t0 + (t1 - t0) * f)?;
-        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-        let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
-        let l2 = square(ab[0])? + square(ab[1])? + square(ab[2])?;
-        let s = if l2 == 0.0 {
-            0.0
-        } else {
-            let dot = py_sum([ab[0] * ap[0], ab[1] * ap[1], ab[2] * ap[2]].into_iter());
-            py_max(0.0, py_min(1.0, dot / l2))
-        };
-        let foot = [a[0] + ab[0] * s, a[1] + ab[1] * s, a[2] + ab[2] * s];
-        worst = py_max(worst, dist3(p, foot));
+        let d = chord_distance(a, b, p).map_err(|_| Declined::NotFinite)?;
+        worst = py_max(worst, d);
     }
     if worst <= tol || depth >= MAX_DEPTH {
         out.push(a);

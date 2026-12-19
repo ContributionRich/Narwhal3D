@@ -61,6 +61,7 @@ pub mod dxf;
 pub mod dxf_approx;
 pub mod dxf_export_plan;
 pub mod dxf_import;
+pub mod dxf_export;
 pub mod earclip;
 pub mod edgepick;
 pub mod ellipse_around_curve;
