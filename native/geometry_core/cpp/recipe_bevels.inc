@@ -739,6 +739,7 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_bevel(
         replay.stack.back() = comp;
         return kOk;
       }
+      result = canonical_walked(shape, result);
     } else {
       BRepFilletAPI_MakeFillet mk(shape);
       if (laws == nullptr) {
@@ -768,6 +769,17 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_bevel(
         replay.stack.back() = comp;
         return kOk;
       }
+      // Walked blends on their analytic surfaces (canonical_walked.inc), at the
+      // constant radii asked for.
+      std::vector<double> radii;
+      if (laws == nullptr) {
+        radii.push_back(size);
+      } else {
+        for (std::size_t k = 0; k < count; ++k) {
+          if (laws[2 * k] == laws[2 * k + 1]) radii.push_back(laws[2 * k]);
+        }
+      }
+      result = canonical_walked(shape, result, radii);
     }
     // A built but invalid or open result is a named refusal, not a kernel failure.
     if (!replay_valid(result) || !replay_airtight(result)) {
@@ -1028,5 +1040,40 @@ extern "C" std::int32_t narwhal_occt_adapter_match_edges(
     return kKernelFailure;
   } catch (...) {
     return kUnexpectedFailure;
+  }
+}
+
+// Tests: out[0] the widest edge tolerance, out[1..6] faces by kind (plane, cylinder,
+// cone, sphere, torus, B-spline or Bezier), out[7] the torus faces' widest minor
+// radius error from `radius` (0 where there is none).
+extern "C" std::int32_t narwhal_occt_adapter_bevel_exactness(
+    const std::uint8_t* const data, const std::size_t length, const double radius,
+    double* const out) noexcept {
+  if (data == nullptr || out == nullptr) return kInvalidArgument;
+  try {
+    const TopoDS_Shape shape = deserialize_shape(data, length);
+    std::fill(out, out + 8, 0.0);
+    for (TopExp_Explorer e(shape, TopAbs_EDGE); e.More(); e.Next()) {
+      out[0] = std::max(out[0], BRep_Tool::Tolerance(TopoDS::Edge(e.Current())));
+    }
+    for (TopExp_Explorer f(shape, TopAbs_FACE); f.More(); f.Next()) {
+      const BRepAdaptor_Surface surface(TopoDS::Face(f.Current()), false);
+      switch (surface.GetType()) {
+        case GeomAbs_Plane: out[1] += 1; break;
+        case GeomAbs_Cylinder: out[2] += 1; break;
+        case GeomAbs_Cone: out[3] += 1; break;
+        case GeomAbs_Sphere: out[4] += 1; break;
+        case GeomAbs_Torus:
+          out[5] += 1;
+          out[7] = std::max(out[7], std::abs(surface.Torus().MinorRadius() - radius));
+          break;
+        case GeomAbs_BSplineSurface:
+        case GeomAbs_BezierSurface: out[6] += 1; break;
+        default: break;
+      }
+    }
+    return kOk;
+  } catch (...) {
+    return kMalformedBrep;
   }
 }

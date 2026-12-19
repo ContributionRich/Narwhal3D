@@ -956,6 +956,7 @@ fn check_only_directives(value: Option<&str>) -> Option<Vec<String>> {
 
 fn main() {
     println!("cargo:rerun-if-changed=cpp/occt_adapter.cpp");
+    println!("cargo:rerun-if-changed=cpp/canonical_walked.inc");
     println!("cargo:rerun-if-changed=cpp/sweep_adapter.inc");
     println!("cargo:rerun-if-changed=cpp/freeform_adapter.inc");
     println!("cargo:rerun-if-changed=cpp/preparation_adapter.inc");
