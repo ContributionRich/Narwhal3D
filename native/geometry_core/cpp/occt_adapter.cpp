@@ -4701,6 +4701,7 @@ extern "C" std::int32_t narwhal_occt_adapter_make_local_move_fixture(
 #include "cap_adapter.inc"
 
 #include "exact_conversion.inc"
+#include "boolean_cleanup.inc"
 #include "recipe_adapter.inc"
 #include "recipe_profiles.inc"
 #include "recipe_composite.inc"
@@ -4714,3 +4715,74 @@ extern "C" std::int32_t narwhal_occt_adapter_make_local_move_fixture(
 #include "part_transform.inc"
 #include "face_points.inc"
 #include "surface_split.inc"
+
+// Test probe for boolean_cleanup.inc on caller-owned BinTools bytes: out[0] the INTERNAL edge
+// uses of its faces, out[1] the edges a face uses once while storing two p-curves on it (both
+// seam p-curves on a face bounded from one side), out[2] 1 when a fillet of radius `radius` on
+// every edge between a +-z plane face and a +-y plane face at the shape's top (z >= top - 1e-6)
+// builds and checks valid, 0 when it fails or is invalid, -1 when there is no such edge.
+extern "C" std::int32_t narwhal_occt_adapter_boolean_cleanup_probe(
+    const std::uint8_t* const data, const std::size_t length, const double radius,
+    double* const out) noexcept {
+  if (data == nullptr || length == 0 || out == nullptr || !(radius > 0.0)) return kInvalidArgument;
+  try {
+    const TopoDS_Shape shape = deserialize_shape(data, length);
+    double internal = 0.0;
+    double lone_closed = 0.0;
+    for (TopExp_Explorer f(shape, TopAbs_FACE); f.More(); f.Next()) {
+      const TopoDS_Face face = TopoDS::Face(f.Current());
+      for (TopExp_Explorer e(face, TopAbs_EDGE); e.More(); e.Next()) {
+        if (e.Current().Orientation() == TopAbs_INTERNAL) internal += 1.0;
+        int uses = 0;
+        for (TopExp_Explorer o(face, TopAbs_EDGE); o.More(); o.Next()) {
+          if (o.Current().IsSame(e.Current())) ++uses;
+        }
+        if (uses == 1 && BRep_Tool::IsClosed(TopoDS::Edge(e.Current()), face)) lone_closed += 1.0;
+      }
+    }
+    Bnd_Box box;
+    BRepBndLib::Add(shape, box);
+    const double top = box.CornerMax().Z();
+    NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
+        faces_of;
+    TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, faces_of);
+    BRepFilletAPI_MakeFillet fillet(shape);
+    int added = 0;
+    const auto plane_normal = [](const TopoDS_Shape& face) -> std::optional<gp_Dir> {
+      const BRepAdaptor_Surface surface(TopoDS::Face(face));
+      if (surface.GetType() != GeomAbs_Plane) return std::nullopt;
+      return surface.Plane().Axis().Direction();
+    };
+    for (int i = 1; i <= faces_of.Extent(); ++i) {
+      if (faces_of(i).Extent() != 2) continue;
+      const std::optional<gp_Dir> a = plane_normal(faces_of(i).First());
+      const std::optional<gp_Dir> b = plane_normal(faces_of(i).Last());
+      if (!a || !b) continue;
+      const bool pair = (std::abs(a->Z()) > 0.99 && std::abs(b->Y()) > 0.99) ||
+                        (std::abs(b->Z()) > 0.99 && std::abs(a->Y()) > 0.99);
+      const BRepAdaptor_Curve curve(TopoDS::Edge(faces_of.FindKey(i)));
+      if (pair && curve.Value(curve.FirstParameter()).Z() >= top - 1e-6 &&
+          curve.Value(curve.LastParameter()).Z() >= top - 1e-6) {
+        fillet.Add(radius, TopoDS::Edge(faces_of.FindKey(i)));
+        ++added;
+      }
+    }
+    double filleted = -1.0;
+    if (added > 0) {
+      filleted = 0.0;
+      try {
+        fillet.Build();
+        if (fillet.IsDone() && BRepCheck_Analyzer(fillet.Shape(), true).IsValid()) filleted = 1.0;
+      } catch (const Standard_Failure&) {
+      }
+    }
+    out[0] = internal;
+    out[1] = lone_closed;
+    out[2] = filleted;
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kMalformedBrep;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
