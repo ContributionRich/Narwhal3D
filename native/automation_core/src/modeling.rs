@@ -733,103 +733,13 @@ impl Batch {
             }
             return Ok(());
         }
-        if self.steps.len() == 1
-            && let Action::DocumentSettings {
-                unit_system,
-                scale_geometry,
-                absolute_tolerance,
-                angle_tolerance_degrees,
-                relative_tolerance,
-            } = &self.steps[0].action
+        if self.steps.len() == 1 && matches!(self.steps[0].action, Action::DocumentSettings { .. })
         {
-            if output["applied"] != true || output["objects"] != json!([]) {
-                return Err("modeling_receipt_invalid");
-            }
-            let ds = &output["document_settings"];
-            if !ds.is_object() || ds["step"].as_str() != Some(self.steps[0].id.as_str()) {
-                return Err("modeling_document_settings_unverified");
-            }
-            let actual_units = ds["unit_system"]
-                .as_str()
-                .ok_or("modeling_document_settings_unverified")?;
-            let canon_actual = crate::document_settings::canonical_unit_system(actual_units)
-                .map_err(|_| "modeling_document_settings_unverified")?;
-            if actual_units != canon_actual {
-                return Err("modeling_document_settings_unverified");
-            }
-            if let Some(requested_unit) = unit_system {
-                let canon_expected =
-                    crate::document_settings::canonical_unit_system(requested_unit)?;
-                if actual_units != canon_expected {
-                    return Err("modeling_document_settings_unverified");
-                }
-            }
-            let actual_scale_opt = match &ds["scale_geometry"] {
-                Value::Bool(b) => Some(*b),
-                Value::Null => None,
-                _ => return Err("modeling_document_settings_unverified"),
-            };
-            if actual_scale_opt != *scale_geometry {
-                return Err("modeling_document_settings_unverified");
-            }
-            let geometry_scaled = ds["geometry_scaled"]
-                .as_bool()
-                .ok_or("modeling_document_settings_unverified")?;
-            let unit_changed = ds["unit_changed"]
-                .as_bool()
-                .ok_or("modeling_document_settings_unverified")?;
-            if geometry_scaled != (unit_changed && *scale_geometry == Some(true)) {
-                return Err("modeling_document_settings_unverified");
-            }
-            let factor = ds["scale_factor"]
-                .as_f64()
-                .ok_or("modeling_document_settings_unverified")?;
-            if !factor.is_finite()
-                || factor <= 0.0
-                || (!geometry_scaled && !crate::document_settings::approx_eq(factor, 1.0))
-            {
-                return Err("modeling_document_settings_unverified");
-            }
-            let scaled_objects = ds["scaled_object_count"]
-                .as_u64()
-                .ok_or("modeling_document_settings_unverified")?;
-            let scaled_masters = ds["scaled_master_count"]
-                .as_u64()
-                .ok_or("modeling_document_settings_unverified")?;
-            if !geometry_scaled && (scaled_objects != 0 || scaled_masters != 0) {
-                return Err("modeling_document_settings_unverified");
-            }
-            let actual_abs = ds["absolute_tolerance"]
-                .as_f64()
-                .ok_or("modeling_document_settings_unverified")?;
-            crate::document_settings::validate_absolute_tolerance(actual_abs)
-                .map_err(|_| "modeling_document_settings_unverified")?;
-            if let Some(expected_abs) = absolute_tolerance
-                && !crate::document_settings::approx_eq(actual_abs, *expected_abs)
-            {
-                return Err("modeling_document_settings_unverified");
-            }
-            let actual_angle = ds["angle_tolerance_degrees"]
-                .as_f64()
-                .ok_or("modeling_document_settings_unverified")?;
-            crate::document_settings::validate_angle_tolerance_degrees(actual_angle)
-                .map_err(|_| "modeling_document_settings_unverified")?;
-            if let Some(expected_angle) = angle_tolerance_degrees
-                && !crate::document_settings::approx_eq(actual_angle, *expected_angle)
-            {
-                return Err("modeling_document_settings_unverified");
-            }
-            let actual_rel = ds["relative_tolerance"]
-                .as_f64()
-                .ok_or("modeling_document_settings_unverified")?;
-            crate::document_settings::validate_relative_tolerance(actual_rel)
-                .map_err(|_| "modeling_document_settings_unverified")?;
-            if let Some(expected_rel) = relative_tolerance
-                && !crate::document_settings::approx_eq(actual_rel, *expected_rel)
-            {
-                return Err("modeling_document_settings_unverified");
-            }
-            return Ok(());
+            return crate::document_settings::check_receipt_fields(
+                &self.steps[0].id,
+                &self.steps[0].action,
+                output,
+            );
         }
         let objects = output["objects"]
             .as_array()
