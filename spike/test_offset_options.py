@@ -190,8 +190,8 @@ class TestNativeOffsetCornersABI(unittest.TestCase):
         self.assertEqual(len(cps), 4)
         self.assertLess(_dist(cps[0], (4.0, -1.0, 0.0)), 1e-12)
         self.assertLess(_dist(cps[3], (5.0, 0.0, 0.0)), 1e-12)
-        # G1 tangent check at start (+X) and end (+Y) with chord/3 handle length
-        expected_handle = math.sqrt(2.0) / 3.0
+        # G1 tangent check at start (+X) and end (+Y) with Issue #500 OURS handle length (4/3)*tan(pi/8)*1
+        expected_handle = (4.0 / 3.0) * math.tan(math.pi / 8.0) * 1.0
         d01 = _sub(cps[1], cps[0])
         self.assertLess(_dist(_cross(d01, (1.0, 0.0, 0.0)), (0.0, 0.0, 0.0)), 1e-12)
         self.assertLess(abs(_dist(cps[1], cps[0]) - expected_handle), 1e-12)
@@ -326,20 +326,93 @@ class TestNativeOffsetCornersABI(unittest.TestCase):
         )
         self.assertEqual([s[0] for s in d_out], ["line", "arc", "arc", "arc"])
 
-        # Refusals: Smooth, Chamfer, trim=False
-        for bad_style in ("Smooth", "Chamfer"):
+        # Refusals: Chamfer, Sharp, trim=False
+        for bad_style in ("Chamfer", "Sharp"):
             with self.assertRaises(ValueError):
                 native_offset_corners.offset_polycurve(
                     line_arc, (0.0, 0.0, 1.0), -1.0, corner=bad_style, trim=True, closed=False
                 )
-        with self.assertRaises(ValueError):
-            native_offset_corners.offset_polycurve(
-                line_arc, (0.0, 0.0, 1.0), -1.0, corner="Round", trim=False, closed=False
-            )
+        for style in ("Round", "Smooth"):
+            with self.assertRaises(ValueError):
+                native_offset_corners.offset_polycurve(
+                    line_arc, (0.0, 0.0, 1.0), -1.0, corner=style, trim=False, closed=False
+                )
         with self.assertRaises(ValueError):
             native_offset_corners.offset_polycurve(
                 [()], (0.0, 0.0, 1.0), -1.0, corner="Round", trim=True, closed=False
             )
+
+    def test_issue_500_l_polyline_square_and_polycurve_smooth_abi(self):
+        def _tan_angle(a, b):
+            na = math.sqrt(sum(c * c for c in a))
+            nb = math.sqrt(sum(c * c for c in b))
+            ua = tuple(c / na for c in a)
+            ub = tuple(c / nb for c in b)
+            cr = _cross(ua, ub)
+            return math.atan2(math.sqrt(sum(c * c for c in cr)), sum(x * y for x, y in zip(ua, ub)))
+
+        # L polyline (0,0)->(10,0)->(10,10), distance 1 outside (-1.0)
+        verts = [(0.0, 0.0, 0.0), (10.0, 0.0, 0.0), (10.0, 10.0, 0.0)]
+        segs = native_offset_corners.offset_polyline(
+            verts, (0.0, 0.0, 1.0), -1.0, corner="Smooth", trim=True, closed=False
+        )
+        self.assertEqual([s[0] for s in segs], ["line", "smooth_bezier", "line"])
+        cps = segs[1][1]
+        self.assertEqual(len(cps), 4)
+        self.assertLess(_dist(segs[0][2], cps[0]), 1e-12)
+        self.assertLess(_dist(cps[3], segs[2][1]), 1e-12)
+        self.assertLess(_tan_angle(_sub(segs[0][2], segs[0][1]), _sub(cps[1], cps[0])), 1e-9)
+        self.assertLess(_tan_angle(_sub(cps[3], cps[2]), _sub(segs[2][2], segs[2][1])), 1e-9)
+        expected_h = (4.0 / 3.0) * math.tan(math.pi / 8.0) * 1.0
+        self.assertLess(abs(_dist(cps[1], cps[0]) - expected_h), 1e-12)
+        self.assertLess(abs(_dist(cps[3], cps[2]) - expected_h), 1e-12)
+
+        # Inside offset (+1.0) unchanged from Sharp
+        in_smooth = native_offset_corners.offset_polyline(
+            verts, (0.0, 0.0, 1.0), 1.0, corner="Smooth", trim=True, closed=False
+        )
+        in_sharp = native_offset_corners.offset_polyline(
+            verts, (0.0, 0.0, 1.0), 1.0, corner="Sharp", trim=True, closed=False
+        )
+        self.assertEqual(in_smooth, in_sharp)
+
+        # Closed 10x10 square outside: 4 cubics, closed, G1 everywhere
+        sq = [(0.0, 0.0, 0.0), (10.0, 0.0, 0.0), (10.0, 10.0, 0.0), (0.0, 10.0, 0.0)]
+        sq_segs = native_offset_corners.offset_polyline(
+            sq, (0.0, 0.0, 1.0), -1.0, corner="Smooth", trim=True, closed=True
+        )
+        self.assertEqual(len(sq_segs), 8)
+        self.assertEqual(sum(1 for s in sq_segs if s[0] == "smooth_bezier"), 4)
+        for i in range(len(sq_segs)):
+            j = (i + 1) % len(sq_segs)
+            si, sj = sq_segs[i], sq_segs[j]
+            ei = si[2] if si[0] == "line" else si[1][3]
+            sj0 = sj[1] if sj[0] == "line" else sj[1][0]
+            ti = _sub(si[2], si[1]) if si[0] == "line" else _sub(si[1][3], si[1][2])
+            tj = _sub(sj[2], sj[1]) if sj[0] == "line" else _sub(sj[1][1], sj[1][0])
+            self.assertLess(_dist(ei, sj0), 1e-12)
+            self.assertLess(_tan_angle(ti, tj), 1e-9)
+
+        # Joined line/arc polycurve convex outside & concave inside
+        line_arc = [
+            ("line", (0.0, 0.0, 0.0), (4.0, 0.0, 0.0)),
+            ("arc", (4.0, 0.0, 0.0), (5.0, 2.0, 0.0), (4.0, 4.0, 0.0)),
+        ]
+        pc_out = native_offset_corners.offset_polycurve(
+            line_arc, (0.0, 0.0, 1.0), -1.0, corner="Smooth", trim=True, closed=False
+        )
+        self.assertEqual([s[0] for s in pc_out], ["line", "smooth_bezier", "arc"])
+        pc_cps = pc_out[1][1]
+        self.assertLess(_dist(pc_out[0][2], pc_cps[0]), 1e-12)
+        self.assertLess(_dist(pc_cps[3], pc_out[2][1]), 1e-12)
+        self.assertLess(_tan_angle(_sub(pc_out[0][2], pc_out[0][1]), _sub(pc_cps[1], pc_cps[0])), 1e-9)
+        pc_in = native_offset_corners.offset_polycurve(
+            line_arc, (0.0, 0.0, 1.0), 0.5, corner="Smooth", trim=True, closed=False
+        )
+        pc_in_round = native_offset_corners.offset_polycurve(
+            line_arc, (0.0, 0.0, 1.0), 0.5, corner="Round", trim=True, closed=False
+        )
+        self.assertEqual(pc_in, pc_in_round)
 
 
 @unittest.skipUnless(HAS_RHINO3DM, "rhino3dm not installed on this host")
@@ -527,13 +600,12 @@ class TestOffsetOptionsRhino3dm(unittest.TestCase):
         self.assertLess(_dist((inner_arc.Center.X, inner_arc.Center.Y, inner_arc.Center.Z), (2.5, 2.0, 0.0)), 1e-9)
         self.assertLess(abs(float(inner_arc.Radius) - 2.0), 1e-9)
 
-        # Smooth and Chamfer remain refused on line/arc polycurves; Round refused on free-form NURBS.
-        for style in ("Smooth", "Chamfer"):
-            for dist in (1.0, -1.0):
-                res = self.offset.curve_offset(pc, dist, corner=style)
-                self.assertIsNone(res.curve)
-                self.assertIn(style, res.warning)
-                self.assertIn("not implemented yet", res.warning)
+        # Chamfer remains refused on line/arc polycurves; Round and Smooth refused on free-form NURBS.
+        for dist in (1.0, -1.0):
+            res = self.offset.curve_offset(pc, dist, corner="Chamfer")
+            self.assertIsNone(res.curve)
+            self.assertIn("Chamfer", res.warning)
+            self.assertIn("not implemented yet", res.warning)
         nurbs = r3.NurbsCurve.CreateControlPointCurve(
             [
                 r3.Point3d(0.0, 0.0, 0.0),
@@ -543,10 +615,160 @@ class TestOffsetOptionsRhino3dm(unittest.TestCase):
             ],
             3,
         )
-        nurbs_refused = self.offset.curve_offset(nurbs, 0.5, corner="Round")
-        self.assertIsNone(nurbs_refused.curve)
-        self.assertIn("Round", nurbs_refused.warning)
-        self.assertIn("not implemented yet", nurbs_refused.warning)
+        for style in ("Round", "Smooth"):
+            nurbs_refused = self.offset.curve_offset(nurbs, 0.5, corner=style)
+            self.assertIsNone(nurbs_refused.curve)
+            self.assertIn(style, nurbs_refused.warning)
+            self.assertIn("not implemented yet", nurbs_refused.warning)
+
+    def test_issue_500_smooth_l_polyline_square_polycurve_and_undo(self):
+        def _tan_angle(t0, t1):
+            a = (t0.X, t0.Y, t0.Z)
+            b = (t1.X, t1.Y, t1.Z)
+            c = _cross(a, b)
+            return math.atan2(
+                math.sqrt(sum(v * v for v in c)),
+                sum(x * y for x, y in zip(a, b)),
+            )
+
+        # 1. L polyline (0,0)->(10,0)->(10,10), distance 1 outside
+        pl = r3.PolylineCurve([
+            r3.Point3d(0.0, 0.0, 0.0),
+            r3.Point3d(10.0, 0.0, 0.0),
+            r3.Point3d(10.0, 10.0, 0.0),
+        ])
+        res = self.offset.curve_offset(pl, -1.0, corner="Smooth")
+        self.assertIsNotNone(res.curve)
+        self.assertTrue(res.exact)
+        self.assertIsInstance(res.curve, r3.PolyCurve)
+        self.assertEqual(res.curve.SegmentCount, 3)
+        l0 = res.curve.SegmentCurve(0)
+        cubic = res.curve.SegmentCurve(1)
+        l1 = res.curve.SegmentCurve(2)
+        self.assertTrue(l0.IsLinear())
+        self.assertTrue(l1.IsLinear())
+        self.assertEqual(cubic.Degree, 3)
+        self.assertFalse(cubic.IsRational)
+        self.assertEqual(len(cubic.Points), 4)
+        p0, p1, p2, p3 = [
+            (cubic.Points[k].X, cubic.Points[k].Y, cubic.Points[k].Z) for k in range(4)
+        ]
+        self.assertLess(_dist((l0.PointAtEnd.X, l0.PointAtEnd.Y, l0.PointAtEnd.Z), p0), 1e-12)
+        self.assertLess(_dist(p3, (l1.PointAtStart.X, l1.PointAtStart.Y, l1.PointAtStart.Z)), 1e-12)
+        self.assertLess(_tan_angle(l0.TangentAtEnd, cubic.TangentAtStart), 1e-9)
+        self.assertLess(_tan_angle(cubic.TangentAtEnd, l1.TangentAtStart), 1e-9)
+
+        # Inside offset unchanged from Sharp
+        in_smooth = self.offset.curve_offset(pl, 1.0, corner="Smooth")
+        in_sharp = self.offset.curve_offset(pl, 1.0, corner="Sharp")
+        self.assertIsInstance(in_smooth.curve, r3.PolylineCurve)
+        self.assertEqual(in_smooth.curve.PointCount, in_sharp.curve.PointCount)
+        for i in range(in_smooth.curve.PointCount):
+            ps = in_smooth.curve.Point(i)
+            pr = in_sharp.curve.Point(i)
+            self.assertLess(_dist((ps.X, ps.Y, ps.Z), (pr.X, pr.Y, pr.Z)), 1e-12)
+
+        # 2. Closed 10x10 square outside: 4 cubic corners, closed, G1 everywhere
+        sq = r3.PolylineCurve([
+            r3.Point3d(0.0, 0.0, 0.0),
+            r3.Point3d(10.0, 0.0, 0.0),
+            r3.Point3d(10.0, 10.0, 0.0),
+            r3.Point3d(0.0, 10.0, 0.0),
+            r3.Point3d(0.0, 0.0, 0.0),
+        ])
+        sq_res = self.offset.curve_offset(sq, -1.0, corner="Smooth")
+        self.assertIsNotNone(sq_res.curve)
+        self.assertTrue(sq_res.curve.IsClosed)
+        self.assertEqual(sq_res.curve.SegmentCount, 8)
+        cubics = [
+            sq_res.curve.SegmentCurve(i)
+            for i in range(8)
+            if not sq_res.curve.SegmentCurve(i).IsLinear()
+        ]
+        self.assertEqual(len(cubics), 4)
+        for c in cubics:
+            self.assertEqual(c.Degree, 3)
+            self.assertFalse(c.IsRational)
+            self.assertEqual(len(c.Points), 4)
+        for i in range(8):
+            si = sq_res.curve.SegmentCurve(i)
+            sj = sq_res.curve.SegmentCurve((i + 1) % 8)
+            self.assertLess(_dist(
+                (si.PointAtEnd.X, si.PointAtEnd.Y, si.PointAtEnd.Z),
+                (sj.PointAtStart.X, sj.PointAtStart.Y, sj.PointAtStart.Z),
+            ), 1e-12)
+            self.assertLess(_tan_angle(si.TangentAtEnd, sj.TangentAtStart), 1e-9)
+
+        # 3. Joined line/arc polycurve convex outside (-1) and concave inside (+0.5)
+        pc = r3.PolyCurve()
+        pc.Append(r3.LineCurve(r3.Point3d(0.0, 0.0, 0.0), r3.Point3d(4.0, 0.0, 0.0)))
+        pc.Append(r3.NurbsCurve.CreateFromArc(r3.Arc(
+            r3.Point3d(4.0, 0.0, 0.0),
+            r3.Point3d(5.0, 2.0, 0.0),
+            r3.Point3d(4.0, 4.0, 0.0),
+        )))
+        pc_out = self.offset.curve_offset(pc, -1.0, corner="Smooth")
+        self.assertIsNotNone(pc_out.curve)
+        self.assertTrue(pc_out.exact)
+        self.assertEqual(pc_out.curve.SegmentCount, 3)
+        pc_mid = pc_out.curve.SegmentCurve(1)
+        self.assertEqual(pc_mid.Degree, 3)
+        self.assertFalse(pc_mid.IsRational)
+        self.assertEqual(len(pc_mid.Points), 4)
+        self.assertLess(_tan_angle(pc_out.curve.SegmentCurve(0).TangentAtEnd, pc_mid.TangentAtStart), 1e-9)
+        self.assertLess(_tan_angle(pc_mid.TangentAtEnd, pc_out.curve.SegmentCurve(2).TangentAtStart), 1e-9)
+
+        # 4. OffsetCmd Corner=Smooth leaves one Undo step
+        undo_mod = _load("narwhal3d.undo", "narwhal3d/undo.py")
+
+        class _UndoCtx:
+            def __init__(self, mdl):
+                self.model = mdl
+                self.undo = undo_mod.UndoStack()
+                self.selected = []
+
+            def begin_undo(self, name):
+                return self.undo.begin(name)
+
+            def end_undo(self):
+                return self.undo.end()
+
+            def add_geometry(self, geom, base_name, layer_index=None):
+                name = f"{base_name}1"
+                self.undo.capture(self.model.file.Encode())
+                self.model.add_object(geom, name, 0 if layer_index is None else layer_index)
+                return name, name
+
+            def geom_by_name(self, name):
+                for f in self.model.file.Objects:
+                    if (f.Attributes.Name or "").lower() == (name or "").lower():
+                        return f.Geometry
+                return None
+
+            def selected_objects(self):
+                return self.selected
+
+            def active_cplane(self):
+                return None
+
+            def note_change(self, label=None):
+                pass
+
+        mdl = self.model.NarwhalModel()
+        mdl.add_object(pl, "LPoly", 0)
+        uctx = _UndoCtx(mdl)
+        cmd = self.commands.OffsetCmd()
+        cmd.feed("LPoly", uctx)
+        cmd.feed("Corner=Smooth", uctx)
+        _, done = cmd.feed("5,-2,0", uctx)
+        self.assertTrue(done)
+        self.assertEqual(uctx.undo.undo_names(), ["Offset"])
+        self.assertEqual(len(mdl.file.Objects), 2)
+        rec = uctx.undo.undo(mdl.file.Encode())
+        self.assertIsNotNone(rec)
+        restored = r3.File3dm.Decode(rec.before)
+        self.assertEqual(len(restored.Objects), 1)
+        self.assertEqual(restored.Objects[0].Attributes.Name, "LPoly")
 
     def test_trim_no_refused_by_name_on_line_arc_polycurve(self):
         pc = r3.PolyCurve()
