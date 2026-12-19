@@ -1268,134 +1268,79 @@ def _required_weld_binding():
         return _weld_binding
 
 
-def _pack_weld_input(data, width: int, fmt: str, ctype: Any,
-                     valid_fmts: tuple[str, ...], itemsize: int, label: str):
-    """Marshal a buffer or iterable of fixed-width tuples to a ctypes pointer + count."""
+def _pack_weld(data, width: int, fmt: str, ctype: Any, label: str):
+    """Marshal a 1D/2D numeric buffer or iterable of fixed-width rows to a ctypes buffer."""
     try:
         mv = memoryview(data)
     except TypeError:
         mv = None
     if mv is not None:
-        if mv.format in ("B", "b", "c", "?"):
-            raise ValueError(f"{label}: unsupported byte/bool buffer format {mv.format!r}")
-        if mv.ndim == 2:
-            if mv.shape[1] != width:
-                raise ValueError(f"{label}: expected width {width}, got {mv.shape[1]}")
-            count = mv.shape[0]
-            total = count * width
-        elif mv.ndim == 1:
-            total = mv.shape[0]
-            if total % width != 0:
-                raise ValueError(f"{label}: flat length {total} is not a multiple of {width}")
-            count = total // width
-        else:
-            raise ValueError(f"{label}: expected 1D or 2D buffer, got {mv.ndim}D")
+        if mv.format in ("B", "b", "c", "?") or mv.ndim not in (1, 2):
+            raise ValueError(f"{label}: unsupported buffer")
+        if (mv.shape[1] != width) if mv.ndim == 2 else (mv.shape[0] % width != 0):
+            raise ValueError(f"{label}: expected width {width}")
+        count = mv.shape[0] if mv.ndim == 2 else mv.shape[0] // width
         if count == 0:
             return None, 0, None
-        if mv.c_contiguous and mv.itemsize == itemsize and mv.format in valid_fmts:
+        fmts = ("d",) if fmt == "d" else ("I", "L")
+        if mv.c_contiguous and mv.itemsize == ctypes.sizeof(ctype) and mv.format in fmts:
             flat = mv.cast("B").cast(fmt)
-            if not mv.readonly:
-                return (ctype * total).from_buffer(flat), count, (data, flat)
-            arr = array.array(fmt, flat)
-            return (ctype * total).from_buffer(arr), count, arr
+            buf = flat if not mv.readonly else array.array(fmt, flat)
+            return (ctype * len(buf)).from_buffer(buf), count, (data, buf)
         try:
-            raw = mv.tolist()
-            arr = array.array(fmt, raw if mv.ndim == 1 else itertools.chain.from_iterable(raw))
+            vals = mv.tolist()
         except NotImplementedError:
-            arr = array.array(fmt, data if mv.ndim == 1 else itertools.chain.from_iterable(data))
-        if len(arr) != total:
-            raise ValueError(f"{label}: expected {total} elements, got {len(arr)}")
-        return (ctype * total).from_buffer(arr), count, arr
+            vals = data
+        arr = array.array(fmt, vals if mv.ndim == 1 else itertools.chain.from_iterable(vals))
+        return (ctype * len(arr)).from_buffer(arr), count, arr
     seq = data if isinstance(data, (list, tuple)) else list(data)
-    count = len(seq)
-    if count == 0:
+    if not seq:
         return None, 0, None
     arr = array.array(fmt, itertools.chain.from_iterable(seq))
-    if len(arr) != count * width or set(map(len, seq)) != {width}:
+    if len(arr) != len(seq) * width or any(len(r) != width for r in seq):
         raise ValueError(f"{label}: each item must have {width} elements")
-    return (ctype * len(arr)).from_buffer(arr), count, arr
+    return (ctype * len(arr)).from_buffer(arr), len(seq), arr
+
+
+def _weld_buffers(verts, tris, tol: float, *, edges=None, remap: bool = False):
+    """Run Rust mesh welding and return compacted flat 1D ``memoryview``s."""
+    global _native_weld_calls
+    fn, fn_edges = _required_weld_binding()
+    pv, nv, _kv = _pack_weld(verts, 3, "d", ctypes.c_double, "weld(verts)")
+    pt, nt, _kt = _pack_weld(tris, 3, "I", ctypes.c_uint32, "weld(tris)")
+    pe, ne, _ke = (None, 0, None) if edges is None else _pack_weld(edges, 2, "I", ctypes.c_uint32, "weld(edges)")
+    ov = array.array("d", [0.0]) * (nv * 3) if nv else array.array("d")
+    ot = array.array("I", [0]) * (nt * 3) if nt else array.array("I")
+    ox = array.array("I", [0]) * (nv if remap else ne * 2) if (nv if remap else ne) else array.array("I")
+    onv, ont, one = ctypes.c_size_t(0), ctypes.c_size_t(0), ctypes.c_size_t(0)
+    pov = (ctypes.c_double * len(ov)).from_buffer(ov) if nv else None
+    pot = (ctypes.c_uint32 * len(ot)).from_buffer(ot) if nt else None
+    pox = (ctypes.c_uint32 * len(ox)).from_buffer(ox) if ox else None
+    rc = (fn(pv, nv, pt, nt, float(tol), pov, len(ov), pot, len(ot), pox, len(ox),
+             ctypes.byref(onv), ctypes.byref(ont))
+          if remap else
+          fn_edges(pv, nv, pt, nt, pe, ne, float(tol), pov, len(ov), pot, len(ot), pox, len(ox),
+                   ctypes.byref(onv), ctypes.byref(ont), ctypes.byref(one)))
+    del pov, pot, pox
+    if rc != 0:
+        raise ValueError(f"native weld failed (code={rc})")
+    _native_weld_calls += 1
+    del ov[onv.value * 3:], ot[ont.value * 3:]
+    if not remap:
+        del ox[one.value * 2:]
+    res = (memoryview(ov), memoryview(ot))
+    return res + (memoryview(ox),) if (remap or edges is not None) else res
 
 
 def weld_mesh_buffers(verts, tris, tol: float, edges=None):
-    """Weld coincident vertices (and optionally edges) in Rust without Python tuple conversion.
-
-    Returns ``(out_verts_mv, out_tris_mv)`` when *edges* is ``None``, or
-    ``(out_verts_mv, out_tris_mv, out_edges_mv)`` as flat 1D ``memoryview`` slices.
-    """
-    global _native_weld_calls
-    _fn_v1, fn_edges = _required_weld_binding()
-    p_in_v, n_verts, _keep_v = _pack_weld_input(
-        verts, 3, "d", ctypes.c_double, ("d",), 8, "weld_mesh_buffers(verts)")
-    p_in_t, n_tris, _keep_t = _pack_weld_input(
-        tris, 3, "I", ctypes.c_uint32, ("I", "L"), 4, "weld_mesh_buffers(tris)")
-    if edges is None:
-        p_in_e, n_edges, _keep_e = None, 0, None
-    else:
-        p_in_e, n_edges, _keep_e = _pack_weld_input(
-            edges, 2, "I", ctypes.c_uint32, ("I", "L"), 4, "weld_mesh_buffers(edges)")
-    out_v = array.array("d", [0.0]) * (n_verts * 3) if n_verts else array.array("d")
-    out_t = array.array("I", [0]) * (n_tris * 3) if n_tris else array.array("I")
-    out_e = array.array("I", [0]) * (n_edges * 2) if n_edges else array.array("I")
-    out_nv = ctypes.c_size_t(0)
-    out_nt = ctypes.c_size_t(0)
-    out_ne = ctypes.c_size_t(0)
-    p_out_v = (ctypes.c_double * len(out_v)).from_buffer(out_v) if n_verts else None
-    p_out_t = (ctypes.c_uint32 * len(out_t)).from_buffer(out_t) if n_tris else None
-    p_out_e = (ctypes.c_uint32 * len(out_e)).from_buffer(out_e) if n_edges else None
-    rc = fn_edges(
-        p_in_v, n_verts, p_in_t, n_tris, p_in_e, n_edges, float(tol),
-        p_out_v, len(out_v), p_out_t, len(out_t), p_out_e, len(out_e),
-        ctypes.byref(out_nv), ctypes.byref(out_nt), ctypes.byref(out_ne),
-    )
-    del p_out_v, p_out_t, p_out_e
-    if rc != 0:
-        raise ValueError(f"narwhal_pure_core_weld_mesh_edges_v1 failed (code={rc})")
-    _native_weld_calls += 1
-    del out_v[out_nv.value * 3:]
-    del out_t[out_nt.value * 3:]
-    del out_e[out_ne.value * 2:]
-    v_mv = memoryview(out_v)
-    t_mv = memoryview(out_t)
-    if edges is None:
-        return v_mv, t_mv
-    return v_mv, t_mv, memoryview(out_e)
-
-
-def weld_with_remap_buffers(verts, tris, tol: float):
-    """Weld coincident vertices in Rust. Returns flat 1D ``memoryview``s ``(verts, tris, remap)``."""
-    global _native_weld_calls
-    fn, _fn_edges = _required_weld_binding()
-    p_in_v, n_verts, _keep_v = _pack_weld_input(
-        verts, 3, "d", ctypes.c_double, ("d",), 8, "weld_with_remap(verts)")
-    p_in_t, n_tris, _keep_t = _pack_weld_input(
-        tris, 3, "I", ctypes.c_uint32, ("I", "L"), 4, "weld_with_remap(tris)")
-    out_v = array.array("d", [0.0]) * (n_verts * 3) if n_verts else array.array("d")
-    out_t = array.array("I", [0]) * (n_tris * 3) if n_tris else array.array("I")
-    out_r = array.array("I", [0]) * n_verts if n_verts else array.array("I")
-    out_nv = ctypes.c_size_t(0)
-    out_nt = ctypes.c_size_t(0)
-    p_out_v = (ctypes.c_double * len(out_v)).from_buffer(out_v) if n_verts else None
-    p_out_t = (ctypes.c_uint32 * len(out_t)).from_buffer(out_t) if n_tris else None
-    p_out_r = (ctypes.c_uint32 * len(out_r)).from_buffer(out_r) if n_verts else None
-    rc = fn(
-        p_in_v, n_verts, p_in_t, n_tris, float(tol),
-        p_out_v, len(out_v), p_out_t, len(out_t), p_out_r, len(out_r),
-        ctypes.byref(out_nv), ctypes.byref(out_nt),
-    )
-    del p_out_v, p_out_t, p_out_r
-    if rc != 0:
-        raise ValueError(f"narwhal_pure_core_weld_mesh_v1 failed (code={rc})")
-    _native_weld_calls += 1
-    del out_v[out_nv.value * 3:]
-    del out_t[out_nt.value * 3:]
-    return memoryview(out_v), memoryview(out_t), memoryview(out_r)
+    """Weld coincident vertices (and optionally edges) in Rust as flat 1D ``memoryview``s."""
+    return _weld_buffers(verts, tris, tol, edges=edges)
 
 
 def weld_with_remap(verts, tris, tol: float):
     """Weld coincident vertices in Rust. Returns ``(out_verts, out_tris, remap)``."""
-    v_mv, t_mv, r_mv = weld_with_remap_buffers(verts, tris, tol)
-    v_it = iter(v_mv)
-    t_it = iter(t_mv)
+    v_mv, t_mv, r_mv = _weld_buffers(verts, tris, tol, remap=True)
+    v_it, t_it = iter(v_mv), iter(t_mv)
     return list(zip(v_it, v_it, v_it)), list(zip(t_it, t_it, t_it)), r_mv.tolist()
 
 

@@ -803,7 +803,6 @@
       "native/welcome/src/shutdown_approval.rs",
       "native/pure_core/src/remove_join_cv.rs",
       "native/pure_core/src/weld.rs",
-      "spike/test_weld_buffers.py",
       "spike/test_polycurve_joint_delete.py",
       "spike/test_curve_display_copy_explode.py",
       "spike/test_typed_object_sets.py",

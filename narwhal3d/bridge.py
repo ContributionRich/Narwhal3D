@@ -1472,10 +1472,6 @@ def display_tessellation(master):
     return _weld_tessellation_edges(*_occt().tessellate_with_edges(master))
 
 
-def _rows2(flat):
-    return list(zip(flat[0::2], flat[1::2]))
-
-
 def _tessellation_bmesh(verts, tris, edges=None):
     """`_master_bmesh`'s mesh from a welded tessellation.
 
@@ -6344,13 +6340,12 @@ def _flat(rows, code="d"):
     except TypeError:
         mv = None
     if mv is not None and mv.c_contiguous:
-        if mv.nbytes == 0:
-            return out
-        if mv.format == code:
-            out.frombytes(mv.cast("B"))
-            return out
-        import numpy as np
-        out.frombytes(np.ascontiguousarray(rows, dtype=np.dtype(code)).tobytes())
+        if mv.nbytes:
+            if mv.format == code:
+                out.frombytes(mv.cast("B"))
+            else:
+                import numpy as np
+                out.frombytes(np.ascontiguousarray(rows, dtype=np.dtype(code)).tobytes())
         return out
     for row in rows:
         out.extend(row)
@@ -7123,13 +7118,8 @@ def _weld_arrays(verts, tris, edges=None):
     import numpy as np
 
     bufs = _native_pure().weld_mesh_buffers(verts, tris, PROXY_WELD_TOL, edges=edges)
-    out = (
-        np.frombuffer(bufs[0], dtype=np.float64).reshape(-1, 3),
-        np.frombuffer(bufs[1], dtype=np.uint32).reshape(-1, 3),
-    )
-    if edges is None:
-        return out
-    return out + (np.frombuffer(bufs[2], dtype=np.uint32).reshape(-1, 2),)
+    shapes = ((-1, 3), np.float64), ((-1, 3), np.uint32), ((-1, 2), np.uint32)
+    return tuple(np.frombuffer(b, dtype=dt).reshape(sh) for b, (sh, dt) in zip(bufs, shapes))
 
 
 def _weld_tessellation(verts, tris):

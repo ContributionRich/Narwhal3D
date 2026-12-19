@@ -3229,11 +3229,10 @@
       "reachable": "none: bridge._weld_tessellation_edges routes through _weld_arrays to required native_pure.weld_mesh_buffers with no Python fallback",
       "evidence": {
         "tests": [
-          "native/pure_core/src/weld.rs",
-          "spike/test_weld_buffers.py"
+          "native/pure_core/src/weld.rs"
         ],
         "mutants": [
-          "native/pure_core/src/weld.rs weld_mesh_with_edges omits edge endpoint canonicalization (pairs.push([ra, rb])): weld_mesh_with_edges_canonicalizes_dedups_sorts_and_drops_collapsed, ffi_weld_mesh_edges_maybe_uninit_and_refusals, test_frozen_530_golden_half_quantum_and_signed_zero_bit_identical, and test_bridge_returns_ndarray_views_and_zero_copy_consumes_them RED"
+          "native/pure_core/src/weld.rs weld_mesh_with_edges omits edge endpoint canonicalization (pairs.push([ra, rb])): weld_mesh_with_edges_canonicalizes_dedups_sorts_and_drops_collapsed, ffi_weld_mesh_edges_maybe_uninit_and_refusals, golden_530_half_quantum_and_signed_zero_with_edges_ffi, and golden_80_face_scale_mesh_with_edges_and_ffi RED"
         ]
       },
       "issue": 547,
