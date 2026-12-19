@@ -3,7 +3,8 @@
 //! Deterministic viewport display-mode policy and lookup for `SetDisplayMode`.
 //!
 //! Owns the canonical shortcut display-mode catalog (`Wireframe`, `Shaded`,
-//! `Rendered`, `Ghosted`, `X-Ray`, `Diffuse`, `Chrome`, `Zebra`), unbuilt reference
+//! `Rendered`, `Ghosted`, `X-Ray`, `Diffuse`, `Chrome`, `Zebra`, `Curvature`,
+//! `Min Radius`), unbuilt reference
 //! display-mode names (`Technical`, `Artistic`, `Pen`, `Arctic`, `Raytraced`,
 //! `Monochrome`), shading/overlay parameters, diagnostic shader parameters and
 //! color ramps, case-insensitive lookup, shortcut resolution, and Blender
@@ -16,7 +17,7 @@ use std::ptr;
 const MAX_INPUT: usize = 4096;
 
 /// Number of canonical shortcut viewport display modes in the catalog.
-pub const DISPLAY_MODE_COUNT: usize = 8;
+pub const DISPLAY_MODE_COUNT: usize = 10;
 
 /// Number of additional recognized but unbuilt reference display modes.
 pub const UNBUILT_MODE_COUNT: usize = 6;
@@ -33,14 +34,16 @@ pub const DISPLAY_MODE_XRAY: u32 = 4;
 pub const DISPLAY_MODE_DIFFUSE: u32 = 5;
 pub const DISPLAY_MODE_CHROME: u32 = 6;
 pub const DISPLAY_MODE_ZEBRA: u32 = 7;
+pub const DISPLAY_MODE_CURVATURE: u32 = 8;
+pub const DISPLAY_MODE_MIN_RADIUS: u32 = 9;
 
 /// Additional recognized unbuilt reference display-mode IDs (no Ctrl+Alt shortcut).
-pub const DISPLAY_MODE_TECHNICAL: u32 = 8;
-pub const DISPLAY_MODE_ARTISTIC: u32 = 9;
-pub const DISPLAY_MODE_PEN: u32 = 10;
-pub const DISPLAY_MODE_ARCTIC: u32 = 11;
-pub const DISPLAY_MODE_RAYTRACED: u32 = 12;
-pub const DISPLAY_MODE_MONOCHROME: u32 = 13;
+pub const DISPLAY_MODE_TECHNICAL: u32 = 10;
+pub const DISPLAY_MODE_ARTISTIC: u32 = 11;
+pub const DISPLAY_MODE_PEN: u32 = 12;
+pub const DISPLAY_MODE_ARCTIC: u32 = 13;
+pub const DISPLAY_MODE_RAYTRACED: u32 = 14;
+pub const DISPLAY_MODE_MONOCHROME: u32 = 15;
 
 /// Host shading-mode tags returned in `DisplayModePolicy::shading_kind`.
 pub const SHADING_WIREFRAME: u32 = 0;
@@ -51,12 +54,16 @@ pub const SHADING_NONE: u32 = 4;
 pub const SHADING_DIAGNOSTIC_DIFFUSE: u32 = 5;
 pub const SHADING_DIAGNOSTIC_CHROME: u32 = 6;
 pub const SHADING_DIAGNOSTIC_ZEBRA: u32 = 7;
+pub const SHADING_DIAGNOSTIC_CURVATURE: u32 = 8;
+pub const SHADING_DIAGNOSTIC_MIN_RADIUS: u32 = 9;
 
 /// Diagnostic shader style tags (`DiagnosticStyle::style`), one per diagnostic
 /// display mode. The GLSL host glue switches on these; it owns no parameters.
 pub const STYLE_DIFFUSE: u32 = 0;
 pub const STYLE_CHROME: u32 = 1;
 pub const STYLE_ZEBRA: u32 = 2;
+pub const STYLE_CURVATURE: u32 = 3;
+pub const STYLE_MIN_RADIUS: u32 = 4;
 
 /// Diffuse diagnostic style (`OURS`): matte lambert ramp with a small ambient
 /// floor so faces turned away from the key light stay readable.
@@ -79,6 +86,24 @@ pub const ZEBRA_AMBIENT: f64 = 0.0;
 pub const ZEBRA_RAMP_LOW: [f64; 4] = [0.02, 0.02, 0.02, 1.0];
 pub const ZEBRA_RAMP_MID: [f64; 4] = [0.5, 0.5, 0.5, 1.0];
 pub const ZEBRA_RAMP_HIGH: [f64; 4] = [0.98, 0.98, 0.98, 1.0];
+
+/// Curvature diagnostic style (`OURS`): maps approximate per-pixel normal
+/// variation from flat (blue) through green to high curvature (red). This is
+/// tessellation output for display only; exact curvature is #978 / #1077.
+pub const CURVATURE_SCALE: f64 = 12.0;
+pub const CURVATURE_AMBIENT: f64 = 0.0;
+pub const CURVATURE_RAMP_LOW: [f64; 4] = [0.10, 0.25, 0.75, 1.0];
+pub const CURVATURE_RAMP_MID: [f64; 4] = [0.15, 0.70, 0.25, 1.0];
+pub const CURVATURE_RAMP_HIGH: [f64; 4] = [0.85, 0.10, 0.08, 1.0];
+
+/// Min Radius diagnostic style (`OURS`): the same approximate normal
+/// variation, inverted so a small radius (high curvature) reads red. Display
+/// only; the exact minimum radius is a measurement, not this overlay.
+pub const MIN_RADIUS_SCALE: f64 = 12.0;
+pub const MIN_RADIUS_AMBIENT: f64 = 0.0;
+pub const MIN_RADIUS_RAMP_LOW: [f64; 4] = [0.85, 0.10, 0.08, 1.0];
+pub const MIN_RADIUS_RAMP_MID: [f64; 4] = [0.90, 0.75, 0.10, 1.0];
+pub const MIN_RADIUS_RAMP_HIGH: [f64; 4] = [0.10, 0.25, 0.75, 1.0];
 
 /// C ABI return codes.
 pub const DISPLAY_MODE_OK: i32 = 0;
@@ -186,6 +211,26 @@ pub fn diagnostic_style_by_id(mode_id: u32) -> Option<DiagnosticStyle> {
             ZEBRA_RAMP_MID,
             ZEBRA_RAMP_HIGH,
         )),
+        DISPLAY_MODE_CURVATURE => Some(diagnostic_style(
+            DISPLAY_MODE_CURVATURE,
+            STYLE_CURVATURE,
+            0.0,
+            CURVATURE_SCALE,
+            CURVATURE_AMBIENT,
+            CURVATURE_RAMP_LOW,
+            CURVATURE_RAMP_MID,
+            CURVATURE_RAMP_HIGH,
+        )),
+        DISPLAY_MODE_MIN_RADIUS => Some(diagnostic_style(
+            DISPLAY_MODE_MIN_RADIUS,
+            STYLE_MIN_RADIUS,
+            0.0,
+            MIN_RADIUS_SCALE,
+            MIN_RADIUS_AMBIENT,
+            MIN_RADIUS_RAMP_LOW,
+            MIN_RADIUS_RAMP_MID,
+            MIN_RADIUS_RAMP_HIGH,
+        )),
         _ => None,
     }
 }
@@ -199,6 +244,8 @@ const CANONICAL_KEYS: [&str; DISPLAY_MODE_COUNT] = [
     "diffuse",
     "chrome",
     "zebra",
+    "curvature",
+    "minradius",
 ];
 
 const UNBUILT_KEYS: [&str; UNBUILT_MODE_COUNT] = [
@@ -332,6 +379,32 @@ pub const POLICIES: [DisplayModePolicy; DISPLAY_MODE_COUNT] = [
         wireframe_threshold: 0.0,
         wireframe_opacity: 1.0,
     },
+    DisplayModePolicy {
+        mode_id: DISPLAY_MODE_CURVATURE,
+        shading_kind: SHADING_DIAGNOSTIC_CURVATURE,
+        shortcut_ascii: b'K',
+        implemented: 1,
+        show_xray: 0,
+        show_wireframes: 0,
+        lit: 0,
+        _pad: [0; 3],
+        xray_alpha: 1.0,
+        wireframe_threshold: 0.0,
+        wireframe_opacity: 1.0,
+    },
+    DisplayModePolicy {
+        mode_id: DISPLAY_MODE_MIN_RADIUS,
+        shading_kind: SHADING_DIAGNOSTIC_MIN_RADIUS,
+        shortcut_ascii: b'M',
+        implemented: 1,
+        show_xray: 0,
+        show_wireframes: 0,
+        lit: 0,
+        _pad: [0; 3],
+        xray_alpha: 1.0,
+        wireframe_threshold: 0.0,
+        wireframe_opacity: 1.0,
+    },
 ];
 
 /// Recognized reference display modes without Ctrl+Alt shortcuts; all refused
@@ -367,14 +440,14 @@ pub enum LookupResult {
 }
 
 /// Resolve a display mode name (case-insensitive, `_`/`-` macro prefixes and
-/// hyphens stripped). Exact matches win; shortcut catalog prefixes take
+/// hyphens/spaces stripped). Exact matches win; shortcut catalog prefixes take
 /// precedence over unbuilt non-shortcut modes so single-letter prefixes like
 /// `r` continue to resolve unambiguously to `Rendered`.
 pub fn lookup_mode(text: &str) -> LookupResult {
     let trimmed = text.trim().trim_start_matches(['_', '-']);
     let normalized: String = trimmed
         .chars()
-        .filter(|&c| c != '-')
+        .filter(|&c| c != '-' && c != ' ')
         .flat_map(char::to_lowercase)
         .collect();
     if normalized.is_empty() {
@@ -665,7 +738,7 @@ mod tests {
 
     #[test]
     fn catalog_defines_implemented_modes_and_unbuilt_reference_entries() {
-        assert_eq!(narwhal_pure_core_display_mode_count(), 8);
+        assert_eq!(narwhal_pure_core_display_mode_count(), 10);
 
         let wf = policy_by_id(DISPLAY_MODE_WIREFRAME).unwrap();
         assert_eq!(wf.shading_kind, SHADING_WIREFRAME);
@@ -727,6 +800,16 @@ mod tests {
         assert_eq!(zb.show_xray, 0);
         assert_eq!(zb.show_wireframes, 0);
 
+        let cv = policy_by_id(DISPLAY_MODE_CURVATURE).unwrap();
+        assert_eq!(cv.shading_kind, SHADING_DIAGNOSTIC_CURVATURE);
+        assert_eq!(cv.shortcut_ascii, b'K');
+        assert_eq!(cv.implemented, 1);
+
+        let mr = policy_by_id(DISPLAY_MODE_MIN_RADIUS).unwrap();
+        assert_eq!(mr.shading_kind, SHADING_DIAGNOSTIC_MIN_RADIUS);
+        assert_eq!(mr.shortcut_ascii, b'M');
+        assert_eq!(mr.implemented, 1);
+
         let mono = policy_by_id(DISPLAY_MODE_MONOCHROME).unwrap();
         assert_eq!(mono.shading_kind, SHADING_NONE);
         assert_eq!(mono.shortcut_ascii, 0);
@@ -784,6 +867,35 @@ mod tests {
         assert_eq!(
             lookup_mode("z"),
             LookupResult::Found(POLICIES[DISPLAY_MODE_ZEBRA as usize])
+        );
+        assert_eq!(
+            lookup_mode("Curvature"),
+            LookupResult::Found(POLICIES[DISPLAY_MODE_CURVATURE as usize])
+        );
+        assert_eq!(
+            lookup_mode("cu"),
+            LookupResult::Found(POLICIES[DISPLAY_MODE_CURVATURE as usize])
+        );
+        assert_eq!(
+            lookup_mode("MinRadius"),
+            LookupResult::Found(POLICIES[DISPLAY_MODE_MIN_RADIUS as usize])
+        );
+        assert_eq!(
+            lookup_mode("Min Radius"),
+            LookupResult::Found(POLICIES[DISPLAY_MODE_MIN_RADIUS as usize])
+        );
+        // Canonical shortcut modes win over unbuilt reference names on a prefix:
+        // 'm' is Min Radius, not Monochrome.
+        assert_eq!(
+            lookup_mode("m"),
+            LookupResult::Found(POLICIES[DISPLAY_MODE_MIN_RADIUS as usize])
+        );
+        // 'c' now names both Chrome and Curvature.
+        assert_eq!(
+            lookup_mode("c"),
+            LookupResult::Ambiguous(
+                (1u32 << DISPLAY_MODE_CHROME) | (1u32 << DISPLAY_MODE_CURVATURE)
+            )
         );
         // Single-letter 'r' must stay unambiguous for Rendered despite Raytraced.
         assert_eq!(
@@ -862,6 +974,16 @@ mod tests {
         assert_eq!(zebra.stripe_frequency, ZEBRA_STRIPE_FREQUENCY);
         assert_eq!(zebra.ramp_low, ZEBRA_RAMP_LOW);
         assert_eq!(zebra.ramp_high, ZEBRA_RAMP_HIGH);
+
+        let curvature = diagnostic_style_by_id(DISPLAY_MODE_CURVATURE).unwrap();
+        assert_eq!(curvature.style, STYLE_CURVATURE);
+        assert_eq!(curvature.curvature_scale, CURVATURE_SCALE);
+        assert_eq!(curvature.ramp_high, CURVATURE_RAMP_HIGH);
+
+        let min_radius = diagnostic_style_by_id(DISPLAY_MODE_MIN_RADIUS).unwrap();
+        assert_eq!(min_radius.style, STYLE_MIN_RADIUS);
+        assert_eq!(min_radius.curvature_scale, MIN_RADIUS_SCALE);
+        assert_eq!(min_radius.ramp_low, MIN_RADIUS_RAMP_LOW);
 
         let mut out = MaybeUninit::<DiagnosticStyle>::uninit();
         let rc = unsafe {
