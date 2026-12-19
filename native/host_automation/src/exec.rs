@@ -239,7 +239,7 @@ fn run(
                     .collect();
                 let expected: Vec<String> = members.iter().map(Id::to_uuid_string).collect();
                 let verified = narwhal_automation::group_state::verify_members(expected, actual)
-                    .map_err(|c| fail(c))?;
+                    .map_err(&fail)?;
                 created_group = Some(json!({"step":step.id,"group_id":gid.to_uuid_string(),
                     "identity_scope":"stable_uuid_not_name_or_index","name":name,
                     "member_ids":verified["member_ids"],"member_count":members.len()}));
@@ -299,6 +299,7 @@ pub(crate) fn tag(
         .map_err(|_| "modeling_publication_failed")
 }
 
+#[allow(clippy::large_enum_variant)] // short-lived, one per executed call
 enum Built {
     Object {
         object: Object,
@@ -752,53 +753,6 @@ pub(crate) fn transform_matrix(
     m
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn transform_matrix_moves_scales_and_rotates_about_the_centre() {
-        let m = transform_matrix([10.0, 0.0, 0.0], [1.0; 3], [0.0; 3], 0.0, [0.0, 0.0, 1.0]);
-        assert_eq!(m[3], 10.0);
-        let m = transform_matrix(
-            [0.0; 3],
-            [2.0, 2.0, 2.0],
-            [1.0, 1.0, 1.0],
-            0.0,
-            [0.0, 0.0, 1.0],
-        );
-        // (1,1,1) is fixed, (2,1,1) -> (3,1,1)
-        assert_eq!(m[0] * 2.0 + m[3] + m[1] + m[2], 3.0);
-        let m = transform_matrix([0.0; 3], [1.0; 3], [0.0; 3], 90.0, [0.0, 0.0, 1.0]);
-        // x axis -> y axis
-        assert!((m[4] - 1.0).abs() < 1e-15 && m[0].abs() < 1e-15);
-    }
-
-    #[test]
-    fn closure_is_measured_from_the_control_net() {
-        let w = std::f64::consts::FRAC_1_SQRT_2;
-        let pts = [
-            [1.0, 0.0, 0.0, 1.0],
-            [w, w, 0.0, w],
-            [0.0, 1.0, 0.0, 1.0],
-            [-w, w, 0.0, w],
-            [-1.0, 0.0, 0.0, 1.0],
-            [-w, -w, 0.0, w],
-            [0.0, -1.0, 0.0, 1.0],
-            [w, -w, 0.0, w],
-            [1.0, 0.0, 0.0, 1.0],
-        ];
-        let k = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0];
-        assert!(curve_closed(2, &pts, &k, 1e-9));
-        let open = [
-            [0.0, 0.0, 0.0, 1.0],
-            [1.0, 1.0, 0.0, 1.0],
-            [2.0, 0.0, 0.0, 1.0],
-        ];
-        assert!(!curve_closed(2, &open, &[0.0, 0.0, 1.0, 1.0], 1e-9));
-    }
-}
-
 /// automation_core's create_group policy (the Blender path's `validate_create_group`) on
 /// this document: explicit existing unlocked objects on available layers, 1-64 members, a
 /// free case-folded name (or the next `GroupN`).
@@ -866,4 +820,51 @@ fn group_plan(
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok((name, members))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transform_matrix_moves_scales_and_rotates_about_the_centre() {
+        let m = transform_matrix([10.0, 0.0, 0.0], [1.0; 3], [0.0; 3], 0.0, [0.0, 0.0, 1.0]);
+        assert_eq!(m[3], 10.0);
+        let m = transform_matrix(
+            [0.0; 3],
+            [2.0, 2.0, 2.0],
+            [1.0, 1.0, 1.0],
+            0.0,
+            [0.0, 0.0, 1.0],
+        );
+        // (1,1,1) is fixed, (2,1,1) -> (3,1,1)
+        assert_eq!(m[0] * 2.0 + m[3] + m[1] + m[2], 3.0);
+        let m = transform_matrix([0.0; 3], [1.0; 3], [0.0; 3], 90.0, [0.0, 0.0, 1.0]);
+        // x axis -> y axis
+        assert!((m[4] - 1.0).abs() < 1e-15 && m[0].abs() < 1e-15);
+    }
+
+    #[test]
+    fn closure_is_measured_from_the_control_net() {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let pts = [
+            [1.0, 0.0, 0.0, 1.0],
+            [w, w, 0.0, w],
+            [0.0, 1.0, 0.0, 1.0],
+            [-w, w, 0.0, w],
+            [-1.0, 0.0, 0.0, 1.0],
+            [-w, -w, 0.0, w],
+            [0.0, -1.0, 0.0, 1.0],
+            [w, -w, 0.0, w],
+            [1.0, 0.0, 0.0, 1.0],
+        ];
+        let k = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0];
+        assert!(curve_closed(2, &pts, &k, 1e-9));
+        let open = [
+            [0.0, 0.0, 0.0, 1.0],
+            [1.0, 1.0, 0.0, 1.0],
+            [2.0, 0.0, 0.0, 1.0],
+        ];
+        assert!(!curve_closed(2, &open, &[0.0, 0.0, 1.0, 1.0], 1e-9));
+    }
 }
