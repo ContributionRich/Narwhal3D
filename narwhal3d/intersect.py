@@ -270,12 +270,17 @@ def split_curve_at(curve, params):
     return _trim_pieces(curve, d.T0, d.T1, ordered)
 
 
-def split_curve_by(curve, cutters, tol=1e-6):
+def split_curve_by(curve, cutters, tol=1e-6, extend_cutting_lines=False, non_line_cutters=None):
     """Split `curve` where `cutters` cross it (this is the reference CAD application's Split).
 
     Returns the pieces in order. When nothing cuts the curve it returns a
     single-element list holding the ORIGINAL curve (not an empty list), so the
     caller can tell "unchanged" from "gone".
+
+    When `extend_cutting_lines` is True, line cutters are extended to infinite lines
+    by Rust (`native_cut_policy.extend_line_cutter_hits`); non-line cutters (arcs,
+    circles, curved NURBS, multi-segment polylines) are NOT extended and, if
+    `non_line_cutters` is provided, are appended to it.
     """
     cut_policy = _native_cut_policy()
     d = curve.Domain
@@ -283,6 +288,21 @@ def split_curve_by(curve, cutters, tol=1e-6):
     prepared = _prepared(curve) if cutters else None
     params = []
     for cutter in cutters:
+        if extend_cutting_lines:
+            if curve is cutter:
+                raise ValueError("curve_curve does not support self-intersection "
+                                 "(a is b); pass two distinct curves")
+            ext_hits, extended = cut_policy.extend_line_cutter_hits(
+                curve, cutter, True, tol, 40)
+            if extended:
+                if not ext_hits:
+                    continue
+                ends = _cutter_end_queries(curve, cutter, prepared=prepared)
+                params.extend(cut_policy.snap_to_cutter_ends(
+                    d.T0, d.T1, tol, [h[1] for h in ext_hits], ends))
+                continue
+            if non_line_cutters is not None:
+                non_line_cutters.append(cutter)
         hits = curve_curve(curve, cutter, tol)
         overlap = next((x for x in hits if x.overlap), None)
         if overlap is None:
@@ -317,7 +337,7 @@ def split_curve_at_params(curve, params):
     return pieces
 
 
-def trim_curve_by(curve, cutters, keep_point, tol=1e-6, pieces=None):
+def trim_curve_by(curve, cutters, keep_point, tol=1e-6, pieces=None, extend_cutting_lines=False):
     """the reference CAD application's Trim: split by `cutters`, then DISCARD the piece the user clicked.
 
     `keep_point` is the location clicked to "trim away" (commands/trim.htm: "Select
@@ -327,7 +347,8 @@ def trim_curve_by(curve, cutters, keep_point, tol=1e-6, pieces=None):
     for these arguments; passing it skips a second intersection pass.
     """
     if pieces is None:
-        pieces = split_curve_by(curve, cutters, tol)
+        pieces = split_curve_by(
+            curve, cutters, tol, extend_cutting_lines=extend_cutting_lines)
     if len(pieces) <= 1:
         return pieces
     distances = [_dist_point_to_curve(p, keep_point) for p in pieces]
