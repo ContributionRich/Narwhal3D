@@ -18,6 +18,7 @@ mod ordinal_map;
 mod recent_files;
 pub use recent_files::{narwhal_recent_files_abi, narwhal_recent_files_json};
 mod runtime_hash;
+pub mod save_staging_plan;
 pub use runtime_hash::{
     narwhal_runtime_hash_abi, narwhal_runtime_hash_bytes_v1, narwhal_runtime_hash_file_v1,
 };

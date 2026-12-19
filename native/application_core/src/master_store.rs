@@ -103,6 +103,14 @@ pub(crate) struct PinnedBinding {
     pub(crate) entry: Arc<Entry>,
 }
 
+/// Immutable pin of one generation-checked `master_store` entry.
+pub(crate) struct PinnedStoreEntry {
+    pub(crate) data: Arc<[u8]>,
+    pub(crate) sha256: [u8; 32],
+    pub(crate) wrapper: Arc<str>,
+    pub(crate) recipe: Option<Arc<str>>,
+}
+
 /// The live bindings a delta was prepared against: shared, so any later change to
 /// them copies on write and is detected as STALE by pointer identity.
 pub(crate) type BindingBasis = Arc<Objects>;
@@ -283,6 +291,29 @@ impl Store {
                 .ok_or(ABSENT),
             _ => Err(INVALID),
         }
+    }
+
+    /// Check `key`/`expected` generation and enforce `max_data_len` BEFORE cloning
+    /// or hashing payload bytes, pinning `(data, wrapper, recipe)` atomically.
+    pub(crate) fn pin_checked(
+        &self,
+        key: &[u8],
+        expected: u64,
+        max_data_len: usize,
+    ) -> Result<PinnedStoreEntry, i32> {
+        let entry = self.checked(key, expected)?;
+        if entry.data.is_empty() {
+            return Err(INVALID);
+        }
+        if entry.data.len() > max_data_len {
+            return Err(LIMIT);
+        }
+        Ok(PinnedStoreEntry {
+            data: entry.data.clone(),
+            sha256: entry.sha256,
+            wrapper: entry.wrapper.clone(),
+            recipe: entry.recipe.clone(),
+        })
     }
 
     pub(crate) fn drop_key(&mut self, key: &[u8], expected: u64) -> Result<(), i32> {

@@ -7762,6 +7762,32 @@
       },
       "issue": 699,
       "note": "Offline V1 foundation for curve-only ExtractControlPolygon exact control-net packets (#699); surface-grid/mesh output stays excluded and 0 B Python retired pending qualified host activation and curve-writer checks."
+    },
+    {
+      "id": "save-staging-manifest-and-pack-coordinator",
+      "python_file": "narwhal3d/narwhal_document.py",
+      "symbols": [
+        "_shape_record",
+        "_stage",
+        "_validate_and_pack"
+      ],
+      "bytes": 11624,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/save_staging_plan.rs narwhal_save_staging_plan_stage_v1 / narwhal_save_staging_plan_status_v1 / narwhal_save_staging_plan_read_v1 / narwhal_save_staging_plan_abort_v1 / narwhal_save_staging_plan_release_v1",
+      "status": "twin",
+      "reachable": "live save staging and exact-master/3dm serialization still execute in Python narwhal3d/narwhal_document.py pending C++ SDK/OCCT serialization wiring and host qualification",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/save_staging_plan.rs",
+          "spike/test_narwhal_document.py",
+          "spike/test_save_queue.py"
+        ],
+        "mutants": [
+          "native/application_core/src/save_staging_plan.rs run_pipeline_sync calls prepare_pack_candidate + commit_candidate before validate_staged: failed_exact_validation_leaves_keep_target_and_cleans_stage RED (target overwritten with NARWHAL\\0 container instead of KEEP), restored GREEN"
+        ]
+      },
+      "issue": 688,
+      "note": "Offline A1 save-IO foundation (#688): portable staging manifest, SHA-256 member mapping, immutable records, validation-before-pack ordering, and BUSY lease-drain lifecycle are implemented in native/application_core; live Python consumers remain read-only pending host activation (0 B Python changed)."
     }
   ],
   "tooling_entries": [
