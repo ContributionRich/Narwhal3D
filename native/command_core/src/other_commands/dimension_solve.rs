@@ -19,7 +19,8 @@
 use narwhal_pure_core::detmath::DetMath;
 
 use super::dimension::{
-    measure, Candidate, DimError, DimKind, DimSpec, DimState, EntitySpan, Point2, Selection,
+    measure, Candidate, DimError, DimKind, DimSpec, DimState, EntityKind, EntitySpan, Point2,
+    Selection,
 };
 use std::fmt;
 
@@ -77,6 +78,20 @@ impl SolverSettings {
     }
 }
 
+/// The three flattened points of a picked arc: center, start and end.
+///
+/// Used to derive an implicit equal-radius row so a driving radius/diameter
+/// edit keeps both arc endpoints on the solved circle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArcEnds {
+    /// Index of the arc center in [`SolveRequest::points`].
+    pub center: usize,
+    /// Index of the arc start endpoint.
+    pub start: usize,
+    /// Index of the arc end endpoint.
+    pub end: usize,
+}
+
 /// Geometry and dimensions submitted to [`solve`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct SolveRequest {
@@ -86,17 +101,28 @@ pub struct SolveRequest {
     pub locked: Vec<bool>,
     /// Dimensions in solve order. Reference and suspended entries are ignored.
     pub constraints: Vec<DimSpec>,
+    /// Picked arcs whose radius may be driven. The solver adds an implicit
+    /// equal-radius row for the arc endpoint a radius/diameter dimension does
+    /// not explicitly reference, so the edited arc stays consistent.
+    pub arcs: Vec<ArcEnds>,
 }
 
 impl SolveRequest {
-    /// A request with every point free.
+    /// A request with every point free and no arcs.
     pub fn new(points: Vec<Point2>, constraints: Vec<DimSpec>) -> Self {
         let locked = vec![false; points.len()];
         Self {
             points,
             locked,
             constraints,
+            arcs: Vec::new(),
         }
+    }
+
+    /// Attach the picked arcs to this request.
+    pub fn with_arcs(mut self, arcs: Vec<ArcEnds>) -> Self {
+        self.arcs = arcs;
+        self
     }
 }
 
@@ -133,6 +159,13 @@ pub enum SolveFailure {
         /// Largest remaining residual.
         residual: f64,
     },
+    /// The kind measures geometry that cannot be driven exactly in v1.
+    UnsupportedEdit {
+        /// Constraint index in the request.
+        constraint: usize,
+        /// Kind of the rejected dimension.
+        kind: DimKind,
+    },
 }
 
 impl SolveFailure {
@@ -142,7 +175,8 @@ impl SolveFailure {
             Self::DuplicateConflict { constraint, .. }
             | Self::Redundant { constraint, .. }
             | Self::NoFreedom { constraint, .. }
-            | Self::NonConvergent { constraint, .. } => constraint,
+            | Self::NonConvergent { constraint, .. }
+            | Self::UnsupportedEdit { constraint, .. } => constraint,
         }
     }
 
@@ -167,6 +201,11 @@ impl SolveFailure {
             Self::NonConvergent { kind, residual, .. } => format!(
                 "{} was not applied: the local solve did not converge \
                  (residual {residual:.3e}). It is now a reference dimension.",
+                kind.name()
+            ),
+            Self::UnsupportedEdit { kind, .. } => format!(
+                "{} was not applied: driving this geometry is not supported in this \
+                 version. It is now a reference dimension.",
                 kind.name()
             ),
         }
@@ -227,6 +266,17 @@ pub fn solve(request: &SolveRequest, settings: SolverSettings) -> Result<SolveRe
         if !constraints[index].state.is_driving() {
             continue;
         }
+        if constraints[index].kind == DimKind::CurveChord {
+            // A curve chord has no exact host edit in v1: moving its two
+            // endpoints is not a defined edit to a NURBS curve. Keep it as a
+            // measurement only, and let any other driving dimensions proceed.
+            constraints[index].state = DimState::Reference;
+            failures.push(SolveFailure::UnsupportedEdit {
+                constraint: index,
+                kind: constraints[index].kind,
+            });
+            continue;
+        }
         if let Some(previous) = accepted
             .iter()
             .copied()
@@ -249,7 +299,14 @@ pub fn solve(request: &SolveRequest, settings: SolverSettings) -> Result<SolveRe
             continue;
         }
         accepted.push(index);
-        match run_solve(&points, &request.locked, &constraints, &accepted, settings) {
+        match run_solve(
+            &points,
+            &request.locked,
+            &request.arcs,
+            &constraints,
+            &accepted,
+            settings,
+        ) {
             Ok(solved) => points = solved,
             Err(failure) => {
                 accepted.pop();
@@ -329,6 +386,25 @@ fn validate(request: &SolveRequest) -> Result<(), DimError> {
                 }
             }
         }
+    }
+    for arc in &request.arcs {
+        for index in [arc.center, arc.start, arc.end] {
+            if index >= request.points.len() {
+                return Err(DimError::IndexOutOfRange);
+            }
+        }
+    }
+    // The implicit arc rows add points to the linear system; counting them
+    // here keeps the MAX_VARIABLES bound honest for arc radius edits.
+    let driving: Vec<usize> = request
+        .constraints
+        .iter()
+        .enumerate()
+        .filter(|(_, spec)| spec.state.is_driving())
+        .map(|(index, _)| index)
+        .collect();
+    for row in implicit_arc_rows(&request.constraints, &driving, &request.arcs) {
+        row_points(&row, &mut referenced);
     }
     let variables = referenced
         .iter()
@@ -682,6 +758,49 @@ fn row_points(row: &Row, referenced: &mut [bool]) {
     }
 }
 
+/// Implicit equal-radius rows for arcs whose radius a driving dimension moves.
+///
+/// A radius/diameter spec names only a center and one rim point. When that rim
+/// is an arc endpoint, the arc's other endpoint must land on the same solved
+/// circle or the edited arc is inconsistent. The row carries the driving
+/// constraint's index so it also takes part in that constraint's convergence
+/// check.
+fn implicit_arc_rows(constraints: &[DimSpec], accepted: &[usize], arcs: &[ArcEnds]) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for &index in accepted {
+        let spec = &constraints[index];
+        if spec.points.len() != 2 || !matches!(spec.kind, DimKind::Radius | DimKind::Diameter) {
+            continue;
+        }
+        let center = spec.points[0];
+        let rim = spec.points[1];
+        for arc in arcs {
+            if arc.center != center {
+                continue;
+            }
+            let other = if rim == arc.start {
+                Some(arc.end)
+            } else if rim == arc.end {
+                Some(arc.start)
+            } else {
+                None
+            };
+            let Some(other) = other else { continue };
+            let kind = if spec.kind == DimKind::Diameter {
+                RowKind::Diameter { center, rim: other }
+            } else {
+                RowKind::Radius { center, rim: other }
+            };
+            rows.push(Row {
+                kind,
+                target: spec.value,
+                constraint: Some(index),
+            });
+        }
+    }
+    rows
+}
+
 fn compile_rows(constraints: &[DimSpec], accepted: &[usize]) -> Vec<Row> {
     let mut rows = Vec::new();
     for &index in accepted {
@@ -700,6 +819,9 @@ fn compile_rows(constraints: &[DimSpec], accepted: &[usize]) -> Vec<Row> {
                 a: pts[0],
                 b: pts[1],
             }),
+            // Curve chords are filtered out in `solve` before a row is built;
+            // there is no exact NURBS edit to drive in v1.
+            DimKind::CurveChord => {}
             DimKind::HorizontalDistance => push(RowKind::HorizontalDistance {
                 a: pts[0],
                 b: pts[1],
@@ -754,11 +876,13 @@ fn compile_rows(constraints: &[DimSpec], accepted: &[usize]) -> Vec<Row> {
 fn run_solve(
     points: &[Point2],
     locked: &[bool],
+    arcs: &[ArcEnds],
     constraints: &[DimSpec],
     accepted: &[usize],
     settings: SolverSettings,
 ) -> Result<Vec<Point2>, LocalFailure> {
-    let rows = compile_rows(constraints, accepted);
+    let mut rows = compile_rows(constraints, accepted);
+    rows.extend(implicit_arc_rows(constraints, accepted, arcs));
     let mut referenced = vec![false; points.len()];
     for row in &rows {
         row_points(row, &mut referenced);
@@ -940,10 +1064,21 @@ pub fn plan_candidate(
         candidate.points.clone(),
         value,
     ));
+    let arcs: Vec<ArcEnds> = selection
+        .spans()
+        .iter()
+        .filter(|span| span.kind == EntityKind::Arc && span.count == 3)
+        .map(|span| ArcEnds {
+            center: span.first,
+            start: span.first + 1,
+            end: span.first + 2,
+        })
+        .collect();
     let request = SolveRequest {
         points: selection.points().to_vec(),
         locked: locked.to_vec(),
         constraints,
+        arcs,
     };
     solve(&request, settings)
 }

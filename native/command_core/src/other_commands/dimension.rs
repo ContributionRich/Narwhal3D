@@ -28,6 +28,11 @@ pub const MAX_ENTITIES: usize = 64;
 /// Maximum flattened points admitted by [`Selection::new`].
 pub const MAX_SELECTION_POINTS: usize = 256;
 
+/// Default tolerance used by [`Selection::new`] when the host has no document
+/// tolerance to pass to [`Selection::with_tolerance`]. It is an absolute length
+/// in model units.
+pub const DEFAULT_SELECTION_TOLERANCE: f64 = 1.0e-9;
+
 /// A point in the active construction plane, in model units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Point2 {
@@ -98,7 +103,7 @@ pub enum Entity {
 }
 
 impl Entity {
-    fn validate(&self) -> Result<(), DimError> {
+    fn validate(&self, tolerance: f64) -> Result<(), DimError> {
         match *self {
             Self::Point(p) => finite(p),
             Self::Line { start, end } => {
@@ -121,9 +126,10 @@ impl Entity {
                 finite(start)?;
                 finite(end)?;
                 // The exact radius is authoritative; a picked endpoint that is
-                // not on the arc is a host mapping error, not a dimension.
-                on_radius(center, start, radius)?;
-                on_radius(center, end, radius)
+                // not on the arc (within the caller's document tolerance) is a
+                // host mapping error, not a dimension.
+                on_radius(center, start, radius, tolerance)?;
+                on_radius(center, end, radius, tolerance)
             }
             Self::Curve { start, end, .. } => {
                 finite(start)?;
@@ -157,9 +163,11 @@ fn non_degenerate(a: Point2, b: Point2) -> Result<(), DimError> {
     }
 }
 
-fn on_radius(center: Point2, p: Point2, radius: f64) -> Result<(), DimError> {
-    let scale = radius.max(1.0);
-    if (center.distance(p) - radius).abs() <= 1.0e-9 * scale {
+fn on_radius(center: Point2, p: Point2, radius: f64, tolerance: f64) -> Result<(), DimError> {
+    // `tolerance` is the document's absolute linear tolerance in model units.
+    // Endpoints evaluated from a real arc can miss an exact radius by far more
+    // than a machine-epsilon relative check, so that check is not used here.
+    if (center.distance(p) - radius).abs() <= tolerance {
         Ok(())
     } else {
         Err(DimError::DegenerateGeometry)
@@ -202,9 +210,21 @@ pub struct Selection {
 }
 
 impl Selection {
-    /// Flatten picks in order, validating every coordinate, radius and arc
-    /// endpoint before allocating the point array.
+    /// Flatten picks in order with [`DEFAULT_SELECTION_TOLERANCE`].
+    ///
+    /// Hosts with a document tolerance should call [`Selection::with_tolerance`]
+    /// so endpoints evaluated from real arcs are not refused as degenerate.
     pub fn new(entities: &[Entity]) -> Result<Self, DimError> {
+        Self::with_tolerance(entities, DEFAULT_SELECTION_TOLERANCE)
+    }
+
+    /// Flatten picks in order, validating every coordinate, radius and arc
+    /// endpoint within `tolerance` (an absolute length in model units) before
+    /// allocating the point array.
+    pub fn with_tolerance(entities: &[Entity], tolerance: f64) -> Result<Self, DimError> {
+        if !tolerance.is_finite() || tolerance <= 0.0 {
+            return Err(DimError::InvalidTolerance);
+        }
         if entities.is_empty() {
             return Err(DimError::EmptySelection);
         }
@@ -214,7 +234,7 @@ impl Selection {
         let mut points = Vec::new();
         let mut spans = Vec::with_capacity(entities.len());
         for entity in entities {
-            entity.validate()?;
+            entity.validate(tolerance)?;
             let first = points.len();
             let (kind, closed) = match *entity {
                 Entity::Point(p) => {
@@ -285,8 +305,12 @@ impl Selection {
 /// constraint that a driving solve can enforce.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DimKind {
-    /// True distance between two points (also a line's length and a curve's chord).
+    /// True distance between two points, including a line's length.
     Distance,
+    /// Chord of an open curve. Measurable, but display-only in v1: there is no
+    /// exact way to move a NURBS curve from two changed endpoints, so a driving
+    /// edit is degraded to Reference by the solver.
+    CurveChord,
     /// Absolute X separation between two points.
     HorizontalDistance,
     /// Absolute Y separation between two points.
@@ -313,6 +337,7 @@ impl DimKind {
         match self {
             Self::Angle | Self::Tangent => 4,
             Self::Distance
+            | Self::CurveChord
             | Self::HorizontalDistance
             | Self::VerticalDistance
             | Self::Radius
@@ -335,6 +360,7 @@ impl DimKind {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Distance => "Distance",
+            Self::CurveChord => "Chord",
             Self::HorizontalDistance => "Horizontal distance",
             Self::VerticalDistance => "Vertical distance",
             Self::Angle => "Angle",
@@ -435,6 +461,8 @@ pub enum DimError {
     NonFinitePoint,
     /// A radius was not finite and positive.
     InvalidRadius,
+    /// A tolerance was not finite and positive.
+    InvalidTolerance,
     /// Two coincident endpoints, or an arc endpoint off its radius.
     DegenerateGeometry,
     /// The picked combination has no dimension in this version.
@@ -466,6 +494,7 @@ impl fmt::Display for DimError {
             Self::TooManyPoints => write!(f, "too many points selected"),
             Self::NonFinitePoint => write!(f, "a picked point is not finite"),
             Self::InvalidRadius => write!(f, "a radius is not finite and positive"),
+            Self::InvalidTolerance => write!(f, "a tolerance is not finite and positive"),
             Self::DegenerateGeometry => write!(f, "the picked geometry is degenerate"),
             Self::UnsupportedSelection => write!(f, "this selection has no dimension"),
             Self::WrongPointCount {
@@ -547,7 +576,7 @@ pub fn measure(kind: DimKind, points: &[Point2], refs: &[usize]) -> Result<f64, 
         }
     }
     match kind {
-        DimKind::Distance => Ok(p[0].distance(p[1])),
+        DimKind::Distance | DimKind::CurveChord => Ok(p[0].distance(p[1])),
         DimKind::HorizontalDistance => Ok((p[1].x - p[0].x).abs()),
         DimKind::VerticalDistance => Ok((p[1].y - p[0].y).abs()),
         DimKind::Radius => Ok(p[0].distance(p[1])),
@@ -666,7 +695,7 @@ fn infer_one(span: EntitySpan, points: &[Point2]) -> Result<Inference, DimError>
         EntityKind::Curve if !span.closed => {
             let refs = vec![first, first + 1];
             Ok(Inference {
-                primary: candidate(DimKind::Distance, "Chord", refs, points)?,
+                primary: candidate(DimKind::CurveChord, "Chord", refs, points)?,
                 alternatives: Vec::new(),
             })
         }

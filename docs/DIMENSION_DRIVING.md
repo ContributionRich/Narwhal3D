@@ -54,8 +54,12 @@ commands' geometry and prompts instead of adding another `Dim` variant.
 - `Entity`: host-independent pick (`Point`, `Line`, `Circle`, `Arc`, `Curve`), mapped
   from rhino3dm/OCCT picks by the host.
 - `Selection`: picks flattened to an indexed `Point2` array with `EntitySpan`s.
-- `DimKind`: `Distance`, `HorizontalDistance`, `VerticalDistance`, `Angle`, `Radius`,
-  `Diameter`, `Horizontal`, `Vertical`, `Coincident`, `Tangent`.
+  `Selection::with_tolerance` takes the document's absolute linear tolerance for
+  arc endpoint validation; `Selection::new` uses `DEFAULT_SELECTION_TOLERANCE` for
+  exact geometry.
+- `DimKind`: `Distance`, `CurveChord`, `HorizontalDistance`, `VerticalDistance`,
+  `Angle`, `Radius`, `Diameter`, `Horizontal`, `Vertical`, `Coincident`, `Tangent`.
+  `CurveChord` is measurable but display-only in v1.
 - `DimSpec { kind, state, points: Vec<usize>, value }`; angles in radians, lengths in
   model units.
 - `DimState`: `Driving`, `Reference`, `Suspended`.
@@ -64,12 +68,13 @@ commands' geometry and prompts instead of adding another `Dim` variant.
 
 `other_commands::dimension_solve`:
 
-- `SolveRequest { points, locked, constraints }`; the host locks points that must not
-  move (for example a circle's center for a radius edit).
+- `SolveRequest { points, locked, constraints, arcs }`; the host locks points that
+  must not move (for example a circle's center for a radius edit) and registers
+  picked arcs as `ArcEnds { center, start, end }`.
 - `solve(&request, settings) -> Result<SolveReport, DimError>`.
 - `SolveReport { points, constraints, values, failures }` with
-  `SolveFailure::{DuplicateConflict, Redundant, NoFreedom, NonConvergent}` and a
-  non-modal `message()` for each.
+  `SolveFailure::{DuplicateConflict, Redundant, NoFreedom, NonConvergent,
+  UnsupportedEdit}` and a non-modal `message()` for each.
 
 ## UX flow
 
@@ -99,6 +104,26 @@ commands' geometry and prompts instead of adding another `Dim` variant.
 - Limits (OURS): 512 points, 128 constraints, 128 scalar variables, 64 iterations,
   tolerance 1e-9.
 
+## Review follow-ups (v1)
+
+- **Arc radius/diameter stays a circle.** An arc is flattened to center/start/end,
+  but a radius/diameter spec names only the center and one rim point. Without an
+  implicit row, a solve moved that rim and left the other endpoint on the old
+  circle, so `edited_entities` returned an inconsistent arc. `implicit_arc_rows`
+  adds a second equal-radius row for the other endpoint with the same target and
+  attributes it to the driving constraint, so both endpoints converge to the
+  solved radius. It works whether the spec names the arc's start or its end as
+  the rim; `MAX_VARIABLES` counting includes the implicit row's points.
+- **Curve chords are display-only.** A NURBS curve has no exact edit derivable
+  from two moved endpoints, so open-curve chords use `DimKind::CurveChord`. `solve`
+  converts a driving chord to Reference with `UnsupportedEdit` and leaves the
+  curve out of `edited_entities`. Other driving dimensions in the same request
+  still apply.
+- **Arc picks use the document tolerance.** `on_radius` no longer applies a 1e-9
+  relative check that rejects real arc endpoints; hosts pass their absolute
+  document tolerance through `Selection::with_tolerance`. Invalid tolerances are
+  refused with `DimError::InvalidTolerance`.
+
 ## Test plan
 
 Implemented now (`cargo +1.95.0 test --manifest-path native/command_core/Cargo.toml`):
@@ -113,6 +138,15 @@ Implemented now (`cargo +1.95.0 test --manifest-path native/command_core/Cargo.t
 - Command plan: `entity_of_point` maps an index back to its pick,
   `plan_candidate` applies a typed value on top of existing dimensions, and
   `edited_entities` returns only the entities a solve moved.
+- Review follow-ups: arc radius/diameter edits put both endpoints on the solved
+  circle (including when the spec names the arc's end), out-of-range arc indices
+  are refused, curve chords become Reference with `UnsupportedEdit` and never
+  edit the curve, they do not block other driving dimensions, arc picks inside
+  the document tolerance are accepted, and invalid tolerances are refused.
+- Mutation evidence: removing `implicit_arc_rows` from `run_solve` fails the arc
+  endpoint tests (the other endpoint keeps its old radius); removing the
+  `CurveChord` refusal fails both curve tests; restoring the 1e-9 relative
+  `on_radius` check fails the document-tolerance test. All pass when restored.
 - Properties: 200 random distance targets and 100 random angle targets converge
   within tolerance.
 
@@ -127,8 +161,10 @@ Not runnable in this environment and still required before the command ships:
 
 - Host point mapping must lock the right points (center for radius, one endpoint for
   an anchored edit) or the solve distributes movement more than the user expects.
-- Exact NURBS curves have many control points; v1 limits variables and refuses larger
-  solves as Reference rather than approximating.
+- Exact NURBS curves have many control points; v1 does not drive curve chords at
+  all (Reference only) rather than approximating an edit the host cannot apply.
+- Hosts must pass their document tolerance to `Selection::with_tolerance`; the
+  `Selection::new` default is only appropriate for exact test geometry.
 - The angle convention is the directed start-to-end line angle in `[0, pi]`;
   the quick toggle should offer the supplement for users who expect the acute angle.
 

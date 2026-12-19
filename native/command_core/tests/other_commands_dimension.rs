@@ -8,7 +8,7 @@ use narwhal_command_core::other_commands::dimension::{
     Point2, Selection,
 };
 use narwhal_command_core::other_commands::dimension_solve::{
-    edited_entities, plan_candidate, solve, SolveFailure, SolveRequest, SolverSettings,
+    edited_entities, plan_candidate, solve, ArcEnds, SolveFailure, SolveRequest, SolverSettings,
 };
 
 const TOL: f64 = 1.0e-9;
@@ -651,4 +651,216 @@ fn edited_entities_skips_entities_the_solve_did_not_move() {
     let edits = edited_entities(&selection, &report);
     assert_eq!(edits.len(), 1);
     assert_eq!(edits[0].span.kind, EntityKind::Line);
+}
+
+// ------------------------------------------------------ review follow-ups
+
+#[test]
+fn arc_radius_edit_keeps_both_endpoints_on_the_solved_circle() {
+    let selection = selection(&[Entity::Arc {
+        center: point(0.0, 0.0),
+        radius: 2.0,
+        start: point(2.0, 0.0),
+        end: point(0.0, 2.0),
+    }]);
+    let inference = infer(&selection).expect("inference");
+    assert_eq!(inference.primary.kind, DimKind::Radius);
+    let report = plan_candidate(
+        &selection,
+        &inference.primary,
+        5.0,
+        &[],
+        &[false, false, false],
+        SolverSettings::default(),
+    )
+    .expect("plan");
+    assert!(report.is_complete(), "{:?}", report.failures);
+    let edits = edited_entities(&selection, &report);
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].span.kind, EntityKind::Arc);
+    let arc = &edits[0].points;
+    assert_eq!(arc.len(), 3, "arc keeps center, start and end");
+    let r_start = (arc[1].x - arc[0].x).dhypot(arc[1].y - arc[0].y);
+    let r_end = (arc[2].x - arc[0].x).dhypot(arc[2].y - arc[0].y);
+    assert!((r_start - 5.0).abs() <= 1.0e-7, "start radius {r_start}");
+    assert!((r_end - 5.0).abs() <= 1.0e-7, "end radius {r_end}");
+}
+
+#[test]
+fn arc_diameter_edit_keeps_both_endpoints_on_the_solved_circle() {
+    let selection = selection(&[Entity::Arc {
+        center: point(1.0, -1.0),
+        radius: 2.0,
+        start: point(3.0, -1.0),
+        end: point(1.0, 1.0),
+    }]);
+    let inference = infer(&selection).expect("inference");
+    let diameter = &inference.alternatives[0];
+    assert_eq!(diameter.kind, DimKind::Diameter);
+    let report = plan_candidate(
+        &selection,
+        diameter,
+        10.0,
+        &[],
+        &[false, false, false],
+        SolverSettings::default(),
+    )
+    .expect("plan");
+    assert!(report.is_complete(), "{:?}", report.failures);
+    let edits = edited_entities(&selection, &report);
+    assert_eq!(edits.len(), 1);
+    let arc = &edits[0].points;
+    let d_start = 2.0 * (arc[1].x - arc[0].x).dhypot(arc[1].y - arc[0].y);
+    let d_end = 2.0 * (arc[2].x - arc[0].x).dhypot(arc[2].y - arc[0].y);
+    assert!((d_start - 10.0).abs() <= 1.0e-7, "start diameter {d_start}");
+    assert!((d_end - 10.0).abs() <= 1.0e-7, "end diameter {d_end}");
+}
+
+#[test]
+fn driving_an_arc_through_its_end_also_moves_the_start() {
+    let request = SolveRequest::new(
+        vec![point(0.0, 0.0), point(2.0, 0.0), point(0.0, 2.0)],
+        vec![DimSpec::driving(DimKind::Radius, vec![0, 2], 5.0)],
+    )
+    .with_arcs(vec![ArcEnds {
+        center: 0,
+        start: 1,
+        end: 2,
+    }]);
+    let report = solve(&request, SolverSettings::default()).expect("solve");
+    assert!(report.is_complete(), "{:?}", report.failures);
+    let r_start =
+        (report.points[1].x - report.points[0].x).dhypot(report.points[1].y - report.points[0].y);
+    let r_end =
+        (report.points[2].x - report.points[0].x).dhypot(report.points[2].y - report.points[0].y);
+    assert!((r_start - 5.0).abs() <= 1.0e-7, "start radius {r_start}");
+    assert!((r_end - 5.0).abs() <= 1.0e-7, "end radius {r_end}");
+}
+
+#[test]
+fn solve_refuses_an_arc_with_an_out_of_range_point() {
+    let request =
+        SolveRequest::new(vec![point(0.0, 0.0), point(1.0, 0.0)], vec![]).with_arcs(vec![
+            ArcEnds {
+                center: 0,
+                start: 1,
+                end: 9,
+            },
+        ]);
+    assert_eq!(
+        solve(&request, SolverSettings::default()).unwrap_err(),
+        DimError::IndexOutOfRange
+    );
+}
+
+#[test]
+fn curve_chord_is_reference_only_and_never_edits_the_curve() {
+    let selection = selection(&[Entity::Curve {
+        start: point(0.0, 0.0),
+        end: point(3.0, 4.0),
+        closed: false,
+    }]);
+    let inference = infer(&selection).expect("inference");
+    assert_eq!(inference.primary.kind, DimKind::CurveChord);
+    let report = plan_candidate(
+        &selection,
+        &inference.primary,
+        10.0,
+        &[],
+        &[false, false],
+        SolverSettings::default(),
+    )
+    .expect("plan");
+    assert_eq!(report.constraints[0].state, DimState::Reference);
+    assert!(matches!(
+        report.failures[0],
+        SolveFailure::UnsupportedEdit {
+            constraint: 0,
+            kind: DimKind::CurveChord
+        }
+    ));
+    assert!(report.failures[0].message().contains("reference dimension"));
+    assert_eq!(report.points, selection.points().to_vec());
+    assert!(
+        edited_entities(&selection, &report).is_empty(),
+        "a curve chord must never edit the curve"
+    );
+}
+
+#[test]
+fn curve_chord_reference_does_not_block_other_driving_dimensions() {
+    let selection = selection(&[
+        Entity::Line {
+            start: point(0.0, 0.0),
+            end: point(2.0, 0.0),
+        },
+        Entity::Curve {
+            start: point(10.0, 0.0),
+            end: point(13.0, 4.0),
+            closed: false,
+        },
+    ]);
+    let candidate = Candidate {
+        kind: DimKind::CurveChord,
+        label: "Chord",
+        points: vec![2, 3],
+        value: 5.0,
+    };
+    let existing = vec![DimSpec::driving(DimKind::Distance, vec![0, 1], 5.0)];
+    let report = plan_candidate(
+        &selection,
+        &candidate,
+        10.0,
+        &existing,
+        &[false, false, false, false],
+        SolverSettings::default(),
+    )
+    .expect("plan");
+    assert_eq!(report.failures.len(), 1);
+    assert!(matches!(
+        report.failures[0],
+        SolveFailure::UnsupportedEdit { constraint: 1, .. }
+    ));
+    assert_eq!(report.constraints[0].state, DimState::Driving);
+    assert_eq!(report.constraints[1].state, DimState::Reference);
+    let edits = edited_entities(&selection, &report);
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].span.kind, EntityKind::Line);
+    let length = (edits[0].points[1].x - edits[0].points[0].x)
+        .dhypot(edits[0].points[1].y - edits[0].points[0].y);
+    assert!((length - 5.0).abs() <= 1.0e-8, "length {length}");
+}
+
+#[test]
+fn arc_pick_accepts_endpoints_within_the_document_tolerance() {
+    let center = point(0.0, 0.0);
+    let radius = 2.0;
+    // Endpoints evaluated from a real arc can sit a few micrometres off it.
+    let start = point(radius + 5.0e-6, 0.0);
+    let end = point(0.0, radius - 5.0e-6);
+    let entity = Entity::Arc {
+        center,
+        radius,
+        start,
+        end,
+    };
+    assert_eq!(
+        Selection::new(std::slice::from_ref(&entity)),
+        Err(DimError::DegenerateGeometry),
+        "the exact default tolerance still refuses a visibly off-circle endpoint"
+    );
+    let selection = Selection::with_tolerance(&[entity], 1.0e-5).expect("selection");
+    assert_eq!(selection.spans().len(), 1);
+    assert_eq!(selection.points()[1], start);
+    assert_eq!(selection.points()[2], end);
+}
+
+#[test]
+fn selection_rejects_an_invalid_tolerance() {
+    for tolerance in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(
+            Selection::with_tolerance(&[Entity::Point(point(0.0, 0.0))], tolerance),
+            Err(DimError::InvalidTolerance)
+        );
+    }
 }
