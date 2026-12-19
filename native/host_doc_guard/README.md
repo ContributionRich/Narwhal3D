@@ -55,7 +55,7 @@ At base `5fc100fbb18c4c0cf6f3c39b41931a376b19ec10`, read-only source
 (`native/ui_core/src/question_dialog.rs:363`).
 The caller supplies the already-formatted document title; the crate does not
 invent path/title formatting. Waiting/reprompt semantics are conservative native
-coordination policy (OURS), not a claim of measured Rhino behaviour.
+coordination policy (OURS), not a claim of measured reference-application behaviour.
 
 ## Qualification
 
