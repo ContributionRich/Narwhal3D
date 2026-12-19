@@ -127,6 +127,57 @@ impl App {
         }
         done(self, msg, true)
     }
+
+    /// ExtractPt on `ids`: a point object per control point (a mesh: per vertex).
+    pub(super) fn extract_points(&mut self, ids: &[hd::Id]) -> Changed {
+        let euclid = |h: &[f64]| -> P3 { [h[0] / h[3], h[1] / h[3], h[2] / h[3]] };
+        let mut out: Vec<Geometry> = Vec::new();
+        let (mut items, mut skipped) = (0, Vec::new());
+        for &id in ids {
+            let name = self.label_of(id);
+            let pts: Option<Vec<P3>> = match self.geometry_of(id) {
+                None => return done(self, format!("No object named '{name}'"), false),
+                Some(Geometry::Curve(c)) => Some(c.cvs.chunks_exact(4).map(euclid).collect()),
+                Some(Geometry::Brep { faces, .. }) if !faces.is_empty() => Some(
+                    faces
+                        .iter()
+                        .flat_map(|f| f.surface.cvs.chunks_exact(4).map(euclid))
+                        .collect(),
+                ),
+                Some(Geometry::Mesh { vertices, .. }) => Some(vertices),
+                _ => None,
+            };
+            match pts {
+                Some(p) => {
+                    items += 1;
+                    out.extend(p.into_iter().map(Geometry::Point));
+                }
+                None => skipped.push(name),
+            }
+        }
+        if items == 0 {
+            return done(
+                self,
+                "ExtractPt: nothing to extract -- the selection contains no curves, surfaces \
+                 or meshes (a point object has no control points)"
+                    .into(),
+                false,
+            );
+        }
+        let total = out.len();
+        let r = self
+            .history
+            .add_all(&mut self.scene.doc, out, crate::edit::DEFAULT_COLOR);
+        self.scene.rebuild();
+        if let Err(e) = r {
+            return done(self, format!("ExtractPt: {e}"), false);
+        }
+        let mut msg = format!("ExtractPt: created {total} point object(s) for {items} object(s)");
+        if !skipped.is_empty() {
+            msg += &format!(" ({} skipped: {})", skipped.len(), skipped.join(", "));
+        }
+        done(self, msg, true)
+    }
 }
 
 #[cfg(test)]
@@ -181,10 +232,31 @@ mod tests {
             ),
             "{t}"
         );
-        let Geometry::Curve(p) = &a.scene.doc.objects.last().unwrap().geometry else {
+        let Geometry::Curve(p) = a.scene.doc.objects.last().unwrap().geometry.clone() else {
             panic!("a polyline")
         };
         assert_eq!((p.order, p.cvs.len() / 4), (2, 9));
+
+        let before = a.scene.doc.objects.len();
+        a.scene.selected = vec![1, 2];
+        a.sync();
+        typed(&mut a, "ExtractPt\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(
+            said(
+                &a,
+                "ExtractPt: created 9 point object(s) for 1 object(s) (1 skipped: "
+            ),
+            "{t}"
+        );
+        assert_eq!(a.scene.doc.objects.len(), before + 9);
+        let Geometry::Point(q) = a.scene.doc.objects[before + 1].geometry else {
+            panic!("a point")
+        };
+        assert!(
+            (q[0] - 2.0).abs() < 1e-12 && (q[1] - 2.0).abs() < 1e-12,
+            "{q:?}"
+        );
         assert!(
             (p.cvs[4] - 2.0).abs() < 1e-12 && (p.cvs[5] - 2.0).abs() < 1e-12,
             "{:?}",

@@ -43,9 +43,10 @@ pub(super) enum Tool {
     CrvStart,
     CrvEnd,
     ExtractControlPolygon,
+    ExtractPt,
 }
 
-const NAMES: [(&str, Tool); 19] = [
+const NAMES: [(&str, Tool); 20] = [
     ("Length", Tool::Length),
     ("Area", Tool::Area),
     ("Volume", Tool::Volume),
@@ -65,6 +66,7 @@ const NAMES: [(&str, Tool); 19] = [
     ("CrvStart", Tool::CrvStart),
     ("CrvEnd", Tool::CrvEnd),
     ("ExtractControlPolygon", Tool::ExtractControlPolygon),
+    ("ExtractPt", Tool::ExtractPt),
 ];
 
 /// A running tool.
@@ -138,6 +140,7 @@ impl Tool {
                 | Tool::CrvStart
                 | Tool::CrvEnd
                 | Tool::ExtractControlPolygon
+                | Tool::ExtractPt
         )
     }
 }
@@ -650,6 +653,7 @@ impl App {
             | Tool::CrvStart
             | Tool::CrvEnd
             | Tool::ExtractControlPolygon
+            | Tool::ExtractPt
                 if !ids.is_empty() =>
             {
                 p.objects = ids;
@@ -703,6 +707,7 @@ impl App {
             Tool::Project => "Object:",
             Tool::CrvStart | Tool::CrvEnd => "Select curves:",
             Tool::ExtractControlPolygon => "Select curves or surfaces:",
+            Tool::ExtractPt => "Select curves, surfaces, or meshes:",
         };
         self.sync();
         self.hud.cmd.message(text.to_string());
@@ -948,19 +953,18 @@ impl App {
                 self.ask_tool();
                 return quiet();
             }
-            (Tool::ExtractControlPolygon, _)
+            (Tool::ExtractControlPolygon | Tool::ExtractPt, _)
                 if option_parts(&text).0.eq_ignore_ascii_case("OutputLayer") =>
             {
+                let cmd = tool.name();
                 let v = option_parts(&text).1.unwrap_or_default();
                 let msg = match v.as_str() {
                     "Current" => None,
-                    "Input" => Some(
-                        "ExtractControlPolygon: OutputLayer=Input is not implemented yet in the \
-                         native host"
-                            .to_string(),
-                    ),
+                    "Input" => Some(format!(
+                        "{cmd}: OutputLayer=Input is not implemented yet in the native host"
+                    )),
                     _ => Some(format!(
-                        "ExtractControlPolygon: OutputLayer must be Current or Input (got '{v}')"
+                        "{cmd}: OutputLayer must be Current or Input (got '{v}')"
                     )),
                 };
                 if let Some(m) = msg {
@@ -1309,6 +1313,7 @@ impl App {
             Tool::CrvStart => return self.curve_ends(&p.objects, false),
             Tool::CrvEnd => return self.curve_ends(&p.objects, true),
             Tool::ExtractControlPolygon => return self.extract_control_polygon(&p.objects),
+            Tool::ExtractPt => return self.extract_points(&p.objects),
             Tool::AddToGroup
             | Tool::RemoveFromGroup
             | Tool::SetGroupName
