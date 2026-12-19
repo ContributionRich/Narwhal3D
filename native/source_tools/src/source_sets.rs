@@ -940,6 +940,15 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "the public allowlist includes the CPython-free owned mirror facade (#663) and its tests",
+        &[
+            "native/document_mirror/include/owned_mirror_facade.h",
+            "native/document_mirror/owned_mirror_facade.cpp",
+            "native/document_mirror/src/owned_mirror_facade.rs",
+            "native/document_mirror/tests/owned_mirror_facade.rs",
+        ],
+    ),
+    (
         "the public allowlist includes bounded AI Assistant state and transport tests",
         &["spike/test_ai_assistant.py", "spike/test_ai_transport.py"],
     ),
