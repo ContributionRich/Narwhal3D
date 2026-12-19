@@ -248,6 +248,7 @@ fn is_stale_or_cancelled(code: &str) -> bool {
             | "box_context_stale"
             | "request_scope_changed"
             | "stale_document_revision"
+            | "stale_bevel_source_revision"
             | "resume_document_changed"
             | "resume_document_context_mismatch"
             | "resume_current_read_required"
@@ -293,6 +294,16 @@ fn is_invalid_arguments(code: &str) -> bool {
             | "modeling_layer_unverified"
             | "modeling_planar_profile_unverified"
             | "modeling_surface_unverified"
+            | "invalid_bevel_size"
+            | "bevel_edges_empty"
+            | "bevel_edges_limit"
+            | "bevel_selected_edges_require_existing_source"
+            | "unknown_bevel_edge_index"
+            | "invalid_bevel_source_revision"
+            | "duplicate_bevel_edge"
+            | "modeling_bevel_recipe_unverified"
+            | "modeling_bevel_edges_unverified"
+            | "modeling_bevel_analytic_surface_unverified"
     )
 }
 
