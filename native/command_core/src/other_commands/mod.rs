@@ -22,6 +22,7 @@ pub mod dim_rotated;
 pub mod dim_diameter;
 pub mod dim_ordinate;
 pub mod dim_curve_length;
+pub mod dim_area;
 pub mod dir_plan;
 pub mod document_usertext;
 pub mod dxf_export;

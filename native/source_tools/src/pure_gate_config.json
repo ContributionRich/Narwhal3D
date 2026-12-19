@@ -186,6 +186,7 @@
       "dim_angle_golden",
       "dim_ordinate_golden",
       "dim_curve_length_golden",
+      "dim_area_exact",
       "sweep_frames",
       "conics_net",
       "dxf_export_plan",
@@ -582,6 +583,7 @@
       "native/pure_core/tests/dim_diameter.rs",
       "native/pure_core/tests/dim_ordinate_golden.rs",
       "native/pure_core/tests/dim_curve_length_golden.rs",
+      "native/pure_core/tests/dim_area_exact.rs",
       "native/pure_core/tests/conics_net.rs"
     ]
   },
@@ -590,6 +592,7 @@
       "native/pure_core/src/remove_join_cv.rs",
       "native/pure_core/src/area_moments.rs",
       "native/pure_core/src/dim_ordinate.rs",
+      "native/pure_core/src/dim_area.rs",
       "native/pure_core/src/preview_compute_truncatedcone.rs",
       "native/pure_core/src/preview_compute_pyramid.rs",
       "native/pure_core/src/preview_compute_curve.rs",

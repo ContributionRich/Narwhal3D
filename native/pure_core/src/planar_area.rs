@@ -379,7 +379,30 @@ fn area_centroid(
     Ok(Some((hi.0, area_err, hi.1, c_err)))
 }
 
-fn decide(shape_record: &[u8], record: &[u8]) -> Result<Option<[f64; RESULT_LEN]>, Declined> {
+/// Result of internal exact planar-curve area evaluation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlanarCurveAreaError {
+    Unrecognised,
+    OpenCurve,
+    NoPlanarRegion,
+}
+
+struct DecodedNurbsRecord {
+    rational: bool,
+    knots: Vec<f64>,
+    cvs: Vec<f64>,
+}
+
+struct DecodedArea {
+    area: f64,
+    area_err: f64,
+    centroid: P3,
+    centroid_err: P3,
+    origin: P3,
+    normal: P3,
+}
+
+fn decode_nurbs_record(record: &[u8]) -> Result<DecodedNurbsRecord, Declined> {
     let rec = nurbs_record::read(record).ok_or(Declined)?;
     if rec.knot_count > MAX_KNOTS {
         return Err(Declined);
@@ -392,13 +415,26 @@ fn decide(shape_record: &[u8], record: &[u8]) -> Result<Option<[f64; RESULT_LEN]
     {
         return Err(Declined);
     }
-    let curve = Nurbs::new(rec.order, &knots, &cvs, rec.rational).ok_or(Declined)?;
+    if Nurbs::new(rec.order, &knots, &cvs, rec.rational).is_none() {
+        return Err(Declined);
+    }
+    Ok(DecodedNurbsRecord {
+        rational: rec.rational,
+        knots,
+        cvs,
+    })
+}
+
+fn decide_from_decoded(
+    shape_record: &[u8],
+    curve: &Nurbs,
+) -> Result<Option<DecodedArea>, Declined> {
     // The curve itself: the NURBS record when no other is given, else a PolyCurve or a
     // PolylineCurve.
     let poly;
     let polyline;
     let shape = if shape_record.is_empty() {
-        PlaneCurve::Nurbs(&curve)
+        PlaneCurve::Nurbs(curve)
     } else if let Some(p) = polycurve_from_record(shape_record) {
         poly = p;
         PlaneCurve::Poly(poly.eval().ok_or(Declined)?, poly.ends())
@@ -408,17 +444,124 @@ fn decide(shape_record: &[u8], record: &[u8]) -> Result<Option<[f64; RESULT_LEN]
     } else {
         return Err(Declined);
     };
-    let Some((area, area_err, c, c_err)) = area_centroid(&shape, &curve)? else {
+    let Some((origin, normal)) = curve_plane(&shape)? else {
+        return Ok(None);
+    };
+    let Some((area, area_err, centroid, centroid_err)) = area_centroid(&shape, curve)? else {
+        return Ok(None);
+    };
+    Ok(Some(DecodedArea {
+        area,
+        area_err,
+        centroid,
+        centroid_err,
+        origin,
+        normal,
+    }))
+}
+
+fn decide(shape_record: &[u8], record: &[u8]) -> Result<Option<[f64; RESULT_LEN]>, Declined> {
+    let rec = nurbs_record::read(record).ok_or(Declined)?;
+    let decoded = decode_nurbs_record(record)?;
+    let curve =
+        Nurbs::new(rec.order, &decoded.knots, &decoded.cvs, decoded.rational).ok_or(Declined)?;
+    let Some(res) = decide_from_decoded(shape_record, &curve)? else {
         return Ok(None);
     };
     let out = [
-        area, area_err, c[0], c[1], c[2], c_err[0], c_err[1], c_err[2],
+        res.area,
+        res.area_err,
+        res.centroid[0],
+        res.centroid[1],
+        res.centroid[2],
+        res.centroid_err[0],
+        res.centroid_err[1],
+        res.centroid_err[2],
     ];
     if out.iter().all(|v| v.is_finite()) {
         Ok(Some(out))
     } else {
         Err(Declined)
     }
+}
+
+fn validate_nurbs_spans_in_plane(curve: &Nurbs, origin: P3, nrm: P3) -> Result<bool, Declined> {
+    let (t0, t1) = curve.domain();
+    let mut cuts = vec![t0];
+    cuts.extend(interior_knots(curve));
+    cuts.push(t1);
+    let mut max_extent = 0.0_f64;
+    let mut max_dev = 0.0_f64;
+    for w in cuts.windows(2) {
+        let (lo, hi) = (w[0], w[1]);
+        for k in 0..=4 {
+            let t = lo + (hi - lo) * (k as f64 / 4.0);
+            let p = finite(curve.point(t))?;
+            let d = [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
+            max_extent = py_max(max_extent, norm(d));
+            max_dev = py_max(max_dev, dot(d, nrm).abs());
+        }
+    }
+    let tol = py_max(1e-7, max_extent * 1e-6);
+    Ok(max_dev.is_finite() && max_dev <= tol)
+}
+
+/// Exact planar area and fitted plane `(area, origin, unit_normal)` for a closed `Nurbs`.
+pub(crate) fn nurbs_planar_area_and_plane(
+    curve: &Nurbs,
+) -> Result<(f64, P3, P3), PlanarCurveAreaError> {
+    let shape = PlaneCurve::Nurbs(curve);
+    let Some((origin, nrm)) =
+        curve_plane(&shape).map_err(|_| PlanarCurveAreaError::Unrecognised)?
+    else {
+        return Err(PlanarCurveAreaError::NoPlanarRegion);
+    };
+    if !validate_nurbs_spans_in_plane(curve, origin, nrm)
+        .map_err(|_| PlanarCurveAreaError::Unrecognised)?
+    {
+        return Err(PlanarCurveAreaError::NoPlanarRegion);
+    }
+    let Some((area, _, _, _)) =
+        area_centroid(&shape, curve).map_err(|_| PlanarCurveAreaError::Unrecognised)?
+    else {
+        return Err(PlanarCurveAreaError::NoPlanarRegion);
+    };
+    if !area.is_finite() || area <= 0.0 {
+        return Err(PlanarCurveAreaError::NoPlanarRegion);
+    }
+    Ok((area, origin, nrm))
+}
+
+/// Exact planar area and fitted plane `(area, origin, unit_normal)` for an encoded
+/// `ON_NurbsCurve` record (with optional `ON_PolyCurve` / `ON_PolylineCurve` `shape_record`),
+/// verifying closedness before Green's theorem integration.
+pub(crate) fn record_planar_area_and_plane(
+    shape_record: &[u8],
+    record: &[u8],
+) -> Result<(f64, P3, P3), PlanarCurveAreaError> {
+    let rec = nurbs_record::read(record).ok_or(PlanarCurveAreaError::Unrecognised)?;
+    let decoded = decode_nurbs_record(record).map_err(|_| PlanarCurveAreaError::Unrecognised)?;
+    let curve = Nurbs::new(rec.order, &decoded.knots, &decoded.cvs, decoded.rational)
+        .ok_or(PlanarCurveAreaError::Unrecognised)?;
+    if !crate::offset::is_closed(&curve, &decoded.cvs, decoded.rational)
+        .map_err(|_| PlanarCurveAreaError::Unrecognised)?
+    {
+        return Err(PlanarCurveAreaError::OpenCurve);
+    }
+    let Some(res) = decide_from_decoded(shape_record, &curve)
+        .map_err(|_| PlanarCurveAreaError::Unrecognised)?
+    else {
+        return Err(PlanarCurveAreaError::NoPlanarRegion);
+    };
+    if !validate_nurbs_spans_in_plane(&curve, res.origin, res.normal)
+        .map_err(|_| PlanarCurveAreaError::Unrecognised)?
+    {
+        return Err(PlanarCurveAreaError::NoPlanarRegion);
+    }
+    if !res.area.is_finite() || res.area <= 0.0 {
+        return Err(PlanarCurveAreaError::NoPlanarRegion);
+    }
+    Ok((res.area, res.origin, res.normal))
 }
 
 /// `analysis.planar_curve_area_centroid(curve)` for a closed, planar curve (the caller checks
