@@ -178,12 +178,14 @@ before = native._native_sample_calls
 got = bridge.sample_curve_xyz(curve, 40)
 check(native._native_sample_calls == before + 1 and got == python_samples(curve, 40),
       "sample_curve_xyz routes a NurbsCurve through Rust")
+native_preview = sys.modules.get("narwhal3d.native_preview") or load("native_preview")
 args = [(0.0, 0.0, 0.0), (3.0, 2.0, 0.0), (6.0, -1.0, 0.5)]
-before = native._native_sample_calls
+before, before_preview = native._native_sample_calls, native_preview._native_calls
 rows = preview.preview_interpcrv(args, (9.0, 1.0, 0.0), None)
 built = bridge.make_interpolated_curve(args + [(9.0, 1.0, 0.0)], degree=3)
-check(native._native_sample_calls == before + 1 and rows == [python_samples(built, 72)],
-      "the InterpCrv preview samples its curve in Rust, the committed curve's PointAt points")
+check(native._native_sample_calls == before and native_preview._native_calls == before_preview + 1
+      and rows == [python_samples(built, 72)],
+      "the InterpCrv preview samples via native_preview without SDK curve creation, matching PointAt points")
 
 
 def snap_fields(target):

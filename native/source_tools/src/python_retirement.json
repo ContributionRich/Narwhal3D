@@ -9264,21 +9264,25 @@
       "symbols": [
         "preview_interpcrv"
       ],
-      "bytes": 1067,
-      "native_adapter": null,
+      "bytes": 851,
+      "native_adapter": "narwhal3d/native_preview.py",
       "native_replacement": "native/pure_core/src/preview_compute_interpcrv.rs narwhal_pure_core_preview_interpcrv_v1 (composes interpolate::solve and nearest::Nurbs)",
-      "status": "twin",
-      "reachable": "offline native foundation only: narwhal3d/preview.py::preview_interpcrv still builds a temporary SDK curve via bridge.make_interpolated_curve and resamples via bridge.sample_curve_xyz pending host-adapter wiring in narwhal3d/native_preview.py and inline Python twin retirement",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: preview_interpcrv extracts point picks via points_only and delegates all stages (0-pick empty, 1-pick guide, 2+ pick duplicate-cursor drop and cubic interpolation sampling) to narwhal_pure_core_preview_interpcrv_v1 via narwhal3d/native_preview.py::interpcrv with no bridge SDK curve creation and no catch-all straight-line fallback",
       "evidence": {
         "tests": [
-          "native/pure_core/tests/preview_compute_interpcrv.rs"
+          "native/pure_core/tests/preview_compute_interpcrv.rs",
+          "spike/test_preview24_boundaries.py",
+          "spike/test_native_curve_samples.py"
         ],
         "mutants": [
-          "native/pure_core/src/preview_compute_interpcrv.rs route interpolating picks through bspline::control_point_curve_polyline: four_point_equal_chord_derived_literal_control, front_plane_world_coordinates_are_preserved_without_flattening, and c_abi_two_pass_size_query_maybeuninit_and_transactional_guarantees RED, restored GREEN"
+          "native/pure_core/src/preview_compute_interpcrv.rs route interpolating picks through bspline::control_point_curve_polyline: four_point_equal_chord_derived_literal_control, front_plane_world_coordinates_are_preserved_without_flattening, and c_abi_two_pass_size_query_maybeuninit_and_transactional_guarantees RED, restored GREEN",
+          "narwhal3d/preview.py preview_interpcrv routed through control_point_curve_polyline instead of native_preview.interpcrv: spike/test_preview24_boundaries.py::PreviewBoundaries::test_interpcrv_native_route_and_through_points RED (25 != 73), restored GREEN"
         ]
       },
       "issue": 734,
-      "note": "Offline native foundation for InterpCrv display-only preview packet (#734); 0 B retired from narwhal3d/preview.py pending qualified host adapter wiring."
+      "note": "Inline retirement: deleted Python 0/1-pick branching, bridge.make_interpolated_curve, bridge.sample_curve_xyz, duplicate-cursor check, and catch-all straight-line fallback inside preview_interpcrv (-851 bytes in narwhal3d/preview.py); thin host wrapper remains only to call narwhal3d/native_preview.py::interpcrv(points_only(args), cursor)."
     },
     {
       "id": "file-option-models-import-routes",

@@ -224,28 +224,9 @@ def preview_curve(args, cursor, plane, cmd=None):
 
 
 def preview_interpcrv(args, cursor, plane):
-    """`InterpCrv` -- MEASURED (research_preview_14 P18): one point gives a straight rubber
-    line; from two points the curve passes THROUGH every placed point and on to the cursor.
-    It is the commit's own interpolation (`bridge.make_interpolated_curve`) with the cursor
-    as the next point -- `preview_curve` showed a control-point curve, which misses them."""
-    pts = points_only(args)
-    if not pts:
-        return []
-    if len(pts) == 1:
-        return [[pts[0], tuple(cursor)]]
-    try:
-        from . import bridge
-    except ImportError:          # loaded standalone (tests / probes)
-        import bridge
-    through = pts + [tuple(cursor)]
-    if any(_length(_sub(a, b)) <= 1e-9 for a, b in zip(through, through[1:])):
-        through = pts
-    try:
-        curve = bridge.make_interpolated_curve(through, degree=3)
-    except Exception:  # noqa: BLE001
-        return [pts + [tuple(cursor)]]
-    samples = bridge.sample_curve_xyz(curve, 24 * (len(through) - 1))
-    return [samples] if samples else []
+    """`InterpCrv`: display-only interpolated curve preview via required Rust."""
+    from .native_preview import interpcrv
+    return interpcrv(points_only(args), cursor)
 
 
 def preview_circle(args, cursor, plane):
