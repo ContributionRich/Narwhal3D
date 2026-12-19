@@ -163,6 +163,7 @@ pub struct Conversation {
     loft_input_reports: crate::loft_input_report::ReportPinStore,
     journal_seq: u64,
     journal_events: Vec<crate::conversation_journal::JournalEventInput>,
+    transcript_evidence: crate::transcript_evidence::Store,
     #[cfg(test)]
     fixture_primitives: bool,
 }
@@ -222,6 +223,7 @@ impl Conversation {
             loft_input_reports: crate::loft_input_report::ReportPinStore::default(),
             journal_seq: 0,
             journal_events: Vec::new(),
+            transcript_evidence: crate::transcript_evidence::Store::default(),
             #[cfg(test)]
             fixture_primitives: false,
         })
@@ -247,6 +249,7 @@ impl Conversation {
         self.external_draft_results.clear();
         self.clarified_parameters.clear();
         self.loft_input_reports.clear();
+        self.transcript_evidence.clear();
         self.used_call_ids.clear();
         self.staged_proposal_calls.clear();
         self.user_intents.clear();
@@ -394,6 +397,8 @@ impl Conversation {
                 None,
             );
         }
+        self.transcript_evidence
+            .invalidate_live_reviews("turn_cancelled");
         // Counters and used IDs deliberately survive: abandonment is not a new
         // conversation and cannot refund limits or renew a spent approval.
     }
@@ -465,7 +470,7 @@ impl Conversation {
             "remaining_turns":MAX_TURNS.saturating_sub(self.turns),"remaining_calls":MAX_ACTIONS.saturating_sub(self.actions),
             "read_granted":self.binding.allow_reads && self.binding.config.include_selection,
             "turn_intent":self.turn_intent,"active_turn_intent":self.active_turn_intent,
-            "connection_state":"stateless_http","physical_http_cancellation":self.binding.config.endpoint.starts_with("http://"),"cad_state":self.cad_state(),"schema_session":self.schema_session.public_summary()})
+            "connection_state":"stateless_http","physical_http_cancellation":self.binding.config.endpoint.starts_with("http://"),"cad_state":self.cad_state(),"transcript_evidence":self.transcript_evidence.summary(),"schema_session":self.schema_session.public_summary()})
     }
 
     /// Trusted session-level tool-subset configuration for subsequent turns.
@@ -1136,6 +1141,41 @@ impl Conversation {
         for call in &reply.tool_calls {
             self.used_call_ids.insert(call.id.clone());
         }
+        if !reply.text.is_empty() {
+            self.transcript_evidence.record_provider_claim(&reply.text);
+        }
+        for call in &reply.tool_calls {
+            if self.modeling_failures.contains_key(&call.id) {
+                self.transcript_evidence.record_proposal_state(
+                    &call.id,
+                    &call.name,
+                    false,
+                    "proposal_rejected",
+                );
+            } else if matches!(
+                call.name.as_str(),
+                "narwhal_model"
+                    | "narwhal_revolved_profile_design"
+                    | "narwhal_negative_space_design"
+                    | "narwhal_create_box"
+                    | "narwhal_create_sphere"
+                    | "narwhal_create_cylinder"
+                    | "narwhal_create_cone"
+                    | "narwhal_export"
+                    | "narwhal_propose_circle"
+                    | "narwhal_plan"
+                    | "narwhal_draft"
+                    | "narwhal_parameter_template"
+                    | "narwhal_parameter_answers"
+            ) {
+                self.transcript_evidence.record_proposal_state(
+                    &call.id,
+                    &call.name,
+                    false,
+                    "unexecuted_proposal",
+                );
+            }
+        }
         if !reply.tool_calls.is_empty() {
             self.calls = Some((token.clone(), reply.clone()));
             self.calls_schema_pin = Some(schema_pin.clone());
@@ -1226,8 +1266,14 @@ impl Conversation {
             context,
             constraints,
         )?;
-        self.used_call_ids.insert(request_id);
+        self.used_call_ids.insert(request_id.clone());
         self.sync_receipt_timeline();
+        self.transcript_evidence.record_proposal_state(
+            &request_id,
+            "narwhal_model",
+            true,
+            "awaiting_human_review",
+        );
         Ok(result)
     }
     fn external_export_owner(&self, binding: &Binding) -> Result<Token, &'static str> {
@@ -1257,8 +1303,14 @@ impl Conversation {
         let result = self
             .external_exports
             .stage(owner, request_id.clone(), request, context)?;
-        self.used_call_ids.insert(request_id);
+        self.used_call_ids.insert(request_id.clone());
         self.sync_receipt_timeline();
+        self.transcript_evidence.record_proposal_state(
+            &request_id,
+            "narwhal_export",
+            true,
+            "awaiting_local_destination",
+        );
         Ok(result)
     }
     pub fn begin_external_export(
@@ -1285,6 +1337,33 @@ impl Conversation {
             .external_exports
             .finish(&owner, &request_id, outcome, file_bytes, &current);
         self.sync_receipt_timeline();
+        if let Ok(ref val) = out {
+            let exported = outcome == crate::export_action::Outcome::Exported;
+            let object_ids: Vec<String> = val["result"]["object_ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            let _ =
+                self.transcript_evidence
+                    .record_receipt(crate::transcript_evidence::HostReceipt {
+                        receipt_id: format!("local_export:{request_id}"),
+                        source: crate::transcript_evidence::ReceiptSource::LocalExport,
+                        call_id: request_id,
+                        tool: "narwhal_export".into(),
+                        document_session: self.binding.document_context.clone(),
+                        document_fingerprint: Some(current.fingerprint),
+                        undo_serial: None,
+                        applied: false,
+                        exported,
+                        undo_performed: false,
+                        object_ids,
+                        object_fingerprints: std::collections::BTreeMap::new(),
+                        target_block_id: None,
+                    });
+        }
         out
     }
     pub fn abort_external_export(
@@ -1295,6 +1374,14 @@ impl Conversation {
         let owner = self.external_export_owner(&binding)?;
         let out = self.external_exports.abort(&owner, &request_id);
         self.sync_receipt_timeline();
+        if out.is_ok() {
+            self.transcript_evidence.record_proposal_state(
+                &request_id,
+                "narwhal_export",
+                false,
+                "export_aborted",
+            );
+        }
         out
     }
     pub fn external_export_result(
@@ -1513,6 +1600,17 @@ impl Conversation {
             .modeling
             .cancel_pending(self.id, self.generation, &request_id)?;
         self.sync_receipt_timeline();
+        if matches!(
+            outcome,
+            crate::modeling_cancel::CancelOutcome::Cancelled { .. }
+        ) {
+            self.transcript_evidence.record_proposal_state(
+                &request_id,
+                "narwhal_model",
+                false,
+                "modeling_cancelled",
+            );
+        }
         Ok(outcome.to_json())
     }
     pub fn candidate_draft(
@@ -1672,9 +1770,19 @@ impl Conversation {
             Ok(mut descriptor) => {
                 if let Some(derivation) = derivation {
                     descriptor["derivation"] = derivation.clone();
-                    self.design_derivations.insert(call_id, derivation);
+                    self.design_derivations.insert(call_id.clone(), derivation);
                 }
                 self.sync_receipt_timeline();
+                self.transcript_evidence.record_proposal_state(
+                    &call_id,
+                    "narwhal_model",
+                    self.modeling.mode() == crate::modeling::Mode::Review,
+                    if self.modeling.mode() == crate::modeling::Mode::Review {
+                        "awaiting_human_review"
+                    } else {
+                        "approved_pending_publication"
+                    },
+                );
                 Ok(descriptor)
             }
             Err(code) if matches!(code, "modeling_call_replayed" | "modeling_history_budget") => {
@@ -1731,6 +1839,18 @@ impl Conversation {
             self.modeling
                 .decide_with_constraints(&ticket, &current, allow, expected_constraints);
         self.sync_receipt_timeline();
+        if out.is_ok() {
+            self.transcript_evidence.record_proposal_state(
+                &ticket.call_id,
+                "narwhal_model",
+                false,
+                if allow {
+                    "approved_pending_execution"
+                } else {
+                    "modeling_rejected"
+                },
+            );
+        }
         out
     }
     pub fn modeling_impact_report(
@@ -1785,7 +1905,7 @@ impl Conversation {
         {
             return Err("modeling_derivation_mismatch");
         }
-        let out = self.modeling.publication(&ticket, output, is_error);
+        let out = self.modeling.publication(&ticket, output.clone(), is_error);
 
         self.sync_receipt_timeline();
         if out.is_ok() {
@@ -1828,6 +1948,74 @@ impl Conversation {
                     "modeling batch refused",
                     Some(crate::conversation_journal::TurnState::Pending),
                     None,
+                );
+            }
+            if is_error {
+                self.transcript_evidence.record_proposal_state(
+                    &ticket.call_id,
+                    "narwhal_model",
+                    false,
+                    "modeling_publication_failed",
+                );
+            } else if output["undo_performed"] == true {
+                let undone_serial = self.modeling.undone_serial_for(&ticket.call_id);
+                let new_undo_top = output["undo_serial"].as_u64();
+                self.transcript_evidence.mark_undo_from_publication(
+                    undone_serial,
+                    new_undo_top,
+                    &ticket.call_id,
+                );
+                let _ = self.transcript_evidence.record_receipt(
+                    crate::transcript_evidence::HostReceipt {
+                        receipt_id: format!("modeling_publication:{}", ticket.call_id),
+                        source: crate::transcript_evidence::ReceiptSource::ModelingPublication,
+                        call_id: ticket.call_id.clone(),
+                        tool: "narwhal_model".into(),
+                        document_session: self.binding.document_context.clone(),
+                        document_fingerprint: None,
+                        undo_serial: new_undo_top,
+                        applied: true,
+                        exported: false,
+                        undo_performed: true,
+                        object_ids: Vec::new(),
+                        object_fingerprints: std::collections::BTreeMap::new(),
+                        target_block_id: None,
+                    },
+                );
+            } else if output["applied"] == true {
+                let mut object_ids = Vec::new();
+                let mut object_fingerprints = std::collections::BTreeMap::new();
+                if let Some(objects) = output["objects"].as_array() {
+                    for fact in objects {
+                        if let Some(id) = fact["object_id"].as_str().filter(|id| catalog::uuid(id))
+                        {
+                            let lower = id.to_ascii_lowercase();
+                            if !object_ids.contains(&lower) {
+                                object_ids.push(lower.clone());
+                            }
+                            if let Some(fp) = fact.get("object_fingerprint").and_then(Value::as_str)
+                            {
+                                object_fingerprints.insert(lower, fp.to_owned());
+                            }
+                        }
+                    }
+                }
+                let _ = self.transcript_evidence.record_receipt(
+                    crate::transcript_evidence::HostReceipt {
+                        receipt_id: format!("modeling_publication:{}", ticket.call_id),
+                        source: crate::transcript_evidence::ReceiptSource::ModelingPublication,
+                        call_id: ticket.call_id.clone(),
+                        tool: "narwhal_model".into(),
+                        document_session: self.binding.document_context.clone(),
+                        document_fingerprint: None,
+                        undo_serial: output["undo_serial"].as_u64(),
+                        applied: true,
+                        exported: false,
+                        undo_performed: false,
+                        object_ids,
+                        object_fingerprints,
+                        target_block_id: None,
+                    },
                 );
             }
         }
@@ -2320,6 +2508,31 @@ impl Conversation {
         }
         let result = self.exports.finish(&token, &call_id, outcome, file_bytes)?;
         self.sync_receipt_timeline();
+        let exported = outcome == crate::export_action::Outcome::Exported;
+        let object_ids: Vec<String> = result.output["object_ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let _ = self
+            .transcript_evidence
+            .record_receipt(crate::transcript_evidence::HostReceipt {
+                receipt_id: format!("local_export:{call_id}"),
+                source: crate::transcript_evidence::ReceiptSource::LocalExport,
+                call_id,
+                tool: "narwhal_export".into(),
+                document_session: self.binding.document_context.clone(),
+                document_fingerprint: None,
+                undo_serial: None,
+                applied: false,
+                exported,
+                undo_performed: false,
+                object_ids,
+                object_fingerprints: std::collections::BTreeMap::new(),
+                target_block_id: None,
+            });
         Ok(json!({"result":result}))
     }
     pub fn stage_box(
@@ -2345,7 +2558,13 @@ impl Conversation {
         let args = serde_json::from_value(call["arguments"].clone())
             .map_err(|_| "invalid_box_arguments")?;
         let proposal = self.box_gate.stage(token, call_id.clone(), args, context)?;
-        self.staged_proposal_calls.insert(call_id);
+        self.staged_proposal_calls.insert(call_id.clone());
+        self.transcript_evidence.record_proposal_state(
+            &call_id,
+            "narwhal_create_box",
+            true,
+            "awaiting_human_review",
+        );
         Ok(json!({"status":"box_approval_required","proposal":proposal}))
     }
     pub fn decide_box(
@@ -2374,7 +2593,20 @@ impl Conversation {
         let approved = proposal.clone();
         let decision = self.box_gate.decide(proposal, current, accepted)?;
         if decision["status"] == "approved_box" {
-            self.verification.approved_box(approved);
+            self.verification.approved_box(approved.clone());
+            self.transcript_evidence.record_proposal_state(
+                &approved.call_id,
+                "narwhal_create_box",
+                false,
+                "approved_pending_execution",
+            );
+        } else {
+            self.transcript_evidence.record_proposal_state(
+                &approved.call_id,
+                "narwhal_create_box",
+                false,
+                "box_rejected",
+            );
         }
         Ok(decision)
     }
@@ -2427,6 +2659,12 @@ impl Conversation {
             context,
             self.review_clock.now_ms(),
         )?;
+        self.transcript_evidence.record_proposal_state(
+            &call_id,
+            "narwhal_create_primitive",
+            true,
+            "awaiting_human_review",
+        );
         Ok(json!({"status":"awaiting_human","review":descriptor,"enabled":false}))
     }
     pub fn accepted_review_state(
@@ -2458,14 +2696,28 @@ impl Conversation {
     ) -> Result<Value, &'static str> {
         self.check_review_decision(&token)?;
         self.accepted_review_scope(&token.owner, binding, &token.call_id)?;
-        self.review_book.decide(
+        let call_id = token.call_id.clone();
+        let out = self.review_book.decide(
             token,
             &self.binding,
             action,
             current,
             allow,
             self.review_clock.now_ms(),
-        )
+        );
+        if out.is_ok() {
+            self.transcript_evidence.record_proposal_state(
+                &call_id,
+                "narwhal_create_primitive",
+                false,
+                if allow {
+                    "approved_pending_execution"
+                } else {
+                    "review_denied"
+                },
+            );
+        }
+        out
     }
     pub fn consume_accepted_review(
         &mut self,
@@ -2486,8 +2738,39 @@ impl Conversation {
     ) -> Result<Value, &'static str> {
         self.check_review_decision(&token)?;
         self.accepted_review_scope(&token.owner, binding, &token.call_id)?;
-        self.review_book
-            .publication(token, &self.binding, outcome, self.review_clock.now_ms())
+        let call_id = token.call_id.clone();
+        let out =
+            self.review_book
+                .publication(token, &self.binding, outcome, self.review_clock.now_ms());
+        if out.is_ok() {
+            if let Some(oid) = self.review_book.publication_object_id(&call_id) {
+                let _ = self.transcript_evidence.record_receipt(
+                    crate::transcript_evidence::HostReceipt {
+                        receipt_id: format!("accepted_review:{call_id}"),
+                        source: crate::transcript_evidence::ReceiptSource::AcceptedReview,
+                        call_id,
+                        tool: "narwhal_create_primitive".into(),
+                        document_session: self.binding.document_context.clone(),
+                        document_fingerprint: None,
+                        undo_serial: None,
+                        applied: true,
+                        exported: false,
+                        undo_performed: false,
+                        object_ids: vec![oid],
+                        object_fingerprints: std::collections::BTreeMap::new(),
+                        target_block_id: None,
+                    },
+                );
+            } else {
+                self.transcript_evidence.record_proposal_state(
+                    &call_id,
+                    "narwhal_create_primitive",
+                    false,
+                    "review_publication_not_confirmed",
+                );
+            }
+        }
+        out
     }
     pub fn accepted_review_result(
         &mut self,
@@ -2779,6 +3062,34 @@ impl Conversation {
             self.verification.observe(token.request, call, result);
             self.review_book.observe_read(token.request, call, result);
             self.review_book.mark_result_recorded(&token, &call.id);
+            if call.name == "narwhal_create_box" {
+                if let Some((Some(oid), true)) = self.verification.receipt_info(&call.id) {
+                    let _ = self.transcript_evidence.record_receipt(
+                        crate::transcript_evidence::HostReceipt {
+                            receipt_id: format!("box_verification:{}", call.id),
+                            source: crate::transcript_evidence::ReceiptSource::BoxVerification,
+                            call_id: call.id.clone(),
+                            tool: "narwhal_create_box".into(),
+                            document_session: self.binding.document_context.clone(),
+                            document_fingerprint: None,
+                            undo_serial: None,
+                            applied: true,
+                            exported: false,
+                            undo_performed: false,
+                            object_ids: vec![oid],
+                            object_fingerprints: std::collections::BTreeMap::new(),
+                            target_block_id: None,
+                        },
+                    );
+                } else {
+                    self.transcript_evidence.record_proposal_state(
+                        &call.id,
+                        "narwhal_create_box",
+                        false,
+                        "box_not_confirmed",
+                    );
+                }
+            }
         }
         let recovery_advice: Vec<_> = reply
             .tool_calls
@@ -3022,6 +3333,8 @@ impl Conversation {
         self.retained_unresolved_work = capsule.unresolved_work.clone();
         self.receipt_timeline
             .seed_resumed_receipts(&capsule.receipts);
+        self.transcript_evidence
+            .seed_from_resume_capsule(&capsule, &current);
         self.history.push(summary_message);
 
         Ok(json!({
@@ -3228,6 +3541,169 @@ impl Conversation {
             "report": report,
         }))
     }
+
+    fn live_gate_counts(&self) -> (usize, usize, usize) {
+        let (mod_approvals, mod_tickets) = self.modeling.live_ticket_counts();
+        let (rev_approvals, rev_tickets) = self.review_book.live_counts(self.review_clock.now_ms());
+        let exp_tickets = usize::from(self.exports.has_in_flight())
+            + usize::from(self.external_exports.has_in_flight());
+        let permits = self.visual_permits.len() + self.external_visuals.live_permit_count();
+        (
+            mod_approvals + rev_approvals,
+            mod_tickets + rev_tickets + exp_tickets,
+            permits,
+        )
+    }
+
+    pub fn transcript_evidence(&self) -> Value {
+        let (approvals, tickets, permits) = self.live_gate_counts();
+        self.transcript_evidence
+            .snapshot(approvals, tickets, permits)
+    }
+
+    pub fn record_transcript_receipt(
+        &mut self,
+        binding: Binding,
+        receipt: crate::transcript_evidence::HostReceipt,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding || receipt.document_session != self.binding.document_context {
+            return Err("transcript_context_stale");
+        }
+        let outcome = self.transcript_evidence.record_receipt(receipt)?;
+        Ok(json!({
+            "status": "transcript_receipt_recorded",
+            "block_id": outcome.block_id,
+            "duplicate": outcome.duplicate,
+            "recomputed_block_ids": outcome.recomputed_block_ids,
+            "snapshot": self.transcript_evidence(),
+        }))
+    }
+
+    pub fn record_transcript_read(
+        &mut self,
+        binding: Binding,
+        read: crate::transcript_evidence::HostReadBatch,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding || read.document_session != self.binding.document_context {
+            return Err("transcript_context_stale");
+        }
+        if !self.binding.allow_reads {
+            return Err("tools_not_authorized");
+        }
+        let recomputed_block_ids = self.transcript_evidence.record_read(read)?;
+        Ok(json!({
+            "status": "transcript_read_recorded",
+            "recomputed_block_ids": recomputed_block_ids,
+            "snapshot": self.transcript_evidence(),
+        }))
+    }
+
+    pub fn record_transcript_edit(
+        &mut self,
+        binding: Binding,
+        edit: crate::transcript_evidence::HostEditEvent,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding || edit.document_session != self.binding.document_context {
+            return Err("transcript_context_stale");
+        }
+        let recomputed_block_ids = self.transcript_evidence.record_edit(edit)?;
+        Ok(json!({
+            "status": "transcript_edit_recorded",
+            "recomputed_block_ids": recomputed_block_ids,
+            "snapshot": self.transcript_evidence(),
+        }))
+    }
+
+    pub fn record_transcript_undo(
+        &mut self,
+        binding: Binding,
+        undo: crate::transcript_evidence::HostUndoEvent,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding || undo.document_session != self.binding.document_context {
+            return Err("transcript_context_stale");
+        }
+        let recomputed_block_ids = self.transcript_evidence.record_undo(undo)?;
+        Ok(json!({
+            "status": "transcript_undo_recorded",
+            "recomputed_block_ids": recomputed_block_ids,
+            "snapshot": self.transcript_evidence(),
+        }))
+    }
+
+    pub fn sync_transcript_context(
+        &mut self,
+        binding: Binding,
+        context: crate::transcript_evidence::HostContextSync,
+    ) -> Result<Value, &'static str> {
+        if binding != self.binding || context.document_session != self.binding.document_context {
+            return Err("transcript_context_stale");
+        }
+        let recomputed_block_ids = self.transcript_evidence.sync_context(context)?;
+        Ok(json!({
+            "status": "transcript_context_synced",
+            "recomputed_block_ids": recomputed_block_ids,
+            "snapshot": self.transcript_evidence(),
+        }))
+    }
+
+    pub fn export_transcript_history(&self) -> Result<Value, &'static str> {
+        let archive = self
+            .transcript_evidence
+            .export_history_archive(&self.binding.document_context)?;
+        let archive_json = archive.to_json()?;
+        Ok(json!({
+            "status": "transcript_history",
+            "archive": archive,
+            "archive_json": archive_json,
+            "authority_carried": false,
+            "requires_current_reads": true,
+            "requires_fresh_authority": true,
+        }))
+    }
+
+    pub fn reopen_transcript_history(
+        &mut self,
+        binding: Binding,
+        archive_json: &str,
+        current: crate::transcript_evidence::HostContextSync,
+    ) -> Result<Value, &'static str> {
+        if self.pending.is_some()
+            || self.calls.is_some()
+            || self.modeling.has_in_flight()
+            || self.exports.has_in_flight()
+            || self.external_exports.has_in_flight()
+        {
+            return Err("transcript_reopen_busy");
+        }
+        binding.validate()?;
+        current.validate()?;
+        if current.document_session != binding.document_context {
+            return Err("transcript_history_document_mismatch");
+        }
+        let archive =
+            crate::transcript_evidence::TranscriptHistoryArchive::parse_json(archive_json)?;
+        if archive.document_context != binding.document_context {
+            return Err("transcript_history_document_mismatch");
+        }
+        self.rebind(binding)?;
+        self.transcript_evidence
+            .reopen_history_archive(archive, current)?;
+        let (approvals, tickets, permits) = self.live_gate_counts();
+        Ok(json!({
+            "status": "transcript_history_reopened",
+            "generation": self.generation,
+            "authority_carried": false,
+            "modeling_mode": "review",
+            "requires_current_reads": true,
+            "requires_fresh_authority": true,
+            "live_approvals_recreated": approvals,
+            "live_tickets_recreated": tickets,
+            "live_permits_recreated": permits,
+            "publication_callbacks_triggered": 0,
+            "undo_triggered": 0,
+            "snapshot": self.transcript_evidence(),
+        }))
+    }
 }
 
 #[derive(Deserialize)]
@@ -3236,6 +3712,33 @@ pub enum Input {
     State,
     Diagnostics,
     ReceiptTimeline {},
+    TranscriptEvidence {},
+    RecordTranscriptReceipt {
+        binding: Binding,
+        receipt: crate::transcript_evidence::HostReceipt,
+    },
+    RecordTranscriptRead {
+        binding: Binding,
+        read: crate::transcript_evidence::HostReadBatch,
+    },
+    RecordTranscriptEdit {
+        binding: Binding,
+        edit: crate::transcript_evidence::HostEditEvent,
+    },
+    RecordTranscriptUndo {
+        binding: Binding,
+        undo: crate::transcript_evidence::HostUndoEvent,
+    },
+    SyncTranscriptContext {
+        binding: Binding,
+        context: crate::transcript_evidence::HostContextSync,
+    },
+    ExportTranscriptHistory {},
+    ReopenTranscriptHistory {
+        binding: Binding,
+        archive_json: String,
+        current: crate::transcript_evidence::HostContextSync,
+    },
     ProviderLimitRecovery {
         enabled: bool,
     },

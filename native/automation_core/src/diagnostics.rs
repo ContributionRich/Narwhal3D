@@ -183,6 +183,14 @@ fn operation(op: &str) -> bool {
             | "close_pinned_read"
             | "reconcile_resume_capsule"
             | "set_tool_subset"
+            | "transcript_evidence"
+            | "record_transcript_receipt"
+            | "record_transcript_read"
+            | "record_transcript_edit"
+            | "record_transcript_undo"
+            | "sync_transcript_context"
+            | "export_transcript_history"
+            | "reopen_transcript_history"
     )
 }
 fn safe_code(code: &str) -> &'static str {
@@ -344,6 +352,13 @@ impl Trace {
                     "resume_capsule" => "resume_capsule",
                     "resumed" => "resumed",
                     "resume_reconciliation_report" => "resume_reconciliation_report",
+                    "transcript_receipt_recorded" => "transcript_receipt_recorded",
+                    "transcript_read_recorded" => "transcript_read_recorded",
+                    "transcript_edit_recorded" => "transcript_edit_recorded",
+                    "transcript_undo_recorded" => "transcript_undo_recorded",
+                    "transcript_context_synced" => "transcript_context_synced",
+                    "transcript_history" => "transcript_history",
+                    "transcript_history_reopened" => "transcript_history_reopened",
                     _ => "other",
                 };
                 let calls = value["response"]["tool_calls"].as_array();
