@@ -6,7 +6,7 @@ use std::{
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     time::{Duration, Instant},
 };
 /// Default and ceiling for waiting on an exclusive holder of the host heavy-build lock.
@@ -78,18 +78,8 @@ impl Runner {
         c.current_dir(&self.out)
             .args(scope_args(self.cap, build, &unit)?)
             .args(&args);
-        let mut child = c
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(err)?;
-        let stdout = child.stdout.take().unwrap();
-        let stderr = child.stderr.take().unwrap();
-        let a = std::thread::spawn(move || output_tail(stdout));
-        let b = std::thread::spawn(move || output_tail(stderr));
-        let status = child.wait().map_err(err)?;
-        let mut bytes = a.join().map_err(|_| "output reader panic")?.map_err(err)?;
-        bytes.extend(b.join().map_err(|_| "output reader panic")?.map_err(err)?);
+        let (status, bytes) =
+            run_captured(&mut c, &self.out, &format!("command-{:04}", self.serial)).map_err(err)?;
         fs::write(log, &bytes).map_err(err)?;
         let out = String::from_utf8_lossy(&bytes).into_owned();
         let timing = serde_json::json!({"command":self.serial,"argv":args,"build":build,

@@ -468,9 +468,55 @@ pub fn output_tail(mut input: impl std::io::Read) -> std::io::Result<Vec<u8>> {
     }
     Ok(buf.into_iter().collect())
 }
+/// Run `command` with stdout/stderr captured in files under `dir`, not pipes, and
+/// return its status and the 512 KiB tails (stdout then stderr). Completion is the
+/// child's exit: a descendant that outlives it (a scope shim's RuntimeMaxSec timer, a
+/// daemonised helper) cannot hold the capture open. MEASURED in gate 38: pipe capture
+/// waited for the gate shim's `sleep RuntimeMaxSec` child, so every 50 s mutant build
+/// reported exactly 605 s and the driver suites ran for 8+ hours.
+pub fn run_captured(
+    command: &mut std::process::Command,
+    dir: &std::path::Path,
+    stem: &str,
+) -> std::io::Result<(std::process::ExitStatus, Vec<u8>)> {
+    let paths = [
+        dir.join(format!("{stem}.stdout")),
+        dir.join(format!("{stem}.stderr")),
+    ];
+    let status = command
+        .stdout(std::fs::File::create(&paths[0])?)
+        .stderr(std::fs::File::create(&paths[1])?)
+        .status()?;
+    let mut bytes = Vec::new();
+    for path in &paths {
+        bytes.extend(output_tail(std::fs::File::open(path)?)?);
+        std::fs::remove_file(path)?;
+    }
+    Ok((status, bytes))
+}
 #[cfg(test)]
 mod resource_tests {
     use super::*;
+    #[test]
+    fn capture_ends_with_the_child_not_its_lingering_descendants() {
+        let dir = std::env::temp_dir().join(format!("atd-capture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let started = std::time::Instant::now();
+        let (status, out) = run_captured(
+            std::process::Command::new("sh").args(["-c", "sleep 20 & echo out; echo err >&2"]),
+            &dir,
+            "c",
+        )
+        .unwrap();
+        assert!(status.success());
+        assert_eq!(out, b"out\nerr\n");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "capture waited for a descendant"
+        );
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+        std::fs::remove_dir(&dir).unwrap();
+    }
     #[test]
     fn bounds() {
         for cap in [1024, 1536] {
