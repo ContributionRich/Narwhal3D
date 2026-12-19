@@ -6695,8 +6695,24 @@ impl Session {
                     _ => return None,
                 })
             }
-            // MEASURED preview.preview_ellipse (`picked_ellipse`, op 4), default mode.
-            CommandId::Ellipse if self.ellipse_mode == ellipse::Mode::Default => {
+            // MEASURED preview._variant_preview: Diameter / FromFoci (op 11).
+            CommandId::Ellipse
+                if matches!(
+                    self.ellipse_mode,
+                    ellipse::Mode::Diameter | ellipse::Mode::FromFoci
+                ) =>
+            {
+                if pts.len() == 1 {
+                    return Some(vec![vec![first, cursor]]);
+                }
+                let third = pts.get(2).copied().unwrap_or(cursor);
+                let d = flat(&[first, pts[1], third, self.cplane.z]);
+                let foci = u32::from(self.ellipse_mode == ellipse::Mode::FromFoci);
+                rows(11, &d, N, foci)
+            }
+            // MEASURED preview.preview_ellipse (`picked_ellipse`, op 4): every other mode
+            // (Default, Vertical, Corner) draws the picked ellipse.
+            CommandId::Ellipse => {
                 let axis = pts.get(1).copied().unwrap_or(first);
                 let axis2 = pts.get(2).copied().unwrap_or(cursor);
                 let n = pts.len().min(3);
@@ -6714,6 +6730,66 @@ impl Session {
                     }
                     _ => None,
                 }
+            }
+            // MEASURED preview._variant_preview: the Star (op 12; stage 1 the live
+            // polygon, stage 2 the alternating radii), in CPlane-local coordinates.
+            CommandId::Polygon if self.polygon.variant == crate::polygon::Variant::Star => {
+                let outer = pts.get(1).copied().unwrap_or(cursor);
+                let local = |p: [f64; 3]| self.cplane.from_world(p);
+                let (c, o, q) = (local(first), local(outer), local(cursor));
+                let d = [c[0], c[1], o[0], o[1], q[0], q[1]];
+                let stage = if pts.len() == 1 { 1 } else { 2 };
+                let sides = self.polygon.num_sides as usize;
+                let r = rows(12, &d, sides, stage)?;
+                Some(
+                    r.into_iter()
+                        .map(|row| {
+                            row.into_iter()
+                                .map(|p| self.cplane.to_world(p[0], p[1], p[2]))
+                                .collect()
+                        })
+                        .collect(),
+                )
+            }
+            // MEASURED preview.preview_polygon, Edge: op 13 solves the local frame from
+            // the edge (its end the cursor until picked), op 3 draws it (Flip winds back).
+            CommandId::Polygon if self.polygon.variant == crate::polygon::Variant::Edge => {
+                let end = pts.get(1).copied().unwrap_or(cursor);
+                let flip = matches!(self.protocol.option_value("Flip"), Some(Value::Bool(true)));
+                let direction = if flip { -1.0 } else { 1.0 };
+                let (a, b) = (self.cplane.from_world(first), self.cplane.from_world(end));
+                let sides = self.polygon.num_sides as usize;
+                let frame = rows(13, &[a[0], a[1], a[2], b[0], b[1], direction], sides, 0)?;
+                let Some(f) = frame.first().filter(|f| f.len() == 2) else {
+                    return Some(Vec::new());
+                };
+                let center = self.cplane.to_world(f[0][0], f[0][1], f[0][2]);
+                let mut d = flat(&[center, self.cplane.x, self.cplane.y]);
+                d.extend([f[1][0], f[1][1], direction]);
+                rows(3, &d, sides, 1)
+            }
+            // MEASURED preview.preview_arraypolar: the angle-stage guide circle about the
+            // centre through the cursor, and the centre-cursor line.
+            CommandId::ArrayPolar => {
+                let kinds: Vec<u8> = self
+                    .protocol
+                    .args
+                    .iter()
+                    .map(|a| u8::from(matches!(a, Arg::Point(_))))
+                    .collect();
+                let center = match self.protocol.args.get(1) {
+                    Some(Arg::Point(p)) => *p,
+                    _ => [0.0; 3],
+                };
+                narwhal_pure_core::preview_compute_arraypolar::compute_arraypolar_preview(
+                    &kinds,
+                    center,
+                    cursor,
+                    self.cplane.x,
+                    self.cplane.y,
+                    N,
+                )
+                .ok()
             }
             // MEASURED preview.preview_polygon: the centre variant, its corner at the
             // cursor (radius and phase in the CPlane), NumSides and Inscribed live.
@@ -6741,6 +6817,44 @@ impl Session {
         }
     }
 
+    /// MEASURED `preview.preview_array`: after the first cell corner, the cell rectangle
+    /// from it to the cursor (pure_core op 6 in the CPlane, at the corner's height).
+    fn array_cell_preview(&self, cursor: [f64; 3]) -> Option<Vec<Vec<[f64; 3]>>> {
+        let snap = self.array.snapshot(&self.protocol);
+        if snap.role != array::Role::OtherCorner || snap.flags & array::ARRAY_HAS_CORNER == 0 {
+            return None;
+        }
+        let a = self.cplane.from_world(snap.corner);
+        let b = self.cplane.from_world(cursor);
+        let d = [a[0], a[1], a[2], b[0], b[1], a[2]];
+        let r = narwhal_pure_core::preview_primitives::sample(6, &d, 0, 0).ok()?;
+        Some(
+            r.into_iter()
+                .map(|row| {
+                    row.into_iter()
+                        .map(|p| self.cplane.to_world(p[0], p[1], p[2]))
+                        .collect()
+                })
+                .collect(),
+        )
+    }
+
+    /// `Array` at "Press Enter to accept": the selection's names and the copy offsets
+    /// the preview draws them at (MEASURED `preview.preview_array`); `None` elsewhere.
+    pub fn array_preview_offsets(&self) -> Option<(Vec<String>, Vec<[f64; 3]>)> {
+        if self.state != State::Active || self.command != Some(CommandId::Array) {
+            return None;
+        }
+        if self.array.role(&self.protocol) != array::Role::Accept {
+            return None;
+        }
+        let axes = [self.cplane.x, self.cplane.y, self.cplane.z];
+        match self.array.payload(&self.protocol, axes).ok()? {
+            Payload::CreateArray(r) => Some((r.names, r.offsets)),
+            _ => None,
+        }
+    }
+
     /// A solid primitive's display-only wireframe at `cursor` (`None`: not one of them).
     pub fn primitive_preview(&self, cursor: [f64; 3]) -> Option<Vec<Vec<[f64; 3]>>> {
         if self.state != State::Active {
@@ -6748,6 +6862,9 @@ impl Session {
         }
         if let Some(w) = self.curve_preview(cursor) {
             return Some(w);
+        }
+        if self.command == Some(CommandId::Array) {
+            return self.array_cell_preview(cursor);
         }
         if self.command == Some(CommandId::Cylinder) {
             return Some(self.cylinder_preview(cursor));

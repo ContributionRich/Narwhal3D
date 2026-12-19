@@ -1,0 +1,1586 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Curve commands the host runs itself: InterpCrv, Helix, Spiral, Parabola and HandleCurve.
+//!
+//! Ported from `narwhal3d/commands.py` (InterpCrvCmd, HelixCmd, SpiralCmd, `_CoilCmd`,
+//! `_StickySizeMixin`, ParabolaCmd, HandleCurveCmd): the same prompts, options, defaults,
+//! report lines, object names (`next_name`) and layers. Prompts and option parsing are
+//! command_core's `Protocol` (the Python `Command` base port); every curve is the exact
+//! NURBS the Python command builds through the same pure_core solver (interpolation,
+//! coil plan, parabola control net, HandleCurve plan), added as ONE Undo record.
+//!
+//! Each command draws `preview.py`'s live preview with the same pure_core ops
+//! ([`App::curve3_preview`]); display only, nothing reaches the document before the
+//! command finishes.
+//!
+//! Not implemented yet (refused by name, never approximated): Helix/Spiral `AroundCurve`.
+//! OURS: the document tolerance is the Python default 0.01 (`units.document_tolerance`
+//! with no model), as the native Polyline autoclose uses.
+use super::{App, Changed};
+use crate::document::{Geometry, NurbsCurve};
+use crate::tess::P3;
+use narwhal_command_core::handle_curve_session_v1 as hcs;
+use narwhal_command_core::protocol::{
+    Arg, CPlane, Context, Descriptor, Next, OptionEvent, OptionKind, OptionSpec, Protocol,
+    StepKind, Value,
+};
+use narwhal_command_core::text;
+use narwhal_pure_core::coords_message::{py_format_g, py_format_g_prec};
+use std::sync::Arc;
+
+/// `_document_tolerance(ctx)` with no model: the documented default.
+const TOLERANCE: f64 = 0.01;
+/// `_CoilCmd.DEFAULT_TURNS`.
+const DEFAULT_TURNS: f64 = 10.0;
+/// `preview.py` sampling: 24 samples per InterpCrv span, 64 for a parabola.
+const INTERP_SAMPLES: u32 = 24;
+const CURVE_SAMPLES: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    InterpCrv,
+    Helix,
+    Spiral,
+    Parabola,
+    HandleCurve,
+}
+
+const NAMES: [(&str, Kind); 5] = [
+    ("InterpCrv", Kind::InterpCrv),
+    ("Helix", Kind::Helix),
+    ("Spiral", Kind::Spiral),
+    ("Parabola", Kind::Parabola),
+    ("HandleCurve", Kind::HandleCurve),
+];
+
+/// The command names this module runs (for `HOST_RUN_COMMANDS`).
+#[cfg(test)]
+pub(super) fn names() -> Vec<&'static str> {
+    NAMES.iter().map(|(n, _)| *n).collect()
+}
+
+/// `_StickySizeMixin` values, per command for the process (Helix radius; Spiral radii).
+#[derive(Clone, Debug)]
+pub(super) struct Sticky {
+    helix: f64,
+    spiral: [f64; 2],
+}
+
+impl Default for Sticky {
+    fn default() -> Self {
+        Self {
+            helix: 1.0,
+            spiral: [1.0, 0.0],
+        }
+    }
+}
+
+/// `_CoilCmd` state.
+#[derive(Clone, Debug, Default)]
+struct Coil {
+    pitch_mode: bool,
+    reverse: bool,
+    vertical: bool,
+    flat: bool,
+    diameter: bool,
+    /// A typed radius waiting on the radius prompt (`_locked_radius`).
+    locked: Option<f64>,
+    /// Helix Vertical: a typed axis length waiting for Enter (`_locked_axis`).
+    locked_axis: Option<f64>,
+    last_turns: f64,
+    last_pitch: f64,
+}
+
+/// A running curve command.
+pub(super) struct Running {
+    kind: Kind,
+    proto: Protocol,
+    hc: Option<hcs::HandleCurveSessionV1>,
+    hc_request: u64,
+    coil: Coil,
+    vertex: bool,
+}
+
+fn quiet() -> Changed {
+    Changed {
+        redraw: true,
+        ..Default::default()
+    }
+}
+
+fn edited() -> Changed {
+    Changed {
+        redraw: true,
+        geometry: true,
+        upload: true,
+    }
+}
+
+fn sub(a: P3, b: P3) -> P3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot(a: P3, b: P3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn mode(name: &str) -> OptionSpec {
+    OptionSpec {
+        name: name.into(),
+        kind: OptionKind::Mode,
+        default: None,
+    }
+}
+
+fn toggle(name: &str) -> OptionSpec {
+    OptionSpec {
+        name: name.into(),
+        kind: OptionKind::Toggle,
+        default: Some(Value::Bool(false)),
+    }
+}
+
+fn number(name: &str, v: f64) -> OptionSpec {
+    OptionSpec {
+        name: name.into(),
+        kind: OptionKind::NumberValue,
+        default: Some(Value::Number(v)),
+    }
+}
+
+fn descriptor(
+    name: &str,
+    steps: &[(&str, StepKind)],
+    variable_points: bool,
+    options: Vec<OptionSpec>,
+) -> Arc<Descriptor> {
+    Arc::new(Descriptor {
+        name: name.into(),
+        steps: steps.iter().map(|(s, k)| ((*s).into(), *k)).collect(),
+        variable_points,
+        options,
+        preselect_names: 0,
+        cancel_on_empty_set: false,
+        silent_empty_cancel: false,
+        mode_switches: Vec::new(),
+        step_options: Vec::new(),
+    })
+}
+
+/// MEASURED `_CoilCmd.options` (Spiral puts `Flat` first).
+fn coil_options(spiral: bool) -> Vec<OptionSpec> {
+    let mut o = Vec::new();
+    if spiral {
+        o.push(mode("Flat"));
+    }
+    o.extend([
+        mode("Vertical"),
+        mode("AroundCurve"),
+        OptionSpec {
+            name: "Diameter/Radius".into(),
+            kind: OptionKind::Enum(vec!["Radius".into(), "Diameter".into()]),
+            default: Some(Value::Text("Radius".into())),
+        },
+        mode("Mode"),
+        number("Turns", DEFAULT_TURNS),
+        number("Pitch", 1.0),
+        mode("ReverseTwist"),
+    ]);
+    o
+}
+
+const HELIX_STEPS: [(&str, StepKind); 3] = [
+    ("Start of axis:", StepKind::Point),
+    ("End of axis:", StepKind::Point),
+    ("Radius and start point:", StepKind::Distance),
+];
+const SPIRAL_STEPS: [(&str, StepKind); 4] = [
+    ("Start of axis:", StepKind::Point),
+    ("End of axis:", StepKind::Point),
+    ("First radius and start point:", StepKind::Distance),
+    ("Second radius:", StepKind::Distance),
+];
+const FOCUS_STEPS: [(&str, StepKind); 3] = [
+    ("Parabola focus:", StepKind::Point),
+    ("Parabola direction:", StepKind::Point),
+    ("Parabola end:", StepKind::Point),
+];
+const VERTEX_STEPS: [(&str, StepKind); 3] = [
+    ("Vertex:", StepKind::Point),
+    ("Focus:", StepKind::Point),
+    ("End:", StepKind::Point),
+];
+
+fn new_protocol(kind: Kind) -> Protocol {
+    let desc = match kind {
+        Kind::InterpCrv => descriptor(
+            "InterpCrv",
+            &[("Start of curve:", StepKind::Point)],
+            true,
+            vec![mode("Close"), mode("Undo")],
+        ),
+        Kind::Helix => descriptor("Helix", &HELIX_STEPS, false, coil_options(false)),
+        Kind::Spiral => descriptor("Spiral", &SPIRAL_STEPS, false, coil_options(true)),
+        Kind::Parabola => descriptor(
+            "Parabola",
+            &FOCUS_STEPS,
+            false,
+            vec![
+                toggle("MarkFocus"),
+                toggle("Half"),
+                mode("Focus"),
+                mode("Vertex"),
+            ],
+        ),
+        // The HandleCurve session owns its own protocol.
+        Kind::HandleCurve => descriptor("HandleCurve", &[], false, Vec::new()),
+    };
+    let mut p = Protocol::new(desc);
+    let _ = p.begin(&Context::default());
+    p
+}
+
+fn points(p: &Protocol) -> Vec<P3> {
+    p.args
+        .iter()
+        .filter_map(|a| match a {
+            Arg::Point(q) => Some(*q),
+            _ => None,
+        })
+        .collect()
+}
+
+fn scalar(a: Option<&Arg>) -> Option<f64> {
+    match a {
+        Some(Arg::Number(v)) => Some(*v),
+        _ => None,
+    }
+}
+
+fn curve(order: usize, knots: Vec<f64>, cvs: &[P3]) -> NurbsCurve {
+    NurbsCurve {
+        order,
+        knots,
+        cvs: cvs.iter().flat_map(|p| [p[0], p[1], p[2], 1.0]).collect(),
+        rational: false,
+    }
+}
+
+/// `interpolate._raise_native`'s messages for this module's codes, with the coincident
+/// pair named as the Python wrapper reports it.
+fn interp_error(points: &[P3], code: i32, closed: bool) -> String {
+    let n = points.len();
+    let pairs = if closed { n } else { n.saturating_sub(1) };
+    if let Some(k) = (0..pairs).find(|&k| {
+        let d = sub(points[(k + 1) % n], points[k]);
+        dot(d, d).sqrt() <= 0.0
+    }) {
+        return if closed {
+            format!(
+                "points {k} and {} are coincident, so a closed curve through them is undefined; \
+                 remove the duplicate",
+                (k + 1) % n
+            )
+        } else {
+            format!(
+                "points {k} and {} are coincident, so a Chord parameterisation is undefined; \
+                 remove the duplicate or use Uniform",
+                k + 1
+            )
+        };
+    }
+    match code {
+        -4 if closed => "the closed interpolation system is singular; the points are probably \
+                         spaced too unevenly for this parameterisation"
+            .into(),
+        -4 => "the interpolation system is singular; the points are probably coincident or \
+               collinear in a way this parameterisation cannot express"
+            .into(),
+        -3 => "interpolation exceeds the native size or degree limit (2048)".into(),
+        _ => "native interpolation refused invalid or non-finite input".into(),
+    }
+}
+
+/// `bridge.make_interpolated_curve(points, 3, closed=...)` (Chord knots): the exact cubic
+/// THROUGH the points, openNURBS knots (the full vector's ends dropped).
+pub(super) fn interpolated(points: &[P3], closed: bool) -> Result<NurbsCurve, String> {
+    use narwhal_pure_core::interpolate as ip;
+    const CHORD: u8 = 1;
+    let r = if closed {
+        let pts = ip::normalize_closed_polyline(points);
+        ip::solve_closed(pts, CHORD).map_err(|c| interp_error(pts, c, true))
+    } else {
+        ip::solve_open(points, 3, CHORD).map_err(|c| interp_error(points, c, false))
+    };
+    let (ctrl, knots, p) = r?;
+    Ok(curve(p + 1, knots[1..knots.len() - 1].to_vec(), &ctrl))
+}
+
+/// `conics.parabola_from_focus` / `parabola_from_vertex`: the exact quadratic, its vertex
+/// and focus.
+fn parabola(pts: &[P3], vertex_first: bool, half: bool) -> Result<(NurbsCurve, P3, P3), String> {
+    use narwhal_pure_core::conic_modes as cm;
+    let r = if vertex_first {
+        cm::parabola_from_vertex_net(pts[0], pts[1], pts[2], half)
+    } else {
+        cm::parabola_from_focus_net(pts[0], pts[1], pts[2], half)
+    };
+    let s = r.map_err(|e| {
+        match e {
+            cm::ConicNetError::CoincidentEnds => "start and end must be different",
+            cm::ConicNetError::InvalidThroughPoint => {
+                "the through point must lie in the conic plane inside the control triangle"
+            }
+            cm::ConicNetError::HyperbolaEndOnAxis => "end must lie off the center-focus axis",
+            cm::ConicNetError::InvalidInput => "invalid conic, parabola, or hyperbola inputs",
+        }
+        .to_string()
+    })?;
+    let m = s.meta;
+    Ok((
+        NurbsCurve {
+            order: 3,
+            knots: s.knots.to_vec(),
+            cvs: s.homogeneous.to_vec(),
+            rational: s.is_rational,
+        },
+        [m[0], m[1], m[2]],
+        [m[3], m[4], m[5]],
+    ))
+}
+
+impl Running {
+    fn name(&self) -> &'static str {
+        NAMES
+            .iter()
+            .find(|(_, k)| *k == self.kind)
+            .expect("named")
+            .0
+    }
+
+    fn coil(&self) -> bool {
+        matches!(self.kind, Kind::Helix | Kind::Spiral)
+    }
+
+    /// The radius step indices (`_radius_step_indices`).
+    fn radius_steps(&self) -> &'static [usize] {
+        match self.kind {
+            Kind::Helix => &[2],
+            Kind::Spiral => &[2, 3],
+            _ => &[],
+        }
+    }
+
+    /// `_StickySizeMixin._sticky_key`: the step whose `<default>` shows, while it is the
+    /// command's own (not the Diameter / Vertical replacement).
+    fn sticky_key(&self, sticky: &Sticky) -> Option<f64> {
+        let i = self.proto.step_index;
+        if self.proto.has_pending_option() || !self.coil() {
+            return None;
+        }
+        let own = match self.kind {
+            Kind::Helix => HELIX_STEPS.get(i).map(|s| s.0),
+            _ => SPIRAL_STEPS.get(i).map(|s| s.0),
+        };
+        let label = self.proto.steps().get(i).map(|s| s.0.as_str());
+        if own.is_none() || label != own {
+            return None;
+        }
+        match (self.kind, i) {
+            (Kind::Helix, 2) => Some(sticky.helix),
+            (Kind::Spiral, 2) => Some(sticky.spiral[0]),
+            (Kind::Spiral, 3) => Some(sticky.spiral[1]),
+            _ => None,
+        }
+    }
+
+    fn prompt(&self, sticky: &Sticky) -> String {
+        match self.kind {
+            Kind::HandleCurve => self
+                .hc
+                .as_ref()
+                .map(|s| s.current_prompt())
+                .unwrap_or_default(),
+            Kind::InterpCrv => {
+                if self.proto.has_pending_option() {
+                    return self.proto.prompt();
+                }
+                // MEASURED `_curve_point_prompt` / `_close_gated_prompt`.
+                let n = self.proto.args.len() + 1;
+                let base = match n {
+                    1 => "Start of curve:",
+                    2 => "Next point:",
+                    _ => "Next point. Press Enter when done:",
+                };
+                if n > 3 {
+                    return self.proto.prompt_with_base(Some(base));
+                }
+                let mut p = Protocol::new(descriptor(
+                    "InterpCrv",
+                    &[("Start of curve:", StepKind::Point)],
+                    true,
+                    vec![mode("Undo")],
+                ));
+                let _ = p.begin(&Context::default());
+                p.prompt_with_base(Some(base))
+            }
+            _ => {
+                let base = self.proto.prompt();
+                let Some(value) = self.sticky_key(sticky) else {
+                    return base;
+                };
+                let i = self.proto.step_index;
+                let label = self.proto.steps()[i].0.trim_end_matches(':').to_string();
+                match base.strip_prefix(&label) {
+                    Some(rest) => format!("{label} <{value:.3}>{rest}"),
+                    None => base,
+                }
+            }
+        }
+    }
+
+    /// `_CoilCmd._axis_end` (Vertical: the axis length along the CPlane normal).
+    fn axis(&self, cplane: &CPlane) -> Option<(P3, P3)> {
+        let start = match self.proto.args.first()? {
+            Arg::Point(p) => *p,
+            _ => return None,
+        };
+        match self.proto.args.get(1)? {
+            Arg::Point(p) => Some((start, *p)),
+            Arg::Number(l) => {
+                let z = cplane.z;
+                Some((start, [0, 1, 2].map(|i| start[i] + l * z[i])))
+            }
+            _ => None,
+        }
+    }
+
+    fn radius(&self, v: f64) -> Result<f64, String> {
+        let r = if self.coil.diameter { v / 2.0 } else { v };
+        if r <= 0.0 {
+            return Err("Radius must be greater than zero".into());
+        }
+        Ok(r)
+    }
+
+    fn turns(&self, axis_length: f64) -> Result<f64, String> {
+        let num = |n: &str, d: f64| match self.proto.option_value(n) {
+            Some(Value::Number(v)) => *v,
+            _ => d,
+        };
+        if self.coil.pitch_mode {
+            let pitch = num("Pitch", 0.0);
+            if pitch <= 0.0 {
+                return Err("Pitch must be greater than zero".into());
+            }
+            return Ok(axis_length / pitch);
+        }
+        let turns = num("Turns", DEFAULT_TURNS);
+        if turns <= 0.0 {
+            return Err("Turns must be greater than zero".into());
+        }
+        Ok(turns)
+    }
+}
+
+/// `_CoilCmd._radial_direction`: the CPlane X (else Y) axis with its axial part removed.
+fn radial_direction(cplane: &CPlane, start: P3, end: P3) -> Result<P3, String> {
+    let axis = sub(end, start);
+    let sq = dot(axis, axis);
+    for d in [cplane.x, cplane.y] {
+        let k = dot(d, axis) / sq;
+        let p = [0, 1, 2].map(|i| d[i] - axis[i] * k);
+        if dot(p, p) > 1e-20 {
+            return Ok(p);
+        }
+    }
+    Err("the axis has no usable radial direction".into())
+}
+
+/// `coil.make_curve`: the tolerance-qualified cubic helix / spiral and its deviation.
+#[allow(clippy::too_many_arguments)]
+fn coil_curve(
+    start: P3,
+    end: P3,
+    radial: P3,
+    r0: f64,
+    r1: f64,
+    turns: f64,
+    reverse: bool,
+    flat: bool,
+) -> Result<(NurbsCurve, f64), String> {
+    let finite = [r0, r1, turns].iter().all(|v| v.is_finite());
+    if !finite || turns <= 0.0 || turns > 1000.0 {
+        return Err("coil parameters must be finite; turns and tolerance must be positive".into());
+    }
+    let (poles, knots, dev) = narwhal_pure_core::coil::coil_curve(
+        start, end, radial, r0, r1, turns, reverse, TOLERANCE, flat,
+    )
+    .map_err(|c| {
+        if c == -4 {
+            "requested coil tolerance was not achieved".to_string()
+        } else {
+            "axis and radial direction must be non-zero".to_string()
+        }
+    })?;
+    Ok((curve(4, knots, &poles), dev))
+}
+
+fn cubic_bezier(c: &[P3], t: f64) -> P3 {
+    let s = 1.0 - t;
+    let w = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+    [0, 1, 2].map(|k| (0..4).map(|i| w[i] * c[i][k]).sum())
+}
+
+impl App {
+    fn curve3_cplane(&self) -> CPlane {
+        let [origin, x, y, z] = self.scene.camera().cplane;
+        CPlane { origin, x, y, z }
+    }
+
+    /// Starts one of this module's commands by name.
+    pub(super) fn curve3_command(&mut self, word: &str) -> Option<Changed> {
+        let word = word.trim_start_matches(['_', '-']);
+        let (name, kind) = NAMES
+            .into_iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(word))?;
+        self.hud.cmd.set_last(name);
+        if let Err(e) = self.ensure_authority() {
+            self.hud.cmd.message(format!("{name}: {e}"));
+            return Some(quiet());
+        }
+        let mut r = Running {
+            kind,
+            proto: new_protocol(kind),
+            hc: None,
+            hc_request: 0,
+            coil: Coil {
+                last_turns: DEFAULT_TURNS,
+                last_pitch: 1.0,
+                ..Default::default()
+            },
+            vertex: false,
+        };
+        if kind == Kind::HandleCurve {
+            match hcs::HandleCurveSessionV1::new(0, false, false, TOLERANCE) {
+                Ok((s, _)) => r.hc = Some(s),
+                Err(_) => {
+                    self.hud.cmd.message("HandleCurve: unable to start");
+                    return Some(quiet());
+                }
+            }
+        }
+        self.crv3 = Some(r);
+        self.curve3_ask();
+        Some(quiet())
+    }
+
+    fn curve3_ask(&mut self) {
+        let Some(r) = &self.crv3 else { return };
+        let text = r.prompt(&self.crv3_sticky);
+        self.sync();
+        self.hud.cmd.message(text);
+    }
+
+    fn curve3_end(&mut self, msg: Option<String>, changed: bool) -> Changed {
+        self.crv3 = None;
+        if let Some(m) = msg.filter(|m| !m.is_empty()) {
+            self.hud.cmd.message(m);
+        }
+        self.sync();
+        if changed {
+            edited()
+        } else {
+            quiet()
+        }
+    }
+
+    fn curve3_say(&mut self, msg: Option<String>) -> Changed {
+        if let Some(m) = msg.filter(|m| !m.is_empty()) {
+            self.hud.cmd.message(m);
+        }
+        self.curve3_ask();
+        quiet()
+    }
+
+    pub(super) fn curve3_cancel(&mut self) -> Changed {
+        if let Some(r) = self.crv3.as_ref() {
+            if r.kind == Kind::HandleCurve {
+                return self.curve3_end(Some("HandleCurve cancelled".into()), false);
+            }
+        }
+        let name = self.crv3.as_ref().map(Running::name).unwrap_or_default();
+        self.curve3_end(Some(format!("{name} cancelled")), false)
+    }
+
+    pub(super) fn curve3_click(&mut self, x: f64, y: f64) -> Changed {
+        match self.snapped(x, y) {
+            Some(s) => self.curve3_point(s.point),
+            None => Changed::default(),
+        }
+    }
+
+    /// Adds `geometry` named `base<n>` (in order) on the current layer as ONE record.
+    fn curve3_add(&mut self, items: Vec<(&str, Geometry)>) -> Result<Vec<String>, String> {
+        let mut attrs = Vec::new();
+        let mut geometry = Vec::new();
+        for (base, g) in items {
+            attrs.extend(self.history.named(base, [None]));
+            geometry.push(g);
+        }
+        let names: Vec<String> = attrs.iter().filter_map(|a| a.name.clone()).collect();
+        self.history.set_new_attrs(attrs, Vec::new());
+        self.history
+            .add_all(&mut self.scene.doc, geometry, crate::edit::DEFAULT_COLOR)?;
+        self.scene.rebuild();
+        Ok(names)
+    }
+
+    /// A located point: a click, or a typed point already parsed.
+    fn curve3_point(&mut self, q: P3) -> Changed {
+        let cplane = self.curve3_cplane();
+        let r = self.crv3.as_mut().expect("running");
+        match r.kind {
+            Kind::HandleCurve => self.curve3_handle(hcs::SessionInputV1::Point(q)),
+            Kind::InterpCrv => {
+                if r.proto.has_pending_option() {
+                    return quiet();
+                }
+                r.proto.args.push(Arg::Point(q));
+                self.curve3_after_interp_point()
+            }
+            Kind::Helix | Kind::Spiral => {
+                let i = r.proto.step_index;
+                if r.proto.has_pending_option() {
+                    return quiet();
+                }
+                // Vertical's axis-length step: the pick's height along the normal.
+                if i == 1 && r.coil.vertical {
+                    let start = points(&r.proto)[0];
+                    let l = dot(sub(q, start), cplane.z);
+                    let step = r.proto.advance_arg(Arg::Number(l));
+                    return self.curve3_step(step.next, step.message);
+                }
+                if r.radius_steps().contains(&i) {
+                    // A pick commits a locked typed radius (MEASURED #068 item 2).
+                    if let Some(v) = r.coil.locked.take() {
+                        let step = r.proto.advance_arg(Arg::Number(v));
+                        return self.curve3_step(step.next, step.message);
+                    }
+                    let Some((start, end)) = r.axis(&cplane) else {
+                        return quiet();
+                    };
+                    // `_distance_base`: the axis start (Spiral's second radius: the end).
+                    let base = if r.kind == Kind::Spiral && i == 3 {
+                        end
+                    } else {
+                        start
+                    };
+                    let step = r.proto.advance_arg(Arg::Number(text::dist(base, q)));
+                    return self.curve3_step(step.next, step.message);
+                }
+                match r.proto.feed_point(q) {
+                    Some(step) => self.curve3_step(step.next, step.message),
+                    None => quiet(),
+                }
+            }
+            Kind::Parabola => match r.proto.feed_point(q) {
+                Some(step) => self.curve3_step(step.next, step.message),
+                None => quiet(),
+            },
+        }
+    }
+
+    /// After InterpCrv gained a point: autoclose on the start point (MEASURED
+    /// `Command.on_point`: at least three other points, within the tolerance).
+    fn curve3_after_interp_point(&mut self) -> Changed {
+        let r = self.crv3.as_mut().expect("running");
+        let pts = points(&r.proto);
+        if pts.len() >= 4 && text::dist(pts[pts.len() - 1], pts[0]) <= TOLERANCE {
+            let mut unique = pts.clone();
+            unique.pop();
+            return self.curve3_interp(unique, true);
+        }
+        self.curve3_ask();
+        quiet()
+    }
+
+    fn curve3_interp(&mut self, pts: Vec<P3>, closed: bool) -> Changed {
+        if pts.len() < 2 {
+            return self.curve3_end(Some("Need at least 2 points".into()), false);
+        }
+        match interpolated(&pts, closed) {
+            Err(e) => self.curve3_end(Some(e), false),
+            Ok(c) => match self.curve3_add(vec![("InterpCrv", Geometry::Curve(c))]) {
+                Ok(n) => self.curve3_end(Some(format!("Created {}", n[0])), true),
+                Err(e) => self.curve3_end(Some(format!("InterpCrv: {e}")), false),
+            },
+        }
+    }
+
+    /// A protocol step's outcome for the fixed-step commands.
+    fn curve3_step(&mut self, next: Next, message: Option<String>) -> Changed {
+        match next {
+            Next::Execute => self.curve3_execute(),
+            Next::Finish | Next::Done => self.curve3_end(message, false),
+            Next::Continue => {
+                // MEASURED #068 item 8: a Helix axis end ON its start ends silently.
+                let r = self.crv3.as_ref().expect("running");
+                if r.kind == Kind::Helix && !r.coil.vertical && r.proto.step_index == 2 {
+                    let p = points(&r.proto);
+                    if p.len() == 2 && text::dist(p[0], p[1]) <= 1e-12 {
+                        return self.curve3_end(None, false);
+                    }
+                }
+                self.curve3_say(message)
+            }
+        }
+    }
+
+    fn curve3_execute(&mut self) -> Changed {
+        let cplane = self.curve3_cplane();
+        let r = self.crv3.as_ref().expect("running");
+        let name = r.name();
+        match r.kind {
+            Kind::Parabola => {
+                let pts = points(&r.proto);
+                let half = r.proto.option_value("Half") == Some(&Value::Bool(true));
+                let mark = r.proto.option_value("MarkFocus") == Some(&Value::Bool(true));
+                let (c, vertex, focus) = match parabola(&pts, r.vertex, half) {
+                    Ok(v) => v,
+                    Err(e) => return self.curve3_end(Some(format!("Parabola: {e}")), false),
+                };
+                let length = narwhal_pure_core::arclength::nurbs_curve_length(
+                    c.order, &c.knots, &c.cvs, c.rational,
+                )
+                .unwrap_or(f64::NAN);
+                let mut items = vec![("Parabola", Geometry::Curve(c))];
+                if mark {
+                    items.push(("Point", Geometry::Point(focus)));
+                }
+                if let Err(e) = self.curve3_add(items) {
+                    return self.curve3_end(Some(format!("Parabola: {e}")), false);
+                }
+                // MEASURED (research_preview_14 P49): six significant figures.
+                let msg = format!(
+                    "Focus to vertex distance = {}, length = {}",
+                    py_format_g(text::dist(focus, vertex)),
+                    py_format_g(length)
+                );
+                self.curve3_end(Some(msg), true)
+            }
+            Kind::Helix | Kind::Spiral => {
+                let spiral = r.kind == Kind::Spiral;
+                let built = (|| {
+                    let (start, end) = r.axis(&cplane).ok_or("missing axis")?;
+                    let axis_length = text::dist(start, end);
+                    if axis_length <= 1e-12 {
+                        return Err("axis start and end must be different".to_string());
+                    }
+                    if spiral && r.coil.flat && r.coil.pitch_mode {
+                        return Err("Pitch cannot take precedence in Flat mode".into());
+                    }
+                    let r0 = r.radius(scalar(r.proto.args.get(2)).unwrap_or(0.0))?;
+                    let r1 = if spiral {
+                        r.radius(scalar(r.proto.args.get(3)).unwrap_or(0.0))?
+                    } else {
+                        r0
+                    };
+                    let turns = r.turns(axis_length)?;
+                    let radial = radial_direction(&cplane, start, end)?;
+                    let flat = spiral && r.coil.flat;
+                    let (c, dev) =
+                        coil_curve(start, end, radial, r0, r1, turns, r.coil.reverse, flat)?;
+                    let pitch = if flat { 0.0 } else { axis_length / turns };
+                    Ok((c, dev, turns, pitch, r0, r1))
+                })();
+                let (c, dev, turns, pitch, r0, r1) = match built {
+                    Ok(v) => v,
+                    Err(e) => return self.curve3_end(Some(format!("{name}: {e}")), false),
+                };
+                // `_StickySizeMixin._feed`: record the values used.
+                let raw2 = scalar(r.proto.args.get(2)).unwrap_or(0.0);
+                let raw3 = scalar(r.proto.args.get(3)).unwrap_or(0.0);
+                let diameter = r.coil.diameter;
+                let n = match self.curve3_add(vec![(name, Geometry::Curve(c))]) {
+                    Ok(n) => n,
+                    Err(e) => return self.curve3_end(Some(format!("{name}: {e}")), false),
+                };
+                let size = if diameter { raw2 / 2.0 } else { raw2 }.abs();
+                if spiral {
+                    self.crv3_sticky.spiral = [size, raw3.abs()];
+                } else {
+                    self.crv3_sticky.helix = size;
+                }
+                let msg = if spiral {
+                    format!(
+                        "Created {} ({} turns, pitch {}, radii {}->{}, NURBS deviation {})",
+                        n[0],
+                        py_format_g(turns),
+                        py_format_g(pitch),
+                        py_format_g(r0),
+                        py_format_g(r1),
+                        py_format_g_prec(dev, 3)
+                    )
+                } else {
+                    format!(
+                        "Created {} ({} turns, pitch {}, NURBS deviation {})",
+                        n[0],
+                        py_format_g(turns),
+                        py_format_g(pitch),
+                        py_format_g_prec(dev, 3)
+                    )
+                };
+                self.curve3_end(Some(msg), true)
+            }
+            _ => self.curve3_end(None, false),
+        }
+    }
+
+    /// Feeds the HandleCurve session and performs its build.
+    fn curve3_handle(&mut self, input: hcs::SessionInputV1<'_>) -> Changed {
+        let r = self.crv3.as_mut().expect("running");
+        let s = r.hc.as_ref().expect("session");
+        r.hc_request += 1;
+        let req = r.hc_request;
+        let ctx = Context::default();
+        let (next, reply) = match s.feed(req, 0, input, &ctx) {
+            Ok(v) => v,
+            Err(_) => return self.curve3_say(Some("HandleCurve: invalid input".into())),
+        };
+        match reply.action.clone() {
+            hcs::ReturnedActionV1::EmitEffect { effect_id, .. } => {
+                let (claimed, packet) = match next.claim(req, effect_id, 0) {
+                    Ok(v) => v,
+                    Err(_) => return self.curve3_end(Some("HandleCurve: failed".into()), false),
+                };
+                let plan = packet.plan_exact_curve();
+                let built = match plan {
+                    Ok(p) => {
+                        let cvs: Vec<P3> =
+                            p.controls.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+                        // Already openNURBS knots (`3 * segments + 3`).
+                        let knots = p.knots.clone();
+                        self.curve3_add(vec![(
+                            "HandleCurve",
+                            Geometry::Curve(curve(4, knots, &cvs)),
+                        )])
+                    }
+                    Err(e) => Err(format!("{e:?}")),
+                };
+                let outcome = match &built {
+                    Ok(n) => hcs::EffectOutcomeV1::Applied {
+                        revision: 1,
+                        label: &n[0],
+                    },
+                    Err(e) => hcs::EffectOutcomeV1::Failed {
+                        revision: 0,
+                        reason: e,
+                    },
+                };
+                let msg = claimed
+                    .resolve(req, effect_id, outcome)
+                    .map(|(_, rep)| rep.message)
+                    .unwrap_or_else(|_| "HandleCurve: failed".into());
+                self.curve3_end(Some(msg), built.is_ok())
+            }
+            hcs::ReturnedActionV1::Done { message } | hcs::ReturnedActionV1::Cancel { message } => {
+                self.curve3_end(Some(message), false)
+            }
+            hcs::ReturnedActionV1::Refuse { message, terminal } => {
+                if terminal {
+                    return self.curve3_end(Some(message), false);
+                }
+                let r = self.crv3.as_mut().expect("running");
+                r.hc = Some(next);
+                self.curve3_say(Some(message))
+            }
+            hcs::ReturnedActionV1::Prompt { message, .. } => {
+                let r = self.crv3.as_mut().expect("running");
+                r.hc = Some(next);
+                self.curve3_say(Some(message))
+            }
+        }
+    }
+
+    /// A typed answer: a point, an option, a value or Enter.
+    pub(super) fn curve3_input(&mut self, line: &str) -> Changed {
+        let cplane = self.curve3_cplane();
+        let ctx = Context {
+            cplane,
+            ..Default::default()
+        };
+        let Some(r) = self.crv3.as_mut() else {
+            return Changed::default();
+        };
+        let raw = narwhal_command_core::protocol::strip(line);
+        match r.kind {
+            Kind::HandleCurve => {
+                if raw.is_empty() {
+                    return self.curve3_handle(hcs::SessionInputV1::Enter);
+                }
+                let owned = raw.to_string();
+                return self.curve3_handle(hcs::SessionInputV1::Text(&owned));
+            }
+            Kind::InterpCrv => {
+                let (step, event) = r.proto.feed_text_with_option_event(line, &ctx);
+                return match event {
+                    Some(OptionEvent::Mode(m)) if m == "Undo" => {
+                        let msg = if r.proto.args.pop().is_none() {
+                            "InterpCrv: there is no point to undo".to_string()
+                        } else {
+                            format!(
+                                "InterpCrv: removed the last point ({} left)",
+                                r.proto.args.len()
+                            )
+                        };
+                        self.curve3_say(Some(msg))
+                    }
+                    Some(OptionEvent::Mode(m)) if m == "Close" => {
+                        let pts = points(&r.proto);
+                        if pts.len() < 3 {
+                            return self.curve3_say(Some(
+                                "InterpCrv: Close needs at least three points".into(),
+                            ));
+                        }
+                        self.curve3_interp(pts, true)
+                    }
+                    _ => match step.next {
+                        Next::Execute => {
+                            let pts = points(&r.proto);
+                            self.curve3_interp(pts, false)
+                        }
+                        Next::Continue if step.message.is_none() && !raw.is_empty() => {
+                            self.curve3_after_interp_point()
+                        }
+                        Next::Continue => self.curve3_say(step.message),
+                        _ => self.curve3_end(step.message, false),
+                    },
+                };
+            }
+            _ => {}
+        }
+        let i = r.proto.step_index;
+        let pending = r.proto.has_pending_option();
+        let is_option = !raw.is_empty() && r.proto.matches_any_option(raw);
+        if r.coil() && !pending && !is_option {
+            // Helix Vertical (MEASURED #068 item 7): a typed length stays on the prompt;
+            // the next bare Enter takes it.
+            if r.kind == Kind::Helix && r.coil.vertical && i == 1 {
+                if let Ok(v) = text::parse_number(raw, ctx.model_unit) {
+                    r.coil.locked_axis = Some(v);
+                    return self.curve3_say(None);
+                }
+                if raw.is_empty() {
+                    if let Some(v) = r.coil.locked_axis.take() {
+                        let step = r.proto.advance_arg(Arg::Number(v));
+                        return self.curve3_step(step.next, step.message);
+                    }
+                }
+            }
+            if i == 1 && r.coil.vertical && !raw.is_empty() {
+                // `_parse_distance`: a number, else a point's height along the normal.
+                let start = points(&r.proto)[0];
+                let l = match text::parse_number(raw, ctx.model_unit) {
+                    Ok(v) => v,
+                    Err(_) => match text::parse_point(raw, &cplane, Some(start), ctx.model_unit) {
+                        Ok(p) => dot(sub(p, start), cplane.z),
+                        Err(e) => return self.curve3_say(Some(e)),
+                    },
+                };
+                let step = r.proto.advance_arg(Arg::Number(l));
+                return self.curve3_step(step.next, step.message);
+            }
+            if r.radius_steps().contains(&i) {
+                // The first radius: a typed number stays locked (MEASURED #068 item 2).
+                if i == 2 {
+                    if let Ok(v) = text::parse_number(raw, ctx.model_unit) {
+                        r.coil.locked = Some(v);
+                        return self.curve3_say(None);
+                    }
+                    if let Some(v) = r.coil.locked {
+                        if raw.is_empty() || raw.contains(',') || raw.contains('<') {
+                            r.coil.locked = None;
+                            let step = r.proto.advance_arg(Arg::Number(v));
+                            return self.curve3_step(step.next, step.message);
+                        }
+                    }
+                }
+                if raw.is_empty() {
+                    // `_enter_default`: the sticky value, else the base cancels.
+                    let spiral_zero =
+                        r.kind == Kind::Spiral && i == 3 && self.crv3_sticky.spiral[1] <= 0.0;
+                    let r = self.crv3.as_mut().expect("running");
+                    return match r.sticky_key(&self.crv3_sticky).filter(|_| !spiral_zero) {
+                        Some(v) => {
+                            let step = r.proto.advance_arg(Arg::Number(v));
+                            self.curve3_step(step.next, step.message)
+                        }
+                        None => {
+                            let name = r.name();
+                            self.curve3_end(Some(format!("{name} cancelled")), false)
+                        }
+                    };
+                }
+                let Some((start, end)) = r.axis(&cplane) else {
+                    return quiet();
+                };
+                let base = if r.kind == Kind::Spiral && i == 3 {
+                    end
+                } else {
+                    start
+                };
+                let v = match text::parse_number(raw, ctx.model_unit) {
+                    Ok(v) => v,
+                    Err(_) => match text::parse_point(raw, &cplane, Some(base), ctx.model_unit) {
+                        Ok(p) => text::dist(base, p),
+                        Err(e) => return self.curve3_say(Some(e)),
+                    },
+                };
+                let step = r.proto.advance_arg(Arg::Number(v));
+                return self.curve3_step(step.next, step.message);
+            }
+        }
+        let (step, event) = r.proto.feed_text_with_option_event(line, &ctx);
+        match event {
+            Some(e) => self.curve3_option(e, step.message),
+            None => self.curve3_step(step.next, step.message),
+        }
+    }
+
+    /// `on_mode` / `on_option_set` for Helix, Spiral and Parabola.
+    fn curve3_option(&mut self, event: OptionEvent, said: Option<String>) -> Changed {
+        let r = self.crv3.as_mut().expect("running");
+        let name = r.name();
+        let yn = |b: bool| if b { "Yes" } else { "No" };
+        let msg = match (r.kind, event) {
+            (Kind::Parabola, OptionEvent::Mode(m)) if m == "Focus" || m == "Vertex" => {
+                if !r.proto.args.is_empty() {
+                    format!("Parabola: {m} must be chosen before picking points")
+                } else {
+                    r.vertex = m == "Vertex";
+                    let steps = if r.vertex { VERTEX_STEPS } else { FOCUS_STEPS };
+                    r.proto
+                        .set_steps(steps.iter().map(|(s, k)| ((*s).into(), *k)).collect());
+                    format!("Parabola: {m} construction")
+                }
+            }
+            (Kind::Spiral, OptionEvent::Mode(m)) if m == "Flat" => {
+                r.coil.flat = true;
+                "Spiral: Flat=Yes -- the curve remains in the axis-start plane".into()
+            }
+            (_, OptionEvent::Mode(m)) if m == "AroundCurve" => {
+                format!("{name}: AroundCurve is not implemented in the native host yet")
+            }
+            (_, OptionEvent::Mode(m)) if m == "Mode" => format!(
+                "{name}: {} takes precedence; ReverseTwist={}",
+                if r.coil.pitch_mode { "Pitch" } else { "Turns" },
+                yn(r.coil.reverse)
+            ),
+            (_, OptionEvent::Mode(m)) if m == "ReverseTwist" => {
+                r.coil.reverse = !r.coil.reverse;
+                format!("{name}: ReverseTwist={}", yn(r.coil.reverse))
+            }
+            (_, OptionEvent::Mode(m)) if m == "Vertical" => {
+                if r.proto.step_index > 1 {
+                    format!("{name}: Vertical must be chosen before the axis end")
+                } else {
+                    r.coil.vertical = true;
+                    // MEASURED #068 item 7: Helix asks "End of axis:"; Spiral "Axis length:".
+                    let label = if r.kind == Kind::Helix {
+                        "End of axis:"
+                    } else {
+                        "Axis length:"
+                    };
+                    let mut steps = r.proto.steps().to_vec();
+                    steps[1] = (label.into(), StepKind::Distance);
+                    r.proto.set_steps(steps);
+                    format!("{name}: axis is vertical to the construction plane")
+                }
+            }
+            (_, OptionEvent::Set(o, Value::Text(v))) if o == "Diameter/Radius" => {
+                r.coil.diameter = v.to_ascii_lowercase().starts_with('d');
+                let own: Vec<&str> = match r.kind {
+                    Kind::Helix => HELIX_STEPS.iter().map(|s| s.0).collect(),
+                    _ => SPIRAL_STEPS.iter().map(|s| s.0).collect(),
+                };
+                let mut steps = r.proto.steps().to_vec();
+                for &i in r.radius_steps() {
+                    steps[i].0 = if r.coil.diameter {
+                        own[i]
+                            .replace("radius", "diameter")
+                            .replace("Radius", "Diameter")
+                    } else {
+                        own[i].to_string()
+                    };
+                }
+                r.proto.set_steps(steps);
+                format!(
+                    "{name}: size input is {}",
+                    if r.coil.diameter {
+                        "diameter"
+                    } else {
+                        "radius"
+                    }
+                )
+            }
+            (_, OptionEvent::Set(o, Value::Number(v))) if o == "Turns" || o == "Pitch" => {
+                let turns = o == "Turns";
+                if !v.is_finite() || v <= 0.0 {
+                    let prev = if turns {
+                        r.coil.last_turns
+                    } else {
+                        r.coil.last_pitch
+                    };
+                    r.proto.set_option_value(&o, Value::Number(prev));
+                    if turns {
+                        // MEASURED: the Turns value prompt stays open.
+                        let _ = r.proto.feed_text("Turns", &Context::default());
+                        "Number must be bigger than or equal to 1.49012e-08".into()
+                    } else {
+                        format!("{name}: Pitch must be greater than zero")
+                    }
+                } else {
+                    if turns {
+                        r.coil.last_turns = v;
+                    } else {
+                        r.coil.last_pitch = v;
+                    }
+                    r.coil.pitch_mode = !turns;
+                    format!("{name}: {o}={} takes precedence", py_format_g(v))
+                }
+            }
+            _ => return self.curve3_say(said),
+        };
+        self.curve3_say(Some(msg))
+    }
+
+    /// `preview.py`'s live preview for the running command at `cursor` (display only).
+    pub(super) fn curve3_preview(&self, cursor: P3) -> Option<Vec<Vec<P3>>> {
+        let r = self.crv3.as_ref()?;
+        let pts = points(&r.proto);
+        match r.kind {
+            // MEASURED preview_interpcrv: a rubber line, then the commit's interpolation
+            // through every point and the cursor (24 samples per span).
+            Kind::InterpCrv => {
+                let first = *pts.first()?;
+                if pts.len() == 1 {
+                    return Some(vec![vec![first, cursor]]);
+                }
+                let mut through = pts.clone();
+                through.push(cursor);
+                if through.windows(2).any(|w| text::dist(w[0], w[1]) <= 1e-9) {
+                    through = pts.clone();
+                }
+                let n = through.len() - 1;
+                let picks = &through[..n];
+                let last = through[n];
+                match narwhal_pure_core::preview_compute_interpcrv::interpcrv_preview_packet(
+                    picks,
+                    last,
+                    3,
+                    1,
+                    INTERP_SAMPLES,
+                ) {
+                    Ok(p) => Some(p.rows()),
+                    Err(_) => Some(vec![pts.into_iter().chain([cursor]).collect()]),
+                }
+            }
+            // MEASURED preview_parabola: the rubber line, then pure_core op 9.
+            Kind::Parabola => {
+                let first = *pts.first()?;
+                if pts.len() < 2 {
+                    return Some(vec![vec![first, cursor]]);
+                }
+                let half = r.proto.option_value("Half") == Some(&Value::Bool(true));
+                let flags = u32::from(r.vertex) | (u32::from(half) << 1);
+                let d: Vec<f64> = [pts[0], pts[1], cursor].iter().flatten().copied().collect();
+                narwhal_pure_core::preview_primitives::sample(9, &d, CURVE_SAMPLES, flags).ok()
+            }
+            // MEASURED preview_handlecurve: the pick guide to the cursor and the live curve.
+            Kind::HandleCurve => {
+                let s = r.hc.as_ref()?.snapshot();
+                let mut guide: Vec<P3> =
+                    s.pairs.iter().flat_map(|p| [p.anchor, p.handle]).collect();
+                guide.extend(s.pending_anchor);
+                if guide.is_empty() {
+                    return None;
+                }
+                guide.push(cursor);
+                let mut out = vec![guide];
+                if let Ok(Some(net)) = r.hc.as_ref()?.preview_control_net(Some(cursor)) {
+                    let mut line = Vec::new();
+                    for span in net.controls.windows(4).step_by(3) {
+                        for k in 0..=24 {
+                            if k == 0 && !line.is_empty() {
+                                continue;
+                            }
+                            line.push(cubic_bezier(span, k as f64 / 24.0));
+                        }
+                    }
+                    if !line.is_empty() {
+                        out.push(line);
+                    }
+                }
+                Some(out)
+            }
+            // MEASURED preview_coil: pure_core's coil preview packet.
+            Kind::Helix | Kind::Spiral => {
+                use narwhal_pure_core::preview_compute_coil as pc;
+                let start = match r.proto.args.first()? {
+                    Arg::Point(p) => *p,
+                    _ => return None,
+                };
+                let c = self.curve3_cplane();
+                let (mut axis_kind, mut axis_end, mut vertical_length) = (0, [0.0; 3], 0.0);
+                match r.proto.args.get(1) {
+                    Some(Arg::Number(v)) if r.coil.vertical => {
+                        axis_kind = 1;
+                        vertical_length = *v;
+                    }
+                    Some(Arg::Point(p)) => {
+                        axis_kind = 2;
+                        axis_end = *p;
+                    }
+                    _ => {}
+                }
+                let spiral = r.kind == Kind::Spiral;
+                let mut flags = u32::from(spiral)
+                    | (u32::from(r.coil.reverse) << 1)
+                    | (u32::from(r.coil.flat) << 2);
+                let mut locked_radius = 0.0;
+                if let (Some(v), 2) = (r.coil.locked, r.proto.args.len()) {
+                    flags |= 8;
+                    locked_radius = v;
+                }
+                let (mut a2, mut a3) = (0.0, 0.0);
+                if spiral {
+                    if let Some(v) = scalar(r.proto.args.get(2)) {
+                        flags |= 16;
+                        a2 = v;
+                        if let Some(v) = scalar(r.proto.args.get(3)) {
+                            flags |= 32;
+                            a3 = v;
+                        }
+                    }
+                }
+                let num = |n: &str, d: f64| match r.proto.option_value(n) {
+                    Some(Value::Number(v)) => *v,
+                    _ => d,
+                };
+                let req = pc::CoilPreviewRequest {
+                    start,
+                    axis_end,
+                    cursor,
+                    plane_xaxis: c.x,
+                    plane_yaxis: c.y,
+                    plane_zaxis: c.z,
+                    vertical_length,
+                    locked_radius,
+                    arg2_scalar: a2,
+                    arg3_scalar: a3,
+                    turns_opt: num("Turns", DEFAULT_TURNS),
+                    pitch_opt: num("Pitch", 1.0),
+                    axis_kind,
+                    coil_mode: u32::from(r.coil.pitch_mode),
+                    size_mode: u32::from(r.coil.diameter),
+                    flags,
+                };
+                pc::compute_coil_preview(&req).ok()
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{four_views, last, typed};
+    use super::*;
+    use crate::snap;
+    use narwhal_pure_core::nearest::Nurbs;
+
+    fn said(a: &App, line: &str) -> bool {
+        a.hud.cmd.transcript().iter().any(|l| l == line)
+    }
+
+    fn curve_at(a: &App, k: usize) -> NurbsCurve {
+        match &a.scene.doc.objects[k].geometry {
+            Geometry::Curve(c) => c.clone(),
+            g => panic!("not a curve: {g:?}"),
+        }
+    }
+
+    fn on_curve(c: &NurbsCurve, p: P3) -> f64 {
+        let n = Nurbs::new(c.order, &c.knots, &c.cvs, c.rational).unwrap();
+        let (t0, t1) = n.domain();
+        (0..=4000)
+            .map(|i| text::dist(n.point(t0 + (t1 - t0) * i as f64 / 4000.0), p))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    fn top_cursor(a: &mut App, p: P3) {
+        a.scene.active = 0;
+        let (x, y) = snap::project(&a.scene.views[0].camera, p).unwrap();
+        a.cursor(x, y);
+    }
+
+    fn ghost_has(a: &App, p: P3) -> bool {
+        let (x, y) = snap::project(&a.scene.views[0].camera, p).unwrap();
+        a.hud.marks.preview.iter().any(|s| {
+            s.iter()
+                .any(|q| (q.0 - x).abs() < 1.5 && (q.1 - y).abs() < 1.5)
+        })
+    }
+
+    #[test]
+    fn every_command_is_host_run() {
+        for n in names() {
+            assert!(crate::app::HOST_RUN_COMMANDS.contains(&n), "{n}");
+        }
+    }
+
+    #[test]
+    fn interpcrv_passes_through_its_points_open_and_closed() {
+        let mut a = four_views();
+        typed(&mut a, "InterpCrv\n");
+        assert_eq!(last(&a), "Start of curve ( Undo ):");
+        typed(&mut a, "0,0,0\n4,3,0\n");
+        assert_eq!(last(&a), "Next point. Press Enter when done ( Undo ):");
+        typed(&mut a, "8,-1,0\n");
+        assert_eq!(
+            last(&a),
+            "Next point. Press Enter when done ( Close  Undo ):"
+        );
+        typed(&mut a, "Undo\n");
+        assert!(said(&a, "InterpCrv: removed the last point (2 left)"));
+        typed(&mut a, "8,-1,0\n12,2,0\n\n");
+        assert_eq!(last(&a), "Created InterpCrv1");
+        let c = curve_at(&a, 0);
+        assert_eq!((c.order, c.cvs.len() / 4), (4, 4));
+        for p in [
+            [0.0, 0.0, 0.0],
+            [4.0, 3.0, 0.0],
+            [8.0, -1.0, 0.0],
+            [12.0, 2.0, 0.0],
+        ] {
+            assert!(on_curve(&c, p) < 1e-2, "{p:?}");
+        }
+        // Autoclose on the start point: the periodic cubic through the unique points.
+        typed(&mut a, "InterpCrv\n0,0,0\n4,0,0\n4,4,0\n0,0,0\n");
+        assert_eq!(last(&a), "Created InterpCrv2");
+        let c = curve_at(&a, 1);
+        let n = Nurbs::new(c.order, &c.knots, &c.cvs, false).unwrap();
+        let (t0, t1) = n.domain();
+        assert!(text::dist(n.point(t0), n.point(t1)) < 1e-9, "closed");
+        assert!(text::dist(n.point(t0), [0.0, 0.0, 0.0]) < 1e-9);
+        assert!(on_curve(&c, [4.0, 4.0, 0.0]) < 1e-2);
+        // A duplicate pick is refused by name.
+        typed(&mut a, "InterpCrv\n1,1,0\n1,1,0\n\n");
+        assert!(
+            last(&a).starts_with("points 0 and 1 are coincident"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(a.scene.doc.objects.len(), 2);
+    }
+
+    #[test]
+    fn parabola_focus_and_vertex_like_python() {
+        let mut a = four_views();
+        typed(&mut a, "Parabola\n");
+        assert_eq!(
+            last(&a),
+            "Parabola focus ( MarkFocus=No  Half=No  Focus  Vertex ):"
+        );
+        // Focus (0,1), opening +Y, end (2,1): y = x^2/4, a = 1.
+        typed(&mut a, "MarkFocus=Yes\n0,1,0\n0,5,0\n2,1,0\n");
+        assert!(
+            last(&a).starts_with("Focus to vertex distance = 1, length = "),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        let c = curve_at(&a, 0);
+        assert_eq!((c.order, c.rational), (3, false));
+        assert!(on_curve(&c, [0.0, 0.0, 0.0]) < 1e-9);
+        assert!(on_curve(&c, [-2.0, 1.0, 0.0]) < 1e-9);
+        assert!(
+            matches!(a.scene.doc.objects[1].geometry, Geometry::Point(p) if p == [0.0, 1.0, 0.0])
+        );
+        // Vertex construction, half.
+        typed(&mut a, "Parabola\nVertex\n");
+        assert!(said(&a, "Parabola: Vertex construction"));
+        typed(&mut a, "Half=Yes\n0,0,0\n0,1,0\n4,4,0\n");
+        let c = curve_at(&a, 2);
+        assert!(on_curve(&c, [4.0, 4.0, 0.0]) < 1e-9);
+        assert!(on_curve(&c, [-4.0, 4.0, 0.0]) > 1.0, "half only");
+    }
+
+    #[test]
+    fn helix_and_spiral_like_python() {
+        let mut a = four_views();
+        typed(&mut a, "Helix\n");
+        assert_eq!(
+            last(&a),
+            "Start of axis ( Vertical  AroundCurve  Diameter/Radius=Radius  Mode  Turns=10  \
+             Pitch=1  ReverseTwist ):"
+        );
+        typed(&mut a, "Turns=4\n0,0,0\n0,0,8\n");
+        assert!(
+            last(&a).starts_with("Radius and start point <1.000> ("),
+            "{}",
+            last(&a)
+        );
+        // A typed radius stays locked until Enter.
+        typed(&mut a, "2\n");
+        assert!(a.scene.doc.objects.is_empty());
+        typed(&mut a, "\n");
+        assert!(
+            last(&a).starts_with("Created Helix1 (4 turns, pitch 2, NURBS deviation "),
+            "{}",
+            last(&a)
+        );
+        let c = curve_at(&a, 0);
+        assert_eq!(c.order, 4);
+        let n = Nurbs::new(c.order, &c.knots, &c.cvs, false).unwrap();
+        let (t0, t1) = n.domain();
+        assert!(text::dist(n.point(t0), [2.0, 0.0, 0.0]) < 1e-9);
+        assert!(text::dist(n.point(t1), [2.0, 0.0, 8.0]) < 1e-6);
+        // Sticky: the next Helix offers the radius used.
+        typed(&mut a, "Helix\n0,0,0\n0,0,1\n");
+        assert!(
+            last(&a).starts_with("Radius and start point <2.000>"),
+            "{}",
+            last(&a)
+        );
+        typed(&mut a, "\u{1b}");
+        // Spiral: first and second radius; Flat.
+        typed(&mut a, "Spiral\nFlat\nTurns=2\n0,0,0\n0,0,5\n3\n\n1\n");
+        assert!(
+            last(&a).starts_with("Created Spiral1 (2 turns, pitch 0, radii 3->1, NURBS deviation "),
+            "{}",
+            last(&a)
+        );
+        let c = curve_at(&a, 1);
+        let n = Nurbs::new(c.order, &c.knots, &c.cvs, false).unwrap();
+        let (t0, t1) = n.domain();
+        assert!(text::dist(n.point(t0), [3.0, 0.0, 0.0]) < 1e-9);
+        assert!(text::dist(n.point(t1), [1.0, 0.0, 0.0]) < 1e-6);
+        typed(&mut a, "Helix\nAroundCurve\n");
+        assert!(said(
+            &a,
+            "Helix: AroundCurve is not implemented in the native host yet"
+        ));
+    }
+
+    #[test]
+    fn handlecurve_builds_the_c1_bezier_chain() {
+        let mut a = four_views();
+        typed(&mut a, "HandleCurve\n");
+        assert_eq!(
+            last(&a),
+            "Curve point ( AutoClose=No  PersistentClose=No  Undo ):"
+        );
+        typed(&mut a, "0,0,0\n1,1,0\n4,0,0\n5,1,0\n\n");
+        assert_eq!(last(&a), "Created HandleCurve1 (C1 cubic NURBS)");
+        let c = curve_at(&a, 0);
+        assert_eq!((c.order, c.cvs.len() / 4), (4, 4));
+        // Open chain: A0, H0, reflected H1 about A1, A1.
+        assert_eq!(&c.cvs[4..7], &[1.0, 1.0, 0.0]);
+        assert_eq!(&c.cvs[8..11], &[3.0, -1.0, 0.0]);
+    }
+
+    #[test]
+    fn every_command_previews_at_the_cursor() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "InterpCrv\n0,0,0\n4,4,0\n");
+        top_cursor(&mut a, [8.0, 0.0, 0.0]);
+        assert!(ghost_has(&a, [4.0, 4.0, 0.0]) && ghost_has(&a, [8.0, 0.0, 0.0]));
+        assert!(a.scene.doc.objects.is_empty());
+        typed(&mut a, "\u{1b}Parabola\n0,1,0\n0,5,0\n");
+        top_cursor(&mut a, [2.0, 1.0, 0.0]);
+        assert!(ghost_has(&a, [0.0, 0.0, 0.0]), "the vertex");
+        assert!(ghost_has(&a, [-2.0, 1.0, 0.0]), "the other end");
+        typed(&mut a, "\u{1b}Helix\nTurns=1\n0,0,0\n0,0,4\n");
+        top_cursor(&mut a, [3.0, 0.0, 0.0]);
+        assert!(ghost_has(&a, [0.0, 3.0, 0.0]), "a quarter turn");
+        typed(&mut a, "\u{1b}HandleCurve\n0,0,0\n1,1,0\n4,0,0\n");
+        top_cursor(&mut a, [5.0, 1.0, 0.0]);
+        assert!(ghost_has(&a, [2.0, 0.0, 0.0]), "the live span");
+        assert!(a.scene.doc.objects.is_empty());
+    }
+
+    /// Session::curve_preview's remaining variants (preview.py `_variant_preview`,
+    /// `preview_polygon` Edge, `preview_arraypolar`).
+    #[test]
+    fn polygon_star_previews_both_stages() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        // Star stage 1: the live polygon with a corner at the cursor (NumSides=4).
+        typed(&mut a, "Polygon\nNumSides\n4\nStar\n0,0,0\n");
+        top_cursor(&mut a, [4.0, 0.0, 0.0]);
+        assert!(ghost_has(&a, [0.0, 4.0, 0.0]), "{}", a.prompt());
+        // Stage 2: alternating radii, the inner corner at the cursor's radius.
+        typed(&mut a, "4,0,0\n");
+        top_cursor(&mut a, [1.0, 1.0, 0.0]);
+        assert!(ghost_has(&a, [-1.0, 1.0, 0.0]), "{}", a.prompt());
+    }
+
+    #[test]
+    fn polygon_edge_previews_the_polygon_on_the_edge() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Polygon\nNumSides\n4\nEdge\n0,0,0\n");
+        top_cursor(&mut a, [4.0, 0.0, 0.0]);
+        assert!(ghost_has(&a, [4.0, 4.0, 0.0]), "{}", a.prompt());
+        assert!(ghost_has(&a, [0.0, 4.0, 0.0]));
+    }
+
+    #[test]
+    fn ellipse_diameter_and_foci_preview_the_ellipse() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Ellipse\nDiameter\n-4,0,0\n4,0,0\n");
+        top_cursor(&mut a, [0.0, 2.0, 0.0]);
+        assert!(ghost_has(&a, [0.0, -2.0, 0.0]), "{}", a.prompt());
+        // FromFoci: foci (+-3, 0), the cursor on the curve at (5, 0): b = 4.
+        typed(&mut a, "\u{1b}Ellipse\nFromFoci\n-3,0,0\n3,0,0\n");
+        top_cursor(&mut a, [5.0, 0.0, 0.0]);
+        assert!(ghost_has(&a, [0.0, 4.0, 0.0]), "{}", a.prompt());
+        assert!(a.scene.doc.objects.is_empty());
+    }
+
+    #[test]
+    fn arraypolar_previews_its_angle_guide() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n1,0,0\n2,0,0\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "ArrayPolar\n0,0,0\n4\n");
+        top_cursor(&mut a, [5.0, 0.0, 0.0]);
+        assert!(ghost_has(&a, [0.0, 5.0, 0.0]), "{}", a.prompt());
+        assert!(ghost_has(&a, [-5.0, 0.0, 0.0]));
+    }
+
+    /// NEW: Array previews the cell rectangle, then the copies at their places.
+    #[test]
+    fn array_previews_the_cell_then_the_copies() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "Array\n3\n2\n1\n0,0,0\n");
+        top_cursor(&mut a, [2.0, 1.0, 0.0]);
+        assert!(ghost_has(&a, [2.0, 0.0, 0.0]), "{}", a.prompt());
+        assert!(ghost_has(&a, [0.0, 1.0, 0.0]));
+        typed(&mut a, "2,1,0\n");
+        top_cursor(&mut a, [7.0, 7.0, 0.0]);
+        assert!(ghost_has(&a, [5.0, 0.0, 0.0]), "{}", a.prompt());
+        assert!(ghost_has(&a, [5.0, 1.0, 0.0]));
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        typed(&mut a, "\n");
+        assert_eq!(a.scene.doc.objects.len(), 6);
+    }
+}

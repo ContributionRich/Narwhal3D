@@ -340,6 +340,11 @@ impl Runner {
         Some(crate::geom::from_columns(cols))
     }
 
+    /// `Array` at its accept step: the selection's names and the copy offsets.
+    pub fn array_preview_offsets(&self) -> Option<(Vec<String>, Vec<[f64; 3]>)> {
+        self.active.as_ref()?.session.array_preview_offsets()
+    }
+
     /// Points the running command has collected (rubber-band preview).
     pub fn preview_points(&self) -> Vec<[f64; 3]> {
         self.active

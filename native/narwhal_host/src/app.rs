@@ -27,6 +27,7 @@ mod clipboard;
 mod ctxmenu;
 mod curve_cmds;
 mod curves1;
+mod curves3;
 mod dialogs;
 mod dir;
 mod docstate;
@@ -134,6 +135,8 @@ pub struct App {
     annotating: Option<annot::Pending>,
     tooling: Option<measure::Pending>,
     crv_tool: Option<curves1::Running>,
+    crv3: Option<curves3::Running>,
+    crv3_sticky: curves3::Sticky,
     /// The AutoSave settings (None: this run never autosaves, e.g. tests).
     pub autosave_settings: Option<narwhal_host_document::autosave::AutosaveSettings>,
     /// The preferences file a real session keeps its settings in (None: tests,
@@ -473,7 +476,7 @@ fn closed_planar(c: &crate::document::NurbsCurve) -> bool {
 pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
 
 /// Catalog commands the host runs itself (structure, control points, selection).
-pub const HOST_RUN_COMMANDS: [&str; 67] = [
+pub const HOST_RUN_COMMANDS: [&str; 72] = [
     "Text",
     "Leader",
     "Dim",
@@ -541,6 +544,11 @@ pub const HOST_RUN_COMMANDS: [&str; 67] = [
     "Distribute",
     "Dir",
     "CheckForUpdates",
+    "InterpCrv",
+    "Helix",
+    "Spiral",
+    "Parabola",
+    "HandleCurve",
 ];
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
@@ -823,6 +831,8 @@ impl App {
             annotating: None,
             tooling: None,
             crv_tool: None,
+            crv3: None,
+            crv3_sticky: Default::default(),
             autosave_settings: None,
             prefs_path: None,
             prefs_seen: None,
@@ -1756,7 +1766,8 @@ impl App {
             || self.picture_wait
             || self.annotating.is_some()
             || self.tooling.is_some()
-            || self.crv_tool.is_some();
+            || self.crv_tool.is_some()
+            || self.crv3.is_some();
         self.hud.prompt = self.runner.prompt().map(str::to_string);
         if !active {
             self.lock = None;
@@ -1878,7 +1889,7 @@ impl App {
         let snapped = self.cursor.and_then(|(x, y)| self.snapped(x, y));
         self.hud.set_coordinates(snapped.map(|s| s.point));
         let mut ghost = None;
-        if active {
+        if active || self.crv3.is_some() {
             if let Some(s) = snapped {
                 let cursor_cam = self.cursor.and_then(|(x, y)| self.view_camera(x, y));
                 if let (Some(k), Some(cam)) = (s.kind, cursor_cam) {
@@ -1888,13 +1899,14 @@ impl App {
                 }
                 // The dynamic preview is drawn in every view, clipped to it.
                 let mut wires = self
-                    .runner
-                    .primitive_preview(s.point)
+                    .curve3_preview(s.point)
+                    .or_else(|| self.runner.primitive_preview(s.point))
                     .unwrap_or_else(|| vec![self.preview_shape(s.point)]);
                 ghost = self.runner.transform_preview(s.point);
                 if let Some(m) = &ghost {
                     wires.extend(self.ghost_wires(m));
                 }
+                wires.extend(self.array_ghost_wires());
                 for cam in &cams {
                     for w in wires.iter().flat_map(|w| w.windows(2)) {
                         if let (Some(a), Some(b)) =
@@ -1962,6 +1974,34 @@ impl App {
             }
             let (a, b) = (w.offsets[k] as usize, w.offsets[k + 1] as usize);
             out.push(w.points[a..b].iter().map(|p| geom::apply(m, *p)).collect());
+        }
+        out
+    }
+
+    /// NEW (native): `Array` at "Press Enter to accept" draws the selection's wireframes
+    /// at every copy offset (MEASURED `preview.preview_array`, `array_repeated_wires`).
+    fn array_ghost_wires(&self) -> Vec<Vec<P3>> {
+        let Some((names, offsets)) = self.runner.array_preview_offsets() else {
+            return Vec::new();
+        };
+        let w = &self.scene.wires;
+        let mut out = Vec::new();
+        for (k, owner) in w.owner.iter().enumerate() {
+            let Some(o) = self.scene.doc.objects.get(*owner as usize) else {
+                continue;
+            };
+            if !names.contains(&o.id_string()) {
+                continue;
+            }
+            let (a, b) = (w.offsets[k] as usize, w.offsets[k + 1] as usize);
+            for d in &offsets {
+                out.push(
+                    w.points[a..b]
+                        .iter()
+                        .map(|p| [p[0] + d[0], p[1] + d[1], p[2] + d[2]])
+                        .collect(),
+                );
+            }
         }
         out
     }
@@ -2704,6 +2744,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.curve_host_command(word) {
+            return c;
+        }
+        if let Some(c) = self.curve3_command(word) {
             return c;
         }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {
@@ -3456,6 +3499,12 @@ impl App {
                 self.sync();
                 c
             }
+            Action::Run(line) if self.crv3.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.curve3_input(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.tooling.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.tool_input(&line);
@@ -3557,6 +3606,7 @@ impl App {
             Action::Cancel if self.annotating.is_some() => self.annotation_cancel(),
             Action::Cancel if self.tooling.is_some() => self.tool_cancel(),
             Action::Cancel if self.crv_tool.is_some() => self.curve_tool_cancel(),
+            Action::Cancel if self.crv3.is_some() => self.curve3_cancel(),
             Action::Cancel if self.gum_menu.strength_prompt => {
                 self.gum_menu.strength_prompt = false;
                 self.hud.cmd.message("Gumball: drag strength unchanged");
@@ -4150,6 +4200,11 @@ impl App {
             },
             Click::Viewport if self.crv_tool.is_some() => {
                 let c = self.curve_tool_click(x, y);
+                self.sync();
+                c
+            }
+            Click::Viewport if self.crv3.is_some() => {
+                let c = self.curve3_click(x, y);
                 self.sync();
                 c
             }
