@@ -55,6 +55,11 @@ _REQUIRED_MSG = (
     "narwhal_pure_core_pull_evaluate_deviations_v1)"
 )
 
+_REQUIRED_OFFSET_LAYER_MSG = (
+    "Offset native OutputLayer requires narwhal_pure_core export "
+    "(narwhal_pure_core_offset_output_layer_v1)"
+)
+
 _native_calls = 0
 
 
@@ -244,10 +249,43 @@ def _plane_pull_bindings():
     return _all_bindings()[6:]
 
 
+@lru_cache(maxsize=4)
+def _load_offset_layer(path: str):
+    try:
+        lib = ctypes.CDLL(path)
+        abi = lib.narwhal_pure_core_abi_version
+        abi.argtypes = []
+        abi.restype = ctypes.c_uint32
+        if abi() != 1:
+            return None
+        fn = lib.narwhal_pure_core_offset_output_layer_v1
+        fn.argtypes = [
+            ctypes.c_char_p,
+            ctypes.c_size_t,
+            ctypes.c_uint8,
+            ctypes.c_uint8,
+            ctypes.c_uint8,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_int32),
+        ]
+        fn.restype = ctypes.c_int32
+        return fn
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _offset_layer_binding():
+    fn = _load_offset_layer(os.environ.get("NARWHAL_PURE_CORE") or _PACKAGED_LIBRARY)
+    if fn is None:
+        raise RuntimeError(f"{_REQUIRED_OFFSET_LAYER_MSG}: export unavailable")
+    return fn
+
+
 def _reset_for_tests():
     global _native_calls
     _native_calls = 0
     _load.cache_clear()
+    _load_offset_layer.cache_clear()
 
 
 def resolve_direction(
@@ -327,6 +365,28 @@ def resolve_direction(
     raise RuntimeError(f"{_REQUIRED_MSG}: unexpected status {code}")
 
 
+def _encode_output_layer_mode(mode, prefix="Project"):
+    if type(mode) is not str:
+        raise ValueError(f"{prefix}: OutputLayer must be a string (got {mode!r})")
+    try:
+        mode_bytes = mode.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"{prefix}: invalid OutputLayer {mode!r}") from exc
+    if len(mode_bytes) > _MAX_LAYER_NAME_BYTES:
+        raise ValueError(f"{prefix}: OutputLayer exceeds maximum size")
+    return mode_bytes
+
+
+def _pack_layer_index(val, label, prefix="Project"):
+    if val is None:
+        return 0, 0
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError(f"{prefix}: invalid {label} layer index {val!r}")
+    if not -0x8000_0000 <= val <= 0x7FFF_FFFF:
+        raise ValueError(f"{prefix}: {label} layer index out of range ({val!r})")
+    return 1, val
+
+
 def resolve_output_layer(mode, input_layer=None, target_layer=None, layer_names=()):
     """Resolve `Project` `OutputLayer` (`Current`, `Input`, `TargetObject`, or named layer).
 
@@ -335,26 +395,9 @@ def resolve_output_layer(mode, input_layer=None, target_layer=None, layer_names=
     ``RuntimeError`` when the required native export is unavailable.
     """
     global _native_calls
-    if type(mode) is not str:
-        raise ValueError(f"Project: OutputLayer must be a string (got {mode!r})")
-    try:
-        mode_bytes = mode.encode("utf-8")
-    except UnicodeEncodeError as exc:
-        raise ValueError(f"Project: invalid OutputLayer {mode!r}") from exc
-    if len(mode_bytes) > _MAX_LAYER_NAME_BYTES:
-        raise ValueError("Project: OutputLayer exceeds maximum size")
-
-    def _pack_layer(val, label):
-        if val is None:
-            return 0, 0
-        if isinstance(val, bool) or not isinstance(val, int):
-            raise ValueError(f"Project: invalid {label} layer index {val!r}")
-        if not -0x8000_0000 <= val <= 0x7FFF_FFFF:
-            raise ValueError(f"Project: {label} layer index out of range ({val!r})")
-        return 1, val
-
-    has_inp, inp_arg = _pack_layer(input_layer, "input")
-    has_tgt, tgt_arg = _pack_layer(target_layer, "target")
+    mode_bytes = _encode_output_layer_mode(mode, "Project")
+    has_inp, inp_arg = _pack_layer_index(input_layer, "input", "Project")
+    has_tgt, tgt_arg = _pack_layer_index(target_layer, "target", "Project")
 
     names_list = [str(n) for n in (layer_names or ())]
     if any("\0" in n for n in names_list):
@@ -397,6 +440,48 @@ def resolve_output_layer(mode, input_layer=None, target_layer=None, layer_names=
     if code == _ERR_INVALID:
         raise ValueError(f"Project: invalid OutputLayer arguments for {mode!r}")
     raise RuntimeError(f"{_REQUIRED_MSG}: unexpected status {code}")
+
+
+def resolve_offset_output_layer(
+    mode,
+    input_layer=None,
+    *,
+    cap_active=False,
+    output_layer_explicit=False,
+):
+    """Resolve `Offset` `OutputLayer` (`Current` or `Input`) via Rust `pure_core`.
+
+    Returns ``None`` for the document's active current layer or a non-negative
+    ``int`` layer index. Raises ``ValueError`` for invalid modes/arguments and
+    ``RuntimeError`` when the required native export is unavailable.
+    """
+    global _native_calls
+    mode_bytes = _encode_output_layer_mode(mode, "Offset")
+    has_inp, inp_arg = _pack_layer_index(input_layer, "input", "Offset")
+    fn = _offset_layer_binding()
+    out_layer = ctypes.c_int32(-999)
+    code = fn(
+        mode_bytes,
+        len(mode_bytes),
+        1 if cap_active else 0,
+        1 if output_layer_explicit else 0,
+        has_inp,
+        inp_arg,
+        ctypes.byref(out_layer),
+    )
+    _native_calls += 1
+    if code == _OK:
+        val = int(out_layer.value)
+        if val == -1:
+            return None
+        if val >= 0:
+            return val
+        raise RuntimeError(f"{_REQUIRED_OFFSET_LAYER_MSG}: invalid resolved layer {val}")
+    if code == _ERR_UNKNOWN_LAYER:
+        raise ValueError(f"Offset: OutputLayer must be Current or Input (got {mode!r})")
+    if code == _ERR_INVALID:
+        raise ValueError(f"Offset: invalid OutputLayer arguments for {mode!r}")
+    raise RuntimeError(f"{_REQUIRED_OFFSET_LAYER_MSG}: unexpected status {code}")
 
 
 def project_points_onto_brep_faces(faces, points, direction, tolerance):

@@ -12,6 +12,8 @@ Covers:
 """
 from __future__ import annotations
 
+import ast
+import copy
 import importlib.util
 import math
 import os
@@ -62,6 +64,8 @@ def _ensure_native_env():
 
 _ensure_native_env()
 native_offset_corners = _load("narwhal3d.native_offset_corners", "narwhal3d/native_offset_corners.py")
+native_project = _load("narwhal3d.native_project", "narwhal3d/native_project.py")
+options_mod = _load("narwhal3d.options", "narwhal3d/options.py")
 
 try:
     import rhino3dm as r3
@@ -340,6 +344,305 @@ class TestNativeOffsetCornersABI(unittest.TestCase):
             native_offset_corners.offset_polycurve(
                 [()], (0.0, 0.0, 1.0), -1.0, corner="Round", trim=True, closed=False
             )
+
+
+class TestOffsetOutputLayerNativeAndCommand(unittest.TestCase):
+    """#502: Offset OutputLayer=Current/Input via Rust DLL, BothSides, stickiness, Undo."""
+
+    def setUp(self):
+        self._saved_env = os.environ.get("NARWHAL_PURE_CORE")
+        native_project._reset_for_tests()
+
+    def tearDown(self):
+        if self._saved_env is None:
+            os.environ.pop("NARWHAL_PURE_CORE", None)
+        else:
+            os.environ["NARWHAL_PURE_CORE"] = self._saved_env
+        native_project._reset_for_tests()
+
+    def test_native_offset_output_layer_abi_and_refusals(self):
+        before = native_project._native_calls
+        # Input curve on layer A (1), current layer B (2)
+        self.assertEqual(
+            native_project.resolve_offset_output_layer(
+                "Input", input_layer=1, cap_active=False, output_layer_explicit=True
+            ),
+            1,
+        )
+        self.assertIsNone(
+            native_project.resolve_offset_output_layer(
+                "Current", input_layer=1, cap_active=False, output_layer_explicit=True
+            )
+        )
+        # Cap=Flat without explicit OutputLayer routes to input layer; explicit Current overrides.
+        self.assertEqual(
+            native_project.resolve_offset_output_layer(
+                "Current", input_layer=1, cap_active=True, output_layer_explicit=False
+            ),
+            1,
+        )
+        self.assertIsNone(
+            native_project.resolve_offset_output_layer(
+                "Current", input_layer=1, cap_active=True, output_layer_explicit=True
+            )
+        )
+        self.assertEqual(native_project._native_calls, before + 4)
+
+        for bad in ("TargetObject", "LayerA", ""):
+            with self.assertRaisesRegex(ValueError, "OutputLayer must be Current or Input"):
+                native_project.resolve_offset_output_layer(bad, input_layer=1)
+        with self.assertRaisesRegex(ValueError, "invalid OutputLayer arguments"):
+            native_project.resolve_offset_output_layer("Input", input_layer=-1)
+
+        os.environ["NARWHAL_PURE_CORE"] = str(ROOT / "nonexistent_narwhal_pure_core.dll")
+        native_project._reset_for_tests()
+        with self.assertRaisesRegex(RuntimeError, "narwhal_pure_core_offset_output_layer_v1"):
+            native_project.resolve_offset_output_layer("Input", input_layer=1)
+
+    def test_offset_cmd_output_layer_bothsides_sticky_and_single_undo(self):
+        src = (ROOT / "narwhal3d" / "commands.py").read_text(encoding="utf-8")
+        tree = ast.parse(src, filename=str(ROOT / "narwhal3d" / "commands.py"))
+        nodes = [
+            node for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "OffsetCmd"
+        ]
+        self.assertEqual(len(nodes), 1)
+        mod_ast = ast.Module(body=nodes, type_ignores=[])
+        ast.fix_missing_locations(mod_ast)
+
+        class _FakeCurve:
+            def __init__(self, tag, is_closed=False):
+                self.tag = tag
+                self.IsClosed = is_closed
+
+        class _BaseCommand:
+            records_undo = True
+
+            def __init__(self):
+                self.steps = list(type(self).steps)
+                self.step_index = 0
+                self.args = []
+                self.opt = options_mod.defaults(self.options)
+                self.pending_option = None
+
+            def begin(self, ctx):
+                return None, False
+
+            def on_option_set(self, option, value, ctx):
+                return None
+
+            def _active_cplane(self, ctx):
+                return types.SimpleNamespace(normal=(0.0, 0.0, 1.0))
+
+            def _document_tolerance(self, ctx):
+                return 1e-3
+
+            def _last_point(self):
+                return None
+
+            def feed_option(self, text, ctx):
+                m = options_mod.match(text, self.options, self.opt)
+                if m.status == options_mod.SET:
+                    self.opt[m.option.name] = m.value
+                    res = self.on_option_set(m.option, m.value, ctx)
+                    if res is not None:
+                        return res
+                    return f"{m.option.name}={m.value}", False
+                if m.status == options_mod.INVALID:
+                    return m.message, False
+                if m.status == options_mod.NEEDS_VALUE:
+                    self.pending_option = m.option
+                    return options_mod.value_prompt(m.option), False
+                return f"unexpected:{m.status}", False
+
+        class _UndoStack:
+            def __init__(self, doc):
+                self._doc = doc
+                self._open = None
+                self.records = []
+
+            def begin(self, name):
+                if self._open is None:
+                    self._open = {"name": name, "before": None}
+
+            def capture(self, snap):
+                if self._open is not None and self._open["before"] is None:
+                    self._open["before"] = snap
+
+            def end(self):
+                if self._open is not None:
+                    if self._open["before"] is not None:
+                        self.records.append(self._open)
+                    self._open = None
+
+            def abandon(self):
+                self._open = None
+
+            def undo_one(self):
+                rec = self.records.pop()
+                self._doc["objects"] = [dict(o) for o in rec["before"]["objects"]]
+                self._doc["layers"] = list(rec["before"]["layers"])
+                self._doc["current_layer"] = rec["before"]["current_layer"]
+                return rec["name"]
+
+        doc = {
+            "layers": ["Default", "A", "B"],
+            "current_layer": 2,  # layer "B"
+            "objects": [{"name": "CrvA", "layer": 1, "geom": _FakeCurve("input_a")}],
+        }
+
+        class _Ctx:
+            def __init__(self):
+                self.undo = _UndoStack(doc)
+
+            def begin_undo(self, name):
+                self.undo.begin(name)
+
+            def end_undo(self):
+                self.undo.end()
+
+            def note_change(self, label=None):
+                self.undo.capture({
+                    "objects": [dict(o) for o in doc["objects"]],
+                    "layers": list(doc["layers"]),
+                    "current_layer": doc["current_layer"],
+                })
+
+            def selected_objects(self):
+                return []
+
+            def geom_by_name(self, name):
+                for obj in doc["objects"]:
+                    if obj["name"].lower() == (name or "").lower():
+                        return obj["geom"]
+                return None
+
+            def add_geometry(self, geom, base_name, layer_index=None):
+                self.note_change(base_name)
+                resolved = doc["current_layer"] if layer_index is None else layer_index
+                idx = len(doc["objects"]) + 1
+                name = f"{base_name}{idx}"
+                doc["objects"].append({"name": name, "layer": resolved, "geom": geom})
+                return name, name
+
+        fake_r3 = types.SimpleNamespace(Curve=_FakeCurve)
+        fake_bridge = types.SimpleNamespace(
+            offset_curve=lambda geom, d, **_kw: types.SimpleNamespace(
+                curve=_FakeCurve(f"off_{d:g}"),
+                curves=(_FakeCurve(f"off_{d:g}"),),
+                exact=True,
+                warning="",
+            ),
+            distance_to_curve=lambda _c, _p: 0.0,
+        )
+        ns = {
+            "Command": _BaseCommand,
+            "NarwhalContext": object,
+            "OBJECTS": "objects",
+            "DISTANCE": "distance",
+            "opts": options_mod,
+            "r3": fake_r3,
+            "bridge": fake_bridge,
+            "native_project": native_project,
+            "curve_inputs": types.SimpleNamespace(
+                owner_name=lambda ref: ref if isinstance(ref, str) else getattr(ref, "label", str(ref))
+            ),
+            "_layer_index_of": lambda _ctx, nm: next(
+                (o["layer"] for o in doc["objects"] if o["name"].lower() == (nm or "").lower()),
+                0,
+            ),
+            "parse_number": float,
+            "parse_point": lambda s, *_a: tuple(float(x) for x in s.split(",")),
+        }
+        exec(compile(mod_ast, str(ROOT / "narwhal3d" / "commands.py"), "exec"), ns)
+        OffsetCmd = ns["OffsetCmd"]
+
+        def _run_offset(cmd, ctx):
+            cmd.args = ["CrvA", 1.0]
+            ctx.begin_undo(cmd.name)
+            try:
+                return cmd.execute(ctx)
+            finally:
+                ctx.end_undo()
+
+        OffsetCmd._sticky_distance[0] = 1.0
+        OffsetCmd._sticky_output_layer[0] = "Current"
+        try:
+            ctx = _Ctx()
+
+            # 1. Default OutputLayer=Current -> placed on current layer "B" (index 2).
+            cmd_cur = OffsetCmd()
+            self.assertEqual(cmd_cur.opt["OutputLayer"], "Current")
+            _, done = _run_offset(cmd_cur, ctx)
+            self.assertTrue(done)
+            self.assertEqual(doc["objects"][-1]["layer"], 2)
+
+            # 2. OutputLayer=Input -> placed on input curve's layer "A" (index 1).
+            cmd_in = OffsetCmd()
+            msg_opt, done_opt = cmd_in.feed_option("OutputLayer=Input", ctx)
+            self.assertFalse(done_opt)
+            self.assertEqual(msg_opt, "OutputLayer=Input")
+            _, done = _run_offset(cmd_in, ctx)
+            self.assertTrue(done)
+            self.assertEqual(doc["objects"][-1]["layer"], 1)
+
+            # 3. OutputLayer is sticky across Offset invocations (including launcher deep-copies
+            #    refreshed via begin()) + BothSides=Yes puts BOTH on "A" (1).
+            proto = OffsetCmd()
+            proto.opt["OutputLayer"] = "Current"
+            cmd_sticky_both = copy.deepcopy(proto)
+            cmd_sticky_both.begin(ctx)
+            self.assertEqual(cmd_sticky_both.opt["OutputLayer"], "Input")
+            cmd_sticky_both.feed_option("BothSides=Yes", ctx)
+            count_before = len(doc["objects"])
+            records_before = len(ctx.undo.records)
+            _, done = _run_offset(cmd_sticky_both, ctx)
+            self.assertTrue(done)
+            self.assertEqual(len(doc["objects"]), count_before + 2)
+            self.assertEqual([o["layer"] for o in doc["objects"][-2:]], [1, 1])
+            self.assertEqual(len(ctx.undo.records), records_before + 1)
+
+            # 4. One Undo removes BOTH BothSides results and leaves layers unchanged.
+            undone_name = ctx.undo.undo_one()
+            self.assertEqual(undone_name, "Offset")
+            self.assertEqual(len(doc["objects"]), count_before)
+            self.assertEqual(doc["layers"], ["Default", "A", "B"])
+            self.assertEqual(doc["current_layer"], 2)
+
+            # 5. Invalid OutputLayer preserves sticky "Input" without mutating document.
+            bad_cmd = OffsetCmd()
+            bad_msg, bad_done = bad_cmd.feed_option("OutputLayer=TargetObject", ctx)
+            self.assertFalse(bad_done)
+            self.assertIn("Current, Input", bad_msg)
+            self.assertEqual(bad_cmd.opt["OutputLayer"], "Input")
+            opt_ol = next(o for o in bad_cmd.options if o.name == "OutputLayer")
+            bad_hook_msg, bad_hook_done = bad_cmd.on_option_set(opt_ol, "TargetObject", ctx)
+            self.assertFalse(bad_hook_done)
+            self.assertIn("Current or Input", bad_hook_msg)
+            self.assertEqual(bad_cmd.opt["OutputLayer"], "Input")
+            self.assertEqual(OffsetCmd().opt["OutputLayer"], "Input")
+
+            # 6. Switching back to OutputLayer=Current sticks and puts BothSides results on "B" (2).
+            cmd_back = OffsetCmd()
+            cmd_back.feed_option("OutputLayer=Current", ctx)
+            cmd_back.feed_option("BothSides=Yes", ctx)
+            _, done = _run_offset(cmd_back, ctx)
+            self.assertTrue(done)
+            self.assertEqual([o["layer"] for o in doc["objects"][-2:]], [2, 2])
+            self.assertEqual(OffsetCmd().opt["OutputLayer"], "Current")
+
+            # 7. Missing DLL fails closed without modifying document.
+            os.environ["NARWHAL_PURE_CORE"] = str(ROOT / "nonexistent_narwhal_pure_core.dll")
+            native_project._reset_for_tests()
+            objs_before = len(doc["objects"])
+            fail_cmd = OffsetCmd()
+            fail_msg, fail_done = _run_offset(fail_cmd, ctx)
+            self.assertTrue(fail_done)
+            self.assertIn("narwhal_pure_core_offset_output_layer_v1", fail_msg)
+            self.assertEqual(len(doc["objects"]), objs_before)
+        finally:
+            OffsetCmd._sticky_distance[0] = 1.0
+            OffsetCmd._sticky_output_layer[0] = "Current"
 
 
 @unittest.skipUnless(HAS_RHINO3DM, "rhino3dm not installed on this host")
@@ -630,6 +933,13 @@ class TestOffsetOptionsRhino3dm(unittest.TestCase):
         self.assertEqual(len(pres.curve.Points), len(periodic.Points))
 
     def test_offset_cmd_trim_default_output_layer_and_trim_no_refusal(self):
+        self.commands.OffsetCmd._sticky_output_layer[0] = "Current"
+        try:
+            self._run_offset_cmd_trim_default_output_layer_and_trim_no_refusal()
+        finally:
+            self.commands.OffsetCmd._sticky_output_layer[0] = "Current"
+
+    def _run_offset_cmd_trim_default_output_layer_and_trim_no_refusal(self):
         class _Ctx:
             def __init__(self, mdl):
                 self.model = mdl
@@ -741,6 +1051,100 @@ class TestOffsetOptionsRhino3dm(unittest.TestCase):
         self.assertIn("not implemented yet", msg_refuse)
         self.assertEqual(len(ctx.added), added_before)
         self.assertEqual(len(mdl.file.Objects), objects_before)
+
+    def test_offset_cmd_output_layer_both_sides_sticky_and_undo(self):
+        undo_mod = _load("narwhal3d.undo", "narwhal3d/undo.py")
+        mdl = self.model.NarwhalModel()
+        layer_a = r3.Layer()
+        layer_a.Name = "A"
+        idx_a = mdl.file.Layers.Add(layer_a)
+        layer_b = r3.Layer()
+        layer_b.Name = "B"
+        idx_b = mdl.file.Layers.Add(layer_b)
+        mdl.set_current_layer(idx_b)
+        mdl.add_object(
+            r3.LineCurve(r3.Point3d(0.0, 0.0, 0.0), r3.Point3d(4.0, 0.0, 0.0)),
+            "CrvA",
+            idx_a,
+        )
+
+        class _UndoCtx:
+            def __init__(self, m):
+                self.model = m
+                self.undo = undo_mod.UndoStack()
+                self.counter = 0
+
+            def begin_undo(self, name):
+                self.undo.begin(name)
+
+            def end_undo(self):
+                self.undo.end()
+
+            def note_change(self, label=None):
+                if self.undo.recording and not self.undo.captured:
+                    self.undo.capture(self.model.snapshot())
+
+            def add_geometry(self, geom, base_name, layer_index=None):
+                self.note_change(base_name)
+                self.counter += 1
+                name = f"{base_name}{self.counter}"
+                resolved = self.model.current_layer_index if layer_index is None else layer_index
+                self.model.add_object(geom, name, resolved)
+                return name, name
+
+            def geom_by_name(self, name):
+                for f in self.model.file.Objects:
+                    if (f.Attributes.Name or "").lower() == (name or "").lower():
+                        return f.Geometry
+                return None
+
+            def selected_objects(self):
+                return []
+
+            def active_cplane(self):
+                return None
+
+        ctx = _UndoCtx(mdl)
+        self.commands.OffsetCmd._sticky_output_layer[0] = "Current"
+        try:
+            # OutputLayer=Input places result on layer "A" (idx_a).
+            cmd_in = self.commands.OffsetCmd()
+            cmd_in.feed("CrvA", ctx)
+            cmd_in.feed("OutputLayer=Input", ctx)
+            _, done = cmd_in.feed("2,1,0", ctx)
+            self.assertTrue(done)
+            self.assertEqual(mdl.file.Objects[-1].Attributes.LayerIndex, idx_a)
+
+            # Sticky OutputLayer=Input + BothSides=Yes places BOTH results on "A" (idx_a).
+            cmd_both = self.commands.OffsetCmd()
+            self.assertEqual(cmd_both.opt.get("OutputLayer"), "Input")
+            cmd_both.feed("CrvA", ctx)
+            cmd_both.feed("BothSides=Yes", ctx)
+            before_count = len(mdl.file.Objects)
+            _, done = cmd_both.feed("2,1,0", ctx)
+            self.assertTrue(done)
+            self.assertEqual(len(mdl.file.Objects), before_count + 2)
+            self.assertEqual(
+                [mdl.file.Objects[-2].Attributes.LayerIndex, mdl.file.Objects[-1].Attributes.LayerIndex],
+                [idx_a, idx_a],
+            )
+
+            # One Undo removes BOTH results and leaves layers unchanged.
+            ctx.undo.undo(mdl.snapshot(), restore=mdl.restore)
+            self.assertEqual(len(mdl.file.Objects), before_count)
+            self.assertEqual(mdl.current_layer_index, idx_b)
+            self.assertEqual(mdl.file.Layers.CurrentLayerIndex, idx_b)
+
+            # OutputLayer=Current places result on current layer "B" (idx_b) and sticks.
+            cmd_cur = self.commands.OffsetCmd()
+            cmd_cur.feed("CrvA", ctx)
+            cmd_cur.feed("OutputLayer=Current", ctx)
+            _, done = cmd_cur.feed("2,1,0", ctx)
+            self.assertTrue(done)
+            self.assertEqual(mdl.file.Objects[-1].Attributes.LayerIndex, idx_b)
+            self.assertEqual(self.commands.OffsetCmd().opt.get("OutputLayer"), "Current")
+        finally:
+            self.commands.OffsetCmd._sticky_output_layer[0] = "Current"
 
 
 if __name__ == "__main__":
