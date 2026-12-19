@@ -663,6 +663,51 @@ class LibraryTests(unittest.TestCase):
         finally:
             bpy.data.images.remove(image)
 
+    def test_nurbs_curve_base_point_uses_tight_bounds_not_control_hull(self):
+        import math
+        # Degree-3 NURBS curve whose control hull dips below its lowest curve point by > 3 units.
+        curve = LibraryTightBoundsTests._cubic_wave_xz()
+        s19 = math.sqrt(19.0)
+        eval_z = lambda t: 18.0 * t - 48.0 * t * t + 30.0 * t * t * t
+        true_min_z = eval_z((8.0 + s19) / 15.0)
+        true_max_z = eval_z((8.0 - s19) / 15.0)
+        self.assertGreaterEqual(true_min_z - curve.GetBoundingBox().Min.Z, 1.0)
+
+        ctx = Context()
+        ctx.model.add_object(curve, 'CubicWave')
+        ctx.selection = ['CubicWave']
+        asset = lib.capture_selection(ctx, self.store, 'CubicWave', 'uncategorized')
+
+        target = Context()
+        names = lib.insert_asset(target, asset, point=(0, 0, 0))
+        inserted = target.geom_by_name(names[0])
+        from narwhal3d import analysis
+        lo, hi = analysis.bounding_box(inserted)
+        self.assertAlmostEqual(lo.Z, 0.0, delta=1e-9)
+        self.assertAlmostEqual(hi.Z - lo.Z, true_max_z - true_min_z, delta=1e-9)
+        self.assertAlmostEqual((lo.X + hi.X) * 0.5, 0.0, delta=1e-9)
+
+    @unittest.skipIf(bpy is None, 'requires real Blender thumbnail renderer')
+    def test_nurbs_curve_thumbnail_framing_excludes_hull_overhang(self):
+        # Control hull dips to y=-12 while curve itself stays near y in [-2.6, 0.25].
+        curve = r3.NurbsCurve.CreateControlPointCurve(
+            [r3.Point3d(0, 0, 0), r3.Point3d(2, 1, 0), r3.Point3d(5, -12, 0), r3.Point3d(8, 0, 0)], 3)
+        ctx = Context()
+        _id, name = ctx.add_geometry(curve, 'HullOverhangCurve')
+        ctx.select_by_names([name])
+        asset = lib.capture_selection(ctx, self.store, 'HullOverhangCurve', 'uncategorized')
+        image = bpy.data.images.load(asset['thumbnail'], check_existing=False)
+        try:
+            pixels = list(image.pixels)
+            visible_y = [i // 4 // 256 for i in range(0, len(pixels), 4)
+                         if pixels[i + 3] > 0.8 and max(pixels[i:i + 3]) < 0.7]
+            self.assertGreater(len(visible_y), 300)
+            mid_y = (min(visible_y) + max(visible_y)) * 0.5
+            self.assertLess(abs(mid_y - 127.5), 25.0,
+                            f'curve must be vertically centered without hull overhang (mid_y={mid_y})')
+        finally:
+            bpy.data.images.remove(image)
+
     def test_real_thumbnail_isolated_scene_selection_and_visible_pixels(self):
         ctx = self.fixture()
         scene = bpy.context.scene
@@ -680,6 +725,164 @@ class LibraryTests(unittest.TestCase):
             self.assertGreater(len(colours), 20, 'actual isolated geometry must be visible')
         finally:
             bpy.data.images.remove(image)
+
+
+class LibraryTightBoundsTests(unittest.TestCase):
+    """Host-independent tight bounds, base-point placement, and thumbnail framing checks."""
+
+    @staticmethod
+    def _cubic_wave_xz():
+        # Degree-3 clamped Bezier in XZ: hull z in [-4, 6], true curve z in [-0.97523.., 1.97029..].
+        curve = r3.NurbsCurve(3, False, 4, 4)
+        for idx, pt in enumerate(((0, 0, 0), (2, 0, 6), (5, 0, -4), (8, 0, 0))):
+            curve.Points[idx] = r3.Point4d(*pt, 1.0)
+        for idx, k in enumerate((0.0, 0.0, 0.0, 1.0, 1.0, 1.0)):
+            curve.Knots[idx] = k
+        return curve
+
+    def test_bounds_and_base_point_use_tight_curve_box_not_control_hull(self):
+        import math
+        from narwhal3d import analysis
+        curve = self._cubic_wave_xz()
+        s19 = math.sqrt(19.0)
+        eval_z = lambda t: 18.0 * t - 48.0 * t * t + 30.0 * t * t * t
+        want_zmin = eval_z((8.0 + s19) / 15.0)
+        want_zmax = eval_z((8.0 - s19) / 15.0)
+        self.assertGreaterEqual(want_zmin - curve.GetBoundingBox().Min.Z, 1.0)
+
+        item = types.SimpleNamespace(Geometry=curve, Attributes=types.SimpleNamespace(Name='Wave'))
+        for framing in (False, True):
+            box = lib._bounds([item], framing=framing)
+            self.assertAlmostEqual(box.Min.X, 0.0, delta=1e-9)
+            self.assertAlmostEqual(box.Max.X, 8.0, delta=1e-9)
+            self.assertAlmostEqual(box.Min.Z, want_zmin, delta=1e-9)
+            self.assertAlmostEqual(box.Max.Z, want_zmax, delta=1e-9)
+
+        box = lib._bounds([item])
+        base = r3.Point3d((box.Min.X + box.Max.X) * 0.5, (box.Min.Y + box.Max.Y) * 0.5, box.Min.Z)
+        placement = r3.Transform.PlaneToPlane(r3.Plane(base, r3.Vector3d(0, 0, 1)), r3.Plane.WorldXY())
+        placed = curve.Duplicate()
+        self.assertTrue(placed.Transform(placement))
+        lo, hi = analysis.bounding_box(placed)
+        self.assertAlmostEqual(lo.Z, 0.0, delta=1e-9)
+        self.assertAlmostEqual(hi.Z, want_zmax - want_zmin, delta=1e-9)
+        self.assertAlmostEqual((lo.X + hi.X) * 0.5, 0.0, delta=1e-9)
+
+    def test_bounds_framing_skips_occt_for_analytic_master(self):
+        fake_box = r3.BoundingBox(r3.Point3d(0, 0, 0), r3.Point3d(2, 2, 2))
+        fake_brep = types.SimpleNamespace(GetBoundingBox=lambda: fake_box)
+        item = types.SimpleNamespace(Geometry=fake_brep)
+        calls = []
+        with patch.object(lib.kernel, 'master_of', return_value=object()), \
+                patch.object(occt, 'tight_bbox', side_effect=lambda _m: calls.append(1) or ((0, 0, 0), (2, 2, 3))):
+            framed = lib._bounds([item], framing=True)
+            self.assertEqual(calls, [])
+            self.assertAlmostEqual(framed.Max.Z, 2.0, delta=1e-9)
+            exact = lib._bounds([item], framing=False)
+            self.assertEqual(len(calls), 1)
+            self.assertAlmostEqual(exact.Max.Z, 3.0, delta=1e-9)
+
+    def test_thumbnail_steps_framing_uses_tight_curve_centre_and_ortho_scale(self):
+        import math
+        # Flat XY degree-3 curve narrow in X [0, 2] with deep Y control hull [-12, 2].
+        # y(t) = 6t - 48t^2 + 42t^3 -> dy/dt = 6 - 96t + 126t^2 = 0 at t = (8 +/- sqrt(43))/21.
+        curve = r3.NurbsCurve(3, False, 4, 4)
+        for idx, pt in enumerate(((0, 0, 0), (0.5, 2, 0), (1.5, -12, 0), (2, 0, 0))):
+            curve.Points[idx] = r3.Point4d(*pt, 1.0)
+        for idx, k in enumerate((0.0, 0.0, 0.0, 1.0, 1.0, 1.0)):
+            curve.Knots[idx] = k
+        s43 = math.sqrt(43.0)
+        eval_y = lambda t: 6.0 * t - 48.0 * t * t + 42.0 * t * t * t
+        want_ymin = eval_y((8.0 + s43) / 21.0)
+        want_ymax = eval_y((8.0 - s43) / 21.0)
+        want_cy = (want_ymin + want_ymax) * 0.5
+        want_half_y = (want_ymax - want_ymin) * 0.5
+
+        class Vec:
+            def __init__(self, coords):
+                self._c = tuple(float(v) for v in coords)
+                self.x, self.y, self.z = self._c
+            def __iter__(self): return iter(self._c)
+            def __add__(self, o): return Vec((a + b for a, b in zip(self._c, o._c)))
+            def __sub__(self, o): return Vec((a - b for a, b in zip(self._c, o._c)))
+            def __mul__(self, s): return Vec((a * s for a in self._c))
+            @property
+            def length(self): return math.sqrt(sum(a * a for a in self._c))
+            def normalized(self):
+                l = self.length
+                return Vec(a / l for a in self._c)
+            def to_track_quat(self, *_):
+                return types.SimpleNamespace(
+                    to_euler=lambda: (0.0, 0.0, 0.0),
+                    to_matrix=lambda: ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+                )
+
+        class Arr:
+            def __init__(self, data): self.data = list(data)
+            def __setitem__(self, k, v): self.data[k] = v
+            def reshape(self, *_):
+                return [self.data[i:i + 3] for i in range(0, len(self.data), 3)]
+            def __sub__(self, o):
+                return Arr([[p[k] - o.data[k] for k in range(3)] for p in self.data])
+            def __matmul__(self, m):
+                return Arr([[sum(p[j] * m.data[j][k] for j in range(3)) for k in range(3)] for p in self.data])
+            def max(self, axis=0):
+                return [max(p[k] for p in self.data) for k in range(3)]
+
+        fake_np = types.ModuleType('numpy')
+        fake_np.float32 = float
+        fake_np.empty = lambda n, dtype=None: Arr([0.0] * n)
+        fake_np.concatenate = lambda seq: Arr([pt for chunk in seq for pt in chunk])
+        fake_np.array = lambda v: Arr(v) if isinstance(v, tuple) else types.SimpleNamespace(data=list(v))
+        fake_np.abs = lambda arr: Arr([[abs(c) for c in p] for p in arr.data])
+        fake_mathutils = types.ModuleType('mathutils')
+        fake_mathutils.Vector = Vec
+
+        d = curve.Domain
+        pts = [curve.PointAt(d.T0 + (d.T1 - d.T0) * i / 2000) for i in range(2001)]
+
+        class Verts(list):
+            def foreach_get(self, _attr, buf):
+                buf[:] = [c for v in self for c in v.co]
+
+        verts_obj = Verts(types.SimpleNamespace(co=(p.X, p.Y, p.Z)) for p in pts)
+        mesh = types.SimpleNamespace(
+            vertices=verts_obj,
+            polygons=[],
+            edges=[types.SimpleNamespace(vertices=(i, i + 1)) for i in range(len(verts_obj) - 1)],
+        )
+        camera_props = {}
+        cam_ob = types.SimpleNamespace(kind='cam_ob', location=(0.0, 0.0, 0.0))
+        cam_data = types.SimpleNamespace(kind='cam_data')
+
+        def fake_set_rna(target, pairs):
+            for k, v in pairs:
+                if target is cam_ob and k == 'location':
+                    cam_ob.location = Vec(v)
+                elif target is cam_data:
+                    camera_props[k] = v
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_png = Path(tmp) / 'thumb.png'
+            fake_bridge = types.SimpleNamespace(
+                publish_display_mesh=lambda *_a: mesh,
+                new_data=lambda kind, *_a: cam_data if kind == 'cameras' else types.SimpleNamespace(kind=kind),
+                new_object=lambda _s, name, _d: cam_ob if name == 'Library thumbnail camera' else types.SimpleNamespace(),
+                set_rna=fake_set_rna,
+                curve_polylines=lambda *_a: None,
+                picture_frame=lambda *_a: None,
+                append_material=lambda *_a: None,
+                render_still=lambda _s: out_png.write_bytes(b'png'),
+                remove_data=lambda *_a: None,
+            )
+            item = types.SimpleNamespace(Geometry=curve, Attributes=types.SimpleNamespace(Name='Wave'))
+            with patch.dict(sys.modules, {'mathutils': fake_mathutils, 'numpy': fake_np}), \
+                    patch.object(lib, 'bridge', fake_bridge):
+                for _ in lib.thumbnail_steps([item], out_png, display=lambda _g: None):
+                    pass
+
+        self.assertAlmostEqual(cam_ob.location.y, want_cy, delta=1e-9)
+        self.assertAlmostEqual(camera_props['ortho_scale'], want_half_y * 2.35, delta=1e-4)
 
 
 if __name__ == '__main__':
