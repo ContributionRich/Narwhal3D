@@ -8,7 +8,7 @@ file dialogs, Blender image/GPU/BLF painting, and exact-placement insertion.
 from __future__ import annotations
 import ctypes as C, json, sys, time
 from pathlib import Path
-from . import design, filedialog, native_library, native_textfield, shell_popup, textfield
+from . import design, filedialog, native_library, native_text_layout, native_textfield, shell_popup, textfield
 
 _OP_RESET, _OP_SET_HOVER, _OP_HOVER_TICK, _OP_OPEN_FORM = 0, 1, 2, 3
 _OP_CLOSE_FORM, _OP_FORM_SUBMIT_PLAN, _OP_BUILD_MENU, _OP_SET_CATEGORY = 4, 5, 6, 7
@@ -542,10 +542,10 @@ def _draw_panel(ui, shader, region, box):
 
     if plan['mode'] == 'error':
         err = _load_error or 'Library unavailable'
-        lines = textfield.wrap_spans(err, max(10, bx1 - bx0 - 20 * s), lambda t: ui._text_width(t, 10 * s))
-        for i, (a, b) in enumerate(lines):
+        lines = native_text_layout.wrap_lines(err, max(10, bx1 - bx0 - 20 * s), lambda t: ui._text_width(t, 10 * s))
+        for i, ln in enumerate(lines):
             y = by1 - 32 * s - i * 15 * s
-            text((bx0 + 8 * s, y - 12 * s, bx1 - 8 * s, y + 4 * s), err[a:b], muted, 10)
+            text((bx0 + 8 * s, y - 12 * s, bx1 - 8 * s, y + 4 * s), ln, muted, 10)
         y = by1 - 45 * s - len(lines) * 15 * s
         button('retry', (bx0 + 9 * s, y - 30 * s, bx1 - 9 * s, y), 'Retry Library')
         _call(_OP_REGISTER_HITS, {'hits': [['retry', list(_hits['retry'])]]})
@@ -560,8 +560,8 @@ def _draw_panel(ui, shader, region, box):
         y, dyn = float(plan['body_start_y']), []
         def paragraph(val, color=muted, size=11):
             nonlocal y
-            for a, b in textfield.wrap_spans(val, max(10, bx1 - bx0 - 24 * s), lambda t: ui._text_width(t, size * s)):
-                text((bx0 + 5 * s, y - 18 * s, bx1 - 5 * s, y), val[a:b], color, size)
+            for ln in native_text_layout.wrap_lines(val, max(10, bx1 - bx0 - 24 * s), lambda t: ui._text_width(t, size * s)):
+                text((bx0 + 5 * s, y - 18 * s, bx1 - 5 * s, y), ln, color, size)
                 y -= 17 * s
             y -= 10 * s
         def input_field(label, key, val, active=False):
@@ -641,12 +641,13 @@ def _draw_panel(ui, shader, region, box):
                 for y0, y1, alpha in tile['overlay_strips']:
                     ui._draw_rect(shader, ov[0], y0, ov[2], y1, (22 / 255, 38 / 255, 58 / 255, alpha))
                 hint = 'Click or drag to insert'
-                hl = textfield.wrap_spans(hint, max(10, art[2] - art[0] - 8 * s), lambda t: ui._text_width(t, 9 * s))[:2]
-                for idx, (bg, en) in enumerate(hl):
+                hl = native_text_layout.wrap_lines(hint, max(10, art[2] - art[0] - 8 * s), lambda t: ui._text_width(t, 9 * s))[:2]
+                for idx, ln in enumerate(hl):
                     y0 = ov[1] + (len(hl) - idx - 1) * 10 * s + 2 * s
-                    text((ov[0], y0, ov[2], y0 + 11 * s), hint[bg:en], (1, 1, 1, weight), 9, center=True)
+                    text((ov[0], y0, ov[2], y0 + 11 * s), ln, (1, 1, 1, weight), 9, center=True)
                 gpu.state.scissor_set(int(clip[0]), int(clip[1]), max(0, int(clip[2] - clip[0])), max(0, int(clip[3] - clip[1])))
-            text(name_rect, ui._fit_panel_text(a['name'], max(0, name_rect[2] - name_rect[0] - 14 * s), 11 * s))
+            text(name_rect, native_text_layout.fit(
+                a['name'], max(0, name_rect[2] - name_rect[0] - 14 * s), lambda t: ui._text_width(t, 11 * s)))
             text(more_rect, '⋯', accent if weight else muted, 17, center=True)
             _tiles.append((a, tuple(tile['window_hit']), tuple(tile['window_more'])))
     finally:
@@ -655,8 +656,8 @@ def _draw_panel(ui, shader, region, box):
     if plan['show_tooltip'] and _hover:
         asset, _ = _hover
         cat = next((c['name'] for c in _catalog['categories'] if c['id'] == asset['category_id']), 'Uncategorized')
-        lines = [v[a:b] for v in (asset['name'], cat, 'Click or drag to insert')
-                 for a, b in textfield.wrap_spans(v, max(10, bx1 - bx0 - 26 * s), lambda t: ui._text_width(t, 10 * s))]
+        lines = [ln for v in (asset['name'], cat, 'Click or drag to insert')
+                 for ln in native_text_layout.wrap_lines(v, max(10, bx1 - bx0 - 26 * s), lambda t: ui._text_width(t, 10 * s))]
         hm = plan['hover_mouse']
         tip = store().tooltip_layout(bx1 - bx0, by1 - by0, hm[0] - region.x - bx0, hm[1] - region.y - by0,
                                      max((ui._text_width(l, 10 * s) for l in lines), default=0), len(lines), s)

@@ -10,7 +10,7 @@ import importlib.util, json, sys
 from pathlib import Path
 
 if __package__:
-    from . import native_textfield as _editor, textfield
+    from . import native_text_layout as _ntl, native_textfield as _editor
 else:
     def _load(mod_name, file_name):
         if mod_name not in sys.modules:
@@ -18,7 +18,7 @@ else:
             mod = importlib.util.module_from_spec(spec); sys.modules[mod_name] = mod; spec.loader.exec_module(mod)
         return sys.modules[mod_name]
     _editor = _load("_narwhal_native_textfield", "native_textfield.py")
-    textfield = _load("_narwhal_textfield", "textfield.py")
+    _ntl = _load("_narwhal_native_text_layout", "native_text_layout.py")
 
 _ROLES = {"user": 0, "assistant": 1, "status": 2}
 _F2I = {None: 0, "approve": 1, "reject": 2}
@@ -131,14 +131,22 @@ def transcript_layout(messages, width, measure, scale=1.0):
         return {"items": [], "height": 0.0}
     chrome = panel_chrome(scale=scale, transcript_width=width)
     n, in_arr, lines_list = len(messages), (_ItemIn * len(messages))(), []
-    for i, msg in enumerate(messages):
-        role_id = _ROLES.get(msg.role)
-        if role_id is None:
-            raise ValueError("unsupported conversation role")
-        tw = chrome.chat_text_width_status if role_id == 2 else chrome.chat_text_width_normal
-        lines = tuple(msg.text[a:b] for a, b in textfield.wrap_spans(msg.text, tw, measure))
-        lines_list.append(lines)
-        in_arr[i] = _ItemIn(role_id, len(lines), float(max((measure(l) for l in lines), default=0.0)))
+    sc = max(0.5, float(scale))
+    sess = _ntl.NativeTextLayoutSession(_ntl.TextMetricEpoch(1, 1, 11.0, sc, 1, 1, 1, float(chrome.chat_text_width_normal)))
+    try:
+        for i, msg in enumerate(messages):
+            role_id = _ROLES.get(msg.role)
+            if role_id is None:
+                raise ValueError("unsupported conversation role")
+            tw = float(chrome.chat_text_width_status if role_id == 2 else chrome.chat_text_width_normal)
+            ep = _ntl.TextMetricEpoch(1, 1, 11.0, sc, 1, 1, 1, tw)
+            if sess.epoch != ep:
+                sess.set_epoch(ep)
+            lines = tuple(msg.text[a:b] for a, b in sess.wrap_spans(msg.text, tw, measure, epoch=ep))
+            lines_list.append(lines)
+            in_arr[i] = _ItemIn(role_id, len(lines), float(max((measure(l) for l in lines), default=0.0)))
+    finally:
+        sess.close()
     out_arr, out_cnt, out_h = (_ItemOut * n)(), _SZ(0), _F64(0.0)
     if lib.narwhal_ui_ai_panel_transcript_layout_v1(float(width), float(scale), in_arr, n, out_arr, n, C.byref(out_cnt), C.byref(out_h)) != 0:
         raise RuntimeError("narwhal_ui_ai_panel_transcript_layout_v1 failed")

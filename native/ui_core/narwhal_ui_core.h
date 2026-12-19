@@ -342,6 +342,20 @@ uint32_t narwhal_ui_text_selection_rects(uint64_t handle,
     NarwhalTextMeasure measure, void *user_data,
     NarwhalTextSelectionRect *out_rects, size_t rect_capacity,
     size_t *out_count);
+uint32_t narwhal_ui_text_ellipsize(uint64_t handle,
+    const NarwhalTextMetricEpoch *epoch, size_t epoch_bytes,
+    const uint32_t *text, size_t text_len,
+    const uint32_t *ellipsis, size_t ellipsis_len,
+    double width, uint32_t flags,
+    NarwhalTextMeasure measure, void *user_data,
+    size_t *out_prefix_len, uint32_t *out_append_ellipsis);
+uint32_t narwhal_ui_text_wrap_words(uint64_t handle,
+    const NarwhalTextMetricEpoch *epoch, size_t epoch_bytes,
+    const uint32_t *text, size_t text_len,
+    double width, uint32_t mode,
+    NarwhalTextMeasure measure, void *user_data,
+    NarwhalTextSpan *out_spans, size_t span_capacity, size_t *out_line_count,
+    uint32_t *out_codepoints, size_t cp_capacity, size_t *out_cp_len);
 
 /* Draw-list ABI 3 (#214): versioned native draw lists painted by the runtime's
  * thin native painter without calling Python (docs/NATIVE_PAINTER.md). Rust encodes

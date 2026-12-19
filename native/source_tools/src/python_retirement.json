@@ -10413,6 +10413,140 @@
       },
       "issue": 819,
       "note": "Inline: the Python Windows loopback relay/auth/lifecycle supervisor body (scripts/narwhal_mcp.py lines 505-795 at public checkpoint) was deleted and replaced by narwhal-automation --windows-mcp-supervisor; _supervise_windows remains only as minimal subprocess compatibility glue."
+    },
+    {
+      "id": "textfield-layout-helpers",
+      "python_file": "narwhal3d/textfield.py",
+      "symbols": [
+        "_clamp",
+        "_wrap_paragraph",
+        "wrap_spans",
+        "caret_xy",
+        "index_at",
+        "selection_rects"
+      ],
+      "bytes": 4538,
+      "native_adapter": "narwhal3d/native_text_layout.py",
+      "native_replacement": "native/ui_core/src/layout_algorithm.rs try_wrap_spans, try_caret_xy, try_index_at, try_selection_rects via narwhal_ui_text_wrap_spans, narwhal_ui_text_caret_xy, narwhal_ui_text_index_at, narwhal_ui_text_selection_rects",
+      "status": "retired",
+      "reachable": "none: _clamp, _wrap_paragraph, wrap_spans, caret_xy, index_at and selection_rects are deleted from narwhal3d/textfield.py; all callers (ai_assistant, ai_action_review, ai_presentation, ai_settings_popup, printdialog, library_panel, ui.py layer rename/search/AI input) route through native_text_layout fail-closed with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/text_metrics_layout.rs",
+          "native/ui_core/tests/data/host_ui31.json",
+          "spike/test_textfield.py",
+          "spike/test_ui_core_text_metrics.py",
+          "spike/test_ui_core_editor.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/layout_algorithm.rs try_ellipsize <= width -> < width: ellipsize_wrap_words_and_tooltips_match_frozen_python_golden RED"
+        ]
+      },
+      "issue": 364,
+      "note": "Retired in #364. bytes MEASURED as the six deleted AST definitions at 861dccfd."
+    },
+    {
+      "id": "ui-text-fit-helpers",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "_clip_text",
+        "_fit_panel_text",
+        "_sidebar_wrap_line",
+        "_rail_label_lines",
+        "_measure_tab"
+      ],
+      "bytes": 1810,
+      "native_adapter": "narwhal3d/native_text_layout.py",
+      "native_replacement": "native/ui_core/src/layout_algorithm.rs try_ellipsize and try_wrap_words via narwhal_ui_text_ellipsize and narwhal_ui_text_wrap_words",
+      "status": "retired",
+      "reachable": "none: _clip_text, _fit_panel_text, _sidebar_wrap_line, _rail_label_lines and _measure_tab are deleted from narwhal3d/ui.py; call sites in ui.py and library_panel.py route through native_text_layout.ellipsize / wrap_words or host BLF _text_width with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/text_metrics_layout.rs",
+          "native/ui_core/tests/data/text_fit_golden.json",
+          "spike/test_ui_core_text_metrics.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/layout_algorithm.rs try_ellipsize <= width -> < width: ellipsize_wrap_words_and_tooltips_match_frozen_python_golden RED (fit_panel_text case 17)"
+        ]
+      },
+      "issue": 364,
+      "note": "Retired in #364. Parity fixture (252 ellipsize, 215 wrap_words, 8 tooltip cases) captured from 861dccfd before deletion; _text_width and _draw_centered_panel_text remain only as host BLF measurement/drawing glue."
+    },
+    {
+      "id": "printdialog-wrap-inline",
+      "python_file": "narwhal3d/printdialog.py",
+      "symbols": [
+        "wrap"
+      ],
+      "bytes": 398,
+      "native_adapter": "narwhal3d/native_text_layout.py",
+      "native_replacement": "native/ui_core/src/layout_algorithm.rs try_wrap_words mode 1 (WrapWordsMode::Greedy)",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: printdialog.wrap delegates fail-closed to native_text_layout.wrap_words(mode=WRAP_WORDS_GREEDY) and field_index_at delegates to SingleLineTextLayout.line_index_at; no Python wrapping loop remains",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/text_metrics_layout.rs",
+          "native/ui_core/tests/data/text_fit_golden.json",
+          "spike/test_ui_core_text_metrics.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/layout_algorithm.rs try_ellipsize <= width -> < width: ellipsize_wrap_words_and_tooltips_match_frozen_python_golden RED"
+        ]
+      },
+      "issue": 364,
+      "note": "Inline retirement (#364): printdialog.wrap remains as a thin adapter over native_text_layout.wrap_words; the Python greedy word-wrap body was deleted. bytes MEASURED at 861dccfd."
+    },
+    {
+      "id": "toolbars-sidebar-tooltip-lines-inline",
+      "python_file": "narwhal3d/toolbars.py",
+      "symbols": [
+        "sidebar_tooltip_lines"
+      ],
+      "bytes": 935,
+      "native_adapter": "narwhal3d/native_toolbars.py",
+      "native_replacement": "native/ui_core/src/toolbar.rs sidebar_tooltip_lines via narwhal_ui_toolbar_query op 9",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: toolbars.sidebar_tooltip_lines marshals button attributes into native_toolbars.query(9, ...); the Python string-formatting logic was deleted",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/text_metrics_layout.rs",
+          "native/ui_core/tests/data/text_fit_golden.json",
+          "spike/test_toolbars.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/layout_algorithm.rs try_ellipsize <= width -> < width: ellipsize_wrap_words_and_tooltips_match_frozen_python_golden RED"
+        ]
+      },
+      "issue": 364,
+      "note": "Inline retirement (#364): sidebar_tooltip_lines remains as thin argument marshaling over narwhal_ui_toolbar_query op 9; the Python tooltip-formatting body was deleted. bytes MEASURED at 861dccfd."
+    },
+    {
+      "id": "ai-assistant-text-layout-inline",
+      "python_file": "narwhal3d/ai_assistant.py",
+      "symbols": [
+        "input_view",
+        "input_index_at"
+      ],
+      "bytes": 1096,
+      "native_adapter": "narwhal3d/native_text_layout.py",
+      "native_replacement": "native/ui_core/src/text_metrics.rs TextMetricCache wrap_spans, caret_xy, index_at, selection_rects",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: input_view, input_index_at, input_selection_rects, input_caret_xy and input_key route through NativeTextLayoutSession with fail-closed epoch caching; no textfield layout calls remain",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/text_metrics_layout.rs",
+          "spike/test_ui_core_text_metrics.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/layout_algorithm.rs try_ellipsize <= width -> < width: ellipsize_wrap_words_and_tooltips_match_frozen_python_golden RED"
+        ]
+      },
+      "issue": 364,
+      "note": "Inline retirement (#364): input_view and input_index_at remain as host state/viewport wrappers over NativeTextLayoutSession; textfield.wrap_spans/caret_xy/index_at calls were deleted. bytes MEASURED at 861dccfd."
     }
   ],
   "tooling_entries": [

@@ -995,6 +995,8 @@
       "native/ui_core/tests/data/rebuild_popup_golden.provenance.json",
       "native/ui_core/tests/data/pointer_plan_golden.json",
       "native/ui_core/tests/data/pointer_plan_golden.provenance.json",
+      "native/ui_core/tests/data/text_fit_golden.json",
+      "native/ui_core/tests/data/text_fit_golden.provenance.json",
       "narwhal3d/native_curve_pass.py",
       "narwhal3d/native_preview_pass.py",
       "narwhal3d/native_popup_paint.py",

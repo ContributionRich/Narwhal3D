@@ -198,6 +198,7 @@
     "narwhal_ui_sweep_marker_hit",
     "narwhal_ui_sweep_marker_snapshot",
     "narwhal_ui_text_caret_xy",
+    "narwhal_ui_text_ellipsize",
     "narwhal_ui_text_index_at",
     "narwhal_ui_text_layout_abi",
     "narwhal_ui_text_metrics_create",
@@ -207,6 +208,7 @@
     "narwhal_ui_text_selection_rects",
     "narwhal_ui_text_word_bounds",
     "narwhal_ui_text_wrap_spans",
+    "narwhal_ui_text_wrap_words",
     "narwhal_ui_theme_abi",
     "narwhal_ui_theme_query",
     "narwhal_ui_toolbar_abi",
@@ -410,7 +412,9 @@
     "tests/data/layers_panel_golden.json",
     "tests/data/layers_panel_golden.provenance.json",
     "tests/data/pointer_plan_golden.json",
-    "tests/data/pointer_plan_golden.provenance.json"
+    "tests/data/pointer_plan_golden.provenance.json",
+    "tests/data/text_fit_golden.json",
+    "tests/data/text_fit_golden.provenance.json"
   ],
   "windows_constant_exports": {
     "narwhal_editor_abi": 1,

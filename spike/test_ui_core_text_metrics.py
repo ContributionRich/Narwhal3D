@@ -61,9 +61,11 @@ def make_epoch(width: float = 45.0, **overrides):
 
 
 class TextMetricsParityTests(unittest.TestCase):
-    def test_abi_and_non_additive_parity_with_textfield(self):
+    def test_abi_and_non_additive_layout_and_fit_invariants(self):
         lib = native_layout.library()
         self.assertEqual(lib.narwhal_ui_text_layout_abi(), 1)
+        for fn in ("_clamp", "_wrap_paragraph", "wrap_spans", "caret_xy", "index_at", "selection_rects"):
+            self.assertFalse(hasattr(textfield, fn), f"retired {fn} still on textfield.py")
         self.assertNotEqual(
             shaped_measure("AV"), shaped_measure("A") + shaped_measure("V")
         )
@@ -71,56 +73,49 @@ class TextMetricsParityTests(unittest.TestCase):
             shaped_measure("fi"), shaped_measure("f") + shaped_measure("i")
         )
 
-        corpus = [
-            "",
-            "\n\n",
-            "AV fi\n\nAVVV fi\U0001F600 AV",
-            "alpha   beta   gamma\nlongunbreakableAVfiword",
-            "日本語テスト AV fi \u0301",
-        ]
-        for text in corpus:
-            for width in (0.0, 11.0, 35.0, 60.0, 200.0, -1.0, float("nan")):
-                epoch = make_epoch(width=width)
-                session = native_layout.NativeTextLayoutSession(epoch, lib=lib)
-                try:
-                    try:
-                        ref_spans = textfield.wrap_spans(text, width, shaped_measure)
-                        ref_err = None
-                    except ValueError as exc:
-                        ref_spans = None
-                        ref_err = exc
+        # Independently derived wrap/caret/index/selection expectations on non-additive text.
+        ep = make_epoch(width=35.0)
+        session = native_layout.NativeTextLayoutSession(ep, lib=lib)
+        try:
+            text = "AV fi\n\nlongword"
+            spans = session.wrap_spans(text, 35.0, shaped_measure)
+            # "AV fi" = 11+10+13.5 = 34.5 <= 35.0; "" = (6, 6); "longword" = 80px -> 3 + 3 + 2 chars
+            self.assertEqual(spans, [(0, 5), (6, 6), (7, 10), (10, 13), (13, 15)])
+            self.assertEqual(session.caret_xy(spans, text, 5, shaped_measure, 16.0), (34.5, 0))
+            self.assertEqual(session.caret_xy(spans, text, 6, shaped_measure, 16.0), (0.0, 1))
+            self.assertEqual(session.index_at(spans, text, 15.0, 0, shaped_measure), 2)
+            self.assertEqual(
+                session.selection_rects(spans, text, (1, 8), shaped_measure),
+                [(0, 10.0, 34.5), (1, 0.0, 0.0), (2, 0.0, 10.0)],
+            )
 
-                    if ref_err is not None:
-                        with self.assertRaises(ValueError):
-                            session.wrap_spans(text, width, shaped_measure)
-                        continue
+            # Ellipsize: exact fit, 1-glyph overflow, empty, combining marks.
+            self.assertEqual(session.ellipsize("AV fi", 34.5, shaped_measure), "AV fi")
+            self.assertEqual(session.ellipsize("AV fi", 34.0, shaped_measure), "AV \u2026")
+            self.assertEqual(session.ellipsize("", 0.0, shaped_measure), "")
+            self.assertEqual(session.ellipsize("cafe\u0301", 52.5, shaped_measure), "cafe\u0301")
+            self.assertEqual(session.ellipsize("cafe\u0301", 52.0, shaped_measure), "caf\u2026")
+            self.assertEqual(
+                session.ellipsize("AV fi", 34.0, shaped_measure, ellipsis="...",
+                                  empty_on_nonpositive_width=False, empty_when_exhausted=False),
+                "...",
+            )
 
-                    nat_spans = session.wrap_spans(text, width, shaped_measure)
-                    self.assertEqual(nat_spans, ref_spans)
-
-                    # Caret positions including soft-wrap boundaries and out-of-range clamping.
-                    for idx in (-3, 0, *range(1, len(text) + 1), len(text) + 5):
-                        self.assertEqual(
-                            session.caret_xy(nat_spans, text, idx, shaped_measure, 16.0),
-                            textfield.caret_xy(ref_spans, text, idx, shaped_measure, 16.0),
-                        )
-
-                    # Hit-testing including ties, soft-wrap end exclusion, negative/NaN x.
-                    for line in (-1, *range(len(nat_spans)), len(nat_spans) + 2):
-                        for x in (-5.0, 0.0, 5.0, 10.0, 15.0, 25.0, 100.0, float("nan")):
-                            self.assertEqual(
-                                session.index_at(nat_spans, text, x, line, shaped_measure),
-                                textfield.index_at(ref_spans, text, x, line, shaped_measure),
-                            )
-
-                    # Selection rects including None, empty, cross-line, and trailing-newline selection.
-                    for sel in (None, (0, 0), (0, len(text)), (1, max(1, len(text) - 1))):
-                        self.assertEqual(
-                            session.selection_rects(nat_spans, text, sel, shaped_measure),
-                            textfield.selection_rects(ref_spans, text, sel, shaped_measure),
-                        )
-                finally:
-                    session.close()
+            # Wrap words across all 3 modes.
+            self.assertEqual(
+                session.wrap_words("superlongword next", 45.0, shaped_measure, mode=native_layout.WRAP_WORDS_CLIP),
+                ["sup\u2026", "next"],
+            )
+            self.assertEqual(
+                session.wrap_words("AV fi   zoom", 34.5, shaped_measure, mode=native_layout.WRAP_WORDS_GREEDY),
+                ["AV fi", "zoom"],
+            )
+            self.assertEqual(
+                session.wrap_words("Bug Report", 99.0, shaped_measure, mode=native_layout.WRAP_RAIL_LABEL),
+                ["Bug", "Report"],
+            )
+        finally:
+            session.close()
 
     def test_every_epoch_component_invalidates_and_fails_closed_when_stale(self):
         epoch = make_epoch(width=45.0)
@@ -188,12 +183,9 @@ class TextMetricsParityTests(unittest.TestCase):
                 return _m
 
             with self.assertRaisesRegex(RuntimeError, "synthetic font failure"):
-                textfield.wrap_spans(text, 25.0, failing_measure(seen_ref))
-            with self.assertRaisesRegex(RuntimeError, "synthetic font failure"):
                 session.wrap_spans(text, 25.0, failing_measure(seen_nat))
 
-            # Exact same callback sequence up to failure!
-            self.assertEqual(seen_nat, seen_ref)
+            self.assertEqual(seen_nat, ["alpha beta gamma", "alpha"])
             self.assertTrue(session.stats().failed)
             cb_count = session.stats().callback_count
 
@@ -281,14 +273,88 @@ class TextMetricsParityTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "blf module is unavailable"):
                 native_layout.qualify_against_blf([("AV fi", 45.0)])
 
+    def test_single_line_layout_parity_invalidation_and_redraw_callbacks(self):
+        field = textfield.TextField("AV fi 日本語 e\u0301", multiline=False)
+        field.set_caret(2)
+        field.set_caret(6, select=True)
+        layout = native_layout.SingleLineTextLayout()
+        try:
+            calls = 0
+
+            def counting_measure(sub: str) -> float:
+                nonlocal calls
+                calls += 1
+                return shaped_measure(sub)
+
+            caret_x, sel_rect = layout.layout_field(
+                field, size=14.0, dpi_scale=1.0, measure=counting_measure
+            )
+            ref_caret = shaped_measure(field.text[:field.caret])
+            ref_sel = (0, shaped_measure(field.text[:2]), shaped_measure(field.text[:6]))
+            self.assertEqual(caret_x, ref_caret)
+            self.assertEqual(sel_rect, (ref_sel[1], ref_sel[2]))
+            first_calls = calls
+            self.assertGreater(first_calls, 0)
+
+            # 20 steady-state redraws in the same epoch invoke 0 host callbacks.
+            for _ in range(20):
+                cx, sr = layout.layout_field(
+                    field, size=14.0, dpi_scale=1.0, measure=counting_measure
+                )
+                self.assertEqual((cx, sr), (ref_caret, (ref_sel[1], ref_sel[2])))
+            self.assertEqual(calls, first_calls)
+            self.assertGreater(layout.stats().cache_hits, 0)
+
+            # Text edit invalidates epoch deterministically via editor text_revision.
+            field.insert("X")
+            before_resets = layout.stats().epoch_resets
+            cx2, sr2 = layout.layout_field(
+                field, size=14.0, dpi_scale=1.0, measure=counting_measure
+            )
+            self.assertIsNone(sr2)
+            self.assertEqual(
+                cx2,
+                shaped_measure(field.text[:field.caret]),
+            )
+            self.assertEqual(layout.stats().epoch_resets, before_resets + 1)
+
+            # DPI/size/font/style/shaping changes each invalidate epoch.
+            for kwargs in (
+                {"size": 21.0, "dpi_scale": 1.5},
+                {"size": 21.0, "dpi_scale": 1.5, "font_id": 1},
+                {"size": 21.0, "dpi_scale": 1.5, "font_id": 1, "font_revision": 2},
+                {"size": 21.0, "dpi_scale": 1.5, "font_id": 1, "font_revision": 2, "style_revision": 2},
+                {"size": 21.0, "dpi_scale": 1.5, "font_id": 1, "font_revision": 2, "style_revision": 2, "shaping_epoch": 2},
+            ):
+                prev = layout.stats().epoch_resets
+                layout.layout_field(field, measure=counting_measure, **kwargs)
+                self.assertEqual(layout.stats().epoch_resets, prev + 1)
+
+            # Distinct TextField instance with same initial text_revision still invalidates.
+            other = textfield.TextField("Different", multiline=False)
+            prev = layout.stats().epoch_resets
+            cx_other, _ = layout.layout_field(
+                other, size=21.0, dpi_scale=1.5, font_id=1, font_revision=2,
+                style_revision=2, shaping_epoch=2, measure=counting_measure,
+            )
+            self.assertEqual(layout.stats().epoch_resets, prev + 1)
+            self.assertEqual(cx_other, shaped_measure("Different"))
+        finally:
+            layout.close()
+
     def test_command_field_layout_is_native_without_inline_python(self):
         ui_src = (ROOT / "narwhal3d" / "ui.py").read_text(encoding="utf-8")
         painter = (ROOT / "native" / "ui_core" / "src" / "cmdbar_paint.rs").read_text(encoding="utf-8")
         self.assertIn("try_caret_xy(&spans, &input, state.caret", painter)
         self.assertIn("try_selection_rects(&spans, &input, sel", painter)
+        self.assertIn("_layer_search_layout = native_text_layout.SingleLineTextLayout()", ui_src)
+        self.assertIn("_layer_rename_layout = native_text_layout.SingleLineTextLayout()", ui_src)
         self.assertNotIn("_text_width(field.text[:left]", ui_src)
         self.assertNotIn("_text_width(field.text[:right]", ui_src)
         self.assertNotIn("_text_width(field.text[:field.caret]", ui_src)
+        for retired in ("def _clip_text(", "def _fit_panel_text(", "def _sidebar_wrap_line(",
+                        "def _rail_label_lines(", "def _measure_tab("):
+            self.assertNotIn(retired, ui_src)
 
     def test_blf_qualification_corpus_and_command_field_when_blender_present(self):
         try:
