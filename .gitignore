@@ -31,6 +31,8 @@ __pycache__/
 
 # Application documents and host recovery files
 *.3dm
+# small app-written test fixtures the native tests compare against
+!/native/host_document/tests/fixtures/*/*.3dm
 *.blend
 *.blend[0-9]
 

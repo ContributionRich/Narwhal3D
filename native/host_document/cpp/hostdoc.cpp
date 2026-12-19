@@ -337,6 +337,10 @@ void put_layer(Out& o, const ON_Layer& l) {
     o.color(l.Color());
     o.u8(l.IsVisible() ? 1 : 0);
     o.u8(l.IsLocked() ? 1 : 0);
+    // the stored print colour (ON_Color::UnsetColor: print in the layer colour) and width
+    o.u8(l.m_plot_color == ON_Color::UnsetColor ? 0 : 1);
+    o.color(l.m_plot_color == ON_Color::UnsetColor ? ON_Color::Black : l.m_plot_color);
+    o.f64(l.m_plot_weight_mm);
 }
 
 void take_layer(In& in, ON_Layer& l) {
@@ -345,6 +349,10 @@ void take_layer(In& in, ON_Layer& l) {
     l.SetColor(in.color());
     l.SetVisible(in.u8() != 0);
     l.SetLocked(in.u8() != 0);
+    const bool plot_set = in.u8() != 0;
+    const ON_Color plot = in.color();
+    l.SetPlotColor(plot_set ? plot : ON_Color::UnsetColor);
+    l.SetPlotWeight(in.f64());
 }
 
 const ON_ModelGeometryComponent* geometry_component(const ONX_Model& m, const ON_UUID& id) {

@@ -10732,6 +10732,8 @@ mod exchange {
                 color: [0, 0, 0, 255],
                 visible: true,
                 locked: false,
+                plot_color: None,
+                plot_weight: 0.0,
             })
             .unwrap()
         };

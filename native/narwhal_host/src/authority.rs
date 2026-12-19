@@ -238,6 +238,8 @@ impl Authority {
             color: [0, 0, 0, 255],
             visible: true,
             locked: false,
+            plot_color: None,
+            plot_weight: 0.0,
         };
         let mut t = self.doc.begin("Layer");
         let id = t.add_layer(layer).map_err(err)?;

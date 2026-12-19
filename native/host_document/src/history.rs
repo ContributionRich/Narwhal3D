@@ -1443,6 +1443,8 @@ impl<'a> Transaction<'a> {
                             color: [r, g, b, 255],
                             visible: true,
                             locked: false,
+                            plot_color: None,
+                            plot_weight: 0.0,
                         })?
                     }
                 },

@@ -588,6 +588,19 @@ pub struct Layer {
     pub color: Color,
     pub visible: bool,
     pub locked: bool,
+    /// ON_Layer::m_plot_color: the print colour, `None` (ON_Color::UnsetColor) prints in
+    /// the layer colour (ON_Layer::PlotColor) -- the app's new-layer default.
+    pub plot_color: Option<Color>,
+    /// ON_Layer::m_plot_weight_mm: the print width in mm, 0 the default width, -1 not
+    /// printed (0 for a new layer, as the app's).
+    pub plot_weight: f64,
+}
+
+impl Layer {
+    /// ON_Layer::PlotColor: the stored print colour, else the layer colour.
+    pub fn print_color(&self) -> Color {
+        self.plot_color.unwrap_or(self.color)
+    }
 }
 
 /// The document. Mutate only through a [`Transaction`].
