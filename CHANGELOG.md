@@ -4,6 +4,8 @@ All notable public changes will be recorded here. Narwhal 3D is an extremely ear
 
 ## Unreleased
 
+- **Workspace layout core (native):** a versioned workspace document now saves and loads panel, toolbar, viewport and active-keymap placements as shareable JSON, with strict validation, reset-to-default and pure docking geometry (edge snapping and dock-target detection) in logical pixels so Hi-DPI and mixed monitors need no stored scale factor. See [the design](docs/WORKSPACES.md). The docking UI, palette and Settings panel are follow-ups.
+
 ## 0.4.15 — 2026-11-28
 
 Changes since the published 0.4.14 packages:
