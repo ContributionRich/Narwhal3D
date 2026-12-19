@@ -6392,15 +6392,14 @@ def _ai_advance_review_batch(batch):
             pending_fa = dict(batch=batch, call_id=call['id'], kind=kind, index=result_index, replay_state={})
             _ai['file_action_pending'] = pending_fa
 
-            def run_in_app_file_action(*, from_timer=False):
+            def run_in_app_file_action(*, from_replay=False):
                 if _ai.get('file_action_pending') is not pending_fa:
                     return False
                 try:
                     res = ai_modeling.file_action_with_local_consent(
                         app_state, workflow, batch['token'], call['id'], kind, scope[0],
                         lambda: _ai_check_review_batch(batch), external=False,
-                        replay=lambda: bpy.app.timers.register(
-                            lambda: (run_in_app_file_action(from_timer=True), None)[1], first_interval=0.0),
+                        replay=lambda: run_in_app_file_action(from_replay=True),
                         replay_state=pending_fa['replay_state'])
                     if res is ai_modeling._FILE_ACTION_PENDING:
                         return False
@@ -6411,12 +6410,12 @@ def _ai_advance_review_batch(batch):
                     if kind == 'open' and not res['is_error']:
                         _ai_invalidate('document_replaced')
                         return False
-                    if from_timer:
+                    if from_replay:
                         _ai_resume_review_batch(batch)
                         _tag_redraw_bands()
                     return True
                 except Exception:
-                    if not from_timer:
+                    if not from_replay:
                         if _ai.get('file_action_pending') is pending_fa:
                             _ai.pop('file_action_pending', None)
                         raise

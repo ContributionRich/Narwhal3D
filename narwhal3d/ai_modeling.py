@@ -442,11 +442,9 @@ class ModelingReader:
         ui._ai['external_file_action_pending'] = pending
         replay_state = {}
 
-        def schedule_replay():
-            if self._file_action_timer is run_file_action and not ui.bpy.app.timers.is_registered(run_file_action):
-                ui.bpy.app.timers.register(run_file_action, first_interval=0.0)
-
         def run_file_action():
+            if self._file_action_timer is not run_file_action or ui._ai.get('external_file_action_pending') is not pending:
+                return None
             finished = True
             self._in_file_action = True
             try:
@@ -454,7 +452,7 @@ class ModelingReader:
                 outcome = file_action_with_local_consent(
                     self._app, self._workflow, None, arguments['request_id'], kind,
                     self._document_session, self._scope_check, external=True,
-                    replay=schedule_replay, replay_state=replay_state)
+                    replay=run_file_action, replay_state=replay_state)
                 if outcome is _FILE_ACTION_PENDING:
                     finished = False
                     return None
@@ -1308,10 +1306,11 @@ def _save_file_action_path(app, target):
     import os
     from . import file_commands, narwhal_document
     if file_commands._export_route(target):
-        if app is file_commands._app():
-            return file_commands.write_document(target, background=False)
-        import tempfile
         abs_target = os.path.abspath(os.path.expanduser(target.strip().strip('"')))
+        if app is file_commands._app():
+            ok, msg = file_commands.write_document(target, background=False)
+            return (True, abs_target) if ok else (False, msg)
+        import tempfile
         temporary = None
         try:
             fd, temporary = tempfile.mkstemp(prefix='.narwhal-interchange-', suffix='.3dm',
@@ -1330,7 +1329,8 @@ def _save_file_action_path(app, target):
     if err:
         return False, err
     if app is file_commands._app():
-        return file_commands.write_document(norm, background=False)
+        ok, msg = file_commands.write_document(norm, background=False)
+        return (True, norm) if ok else (False, msg)
     try:
         ok = narwhal_document.save_model(app.model, norm)
         if not ok or not os.path.exists(norm) or os.path.getsize(norm) == 0:
@@ -1404,13 +1404,22 @@ def file_action_with_local_consent(app, workflow, token, call_id, kind, document
                     current=context(app, document_session), outcome=outcome,
                     file_bytes=int(file_bytes), object_count=int(object_count))['result']
 
+    def ask_popup(title, text, **kwargs):
+        if not state.get('awaiting_popup'):
+            answers = getattr(filedialog, '_answers', None)
+            if isinstance(answers, dict):
+                answers.pop((title, text), None)
+        st, ans = filedialog.ask_yes_no_cancel(title, text, **kwargs)
+        state['awaiting_popup'] = (st == filedialog.PENDING)
+        return st, ans
+
     try:
         check_unchanged()
         if kind == 'save':
             current_path = getattr(app, 'doc_path', None)
             if not current_path:
                 return finish('untitled_document')
-            status, answer = filedialog.ask_yes_no_cancel(
+            status, answer = ask_popup(
                 'Save document', f'Save changes to {app.doc_title()}?',
                 replay=replay, buttons=('Save', 'Cancel'),
                 detail='Save the active document to its current file path.')
@@ -1429,7 +1438,7 @@ def file_action_with_local_consent(app, workflow, token, call_id, kind, document
             ok, saved_target = _save_file_action_path(app, current_path)
             if not ok:
                 return finish('failed')
-            size = os.path.getsize(saved_target) if os.path.exists(saved_target) else 0
+            size = os.path.getsize(saved_target) if saved_target and os.path.exists(saved_target) else 0
             return finish('completed' if size > 0 else 'failed', file_bytes=size if size > 0 else 0)
 
         if kind == 'save_as':
@@ -1449,12 +1458,12 @@ def file_action_with_local_consent(app, workflow, token, call_id, kind, document
             ok, saved_target = _save_file_action_path(app, path)
             if not ok:
                 return finish('failed')
-            size = os.path.getsize(saved_target) if os.path.exists(saved_target) else 0
+            size = os.path.getsize(saved_target) if saved_target and os.path.exists(saved_target) else 0
             return finish('completed' if size > 0 else 'failed', file_bytes=size if size > 0 else 0)
 
         if kind == 'open':
             if app.doc_modified():
-                status, answer = filedialog.ask_yes_no_cancel(
+                status, answer = ask_popup(
                     'Narwhal 3D', f'Save changes to {app.doc_title()}?',
                     replay=replay, **file_commands._SAVE_QUESTION)
                 if status == filedialog.PENDING:
