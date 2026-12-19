@@ -98,6 +98,9 @@ pub const VIEW_GAP: f64 = 2.0;
 /// The default four views in layout order (MEASURED, see [`Scene::views`]).
 pub const FOUR_VIEWS: [&str; 4] = ["Top", "Perspective", "Front", "Right"];
 
+/// 3View's panes, parallel to [`layout::three`].
+pub const THREE_VIEWS: [&str; 3] = ["Top", "Perspective", "Front"];
+
 /// OURS (the app's `should_retessellate` idea): rebuild wires when the on-screen scale
 /// changes by more than this factor.
 pub const WIRE_REBUILD_FACTOR: f64 = 1.5;
@@ -345,10 +348,20 @@ impl Scene {
 
     /// The default four views (4View after splits or closes).
     pub fn four_views(&mut self) {
+        self.arrange(&FOUR_VIEWS, layout::four());
+    }
+
+    /// 3View (NEW): Top and Front on the left, Perspective on the right, active.
+    pub fn three_views(&mut self) {
+        self.arrange(&THREE_VIEWS, layout::three());
+    }
+
+    /// Replaces the panes with default named views in `rects`; Perspective is active.
+    fn arrange(&mut self, names: &[&str], rects: Vec<layout::Rect>) {
         let (w, h) = (self.area[2], self.area[3]);
         // OURS: the new panes take the active pane's display mode.
         let mode = self.views[self.active].mode;
-        self.views = FOUR_VIEWS
+        self.views = names
             .iter()
             .map(|n| View {
                 name: n.to_string(),
@@ -356,8 +369,8 @@ impl Scene {
                 mode,
             })
             .collect();
-        self.rects = layout::four();
-        self.active = 1;
+        self.rects = rects;
+        self.active = names.iter().position(|n| *n == "Perspective").unwrap_or(0);
         self.maximized = false;
         self.layout_views();
         self.refresh_wires();
@@ -1378,6 +1391,79 @@ mod pane_modes {
         for face in shown {
             assert!((face - 107).abs() <= 2, "lit face {face}");
         }
+    }
+
+    /// Pane layout, offscreen: 3View's panes render at their rectangles' pixel sizes;
+    /// orbiting or re-planing one pane leaves another's pixels unchanged; splitting,
+    /// dragging the divider and closing resize the captured frames exactly.
+    #[test]
+    fn panes_render_at_their_rects_and_keep_their_own_cameras() {
+        let quad = document::Object {
+            id: [1; 16],
+            color: [50, 50, 200, 255],
+            geometry: document::Geometry::Mesh {
+                vertices: vec![
+                    [1.0, -1.0, 0.0],
+                    [7.0, -1.0, 0.0],
+                    [7.0, 1.0, 0.0],
+                    [1.0, 1.0, 0.0],
+                ],
+                triangles: vec![[0, 1, 2], [0, 2, 3]],
+            },
+        };
+        let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+        let doc = Document {
+            objects: vec![quad],
+            ..Default::default()
+        };
+        let mut s = Scene::new(doc, 200.0, 120.0);
+        s.three_views();
+        let names: Vec<&str> = s.views.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, THREE_VIEWS);
+        assert_eq!(s.active, 1, "Perspective is active");
+        assert!(s.views[0].camera.parallel && s.views[2].camera.parallel);
+        assert!(!s.views[1].camera.parallel);
+        assert_eq!(s.views[2].camera.cplane, camera::CPLANE_FRONT);
+        let g = VIEW_GAP / 2.0;
+        let size = |s: &Scene, k| {
+            let (w, h, _) = s.capture(&gpu, k).unwrap();
+            (w, h)
+        };
+        // Pixel sizes from the rects: left column 100 - g wide, Perspective full height.
+        assert_eq!(size(&s, 0), ((100.0 - g) as u32, (60.0 - g) as u32));
+        assert_eq!(size(&s, 1), ((100.0 - g) as u32, 120));
+        for v in &mut s.views {
+            v.camera.zoom_extents([-8.0; 3], [8.0; 3]);
+        }
+        let top = s.capture(&gpu, 0).unwrap().2;
+        let blue = |px: &[u8]| {
+            px.chunks(4)
+                .filter(|p| p[2] as i32 > p[1] as i32 + 60)
+                .count()
+        };
+        assert!(blue(&top) > 20, "the quad shows in Top");
+        s.views[1].camera.orbit(40.0, 25.0);
+        s.views[1].camera.cplane = camera::CPLANE_RIGHT;
+        assert_eq!(s.capture(&gpu, 0).unwrap().2, top, "Top did not move");
+        assert_eq!(s.views[0].camera.cplane, camera::CPLANE_TOP);
+        // Split Top side by side, drag the new divider, close: frames follow.
+        s.active = 0;
+        s.split_view(false).unwrap();
+        assert_eq!(s.active, 3);
+        assert_eq!((size(&s, 0).0, size(&s, 3).0), (49, 48));
+        let at = s.rects[0][2];
+        layout::move_divider(&mut s.rects, true, at, 0.1);
+        s.layout_views();
+        assert_eq!(size(&s, 0).0, (20.0 - g) as u32);
+        assert_eq!(size(&s, 3).0, (80.0 - 2.0 * g) as u32);
+        s.close_view().unwrap();
+        assert_eq!(s.rects, layout::three());
+        assert_eq!(size(&s, 0), ((100.0 - g) as u32, (60.0 - g) as u32));
+        assert_eq!(
+            s.views[1].camera.cplane,
+            camera::CPLANE_RIGHT,
+            "kept its CPlane"
+        );
     }
 
     /// `render_readback`: the resolved colour as `capture` gives it, and sample-0 depth

@@ -866,6 +866,10 @@ impl App {
         if name.eq_ignore_ascii_case("CloseViewport") {
             return Some(s.close_view().map_err(|e| format!("CloseViewport: {e}")));
         }
+        if name.eq_ignore_ascii_case("3View") {
+            s.three_views();
+            return Some(Ok(()));
+        }
         if name.eq_ignore_ascii_case("4View") {
             if s.views.len() != 4 || s.rects != crate::layout::four() {
                 s.four_views();
@@ -5281,6 +5285,11 @@ mod tests {
         // 4View while maximized first shows the four views again.
         typed(&mut a, "MaxViewport\n4View\n");
         assert!(!a.scene.maximized);
+        // 3View (NEW): three panes, Perspective active.
+        typed(&mut a, "MaxViewport\n3View\n");
+        assert!(!a.scene.maximized);
+        assert_eq!(a.scene.rects, crate::layout::three());
+        assert!(!a.scene.camera().parallel);
     }
 
     #[test]
