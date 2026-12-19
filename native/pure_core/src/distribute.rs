@@ -829,4 +829,25 @@ mod tests {
         approx([out[3], out[4], out[5]], [3.5, 0.0, 0.0], 1e-12);
         approx([out[6], out[7], out[8]], [0.0, 0.0, 0.0], 1e-12);
     }
+    #[test]
+    fn axis_from_u32_maps_documented_codes_and_refuses_others() {
+        // DistributeAxis declares exactly three variants with discriminants
+        // X = 0, Y = 1, Z = 2, so the only representable u32 codes are 0, 1, 2:
+        //   0 -> X, 1 -> Y, 2 -> Z, and everything else (3, u32::MAX) -> None.
+        assert_eq!(DistributeAxis::from_u32(0), Some(DistributeAxis::X));
+        assert_eq!(DistributeAxis::from_u32(1), Some(DistributeAxis::Y));
+        assert_eq!(DistributeAxis::from_u32(2), Some(DistributeAxis::Z));
+        assert_eq!(DistributeAxis::from_u32(3), None);
+        assert_eq!(DistributeAxis::from_u32(u32::MAX), None);
+    }
+
+    #[test]
+    fn mode_from_u32_maps_documented_codes_and_refuses_others() {
+        // DistributeMode declares exactly two variants, Gap = 0 and Center = 1, so
+        //   0 -> Gap, 1 -> Center, and everything else (2, u32::MAX) -> None.
+        assert_eq!(DistributeMode::from_u32(0), Some(DistributeMode::Gap));
+        assert_eq!(DistributeMode::from_u32(1), Some(DistributeMode::Center));
+        assert_eq!(DistributeMode::from_u32(2), None);
+        assert_eq!(DistributeMode::from_u32(u32::MAX), None);
+    }
 }
