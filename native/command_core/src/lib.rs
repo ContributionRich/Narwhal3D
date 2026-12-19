@@ -18,6 +18,7 @@ pub mod ellipse;
 pub mod engine;
 pub mod extract_control_polygon_v1;
 pub mod extrude;
+pub mod join_curves_command_v1;
 pub mod other_commands;
 pub mod pipe;
 pub mod polygon;
