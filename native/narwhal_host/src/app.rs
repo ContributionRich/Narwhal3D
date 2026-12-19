@@ -4619,34 +4619,105 @@ impl App {
         }
     }
 
-    /// MEASURED narwhal3d/ui.py `_update_hover_pick` / `_hover_target` /
-    /// `draw_hover_pick`: while the running command waits for objects (or a name), the
-    /// object under the cursor is outlined in HOVER_PICK_COLOR in the view under the
-    /// cursor (ui_core `ui_hover_highlight_snapshot`: 1 px lines). OURS: a solid
-    /// outlines its display wires (edges and isocurves), where the Blender host draws
-    /// its edges only.
+    /// MEASURED narwhal3d/ui.py `hover_pick` / `_hover_target` / `draw_hover_pick`,
+    /// drawn in HOVER_PICK_COLOR in every view (ui_core `ui_hover_highlight_snapshot`:
+    /// 1 px lines, faces at FACE_FILL_ALPHA, vertices as squares):
+    /// - an open "Choose object" menu: the candidate of the row under the cursor (and
+    ///   nothing else while the menu is open);
+    /// - an edge prompt (FilletEdge / ChamferEdge): the edge under the cursor;
+    /// - a step waiting for objects (or a name): the object under the cursor.
+    ///
+    /// OURS: an object outlines its display wires (a solid's edges and isocurves),
+    /// where the Blender host draws a solid's edges only.
     fn hover_marks(&self, marks: &mut Marks) {
-        if !matches!(
+        let cams: Vec<&crate::camera::Camera> = self
+            .scene
+            .visible_views()
+            .into_iter()
+            .map(|k| &self.scene.views[k].camera)
+            .collect();
+        let mut lines: Vec<Vec<P3>> = Vec::new();
+        let mut tris: Vec<[P3; 3]> = Vec::new();
+        let mut points: Vec<P3> = Vec::new();
+        let object_wires = |k: u32, lines: &mut Vec<Vec<P3>>| {
+            let w = &self.scene.wires;
+            for (i, owner) in w.owner.iter().enumerate() {
+                if *owner == k {
+                    let (a, b) = (w.offsets[i] as usize, w.offsets[i + 1] as usize);
+                    lines.push(w.points[a..b].to_vec());
+                }
+            }
+        };
+        if self.hud.choose_popup.is_some() {
+            marks.choose_hover = self.cursor.and_then(|(x, y)| self.hud.choose_row_at(x, y));
+            let Some((cands, _)) = &self.choosing else {
+                return;
+            };
+            match marks.choose_hover.and_then(|k| cands.get(k)).map(|c| c.key) {
+                Some(narwhal_host_select::Key::Object(k)) => object_wires(k as u32, &mut lines),
+                Some(narwhal_host_select::Key::Part(obj, kind, index)) => {
+                    let parts = crate::mouse::scene(&self.scene, false, &[]);
+                    if let Some(p) = parts
+                        .objects
+                        .get(obj as usize)
+                        .and_then(|o| o.parts.iter().find(|p| p.kind == kind && p.index == index))
+                    {
+                        lines.extend(p.display.polylines.iter().cloned());
+                        if kind == narwhal_host_select::PartKind::Face {
+                            tris.extend(p.display.triangles.iter().copied());
+                        }
+                        points.extend(p.display.points.iter().copied());
+                    }
+                }
+                None => {}
+            }
+        } else if self.picking_edges() {
+            let Some((x, y)) = self.cursor else { return };
+            let Some((name, e)) = self.edge_at(x, y) else {
+                return;
+            };
+            if let Some(line) = self
+                .scene
+                .doc
+                .objects
+                .iter()
+                .find(|o| o.id_string() == name)
+                .and_then(|o| self.scene.exact.get(&o.id))
+                .and_then(|d| d.edges.get(e - 1))
+            {
+                lines.push(line.clone());
+            }
+        } else if matches!(
             self.runner.step_kind(),
             Some(StepKind::Objects | StepKind::ObjectsMulti | StepKind::Name)
         ) {
-            return;
+            let Some((x, y)) = self.cursor else { return };
+            let Some(k) = self.pick_object(x, y) else {
+                return;
+            };
+            object_wires(k, &mut lines);
         }
-        let Some((x, y)) = self.cursor else { return };
-        let (Some(k), Some(cam)) = (self.pick_object(x, y), self.view_camera(x, y)) else {
-            return;
-        };
-        let w = &self.scene.wires;
-        for (i, owner) in w.owner.iter().enumerate() {
-            if *owner != k {
-                continue;
-            }
-            let (a, b) = (w.offsets[i] as usize, w.offsets[i + 1] as usize);
-            for s in w.points[a..b].windows(2) {
-                if let (Some(p), Some(q)) = (snap::project(cam, s[0]), snap::project(cam, s[1])) {
-                    if let Some(seg) = clip(cam, p, q) {
-                        marks.hover.push(seg);
+        for cam in cams {
+            let inside = |s: (f64, f64)| cam.contains(s.0, s.1);
+            for line in &lines {
+                for s in line.windows(2) {
+                    if let (Some(p), Some(q)) = (snap::project(cam, s[0]), snap::project(cam, s[1]))
+                    {
+                        if let Some(seg) = clip(cam, p, q) {
+                            marks.hover.push(seg);
+                        }
                     }
+                }
+            }
+            for t in &tris {
+                let q: Vec<_> = t.iter().filter_map(|v| snap::project(cam, *v)).collect();
+                if q.len() == 3 && q.iter().all(|s| inside(*s)) {
+                    marks.hover_tris.push([q[0], q[1], q[2]]);
+                }
+            }
+            for v in &points {
+                if let Some(s) = snap::project(cam, *v).filter(|s| inside(*s)) {
+                    marks.hover_points.push(s);
                 }
             }
         }
@@ -8601,6 +8672,153 @@ mod control_points {
             (0..3).all(|i| (px[k + i] as f64 - hp[i] * 255.0).abs() < 12.0)
         });
         assert!(orange, "outlined in HOVER_PICK_COLOR");
+    }
+
+    /// MEASURED ui.py `_hover_target` edge prompts / `draw_hover_pick`: while
+    /// FilletEdge waits for edges, the exact edge under the cursor (only that edge) is
+    /// drawn in HOVER_PICK_COLOR, in every view.
+    #[test]
+    fn an_edge_prompt_highlights_the_edge_under_the_cursor() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Cylinder\n0,0,0\n2\n5\n");
+        a.scene.rebuild();
+        let front = a.scene.views[2].camera;
+        let (x, y) = snap::project(&front, [0.5, 0.0, 5.0]).unwrap();
+        a.cursor(x, y);
+        assert!(a.hud.marks.hover.is_empty(), "idle: nothing");
+        typed(&mut a, "FilletEdge\n");
+        a.cursor(x, y);
+        assert!(!a.hud.marks.hover.is_empty(), "the rim under the cursor");
+        // Only the top rim: in Front every hover segment there lies on z = 5.
+        let (_, top) = snap::project(&front, [0.0, 0.0, 5.0]).unwrap();
+        let in_front: Vec<_> = a
+            .hud
+            .marks
+            .hover
+            .iter()
+            .filter(|s| front.contains(s[0].0, s[0].1))
+            .collect();
+        assert!(!in_front.is_empty());
+        assert!(
+            in_front
+                .iter()
+                .all(|s| (s[0].1 - top).abs() < 1.0 && (s[1].1 - top).abs() < 1.0),
+            "only the top rim"
+        );
+        // ...and in the other views too (Top: the rim's circle).
+        let top_view = a.scene.views[0].camera;
+        assert!(a
+            .hud
+            .marks
+            .hover
+            .iter()
+            .any(|s| top_view.contains(s[0].0, s[0].1)));
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let t = crate::render::Offscreen::new(&gpu, W, H);
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, W, H).unwrap();
+        let px = t.read(&gpu);
+        let hp = crate::ui::HOVER_PICK_COLOR;
+        let (qx, qy) = snap::project(&front, [-1.5, 0.0, 5.0]).unwrap();
+        let orange = (-1i32..=1).any(|dy| {
+            let k = (((qy as i32 + dy) as u32) * W + qx as u32) as usize * 4;
+            (0..3).all(|i| (px[k + i] as f64 - hp[i] * 255.0).abs() < 12.0)
+        });
+        assert!(orange, "the rim in HOVER_PICK_COLOR");
+        a.cursor(x + 60.0, y);
+        assert!(a.hud.marks.hover.is_empty(), "off the edges");
+    }
+
+    /// MEASURED ui.py `hover_pick` / selection_menu.highlighted and shell_popup's theme
+    /// (ui_core popup_paint_snapshot): the "Choose object" row under the cursor fills in
+    /// ACCENT (label BAR_TEXT_STRONG) and its candidate is drawn in HOVER_PICK_COLOR,
+    /// in every view; nothing else hovers while the menu is open.
+    #[test]
+    fn the_choose_object_menu_highlights_the_hovered_row_and_its_candidate() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n-6,0,0\n6,0,0\n");
+        typed(&mut a, "Line\n0,-6,0\n0,6,0\n");
+        a.scene.selected.clear();
+        let (x, y) = at(&a, [0.0, 0.0, 0.0]);
+        a.click(x, y);
+        let (m, rows) = a.hud.choose_popup.clone().expect("two lines: the menu");
+        assert_eq!(rows.len(), 2);
+        let Some(narwhal_host_select::Key::Object(k)) = a.choosing.as_ref().map(|c| c.0[0].key)
+        else {
+            panic!("an object candidate")
+        };
+        let Geometry::Curve(c) = &a.scene.doc.objects[k as usize].geometry else {
+            panic!()
+        };
+        let horizontal = c.cvs[1].abs() < 1e-9 && c.cvs[5].abs() < 1e-9;
+        // Left of and above the click: clear of the menu (it opens down and right).
+        let (on, off) = if horizontal {
+            ([-4.0, 0.0, 0.0], [0.0, 4.0, 0.0])
+        } else {
+            ([0.0, 4.0, 0.0], [-4.0, 0.0, 0.0])
+        };
+        // Off the rows: no highlight at all (not even the object under the cursor).
+        a.cursor(x, y);
+        assert_eq!(a.hud.marks.choose_hover, None);
+        assert!(a.hud.marks.hover.is_empty(), "the menu is open: no hover");
+        let r = narwhal_ui_core::layer_popup::menu_row(m, 0);
+        let (rx, ry) = (r[0] + r[2] - 6.0, r[1] + r[3] / 2.0);
+        a.cursor(rx, ry);
+        assert_eq!(a.hud.marks.choose_hover, Some(0));
+        assert!(!a.hud.marks.hover.is_empty(), "row 0's candidate");
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let t = crate::render::Offscreen::new(&gpu, W, H);
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, W, H).unwrap();
+        let px = t.read(&gpu);
+        let near = |x: f64, y: f64, c: [f64; 4]| {
+            (-1i32..=1).any(|d| {
+                let k = (((y as i32 + d) as u32) * W + (x as i32 + d) as u32) as usize * 4;
+                (0..3).all(|i| (px[k + i] as f64 - c[i] * 255.0).abs() < 12.0)
+            })
+        };
+        let hp = crate::ui::HOVER_PICK_COLOR;
+        let (ox, oy) = at(&a, on);
+        let (fx, fy) = at(&a, off);
+        assert!(
+            near(ox, oy, hp),
+            "the hovered candidate in HOVER_PICK_COLOR"
+        );
+        assert!(!near(fx, fy, hp), "the other candidate is not highlighted");
+        let k = ((ry as u32) * W + rx as u32) as usize * 4;
+        let acc = crate::ui::token("ACCENT");
+        assert!(
+            (0..3).all(|i| (px[k + i] as f64 - acc[i] * 255.0).abs() < 3.0),
+            "the hovered row in ACCENT: {:?}",
+            &px[k..k + 4]
+        );
+        let r1 = narwhal_ui_core::layer_popup::menu_row(m, 1);
+        let k1 = (((r1[1] + r1[3] / 2.0) as u32) * W + (r1[0] + r1[2] - 6.0) as u32) as usize * 4;
+        assert!(
+            (0..3).any(|i| (px[k1 + i] as f64 - acc[i] * 255.0).abs() > 30.0),
+            "the other row is not"
+        );
+        // A hovered face and vertex (a sub-object candidate): the face at FACE_FILL_ALPHA,
+        // the vertex an 8 px square, both HOVER_PICK_COLOR.
+        a.hud.marks.hover_tris = vec![[(500.0, 250.0), (600.0, 250.0), (500.0, 320.0)]];
+        a.hud.marks.hover_points = vec![(560.0, 200.0)];
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, W, H).unwrap();
+        let px = t.read(&gpu);
+        let get = |x: u32, y: u32| {
+            let k = (y * W + x) as usize * 4;
+            [px[k], px[k + 1], px[k + 2], px[k + 3]]
+        };
+        let face = get(520, 260);
+        let alpha = face[3] as f64 / 255.0;
+        assert!((alpha - 0.35).abs() < 0.03, "face alpha {alpha} {face:?}");
+        let v = get(563, 203);
+        assert!(
+            (0..3).all(|i| (v[i] as f64 - hp[i] * 255.0).abs() < 12.0) && v[3] == 255,
+            "vertex square {v:?}"
+        );
+        assert_eq!(get(565, 200)[3], 0, "not wider than 8 px");
     }
 
     /// The HUD marks in the Blender host's colours and sizes (MEASURED narwhal3d/ui.py):
