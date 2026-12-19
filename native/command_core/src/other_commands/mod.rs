@@ -12,6 +12,7 @@ pub mod history_commands;
 pub mod mode_plan;
 pub mod mode_swaps;
 pub mod object_names;
+pub mod orient;
 pub mod planarsrf;
 pub mod planarsrf_plan;
 pub mod plane;
