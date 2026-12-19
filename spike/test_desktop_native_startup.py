@@ -274,7 +274,7 @@ class DesktopNativeStartup(unittest.TestCase):
                         if direct:
                             # Without the entry the launcher refuses with one message.
                             self.assertEqual(result.returncode,2,result.stdout+result.stderr)
-                            self.assertIn('native startup entry not found',result.stderr)
+                            self.assertIn('native startup entry (narwhal-welcome) not found',result.stderr)
                             self.assertFalse(self.started.exists())
                             continue
                         self.assert_no_graphical_start(result)
@@ -516,7 +516,7 @@ class DesktopNativeStartup(unittest.TestCase):
         (self.root/'artifacts/welcome/linux-x86_64/narwhal-welcome').unlink()
         result = self.run_launcher()
         self.assertEqual(result.returncode,2,result.stdout+result.stderr)
-        self.assertIn('native startup entry not found',result.stderr)
+        self.assertIn('native startup entry (narwhal-welcome) not found',result.stderr)
         self.assertFalse(self.started.exists())
 
     def test_matching_native_components_launch_welcome(self):

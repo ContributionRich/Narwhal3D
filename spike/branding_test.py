@@ -149,11 +149,14 @@ check('quiet(xdg, &["default".as_ref(), DESKTOP_ID.as_ref(), mime]);' in desktop
       "the .3dm default must use narwhal3d.desktop")
 check('root.join("launch/narwhal3d-3dm.xml")' in desktop_text,
       "primary launcher must use narwhal3d-3dm.xml")
-check("--desktop" in primary_text,
+# The launcher hands the whole launch to the welcome entry (native/welcome/src/launch.rs),
+# which runs desktop integration itself and skips it inside a mounted AppImage.
+launch_text = open(os.path.join(ROOT, "native", "welcome", "src", "launch.rs")).read()
+check('exec "$WELCOME" --launch' in primary_text and "desktop::run(&desktop)" in launch_text,
       "the primary launcher delegates desktop integration to the welcome entry")
 check("[narwhal3d]" in primary_text,
       "primary launcher must emit the Narwhal log identity")
-check('"${NARWHAL3D_APPIMAGE:-0}" != 1' in primary_text,
+check('if env("NARWHAL3D_APPIMAGE").as_deref() != Some("1") {' in launch_text,
       "a mounted AppImage must not install a transient desktop path")
 
 

@@ -882,7 +882,7 @@ def _isolated_commands_env():
         for mod_name in (
             "curve_inputs", "coil", "conics", "catenary", "tween", "handlecurve",
             "nurbs_data", "native_command", "native_document_adapter",
-            "native_metadata", "project", "extend",
+            "native_metadata", "project",
             "user_text", "layer_states", "alias_table", "document_clipboard",
         ):
             m = types.ModuleType(f"narwhal3d.{mod_name}")

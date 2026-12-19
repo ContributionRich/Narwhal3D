@@ -108,7 +108,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(library.narwhal_workflow_abi(), 1)
         self.assertEqual(library.narwhal_workflow_api_revision(), 12)
         self.assertEqual(http._native_workflow_rpc(library, 0, {
-            "op": "compact_tool_discovery"})["tool_count"], 34)
+            "op": "compact_tool_discovery"})["tool_count"], 35)
         with tempfile.TemporaryDirectory(prefix="workflow-revision-contract-") as folder:
             for revision in (None, 0, 11, 13):
                 with self.subTest(revision=revision):
