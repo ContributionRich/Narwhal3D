@@ -218,6 +218,9 @@ fn resource_limits(modeling_schema: &Value) -> Value {
     let group = variant_by_op(&variants, "create_group")
         .cloned()
         .unwrap_or(Value::Null);
+    let array = variant_by_op(&variants, "array")
+        .cloned()
+        .unwrap_or(Value::Null);
     json!({
         "steps_per_batch": steps["maxItems"],
         "loft_sections": {"minItems": bound(&loft, "sections", "minItems"), "maxItems": bound(&loft, "sections", "maxItems")},
@@ -227,6 +230,7 @@ fn resource_limits(modeling_schema: &Value) -> Value {
         "nurbs_surface_rows_max": bound(&surface, "points", "maxItems"),
         "nurbs_surface_columns_max": property(&surface, "points")["items"]["maxItems"],
         "group_members_max": bound(&group, "object_ids", "maxItems"),
+        "array_count": {"minimum": bound(&array, "count", "minimum"), "maximum": bound(&array, "count", "maximum")},
     })
 }
 

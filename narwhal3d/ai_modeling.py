@@ -1462,7 +1462,60 @@ def clearance_report(app, workflow, document_session, pairs, threshold, *, scope
         return dict(available=False, complete=False, incomplete=False, code=code, geometry_changed=False)
 
 
-def _construct(action, resolve, tolerance=1e-6):
+def _native_transform_plan(payload, workflow=None):
+    """Fetch Rust-validated mirror/array 4x4 matrices via FFI or active session."""
+    if workflow is not None:
+        return workflow._exchange(payload)['plan']
+    import ctypes, json
+    # Concrete API reason: _construct is tested directly without a session; handle 0 runs stateless Rust math.
+    raw = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode()
+    lib = ai_assistant._load_workflow_library(None)
+    output = ctypes.create_string_buffer(524288)
+    size = lib.narwhal_workflow_json(0, raw, len(raw), output, len(output))
+    if not 0 < size <= len(output):
+        raise ValueError('exact_operation_or_publication_failed')
+    result = json.loads(output.raw[:size])
+    if result.get('status') not in ('mirror_transform_plan', 'array_transform_plan'):
+        raise ValueError(result.get('code') or 'exact_operation_or_publication_failed')
+    return result['plan']
+
+
+def _transform_from_matrix16(r3, matrix):
+    xform = r3.Transform.Identity()
+    for i, value in enumerate(matrix):
+        setattr(xform, f'M{i // 4}{i % 4}', float(value))
+    return xform
+
+
+def _geometry_centroid(geom):
+    # Concrete API reason: OCP shape handles and rhino3dm objects live in Python; exact mass props call C ABI.
+    from . import kernel
+    from .kernel import occt_backend as occt
+    import rhino3dm as r3
+    if isinstance(geom, r3.Point):
+        return [float(geom.Location.X), float(geom.Location.Y), float(geom.Location.Z)]
+    if isinstance(geom, (r3.Brep, r3.Extrusion)):
+        shape = kernel.master_of(geom)
+        if shape is None:
+            recipe = kernel.recipe_of(geom)
+            if recipe is not None:
+                shape = occt.from_recipe(recipe)
+        if shape is not None:
+            if occt.is_airtight(shape):
+                _, cx, cy, cz, _ = occt._native_properties('volume', shape, 1e-13, 0)
+                return [float(cx), float(cy), float(cz)]
+            return [float(v) for v in occt._surface_properties(shape, 1e-6)[1]]
+        box = geom.GetBoundingBox()
+        return [(box.Min.X + box.Max.X) * 0.5, (box.Min.Y + box.Max.Y) * 0.5, (box.Min.Z + box.Max.Z) * 0.5]
+    if isinstance(geom, r3.Curve):
+        dom = geom.Domain
+        count = 8 if geom.IsClosed else 9
+        pts = [geom.PointAt(dom.ParameterAt(i / 8.0)) for i in range(count)]
+        return [sum(p.X for p in pts) / count, sum(p.Y for p in pts) / count, sum(p.Z for p in pts) / count]
+    return None
+
+
+def _construct(action, resolve, tolerance=1e-6, *, workflow=None):
     from . import bridge, cplane, kernel
     import rhino3dm as r3
     import math
@@ -1588,6 +1641,47 @@ def _construct(action, resolve, tolerance=1e-6):
         translate = r3.Transform.Translation(*action['translation'])
         moved = bridge.transform_geometry(geom, r3.Transform.Multiply(translate, r3.Transform.Multiply(rotate, scale)))
         return moved if moved is not None else geom
+    if op == 'mirror':
+        from .kernel import occt_backend as occt
+        source = resolve(action['source'])
+        plan = _native_transform_plan(
+            {'op': 'mirror_transform_plan', 'origin': action['origin'], 'normal': action['normal']},
+            workflow=workflow,
+        )
+        # Concrete API reason: rhino3dm proxy + OCP master live in Python; bridge keeps master & recipe in sync.
+        moved = bridge.transform_geometry(source.Duplicate(), _transform_from_matrix16(r3, plan['matrix']))
+        if moved is None:
+            raise ValueError('exact_operation_or_publication_failed')
+        master = kernel.master_of(moved)
+        if master is not None and occt.is_airtight(master) and occt.volume(master) < 0.0:
+            master = master.Reversed()
+            kernel.register_master(moved, master)
+        if isinstance(moved, r3.Brep) and moved.IsSolid and str(moved.SolidOrientation).endswith('Inward'):
+            moved.Flip()
+        if isinstance(moved, (r3.Brep, r3.Extrusion)) and kernel.recipe_of(moved) is None:
+            raise ValueError('exact_geometry_required')
+        return moved
+    if op == 'array':
+        source = resolve(action['source'])
+        plan = _native_transform_plan({
+            'op': 'array_transform_plan',
+            'kind': action['kind'],
+            'count': action['count'],
+            'offset': action.get('offset'),
+            'axis_origin': action.get('axis_origin'),
+            'axis_direction': action.get('axis_direction'),
+            'angle_degrees': action.get('angle_degrees'),
+            'tolerance': tolerance,
+        }, workflow=workflow)
+        copies = []
+        for entry in plan['copies']:
+            moved = bridge.transform_geometry(source.Duplicate(), _transform_from_matrix16(r3, entry['matrix']))
+            if moved is None:
+                raise ValueError('exact_operation_or_publication_failed')
+            if isinstance(moved, (r3.Brep, r3.Extrusion)) and kernel.recipe_of(moved) is None:
+                raise ValueError('exact_geometry_required')
+            copies.append(moved)
+        return copies
     if op == 'join':
         # Exact Join is NOT a boolean: one connected group that consumes every
         # requested source. A group may remain an OPEN surface (cap it later);
@@ -1978,8 +2072,51 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                 if action.get('visible') is not None:
                     changes.append(('Visible', action['visible']))
                 attribute_changes[step['id']] = changes
-            geom = _construct(action, resolve, expected['tolerance'])
-            facts[step['id']] = inspect_geometry(geom, expected['tolerance'])
+            geom = _construct(action, resolve, expected['tolerance'], workflow=workflow)
+            if action['op'] == 'array':
+                source_geom = resolve(action['source'])
+                src_fact = facts.get(action['source']) or inspect_geometry(source_geom, expected['tolerance'])
+                src_centroid = _geometry_centroid(source_geom)
+                copy_facts = []
+                for idx, copy_geom in enumerate(geom, start=1):
+                    cf = inspect_geometry(copy_geom, expected['tolerance'])
+                    cf['copy_index'] = idx
+                    for key in ('solid', 'volume', 'face_types'):
+                        if key in src_fact:
+                            cf['source_' + key] = src_fact[key]
+                    if src_centroid is not None:
+                        cf['source_centroid'] = src_centroid
+                    c_centroid = _geometry_centroid(copy_geom)
+                    if c_centroid is not None:
+                        cf['centroid'] = c_centroid
+                    if src_fact.get('solid') and (not cf['airtight'] or cf['volume'] <= 0):
+                        raise ValueError('solid_validation_failed')
+                    copy_facts.append(cf)
+                facts[step['id']] = copy_facts
+            else:
+                facts[step['id']] = inspect_geometry(geom, expected['tolerance'])
+            if action['op'] == 'mirror':
+                import rhino3dm as r3
+                from .kernel import occt_backend as occt
+                source_geom = resolve(action['source'])
+                src_fact = facts.get(action['source']) or inspect_geometry(source_geom, expected['tolerance'])
+                for key in ('solid', 'volume', 'face_types'):
+                    if key in src_fact:
+                        facts[step['id']]['source_' + key] = src_fact[key]
+                src_centroid = _geometry_centroid(source_geom)
+                dst_centroid = _geometry_centroid(geom)
+                if src_centroid is not None:
+                    facts[step['id']]['source_centroid'] = src_centroid
+                if dst_centroid is not None:
+                    facts[step['id']]['centroid'] = dst_centroid
+                master = kernel.master_of(geom)
+                proxy_inward = isinstance(geom, r3.Brep) and geom.IsSolid and str(geom.SolidOrientation).endswith('Inward')
+                master_negative = master is not None and occt.is_airtight(master) and occt.volume(master) <= 0.0
+                fixed = not proxy_inward and not master_negative
+                facts[step['id']]['orientation_fixed'] = fixed
+                facts[step['id']]['outward_normals_verified'] = fixed
+                if src_fact.get('solid') and (not facts[step['id']]['airtight'] or facts[step['id']]['volume'] <= 0 or not fixed):
+                    raise ValueError('solid_validation_failed')
             if action['op'] == 'boolean' and action['kind'] == 'difference':
                 left_id = action['left']
                 left_fact = facts.get(left_id) or inspect_geometry(resolve(left_id), expected['tolerance'])
@@ -2005,7 +2142,8 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
         from . import display_prepare
         import time
         code = 'modeling_display_preparation_failed'
-        targets = [(s['id'], prepared[s['id']]) for s in batch['steps'] if s['publish']]
+        targets = [(s['id'], g) for s in batch['steps'] if s['publish']
+                   for g in (prepared[s['id']] if isinstance(prepared[s['id']], list) else (prepared[s['id']],))]
         replacing = {s['replace'] for s in batch['steps'] if s['replace']}
         targets.extend((None, obj.Geometry) for obj in file.Objects if str(obj.Attributes.Id) not in replacing)
         display_bytes = 0
@@ -2047,6 +2185,16 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
             active_step = step['id']
             check()
             geom = prepared[step['id']]
+            if isinstance(geom, list):
+                for copy_geom, copy_fact in zip(geom, facts[step['id']]):
+                    copy_geom.SetUserString('NarwhalAI.Component', step['name'])
+                    copy_geom.SetUserString('NarwhalAI.Batch', token)
+                    oid, name = ctx.add_geometry(copy_geom, step['name'], publication_check=check)
+                    added.append(oid)
+                    created_names.add(name)
+                    counter_additions[step['name']] = counter_additions.get(step['name'], 0) + 1
+                    output_objects.append(dict(step=step['id'], object_id=oid, name=name, **copy_fact))
+                continue
             geom.SetUserString('NarwhalAI.Component', step['name'])
             geom.SetUserString('NarwhalAI.Batch', token)
             if step['replace']:
@@ -2126,7 +2274,19 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
             'constraint_unavailable_aesthetic', 'constraint_unavailable_global_continuity',
             'unknown_constraint_check',
             'absent_subtraction_not_reported_as_hole',
-            'subtraction_evidence_unavailable') else 'exact_operation_or_publication_failed'
+            'subtraction_evidence_unavailable',
+            'invalid_mirror_plane_origin', 'invalid_mirror_plane_normal',
+            'invalid_array_count', 'conflicting_array_fields',
+            'missing_linear_array_offset', 'invalid_linear_array_offset',
+            'missing_polar_array_fields', 'invalid_polar_array_axis_origin',
+            'invalid_polar_array_axis_direction', 'invalid_polar_array_angle',
+            'array_must_be_published', 'array_cannot_replace_object',
+            'array_step_cannot_be_single_source',
+            'modeling_mirror_orientation_unverified', 'modeling_mirror_face_types_unverified',
+            'modeling_mirror_centroid_unverified', 'modeling_array_copy_index_unverified',
+            'modeling_array_face_types_unverified', 'modeling_array_centroid_unverified',
+            'modeling_solid_unverified', 'modeling_receipt_invalid',
+            'modeling_receipt_budget') else 'exact_operation_or_publication_failed'
         from .display_prepare import DisplayPreparationError
         if isinstance(failure, DisplayPreparationError):
             # Stable refusal codes, not worker stderr/paths, may reach the provider.
@@ -2213,11 +2373,12 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
         if ctx._make_display_object is tracked_display:
             ctx._make_display_object = make_display
         published = {s['id'] for s in batch['steps'] if s['publish']} if committed else set()
-        for sid, geom in prepared.items():
+        for sid, item in prepared.items():
             if sid not in published:
-                key, master = kernel.master_key_of(geom), kernel.master_of(geom)
-                if key and master is not None:
-                    kernel.discard_master_binding(key, master)
+                for geom in (item if isinstance(item, list) else (item,)):
+                    key, master = kernel.master_key_of(geom), kernel.master_of(geom)
+                    if key and master is not None:
+                        kernel.discard_master_binding(key, master)
     if committed:
         # Irreversible boundary: the document AND history are now committed.
         # Only reconcile the receipt; never rerun geometry or roll it back here.

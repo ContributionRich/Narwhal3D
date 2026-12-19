@@ -82,6 +82,7 @@ pub const MAX_GROUP_MEMBERS: usize = 64;
 pub const GROUP_IDENTITY_SCOPE: &str = "stable_uuid_not_name_or_index";
 const NIL_UUID: &str = "00000000-0000-0000-0000-000000000000";
 const MAX_BATCH_BYTES: usize = 48_000;
+pub const MAX_RECEIPT_BYTES: usize = 48_000;
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
@@ -159,6 +160,24 @@ pub enum Action {
         center: [f64; 3],
         rotation_degrees: f64,
         axis: [f64; 3],
+    },
+    Mirror {
+        source: String,
+        origin: [f64; 3],
+        normal: [f64; 3],
+    },
+    Array {
+        source: String,
+        kind: crate::mirror_array::ArrayKind,
+        count: u32,
+        #[serde(default)]
+        offset: Option<[f64; 3]>,
+        #[serde(default)]
+        axis_origin: Option<[f64; 3]>,
+        #[serde(default)]
+        axis_direction: Option<[f64; 3]>,
+        #[serde(default)]
+        angle_degrees: Option<f64>,
     },
     Revolve {
         source: String,
@@ -262,6 +281,16 @@ impl Step {
                 Action::Undo { .. } | Action::CreateLayer { .. } | Action::CreateGroup { .. }
             )
     }
+
+    pub fn published_output_count(&self) -> usize {
+        if !self.is_published_geometry_output() {
+            return 0;
+        }
+        match &self.action {
+            Action::Array { count, .. } => *count as usize,
+            _ => 1,
+        }
+    }
 }
 impl Action {
     pub fn op_name(&self) -> &'static str {
@@ -277,6 +306,8 @@ impl Action {
             Self::Cylinder { .. } => "cylinder",
             Self::Cone { .. } => "cone",
             Self::Transform { .. } => "transform",
+            Self::Mirror { .. } => "mirror",
+            Self::Array { .. } => "array",
             Self::Revolve { .. } => "revolve",
             Self::Pipe { .. } => "pipe",
             Self::Extrude { .. } => "extrude",
@@ -319,6 +350,8 @@ impl Action {
     pub fn references(&self) -> Vec<&str> {
         match self {
             Self::Transform { source, .. }
+            | Self::Mirror { source, .. }
+            | Self::Array { source, .. }
             | Self::Extrude { source, .. }
             | Self::Bevel { source, .. }
             | Self::Thickness { source, .. }
@@ -333,8 +366,44 @@ impl Action {
             _ => vec![],
         }
     }
+    #[cfg(test)]
     fn validate(&self, tol: f64) -> bool {
+        self.validate_reason(tol).is_ok()
+    }
+    pub(crate) fn validate_reason(&self, tol: f64) -> Result<(), &'static str> {
         match self {
+            Self::Mirror { origin, normal, .. } => {
+                crate::mirror_array::validate_mirror(origin, normal)
+            }
+            Self::Array {
+                kind,
+                count,
+                offset,
+                axis_origin,
+                axis_direction,
+                angle_degrees,
+                ..
+            } => crate::mirror_array::validate_array(
+                *kind,
+                *count,
+                offset.as_ref(),
+                axis_origin.as_ref(),
+                axis_direction.as_ref(),
+                *angle_degrees,
+                tol,
+            ),
+            _ => {
+                if self.validate_inner(tol) {
+                    Ok(())
+                } else {
+                    Err("invalid_modeling_step")
+                }
+            }
+        }
+    }
+    fn validate_inner(&self, tol: f64) -> bool {
+        match self {
+            Self::Mirror { .. } | Self::Array { .. } => true,
             Self::Undo { .. } => true,
             Self::Attributes {
                 name,
@@ -530,6 +599,7 @@ impl Batch {
             return Err("create_group_must_be_separate_batch");
         }
         let mut ids = HashSet::new();
+        let mut array_ids = HashSet::new();
         let mut replaced = HashSet::new();
         for step in &self.steps {
             if step.id.is_empty()
@@ -541,9 +611,17 @@ impl Batch {
                 || step.name.trim().is_empty()
                 || step.name.len() > 96
                 || step.name.chars().any(char::is_control)
-                || !step.action.validate(tolerance)
             {
                 return Err("invalid_modeling_step");
+            }
+            step.action.validate_reason(tolerance)?;
+            if matches!(step.action, Action::Array { .. }) {
+                if !step.publish {
+                    return Err("array_must_be_published");
+                }
+                if step.replace.is_some() {
+                    return Err("array_cannot_replace_object");
+                }
             }
             if let Action::Attributes { source, .. } = &step.action
                 && (!step.publish
@@ -561,6 +639,9 @@ impl Batch {
                 }
             }
             for source in step.action.references() {
+                if array_ids.contains(source) {
+                    return Err("array_step_cannot_be_single_source");
+                }
                 if !ids.contains(source) && !catalog::uuid(source) {
                     return Err("unresolved_modeling_reference");
                 }
@@ -572,6 +653,9 @@ impl Batch {
             }
             if !ids.insert(step.id.as_str()) {
                 return Err("duplicate_modeling_step");
+            }
+            if matches!(step.action, Action::Array { .. }) {
+                array_ids.insert(step.id.as_str());
             }
         }
         if !self.steps.iter().any(|s| s.publish) {
@@ -682,12 +766,18 @@ impl Batch {
         let objects = output["objects"]
             .as_array()
             .ok_or("modeling_receipt_invalid")?;
-        let published: Vec<_> = self.steps.iter().filter(|s| s.publish).collect();
-        if objects.len() != published.len() || output["applied"] != true {
+        let mut expected_steps: Vec<&Step> = Vec::new();
+        for step in &self.steps {
+            for _ in 0..step.published_output_count() {
+                expected_steps.push(step);
+            }
+        }
+        if objects.len() != expected_steps.len() || output["applied"] != true {
             return Err("modeling_receipt_invalid");
         }
         let mut ids = HashSet::new();
-        for (fact, step) in objects.iter().zip(published) {
+        let mut array_groups: Vec<(&Step, Vec<&Value>)> = Vec::new();
+        for (fact, step) in objects.iter().zip(&expected_steps) {
             let id = fact["object_id"]
                 .as_str()
                 .ok_or("modeling_receipt_invalid")?;
@@ -786,7 +876,31 @@ impl Batch {
             if matches!(step.action, Action::Cap { .. }) && fact["airtight"] != true {
                 return Err("modeling_cap_solid_unverified");
             }
+            if let Action::Mirror { source, .. } = &step.action {
+                let hint = crate::mirror_array::source_hint_for_step(self, source);
+                crate::mirror_array::verify_mirror_receipt(step, fact, hint.as_ref(), tolerance)?;
+            }
+            if matches!(step.action, Action::Array { .. }) {
+                if let Some((prev_step, prev_facts)) = array_groups.last_mut()
+                    && prev_step.id == step.id
+                {
+                    prev_facts.push(fact);
+                } else {
+                    array_groups.push((step, vec![fact]));
+                }
+            }
             self.check_cylinder_subtraction(step, output, fact, tolerance, fallback_source_volume)?;
+        }
+        for (array_step, array_facts) in array_groups {
+            if let Action::Array { source, .. } = &array_step.action {
+                let hint = crate::mirror_array::source_hint_for_step(self, source);
+                crate::mirror_array::verify_array_receipt(
+                    array_step,
+                    &array_facts,
+                    hint.as_ref(),
+                    tolerance,
+                )?;
+            }
         }
         Ok(())
     }
@@ -1457,7 +1571,7 @@ impl Gate {
         if serde_json::to_vec(&output)
             .map_err(|_| "modeling_receipt_invalid")?
             .len()
-            > 48_000
+            > MAX_RECEIPT_BYTES
         {
             return Err("modeling_receipt_budget");
         }
@@ -1470,16 +1584,16 @@ impl Gate {
             let objects = output["objects"]
                 .as_array()
                 .ok_or("modeling_receipt_invalid")?;
-            let published: Vec<_> = r
-                .batch
-                .steps
-                .iter()
-                .filter(|s| s.is_published_geometry_output())
-                .collect();
-            if objects.len() != published.len() || output["applied"] != true {
+            let mut expected_steps: Vec<&Step> = Vec::new();
+            for step in &r.batch.steps {
+                for _ in 0..step.published_output_count() {
+                    expected_steps.push(step);
+                }
+            }
+            if objects.len() != expected_steps.len() || output["applied"] != true {
                 return Err("modeling_receipt_invalid");
             }
-            for (fact, step) in objects.iter().zip(&published) {
+            for (fact, step) in objects.iter().zip(&expected_steps) {
                 if fact["step"] != step.id
                     || !fact["object_id"].as_str().is_some_and(catalog::uuid)
                     || fact["valid"] != true
@@ -1500,7 +1614,7 @@ impl Gate {
                 constraint_report =
                     Some(envelope.evaluate(&r.batch, &output, r.context.tolerance)?);
             }
-            for (fact, step) in objects.iter().zip(published) {
+            for (fact, step) in objects.iter().zip(&expected_steps) {
                 if matches!(
                     step.action,
                     Action::Box { .. }
@@ -2004,6 +2118,22 @@ pub fn schema() -> Value {
             json!({"source":reference,"translation":point,"scale":point,"center":point,"rotation_degrees":{"type":"number"},"axis":point}),
         ),
         (
+            "mirror",
+            json!({"source":reference,"origin":point,"normal":point}),
+        ),
+        (
+            "array",
+            json!({
+                "source":reference,
+                "kind":{"type":"string","enum":["linear","polar"]},
+                "count":{"type":"integer","minimum":crate::mirror_array::MIN_ARRAY_COUNT,"maximum":crate::mirror_array::MAX_ARRAY_COUNT},
+                "offset":{"anyOf":[point,{"type":"null"}]},
+                "axis_origin":{"anyOf":[point,{"type":"null"}]},
+                "axis_direction":{"anyOf":[point,{"type":"null"}]},
+                "angle_degrees":{"type":["number","null"]}
+            }),
+        ),
+        (
             "extrude",
             json!({"source":reference,"distance":{"type":"number"},"direction":point,"solid":{"type":"boolean"}}),
         ),
@@ -2078,8 +2208,22 @@ pub fn schema() -> Value {
     ] {
         let mut fields = fields.as_object().unwrap().clone();
         fields.insert("op".into(), json!({"const":op}));
-        let required: Vec<_> = fields.keys().map(String::as_str).collect();
+        let required: Vec<_> = if op == "array" {
+            vec!["op", "source", "kind", "count"]
+        } else {
+            fields.keys().map(String::as_str).collect()
+        };
         let mut variant = obj(json!(fields), required);
+        if op == "mirror" {
+            variant["description"] = json!(
+                "Exact reflection of source across the plane defined by origin and unit(normal) (M = I - 2 n n^T, det = -1). Applies mandatory solid orientation fix so mirrored solids remain closed, airtight, and outward-normal with preserved analytic face types and exact master/recipe."
+            );
+        }
+        if op == "array" {
+            variant["description"] = json!(
+                "Exact linear or polar copy array yielding count (2..=64) new exact objects carrying recipes, leaving source untouched at k=0. Linear uses offset (k*offset for k=1..=count); polar uses axis_origin, axis_direction, and angle_degrees (for +/-360 deg, step=angle/(count+1); else step=angle/count, k=1..=count). Must have publish=true and replace=null; cannot be referenced as a single source."
+            );
+        }
         if op == "loft" {
             variant["description"] = json!(
                 "Constructs an exact smooth surface through section curves. Does NOT cap a closed solid; inspect airtightness before any solid claim."
@@ -2126,7 +2270,7 @@ pub fn schema() -> Value {
     )
 }
 pub fn definition() -> crate::provider::ToolDefinition {
-    crate::provider::ToolDefinition{name:"narwhal_model".into(),parameters:schema(),description:"Exact CAD transaction. nurbs_surface: U/V degree1-7, <=32 controls/axis,256 total, homogeneous U rows/V columns, FULL knots; inspect surface_data before replacement. Not necessarily solid. Curves: smooth cubic interpolation or rational NURBS degree2-7, <=64 homogeneous controls, exact knots. Exact primitives/transforms/extrusion, pipe (cap requires solidity), revolve (solid requires solidity), smooth loft, analytic booleans, connected-Brep Join (not boolean), planar Cap to airtight solid, all-edge fillet/chamfer. Attributes: name/RGB/visibility/unlocked layer UUID; source=replace, publish=true; null preserves. CreateLayer: single-step publish=true,replace=null; explicit root parent_id=null or unlocked visible parent UUID. No delete/reparent/reassign. CreateGroup: single-step publish=true,replace=null; 1-64 existing non-nil UUIDs, stable group_id. Thickness: untransformed extrusion recipes only. Outline: curve/extrusion profile to World XY, not general Brep silhouette. Dependencies use earlier step IDs; inspect existing UUIDs. publish=false: intermediates. replace=null: append; UUID: edit. Review needs approval; Build separate authorization. No file/shell. State unit defaults. Inspect receipts/results; appearance unverified, assemblies not unified.".into()}
+    crate::provider::ToolDefinition{name:"narwhal_model".into(),parameters:schema(),description:"Exact CAD transaction. nurbs_surface: U/V degree1-7, <=32 controls/axis,256 total, homogeneous U rows/V columns, FULL knots; inspect surface_data before replacement. Not necessarily solid. Curves: smooth cubic interpolation or rational NURBS degree2-7, <=64 homogeneous controls, exact knots. Exact primitives/transforms/mirror/array(linear|polar, 2-64)/extrusion, pipe (cap requires solidity), revolve (solid requires solidity), smooth loft, analytic booleans, connected-Brep Join (not boolean), planar Cap to airtight solid, all-edge fillet/chamfer. Attributes: name/RGB/visibility/unlocked layer UUID; source=replace, publish=true; null preserves. CreateLayer: single-step publish=true,replace=null; explicit root parent_id=null or unlocked visible parent UUID. No delete/reparent/reassign. CreateGroup: single-step publish=true,replace=null; 1-64 existing non-nil UUIDs, stable group_id. Thickness: untransformed extrusion recipes only. Outline: curve/extrusion profile to World XY, not general Brep silhouette. Dependencies use earlier step IDs; inspect existing UUIDs. publish=false: intermediates. replace=null: append; UUID: edit. Review needs approval; Build separate authorization. No file/shell. State unit defaults. Inspect receipts/results; appearance unverified, assemblies not unified.".into()}
 }
 
 #[cfg(test)]

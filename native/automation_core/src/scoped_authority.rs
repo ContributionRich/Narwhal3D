@@ -34,6 +34,8 @@ pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "cylinder",
     "cone",
     "transform",
+    "mirror",
+    "array",
     "revolve",
     "pipe",
     "extrude",
@@ -284,7 +286,7 @@ impl ScopeGrant {
             }
 
             if step.is_published_geometry_output() {
-                published_outputs += 1;
+                published_outputs += step.published_output_count();
                 if published_outputs > self.max_outputs {
                     return Err(Box::new(ScopeViolation {
                         code: "modeling_scope_output_limit",
