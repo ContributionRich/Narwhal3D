@@ -163,7 +163,7 @@ def run():
 
     check(ui._show_unavailable is True, 'Show Unavailable defaults to showing all tools')
     identity = lambda buttons: [(b.left, b.icon) for b in buttons]
-    all_buttons = ui.tbar.context_buttons(ui.toolbar_tab(), set(ui.COMMANDS))
+    all_buttons = ui.tbar.context_buttons(ui.toolbar_tab(), ui.toolbar_keys())
     all_caption = ui._caption_popup_rows()
     check(all_caption != filtered_caption_rows(all_caption), 'caption fixture includes unavailable rows')
     osnaps = [row[0] for row in ui.get_osnap_panel_boxes()]
@@ -212,7 +212,7 @@ def run():
             yield from tap('LEFTMOUSE', point=(r.x + (x0 + x1) / 2, r.y + y))
             check(ui.toolbar_tab() == name, f'{name}: {part} click selects category')
             check([(b.left, b.icon) for b in ui._sidebar_buttons] ==
-                  [(b.left, b.icon) for b in ui.tbar.context_buttons(name, set(ui.COMMANDS))]
+                  [(b.left, b.icon) for b in ui.tbar.context_buttons(name, ui.toolbar_keys())]
                   and bool(ui._sidebar_cells), f'{name}: real left toolbar refreshed')
     layout = ui._tool_scroll_layout
     before = ui._tool_scroll.get(ui.toolbar_tab(), 0)
