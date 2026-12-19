@@ -17,11 +17,13 @@ use narwhal_application_core::{
 };
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     process::Command,
     ptr::{null, null_mut},
-    sync::{Mutex, OnceLock},
+    sync::{Barrier, Mutex, OnceLock},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -1195,4 +1197,162 @@ fn abi_validation_capacity_no_write_aliasing_and_skip_version() {
         unsafe { narwhal_shadow_job_queue_take_v1(rep_skip.queue_token, null_mut(), 0) },
         0
     );
+}
+
+#[test]
+fn concurrent_take_v1_delivers_each_equal_length_outcome_once() {
+    let report = serde_json::json!({
+        "returncode": 0,
+        "stdout": "NARWHAL-MIRROR-JOB {\"mode\":\"shadow\",\"outcome\":\"matched\",\"stage\":\"done\",\"reason\":\"identical\"}",
+        "stderr": "",
+        "timed_out": false,
+        "error": null
+    })
+    .to_string();
+
+    let (st0, rep0) = enqueue_call(
+        0,
+        8,
+        false,
+        ENQUEUE_MANUAL,
+        5_000,
+        b"3dm",
+        b"concurrent.3dm",
+        None,
+    );
+    assert_eq!(st0, STATUS_OK);
+    let _guard = QueueGuard(rep0.queue_token);
+    assert_eq!(
+        complete_manual(rep0.queue_token, rep0.job_token, report.as_bytes(), None),
+        STATUS_OK
+    );
+
+    let mut expected_tokens = Vec::with_capacity(64);
+    expected_tokens.push(rep0.job_token);
+    for _ in 1..64 {
+        let (st, rep) = enqueue_call(
+            rep0.queue_token,
+            8,
+            false,
+            ENQUEUE_MANUAL,
+            5_000,
+            b"3dm",
+            b"concurrent.3dm",
+            None,
+        );
+        assert_eq!(st, STATUS_OK);
+        assert_eq!(
+            complete_manual(rep0.queue_token, rep.job_token, report.as_bytes(), None),
+            STATUS_OK
+        );
+        expected_tokens.push(rep.job_token);
+    }
+
+    let barrier = Barrier::new(8);
+    let taken_tokens = Mutex::new(Vec::new());
+    let seen_lengths = Mutex::new(BTreeSet::new());
+
+    thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                barrier.wait();
+                let mut short = [0x5Au8; 16];
+                loop {
+                    let probe = unsafe {
+                        narwhal_shadow_job_queue_take_v1(
+                            rep0.queue_token,
+                            short.as_mut_ptr(),
+                            short.len(),
+                        )
+                    };
+                    assert!(
+                        short.iter().all(|b| *b == 0x5A),
+                        "undersized concurrent take_v1 must leave buffer untouched"
+                    );
+                    if probe == 0 {
+                        break;
+                    }
+                    assert!(probe > 168);
+                    seen_lengths.lock().unwrap().insert(probe);
+
+                    let mut buf = vec![0u8; 512];
+                    let got = unsafe {
+                        narwhal_shadow_job_queue_take_v1(
+                            rep0.queue_token,
+                            buf.as_mut_ptr(),
+                            buf.len(),
+                        )
+                    };
+                    if got == 0 {
+                        break;
+                    }
+                    assert!(
+                        got > 168 && got as usize <= buf.len(),
+                        "take_v1 returned {got}"
+                    );
+                    let item = decode_outcome(&buf[..got as usize]);
+                    assert_eq!(item.outcome, OUTCOME_MATCHED);
+                    taken_tokens.lock().unwrap().push(item.job_token);
+                }
+            });
+        }
+    });
+
+    let taken = taken_tokens.into_inner().unwrap();
+    let unique: BTreeSet<u64> = taken.iter().copied().collect();
+    let expected: BTreeSet<u64> = expected_tokens.into_iter().collect();
+    assert_eq!(seen_lengths.into_inner().unwrap().len(), 1);
+    assert_eq!(taken.len(), 64, "every outcome must be popped once");
+    assert_eq!(unique.len(), 64, "no duplicate deliveries permitted");
+    assert_eq!(unique, expected);
+    assert_eq!(
+        unsafe { narwhal_shadow_job_queue_take_v1(rep0.queue_token, null_mut(), 0) },
+        0
+    );
+}
+
+#[test]
+fn outcome_ring_evicts_oldest_fifo_at_128_cap() {
+    let report = serde_json::json!({
+        "returncode": 0,
+        "stdout": "NARWHAL-MIRROR-JOB {\"mode\":\"shadow\",\"outcome\":\"matched\",\"stage\":\"done\",\"reason\":\"ok\"}",
+        "stderr": "",
+        "timed_out": false,
+        "error": null
+    })
+    .to_string();
+
+    let (st0, rep0) = enqueue_call(0, 8, false, ENQUEUE_MANUAL, 5_000, b"3dm", b"cap.3dm", None);
+    assert_eq!(st0, STATUS_OK);
+    let _guard = QueueGuard(rep0.queue_token);
+    assert_eq!(
+        complete_manual(rep0.queue_token, rep0.job_token, report.as_bytes(), None),
+        STATUS_OK
+    );
+
+    let mut all_tokens = Vec::with_capacity(140);
+    all_tokens.push(rep0.job_token);
+    for _ in 1..140 {
+        let (st, rep) = enqueue_call(
+            rep0.queue_token,
+            8,
+            false,
+            ENQUEUE_MANUAL,
+            5_000,
+            b"3dm",
+            b"cap.3dm",
+            None,
+        );
+        assert_eq!(st, STATUS_OK);
+        assert_eq!(
+            complete_manual(rep0.queue_token, rep.job_token, report.as_bytes(), None),
+            STATUS_OK
+        );
+        all_tokens.push(rep.job_token);
+    }
+
+    let drained = take_all(rep0.queue_token);
+    let drained_tokens: Vec<u64> = drained.into_iter().map(|o| o.job_token).collect();
+    assert_eq!(drained_tokens.len(), 128);
+    assert_eq!(drained_tokens, all_tokens[12..]);
 }

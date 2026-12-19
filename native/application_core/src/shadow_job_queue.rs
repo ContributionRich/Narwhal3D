@@ -72,7 +72,7 @@ pub const OUTCOME_FLAG_INTERACTIVE: u32 = 1 << 3;
 
 // OURS: bounded admission limits for A8 save-shadow queue ownership.
 const MAX_QUEUES: usize = 64;
-const MAX_OUTCOMES_PER_QUEUE: usize = 256;
+const MAX_OUTCOMES_PER_QUEUE: usize = 128;
 const MAX_SAVE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ARCHIVE_HINT_BYTES: usize = 4096;
 const MAX_REPORT_BYTES: usize = 2 * 1024 * 1024;
@@ -2080,34 +2080,44 @@ fn enqueue_impl(request: &ShadowJobQueueEnqueueV1) -> Result<ShadowJobQueueEnque
                         aborted.push(job);
                     }
                     for job in &aborted {
-                        if let Ok(rec) = build_outcome_record(
-                            queue_token,
-                            job.token,
-                            job.uuid,
-                            job.interactive,
-                            0,
-                            EvaluatedJob {
-                                outcome: OUTCOME_FAILED,
-                                supervisor_returncode: -1,
-                                stage: "launch".to_owned(),
-                                reason: "could not start native shadow worker thread".to_owned(),
-                                table: String::new(),
-                                field: String::new(),
-                                summary: String::new(),
-                                diff_record_uuid: [0u8; 16],
-                                live_stream_sha256: [0u8; 32],
-                                mirror_stream_sha256: [0u8; 32],
-                                has_diagnostic: false,
-                                has_stream_digests: false,
-                            },
-                        ) {
+                        if !creating_new
+                            && let Ok(rec) = build_outcome_record(
+                                queue_token,
+                                job.token,
+                                job.uuid,
+                                job.interactive,
+                                0,
+                                EvaluatedJob {
+                                    outcome: OUTCOME_FAILED,
+                                    supervisor_returncode: -1,
+                                    stage: "launch".to_owned(),
+                                    reason: "could not start native shadow worker thread"
+                                        .to_owned(),
+                                    table: String::new(),
+                                    field: String::new(),
+                                    summary: String::new(),
+                                    diff_record_uuid: [0u8; 16],
+                                    live_stream_sha256: [0u8; 32],
+                                    mirror_stream_sha256: [0u8; 32],
+                                    has_diagnostic: false,
+                                    has_stream_digests: false,
+                                },
+                            )
+                        {
                             push_outcome_bounded(&mut inner.outcomes, rec);
                         }
+                    }
+                    if creating_new {
+                        inner.drained = true;
+                        inner.outcomes.clear();
                     }
                     entry.wake.notify_all();
                 }
                 for job in aborted {
                     remove_scratch(&job.scratch_dir);
+                }
+                if creating_new && let Ok(mut reg) = registry() {
+                    reg.queues.remove(&queue_token);
                 }
                 return Err(UNAVAILABLE);
             }
@@ -2281,7 +2291,13 @@ fn complete_impl(request: &ShadowJobQueueCompleteV1) -> Result<(), i32> {
     }
 }
 
-fn take_impl(queue_token: u64) -> Result<Option<Vec<u8>>, i32> {
+enum TakeResult {
+    Empty,
+    NeedCapacity(usize),
+    Taken(Vec<u8>),
+}
+
+fn take_impl(queue_token: u64, allow_pop: bool, capacity: usize) -> Result<TakeResult, i32> {
     if queue_token == 0 {
         return Err(INVALID);
     }
@@ -2289,27 +2305,23 @@ fn take_impl(queue_token: u64) -> Result<Option<Vec<u8>>, i32> {
         let reg = registry()?;
         reg.queues.get(&queue_token).cloned().ok_or(ABSENT)?
     };
-    let inner = entry.inner.lock().map_err(|_| POISONED)?;
+    let mut inner = entry.inner.lock().map_err(|_| POISONED)?;
     if inner.drained {
         return Err(ABSENT);
     }
-    Ok(inner.outcomes.front().map(|rec| rec.serialized.clone()))
-}
-
-fn take_commit(queue_token: u64, expected_len: usize) -> Result<(), i32> {
-    let entry = {
-        let reg = registry()?;
-        reg.queues.get(&queue_token).cloned().ok_or(ABSENT)?
+    let Some(front) = inner.outcomes.front() else {
+        return Ok(TakeResult::Empty);
     };
-    let mut inner = entry.inner.lock().map_err(|_| POISONED)?;
-    if inner
-        .outcomes
-        .front()
-        .is_some_and(|rec| rec.serialized.len() == expected_len)
-    {
-        inner.outcomes.pop_front();
+    let needed = front.serialized.len();
+    if needed > crate::MAX_OUTPUT_CAPACITY {
+        return Err(LIMIT);
     }
-    Ok(())
+    if allow_pop && needed <= capacity {
+        let rec = inner.outcomes.pop_front().ok_or(ABSENT)?;
+        Ok(TakeResult::Taken(rec.serialized))
+    } else {
+        Ok(TakeResult::NeedCapacity(needed))
+    }
 }
 
 fn close_impl(queue_token: u64) -> Result<(), i32> {
@@ -2581,20 +2593,15 @@ pub unsafe extern "C" fn narwhal_shadow_job_queue_take_v1(
     if (output.is_null() && capacity != 0) || capacity > crate::MAX_OUTPUT_CAPACITY {
         return -(INVALID as i64);
     }
-    match catch_unwind(AssertUnwindSafe(|| take_impl(queue_token))) {
-        Ok(Ok(None)) => 0,
-        Ok(Ok(Some(bytes))) => {
-            if bytes.len() > crate::MAX_OUTPUT_CAPACITY {
-                return -(LIMIT as i64);
-            }
-            if !output.is_null() && bytes.len() <= capacity {
-                if take_commit(queue_token, bytes.len()).is_err() {
-                    return -(POISONED as i64);
-                }
-                // SAFETY: output capacity checked and non-null; source is an owned Vec.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len());
-                }
+    match catch_unwind(AssertUnwindSafe(|| {
+        take_impl(queue_token, !output.is_null(), capacity)
+    })) {
+        Ok(Ok(TakeResult::Empty)) => 0,
+        Ok(Ok(TakeResult::NeedCapacity(needed))) => needed as i64,
+        Ok(Ok(TakeResult::Taken(bytes))) => {
+            // SAFETY: take_impl pops only when !output.is_null() and bytes.len() <= capacity.
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len());
             }
             bytes.len() as i64
         }

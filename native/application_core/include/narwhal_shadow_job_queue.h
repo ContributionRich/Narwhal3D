@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #ifndef NARWHAL_SHADOW_JOB_QUEUE_H
 #define NARWHAL_SHADOW_JOB_QUEUE_H
 #include <stddef.h>
