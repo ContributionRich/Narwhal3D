@@ -5,7 +5,7 @@ use crate::keymap_policy::{MOD_ALT, MOD_CTRL, MOD_SHIFT};
 use crate::user_keymap::{
     modifier_tokens, modifiers_from_host_bits, os_reserved, Binding, Context, KeyChord, KeyCode,
     KeymapDocument, KeymapError, Modifiers, NamedKey, Platform, Preset, Punctuation,
-    KEYMAP_VERSION,
+    KEYMAP_VERSION, MAX_ARGUMENT_BYTES, MAX_COMMAND_BYTES,
 };
 
 /// Every command the built-in presets name. Kept explicit so a preset typo is a
@@ -515,4 +515,83 @@ fn edit_helpers_add_reassign_and_remove() {
     );
     assert!(document.remove(0).is_some());
     assert!(document.remove(0).is_none());
+}
+
+#[test]
+fn edit_helpers_refuse_what_the_parser_would_reject() {
+    let mut document = doc(vec![]);
+    document
+        .add(binding(Context::Global, "Alt+G", "Move"))
+        .expect("add a valid binding");
+    let json = document.to_json().expect("serialize");
+    assert_eq!(KeymapDocument::from_json(&json).expect("parse"), document);
+
+    // Without the shared validation these all succeed; the saved document then
+    // fails its own from_json.
+    let long_command = Binding::new(
+        Context::Global,
+        chord("Alt+H"),
+        "x".repeat(MAX_COMMAND_BYTES + 1),
+    );
+    assert_eq!(
+        document.add(long_command),
+        Err(KeymapError::TextTooLong { field: "command" })
+    );
+    assert!(matches!(
+        document.add(Binding::new(Context::Global, chord("Alt+J"), "Mo\u{7}ve")),
+        Err(KeymapError::InvalidCommandText { .. })
+    ));
+    let long_arguments = binding(Context::Global, "Alt+K", "Move")
+        .with_arguments("a".repeat(MAX_ARGUMENT_BYTES + 1));
+    assert_eq!(
+        document.add(long_arguments),
+        Err(KeymapError::TextTooLong { field: "arguments" })
+    );
+    assert!(matches!(
+        document.add(binding(Context::Global, "Alt+L", "Move").with_arguments("a\u{7}")),
+        Err(KeymapError::InvalidCommandText { .. })
+    ));
+
+    // reassign validates the whole resulting binding, not only the chord.
+    let mut invalid = doc(vec![Binding::new(
+        Context::Global,
+        chord("Alt+R"),
+        "Mo\u{7}ve",
+    )]);
+    assert!(matches!(
+        invalid.reassign(0, chord("Alt+S")),
+        Err(KeymapError::InvalidCommandText { .. })
+    ));
+    assert_eq!(invalid.bindings[0].chord, chord("Alt+R"));
+}
+
+#[test]
+fn host_shortcuts_flag_os_reserved_chords() {
+    // The default preset's Primary+Q is Exit: Cmd+Q on macOS is the system
+    // Quit convention, so it must stay registerable but flagged.
+    let document = Preset::NarwhalDefault.document().expect("preset");
+    let mac = document.to_host_shortcuts(Platform::MacOs).expect("mac");
+    let exit = mac.iter().find(|s| s.command == "Exit").expect("exit");
+    assert_eq!(exit.os_reserved, Some("the system Quit shortcut"));
+    let undo = mac.iter().find(|s| s.command == "Undo").expect("undo");
+    assert_eq!(undo.os_reserved, None);
+
+    let windows = document.to_host_shortcuts(Platform::Windows).expect("win");
+    let exit = windows.iter().find(|s| s.command == "Exit").expect("exit");
+    assert_eq!(exit.os_reserved, None);
+
+    let mut document = doc(vec![]);
+    document
+        .add(binding(Context::Global, "Alt+F4", "Exit"))
+        .expect("add");
+    let windows = document.to_host_shortcuts(Platform::Windows).expect("win");
+    assert_eq!(
+        windows[0].os_reserved,
+        Some("the system Close Window shortcut")
+    );
+    let linux = document.to_host_shortcuts(Platform::Linux).expect("linux");
+    assert_eq!(
+        linux[0].os_reserved,
+        Some("the system Close Window shortcut")
+    );
 }

@@ -709,6 +709,11 @@ impl Binding {
         self
     }
 
+    /// The first document-validation error, for the single-error mutation API.
+    fn validate_one(&self) -> Result<(), KeymapError> {
+        self.validate(&[]).into_iter().next().map_or(Ok(()), Err)
+    }
+
     fn validate(&self, catalog: &[&str]) -> Vec<KeymapError> {
         let mut errors = Vec::new();
         if let Err(error) = self.chord.validate_binding() {
@@ -757,6 +762,9 @@ pub struct HostShortcut {
     pub command: String,
     /// Optional command-line arguments.
     pub arguments: Option<String>,
+    /// Why the operating system reserves this chord, if it does. The host
+    /// decides whether to skip it, warn, or register it anyway.
+    pub os_reserved: Option<&'static str>,
 }
 
 /// Built-in keymap preset.
@@ -1092,7 +1100,9 @@ impl KeymapDocument {
     ///
     /// Refuses a printable key without a modifier anywhere in the document, so
     /// nothing can reach the host registration that would steal command-line
-    /// typing.
+    /// typing. A chord the operating system reserves is still returned, with
+    /// [`HostShortcut::os_reserved`] naming the reason, so the host can skip or
+    /// warn instead of silently losing the key.
     pub fn to_host_shortcuts(&self, platform: Platform) -> Result<Vec<HostShortcut>, KeymapError> {
         let mut out = Vec::with_capacity(self.bindings.len());
         for binding in &self.bindings {
@@ -1102,6 +1112,7 @@ impl KeymapDocument {
                 chord: binding.chord.resolve(platform),
                 command: binding.command.clone(),
                 arguments: binding.arguments.clone(),
+                os_reserved: os_reserved(binding.chord, platform),
             });
         }
         out.sort_by(|a, b| {
@@ -1114,12 +1125,13 @@ impl KeymapDocument {
         Ok(out)
     }
 
-    /// Add a binding after validating its chord and command.
+    /// Add a binding after validating it like a loaded document.
+    ///
+    /// The chord, command and argument rules are the same ones
+    /// [`Self::validate`] enforces on load, so a document built through this
+    /// API always survives `to_json` followed by `from_json`.
     pub fn add(&mut self, binding: Binding) -> Result<(), KeymapError> {
-        binding.chord.validate_binding()?;
-        if binding.command.trim().is_empty() {
-            return Err(KeymapError::EmptyCommand);
-        }
+        binding.validate_one()?;
         self.bindings.push(binding);
         Ok(())
     }
@@ -1133,17 +1145,20 @@ impl KeymapDocument {
         }
     }
 
-    /// Replace one binding's chord, validating it and keeping the command.
+    /// Replace one binding's chord, validating the result like a loaded
+    /// document.
     ///
     /// A chord that conflicts with another binding is still accepted: the
     /// caller decides whether to reassign or cancel.
     pub fn reassign(&mut self, index: usize, chord: KeyChord) -> Result<(), KeymapError> {
-        chord.validate_binding()?;
         let binding = self
             .bindings
-            .get_mut(index)
+            .get(index)
             .ok_or(KeymapError::BindingIndex { index })?;
-        binding.chord = chord;
+        let mut updated = binding.clone();
+        updated.chord = chord;
+        updated.validate_one()?;
+        self.bindings[index].chord = chord;
         Ok(())
     }
 

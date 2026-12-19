@@ -153,12 +153,13 @@ deciding at runtime). Filters: All, Unassigned, Conflicts.
 ## Tests
 
 `cargo +1.95.0 test --manifest-path native/ui_core/Cargo.toml --locked --lib user_keymap`
-runs 19 tests: chord round-trip and refusals, printable-key rule, Primary
+runs 26 tests: chord round-trip and refusals, printable-key rule, Primary
 resolution on all three platforms, macOS glyph display, physical keys, JSON
 round-trip and strict parse errors, catalog validation, per-context and
 per-platform conflicts, preset validity/uniqueness/no reserved chords, the
-verified Blender bindings, OS-reserved chords, unassigned/conflict filters, host
-modifier-bit mapping, limits and a stable exported JSON golden.
+verified Blender bindings, OS-reserved chords and their host-shortcut flags,
+unassigned/conflict filters, host modifier-bit mapping, edit-helper parity with
+the parser, limits and a stable exported JSON golden.
 
 Not runnable here: the Settings > Keyboard host UI, persistence across restarts,
 runtime preset switching in the application, and the packaged ui-core gate
