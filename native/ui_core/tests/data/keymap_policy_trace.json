@@ -183,6 +183,18 @@
     [
       "Window",
       "EMPTY",
+      "Z",
+      [
+        true,
+        false,
+        true
+      ],
+      "narwhal.run_command",
+      "SetDisplayMode Zebra"
+    ],
+    [
+      "Window",
+      "EMPTY",
       "P",
       [
         true,

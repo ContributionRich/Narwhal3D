@@ -159,6 +159,14 @@ pub const SHORTCUTS: &[ShortcutSpec] = &[
     ShortcutSpec {
         keymap_name: "Window",
         space_type: "EMPTY",
+        key: "Z",
+        mods: MOD_CTRL | MOD_ALT,
+        idname: "narwhal.run_command",
+        command: Some("SetDisplayMode Zebra"),
+    },
+    ShortcutSpec {
+        keymap_name: "Window",
+        space_type: "EMPTY",
         key: "P",
         mods: MOD_CTRL,
         idname: "narwhal.run_command",
