@@ -747,6 +747,7 @@ if command -v cargo >/dev/null 2>&1; then
         run "Rust geometry-core release" env NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" \
             NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" LD_LIBRARY_PATH="$OCCT_LIBS" \
             cargo +1.95.0 build --release --manifest-path native/geometry_core/Cargo.toml
+        run "OCCT patch series applies" scripts/source_tools.sh occt-patches check --source "$OCCT_SOURCE"
         gate_group geometry-suites --after geometry-build,ui-core,observer --uses repo-tmp
         run "Rust native host document model (one Undo history, .3dm/.narwhal round trip, OCCT masters, display decode)" \
             env NARWHAL_HOSTDOC_REQUIRE_OPENNURBS=1 NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE=1 \
