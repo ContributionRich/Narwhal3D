@@ -162,7 +162,7 @@ def _inspect(layout_was_ready):
     check("menu actions are runnable or explicitly marked TODO",
           len(catalog_keys) == len(reviewed_commands)
           and frozenset(ui.COMMANDS) == reviewed_commands
-          and (menu_enabled, menu_total) == (len(reviewed_commands), 560),
+          and (menu_enabled, menu_total) == (len(reviewed_commands), 581),
           f"{menu_enabled}/{menu_total}")
     file_labels = [row[1] for row in menubar.resource_rows("File") if row[0] != "sep"]
     help_groups = {row[1] for row in menubar.resource_rows("Help")
@@ -226,7 +226,7 @@ def _inspect(layout_was_ready):
           f"{len(boxes)} buttons, dead: {', '.join(dead[:6]) or 'none'}")
     toolbar_enabled, toolbar_total = toolbars.coverage(set(ui.COMMANDS))
     check("toolbar actions are runnable or explicitly unavailable",
-          (toolbar_enabled, toolbar_total) == (125, 525),
+          (toolbar_enabled, toolbar_total) == (128, 525),
           f"{toolbar_enabled}/{toolbar_total}")
 
     class RepeatState:
