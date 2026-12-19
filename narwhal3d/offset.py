@@ -96,7 +96,9 @@ def curve_offset(curve, distance, normal=(0.0, 0.0, 1.0), corner="Sharp",
                 verts = _polyline_verts(curve)
                 if verts is not None and len(verts) >= 2:
                     res = _offset_polyline(verts, distance, n, corner, trim=trim)
-                elif style == "round" and trim:
+                elif style in ("round", "smooth") and trim:
+                    # rhino3dm.PolyCurve inspection routes line/arc polycurves to Rust
+                    # `offset_polycurve`; free-form NURBS return None and refuse by name.
                     segs = _line_arc_polycurve_segments(curve)
                     if segs is not None:
                         res = _offset_line_arc_polycurve(
