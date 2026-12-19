@@ -311,6 +311,158 @@ pub fn brep_bytes(source: &Source) -> Result<Vec<u8>, String> {
     }
 }
 
+/// Exact points and outward unit normals on every face of a solid at the `fu` x `fv`
+/// grid of each face's UV bounds, untrimmed samples dropped (geometry_core
+/// `face_normal_samples_v1`, Python `occt_backend.face_normal_samples`; Dir's arrows).
+#[cfg(feature = "exact")]
+pub fn face_normal_samples(
+    source: &Source,
+    fu: &[f64],
+    fv: &[f64],
+) -> Result<Vec<(P3, P3)>, String> {
+    extern "C" {
+        fn narwhal_geometry_core_face_normal_samples_v1(
+            data: *const u8,
+            length: usize,
+            u_fractions: *const f64,
+            nu: usize,
+            v_fractions: *const f64,
+            nv: usize,
+            out: *mut f64,
+            capacity: usize,
+        ) -> i64;
+    }
+    let bytes = brep_bytes(source)?;
+    let call = |out: *mut f64, cap: usize| unsafe {
+        narwhal_geometry_core_face_normal_samples_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            fu.as_ptr(),
+            fu.len(),
+            fv.as_ptr(),
+            fv.len(),
+            out,
+            cap,
+        )
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n <= 0 {
+        return Err(format!("the solid's faces cannot be sampled ({n})"));
+    }
+    let mut out = vec![0f64; n as usize];
+    if call(out.as_mut_ptr(), out.len()) != n {
+        return Err("the face sample query changed size".into());
+    }
+    let faces = out[0] as usize;
+    let rows: usize = out
+        .get(1..1 + faces)
+        .ok_or("bad face sample header")?
+        .iter()
+        .map(|c| *c as usize)
+        .sum();
+    let body = &out[1 + faces..];
+    if body.len() != rows * 6 {
+        return Err("bad face sample layout".into());
+    }
+    Ok(body
+        .chunks_exact(6)
+        .map(|c| ([c[0], c[1], c[2]], [c[3], c[4], c[5]]))
+        .collect())
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn face_normal_samples(_: &Source, _: &[f64], _: &[f64]) -> Result<Vec<(P3, P3)>, String> {
+    Err("exact solids need the exact build".into())
+}
+
+/// The face of a solid nearest `point`, read as Python `occt_backend.nearest_face_radius`
+/// (geometry_core `nearest_face_v1` mode 0): the face's surface type code (the
+/// `shape_facts` order: plane, cylinder, cone, sphere, torus, ...), the distance, the foot
+/// ON the face, the analytic radius (`inf` for a plane, `None` where the face has no
+/// single radius; a cone's is its section's through the foot) and, for a cylinder / cone /
+/// sphere, the centre and (cylinder / cone) axis of the circle through the foot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceRadius {
+    pub kind: u32,
+    pub distance: f64,
+    pub foot: P3,
+    pub radius: Option<f64>,
+    pub center: Option<P3>,
+    pub axis: Option<P3>,
+}
+
+/// `_SUMMARY_FACE_TYPES` in Python's order.
+pub const FACE_TYPES: [&str; 11] = [
+    "PLANE",
+    "CYLINDER",
+    "CONE",
+    "SPHERE",
+    "TORUS",
+    "BEZIERSURFACE",
+    "BSPLINESURFACE",
+    "SURFACEOFREVOLUTION",
+    "SURFACEOFEXTRUSION",
+    "OFFSETSURFACE",
+    "OTHERSURFACE",
+];
+
+#[cfg(feature = "exact")]
+pub fn nearest_face_radius(source: &Source, point: P3) -> Result<Option<FaceRadius>, String> {
+    extern "C" {
+        fn narwhal_geometry_core_nearest_face_v1(
+            data: *const u8,
+            length: usize,
+            mode: u32,
+            point: *const f64,
+            out: *mut f64,
+        ) -> i64;
+    }
+    let bytes = brep_bytes(source)?;
+    let mut r = [0f64; 13];
+    let status = unsafe {
+        narwhal_geometry_core_nearest_face_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            0,
+            point.as_ptr(),
+            r.as_mut_ptr(),
+        )
+    };
+    if status < 0 {
+        return Err(format!("native nearest face refused ({status})"));
+    }
+    if status != 1 {
+        return Ok(None);
+    }
+    let kind = r[0] as u32;
+    let foot = [r[2], r[3], r[4]];
+    let extras = r[12] as u32;
+    let center = (extras != 0).then_some([r[6], r[7], r[8]]);
+    let axis = (extras == 1).then_some([r[9], r[10], r[11]]);
+    let radius = match (kind, center) {
+        // CONE: the circular section through the foot (exact: the foot lies on the cone).
+        (2, Some(c)) => Some(
+            ((foot[0] - c[0]).powi(2) + (foot[1] - c[1]).powi(2) + (foot[2] - c[2]).powi(2)).sqrt(),
+        ),
+        (2, None) => None,
+        _ if r[5].is_nan() => None,
+        _ => Some(r[5]),
+    };
+    Ok(Some(FaceRadius {
+        kind,
+        distance: r[1],
+        foot,
+        radius,
+        center,
+        axis,
+    }))
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn nearest_face_radius(_: &Source, _: P3) -> Result<Option<FaceRadius>, String> {
+    Err("exact solids need the exact build".into())
+}
+
 /// geometry_core component kinds (`COMPONENT_FACE` / `COMPONENT_EDGE`).
 pub const COMPONENT_FACE: u32 = 1;
 pub const COMPONENT_EDGE: u32 = 2;

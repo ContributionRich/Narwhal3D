@@ -47,6 +47,9 @@ pub struct Authority {
     /// Exact archives for the next NEW objects in order, after `pending_archive` (a
     /// Join's polycurves, which the display's NURBS form cannot rebuild).
     pub pending_archives: std::collections::VecDeque<std::sync::Arc<[u8]>>,
+    /// Exact archives for objects the next edit modifies IN PLACE, by id (Dir's flipped
+    /// breps: the display cache has no face orientation to encode).
+    pub pending_edits: Vec<([u8; 16], std::sync::Arc<[u8]>)>,
     /// For the next edit's NEW objects in order: an explicit layer (`OutputLayer=Input`)
     /// and/or object name (Python's `attrs.Name`), in the same Undo step.
     pub pending_attrs: std::collections::VecDeque<NewAttrs>,
@@ -130,6 +133,7 @@ impl Authority {
             pending_copies: Vec::new(),
             pending_archive: None,
             pending_archives: Default::default(),
+            pending_edits: Vec::new(),
             pending_attrs: Default::default(),
             pending_groups: Vec::new(),
             current_layer: None,
@@ -154,6 +158,7 @@ impl Authority {
                 pending_copies: Vec::new(),
                 pending_archive: None,
                 pending_archives: Default::default(),
+                pending_edits: Vec::new(),
                 pending_attrs: Default::default(),
                 pending_groups: Vec::new(),
                 current_layer: None,
@@ -171,6 +176,7 @@ impl Authority {
             pending_copies: Vec::new(),
             pending_archive: None,
             pending_archives: Default::default(),
+            pending_edits: Vec::new(),
             pending_attrs: Default::default(),
             pending_groups: Vec::new(),
             current_layer: None,
@@ -484,6 +490,7 @@ impl Authority {
         let mut copies = std::mem::take(&mut self.pending_copies).into_iter();
         let mut archive = self.pending_archive.take();
         let mut queued = std::mem::take(&mut self.pending_archives);
+        let mut edits = std::mem::take(&mut self.pending_edits);
         let mut attrs = std::mem::take(&mut self.pending_attrs);
         let groups = std::mem::take(&mut self.pending_groups);
         let layer = self.layer()?;
@@ -537,7 +544,11 @@ impl Authority {
                 // exact geometry with ALL its attributes (name, layer, colour, groups).
                 (Some(old), None) => {
                     let attributes = old.attributes.clone();
-                    let bytes = match archive.take() {
+                    let edit = edits.iter().position(|(k, _)| *k == o.id);
+                    let bytes = match edit
+                        .map(|k| edits.swap_remove(k).1)
+                        .or_else(|| archive.take())
+                    {
                         Some(a) => a,
                         None => encode(&o.geometry)?,
                     };

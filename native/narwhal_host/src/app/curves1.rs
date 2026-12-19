@@ -28,9 +28,10 @@ pub(super) enum Kind {
     Radius,
     Diameter,
     Distribute,
+    Dir,
 }
 
-const NAMES: [(&str, Kind); 10] = [
+const NAMES: [(&str, Kind); 11] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -41,6 +42,7 @@ const NAMES: [(&str, Kind); 10] = [
     ("Radius", Kind::Radius),
     ("Diameter", Kind::Diameter),
     ("Distribute", Kind::Distribute),
+    ("Dir", Kind::Dir),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -71,6 +73,17 @@ pub(super) struct Running {
     /// Distribute `Mode=Center`, and the objects to distribute.
     center: bool,
     set: Vec<hd::Id>,
+    /// Dir's session.
+    dir: Option<Box<super::dir::Session>>,
+}
+
+impl Running {
+    pub(super) fn dir_session(&self) -> Option<&super::dir::Session> {
+        self.dir.as_deref()
+    }
+    pub(super) fn dir_session_mut(&mut self) -> Option<&mut super::dir::Session> {
+        self.dir.as_deref_mut()
+    }
 }
 
 fn quiet() -> Changed {
@@ -340,6 +353,7 @@ impl Kind {
             Kind::Lines if r.points.len() >= 3 => vec!["Close".into(), "Undo".into()],
             Kind::Lines => vec!["Undo".into()],
             Kind::EvaluatePt => vec!["Label".into()],
+            Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             Kind::CloseCrv => vec![
                 format!("CloseWideGapsWithLine={}", yn(r.close_wide)),
                 format!(
@@ -393,6 +407,10 @@ impl Kind {
             }
             Kind::Distribute if r.first.is_some() => "Direction:",
             Kind::Distribute => "Select objects to distribute:",
+            Kind::Dir => r
+                .dir
+                .as_ref()
+                .map_or(super::dir::SHOW_PROMPT, |d| d.prompt()),
         }
     }
     fn wants_points(self, r: &Running) -> bool {
@@ -471,6 +489,7 @@ impl App {
             units: "ModelUnits",
             center: false,
             set: Vec::new(),
+            dir: (kind == Kind::Dir).then(Box::default),
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
@@ -481,6 +500,11 @@ impl App {
             Kind::Distribute if !ids.is_empty() => {
                 r.first = Some(ids[0]);
                 r.set = ids.clone();
+            }
+            // preselect_names = 1: the selection is shown at once.
+            Kind::Dir if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.dir_enter(&ids));
             }
             Kind::Radius | Kind::Diameter if ids.len() == 1 => {
                 if let Some(msg) = self.preselected_circle(ids[0]) {
@@ -496,6 +520,14 @@ impl App {
         Some(quiet())
     }
 
+    /// Display wires of the running tool (Dir's arrows and hover arrow).
+    pub(super) fn curve_tool_wires(&self, cursor: Option<P3>) -> Vec<Vec<P3>> {
+        match &self.crv_tool {
+            Some(r) if r.kind == Kind::Dir => self.dir_wires(cursor),
+            _ => Vec::new(),
+        }
+    }
+
     fn ask_curve_tool(&mut self) {
         let Some(r) = &self.crv_tool else { return };
         let text = prompt(r.kind.base_prompt(r), &r.kind.options(r));
@@ -503,7 +535,7 @@ impl App {
         self.hud.cmd.message(text);
     }
 
-    fn curve_tool_end(&mut self, msg: String, changed: bool) -> Changed {
+    pub(super) fn curve_tool_end(&mut self, msg: String, changed: bool) -> Changed {
         self.crv_tool = None;
         if !msg.is_empty() {
             self.hud.cmd.message(msg);
@@ -517,7 +549,7 @@ impl App {
     }
 
     /// Reports `msg` and keeps the tool running.
-    fn curve_tool_say(&mut self, msg: String, changed: bool) -> Changed {
+    pub(super) fn curve_tool_say(&mut self, msg: String, changed: bool) -> Changed {
         self.hud.cmd.message(msg);
         self.ask_curve_tool();
         if changed {
@@ -528,7 +560,13 @@ impl App {
     }
 
     pub(super) fn curve_tool_cancel(&mut self) -> Changed {
-        self.curve_tool_end("Cancelled".into(), false)
+        // Dir: Esc closes the session's ONE Undo record; its flips stand.
+        let changed = self
+            .crv_tool
+            .as_ref()
+            .and_then(Running::dir_session)
+            .is_some_and(|d| d.committed);
+        self.curve_tool_end("Cancelled".into(), changed)
     }
 
     /// A viewport click: a point for the point steps, else an object for the set steps.
@@ -543,6 +581,9 @@ impl App {
         let Some(k) = self.pick_object(x, y) else {
             return Changed::default();
         };
+        if r.kind == Kind::Dir {
+            return self.dir_click(k);
+        }
         let single = matches!(r.kind, Kind::InsertKnot)
             || (r.kind == Kind::MatchCrvDir && r.first.is_none());
         if single {
@@ -644,6 +685,9 @@ impl App {
             return Changed::default();
         };
         let kind = r.kind;
+        if kind == Kind::Dir {
+            return self.dir_input(&text);
+        }
         let name = kind.name();
         let options = kind.options(r);
         if let Some((opt, value)) = match_option(&text, &options) {

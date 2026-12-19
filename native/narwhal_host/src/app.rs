@@ -27,6 +27,7 @@ mod clipboard;
 mod ctxmenu;
 mod curves1;
 mod dialogs;
+mod dir;
 mod docstate;
 mod effects_curves;
 mod effects_surfaces;
@@ -468,7 +469,7 @@ fn closed_planar(c: &crate::document::NurbsCurve) -> bool {
 pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
 
 /// Catalog commands the host runs itself (structure, control points, selection).
-pub const HOST_RUN_COMMANDS: [&str; 65] = [
+pub const HOST_RUN_COMMANDS: [&str; 66] = [
     "Text",
     "Leader",
     "Dim",
@@ -534,6 +535,7 @@ pub const HOST_RUN_COMMANDS: [&str; 65] = [
     "Radius",
     "Diameter",
     "Distribute",
+    "Dir",
 ];
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
@@ -1886,6 +1888,19 @@ impl App {
                             if let Some(seg) = clip(cam, a, b) {
                                 marks.preview.push(seg);
                             }
+                        }
+                    }
+                }
+            }
+        }
+        // A running curve tool's display wires (Dir's arrows), in every view.
+        for line in self.curve_tool_wires(snapped.map(|s| s.point)) {
+            for cam in &cams {
+                for w in line.windows(2) {
+                    if let (Some(a), Some(b)) = (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                    {
+                        if let Some(seg) = clip(cam, a, b) {
+                            marks.preview.push(seg);
                         }
                     }
                 }
