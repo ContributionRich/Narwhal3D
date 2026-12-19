@@ -125,6 +125,18 @@
 #include <tuple>
 #include <utility>
 #include <vector>
+// face_integral.inc (ported from MitCad)
+#include <BndLib_Add2dCurve.hxx>
+#include <Bnd_Box2d.hxx>
+#include <Geom2dAdaptor_Curve.hxx>
+#include <Geom2d_Line.hxx>
+#include <Geom_BezierSurface.hxx>
+#include <NCollection_Array1.hxx>
+#include <TopLoc_Location.hxx>
+#include <gp_Mat.hxx>
+#include <gp_Vec2d.hxx>
+#include <math.hxx>
+#include <math_Vector.hxx>
 
 // The height-field solver lives in Rust (`height_field.rs`). Rust registers it before
 // any move, as a pointer rather than an exported symbol, so the DLL's public ABI is
@@ -369,6 +381,78 @@ bool is_airtight(const TopoDS_Shape& shape) {
   return solids.Extent() == 1 && all_shells_are_closed(shape);
 }
 
+#include "face_integral.inc"
+
+// Faces OCCT's integration rules lose spans on, measured span by span instead
+// (narwhal_span_integral, ported from MitCad, mitcad#139/#140).
+//
+// MEASURED (OCCT 8.0.1, span_integration_is_exact_on_a_many_span_boundary): the adaptive
+// BRepGProp rule integrates at most 32 * 61 + 1 = 1953 intervals of a boundary curve and drops
+// the rest, so a square with a 2600-span polygonal hole measured 71.725913 for 71.725694 and
+// the prism over it 71.733008; the fixed rule takes at most 61 points along a whole boundary
+// curve and lost 0.58 of a 50-span hole. A face whose boundary has a B-spline or Bezier curve
+// (3D or on the face) of at least kSpanIntegralSpans spans is integrated by the ported
+// span-wise Gauss rule; every other face keeps OCCT's rule, so its result is bit-identical.
+constexpr int kSpanIntegralSpans = 32;
+
+int curve_spans(const Adaptor3d_Curve& curve) {
+  const GeomAbs_CurveType type = curve.GetType();
+  if (type == GeomAbs_BSplineCurve) return curve.NbKnots() - 1;
+  if (type == GeomAbs_BezierCurve) return 1;
+  return 0;
+}
+
+int curve_spans(const Adaptor2d_Curve2d& curve) {
+  const GeomAbs_CurveType type = curve.GetType();
+  if (type == GeomAbs_BSplineCurve) return curve.NbKnots() - 1;
+  if (type == GeomAbs_BezierCurve) return 1;
+  return 0;
+}
+
+bool many_span_boundary(const TopoDS_Face& face) {
+  for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+    const TopoDS_Edge& edge = TopoDS::Edge(ex.Current());
+    if (BRep_Tool::Degenerated(edge)) continue;
+    if (BRep_Tool::IsGeometric(edge) && curve_spans(BRepAdaptor_Curve(edge)) >= kSpanIntegralSpans) {
+      return true;
+    }
+    double first = 0.0;
+    double last = 0.0;
+    const occ::handle<Geom2d_Curve> pcurve = BRep_Tool::CurveOnSurface(edge, face, first, last);
+    if (!pcurve.IsNull() && curve_spans(Geom2dAdaptor_Curve(pcurve)) >= kSpanIntegralSpans) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Splits `shape`'s faces into those integrated span by span (`spans`) and the rest, as a
+// compound for OCCT's own call. False, with nothing written, when no face is span-integrated.
+bool split_span_faces(const TopoDS_Shape& shape, std::vector<TopoDS_Face>& spans,
+                      TopoDS_Compound& rest) {
+  for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+    if (many_span_boundary(TopoDS::Face(ex.Current()))) spans.push_back(TopoDS::Face(ex.Current()));
+  }
+  if (spans.empty()) return false;
+  BRep_Builder builder;
+  builder.MakeCompound(rest);
+  for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+    if (!many_span_boundary(TopoDS::Face(ex.Current()))) builder.Add(rest, ex.Current());
+  }
+  return true;
+}
+
+// Adds the span-wise integral of `face` about `at`; false when the integrator declines it
+// (a surface reaching to infinity), the caller then keeps OCCT's rule for that face.
+bool add_span_integral(const TopoDS_Face& face, const gp_Pnt& at,
+                       const narwhal_span_integral::Integral integral, GProp_GProps& properties) {
+  const std::optional<GProp_GProps> measured =
+      narwhal_span_integral::integrate_face(face, at, integral);
+  if (!measured) return false;
+  properties.Add(*measured);
+  return true;
+}
+
 // Volume integration that never straddles a knot of an extrusion's basis curve.
 //
 // MEASURED (OCCT 8.0.1): BRepGProp::VolumeProperties gives a SurfaceOfExtrusion face ONE
@@ -426,6 +510,10 @@ double faces_volume(const TopoDS_Shape& scope, GProp_GProps& properties, const d
       domain.Init(face);
     }
     double face_error = 0.0;
+    if (many_span_boundary(face) &&
+        add_span_integral(face, apex, narwhal_span_integral::Integral::Volume, properties)) {
+      continue;
+    }
     if (knotted_extrusion(face)) {
       spans.Load(face);
       face_error = natural ? kronrod.Perform(spans, eps, true, false)
@@ -493,14 +581,44 @@ TopoDS_Shape span_safe_measured_shape(const TopoDS_Shape& shape) {
   return replaced ? reshape.Apply(shape) : shape;
 }
 
+// OCCT's adaptive (`eps` given) or fixed rule, except for many-span faces (span-integrated).
+double span_safe_surface_rule(const TopoDS_Shape& shape, GProp_GProps& properties,
+                              const double* const eps) {
+  const auto occt = [eps](const TopoDS_Shape& part, GProp_GProps& props) {
+    const TopoDS_Shape measured = span_safe_measured_shape(part);
+    if (eps != nullptr) return BRepGProp::SurfaceProperties(measured, props, *eps);
+    BRepGProp::SurfaceProperties(measured, props);
+    return 0.0;
+  };
+  std::vector<TopoDS_Face> spans;
+  TopoDS_Compound rest;
+  if (!split_span_faces(shape, spans, rest)) return occt(shape, properties);
+  gp_Pnt origin(0.0, 0.0, 0.0);
+  origin.Transform(shape.Location().Transformation());
+  properties = GProp_GProps(origin);
+  double error = 0.0;
+  for (const TopoDS_Face& face : spans) {
+    if (!add_span_integral(face, origin, narwhal_span_integral::Integral::Surface, properties)) {
+      BRep_Builder().Add(rest, face);
+    }
+  }
+  if (rest.NbChildren() > 0) {
+    GProp_GProps others;
+    error = occt(rest, others);
+    properties.Add(others);
+  }
+  return error;
+}
+
 // The adaptive SurfaceProperties(shape, properties, eps), span-safe as above.
+// Faces with a many-span boundary are integrated span by span (many_span_boundary).
 double span_safe_surface(const TopoDS_Shape& shape, GProp_GProps& properties, const double eps) {
-  return BRepGProp::SurfaceProperties(span_safe_measured_shape(shape), properties, eps);
+  return span_safe_surface_rule(shape, properties, &eps);
 }
 
 // The fixed-order SurfaceProperties(shape, properties), span-safe as above.
 void span_safe_surface(const TopoDS_Shape& shape, GProp_GProps& properties) {
-  BRepGProp::SurfaceProperties(span_safe_measured_shape(shape), properties);
+  span_safe_surface_rule(shape, properties, nullptr);
 }
 
 // The pre-#404 integration of `part`, or false when it has no knotted extrusion face and so
@@ -4181,10 +4299,35 @@ extern "C" std::int32_t narwhal_occt_adapter_volume_fixture(
 extern "C" std::int32_t narwhal_occt_adapter_area_fixture(
     const std::uint32_t kind, std::uint8_t* const output, const std::size_t capacity,
     std::size_t* const required) noexcept {
-  if (required == nullptr || kind > 2U) {
+  if (required == nullptr || kind > 3U) {
     return kInvalidArgument;
   }
   try {
+    if (kind == 3U) {
+      // kind 3: a prism (0,0,1) over the square [-5,5]^2 with a hole bounded by ONE closed
+      // degree-1 B-spline of 2600 spans, the regular 2600-gon of circumradius 3 (more spans
+      // than OCCT's adaptive rule integrates, many_span_boundary).
+      constexpr int n = 2600;
+      TColgp_Array1OfPnt points(1, n + 1);
+      TColStd_Array1OfReal knots(1, n + 1);
+      TColStd_Array1OfInteger multiplicities(1, n + 1);
+      for (int i = 0; i <= n; ++i) {
+        const double angle = 2.0 * std::acos(-1.0) * (i % n) / n;
+        points.SetValue(i + 1, gp_Pnt(3.0 * std::cos(angle), 3.0 * std::sin(angle), 0.0));
+        knots.SetValue(i + 1, i);
+        multiplicities.SetValue(i + 1, i == 0 || i == n ? 2 : 1);
+      }
+      const occ::handle<Geom_BSplineCurve> hole =
+          new Geom_BSplineCurve(points, knots, multiplicities, 1);
+      BRepBuilderAPI_MakeFace maker(gp_Pln(), -5.0, 5.0, -5.0, 5.0);
+      maker.Add(TopoDS::Wire(
+          BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(hole).Edge()).Wire().Reversed()));
+      const TopoDS_Shape shape = BRepPrimAPI_MakePrism(maker.Face(), gp_Vec(0, 0, 1)).Shape();
+      if (!is_airtight(shape)) {
+        return kKernelFailure;
+      }
+      return copy_serialized(serialize_shape(shape), output, capacity, required);
+    }
     const bool quintic = kind == 2U;
     const std::vector<std::array<double, 2>> poles =
         quintic ? std::vector<std::array<double, 2>>{{0, 0}, {12, 0}, {24, 0}, {36, 2}, {60, 14},
