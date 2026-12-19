@@ -1135,7 +1135,29 @@ TopoDS_Shape convert(const TopoDS_Shape& input, const TopoDS_Shape& built,
     double worst = kExact;
     for (TopTools_ListOfShape::Iterator it(edges_of(index)); it.More(); it.Next()) {
       const TopoDS_Edge edge = TopoDS::Edge(it.Value());
-      if (BRep_Tool::Degenerated(edge)) continue;
+      if (BRep_Tool::Degenerated(edge)) {
+        // A pole's degenerated edge: its tolerance covers how far its pcurve's
+        // points lie from the vertex (MEASURED: the patched kernel leaves 1e-4 on a
+        // sphere's pole where the exact points lie within 1e-15).
+        double off = kExact;
+        const int around = faces_of.FindIndex(edge);
+        for (TopTools_ListOfShape::Iterator f(faces_of(around)); around != 0 && f.More(); f.Next()) {
+          const TopoDS_Face face = TopoDS::Face(f.Value());
+          double f2 = 0.0, l2 = 0.0;
+          const Handle(Geom2d_Curve) pcurve = BRep_Tool::CurveOnSurface(edge, face, f2, l2);
+          if (pcurve.IsNull()) {
+            off = BRep_Tool::Tolerance(edge);
+            break;
+          }
+          for (int k = 0; k <= 8; ++k) {
+            const gp_Pnt2d uv = pcurve->Value(f2 + (l2 - f2) * k / 8);
+            off = std::max(off, BRep_Tool::Surface(face)->Value(uv.X(), uv.Y()).Distance(point));
+          }
+        }
+        if (off < BRep_Tool::Tolerance(edge)) set_edge_tolerance(edge, off);
+        worst = std::max(worst, BRep_Tool::Tolerance(edge));
+        continue;
+      }
       worst = std::max(worst, BRep_Tool::Tolerance(edge));
       const double at = BRep_Tool::Parameter(vertex, edge);
       double first = 0.0, last = 0.0;

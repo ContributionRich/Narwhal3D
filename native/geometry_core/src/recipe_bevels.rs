@@ -3257,6 +3257,22 @@ mod tests {
         }
     }
 
+    /// The move fixture's two adjacent r=1 fillets. MEASURED: with MitCad patch 1521
+    /// the kernel walks the second one's corner ball and leaves 1e-4 on its exact
+    /// circle edges, its pole's degenerated edge and their vertices (1e-7 without it);
+    /// canonical_walked brings every one back to 1e-7. (Trivially 1e-7 on the
+    /// unpatched kernel; the case that can fail is the patched one.)
+    #[test]
+    fn adjacent_fillets_keep_confusion_tolerance() {
+        let json = r#"{"kind":"fillet","a":{"kind":"fillet","a":{"kind":"box","dx":20,"dy":10,"dz":33.8393},"size":1,"edges":[4]},"size":1,"edges":[13]}"#;
+        let bytes = replayed(json);
+        let facts = inspect(&bytes);
+        assert_eq!((facts.valid, facts.airtight), (1, 1));
+        let (tolerance, kinds, _) = bevel_exactness(&bytes, 1.0);
+        assert_eq!(kinds, [6, 3, 0, 1, 0, 0]);
+        assert!(tolerance <= 1.0e-7, "edge tolerance {tolerance:e}");
+    }
+
     /// `out[p][e]`: distance from point `p` to unique edge `e` (map order).
     fn edge_distances(bytes: &[u8], points: &[[f64; 3]]) -> Vec<Vec<f64>> {
         let call = |out: &mut [f64]| unsafe {
