@@ -1823,6 +1823,7 @@ pub fn mcp_schema(name: &str) -> Value {
         "narwhal.loft_input_report" => crate::loft_input_report::schema(),
         "narwhal.rail_pipe_design" => crate::rail_pipe_design::schema(),
         "narwhal.frame" => crate::catalog::frame_schema(),
+        "narwhal.view" => crate::ai_view::schema(),
         "narwhal.select" => crate::ai_selection::schema(),
         "narwhal.measure" => crate::catalog::measurement_schema(),
         "narwhal.clearance_report" => crate::clearance_report::schema(),
@@ -1908,6 +1909,9 @@ pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result
     }
     if name == "narwhal.frame" {
         return crate::catalog::validate_frame(args);
+    }
+    if name == crate::ai_view::MCP_TOOL_NAME {
+        return crate::ai_view::validate_args(args);
     }
     if name == "narwhal.select" {
         return crate::ai_selection::validate_args(args);

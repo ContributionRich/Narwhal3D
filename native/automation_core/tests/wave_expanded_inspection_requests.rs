@@ -148,6 +148,7 @@ fn inspect_mixed_turn_allows_exact_read_and_refuses_build_mode_cylinder() {
     for forbidden in [
         "narwhal_model",
         "narwhal_frame",
+        "narwhal_view",
         "narwhal_capture_view",
         "narwhal_export",
     ] {

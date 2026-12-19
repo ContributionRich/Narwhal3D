@@ -20,7 +20,7 @@ _CURVE_DETAIL_PAGE_CODES = frozenset((
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.revolved_profile_design', 'narwhal.model', 'narwhal.negative_space_design', 'narwhal.model_result', 'narwhal.model_cancel', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.pinned_read', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result', 'narwhal.receipt_timeline', 'narwhal.recipe_lineage', 'narwhal.surface_net_variation', 'narwhal.reconcile_resume', 'narwhal.draft', 'narwhal.parameter_template', 'narwhal.parameter_answers', 'narwhal.capabilities', 'narwhal.rail_pipe_design', 'narwhal.compare_candidates', 'narwhal.select', 'narwhal.curve_detail_page', 'narwhal.clearance_report', 'narwhal.surface_samples', 'narwhal.section_curve_family', 'narwhal.loft_input_report', 'narwhal.context_pack'))
+    modeling_tools = frozenset(('narwhal.revolved_profile_design', 'narwhal.model', 'narwhal.negative_space_design', 'narwhal.model_result', 'narwhal.model_cancel', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.view', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.pinned_read', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result', 'narwhal.receipt_timeline', 'narwhal.recipe_lineage', 'narwhal.surface_net_variation', 'narwhal.reconcile_resume', 'narwhal.draft', 'narwhal.parameter_template', 'narwhal.parameter_answers', 'narwhal.capabilities', 'narwhal.rail_pipe_design', 'narwhal.compare_candidates', 'narwhal.select', 'narwhal.curve_detail_page', 'narwhal.clearance_report', 'narwhal.surface_samples', 'narwhal.section_curve_family', 'narwhal.loft_input_report', 'narwhal.context_pack'))
     def __init__(self, app, version, document_session, scope_check, *, library_path=None):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -243,6 +243,16 @@ class ModelingReader:
                 result = frame_objects(self._app,self._workflow,**arguments)
                 self._scope_check()
                 return result
+            except Exception:
+                raise ReadError('read_failed') from None
+        if tool == 'narwhal.view':
+            try:
+                result = set_view(self._app, self._workflow, **arguments)
+                self._scope_check()
+                return result
+            except ValueError as exc:
+                code = exc.args[0] if exc.args and type(exc.args[0]) is str else 'view_unavailable'
+                raise ReadError('application_unavailable' if code == 'view_unavailable' else 'read_failed') from None
             except Exception:
                 raise ReadError('read_failed') from None
         if tool == 'narwhal.select':
@@ -1237,6 +1247,80 @@ def frame_objects(app, workflow, object_ids, view_direction=None):
     area.tag_redraw()
     return dict(framed=True,object_ids=object_ids,scope='active_viewport',document_mutated=False,
                     view_direction=view_direction)
+
+
+def set_view(app, workflow, standard_view=None, named_view=None, projection=None, display_mode=None):
+    """Host viewport integration only; schema, camera math, and refusal policy live in Rust.
+
+    Python is unavoidable here because Blender viewport regions (`region_3d`),
+    `ui.set_display_mode`, and `rhino3dm` `File3dm.NamedViews` are host APIs not
+    reachable directly from Rust. Never mutates document geometry or Undo.
+    """
+    import bpy
+    from . import ui
+    ai_assistant.WorkflowSession._main_thread()
+    area = ui.active_pane_area()
+    if bpy.app.background or ui.app_state is not app or area is None or getattr(area, 'type', None) != 'VIEW_3D':
+        raise ValueError('view_unavailable')
+    space = next((s for s in area.spaces if getattr(s, 'type', None) == 'VIEW_3D'), None)
+    rv3d = getattr(space, 'region_3d', None) if space is not None else None
+    if rv3d is None:
+        raise ValueError('view_unavailable')
+    request = {}
+    if standard_view is not None:
+        request['standard_view'] = standard_view
+    if named_view is not None:
+        request['named_view'] = named_view
+    if projection is not None:
+        request['projection'] = projection
+    if display_mode is not None:
+        request['display_mode'] = display_mode
+    named_views = []
+    if named_view is not None:
+        table = getattr(app.model.file, 'NamedViews', None)
+        if table is not None:
+            for idx in range(min(len(table), 256)):
+                info = table[idx]
+                vp = getattr(info, 'Viewport', None)
+                if vp is None:
+                    continue
+                loc, cdir, cup = vp.CameraLocation, vp.CameraDirection, vp.CameraUp
+                row = dict(
+                    name=str(getattr(info, 'Name', '')),
+                    projection='perspective' if bool(getattr(vp, 'IsPerspectiveProjection', False)) else 'parallel',
+                    camera_location=[float(loc.X), float(loc.Y), float(loc.Z)],
+                    camera_direction=[float(cdir.X), float(cdir.Y), float(cdir.Z)],
+                    camera_up=[float(cup.X), float(cup.Y), float(cup.Z)],
+                )
+                target = getattr(vp, 'TargetPoint', None)
+                if target is not None:
+                    row['target_point'] = [float(target.X), float(target.Y), float(target.Z)]
+                named_views.append(row)
+    plan = workflow._exchange(dict(op='plan_view', request=request, named_views=named_views))
+    if not plan.get('applied'):
+        return plan
+    kind = plan.get('kind')
+    if kind in ('standard_view', 'named_view'):
+        quat = tuple(plan['rotation_quaternion'])
+        rv3d.view_rotation = quat
+        rv3d.view_perspective = plan['blender_projection']
+        rv3d.view_location = tuple(plan['target'])
+        rv3d.view_distance = float(plan['distance'])
+        if plan.get('view_axis') is not None:
+            ui._apply_view_axis(area, quat)
+        area.tag_redraw()
+    elif kind == 'projection':
+        rv3d.view_perspective = plan['blender_projection']
+        area.tag_redraw()
+    elif kind == 'display_mode':
+        ok, msg = ui.set_display_mode(area, plan['display_mode'])
+        if not ok:
+            return dict(applied=False, is_error=True, code='display_mode_unavailable',
+                        display_mode=plan['display_mode'], message=str(msg),
+                        scope='active_viewport', document_mutated=False, view_mutated=False)
+    else:
+        raise ValueError('view_unavailable')
+    return plan
 
 
 def select_objects(app, workflow, mode, object_ids, expected_selection_ids, expected_selection_token=None):

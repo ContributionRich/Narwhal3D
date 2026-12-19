@@ -93,6 +93,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     tools.push(ToolDefinition{name:"narwhal_capture_view".into(),description:"Inspect appearance using one small JPEG of the active viewport, only after separate local image-sharing consent for this call. No desktop, other panes, paths or URLs. Use at most one capture per response; inspect and revise recognizability/features before declaring a design finished. A snapshot cannot prove exactness or manufacturability.".into(),parameters:schema("narwhal.capture_view")});
     tools.push(ToolDefinition{name:"narwhal_export".into(),description:"Export explicit existing object UUIDs to STEP or 3dm only after a local file-picker choice. The user must choose a NEW destination on every call, even in Build mode. Paths, overwrites, shell and URLs are not accepted. Canceling applies nothing. STEP requires existing qualified exact geometry; export does not verify design quality or solid validity. Never claim a save/export without its successful tool receipt.".into(),parameters:crate::export_action::schema()});
     tools.push(ToolDefinition{name:"narwhal_frame".into(),description:"Select and frame explicit existing object UUIDs together in the active viewport. Changes selection/view only, not document geometry. Before visual inspection frame all design components, not just the most recently created eye or marker. Hidden/unavailable objects are refused.".into(),parameters:frame_schema()});
+    tools.push(ToolDefinition{name:crate::ai_view::TOOL_NAME.into(),description:"Set the active viewport to a standard view, existing named view, projection (perspective or parallel), or display mode. Changes viewport state only; never mutates document geometry or Undo. Unknown named views or display modes are refused by name.".into(),parameters:crate::ai_view::schema()});
     tools.push(ToolDefinition{name:"narwhal_select".into(),description:"Set/add/remove whole-object selection by explicit UUIDs without moving camera, expanding groups, or mutating geometry. Requires ordered expected_selection_ids snapshot.".into(),parameters:crate::ai_selection::schema()});
     tools.push(ToolDefinition{name:"narwhal_curve_samples".into(),description:"Study an existing curve's actual shape through bounded normalized-parameter point/tangent/curvature samples, degree and control-point count. Works even when full NURBS inspection exceeds its point limit. Fractions refer to curve domain, not arc length. Start with 24 or32 samples; refine interesting fractional intervals. This does not rebuild or change the curve.".into(),parameters:crate::curve_inspection::samples_schema()});
     tools.push(ToolDefinition{name:"narwhal_compare_curves".into(),description:"Compare two existing curves by bidirectional sampled point-to-exact-curve distances and actual control-point counts. Use after synthesizing a simpler curve with curve/nurbs tools. The sampled maximum is approximate, NOT a certified global tolerance or Hausdorff bound; curves remain exact NURBS geometry. Original and candidate are not modified.".into(),parameters:crate::curve_inspection::compare_schema()});
@@ -172,6 +173,7 @@ pub const SUBSET_ONLY_TOOLS: &[&str] = &[
     crate::capability_manifest::TOOL_NAME,
     "narwhal_compare_candidates",
     "narwhal_select",
+    crate::ai_view::TOOL_NAME,
     "narwhal_curve_detail_page",
     "narwhal_clearance_report",
     "narwhal_surface_samples",
@@ -198,6 +200,7 @@ pub fn agent_definitions() -> Vec<ToolDefinition> {
                         | "narwhal_measure"
                         | "narwhal_capture_view"
                         | "narwhal_frame"
+                        | "narwhal_view"
                         | "narwhal_select"
                         | "narwhal_curve_samples"
                         | "narwhal_compare_curves"
@@ -230,7 +233,7 @@ pub fn agent_definition(name: &str) -> Option<ToolDefinition> {
 #[test]
 fn current_agent_uses_general_batches_not_legacy_planner_gates() {
     let tools = agent_definitions();
-    assert_eq!(tools.len(), 34);
+    assert_eq!(tools.len(), 35);
     assert!(tools.iter().any(|t| t.name == "narwhal_pinned_read"));
     assert!(tools.iter().any(|t| t.name == "narwhal_capabilities"));
     assert!(tools.iter().any(|t| t.name == "narwhal_groups"));
@@ -437,6 +440,9 @@ pub fn validate(call: &ToolCall) -> Result<(), &'static str> {
     }
     if call.name == "narwhal_frame" {
         return validate_frame(&call.arguments);
+    }
+    if call.name == crate::ai_view::TOOL_NAME {
+        return crate::ai_view::validate_args(&call.arguments);
     }
     if call.name == "narwhal_select" {
         return crate::ai_selection::validate_args(&call.arguments);

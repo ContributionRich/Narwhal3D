@@ -78,7 +78,8 @@ class ModelingHost(unittest.TestCase):
                 ('narwhal_model','modeling_review','host_modeling_review_hook_unavailable'),
                 ('narwhal_export','export_destination','host_export_destination_hook_unavailable'),
                 ('narwhal_capture_view','viewport_capture','host_viewport_capture_hook_unavailable'),
-                ('narwhal_frame','frame_view','host_frame_view_hook_unavailable')):
+                ('narwhal_frame','frame_view','host_frame_view_hook_unavailable'),
+                ('narwhal_view','frame_view','host_frame_view_hook_unavailable')):
             self.assertEqual(entries[name]['executable'],hooks[field],name)
             self.assertEqual(entries[name]['host_admitted'],hooks[field],name)
             if not hooks[field]:
