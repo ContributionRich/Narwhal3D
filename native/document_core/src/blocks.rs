@@ -6,9 +6,11 @@
 //! preserves exact analytic geometry without tessellation, enforces single-step Undo/Redo,
 //! and validates external embedded model files before mutating document state.
 
+use crate::sha256::digest;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// Three-dimensional point or vector `[x, y, z]` in model space.
@@ -39,6 +41,10 @@ pub const MAT4_IDENTITY: Matrix4 = [
 
 const AXIS_NORM_EPS: f64 = 1.0e-12;
 const MAX_SUGGESTIONS: usize = 5;
+const MAX_FUZZY_CHARS: usize = 128;
+const MAX_FUZZY_CELLS: usize = 500_000;
+/// Maximum byte size accepted for an external `NWBLK1` embedded model file.
+pub const MAX_EXTERNAL_MODEL_BYTES: usize = 33_554_432;
 
 /// How `Insert` places the block contents into the document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -500,7 +506,22 @@ pub enum InsertSource {
     ExternalFile {
         path: PathBuf,
         conflict_resolution: Option<ConflictResolution>,
+        expected_sha256: Option<[u8; 32]>,
     },
+}
+
+impl InsertSource {
+    /// Construct an external-file source without a precomputed SHA-256 expectation.
+    pub fn external_file(
+        path: impl Into<PathBuf>,
+        conflict_resolution: Option<ConflictResolution>,
+    ) -> Self {
+        Self::ExternalFile {
+            path: path.into(),
+            conflict_resolution,
+            expected_sha256: None,
+        }
+    }
 }
 
 /// Request parameters for [`BlockDocument::insert_block`].
@@ -641,6 +662,7 @@ enum UndoDefinitionChange {
         id: DefinitionId,
         previous: BlockDefinition,
         replacement: BlockDefinition,
+        updated_instances: Vec<(InstanceId, Matrix4, Matrix4)>,
     },
 }
 
@@ -768,6 +790,7 @@ impl BlockDocument {
         };
         self.definitions.insert(def_id, def);
         self.name_index.insert(key, def_id);
+        self.redo_stack.clear();
         Ok(def_id)
     }
 
@@ -884,8 +907,10 @@ impl BlockDocument {
             InsertSource::ExternalFile {
                 path,
                 conflict_resolution,
+                expected_sha256,
             } => {
-                let mut incoming = read_external_model_file(path, &mut next_obj_id)?;
+                let mut incoming =
+                    read_external_model_file(path, &mut next_obj_id, *expected_sha256)?;
                 let key = normalize_name_key(&incoming.name);
                 if let Some(&existing_id) = self.name_index.get(&key) {
                     let existing_def = self.definitions.get(&existing_id).ok_or_else(|| {
@@ -1029,6 +1054,30 @@ impl BlockDocument {
             }
         }
 
+        // Stage any existing-instance transform updates for `Replace` before mutating.
+        let mut staged_replaced_transforms: Vec<(InstanceId, Matrix4, Matrix4)> = Vec::new();
+        if let TargetPlan::ReplaceExisting {
+            id,
+            previous,
+            replacement,
+        } = &target_plan
+        {
+            if previous.base_point != replacement.base_point {
+                for (inst_id, inst) in &self.instances {
+                    if inst.definition_id == *id {
+                        let new_transform = build_insert_transform(
+                            replacement.base_point,
+                            inst.insertion_point,
+                            inst.scale,
+                            inst.angle_radians,
+                            inst.cplane_z,
+                        )?;
+                        staged_replaced_transforms.push((*inst_id, inst.transform, new_transform));
+                    }
+                }
+            }
+        }
+
         // Commit staged changes atomically.
         let definition_change = match target_plan {
             TargetPlan::Existing(_) => UndoDefinitionChange::None,
@@ -1048,10 +1097,16 @@ impl BlockDocument {
                 replacement,
             } => {
                 self.definitions.insert(id, replacement.clone());
+                for (inst_id, _, new_transform) in &staged_replaced_transforms {
+                    if let Some(inst) = self.instances.get_mut(inst_id) {
+                        inst.transform = *new_transform;
+                    }
+                }
                 UndoDefinitionChange::Replaced {
                     id,
                     previous,
                     replacement,
+                    updated_instances: staged_replaced_transforms,
                 }
             }
         };
@@ -1116,8 +1171,18 @@ impl BlockDocument {
                 self.definitions.remove(&definition.id);
                 self.name_index.remove(normalized_name);
             }
-            UndoDefinitionChange::Replaced { id, previous, .. } => {
+            UndoDefinitionChange::Replaced {
+                id,
+                previous,
+                updated_instances,
+                ..
+            } => {
                 self.definitions.insert(*id, previous.clone());
+                for (inst_id, old_transform, _) in updated_instances {
+                    if let Some(inst) = self.instances.get_mut(inst_id) {
+                        inst.transform = *old_transform;
+                    }
+                }
             }
         }
         self.redo_stack.push(record);
@@ -1138,9 +1203,17 @@ impl BlockDocument {
                     .insert(normalized_name.clone(), definition.id);
             }
             UndoDefinitionChange::Replaced {
-                id, replacement, ..
+                id,
+                replacement,
+                updated_instances,
+                ..
             } => {
                 self.definitions.insert(*id, replacement.clone());
+                for (inst_id, _, new_transform) in updated_instances {
+                    if let Some(inst) = self.instances.get_mut(inst_id) {
+                        inst.transform = *new_transform;
+                    }
+                }
             }
         }
         if let Some(inst) = &record.created_instance {
@@ -1350,6 +1423,7 @@ pub fn suggest_close_names(query: &str, candidates: &[String], max_count: usize)
     }
     let q_chars: Vec<char> = q_lower.chars().collect();
     let max_dist = (q_chars.len().div_ceil(2)).max(2);
+    let mut fuzzy_cells_used = 0usize;
 
     let mut ranked: BTreeMap<(u8, usize, String), String> = BTreeMap::new();
     for candidate in candidates {
@@ -1359,12 +1433,32 @@ pub fn suggest_close_names(query: &str, candidates: &[String], max_count: usize)
         }
         let c_lower = normalize_name_key(trimmed);
         let c_chars: Vec<char> = c_lower.chars().collect();
-        let dist = levenshtein_chars(&q_chars, &c_chars);
-        let bucket = if c_lower.starts_with(&q_lower) || q_lower.starts_with(&c_lower) {
+        let len_diff = q_chars.len().abs_diff(c_chars.len());
+        let prefix = c_lower.starts_with(&q_lower) || q_lower.starts_with(&c_lower);
+        let substr = !prefix && (c_lower.contains(&q_lower) || q_lower.contains(&c_lower));
+        let subseq = !prefix && !substr && is_subsequence(&q_chars, &c_chars);
+
+        let mut dist = len_diff;
+        let mut fuzzy_match = false;
+        if !prefix
+            && !substr
+            && q_chars.len() <= MAX_FUZZY_CHARS
+            && c_chars.len() <= MAX_FUZZY_CHARS
+            && len_diff <= max_dist
+        {
+            let needed = q_chars.len().saturating_mul(c_chars.len());
+            if fuzzy_cells_used.saturating_add(needed) <= MAX_FUZZY_CELLS {
+                fuzzy_cells_used = fuzzy_cells_used.saturating_add(needed);
+                dist = levenshtein_chars(&q_chars, &c_chars);
+                fuzzy_match = dist <= max_dist;
+            }
+        }
+
+        let bucket = if prefix {
             Some(0u8)
-        } else if c_lower.contains(&q_lower) || q_lower.contains(&c_lower) {
+        } else if substr {
             Some(1u8)
-        } else if is_subsequence(&q_chars, &c_chars) || dist <= max_dist {
+        } else if subseq || fuzzy_match {
             Some(2u8)
         } else {
             None
@@ -1444,6 +1538,7 @@ pub fn encode_external_model(def: &BlockDefinition) -> Result<Vec<u8>, BlockErro
         if member.geometry.is_tessellated {
             return Err(BlockError::TessellatedGeometryRefused);
         }
+        validate_finite_matrix(&member.geometry.transform, "member.transform")?;
         let recipe_str = encode_recipe(&member.geometry)?;
         out.push_str(&format!(
             "MEMBER {}|{}|{}\n",
@@ -1451,8 +1546,22 @@ pub fn encode_external_model(def: &BlockDefinition) -> Result<Vec<u8>, BlockErro
             sanitize_field(&member.layer),
             recipe_str
         ));
+        if member.geometry.transform != MAT4_IDENTITY {
+            let [[m00, m01, m02, m03], [m10, m11, m12, m13], [m20, m21, m22, m23], [m30, m31, m32, m33]] =
+                member.geometry.transform;
+            out.push_str(&format!(
+                "XFORM {m00} {m01} {m02} {m03} {m10} {m11} {m12} {m13} {m20} {m21} {m22} {m23} {m30} {m31} {m32} {m33}\n"
+            ));
+        }
     }
-    Ok(out.into_bytes())
+    let encoded = out.into_bytes();
+    if encoded.len() > MAX_EXTERNAL_MODEL_BYTES {
+        return Err(BlockError::InvalidExternalModel {
+            path: trimmed.to_owned(),
+            reason: "encoded external model exceeds byte limit".into(),
+        });
+    }
+    Ok(encoded)
 }
 
 fn sanitize_field(text: &str) -> String {
@@ -1497,9 +1606,22 @@ fn encode_recipe(geo: &ExactGeometry) -> Result<String, BlockError> {
             center: [cx, cy, cz],
             radius,
         } => Ok(format!("SPHERE {cx} {cy} {cz} {radius}")),
-        AnalyticRecipe::Brep { faces, .. } => {
+        AnalyticRecipe::Brep {
+            faces,
+            exact_payload,
+        } => {
             let tokens: Vec<&str> = faces.iter().map(|f| f.as_token()).collect();
-            Ok(format!("BREP {} {}", geo.kind as u8, tokens.join(",")))
+            let payload_hex = if exact_payload.is_empty() {
+                "-".to_owned()
+            } else {
+                hex_encode(exact_payload)
+            };
+            Ok(format!(
+                "BREP {} {} {}",
+                geo.kind as u8,
+                tokens.join(","),
+                payload_hex
+            ))
         }
         AnalyticRecipe::NurbsCurve { .. } => Err(BlockError::InvalidGeometry {
             reason: "NurbsCurve external model encoding is not supported in NWBLK1".into(),
@@ -1507,15 +1629,100 @@ fn encode_recipe(geo: &ExactGeometry) -> Result<String, BlockError> {
     }
 }
 
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+fn hex_decode(text: &str, path_display: &str) -> Result<Vec<u8>, BlockError> {
+    if text == "-" {
+        return Ok(Vec::new());
+    }
+    if !text.len().is_multiple_of(2) {
+        return Err(BlockError::InvalidExternalModel {
+            path: path_display.to_owned(),
+            reason: "BREP payload hex length must be even".into(),
+        });
+    }
+    let mut out = Vec::with_capacity(text.len() / 2);
+    for pair in text.as_bytes().chunks_exact(2) {
+        let pair_str = std::str::from_utf8(pair).map_err(|_| BlockError::InvalidExternalModel {
+            path: path_display.to_owned(),
+            reason: "BREP payload contains invalid UTF-8".into(),
+        })?;
+        let byte =
+            u8::from_str_radix(pair_str, 16).map_err(|_| BlockError::InvalidExternalModel {
+                path: path_display.to_owned(),
+                reason: "BREP payload contains non-hex byte".into(),
+            })?;
+        out.push(byte);
+    }
+    Ok(out)
+}
+
 fn read_external_model_file(
     path: &Path,
     next_obj_id: &mut u64,
+    expected_sha256: Option<[u8; 32]>,
 ) -> Result<BlockDefinition, BlockError> {
     let path_display = path.display().to_string();
-    let bytes = fs::read(path).map_err(|err| BlockError::FileReadFailed {
+    let mut file = File::open(path).map_err(|err| BlockError::FileReadFailed {
         path: path_display.clone(),
         reason: err.to_string(),
     })?;
+    if let Ok(meta) = file.metadata() {
+        if meta.len() > MAX_EXTERNAL_MODEL_BYTES as u64 {
+            return Err(BlockError::InvalidExternalModel {
+                path: path_display,
+                reason: "external model file exceeds maximum byte limit".into(),
+            });
+        }
+    }
+    let mut probe = [0u8; 6];
+    let probe_len = file
+        .read(&mut probe)
+        .map_err(|err| BlockError::FileReadFailed {
+            path: path_display.clone(),
+            reason: err.to_string(),
+        })?;
+    if probe_len == 0 {
+        return Err(BlockError::InvalidExternalModel {
+            path: path_display,
+            reason: "external model file is empty".into(),
+        });
+    }
+    if probe.get(..probe_len) != Some(b"NWBLK1") {
+        return Err(BlockError::InvalidExternalModel {
+            path: path_display,
+            reason: "unrecognized external model header".into(),
+        });
+    }
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&probe);
+    let remaining_limit = (MAX_EXTERNAL_MODEL_BYTES - probe_len) as u64 + 1;
+    file.take(remaining_limit)
+        .read_to_end(&mut bytes)
+        .map_err(|err| BlockError::FileReadFailed {
+            path: path_display.clone(),
+            reason: err.to_string(),
+        })?;
+    if bytes.len() > MAX_EXTERNAL_MODEL_BYTES {
+        return Err(BlockError::InvalidExternalModel {
+            path: path_display,
+            reason: "external model file exceeds maximum byte limit".into(),
+        });
+    }
+    if let Some(expected) = expected_sha256 {
+        if digest(&bytes) != expected {
+            return Err(BlockError::InvalidExternalModel {
+                path: path_display,
+                reason: "external model file changed since planning".into(),
+            });
+        }
+    }
     let fallback_name = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -1532,6 +1739,12 @@ pub fn decode_external_model(
     path_display: &str,
     next_obj_id: &mut u64,
 ) -> Result<BlockDefinition, BlockError> {
+    if bytes.len() > MAX_EXTERNAL_MODEL_BYTES {
+        return Err(BlockError::InvalidExternalModel {
+            path: path_display.to_owned(),
+            reason: "external model file exceeds maximum byte limit".into(),
+        });
+    }
     let text = std::str::from_utf8(bytes).map_err(|_| BlockError::InvalidExternalModel {
         path: path_display.to_owned(),
         reason: "external model file is not valid UTF-8".into(),
@@ -1552,7 +1765,7 @@ pub fn decode_external_model(
 
     let mut name: Option<String> = None;
     let mut base_point: Option<Point3> = None;
-    let mut members = Vec::new();
+    let mut members: Vec<BlockMember> = Vec::new();
     let mut local_next_obj = *next_obj_id;
 
     for line in lines {
@@ -1597,6 +1810,31 @@ pub fn decode_external_model(
                     m_layer.trim().to_owned()
                 },
             });
+        } else if let Some(rest) = line.strip_prefix("XFORM ") {
+            let Some(last_member) = members.last_mut() else {
+                return Err(BlockError::InvalidExternalModel {
+                    path: path_display.to_owned(),
+                    reason: "XFORM must follow a MEMBER line".into(),
+                });
+            };
+            let nums = parse_f64_list(rest, 16, path_display)?;
+            let matrix = match nums.as_slice() {
+                [m00, m01, m02, m03, m10, m11, m12, m13, m20, m21, m22, m23, m30, m31, m32, m33] => {
+                    [
+                        [*m00, *m01, *m02, *m03],
+                        [*m10, *m11, *m12, *m13],
+                        [*m20, *m21, *m22, *m23],
+                        [*m30, *m31, *m32, *m33],
+                    ]
+                }
+                _ => {
+                    return Err(BlockError::InvalidExternalModel {
+                        path: path_display.to_owned(),
+                        reason: "XFORM requires 16 finite numbers".into(),
+                    })
+                }
+            };
+            last_member.geometry.transform = matrix;
         } else {
             return Err(BlockError::InvalidExternalModel {
                 path: path_display.to_owned(),
@@ -1633,6 +1871,12 @@ fn parse_f64_list(
 ) -> Result<Vec<f64>, BlockError> {
     let mut out = Vec::with_capacity(expected_len);
     for token in text.split_whitespace() {
+        if out.len() >= expected_len {
+            return Err(BlockError::InvalidExternalModel {
+                path: path_display.to_owned(),
+                reason: format!("expected {expected_len} numbers, got too many"),
+            });
+        }
         let value = token
             .parse::<f64>()
             .ok()
@@ -1719,8 +1963,8 @@ fn decode_recipe(text: &str, path_display: &str) -> Result<ExactGeometry, BlockE
             }),
         },
         "BREP" => {
-            let [kind_tok, faces_tok] = match rest.as_slice() {
-                [k, f] => [*k, *f],
+            let [kind_tok, faces_tok, payload_tok] = match rest.as_slice() {
+                [k, f, p] => [*k, *f, *p],
                 _ => {
                     return Err(BlockError::InvalidExternalModel {
                         path: path_display.to_owned(),
@@ -1752,7 +1996,8 @@ fn decode_recipe(text: &str, path_display: &str) -> Result<ExactGeometry, BlockE
                 })?;
                 faces.push(face);
             }
-            ExactGeometry::brep_exact(kind, faces, Vec::new())
+            let exact_payload = hex_decode(payload_tok, path_display)?;
+            ExactGeometry::brep_exact(kind, faces, exact_payload)
         }
         _ => Err(BlockError::InvalidExternalModel {
             path: path_display.to_owned(),

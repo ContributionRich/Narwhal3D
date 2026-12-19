@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use narwhal_document_core::blocks::{
-    build_insert_transform, encode_external_model, transform_point, AnalyticFaceKind,
-    BlockDocument, BlockError, BlockMemberSpec, CPlaneFrame, ConflictResolution,
-    DefinitionLinkMode, ExactGeometry, InsertMode, InsertRequest, InsertSource, Matrix4, Point3,
+    build_insert_transform, decode_external_model, encode_external_model, transform_point,
+    AnalyticFaceKind, AnalyticRecipe, BlockDocument, BlockError, BlockMemberSpec, CPlaneFrame,
+    ConflictResolution, DefinitionLinkMode, ExactGeometry, GeometryKind, InsertMode, InsertRequest,
+    InsertSource, Matrix4, Point3, MAX_EXTERNAL_MODEL_BYTES,
 };
+use narwhal_document_core::sha256::digest;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
@@ -401,10 +403,7 @@ fn external_file_conflict_resolution_and_unreadable_file_handling() {
     let missing = dir.path().join("does_not_exist.nwblk");
     let err = doc
         .insert_block(InsertRequest {
-            source: InsertSource::ExternalFile {
-                path: missing,
-                conflict_resolution: None,
-            },
+            source: InsertSource::external_file(missing, None),
             mode: InsertMode::BlockInstance,
             insertion_point: [0.0, 0.0, 0.0],
             scale: [1.0, 1.0, 1.0],
@@ -419,10 +418,7 @@ fn external_file_conflict_resolution_and_unreadable_file_handling() {
     // 2. Conflict without resolution refuses cleanly without mutating document.
     let conflict_err = doc
         .insert_block(InsertRequest {
-            source: InsertSource::ExternalFile {
-                path: model_path.clone(),
-                conflict_resolution: None,
-            },
+            source: InsertSource::external_file(model_path.clone(), None),
             mode: InsertMode::BlockInstance,
             insertion_point: [0.0, 0.0, 0.0],
             scale: [1.0, 1.0, 1.0],
@@ -442,10 +438,10 @@ fn external_file_conflict_resolution_and_unreadable_file_handling() {
     // 3. KeepExisting keeps existing definition untouched and inserts an instance of it.
     let keep_existing = doc
         .insert_block(InsertRequest {
-            source: InsertSource::ExternalFile {
-                path: model_path.clone(),
-                conflict_resolution: Some(ConflictResolution::KeepExisting),
-            },
+            source: InsertSource::external_file(
+                model_path.clone(),
+                Some(ConflictResolution::KeepExisting),
+            ),
             mode: InsertMode::BlockInstance,
             insertion_point: [1.0, 0.0, 0.0],
             scale: [1.0, 1.0, 1.0],
@@ -464,10 +460,10 @@ fn external_file_conflict_resolution_and_unreadable_file_handling() {
     // 4. KeepBoth renames deterministically ("Bracket 01", then "Bracket 02").
     let keep_both_1 = doc
         .insert_block(InsertRequest {
-            source: InsertSource::ExternalFile {
-                path: model_path.clone(),
-                conflict_resolution: Some(ConflictResolution::KeepBoth),
-            },
+            source: InsertSource::external_file(
+                model_path.clone(),
+                Some(ConflictResolution::KeepBoth),
+            ),
             mode: InsertMode::BlockInstance,
             insertion_point: [2.0, 0.0, 0.0],
             scale: [1.0, 1.0, 1.0],
@@ -493,10 +489,10 @@ fn external_file_conflict_resolution_and_unreadable_file_handling() {
 
     let keep_both_2 = doc
         .insert_block(InsertRequest {
-            source: InsertSource::ExternalFile {
-                path: model_path.clone(),
-                conflict_resolution: Some(ConflictResolution::KeepBoth),
-            },
+            source: InsertSource::external_file(
+                model_path.clone(),
+                Some(ConflictResolution::KeepBoth),
+            ),
             mode: InsertMode::BlockInstance,
             insertion_point: [3.0, 0.0, 0.0],
             scale: [1.0, 1.0, 1.0],
@@ -510,10 +506,7 @@ fn external_file_conflict_resolution_and_unreadable_file_handling() {
     // 5. Replace overwrites existing definition and Undo restores the prior definition.
     let replace_out = doc
         .insert_block(InsertRequest {
-            source: InsertSource::ExternalFile {
-                path: model_path,
-                conflict_resolution: Some(ConflictResolution::Replace),
-            },
+            source: InsertSource::external_file(model_path, Some(ConflictResolution::Replace)),
             mode: InsertMode::BlockInstance,
             insertion_point: [4.0, 0.0, 0.0],
             scale: [1.0, 1.0, 1.0],
@@ -532,6 +525,197 @@ fn external_file_conflict_resolution_and_unreadable_file_handling() {
         doc.definition(existing_id).expect("restored").members[0].name,
         "ExistingBox"
     );
+}
+
+#[test]
+fn external_model_roundtrips_brep_payload_member_transform_and_rejects_file_drift() {
+    let dir = TempDir::new("roundtrip_and_drift");
+    let brep = ExactGeometry::brep_exact(
+        GeometryKind::Brep,
+        vec![AnalyticFaceKind::Plane, AnalyticFaceKind::Cylinder],
+        vec![0xDE, 0xAD, 0xBE, 0xEF, 0x42],
+    )
+    .expect("brep");
+    let shift = build_insert_transform(
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [1.0, 1.0, 1.0],
+        0.0,
+        [0.0, 0.0, 1.0],
+    )
+    .expect("shift");
+    let shifted_pt = ExactGeometry::point_exact([0.0, 0.0, 0.0])
+        .expect("pt")
+        .transformed(&shift)
+        .expect("shifted");
+
+    let mut builder = BlockDocument::new();
+    let def_id = builder
+        .define_block(
+            "PartX",
+            [0.0, 0.0, 0.0],
+            vec![
+                BlockMemberSpec {
+                    name: "ExactBrep".into(),
+                    geometry: brep,
+                    layer: "Default".into(),
+                },
+                BlockMemberSpec {
+                    name: "ShiftedPt".into(),
+                    geometry: shifted_pt,
+                    layer: "Default".into(),
+                },
+            ],
+        )
+        .expect("define");
+    let encoded = encode_external_model(builder.definition(def_id).expect("def")).expect("encode");
+    let mut next_id = 1;
+    let decoded =
+        decode_external_model(&encoded, "Fallback", "memory.nwblk", &mut next_id).expect("decode");
+    match &decoded.members[0].geometry.recipe {
+        AnalyticRecipe::Brep { exact_payload, .. } => {
+            assert_eq!(exact_payload, &[0xDE, 0xAD, 0xBE, 0xEF, 0x42]);
+        }
+        other => panic!("expected Brep recipe, got {other:?}"),
+    }
+    let world_pt = decoded.members[1]
+        .geometry
+        .transformed_anchor()
+        .expect("anchor");
+    assert!((world_pt[0] - 10.0).abs() <= 1e-12);
+
+    // Reject file drift when expected_sha256 disagrees.
+    let file_path = dir.path().join("part_x.nwblk");
+    fs::write(&file_path, &encoded).expect("write");
+    let wrong_hash = digest(b"other contents");
+    let mut doc = BlockDocument::new();
+    let err = doc
+        .insert_block(InsertRequest {
+            source: InsertSource::ExternalFile {
+                path: file_path,
+                conflict_resolution: None,
+                expected_sha256: Some(wrong_hash),
+            },
+            mode: InsertMode::BlockInstance,
+            insertion_point: [0.0, 0.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+            angle_radians: 0.0,
+            cplane: CPlaneFrame::WORLD_TOP,
+        })
+        .expect_err("hash drift must refuse");
+    assert!(matches!(err, BlockError::InvalidExternalModel { .. }));
+
+    // Excess tokens and oversized byte buffers are rejected cleanly.
+    let mut obj_id = 1;
+    let excess = b"NWBLK1\nBASE 0 0 0 99\nMEMBER p|Default|POINT 0 0 0\n";
+    assert!(matches!(
+        decode_external_model(excess, "X", "excess.nwblk", &mut obj_id),
+        Err(BlockError::InvalidExternalModel { .. })
+    ));
+    let oversized = vec![b'A'; MAX_EXTERNAL_MODEL_BYTES + 1];
+    assert!(matches!(
+        decode_external_model(&oversized, "X", "big.nwblk", &mut obj_id),
+        Err(BlockError::InvalidExternalModel { .. })
+    ));
+}
+
+#[test]
+fn replace_updates_existing_instance_transforms_and_define_block_clears_redo() {
+    let dir = TempDir::new("replace_and_redo");
+    let mut doc = BlockDocument::new();
+    let def_id = doc
+        .define_block(
+            "Widget",
+            [0.0, 0.0, 0.0],
+            vec![BlockMemberSpec {
+                name: "BoxA".into(),
+                geometry: ExactGeometry::box_exact([0.0, 0.0, 0.0], [2.0, 2.0, 2.0]).expect("box"),
+                layer: "Default".into(),
+            }],
+        )
+        .expect("define");
+    let inst_out = doc
+        .insert_block(InsertRequest {
+            source: InsertSource::DefinitionName("Widget".into()),
+            mode: InsertMode::BlockInstance,
+            insertion_point: [10.0, 0.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+            angle_radians: 0.0,
+            cplane: CPlaneFrame::WORLD_TOP,
+        })
+        .expect("place");
+    let inst_id = inst_out.created_instance_id.expect("inst id");
+
+    // Prepare incoming "Widget" with shifted base_point [2.0, 0.0, 0.0].
+    let mut ext_doc = BlockDocument::new();
+    let ext_id = ext_doc
+        .define_block(
+            "Widget",
+            [2.0, 0.0, 0.0],
+            vec![BlockMemberSpec {
+                name: "BoxB".into(),
+                geometry: ExactGeometry::box_exact([2.0, 0.0, 0.0], [4.0, 2.0, 2.0]).expect("box"),
+                layer: "Default".into(),
+            }],
+        )
+        .expect("define ext");
+    let path = dir.path().join("widget.nwblk");
+    fs::write(
+        &path,
+        encode_external_model(ext_doc.definition(ext_id).expect("def")).expect("encode"),
+    )
+    .expect("write");
+
+    doc.insert_block(InsertRequest {
+        source: InsertSource::external_file(path, Some(ConflictResolution::Replace)),
+        mode: InsertMode::BlockInstance,
+        insertion_point: [20.0, 0.0, 0.0],
+        scale: [1.0, 1.0, 1.0],
+        angle_radians: 0.0,
+        cplane: CPlaneFrame::WORLD_TOP,
+    })
+    .expect("replace");
+
+    // Existing instance at insertion [10,0,0] now maps the new base [2,0,0] to [10,0,0].
+    let updated = doc.instances().get(&inst_id).expect("inst");
+    let mapped = transform_point(&updated.transform, [2.0, 0.0, 0.0]);
+    assert!((mapped[0] - 10.0).abs() <= 1e-12);
+
+    // Undo Replace restores original base [0,0,0] and original instance transform.
+    doc.undo().expect("undo replace");
+    assert_eq!(
+        doc.definition(def_id).expect("restored").base_point,
+        [0.0, 0.0, 0.0]
+    );
+    let restored = doc.instances().get(&inst_id).expect("inst");
+    let mapped_old = transform_point(&restored.transform, [0.0, 0.0, 0.0]);
+    assert!((mapped_old[0] - 10.0).abs() <= 1e-12);
+
+    // Defining a new definition clears redo stack.
+    let mut fresh_doc = BlockDocument::new();
+    let ext_only_path = dir.path().join("fresh.nwblk");
+    fs::write(
+        &ext_only_path,
+        encode_external_model(ext_doc.definition(ext_id).expect("def")).expect("encode"),
+    )
+    .expect("write");
+    fresh_doc
+        .insert_block(InsertRequest {
+            source: InsertSource::external_file(ext_only_path, None),
+            mode: InsertMode::BlockInstance,
+            insertion_point: [0.0, 0.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+            angle_radians: 0.0,
+            cplane: CPlaneFrame::WORLD_TOP,
+        })
+        .expect("import");
+    fresh_doc.undo().expect("undo import");
+    assert_eq!(fresh_doc.redo_depth(), 1);
+    fresh_doc
+        .define_block("Widget", [0.0, 0.0, 0.0], sample_box_and_cylinder_members())
+        .expect("redefine");
+    assert_eq!(fresh_doc.redo_depth(), 0);
+    assert!(matches!(fresh_doc.redo(), Err(BlockError::NothingToRedo)));
 }
 
 #[test]

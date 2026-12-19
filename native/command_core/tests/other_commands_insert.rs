@@ -334,6 +334,7 @@ fn external_file_conflict_keep_both_and_unreadable_file_refusal() {
             base_point: [0.0, 0.0, 0.0],
             member_count: 3,
             exact_members_preserved: true,
+            source_sha256: Some([7u8; 32]),
         },
     });
     assert!(matches!(
@@ -365,6 +366,7 @@ fn external_file_conflict_keep_both_and_unreadable_file_refusal() {
                 FamilyPlanV1::Insert {
                     definition_name,
                     source_file,
+                    source_sha256,
                     conflict_resolution,
                     insert_as,
                     link_mode,
@@ -372,6 +374,7 @@ fn external_file_conflict_keep_both_and_unreadable_file_refusal() {
                 } => {
                     assert_eq!(definition_name, "Bracket_M6 01");
                     assert_eq!(source_file.as_deref(), Some("/models/bracket_m6.nwblk"));
+                    assert_eq!(source_sha256, Some([7u8; 32]));
                     assert_eq!(conflict_resolution, Some(ConflictResolutionV1::KeepBoth));
                     assert_eq!(insert_as, InsertAsV1::Group);
                     assert_eq!(link_mode, DefinitionLinkModeV1::Embedded);
@@ -529,6 +532,7 @@ fn cancel_at_every_prompt_leaves_session_closed_with_no_plan() {
             base_point: [0.0, 0.0, 0.0],
             member_count: 2,
             exact_members_preserved: true,
+            source_sha256: None,
         },
     });
     assert_eq!(
@@ -573,4 +577,28 @@ fn cancel_at_every_prompt_leaves_session_closed_with_no_plan() {
         StepOutcomeV1::Cancelled
     ));
     assert!(d7.session.is_closed());
+}
+
+#[test]
+fn newer_or_older_document_revision_is_rejected_as_stale() {
+    let mut driver = Driver::new(CPlaneFrameV1::WORLD_TOP);
+    let newer_corr = correlation_for(SESSION, driver.next_request, REVISION + 1);
+    let err = driver
+        .session
+        .feed(event(
+            newer_corr,
+            ParsedInputV1::DefinitionName("Bracket_M6".into()),
+        ))
+        .expect_err("revision mismatch must reject");
+    assert_eq!(err.code, ErrorCodeV1::StaleRevision);
+
+    let older_corr = correlation_for(SESSION, driver.next_request, REVISION - 1);
+    let err = driver
+        .session
+        .feed(event(
+            older_corr,
+            ParsedInputV1::DefinitionName("Bracket_M6".into()),
+        ))
+        .expect_err("older revision must reject");
+    assert_eq!(err.code, ErrorCodeV1::StaleRevision);
 }
