@@ -102,6 +102,21 @@ pub(super) struct Pending {
     output_layer: String,
     /// Project `Loose` (a second "Target surface:" step).
     loose: bool,
+    /// Intersect `SubCrv` (MEASURED in VM 2026-12-18): `subcrv` at the
+    /// selection prompt enters the sub-curve picker instead of the refusal it
+    /// used to give. Stage 1 picks the source curve; the documented Start/End
+    /// picks (subcrv.htm) then cut the exact span, which joins the object set
+    /// as an ephemeral input -- the source is only READ ("temporarily
+    /// shorten"). Re-typing `SubCrv` restarts the picker (OURS: one sub-curve
+    /// at a time).
+    subcrv: bool,
+    /// The picker's source curve, once picked (stage 2 begins).
+    subcrv_source: Option<hd::Id>,
+    /// The picker's Start/End picks (at most two while the picker is open).
+    subcrv_points: Vec<P3>,
+    /// The exact span is cut from the source: an ephemeral Intersect input,
+    /// never a document object.
+    subcrv_span: Option<NurbsCurve>,
 }
 
 /// Rebuild's options (Python RebuildCmd.options; not sticky).
@@ -171,6 +186,10 @@ impl Pending {
             delete_input: false,
             output_layer: "Current".into(),
             loose: false,
+            subcrv: false,
+            subcrv_source: None,
+            subcrv_points: Vec::new(),
+            subcrv_span: None,
         }
     }
 }
@@ -721,6 +740,19 @@ impl App {
             Tool::Rebuild => "Select curves or surfaces to rebuild:",
             Tool::ChangeDegree if p.second => "Degree:",
             Tool::ChangeDegree => "Select the objects:",
+            // Intersect `SubCrv` picker prompts. "Select curve to temporarily
+            // shorten:" is the VM-measured wording (2026-12-18); Start/End are
+            // the documented subcrv.htm mechanism (the VM flow stopped at the
+            // first prompt).
+            Tool::Intersect if p.subcrv && p.subcrv_source.is_none() => {
+                "Select curve to temporarily shorten:"
+            }
+            Tool::Intersect
+                if p.subcrv && p.subcrv_source.is_some() && p.subcrv_points.is_empty() =>
+            {
+                "Start of curve:"
+            }
+            Tool::Intersect if p.subcrv => "End of curve:",
             Tool::Intersect => "Select objects to intersect:",
             Tool::ClearUndo => {
                 "Clear all undo and redo history? This cannot be undone. (Yes/No) <No>:"
@@ -737,7 +769,10 @@ impl App {
 
     fn wants_points(&self) -> bool {
         self.tooling.as_ref().is_some_and(|p| {
-            matches!(p.tool, Tool::Distance) || (p.tool == Tool::Angle && !p.two_objects)
+            matches!(p.tool, Tool::Distance)
+                || (p.tool == Tool::Angle && !p.two_objects)
+                // Intersect `SubCrv` Start/End picks are snapped points.
+                || (p.tool == Tool::Intersect && p.subcrv && p.subcrv_source.is_some())
         })
     }
 
@@ -771,6 +806,16 @@ impl App {
         let Some(id) = self.scene.doc.objects.get(k as usize).map(|o| hd::Id(o.id)) else {
             return Changed::default();
         };
+        // SubCrv picker stage 1: a clicked curve is the source, consumed at
+        // once (not a plain selection add); a non-curve is refused by name
+        // inside `subcrv_take_source`.
+        let subcrv_pick = self
+            .tooling
+            .as_ref()
+            .is_some_and(|p| p.tool == Tool::Intersect && p.subcrv && p.subcrv_source.is_none());
+        if subcrv_pick {
+            return self.subcrv_take_source(id);
+        }
         let p = self.tooling.as_mut().expect("running");
         let picks_group = matches!(
             (p.tool, p.second),
@@ -795,6 +840,14 @@ impl App {
     }
 
     fn tool_point(&mut self, q: P3) -> Changed {
+        // Intersect `SubCrv` Start/End picks route here through `wants_points`.
+        let subcrv_pick = self
+            .tooling
+            .as_ref()
+            .is_some_and(|p| p.tool == Tool::Intersect && p.subcrv);
+        if subcrv_pick {
+            return self.subcrv_pick_point(q);
+        }
         let Some(p) = self.tooling.as_mut() else {
             return Changed::default();
         };
@@ -815,6 +868,92 @@ impl App {
             let p = self.tooling.take().expect("running");
             return self.tool_finish(p);
         }
+        self.ask_tool();
+        quiet()
+    }
+
+    /// Intersect `SubCrv` picker: accept `id` as the source curve (stage 1 ->
+    /// 2), refusing anything that is not a curve by name. The source is only
+    /// READ -- the picker cuts an exact span from it later.
+    fn subcrv_take_source(&mut self, id: hd::Id) -> Changed {
+        match self.geometry_of(id) {
+            Some(Geometry::Curve(_)) => {
+                if let Some(p) = self.tooling.as_mut() {
+                    p.subcrv_source = Some(id);
+                }
+                self.ask_tool();
+                quiet()
+            }
+            _ => {
+                let label = self.label_of(id);
+                self.hud.cmd.message(format!(
+                    "Intersect: SubCrv needs a curve, and {label} is not one"
+                ));
+                self.sync();
+                quiet()
+            }
+        }
+    }
+
+    /// Enter at "Select curve to temporarily shorten:": the clicked selection
+    /// (exactly one curve) becomes the source. Nothing selected re-prompts
+    /// ("Nothing selected", the shared SubCrv step's wording); several picks
+    /// refuse by count (OURS: one curve per SubCrv).
+    fn subcrv_enter_source(&mut self, ids: Vec<hd::Id>) -> Changed {
+        if ids.is_empty() {
+            self.hud.cmd.message("Nothing selected".to_string());
+            self.sync();
+            return quiet();
+        }
+        if ids.len() > 1 {
+            self.hud
+                .cmd
+                .message("Intersect: select one curve for SubCrv".to_string());
+            self.sync();
+            return quiet();
+        }
+        self.subcrv_take_source(ids[0])
+    }
+
+    /// One Start/End pick of the Intersect `SubCrv` picker. At the second pick
+    /// the exact span is cut (`intersect::subcrv_span`: `nearest::search`
+    /// projections + `nurbs_trim` -- the same exact trim Intersect uses for
+    /// overlaps; never a mesh) and the picker returns to the selection prompt
+    /// with the span pending as an ephemeral input. A span that cannot be cut
+    /// (e.g. both picks project to the same point) abandons the picker back to
+    /// the plain selection prompt (OURS: undocumented; the message says why).
+    fn subcrv_pick_point(&mut self, q: P3) -> Changed {
+        let more = {
+            let Some(p) = self.tooling.as_mut() else {
+                return Changed::default();
+            };
+            p.subcrv_points.push(q);
+            p.subcrv_points.len() < 2
+        };
+        if more {
+            self.ask_tool();
+            return quiet();
+        }
+        let mut p = self.tooling.take().expect("running");
+        let source = p.subcrv_source.expect("stage 2 has a source");
+        let span = match self.geometry_of(source) {
+            Some(Geometry::Curve(c)) => {
+                super::intersect::subcrv_span(&c, p.subcrv_points[0], p.subcrv_points[1])
+            }
+            _ => Err("the source curve vanished".into()),
+        };
+        match span {
+            Ok(span) => p.subcrv_span = Some(span),
+            Err(e) => {
+                self.hud
+                    .cmd
+                    .message(format!("Intersect: the picked span could not be cut ({e})"));
+            }
+        }
+        p.subcrv = false;
+        p.subcrv_source = None;
+        p.subcrv_points.clear();
+        self.tooling = Some(p);
         self.ask_tool();
         quiet()
     }
@@ -1055,9 +1194,53 @@ impl App {
                 return quiet();
             }
             (Tool::Intersect, _) if option_parts(&text).0.eq_ignore_ascii_case("SubCrv") => {
-                self.hud
-                    .cmd
-                    .message("Intersect: SubCrv is not implemented yet".to_string());
+                // MEASURED in VM 2026-12-18: `subcrv` at the selection prompt
+                // enters "Select curve to temporarily shorten:" (VM wording)
+                // -- the documented sub-curve input (subcrv.htm; the VM flow
+                // was measured to this prompt only). Re-typing it restarts the
+                // picker and replaces any pending span (OURS: one sub-curve at
+                // a time).
+                p.subcrv = true;
+                p.subcrv_source = None;
+                p.subcrv_span = None;
+                p.subcrv_points.clear();
+                self.ask_tool();
+                return quiet();
+            }
+            (Tool::Intersect, _) if p.subcrv => {
+                // The picker itself: stage 1 takes one curve (a typed name or
+                // a clicked pick), stages 2-3 take the Start/End points. OURS:
+                // the typed-coordinate form mirrors the point prompts above.
+                let have_source = p.subcrv_source.is_some();
+                if !have_source {
+                    if text.is_empty() {
+                        let ids = self.selected_ids();
+                        return self.subcrv_enter_source(ids);
+                    }
+                    return match self.object_named(&text) {
+                        Some((_, id)) => self.subcrv_take_source(id),
+                        None => {
+                            self.hud
+                                .cmd
+                                .message(format!("Intersect: no object named '{text}'"));
+                            self.sync();
+                            quiet()
+                        }
+                    };
+                }
+                let v: Vec<f64> = text
+                    .split(',')
+                    .filter_map(|t| t.trim().parse().ok())
+                    .collect();
+                if v.len() == text.split(',').count() && (v.len() == 2 || v.len() == 3) {
+                    let q = [v[0], v[1], v.get(2).copied().unwrap_or(0.0)];
+                    return self.subcrv_pick_point(q);
+                }
+                if text.is_empty() {
+                    // The point-prompt convention above: an empty Enter cancels.
+                    return self.tool_cancel();
+                }
+                self.hud.cmd.message(format!("Unknown answer \"{text}\""));
                 return quiet();
             }
             (Tool::Rebuild, _) if rebuild_option(&text).is_some() => {
@@ -1161,6 +1344,10 @@ impl App {
             }
             _ => {}
         }
+        // A pending SubCrv span keeps an empty Enter alive: the span is a
+        // legitimate input on its own (the run then reports "select at least
+        // two objects" if nothing else was selected).
+        let has_span = p.subcrv_span.is_some();
         // Enter: the typed names, else the selection, end the object step.
         let typed = std::mem::take(&mut p.typed);
         let ids = if typed.is_empty() {
@@ -1194,7 +1381,7 @@ impl App {
             }
             ids
         };
-        if ids.is_empty() {
+        if ids.is_empty() && !has_span {
             if tool.cancels_on_empty_set() {
                 self.tooling = None;
                 self.hud.cmd.message(format!("{} cancelled", tool.name()));
@@ -1408,7 +1595,16 @@ impl App {
             }
             Tool::BoundingBox => return self.bounding_box(&p),
             Tool::Rebuild => return self.rebuild(&p),
-            Tool::Intersect => return self.intersect(&p.objects, p.copy),
+            Tool::Intersect => {
+                // A pending SubCrv span is an ephemeral exact input: it is
+                // never added to the document -- "temporarily shorten" keeps
+                // the source intact and the span out of the object list.
+                let extra: Vec<NurbsCurve> = match p.subcrv_span {
+                    Some(span) => vec![span],
+                    None => Vec::new(),
+                };
+                return self.intersect(&p.objects, p.copy, &extra);
+            }
             Tool::Project => {
                 let target = if p.loose {
                     p.objects.get(1).copied()

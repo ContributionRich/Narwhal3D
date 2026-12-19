@@ -38,6 +38,46 @@ fn view(c: &NurbsCurve) -> narwhal_pure_core::curvex::NurbsView<'_> {
     }
 }
 
+/// The exact SubCrv span (the documented sub-curve mechanism, subcrv.htm; OURS
+/// in applying it to Intersect): project the two picks onto the source
+/// (pure_core `nearest::search`), cut the sub-curve with the same exact trim
+/// Intersect uses for overlaps (`nurbs_trim::trimmed` -- openNURBS `Curve.Trim`,
+/// never a mesh), and reverse it when start is picked after end (the documented
+/// direction rule). The source is only READ -- the curve is "temporarily
+/// shortened", never modified.
+pub(super) fn subcrv_span(source: &NurbsCurve, start: P3, end: P3) -> Result<NurbsCurve, String> {
+    use narwhal_pure_core::{nearest, nurbs_trim};
+    let n = nearest::Nurbs::new(source.order, &source.knots, &source.cvs, source.rational)
+        .ok_or("the source curve is not valid")?;
+    let s = nearest::search(&n, start, false);
+    let e = nearest::search(&n, end, false);
+    let (a, b, reverse) = if s.t <= e.t {
+        (s.t, e.t, false)
+    } else {
+        (e.t, s.t, true)
+    };
+    let (mut knots, mut cvs) = nurbs_trim::trimmed(
+        source.order,
+        source.rational,
+        &source.knots,
+        &source.cvs,
+        a,
+        b,
+    )
+    .ok_or("planned interval could not be cut")?;
+    if reverse {
+        let (rk, rc) = nurbs_trim::reversed(&knots, &cvs);
+        knots = rk;
+        cvs = rc;
+    }
+    Ok(NurbsCurve {
+        order: source.order,
+        knots,
+        cvs,
+        rational: source.rational,
+    })
+}
+
 /// Python `_detect_overlap`: `(t0, t1)` on `a` of the longest run (>= 3 samples) of `a`
 /// lying within `tol` of `b`.
 fn overlap(a: &NurbsCurve, b: &NurbsCurve, tol: f64) -> Option<(f64, f64)> {
@@ -411,8 +451,16 @@ impl App {
         ))
     }
 
-    /// Intersect on `ids` (Python IntersectCmd.execute).
-    pub(super) fn intersect(&mut self, ids: &[hd::Id], infinite: bool) -> Changed {
+    /// Intersect on `ids` (Python IntersectCmd.execute). `extra` carries the
+    /// Intersect `SubCrv` picker's ephemeral exact span(s): inputs that are
+    /// never document objects -- the source curve stays intact ("temporarily
+    /// shorten").
+    pub(super) fn intersect(
+        &mut self,
+        ids: &[hd::Id],
+        infinite: bool,
+        extra: &[NurbsCurve],
+    ) -> Changed {
         let say = |a: &mut App, m: String| {
             a.hud.cmd.message(m);
             a.sync();
@@ -477,6 +525,9 @@ impl App {
                 }
             }
         }
+        for c in extra {
+            curves.push(("SubCrv".to_string(), c.clone()));
+        }
         if curves.len() + surfaces.len() < 2 {
             let mut msg = "Intersect: select at least two objects".to_string();
             if !skipped.is_empty() {
@@ -535,7 +586,22 @@ impl App {
         }
         if surfaces.len() > 1 {
             if infinite {
-                notes.push("InfinitePlane with multiple surfaces is not implemented yet".into());
+                // OURS: with InfinitePlane every selected planar surface has
+                // already contributed its unbounded plane to the curve hits
+                // above -- the same kernel path as the single-surface case
+                // (today's app computes those curve-plane hits too; its
+                // blanket "not implemented yet" note claimed more than was
+                // missing). What is still missing is plane x plane: sectioning
+                // the infinite planes with each other -- so say so only when
+                // that is the only thing that could have produced output (no
+                // curves were selected).
+                if curves.is_empty() {
+                    notes.push(
+                        "InfinitePlane: intersecting the infinite planes with each \
+                         other is not implemented yet"
+                            .into(),
+                    );
+                }
             } else {
                 for (i, j) in policy::plan_surface_pairs(surfaces.len()).unwrap_or_default() {
                     match surface_surface(&surfaces[i].1, &surfaces[j].1) {
@@ -597,6 +663,12 @@ mod tests {
     fn select(a: &mut App, ks: &[u32]) {
         a.scene.selected = ks.to_vec();
         a.sync();
+    }
+    /// The last transcript line: a running tool emits its prompt as a message,
+    /// so the last line is the current prompt (the runner's own prompt is for
+    /// command_core sessions, not host tools).
+    fn last_line(a: &App) -> String {
+        a.hud.cmd.transcript().last().cloned().unwrap_or_default()
     }
 
     /// The section recipes rebuild exactly: a line is degree 1 on [0, length], an arc
@@ -715,5 +787,351 @@ mod tests {
             }
         }
         assert_eq!(n, 2, "the two section edges");
+    }
+
+    /// Intersect `SubCrv` (MEASURED in VM 2026-12-18, session run_df0daf0b):
+    /// `subcrv` at "Select objects to intersect:" enters "Select curve to
+    /// temporarily shorten:"; the documented Start/End picks (subcrv.htm) cut
+    /// the exact span, which joins the selection as an ephemeral input and the
+    /// source stays intact.
+    #[test]
+    fn intersect_subcrv_flow() {
+        let mut a = app();
+        // Source (0,0,0)-(10,0,0); a crossing line at x=5 (inside the span
+        // (2,0,0)-(8,0,0)) and one at x=12 (on the FULL line, outside the
+        // span -- with the span as input it must NOT be hit).
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        typed(&mut a, "Line\n5,-1,0\n5,1,0\n");
+        typed(&mut a, "Line\n12,-1,0\n12,1,0\n");
+        let source = a.scene.doc.objects[0].id_string();
+        let (source_knots, source_cvs) = match &a.scene.doc.objects[0].geometry {
+            Geometry::Curve(c) => (c.knots.clone(), c.cvs.clone()),
+            g => panic!("not a curve: {g:?}"),
+        };
+
+        typed(&mut a, "Intersect\n");
+        assert_eq!(last_line(&a), "Select objects to intersect:");
+        typed(&mut a, "subcrv\n");
+        assert_eq!(last_line(&a), "Select curve to temporarily shorten:");
+        typed(&mut a, &format!("{source}\n"));
+        assert_eq!(last_line(&a), "Start of curve:");
+        typed(&mut a, "2,0,0\n");
+        assert_eq!(last_line(&a), "End of curve:");
+        typed(&mut a, "8,0,0\n");
+        assert_eq!(
+            last_line(&a),
+            "Select objects to intersect:",
+            "the picker returns to the selection prompt"
+        );
+        // The x=5 crossing line is the other input; Enter runs span x line.
+        select(&mut a, &[1]);
+        typed(&mut a, "\n");
+        assert!(
+            said(&a, "Found 1 intersection."),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let p = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find_map(|o| match o.geometry {
+                Geometry::Point(p) => Some(p),
+                _ => None,
+            })
+            .expect("a point");
+        assert!((p[0] - 5.0).abs() < 1e-9 && p[1].abs() < 1e-9, "{p:?}");
+        // "Temporarily shorten": the source is untouched and the span never
+        // became a document object -- 3 lines + 1 point.
+        assert_eq!(a.scene.doc.objects.len(), 4, "the span must stay ephemeral");
+        let Geometry::Curve(after) = &a.scene.doc.objects[0].geometry else {
+            panic!("the source vanished")
+        };
+        assert_eq!(after.knots, source_knots, "the source was modified");
+        assert_eq!(after.cvs, source_cvs, "the source was modified");
+
+        // The span really shortened the input: the x=12 crossing lies on the
+        // FULL source line but outside the picked span (2..8).
+        let mut b = app();
+        typed(&mut b, "Line\n0,0,0\n10,0,0\n");
+        typed(&mut b, "Line\n12,-1,0\n12,1,0\n");
+        let source = b.scene.doc.objects[0].id_string();
+        typed(
+            &mut b,
+            &format!("Intersect\nsubcrv\n{source}\n2,0,0\n8,0,0\n"),
+        );
+        select(&mut b, &[1]);
+        typed(&mut b, "\n");
+        assert!(
+            said(&b, "Found 0 intersections."),
+            "{:?}",
+            b.hud.cmd.transcript()
+        );
+    }
+
+    /// `subcrv_span` cuts the exact sub-curve and applies the documented
+    /// direction rule (subcrv.htm: "The order you pick the start and end
+    /// determines the curve's direction"). Hand-computed in this codebase's
+    /// curve format (every CV carries a weight, `CV_STRIDE` 4; knots are
+    /// non-repeated, `count + order - 2`): the source is the line
+    /// (0,0,0)-(10,0,0) -- order 2, knots [0,10], two CVs at (0,0,0) and
+    /// (10,0,0) with weight 1. On a line the parameter is arc length over the
+    /// knot span, so a pick at (2,0,0) projects to t=2 and (8,0,0) to t=8.
+    #[test]
+    fn intersect_subcrv_span_exact() {
+        let src = NurbsCurve {
+            order: 2,
+            knots: vec![0.0, 10.0],
+            cvs: vec![0.0, 0.0, 0.0, 1.0, 10.0, 0.0, 0.0, 1.0],
+            rational: false,
+        };
+        let ends = |c: &NurbsCurve| {
+            let n = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
+                .unwrap();
+            let (t0, t1) = n.domain();
+            (n.point(t0), n.point(t1))
+        };
+        let span = subcrv_span(&src, [2.0, 0.0, 0.0], [8.0, 0.0, 0.0]).unwrap();
+        let (s, e) = ends(&span);
+        assert!(
+            (s[0] - 2.0).abs() < 1e-9 && s[1].abs() < 1e-9,
+            "span starts at the start pick: {s:?}"
+        );
+        assert!(
+            (e[0] - 8.0).abs() < 1e-9 && e[1].abs() < 1e-9,
+            "span ends at the end pick: {e:?}"
+        );
+        // Start picked AFTER end reverses the span.
+        let rev = subcrv_span(&src, [8.0, 0.0, 0.0], [2.0, 0.0, 0.0]).unwrap();
+        let (s, e) = ends(&rev);
+        assert!(
+            (s[0] - 8.0).abs() < 1e-9,
+            "reversed span starts at 8: {s:?}"
+        );
+        assert!((e[0] - 2.0).abs() < 1e-9, "reversed span ends at 2: {e:?}");
+        // Both picks on the same point: no span, named refusal.
+        assert!(subcrv_span(&src, [2.0, 0.0, 0.0], [2.0, 0.0, 0.0]).is_err());
+    }
+
+    /// Picker refusals: a non-curve source by name, an unknown name, an empty
+    /// Enter at the source prompt re-prompts ("Nothing selected", the shared
+    /// SubCrv step's wording), a non-point answer at a Start/End prompt is an
+    /// unknown answer, and an empty Enter there cancels (the point-prompt
+    /// convention).
+    #[test]
+    fn intersect_subcrv_refusals() {
+        let mut a = app();
+        typed(&mut a, "Plane\n0,0,0\n4,3,0\n");
+        let plane = a.scene.doc.objects[0].id_string();
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        let line = a.scene.doc.objects[1].id_string();
+
+        // A non-curve source is refused by name; the picker stays open -- the
+        // next curve name reaches "Start of curve:".
+        typed(&mut a, &format!("Intersect\nsubcrv\n{plane}\n"));
+        assert!(
+            said(&a, "Intersect: SubCrv needs a curve"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "NoSuchThing\n");
+        assert!(
+            said(&a, "Intersect: no object named 'NoSuchThing'"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, &format!("{line}\n"));
+        assert_eq!(last_line(&a), "Start of curve:");
+        // Start/End picks: a non-point answer, then an empty Enter cancels
+        // (the point-prompt convention).
+        typed(&mut a, "abc\n");
+        assert!(
+            said(&a, "Unknown answer \"abc\""),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "\n");
+        assert!(said(&a, "Cancelled"), "{:?}", a.hud.cmd.transcript());
+        assert_eq!(a.scene.doc.objects.len(), 2, "the refusals changed nothing");
+
+        // Empty Enter at the source prompt with nothing selected re-prompts
+        // ("Nothing selected") and the picker stays open.
+        typed(&mut a, &format!("Intersect\nsubcrv\n\n{line}\n"));
+        assert!(said(&a, "Nothing selected"), "{:?}", a.hud.cmd.transcript());
+        assert_eq!(last_line(&a), "Start of curve:");
+    }
+
+    /// `InfinitePlane=Yes` (option token; today's app docstring: the curve
+    /// meets the UNBOUNDED plane of each selected planar surface, so hits
+    /// beyond the surface's boundary count). The planar-surface producer whose
+    /// exact master measures as ONE PLANE face (MEASURED: {"PLANE": 1},
+    /// bounds x [0,4] / y [0,0] / z [0,4]) is a line extruded with Solid=No:
+    /// the face lies in the plane y=0 over x in [0,4], z in [0,4]. The
+    /// crossing line (6,-1,0)-(6,1,0) meets y=0 at its midpoint (6,0,0) --
+    /// beyond the face in x -- so bounded finds nothing and the unbounded
+    /// plane gives exactly one hit.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn intersect_infinite_plane() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "ExtrudeCrv\nSolid=No\n4\n");
+        typed(&mut a, "Line\n6,-1,0\n6,1,0\n");
+        // objects: 0=the source line, 1=the planar face (plane y=0), 2=crossing.
+        // Bounded: the crossing line misses the face -> no output.
+        select(&mut a, &[1, 2]);
+        typed(&mut a, "Intersect\n");
+        assert!(
+            said(&a, "Found 0 intersections."),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        // InfinitePlane=Yes: the unbounded plane y=0 is hit at (6,0,0).
+        a.scene.selected.clear();
+        a.sync();
+        typed(&mut a, "Intersect\n");
+        typed(&mut a, "InfinitePlane\n");
+        select(&mut a, &[1, 2]);
+        typed(&mut a, "\n");
+        assert!(
+            said(&a, "Found 1 intersection."),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let p = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find_map(|o| match o.geometry {
+                Geometry::Point(p) => Some(p),
+                _ => None,
+            })
+            .expect("a point");
+        assert!(
+            (p[0] - 6.0).abs() < 1e-9 && p[1].abs() < 1e-9 && p[2].abs() < 1e-9,
+            "{p:?}"
+        );
+    }
+
+    /// InfinitePlane with SEVERAL surfaces (the Q12 scope): each selected
+    /// planar surface contributes its unbounded plane, so one crossing line
+    /// meets both. Hand-computed on the MEASURED faces (a line extruded with
+    /// Solid=No is one PLANE face; the first lies in y=0 over x [0,4], z
+    /// [0,4]): face1 is the line (0,0,0)-(4,0,0) extruded (plane y=0), face2
+    /// is the line (0,2,0)-(4,2,0) extruded (plane y=2 over the same extent);
+    /// the crossing line is (2,-1,-2)+t*(0,4,1), meeting y=0 at t=0.25 ->
+    /// (2,0,-1.75) and y=2 at t=0.75 -> (2,2,-1.25) -- both beyond BOTH faces
+    /// (z<0), so bounded finds nothing and the two unbounded planes give
+    /// exactly two hits. OURS: the plane x plane sectioning stays unimplemented
+    /// and is named as such only when no curves could produce hits.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn intersect_infinite_plane_multiple_surfaces() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "ExtrudeCrv\nSolid=No\n4\n");
+        typed(&mut a, "Line\n0,2,0\n4,2,0\n");
+        a.scene.selected = vec![2];
+        typed(&mut a, "ExtrudeCrv\nSolid=No\n4\n");
+        typed(&mut a, "Line\n2,-1,-2\n2,3,-1\n");
+        // objects: 0=line1, 1=face(y=0), 2=line2, 3=face(y=2), 4=crossing.
+        select(&mut a, &[1, 3, 4]);
+        typed(&mut a, "Intersect\n");
+        assert!(
+            said(&a, "Found 0 intersections."),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        a.scene.selected.clear();
+        a.sync();
+        typed(&mut a, "Intersect\n");
+        typed(&mut a, "InfinitePlane\n");
+        select(&mut a, &[1, 3, 4]);
+        typed(&mut a, "\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(said(&a, "Found 2 intersections."), "{t}");
+        assert!(
+            !t.contains("not implemented yet"),
+            "the curve-plane hits are implemented: {t}"
+        );
+        let mut pts: Vec<[f64; 3]> = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .filter_map(|o| match o.geometry {
+                Geometry::Point(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        pts.sort_by(|u, v| u[2].partial_cmp(&v[2]).unwrap());
+        assert_eq!(pts.len(), 2);
+        assert!(
+            (pts[0][0] - 2.0).abs() < 1e-9
+                && pts[0][1].abs() < 1e-9
+                && (pts[0][2] + 1.75).abs() < 1e-9,
+            "{:?}",
+            pts[0]
+        );
+        assert!(
+            (pts[1][0] - 2.0).abs() < 1e-9
+                && (pts[1][1] - 2.0).abs() < 1e-9
+                && (pts[1][2] + 1.25).abs() < 1e-9,
+            "{:?}",
+            pts[1]
+        );
+    }
+
+    /// OURS: with InfinitePlane and several surfaces but NO curves, the only
+    /// possible output was plane x plane sectioning -- still not implemented,
+    /// and the message now names exactly that instead of claiming the whole
+    /// option is unimplemented while the curve hits work. The planar faces
+    /// are extruded lines (measured masters: ONE PLANE face each).
+    #[test]
+    fn intersect_infinite_plane_without_curves() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "ExtrudeCrv\nSolid=No\n4\n");
+        typed(&mut a, "Line\n0,2,0\n4,2,0\n");
+        a.scene.selected = vec![2];
+        typed(&mut a, "ExtrudeCrv\nSolid=No\n4\n");
+        // objects: 0=line1, 1=face(y=0), 2=line2, 3=face(y=2).
+        a.scene.selected.clear();
+        a.sync();
+        typed(&mut a, "Intersect\n");
+        typed(&mut a, "InfinitePlane\n");
+        select(&mut a, &[1, 3]);
+        typed(&mut a, "\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(said(&a, "Found 0 intersections."), "{t}");
+        assert!(
+            t.contains("intersecting the infinite planes with each other is not implemented yet"),
+            "{t}"
+        );
+    }
+
+    /// An object whose exact master is not ONE planar face is refused by name
+    /// -- a MEASURED limitation: the `Plane` command's on-demand master
+    /// measures {"BSPLINE": 1} (its openNURBS-to-OCCT conversion), so
+    /// InfinitePlane refuses it rather than approximating. The conversion
+    /// itself is kernel work, out of this task's scope: reported, not hidden.
+    #[test]
+    fn intersect_infinite_plane_refuses_non_plane_master() {
+        let mut a = app();
+        typed(&mut a, "Plane\n-1,-1,0\n1,1,0\n");
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        typed(&mut a, "Intersect\n");
+        typed(&mut a, "InfinitePlane\n");
+        select(&mut a, &[0, 1]);
+        typed(&mut a, "\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("InfinitePlane needs a planar surface"), "{t}");
+        assert!(t.contains("nothing was created"), "{t}");
+        assert_eq!(a.scene.doc.objects.len(), 2, "the refusal created nothing");
     }
 }
