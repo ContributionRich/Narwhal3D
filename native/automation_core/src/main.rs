@@ -17,10 +17,18 @@ const MAX_FRAME: usize = 65_536;
 const DEADLINE: Duration = Duration::from_secs(5);
 
 fn validate_arguments(name: &str, args: &JsonObject) -> Result<(), &'static str> {
+    validate_arguments_for(name, args, modeling_enabled())
+}
+
+fn validate_arguments_for(
+    name: &str,
+    args: &JsonObject,
+    modeling: bool,
+) -> Result<(), &'static str> {
     if name == "narwhal.capabilities" {
         return narwhal_automation::capability_manifest::validate_args(args);
     }
-    if modeling_enabled()
+    if modeling
         && matches!(
             name,
             "narwhal.model"
@@ -64,6 +72,10 @@ fn modeling_enabled() -> bool {
     std::env::var("NARWHAL_AUTOMATION_MODELING").as_deref() == Ok("reviewed-v1")
 }
 fn tool_list() -> Vec<Tool> {
+    tool_list_for(modeling_enabled())
+}
+
+fn tool_list_for(modeling: bool) -> Vec<Tool> {
     let mut tools: Vec<Tool> = catalog::READS
         .iter()
         .map(|(name, _alias, description)| {
@@ -94,7 +106,7 @@ fn tool_list() -> Vec<Tool> {
                 .open_world(false),
         ),
     );
-    if modeling_enabled() {
+    if modeling {
         for (name, description) in [
             (
                 "narwhal.capture_view",
@@ -526,6 +538,136 @@ async fn run() -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use narwhal_automation::{
+        capability_manifest::{self, HostHooks, ManifestRequest},
+        conversation::{Binding, Config, Conversation, Token},
+        export_action,
+        modeling::{self, Context as ModelingContext, Mode},
+        provider::{Provider, ToolResult},
+        visual,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// In-app agent tools intentionally absent from the MCP server, each with a one-line reason.
+    const AGENT_ONLY_EXCLUSIONS: &[(&str, &str)] = &[];
+
+    /// MCP tools intentionally absent from `catalog::agent_definitions()`, each with a one-line reason.
+    const MCP_ONLY_EXCLUSIONS: &[(&str, &str)] = &[
+        (
+            "narwhal.model_result",
+            "MCP async poll tool for staged modeling reviews; in-app agent polls modeling_result host op.",
+        ),
+        (
+            "narwhal.model_cancel",
+            "MCP async cancel tool for pending modeling reviews; in-app agent cancels via UI review dialog.",
+        ),
+        (
+            "narwhal.export_result",
+            "MCP async poll tool for staged local exports; in-app agent awaits synchronous picker result.",
+        ),
+        (
+            "narwhal.capture_view_result",
+            "MCP async poll tool for staged viewport captures; in-app agent uses visual consent callback.",
+        ),
+        (
+            "narwhal.surface_net_variation",
+            "Draft-only surface-net variation tool withheld from agent_definitions pending host qualification.",
+        ),
+        (
+            "narwhal.rail_pipe_design",
+            "Draft-only rail-pipe design tool withheld from agent_definitions pending host qualification.",
+        ),
+        (
+            "narwhal.draft",
+            "Host-gated candidate draft workspace tool withheld from agent_definitions until host qualification.",
+        ),
+        (
+            "narwhal.reconcile_resume",
+            "Legacy/compat resume-reconciliation tool withheld from active agent_definitions.",
+        ),
+    ];
+
+    fn agent_to_mcp_name(agent_name: &str) -> String {
+        let suffix = agent_name
+            .strip_prefix("narwhal_")
+            .unwrap_or_else(|| panic!("in-app agent tool missing narwhal_ prefix: {agent_name}"));
+        format!("narwhal.{suffix}")
+    }
+
+    fn mcp_to_agent_name(mcp_name: &str) -> String {
+        let suffix = mcp_name
+            .strip_prefix("narwhal.")
+            .unwrap_or_else(|| panic!("MCP tool missing narwhal. prefix: {mcp_name}"));
+        format!("narwhal_{suffix}")
+    }
+
+    fn test_binding(doc: &str) -> Binding {
+        Binding {
+            config: Config {
+                provider_id: Provider::OpenaiCompatible,
+                model: "parity-fixture".into(),
+                endpoint: "http://127.0.0.1:1234/v1".into(),
+                credential_env: "NARWHAL_TEST_KEY".into(),
+                allow_insecure_remote: false,
+                include_selection: true,
+            },
+            document_context: doc.into(),
+            allow_reads: true,
+        }
+    }
+
+    fn test_modeling_context(doc: &str) -> ModelingContext {
+        ModelingContext {
+            document_session: doc.into(),
+            fingerprint: "a".repeat(64),
+            units: "Millimeters".into(),
+            tolerance: 0.001,
+            command_idle: true,
+            undo_ready: true,
+            layer_available: true,
+            undo_top_serial: 0,
+        }
+    }
+
+    fn openai_tool_reply(calls: &[(&str, &str, Value)]) -> String {
+        let tool_calls: Vec<Value> = calls
+            .iter()
+            .map(|(id, name, args)| {
+                json!({
+                    "id": id,
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "arguments": args.to_string()
+                    }
+                })
+            })
+            .collect();
+        json!({
+            "choices": [{
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": tool_calls
+                }
+            }]
+        })
+        .to_string()
+    }
+
+    fn valid_viewport_image() -> Value {
+        json!({
+            "kind": "viewport_image",
+            "mime_type": "image/jpeg",
+            "data": "/9j/QUJDREVGR0hJ",
+            "width": 160,
+            "height": 120,
+            "scope": "active_viewport_only",
+            "geometry_validity_verified": false
+        })
+    }
+
     #[test]
     fn only_read_tools_and_exact_arguments() {
         for (name, _, _) in catalog::READS.iter().take(3) {
@@ -571,5 +713,597 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn agent_and_mcp_tool_lists_are_in_bidirectional_parity() {
+        let agent_tools = catalog::agent_definitions();
+        let mcp_readonly = tool_list_for(false);
+        let mcp_modeling = tool_list_for(true);
+
+        let mut agent_names = BTreeSet::new();
+        for tool in &agent_tools {
+            assert!(
+                agent_names.insert(tool.name.clone()),
+                "duplicate in-app agent tool: {}",
+                tool.name
+            );
+        }
+
+        let mut mcp_readonly_names = BTreeSet::new();
+        for tool in &mcp_readonly {
+            let name = tool.name.to_string();
+            assert!(
+                mcp_readonly_names.insert(name.clone()),
+                "duplicate read-only MCP tool: {name}"
+            );
+        }
+
+        let mut mcp_by_name: BTreeMap<String, Tool> = BTreeMap::new();
+        for tool in mcp_modeling {
+            let name = tool.name.to_string();
+            assert!(
+                !tool.description.as_deref().unwrap_or("").trim().is_empty(),
+                "MCP tool missing description: {name}"
+            );
+            assert!(
+                mcp_by_name.insert(name.clone(), tool).is_none(),
+                "duplicate modeling MCP tool: {name}"
+            );
+        }
+        let mcp_modeling_names: BTreeSet<String> = mcp_by_name.keys().cloned().collect();
+
+        assert!(
+            mcp_readonly_names.is_subset(&mcp_modeling_names),
+            "read-only MCP tools dropped when modeling is enabled"
+        );
+        assert_eq!(mcp_readonly_names.len(), catalog::READS.len() + 1);
+
+        let mut agent_exclusions = BTreeMap::new();
+        for (name, reason) in AGENT_ONLY_EXCLUSIONS {
+            assert!(
+                !reason.trim().is_empty() && !reason.contains('\n'),
+                "agent-only exclusion {name} needs a non-empty one-line reason"
+            );
+            assert!(
+                agent_exclusions.insert(*name, *reason).is_none(),
+                "duplicate agent-only exclusion: {name}"
+            );
+            assert!(
+                agent_names.contains(*name),
+                "stale agent-only exclusion (not in agent_definitions): {name}"
+            );
+            let mapped = agent_to_mcp_name(name);
+            assert!(
+                !mcp_modeling_names.contains(&mapped),
+                "stale agent-only exclusion (already in MCP tool_list): {name} -> {mapped}"
+            );
+        }
+
+        let mut mcp_exclusions = BTreeMap::new();
+        for (name, reason) in MCP_ONLY_EXCLUSIONS {
+            assert!(
+                !reason.trim().is_empty() && !reason.contains('\n'),
+                "MCP-only exclusion {name} needs a non-empty one-line reason"
+            );
+            assert!(
+                mcp_exclusions.insert(*name, *reason).is_none(),
+                "duplicate MCP-only exclusion: {name}"
+            );
+            assert!(
+                mcp_modeling_names.contains(*name),
+                "stale MCP-only exclusion (not in MCP tool_list): {name}"
+            );
+            let mapped = mcp_to_agent_name(name);
+            assert!(
+                !agent_names.contains(&mapped),
+                "stale MCP-only exclusion (already in agent_definitions): {name} -> {mapped}"
+            );
+        }
+
+        // Direction 1: every in-app agent tool maps to an MCP tool (or explicit exclusion)
+        // and is accepted by MCP validate_arguments_for(..., true).
+        for agent_name in &agent_names {
+            if agent_exclusions.contains_key(agent_name.as_str()) {
+                continue;
+            }
+            let mcp_name = agent_to_mcp_name(agent_name);
+            assert!(
+                mcp_modeling_names.contains(&mcp_name),
+                "in-app agent tool {agent_name} missing from MCP tool_list (expected {mcp_name})"
+            );
+            assert_ne!(
+                validate_arguments_for(&mcp_name, &JsonObject::new(), true),
+                Err("tool_not_allowed"),
+                "MCP tool {mcp_name} is in tool_list but rejected by validate_arguments_for"
+            );
+        }
+
+        // Direction 2: every MCP tool maps back to an in-app agent tool (or explicit exclusion).
+        for mcp_name in &mcp_modeling_names {
+            if mcp_exclusions.contains_key(mcp_name.as_str()) {
+                continue;
+            }
+            let agent_name = mcp_to_agent_name(mcp_name);
+            assert!(
+                agent_names.contains(&agent_name),
+                "MCP tool {mcp_name} missing from catalog::agent_definitions (expected {agent_name})"
+            );
+        }
+
+        // Internal MCP parity: tool_list_for and validate_arguments_for agree in both modes
+        // across the full catalog universe, and modeling tools use dedicated MCP schemas.
+        let mut universe: BTreeSet<String> = mcp_modeling_names.clone();
+        for def in catalog::definitions() {
+            universe.insert(agent_to_mcp_name(&def.name));
+        }
+        for disabled in [
+            "narwhal.create_sphere",
+            "narwhal.create_cylinder",
+            "narwhal.create_cone",
+            "narwhal.execute",
+        ] {
+            universe.insert(disabled.to_string());
+        }
+
+        for name in &universe {
+            let in_readonly_list = mcp_readonly_names.contains(name);
+            let accepted_readonly =
+                validate_arguments_for(name, &JsonObject::new(), false) != Err("tool_not_allowed");
+            assert_eq!(
+                accepted_readonly, in_readonly_list,
+                "read-only MCP tool_list/validate_arguments mismatch for {name}"
+            );
+
+            let in_modeling_list = mcp_modeling_names.contains(name);
+            let accepted_modeling =
+                validate_arguments_for(name, &JsonObject::new(), true) != Err("tool_not_allowed");
+            assert_eq!(
+                accepted_modeling, in_modeling_list,
+                "modeling MCP tool_list/validate_arguments mismatch for {name}"
+            );
+
+            if in_modeling_list && !in_readonly_list {
+                let tool = mcp_by_name.get(name).unwrap();
+                let expected_schema = modeling::mcp_schema(name);
+                assert_eq!(
+                    &*tool.input_schema,
+                    expected_schema.as_object().unwrap(),
+                    "MCP schema mismatch for {name}"
+                );
+            }
+        }
+
+        // Legacy compatibility tools remain excluded from both surfaces.
+        for legacy in [
+            "narwhal_propose_circle",
+            "narwhal_create_box",
+            "narwhal_plan",
+            "narwhal_verify",
+        ] {
+            assert!(!agent_names.contains(legacy), "{legacy}");
+            let mcp_legacy = agent_to_mcp_name(legacy);
+            assert!(!mcp_modeling_names.contains(&mcp_legacy), "{mcp_legacy}");
+            assert_eq!(
+                validate_arguments_for(&mcp_legacy, &JsonObject::new(), true),
+                Err("tool_not_allowed"),
+                "{mcp_legacy}"
+            );
+        }
+    }
+
+    #[test]
+    fn consent_requiring_tools_share_same_consent_path_on_agent_and_mcp() {
+        let doc = "doc-consent-parity";
+        let uuid_a = "00000000-0000-0000-0000-000000000001";
+        let mcp_readonly: BTreeSet<String> = tool_list_for(false)
+            .into_iter()
+            .map(|t| t.name.to_string())
+            .collect();
+        let mcp_modeling: BTreeMap<String, Tool> = tool_list_for(true)
+            .into_iter()
+            .map(|t| (t.name.to_string(), t))
+            .collect();
+
+        // 1. Read-only MCP omits and rejects every consent-requiring tool; modeling MCP marks
+        //    capture_view and export non-readonly and non-idempotent.
+        for gated in [
+            "narwhal.capture_view",
+            "narwhal.capture_view_result",
+            "narwhal.export",
+            "narwhal.export_result",
+            "narwhal.model",
+            "narwhal.model_result",
+            "narwhal.model_cancel",
+        ] {
+            assert!(!mcp_readonly.contains(gated), "{gated}");
+            assert_eq!(
+                validate_arguments_for(gated, &JsonObject::new(), false),
+                Err("tool_not_allowed"),
+                "{gated}"
+            );
+            assert!(mcp_modeling.contains_key(gated), "{gated}");
+        }
+        for interactive in ["narwhal.capture_view", "narwhal.export"] {
+            let ann = mcp_modeling
+                .get(interactive)
+                .and_then(|t| t.annotations.as_ref())
+                .unwrap_or_else(|| panic!("missing ToolAnnotations for {interactive}"));
+            assert_eq!(ann.read_only_hint, Some(false), "{interactive}");
+            assert_eq!(ann.idempotent_hint, Some(false), "{interactive}");
+        }
+
+        // 2. Argument validation on both sides rejects paths, URLs, dimensions, and overwrites.
+        for bad_capture in [
+            json!({"request_id": "shot_1", "path": "/tmp/shot.jpg"}),
+            json!({"request_id": "shot_1", "url": "https://example.com/shot.jpg"}),
+            json!({"request_id": "shot_1", "width": 320}),
+        ] {
+            assert_eq!(
+                validate_arguments_for(
+                    "narwhal.capture_view",
+                    bad_capture.as_object().unwrap(),
+                    true
+                ),
+                Err("invalid_viewport_arguments")
+            );
+            assert_eq!(
+                catalog::validate(&narwhal_automation::provider::ToolCall {
+                    id: "c_cap".into(),
+                    name: "narwhal_capture_view".into(),
+                    arguments: bad_capture.as_object().unwrap().clone(),
+                }),
+                Err("invalid_viewport_arguments")
+            );
+        }
+        let bad_export = json!({
+            "request_id": "exp_1",
+            "export": {"object_ids": [uuid_a], "format": "step", "path": "/tmp/out.step"}
+        });
+        assert_eq!(
+            validate_arguments_for("narwhal.export", bad_export.as_object().unwrap(), true),
+            Err("invalid_export_arguments")
+        );
+        assert_eq!(
+            catalog::validate(&narwhal_automation::provider::ToolCall {
+                id: "c_exp".into(),
+                name: "narwhal_export".into(),
+                arguments: bad_export["export"].as_object().unwrap().clone(),
+            }),
+            Err("invalid_export_arguments")
+        );
+
+        // 3. Capability manifest reports independent local review for capture_view and export even
+        //    in Build mode, and blocks identically when host hooks are absent.
+        let build_manifest =
+            capability_manifest::manifest(&ManifestRequest::modeling_build(HostHooks::present()))
+                .unwrap();
+        let review_manifest =
+            capability_manifest::manifest(&ManifestRequest::modeling_review(HostHooks::present()))
+                .unwrap();
+        for tool_name in ["narwhal_capture_view", "narwhal_export"] {
+            for manifest in [&build_manifest, &review_manifest] {
+                let entry = manifest["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|e| e["name"] == tool_name)
+                    .unwrap();
+                assert_eq!(
+                    entry["requires_local_review"], true,
+                    "{tool_name} must require local consent even in Build mode"
+                );
+            }
+        }
+        let no_hooks = capability_manifest::manifest(&ManifestRequest::modeling_build(
+            HostHooks::metadata_only(),
+        ))
+        .unwrap();
+        for (tool_name, expected_blocker) in [
+            (
+                "narwhal_capture_view",
+                "host_viewport_capture_hook_unavailable",
+            ),
+            ("narwhal_export", "host_export_destination_hook_unavailable"),
+        ] {
+            let entry = no_hooks["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["name"] == tool_name)
+                .unwrap();
+            assert_eq!(entry["host_admitted"], false, "{tool_name}");
+            assert_eq!(entry["executable"], false, "{tool_name}");
+            assert_eq!(entry["blockers"], json!([expected_blocker]), "{tool_name}");
+        }
+
+        // 4. Viewport image consent parity under Mode::Build:
+        //    Build mode NEVER grants image consent on either in-app agent or MCP;
+        //    both require explicit one-use consent, fail closed on decline, and validate via visual::validate_output.
+        let b = test_binding(doc);
+        let ctx = test_modeling_context(doc);
+
+        // 4a. In-app agent path (`narwhal_capture_view`).
+        let mut agent_conv = Conversation::new(1, b.clone()).unwrap();
+        agent_conv.modeling_mode(Mode::Build).unwrap();
+        let ready = agent_conv
+            .begin(
+                b.clone(),
+                Some("Inspect look".into()),
+                Value::Null,
+                30_000,
+                4096,
+            )
+            .unwrap();
+        let tok1: Token = serde_json::from_value(ready["token"].clone()).unwrap();
+        let reply1 = openai_tool_reply(&[("cap_1", "narwhal_capture_view", json!({}))]);
+        assert_eq!(
+            agent_conv.complete(tok1.clone(), b.clone(), Some(reply1), None)["status"],
+            "tool_calls"
+        );
+        let resolved1 = agent_conv.resolve_call(&tok1, b.clone(), "cap_1").unwrap();
+        assert_eq!(resolved1["kind"], "viewport_capture");
+        assert_eq!(resolved1["allowed"], false);
+        assert_eq!(
+            agent_conv.results(
+                tok1.clone(),
+                b.clone(),
+                vec![ToolResult {
+                    call_id: "cap_1".into(),
+                    is_error: false,
+                    output: valid_viewport_image(),
+                }],
+            ),
+            Err("viewport_sharing_not_approved")
+        );
+        assert_eq!(
+            agent_conv
+                .decide_visual(tok1.clone(), b.clone(), "cap_1".into(), false)
+                .unwrap()["allowed"],
+            false
+        );
+        assert_eq!(
+            agent_conv.decide_visual(tok1.clone(), b.clone(), "cap_1".into(), true),
+            Err("visual_decision_stale")
+        );
+        let declined_plan = agent_conv.resolve_call(&tok1, b.clone(), "cap_1").unwrap();
+        assert_eq!(declined_plan["kind"], "result");
+        assert_eq!(declined_plan["is_error"], true);
+        assert_eq!(declined_plan["output"]["code"], "viewport_sharing_declined");
+        agent_conv
+            .results(
+                tok1,
+                b.clone(),
+                vec![ToolResult {
+                    call_id: "cap_1".into(),
+                    is_error: true,
+                    output: declined_plan["output"].clone(),
+                }],
+            )
+            .unwrap();
+
+        // Next turn in Mode::Build: one-use approval grants only that capture, not the next turn.
+        let ready2 = agent_conv
+            .begin(
+                b.clone(),
+                Some("Approve once".into()),
+                Value::Null,
+                30_000,
+                4096,
+            )
+            .unwrap();
+        let tok2: Token = serde_json::from_value(ready2["token"].clone()).unwrap();
+        let reply2 = openai_tool_reply(&[("cap_2", "narwhal_capture_view", json!({}))]);
+        assert_eq!(
+            agent_conv.complete(tok2.clone(), b.clone(), Some(reply2), None)["status"],
+            "tool_calls"
+        );
+        assert_eq!(
+            agent_conv
+                .decide_visual(tok2.clone(), b.clone(), "cap_2".into(), true)
+                .unwrap()["allowed"],
+            true
+        );
+        let mut oversized = valid_viewport_image();
+        oversized["width"] = json!(321);
+        assert_eq!(
+            agent_conv.results(
+                tok2.clone(),
+                b.clone(),
+                vec![ToolResult {
+                    call_id: "cap_2".into(),
+                    is_error: false,
+                    output: oversized.clone(),
+                }],
+            ),
+            Err("invalid_viewport_image")
+        );
+        agent_conv
+            .results(
+                tok2,
+                b.clone(),
+                vec![ToolResult {
+                    call_id: "cap_2".into(),
+                    is_error: false,
+                    output: valid_viewport_image(),
+                }],
+            )
+            .unwrap();
+        let ready3 = agent_conv
+            .begin(
+                b.clone(),
+                Some("Capture again".into()),
+                Value::Null,
+                30_000,
+                4096,
+            )
+            .unwrap();
+        let tok3: Token = serde_json::from_value(ready3["token"].clone()).unwrap();
+        let reply3 = openai_tool_reply(&[("cap_3", "narwhal_capture_view", json!({}))]);
+        assert_eq!(
+            agent_conv.complete(tok3.clone(), b.clone(), Some(reply3), None)["status"],
+            "tool_calls"
+        );
+        assert_eq!(
+            agent_conv.resolve_call(&tok3, b.clone(), "cap_3").unwrap()["allowed"],
+            false
+        );
+
+        // 4b. External MCP path (`narwhal.capture_view`).
+        let mut mcp_conv = Conversation::new(2, b.clone()).unwrap();
+        mcp_conv.modeling_mode(Mode::Build).unwrap();
+        let staged_vis = mcp_conv
+            .external_visual(b.clone(), "mcp_shot_1".into(), ctx.clone())
+            .unwrap();
+        assert_eq!(staged_vis["status"], "awaiting_local_consent");
+        assert_eq!(staged_vis["shared"], false);
+        assert_eq!(staged_vis["poll_tool"], "narwhal.capture_view_result");
+        assert_eq!(
+            mcp_conv.consume_external_visual(b.clone(), "mcp_shot_1".into(), ctx.clone()),
+            Err("visual_approval_required")
+        );
+        let declined_vis = mcp_conv
+            .decide_external_visual(b.clone(), "mcp_shot_1".into(), ctx.clone(), false)
+            .unwrap();
+        assert_eq!(declined_vis["result"]["is_error"], true);
+        assert_eq!(
+            declined_vis["result"]["output"]["code"],
+            "viewport_sharing_declined"
+        );
+        assert_eq!(
+            mcp_conv.consume_external_visual(b.clone(), "mcp_shot_1".into(), ctx.clone()),
+            Err("visual_decision_spent")
+        );
+
+        mcp_conv
+            .external_visual(b.clone(), "mcp_shot_2".into(), ctx.clone())
+            .unwrap();
+        mcp_conv
+            .decide_external_visual(b.clone(), "mcp_shot_2".into(), ctx.clone(), true)
+            .unwrap();
+        let consumed_vis = mcp_conv
+            .consume_external_visual(b.clone(), "mcp_shot_2".into(), ctx.clone())
+            .unwrap();
+        assert_eq!(consumed_vis["scope"], "active_viewport_only");
+        assert_eq!(
+            mcp_conv.consume_external_visual(b.clone(), "mcp_shot_2".into(), ctx.clone()),
+            Err("visual_approval_required")
+        );
+        assert_eq!(
+            mcp_conv.finish_external_visual(b.clone(), "mcp_shot_2".into(), ctx.clone(), oversized),
+            Err("invalid_viewport_image")
+        );
+        // Same shared image-message contract validates both sides' output.
+        assert!(visual::validate_output(&valid_viewport_image()).is_ok());
+
+        // 5. Local export consent parity under Mode::Build (both sides enforce local_new_file_only,
+        //    overwrite_allowed=false, and destination_disclosed=false via export_action::Gate).
+        let export_args = json!({"object_ids": [uuid_a], "format": "step"});
+        let mut exp_agent_conv = Conversation::new(3, b.clone()).unwrap();
+        exp_agent_conv.modeling_mode(Mode::Build).unwrap();
+        let ready_exp = exp_agent_conv
+            .begin(
+                b.clone(),
+                Some("Export step".into()),
+                Value::Null,
+                30_000,
+                4096,
+            )
+            .unwrap();
+        let tok_exp: Token = serde_json::from_value(ready_exp["token"].clone()).unwrap();
+        let reply_exp = openai_tool_reply(&[("exp_1", "narwhal_export", export_args.clone())]);
+        assert_eq!(
+            exp_agent_conv.complete(tok_exp.clone(), b.clone(), Some(reply_exp), None)["status"],
+            "tool_calls"
+        );
+        assert_eq!(
+            exp_agent_conv.results(
+                tok_exp.clone(),
+                b.clone(),
+                vec![ToolResult {
+                    call_id: "exp_1".into(),
+                    is_error: false,
+                    output: json!({"exported": true}),
+                }],
+            ),
+            Err("export_not_consumed")
+        );
+        let agent_auth = exp_agent_conv
+            .consume_export(tok_exp.clone(), b.clone(), "exp_1".into())
+            .unwrap();
+        assert_eq!(agent_auth["destination_policy"], "local_new_file_only");
+        assert_eq!(agent_auth["overwrite_allowed"], false);
+        let agent_declined = exp_agent_conv
+            .finish_export(
+                tok_exp,
+                b.clone(),
+                "exp_1".into(),
+                export_action::Outcome::Declined,
+                0,
+            )
+            .unwrap();
+        assert_eq!(agent_declined["result"]["is_error"], true);
+        assert_eq!(agent_declined["result"]["output"]["exported"], false);
+        assert_eq!(agent_declined["result"]["output"]["outcome"], "declined");
+        assert_eq!(
+            agent_declined["result"]["output"]["destination_disclosed"],
+            false
+        );
+
+        let exp_req: export_action::Request = serde_json::from_value(export_args).unwrap();
+        let staged_exp = mcp_conv
+            .external_export(b.clone(), "mcp_exp_1".into(), exp_req, ctx.clone())
+            .unwrap();
+        assert_eq!(staged_exp["status"], "awaiting_local_destination");
+        assert_eq!(staged_exp["exported"], false);
+        assert_eq!(staged_exp["poll_tool"], "narwhal.export_result");
+        assert_eq!(
+            mcp_conv.finish_external_export(
+                b.clone(),
+                "mcp_exp_1".into(),
+                ctx.clone(),
+                export_action::Outcome::Exported,
+                64,
+            ),
+            Err("export_context_stale")
+        );
+        let mcp_auth = mcp_conv
+            .begin_external_export(b.clone(), "mcp_exp_1".into(), ctx.clone())
+            .unwrap();
+        assert_eq!(mcp_auth["destination_policy"], "local_new_file_only");
+        assert_eq!(mcp_auth["overwrite_allowed"], false);
+        let mcp_declined = mcp_conv
+            .finish_external_export(
+                b.clone(),
+                "mcp_exp_1".into(),
+                ctx.clone(),
+                export_action::Outcome::Declined,
+                0,
+            )
+            .unwrap();
+        assert_eq!(mcp_declined["result"]["is_error"], true);
+        assert_eq!(mcp_declined["result"]["output"]["exported"], false);
+        assert_eq!(mcp_declined["result"]["output"]["outcome"], "declined");
+        assert_eq!(
+            mcp_declined["result"]["output"]["destination_disclosed"],
+            false
+        );
+
+        // 6. External MCP modeling always forces local review even if Build mode was set.
+        let batch: modeling::Batch = serde_json::from_value(json!({
+            "label": "mcp_review_check",
+            "steps": [{
+                "id": "pt",
+                "name": "Point",
+                "publish": true,
+                "replace": null,
+                "action": {"op": "point", "point": [1.0, 2.0, 3.0]}
+            }]
+        }))
+        .unwrap();
+        let staged_model = mcp_conv
+            .external_modeling(b, "mcp_mod_1".into(), batch, ctx)
+            .unwrap();
+        assert_eq!(staged_model["status"], "modeling_review_required");
     }
 }
