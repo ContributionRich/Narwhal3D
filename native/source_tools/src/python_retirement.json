@@ -10119,7 +10119,7 @@
         "mutants": []
       },
       "issue": 200,
-      "note": "Blender-host glue kept until the Blender host is removed; then delete BoxCmd and retire this entry with its evidence."
+      "note": "Blender-host glue kept until the Blender host is removed; then delete BoxCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
     },
     {
       "id": "cap-cmd-native-host-port",
@@ -10421,7 +10421,7 @@
         "mutants": []
       },
       "issue": 200,
-      "note": "Blender-host glue kept until the Blender host is removed; then delete DivideCmd and retire this entry with its evidence."
+      "note": "Blender-host glue kept until the Blender host is removed; then delete DivideCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
     },
     {
       "id": "dup-border-cmd-native-host-port",
@@ -10501,7 +10501,7 @@
         "mutants": []
       },
       "issue": 200,
-      "note": "Blender-host glue kept until the Blender host is removed; then delete EllipseCmd and retire this entry with its evidence."
+      "note": "Blender-host glue kept until the Blender host is removed; then delete EllipseCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
     },
     {
       "id": "explode-cmd-native-host-port",
@@ -10561,7 +10561,7 @@
         "mutants": []
       },
       "issue": 200,
-      "note": "Blender-host glue kept until the Blender host is removed; then delete ExtrudeCmd and retire this entry with its evidence."
+      "note": "Blender-host glue kept until the Blender host is removed; then delete ExtrudeCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
     },
     {
       "id": "extrude-crv-tapered-cmd-native-host-port",
@@ -10721,7 +10721,7 @@
         "mutants": []
       },
       "issue": 200,
-      "note": "Blender-host glue kept until the Blender host is removed; then delete HideSwapCmd and retire this entry with its evidence."
+      "note": "Blender-host glue kept until the Blender host is removed; then delete HideSwapCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
     },
     {
       "id": "intersect-cmd-native-host-port",
@@ -10803,7 +10803,7 @@
         "mutants": []
       },
       "issue": 200,
-      "note": "Blender-host glue kept until the Blender host is removed; then delete LineCmd and retire this entry with its evidence."
+      "note": "Blender-host glue kept until the Blender host is removed; then delete LineCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
     },
     {
       "id": "lock-cmd-native-host-port",
@@ -10844,7 +10844,7 @@
         "mutants": []
       },
       "issue": 200,
-      "note": "Blender-host glue kept until the Blender host is removed; then delete LockSwapCmd and retire this entry with its evidence."
+      "note": "Blender-host glue kept until the Blender host is removed; then delete LockSwapCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
     },
     {
       "id": "loft-cmd-native-host-port",
@@ -10864,7 +10864,7 @@
         "mutants": []
       },
       "issue": 200,
-      "note": "Blender-host glue kept until the Blender host is removed; then delete LoftCmd and retire this entry with its evidence."
+      "note": "Blender-host glue kept until the Blender host is removed; then delete LoftCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
     },
     {
       "id": "mirror-cmd-native-host-port",
@@ -11024,7 +11024,7 @@
         "mutants": []
       },
       "issue": 200,
-      "note": "Blender-host glue kept until the Blender host is removed; then delete PlanarSrfCmd and retire this entry with its evidence."
+      "note": "Blender-host glue kept until the Blender host is removed; then delete PlanarSrfCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
     },
     {
       "id": "plane-cmd-native-host-port",
@@ -11044,7 +11044,7 @@
         "mutants": []
       },
       "issue": 200,
-      "note": "Blender-host glue kept until the Blender host is removed; then delete PlaneCmd and retire this entry with its evidence."
+      "note": "Blender-host glue kept until the Blender host is removed; then delete PlaneCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
     },
     {
       "id": "point-cmd-native-host-port",
@@ -11124,7 +11124,7 @@
         "mutants": []
       },
       "issue": 200,
-      "note": "Blender-host glue kept until the Blender host is removed; then delete PolygonCmd and retire this entry with its evidence."
+      "note": "Blender-host glue kept until the Blender host is removed; then delete PolygonCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
     },
     {
       "id": "polyline-cmd-native-host-port",
@@ -11205,7 +11205,7 @@
         "mutants": []
       },
       "issue": 200,
-      "note": "Blender-host glue kept until the Blender host is removed; then delete RectangleCmd and retire this entry with its evidence."
+      "note": "Blender-host glue kept until the Blender host is removed; then delete RectangleCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
     },
     {
       "id": "revolve-cmd-native-host-port",
@@ -11365,7 +11365,7 @@
         "mutants": []
       },
       "issue": 200,
-      "note": "Blender-host glue kept until the Blender host is removed; then delete SplitCmd and retire this entry with its evidence."
+      "note": "Blender-host glue kept until the Blender host is removed; then delete SplitCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
     },
     {
       "id": "srf-pt-cmd-native-host-port",
