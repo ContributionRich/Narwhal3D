@@ -13,7 +13,7 @@ const ERR_INPUT: i32 = -2;
 const ERR_SIZE: i32 = -3;
 const ERR_SINGULAR: i32 = -4;
 const MAX_POINTS: usize = 2048;
-pub(crate) type Interpolation = (Vec<[f64; 3]>, Vec<f64>, usize);
+pub type Interpolation = (Vec<[f64; 3]>, Vec<f64>, usize);
 
 fn parameters(points: &[[f64; 3]], style: u8) -> Result<Vec<f64>, i32> {
     let n = points.len();
@@ -284,6 +284,17 @@ pub fn normalize_closed_polyline(points: &[[f64; 3]]) -> &[[f64; 3]] {
 
 /// Periodic cubic interpolation for closed-polyline inputs, normalizing a
 /// repeated closing endpoint before delegating to [`solve_periodic`].
+/// The exact open interpolant through `points` (`interpolate.interpolate_points`): control
+/// points, the FULL clamped knot vector and the degree. Errors are this module's codes.
+pub fn solve_open(points: &[[f64; 3]], degree: usize, style: u8) -> Result<Interpolation, i32> {
+    solve(points, degree, style)
+}
+
+/// The exact closed periodic cubic through `points`: controls, full knots, degree.
+pub fn solve_closed(points: &[[f64; 3]], style: u8) -> Result<Interpolation, i32> {
+    solve_periodic(points, style)
+}
+
 pub fn solve_closed_polyline(points: &[[f64; 3]], style: u8) -> Result<Interpolation, i32> {
     solve_periodic(normalize_closed_polyline(points), style)
 }

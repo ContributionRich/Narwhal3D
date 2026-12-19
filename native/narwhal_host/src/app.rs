@@ -25,6 +25,7 @@ mod ai_panel;
 mod annot;
 mod clipboard;
 mod ctxmenu;
+mod curves3;
 mod dialogs;
 mod docstate;
 mod effects_curves;
@@ -130,6 +131,8 @@ pub struct App {
     /// A running annotation command (Text, Leader, Dim*).
     annotating: Option<annot::Pending>,
     tooling: Option<measure::Pending>,
+    crv3: Option<curves3::Running>,
+    crv3_sticky: curves3::Sticky,
     /// The AutoSave settings (None: this run never autosaves, e.g. tests).
     pub autosave_settings: Option<narwhal_host_document::autosave::AutosaveSettings>,
     /// The preferences file a real session keeps its settings in (None: tests,
@@ -469,7 +472,7 @@ fn closed_planar(c: &crate::document::NurbsCurve) -> bool {
 pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
 
 /// Catalog commands the host runs itself (structure, control points, selection).
-pub const HOST_RUN_COMMANDS: [&str; 55] = [
+pub const HOST_RUN_COMMANDS: [&str; 60] = [
     "Text",
     "Leader",
     "Dim",
@@ -525,6 +528,11 @@ pub const HOST_RUN_COMMANDS: [&str; 55] = [
     "ExtractControlPolygon",
     "ExtractPt",
     "ClearUndo",
+    "InterpCrv",
+    "Helix",
+    "Spiral",
+    "Parabola",
+    "HandleCurve",
 ];
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
@@ -806,6 +814,8 @@ impl App {
             capture: None,
             annotating: None,
             tooling: None,
+            crv3: None,
+            crv3_sticky: Default::default(),
             autosave_settings: None,
             prefs_path: None,
             prefs_seen: None,
@@ -1734,7 +1744,8 @@ impl App {
             || self.picturing.is_some()
             || self.picture_wait
             || self.annotating.is_some()
-            || self.tooling.is_some();
+            || self.tooling.is_some()
+            || self.crv3.is_some();
         self.hud.prompt = self.runner.prompt().map(str::to_string);
         if !active {
             self.lock = None;
@@ -1856,7 +1867,7 @@ impl App {
         let snapped = self.cursor.and_then(|(x, y)| self.snapped(x, y));
         self.hud.set_coordinates(snapped.map(|s| s.point));
         let mut ghost = None;
-        if active {
+        if active || self.crv3.is_some() {
             if let Some(s) = snapped {
                 let cursor_cam = self.cursor.and_then(|(x, y)| self.view_camera(x, y));
                 if let (Some(k), Some(cam)) = (s.kind, cursor_cam) {
@@ -1866,8 +1877,8 @@ impl App {
                 }
                 // The dynamic preview is drawn in every view, clipped to it.
                 let mut wires = self
-                    .runner
-                    .primitive_preview(s.point)
+                    .curve3_preview(s.point)
+                    .or_else(|| self.runner.primitive_preview(s.point))
                     .unwrap_or_else(|| vec![self.preview_shape(s.point)]);
                 ghost = self.runner.transform_preview(s.point);
                 if let Some(m) = &ghost {
@@ -2663,6 +2674,9 @@ impl App {
         if let Some(c) = self.tool_command(word) {
             return c;
         }
+        if let Some(c) = self.curve3_command(word) {
+            return c;
+        }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {
             let v = self.hud.bands(self.width, self.height).viewport;
             self.hud.osnap_popup = Some((
@@ -3407,6 +3421,12 @@ impl App {
                 self.sync();
                 c
             }
+            Action::Run(line) if self.crv3.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.curve3_input(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.tooling.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.tool_input(&line);
@@ -3507,6 +3527,7 @@ impl App {
             }
             Action::Cancel if self.annotating.is_some() => self.annotation_cancel(),
             Action::Cancel if self.tooling.is_some() => self.tool_cancel(),
+            Action::Cancel if self.crv3.is_some() => self.curve3_cancel(),
             Action::Cancel if self.gum_menu.strength_prompt => {
                 self.gum_menu.strength_prompt = false;
                 self.hud.cmd.message("Gumball: drag strength unchanged");
@@ -4098,6 +4119,11 @@ impl App {
                 }
                 None => Changed::default(),
             },
+            Click::Viewport if self.crv3.is_some() => {
+                let c = self.curve3_click(x, y);
+                self.sync();
+                c
+            }
             Click::Viewport if self.tooling.is_some() => {
                 let c = self.tool_click(x, y);
                 self.sync();
