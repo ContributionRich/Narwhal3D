@@ -73,6 +73,14 @@ pub(super) struct Running {
     /// Distribute `Mode=Center`, and the objects to distribute.
     center: bool,
     set: Vec<hd::Id>,
+    /// NEW Distribute `Spacing=Distance` (None: Automatic), the distance being typed,
+    /// and the `Direction` pick (its start point in `points`).
+    spacing: Option<f64>,
+    asking_spacing: bool,
+    dir_pick: bool,
+    /// NEW EvaluatePt `Label`: a leader per point, coordinates in the CPlane or world.
+    label: bool,
+    label_cplane: bool,
     /// Dir's session.
     dir: Option<Box<super::dir::Session>>,
 }
@@ -364,7 +372,17 @@ impl Kind {
             Kind::Points => vec!["Undo".into()],
             Kind::Lines if r.points.len() >= 3 => vec!["Close".into(), "Undo".into()],
             Kind::Lines => vec!["Undo".into()],
-            Kind::EvaluatePt => vec!["Label".into()],
+            // NEW: Label (leader labels; Style=Dot is refused by name).
+            Kind::EvaluatePt if r.label => vec![
+                "Label=Yes".into(),
+                "Style=Leader".into(),
+                format!(
+                    "CoordinateSystem={}",
+                    if r.label_cplane { "CPlane" } else { "World" }
+                ),
+            ],
+            Kind::EvaluatePt => vec!["Label=No".into()],
+            Kind::Distribute if r.asking_spacing || r.dir_pick => Vec::new(),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             Kind::CloseCrv => vec![
                 format!("CloseWideGapsWithLine={}", yn(r.close_wide)),
@@ -390,7 +408,14 @@ impl Kind {
                 "ZAxis".into(),
                 "Direction".into(),
                 format!("Mode={}", if r.center { "Center" } else { "Gap" }),
-                "Spacing=Automatic".into(),
+                format!(
+                    "Spacing={}",
+                    if r.spacing.is_some() {
+                        "Distance"
+                    } else {
+                        "Automatic"
+                    }
+                ),
             ],
             _ => Vec::new(),
         }
@@ -417,6 +442,10 @@ impl Kind {
             Kind::Diameter => {
                 "Select point on curve for diameter measurement. Press Enter when done:"
             }
+            // NEW (OURS prompts): Spacing=Distance and the Direction pick.
+            Kind::Distribute if r.asking_spacing => "Spacing distance:",
+            Kind::Distribute if r.dir_pick && r.points.is_empty() => "Start of direction:",
+            Kind::Distribute if r.dir_pick => "End of direction:",
             Kind::Distribute if r.first.is_some() => "Direction:",
             Kind::Distribute => "Select objects to distribute:",
             Kind::Dir => r
@@ -427,7 +456,8 @@ impl Kind {
     }
     fn wants_points(self, r: &Running) -> bool {
         matches!(self, Kind::Points | Kind::Lines | Kind::EvaluatePt)
-            || (matches!(self, Kind::InsertKnot | Kind::Distribute) && r.first.is_some())
+            || (self == Kind::InsertKnot && r.first.is_some())
+            || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (matches!(self, Kind::Radius | Kind::Diameter)
                 && (!r.select_curve || r.limit.is_some()))
     }
@@ -501,6 +531,11 @@ impl App {
             units: "ModelUnits",
             center: false,
             set: Vec::new(),
+            spacing: None,
+            asking_spacing: false,
+            dir_pick: false,
+            label: false,
+            label_cplane: false,
             dir: (kind == Kind::Dir).then(Box::default),
         };
         match kind {
@@ -623,22 +658,66 @@ impl App {
                 let d = sub(q, o);
                 let dot = |a: P3| a[0] * d[0] + a[1] * d[1] + a[2] * d[2];
                 let local = [dot(x), dot(y), dot(z)];
-                let msg = format!(
+                let mut msg = format!(
                     "Point in world coordinates = {}    CPlane coordinates = {}",
                     xyz(q),
                     xyz(local)
                 );
-                self.curve_tool_say(msg, false)
+                if !r.label {
+                    return self.curve_tool_say(msg, false);
+                }
+                // NEW: a leader from the point, its text the coordinates (OURS: the
+                // leader's elbow 2 units along the CPlane's x and y).
+                let text = xyz(if r.label_cplane { local } else { q });
+                let end = [0, 1, 2].map(|k| q[k] + 2.0 * (x[k] + y[k]));
+                let plane = narwhal_host_document::annotation::AnnotationPlane {
+                    origin: q,
+                    x_axis: x,
+                    y_axis: y,
+                };
+                let made = match self.history.authority.as_mut() {
+                    Some(a) => a.step("EvaluatePt", |tx| tx.add_leader(&[q, end], &text, &plane)),
+                    None => Err("no document".into()),
+                }
+                .and_then(|_| self.history.refresh_all(&mut self.scene.doc));
+                self.scene.rebuild();
+                match made {
+                    Ok(()) => self.curve_tool_say(msg, true),
+                    Err(e) => {
+                        msg += &format!("\nEvaluatePt: the label was not added: {e}");
+                        self.curve_tool_say(msg, false)
+                    }
+                }
             }
             Kind::InsertKnot => {
                 let id = r.first.expect("curve chosen");
                 self.insert_knots_at(id, Some(q))
             }
             Kind::Radius | Kind::Diameter => self.radius_at(q),
-            Kind::Distribute => self.curve_tool_end(
-                "Distribute: free Direction pick is not implemented yet".into(),
-                false,
-            ),
+            // NEW Direction pick: two points, the direction constrained to the CPlane.
+            Kind::Distribute if r.points.is_empty() => {
+                r.dir_pick = true;
+                r.points.push(q);
+                self.ask_curve_tool();
+                quiet()
+            }
+            Kind::Distribute => {
+                let [_, _, _, z] = self.scene.camera().cplane;
+                let d = sub(q, r.points[0]);
+                let dz = d[0] * z[0] + d[1] * z[1] + d[2] * z[2];
+                let d = [d[0] - dz * z[0], d[1] - dz * z[1], d[2] - dz * z[2]];
+                r.points.clear();
+                r.dir_pick = false;
+                if dist(d, [0.0; 3]) <= 1e-12 {
+                    return self.curve_tool_say(
+                        "Distribute: the direction has no length in the CPlane".into(),
+                        false,
+                    );
+                }
+                let ids = std::mem::take(&mut r.set);
+                let (center, spacing) = (r.center, r.spacing);
+                self.distribute(&ids, "Direction", Some(d), center, spacing)
+            }
             _ => quiet(),
         }
     }
@@ -699,6 +778,19 @@ impl App {
         let kind = r.kind;
         if kind == Kind::Dir {
             return self.dir_input(&text);
+        }
+        if kind == Kind::Distribute && r.asking_spacing {
+            return match text.parse::<f64>() {
+                Ok(v) if v.is_finite() && v >= 0.0 => {
+                    r.spacing = Some(v);
+                    r.asking_spacing = false;
+                    self.ask_curve_tool();
+                    quiet()
+                }
+                _ => {
+                    self.curve_tool_say("Spacing distance: type a number (0 or more)".into(), false)
+                }
+            };
         }
         let name = kind.name();
         let options = kind.options(r);
@@ -871,27 +963,70 @@ impl App {
                 quiet()
             }
             (Kind::Distribute, "Spacing") => {
-                if value.is_some_and(|v| v.eq_ignore_ascii_case("Automatic")) {
-                    self.ask_curve_tool();
-                    return quiet();
+                match value.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                    Some("automatic") => r.spacing = None,
+                    // NEW: Spacing=Distance asks for the distance.
+                    Some("distance") => r.asking_spacing = true,
+                    _ => {
+                        return self
+                            .curve_tool_say("Spacing must be Automatic or Distance".into(), false)
+                    }
                 }
-                self.curve_tool_end(
-                    "Distribute: Spacing=Distance is not implemented yet".into(),
-                    false,
-                )
+                self.ask_curve_tool();
+                quiet()
             }
-            (Kind::Distribute, "Direction") => self.curve_tool_end(
-                "Distribute: Direction pick is not implemented yet".into(),
-                false,
-            ),
+            (Kind::Distribute, "Direction") if r.first.is_none() => {
+                self.curve_tool_say("Distribute: select objects before Direction".into(), false)
+            }
+            (Kind::Distribute, "Direction") => {
+                r.dir_pick = true;
+                r.points.clear();
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::EvaluatePt, "Label") => {
+                match yes(value, r.label) {
+                    Some(b) => r.label = b,
+                    None => return self.curve_tool_say("Label must be Yes or No".into(), false),
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::EvaluatePt, "Style") => {
+                if value.is_some_and(|v| v.eq_ignore_ascii_case("Dot")) {
+                    return self.curve_tool_say(
+                        "EvaluatePt: Style=Dot is not implemented yet (the native document \
+                         cannot build text dots) -- labels are leaders"
+                            .into(),
+                        false,
+                    );
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::EvaluatePt, "CoordinateSystem") => {
+                match value.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                    Some("world") => r.label_cplane = false,
+                    Some("cplane") => r.label_cplane = true,
+                    None => r.label_cplane = !r.label_cplane,
+                    _ => {
+                        return self.curve_tool_say(
+                            "CoordinateSystem must be World or CPlane".into(),
+                            false,
+                        )
+                    }
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
             (Kind::Distribute, axis) if r.first.is_none() => {
                 self.curve_tool_say(format!("Distribute: select objects before {axis}"), false)
             }
             (Kind::Distribute, axis) => {
                 let ids = std::mem::take(&mut r.set);
-                let center = r.center;
+                let (center, spacing) = (r.center, r.spacing);
                 let axis = axis.to_string();
-                self.distribute(&ids, &axis, center)
+                self.distribute(&ids, &axis, None, center, spacing)
             }
             _ => self.curve_tool_say(
                 format!("{name}: the {opt} option is not implemented yet"),
@@ -1471,9 +1606,18 @@ impl App {
 
     /// Distribute along a CPlane axis (Python `DistributeCmd._distribute_along`): each
     /// object (groups move together) translated exactly, ONE Undo record.
-    fn distribute(&mut self, ids: &[hd::Id], axis: &str, center: bool) -> Changed {
+    /// `direction`: NEW, a picked CPlane direction (`axis` "Direction"); `spacing`: NEW
+    /// `Spacing=Distance`.
+    fn distribute(
+        &mut self,
+        ids: &[hd::Id],
+        axis: &str,
+        direction: Option<P3>,
+        center: bool,
+        spacing: Option<f64>,
+    ) -> Changed {
         use narwhal_pure_core::bounding_box::Frame;
-        use narwhal_pure_core::distribute::{distribute_objects, DistributeAxis, DistributeMode};
+        use narwhal_pure_core::distribute::{distribute_spaced, DistributeAxis, DistributeMode};
         let a = self.history.authority.as_ref().expect("ensured");
         // The selection plus its transitive group closure, in document order.
         let objects: Vec<(hd::Id, Vec<hd::Id>)> = self
@@ -1537,13 +1681,31 @@ impl App {
             offsets.push(gids.len());
         }
         let [o, x, y, z] = self.scene.camera().cplane;
-        let frame = Frame {
-            origin: o,
-            xaxis: x,
-            yaxis: y,
-            zaxis: z,
+        let frame = match direction {
+            // The picked direction as the frame's x axis, in the CPlane.
+            Some(d) => {
+                let l = dist(d, [0.0; 3]);
+                let u = [d[0] / l, d[1] / l, d[2] / l];
+                Frame {
+                    origin: o,
+                    xaxis: u,
+                    yaxis: [
+                        z[1] * u[2] - z[2] * u[1],
+                        z[2] * u[0] - z[0] * u[2],
+                        z[0] * u[1] - z[1] * u[0],
+                    ],
+                    zaxis: z,
+                }
+            }
+            None => Frame {
+                origin: o,
+                xaxis: x,
+                yaxis: y,
+                zaxis: z,
+            },
         };
         let ax = match axis {
+            "Direction" => DistributeAxis::X,
             "XAxis" => DistributeAxis::X,
             "YAxis" => DistributeAxis::Y,
             _ => DistributeAxis::Z,
@@ -1553,28 +1715,30 @@ impl App {
         } else {
             DistributeMode::Gap
         };
-        let (deltas, units) = match distribute_objects(&bounds, &offsets, &gids, frame, ax, mode) {
-            Ok(v) => v,
-            Err(-5) => {
-                return self.curve_tool_end(
-                    "Distribute: Distribute requires at least 3 objects (groups count as one)"
-                        .into(),
-                    false,
-                )
-            }
-            Err(-2) => {
-                return self.curve_tool_end(
-                    "Distribute: invalid bounding-box coordinates, groups, or CPlane frame".into(),
-                    false,
-                )
-            }
-            Err(c) => {
-                return self.curve_tool_end(
-                    format!("Distribute: Distribute native protocol failure ({c})"),
-                    false,
-                )
-            }
-        };
+        let (deltas, units) =
+            match distribute_spaced(&bounds, &offsets, &gids, frame, ax, mode, spacing) {
+                Ok(v) => v,
+                Err(-5) => {
+                    return self.curve_tool_end(
+                        "Distribute: Distribute requires at least 3 objects (groups count as one)"
+                            .into(),
+                        false,
+                    )
+                }
+                Err(-2) => {
+                    return self.curve_tool_end(
+                        "Distribute: invalid bounding-box coordinates, groups, or CPlane frame"
+                            .into(),
+                        false,
+                    )
+                }
+                Err(c) => {
+                    return self.curve_tool_end(
+                        format!("Distribute: Distribute native protocol failure ({c})"),
+                        false,
+                    )
+                }
+            };
         let moves: Vec<(hd::Id, P3)> = targets
             .iter()
             .zip(&deltas)
@@ -1604,7 +1768,12 @@ impl App {
         if let Err(e) = r {
             return self.curve_tool_end(format!("Distribute: {e}"), false);
         }
-        let mode = if center { "Center" } else { "Gap" };
+        let mode = match (center, spacing) {
+            (true, None) => "Center".to_string(),
+            (false, None) => "Gap".to_string(),
+            (true, Some(s)) => format!("Center, spacing {}", num(s)),
+            (false, Some(s)) => format!("Gap, spacing {}", num(s)),
+        };
         let moved = moves.len();
         self.curve_tool_end(
             format!("Distributed {units} item(s) along {axis} ({mode}; moved {moved})"),
@@ -1706,20 +1875,32 @@ mod tests {
         typed(&mut a, "EvaluatePt\n");
         assert!(said(
             &a,
-            "Point to evaluate. Press Enter when done ( Label ):"
+            "Point to evaluate. Press Enter when done ( Label=No ):"
         ));
         typed(&mut a, "1.5,-2,3\n");
         assert!(said(
             &a,
             "Point in world coordinates = 1.5,-2,3    CPlane coordinates = 1.5,-2,3"
         ));
+        assert_eq!(a.scene.doc.objects.len(), 0, "no label unless asked");
+        // NEW Label: a leader per point carrying the coordinates; ONE Undo each.
         typed(&mut a, "Label\n");
         assert!(said(
             &a,
-            "EvaluatePt: the Label option is not implemented yet"
+            "Point to evaluate. Press Enter when done ( Label=Yes  Style=Leader  CoordinateSystem=World ):"
         ));
+        typed(&mut a, "Style=Dot\n");
+        assert!(said(&a, "EvaluatePt: Style=Dot is not implemented yet"));
+        typed(&mut a, "4,5,6\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        let au = a.history.authority.as_ref().unwrap();
+        let id = au.doc.objects().next().expect("leader").id;
+        let info = au.doc.annotation_info(id).expect("an annotation");
+        assert_eq!(info.text, "4,5,6");
         typed(&mut a, "\n");
         assert!(a.crv_tool.is_none());
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 0);
     }
 
     #[test]
@@ -1990,6 +2171,78 @@ mod tests {
         let (r, ctr) = curvature_radius(&c, 0.5);
         assert!((r - 0.5).abs() < 1e-12, "{r}");
         assert!(dist(ctr.unwrap(), [0.0, 0.5, 0.0]) < 1e-12);
+    }
+
+    /// NEW: Distribute along a picked Direction, and Spacing=Distance.
+    #[test]
+    fn distribute_direction_pick_and_spacing_distance() {
+        let start_x = |a: &App, y: f64| {
+            let k = a
+                .scene
+                .doc
+                .objects
+                .iter()
+                .position(|o| matches!(&o.geometry, Geometry::Curve(c) if c.cvs[1] == y))
+                .unwrap();
+            curve(a, k).cvs[0]
+        };
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        typed(&mut a, "Line\n2,1,0\n5,1,0\n");
+        typed(&mut a, "Line\n8,2,0\n10,2,0\n");
+        a.scene.selected = vec![0, 1, 2];
+        a.sync();
+        typed(&mut a, "Distribute\nDirection\n");
+        assert!(said(&a, "Start of direction:"));
+        // A diagonal direction, with a z component the CPlane drops. Along u = (x+y)/sqrt2
+        // the middle line's box starts at 2.121 and must start at 2.828: it moves 0.5 in x
+        // AND in y (along XAxis it would move 1 in x only).
+        typed(&mut a, "1,1,0\n3,3,7\n");
+        assert!(
+            said(&a, "Distributed 3 item(s) along Direction (Gap; moved 1)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let mid = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find_map(|o| match &o.geometry {
+                Geometry::Curve(c) if c.cvs[0] > 1.5 && c.cvs[0] < 7.0 => Some(c.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            dist([mid.cvs[0], mid.cvs[1], mid.cvs[2]], [2.5, 1.5, 0.0]) < 1e-6,
+            "{mid:?}"
+        );
+        typed(&mut a, "Undo\n");
+        assert!((start_x(&a, 1.0) - 2.0).abs() < 1e-12);
+        // Spacing=Distance 0.5, Gap along X: the 2nd starts at 1.5, the 3rd at 5.
+        a.scene.selected = vec![0, 1, 2];
+        a.sync();
+        typed(&mut a, "Distribute\nSpacing=Distance\n");
+        assert!(said(&a, "Spacing distance:"));
+        typed(&mut a, "x\n");
+        assert!(said(&a, "Spacing distance: type a number"));
+        typed(&mut a, "0.5\n");
+        assert!(said(
+            &a,
+            "Direction ( XAxis  YAxis  ZAxis  Direction  Mode=Gap  Spacing=Distance ):"
+        ));
+        typed(&mut a, "XAxis\n");
+        assert!(said(
+            &a,
+            "Distributed 3 item(s) along XAxis (Gap, spacing 0.5; moved 2)"
+        ));
+        // (OCCT's exact bounds carry a 1e-7 gap.)
+        assert!((start_x(&a, 1.0) - 1.5).abs() < 1e-6);
+        assert!((start_x(&a, 2.0) - 5.0).abs() < 1e-6);
+        // One Undo restores both.
+        typed(&mut a, "Undo\n");
+        assert!((start_x(&a, 2.0) - 8.0).abs() < 1e-12);
+        assert!((start_x(&a, 1.0) - 2.0).abs() < 1e-12);
     }
 
     #[test]
