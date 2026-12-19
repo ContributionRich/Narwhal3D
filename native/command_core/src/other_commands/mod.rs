@@ -14,6 +14,7 @@ pub mod center_mark;
 pub mod check;
 pub mod clipboard_commands;
 pub mod cone;
+pub mod dim;
 pub mod dir_plan;
 pub mod document_usertext;
 pub mod dxf_export;
