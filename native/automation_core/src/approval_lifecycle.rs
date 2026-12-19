@@ -560,6 +560,44 @@ impl Book {
                 .count(),
         )
     }
+    pub(crate) fn live_counts(&self, now: u64) -> (usize, usize) {
+        let mut approvals = 0usize;
+        let mut tickets = 0usize;
+        for record in self.entries.values() {
+            if !record.scope_current || record.state.result_ready() {
+                continue;
+            }
+            let consumed_expired = record.state == State::Consumed
+                && record
+                    .consumed_at_ms
+                    .is_some_and(|start| now >= start.saturating_add(PUBLICATION_TTL_MS));
+            let review_expired = matches!(
+                record.state,
+                State::AcceptedCall | State::AwaitingHuman | State::Approved
+            ) && record.expires_at_ms.is_some_and(|expiry| now >= expiry);
+            if consumed_expired || review_expired {
+                continue;
+            }
+            tickets += 1;
+            if matches!(record.state, State::Approved | State::Consumed) {
+                approvals += 1;
+            }
+        }
+        (approvals, tickets)
+    }
+    pub(crate) fn publication_object_id(&self, call_id: &str) -> Option<String> {
+        let record = self.entries.get(call_id)?;
+        (record.state == State::PublisherReceiptConfirmed)
+            .then(|| {
+                record
+                    .outcome
+                    .as_ref()
+                    .and_then(|out| out.get("object_id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_ascii_lowercase)
+            })
+            .flatten()
+    }
     pub(crate) fn invalidate_all(&mut self) {
         self.later_reads.clear();
         for record in self.entries.values_mut() {

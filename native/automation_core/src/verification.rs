@@ -335,6 +335,11 @@ impl Evidence {
             "approved_creation_receipts":self.receipts.values().filter(|receipt|receipt.confirmed).count(),
             "current_geometry_verified":false,"provider_text_is_geometry_evidence":false})
     }
+    pub(crate) fn receipt_info(&self, call_id: &str) -> Option<(Option<String>, bool)> {
+        self.receipts
+            .get(call_id)
+            .map(|r| (r.object_id.clone(), r.confirmed))
+    }
     pub fn verify(&self, input: Request) -> Result<Value, &'static str> {
         input.validate()?;
         let receipt = self.receipts.get(&input.call_id);

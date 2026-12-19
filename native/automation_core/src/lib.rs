@@ -51,6 +51,7 @@ pub mod section_curve_family;
 pub mod step_feedback;
 pub mod surface_inspection;
 pub mod surface_net_variation;
+pub mod transcript_evidence;
 pub mod verification;
 pub mod visual;
 pub mod workspace;
@@ -651,6 +652,28 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     let result = match request {
         Input::Diagnostics => Ok(conversation.trace.snapshot()),
         Input::ReceiptTimeline {} => Ok(conversation.receipt_timeline()),
+        Input::TranscriptEvidence {} => Ok(conversation.transcript_evidence()),
+        Input::RecordTranscriptReceipt { binding, receipt } => {
+            conversation.record_transcript_receipt(binding, receipt)
+        }
+        Input::RecordTranscriptRead { binding, read } => {
+            conversation.record_transcript_read(binding, read)
+        }
+        Input::RecordTranscriptEdit { binding, edit } => {
+            conversation.record_transcript_edit(binding, edit)
+        }
+        Input::RecordTranscriptUndo { binding, undo } => {
+            conversation.record_transcript_undo(binding, undo)
+        }
+        Input::SyncTranscriptContext { binding, context } => {
+            conversation.sync_transcript_context(binding, context)
+        }
+        Input::ExportTranscriptHistory {} => conversation.export_transcript_history(),
+        Input::ReopenTranscriptHistory {
+            binding,
+            archive_json,
+            current,
+        } => conversation.reopen_transcript_history(binding, &archive_json, current),
         Input::ProviderLimitRecovery { enabled } => conversation.provider_limit_recovery(enabled),
         Input::CompatibleShortReasoning { enabled } => {
             conversation.compatible_short_reasoning(enabled)
