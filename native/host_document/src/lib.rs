@@ -380,6 +380,16 @@ pub struct Material {
     pub diffuse: Color,
     /// openNURBS `ON_Material::Transparency`: 0 opaque .. 1 fully clear.
     pub transparency: f64,
+    /// The bitmap texture's file name (`ON_Texture` bitmap_texture; empty: none). A
+    /// Picture's material names its image this way, the image itself being embedded.
+    pub texture: String,
+}
+
+/// A file embedded in the document (openNURBS `ON_EmbeddedFile`), by its file name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EmbeddedFile {
+    pub name: String,
+    pub bytes: Arc<[u8]>,
 }
 
 /// What `Transaction::purge` deleted.
@@ -494,6 +504,7 @@ pub(crate) struct Tables {
     pub current_dim_style: Id,
     pub blocks: Vec<BlockDefinition>,
     pub current_layer: Id,
+    pub embedded: Vec<EmbeddedFile>,
 }
 
 /// What the opened file's settings held (compared at save).
@@ -597,6 +608,7 @@ pub struct Document {
     groups: Vec<Group>,
     base_groups: HashMap<Id, Group>,
     materials: Vec<Material>,
+    pub(crate) embedded: Vec<EmbeddedFile>,
     pub(crate) base_materials: HashMap<Id, Material>,
     pub(crate) layer_materials: HashMap<Id, Id>,
     pub(crate) linetypes: Vec<Linetype>,
@@ -664,6 +676,7 @@ impl Document {
             groups: export.groups.clone(),
             base_groups: export.groups.iter().map(|g| (g.id, g.clone())).collect(),
             materials: export.materials.clone(),
+            embedded: export.embedded.clone(),
             base_materials: export.materials.iter().map(|m| (m.id, m.clone())).collect(),
             document_text: export.document_text.clone(),
             cplanes: export.cplanes.clone(),
@@ -841,6 +854,7 @@ impl Document {
             current_dim_style: self.current_dim_style,
             blocks: self.blocks.clone(),
             current_layer: self.current_layer,
+            embedded: self.embedded.clone(),
         }
     }
     pub(crate) fn set_tables(&mut self, t: &Tables) {
@@ -857,6 +871,7 @@ impl Document {
         self.current_dim_style = t.current_dim_style;
         self.blocks = t.blocks.clone();
         self.current_layer = t.current_layer;
+        self.embedded = t.embedded.clone();
     }
     pub fn layers(&self) -> &[Layer] {
         &self.layers
@@ -1183,6 +1198,25 @@ impl Document {
         Ok(self
             .object_material(id, parent)?
             .map_or(0.0, |m| m.transparency))
+    }
+
+    /// A file embedded in the document, by name.
+    pub fn embedded_file(&self, name: &str) -> Option<&EmbeddedFile> {
+        self.embedded.iter().find(|e| e.name == name)
+    }
+
+    /// The image an object shows as a Picture: its material's bitmap texture name and
+    /// the embedded bytes (None: no texture, or the image is not embedded).
+    pub fn picture_image(&self, id: Id) -> Result<Option<(&str, &[u8])>> {
+        let Some(m) = self.object_material(id, None)? else {
+            return Ok(None);
+        };
+        if m.texture.is_empty() {
+            return Ok(None);
+        }
+        Ok(self
+            .embedded_file(&m.texture)
+            .map(|e| (m.texture.as_str(), &*e.bytes)))
     }
 
     /// A new block instance of `definition` placed by row-major `xform` (the reference application's Insert);

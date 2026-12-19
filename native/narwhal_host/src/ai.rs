@@ -1,0 +1,2054 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The AI Assistant for the native host: the conversation is automation_core's workflow
+//! session (`narwhal_workflow_json`, the same Rust session the Blender host drives from
+//! narwhal3d/ai_assistant.py `WorkflowSession`), the HTTP turn is automation_core's
+//! native transport (`http_send_turn`, as narwhal3d/ai_transport.py `send_turn_native`),
+//! and every tool call runs through `narwhal_host_automation` -- the same tools the MCP
+//! link serves:
+//!
+//! * a call the session answers itself (`resolve_call` kind `result` with an output) is
+//!   returned as it is;
+//! * a read (`result` naming a tool) runs that MCP read tool against the document;
+//! * a modeling batch (`modeling_batch`, the model's `narwhal_model`) is staged as the
+//!   MCP `narwhal.model` call: NOTHING changes until the person approves it locally, and
+//!   an approved batch is ONE Undo record (`HostAutomation::decide`);
+//! * the modeling designs (`revolved_profile_design`, `negative_space_design`) are
+//!   compiled by the session (`stage_modeling`) and staged the same way;
+//! * a viewport image (`viewport_capture`) is shared only after the person allows it
+//!   on a card (`decide_visual`, once per call); the App renders the active view;
+//! * an export (`local_export`) writes only to a NEW file the person picks; cancelling
+//!   the picker declines it (`consume_export` / `finish_export`);
+//! * a circle proposal (`proposal_only`) and a box proposal (`box_proposal`) are shown
+//!   and retired, never executed;
+//! * the session's own answers (`rail_pipe_design`, `candidate_diff`, the clarified
+//!   parameter template/answers with the document's units) are returned as they are;
+//! * the exact reads (`geometry_measurement`, `clearance_report`, `curve_samples`,
+//!   `curve_comparison`, `curve_detail_page`, `recipe_lineage`) measure the document's
+//!   exact geometry (OCCT, openNURBS evaluation; [`reads`]) with no card, as the Blender
+//!   host does;
+//! * `frame_objects` / `select_objects` wait for the App, which owns the views and the
+//!   selection ([`Assistant::host_request`], [`Assistant::deliver_host`]);
+//! * any other kind is answered as not implemented in the native host (never faked):
+//!   `verify_geometry` (its measurement must carry the Blender host's per-object document
+//!   revision witness, which the native host does not produce -- `narwhal.object_summary`
+//!   reports `revision_token: null`), `geometry_inspection` (the closed-profile solid
+//!   probe and the surface-net read are not ported), `surface_samples`,
+//!   `loft_input_report`, `pinned_read`, `resume_reconciliation` and
+//!   `context_pack_request` (their document readers are not ported).
+//!
+//! Settings are the Blender host's `ai_config` preference (provider, model, endpoint,
+//! the NAME of the environment variable holding the API key, insecure-remote opt-in).
+//! The key itself is read from that variable only when a turn is sent and is never
+//! stored, shown or logged (MEASURED ai_assistant.py module doc).
+//!
+//! Transport is a trait so tests run with a fake: no network in tests.
+
+use narwhal_automation::host_service::Outcome;
+use narwhal_host_automation::{HostAutomation, HostFacts};
+use narwhal_host_document as hd;
+use serde_json::{json, Value};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
+
+mod reads;
+
+/// `(id, label)` in the Blender host's order (MEASURED ai_assistant.PROVIDERS).
+pub const PROVIDERS: [(&str, &str); 4] = [
+    ("openai", "OpenAI Chat Completions"),
+    ("anthropic", "Anthropic"),
+    ("openai_compatible", "OpenAI-compatible / LM Studio"),
+    ("openai_responses", "OpenAI Responses"),
+];
+
+/// MEASURED ai_assistant.DEFAULT_ENDPOINTS.
+pub fn default_endpoint(provider: &str) -> &'static str {
+    match provider {
+        "anthropic" => "https://api.anthropic.com",
+        "openai_compatible" => "http://127.0.0.1:1234/v1",
+        _ => "https://api.openai.com/v1",
+    }
+}
+
+/// MEASURED ai_assistant.DEFAULT_CREDENTIAL_ENVS.
+pub fn default_credential_env(provider: &str) -> &'static str {
+    match provider {
+        "anthropic" => "ANTHROPIC_API_KEY",
+        "openai_compatible" => "LM_STUDIO_API_KEY",
+        _ => "OPENAI_API_KEY",
+    }
+}
+
+/// The provider settings (the `ai_config` preference).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AiConfig {
+    pub provider_id: String,
+    pub model: String,
+    pub endpoint: String,
+    pub credential_env: String,
+    pub allow_insecure_remote: bool,
+    /// The person lets the assistant read the document and propose changes (the
+    /// Blender host's "include selection" consent, preference `ai_include_selection`).
+    /// Without it the model gets no tools.
+    pub include_selection: bool,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        let p = "openai_compatible";
+        Self {
+            provider_id: p.into(),
+            model: String::new(),
+            endpoint: default_endpoint(p).into(),
+            credential_env: default_credential_env(p).into(),
+            allow_insecure_remote: false,
+            include_selection: false,
+        }
+    }
+}
+
+impl AiConfig {
+    /// The saved `ai_config`, if the preferences file has a valid one.
+    pub fn from_prefs(data: &Value) -> Option<Self> {
+        let v = data.get("ai_config")?;
+        let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+        let c = AiConfig {
+            provider_id: text("provider_id")?,
+            model: text("model").unwrap_or_default(),
+            endpoint: text("endpoint")?,
+            credential_env: text("credential_env").unwrap_or_default(),
+            allow_insecure_remote: v
+                .get("allow_insecure_remote")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            include_selection: data
+                .get("ai_include_selection")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        };
+        PROVIDERS
+            .iter()
+            .any(|(id, _)| *id == c.provider_id)
+            .then_some(c)
+    }
+
+    /// Whether the key's environment variable is set (never its value).
+    pub fn credential_configured(&self) -> bool {
+        !self.credential_env.is_empty()
+            && std::env::var_os(&self.credential_env).is_some_and(|v| !v.is_empty())
+    }
+
+    /// The `ai_config` preference value.
+    pub fn to_prefs(&self) -> Value {
+        json!({"provider_id":self.provider_id,"model":self.model,"endpoint":self.endpoint,
+            "credential_env":self.credential_env,
+            "allow_insecure_remote":self.allow_insecure_remote})
+    }
+
+    fn binding(&self, document: &str) -> Value {
+        json!({"config":{"provider_id":self.provider_id,"model":self.model,
+                "endpoint":self.endpoint,"credential_env":self.credential_env,
+                "allow_insecure_remote":self.allow_insecure_remote,
+                "include_selection":self.include_selection},
+            "document_context":document,"allow_reads":true})
+    }
+}
+
+/// One workflow exchange through the C ABI (in-process). Err: a local refusal code.
+pub fn rpc(handle: u64, request: &Value) -> Result<Value, String> {
+    let raw = serde_json::to_vec(request).map_err(|e| e.to_string())?;
+    let mut out = vec![0u8; 524_288];
+    // Owned, non-overlapping buffers of the sizes the ABI requires.
+    let n = unsafe {
+        narwhal_automation::narwhal_workflow_json(
+            handle,
+            raw.as_ptr(),
+            raw.len(),
+            out.as_mut_ptr(),
+            out.len(),
+        )
+    };
+    if n <= 0 || n as usize > out.len() {
+        return Err("workflow_backend_failed".into());
+    }
+    let v: Value = serde_json::from_slice(&out[..n as usize]).map_err(|e| e.to_string())?;
+    if v["status"] == "failed" && v.get("token").is_none() {
+        return Err(v["code"].as_str().unwrap_or("failed").to_string());
+    }
+    Ok(v)
+}
+
+/// Sends one prepared turn; returns `{"raw": text}` or `{"failure": code}`.
+pub trait Transport: Send + Sync {
+    fn send(&self, handle: u64, ready: &Value, key: Option<String>) -> Value;
+}
+
+/// automation_core's native HTTP transport (`http_send_turn`).
+pub struct NativeHttp;
+
+impl Transport for NativeHttp {
+    fn send(&self, handle: u64, ready: &Value, key: Option<String>) -> Value {
+        let reply = rpc(
+            handle,
+            &json!({"op":"http_send_turn","token":ready["token"],"binding":ready["binding"],
+                "body":ready["body"],"timeout_ms":ready["timeout_ms"],"api_key":key,
+                "require_active_session":true}),
+        );
+        match reply {
+            Ok(r) if r["failure"].is_null() && r["raw"].is_string() => json!({"raw":r["raw"]}),
+            Ok(r) => json!({"failure":r["failure"].as_str().unwrap_or("transport_failed")}),
+            Err(e) => json!({"failure":e}),
+        }
+    }
+}
+
+/// One line of the conversation view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    /// "user", "assistant" or "status".
+    pub role: &'static str,
+    pub text: String,
+}
+
+/// What a frame of servicing did.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Step {
+    /// The view changed (repaint).
+    pub redraw: bool,
+    /// The document changed (refresh the display).
+    pub document: bool,
+}
+
+struct Call {
+    id: String,
+}
+
+/// What waits for the person (one at a time; the turn is paused until it is answered).
+enum Pending {
+    /// A staged modeling batch: (call id, workflow ticket, MCP request id).
+    Modeling(String, Value, String),
+    /// A viewport image the model asked for: (call id, document context when asked).
+    Visual(String, Value),
+    /// Sharing allowed; the App renders the active view and hands it to
+    /// [`Assistant::deliver_capture`]: (call id, document context when asked).
+    Capture(String, Value),
+    /// A view/selection change the App makes (it owns the viewports and the selection):
+    /// (call id, kind `frame_objects` / `select_objects`, the call's arguments).
+    Host(String, &'static str, Value),
+}
+
+/// The person's answer to "where should this AI export go?".
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pick {
+    /// A path the person chose (it must not exist yet).
+    Path(std::path::PathBuf),
+    /// The person cancelled the picker: the export is declined.
+    Cancelled,
+    /// No picker could be shown (headless, no dialogs).
+    Unavailable,
+}
+
+/// Asks the person for a NEW destination; the argument is the file extension.
+pub type ExportPicker = Box<dyn FnMut(&str) -> Pick>;
+
+/// The assistant: one workflow session bound to one document context.
+pub struct Assistant {
+    handle: u64,
+    config: AiConfig,
+    document: String,
+    pub lines: Vec<Line>,
+    /// "idle", "sending", "review" or "error".
+    pub status: &'static str,
+    auto: HostAutomation,
+    transport: Arc<dyn Transport>,
+    worker: Option<Receiver<Value>>,
+    ready: Option<Value>,
+    token: Option<Value>,
+    calls: Vec<Call>,
+    rows: Vec<Value>,
+    /// What waits for the person's decision.
+    reviewing: Option<Pending>,
+    request_seq: u64,
+    export_picker: Option<ExportPicker>,
+}
+
+impl Assistant {
+    pub fn new(
+        config: AiConfig,
+        document: &str,
+        version: &str,
+        transport: Arc<dyn Transport>,
+        producer: Box<dyn narwhal_host_automation::Producer>,
+    ) -> Result<Self, String> {
+        let created = rpc(
+            0,
+            &json!({"op":"create","binding":config.binding(document)}),
+        )?;
+        let handle = created["handle"]
+            .as_u64()
+            .ok_or("workflow_backend_failed")?;
+        let mut auto = HostAutomation::new(version, document, true).map_err(|e| e.to_string())?;
+        auto.set_producer(producer);
+        Ok(Self {
+            handle,
+            config,
+            document: document.into(),
+            lines: Vec::new(),
+            status: "idle",
+            auto,
+            transport,
+            worker: None,
+            ready: None,
+            token: None,
+            calls: Vec::new(),
+            rows: Vec::new(),
+            reviewing: None,
+            request_seq: 0,
+            export_picker: None,
+        })
+    }
+
+    pub fn config(&self) -> &AiConfig {
+        &self.config
+    }
+
+    /// How an AI export asks for its destination (none: exports are unavailable).
+    pub fn set_export_picker(&mut self, picker: ExportPicker) {
+        self.export_picker = Some(picker);
+    }
+
+    /// Whether an allowed viewport image waits to be rendered by the App.
+    pub fn wants_capture(&self) -> bool {
+        matches!(self.reviewing, Some(Pending::Capture(..)))
+    }
+
+    /// The pending card's text (the decision the person must make).
+    pub fn review_text(&self) -> Option<String> {
+        match &self.reviewing {
+            // MEASURED ui.py NARWHAL_OT_ai_visual_consent.draw.
+            Some(Pending::Visual(..)) => {
+                return Some(
+                    "Share active viewport image? Send a small JPEG of the active viewport \
+                     to your provider. Visible document objects are included; other panes \
+                     are not. This applies once."
+                        .into(),
+                )
+            }
+            Some(Pending::Capture(..) | Pending::Host(..)) => return None,
+            _ => {}
+        }
+        self.auto.pending_review().map(|r| {
+            let steps = r.summary["steps"]
+                .as_array()
+                .map(|s| {
+                    s.iter()
+                        .map(|x| {
+                            format!(
+                                "{} {}",
+                                x["op"].as_str().unwrap_or("?"),
+                                x["name"].as_str().unwrap_or("")
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            if steps.is_empty() {
+                format!("Approve AI change: {}", r.label)
+            } else {
+                format!("Approve AI change: {} ({steps})", r.label)
+            }
+        })
+    }
+
+    fn say(&mut self, role: &'static str, text: impl Into<String>) {
+        let text = text.into();
+        if !text.is_empty() {
+            self.lines.push(Line { role, text });
+        }
+    }
+
+    fn binding(&self) -> Value {
+        self.config.binding(&self.document)
+    }
+
+    /// Sends the person's message (None: continue after tool results).
+    pub fn ask(&mut self, text: Option<&str>) -> Result<(), String> {
+        if self.worker.is_some() || self.reviewing.is_some() {
+            return Err("the assistant is busy".into());
+        }
+        if self.config.model.trim().is_empty() {
+            return Err("choose a model in the AI settings first".into());
+        }
+        let ready = rpc(
+            self.handle,
+            &json!({"op":"begin","binding":self.binding(),"text":text,"context":null,
+                "timeout_ms":120_000,"max_tokens":4096}),
+        )?;
+        if let Some(t) = text {
+            self.say("user", t);
+        }
+        let key = std::env::var(&self.config.credential_env)
+            .ok()
+            .filter(|k| !k.is_empty());
+        let (tx, rx) = channel();
+        let transport = self.transport.clone();
+        let (handle, sent) = (self.handle, ready.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(transport.send(handle, &sent, key));
+        });
+        self.ready = Some(ready);
+        self.worker = Some(rx);
+        self.status = "sending";
+        Ok(())
+    }
+
+    /// One frame: takes a finished turn and runs its tool calls.
+    pub fn poll(&mut self, doc: &mut hd::Document, facts: &HostFacts) -> Step {
+        let mut step = Step::default();
+        let Some(rx) = &self.worker else {
+            return step;
+        };
+        let Ok(reply) = rx.try_recv() else {
+            return step;
+        };
+        self.worker = None;
+        step.redraw = true;
+        let ready = self.ready.take().unwrap_or(Value::Null);
+        let done = rpc(
+            self.handle,
+            &json!({"op":"complete","token":ready["token"],"binding":self.binding(),
+                "raw":reply["raw"],"failure":reply["failure"],"physical_http_cancelled":false}),
+        );
+        let done = match done {
+            Ok(d) => d,
+            Err(e) => {
+                self.fail(&e);
+                return step;
+            }
+        };
+        match done["status"].as_str() {
+            Some("completed") | Some("tool_calls") => {
+                let text = done["presentation"]["text"]
+                    .as_str()
+                    .or(done["response"]["text"].as_str())
+                    .unwrap_or("")
+                    .to_string();
+                self.say("assistant", text);
+                self.token = Some(done["token"].clone());
+                self.calls = done["response"]["tool_calls"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .map(|c| Call {
+                                id: c["id"].as_str().unwrap_or("").to_string(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.calls.reverse();
+                self.rows.clear();
+                self.status = "idle";
+                if !self.calls.is_empty() {
+                    step.document |= self.run_calls(doc, facts);
+                }
+            }
+            other => {
+                let code = done["code"]
+                    .as_str()
+                    .or(other)
+                    .unwrap_or("failed")
+                    .to_string();
+                self.fail(&code);
+            }
+        }
+        step
+    }
+
+    fn fail(&mut self, code: &str) {
+        self.status = "error";
+        self.say("status", format!("AI request failed: {code}"));
+    }
+
+    /// Runs queued calls until one needs approval or all are answered.
+    fn run_calls(&mut self, doc: &mut hd::Document, facts: &HostFacts) -> bool {
+        let token = self.token.clone().unwrap_or(Value::Null);
+        while let Some(call) = self.calls.pop() {
+            let plan = rpc(
+                self.handle,
+                &json!({"op":"resolve_call","token":token,"binding":self.binding(),
+                    "call_id":call.id}),
+            );
+            let plan = match plan {
+                Ok(p) => p,
+                Err(code) => {
+                    self.rows
+                        .push(json!({"call_id":call.id,"output":{"code":code},"is_error":true}));
+                    continue;
+                }
+            };
+            match plan["kind"].as_str() {
+                Some("result") if plan.get("output").is_some() => {
+                    // A pre-answered refusal (a declined capture) stays an error.
+                    let is_error = plan["is_error"] == true;
+                    self.rows.push(
+                        json!({"call_id":call.id,"output":plan["output"],"is_error":is_error}),
+                    );
+                }
+                // MEASURED ai_assistant.py read_tool_result: the compiled design is the
+                // result as it is.
+                Some("rail_pipe_design") if plan.get("output").is_some() => {
+                    self.rows
+                        .push(json!({"call_id":call.id,"output":plan["output"],"is_error":false}));
+                }
+                Some("candidate_diff") => {
+                    let mut req = plan["arguments"].clone();
+                    req["op"] = json!("compare_candidates");
+                    let row = match rpc(self.handle, &req) {
+                        Ok(v) => json!({"call_id":call.id,"output":v,"is_error":false}),
+                        Err(code) => {
+                            json!({"call_id":call.id,"output":{"code":code,"applied":false},"is_error":true})
+                        }
+                    };
+                    self.rows.push(row);
+                }
+                Some(kind @ ("clarified_parameter_template" | "clarified_parameter_answers")) => {
+                    let row = self.clarified(doc, facts, &token, &call.id, kind);
+                    self.rows.push(row);
+                }
+                Some("box_proposal") => {
+                    let row = self.retire_box(doc, facts, &token, &call.id);
+                    self.rows.push(row);
+                }
+                Some("proposal_only") => {
+                    let row = self.retire_proposal(&token, &call.id);
+                    self.rows.push(row);
+                }
+                Some("local_export") => {
+                    let row = self.export(doc, facts, &token, &call.id);
+                    self.rows.push(row);
+                }
+                Some("viewport_capture") => {
+                    // MEASURED ui.py: a capture always asks the person first.
+                    let context = self.auto.modeling_context(doc, facts);
+                    self.reviewing = Some(Pending::Visual(call.id.clone(), context));
+                    self.status = "review";
+                    self.say(
+                        "status",
+                        "Waiting for you to allow or decline sharing the view",
+                    );
+                    return false;
+                }
+                Some("application_read") if plan["tool"].is_string() => {
+                    let tool = plan["tool"].as_str().unwrap_or("");
+                    let args = plan["arguments"].to_string();
+                    let row = match self.auto.execute(doc, facts, tool, args.as_bytes()) {
+                        Outcome::Result(bytes) => {
+                            let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                            json!({"call_id":call.id,"output":v,"is_error":false})
+                        }
+                        Outcome::Error(code) => {
+                            json!({"call_id":call.id,"output":{"code":code},"is_error":true})
+                        }
+                        Outcome::Revoked | Outcome::Failed => {
+                            json!({"call_id":call.id,"output":{"code":"read_failed"},"is_error":true})
+                        }
+                    };
+                    self.rows.push(row);
+                }
+                Some("modeling_batch" | "revolved_profile_design" | "negative_space_design") => {
+                    if let Some(row) = self.stage_batch(doc, facts, &token, &call.id, &plan) {
+                        self.rows.push(row);
+                    } else {
+                        return false;
+                    }
+                }
+                Some(kind @ ("frame_objects" | "select_objects")) => {
+                    // MEASURED ai_modeling.py frame_objects / select_objects: no consent
+                    // card (view and selection only); the App performs it this frame.
+                    let kind = if kind == "frame_objects" {
+                        "frame_objects"
+                    } else {
+                        "select_objects"
+                    };
+                    self.reviewing = Some(Pending::Host(call.id, kind, plan["arguments"].clone()));
+                    return false;
+                }
+                Some(
+                    kind @ ("geometry_measurement"
+                    | "clearance_report"
+                    | "curve_samples"
+                    | "curve_comparison"
+                    | "curve_detail_page"
+                    | "recipe_lineage"),
+                ) => {
+                    let row = self.exact_read(doc, facts, &call.id, kind, &plan["arguments"]);
+                    self.rows.push(row);
+                }
+                other => {
+                    let kind = other.unwrap_or("unknown");
+                    self.rows.push(json!({"call_id":call.id,
+                        "output":{"code":"not_implemented_in_native_host","kind":kind},
+                        "is_error":true}));
+                }
+            }
+        }
+        self.finish_calls();
+        false
+    }
+
+    /// Every call answered: hand the results back and continue the turn.
+    fn finish_calls(&mut self) {
+        let token = self.token.take().unwrap_or(Value::Null);
+        let rows = std::mem::take(&mut self.rows);
+        if let Err(e) = rpc(
+            self.handle,
+            &json!({"op":"results","token":token,"binding":self.binding(),"results":rows}),
+        ) {
+            self.fail(&e);
+            return;
+        }
+        if let Err(e) = self.ask(None) {
+            self.fail(&e);
+        }
+    }
+
+    /// Stage a `narwhal_model` batch in BOTH Gates: the workflow session (which owns the
+    /// call's receipt) and the MCP automation tools (which own execution and Undo).
+    /// `None` = waiting for the person; `Some(row)` = refused, answer the model now.
+    fn stage_batch(
+        &mut self,
+        doc: &mut hd::Document,
+        facts: &HostFacts,
+        token: &Value,
+        call: &str,
+        plan: &Value,
+    ) -> Option<Value> {
+        let refuse = |code: &str| {
+            Some(json!({"call_id":call,"output":{"code":code,"applied":false},"is_error":true}))
+        };
+        let context = self.auto.modeling_context(doc, facts);
+        let staged = match rpc(
+            self.handle,
+            &json!({"op":"stage_modeling","owner":token,"binding":self.binding(),
+                "call_id":call,"context":context}),
+        ) {
+            Ok(v) => v,
+            Err(code) => return refuse(&code),
+        };
+        if staged["status"] == "modeling_rejected" {
+            return Some(staged["result"].clone());
+        }
+        let Some(ticket) = staged.get("ticket").cloned() else {
+            return refuse("modeling_stage_failed");
+        };
+        self.request_seq += 1;
+        let request_id = format!("ai-{}-{}", self.handle, self.request_seq);
+        // The session's own batch: for a design kind it is the compiled design.
+        let batch = match staged.get("batch") {
+            Some(b) if b.is_object() => b.clone(),
+            _ => plan["arguments"].clone(),
+        };
+        let args = json!({"request_id":request_id,"batch":batch}).to_string();
+        let code = match self
+            .auto
+            .execute(doc, facts, "narwhal.model", args.as_bytes())
+        {
+            Outcome::Result(_) if self.auto.pending_review().is_some() => {
+                self.reviewing = Some(Pending::Modeling(call.to_string(), ticket, request_id));
+                self.status = "review";
+                self.say("status", "Waiting for your approval of the change");
+                return None;
+            }
+            Outcome::Result(b) => {
+                // The automation tools refuse what the native host cannot build exactly
+                // by name (`status: refused`, `code`).
+                let v: Value = serde_json::from_slice(&b).unwrap_or(Value::Null);
+                v["code"]
+                    .as_str()
+                    .unwrap_or("modeling_not_staged")
+                    .to_string()
+            }
+            Outcome::Error(code) => code.to_string(),
+            Outcome::Revoked | Outcome::Failed => "automation_failed".to_string(),
+        };
+        // The automation tools refused: the workflow's ticket is declined and its own
+        // receipt answers the model (the session checks the answer against it).
+        let _ = self.workflow_decide(&ticket, doc, facts, false);
+        self.say("status", format!("Change not staged: {code}"));
+        match rpc(
+            self.handle,
+            &json!({"op":"modeling_result","ticket":ticket}),
+        ) {
+            Ok(v) if v["result"].is_object() => Some(v["result"].clone()),
+            _ => refuse(&code),
+        }
+    }
+
+    fn workflow_decide(
+        &self,
+        ticket: &Value,
+        doc: &hd::Document,
+        facts: &HostFacts,
+        allow: bool,
+    ) -> Result<(), String> {
+        let current = self.auto.modeling_context(doc, facts);
+        let binding = self.binding();
+        rpc(
+            self.handle,
+            &json!({"op":"decide_modeling","ticket":ticket,"binding":binding,
+                "current":current,"allow":allow}),
+        )?;
+        if allow {
+            rpc(
+                self.handle,
+                &json!({"op":"consume_modeling","ticket":ticket,"binding":binding,"current":current}),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The person's decision on the pending card: an approved batch runs as ONE Undo
+    /// record; an allowed viewport image is then rendered by the App.
+    pub fn decide(&mut self, doc: &mut hd::Document, facts: &HostFacts, allow: bool) -> Step {
+        let (call, ticket, request_id) = match self.reviewing.take() {
+            Some(Pending::Modeling(c, t, r)) => (c, t, r),
+            Some(Pending::Visual(call, context)) => {
+                return self.decide_visual(doc, facts, call, context, allow)
+            }
+            other => {
+                self.reviewing = other;
+                return Step::default();
+            }
+        };
+        let before = doc.undo_count();
+        let r = match self.workflow_decide(&ticket, doc, facts, allow) {
+            Err(code) => {
+                let _ = self.auto.decide(doc, facts, false);
+                Err(code)
+            }
+            Ok(()) => self.auto.decide(doc, facts, allow).map_err(str::to_string),
+        };
+        if allow {
+            // Publish the automation tools' own receipt to the workflow's ticket.
+            let (output, is_error) = match &r {
+                Ok(_) => {
+                    let args = json!({"request_id":request_id}).to_string();
+                    match self
+                        .auto
+                        .execute(doc, facts, "narwhal.model_result", args.as_bytes())
+                    {
+                        Outcome::Result(b) => {
+                            let v: Value = serde_json::from_slice(&b).unwrap_or(Value::Null);
+                            (
+                                v["result"]["output"].clone(),
+                                v["result"]["is_error"] == true,
+                            )
+                        }
+                        _ => (
+                            json!({"code":"modeling_receipt_missing","applied":Value::Null}),
+                            true,
+                        ),
+                    }
+                }
+                Err(code) => (json!({"code":code,"applied":false}), true),
+            };
+            if let Err(code) = rpc(
+                self.handle,
+                &json!({"op":"modeling_publication","ticket":ticket,"binding":self.binding(),
+                    "output":output,"is_error":is_error}),
+            ) {
+                // The workflow refused the receipt: take the change back out (one record).
+                if doc.undo_count() > before {
+                    let _ = doc.undo();
+                }
+                self.fail(&code);
+                return Step {
+                    redraw: true,
+                    document: true,
+                };
+            }
+        }
+        let row = match rpc(
+            self.handle,
+            &json!({"op":"modeling_result","ticket":ticket}),
+        ) {
+            Ok(v) => v["result"].clone(),
+            Err(code) => json!({"call_id":call,"output":{"code":code},"is_error":true}),
+        };
+        let applied = doc.undo_count() > before;
+        self.say(
+            "status",
+            match (&r, allow) {
+                (Ok(_), true) if applied => "Change approved and applied".to_string(),
+                (Ok(_), true) => "Change approved but not applied".to_string(),
+                (Ok(_), false) => "Change declined".to_string(),
+                (Err(c), _) => format!("Change failed: {c}"),
+            },
+        );
+        self.rows.push(row);
+        self.status = "idle";
+        let more = self.run_calls(doc, facts);
+        Step {
+            redraw: true,
+            document: applied || more,
+        }
+    }
+
+    /// The exact geometry reads (MEASURED ai_assistant.py `read_tool_result`), answered
+    /// with the Blender host's output and error shapes.
+    fn exact_read(
+        &self,
+        doc: &hd::Document,
+        facts: &HostFacts,
+        call: &str,
+        kind: &str,
+        args: &Value,
+    ) -> Value {
+        let f = reads::Facts::of(&self.auto.modeling_context(doc, facts), doc);
+        let (output, is_error) = match kind {
+            "geometry_measurement" => {
+                let left = args["left"].as_str().unwrap_or("");
+                let right = args["right"].as_str().unwrap_or("");
+                let out = reads::measure_objects(doc, &f, left, right);
+                let ok = out["available"] == true;
+                (out, !ok)
+            }
+            "clearance_report" => {
+                let after = || reads::Facts::of(&self.auto.modeling_context(doc, facts), doc);
+                let out = reads::clearance_report(self.handle, doc, &f, after, args);
+                let ok = out["available"] == true;
+                (out, !ok)
+            }
+            "curve_samples" | "curve_comparison" => {
+                let r = if kind == "curve_samples" {
+                    reads::sample_curve(doc, &f, args)
+                } else {
+                    reads::compare_curves(self.handle, doc, &f, args)
+                };
+                match r {
+                    Ok(v) => (v, false),
+                    Err(_) => (
+                        json!({"code":"curve_inspection_unavailable","available":false}),
+                        true,
+                    ),
+                }
+            }
+            "curve_detail_page" => match reads::curve_detail_page(self.handle, doc, &f, args) {
+                Ok(v) => (v, false),
+                Err(code) => {
+                    let code = if reads::CURVE_DETAIL_PAGE_CODES.contains(&code.as_str()) {
+                        code
+                    } else {
+                        "curve_detail_page_unavailable".into()
+                    };
+                    (
+                        json!({"code":code,"available":false,"geometry_changed":false}),
+                        true,
+                    )
+                }
+            },
+            _ => {
+                let oid = args["object_id"].as_str().unwrap_or("");
+                let out = reads::recipe_lineage(self.handle, doc, oid).unwrap_or_else(
+                    |_| json!({"available":false,"code":"recipe_lineage_unavailable"}),
+                );
+                let ok = out["available"] == true;
+                (out, !ok)
+            }
+        };
+        json!({"call_id":call,"output":output,"is_error":is_error})
+    }
+
+    /// One stateless exchange with this conversation's workflow session (the App's view
+    /// framing asks it for the view basis and the perspective fit).
+    pub fn session_rpc(&self, request: &Value) -> Result<Value, String> {
+        rpc(self.handle, request)
+    }
+
+    /// The view/selection change the App must make for the turn to continue:
+    /// (`frame_objects` / `select_objects`, the call's arguments).
+    pub fn host_request(&self) -> Option<(&'static str, Value)> {
+        match &self.reviewing {
+            Some(Pending::Host(_, kind, args)) => Some((kind, args.clone())),
+            _ => None,
+        }
+    }
+
+    /// The App's answer to [`Assistant::host_request`] (Err: a refusal code) answers the
+    /// call with the Blender host's shapes and continues the turn.
+    pub fn deliver_host(
+        &mut self,
+        doc: &mut hd::Document,
+        facts: &HostFacts,
+        answer: Result<Value, String>,
+    ) -> Step {
+        let Some(Pending::Host(call, kind, _)) = self.reviewing.take() else {
+            return Step::default();
+        };
+        let row = match answer {
+            Ok(output) => json!({"call_id":call,"output":output,"is_error":false}),
+            // MEASURED ai_assistant.py: framing failures collapse to one code.
+            Err(_) if kind == "frame_objects" => json!({"call_id":call,
+                "output":{"code":"view_framing_unavailable","framed":false},"is_error":true}),
+            Err(code) => json!({"call_id":call,"output":{"code":code,"selected":false,
+                "camera_changed":false,"document_mutated":false},"is_error":true}),
+        };
+        self.rows.push(row);
+        let more = self.run_calls(doc, facts);
+        Step {
+            redraw: true,
+            document: more,
+        }
+    }
+
+    /// Whether a turn is in flight (for the host's frame pacing).
+    pub fn busy(&self) -> bool {
+        self.worker.is_some()
+    }
+
+    /// The person allowed or declined sharing the view (MEASURED ui.py
+    /// `_ai_decide_visual`): a changed document shares nothing and stops the turn.
+    fn decide_visual(
+        &mut self,
+        doc: &mut hd::Document,
+        facts: &HostFacts,
+        call: String,
+        context: Value,
+        allow: bool,
+    ) -> Step {
+        let redraw = Step {
+            redraw: true,
+            document: false,
+        };
+        if self.auto.modeling_context(doc, facts) != context {
+            self.fail("document_changed_during_visual_review");
+            return redraw;
+        }
+        let token = self.token.clone().unwrap_or(Value::Null);
+        if let Err(code) = rpc(
+            self.handle,
+            &json!({"op":"decide_visual","token":token,"binding":self.binding(),
+                "call_id":call,"allow":allow}),
+        ) {
+            self.fail(&code);
+            return redraw;
+        }
+        if allow {
+            self.reviewing = Some(Pending::Capture(call, context));
+            self.status = "sending";
+            return redraw;
+        }
+        // Declined: the session answers the call itself (viewport_sharing_declined).
+        self.say(
+            "status",
+            "No viewport image shared; continuing geometric inspection.",
+        );
+        self.calls.push(Call { id: call });
+        let more = self.run_calls(doc, facts);
+        Step {
+            redraw: true,
+            document: more,
+        }
+    }
+
+    /// The App's rendering of the active view for an allowed capture (Err: it could not
+    /// render one). Ok must be the bounded `viewport_image` ([`viewport_image`]).
+    pub fn deliver_capture(
+        &mut self,
+        doc: &mut hd::Document,
+        facts: &HostFacts,
+        image: Result<Value, String>,
+    ) -> Step {
+        let Some(Pending::Capture(call, context)) = self.reviewing.take() else {
+            return Step::default();
+        };
+        let redraw = Step {
+            redraw: true,
+            document: false,
+        };
+        if self.auto.modeling_context(doc, facts) != context {
+            self.fail("visual_capture_stopped");
+            return redraw;
+        }
+        let token = self.token.clone().unwrap_or(Value::Null);
+        let plan = rpc(
+            self.handle,
+            &json!({"op":"resolve_call","token":token,"binding":self.binding(),"call_id":call}),
+        );
+        if !matches!(&plan, Ok(p) if p["kind"] == "viewport_capture" && p["allowed"] == true) {
+            self.fail("visual_capture_stopped");
+            return redraw;
+        }
+        let row = match image {
+            Ok(output) => json!({"call_id":call,"output":output,"is_error":false}),
+            Err(_) => json!({"call_id":call,
+                "output":{"code":"viewport_capture_unavailable","available":false},
+                "is_error":true}),
+        };
+        self.say(
+            "status",
+            if row["is_error"] == true {
+                "No viewport image shared; continuing geometric inspection."
+            } else {
+                "Shared a small active-viewport image."
+            },
+        );
+        self.rows.push(row);
+        self.status = "idle";
+        let more = self.run_calls(doc, facts);
+        Step {
+            redraw: true,
+            document: more,
+        }
+    }
+
+    /// MEASURED ai_assistant.py read_tool_result: the document's units go with the
+    /// session's own parameter resolution.
+    fn clarified(
+        &mut self,
+        doc: &mut hd::Document,
+        facts: &HostFacts,
+        token: &Value,
+        call: &str,
+        kind: &str,
+    ) -> Value {
+        let units = match self.auto.execute(doc, facts, "narwhal.workspace", b"{}") {
+            Outcome::Result(b) => serde_json::from_slice::<Value>(&b).ok().and_then(|w| {
+                w.get("unit_system")
+                    .or(w.get("units"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            }),
+            _ => None,
+        };
+        match rpc(
+            self.handle,
+            &json!({"op":kind,"token":token,"binding":self.binding(),"call_id":call,
+                "document_units":units}),
+        ) {
+            Ok(v) => json!({"call_id":call,"output":v,"is_error":false}),
+            Err(code) => json!({"call_id":call,"output":{"code":code,"resolved":false,
+                "batch":null,"authority_carried":false},"is_error":true}),
+        }
+    }
+
+    /// A circle proposal is shown and retired, never executed (MEASURED ui.py
+    /// `_ai_read_results`: no approval authority exists for it).
+    fn retire_proposal(&mut self, token: &Value, call: &str) -> Value {
+        let staged = rpc(
+            self.handle,
+            &json!({"op":"propose_circle","token":token,"binding":self.binding(),
+                "call_id":call,"expected":null}),
+        );
+        match staged {
+            Ok(p) => {
+                self.say(
+                    "status",
+                    format!(
+                        "Proposal only, not executed: {}. Circle execution is not implemented yet.",
+                        p["proposal"]["action"]
+                    ),
+                );
+                let _ = rpc(
+                    self.handle,
+                    &json!({"op":"review_proposal","binding":self.binding(),
+                        "proposal":p["proposal"],"current":null,"accepted":false}),
+                );
+            }
+            Err(code) => self.say("status", format!("Proposal refused: {code}")),
+        }
+        json!({"call_id":call,"is_error":true,
+            "output":{"code":"proposal_only_dispatch_disabled","dispatch_enabled":false}})
+    }
+
+    /// A box proposal is staged in the session, shown, and retired: the native host does
+    /// not create the box yet (the Blender host's `ai_box.publish` has no native port),
+    /// so it says so instead of asking for an approval it could not honour.
+    fn retire_box(
+        &mut self,
+        doc: &hd::Document,
+        facts: &HostFacts,
+        token: &Value,
+        call: &str,
+    ) -> Value {
+        let m = self.auto.modeling_context(doc, facts);
+        let context = json!({"document_session":self.document,
+            "layer_id":doc.current_layer().to_uuid_string(),"units":m["units"],
+            "tolerance":m["tolerance"],"layer_available":m["layer_available"],
+            "command_idle":m["command_idle"],"undo_ready":m["undo_ready"]});
+        let code = match rpc(
+            self.handle,
+            &json!({"op":"propose_box","token":token,"binding":self.binding(),
+                "call_id":call,"context":context}),
+        ) {
+            Ok(p) => {
+                let args = &p["proposal"]["arguments"];
+                self.say(
+                    "status",
+                    format!(
+                        "Box proposal only, not executed: origin {} size {}. Creating it is \
+                         not implemented in the native host yet.",
+                        args["origin"], args["size"]
+                    ),
+                );
+                let _ = rpc(
+                    self.handle,
+                    &json!({"op":"decide_box","binding":self.binding(),
+                        "proposal":p["proposal"],"current":context,"accepted":false}),
+                );
+                "box_execution_not_implemented_in_native_host".to_string()
+            }
+            Err(code) => code,
+        };
+        json!({"call_id":call,"is_error":true,"output":{"code":code,"dispatch_enabled":false}})
+    }
+
+    /// An export to a NEW local file the person picks (MEASURED ai_modeling.py
+    /// `export_with_local_destination`): the session grants one attempt and writes its
+    /// receipt; the provider never supplies or receives a path. STEP is written from the
+    /// exact masters; a 3dm of selected objects is not implemented in the native host
+    /// and finishes as `unavailable`.
+    fn export(
+        &mut self,
+        doc: &mut hd::Document,
+        facts: &HostFacts,
+        token: &Value,
+        call: &str,
+    ) -> Value {
+        let binding = self.binding();
+        let authority = match rpc(
+            self.handle,
+            &json!({"op":"consume_export","token":token,"binding":binding,"call_id":call}),
+        ) {
+            Ok(v) => v,
+            Err(code) => {
+                return json!({"call_id":call,"output":{"code":code},"is_error":true});
+            }
+        };
+        if authority.get("result").is_some() {
+            return authority["result"].clone();
+        }
+        let request = &authority["request"];
+        let ids: Option<Vec<hd::Id>> = request["object_ids"].as_array().map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().and_then(hd::Id::parse_uuid))
+                .filter(|id| doc.object(*id).is_some())
+                .collect()
+        });
+        let wanted = request["object_ids"].as_array().map_or(0, Vec::len);
+        let expected = self.auto.modeling_context(doc, facts);
+        let (outcome, size) = match ids {
+            Some(ids) if ids.len() == wanted && wanted > 0 => {
+                if request["format"] == "step" {
+                    self.say(
+                        "status",
+                        "Export requires a local NEW destination. Existing files will not \
+                         be overwritten; Cancel skips export.",
+                    );
+                    let pick = match self.export_picker.as_mut() {
+                        Some(p) => p("step"),
+                        None => Pick::Unavailable,
+                    };
+                    if self.auto.modeling_context(doc, facts) != expected {
+                        ("stale_context", 0)
+                    } else {
+                        match pick {
+                            Pick::Cancelled => ("declined", 0),
+                            Pick::Unavailable => ("unavailable", 0),
+                            Pick::Path(path) => write_new_step(doc, &ids, &path),
+                        }
+                    }
+                } else {
+                    self.say(
+                        "status",
+                        "Export not completed: a 3dm of selected objects is not implemented \
+                         in the native host yet",
+                    );
+                    ("unavailable", 0)
+                }
+            }
+            _ => ("failed", 0),
+        };
+        let done = rpc(
+            self.handle,
+            &json!({"op":"finish_export","token":token,"binding":binding,"call_id":call,
+                "outcome":outcome,"file_bytes":size}),
+        );
+        match done {
+            Ok(v) => {
+                let r = v["result"].clone();
+                self.say(
+                    "status",
+                    if r["is_error"] == false {
+                        "Export completed.".to_string()
+                    } else {
+                        format!("Export not completed: {outcome}")
+                    },
+                );
+                r
+            }
+            Err(code) => json!({"call_id":call,"output":{"code":code},"is_error":true}),
+        }
+    }
+}
+
+/// Writes a STEP of `ids` to `path` only if `path` does not exist, never replacing a
+/// file (a private staging file is hard-linked into place). (outcome, bytes).
+fn write_new_step(
+    doc: &hd::Document,
+    ids: &[hd::Id],
+    path: &std::path::Path,
+) -> (&'static str, u64) {
+    let ext_ok = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("step"));
+    if !ext_ok {
+        return ("failed", 0);
+    }
+    if path.symlink_metadata().is_ok() {
+        return ("existing_destination", 0);
+    }
+    let Some(parent) = path.parent().filter(|p| p.is_dir()) else {
+        return ("failed", 0);
+    };
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let folder = parent.join(format!(".narwhal-ai-export-{}-{nanos}", std::process::id()));
+    if std::fs::create_dir(&folder).is_err() {
+        return ("failed", 0);
+    }
+    let staged = folder.join("export.step");
+    let r = match doc.export_step(ids, &staged) {
+        Err(_) => ("failed", 0),
+        Ok(()) => match std::fs::metadata(&staged).map(|m| m.len()) {
+            Ok(n) if n > 0 && n <= 1_073_741_824 => match std::fs::hard_link(&staged, path) {
+                Ok(()) => ("exported", n),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    ("existing_destination", 0)
+                }
+                Err(_) => ("failed", 0),
+            },
+            _ => ("failed", 0),
+        },
+    };
+    let _ = std::fs::remove_dir_all(&folder);
+    r
+}
+
+/// A rendered view (RGBA8 rows, top first) as the bounded `viewport_image` the session
+/// accepts: a JPEG at quality 30 no larger than 320 px, then 240, then 160, whichever
+/// first fits 9216 bytes (MEASURED ai_modeling.py `capture_view`).
+pub fn viewport_image(w: u32, h: u32, rgba: &[u8]) -> Result<Value, String> {
+    use base64::Engine;
+    if w == 0 || h == 0 || rgba.len() < (w as usize) * (h as usize) * 4 {
+        return Err("viewport_capture_unavailable".into());
+    }
+    for limit in [320u32, 240, 160] {
+        let f = (limit as f64 / w.max(h) as f64).min(1.0);
+        let (dw, dh) = (
+            ((w as f64 * f) as u32).max(1),
+            ((h as f64 * f) as u32).max(1),
+        );
+        let mut rgb = Vec::with_capacity((dw * dh * 3) as usize);
+        for y in 0..dh {
+            let sy = ((y as u64 * h as u64) / dh as u64) as usize;
+            for x in 0..dw {
+                let sx = ((x as u64 * w as u64) / dw as u64) as usize;
+                let i = (sy * w as usize + sx) * 4;
+                rgb.extend_from_slice(&rgba[i..i + 3]);
+            }
+        }
+        let mut jpg = Vec::new();
+        jpeg_encoder::Encoder::new(&mut jpg, 30)
+            .encode(&rgb, dw as u16, dh as u16, jpeg_encoder::ColorType::Rgb)
+            .map_err(|e| e.to_string())?;
+        if jpg.len() <= 9216 {
+            return Ok(json!({"kind":"viewport_image","mime_type":"image/jpeg",
+                "data":base64::engine::general_purpose::STANDARD.encode(&jpg),
+                "width":dw,"height":dh,"scope":"active_viewport_only",
+                "geometry_validity_verified":false}));
+        }
+    }
+    Err("viewport_image_budget".into())
+}
+
+impl Drop for Assistant {
+    fn drop(&mut self) {
+        let _ = rpc(self.handle, &json!({"op":"close"}));
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Scripted provider answers in OpenAI Chat Completions wire format; no network.
+    pub struct Fake(pub Mutex<Vec<String>>, pub Mutex<Vec<Value>>);
+    impl Transport for Fake {
+        fn send(&self, _: u64, ready: &Value, _: Option<String>) -> Value {
+            self.1.lock().unwrap().push(ready["body"].clone());
+            match self.0.lock().unwrap().pop() {
+                Some(raw) => json!({ "raw": raw }),
+                None => json!({"failure":"transport_failed"}),
+            }
+        }
+    }
+
+    pub fn wire(text: &str, calls: &[(&str, &str, Value)]) -> String {
+        let calls: Vec<Value> = calls
+            .iter()
+            .map(|(id, name, args)| {
+                json!({"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}})
+            })
+            .collect();
+        let message = if calls.is_empty() {
+            json!({"role":"assistant","content":text})
+        } else {
+            json!({"role":"assistant","content":text,"tool_calls":calls})
+        };
+        json!({"choices":[{"finish_reason":if calls.is_empty(){"stop"}else{"tool_calls"},
+            "message":message}]})
+        .to_string()
+    }
+
+    fn settle(a: &mut Assistant, doc: &mut hd::Document, facts: &HostFacts) -> Step {
+        let mut all = Step::default();
+        for _ in 0..500 {
+            let s = a.poll(doc, facts);
+            all.redraw |= s.redraw;
+            all.document |= s.document;
+            if !a.busy() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        all
+    }
+
+    /// A read runs through the MCP read tool; a modeling batch changes nothing until it
+    /// is approved, then lands as ONE Undo record; the model's final answer is shown.
+    #[test]
+    fn tool_calls_go_through_the_automation_tools_with_consent() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let facts = HostFacts {
+            ui_ready: true,
+            current_layer: Some(doc.current_layer()),
+            ..Default::default()
+        };
+        let batch = json!({"label":"Box","steps":[{"id":"b","name":"Box","publish":true,
+            "replace":null,"action":{"op":"box","origin":[0,0,0],"size":[2,3,4]}}]});
+        // Popped from the end: the tool-call reply first, then the final answer.
+        let fake = Arc::new(Fake(
+            Mutex::new(vec![
+                wire("Made a 2 x 3 x 4 box.", &[]),
+                wire(
+                    "Checking, then building.",
+                    &[
+                        ("read1", "narwhal_document_summary", json!({})),
+                        ("model1", "narwhal_model", batch),
+                    ],
+                ),
+            ]),
+            Mutex::new(Vec::new()),
+        ));
+        let config = AiConfig {
+            model: "fixture".into(),
+            include_selection: true,
+            ..Default::default()
+        };
+        let mut a = Assistant::new(
+            config,
+            "0000000000000000000000000000ai01",
+            "0.37-test",
+            fake.clone(),
+            Box::new(crate::automation::HostSolids),
+        )
+        .unwrap();
+        a.ask(Some("make a box")).unwrap();
+        settle(&mut a, &mut doc, &facts);
+        assert_eq!(a.status, "review", "{:?}", a.lines);
+        assert!(
+            a.review_text().unwrap().contains("Box"),
+            "{:?}",
+            a.review_text()
+        );
+        assert_eq!(doc.object_ids().len(), 0, "nothing before approval");
+        let undos = doc.undo_count();
+        let s = a.decide(&mut doc, &facts, true);
+        assert!(s.document);
+        assert_eq!(doc.object_ids().len(), 1);
+        assert_eq!(doc.undo_count(), undos + 1, "one Undo record");
+        settle(&mut a, &mut doc, &facts);
+        let text: Vec<_> = a.lines.iter().map(|l| (l.role, l.text.as_str())).collect();
+        assert!(text.contains(&("user", "make a box")), "{text:?}");
+        assert!(
+            text.contains(&("assistant", "Made a 2 x 3 x 4 box.")),
+            "{text:?}"
+        );
+        // The read's result reached the model in the continuation request.
+        let bodies = fake.1.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        let second = bodies[1].to_string();
+        assert!(second.contains("object_count"), "the read result: {second}");
+    }
+
+    /// Declining applies nothing and tells the model so.
+    #[test]
+    fn a_declined_batch_changes_nothing() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let facts = HostFacts {
+            ui_ready: true,
+            current_layer: Some(doc.current_layer()),
+            ..Default::default()
+        };
+        let batch = json!({"label":"Box","steps":[{"id":"b","name":"Box","publish":true,
+            "replace":null,"action":{"op":"box","origin":[0,0,0],"size":[1,1,1]}}]});
+        let fake = Arc::new(Fake(
+            Mutex::new(vec![
+                wire("Understood.", &[]),
+                wire("", &[("m", "narwhal_model", batch)]),
+            ]),
+            Mutex::new(Vec::new()),
+        ));
+        let mut a = Assistant::new(
+            AiConfig {
+                model: "fixture".into(),
+                include_selection: true,
+                ..Default::default()
+            },
+            "0000000000000000000000000000ai02",
+            "0.37-test",
+            fake.clone(),
+            Box::new(crate::automation::HostSolids),
+        )
+        .unwrap();
+        a.ask(Some("box")).unwrap();
+        settle(&mut a, &mut doc, &facts);
+        let undos = doc.undo_count();
+        a.decide(&mut doc, &facts, false);
+        assert_eq!(doc.object_ids().len(), 0);
+        assert_eq!(doc.undo_count(), undos);
+        settle(&mut a, &mut doc, &facts);
+        let second = fake.1.lock().unwrap()[1].to_string();
+        assert!(second.contains("modeling_rejected"), "{second}");
+    }
+
+    fn facts_for(doc: &hd::Document) -> HostFacts {
+        HostFacts {
+            ui_ready: true,
+            current_layer: Some(doc.current_layer()),
+            ..Default::default()
+        }
+    }
+
+    /// An assistant whose provider answers `replies` (popped from the end) and the
+    /// conversation's first question sent.
+    fn asked(doc_id: &str, replies: Vec<String>) -> (Assistant, Arc<Fake>) {
+        let fake = Arc::new(Fake(Mutex::new(replies), Mutex::new(Vec::new())));
+        let mut a = Assistant::new(
+            AiConfig {
+                model: "fixture".into(),
+                include_selection: true,
+                ..Default::default()
+            },
+            doc_id,
+            "0.37-test",
+            fake.clone(),
+            Box::new(crate::automation::HostSolids),
+        )
+        .unwrap();
+        a.ask(Some("go")).unwrap();
+        (a, fake)
+    }
+
+    /// The result row the model got for `call` in the continuation request.
+    fn answer(fake: &Fake, call: &str) -> String {
+        let bodies = fake.1.lock().unwrap();
+        assert!(bodies.len() >= 2, "no continuation was sent");
+        let body = bodies[1].to_string();
+        let at = body.find(call).unwrap_or(0);
+        body[at..].chars().take(400).collect()
+    }
+
+    /// A document with one exact 1 x 1 x 1 box (approved through the assistant).
+    fn doc_with_box() -> (hd::Document, String) {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let facts = facts_for(&doc);
+        let batch = json!({"label":"Box","steps":[{"id":"b","name":"Box","publish":true,
+            "replace":null,"action":{"op":"box","origin":[0,0,0],"size":[1,1,1]}}]});
+        let (mut a, _) = asked(
+            "0000000000000000000000000000ab00",
+            vec![wire("ok", &[]), wire("", &[("m", "narwhal_model", batch)])],
+        );
+        settle(&mut a, &mut doc, &facts);
+        a.decide(&mut doc, &facts, true);
+        settle(&mut a, &mut doc, &facts);
+        let id = doc.object_ids()[0];
+        let uuid = id.to_uuid_string();
+        (doc, uuid)
+    }
+
+    /// A viewport image is shared only after the person allows it, once; declining
+    /// shares nothing and tells the model so.
+    #[test]
+    fn a_viewport_image_needs_the_persons_consent() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let facts = facts_for(&doc);
+        let (mut a, fake) = asked(
+            "0000000000000000000000000000ai04",
+            vec![
+                wire("I see it.", &[]),
+                wire("", &[("cap", "narwhal_capture_view", json!({}))]),
+            ],
+        );
+        settle(&mut a, &mut doc, &facts);
+        assert_eq!(a.status, "review");
+        assert!(a
+            .review_text()
+            .unwrap()
+            .contains("Share active viewport image"));
+        assert!(!a.wants_capture(), "nothing rendered before consent");
+        assert_eq!(
+            fake.1.lock().unwrap().len(),
+            1,
+            "nothing sent before consent"
+        );
+        a.decide(&mut doc, &facts, true);
+        assert!(a.wants_capture());
+        assert!(a.review_text().is_none());
+        let mut rgba = Vec::new();
+        for y in 0..300u32 {
+            for x in 0..400u32 {
+                rgba.extend([(x * 255 / 400) as u8, (y * 255 / 300) as u8, 200, 255]);
+            }
+        }
+        let image = viewport_image(400, 300, &rgba).unwrap();
+        assert_eq!(
+            (image["width"].as_u64(), image["height"].as_u64()),
+            (Some(320), Some(240))
+        );
+        a.deliver_capture(&mut doc, &facts, Ok(image));
+        assert!(!a.wants_capture());
+        settle(&mut a, &mut doc, &facts);
+        let second = fake.1.lock().unwrap()[1].to_string();
+        assert!(second.contains("data:image/jpeg;base64,/9j/"), "{second}");
+
+        // Declined: no image, and the model is told.
+        let (mut a, fake) = asked(
+            "0000000000000000000000000000ai05",
+            vec![
+                wire("Fine.", &[]),
+                wire("", &[("cap", "narwhal_capture_view", json!({}))]),
+            ],
+        );
+        settle(&mut a, &mut doc, &facts);
+        a.decide(&mut doc, &facts, false);
+        assert!(!a.wants_capture());
+        settle(&mut a, &mut doc, &facts);
+        let second = fake.1.lock().unwrap()[1].to_string();
+        assert!(second.contains("viewport_sharing_declined"), "{second}");
+        assert!(!second.contains("data:image/jpeg"), "{second}");
+    }
+
+    /// An export writes only to a NEW file the person picks; cancelling declines it and
+    /// an existing file is never replaced.
+    #[test]
+    fn an_export_goes_only_to_a_new_file_the_person_picks() {
+        let (mut doc, uuid) = doc_with_box();
+        let dir = std::env::temp_dir().join(format!("nw-ai-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = json!({"object_ids":[uuid],"format":"step"});
+        fn run(doc: &mut hd::Document, args: &Value, pick: Pick, n: u8) -> String {
+            let facts = facts_for(doc);
+            let (mut a, fake) = asked(
+                &format!("0000000000000000000000000000ae0{n}"),
+                vec![
+                    wire("ok", &[]),
+                    wire("", &[("ex", "narwhal_export", args.clone())]),
+                ],
+            );
+            let mut once = Some(pick);
+            a.set_export_picker(Box::new(move |ext| {
+                assert_eq!(ext, "step");
+                once.take().unwrap_or(Pick::Cancelled)
+            }));
+            settle(&mut a, doc, &facts);
+            answer(&fake, "\"ex\"")
+        }
+        let path = dir.join("part.step");
+        let row = run(&mut doc, &args, Pick::Path(path.clone()), 1);
+        assert!(row.contains("exported"), "{row}");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("ISO-10303-21"), "a STEP file");
+        let row = run(&mut doc, &args, Pick::Path(path.clone()), 2);
+        assert!(row.contains("existing_destination"), "{row}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            text,
+            "never replaced"
+        );
+        let row = run(&mut doc, &args, Pick::Cancelled, 3);
+        assert!(row.contains("declined"), "{row}");
+        let row = run(&mut doc, &args, Pick::Unavailable, 4);
+        assert!(row.contains("unavailable"), "{row}");
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 1, "no staging left behind: {names:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A circle proposal is shown and retired, never executed.
+    #[test]
+    fn a_circle_proposal_is_never_executed() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let facts = facts_for(&doc);
+        let (mut a, fake) = asked(
+            "0000000000000000000000000000ai06",
+            vec![
+                wire("ok", &[]),
+                wire(
+                    "",
+                    &[(
+                        "c",
+                        "narwhal_propose_circle",
+                        json!({"center":[2,3,4],"radius":7}),
+                    )],
+                ),
+            ],
+        );
+        let undos = doc.undo_count();
+        settle(&mut a, &mut doc, &facts);
+        assert_eq!(doc.object_ids().len(), 0);
+        assert_eq!(doc.undo_count(), undos);
+        let row = answer(&fake, "\"c\"");
+        assert!(row.contains("proposal_only_dispatch_disabled"), "{row}");
+        assert!(
+            a.lines
+                .iter()
+                .any(|l| l.text.starts_with("Proposal only, not executed")),
+            "{:?}",
+            a.lines
+        );
+    }
+
+    /// A revolved design is compiled by the session and staged like a batch: nothing
+    /// changes, and a refusal reaches the model as the session's receipt.
+    #[test]
+    fn a_revolved_design_is_staged_like_a_batch() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let facts = facts_for(&doc);
+        let design = json!({"degree":3,
+            "controls":[[[1,0],1],[[1.5,0.7],1],[[1.5,1.3],1],[[1,2],1]],
+            "knots":[0,0,0,1,1,1],
+            "axis_start":[0,0,0],"axis_end":[0,0,1],"start_degrees":0,"end_degrees":360,
+            "solid":false});
+        let (mut a, fake) = asked(
+            "0000000000000000000000000000ai07",
+            vec![
+                wire("ok", &[]),
+                wire("", &[("r", "narwhal_revolved_profile_design", design)]),
+            ],
+        );
+        let undos = doc.undo_count();
+        settle(&mut a, &mut doc, &facts);
+        assert_eq!(doc.object_ids().len(), 0);
+        assert_eq!(doc.undo_count(), undos);
+        // The native host cannot revolve exactly yet: it says so by name, and the model
+        // gets the session's own receipt (anything else ends the turn).
+        assert!(
+            a.lines
+                .iter()
+                .any(|l| l.text.starts_with("Change not staged: native_")),
+            "{:?}",
+            a.lines
+        );
+        let row = answer(&fake, "\"r\"");
+        assert!(row.contains("modeling_rejected"), "{row}");
+        assert!(
+            a.lines
+                .iter()
+                .any(|l| l.role == "assistant" && l.text == "ok"),
+            "the turn continued: {:?}",
+            a.lines
+        );
+    }
+
+    /// A box proposal is shown and retired: nothing is created.
+    #[test]
+    fn a_box_proposal_is_shown_and_never_executed() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let facts = facts_for(&doc);
+        let (mut a, fake) = asked(
+            "0000000000000000000000000000b009",
+            vec![
+                wire("ok", &[]),
+                wire(
+                    "",
+                    &[(
+                        "bx",
+                        "narwhal_create_box",
+                        json!({"origin":[0,0,0],"size":[1,2,3]}),
+                    )],
+                ),
+            ],
+        );
+        let undos = doc.undo_count();
+        settle(&mut a, &mut doc, &facts);
+        assert_eq!((doc.object_ids().len(), doc.undo_count()), (0, undos));
+        let row = answer(&fake, "\"bx\"");
+        assert!(
+            row.contains("box_execution_not_implemented_in_native_host"),
+            "{row}"
+        );
+        assert!(
+            a.lines
+                .iter()
+                .any(|l| l.text.starts_with("Box proposal only")),
+            "{:?}",
+            a.lines
+        );
+    }
+
+    /// The session's own answers (a compiled rail-pipe design, a candidate diff) reach
+    /// the model as they are; nothing changes in the document.
+    #[test]
+    fn session_answers_reach_the_model() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let facts = facts_for(&doc);
+        let rail = json!({"rail":{"kind":"nurbs","degree":3,"points":[[0,0,0,1],[0,0,1,1],
+            [2,0,1,1],[2,0,2,1]],"knots":[0,0,0,1,1,1],"closed":false},"radius":0.1,"cap":true});
+        let box_batch = |h: f64| {
+            json!({"label":"Box","steps":[{"id":"b","name":"Box","publish":true,"replace":null,
+                "action":{"op":"box","origin":[0,0,0],"size":[1,1,h]}}]})
+        };
+        let diff = json!({"base":box_batch(1.0),"candidate":box_batch(2.0)});
+        let (mut a, fake) = asked(
+            "0000000000000000000000000000ai08",
+            vec![
+                wire("ok", &[]),
+                wire(
+                    "",
+                    &[
+                        ("p", "narwhal_rail_pipe_design", rail),
+                        ("d", "narwhal_compare_candidates", diff),
+                        (
+                            "t",
+                            "narwhal_parameter_answers",
+                            json!({"template_id":"vase","template_revision":1,
+                                "units":"Millimeters","answers":{}}),
+                        ),
+                    ],
+                ),
+            ],
+        );
+        settle(&mut a, &mut doc, &facts);
+        assert_eq!(doc.object_ids().len(), 0);
+        let tool = |id: &str| -> Value {
+            let body = fake.1.lock().unwrap()[1].clone();
+            let m = body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["role"] == "tool" && m["tool_call_id"] == id)
+                .cloned()
+                .unwrap();
+            serde_json::from_str(m["content"].as_str().unwrap()).unwrap()
+        };
+        let (p, d, t) = (tool("p"), tool("d"), tool("t"));
+        // The session itself judged the template (not refused as unported).
+        assert_eq!(t["output"]["code"], "unknown_template", "{t}");
+        assert_eq!(t["output"]["resolved"], false, "{t}");
+        assert_eq!(p["is_error"], false, "{p}");
+        assert_eq!(
+            p["output"]["batch"]["steps"][1]["action"]["op"], "pipe",
+            "{p}"
+        );
+        assert_eq!(d["is_error"], false, "{d}");
+        assert_eq!(
+            d["output"]["geometry_parameter_changes"],
+            json!(["steps.b.action.size"]),
+            "{d}"
+        );
+    }
+
+    /// No model: refused before anything is sent.
+    #[test]
+    fn a_model_is_required() {
+        let fake = Arc::new(Fake(Mutex::new(Vec::new()), Mutex::new(Vec::new())));
+        let made = Assistant::new(
+            AiConfig::default(),
+            "0000000000000000000000000000ai03",
+            "0.37-test",
+            fake.clone(),
+            Box::new(crate::automation::HostSolids),
+        );
+        assert!(made.is_err());
+        assert!(fake.1.lock().unwrap().is_empty());
+    }
+
+    /// The tool result the model got for `call` (the continuation request's tool message).
+    fn tool_result(fake: &Fake, call: &str) -> Value {
+        let bodies = fake.1.lock().unwrap();
+        let body = bodies.last().expect("a continuation was sent");
+        let m = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "tool" && m["tool_call_id"] == call)
+            .cloned()
+            .unwrap_or_else(|| panic!("no result for {call}: {body}"));
+        serde_json::from_str(m["content"].as_str().unwrap()).unwrap()
+    }
+
+    /// Adds exact objects (archives) to `doc` in one transaction; their ids as UUIDs.
+    fn add(doc: &mut hd::Document, archives: &[std::sync::Arc<[u8]>]) -> Vec<String> {
+        let layer = doc.current_layer();
+        let objects: Vec<_> = archives
+            .iter()
+            .map(|a| doc.new_object(a.clone(), layer).unwrap())
+            .collect();
+        let mut t = doc.begin("fixture");
+        let ids: Vec<String> = objects
+            .into_iter()
+            .map(|o| t.add_object(o).unwrap().to_uuid_string())
+            .collect();
+        assert!(t.commit());
+        ids
+    }
+
+    fn cube(x: f64, size: f64) -> std::sync::Arc<[u8]> {
+        let (a, b) = (x, x + size);
+        hd::build::brep_box([
+            [a, 0.0, 0.0],
+            [b, 0.0, 0.0],
+            [b, size, 0.0],
+            [a, size, 0.0],
+            [a, 0.0, size],
+            [b, 0.0, size],
+            [b, size, size],
+            [a, size, size],
+        ])
+        .unwrap()
+    }
+
+    /// An exact rational circle of radius `r` in the XY plane at height `z`.
+    fn circle(r: f64, z: f64) -> std::sync::Arc<[u8]> {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let pts = [
+            (1.0, 0.0, 1.0),
+            (1.0, 1.0, w),
+            (0.0, 1.0, 1.0),
+            (-1.0, 1.0, w),
+            (-1.0, 0.0, 1.0),
+            (-1.0, -1.0, w),
+            (0.0, -1.0, 1.0),
+            (1.0, -1.0, w),
+            (1.0, 0.0, 1.0),
+        ];
+        let cv: Vec<f64> = pts
+            .iter()
+            .flat_map(|(x, y, wt)| [x * r * wt, y * r * wt, z * wt, *wt])
+            .collect();
+        let knots = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0];
+        hd::build::nurbs_curve(3, true, 3, 9, &cv, &knots).unwrap()
+    }
+
+    fn line(a: [f64; 3], b: [f64; 3]) -> std::sync::Arc<[u8]> {
+        let cv: Vec<f64> = a.iter().chain(b.iter()).copied().collect();
+        hd::build::nurbs_curve(3, false, 2, 2, &cv, &[0.0, 1.0]).unwrap()
+    }
+
+    /// Runs one turn of `calls` against `doc`; the results the model got.
+    fn run(doc: &mut hd::Document, session: &str, calls: &[(&str, &str, Value)]) -> Arc<Fake> {
+        let facts = facts_for(doc);
+        let (mut a, fake) = asked(session, vec![wire("done", &[]), wire("", calls)]);
+        settle(&mut a, doc, &facts);
+        assert_eq!(a.status, "idle", "{:?}", a.lines);
+        fake
+    }
+
+    /// Distances and clearances are OCCT's exact shape-to-shape distance (MEASURED
+    /// ai_modeling.py measure_objects / clearance_report), with their shapes and codes.
+    #[test]
+    fn measurements_are_exact_shape_distances() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let ids = add(
+            &mut doc,
+            &[
+                cube(0.0, 1.0),
+                cube(3.0, 1.0),
+                line([0.0; 3], [1.0, 0.0, 0.0]),
+            ],
+        );
+        let missing = "00000000-0000-0000-0000-0000000000aa";
+        let fake = run(
+            &mut doc,
+            "0000000000000000000000000000ae01",
+            &[
+                (
+                    "m",
+                    "narwhal_measure",
+                    json!({"left":ids[0],"right":ids[1]}),
+                ),
+                (
+                    "c",
+                    "narwhal_measure",
+                    json!({"left":ids[0],"right":ids[2]}),
+                ),
+                (
+                    "n",
+                    "narwhal_measure",
+                    json!({"left":ids[0],"right":missing}),
+                ),
+                (
+                    "r",
+                    "narwhal_clearance_report",
+                    json!({"pairs":[{"left":ids[0],"right":ids[1]}],"threshold":2.5}),
+                ),
+            ],
+        );
+        let m = tool_result(&fake, "m");
+        assert_eq!(m["is_error"], false, "{m}");
+        let d = m["output"]["distance"].as_f64().unwrap();
+        assert!((d - 2.0).abs() < 1e-9, "{m}");
+        assert_eq!(m["output"]["method"], "occt_exact_shape_distance");
+        assert_eq!(m["output"]["within_tolerance"], false);
+        assert_eq!(m["output"]["units"], "Millimeters", "{m}");
+        let c = tool_result(&fake, "c");
+        assert_eq!(c["output"]["code"], "exact_shape_required", "{c}");
+        assert_eq!(c["is_error"], true);
+        let n = tool_result(&fake, "n");
+        assert_eq!(n["output"]["code"], "object_not_found", "{n}");
+        let r = tool_result(&fake, "r");
+        assert_eq!(r["is_error"], false, "{r}");
+        let row = &r["output"]["pairs"][0];
+        assert!(
+            (row["distance"].as_f64().unwrap() - 2.0).abs() < 1e-9,
+            "{r}"
+        );
+        assert_eq!(row["violation"], true, "2.0 is inside 2.5: {r}");
+    }
+
+    /// Curve samples are exact openNURBS evaluations; a comparison measures each curve's
+    /// points to the other's exact wire.
+    #[test]
+    fn curve_reads_evaluate_the_exact_curve() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let ids = add(
+            &mut doc,
+            &[
+                circle(2.0, 0.0),
+                line([0.0; 3], [4.0, 0.0, 0.0]),
+                line([0.0, 0.0, 1.5], [4.0, 0.0, 1.5]),
+                cube(0.0, 1.0),
+            ],
+        );
+        let fake = run(
+            &mut doc,
+            "0000000000000000000000000000ae02",
+            &[
+                (
+                    "s",
+                    "narwhal_curve_samples",
+                    json!({"object_id":ids[0],"sample_count":9,"from_fraction":0.0,"to_fraction":1.0}),
+                ),
+                (
+                    "k",
+                    "narwhal_compare_curves",
+                    json!({"left":ids[1],"right":ids[2],"sample_count":8}),
+                ),
+                (
+                    "x",
+                    "narwhal_curve_samples",
+                    json!({"object_id":ids[3],"sample_count":8,"from_fraction":0.0,"to_fraction":1.0}),
+                ),
+            ],
+        );
+        let s = tool_result(&fake, "s");
+        assert_eq!(s["is_error"], false, "{s}");
+        let o = &s["output"];
+        assert_eq!(o["degree"], 2);
+        assert_eq!(o["closed"], true, "{o}");
+        assert_eq!(o["planar"], true, "{o}");
+        assert_eq!(o["control_point_count"], 9);
+        for row in o["samples"].as_array().unwrap() {
+            let p: Vec<f64> = serde_json::from_value(row[1].clone()).unwrap();
+            let t: Vec<f64> = serde_json::from_value(row[2].clone()).unwrap();
+            let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
+            assert!((r - 2.0).abs() < 1e-12, "on the exact circle: {row}");
+            assert!((p[0] * t[0] + p[1] * t[1]).abs() < 1e-9, "tangent: {row}");
+            let k = row[3].as_f64().unwrap();
+            assert!((k - 0.5).abs() < 1e-9, "curvature 1/r: {row}");
+        }
+        let k = tool_result(&fake, "k");
+        assert_eq!(k["is_error"], false, "{k}");
+        assert_eq!(k["output"]["control_point_counts"], json!([2, 2]), "{k}");
+        assert!(k.to_string().contains("1.5"), "the exact 1.5 offset: {k}");
+        let x = tool_result(&fake, "x");
+        assert_eq!(x["output"]["code"], "curve_inspection_unavailable", "{x}");
+    }
+
+    /// A curve detail page carries the exact homogeneous control points; a lineage read
+    /// reports the object's master and recipe facts; unported kinds stay refused by name.
+    #[test]
+    fn curve_pages_and_lineage_are_answered() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let mut ids = add(&mut doc, &[circle(2.0, 0.0), cube(0.0, 1.0)]);
+        // An exact master that records its recipe (as an app producer stores it).
+        let bytes = doc
+            .exact_shape_of(hd::Id::parse_uuid(&ids[1]).unwrap())
+            .unwrap();
+        let o = doc
+            .object_from_master(
+                hd::Master::measure(bytes).unwrap(),
+                doc.current_layer(),
+                Some(r#"{"kind":"box","size":[1,1,1]}"#),
+            )
+            .unwrap();
+        let mut t = doc.begin("recipe");
+        ids[1] = t.add_object(o).unwrap().to_uuid_string();
+        assert!(t.commit());
+        let fake = run(
+            &mut doc,
+            "0000000000000000000000000000ae03",
+            &[
+                (
+                    "p",
+                    "narwhal_curve_detail_page",
+                    json!({"object_id":ids[0],"page_kind":"control_points","start":0,"limit":4}),
+                ),
+                (
+                    "q",
+                    "narwhal_curve_detail_page",
+                    json!({"object_id":ids[1],"page_kind":"control_points","start":0,"limit":4}),
+                ),
+                ("l", "narwhal_recipe_lineage", json!({"object_id":ids[1]})),
+                ("i", "narwhal_inspect", json!({"object_id":ids[1]})),
+            ],
+        );
+        let p = tool_result(&fake, "p");
+        assert_eq!(p["is_error"], false, "{p}");
+        let text = p["output"].to_string();
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        assert!(
+            text.contains(&format!("{}", 2.0 * w)),
+            "a homogeneous control point [2w, 2w, 0, w]: {p}"
+        );
+        let q = tool_result(&fake, "q");
+        assert_eq!(q["output"]["code"], "curve_required", "{q}");
+        let l = tool_result(&fake, "l");
+        assert_eq!(l["is_error"], false, "{l}");
+        assert_eq!(
+            l["output"]["exactness_status"], "exact_master_present",
+            "{l}"
+        );
+        let i = tool_result(&fake, "i");
+        assert_eq!(i["output"]["code"], "not_implemented_in_native_host", "{i}");
+    }
+}

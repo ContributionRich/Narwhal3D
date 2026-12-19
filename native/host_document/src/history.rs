@@ -976,6 +976,7 @@ impl<'a> Transaction<'a> {
                 name: name.to_owned(),
                 diffuse,
                 transparency: 0.0,
+                texture: String::new(),
             });
             Ok(())
         })?;
@@ -1020,6 +1021,90 @@ impl<'a> Transaction<'a> {
                 .transparency = transparency;
             Ok(())
         })
+    }
+
+    /// The Picture command: an exact planar rectangle `corner` + s*`x` + t*`y` (s, t in
+    /// 0..1; one bilinear NURBS face, the plane exactly) on `layer`, with a new
+    /// "Picture" material whose bitmap texture is `image_name`, and the image itself
+    /// embedded in the document under that name (MEASURED help: "A Picture material
+    /// will be created"). An embedded name already holding other bytes is refused.
+    pub fn add_picture(
+        &mut self,
+        corner: [f64; 3],
+        x: [f64; 3],
+        y: [f64; 3],
+        image_name: &str,
+        image: &[u8],
+        layer: Id,
+    ) -> Result<Id> {
+        if image_name.is_empty() || image.is_empty() {
+            return Err(Error::new(
+                "refused: a picture needs a named, non-empty image",
+            ));
+        }
+        let cross = [
+            x[1] * y[2] - x[2] * y[1],
+            x[2] * y[0] - x[0] * y[2],
+            x[0] * y[1] - x[1] * y[0],
+        ];
+        let area = cross.iter().map(|v| v * v).sum::<f64>();
+        if area.is_nan() || area <= 0.0 || corner.iter().chain(&x).chain(&y).any(|v| !v.is_finite())
+        {
+            return Err(Error::new(
+                "refused: a picture needs a non-degenerate rectangle",
+            ));
+        }
+        match self.doc.embedded.iter().find(|e| e.name == image_name) {
+            Some(e) if &*e.bytes != image => {
+                return Err(Error::new(
+                    "refused: another image is already embedded under that name",
+                ))
+            }
+            _ => {}
+        }
+        let p = |s: f64, t: f64| [0, 1, 2].map(|k| corner[k] + s * x[k] + t * y[k]);
+        let cv: Vec<f64> = [p(0.0, 0.0), p(0.0, 1.0), p(1.0, 0.0), p(1.0, 1.0)]
+            .iter()
+            .flatten()
+            .copied()
+            .collect();
+        let surface =
+            crate::build::nurbs_surface(false, [2, 2], [2, 2], &cv, &[0.0, 1.0], &[0.0, 1.0])?;
+        let geometry = crate::build::brep_from_surface(&surface)?;
+        let mut n = 1;
+        let name = loop {
+            let name = if n == 1 {
+                "Picture".to_string()
+            } else {
+                format!("Picture {n}")
+            };
+            if !self.doc.materials.iter().any(|m| m.name == name) {
+                break name;
+            }
+            n += 1;
+        };
+        let material = Id::new_random();
+        let (image_name, image): (String, std::sync::Arc<[u8]>) = (image_name.into(), image.into());
+        self.change_tables(|t| {
+            t.materials.push(Material {
+                id: material,
+                name,
+                diffuse: [255, 255, 255, 255],
+                transparency: 0.0,
+                texture: image_name.clone(),
+            });
+            if !t.embedded.iter().any(|e| e.name == image_name) {
+                t.embedded.push(crate::EmbeddedFile {
+                    name: image_name,
+                    bytes: image,
+                });
+            }
+            Ok(())
+        })?;
+        let object = self.doc.new_object(geometry, layer)?;
+        let id = self.add_object(object)?;
+        self.set_object_material(id, 1, material)?;
+        Ok(id)
     }
 
     /// Assign a layer's render material (None: the default material).

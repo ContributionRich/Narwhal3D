@@ -108,6 +108,9 @@ impl App {
 
     /// A right click held for the context-menu delay: the menu for the selection.
     pub fn context_menu(&mut self) -> Changed {
+        if let Some(c) = self.status_gumball_menu() {
+            return c;
+        }
         let kind = self.context_menu_kind();
         let last = self.hud.cmd.last_command().map(str::to_string);
         self.open_popup(rows(kind, last.as_deref()))

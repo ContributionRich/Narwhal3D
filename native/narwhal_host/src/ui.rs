@@ -49,9 +49,69 @@ pub const FONT_PX: f64 = 12.0;
 pub const MAX_COMPLETIONS: usize = 8;
 /// OURS: point object marker half-size in pixels.
 pub const POINT_HALF_PX: f64 = 2.5;
+/// MEASURED narwhal3d/pointdisplay.py: DEFAULT_SIZE_PX, CONTROL_POLYGON_DASH_PX / _GAP_PX.
+pub const MARKER_SIZE_PX: f64 = 7.0;
+pub const POLYGON_DASH_PX: f64 = 4.0;
+pub const POLYGON_GAP_PX: f64 = 4.0;
+/// MEASURED narwhal3d/ui.py ACTIVE_CONTROL_POINT_COLOR (a selected control point).
+pub const ACTIVE_CONTROL_POINT: [f64; 4] = [1.0, 0.85, 0.1, 1.0];
+/// MEASURED narwhal3d/ui.py SNAP_MARKER_COLOR (= SNAP_LABEL_COLOR) and SNAP_MARKER_PX.
+pub const SNAP_MARKER_COLOR: [f64; 4] = [0.80, 0.10, 0.40, 1.0];
+pub const SNAP_MARKER_PX: f64 = 7.0;
+/// MEASURED narwhal3d/ui.py HOVER_PICK_COLOR: the object a selection step would take.
+pub const HOVER_PICK_COLOR: [f64; 4] = [1.0, 0.55, 0.15, 1.0];
+/// MEASURED ui_core ui_hover_highlight_snapshot POINT_SQUARE_HALF_PX / FACE_FILL_ALPHA.
+pub const HOVER_POINT_HALF_PX: f64 =
+    narwhal_ui_core::ui_hover_highlight_snapshot::POINT_SQUARE_HALF_PX;
+pub const HOVER_FACE_ALPHA: f64 = narwhal_ui_core::ui_hover_highlight_snapshot::FACE_FILL_ALPHA;
+/// MEASURED narwhal3d/ui.py WINDOW_RECT_COLOR, CROSSING_RECT_COLOR,
+/// SELECTION_RECT_FILL_ALPHA and SELECTION_RECT_STROKE_PX.
+pub const WINDOW_RECT_COLOR: [f64; 4] = [0.20, 0.45, 0.95, 1.0];
+pub const CROSSING_RECT_COLOR: [f64; 4] = [0.15, 0.70, 0.30, 1.0];
+pub const SELECTION_RECT_FILL_ALPHA: f64 = 0.16;
+pub const SELECTION_RECT_STROKE_PX: f64 = 2.0;
 /// Baseline above a row's bottom edge.
 const BASELINE: f64 = 5.0;
-pub const THEME: ThemeId = ThemeId::Dark;
+/// MEASURED narwhal3d/design.py `DEFAULT_THEME`: the Blender app opens Light.
+pub const DEFAULT_THEME: ThemeId = ThemeId::Light;
+
+/// The theme the Blender app chooses (narwhal3d/design.py `theme_name`): a valid
+/// `NARWHAL3D_THEME` (trimmed, any case: ui_core `normalize_theme_name`, which
+/// design.py calls), else the saved `theme` preference (preferences.py `get`,
+/// choices exactly "light" / "dark"), else [`DEFAULT_THEME`].
+pub fn resolve_theme(env: Option<&str>, saved: Option<&str>) -> ThemeId {
+    if let Some(t) = env.and_then(narwhal_ui_core::theme::normalize_theme_name) {
+        return t;
+    }
+    match saved {
+        Some("light") => ThemeId::Light,
+        Some("dark") => ThemeId::Dark,
+        _ => DEFAULT_THEME,
+    }
+}
+
+static THEME_CELL: std::sync::OnceLock<ThemeId> = std::sync::OnceLock::new();
+#[cfg(test)]
+thread_local! {
+    /// Tests pick a theme per thread (the process theme is chosen once).
+    pub static TEST_THEME: std::cell::Cell<Option<ThemeId>> = const { std::cell::Cell::new(None) };
+}
+
+/// The host's theme, chosen once at start like design.py's module-level `THEME`.
+pub fn theme() -> ThemeId {
+    #[cfg(test)]
+    if let Some(t) = TEST_THEME.with(|c| c.get()) {
+        return t;
+    }
+    *THEME_CELL.get_or_init(|| {
+        let env = std::env::var("NARWHAL3D_THEME").ok();
+        let saved = crate::prefs::path()
+            .ok()
+            .map(|p| narwhal_application_core::user_settings::read_preferences(&p))
+            .and_then(|m| m.get("theme").and_then(|v| v.as_str()).map(str::to_owned));
+        resolve_theme(env.as_deref(), saved.as_deref())
+    })
+}
 
 pub fn band_height() -> u32 {
     STATUS_H + COMMAND_H
@@ -63,7 +123,7 @@ pub fn viewport_height(height: u32) -> u32 {
 }
 
 pub fn token(name: &str) -> [f64; 4] {
-    let c = token_rgb(THEME, name).unwrap_or([255, 0, 255]);
+    let c = token_rgb(theme(), name).unwrap_or([255, 0, 255]);
     [
         c[0] as f64 / 255.0,
         c[1] as f64 / 255.0,
@@ -143,11 +203,19 @@ pub struct LayerPopup {
 /// Display-only marks over the viewport, in frame pixels (y down).
 /// A linear RGBA colour.
 pub type Rgba = [f64; 4];
+/// A control-polygon run in window pixels (None: a point behind the camera).
+pub type PolygonRun = Vec<Option<(f64, f64)>>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Marks {
-    /// Point objects: position, colour.
-    pub points: Vec<((f64, f64), [f64; 4])>,
+    /// Point markers (point objects, control points): position, colour and the
+    /// marker style (`narwhal_pure_core::pointdisplay::Style` as u32), drawn as the
+    /// Blender host draws them (`pointdisplay.marker`, [`MARKER_SIZE_PX`]).
+    pub points: Vec<((f64, f64), [f64; 4], u32)>,
+    /// Control polygons in window pixels (None breaks a run: behind the camera),
+    /// drawn dashed under the markers.
+    /// Each with its view's window rect `[x0, y0, width, height]` (it clips there).
+    pub polygon: Vec<([f64; 4], PolygonRun)>,
     /// Rubber-band segments of the running command.
     pub preview: Vec<[(f64, f64); 2]>,
     /// The Gumball: coloured segments and filled triangles (window pixels).
@@ -159,6 +227,14 @@ pub struct Marks {
     pub part_points: Vec<(f64, f64)>,
     /// Annotation text: anchor (window pixels), colour, text.
     pub labels: Vec<((f64, f64), Rgba, String)>,
+    /// The object a selection step would take, outlined (window pixels).
+    pub hover: Vec<[(f64, f64); 2]>,
+    /// The hovered face (Choose-object row) filled, and hovered vertices as squares, in
+    /// HOVER_PICK_COLOR (ui_core `ui_hover_highlight_snapshot`).
+    pub hover_tris: Vec<[(f64, f64); 3]>,
+    pub hover_points: Vec<(f64, f64)>,
+    /// The "Choose object" row under the cursor (drawn highlighted).
+    pub choose_hover: Option<usize>,
     /// The active object snap: position and its name.
     pub snap: Option<((f64, f64), &'static str)>,
     /// Visible viewports: window rect `[x0, y0, width, height]` and title.
@@ -202,6 +278,9 @@ struct Layout {
     popup: Option<completion::CompletionSnapshot>,
 }
 
+/// The first painter image id of Library thumbnails (above the chrome's icons).
+pub const THUMB_ID_BASE: u32 = 50_000;
+
 pub struct HostUi {
     pub cmd: CommandLine,
     /// The running command's prompt; `None` shows the idle "Command:".
@@ -217,6 +296,11 @@ pub struct HostUi {
     pub chrome_state: ChromeState,
     /// The pending AI batch's approval card text, if one waits for the person.
     pub review: Option<String>,
+    /// Images to register with the painter before the next paint: (id, width, height,
+    /// RGBA8 rows top first). Library thumbnails use ids from [`THUMB_ID_BASE`].
+    pub pending_images: Vec<(u32, u32, u32, Vec<u8>)>,
+    /// Image ids the painter refused: never drawn (their tiles fall back to plain).
+    pub failed_images: std::collections::BTreeSet<u32>,
     /// The open layer colour picker or layer context menu.
     pub layer_popup: Option<LayerPopup>,
     /// The open Osnap popup: its top-left and the rows it shows.
@@ -225,6 +309,8 @@ pub struct HostUi {
     pub choose_popup: Option<([f64; 2], Vec<String>)>,
     /// The open Properties picker: its top-left and rows (label, optional swatch).
     pub prop_popup: Option<PropPopup>,
+    /// The open modal dialog, over everything (see `app::dialogs`).
+    pub dialog: Option<narwhal_host_chrome::Dialog>,
     /// The selection rectangle being dragged (`x0, y0, x1, y1`, window pixels).
     pub sel_rect: Option<[f64; 4]>,
 }
@@ -254,14 +340,29 @@ impl HostUi {
                 .collect(),
             layout: None,
             chrome: None,
-            chrome_state: ChromeState::default(),
+            chrome_state: ChromeState {
+                theme: theme(),
+                ..ChromeState::default()
+            },
             review: None,
+            pending_images: Vec::new(),
+            failed_images: Default::default(),
             layer_popup: None,
             osnap_popup: None,
             choose_popup: None,
             prop_popup: None,
+            dialog: None,
             sel_rect: None,
         }
+    }
+
+    /// The row of the open "Choose object" menu under window pixel (x, y).
+    pub fn choose_row_at(&self, x: f64, y: f64) -> Option<usize> {
+        let (at, rows) = self.choose_popup.as_ref()?;
+        (0..rows.len()).find(|&k| {
+            let r = layer_popup::menu_row(*at, k);
+            x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]
+        })
     }
 
     /// Turns the chrome on; `registered` are the command keys the host can run.
@@ -295,6 +396,21 @@ impl HostUi {
             console: [0.0, s, w, s + COMMAND_H as f64],
             viewport: [0.0, 0.0, w, viewport_height(height) as f64],
         }
+    }
+
+    /// The id of the status-bar pane at frame pixel (x, y) ("gumball", "osnap", ...).
+    pub fn status_pane_at(&self, x: f64, y: f64, width: u32, height: u32) -> Option<String> {
+        let ly = height as f64 - y;
+        if !(0.0..self.bands(width, height).status_h).contains(&ly) {
+            return None;
+        }
+        let cells = self.cells();
+        let spans = golden::statusbar_spans(&cells);
+        cells
+            .iter()
+            .zip(spans)
+            .find(|(_, (a, b))| (*a..*b).contains(&x))
+            .and_then(|(c, _)| c["id"].as_str().map(str::to_string))
     }
 
     pub fn flag(&self, key: &str) -> bool {
@@ -480,17 +596,7 @@ impl HostUi {
             }
             return Click::Band;
         }
-        if ly >= b.status_h {
-            return Click::Band;
-        }
-        let cells = self.cells();
-        let spans = golden::statusbar_spans(&cells);
-        let Some(id) = cells
-            .iter()
-            .zip(spans)
-            .find(|(_, (a, b))| (*a..*b).contains(&x))
-            .and_then(|(c, _)| c["id"].as_str().map(str::to_string))
-        else {
+        let Some(id) = self.status_pane_at(x, y, width, height) else {
             return Click::Band;
         };
         // The host always has a viewport session and no separate Osnap panel, so the
@@ -558,9 +664,53 @@ impl HostUi {
         }
 
         // Viewport marks.
-        for &((x, y), c) in &self.marks.points {
-            let s = POINT_HALF_PX;
-            l.rect(flip([x - s, y - s, x + s, y + s]), c)?;
+        // The control polygon first (dashed, MEASURED ui.py: CONTROL_POLYGON at alpha
+        // 0.9, dash 4 / gap 4 px carried across segments), then the markers on top.
+        use narwhal_pure_core::pointdisplay as pd;
+        for (rect, run) in &self.marks.polygon {
+            let mut dashes: Vec<f32> = Vec::new();
+            let valid: Vec<u8> = run.iter().map(|p| p.is_some() as u8).collect();
+            let xy: Vec<f64> = run
+                .iter()
+                .flat_map(|p| {
+                    let (x, y) = p.unwrap_or((0.0, 0.0));
+                    [x, h - y]
+                })
+                .collect();
+            if let Ok(segs) = pd::dashed_polyline(&xy, &valid, POLYGON_DASH_PX, POLYGON_GAP_PX) {
+                dashes.extend(segs.iter().flat_map(|p| [p[0] as f32, p[1] as f32]));
+            }
+            if !dashes.is_empty() {
+                let mut c = token("CONTROL_POLYGON");
+                c[3] = 0.9;
+                let [x0, y0, w, hh] = *rect;
+                l.clip_push(x0 as i32, (h - y0 - hh) as i32, w as i32, hh as i32)?;
+                l.blend(true)?;
+                l.lines(&dashes, c)?;
+                l.clip_pop()?;
+            }
+        }
+        for &((x, y), c, style) in &self.marks.points {
+            let Some(st) = pd::Style::from_u32(style) else {
+                continue;
+            };
+            let Ok((fill, outline)) = pd::marker(st, x, h - y, MARKER_SIZE_PX) else {
+                continue;
+            };
+            if !fill.is_empty() {
+                let f: Vec<f32> = fill
+                    .iter()
+                    .flat_map(|p| [p[0] as f32, p[1] as f32])
+                    .collect();
+                l.tris(&f, if st.fill_is_white() { [1.0; 4] } else { c })?;
+            }
+            if !outline.is_empty() {
+                let o: Vec<f32> = outline
+                    .iter()
+                    .flat_map(|p| [p[0] as f32, p[1] as f32])
+                    .collect();
+                l.lines(&o, c)?;
+            }
         }
         for seg in &self.marks.preview {
             let [(x0, y0), (x1, y1)] = *seg;
@@ -581,14 +731,16 @@ impl HostUi {
                 )?;
             }
         }
-        // Selected sub-objects in the selection colour (faces translucent).
-        let sel = [1.0, 1.0, 0.0, 1.0];
+        // Selected sub-objects in the selection colour (faces translucent). MEASURED
+        // narwhal3d/ui.py `draw_subobject_highlight`: SUBOBJECT_COLOR, faces at 0.35
+        // alpha, edges 3 px, vertices 8 px squares.
+        let sel = crate::render::SELECTED.map(|v| v as f64);
         for t in &self.marks.part_tris {
             let v: Vec<f32> = t
                 .iter()
                 .flat_map(|&(x, y)| [x as f32, (h - y) as f32])
                 .collect();
-            l.tris(&v, [1.0, 1.0, 0.0, 0.35])?;
+            l.tris(&v, [sel[0], sel[1], sel[2], 0.35])?;
         }
         if !self.marks.parts.is_empty() {
             l.line_width(3.0)?;
@@ -601,7 +753,7 @@ impl HostUi {
             l.line_width(1.0)?;
         }
         for (x, y) in &self.marks.part_points {
-            l.rect(flip([x - 3.0, y - 3.0, x + 3.0, y + 3.0]), sel)?;
+            l.rect(flip([x - 4.0, y - 4.0, x + 4.0, y + 4.0]), sel)?;
         }
         for (c, t) in &self.marks.gumball_tris {
             let v: Vec<f32> = t
@@ -620,10 +772,37 @@ impl HostUi {
             }
             l.line_width(1.0)?;
         }
+        // MEASURED ui.py draw_hover_pick (ui_core `ui_hover_highlight_snapshot`):
+        // vertex squares of half POINT_SQUARE_HALF_PX, faces at FACE_FILL_ALPHA, then
+        // the lines, all in HOVER_PICK_COLOR.
+        for (x, y) in &self.marks.hover_points {
+            let hs = HOVER_POINT_HALF_PX;
+            l.rect(flip([x - hs, y - hs, x + hs, y + hs]), HOVER_PICK_COLOR)?;
+        }
+        if !self.marks.hover_tris.is_empty() {
+            let v: Vec<f32> = self
+                .marks
+                .hover_tris
+                .iter()
+                .flatten()
+                .flat_map(|&(x, y)| [x as f32, (h - y) as f32])
+                .collect();
+            let [r, g, b, _] = HOVER_PICK_COLOR;
+            l.tris(&v, [r, g, b, HOVER_FACE_ALPHA])?;
+        }
+        for [(x0, y0), (x1, y1)] in &self.marks.hover {
+            l.lines(
+                &[*x0 as f32, (h - y0) as f32, *x1 as f32, (h - y1) as f32],
+                HOVER_PICK_COLOR,
+            )?;
+        }
+        // MEASURED narwhal3d/ui.py snap marker: SNAP_MARKER_COLOR box of half-width
+        // SNAP_MARKER_PX at 1 px, the label in SNAP_LABEL_COLOR at
+        // (x + h + 4, y + h - 2) y up (ui_core `ui_snap_marker::snap_marker`).
         if let Some(((x, y), label)) = self.marks.snap {
-            let c = token("OSNAP_BG");
-            let r = flip([x - 4.0, y - 4.0, x + 4.0, y + 4.0]);
-            l.line_width(2.0)?;
+            let c = SNAP_MARKER_COLOR;
+            let hs = SNAP_MARKER_PX;
+            let r = flip([x - hs, y - hs, x + hs, y + hs]);
             l.lines(
                 &[
                     r[0], r[1], r[2], r[1], r[2], r[1], r[2], r[3], r[2], r[3], r[0], r[3], r[0],
@@ -632,12 +811,18 @@ impl HostUi {
                 .map(|v| v as f32),
                 c,
             )?;
-            l.line_width(1.0)?;
-            l.text(x + 8.0, h - y - 16.0, FONT_PX, 0, c, label.as_bytes())?;
+            l.text(
+                x + hs + 4.0,
+                h - y + hs - 2.0,
+                FONT_PX,
+                0,
+                c,
+                label.as_bytes(),
+            )?;
         }
 
         let b = self.bands(width, height);
-        golden::draw_statusbar(&mut l, THEME, &self.cells(), w, 0.0, b.status_h)?;
+        golden::draw_statusbar(&mut l, theme(), &self.cells(), w, 0.0, b.status_h)?;
 
         // Command line.
         let y0 = b.console[1];
@@ -832,18 +1017,30 @@ impl HostUi {
         if let Some(c) = self.chrome.as_mut() {
             c.layout(width, height, &self.chrome_state, measure, &mut l)?;
         }
-        // The selection rectangle: Window solid edges, Crossing (right to left) thinner.
+        // The selection rectangle. MEASURED narwhal3d/ui.py (point marker draw, `drag`):
+        // a translucent fill (SELECTION_RECT_FILL_ALPHA) then a SELECTION_RECT_STROKE_PX
+        // stroke, blue for Window and green for Crossing (right to left).
         if let Some([x0, y0, x1, y1]) = self.sel_rect {
-            let t = if x1 < x0 { 1.0 } else { 2.0 };
+            let t = SELECTION_RECT_STROKE_PX;
             let (a, b) = (x0.min(x1), x0.max(x1));
             let (c, d) = (y0.min(y1), y0.max(y1));
+            let stroke = if x1 < x0 {
+                CROSSING_RECT_COLOR
+            } else {
+                WINDOW_RECT_COLOR
+            };
+            l.blend(true)?;
+            l.rect(
+                flip([a, c, b, d]),
+                [stroke[0], stroke[1], stroke[2], SELECTION_RECT_FILL_ALPHA],
+            )?;
             for q in [
                 [a, c, b, c + t],
                 [a, d - t, b, d],
                 [a, c, a + t, d],
                 [b - t, c, b, d],
             ] {
-                l.rect(flip(q), token("CONSOLE_TEXT"))?;
+                l.rect(flip(q), stroke)?;
             }
         }
         // The "Choose object" menu, over the chrome.
@@ -854,12 +1051,20 @@ impl HostUi {
             l.rect(r(frame), token("CONSOLE_BG"))?;
             for (k, label) in rows.iter().enumerate() {
                 let q = layer_popup::menu_row(*at, k);
+                // MEASURED shell_popup.py theme / ui_core popup_paint_snapshot: the
+                // hovered row fills in ACCENT with its label in BAR_TEXT_STRONG.
+                let ink = if self.marks.choose_hover == Some(k) {
+                    l.rect(r(q), token("ACCENT"))?;
+                    token("BAR_TEXT_STRONG")
+                } else {
+                    token("CONSOLE_TEXT")
+                };
                 l.text(
                     q[0] + 10.0,
                     h - (q[1] + 16.0),
                     FONT_PX,
                     0,
-                    token("CONSOLE_TEXT"),
+                    ink,
                     label.as_bytes(),
                 )?;
             }
@@ -942,6 +1147,11 @@ impl HostUi {
                 }
             }
         }
+        // A modal dialog over everything.
+        let (theme, scale) = (self.chrome_state.theme, self.chrome_state.scale);
+        if let Some(d) = self.dialog.as_mut() {
+            d.paint(&mut l, width, height, theme, scale, measure)?;
+        }
         l.finish()
     }
 }
@@ -974,6 +1184,25 @@ impl Overlay {
         chrome.register_icons(&mut self.painter, &gpu.device, &gpu.queue, &dir)
     }
 
+    /// Registers the images the host queued ([`HostUi::pending_images`]).
+    pub fn register_pending(&mut self, gpu: &Gpu, ui: &mut HostUi) {
+        for (id, w, h, px) in std::mem::take(&mut ui.pending_images) {
+            if self
+                .painter
+                .register_image(&gpu.device, &gpu.queue, id, w, h, &px)
+                .is_err()
+            {
+                // A refused image must never fail the frame: its tile goes plain.
+                ui.failed_images.insert(id);
+                for a in &mut ui.chrome_state.library.assets {
+                    if a.image == Some(id) {
+                        a.image = None;
+                    }
+                }
+            }
+        }
+    }
+
     pub fn list(&mut self, ui: &mut HostUi, width: u32, height: u32) -> Result<PaintList, String> {
         let painter = &mut self.painter;
         let mut measure = |t: &str, px: f64| painter.measure(0, px as f32, t).unwrap_or(0.0) as f64;
@@ -993,6 +1222,7 @@ impl Overlay {
         width: u32,
         height: u32,
     ) -> Result<(), String> {
+        self.register_pending(gpu, ui);
         let list = self.list(ui, width, height)?;
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         self.painter
@@ -1092,6 +1322,46 @@ mod tests {
             |o| matches!(o, narwhal_ui_paint_wgpu::PaintOp::Text { text, .. } if text == "ab"),
         );
         assert!(typed, "no composition: the line draws whole");
+    }
+
+    /// MEASURED narwhal3d/design.py `theme_name` / `DEFAULT_THEME`: env first (any
+    /// case, trimmed), then the saved preference (exact), else Light.
+    #[test]
+    fn the_theme_is_chosen_like_the_blender_app() {
+        use ThemeId::{Dark, Light};
+        assert_eq!(resolve_theme(None, None), Light);
+        assert_eq!(resolve_theme(Some(""), None), Light);
+        assert_eq!(resolve_theme(Some(" DARK "), None), Dark);
+        assert_eq!(resolve_theme(Some("dark"), Some("light")), Dark);
+        assert_eq!(resolve_theme(Some("light"), Some("dark")), Light);
+        assert_eq!(resolve_theme(Some("blue"), Some("dark")), Dark);
+        assert_eq!(resolve_theme(None, Some("Dark")), Light);
+        assert_eq!(resolve_theme(Some("blue"), Some("x")), Light);
+    }
+
+    /// The chrome follows the host theme: the command console's background is the
+    /// theme's CONSOLE_BG (narwhal3d/design.py palettes via ui_core theme.rs: light
+    /// F7F9FC, dark 262626), and the docked chrome is given the same theme.
+    #[test]
+    fn the_console_and_chrome_draw_in_the_chosen_theme() {
+        for (t, want) in [
+            (ThemeId::Light, [0xF7, 0xF9, 0xFC]),
+            (ThemeId::Dark, [0x26, 0x26, 0x26]),
+        ] {
+            TEST_THEME.with(|c| c.set(Some(t)));
+            let mut ui = HostUi::new();
+            assert_eq!(ui.chrome_state.theme, t);
+            let list = decode_v4(&ui.encode(640, 400, &mut mono).unwrap()).unwrap();
+            let want = want.map(|v| v as f32 / 255.0);
+            let found = list.ops.iter().any(|o| match o {
+                narwhal_ui_paint_wgpu::PaintOp::Rect { rect, color } => {
+                    rect[2] - rect[0] > 300.0 && (0..3).all(|k| (color[k] - want[k]).abs() < 1e-3)
+                }
+                _ => false,
+            });
+            assert!(found, "{t:?}: console background {want:?}");
+        }
+        TEST_THEME.with(|c| c.set(None));
     }
 
     fn pane_x(ui: &HostUi, id: &str) -> f64 {

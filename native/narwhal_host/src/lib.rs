@@ -4,6 +4,7 @@
 //! objects with the selection core. Display data only: the document's exact NURBS
 //! geometry is never replaced by the meshes and polylines drawn here.
 
+pub mod ai;
 pub mod app;
 pub mod authority;
 pub mod automation;
@@ -76,6 +77,8 @@ pub fn mode_name(m: Mode) -> &'static str {
     match m {
         Mode::Shaded => "shaded",
         Mode::Wireframe => "wireframe",
+        Mode::Rendered => "rendered",
+        Mode::Ghosted => "ghosted",
     }
 }
 
@@ -84,6 +87,8 @@ pub fn mode_named(name: &str) -> Option<Mode> {
     match name {
         "shaded" => Some(Mode::Shaded),
         "wireframe" => Some(Mode::Wireframe),
+        "rendered" => Some(Mode::Rendered),
+        "ghosted" => Some(Mode::Ghosted),
         _ => None,
     }
 }
@@ -411,6 +416,21 @@ impl Scene {
         self.selected.clear();
     }
 
+    /// The selected objects' ids (stable across edits that re-list objects).
+    pub fn selected_ids(&self) -> Vec<[u8; 16]> {
+        self.selected
+            .iter()
+            .filter_map(|&k| self.doc.objects.get(k as usize).map(|o| o.id))
+            .collect()
+    }
+
+    /// Selects the objects with these ids (ones that are gone drop out).
+    pub fn reselect(&mut self, ids: &[[u8; 16]]) {
+        self.selected = (0..self.doc.objects.len() as u32)
+            .filter(|&k| ids.contains(&self.doc.objects[k as usize].id))
+            .collect();
+    }
+
     /// Re-samples wires (and exact solids) if the view scale moved enough; true when
     /// rebuilt.
     pub fn refresh_wires(&mut self) -> bool {
@@ -429,8 +449,9 @@ impl Scene {
             .unwrap_or([0.0; 3])
     }
 
-    /// Per-object colours: faces use the object colour; wires are dark in shaded mode
-    /// (OURS) and the object colour in wireframe; the selection is highlighted.
+    /// Per-object colours: faces use the object colour; wires on a black layer use the
+    /// theme WIRE colour, other wires are dark in shaded mode (OURS) and the object
+    /// colour in wireframe; the selection is highlighted.
     pub fn colors(&self, mode: Mode, wires: bool) -> Vec<[f32; 4]> {
         self.doc
             .objects
@@ -439,6 +460,12 @@ impl Scene {
             .map(|(k, o)| {
                 if self.selected.contains(&(k as u32)) {
                     return render::SELECTED;
+                }
+                // MEASURED narwhal3d/ui.py `_curve_colour_map` / `WIRE_COLOR`: a wire on a
+                // black (0, 0, 0) layer draws in the theme's WIRE colour, any other in
+                // its own colour.
+                if wires && o.color[..3] == [0, 0, 0] {
+                    return crate::ui::token("WIRE").map(|v| v as f32);
                 }
                 let c = o.color.map(|v| v as f32 / 255.0);
                 // OURS: black (the default layer colour) would shade as a silhouette; faces
@@ -472,6 +499,51 @@ impl Scene {
         }
     }
 
+    /// View `k` rendered offscreen at its own size: (width, height, RGBA8 rows top
+    /// first), as displayed (display mode, pictures, selection).
+    pub fn capture(&self, gpu: &Gpu, k: usize) -> Result<(u32, u32, Vec<u8>), String> {
+        let v = self.views.get(k).ok_or("no such view")?;
+        let mut cam = v.camera;
+        let (w, h) = (
+            cam.width.round().max(1.0) as u32,
+            cam.height.round().max(1.0) as u32,
+        );
+        cam.x0 = 0.0;
+        cam.y0 = 0.0;
+        let mut renderer = Renderer::new(gpu, render::viewport_format(gpu));
+        renderer.mode = v.mode;
+        self.upload(gpu, &mut renderer);
+        let t = render::Offscreen::new(gpu, w, h);
+        renderer.draw_view(gpu, &cam, v.mode, &t.color_view, &t.depth_view, true);
+        Ok((w, h, t.read(gpu)))
+    }
+
+    /// View `k` rendered offscreen as [`Scene::capture`] does, plus its depth: (width,
+    /// height, RGBA8 rows top first = the 4x-MSAA colour RESOLVED, depth rows top first
+    /// = SAMPLE 0 of the 4x-MSAA depth, 0 near .. 1 far, 1.0 where nothing drew; see
+    /// [`render::Renderer::read_depth`]).
+    pub fn render_readback(
+        &self,
+        gpu: &Gpu,
+        k: usize,
+    ) -> Result<(u32, u32, Vec<u8>, Vec<f32>), String> {
+        let v = self.views.get(k).ok_or("no such view")?;
+        let mut cam = v.camera;
+        let (w, h) = (
+            cam.width.round().max(1.0) as u32,
+            cam.height.round().max(1.0) as u32,
+        );
+        cam.x0 = 0.0;
+        cam.y0 = 0.0;
+        let mut renderer = Renderer::new(gpu, render::viewport_format(gpu));
+        renderer.mode = v.mode;
+        self.upload(gpu, &mut renderer);
+        let t = render::Offscreen::new(gpu, w, h);
+        renderer.draw_view(gpu, &cam, v.mode, &t.color_view, &t.depth_view, true);
+        let depth = renderer.read_depth(gpu).ok_or("no depth")?;
+        Ok((w, h, t.read(gpu), depth))
+    }
+
     /// Shows only the active view (`true`) or the four-view layout.
     pub fn maximize(&mut self, on: bool) {
         self.maximized = on;
@@ -480,18 +552,39 @@ impl Scene {
     }
 
     pub fn upload(&self, gpu: &Gpu, renderer: &mut Renderer) {
-        renderer.set_scene(
+        let skip: Vec<bool> = self
+            .doc
+            .objects
+            .iter()
+            .map(|o| self.doc.pictures.contains_key(&o.id))
+            .collect();
+        renderer.set_scene_skipping(
             gpu,
             self.centre(),
             &self.shaded,
             &self.colors(renderer.mode, false),
+            &skip,
         );
+        let pictures: Vec<&document::Picture> = self
+            .doc
+            .objects
+            .iter()
+            .filter_map(|o| self.doc.pictures.get(&o.id).map(|p| &**p))
+            .collect();
+        renderer.set_pictures(gpu, &pictures);
         renderer.set_wires(
             gpu,
             &self.wires,
             &self.colors(Mode::Shaded, true),
             &self.colors(Mode::Wireframe, true),
         );
+        let curves: Vec<bool> = self
+            .doc
+            .objects
+            .iter()
+            .map(|o| matches!(o.geometry, document::Geometry::Curve(_)))
+            .collect();
+        renderer.set_rendered_wires(gpu, &self.wires, &self.colors(Mode::Shaded, true), &curves);
         renderer.set_preview(gpu, &self.preview);
     }
 
@@ -594,7 +687,7 @@ mod pane_modes {
         let c = frame(&scene);
         assert_eq!(centre(&b, top), centre(&c, top));
         // A shaded pane shows the face; a wireframe pane shows the background through it.
-        let bg = render::BACKGROUND.map(|v| (v * 255.0).round() as i32);
+        let bg = render::background().map(|v| (v * 255.0).round() as i32);
         let is_bg = |p: [u8; 3]| (0..3).all(|k| (p[k] as i32 - bg[k]).abs() <= 3);
         assert!(is_bg(centre(&a, top)), "{:?}", centre(&a, top));
         assert!(!is_bg(centre(&a, front)), "{:?}", centre(&a, front));
@@ -649,9 +742,17 @@ mod pane_modes {
         let blended = px
             .chunks_exact(4)
             .filter(|p| {
-                // A grey-to-red (160,160,160)-(200,0,0) mixture: red rises as green and
-                // blue fall together (the red X axis is darker than the background).
-                p[0] >= 158 && p[1] > 20 && p[1] < 140 && (p[1] as i32 - p[2] as i32).abs() <= 3
+                // A background-to-red (200,0,0) mixture: every channel lies on the line
+                // between the theme background (MEASURED design.py DEFAULT_THEME light,
+                // VIEWPORT_BG AAB5C1) and the edge colour, partway along it.
+                let bg = render::background().map(|v| v * 255.0);
+                let edge = [200.0, 0.0, 0.0];
+                let t = (bg[1] - p[1] as f64) / bg[1];
+                (0.15..0.85).contains(&t)
+                    && (0..3).all(|c| {
+                        let want = bg[c] + (edge[c] - bg[c]) * t;
+                        (p[c] as f64 - want).abs() <= 12.0
+                    })
             })
             .count();
         assert!(blended > 20, "{blended} blended edge pixels");
@@ -681,6 +782,7 @@ mod pane_modes {
             let doc = Document {
                 objects,
                 locked: Default::default(),
+                ..Default::default()
             };
             let (w, h) = (64u32, 64u32);
             let mut scene = Scene::new(doc, w as f64, h as f64);
@@ -732,6 +834,507 @@ mod pane_modes {
         );
     }
 
+    /// The viewport's colours are the Blender host's theme colours (MEASURED
+    /// narwhal3d/grid_render.py `draw` and ui.py `VIEWPORT_BG`, `SELECT_COLOR`,
+    /// `WIRE_COLOR` / `_curve_colour_map`): background VIEWPORT_BG; minor and major grid
+    /// lines GRID_MINOR / GRID_MAJOR; the positive X and Y axes AXIS_X / AXIS_Y; a curve
+    /// on a black layer in WIRE, a selected one in SELECT_COLOR (1, 0.85, 0).
+    #[test]
+    fn viewport_background_grid_axes_and_wires_use_the_blender_host_colours() {
+        let line = |a: [f64; 3], b: [f64; 3], id: u8| document::Object {
+            id: [id; 16],
+            color: [0, 0, 0, 255],
+            geometry: document::Geometry::Curve(document::NurbsCurve {
+                order: 2,
+                knots: vec![0.0, 1.0],
+                cvs: vec![a[0], a[1], a[2], 1.0, b[0], b[1], b[2], 1.0],
+                rational: false,
+            }),
+        };
+        let doc = Document {
+            objects: vec![
+                line([-6.5, 2.5, 0.0], [-1.5, 2.5, 0.0], 1),
+                line([-6.5, 4.5, 0.0], [-1.5, 4.5, 0.0], 2),
+            ],
+            ..Default::default()
+        };
+        // Odd size: the axes (through the view centre) fall on pixel centres.
+        let mut scene = Scene::new(doc, 201.0, 201.0);
+        scene.active = 0;
+        scene.maximize(true);
+        scene.views[0].mode = Mode::Wireframe;
+        scene.views[0]
+            .camera
+            .zoom_extents([-12.0, -6.0, 0.0], [12.0, 6.0, 0.0]);
+        scene.selected = vec![1];
+        let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+        let (w, _h, px) = scene.capture(&gpu, 0).unwrap();
+        let cam = scene.views[0].camera;
+        let rgb = |c: [f64; 4]| c.map(|v| (v * 255.0).round() as i32);
+        // The colour nearest `want` within 1 px of world point `p` (a 1 px line may
+        // fall between pixels: multisampling leaves it a few levels off).
+        let best = |p: [f64; 3], want: [i32; 4]| {
+            let (x, y) = snap::project(&cam, p).unwrap();
+            let mut d = i32::MAX;
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let k = ((y as i32 + dy) as usize * w as usize + (x as i32 + dx) as usize) * 4;
+                    let e = (0..3)
+                        .map(|i| (px[k + i] as i32 - want[i]).abs())
+                        .max()
+                        .unwrap();
+                    d = d.min(e);
+                }
+            }
+            d
+        };
+        let tok = |n: &str| rgb(ui::token(n));
+        assert!(
+            best([-9.5, -4.5, 0.0], tok("VIEWPORT_BG")) <= 3,
+            "background"
+        );
+        assert!(
+            best([3.0, -4.5, 0.0], tok("GRID_MINOR")) <= 10,
+            "minor line"
+        );
+        assert!(
+            best([-10.0, -4.5, 0.0], tok("GRID_MAJOR")) <= 10,
+            "major line"
+        );
+        // The grid's ink blends with the background (MEASURED grid.frag.glsl `blendInk`
+        // and grid_render.py `draw`): MULTIPLY in a light theme shows min(axis, bg) per
+        // channel, ADDITIVE in a dark one max(axis, bg).
+        let bg = tok("VIEWPORT_BG");
+        let multiply = render::grid_multiply(
+            ui::token("GRID_MINOR").map(|v| v as f32),
+            ui::token("VIEWPORT_BG").map(|v| v as f32),
+        );
+        let shown = |n: &str| {
+            let c = tok(n);
+            [0, 1, 2, 3].map(|k| {
+                if multiply {
+                    c[k].min(bg[k])
+                } else {
+                    c[k].max(bg[k])
+                }
+            })
+        };
+        assert!(best([5.5, 0.0, 0.0], shown("AXIS_X")) <= 6, "X axis");
+        assert!(best([0.0, 3.5, 0.0], shown("AXIS_Y")) <= 6, "Y axis");
+        assert!(best([-4.0, 2.5, 0.0], tok("WIRE")) <= 6, "black layer wire");
+        let sel = rgb(render::SELECTED.map(|v| v as f64));
+        assert_eq!(sel, [255, 217, 0, 255]);
+        // The selected wire's hue: the brightest pixel across it has G / R = 0.85
+        // (multisampling may blend a 1 px line with the background, which keeps
+        // the hue close; the old (1, 1, 0) gives 1.0).
+        let (x, y) = snap::project(&cam, [-4.0, 4.5, 0.0]).unwrap();
+        let hot = (-2i32..=2)
+            .map(|dy| {
+                let k = ((y as i32 + dy) as usize * w as usize + x as usize) * 4;
+                [px[k] as f64, px[k + 1] as f64, px[k + 2] as f64]
+            })
+            .max_by(|a, b| a[0].total_cmp(&b[0]))
+            .unwrap();
+        let ratio = hot[1] / hot[0];
+        assert!(
+            hot[0] > 150.0 && (0.8..0.9).contains(&ratio),
+            "selected wire {hot:?}"
+        );
+    }
+
+    /// The viewport follows the host theme (MEASURED narwhal3d/grid_render.py `draw`
+    /// and ui.py `WIRE_COLOR`: design VIEWPORT_BG and WIRE; Light by default,
+    /// design.py `DEFAULT_THEME`): light AAB5C1 background with a black wire, dark
+    /// 2C2C2C with C9D1DB.
+    #[test]
+    fn the_viewport_draws_in_each_theme() {
+        for (t, bg, wire) in [
+            (
+                narwhal_ui_core::theme::ThemeId::Light,
+                [0xAA, 0xB5, 0xC1],
+                [0x00, 0x00, 0x00],
+            ),
+            (
+                narwhal_ui_core::theme::ThemeId::Dark,
+                [0x2C, 0x2C, 0x2C],
+                [0xC9, 0xD1, 0xDB],
+            ),
+        ] {
+            ui::TEST_THEME.with(|c| c.set(Some(t)));
+            let doc = Document {
+                objects: vec![document::Object {
+                    id: [1; 16],
+                    color: [0, 0, 0, 255],
+                    geometry: document::Geometry::Curve(document::NurbsCurve {
+                        order: 2,
+                        knots: vec![0.0, 1.0],
+                        cvs: vec![-6.5, 2.5, 0.0, 1.0, -1.5, 2.5, 0.0, 1.0],
+                        rational: false,
+                    }),
+                }],
+                ..Default::default()
+            };
+            let mut scene = Scene::new(doc, 201.0, 201.0);
+            scene.active = 0;
+            scene.maximize(true);
+            scene.views[0].mode = Mode::Wireframe;
+            scene.views[0]
+                .camera
+                .zoom_extents([-12.0, -6.0, 0.0], [12.0, 6.0, 0.0]);
+            let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+            let (w, _h, px) = scene.capture(&gpu, 0).unwrap();
+            let cam = scene.views[0].camera;
+            let near = |p: [f64; 3], want: [i32; 3]| {
+                let (x, y) = snap::project(&cam, p).unwrap();
+                let mut d = i32::MAX;
+                for dy in -1i32..=1 {
+                    for dx in -1i32..=1 {
+                        let k =
+                            ((y as i32 + dy) as usize * w as usize + (x as i32 + dx) as usize) * 4;
+                        let e = (0..3)
+                            .map(|i| (px[k + i] as i32 - want[i]).abs())
+                            .max()
+                            .unwrap();
+                        d = d.min(e);
+                    }
+                }
+                d
+            };
+            assert!(near([-9.5, -4.5, 0.0], bg) <= 3, "{t:?} background");
+            assert!(near([-4.0, 2.5, 0.0], wire) <= 6, "{t:?} wire");
+        }
+        ui::TEST_THEME.with(|c| c.set(None));
+    }
+
+    /// The grid matches the Blender app's analytic grid (MEASURED narwhal3d/grid_render.py
+    /// `draw`, shaders/grid.frag.glsl, ui.py grid draw handler): drawn after the scene and
+    /// depth-tested, so a face above the CPlane hides it and one below shows it through;
+    /// it lies on each view's CPlane (a Front view's grid is the world XZ plane); and its
+    /// lines fade out when too dense (2 px per period), leaving the plain background.
+    #[test]
+    fn the_grid_is_depth_tested_on_the_cplane_and_fades_when_dense() {
+        ui::TEST_THEME.with(|c| c.set(Some(narwhal_ui_core::theme::ThemeId::Light)));
+        let quad = |z: f64, id: u8| document::Object {
+            id: [id; 16],
+            color: [40, 90, 200, 255],
+            geometry: document::Geometry::Mesh {
+                vertices: vec![
+                    [-11.0, -5.0, z],
+                    [-1.0, -5.0, z],
+                    [-1.0, 5.0, z],
+                    [-11.0, 5.0, z],
+                ],
+                triangles: vec![[0, 1, 2], [0, 2, 3]],
+            },
+        };
+        let shot = |doc: Document, setup: &dyn Fn(&mut camera::Camera)| {
+            let mut scene = Scene::new(doc, 201.0, 201.0);
+            scene.active = 0;
+            scene.maximize(true);
+            scene.views[0].mode = Mode::Shaded;
+            scene.views[0].camera.parallel = true;
+            scene.views[0].camera.rotation = camera::VIEW_TOP;
+            scene.views[0].camera.cplane = camera::CPLANE_TOP;
+            scene.views[0]
+                .camera
+                .zoom_extents([-12.0, -6.0, 0.0], [12.0, 6.0, 0.0]);
+            setup(&mut scene.views[0].camera);
+            let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+            let (w, _h, px) = scene.capture(&gpu, 0).unwrap();
+            (scene.views[0].camera, w, px)
+        };
+        let at = |cam: &camera::Camera, w: u32, px: &[u8], p: [f64; 3]| {
+            let (x, y) = snap::project(cam, p).unwrap();
+            let k = (y as usize * w as usize + x as usize) * 4;
+            [px[k] as i32, px[k + 1] as i32, px[k + 2] as i32]
+        };
+        // Darkest pixel within 1 px of `p` (a 1 px line may straddle two pixels).
+        let darkest = |cam: &camera::Camera, w: u32, px: &[u8], p: [f64; 3]| {
+            let (x, y) = snap::project(cam, p).unwrap();
+            let mut best = [255; 3];
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let k = ((y as i32 + dy) as usize * w as usize + (x as i32 + dx) as usize) * 4;
+                    let c = [px[k] as i32, px[k + 1] as i32, px[k + 2] as i32];
+                    if c.iter().sum::<i32>() < best.iter().sum::<i32>() {
+                        best = c;
+                    }
+                }
+            }
+            best
+        };
+        let bg = ui::token("VIEWPORT_BG").map(|v| (v * 255.0).round() as i32);
+        let bg = [bg[0], bg[1], bg[2]];
+        let none = |_: &mut camera::Camera| {};
+        // A face above the grid hides it; one below shows the grid line through it.
+        let doc = |z| Document {
+            objects: vec![quad(z, 1)],
+            ..Default::default()
+        };
+        let (cam, w, above) = shot(doc(1.0), &none);
+        let (_, _, below) = shot(doc(-1.0), &none);
+        let on_line = [-3.0, -2.5, 0.0];
+        let between = [-3.5, -2.5, 0.0];
+        let face_a = at(&cam, w, &above, between);
+        let face_b = at(&cam, w, &below, between);
+        assert!(
+            (0..3).all(|k| (face_a[k] - face_b[k]).abs() <= 3),
+            "the face itself {face_a:?} {face_b:?}"
+        );
+        let hidden = darkest(&cam, w, &above, on_line);
+        assert!(
+            (0..3).all(|k| (hidden[k] - face_a[k]).abs() <= 3),
+            "a face above the grid hides its line: {hidden:?} vs face {face_a:?}"
+        );
+        let through = darkest(&cam, w, &below, on_line);
+        assert!(
+            through.iter().sum::<i32>() + 15 < face_b.iter().sum::<i32>(),
+            "the grid line shows over a face below it: {through:?} vs face {face_b:?}"
+        );
+        // A Front view (CPlane world XZ) draws its grid: a minor line at x = 3.
+        let front = |c: &mut camera::Camera| {
+            c.rotation = camera::VIEW_FRONT;
+            c.cplane = camera::CPLANE_FRONT;
+            c.zoom_extents([-12.0, 0.0, -6.0], [12.0, 0.0, 6.0]);
+        };
+        let (fcam, w, fpx) = shot(Document::default(), &front);
+        let line = darkest(&fcam, w, &fpx, [3.0, 0.0, -4.5]);
+        let gap = at(&fcam, w, &fpx, [3.5, 0.0, -4.5]);
+        assert!(
+            (0..3).all(|k| (gap[k] - bg[k]).abs() <= 3),
+            "between lines: background {gap:?}"
+        );
+        assert!(
+            line.iter().sum::<i32>() + 15 < bg.iter().sum::<i32>(),
+            "the Front view's XZ grid line at x = 3: {line:?} vs {bg:?}"
+        );
+        // Zoomed far out (about 7 units per pixel): both lattices are denser than 2 px
+        // per period, so away from the axes the grid fades to the background.
+        let far = |c: &mut camera::Camera| c.zoom_extents([-700.0; 3], [700.0; 3]);
+        let (zcam, w, zpx) = shot(Document::default(), &far);
+        for p in [[37.0, 53.0, 0.0], [-81.0, 29.0, 0.0], [113.0, -67.0, 0.0]] {
+            let c = at(&zcam, w, &zpx, p);
+            assert!(
+                (0..3).all(|k| (c[k] - bg[k]).abs() <= 2),
+                "faded at {p:?}: {c:?} vs {bg:?}"
+            );
+        }
+        ui::TEST_THEME.with(|c| c.set(None));
+    }
+
+    /// Rendered and Ghosted look like the Blender app's (MEASURED narwhal3d/ui.py
+    /// `set_display_mode`, `grid_shown_in`; pure_core display_modes POLICIES): Rendered
+    /// is a white background without grid, white lit faces and no surface edges, curves
+    /// still drawn; Ghosted shows faces at alpha 0.5 with what is behind them (a curve
+    /// under a face) visible, and keeps the grid and surface edges.
+    #[test]
+    fn rendered_and_ghosted_draw_like_the_blender_app() {
+        ui::TEST_THEME.with(|c| c.set(Some(narwhal_ui_core::theme::ThemeId::Light)));
+        let line = |a: [f64; 3], b: [f64; 3], id: u8| document::Object {
+            id: [id; 16],
+            color: [0, 0, 0, 255],
+            geometry: document::Geometry::Curve(document::NurbsCurve {
+                order: 2,
+                knots: vec![0.0, 1.0],
+                cvs: vec![a[0], a[1], a[2], 1.0, b[0], b[1], b[2], 1.0],
+                rational: false,
+            }),
+        };
+        let doc = || Document {
+            objects: vec![
+                document::Object {
+                    id: [1; 16],
+                    color: [40, 90, 200, 255],
+                    geometry: document::Geometry::Mesh {
+                        vertices: vec![
+                            [-11.0, -5.0, 1.0],
+                            [-1.0, -5.0, 1.0],
+                            [-1.0, 5.0, 1.0],
+                            [-11.0, 5.0, 1.0],
+                        ],
+                        triangles: vec![[0, 1, 2], [0, 2, 3]],
+                    },
+                },
+                // Under the face, and in the open.
+                line([-9.0, -2.5, 0.0], [-3.0, -2.5, 0.0], 2),
+                line([2.0, 3.5, 0.0], [8.0, 3.5, 0.0], 3),
+            ],
+            ..Default::default()
+        };
+        let shot = |mode: Mode| {
+            let mut scene = Scene::new(doc(), 201.0, 201.0);
+            scene.active = 0;
+            scene.maximize(true);
+            scene.views[0].mode = mode;
+            scene.views[0].camera.parallel = true;
+            scene.views[0].camera.rotation = camera::VIEW_TOP;
+            scene.views[0].camera.cplane = camera::CPLANE_TOP;
+            scene.views[0]
+                .camera
+                .zoom_extents([-12.0, -6.0, 0.0], [12.0, 6.0, 0.0]);
+            let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+            let (w, _h, px) = scene.capture(&gpu, 0).unwrap();
+            (scene.views[0].camera, w, px)
+        };
+        let get = |s: &(camera::Camera, u32, Vec<u8>), p: [f64; 3]| {
+            let (x, y) = snap::project(&s.0, p).unwrap();
+            let k = (y as usize * s.1 as usize + x as usize) * 4;
+            [s.2[k] as i32, s.2[k + 1] as i32, s.2[k + 2] as i32]
+        };
+        // Darkest pixel sum within 1 px (a 1 px line may straddle two rows).
+        let darkest = |s: &(camera::Camera, u32, Vec<u8>), p: [f64; 3]| {
+            let (x, y) = snap::project(&s.0, p).unwrap();
+            (-1i32..=1)
+                .flat_map(|dy| (-1i32..=1).map(move |dx| (dx, dy)))
+                .map(|(dx, dy)| {
+                    let k =
+                        ((y as i32 + dy) as usize * s.1 as usize + (x as i32 + dx) as usize) * 4;
+                    s.2[k] as i32 + s.2[k + 1] as i32 + s.2[k + 2] as i32
+                })
+                .min()
+                .unwrap()
+        };
+        let sum = |c: [i32; 3]| c[0] + c[1] + c[2];
+        let shaded = shot(Mode::Shaded);
+        let rendered = shot(Mode::Rendered);
+        let ghosted = shot(Mode::Ghosted);
+        let open = [4.5, -3.5, 0.0];
+        let grid_line = [3.0, -3.5, 0.0];
+        let face = [-6.0, 1.5, 1.0];
+        let under = [-6.0, -2.5, 0.0];
+        let edge = [-1.0, 1.5, 1.0];
+        let bg = ui::token("VIEWPORT_BG").map(|v| (v * 255.0).round() as i32);
+        // Rendered: white background, no grid line.
+        assert_eq!(get(&rendered, open), [255, 255, 255], "white background");
+        assert!(darkest(&rendered, grid_line) >= 3 * 253, "no grid");
+        // White lit face (grey, any brightness), not the object's blue.
+        let f = get(&rendered, face);
+        assert!(
+            f[0] == f[1] && f[1] == f[2] && f[0] > 80,
+            "white face {f:?}"
+        );
+        // No surface edges: along the face's x = -1 edge nothing darker than the face.
+        assert!(
+            darkest(&rendered, edge) + 6 >= sum(f),
+            "no edge in Rendered"
+        );
+        assert!(
+            darkest(&shaded, edge) + 60 < sum(get(&shaded, face)),
+            "Shaded edge"
+        );
+        // Curves still draw (black layer: light WIRE black); under an opaque face, hidden.
+        // (MSAA: a 1 px line between two pixel rows covers each partly.)
+        assert!(
+            darkest(&rendered, [5.0, 3.5, 0.0]) + 100 < 3 * 255,
+            "curve in Rendered"
+        );
+        assert!(
+            darkest(&rendered, under) + 6 >= sum(f),
+            "hidden under the face"
+        );
+        // Ghosted: the face is half its colour over the background; the curve under it
+        // shows through; the grid shows in the open.
+        let g = get(&ghosted, face);
+        let s = get(&shaded, face);
+        // (Channels where face and background differ: red and green here.)
+        for k in (0..3).filter(|&k| (s[k] - bg[k]).abs() > 30) {
+            let (lo, hi) = (s[k].min(bg[k]), s[k].max(bg[k]));
+            assert!(
+                g[k] > lo + 5 && g[k] < hi - 5,
+                "ghosted channel {k}: {g:?} between face {s:?} and bg {bg:?}"
+            );
+        }
+        assert!(
+            darkest(&ghosted, under) + 40 < sum(g),
+            "curve through the face"
+        );
+        assert!(darkest(&shaded, under) + 6 >= sum(s), "Shaded hides it");
+        assert!(
+            darkest(&ghosted, grid_line) + 15 < sum([bg[0], bg[1], bg[2]]),
+            "grid"
+        );
+        assert!(darkest(&ghosted, edge) + 40 < sum(g), "edges in Ghosted");
+        ui::TEST_THEME.with(|c| c.set(None));
+    }
+
+    /// Typed display modes resolve like the Blender app's (pure_core `lookup_mode` and
+    /// ui.py `set_display_mode` messages).
+    #[test]
+    fn display_mode_names_resolve_like_the_blender_app() {
+        use render::parse_mode;
+        assert_eq!(parse_mode("rendered"), Ok(Mode::Rendered));
+        assert_eq!(parse_mode("_Ghosted"), Ok(Mode::Ghosted));
+        assert_eq!(parse_mode("sh"), Ok(Mode::Shaded));
+        assert_eq!(
+            parse_mode("XRay"),
+            Err("the X-Ray display mode is not implemented yet".into())
+        );
+        assert_eq!(
+            parse_mode("Technical"),
+            Err("the Technical display mode is not implemented yet".into())
+        );
+        assert_eq!(parse_mode(""), Err("no display mode given".into()));
+        assert!(parse_mode("bogus")
+            .unwrap_err()
+            .contains("unknown display mode"));
+        for m in Mode::IMPLEMENTED {
+            assert_eq!(parse_mode(m.name()), Ok(m));
+            assert_eq!(mode_named(mode_name(m)), Some(m));
+        }
+    }
+
+    /// Perspective views sort glass by distance from the eye: of two half-clear layers
+    /// the nearer (green, z = 1, the eye above) is blended last, in either document
+    /// order.
+    #[test]
+    fn perspective_glass_is_sorted_from_the_eye() {
+        fn quad(z: f64, color: [u8; 4], id: u8) -> document::Object {
+            document::Object {
+                id: [id; 16],
+                color,
+                geometry: document::Geometry::Mesh {
+                    vertices: vec![
+                        [-5.0, -5.0, z],
+                        [5.0, -5.0, z],
+                        [5.0, 5.0, z],
+                        [-5.0, 5.0, z],
+                    ],
+                    triangles: vec![[0, 1, 2], [0, 2, 3]],
+                },
+            }
+        }
+        let (green, red) = ([0, 200, 0, 128], [200, 0, 0, 128]);
+        for objects in [
+            vec![quad(1.0, green, 1), quad(0.0, red, 2)],
+            vec![quad(0.0, red, 2), quad(1.0, green, 1)],
+        ] {
+            let doc = Document {
+                objects,
+                locked: Default::default(),
+                ..Default::default()
+            };
+            let (w, h) = (64u32, 64u32);
+            let mut scene = Scene::new(doc, w as f64, h as f64);
+            scene.active = 1; // Perspective
+            scene.maximize(true);
+            let cam = &mut scene.views[1].camera;
+            assert!(!cam.parallel);
+            cam.zoom_extents([-5.0, -5.0, 0.0], [5.0, 5.0, 1.0]);
+            let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+            let mut renderer = Renderer::new(&gpu, render::viewport_format(&gpu));
+            scene.upload(&gpu, &mut renderer);
+            let t = render::Offscreen::new(&gpu, w, h);
+            scene.draw(&gpu, &renderer, &t.color_view, &t.depth_view);
+            let px = t.read(&gpu);
+            // Sampled in the -x, -y quadrant, clear of the coloured X axis (theme AXIS_X
+            // red, which would add red under both layers). Correct order measured G 90 /
+            // R 65 on the dark theme.
+            let at = ((h / 2 - 7) * w + w / 2 - 9) as usize * 4;
+            let p = [px[at], px[at + 1], px[at + 2]];
+            assert!(p[1] > p[0] + 6, "the nearer glass is drawn last: {p:?}");
+        }
+    }
+
     /// Shading is linear light: a 50 % grey (sRGB 128) face lit at cos 0.5 (factor
     /// 0.35 + 0.65 * 0.5) shows sRGB(lin(128/255) * 0.675) = 107, not the gamma-space
     /// 128 * 0.675 = 86. The
@@ -750,7 +1353,7 @@ mod pane_modes {
         };
         let doc = Document {
             objects: vec![quad],
-            locked: Default::default(),
+            ..Default::default()
         };
         let (w, h) = (64u32, 64u32);
         let mut scene = Scene::new(doc, w as f64, h as f64);
@@ -778,6 +1381,56 @@ mod pane_modes {
         }
     }
 
+    /// `render_readback`: the resolved colour as `capture` gives it, and sample-0 depth
+    /// in [0, 1] -- a face where it drew, nearer for a nearer face, 1.0 where nothing.
+    #[test]
+    fn render_readback_gives_colour_and_sample0_depth() {
+        let quad = |z: f64, id: u8| document::Object {
+            id: [id; 16],
+            // Blue: the theme X axis (AXIS_X) is red and runs under the face.
+            color: [50, 50, 200, 255],
+            geometry: document::Geometry::Mesh {
+                vertices: vec![[1.0, -1.0, z], [7.0, -1.0, z], [7.0, 1.0, z], [1.0, 1.0, z]],
+                triangles: vec![[0, 1, 2], [0, 2, 3]],
+            },
+        };
+        let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+        let mut depths = vec![];
+        for z in [0.0, 3.0] {
+            let doc = Document {
+                objects: vec![quad(z, 1)],
+                ..Default::default()
+            };
+            let mut scene = Scene::new(doc, 64.0, 64.0);
+            scene.active = 0;
+            scene.maximize(true);
+            scene.views[0].camera.zoom_extents([-8.0; 3], [8.0; 3]);
+            let (w, h, rgba, depth) = scene.render_readback(&gpu, 0).unwrap();
+            assert_eq!(depth.len(), (w * h) as usize);
+            assert_eq!(
+                rgba,
+                scene.capture(&gpu, 0).unwrap().2,
+                "same colour as capture"
+            );
+            // Off-centre and not square, so a transposed or shifted read is caught:
+            // every pixel the face coloured has a face depth.
+            let mut face = vec![];
+            for k in 0..(w * h) as usize {
+                let p = &rgba[k * 4..k * 4 + 3];
+                if p[2] as i32 > p[1] as i32 + 60 {
+                    face.push(depth[k]);
+                }
+            }
+            assert!(face.len() > 20, "the face drew");
+            assert!(face.iter().all(|d| *d < 1.0), "colour and depth agree");
+            let centre = face.iter().sum::<f32>() / face.len() as f32;
+            assert!(centre > 0.0 && centre < 1.0, "the face: {centre}");
+            assert_eq!(depth[0], 1.0, "nothing drawn in the corner");
+            depths.push(centre);
+        }
+        assert!(depths[1] < depths[0], "a nearer face is nearer: {depths:?}");
+    }
+
     /// Display modes are saved per pane with the layout; a layout saved before per-pane
     /// modes keeps the current mode, and an unknown mode name is refused.
     #[test]
@@ -800,7 +1453,8 @@ mod pane_modes {
         u.views[k].mode = W;
         u.restore_layout(&old.to_string()).unwrap();
         assert!(u.views.iter().all(|v| v.mode == W));
-        old["views"][0]["mode"] = "rendered".into();
+        // An unknown name (Rendered is a mode now: pure_core display_modes POLICIES).
+        old["views"][0]["mode"] = "x-ray".into();
         let before = u.layout_json();
         assert!(u.restore_layout(&old.to_string()).is_err());
         assert_eq!(u.layout_json(), before, "a refused layout changes nothing");

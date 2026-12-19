@@ -618,6 +618,46 @@ impl Authority {
         }
     }
 
+    /// [`Authority::import`] moved by `offset` (the asset's own origin lands there), in
+    /// the same ONE Undo step. Exact objects move exactly (host_document transforms).
+    pub fn import_at(&mut self, path: &Path, offset: [f64; 3]) -> Result<usize, String> {
+        let layer = self.layer()?;
+        let step = has_ext(path, &["step", "stp"]);
+        if !step && !has_ext(path, &["3dm", "narwhal"]) {
+            return Err(format!(
+                "refused: importing {} is not implemented yet (STEP, .3dm and .narwhal are)",
+                path.display()
+            ));
+        }
+        let m = [
+            1.0, 0.0, 0.0, offset[0], 0.0, 1.0, 0.0, offset[1], 0.0, 0.0, 1.0, offset[2], 0.0, 0.0,
+            0.0, 1.0,
+        ];
+        let mut t = self.doc.begin("Import");
+        let made = if step {
+            t.import_step(path, layer)
+        } else {
+            t.insert_file(path, None)
+        };
+        let moved = made.and_then(|ids| {
+            for id in &ids {
+                let o = t.document().transformed_object(*id, &m)?;
+                t.replace_object(o)?;
+            }
+            Ok(ids.len())
+        });
+        match moved {
+            Ok(n) => {
+                t.commit();
+                Ok(n)
+            }
+            Err(e) => {
+                t.cancel();
+                Err(e.message().to_string())
+            }
+        }
+    }
+
     /// Insert a .3dm/.narwhal as a new block definition named after the file, with one
     /// instance placed by `xform` (row-major 4x4: the Insert prompts' point, scale and
     /// rotation). ONE Undo step. Returns the block name.
@@ -886,14 +926,21 @@ impl Authority {
                 hd::properties::Representation::Other => "not geometry",
             }
         ));
-        // A legacy stand-in: display triangles with no master to be the geometry.
-        if o.master.is_none()
-            && o.geometry.user_string(hd::DOCUMENT_FORM_KEY) == Some("triangulated")
-        {
-            out.push_str("; faceted legacy geometry (a triangulated stand-in, no exact form)");
+        if let Some(note) = geometry_note(o) {
+            out.push_str(&format!(
+                "; {note} (a triangulated stand-in, no exact form)"
+            ));
         }
         Ok(out)
     }
+}
+
+/// A note on what an object's geometry IS when the display is not the whole story:
+/// a legacy stand-in (display triangles with no master to be the geometry) is
+/// "faceted legacy geometry". None for ordinary geometry.
+pub fn geometry_note(o: &hd::Object) -> Option<&'static str> {
+    (o.master.is_none() && o.geometry.user_string(hd::DOCUMENT_FORM_KEY) == Some("triangulated"))
+        .then_some("faceted legacy geometry")
 }
 
 /// The save refusals the user can act on, with the way out (OURS wording).
@@ -1300,7 +1347,56 @@ pub fn display_cache(doc: &hd::Document) -> Result<crate::document::Document, St
         out.objects.extend(display_object(doc, id)?);
     }
     out.locked = locked_ids(doc, &out);
+    out.pictures = pictures(doc, &out, &Default::default(), &Default::default());
     Ok(out)
+}
+
+/// The Picture objects among `shown`: the image each object's material names (embedded
+/// in the document) on its rectangle. Unchanged objects keep `before`'s decode. An image
+/// the host cannot decode (not PNG or JPEG) is left out; its rectangle draws in its material.
+pub fn pictures(
+    doc: &hd::Document,
+    shown: &crate::document::Document,
+    before: &std::collections::BTreeMap<[u8; 16], std::sync::Arc<crate::document::Picture>>,
+    changed: &std::collections::HashSet<[u8; 16]>,
+) -> std::collections::BTreeMap<[u8; 16], std::sync::Arc<crate::document::Picture>> {
+    let mut out = std::collections::BTreeMap::new();
+    for o in &shown.objects {
+        if let Some(p) = before.get(&o.id).filter(|_| !changed.contains(&o.id)) {
+            out.insert(o.id, p.clone());
+            continue;
+        }
+        let Geometry::Brep { faces, .. } = &o.geometry else {
+            continue;
+        };
+        let [f] = faces.as_slice() else { continue };
+        let s = &f.surface;
+        if s.count != [2, 2] || s.order != [2, 2] {
+            continue;
+        }
+        let Ok(Some((_, bytes))) = doc.picture_image(hd::Id(o.id)) else {
+            continue;
+        };
+        let Ok((width, height, rgba)) = crate::document::decode_image(bytes) else {
+            continue;
+        };
+        let cv = |k: usize| {
+            let h = &s.cvs[k * 4..k * 4 + 4];
+            [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+        };
+        // u-major: (s, t) = (0,0), (0,1), (1,0), (1,1) are CVs 0, 1, 2, 3.
+        let corners = [cv(0), cv(2), cv(3), cv(1)];
+        out.insert(
+            o.id,
+            std::sync::Arc::new(crate::document::Picture {
+                corners,
+                width,
+                height,
+                rgba,
+            }),
+        );
+    }
+    out
 }
 
 /// MEASURED (Layers help: locking a parent layer locks its sublayers): a layer is
@@ -1417,5 +1513,7 @@ pub fn refresh_changed(
     }
     shown.objects = out;
     shown.locked = locked_ids(doc, shown);
+    let before = std::mem::take(&mut shown.pictures);
+    shown.pictures = pictures(doc, shown, &before, &changed);
     Ok(())
 }

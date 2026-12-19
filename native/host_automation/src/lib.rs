@@ -424,6 +424,12 @@ impl HostAutomation {
             .unwrap_or(Value::Null)
     }
 
+    /// The same modeling context as JSON, for a second Gate (the AI workflow session)
+    /// that must stage/decide/consume the batch against this document.
+    pub fn modeling_context(&self, doc: &Document, facts: &HostFacts) -> Value {
+        serde_json::to_value(self.context(doc, facts)).unwrap_or(Value::Null)
+    }
+
     /// The modeling Gate's document context (MEASURED: ai_modeling.context).
     pub(crate) fn context(&self, doc: &Document, facts: &HostFacts) -> Context {
         let (units, tolerance) = doc.units();

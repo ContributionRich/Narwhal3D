@@ -163,6 +163,44 @@ extern "C" uint8_t* nhd_display(const uint8_t* bytes, size_t n, size_t* size, ch
     return r;
 }
 
+// A polycurve's leaf segments (nested polycurves flattened), in order, each as
+// [f64 t0][f64 t1][u32 degree]: its interval of the polycurve's parameter and the degree
+// of its own NURBS form (a line or polyline segment is degree 1). Read for display only:
+// which control-polygon spans lie on the curve. Not a polycurve: an error.
+void put_leaves(Out& o, uint32_t& count, const ON_PolyCurve& pc, double a, double b) {
+    const ON_Interval whole = pc.Domain();
+    for (int i = 0; i < pc.Count(); ++i) {
+        const ON_Interval d = pc.SegmentDomain(i);
+        const double t0 = a + (b - a) * whole.NormalizedParameterAt(d[0]);
+        const double t1 = a + (b - a) * whole.NormalizedParameterAt(d[1]);
+        const ON_Curve* c = pc.SegmentCurve(i);
+        if (!c) throw std::runtime_error("a polycurve segment is missing");
+        if (const ON_PolyCurve* sub = ON_PolyCurve::Cast(c)) {
+            put_leaves(o, count, *sub, t0, t1);
+            continue;
+        }
+        o.f64(t0); o.f64(t1); o.u32(static_cast<uint32_t>(c->Degree()));
+        ++count;
+    }
+}
+
+extern "C" uint8_t* nhd_polycurve_leaves(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        const ON_PolyCurve* pc = ON_PolyCurve::Cast(g.get());
+        if (!pc) throw std::runtime_error("not a polycurve");
+        Out body;
+        uint32_t count = 0;
+        put_leaves(body, count, *pc, pc->Domain()[0], pc->Domain()[1]);
+        Out o;
+        o.u32(count);
+        o.b.insert(o.b.end(), body.b.begin(), body.b.end());
+        r = give(o.b, size);
+    });
+    return r;
+}
+
 // Builders: a point, a box brep, a brep of one untrimmed surface, and a planar face
 // bounded by closed curves (the first the outer boundary, the rest holes).
 extern "C" uint8_t* nhd_build_point(const double* xyz, size_t* size, char** error) {

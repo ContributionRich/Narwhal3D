@@ -62,6 +62,10 @@ pub fn widget_with(cam: &Camera, origin: P3, axes: [P3; 3]) -> Option<Widget> {
 }
 
 /// The handle under the mouse (index into `handles`).
+/// MEASURED narwhal3d/gumball.py HIGHLIGHT_COLOR: the handle under the cursor or
+/// being dragged.
+pub const HIGHLIGHT_COLOR: [f64; 4] = [1.0, 0.85, 0.1, 1.0];
+
 pub fn pick(cam: &Camera, w: &Widget, mouse: [f64; 2]) -> Option<usize> {
     let project = |p: P3| snap::project(cam, p).map(|(x, y)| [x, y]);
     hg::pick(&w.handles, &project, mouse, hg::DEFAULT_SIZE_PX)

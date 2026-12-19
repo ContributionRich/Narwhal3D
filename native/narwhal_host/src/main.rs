@@ -109,11 +109,8 @@ fn parse() -> Result<Args, String> {
                 );
             }
             "--mode" => {
-                a.mode = match value()?.as_str() {
-                    "shaded" => Mode::Shaded,
-                    "wireframe" => Mode::Wireframe,
-                    m => return Err(format!("unknown mode {m}")),
-                }
+                let m = value()?;
+                a.mode = narwhal_host::mode_named(&m).ok_or(format!("unknown mode {m}"))?;
             }
             "--pick" => {
                 let v = value()?;
@@ -276,6 +273,8 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
         replay(&mut app, std::slice::from_ref(e));
         overlay.list(&mut app.hud, args.size.0, args.size.1)?;
     }
+    // A scripted ViewCaptureToFile is written now (the headless frame's GPU).
+    narwhal_host::app::service_capture(&mut app, &gpu);
     let mut renderer = Renderer::new(&gpu, narwhal_host::render::viewport_format(&gpu));
     renderer.mode = app.mode;
     app.scene.upload(&gpu, &mut renderer);
@@ -362,6 +361,10 @@ mod window {
                 let _ = c.set_text(text.clone());
             }
             self.memory = Some(text);
+        }
+        fn get_image(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+            let i = self.system.as_mut()?.get_image().ok()?;
+            Some((i.width as u32, i.height as u32, i.bytes.into_owned()))
         }
     }
 
@@ -463,8 +466,17 @@ mod window {
                 | (if self.mods.alt_key() { MOD_ALT } else { 0 })
         }
 
-        fn apply(&mut self, c: Changed) {
+        fn apply(&mut self, mut c: Changed) {
             if let Some(live) = &mut self.live {
+                // ViewCaptureToFile: rendered offscreen with the window's GPU.
+                narwhal_host::app::service_capture(&mut self.app, &live.gpu);
+                // An AI viewport image the person allowed: rendered the same way.
+                if let Some(more) = narwhal_host::app::service_ai_capture(&mut self.app, &live.gpu)
+                {
+                    c.redraw |= more.redraw;
+                    c.upload |= more.upload;
+                    c.geometry |= more.geometry;
+                }
                 if std::mem::take(&mut self.app.scene.preview_dirty) {
                     live.renderer
                         .set_preview(&live.gpu, &self.app.scene.preview);
@@ -529,6 +541,16 @@ mod window {
                 el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
                     Instant::now() + std::time::Duration::from_secs(30),
                 ));
+            }
+            if self.app.ai_busy() {
+                // A turn in flight: its reply is taken within 50 ms (OURS) of arriving.
+                let c = self.app.ai_frame();
+                self.apply(c);
+                if self.app.ai_busy() {
+                    el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
+                        Instant::now() + std::time::Duration::from_millis(50),
+                    ));
+                }
             }
             if let Err(e) = self.app.autosave_tick(Instant::now()) {
                 self.app.hud.cmd.message(format!("AutoSave: {e}"));
@@ -715,6 +737,16 @@ mod window {
                     }
                     let c = self.app.cursor(position.x, position.y);
                     self.apply(c);
+                    if let Some(live) = &self.live {
+                        // MEASURED ui.py `_wanted_pick_cursor`: CROSSHAIR while a point
+                        // is wanted over a viewport.
+                        live.window
+                            .set_cursor(if self.app.pick_cursor(position.x, position.y) {
+                                winit::window::CursorIcon::Crosshair
+                            } else {
+                                winit::window::CursorIcon::Default
+                            });
+                    }
                 }
                 WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                     (MouseButton::Right, ElementState::Pressed) => {

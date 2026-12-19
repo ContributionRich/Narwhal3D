@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Modal dialogs over the whole window (host_chrome [`Dialog`]): the unsaved-changes
+//! question and the Units dialog. While one is open it takes every pointer and key
+//! event. Answers go to the same services the command line uses: the unsaved question
+//! answers the waiting [`super::docstate::DocPrompt`], and Units changes the document
+//! of record in ONE Undo step (`Transaction::set_units` + `set_tolerance`).
+//!
+//! MEASURED (Units help): changing the unit system asks whether to scale the geometry
+//! to match. Yes scales every object about the world origin; No keeps the numbers.
+
+use super::{App, Changed};
+use crate::camera::MOD_SHIFT;
+use narwhal_host_chrome::panels::dialog::unit_name;
+use narwhal_host_chrome::{Answer, Dialog, DialogInput, DialogKey, Outcome};
+use narwhal_ui_core::routing::Key;
+
+/// What the open dialog's answer is for.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Purpose {
+    Unsaved,
+    Units,
+    /// The scale question after Units: the chosen system and tolerance wait on it.
+    UnitsScale {
+        units: u32,
+        tolerance: f64,
+    },
+}
+
+fn redraw() -> Changed {
+    Changed {
+        redraw: true,
+        ..Default::default()
+    }
+}
+
+impl App {
+    /// A modal dialog is open.
+    pub fn dialog_open(&self) -> bool {
+        self.hud.dialog.is_some()
+    }
+
+    pub(super) fn open_dialog(&mut self, dialog: Dialog, purpose: Purpose) {
+        self.hud.dialog = Some(dialog);
+        self.dialog_purpose = Some(purpose);
+    }
+
+    /// Units: opens the dialog on the document's units and tolerance.
+    pub(super) fn units_command(&mut self) -> Result<String, String> {
+        self.ensure_authority()?;
+        let (units, tolerance) = self
+            .history
+            .authority
+            .as_ref()
+            .map(|a| a.doc.units())
+            .ok_or("Units: no document")?;
+        if self.hud.chrome.is_none() {
+            return Err("Units: the Units dialog needs the application window; \
+                        typed units are not implemented yet"
+                .into());
+        }
+        self.open_dialog(Dialog::units(units, tolerance), Purpose::Units);
+        Ok(String::new())
+    }
+
+    /// Pointer and key input while a dialog is open (None: no dialog).
+    pub(super) fn dialog_input(&mut self, input: DialogInput) -> Option<Changed> {
+        let d = self.hud.dialog.as_mut()?;
+        let outcome = d.event(&input, self.height as f64);
+        Some(self.dialog_outcome(outcome))
+    }
+
+    pub(super) fn dialog_key(&mut self, key: Key, mods: u32, text: &str) -> Option<Changed> {
+        self.hud.dialog.as_ref()?;
+        let k = match key {
+            Key::Ret | Key::NumpadEnter => DialogKey::Enter,
+            Key::Esc => DialogKey::Escape,
+            Key::Tab => DialogKey::Tab {
+                shift: mods & MOD_SHIFT != 0,
+            },
+            Key::Left => DialogKey::Left,
+            Key::Right => DialogKey::Right,
+            Key::BackSpace => DialogKey::Backspace,
+            _ => match text.chars().next() {
+                Some(c) if !c.is_control() => DialogKey::Char(c),
+                _ => return Some(Changed::default()),
+            },
+        };
+        self.dialog_input(DialogInput::Key(k))
+    }
+
+    fn dialog_outcome(&mut self, outcome: Outcome) -> Changed {
+        if outcome == Outcome::Pending {
+            return redraw();
+        }
+        self.hud.dialog = None;
+        let purpose = self.dialog_purpose.take();
+        match (purpose, outcome) {
+            (Some(Purpose::Unsaved), Outcome::Answer(a)) => {
+                let word = match a {
+                    Answer::Yes => "yes",
+                    Answer::No => "no",
+                    Answer::Cancel => "cancel",
+                };
+                let mut c = self.doc_prompt_input(word);
+                c.redraw = true;
+                c
+            }
+            (Some(Purpose::Units), Outcome::Units { units, tolerance }) => {
+                let now = self.history.authority.as_ref().map(|a| a.doc.units().0);
+                if now == Some(units) {
+                    return self.apply_units(units, false, tolerance);
+                }
+                let to = unit_name(units).unwrap_or("the new units");
+                self.open_dialog(
+                    Dialog::question(
+                        &format!("Scale the model to {to}?"),
+                        "Yes scales every object by the unit conversion; \
+                         No keeps the numbers as they are.",
+                    ),
+                    Purpose::UnitsScale { units, tolerance },
+                );
+                redraw()
+            }
+            (Some(Purpose::UnitsScale { units, tolerance }), Outcome::Answer(a)) => match a {
+                Answer::Yes => self.apply_units(units, true, tolerance),
+                Answer::No => self.apply_units(units, false, tolerance),
+                Answer::Cancel => {
+                    self.hud.cmd.message("Units: cancelled");
+                    redraw()
+                }
+            },
+            (Some(Purpose::Units), _) => {
+                self.hud.cmd.message("Units: cancelled");
+                redraw()
+            }
+            _ => redraw(),
+        }
+    }
+
+    /// Sets the unit system (scaling the geometry with `scale`) and the tolerance in one
+    /// Undo step.
+    fn apply_units(&mut self, units: u32, scale: bool, tolerance: f64) -> Changed {
+        let done = self.ensure_authority().and_then(|()| {
+            let a = self.history.authority.as_mut().expect("set above");
+            let mut t = a.doc.begin("Units");
+            let r = t
+                .set_units(units, scale)
+                .and_then(|f| t.set_tolerance(tolerance).map(|()| f));
+            match r {
+                Ok(f) => {
+                    t.commit();
+                    Ok(f)
+                }
+                Err(e) => {
+                    t.cancel();
+                    Err(e.message().to_string())
+                }
+            }
+        });
+        let done = done.and_then(|f| {
+            self.history.refresh_all(&mut self.scene.doc)?;
+            Ok(f)
+        });
+        self.scene.rebuild();
+        let name = unit_name(units).unwrap_or("?");
+        self.hud.cmd.message(match done {
+            Ok(f) if f != 1.0 => {
+                format!("Units: {name}, tolerance {tolerance}; the model was scaled by {f}")
+            }
+            Ok(_) => format!("Units: {name}, tolerance {tolerance}"),
+            Err(e) => format!("Units: {e}"),
+        });
+        self.sync();
+        Changed {
+            redraw: true,
+            geometry: false,
+            upload: true,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::typed;
+    use super::*;
+    use crate::document::Document;
+    use crate::render::Mode;
+    use crate::Scene;
+
+    fn mono(t: &str, _: f64) -> f64 {
+        t.chars().count() as f64 * 7.0
+    }
+
+    fn app() -> App {
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a
+    }
+
+    fn keys(a: &mut App, s: &str) {
+        for c in s.chars() {
+            a.key(Key::Other, 0, &c.to_string());
+        }
+    }
+
+    /// Units: a different unit system asks to scale; Yes scales the geometry, and the
+    /// units and tolerance change in ONE Undo step. Esc cancels without a change.
+    #[test]
+    fn the_units_dialog_changes_units_and_tolerance() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        let doc = |a: &App| a.history.authority.as_ref().unwrap().doc.units();
+        let (start, _) = doc(&a);
+        assert_eq!(start, 2, "a new document is in millimeters");
+        let undos = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        let n = undos(&a);
+        typed(&mut a, "Units\n");
+        assert!(a.dialog_open());
+        a.hud.encode(a.width, a.height, &mut mono).unwrap();
+        // Esc: nothing changes.
+        a.key(Key::Esc, 0, "");
+        assert!(!a.dialog_open());
+        assert_eq!(undos(&a), n);
+        typed(&mut a, "Units\n");
+        // Centimeters (one to the right of Millimeters), tolerance 0.005, Enter.
+        a.key(Key::Right, 0, "");
+        for _ in 0..8 {
+            a.key(Key::BackSpace, 0, "");
+        }
+        keys(&mut a, "0.005");
+        a.key(Key::Ret, 0, "");
+        let heading = a
+            .hud
+            .dialog
+            .as_ref()
+            .expect("the scale question")
+            .heading()
+            .to_string();
+        assert_eq!(heading, "Scale the model to Centimeters?");
+        assert_eq!(undos(&a), n, "nothing changes before the answer");
+        keys(&mut a, "y");
+        assert!(!a.dialog_open());
+        assert_eq!(doc(&a), (3, 0.005));
+        assert_eq!(undos(&a), n + 1, "one Undo step");
+        let crate::document::Geometry::Curve(c) = &a.scene.doc.objects[0].geometry else {
+            panic!("a curve");
+        };
+        let xmax = c
+            .cvs
+            .chunks(4)
+            .map(|p| p[0] / p[3])
+            .fold(f64::MIN, f64::max);
+        assert!((xmax - 1.0).abs() < 1e-12, "10 mm is 1 cm: {xmax}");
+        // Undo restores both.
+        typed(&mut a, "Undo\n");
+        assert_eq!(doc(&a).0, 2);
+    }
+
+    /// With the window, the unsaved-changes question is a dialog: its No discards and
+    /// goes on (New), its Cancel keeps the document.
+    #[test]
+    fn the_unsaved_question_is_a_dialog() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        assert!(a.is_dirty());
+        typed(&mut a, "New\n");
+        let d = a.hud.dialog.as_ref().expect("the question");
+        assert!(
+            d.heading().starts_with("Save changes to Untitled?"),
+            "{}",
+            d.heading()
+        );
+        a.key(Key::Esc, 0, "");
+        assert!(!a.dialog_open());
+        assert_eq!(a.scene.doc.objects.len(), 1, "Cancel keeps the document");
+        typed(&mut a, "New\n");
+        keys(&mut a, "n");
+        assert!(!a.dialog_open());
+        assert!(a.scene.doc.objects.is_empty(), "No discards and goes on");
+    }
+}

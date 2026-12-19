@@ -729,7 +729,7 @@ pub fn github_issue_url(category: &str, text: &str, body: &str, limit: i64) -> S
 }
 
 /// Dispatch JSON/UTF-8 text operations for FFI `narwhal_ui_report_panel_text_op_v1`.
-pub fn run_text_op(op: u32, input: &str) -> Result<String, ()> {
+pub(crate) fn run_text_op(op: u32, input: &str) -> Result<String, ()> {
     match op {
         0 => Ok(next_number(input).to_string()),
         1 => Ok(count_open(input).to_string()),

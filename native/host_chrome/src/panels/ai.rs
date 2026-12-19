@@ -1,0 +1,398 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The AI Assistant panel: the conversation, the message box and Send, the approval
+//! card of a proposed document change (Approve / Decline), and the settings (provider,
+//! model, endpoint, the NAME of the key's environment variable, and the consent that
+//! lets the assistant read the document and propose changes).
+//!
+//! The panel's state ([`AiPanel`]) is the host's. Clicks return [`Action`]s; the ones
+//! that only change this panel ([`AiPanel::apply`]) are applied by the host with one
+//! call, the rest (Send, Approve/Decline, Save settings) are the host's to run. Typed
+//! keys go to [`AiPanel::key`] while a field has the focus.
+//!
+//! OURS: the layout (settings above, conversation, card and message box at the
+//! bottom); the caret stays at the end of the focused field.
+
+use crate::panels::dialog::DialogKey;
+use crate::{rgba, Action, Chrome, ChromeState, Measure, Rect, Target};
+use narwhal_ui_core::draw_list::{DrawList, DrawListError};
+
+/// A text field of the panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiField {
+    Message,
+    Model,
+    Endpoint,
+    CredentialEnv,
+}
+
+/// What a key did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiKey {
+    /// No field has the focus.
+    Ignored,
+    Used,
+    /// Enter in the message box: send it.
+    Send,
+}
+
+/// The AI panel's state, owned by the host.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AiPanel {
+    /// `(role, text)`: role "user", "assistant" or "status".
+    pub lines: Vec<(String, String)>,
+    pub message: String,
+    pub focus: Option<AiField>,
+    /// A turn is in flight (Send is disabled).
+    pub busy: bool,
+    /// The proposed change awaiting the person ("Approve AI change: ...").
+    pub review: Option<String>,
+    pub settings_open: bool,
+    /// `(id, label)` the host offers, and the chosen index.
+    pub providers: Vec<(String, String)>,
+    pub provider: usize,
+    pub model: String,
+    pub endpoint: String,
+    pub credential_env: String,
+    /// Whether `credential_env` is set in the environment (never its value).
+    pub key_present: bool,
+    /// Consent: the assistant may read the document and propose changes.
+    pub include_document: bool,
+    /// The last result line.
+    pub status: String,
+}
+
+impl AiPanel {
+    fn field(&mut self, f: AiField) -> &mut String {
+        match f {
+            AiField::Message => &mut self.message,
+            AiField::Model => &mut self.model,
+            AiField::Endpoint => &mut self.endpoint,
+            AiField::CredentialEnv => &mut self.credential_env,
+        }
+    }
+
+    /// Applies an action that only changes this panel. False: not one of those.
+    pub fn apply(&mut self, a: &Action) -> bool {
+        match a {
+            Action::AiFocus(f) => self.focus = *f,
+            Action::AiToggleSettings => {
+                self.settings_open = !self.settings_open;
+                self.focus = None;
+            }
+            Action::AiNextProvider if !self.providers.is_empty() => {
+                self.provider = (self.provider + 1) % self.providers.len();
+            }
+            Action::AiToggleConsent => self.include_document = !self.include_document,
+            _ => return false,
+        }
+        true
+    }
+
+    /// A key while a field has the focus.
+    pub fn key(&mut self, key: &DialogKey) -> AiKey {
+        let Some(f) = self.focus else {
+            return AiKey::Ignored;
+        };
+        match key {
+            DialogKey::Escape => self.focus = None,
+            DialogKey::Backspace => {
+                self.field(f).pop();
+            }
+            DialogKey::Enter if f == AiField::Message => return AiKey::Send,
+            DialogKey::Enter => self.focus = None,
+            DialogKey::Char(c) => self.field(f).push(*c),
+            _ => {}
+        }
+        AiKey::Used
+    }
+}
+
+const PAD: f64 = 11.0; // OURS (Display panel pad)
+const ROW: f64 = 26.0; // OURS
+const GAP: f64 = 6.0; // OURS
+const LINE: f64 = 16.0; // OURS
+
+impl Chrome {
+    pub(crate) fn draw_ai(
+        &self,
+        l: &mut DrawList,
+        body: Rect,
+        state: &ChromeState,
+        measure: &mut Measure,
+        hits: &mut Vec<(Rect, Target)>,
+    ) -> Result<(), DrawListError> {
+        let (t, s) = (state.theme, state.scale);
+        let p = &state.ai;
+        let font = 12.0 * s;
+        let (pad, row, gap) = (PAD * s, ROW * s, GAP * s);
+        let x0 = body[0] + pad;
+        let x1 = (body[2] - pad).max(x0);
+        let mid = |b: Rect| (b[1] + b[3]) / 2.0 - font * 0.35;
+        let mut boxed =
+            |l: &mut DrawList, b: Rect, text: &str, target: Target, edge: &str, muted: bool| {
+                let hover = self.hover.as_ref() == Some(&target);
+                l.rect(b, rgba(t, edge))?;
+                l.rect(
+                    [b[0] + 1.0, b[1] + 1.0, b[2] - 1.0, b[3] - 1.0],
+                    rgba(t, if hover { "TOOL_HOVER" } else { "FIELD_BG" }),
+                )?;
+                l.clip_push(
+                    b[0] as i32,
+                    b[1] as i32,
+                    (b[2] - b[0]).max(0.0) as i32,
+                    (b[3] - b[1]).max(0.0) as i32,
+                )?;
+                l.text(
+                    b[0] + 6.0 * s,
+                    mid(b),
+                    font,
+                    0,
+                    rgba(t, if muted { "TEXT_MUTED" } else { "TEXT" }),
+                    text.as_bytes(),
+                )?;
+                l.clip_pop()?;
+                hits.push((b, target));
+                Ok::<(), DrawListError>(())
+            };
+        let edge = |f: AiField| {
+            if p.focus == Some(f) {
+                "ACCENT"
+            } else {
+                "BORDER"
+            }
+        };
+        let caret = |f: AiField, v: &str| {
+            if p.focus == Some(f) {
+                format!("{v}|")
+            } else {
+                v.to_string()
+            }
+        };
+        // Top: the settings toggle.
+        let mut y = body[3] - pad;
+        let label = if p.settings_open {
+            "Settings (close)"
+        } else {
+            "Settings"
+        };
+        boxed(
+            l,
+            [x0, y - row, x1, y],
+            label,
+            Target::AiSettings,
+            "BORDER",
+            false,
+        )?;
+        y -= row + gap;
+        if p.settings_open {
+            let prov = p.providers.get(p.provider).map_or("?", |(_, n)| n.as_str());
+            boxed(
+                l,
+                [x0, y - row, x1, y],
+                &format!("Provider: {prov}"),
+                Target::AiProvider,
+                "BORDER",
+                false,
+            )?;
+            y -= row + gap;
+            for (f, name, v) in [
+                (AiField::Model, "Model", &p.model),
+                (AiField::Endpoint, "Endpoint", &p.endpoint),
+                (AiField::CredentialEnv, "Key variable", &p.credential_env),
+            ] {
+                boxed(
+                    l,
+                    [x0, y - row, x1, y],
+                    &format!("{name}: {}", caret(f, v)),
+                    Target::AiField(f),
+                    edge(f),
+                    false,
+                )?;
+                y -= row + gap;
+            }
+            let key = if p.key_present {
+                "API key: set in the environment"
+            } else {
+                "API key: variable not set"
+            };
+            l.text(
+                x0,
+                y - 12.0 * s,
+                11.0 * s,
+                0,
+                rgba(t, "TEXT_MUTED"),
+                key.as_bytes(),
+            )?;
+            y -= LINE * s + gap;
+            let tick = if p.include_document { "[x]" } else { "[ ]" };
+            boxed(
+                l,
+                [x0, y - row, x1, y],
+                &format!("{tick} Let the assistant read the document and propose changes"),
+                Target::AiConsent,
+                "BORDER",
+                false,
+            )?;
+            y -= row + gap;
+            boxed(
+                l,
+                [x0, y - row, x1, y],
+                "Save settings",
+                Target::AiSave,
+                "ACCENT",
+                false,
+            )?;
+            y -= row + gap;
+        }
+        if !p.status.is_empty() {
+            l.text(
+                x0,
+                y - 12.0 * s,
+                11.0 * s,
+                0,
+                rgba(t, "TEXT_MUTED"),
+                p.status.as_bytes(),
+            )?;
+            y -= LINE * s + gap;
+        }
+        // Bottom up: the message box and Send, then the approval card.
+        let mut b = body[1] + pad;
+        let send_w = (70.0 * s).min((x1 - x0) / 3.0);
+        boxed(
+            l,
+            [x1 - send_w, b, x1, b + row],
+            if p.busy { "Sending..." } else { "Send" },
+            Target::AiSend,
+            "ACCENT",
+            p.busy,
+        )?;
+        let msg = if p.message.is_empty() && p.focus != Some(AiField::Message) {
+            "Ask the assistant...".to_string()
+        } else {
+            caret(AiField::Message, &p.message)
+        };
+        let shown = tail_fit(&msg, x1 - send_w - gap - x0 - 12.0 * s, font, measure);
+        boxed(
+            l,
+            [x0, b, x1 - send_w - gap, b + row],
+            &shown,
+            Target::AiField(AiField::Message),
+            edge(AiField::Message),
+            p.message.is_empty(),
+        )?;
+        b += row + gap;
+        if let Some(card) = &p.review {
+            let half = (x1 - x0 - gap) / 2.0;
+            boxed(
+                l,
+                [x0, b, x0 + half, b + row],
+                "Approve",
+                Target::AiDecide(true),
+                "ACCENT",
+                false,
+            )?;
+            boxed(
+                l,
+                [x0 + half + gap, b, x1, b + row],
+                "Decline",
+                Target::AiDecide(false),
+                "BORDER",
+                false,
+            )?;
+            b += row + gap;
+            let wrapped = wrap(card, x1 - x0, font, measure);
+            for line in wrapped.iter().rev() {
+                l.text(
+                    x0,
+                    b + 3.0 * s,
+                    font,
+                    0,
+                    rgba(t, "TEXT_STRONG"),
+                    line.as_bytes(),
+                )?;
+                b += LINE * s;
+            }
+            b += gap;
+        }
+        // The conversation, newest at the bottom, in the room left.
+        if y <= b {
+            return Ok(());
+        }
+        l.clip_push(
+            x0 as i32,
+            b as i32,
+            (x1 - x0) as i32,
+            (y - b).max(0.0) as i32,
+        )?;
+        if p.lines.is_empty() {
+            l.text(
+                x0,
+                y - 14.0 * s,
+                font,
+                0,
+                rgba(t, "TEXT_MUTED"),
+                b"No conversation yet",
+            )?;
+        }
+        let mut cy = b;
+        'out: for (role, text) in p.lines.iter().rev() {
+            let (prefix, colour) = match role.as_str() {
+                "user" => ("You: ", "TEXT_STRONG"),
+                "assistant" => ("AI: ", "TEXT"),
+                _ => ("", "TEXT_MUTED"),
+            };
+            let wrapped = wrap(&format!("{prefix}{text}"), x1 - x0, font, measure);
+            for line in wrapped.iter().rev() {
+                if cy + LINE * s > y {
+                    break 'out;
+                }
+                l.text(x0, cy + 3.0 * s, font, 0, rgba(t, colour), line.as_bytes())?;
+                cy += LINE * s;
+            }
+            cy += 4.0 * s;
+        }
+        l.clip_pop()?;
+        Ok(())
+    }
+
+    pub(crate) fn ai_click(target: Target) -> Vec<Action> {
+        let a = match target {
+            Target::AiSettings => Action::AiToggleSettings,
+            Target::AiProvider => Action::AiNextProvider,
+            Target::AiField(f) => Action::AiFocus(Some(f)),
+            Target::AiConsent => Action::AiToggleConsent,
+            Target::AiSave => Action::AiSaveSettings,
+            Target::AiSend => Action::AiSend,
+            Target::AiDecide(allow) => Action::AiDecide(allow),
+            _ => return vec![Action::Consumed],
+        };
+        vec![a, Action::Redraw]
+    }
+}
+
+/// `text` split into lines no wider than `width` (paragraphs kept).
+fn wrap(text: &str, width: f64, px: f64, measure: &mut Measure) -> Vec<String> {
+    let mut out = Vec::new();
+    for para in text.split('\n') {
+        let mut cur = String::new();
+        for c in para.chars() {
+            cur.push(c);
+            if measure(&cur, px) > width && cur.chars().count() > 1 {
+                cur.pop();
+                out.push(std::mem::take(&mut cur));
+                cur.push(c);
+            }
+        }
+        out.push(cur);
+    }
+    out
+}
+
+/// The END of `text` that fits `width` (the caret end of a field stays visible).
+fn tail_fit(text: &str, width: f64, px: f64, measure: &mut Measure) -> String {
+    let mut chars: Vec<char> = text.chars().collect();
+    while chars.len() > 1 && measure(&chars.iter().collect::<String>(), px) > width {
+        chars.remove(0);
+    }
+    chars.into_iter().collect()
+}

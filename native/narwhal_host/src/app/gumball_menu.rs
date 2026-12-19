@@ -16,9 +16,10 @@
 //! * AutoReset: "When an object is rotated, resets Gumball to align with CPlane or World
 //!   axes based on the initial alignment." Off by default (the Blender host's
 //!   `DEFAULT_AUTORESET`), so after a Rotate drag the widget keeps the turned axes.
-//! * Align to CPlane / World / View: the widget's axes (MEASURED wording). The origin
-//!   stays the selection's world bounding-box centre for every alignment (not yet the
-//!   CPlane-oriented box the help names -- recorded here, not hidden).
+//! * Align to CPlane / World / View: the widget's axes (MEASURED wording), and the
+//!   origin is the centre of the selection's box taken in that frame (MEASURED for
+//!   CPlane and World; View the same rule, OURS). Control-point and sub-object
+//!   selections keep their own centres.
 //! * Snappy / Smooth Dragging: object snaps used / ignored while dragging.
 //! * Drag Strength: "the amount of the gumball drag as a percentage of mouse movement";
 //!   default 100 %, clamped to 1..1000 % (host_gumball).
@@ -515,5 +516,53 @@ mod tests {
             let centre = [s[0] + 2.0, s[1], s[2]];
             assert_eq!(close(centre, [14.0, 5.0, 0.0]), snappy, "{centre:?}");
         }
+    }
+
+    /// MEASURED: right-clicking the status bar's Gumball pane shows the Gumball menu
+    /// (a left click still toggles the Gumball).
+    #[test]
+    fn the_status_pane_opens_the_menu_on_a_right_click() {
+        let mut a = selected_line();
+        // A frame wide enough for the whole status bar (App::new sets only the height).
+        a.width = 2000;
+        let (w, h) = (a.width, a.height);
+        let y = h as f64 - 3.0;
+        let x = (0..w)
+            .map(|x| x as f64)
+            .find(|&x| a.hud.status_pane_at(x, y, w, h).as_deref() == Some("gumball"))
+            .expect("a Gumball pane");
+        a.cursor(x, y);
+        a.right_click();
+        let rows = a.hud.choose_popup.clone().expect("the Gumball menu").1;
+        assert_eq!(rows.len(), ENTRIES.len());
+        a.hud.choose_popup = None;
+        a.popup_actions = None;
+        // Elsewhere on the status bar a right click is still Enter (no menu).
+        let other = (0..w)
+            .map(|x| x as f64)
+            .find(|&x| matches!(a.hud.status_pane_at(x, y, w, h).as_deref(), Some(p) if p != "gumball"))
+            .unwrap();
+        a.cursor(other, y);
+        a.right_click();
+        assert!(a.hud.choose_popup.is_none());
+    }
+
+    /// MEASURED: the origin is the box centre in the alignment's frame. An L polyline
+    /// (0,0)-(4,0)-(4,4) with the CPlane turned 45 degrees: the CPlane-oriented box
+    /// centre is (3,1,0); the World box centre is (2,2,0).
+    #[test]
+    fn the_origin_is_the_oriented_box_centre() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Polyline\n0,0,0\n4,0,0\n4,4,0\n\n");
+        a.scene.selected = vec![0];
+        let r = std::f64::consts::FRAC_1_SQRT_2;
+        a.scene.views[0].camera.cplane = [[0.0; 3], [r, r, 0.0], [-r, r, 0.0], [0.0, 0.0, 1.0]];
+        a.sync();
+        let o = widget(&a).frame.origin;
+        assert!(close(o, [3.0, 1.0, 0.0]), "CPlane box: {o:?}");
+        pick(&mut a, Entry::AlignWorld);
+        let o = widget(&a).frame.origin;
+        assert!(close(o, [2.0, 2.0, 0.0]), "World box: {o:?}");
     }
 }

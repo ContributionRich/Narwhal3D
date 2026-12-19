@@ -36,22 +36,121 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// into the target. 4 is the count every wgpu backend supports for these formats.
 pub const SAMPLES: u32 = 4;
 
-/// OURS: viewport colours as displayed (sRGB-encoded 0..1; the shader decodes them to
-/// linear light, so a flat colour shows exactly as written).
-pub const BACKGROUND: [f64; 4] = [0.627, 0.627, 0.627, 1.0];
-const GRID_MINOR: [f32; 4] = [0.55, 0.55, 0.55, 1.0];
-const GRID_MAJOR: [f32; 4] = [0.45, 0.45, 0.45, 1.0];
-const AXIS_X: [f32; 4] = [0.6, 0.1, 0.1, 1.0];
-const AXIS_Y: [f32; 4] = [0.1, 0.5, 0.1, 1.0];
-pub const SELECTED: [f32; 4] = [1.0, 1.0, 0.0, 1.0];
+/// Viewport colours as displayed (sRGB-encoded 0..1; the shader decodes them to
+/// linear light, so a flat colour shows exactly as written). MEASURED: the Blender
+/// host takes the viewport background, grid and axis colours from the theme tokens
+/// (narwhal3d/grid_render.py `draw`: design.VIEWPORT_BG, GRID_MINOR, GRID_MAJOR,
+/// AXIS_X, AXIS_Y; ui.py `VIEWPORT_BG`), so these read the host's theme
+/// ([`crate::ui::theme`]) the same way.
+pub fn background() -> [f64; 4] {
+    crate::ui::token("VIEWPORT_BG")
+}
+
+/// A pane's background in display `mode` (white when Rendered).
+pub fn pane_background(mode: Mode) -> [f64; 4] {
+    if mode == Mode::Rendered {
+        RENDERED_BACKGROUND
+    } else {
+        background()
+    }
+}
+fn theme_f32(name: &str) -> [f32; 4] {
+    crate::ui::token(name).map(|v| v as f32)
+}
+/// MEASURED narwhal3d/ui.py `SELECT_COLOR` (1.0, 0.85, 0.0): selected objects, curves
+/// and sub-objects.
+pub const SELECTED: [f32; 4] = [1.0, 0.85, 0.0, 1.0];
 /// OURS: a drag preview's shaded colour (the selection yellow).
 pub const PREVIEW: [f32; 4] = SELECTED;
 
+/// The viewport display modes the Blender app implements (MEASURED
+/// native/pure_core/src/display_modes.rs `POLICIES`, applied by narwhal3d/ui.py
+/// `set_display_mode`). X-Ray and the other reference modes are recognised and refused
+/// by name there, so they are here too ([`parse_mode`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Shaded,
     Wireframe,
+    /// White background, no grid, white lit objects without edges; curves still draw.
+    Rendered,
+    /// Shaded faces at `GHOSTED_XRAY_ALPHA` over each other and the grid, edges shown.
+    Ghosted,
 }
+
+impl Mode {
+    /// The implemented modes in the Blender app's catalog order (`views.DISPLAY_MODES`
+    /// filtered on `implemented`, as its Display panel lists them).
+    pub const IMPLEMENTED: [Mode; 4] =
+        [Mode::Wireframe, Mode::Shaded, Mode::Rendered, Mode::Ghosted];
+
+    /// The mode's catalog name (pure_core display_modes `_MODE_NAMES`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Wireframe => "Wireframe",
+            Mode::Shaded => "Shaded",
+            Mode::Rendered => "Rendered",
+            Mode::Ghosted => "Ghosted",
+        }
+    }
+
+    /// Faces hide what is behind them (picking and snapping occlude).
+    pub fn opaque(self) -> bool {
+        matches!(self, Mode::Shaded | Mode::Rendered)
+    }
+}
+
+/// Every display-mode name the Blender app recognises, in catalog order (the viewport
+/// menu lists them all; unbuilt ones refuse when chosen).
+pub const MODE_NAMES: [&str; 11] = [
+    "Wireframe",
+    "Shaded",
+    "Rendered",
+    "Ghosted",
+    "X-Ray",
+    "Technical",
+    "Artistic",
+    "Pen",
+    "Arctic",
+    "Raytraced",
+    "Monochrome",
+];
+
+/// Typed display-mode text to a mode, with the Blender app's messages (MEASURED
+/// narwhal3d/native_display_modes.py `lookup` and ui.py `set_display_mode`): pure_core
+/// resolves case-insensitive, prefixed and partial names.
+pub fn parse_mode(text: &str) -> Result<Mode, String> {
+    use narwhal_pure_core::display_modes as dm;
+    match dm::lookup_mode(text) {
+        dm::LookupResult::Found(p) => match p.mode_id {
+            dm::DISPLAY_MODE_WIREFRAME => Ok(Mode::Wireframe),
+            dm::DISPLAY_MODE_SHADED => Ok(Mode::Shaded),
+            dm::DISPLAY_MODE_RENDERED => Ok(Mode::Rendered),
+            dm::DISPLAY_MODE_GHOSTED => Ok(Mode::Ghosted),
+            id => Err(format!(
+                "the {} display mode is not implemented yet",
+                MODE_NAMES.get(id as usize).unwrap_or(&"?")
+            )),
+        },
+        dm::LookupResult::Empty => Err("no display mode given".into()),
+        dm::LookupResult::Ambiguous(mask) => Err(format!(
+            "'{text}' is ambiguous: {}",
+            MODE_NAMES
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| mask & (1 << i) != 0)
+                .map(|(_, n)| *n)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+        _ => Err(format!("unknown display mode '{text}'")),
+    }
+}
+
+/// MEASURED ui.py `set_display_mode` (Rendered): `background_color = (1, 1, 1)` and
+/// `single_color = (1, 1, 1)`.
+pub const RENDERED_BACKGROUND: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
+/// MEASURED pure_core display_modes `GHOSTED_XRAY_ALPHA` (Blender `xray_alpha`).
+pub const GHOSTED_ALPHA: f32 = narwhal_pure_core::display_modes::GHOSTED_XRAY_ALPHA as f32;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -92,7 +191,187 @@ fn out(c: vec3<f32>, a: f32) -> vec4<f32> {
   let l = abs(dot(normalize(v.normal), u.light.xyz));
   return out(to_linear(v.color.rgb) * (0.35 + 0.65 * l), v.color.a);
 }
+// Rendered: every object in the single colour white (ui.py set_display_mode).
+@fragment fn fs_white(v: V) -> @location(0) vec4<f32> {
+  let l = abs(dot(normalize(v.normal), u.light.xyz));
+  return out(vec3<f32>(0.35 + 0.65 * l), v.color.a);
+}
+// A pane's own background: a full-view triangle in the given colour.
+@vertex fn vs_fill(@builtin(vertex_index) i: u32) -> V {
+  var o: V;
+  let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
+  o.pos = vec4<f32>(p, 1.0, 1.0); o.normal = vec3<f32>(0.0); o.color = vec4<f32>(1.0); return o;
+}
 "#;
+
+/// Pictures: an image on its rectangle, sampled from an sRGB texture (linear values),
+/// encoded like every other viewport colour.
+const PICTURE_SHADER: &str = r#"
+struct U { view_proj: mat4x4<f32>, light: vec4<f32> };
+@group(0) @binding(0) var<uniform> u: U;
+@group(1) @binding(0) var image: texture_2d<f32>;
+@group(1) @binding(1) var smp: sampler;
+struct V { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs(@location(0) p: vec3<f32>, @location(1) uv: vec2<f32>) -> V {
+  var o: V; o.pos = u.view_proj * vec4<f32>(p, 1.0); o.uv = uv; return o;
+}
+fn to_srgb(c: vec3<f32>) -> vec3<f32> {
+  return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
+}
+@fragment fn fs(v: V) -> @location(0) vec4<f32> {
+  let c = textureSample(image, smp, v.uv);
+  if (u.light.w > 0.5) { return vec4<f32>(to_srgb(c.rgb), 1.0); }
+  return vec4<f32>(c.rgb, 1.0);
+}
+"#;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct PicVertex {
+    pos: [f32; 3],
+    uv: [f32; 2],
+}
+
+/// MEASURED narwhal3d/shaders/grid.frag.glsl and grid.vert.glsl, ported line for line:
+/// the finite analytic CPlane grid (box-filtered strokes, density fade at 4..2 px per
+/// period, minor/major lattices fading independently, positive half-axes coloured,
+/// clipped at `spacing * count`). Ink is a MULTIPLY or ADDITIVE factor (grid_render.py
+/// `draw`), converted to linear first on an sRGB target (`srgbTarget`).
+const GRID_SHADER: &str = r#"
+struct G {
+  m: mat4x4<f32>, params: vec4<f32>, bg: vec4<f32>, minor: vec4<f32>, major: vec4<f32>,
+  xaxis: vec4<f32>, yaxis: vec4<f32>, flags: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> g: G;
+struct V { @builtin(position) pos: vec4<f32>, @location(0) plane: vec2<f32> };
+@vertex fn vs(@location(0) p: vec3<f32>, @location(1) uv: vec2<f32>) -> V {
+  var o: V; o.pos = g.m * vec4<f32>(p, 1.0); o.plane = uv; return o;
+}
+fn interval_coverage(center: f32, footprint: f32, lo: f32, hi: f32) -> f32 {
+  let a = max(center - 0.5 * footprint, lo);
+  let b = min(center + 0.5 * footprint, hi);
+  return clamp((b - a) / footprint, 0.0, 1.0);
+}
+fn density_fade(footprint: f32, period: f32) -> f32 {
+  return 1.0 - smoothstep(0.25, 0.5, footprint / period);
+}
+fn pulse_integral(x: f32, period: f32, half_width: f32) -> f32 {
+  let cell = floor(x / period + 0.5);
+  return cell * (2.0 * half_width) + clamp(x - cell * period + half_width, 0.0, 2.0 * half_width);
+}
+fn lattice_coverage(x: f32, footprint: f32, half_width: f32, period: f32, last_line: f32) -> f32 {
+  let lo = max(x - 0.5 * footprint, -last_line - half_width);
+  let hi = min(x + 0.5 * footprint, last_line + half_width);
+  let covered = max(0.0, pulse_integral(hi, period, half_width) - pulse_integral(lo, period, half_width)) / footprint;
+  let zero = interval_coverage(x, footprint, -half_width, half_width);
+  return clamp(covered - zero, 0.0, 1.0);
+}
+fn target_color(c: vec3<f32>) -> vec3<f32> {
+  if (g.flags.w < 0.5) { return c; }
+  return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c < vec3<f32>(0.04045));
+}
+fn blend_ink(line: vec3<f32>) -> vec3<f32> {
+  let bg = target_color(g.bg.rgb);
+  let fg = target_color(line);
+  if (g.flags.z > 0.5) { return min(vec3<f32>(1.0), fg / max(bg, vec3<f32>(1e-20))); }
+  return max(vec3<f32>(0.0), fg - bg);
+}
+@fragment fn fs(v: V) -> @location(0) vec4<f32> {
+  let q = v.plane / g.params.x;
+  let footprint = max(fwidth(q), vec2<f32>(1e-8));
+  let dx = dpdx(q);
+  let dy = dpdy(q);
+  let pixel = max(sqrt(dx * dx + dy * dy), vec2<f32>(1e-8));
+  let n = g.params.y;
+  let every = g.params.z;
+  let last_major = floor(n / every) * every;
+  let half_width = min(0.5 * g.params.w * pixel, vec2<f32>(0.25));
+  let major_half = min(0.5 * g.params.w * pixel, vec2<f32>(0.25 * every));
+  var minor = vec2<f32>(0.0);
+  var majors = vec2<f32>(0.0);
+  for (var i = 0; i < 2; i++) {
+    let all_lines = lattice_coverage(q[i], footprint[i], half_width[i], 1.0, n);
+    let excluded = lattice_coverage(q[i], footprint[i], half_width[i], every, last_major);
+    minor[i] = max(0.0, all_lines - excluded);
+    majors[i] = lattice_coverage(q[i], footprint[i], major_half[i], every, last_major);
+  }
+  minor *= vec2<f32>(density_fade(footprint.x, 1.0), density_fade(footprint.y, 1.0));
+  majors *= vec2<f32>(density_fade(footprint.x, every), density_fade(footprint.y, every));
+  let axis_half = 0.5 * g.params.w * pixel;
+  let u_line = interval_coverage(q.x, footprint.x, -axis_half.x, axis_half.x);
+  let v_line = interval_coverage(q.y, footprint.y, -axis_half.y, axis_half.y);
+  let pos_u = interval_coverage(q.x, footprint.x, 0.0, n);
+  let pos_v = interval_coverage(q.y, footprint.y, 0.0, n);
+  let neg_u = interval_coverage(q.x, footprint.x, -n, 0.0);
+  let neg_v = interval_coverage(q.y, footprint.y, -n, 0.0);
+  let show_grid = g.flags.x > 0.5;
+  let show_axes = g.flags.y > 0.5;
+  let minor_cov = 1.0 - (1.0 - minor.x) * (1.0 - minor.y);
+  var major_cov = 1.0 - (1.0 - majors.x) * (1.0 - majors.y);
+  let x_cov = v_line * pos_u;
+  let y_cov = u_line * pos_v;
+  let hide = select(pos_u, 0.0, show_axes);
+  let hide_v = select(pos_v, 0.0, show_axes);
+  let origin_cov = 1.0 - (1.0 - v_line * (neg_u + hide)) * (1.0 - u_line * (neg_v + hide_v));
+  major_cov = 1.0 - (1.0 - major_cov) * (1.0 - origin_cov);
+  var ink = select(vec3<f32>(0.0), vec3<f32>(1.0), g.flags.z > 0.5);
+  if (show_grid) {
+    ink = mix(ink, blend_ink(g.minor.rgb), minor_cov);
+    ink = mix(ink, blend_ink(g.major.rgb), major_cov);
+  }
+  if (show_axes) {
+    ink = mix(ink, blend_ink(g.xaxis.rgb), x_cov);
+    ink = mix(ink, blend_ink(g.yaxis.rgb), y_cov);
+  }
+  if (any(abs(v.plane) > vec2<f32>(g.params.x * n))) { discard; }
+  return vec4<f32>(ink, 1.0);
+}
+"#;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GridUniforms {
+    m: [f32; 16],
+    params: [f32; 4],
+    bg: [f32; 4],
+    minor: [f32; 4],
+    major: [f32; 4],
+    xaxis: [f32; 4],
+    yaxis: [f32; 4],
+    /// show_grid, show_axes, multiply blend, sRGB target (1 = true).
+    flags: [f32; 4],
+}
+
+/// MEASURED narwhal3d/grid_render.py `draw` defaults: a 1 px stroke, and the grid pushed
+/// `depth_bias * max(view_distance, 1e-3)` away from the camera so a curve lying on a
+/// grid line is never overdrawn by it.
+pub const GRID_LINE_WIDTH: f64 = 1.0;
+pub const GRID_DEPTH_BIAS: f64 = 1e-4;
+
+/// MEASURED grid_render.py `draw`: MULTIPLY when every channel of the minor colour is at
+/// most the background's (a light theme), else ADDITIVE.
+pub fn grid_multiply(minor: [f32; 4], bg: [f32; 4]) -> bool {
+    (0..3).all(|k| minor[k] <= bg[k])
+}
+
+/// The grid quad for `cam`: the CPlane square of half-size `extent`, pushed away from
+/// the camera, as two triangles of world positions (relative to `origin`) and plane
+/// coordinates (grid_render.py `quad_data` and the `nudge` translation).
+fn grid_quad(cam: &Camera, extent: f64, origin: P3) -> [PicVertex; 6] {
+    let [o, x, y, _] = cam.cplane;
+    let f = cam.forward();
+    let nudge = GRID_DEPTH_BIAS * cam.distance.max(1e-3);
+    let corner = |u: f64, v: f64| PicVertex {
+        pos: f32v(
+            [0, 1, 2].map(|k| o[k] + u * x[k] + v * y[k] + f[k] * nudge),
+            origin,
+        ),
+        uv: [u as f32, v as f32],
+    };
+    let e = extent;
+    let c = [corner(-e, -e), corner(e, -e), corner(e, e), corner(-e, e)];
+    [c[0], c[1], c[2], c[0], c[2], c[3]]
+}
 
 pub struct Gpu {
     pub device: wgpu::Device,
@@ -166,11 +445,23 @@ pub struct Renderer {
     glass_tris: Vec<[Vertex; 3]>,
     glass_buffer: Option<wgpu::Buffer>,
     lines: wgpu::RenderPipeline,
-    backdrop: wgpu::RenderPipeline,
+    /// Rendered mode: white faces (opaque and glass) and the white pane fill.
+    white: wgpu::RenderPipeline,
+    white_glass: wgpu::RenderPipeline,
+    fill: wgpu::RenderPipeline,
+    /// Opaque triangles kept for Ghosted mode, which sorts every face from the eye.
+    opaque_tris: Vec<[Vertex; 3]>,
+    ghost_buffer: Option<wgpu::Buffer>,
+    /// Rendered mode: only curve objects' wires.
+    wires_rendered: Option<Buffer>,
+    /// Grid pipelines: [depth-tested, see-through (wireframe)] x [multiply, additive].
+    grid_pipelines: [[wgpu::RenderPipeline; 2]; 2],
+    grid_uniforms: wgpu::Buffer,
+    grid_bind: wgpu::BindGroup,
+    grid_quad: wgpu::Buffer,
     uniforms: wgpu::Buffer,
     bind: wgpu::BindGroup,
     origin: P3,
-    grid: Option<Buffer>,
     shaded: Option<Buffer>,
     /// Wires coloured for shaded views and for wireframe views (per-pane display mode).
     wires: Option<Buffer>,
@@ -179,6 +470,11 @@ pub struct Renderer {
     preview: Option<Buffer>,
     pub mode: Mode,
     format: wgpu::TextureFormat,
+    /// Picture rectangles, each with its image's bind group.
+    pictures: Vec<(Buffer, wgpu::BindGroup)>,
+    picture_pipeline: wgpu::RenderPipeline,
+    picture_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
     /// The multisampled colour and depth targets, made for the target's size.
     msaa: std::cell::RefCell<Option<(wgpu::Extent3d, wgpu::TextureView, wgpu::TextureView)>>,
 }
@@ -297,19 +593,152 @@ impl Renderer {
         // Faces are pushed back slightly so their own edges draw on top.
         let lit = pipeline(wgpu::PrimitiveTopology::TriangleList, "fs_lit", 2, true);
         let lines = pipeline(wgpu::PrimitiveTopology::LineList, "fs_flat", 0, true);
-        // The grid is a backdrop: drawn first, never occluding or depth-fighting objects.
-        let backdrop = pipeline(wgpu::PrimitiveTopology::LineList, "fs_flat", 0, false);
+        let white = pipeline(wgpu::PrimitiveTopology::TriangleList, "fs_white", 2, true);
+        let white_glass = blended(
+            wgpu::PrimitiveTopology::TriangleList,
+            "fs_white",
+            2,
+            true,
+            true,
+        );
+        // The pane fill: no depth test or write (the depth is cleared per frame).
+        let fill = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("fill"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_fill"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_flat"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        });
+        let (grid_pipelines, grid_uniforms, grid_bind, grid_quad) = grid_resources(device, format);
+        let picture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("picture"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let pic_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("picture"),
+            source: wgpu::ShaderSource::Wgsl(PICTURE_SHADER.into()),
+        });
+        let pic_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&layout), Some(&picture_layout)],
+            immediate_size: 0,
+        });
+        let pic_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
+        let picture_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("picture"),
+            layout: Some(&pic_pl),
+            vertex: wgpu::VertexState {
+                module: &pic_module,
+                entry_point: Some("vs"),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<PicVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &pic_attrs,
+                })],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &pic_module,
+                entry_point: Some("fs"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 1.0,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("picture"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         Self {
+            pictures: Vec::new(),
+            picture_pipeline,
+            picture_layout,
+            sampler,
             lit,
             glass,
             glass_tris: Vec::new(),
             glass_buffer: None,
             lines,
-            backdrop,
+            white,
+            white_glass,
+            fill,
+            opaque_tris: Vec::new(),
+            ghost_buffer: None,
+            wires_rendered: None,
+            grid_pipelines,
+            grid_uniforms,
+            grid_bind,
+            grid_quad,
             uniforms,
             bind,
             origin: [0.0; 3],
-            grid: None,
             shaded: None,
             preview: None,
             wires: None,
@@ -333,12 +762,28 @@ impl Renderer {
         })
     }
 
-    /// Uploads the shaded mesh and grid; `origin` is the scene centre.
+    /// Uploads the shaded mesh; `origin` is the scene centre.
     pub fn set_scene(&mut self, gpu: &Gpu, origin: P3, shaded: &Shaded, colors: &[[f32; 4]]) {
+        self.set_scene_skipping(gpu, origin, shaded, colors, &[]);
+    }
+
+    /// [`Renderer::set_scene`] leaving out the faces of the objects `skip` marks (Pictures,
+    /// drawn with their image instead).
+    pub fn set_scene_skipping(
+        &mut self,
+        gpu: &Gpu,
+        origin: P3,
+        shaded: &Shaded,
+        colors: &[[f32; 4]],
+        skip: &[bool],
+    ) {
         self.origin = origin;
         let mut v = Vec::with_capacity(shaded.triangles.len() * 3);
         self.glass_tris.clear();
         for (k, t) in shaded.triangles.iter().enumerate() {
+            if skip.get(shaded.owner[k] as usize) == Some(&true) {
+                continue;
+            }
             let c = tinted(colors[shaded.owner[k] as usize], shaded.tint.get(k));
             let tri = t.map(|i| {
                 let n = shaded.normals[i as usize];
@@ -355,6 +800,16 @@ impl Renderer {
             }
         }
         self.shaded = Self::upload(gpu, &v);
+        self.opaque_tris = v.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+        let all = self.opaque_tris.len() + self.glass_tris.len();
+        self.ghost_buffer = (all > 0).then(|| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ghosted"),
+                size: (all * 3 * std::mem::size_of::<Vertex>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
         self.glass_buffer = (!self.glass_tris.is_empty()).then(|| {
             gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("glass"),
@@ -363,7 +818,79 @@ impl Renderer {
                 mapped_at_creation: false,
             })
         });
-        self.grid = Self::upload(gpu, &grid_vertices(origin));
+    }
+
+    /// Uploads the Picture rectangles and their images (after [`Renderer::set_scene`],
+    /// whose origin they share).
+    pub fn set_pictures(&mut self, gpu: &Gpu, pictures: &[&crate::document::Picture]) {
+        self.pictures.clear();
+        for p in pictures {
+            if p.width == 0 || p.height == 0 || p.rgba.len() != (p.width * p.height * 4) as usize {
+                continue;
+            }
+            let size = wgpu::Extent3d {
+                width: p.width,
+                height: p.height,
+                depth_or_array_layers: 1,
+            };
+            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("picture"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            gpu.queue.write_texture(
+                texture.as_image_copy(),
+                &p.rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(p.width * 4),
+                    rows_per_image: None,
+                },
+                size,
+            );
+            let view = texture.create_view(&Default::default());
+            let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("picture"),
+                layout: &self.picture_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            });
+            // Image rows run top (t = 1) to bottom (t = 0).
+            let c = p.corners;
+            let v = |k: usize, uv: [f32; 2]| PicVertex {
+                pos: f32v(c[k], self.origin),
+                uv,
+            };
+            let quad = [
+                v(0, [0.0, 1.0]),
+                v(1, [1.0, 1.0]),
+                v(2, [1.0, 0.0]),
+                v(0, [0.0, 1.0]),
+                v(2, [1.0, 0.0]),
+                v(3, [0.0, 0.0]),
+            ];
+            let buffer = gpu
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("picture"),
+                    contents: bytemuck::cast_slice(&quad),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+            self.pictures.push((Buffer { buffer, count: 6 }, bind));
+        }
     }
 
     /// Uploads a drag's shaded preview (OURS: the selection highlight yellow, lit).
@@ -393,6 +920,32 @@ impl Renderer {
     ) {
         self.wires = Self::upload(gpu, &wire_vertices(wires, shaded, self.origin));
         self.wires_wireframe = Self::upload(gpu, &wire_vertices(wires, wireframe, self.origin));
+        self.wires_rendered = None;
+    }
+
+    /// Rendered mode's wires: those of the owners `keep` marks (curves), in `colors`
+    /// (after [`Renderer::set_wires`]). MEASURED ui.py `set_display_mode`: Rendered turns
+    /// the edge overlay off (`show_wireframes = 0`); curve objects still draw.
+    pub fn set_rendered_wires(
+        &mut self,
+        gpu: &Gpu,
+        wires: &Wires,
+        colors: &[[f32; 4]],
+        keep: &[bool],
+    ) {
+        let mut v = wire_vertices(wires, colors, self.origin);
+        let mut k = 0;
+        let mut out = Vec::with_capacity(v.len());
+        for (i, &o) in wires.owner.iter().enumerate() {
+            let (a, b) = (wires.offsets[i] as usize, wires.offsets[i + 1] as usize);
+            let n = 2 * b.saturating_sub(a + 1);
+            if keep.get(o as usize).copied().unwrap_or(false) {
+                out.extend_from_slice(&v[k..k + n]);
+            }
+            k += n;
+        }
+        v.clear();
+        self.wires_rendered = Self::upload(gpu, &out);
     }
 
     /// Clears the target and draws one view.
@@ -445,8 +998,14 @@ impl Renderer {
         gpu.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
         // Transparent faces back to front from this view's eye (shifted coordinates).
-        let glass = match (&self.glass_buffer, mode) {
-            (Some(b), Mode::Shaded) => {
+        let ghosted = mode == Mode::Ghosted;
+        let glass_buffer = if ghosted {
+            &self.ghost_buffer
+        } else {
+            &self.glass_buffer
+        };
+        let glass = match (glass_buffer, mode) {
+            (Some(b), Mode::Shaded | Mode::Rendered | Mode::Ghosted) => {
                 let eye = [
                     (e[0] - o[0]) as f32,
                     (e[1] - o[1]) as f32,
@@ -468,6 +1027,17 @@ impl Renderer {
                     }
                 };
                 let mut sorted = self.glass_tris.clone();
+                if ghosted {
+                    // MEASURED ui.py set_display_mode (Ghosted): `show_xray`, every
+                    // face at `xray_alpha` 0.5. OURS: faces blend back to front (sorted
+                    // per view) and keep their own lower alpha.
+                    sorted.extend_from_slice(&self.opaque_tris);
+                    for t in &mut sorted {
+                        for v in t.iter_mut() {
+                            v.color[3] = v.color[3].min(GHOSTED_ALPHA);
+                        }
+                    }
+                }
                 sorted.sort_by(|a, b| far(b).total_cmp(&far(a)));
                 gpu.queue.write_buffer(b, 0, bytemuck::cast_slice(&sorted));
                 Some((b, sorted.len() as u32 * 3))
@@ -488,7 +1058,9 @@ impl Renderer {
                         sample_count: SAMPLES,
                         dimension: wgpu::TextureDimension::D2,
                         format,
-                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                        // TEXTURE_BINDING: [`Renderer::read_depth`] samples the depth.
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
                         view_formats: &[],
                     })
                     .create_view(&Default::default())
@@ -506,6 +1078,10 @@ impl Renderer {
         } else {
             (target, None, depth)
         };
+        // MEASURED ui.py `grid_shown_in`: no grid in a Rendered pane.
+        let grid = (mode != Mode::Rendered)
+            .then(|| self.write_grid(gpu, cam, cols))
+            .flatten();
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         {
             let [r, g, b, a] = if self.format.is_srgb() {
@@ -516,10 +1092,10 @@ impl Renderer {
                         ((c + 0.055) / 1.055).powf(2.4)
                     }
                 };
-                let [r, g, b, a] = BACKGROUND;
+                let [r, g, b, a] = background();
                 [lin(r), lin(g), lin(b), a]
             } else {
-                BACKGROUND
+                background()
             };
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
@@ -570,18 +1146,39 @@ impl Renderer {
                 (cam.height as u32).max(1),
             );
             pass.set_bind_group(0, &self.bind, &[]);
-            if let Some(g) = &self.grid {
-                pass.set_pipeline(&self.backdrop);
-                pass.set_vertex_buffer(0, g.buffer.slice(..));
-                pass.draw(0..g.count, 0..1);
+            // A Rendered pane paints its own white background over the clear colour.
+            if mode == Mode::Rendered {
+                pass.set_pipeline(&self.fill);
+                pass.draw(0..3, 0..1);
             }
-            if let (Mode::Shaded, Some(s)) = (mode, &self.shaded) {
-                pass.set_pipeline(&self.lit);
-                pass.set_vertex_buffer(0, s.buffer.slice(..));
-                pass.draw(0..s.count, 0..1);
+            match (mode, &self.shaded) {
+                (Mode::Shaded, Some(s)) => {
+                    pass.set_pipeline(&self.lit);
+                    pass.set_vertex_buffer(0, s.buffer.slice(..));
+                    pass.draw(0..s.count, 0..1);
+                }
+                (Mode::Rendered, Some(s)) => {
+                    pass.set_pipeline(&self.white);
+                    pass.set_vertex_buffer(0, s.buffer.slice(..));
+                    pass.draw(0..s.count, 0..1);
+                }
+                _ => {}
+            }
+            // Pictures show in every display mode (their image is what they are).
+            if !self.pictures.is_empty() {
+                pass.set_pipeline(&self.picture_pipeline);
+                for (b, bind) in &self.pictures {
+                    pass.set_bind_group(1, bind, &[]);
+                    pass.set_vertex_buffer(0, b.buffer.slice(..));
+                    pass.draw(0..b.count, 0..1);
+                }
             }
             if let Some((b, n)) = glass {
-                pass.set_pipeline(&self.glass);
+                pass.set_pipeline(if mode == Mode::Rendered {
+                    &self.white_glass
+                } else {
+                    &self.glass
+                });
                 pass.set_vertex_buffer(0, b.slice(..));
                 pass.draw(0..n, 0..1);
             }
@@ -592,12 +1189,23 @@ impl Renderer {
             }
             pass.set_pipeline(&self.lines);
             let wires = match mode {
-                Mode::Shaded => &self.wires,
+                Mode::Shaded | Mode::Ghosted => &self.wires,
                 Mode::Wireframe => &self.wires_wireframe,
+                Mode::Rendered => &self.wires_rendered,
             };
             if let Some(b) = wires {
                 pass.set_vertex_buffer(0, b.buffer.slice(..));
                 pass.draw(0..b.count, 0..1);
+            }
+            // MEASURED ui.py grid draw handler: the grid draws AFTER the scene, depth-tested
+            // (LESS_EQUAL, no depth write) so objects in front hide it, and see-through
+            // (ALWAYS) only in a Wireframe view.
+            if let Some((multiply, n)) = grid {
+                let see_through = matches!(mode, Mode::Wireframe);
+                pass.set_pipeline(&self.grid_pipelines[see_through as usize][!multiply as usize]);
+                pass.set_bind_group(0, &self.grid_bind, &[]);
+                pass.set_vertex_buffer(0, self.grid_quad.slice(..));
+                pass.draw(0..n, 0..1);
             }
         }
         gpu.queue.submit([enc.finish()]);
@@ -623,39 +1231,321 @@ fn wire_vertices(wires: &Wires, colors: &[[f32; 4]], origin: P3) -> Vec<Vertex> 
     v
 }
 
-/// CPlane grid lines from ui_core's default settings; positive half-axes coloured.
-fn grid_vertices(origin: P3) -> Vec<Vertex> {
-    let g = GridSettings::default();
-    let n = g.line_count;
-    let ext = g.spacing * n as f64;
-    let mut v = Vec::new();
-    let mut line = |a: P3, b: P3, c: [f32; 4]| {
-        for p in [a, b] {
-            v.push(Vertex {
-                pos: f32v(p, origin),
-                normal: [0.0; 3],
-                color: c,
-            });
-        }
+/// The grid's pipelines (depth-tested / see-through x multiply / additive), uniform
+/// buffer, bind group and quad buffer.
+#[allow(clippy::type_complexity)]
+fn grid_resources(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+) -> (
+    [[wgpu::RenderPipeline; 2]; 2],
+    wgpu::Buffer,
+    wgpu::BindGroup,
+    wgpu::Buffer,
+) {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("grid"),
+        source: wgpu::ShaderSource::Wgsl(GRID_SHADER.into()),
+    });
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("grid"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    });
+    let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("grid"),
+        size: std::mem::size_of::<GridUniforms>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("grid"),
+        layout: &layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: uniforms.as_entire_binding(),
+        }],
+    });
+    let quad = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("grid quad"),
+        size: (6 * std::mem::size_of::<PicVertex>()) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("grid"),
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
+    // Blender GPU_BLEND_MULTIPLY (dst * src) and GPU_BLEND_ADDITIVE (src * a + dst; the
+    // grid writes a = 1).
+    let multiply = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::Src,
+        operation: wgpu::BlendOperation::Add,
     };
-    for i in -n..=n {
-        let s = i as f64 * g.spacing;
-        let c = if i % g.major_every == 0 {
-            GRID_MAJOR
-        } else {
-            GRID_MINOR
+    let additive = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    };
+    let make = |see_through: bool, color: wgpu::BlendComponent| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("grid"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<PicVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &attrs,
+                })],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState {
+                        color,
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Zero,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            // Two-sided, like the other viewport overlays (grid_render.py docstring).
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(if see_through {
+                    wgpu::CompareFunction::Always
+                } else {
+                    wgpu::CompareFunction::LessEqual
+                }),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let pipelines = [
+        [make(false, multiply), make(false, additive)],
+        [make(true, multiply), make(true, additive)],
+    ];
+    (pipelines, uniforms, bind, quad)
+}
+
+impl Renderer {
+    /// Writes the grid's uniforms and quad for `cam`; `None` when the grid is hidden
+    /// (grid_render.py `grid_parameters` returned None), else (multiply, vertex count).
+    fn write_grid(&self, gpu: &Gpu, cam: &Camera, view_proj: [f32; 16]) -> Option<(bool, u32)> {
+        let settings = GridSettings::default();
+        let p = narwhal_ui_core::grid_render::grid_parameters(settings, GRID_LINE_WIDTH)
+            .ok()
+            .flatten()?;
+        let bg = background().map(|v| v as f32);
+        let minor = theme_f32("GRID_MINOR");
+        let multiply = grid_multiply(minor, bg);
+        let flag = |b: bool| if b { 1.0 } else { 0.0 };
+        let u = GridUniforms {
+            m: view_proj,
+            params: [
+                p.spacing as f32,
+                p.line_count as f32,
+                p.major_every as f32,
+                p.line_width as f32,
+            ],
+            bg,
+            minor,
+            major: theme_f32("GRID_MAJOR"),
+            xaxis: theme_f32("AXIS_X"),
+            yaxis: theme_f32("AXIS_Y"),
+            flags: [
+                flag(settings.show_grid),
+                flag(settings.show_axes),
+                flag(multiply),
+                flag(self.format.is_srgb()),
+            ],
         };
-        if i == 0 {
-            line([-ext, 0.0, 0.0], [0.0, 0.0, 0.0], GRID_MAJOR);
-            line([0.0, 0.0, 0.0], [ext, 0.0, 0.0], AXIS_X);
-            line([0.0, -ext, 0.0], [0.0, 0.0, 0.0], GRID_MAJOR);
-            line([0.0, 0.0, 0.0], [0.0, ext, 0.0], AXIS_Y);
-        } else {
-            line([s, -ext, 0.0], [s, ext, 0.0], c);
-            line([-ext, s, 0.0], [ext, s, 0.0], c);
-        }
+        gpu.queue
+            .write_buffer(&self.grid_uniforms, 0, bytemuck::bytes_of(&u));
+        let quad = grid_quad(cam, p.spacing * p.line_count, self.origin);
+        gpu.queue
+            .write_buffer(&self.grid_quad, 0, bytemuck::cast_slice(&quad));
+        Some((multiply, 6))
     }
-    v
+}
+
+const DEPTH_COPY: &str = r"
+@group(0) @binding(0) var d: texture_depth_multisampled_2d;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4f(p * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {
+    return vec4f(textureLoad(d, vec2i(p.xy), 0), 0.0, 0.0, 1.0);
+}
+";
+
+impl Renderer {
+    /// The depth of the last frame drawn with [`Renderer::draw_view`] (every view of
+    /// that frame), for tests: one f32 per pixel, rows top first, the target's size.
+    ///
+    /// Semantics: SAMPLE 0 of the 4x-multisampled depth buffer (depth is not
+    /// resolved; the colour is), wgpu NDC depth 0 = near plane .. 1 = far plane, and
+    /// 1.0 where nothing was drawn (the clear value). None before the first frame.
+    pub fn read_depth(&self, gpu: &Gpu) -> Option<Vec<f32>> {
+        let msaa = self.msaa.borrow();
+        let (size, _, depth) = msaa.as_ref()?;
+        let device = &gpu.device;
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("depth copy"),
+            source: wgpu::ShaderSource::Wgsl(DEPTH_COPY.into()),
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: true,
+                },
+                count: None,
+            }],
+        });
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(depth),
+            }],
+        });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let format = wgpu::TextureFormat::R32Float;
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("depth copy"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let out = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("depth copy"),
+            size: *size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = out.create_view(&Default::default());
+        let (w, h) = (size.width, size.height);
+        let row = w * 4;
+        let padded = row.div_ceil(256) * 256;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (padded * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        enc.copy_texture_to_buffer(
+            out.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: None,
+                },
+            },
+            *size,
+        );
+        gpu.queue.submit([enc.finish()]);
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let data = slice.get_mapped_range().expect("mapped depth");
+        let mut v = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            let s = (y * padded) as usize;
+            v.extend(
+                data[s..s + row as usize]
+                    .chunks_exact(4)
+                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])),
+            );
+        }
+        Some(v)
+    }
 }
 
 /// Offscreen target: colour + depth + readback.

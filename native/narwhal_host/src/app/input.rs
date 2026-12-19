@@ -40,6 +40,8 @@ impl App {
             || self.prop_prompt.is_some()
             || self.renaming.is_some()
             || self.inserting.is_some()
+            || self.picturing.is_some()
+            || self.picture_wait
             || self.annotating.is_some()
             || self.tooling.is_some()
             || self.gum_typed.is_some()
@@ -85,12 +87,28 @@ impl App {
     /// step, or repeats the last command when idle. On a viewport title it opens the
     /// title menu instead (MEASURED, see `viewmenu`).
     pub fn right_click(&mut self) -> Changed {
+        if let Some(c) = self.status_gumball_menu() {
+            return c;
+        }
         if let Some((x, y)) = self.cursor {
             if let Some(c) = self.title_menu(x, y) {
                 return c;
             }
         }
         self.key(Key::Ret, 0, "")
+    }
+
+    /// MEASURED (help: user_interface/rhino_window, "Gumball pane"): "Right-click the
+    /// pane to show the Gumball menu."
+    pub(super) fn status_gumball_menu(&mut self) -> Option<Changed> {
+        let (x, y) = self.cursor?;
+        let pane = self.hud.status_pane_at(x, y, self.width, self.height)?;
+        if pane != "gumball" {
+            return None;
+        }
+        self.gumball_menu([x, y]);
+        self.sync();
+        Some(redraw())
     }
 
     /// Text an input method is composing: drawn at the command line's caret until it is

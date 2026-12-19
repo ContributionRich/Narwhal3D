@@ -16,13 +16,16 @@ use narwhal_command_core::catalog::Executor;
 use narwhal_command_core::engine::Input;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_chrome::{Action as ChromeAction, Input as ChromeInput, PointerButton};
+use narwhal_pure_core::pointdisplay as pd;
 use narwhal_ui_core::grid_render::GridSettings;
 use narwhal_ui_core::routing::Key;
 use std::collections::BTreeSet;
 
+mod ai_panel;
 mod annot;
 mod clipboard;
 mod ctxmenu;
+mod dialogs;
 mod docstate;
 mod effects_curves;
 mod effects_surfaces;
@@ -31,10 +34,15 @@ mod gumball_menu;
 mod input;
 mod insert;
 mod intersect;
+mod library;
 mod measure;
 mod parts;
+mod picture;
 mod project;
+pub use ai_panel::service_ai_capture;
+pub use picture::service_capture;
 mod props;
+mod report;
 mod unsaved;
 mod viewmenu;
 
@@ -42,6 +50,10 @@ mod viewmenu;
 pub trait Clipboard {
     fn get(&mut self) -> Option<String>;
     fn set(&mut self, text: String);
+    /// The clipboard's image as RGBA8 rows, top first (None: no image).
+    fn get_image(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+        None
+    }
 }
 
 /// In-process clipboard (headless runs, tests, or no system clipboard).
@@ -106,6 +118,14 @@ pub struct App {
     prop_choices: Vec<props::Choice>,
     /// A running Insert (its prompts and preview).
     inserting: Option<insert::Pending>,
+    /// A running Picture (corners being picked).
+    picturing: Option<picture::Pending>,
+    /// Picture with no file yet: a typed path or Ctrl+V (the clipboard image) answers.
+    picture_wait: bool,
+    /// What the open modal dialog's answer is for.
+    dialog_purpose: Option<dialogs::Purpose>,
+    /// A requested view capture (the host renders it: `service_capture`).
+    capture: Option<std::path::PathBuf>,
     /// A running annotation command (Text, Leader, Dim*).
     annotating: Option<annot::Pending>,
     tooling: Option<measure::Pending>,
@@ -115,6 +135,15 @@ pub struct App {
     /// headless runs) and the preferences last loaded or saved there.
     prefs_path: Option<std::path::PathBuf>,
     prefs_seen: Option<crate::prefs::Prefs>,
+    /// The AI Assistant: its settings, its conversation (started on first Send) and
+    /// the transport (None: the native HTTP transport; tests give a fake).
+    pub ai_config: crate::ai::AiConfig,
+    assistant: Option<crate::ai::Assistant>,
+    pub ai_transport: Option<std::sync::Arc<dyn crate::ai::Transport>>,
+    /// The Library tile pressed and not yet released (drag-to-place).
+    library_drag: Option<String>,
+    /// Library thumbnails registered with the painter: thumbnail path -> image id.
+    library_thumbs: std::collections::BTreeMap<String, u32>,
     /// The running autosave: the document generation and path it follows.
     autosave: Option<(
         u64,
@@ -128,6 +157,9 @@ pub struct App {
     /// Objects whose control points are on (PointsOn), by id.
     pub points_on: Vec<[u8; 16]>,
     /// Selected sub-objects (Ctrl+Shift picks): object index, kind, part index.
+    /// Picked sub-objects: (the object's stable id as a u128, kind, OCCT index). Ids,
+    /// not positions, so a pick survives edits that re-list objects and display
+    /// rebuilds (the OCCT numbering does not depend on the tessellation).
     pub sel_parts: Vec<(u128, narwhal_host_select::PartKind, u32)>,
     /// Selected control points: object id and control-point index.
     pub sel_points: Vec<([u8; 16], usize)>,
@@ -172,6 +204,8 @@ struct GumDrag {
     view: usize,
     kind: u32,
     axis: usize,
+    /// The pressed handle's `axis` (its key is `(kind, handle_axis)`): drawn highlighted.
+    handle_axis: i32,
     widget: crate::gumball::Widget,
     press: [f64; 2],
     moved: bool,
@@ -487,7 +521,10 @@ pub const HOST_RUN_COMMANDS: [&str; 55] = [
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
-pub const HOST_CHROME_KEYS: [&str; 19] = [
+pub const HOST_CHROME_KEYS: [&str; 22] = [
+    "units",
+    "picture",
+    "viewcapturetofile",
     "new",
     "open",
     "save",
@@ -558,13 +595,9 @@ fn host_command(line: &str) -> Option<Result<Mode, String>> {
     if !name.eq_ignore_ascii_case("SetDisplayMode") {
         return None;
     }
-    let mode = words
-        .next()
-        .map(|m| m.trim_start_matches("Mode=").to_ascii_lowercase());
-    Some(match mode.as_deref() {
-        Some("wireframe") => Ok(Mode::Wireframe),
-        Some("shaded") => Ok(Mode::Shaded),
-        _ => Err("SetDisplayMode: type \"SetDisplayMode Wireframe\" or \"SetDisplayMode Shaded\" (the Mode prompt is not implemented yet)".into()),
+    Some(match words.next().map(|m| m.trim_start_matches("Mode=")) {
+        Some(m) => crate::render::parse_mode(m).map_err(|e| format!("SetDisplayMode: {e}")),
+        None => Err("SetDisplayMode: type \"SetDisplayMode Wireframe\" or another mode (the Mode prompt is not implemented yet)".into()),
     })
 }
 
@@ -758,11 +791,20 @@ impl App {
             exit_approved: false,
             prop_choices: Vec::new(),
             inserting: None,
+            picturing: None,
+            picture_wait: false,
+            dialog_purpose: None,
+            capture: None,
             annotating: None,
             tooling: None,
             autosave_settings: None,
             prefs_path: None,
             prefs_seen: None,
+            ai_config: Default::default(),
+            assistant: None,
+            ai_transport: None,
+            library_drag: None,
+            library_thumbs: Default::default(),
             autosave: None,
             press: None,
             choosing: None,
@@ -835,6 +877,21 @@ impl App {
             ..Default::default()
         };
         for a in actions {
+            if let Some(c) = self.library_action(&a) {
+                changed.geometry |= c.geometry;
+                changed.upload |= c.upload;
+                continue;
+            }
+            if let Some(c) = self.ai_action(&a) {
+                changed.geometry |= c.geometry;
+                changed.upload |= c.upload;
+                continue;
+            }
+            if let Some(c) = self.report_action(&a) {
+                changed.geometry |= c.geometry;
+                changed.upload |= c.upload;
+                continue;
+            }
             let c = match a {
                 ChromeAction::RunCommand(key) => {
                     if self.runner.active_name().is_some() {
@@ -856,6 +913,9 @@ impl App {
                 }
                 ChromeAction::SetDockTab(t) => {
                     self.hud.chrome_state.dock_tab = t;
+                    if t == narwhal_host_chrome::DockTab::Library {
+                        self.library_refresh();
+                    }
                     Changed::default()
                 }
                 ChromeAction::SetCurrentLayer(row) => {
@@ -879,7 +939,34 @@ impl App {
                     Changed::default()
                 }
                 ChromeAction::EditProperty(field) => self.edit_property(field, pointer),
-                ChromeAction::MenuOpened(_)
+                ChromeAction::SetDisplayScope(all) => {
+                    self.hud.chrome_state.display.all = all;
+                    Changed::default()
+                }
+                ChromeAction::SetDisplayMode(name) => self.display_panel_mode(&name),
+                ChromeAction::ActivateViewport(k) => {
+                    if k < self.scene.views.len() {
+                        self.scene.active = k;
+                        self.sync_cplane();
+                    }
+                    Changed::default()
+                }
+                ChromeAction::LibraryNextCategory
+                | ChromeAction::LibraryAddCurrent
+                | ChromeAction::LibraryInsert(_)
+                | ChromeAction::LibrarySearchFocus(_)
+                | ChromeAction::ReportNextCategory
+                | ChromeAction::ReportFocus(_)
+                | ChromeAction::ReportToggle(_)
+                | ChromeAction::ReportSubmit
+                | ChromeAction::AiFocus(_)
+                | ChromeAction::AiToggleSettings
+                | ChromeAction::AiNextProvider
+                | ChromeAction::AiToggleConsent
+                | ChromeAction::AiSaveSettings
+                | ChromeAction::AiSend
+                | ChromeAction::AiDecide(_)
+                | ChromeAction::MenuOpened(_)
                 | ChromeAction::MenuClosed
                 | ChromeAction::Redraw
                 | ChromeAction::Consumed => Changed::default(),
@@ -1005,6 +1092,12 @@ impl App {
                 Some(p) => self.begin_insert(p),
                 None => Err("Insert: type \"Insert <path>\"".into()),
             },
+            "picture" => match path {
+                Some(p) => self.begin_picture(p),
+                None => self.picture_source(),
+            },
+            "viewcapturetofile" => self.request_capture(path),
+            "units" => self.units_command(),
             "import" | "export" | "purge" => self.exchange(&word, path),
             _ => return None,
         })
@@ -1347,8 +1440,11 @@ impl App {
 
     /// Redisplays after a layer edit and reports it.
     fn after_layer_edit(&mut self, done: Result<String, String>) -> Changed {
+        // Not an edit of the objects: the selection stays (by id; the refresh re-lists).
+        let ids = self.scene.selected_ids();
         let all = done.and_then(|m| self.history.refresh_all(&mut self.scene.doc).map(|_| m));
         self.scene.rebuild();
+        self.scene.reselect(&ids);
         match all {
             Ok(m) if !m.is_empty() => self.hud.cmd.message(m),
             Ok(_) => {}
@@ -1401,13 +1497,9 @@ impl App {
                 }
             }
             A::Projection(p) => self.scene.camera_mut().parallel = p == "parallel",
-            A::DisplayMode(m) => match m.to_ascii_lowercase().as_str() {
-                "wireframe" => self.set_mode(Mode::Wireframe),
-                "shaded" => self.set_mode(Mode::Shaded),
-                other => self
-                    .hud
-                    .cmd
-                    .message(format!("{other}: not implemented in the native host yet")),
+            A::DisplayMode(m) => match crate::render::parse_mode(&m) {
+                Ok(mode) => self.set_mode(mode),
+                Err(msg) => self.hud.cmd.message(msg),
             },
             A::ShowPanel(id) => {
                 match narwhal_host_chrome::DockTab::ALL
@@ -1498,7 +1590,7 @@ impl App {
             camera,
             &self.scene.doc,
             &self.scene.exact,
-            (self.mode == Mode::Shaded).then_some(&self.scene.shaded),
+            self.mode.opaque().then_some(&self.scene.shaded),
             x,
             y,
             self.modes(),
@@ -1508,6 +1600,42 @@ impl App {
     }
 
     /// Recompute everything the UI shows from the current state.
+    /// The Display panel's mode button: sets `name` on the active pane, or on every
+    /// pane when "Apply to" is All (MEASURED Blender host behaviour, `display_panel_click`).
+    fn display_panel_mode(&mut self, name: &str) -> Changed {
+        let mode = match crate::render::parse_mode(name) {
+            Ok(m) => m,
+            Err(msg) => {
+                self.hud.cmd.message(msg);
+                return Changed::default();
+            }
+        };
+        if self.hud.chrome_state.display.all {
+            for v in &mut self.scene.views {
+                v.mode = mode;
+            }
+            self.mode = mode;
+        } else {
+            self.set_mode(mode);
+        }
+        Changed::default()
+    }
+
+    /// The Display panel's rows: implemented modes and each pane's mode.
+    fn sync_display_panel(&mut self) {
+        self.hud.chrome_state.report.available = report::AVAILABLE;
+        let name = |m: Mode| m.name();
+        let d = &mut self.hud.chrome_state.display;
+        d.modes = Mode::IMPLEMENTED.iter().map(|m| m.name().into()).collect();
+        d.viewports = self
+            .scene
+            .views
+            .iter()
+            .map(|v| (v.name.clone(), name(v.mode).to_string()))
+            .collect();
+        d.active = self.scene.active;
+    }
+
     /// SetDisplayMode: the active pane's display mode (Rhino keeps one per viewport).
     pub fn set_mode(&mut self, mode: Mode) {
         let k = self.scene.active;
@@ -1532,6 +1660,7 @@ impl App {
         self.osnap.disabled = p.osnap_disabled;
         self.osnap.project = p.osnap_project;
         self.prefs_seen = Some(p);
+        self.load_ai_prefs(&path);
         self.prefs_path = Some(path);
         self.sync();
     }
@@ -1572,6 +1701,7 @@ impl App {
         self.mode = self.scene.views[self.scene.active].mode;
         self.sync_layers();
         self.sync_properties();
+        self.sync_display_panel();
         let now = self.selection_names();
         if now != self.seen_selection {
             if !self.seen_selection.is_empty() {
@@ -1585,6 +1715,8 @@ impl App {
             || self.prop_prompt.is_some()
             || self.doc_prompt.is_some()
             || self.inserting.is_some()
+            || self.picturing.is_some()
+            || self.picture_wait
             || self.annotating.is_some()
             || self.tooling.is_some();
         self.hud.prompt = self.runner.prompt().map(str::to_string);
@@ -1602,7 +1734,7 @@ impl App {
             self.hud.completions = completions;
         }
         self.sync_cplane();
-        let occluder = (self.mode == Mode::Shaded).then_some(&self.scene.shaded);
+        let occluder = self.mode.opaque().then_some(&self.scene.shaded);
         let mut marks = Marks::default();
         let cams: Vec<&crate::camera::Camera> = self
             .scene
@@ -1616,18 +1748,19 @@ impl App {
             marks
                 .views
                 .push(([cam.x0, cam.y0, cam.width, cam.height], String::new()));
-            for (k, o) in self.scene.doc.objects.iter().enumerate() {
+            for o in &self.scene.doc.objects {
                 if let Geometry::Point(p) = o.geometry {
                     if !snap::visible(cam, occluder, p) {
                         continue;
                     }
                     if let Some(s) = snap::project(cam, p).filter(|s| inside(cam, *s)) {
-                        let c = if self.scene.selected.contains(&(k as u32)) {
-                            crate::render::SELECTED.map(|v| v as f64)
-                        } else {
-                            o.color.map(|v| v as f64 / 255.0)
-                        };
-                        marks.points.push((s, c));
+                        // MEASURED ui.py `_document_point_locations` / `classify_marker_rows`
+                        // (selection_ids=[]): every point object draws RoundControlPoint
+                        // in POINT_OBJECT_COLOR, selected or not.
+                        let c = crate::ui::token("POINT");
+                        marks
+                            .points
+                            .push((s, c, pd::Style::RoundControlPoint as u32));
                     }
                 }
             }
@@ -1637,25 +1770,36 @@ impl App {
         for cam in &cams {
             for id in &self.points_on {
                 let p = self.control_points(id);
+                // MEASURED ui.py `_polygon_draw_runs` / `_flat_polygon_spans`: the spans
+                // that lie on the curve are not drawn (all of a degree-1 curve's, those
+                // inside a polycurve's degree-1 segments), the rest in runs
+                // (pure_core split_polygon_runs).
+                let flat = self.flat_polygon_spans(id);
                 for line in self.control_polygon(id) {
-                    for w in line.windows(2) {
-                        if let (Some(a), Some(b)) =
-                            (snap::project(cam, w[0]), snap::project(cam, w[1]))
-                        {
-                            if let Some(seg) = clip(cam, a, b) {
-                                marks.gumball.push(([0.5, 0.5, 0.5, 1.0], seg));
-                            }
-                        }
+                    let runs = match &flat {
+                        None => vec![[0, line.len() as u32]],
+                        Some(f) => pd::split_polygon_runs(line.len(), false, f)
+                            .unwrap_or_else(|_| vec![[0, line.len() as u32]]),
+                    };
+                    for [start, len] in runs {
+                        let run = &line[start as usize..(start + len) as usize];
+                        // The view clips the dashes; a point behind the eye breaks the run.
+                        marks.polygon.push((
+                            [cam.x0, cam.y0, cam.width, cam.height],
+                            run.iter().map(|w| snap::project(cam, *w)).collect(),
+                        ));
                     }
                 }
                 for (k, q) in p.iter().enumerate() {
                     if let Some(s) = snap::project(cam, *q).filter(|s| inside(cam, *s)) {
-                        let c = if self.sel_points.contains(&(*id, k)) {
-                            crate::render::SELECTED.map(|v| v as f64)
+                        // MEASURED ui.py: ControlPoint in CONTROL_POINT, a selected one
+                        // ActivePoint in ACTIVE_CONTROL_POINT_COLOR.
+                        let (c, st) = if self.sel_points.contains(&(*id, k)) {
+                            (crate::ui::ACTIVE_CONTROL_POINT, pd::Style::ActivePoint)
                         } else {
-                            [0.0, 0.0, 0.0, 1.0]
+                            (crate::ui::token("CONTROL_POINT"), pd::Style::ControlPoint)
                         };
-                        marks.points.push((s, c));
+                        marks.points.push((s, c, st as u32));
                     }
                 }
             }
@@ -1739,6 +1883,7 @@ impl App {
         }
         self.part_marks(&mut marks, &cams);
         self.gumball_marks(&mut marks);
+        self.hover_marks(&mut marks);
         self.hud.marks = marks;
     }
 
@@ -2681,6 +2826,22 @@ impl App {
         Ok(done.join("; "))
     }
 
+    /// MEASURED narwhal3d/ui.py `_wanted_pick_cursor` / `_wants_point`: the pointer is
+    /// PICK_CURSOR ("CROSSHAIR") over a viewport while the running command takes a
+    /// clicked point there (commands.CLICKABLE_KINDS: POINT and DISTANCE steps; the
+    /// SelWindow / SelCrossing corners are POINT steps there), else the default arrow.
+    pub fn pick_cursor(&self, x: f64, y: f64) -> bool {
+        let clickable = self.sel_rect_cmd.is_some()
+            || matches!(
+                self.runner.step_kind(),
+                Some(StepKind::Point | StepKind::Distance | StepKind::DistanceOrPoint)
+            );
+        clickable
+            && self.hud.choose_popup.is_none()
+            && self.hud.dialog.is_none()
+            && self.scene.view_at(x, y).is_some()
+    }
+
     /// FilletEdge / ChamferEdge waiting for edges.
     fn picking_edges(&self) -> bool {
         matches!(
@@ -2941,7 +3102,7 @@ impl App {
         for &(obj, kind, index) in &self.sel_parts {
             let Some(p) = parts
                 .objects
-                .get(obj as usize)
+                .get(self.part_object(obj).unwrap_or(usize::MAX))
                 .and_then(|o| o.parts.iter().find(|p| p.kind == kind && p.index == index))
             else {
                 continue;
@@ -3113,6 +3274,21 @@ impl App {
     }
 
     pub fn key(&mut self, key: Key, mods: u32, text: &str) -> Changed {
+        if let Some(c) = self.dialog_key(key, mods, text) {
+            return c;
+        }
+        if let Some(c) = self.report_key(key, mods, text) {
+            return c;
+        }
+        if let Some(c) = self.ai_key(key, text) {
+            return c;
+        }
+        if let Some(c) = self.library_key(key, text) {
+            return c;
+        }
+        if self.picture_wait && key == Key::V && mods & crate::camera::MOD_CTRL != 0 {
+            return self.picture_paste();
+        }
         // Escape closes an open menu first (its submenus one at a time).
         if key == Key::Esc {
             if let Some(c) = self.chrome_input(ChromeInput::Escape) {
@@ -3166,6 +3342,18 @@ impl App {
             Action::Run(line) if self.annotating.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.annotation_input(&line);
+                self.sync();
+                c
+            }
+            Action::Run(line) if self.picture_wait => {
+                self.hud.cmd.clear();
+                let c = self.picture_source_input(&line);
+                self.sync();
+                c
+            }
+            Action::Run(line) if self.picturing.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.picture_input(&line);
                 self.sync();
                 c
             }
@@ -3240,6 +3428,9 @@ impl App {
             }
             Action::Cancel if self.doc_prompt.is_some() => self.doc_prompt_cancel(),
             Action::Cancel if self.inserting.is_some() => self.insert_cancel(),
+            Action::Cancel if self.picturing.is_some() || self.picture_wait => {
+                self.picture_cancel()
+            }
             Action::Cancel if self.annotating.is_some() => self.annotation_cancel(),
             Action::Cancel if self.tooling.is_some() => self.tool_cancel(),
             Action::Cancel if self.gum_menu.strength_prompt => {
@@ -3333,6 +3524,10 @@ impl App {
     }
 
     pub fn cursor(&mut self, x: f64, y: f64) -> Changed {
+        if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Move { x, y }) {
+            self.cursor = Some((x, y));
+            return c;
+        }
         let _ = self.chrome_input(ChromeInput::PointerMove { x, y });
         self.cursor = Some((x, y));
         if let Some((vertical, at)) = self.divider {
@@ -3373,7 +3568,7 @@ impl App {
     /// curve pick radius first (OURS: points as curves), then wires and faces.
     pub fn pick_object(&self, x: f64, y: f64) -> Option<u32> {
         let cam = self.view_camera(x, y)?;
-        let occluder = (self.mode == Mode::Shaded).then_some(&self.scene.shaded);
+        let occluder = self.mode.opaque().then_some(&self.scene.shaded);
         let point = self
             .scene
             .doc
@@ -3426,7 +3621,10 @@ impl App {
         }
         // Picked faces and edges: their solids (commands then act on the parts).
         for &(obj, _, _) in &self.sel_parts {
-            if let Some(o) = self.scene.doc.objects.get(obj as usize) {
+            if let Some(o) = self
+                .part_object(obj)
+                .and_then(|k| self.scene.doc.objects.get(k))
+            {
                 if !names.contains(&o.id_string()) {
                     names.push(o.id_string());
                 }
@@ -3447,6 +3645,16 @@ impl App {
 
     /// The selection's bounding-box centre.
     fn selection_centre(&self) -> Option<P3> {
+        self.selection_centre_in(None)
+    }
+
+    /// The selection's bounding-box centre, the box taken in the orthonormal frame
+    /// `axes` (None: world). MEASURED (help: commands/gumball): "The Gumball origin will
+    /// be at the CPlane oriented bounding box center of the object" (World: the World
+    /// one). Control points and sub-object parts keep their own centres.
+    fn selection_centre_in(&self, axes: Option<[P3; 3]>) -> Option<P3> {
+        let dot = |a: P3, b: P3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let to_frame = |p: P3| axes.map_or(p, |ax| ax.map(|a| dot(a, p)));
         if !self.sel_points.is_empty() {
             let p = self.selected_point_positions();
             let n = p.len() as f64;
@@ -3461,11 +3669,29 @@ impl App {
             .iter()
             .filter_map(|&k| self.scene.doc.objects.get(k as usize))
             .filter_map(|o| {
-                geom::bounds(&o.geometry).or_else(|| {
+                let in_frame = match axes {
+                    None => geom::bounds(&o.geometry),
+                    Some(ax) => {
+                        // Rows are the frame axes: world -> frame coordinates.
+                        let mut m = [0.0; 16];
+                        for r in 0..3 {
+                            m[r * 4..r * 4 + 3].copy_from_slice(&ax[r]);
+                        }
+                        m[15] = 1.0;
+                        let mut g = o.geometry.clone();
+                        geom::transform(&mut g, &m)
+                            .ok()
+                            .and_then(|()| geom::bounds(&g))
+                    }
+                };
+                in_frame.or_else(|| {
                     // An exact solid: the box of its OCCT display (no control net here).
                     let d = self.scene.exact.get(&o.id)?;
-                    let mut pts = d.faces.iter().flat_map(|f| f.vertices.iter());
-                    let first = *pts.next()?;
+                    let mut pts = d
+                        .faces
+                        .iter()
+                        .flat_map(|f| f.vertices.iter().map(|&p| to_frame(p)));
+                    let first = pts.next()?;
                     Some(pts.fold((first, first), |(lo, hi), p| {
                         (
                             [0, 1, 2].map(|i| lo[i].min(p[i])),
@@ -3481,7 +3707,10 @@ impl App {
                 [0, 1, 2].map(|i| b[i].max(d[i])),
             )
         })?;
-        Some([0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0))
+        let c = [0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0);
+        Some(axes.map_or(c, |ax| {
+            [0, 1, 2].map(|k| ax[0][k] * c[0] + ax[1][k] * c[1] + ax[2][k] * c[2])
+        }))
     }
 
     /// Left click (press and release in place) with Shift (add to selection) / Ctrl
@@ -3498,6 +3727,12 @@ impl App {
     /// however the hand moved; Alt forces the rectangle; within 3 px is a click) or a
     /// window (left to right) / crossing (right to left) rectangle.
     pub fn release(&mut self, x: f64, y: f64) -> Changed {
+        if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Up { x, y }) {
+            return c;
+        }
+        if let Some(c) = self.library_release(x, y) {
+            return c;
+        }
         self.hud.sel_rect = None;
         if self.divider.take().is_some() {
             self.scene.refresh_wires();
@@ -3525,11 +3760,11 @@ impl App {
         let scene = self.select_scene();
         let mut sel = narwhal_host_select::Selector::default();
         sel.selection.objects = self.scene.selected.iter().map(|&k| k as u128).collect();
-        sel.selection.parts = self.sel_parts.clone();
+        sel.selection.parts = self.parts_by_index();
         match sel.release(&scene, &view, at, [x, y], mods) {
             narwhal_host_select::ClickResult::Selected(s) => {
                 self.set_selected(&s.objects);
-                self.sel_parts = s.parts;
+                self.sel_parts = self.parts_by_id(s.parts);
             }
             narwhal_host_select::ClickResult::Menu { candidates, anchor } => {
                 let rows = candidates.iter().map(|c| c.label.clone()).collect();
@@ -3583,6 +3818,12 @@ impl App {
     pub fn press_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
         self.cursor = Some((x, y));
         self.press = None;
+        if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Down { x, y }) {
+            return c;
+        }
+        // A press anywhere takes the keyboard from the report text (its own box gives
+        // it back through the chrome).
+        self.hud.chrome_state.report.focused = false;
         if let Some(d) = self.divider_at(x, y) {
             self.divider = Some(d);
             return Changed {
@@ -3616,12 +3857,12 @@ impl App {
                 let scene = self.select_scene();
                 let mut sel = narwhal_host_select::Selector::default();
                 sel.selection.objects = self.scene.selected.iter().map(|&k| k as u128).collect();
-                sel.selection.parts = self.sel_parts.clone();
+                sel.selection.parts = self.parts_by_index();
                 if let narwhal_host_select::ClickResult::Selected(s) =
                     sel.choose(&scene, &cands[k], mods)
                 {
                     self.set_selected(&s.objects);
-                    self.sel_parts = s.parts;
+                    self.sel_parts = self.parts_by_id(s.parts);
                 }
             }
             self.choosing = None;
@@ -3761,6 +4002,14 @@ impl App {
             }
             Click::Viewport if self.annotating.is_some() => {
                 let c = self.annotation_click(x, y);
+                self.sync();
+                c
+            }
+            Click::Viewport if self.picturing.is_some() => {
+                let c = match self.snapped(x, y).map(|s| s.point) {
+                    Some(p) => self.picture_point(p),
+                    None => Changed::default(),
+                };
                 self.sync();
                 c
             }
@@ -3924,6 +4173,63 @@ impl App {
                 out
             }
         }
+    }
+
+    /// The control-polygon spans of `id` that lie on its curve, as grip-index pairs
+    /// (`[a, b, ...]`, the indices `control_points` numbers), or None when none do.
+    /// MEASURED ui.py `_flat_polygon_spans`: every span of a degree-1 curve; for a
+    /// polycurve, the spans inside its degree-1 (line, polyline) segments. A polycurve's
+    /// grips here are its NURBS form's control points, so a span belongs to a segment
+    /// when both its points' Greville parameters lie in the segment's interval (a joint
+    /// point sits exactly on the boundary: the form has full-multiplicity knots there).
+    fn flat_polygon_spans(&self, id: &[u8; 16]) -> Option<Vec<u32>> {
+        let Some(Geometry::Curve(c)) = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| &o.id == id)
+            .map(|o| &o.geometry)
+        else {
+            return None;
+        };
+        let n = c.cvs.len() / 4;
+        if c.order == 2 {
+            return Some(
+                (0..n.saturating_sub(1) as u32)
+                    .flat_map(|i| [i, i + 1])
+                    .collect(),
+            );
+        }
+        let auth = self.history.authority.as_ref()?;
+        let hid = narwhal_host_document::Id(*id);
+        if auth.doc.object(hid)?.geometry.class != "ON_PolyCurve" {
+            return None;
+        }
+        let archive = auth.doc.geometry_archive(hid).ok()?;
+        let leaves = narwhal_host_document::display::polycurve_leaves(&archive).ok()?;
+        let deg = c.order - 1;
+        // openNURBS knots (order + count - 2): Greville i is the mean of knots i..i+deg.
+        let greville: Vec<f64> = (0..n)
+            .map(|i| {
+                c.knots
+                    .get(i..i + deg)
+                    .map_or(f64::NAN, |k| k.iter().sum::<f64>() / deg as f64)
+            })
+            .collect();
+        let tol = 1e-9 * (1.0 + c.knots.iter().fold(0.0f64, |m, k| m.max(k.abs())));
+        let inside = |t: f64, d: [f64; 2]| t >= d[0] - tol && t <= d[1] + tol;
+        let out: Vec<u32> = (0..n.saturating_sub(1))
+            .filter(|&i| {
+                leaves.iter().any(|l| {
+                    l.degree == 1
+                        && inside(greville[i], l.domain)
+                        && inside(greville[i + 1], l.domain)
+                })
+            })
+            .flat_map(|i| [i as u32, i as u32 + 1])
+            .collect();
+        (!out.is_empty()).then_some(out)
     }
 
     fn selected_point_positions(&self) -> Vec<P3> {
@@ -4183,12 +4489,12 @@ impl App {
             return None;
         }
         let cam = &self.scene.views[view].camera;
-        let c = self.selection_centre()?;
         let o = self.gum_menu.offset;
         let [_, x, y, n] = cam.cplane;
-        let axes = self.gum_menu.turn.unwrap_or_else(|| {
-            gumball_menu::align_axes(self.gum_menu.align, [x, y, n], cam.rotation)
-        });
+        // The box is taken in the alignment's frame (a turn changes only the axes).
+        let aligned = gumball_menu::align_axes(self.gum_menu.align, [x, y, n], cam.rotation);
+        let c = self.selection_centre_in(Some(aligned))?;
+        let axes = self.gum_menu.turn.unwrap_or(aligned);
         crate::gumball::widget_with(cam, [c[0] + o[0], c[1] + o[1], c[2] + o[2]], axes)
     }
 
@@ -4230,6 +4536,7 @@ impl App {
                     view,
                     kind: widget.handles[i].kind,
                     axis,
+                    handle_axis: widget.handles[i].axis,
                     widget,
                     press: [x, y],
                     moved: false,
@@ -4537,6 +4844,110 @@ impl App {
         }
     }
 
+    /// MEASURED narwhal3d/ui.py `hover_pick` / `_hover_target` / `draw_hover_pick`,
+    /// drawn in HOVER_PICK_COLOR in every view (ui_core `ui_hover_highlight_snapshot`:
+    /// 1 px lines, faces at FACE_FILL_ALPHA, vertices as squares):
+    /// - an open "Choose object" menu: the candidate of the row under the cursor (and
+    ///   nothing else while the menu is open);
+    /// - an edge prompt (FilletEdge / ChamferEdge): the edge under the cursor;
+    /// - a step waiting for objects (or a name): the object under the cursor.
+    ///
+    /// OURS: an object outlines its display wires (a solid's edges and isocurves),
+    /// where the Blender host draws a solid's edges only.
+    fn hover_marks(&self, marks: &mut Marks) {
+        let cams: Vec<&crate::camera::Camera> = self
+            .scene
+            .visible_views()
+            .into_iter()
+            .map(|k| &self.scene.views[k].camera)
+            .collect();
+        let mut lines: Vec<Vec<P3>> = Vec::new();
+        let mut tris: Vec<[P3; 3]> = Vec::new();
+        let mut points: Vec<P3> = Vec::new();
+        let object_wires = |k: u32, lines: &mut Vec<Vec<P3>>| {
+            let w = &self.scene.wires;
+            for (i, owner) in w.owner.iter().enumerate() {
+                if *owner == k {
+                    let (a, b) = (w.offsets[i] as usize, w.offsets[i + 1] as usize);
+                    lines.push(w.points[a..b].to_vec());
+                }
+            }
+        };
+        if self.hud.choose_popup.is_some() {
+            marks.choose_hover = self.cursor.and_then(|(x, y)| self.hud.choose_row_at(x, y));
+            let Some((cands, _)) = &self.choosing else {
+                return;
+            };
+            match marks.choose_hover.and_then(|k| cands.get(k)).map(|c| c.key) {
+                Some(narwhal_host_select::Key::Object(k)) => object_wires(k as u32, &mut lines),
+                Some(narwhal_host_select::Key::Part(obj, kind, index)) => {
+                    let parts = crate::mouse::scene(&self.scene, false, &[]);
+                    if let Some(p) = parts
+                        .objects
+                        .get(obj as usize)
+                        .and_then(|o| o.parts.iter().find(|p| p.kind == kind && p.index == index))
+                    {
+                        lines.extend(p.display.polylines.iter().cloned());
+                        if kind == narwhal_host_select::PartKind::Face {
+                            tris.extend(p.display.triangles.iter().copied());
+                        }
+                        points.extend(p.display.points.iter().copied());
+                    }
+                }
+                None => {}
+            }
+        } else if self.picking_edges() {
+            let Some((x, y)) = self.cursor else { return };
+            let Some((name, e)) = self.edge_at(x, y) else {
+                return;
+            };
+            if let Some(line) = self
+                .scene
+                .doc
+                .objects
+                .iter()
+                .find(|o| o.id_string() == name)
+                .and_then(|o| self.scene.exact.get(&o.id))
+                .and_then(|d| d.edges.get(e - 1))
+            {
+                lines.push(line.clone());
+            }
+        } else if matches!(
+            self.runner.step_kind(),
+            Some(StepKind::Objects | StepKind::ObjectsMulti | StepKind::Name)
+        ) {
+            let Some((x, y)) = self.cursor else { return };
+            let Some(k) = self.pick_object(x, y) else {
+                return;
+            };
+            object_wires(k, &mut lines);
+        }
+        for cam in cams {
+            let inside = |s: (f64, f64)| cam.contains(s.0, s.1);
+            for line in &lines {
+                for s in line.windows(2) {
+                    if let (Some(p), Some(q)) = (snap::project(cam, s[0]), snap::project(cam, s[1]))
+                    {
+                        if let Some(seg) = clip(cam, p, q) {
+                            marks.hover.push(seg);
+                        }
+                    }
+                }
+            }
+            for t in &tris {
+                let q: Vec<_> = t.iter().filter_map(|v| snap::project(cam, *v)).collect();
+                if q.len() == 3 && q.iter().all(|s| inside(*s)) {
+                    marks.hover_tris.push([q[0], q[1], q[2]]);
+                }
+            }
+            for v in &points {
+                if let Some(s) = snap::project(cam, *v).filter(|s| inside(*s)) {
+                    marks.hover_points.push(s);
+                }
+            }
+        }
+    }
+
     /// The Gumball's strokes in every visible view, and the dragged selection's preview.
     fn gumball_marks(&self, marks: &mut Marks) {
         for k in self.scene.visible_views() {
@@ -4552,7 +4963,22 @@ impl App {
                 }
                 None => self.gumball_widget(k),
             };
-            let Some(w) = widget else { continue };
+            let Some(mut w) = widget else { continue };
+            // MEASURED narwhal3d/ui.py gumball draw: the dragged handle, else the one
+            // under the cursor, draws in gumball.HIGHLIGHT_COLOR.
+            let active = match &self.gum {
+                Some(g) => w
+                    .handles
+                    .iter()
+                    .position(|h| h.kind == g.kind && h.axis == g.handle_axis),
+                None => self
+                    .cursor
+                    .filter(|&(x, y)| self.scene.view_at(x, y) == Some(k))
+                    .and_then(|(x, y)| crate::gumball::pick(cam, &w, [x, y])),
+            };
+            if let Some(i) = active {
+                w.handles[i].color = crate::gumball::HIGHLIGHT_COLOR;
+            }
             for (c, lines, solids) in crate::gumball::strokes(cam, &w) {
                 for l in lines {
                     for s in l.windows(2) {
@@ -4596,8 +5022,8 @@ mod tests {
     use crate::document::{Document, NurbsCurve};
     use narwhal_ui_core::routing::{CTRL, SHIFT};
 
-    const W: u32 = 640;
-    const H: u32 = 400;
+    pub(super) const W: u32 = 640;
+    pub(super) const H: u32 = 400;
 
     fn mono(t: &str, _: f64) -> f64 {
         t.chars().count() as f64 * 7.0
@@ -5087,10 +5513,9 @@ mod tests {
         let (x, y) = at(&a, [1.0, 1.0, 0.0]);
         a.click(x + 3.0, y - 2.0);
         assert_eq!(a.scene.selected, vec![0]);
-        assert_eq!(
-            a.hud.marks.points[0].1,
-            crate::render::SELECTED.map(|v| v as f64)
-        );
+        // MEASURED (the Blender host): a selected point object's marker keeps the
+        // POINT colour; selection does not recolour point markers.
+        assert_eq!(a.hud.marks.points[0].1, crate::ui::token("POINT"));
         let (x2, y2) = at(&a, [-4.0, 3.0, 0.0]);
         a.click_with(x2, y2, true, false);
         assert_eq!(a.scene.selected, vec![0, 1]);
@@ -6911,6 +7336,46 @@ mod gumball_wiring {
         (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9)
     }
 
+    /// MEASURED narwhal3d/ui.py gumball draw: the handle under the cursor (and the one
+    /// being dragged) draws in gumball.HIGHLIGHT_COLOR; the others keep their colour.
+    #[test]
+    fn the_handle_under_the_cursor_and_the_dragged_one_draw_highlighted() {
+        let mut a = selected_line();
+        let hi = crate::gumball::HIGHLIGHT_COLOR;
+        assert_eq!(hi, [1.0, 0.85, 0.1, 1.0]);
+        let lit = |a: &App| a.hud.marks.gumball.iter().filter(|(c, _)| *c == hi).count();
+        a.cursor(5.0, 300.0);
+        assert_eq!(lit(&a), 0, "nothing under the cursor");
+        let (x, y) = handle(&a, hg::KIND_MOVE, 0);
+        a.cursor(x, y);
+        assert!(lit(&a) > 0, "the hovered X arrow is highlighted");
+        let n = a.hud.marks.gumball.len();
+        assert!(lit(&a) < n, "only that handle");
+        a.press_with(x, y, false, false);
+        a.cursor(x + 30.0, y + 30.0);
+        assert!(
+            lit(&a) > 0,
+            "the dragged arrow stays highlighted off the handle"
+        );
+        a.release(x + 30.0, y + 30.0);
+        // Pixels: the hovered arrow's shaft in the highlight colour.
+        a.cursor(x, y);
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let (w, h) = (super::tests::W, super::tests::H);
+        let t = crate::render::Offscreen::new(&gpu, w, h);
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, w, h).unwrap();
+        let px = t.read(&gpu);
+        let (x, y) = handle(&a, hg::KIND_MOVE, 0);
+        let found = (-3i32..=3).any(|dy| {
+            (-3i32..=3).any(|dx| {
+                let k = (((y as i32 + dy) as u32) * w + (x as i32 + dx) as u32) as usize * 4;
+                (0..3).all(|i| (px[k + i] as f64 - hi[i] * 255.0).abs() < 12.0)
+            })
+        });
+        assert!(found, "the highlighted shaft is drawn");
+    }
+
     /// Dragging the X arrow 40 px moves the selection by 40 px of world along X,
     /// exactly, as ONE Undo record; the Gumball is drawn and the drag previewed.
     #[test]
@@ -7743,6 +8208,98 @@ mod exact_solids {
         assert_eq!(held(&a).0["face_types"], serde_json::json!({"PLANE": 5}));
     }
 
+    /// A picked face is held by the solid's stable id and OCCT index: it survives an
+    /// edit that re-lists the objects, a display re-tessellation at a new zoom, and a
+    /// layer edit (which keeps the object selection too).
+    #[test]
+    fn picked_parts_and_the_selection_survive_rebuilds() {
+        use narwhal_host_select::PartKind;
+        let mut a = app();
+        typed(&mut a, "Line\n10,0,0\n12,0,0\n");
+        let solid = Geometry::Solid(crate::exact::Source::Recipe(
+            r#"{"kind":"box","dx":4,"dy":4,"dz":4}"#.into(),
+        ));
+        a.history.add(&mut a.scene.doc, solid).unwrap();
+        a.scene.rebuild();
+        let boxk = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| matches!(o.geometry, Geometry::Solid(_)))
+            .unwrap();
+        let parts = crate::mouse::scene(&a.scene, false, &[]);
+        let top = parts.objects[boxk]
+            .parts
+            .iter()
+            .find(|p| {
+                p.kind == PartKind::Face
+                    && !p.display.triangles.is_empty()
+                    && p.display.triangles.iter().flatten().all(|q| q[2] == 4.0)
+            })
+            .map(|p| p.index)
+            .unwrap();
+        let id = u128::from_le_bytes(a.scene.doc.objects[boxk].id);
+        a.sel_parts = vec![(id, PartKind::Face, top)];
+        let centre = |a: &App| a.parts_centre().expect("the picked face");
+        let close = |p: P3, q: P3| (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9);
+        assert!(close(centre(&a), [2.0, 2.0, 4.0]));
+        // Edit the line: it is re-listed, the box changes position in the list.
+        let line = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| matches!(o.geometry, Geometry::Curve(_)))
+            .unwrap();
+        let lid = a.scene.doc.objects[line].id_string();
+        a.scene.selected = vec![line as u32];
+        // (Move acts on picked parts when there are any: set them aside for this edit.)
+        let picked = std::mem::take(&mut a.sel_parts);
+        typed(&mut a, "Move\n0,0,0\n0,1,0\n");
+        a.sel_parts = picked;
+        assert_ne!(
+            a.scene
+                .doc
+                .objects
+                .iter()
+                .position(|o| matches!(o.geometry, Geometry::Solid(_))),
+            Some(boxk),
+            "the box was re-listed ({lid})"
+        );
+        assert!(
+            close(centre(&a), [2.0, 2.0, 4.0]),
+            "the same face after the edit"
+        );
+        // Re-tessellation at a new zoom keeps the face (OCCT numbering).
+        a.scene
+            .camera_mut()
+            .zoom_extents([1.9, 1.9, 3.9], [2.1, 2.1, 4.1]);
+        assert!(a.scene.refresh_wires(), "re-tessellated");
+        assert!(
+            close(centre(&a), [2.0, 2.0, 4.0]),
+            "the same face after re-tessellation"
+        );
+        // A layer edit keeps the object selection.
+        let k = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| matches!(o.geometry, Geometry::Solid(_)))
+            .unwrap();
+        a.scene.selected = vec![k as u32];
+        a.after_layer_edit(Ok(String::new()));
+        let k2 = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| matches!(o.geometry, Geometry::Solid(_)))
+            .unwrap();
+        assert_eq!(a.scene.selected, vec![k2 as u32]);
+    }
+
     /// Move on a picked face of an exact solid moves that face exactly (an OCCT local
     /// move: still six planar faces, now 5 tall) as one Undo; a vertex is refused by
     /// name and leaves the document alone.
@@ -7828,7 +8385,8 @@ mod exact_solids {
         };
         use narwhal_host_select::PartKind;
         let corner = find(PartKind::Vertex, &|d| d.points.contains(&[4.0, 0.0, 4.0]));
-        a.sel_parts = vec![(0, PartKind::Vertex, corner)];
+        let id0 = u128::from_le_bytes(a.scene.doc.objects[0].id);
+        a.sel_parts = vec![(id0, PartKind::Vertex, corner)];
         let n = a.history.authority.as_ref().unwrap().doc.undo_count();
         typed(&mut a, "Move\n0,0,0\n0,0,1\n");
         assert_eq!(
@@ -7862,7 +8420,8 @@ mod exact_solids {
             find(PartKind::Face, &flat(4.0)),
             find(PartKind::Face, &flat(0.0)),
         );
-        a.sel_parts = vec![(0, PartKind::Face, top), (0, PartKind::Face, bottom)];
+        let id0 = u128::from_le_bytes(a.scene.doc.objects[0].id);
+        a.sel_parts = vec![(id0, PartKind::Face, top), (id0, PartKind::Face, bottom)];
         let n = a.history.authority.as_ref().unwrap().doc.undo_count();
         typed(&mut a, "Move\n0,0,0\n0,0,1\n");
         assert_eq!(
@@ -8590,7 +9149,7 @@ mod exact_solids {
 
 #[cfg(test)]
 mod control_points {
-    use super::tests::{four_views, typed};
+    use super::tests::{four_views, typed, H, W};
     use super::*;
 
     /// A trimmed single surface (a 9 x 9 plane face with a hole, master only): PointsOn
@@ -8698,6 +9257,456 @@ mod control_points {
         assert_eq!(a.sel_points, vec![(id, 0)]);
         typed(&mut a, "PointsOff\n");
         assert!(a.points_on.is_empty() && a.sel_points.is_empty());
+    }
+
+    /// MEASURED ui.py `_flat_polygon_spans` / `_polygon_draw_runs`: a joined curve hides
+    /// its control polygon only along its degree-1 segments. Fillet (Join=Yes) of a corner
+    /// makes one polycurve line + arc + line; the arc's polygon (through the corner) is
+    /// drawn, the polygon over the two straight segments is not.
+    #[test]
+    fn a_joined_line_and_arc_hides_the_polygon_only_along_the_line() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n30,-15,0\n-30,-15,0\n");
+        typed(&mut a, "Line\n-30,-15,0\n-30,15,0\n");
+        let names: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
+        typed(
+            &mut a,
+            &format!("Fillet\nRadius=6\nJoin=Yes\n{}\n{}\n", names[0], names[1]),
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+        let auth = a.history.authority.as_ref().unwrap();
+        assert_eq!(auth.doc.object(id).unwrap().geometry.class, "ON_PolyCurve");
+        a.scene.selected = vec![0];
+        typed(&mut a, "PointsOn\n");
+        a.sync();
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let t = crate::render::Offscreen::new(&gpu, W, H);
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, W, H).unwrap();
+        let px = t.read(&gpu);
+        let lit = |p: P3, q: P3| {
+            let (x0, y0) = at(&a, p);
+            let (x1, y1) = at(&a, q);
+            let n = ((x1 - x0).abs().max((y1 - y0).abs())) as i32;
+            (0..=n)
+                .filter(|k| {
+                    let f = *k as f64 / n as f64;
+                    let (x, y) = (x0 + f * (x1 - x0), y0 + f * (y1 - y0));
+                    // The polygon is 1 px wide: look one pixel either side.
+                    (-1i32..=1).any(|d| {
+                        let (x, y) = if (x1 - x0).abs() > (y1 - y0).abs() {
+                            (x.round(), y.round() + d as f64)
+                        } else {
+                            (x.round() + d as f64, y.round())
+                        };
+                        px[((y as u32) * W + x as u32) as usize * 4 + 3] > 0
+                    })
+                })
+                .count()
+        };
+        // All inside the top view. Clear of the 7 px point squares at (30,-15), (3,-15),
+        // (-24,-15), (-30,-15), (-30,-9), (-30,3), (-30,15) (OURS, known: the grips are
+        // the NURBS form's, so a line segment raised to the arc's degree shows a middle
+        // point the Blender host does not).
+        let view = a.scene.views[0].camera;
+        for p in [[30.0, -15.0, 0.0], [-30.0, 15.0, 0.0]] {
+            let (x, y) = at(&a, p);
+            assert!(view.contains(x, y), "{p:?} in the top view");
+        }
+        for (p, q) in [(-21.0, 1.0), (5.0, 27.0)] {
+            assert_eq!(
+                lit([p, -15.0, 0.0], [q, -15.0, 0.0]),
+                0,
+                "no polygon over the line"
+            );
+        }
+        for (p, q) in [(-6.0, 0.0), (6.0, 12.0)] {
+            assert_eq!(
+                lit([-30.0, p, 0.0], [-30.0, q, 0.0]),
+                0,
+                "nor the other line"
+            );
+        }
+        assert!(
+            lit([-28.5, -15.0, 0.0], [-25.5, -15.0, 0.0]) > 0,
+            "the arc's polygon"
+        );
+        assert!(
+            lit([-30.0, -13.5, 0.0], [-30.0, -10.5, 0.0]) > 0,
+            "both arc spans"
+        );
+    }
+
+    /// Pixels of PointsOn as the Blender host draws them (MEASURED pointdisplay.py /
+    /// ui.py): a control point is a 7 px square with a white centre and a
+    /// CONTROL_POINT outline; the control polygon is dashed 4 on / 4 off; a degree-1
+    /// curve's polygon lies on the curve and is not drawn.
+    #[test]
+    fn control_points_and_polygon_draw_like_the_blender_host() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        let curve = Geometry::Curve(crate::document::NurbsCurve {
+            order: 3,
+            knots: vec![0.0, 0.0, 1.0, 1.0],
+            cvs: vec![0.0, 0.0, 0.0, 1.0, 8.0, 0.0, 0.0, 1.0, 8.0, 8.0, 0.0, 1.0],
+            rational: false,
+        });
+        a.history.add(&mut a.scene.doc, curve).unwrap();
+        a.scene.rebuild();
+        typed(&mut a, "Line\n0,-6,0\n8,-6,0\n");
+        a.scene.selected = vec![0, 1];
+        typed(&mut a, "PointsOn\n");
+        a.sync();
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let t = crate::render::Offscreen::new(&gpu, W, H);
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, W, H).unwrap();
+        let px = t.read(&gpu);
+        let get = |x: f64, y: f64| {
+            let k = ((y.round() as u32) * W + x.round() as u32) as usize * 4;
+            [px[k], px[k + 1], px[k + 2], px[k + 3]]
+        };
+        let near = |p: [u8; 4], c: [f64; 4]| {
+            (0..3).all(|i| (p[i] as f64 - c[i] * 255.0).abs() < 40.0) && p[3] > 0
+        };
+        let cp = crate::ui::token("CONTROL_POINT");
+        // The middle control point: white centre, CONTROL_POINT ring within 3.5 px.
+        let (x, y) = at(&a, [8.0, 0.0, 0.0]);
+        let c = get(x, y);
+        assert!(c[0] > 240 && c[1] > 240 && c[2] > 240, "white centre {c:?}");
+        let mut ring = 0;
+        for dy in -6i32..=6 {
+            for dx in -6i32..=6 {
+                if near(get(x + dx as f64, y + dy as f64), cp) {
+                    ring += 1;
+                    assert!(
+                        dx.abs() <= 4 && dy.abs() <= 4,
+                        "outline beyond 7 px at {dx},{dy}"
+                    );
+                }
+            }
+        }
+        assert!(ring >= 12, "a CONTROL_POINT outline: {ring}");
+        // The polygon from (0,0,0) to (8,0,0): dashed, period about 8 px.
+        let (x0, y0) = at(&a, [0.0, 0.0, 0.0]);
+        let mut runs = vec![];
+        let (mut on, mut len) = (None, 0);
+        for k in (x0 as i32 + 8)..(x as i32 - 8) {
+            let p = get(k as f64, y0);
+            let lit = p[3] > 0;
+            if Some(lit) == on {
+                len += 1;
+            } else {
+                if on.is_some() {
+                    runs.push(len);
+                }
+                on = Some(lit);
+                len = 1;
+            }
+        }
+        assert!(runs.len() >= 4, "dashes and gaps: {runs:?}");
+        assert!(
+            runs.iter().all(|r| (2..=6).contains(r)),
+            "4 px dashes and gaps: {runs:?}"
+        );
+        // The degree-1 line: its points are drawn, its polygon is not.
+        let (lx0, ly) = at(&a, [0.0, -6.0, 0.0]);
+        let (lx1, _) = at(&a, [8.0, -6.0, 0.0]);
+        assert!(near(get(lx1, ly), [1.0; 4]), "its end point's white centre");
+        let lit = ((lx0 as i32 + 8)..(lx1 as i32 - 8))
+            .filter(|k| get(*k as f64, ly)[3] > 0)
+            .count();
+        assert_eq!(lit, 0, "no polygon over a straight line");
+        // A point object: RoundControlPoint (white centre, POINT outline).
+        typed(&mut a, "PointsOff\nPoint\n-5,5,0\n");
+        a.scene.selected.clear();
+        a.sync();
+        let pt = crate::ui::token("POINT");
+        assert!(a
+            .hud
+            .marks
+            .points
+            .iter()
+            .any(|(_, c, st)| *c == pt && *st == pd::Style::RoundControlPoint as u32));
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, W, H).unwrap();
+        let px = t.read(&gpu);
+        let (x, y) = at(&a, [-5.0, 5.0, 0.0]);
+        let k = ((y.round() as u32) * W + x.round() as u32) as usize * 4;
+        assert!(
+            px[k] > 240 && px[k + 1] > 240,
+            "white centre {:?}",
+            &px[k..k + 4]
+        );
+    }
+
+    /// MEASURED narwhal3d/ui.py `_hover_target` / `draw_hover_pick`: while a command
+    /// waits for objects, the object under the cursor is outlined in HOVER_PICK_COLOR
+    /// (1, 0.55, 0.15); with no command, or off the object, nothing is.
+    #[test]
+    fn a_selection_step_outlines_the_object_under_the_cursor() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n0,0,0\n8,0,0\n");
+        a.scene.selected.clear();
+        let (x, y) = at(&a, [4.0, 0.0, 0.0]);
+        a.cursor(x, y);
+        assert!(a.hud.marks.hover.is_empty(), "idle: no hover outline");
+        typed(&mut a, "Delete\n");
+        assert!(a.prompt().starts_with("Select objects"));
+        a.cursor(x, y + 40.0);
+        assert!(a.hud.marks.hover.is_empty(), "off the line");
+        a.cursor(x, y);
+        assert!(!a.hud.marks.hover.is_empty(), "the line under the cursor");
+        let hp = crate::ui::HOVER_PICK_COLOR;
+        assert_eq!(hp, [1.0, 0.55, 0.15, 1.0]);
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let t = crate::render::Offscreen::new(&gpu, W, H);
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, W, H).unwrap();
+        let px = t.read(&gpu);
+        let (qx, qy) = at(&a, [6.0, 0.0, 0.0]);
+        let orange = (-1i32..=1).any(|dy| {
+            let k = (((qy as i32 + dy) as u32) * W + qx as u32) as usize * 4;
+            (0..3).all(|i| (px[k + i] as f64 - hp[i] * 255.0).abs() < 12.0)
+        });
+        assert!(orange, "outlined in HOVER_PICK_COLOR");
+    }
+
+    /// MEASURED ui.py `_wanted_pick_cursor`: the crosshair only while a point is wanted
+    /// and only over a viewport.
+    #[test]
+    fn the_pointer_is_a_crosshair_while_a_point_is_wanted_over_a_viewport() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        let (x, y) = at(&a, [0.0, 0.0, 0.0]);
+        assert!(!a.pick_cursor(x, y), "idle: the arrow");
+        typed(&mut a, "Line\n");
+        assert!(a.pick_cursor(x, y), "Line's start point");
+        assert!(
+            !a.pick_cursor(1.0, (H - 2) as f64),
+            "the status bar: the arrow"
+        );
+        typed(&mut a, "0,0,0\n");
+        assert!(a.pick_cursor(x, y), "its end point");
+        typed(&mut a, "4,0,0\n");
+        typed(&mut a, "Circle\n0,0,0\n");
+        assert!(a.pick_cursor(x, y), "a radius (DISTANCE) step");
+        typed(&mut a, "2\n");
+        a.scene.selected.clear();
+        typed(&mut a, "Delete\n");
+        assert!(a.prompt().starts_with("Select objects"));
+        assert!(!a.pick_cursor(x, y), "an object step: the arrow");
+    }
+
+    /// MEASURED ui.py `_hover_target` edge prompts / `draw_hover_pick`: while
+    /// FilletEdge waits for edges, the exact edge under the cursor (only that edge) is
+    /// drawn in HOVER_PICK_COLOR, in every view.
+    #[test]
+    fn an_edge_prompt_highlights_the_edge_under_the_cursor() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Cylinder\n0,0,0\n2\n5\n");
+        a.scene.rebuild();
+        let front = a.scene.views[2].camera;
+        let (x, y) = snap::project(&front, [0.5, 0.0, 5.0]).unwrap();
+        a.cursor(x, y);
+        assert!(a.hud.marks.hover.is_empty(), "idle: nothing");
+        typed(&mut a, "FilletEdge\n");
+        a.cursor(x, y);
+        assert!(!a.hud.marks.hover.is_empty(), "the rim under the cursor");
+        // Only the top rim: in Front every hover segment there lies on z = 5.
+        let (_, top) = snap::project(&front, [0.0, 0.0, 5.0]).unwrap();
+        let in_front: Vec<_> = a
+            .hud
+            .marks
+            .hover
+            .iter()
+            .filter(|s| front.contains(s[0].0, s[0].1))
+            .collect();
+        assert!(!in_front.is_empty());
+        assert!(
+            in_front
+                .iter()
+                .all(|s| (s[0].1 - top).abs() < 1.0 && (s[1].1 - top).abs() < 1.0),
+            "only the top rim"
+        );
+        // ...and in the other views too (Top: the rim's circle).
+        let top_view = a.scene.views[0].camera;
+        assert!(a
+            .hud
+            .marks
+            .hover
+            .iter()
+            .any(|s| top_view.contains(s[0].0, s[0].1)));
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let t = crate::render::Offscreen::new(&gpu, W, H);
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, W, H).unwrap();
+        let px = t.read(&gpu);
+        let hp = crate::ui::HOVER_PICK_COLOR;
+        let (qx, qy) = snap::project(&front, [-1.5, 0.0, 5.0]).unwrap();
+        let orange = (-1i32..=1).any(|dy| {
+            let k = (((qy as i32 + dy) as u32) * W + qx as u32) as usize * 4;
+            (0..3).all(|i| (px[k + i] as f64 - hp[i] * 255.0).abs() < 12.0)
+        });
+        assert!(orange, "the rim in HOVER_PICK_COLOR");
+        a.cursor(x + 60.0, y);
+        assert!(a.hud.marks.hover.is_empty(), "off the edges");
+    }
+
+    /// MEASURED ui.py `hover_pick` / selection_menu.highlighted and shell_popup's theme
+    /// (ui_core popup_paint_snapshot): the "Choose object" row under the cursor fills in
+    /// ACCENT (label BAR_TEXT_STRONG) and its candidate is drawn in HOVER_PICK_COLOR,
+    /// in every view; nothing else hovers while the menu is open.
+    #[test]
+    fn the_choose_object_menu_highlights_the_hovered_row_and_its_candidate() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n-6,0,0\n6,0,0\n");
+        typed(&mut a, "Line\n0,-6,0\n0,6,0\n");
+        a.scene.selected.clear();
+        let (x, y) = at(&a, [0.0, 0.0, 0.0]);
+        a.click(x, y);
+        let (m, rows) = a.hud.choose_popup.clone().expect("two lines: the menu");
+        assert_eq!(rows.len(), 2);
+        let Some(narwhal_host_select::Key::Object(k)) = a.choosing.as_ref().map(|c| c.0[0].key)
+        else {
+            panic!("an object candidate")
+        };
+        let Geometry::Curve(c) = &a.scene.doc.objects[k as usize].geometry else {
+            panic!()
+        };
+        let horizontal = c.cvs[1].abs() < 1e-9 && c.cvs[5].abs() < 1e-9;
+        // Left of and above the click: clear of the menu (it opens down and right).
+        let (on, off) = if horizontal {
+            ([-4.0, 0.0, 0.0], [0.0, 4.0, 0.0])
+        } else {
+            ([0.0, 4.0, 0.0], [-4.0, 0.0, 0.0])
+        };
+        // Off the rows: no highlight at all (not even the object under the cursor).
+        a.cursor(x, y);
+        assert_eq!(a.hud.marks.choose_hover, None);
+        assert!(a.hud.marks.hover.is_empty(), "the menu is open: no hover");
+        let r = narwhal_ui_core::layer_popup::menu_row(m, 0);
+        let (rx, ry) = (r[0] + r[2] - 6.0, r[1] + r[3] / 2.0);
+        a.cursor(rx, ry);
+        assert_eq!(a.hud.marks.choose_hover, Some(0));
+        assert!(!a.hud.marks.hover.is_empty(), "row 0's candidate");
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let t = crate::render::Offscreen::new(&gpu, W, H);
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, W, H).unwrap();
+        let px = t.read(&gpu);
+        let near = |x: f64, y: f64, c: [f64; 4]| {
+            (-1i32..=1).any(|d| {
+                let k = (((y as i32 + d) as u32) * W + (x as i32 + d) as u32) as usize * 4;
+                (0..3).all(|i| (px[k + i] as f64 - c[i] * 255.0).abs() < 12.0)
+            })
+        };
+        let hp = crate::ui::HOVER_PICK_COLOR;
+        let (ox, oy) = at(&a, on);
+        let (fx, fy) = at(&a, off);
+        assert!(
+            near(ox, oy, hp),
+            "the hovered candidate in HOVER_PICK_COLOR"
+        );
+        assert!(!near(fx, fy, hp), "the other candidate is not highlighted");
+        let k = ((ry as u32) * W + rx as u32) as usize * 4;
+        let acc = crate::ui::token("ACCENT");
+        assert!(
+            (0..3).all(|i| (px[k + i] as f64 - acc[i] * 255.0).abs() < 3.0),
+            "the hovered row in ACCENT: {:?}",
+            &px[k..k + 4]
+        );
+        let r1 = narwhal_ui_core::layer_popup::menu_row(m, 1);
+        let k1 = (((r1[1] + r1[3] / 2.0) as u32) * W + (r1[0] + r1[2] - 6.0) as u32) as usize * 4;
+        assert!(
+            (0..3).any(|i| (px[k1 + i] as f64 - acc[i] * 255.0).abs() > 30.0),
+            "the other row is not"
+        );
+        // A hovered face and vertex (a sub-object candidate): the face at FACE_FILL_ALPHA,
+        // the vertex an 8 px square, both HOVER_PICK_COLOR.
+        a.hud.marks.hover_tris = vec![[(500.0, 250.0), (600.0, 250.0), (500.0, 320.0)]];
+        a.hud.marks.hover_points = vec![(560.0, 200.0)];
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, W, H).unwrap();
+        let px = t.read(&gpu);
+        let get = |x: u32, y: u32| {
+            let k = (y * W + x) as usize * 4;
+            [px[k], px[k + 1], px[k + 2], px[k + 3]]
+        };
+        let face = get(520, 260);
+        let alpha = face[3] as f64 / 255.0;
+        assert!((alpha - 0.35).abs() < 0.03, "face alpha {alpha} {face:?}");
+        let v = get(563, 203);
+        assert!(
+            (0..3).all(|i| (v[i] as f64 - hp[i] * 255.0).abs() < 12.0) && v[3] == 255,
+            "vertex square {v:?}"
+        );
+        assert_eq!(get(565, 200)[3], 0, "not wider than 8 px");
+    }
+
+    /// The HUD marks in the Blender host's colours and sizes (MEASURED narwhal3d/ui.py):
+    /// the object-snap box SNAP_MARKER_COLOR, half-width SNAP_MARKER_PX = 7 at 1 px;
+    /// a selected sub-object vertex an 8 px SUBOBJECT_COLOR square; the selection
+    /// rectangle a SELECTION_RECT_FILL_ALPHA fill under a 2 px stroke, blue (Window)
+    /// or green (Crossing).
+    #[test]
+    fn snap_subobject_and_selection_rectangle_marks_draw_like_the_blender_host() {
+        let mut a = four_views();
+        a.sync();
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let near =
+            |p: [u8; 4], c: [f64; 4]| (0..3).all(|i| (p[i] as f64 - c[i] * 255.0).abs() < 12.0);
+        for crossing in [false, true] {
+            a.hud.marks.snap = Some(((100.0, 100.0), "End"));
+            a.hud.marks.part_points = vec![(200.0, 100.0)];
+            a.hud.sel_rect = Some(if crossing {
+                [380.0, 60.0, 300.0, 160.0]
+            } else {
+                [300.0, 60.0, 380.0, 160.0]
+            });
+            // A fresh target each time: the overlay blends over what it holds.
+            let t = crate::render::Offscreen::new(&gpu, W, H);
+            overlay.paint(&gpu, &mut a.hud, &t.ui_view, W, H).unwrap();
+            let px = t.read(&gpu);
+            let get = |x: u32, y: u32| {
+                let k = (y * W + x) as usize * 4;
+                [px[k], px[k + 1], px[k + 2], px[k + 3]]
+            };
+            // Snap box: its edges 7 px from the centre, nothing at 4 px or 9 px.
+            let snap = crate::ui::SNAP_MARKER_COLOR;
+            assert_eq!(snap, [0.80, 0.10, 0.40, 1.0]);
+            let on_edge = (93..=94).chain(106..=107).any(|x| near(get(x, 100), snap));
+            assert!(on_edge, "snap box edge at 7 px");
+            assert!(!near(get(104, 100), snap) && !near(get(110, 100), snap));
+            // Its label starts right of the box (x + 7 + 4).
+            let label = (111..140).any(|x| (85..112).any(|y| near(get(x, y), snap)));
+            assert!(label, "snap label in the marker colour");
+            // Sub-object vertex: an 8 px square in the selection yellow.
+            let sel = crate::render::SELECTED.map(|v| v as f64);
+            assert!(
+                near(get(203, 103), sel) && near(get(197, 97), sel),
+                "8 px square"
+            );
+            assert!(!near(get(206, 100), sel), "not wider than 8 px");
+            // Selection rectangle: stroke colour on the edge, a faint fill inside.
+            let stroke = if crossing {
+                crate::ui::CROSSING_RECT_COLOR
+            } else {
+                crate::ui::WINDOW_RECT_COLOR
+            };
+            assert!(
+                near(get(340, 60), stroke) && near(get(340, 61), stroke),
+                "2 px stroke"
+            );
+            let fill = get(340, 110);
+            assert!(fill[3] > 0, "filled inside");
+            let alpha = fill[3] as f64 / 255.0;
+            assert!((alpha - 0.16).abs() < 0.03, "fill alpha {alpha} {fill:?}");
+        }
     }
 
     /// A surface object (a rational bicubic... here a 3x3 degree-2 patch with one
@@ -9519,6 +10528,11 @@ mod host_gaps {
         assert!(what.contains("faceted legacy geometry"), "{what}");
         let exact = a.what(tag(1)).unwrap();
         assert!(!exact.contains("faceted legacy"), "{exact}");
+        assert_eq!(
+            au::geometry_note(a.doc.object(id).unwrap()),
+            Some("faceted legacy geometry")
+        );
+        assert_eq!(au::geometry_note(a.doc.object(tag(1)).unwrap()), None);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

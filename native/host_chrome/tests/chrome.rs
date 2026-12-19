@@ -412,14 +412,189 @@ fn properties_and_unbuilt_panels() {
     });
     let t = texts(&lay(&mut c, &s));
     assert!(t.contains(&"2 objects".to_string()));
+    assert!(!t.contains(&"Geometry".to_string()), "no note, no row");
+    for o in &mut s.selection {
+        o.geometry_note = "faceted legacy geometry".into();
+    }
+    let t = texts(&lay(&mut c, &s));
+    assert!(t.contains(&"faceted legacy geometry".to_string()), "{t:?}");
+    s.selection[1].geometry_note.clear();
+    let t = texts(&lay(&mut c, &s));
+    assert_eq!(t.iter().filter(|x| *x == "(varies)").count(), 3, "{t:?}");
+    s.selection[0].geometry_note.clear();
+    let t = texts(&lay(&mut c, &s));
     assert_eq!(t.iter().filter(|x| *x == "(varies)").count(), 2, "{t:?}");
     assert!(
         t.contains(&"Layer 01".to_string()),
         "a shared value is shown"
     );
+}
+
+/// The AI Assistant panel: the conversation, the message box and Send, the approval
+/// card, the settings; panel-only actions apply to the state, typing edits the field.
+#[test]
+fn ai_panel_converses_and_asks_before_changes() {
+    use narwhal_host_chrome::panels::ai::AiKey;
+    use narwhal_host_chrome::panels::dialog::DialogKey;
+    use narwhal_host_chrome::AiField;
+    let mut c = Chrome::new(&registry()).unwrap();
+    let mut s = state();
+    s.dock_tab = DockTab::AiAssistant;
+    s.ai.lines = vec![
+        ("user".into(), "make a box".into()),
+        ("assistant".into(), "Building it.".into()),
+    ];
+    let t = texts(&lay(&mut c, &s));
+    for want in ["Settings", "You: make a box", "AI: Building it.", "Send"] {
+        assert!(t.contains(&want.to_string()), "{want} in {t:?}");
+    }
+    assert!(
+        !t.iter().any(|x| x == "Approve"),
+        "no card without a change"
+    );
+    let f = c.frame().clone();
+    let r = |f: &narwhal_host_chrome::Frame, t: Target| f.rect_of(&t).expect("drawn");
+    assert_eq!(
+        click(
+            &mut c,
+            r(&f, Target::AiField(AiField::Message)),
+            PointerButton::Left
+        ),
+        [Action::AiFocus(Some(AiField::Message)), Action::Redraw]
+    );
+    assert_eq!(
+        click(&mut c, r(&f, Target::AiSend), PointerButton::Left),
+        [Action::AiSend, Action::Redraw]
+    );
+    // Typing: ignored without focus; Enter in the message box asks to send.
+    assert_eq!(s.ai.key(&DialogKey::Char('x')), AiKey::Ignored);
+    assert!(s.ai.apply(&Action::AiFocus(Some(AiField::Message))));
+    for k in ['h', 'i', 'x'] {
+        assert_eq!(s.ai.key(&DialogKey::Char(k)), AiKey::Used);
+    }
+    s.ai.key(&DialogKey::Backspace);
+    assert_eq!(s.ai.message, "hi");
+    assert_eq!(s.ai.key(&DialogKey::Enter), AiKey::Send);
+    // The approval card.
+    s.ai.review = Some("Approve AI change: Box (box Box)".into());
+    let t = texts(&lay(&mut c, &s));
+    for want in ["Approve", "Decline"] {
+        assert!(t.contains(&want.to_string()), "{want} in {t:?}");
+    }
+    assert!(
+        t.iter().any(|x| x.starts_with("Approve AI change")),
+        "the card (wrapped to the dock): {t:?}"
+    );
+    let f = c.frame().clone();
+    for allow in [true, false] {
+        assert_eq!(
+            click(&mut c, r(&f, Target::AiDecide(allow)), PointerButton::Left),
+            [Action::AiDecide(allow), Action::Redraw]
+        );
+    }
+    // Settings: provider cycles, fields edit, consent toggles, Save is the host's.
+    s.ai.providers = vec![("a".into(), "Alpha".into()), ("b".into(), "Beta".into())];
+    assert!(s.ai.apply(&Action::AiToggleSettings));
+    let t = texts(&lay(&mut c, &s));
+    for want in ["Provider: Alpha", "Model: ", "API key: variable not set"] {
+        assert!(t.contains(&want.to_string()), "{want} in {t:?}");
+    }
+    let f = c.frame().clone();
+    for (target, want) in [
+        (Target::AiProvider, Action::AiNextProvider),
+        (Target::AiConsent, Action::AiToggleConsent),
+        (Target::AiSave, Action::AiSaveSettings),
+        (
+            Target::AiField(AiField::Model),
+            Action::AiFocus(Some(AiField::Model)),
+        ),
+    ] {
+        assert_eq!(
+            click(&mut c, r(&f, target.clone()), PointerButton::Left),
+            [want.clone(), Action::Redraw],
+            "{target:?}"
+        );
+        s.ai.apply(&want);
+    }
+    assert_eq!(s.ai.provider, 1);
+    assert!(s.ai.include_document);
+    s.ai.key(&DialogKey::Char('m'));
+    assert_eq!(s.ai.model, "m");
+    assert!(!s.ai.apply(&Action::AiSaveSettings), "Save is the host's");
+}
+
+/// The Display panel marks the active viewport's mode (or with All the shared one),
+/// and each control returns the action that changes the host's panes.
+#[test]
+fn display_panel_controls_return_actions() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let mut s = state();
     s.dock_tab = DockTab::Display;
-    assert!(texts(&lay(&mut c, &s))
-        .contains(&"Display: not implemented in the native host yet".to_string()));
+    s.display = DisplayPanel {
+        all: false,
+        modes: vec!["Wireframe".into(), "Shaded".into()],
+        viewports: vec![
+            ("Top".into(), "Wireframe".into()),
+            ("Perspective".into(), "Shaded".into()),
+        ],
+        active: 1,
+    };
+    assert_eq!(s.display.current_mode(), Some("Shaded"));
+    let t = texts(&lay(&mut c, &s));
+    for want in [
+        "Apply to",
+        "Display mode",
+        "Viewports",
+        "Active",
+        "All",
+        "Wireframe",
+        "Shaded",
+        "Top \u{2014} Wireframe",
+        "Perspective \u{2014} Shaded",
+    ] {
+        assert!(t.contains(&want.to_string()), "{want} in {t:?}");
+    }
+    let f = c.frame().clone();
+    let r = |t: Target| f.rect_of(&t).expect("drawn");
+    // Boxes stack top-down: scope above modes above viewports.
+    let scope = r(Target::DisplayScope(false));
+    let wire = r(Target::DisplayMode("Wireframe".into()));
+    let top = r(Target::DisplayViewport(0));
+    assert!(
+        scope[1] > wire[3] && wire[1] > top[3],
+        "{scope:?} {wire:?} {top:?}"
+    );
+    assert_eq!(
+        r(Target::DisplayScope(true))[1],
+        scope[1],
+        "Active | All share a row"
+    );
+    assert_eq!(
+        click(&mut c, scope, PointerButton::Left),
+        [Action::SetDisplayScope(false), Action::Redraw]
+    );
+    assert_eq!(
+        click(&mut c, r(Target::DisplayScope(true)), PointerButton::Left),
+        [Action::SetDisplayScope(true), Action::Redraw]
+    );
+    assert_eq!(
+        click(&mut c, wire, PointerButton::Left),
+        [Action::SetDisplayMode("Wireframe".into()), Action::Redraw]
+    );
+    assert_eq!(
+        click(&mut c, top, PointerButton::Left),
+        [Action::ActivateViewport(0), Action::Redraw]
+    );
+    assert_eq!(
+        click(&mut c, top, PointerButton::Right),
+        [Action::Consumed],
+        "only a left click acts"
+    );
+    // All: a shared mode is marked; differing modes mark none.
+    s.display.all = true;
+    assert_eq!(s.display.current_mode(), None);
+    s.display.viewports[0].1 = "Shaded".into();
+    assert_eq!(s.display.current_mode(), Some("Shaded"));
 }
 
 #[test]
@@ -445,4 +620,209 @@ fn icons_are_drawn_only_once_registered() {
         .collect();
     // 24 px icon centred in the 35 px New cell ([4, 652, 39, 687]): pad 5.5 -> rounded.
     assert_eq!(drawn, [(id, [10.0, 658.0, 34.0, 682.0])]);
+}
+
+/// The Bug Report panel: each control returns its action; typed keys edit the text only
+/// while it has the focus; unavailable checks say they are not implemented.
+#[test]
+fn report_panel_controls_and_typing() {
+    use narwhal_host_chrome::panels::dialog::DialogKey;
+    let mut c = Chrome::new(&registry()).unwrap();
+    let mut s = state();
+    s.dock_tab = DockTab::BugReport;
+    s.report.available = [false, true, false, true, false];
+    let t = texts(&lay(&mut c, &s));
+    for want in [
+        "Report a problem",
+        "Category: Bug",
+        "Describe the problem",
+        "Include session log",
+        "Include current file",
+        "Include screenshot (not in the native host yet)",
+        "Submit report",
+    ] {
+        assert!(t.contains(&want.to_string()), "{want} in {t:?}");
+    }
+    let f = c.frame().clone();
+    let r = |t: Target| f.rect_of(&t).expect("drawn");
+    for (target, want) in [
+        (Target::ReportCategory, Action::ReportNextCategory),
+        (Target::ReportText, Action::ReportFocus(true)),
+        (Target::ReportCheck(3), Action::ReportToggle(3)),
+        (Target::ReportSubmit, Action::ReportSubmit),
+    ] {
+        assert_eq!(
+            click(&mut c, r(target.clone()), PointerButton::Left),
+            [want, Action::Redraw],
+            "{target:?}"
+        );
+    }
+    // Keys: ignored until focused, then typed; Esc gives the keyboard back.
+    assert!(!s.report.key(&DialogKey::Char('x')));
+    s.report.focused = true;
+    for k in [
+        DialogKey::Char('a'),
+        DialogKey::Char('b'),
+        DialogKey::Backspace,
+        DialogKey::Enter,
+        DialogKey::Char('c'),
+    ] {
+        assert!(s.report.key(&k));
+    }
+    assert_eq!(s.report.text, "a\nc");
+    // The caret: Left/Right, Home/End, Up/Down keep the column, Delete, insert at it.
+    s.report.text = "abc\nde".into();
+    s.report.caret = 5; // after "d"
+    s.report.key(&DialogKey::Up);
+    assert_eq!(s.report.caret, 1, "same column on the line above");
+    s.report.key(&DialogKey::End);
+    assert_eq!(s.report.caret, 3);
+    s.report.key(&DialogKey::Down);
+    assert_eq!(s.report.caret, 6, "clamped to the shorter line");
+    s.report.key(&DialogKey::Home);
+    assert_eq!(s.report.caret, 4);
+    s.report.key(&DialogKey::Char('X'));
+    assert_eq!(s.report.text, "abc\nXde");
+    s.report.key(&DialogKey::Left);
+    s.report.key(&DialogKey::Left);
+    s.report.key(&DialogKey::Delete);
+    assert_eq!(s.report.text, "abcXde");
+    s.report.key(&DialogKey::Right);
+    s.report.key(&DialogKey::Backspace);
+    assert_eq!(s.report.text, "abcde");
+    s.report.insert("12");
+    assert_eq!(s.report.text, "abc12de");
+    let t = texts(&lay(&mut c, &s));
+    assert!(
+        t.contains(&"abc12|de".to_string()),
+        "caret drawn where it is: {t:?}"
+    );
+    // A caret above the rows that fit scrolls its line into view.
+    s.report.text = (0..60)
+        .map(|k| format!("row{k}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    s.report.caret = 0;
+    let t = texts(&lay(&mut c, &s));
+    assert!(t.contains(&"|row0".to_string()), "{t:?}");
+    s.report.text = "a\nc".into();
+    s.report.caret = 3;
+    s.report.category = 3;
+    let t = texts(&lay(&mut c, &s));
+    assert!(
+        t.contains(&"Category: Missing feature".to_string()),
+        "{t:?}"
+    );
+    assert!(
+        t.contains(&"c|".to_string()),
+        "the caret on the last line: {t:?}"
+    );
+    assert!(s.report.key(&DialogKey::Escape));
+    assert!(!s.report.focused);
+    s.report.text = "x".repeat(narwhal_host_chrome::panels::report::MAX_CHARS);
+    s.report.focused = true;
+    s.report.key(&DialogKey::Char('y'));
+    assert_eq!(
+        s.report.text.len(),
+        narwhal_host_chrome::panels::report::MAX_CHARS
+    );
+    assert!(s.report.status.contains("limited"));
+}
+
+/// The Library panel: tiles for the filtered assets; the filter cycles All -> each
+/// category -> All; clicks return the insert / add actions.
+#[test]
+fn library_panel_lists_and_acts() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let mut s = state();
+    s.dock_tab = DockTab::Library;
+    let asset = |id: &str, name: &str, cat: &str| LibraryAsset {
+        id: id.into(),
+        name: name.into(),
+        category_id: cat.into(),
+        source_file: format!("/lib/{id}.3dm"),
+        thumbnail: format!("/lib/{id}.png"),
+        image: (id == "a1").then_some(4000),
+    };
+    s.library = LibraryPanel {
+        categories: vec![
+            ("uncategorized".into(), "Uncategorized".into()),
+            ("c1".into(), "Fixtures".into()),
+        ],
+        category: None,
+        assets: vec![
+            asset("a1", "Bolt", "c1"),
+            asset("a2", "Plate", "uncategorized"),
+        ],
+        ..Default::default()
+    };
+    let ops = lay(&mut c, &s);
+    let images: Vec<u32> = ops
+        .iter()
+        .filter_map(|o| match o {
+            PaintOp::Image { image, .. } => Some(*image),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        images.contains(&4000),
+        "the registered thumbnail is drawn: {images:?}"
+    );
+    let t = texts(&ops);
+    for want in [
+        "Category: All",
+        "Add current file",
+        "Search",
+        "Bolt",
+        "Plate",
+    ] {
+        assert!(t.contains(&want.to_string()), "{want} in {t:?}");
+    }
+    let f = c.frame().clone();
+    let r = |t: Target| f.rect_of(&t).expect("drawn");
+    assert_eq!(
+        click(
+            &mut c,
+            r(Target::LibraryAsset("a1".into())),
+            PointerButton::Left
+        ),
+        [Action::LibraryInsert("a1".into()), Action::Redraw]
+    );
+    assert_eq!(
+        click(&mut c, r(Target::LibraryAdd), PointerButton::Left),
+        [Action::LibraryAddCurrent, Action::Redraw]
+    );
+    assert_eq!(
+        click(&mut c, r(Target::LibraryCategory), PointerButton::Left),
+        [Action::LibraryNextCategory, Action::Redraw]
+    );
+    s.library.next_category();
+    s.library.next_category();
+    assert_eq!(s.library.category_id(), Some("c1"));
+    let t = texts(&lay(&mut c, &s));
+    assert!(t.contains(&"Category: Fixtures".to_string()), "{t:?}");
+    assert!(
+        t.contains(&"Bolt".to_string()) && !t.contains(&"Plate".to_string()),
+        "{t:?}"
+    );
+    s.library.next_category();
+    assert_eq!(s.library.category, None, "back to All");
+    // Search: the box takes the keyboard; typing changes the query.
+    use narwhal_host_chrome::panels::dialog::DialogKey;
+    assert_eq!(
+        click(&mut c, r(Target::LibrarySearch), PointerButton::Left),
+        [Action::LibrarySearchFocus(true), Action::Redraw]
+    );
+    assert_eq!(
+        s.library.search_key(&DialogKey::Char('b')),
+        None,
+        "not focused"
+    );
+    s.library.search_focused = true;
+    assert_eq!(s.library.search_key(&DialogKey::Char('b')), Some(true));
+    assert_eq!(s.library.search_key(&DialogKey::Left), Some(false));
+    let t = texts(&lay(&mut c, &s));
+    assert!(t.contains(&"Search: b|".to_string()), "{t:?}");
+    assert_eq!(s.library.search_key(&DialogKey::Enter), Some(false));
+    assert!(!s.library.search_focused);
 }

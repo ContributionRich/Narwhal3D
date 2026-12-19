@@ -23,6 +23,7 @@
 pub mod content;
 pub mod glyph;
 pub mod metrics;
+pub mod panels;
 
 use content::{Button, MenuRow};
 use glyph::Glyph;
@@ -32,6 +33,11 @@ use narwhal_ui_core::layers_panel::{self, LayersMetrics};
 use narwhal_ui_core::object_properties::{aggregate_values, AggregateState};
 use narwhal_ui_core::theme::{token_rgb, ThemeId};
 use narwhal_ui_core::{toolbar, ui_right_dock};
+pub use panels::ai::{AiField, AiPanel};
+pub use panels::dialog::{Answer, Dialog, DialogInput, DialogKey, Outcome};
+pub use panels::display::DisplayPanel;
+pub use panels::library::{LibraryAsset, LibraryPanel};
+pub use panels::report::ReportPanel;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -81,7 +87,15 @@ impl DockTab {
     }
     /// Whether the native chrome builds this panel's body yet.
     pub fn built(self) -> bool {
-        matches!(self, DockTab::Layers | DockTab::Properties)
+        matches!(
+            self,
+            DockTab::Layers
+                | DockTab::Properties
+                | DockTab::Display
+                | DockTab::BugReport
+                | DockTab::Library
+                | DockTab::AiAssistant
+        )
     }
 }
 
@@ -109,6 +123,8 @@ pub struct SelectedObject {
     pub print_color: [u8; 3],
     pub print_color_source: String,
     pub print_width: String,
+    /// What the geometry is when that matters ("faceted legacy geometry"); "" for none.
+    pub geometry_note: String,
 }
 
 /// An editable Properties row.
@@ -135,6 +151,10 @@ pub struct ChromeState {
     pub layers: Vec<LayerRow>,
     pub current_layer: Option<u64>,
     pub selection: Vec<SelectedObject>,
+    pub display: DisplayPanel,
+    pub report: ReportPanel,
+    pub library: LibraryPanel,
+    pub ai: AiPanel,
 }
 
 impl Default for ChromeState {
@@ -147,6 +167,10 @@ impl Default for ChromeState {
             layers: Vec::new(),
             current_layer: None,
             selection: Vec::new(),
+            display: DisplayPanel::default(),
+            report: ReportPanel::default(),
+            library: LibraryPanel::default(),
+            ai: AiPanel::default(),
         }
     }
 }
@@ -184,6 +208,31 @@ pub enum Target {
     },
     /// A Properties row (click to edit).
     Property(PropField),
+    /// Display panel: "Apply to" Active (false) / All (true).
+    DisplayScope(bool),
+    /// Display panel: a display-mode button, by mode name.
+    DisplayMode(String),
+    /// Display panel: a viewport row, by pane index.
+    DisplayViewport(usize),
+    /// Bug Report panel: the category box, the text box, a check (ui_core order), Submit.
+    ReportCategory,
+    ReportText,
+    ReportCheck(usize),
+    ReportSubmit,
+    /// Library panel: the category filter, "Add current file", an asset tile (by id).
+    LibraryCategory,
+    LibraryAdd,
+    LibrarySearch,
+    LibraryAsset(String),
+    /// AI Assistant panel: Settings, Provider, a text field, the consent check, Save
+    /// settings, Send, Approve (true) / Decline (false).
+    AiSettings,
+    AiProvider,
+    AiField(AiField),
+    AiConsent,
+    AiSave,
+    AiSend,
+    AiDecide(bool),
     /// Any other chrome surface (panel backgrounds, headers): consumes clicks.
     Surface,
 }
@@ -228,6 +277,38 @@ pub enum Action {
     OpenLayerMenu(u64),
     /// Edit a Properties field of the selection (the host asks or opens a picker).
     EditProperty(PropField),
+    /// Display panel: apply modes to every viewport (true) or the active one.
+    SetDisplayScope(bool),
+    /// Display panel: set this display mode on the viewports "Apply to" names.
+    SetDisplayMode(String),
+    /// Display panel: make this pane (index) the active viewport.
+    ActivateViewport(usize),
+    /// Bug Report: the next category.
+    ReportNextCategory,
+    /// Bug Report: the text box takes (true) or gives back (false) the keyboard.
+    ReportFocus(bool),
+    /// Bug Report: toggle a check (`panels::report::CHECKS` index).
+    ReportToggle(usize),
+    /// Bug Report: write the report.
+    ReportSubmit,
+    /// Library: the next category filter (All, then each category).
+    LibraryNextCategory,
+    /// Library: add the current document's file to the library.
+    LibraryAddCurrent,
+    /// Library: insert this asset (by id) into the document.
+    LibraryInsert(String),
+    /// Library: the search box takes (true) or gives back (false) the keyboard.
+    LibrarySearchFocus(bool),
+    /// AI panel (applied by [`AiPanel::apply`]): focus a field (None: none), open or
+    /// close the settings, the next provider, toggle the document consent.
+    AiFocus(Option<AiField>),
+    AiToggleSettings,
+    AiNextProvider,
+    AiToggleConsent,
+    /// AI panel (the host's): save the settings, send the message, decide the change.
+    AiSaveSettings,
+    AiSend,
+    AiDecide(bool),
     /// Chrome-only state changed (hover, open submenu): repaint.
     Redraw,
     /// The chrome took the input and nothing else happens.
@@ -803,24 +884,10 @@ impl Chrome {
         match state.dock_tab {
             DockTab::Layers => self.draw_layers(l, content, state, hits)?,
             DockTab::Properties => self.draw_properties(l, content, state, hits)?,
-            other => {
-                let msg = format!("{}: not implemented in the native host yet", other.name());
-                l.clip_push(
-                    content[0] as i32,
-                    content[1] as i32,
-                    (content[2] - content[0]) as i32,
-                    (content[3] - content[1]).max(0.0) as i32,
-                )?;
-                l.text(
-                    content[0] + m::HEADER_TEXT_X * s,
-                    content[3] - 20.0 * s,
-                    11.0 * s,
-                    0,
-                    rgba(t, "TEXT_MUTED"),
-                    msg.as_bytes(),
-                )?;
-                l.clip_pop()?;
-            }
+            DockTab::Display => self.draw_display(l, content, state, hits)?,
+            DockTab::BugReport => self.draw_report(l, content, state, measure, hits)?,
+            DockTab::Library => self.draw_library(l, content, state, measure, hits)?,
+            DockTab::AiAssistant => self.draw_ai(l, content, state, measure, hits)?,
         }
         Ok(())
     }
@@ -1076,6 +1143,28 @@ impl Chrome {
                 }
             }
             top = y0;
+        }
+        // Read-only: what the geometry is, when the selection carries a note.
+        let note = agg(&|o| json!(o.geometry_note));
+        let note = match note.state {
+            AggregateState::Same => note
+                .value
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default(),
+            _ => "(varies)".to_string(),
+        };
+        if !note.is_empty() {
+            let y0 = top - row_h;
+            hits.push(([body[0], y0, body[2], y0 + row_h], Target::Surface));
+            l.text(x, y0 + 8.0 * s, font, 0, rgba(t, "TEXT_MUTED"), b"Geometry")?;
+            l.text(
+                x + m::PROPS_LABEL_W * s,
+                y0 + 8.0 * s,
+                font,
+                0,
+                rgba(t, "TEXT"),
+                note.as_bytes(),
+            )?;
         }
         l.clip_pop()?;
         Ok(())
@@ -1396,6 +1485,38 @@ impl Chrome {
             }
             Target::Property(field) if button == PointerButton::Left => {
                 vec![Action::EditProperty(field)]
+            }
+            t @ (Target::DisplayScope(_) | Target::DisplayMode(_) | Target::DisplayViewport(_))
+                if button == PointerButton::Left =>
+            {
+                Self::display_click(t)
+            }
+            t @ (Target::ReportCategory
+            | Target::ReportText
+            | Target::ReportCheck(_)
+            | Target::ReportSubmit)
+                if button == PointerButton::Left =>
+            {
+                Self::report_click(t)
+            }
+            t @ (Target::LibraryCategory
+            | Target::LibraryAdd
+            | Target::LibrarySearch
+            | Target::LibraryAsset(_))
+                if button == PointerButton::Left =>
+            {
+                Self::library_click(t)
+            }
+            t @ (Target::AiSettings
+            | Target::AiProvider
+            | Target::AiField(_)
+            | Target::AiConsent
+            | Target::AiSave
+            | Target::AiSend
+            | Target::AiDecide(_))
+                if button == PointerButton::Left =>
+            {
+                Self::ai_click(t)
             }
             _ => vec![Action::Consumed],
         }
