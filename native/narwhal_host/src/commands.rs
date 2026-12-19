@@ -332,6 +332,14 @@ impl Runner {
         self.active.as_ref()?.session.primitive_preview(at)
     }
 
+    /// The transform Move / Copy / Rotate / Scale / Mirror would apply with the cursor at
+    /// `at` (row-major 4x4), the ghost today's app draws (`ui._draw_transform_ghost`
+    /// from command_core `transform_preview`); `None` before its live step.
+    pub fn transform_preview(&self, at: [f64; 3]) -> Option<[f64; 16]> {
+        let cols = self.active.as_ref()?.session.transform_preview(at).ok()??;
+        Some(crate::geom::from_columns(cols))
+    }
+
     /// Points the running command has collected (rubber-band preview).
     pub fn preview_points(&self) -> Vec<[f64; 3]> {
         self.active

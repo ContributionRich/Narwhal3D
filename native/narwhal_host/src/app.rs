@@ -41,6 +41,7 @@ mod library;
 mod measure;
 mod parts;
 mod picture;
+mod previews;
 mod project;
 pub use ai_panel::service_ai_capture;
 pub use picture::service_capture;
@@ -191,6 +192,8 @@ pub struct App {
     )>,
     /// When Alt went down during a Gumball drag (ms since the drag began).
     gum_alt: Option<std::time::Instant>,
+    /// A running transform command's shaded ghost is in `scene.preview`.
+    cmd_ghost: bool,
     /// The open "Choose object" menu's candidates and the gesture's modifiers.
     choosing: Option<(
         Vec<narwhal_host_select::Candidate>,
@@ -848,6 +851,7 @@ impl App {
             gum: None,
             gum_typed: None,
             gum_alt: None,
+            cmd_ghost: false,
             divider: None,
         };
         app.width = (app.scene.area[0] + app.scene.area[2]) as u32;
@@ -1873,6 +1877,7 @@ impl App {
             .position(|&k| k == self.scene.active);
         let snapped = self.cursor.and_then(|(x, y)| self.snapped(x, y));
         self.hud.set_coordinates(snapped.map(|s| s.point));
+        let mut ghost = None;
         if active {
             if let Some(s) = snapped {
                 let cursor_cam = self.cursor.and_then(|(x, y)| self.view_camera(x, y));
@@ -1882,10 +1887,14 @@ impl App {
                     }
                 }
                 // The dynamic preview is drawn in every view, clipped to it.
-                let wires = self
+                let mut wires = self
                     .runner
                     .primitive_preview(s.point)
                     .unwrap_or_else(|| vec![self.preview_shape(s.point)]);
+                ghost = self.runner.transform_preview(s.point);
+                if let Some(m) = &ghost {
+                    wires.extend(self.ghost_wires(m));
+                }
                 for cam in &cams {
                     for w in wires.iter().flat_map(|w| w.windows(2)) {
                         if let (Some(a), Some(b)) =
@@ -1932,6 +1941,29 @@ impl App {
         self.gumball_marks(&mut marks);
         self.hover_marks(&mut marks);
         self.hud.marks = marks;
+        // The shaded ghost (display triangles only; the exact edit happens on the pick).
+        if let Some(m) = &ghost {
+            let shaded = crate::preview::transformed(&self.scene.shaded, &self.scene.selected, m);
+            self.scene.set_preview(shaded);
+            self.cmd_ghost = true;
+        } else if std::mem::take(&mut self.cmd_ghost) && self.gum.is_none() {
+            self.scene.set_preview(Default::default());
+        }
+    }
+
+    /// The selected objects' wireframes under `m`: the transform ghost (MEASURED
+    /// `ui._draw_transform_ghost`, drawn in the preview colour in every view).
+    fn ghost_wires(&self, m: &[f64; 16]) -> Vec<Vec<P3>> {
+        let w = &self.scene.wires;
+        let mut out = Vec::new();
+        for (k, owner) in w.owner.iter().enumerate() {
+            if !self.scene.selected.contains(owner) {
+                continue;
+            }
+            let (a, b) = (w.offsets[k] as usize, w.offsets[k + 1] as usize);
+            out.push(w.points[a..b].iter().map(|p| geom::apply(m, *p)).collect());
+        }
+        out
     }
 
     /// World polyline previewing the running command with the cursor at `at`:
@@ -1960,6 +1992,29 @@ impl App {
                 [last[0], at[1], last[2]],
                 last,
             ],
+            // MEASURED preview.preview_rotate (`_axis_circle`): at the angle prompt, the
+            // circle about the CPlane normal through the cursor, then the radius line.
+            ("Rotate", 1) => {
+                let z = self.runner.cplane.z;
+                let v = [at[0] - last[0], at[1] - last[1], at[2] - last[2]];
+                let k = v[0] * z[0] + v[1] * z[1] + v[2] * z[2];
+                let u = [v[0] - k * z[0], v[1] - k * z[1], v[2] - k * z[2]];
+                if (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt() <= 1e-9 {
+                    return Vec::new();
+                }
+                let w = [
+                    z[1] * u[2] - z[2] * u[1],
+                    z[2] * u[0] - z[0] * u[2],
+                    z[0] * u[1] - z[1] * u[0],
+                ];
+                (0..=64)
+                    .map(|i| {
+                        let (s, c) = (std::f64::consts::TAU * i as f64 / 64.0).sin_cos();
+                        [0, 1, 2].map(|j| last[j] + c * u[j] + s * w[j])
+                    })
+                    .chain([last])
+                    .collect()
+            }
             // Every placed segment plus the rubber band to the cursor.
             ("Polyline", _) => pts.iter().copied().chain([at]).collect(),
             _ => vec![last, at],

@@ -54,6 +54,11 @@ impl App {
     /// line's): the caller then routes it to [`App::key`].
     pub fn shortcut(&mut self, key: &str, mods: u32) -> Option<Changed> {
         let command = shortcut_command(key, mods)?;
+        // The focused widget first: while a text field edits, its keys are its own
+        // (Delete, Ctrl+C/V/X, Ctrl+S never reach the document behind it).
+        if self.text_field_focused() {
+            return None;
+        }
         let idle_line = self.hud.cmd.text().is_empty() && self.busy().is_none();
         if let Some(c) = self.clipboard_shortcut(command, idle_line) {
             return Some(c);
@@ -81,6 +86,17 @@ impl App {
         self.sync();
         c.redraw = true;
         Some(c)
+    }
+
+    /// A dialog or a dock text field (Bug Report text, AI field, Library search) has
+    /// the keyboard focus, so typing and shortcuts are that field's.
+    pub fn text_field_focused(&self) -> bool {
+        use narwhal_host_chrome::DockTab;
+        let st = &self.hud.chrome_state;
+        self.hud.dialog.is_some()
+            || (st.dock_tab == DockTab::BugReport && st.report.focused)
+            || (st.dock_tab == DockTab::AiAssistant && st.ai.focus.is_some())
+            || (st.dock_tab == DockTab::Library && st.library.search_focused)
     }
 
     /// A stationary right click in a viewport: Enter -- accepts the running command's
@@ -121,6 +137,18 @@ impl App {
     /// Text an input method committed (composed characters): typed into the command line.
     pub fn commit_text(&mut self, text: &str) -> Changed {
         self.hud.cmd.set_preedit("");
+        if self.text_field_focused() {
+            // The focused field takes the composed characters one by one.
+            let mut c = redraw();
+            let mut buf = [0u8; 4];
+            for ch in text.chars() {
+                let k = self.key(Key::Other, 0, ch.encode_utf8(&mut buf));
+                c.redraw |= k.redraw;
+                c.upload |= k.upload;
+                c.geometry |= k.geometry;
+            }
+            return c;
+        }
         self.hud.cmd.paste(text);
         self.sync();
         redraw()
@@ -227,6 +255,28 @@ mod tests {
             "{}",
             a.prompt()
         );
+    }
+
+    #[test]
+    fn a_focused_text_field_takes_shortcuts_and_ime_text() {
+        use narwhal_host_chrome::DockTab;
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        a.scene.selected = vec![0];
+        a.hud.chrome_state.dock_tab = DockTab::BugReport;
+        a.hud.chrome_state.report.focused = true;
+        // Delete and Ctrl+S belong to the report text, not the document.
+        assert!(a.shortcut("DEL", 0).is_none());
+        assert!(a.shortcut("S", MOD_CTRL).is_none());
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        // Composed text goes into the focused report, not the command line.
+        a.commit_text("日本");
+        assert_eq!(a.hud.chrome_state.report.text, "日本");
+        assert_eq!(a.hud.cmd.text(), "");
+        // Unfocused, Delete is the document's again.
+        a.hud.chrome_state.report.focused = false;
+        assert!(a.shortcut("DEL", 0).is_some());
+        assert!(a.scene.doc.objects.is_empty());
     }
 
     #[test]
