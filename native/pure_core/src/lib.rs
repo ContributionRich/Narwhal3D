@@ -183,6 +183,7 @@ pub mod stl_import;
 pub mod subcrv;
 pub mod surface;
 pub mod surface_display;
+pub mod surface_fillet;
 pub mod surface_intersect_policy;
 pub mod surface_mass;
 pub mod surface_offset;
