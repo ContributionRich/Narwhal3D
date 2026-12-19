@@ -3556,6 +3556,9 @@ pub enum Input {
         #[serde(deserialize_with = "crate::workspace::explicit_parent")]
         parent_id: Option<String>,
     },
+    ValidateWorkspaceSnapshot {
+        snapshot: Value,
+    },
     PlanSelection {
         mode: crate::ai_selection::SelectionMode,
         object_ids: Vec<String>,

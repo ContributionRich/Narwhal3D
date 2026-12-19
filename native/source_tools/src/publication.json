@@ -1512,6 +1512,7 @@
       "native/automation_core/tests/wave_expanded_inspection_requests.rs",
       "native/automation_core/tests/wave30_curve_authoring.rs",
       "native/automation_core/tests/wave_expanded_rail_pipe_design.rs",
+      "native/automation_core/tests/workspace_snapshot_policy.rs",
       "spike/test_async_display_host.py",
       "spike/test_native_scene_publish.py",
       "native/automation_core/src/main.rs",

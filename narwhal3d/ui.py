@@ -2324,29 +2324,39 @@ def set_active_pane(area):
 
 
 def active_pane_key():
-    """The active pane's key, defaulting to the Perspective pane."""
+    """The active pane's key, defaulting to the Perspective pane (or first 3D viewport)."""
     if _active_pane is not None:
         return _active_pane
     import bpy
 
-    for area in bpy.context.screen.areas:
+    screen = getattr(bpy.context, "screen", None)
+    if screen is None:
+        return None
+    fallback = None
+    for area in screen.areas:
         if area.type != "VIEW_3D":
             continue
         sp = next((s for s in area.spaces if s.type == "VIEW_3D"), None)
-        if sp is not None and sp.region_3d is not None \
-                and sp.region_3d.view_perspective == "PERSP":
+        if sp is None or sp.region_3d is None:
+            continue
+        if sp.region_3d.view_perspective == "PERSP":
             return _pane_key(area)
-    return None
+        if fallback is None and sp.region_3d.view_perspective in ("ORTHO", "CAMERA"):
+            fallback = _pane_key(area)
+    return fallback
 
 
 def active_pane_area():
     """The active viewport's area, or None."""
     import bpy
 
+    screen = getattr(bpy.context, "screen", None)
+    if screen is None:
+        return None
     key = active_pane_key()
     if key is None:
         return None
-    for area in bpy.context.screen.areas:
+    for area in screen.areas:
         if area.type == "VIEW_3D" and _pane_key(area) == key:
             return area
     return None

@@ -571,5 +571,17 @@ mod tests {
             )
             .is_err()
         );
+        assert!(tool_list().iter().any(|t| t.name == "narwhal.workspace"));
+        assert_eq!(
+            validate_arguments("narwhal.workspace", &JsonObject::new()),
+            Ok(())
+        );
+        assert_eq!(
+            validate_arguments(
+                "narwhal.workspace",
+                json!({"cplane": "WorldTop"}).as_object().unwrap()
+            ),
+            Err("invalid_arguments")
+        );
     }
 }

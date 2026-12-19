@@ -34,12 +34,17 @@ class WorkspaceSnapshots:
 
     def _ui(self):
         _main_thread()
-        if not self.current() or os.environ.get("NARWHAL3D_UI_READY") != "1":
+        if not self.current():
+            return None
+        if os.environ.get("NARWHAL3D_UI_READY") == "0":
+            return None
+        if (os.environ.get("NARWHAL3D_DEFER_FIRST_PRESENT") == "1"
+                and os.environ.get("NARWHAL3D_UI_READY") != "1"):
             return None
         ui = sys.modules.get(__package__ + ".ui")
         bpy = sys.modules.get("bpy")
-        if (ui is None or getattr(ui, "app_state", None) is not self.app or bpy is None
-                or getattr(bpy.app, "background", True)):
+        if (ui is None or getattr(ui, "app_state", None) is not self.app
+                or bpy is None or getattr(ui, "_viewports_in_progress", False)):
             return None
         return ui
 
@@ -51,18 +56,23 @@ class WorkspaceSnapshots:
         if ui is None:
             return None
         result = {"cplane": None, "view": None, "command_phase": self._phase()}
-        area = ui.active_pane_area()
+        active_pane_area = getattr(ui, "active_pane_area", None)
+        area = active_pane_area() if callable(active_pane_area) else None
         # Validate every condition under which get_cplane would fabricate its
         # fallback. A valid viewport's default CPlane is the UI's canonical plane.
-        if area is not None and area.type == "VIEW_3D":
-            space = next((s for s in area.spaces if s.type == "VIEW_3D"), None)
+        if area is not None and getattr(area, "type", None) == "VIEW_3D":
+            space = next((s for s in getattr(area, "spaces", ())
+                          if getattr(s, "type", None) == "VIEW_3D"), None)
             region = getattr(space, "region_3d", None)
-            if region is not None and region.view_perspective in ("PERSP", "ORTHO", "CAMERA"):
-                plane = ui.get_cplane(area)
-                if plane is not None:
+            if region is not None and getattr(region, "view_perspective", None) in (
+                    "PERSP", "ORTHO", "CAMERA"):
+                get_cplane = getattr(ui, "get_cplane", None)
+                pane_label = getattr(ui, "pane_label", None)
+                plane = get_cplane(area) if callable(get_cplane) else None
+                if plane is not None and callable(pane_label):
                     result["cplane"] = {key: list(getattr(plane, key)) for key in
                                          ("origin", "xaxis", "yaxis", "zaxis")}
-                    result["view"] = {"name": str(ui.pane_label(area))[:256],
+                    result["view"] = {"name": str(pane_label(area))[:256],
                                       "projection": region.view_perspective}
         return result if self.current() else None
 

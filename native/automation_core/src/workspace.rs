@@ -1,5 +1,5 @@
 //! OURS: bounded document-layer inheritance, not viewport/display visibility.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -7,7 +7,163 @@ const MAX_LAYERS: usize = 512;
 const MAX_TARGETS: usize = 32;
 const MAX_ANCESTORS: usize = 64;
 pub const MAX_LAYER_NAME_BYTES: usize = 96;
+pub const MAX_VIEW_NAME_CHARS: usize = 256;
+pub const MAX_COMMAND_PHASE_CHARS: usize = 64;
 const NIL_UUID: &str = "00000000-0000-0000-0000-000000000000";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ViewProjection {
+    #[serde(rename = "PERSP")]
+    Persp,
+    #[serde(rename = "ORTHO")]
+    Ortho,
+    #[serde(rename = "CAMERA")]
+    Camera,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CPlaneFrame {
+    pub origin: [f64; 3],
+    pub xaxis: [f64; 3],
+    pub yaxis: [f64; 3],
+    pub zaxis: [f64; 3],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceView {
+    pub name: String,
+    pub projection: ViewProjection,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceSnapshot {
+    pub cplane: Option<CPlaneFrame>,
+    pub view: Option<WorkspaceView>,
+    pub command_phase: Option<String>,
+}
+
+fn validate_vec3(value: &Value) -> Result<[f64; 3], &'static str> {
+    let items = value.as_array().ok_or("invalid_workspace_cplane_vector")?;
+    if items.len() != 3 {
+        return Err("invalid_workspace_cplane_vector");
+    }
+    let mut out = [0.0f64; 3];
+    for (idx, item) in items.iter().enumerate() {
+        let number = item
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .ok_or("invalid_workspace_coordinate")?;
+        if let Some(slot) = out.get_mut(idx) {
+            *slot = number;
+        }
+    }
+    Ok(out)
+}
+
+fn validate_cplane(value: &Value) -> Result<Option<CPlaneFrame>, &'static str> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let map = value.as_object().ok_or("invalid_workspace_cplane")?;
+    if map.len() != 4 {
+        return Err("invalid_workspace_cplane");
+    }
+    let origin = map
+        .get("origin")
+        .ok_or("invalid_workspace_cplane")
+        .and_then(validate_vec3)?;
+    let xaxis = map
+        .get("xaxis")
+        .ok_or("invalid_workspace_cplane")
+        .and_then(validate_vec3)?;
+    let yaxis = map
+        .get("yaxis")
+        .ok_or("invalid_workspace_cplane")
+        .and_then(validate_vec3)?;
+    let zaxis = map
+        .get("zaxis")
+        .ok_or("invalid_workspace_cplane")
+        .and_then(validate_vec3)?;
+    Ok(Some(CPlaneFrame {
+        origin,
+        xaxis,
+        yaxis,
+        zaxis,
+    }))
+}
+
+fn validate_view(value: &Value) -> Result<Option<WorkspaceView>, &'static str> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let map = value.as_object().ok_or("invalid_workspace_view")?;
+    if map.len() != 2 {
+        return Err("invalid_workspace_view");
+    }
+    let name = map
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or("invalid_workspace_view")?;
+    if name.chars().count() > MAX_VIEW_NAME_CHARS {
+        return Err("workspace_view_name_too_long");
+    }
+    let projection_raw = map
+        .get("projection")
+        .and_then(Value::as_str)
+        .ok_or("invalid_workspace_view_projection")?;
+    let projection = match projection_raw {
+        "PERSP" => ViewProjection::Persp,
+        "ORTHO" => ViewProjection::Ortho,
+        "CAMERA" => ViewProjection::Camera,
+        _ => return Err("invalid_workspace_view_projection"),
+    };
+    Ok(Some(WorkspaceView {
+        name: name.to_owned(),
+        projection,
+    }))
+}
+
+fn validate_command_phase(value: &Value) -> Result<Option<String>, &'static str> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let phase = value.as_str().ok_or("invalid_workspace_command_phase")?;
+    if phase.chars().count() > MAX_COMMAND_PHASE_CHARS {
+        return Err("workspace_command_phase_too_long");
+    }
+    Ok(Some(phase.to_owned()))
+}
+
+/// Validate a live UI workspace snapshot (`None` or `{cplane, view, command_phase}`).
+///
+/// Enforces exact object keys, finite 3-element coordinate vectors (never
+/// booleans), bounded view name (`<= 256` Unicode scalar values) and projection
+/// enum (`PERSP | ORTHO | CAMERA`), and bounded command phase (`<= 64` Unicode
+/// scalar values). Returns a freshly serialized copy on success so callers
+/// never alias raw input objects.
+pub fn validate_workspace_snapshot(snapshot: &Value) -> Result<Value, &'static str> {
+    if snapshot.is_null() {
+        return Ok(Value::Null);
+    }
+    let map = snapshot.as_object().ok_or("invalid_workspace_snapshot")?;
+    if map.len() != 3 {
+        return Err("invalid_workspace_snapshot");
+    }
+    let cplane_raw = map.get("cplane").ok_or("invalid_workspace_snapshot")?;
+    let view_raw = map.get("view").ok_or("invalid_workspace_snapshot")?;
+    let phase_raw = map
+        .get("command_phase")
+        .ok_or("invalid_workspace_snapshot")?;
+    let validated = WorkspaceSnapshot {
+        cplane: validate_cplane(cplane_raw)?,
+        view: validate_view(view_raw)?,
+        command_phase: validate_command_phase(phase_raw)?,
+    };
+    serde_json::to_value(validated).map_err(|_| "invalid_workspace_snapshot")
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -742,6 +898,198 @@ mod tests {
         assert_eq!(
             validate_create_layer(full, "Overflow", None),
             Err("layer_limit_reached")
+        );
+    }
+
+    fn valid_snapshot() -> Value {
+        json!({
+            "cplane": {
+                "origin": [12, -3.5, 1e100],
+                "xaxis": [2, 3, 4],
+                "yaxis": [-7, 0, 1],
+                "zaxis": [0, 0, 0]
+            },
+            "view": {
+                "name": "\u{1f300}".repeat(256),
+                "projection": "PERSP"
+            },
+            "command_phase": "\u{1f300}".repeat(64)
+        })
+    }
+
+    #[test]
+    fn workspace_snapshot_accepts_null_and_valid_bounded_shapes() {
+        assert_eq!(validate_workspace_snapshot(&Value::Null), Ok(Value::Null));
+
+        let base = valid_snapshot();
+        for projection in ["PERSP", "ORTHO", "CAMERA"] {
+            let mut candidate = base.clone();
+            candidate["view"]["projection"] = json!(projection);
+            let validated = validate_workspace_snapshot(&candidate).unwrap();
+            assert_eq!(validated["view"]["projection"], projection);
+            assert_eq!(validated["cplane"]["origin"][0], json!(12.0));
+            assert_eq!(validated["cplane"]["origin"][1], json!(-3.5));
+            assert_eq!(validated["cplane"]["origin"][2], json!(1e100));
+            assert_eq!(validated["command_phase"], base["command_phase"]);
+        }
+
+        // All 8 nullable combinations and empty strings are accepted.
+        for mask in 0..8 {
+            let mut candidate = base.clone();
+            for (idx, field) in ["cplane", "view", "command_phase"].iter().enumerate() {
+                if (mask & (1 << idx)) != 0 {
+                    candidate[*field] = Value::Null;
+                }
+            }
+            let validated = validate_workspace_snapshot(&candidate).unwrap();
+            for field in ["cplane", "view", "command_phase"] {
+                if candidate[field].is_null() {
+                    assert!(validated[field].is_null());
+                } else {
+                    assert!(!validated[field].is_null());
+                }
+            }
+        }
+
+        let empty = json!({
+            "cplane": null,
+            "view": {"name": "", "projection": "ORTHO"},
+            "command_phase": ""
+        });
+        let validated = validate_workspace_snapshot(&empty).unwrap();
+        assert_eq!(validated["view"]["name"], "");
+        assert_eq!(validated["command_phase"], "");
+    }
+
+    #[test]
+    fn workspace_snapshot_rejects_malformed_bounds_unknown_fields_and_nonfinite() {
+        let base = valid_snapshot();
+        for bad in [json!([]), json!({}), json!(false), json!("snap")] {
+            assert_eq!(
+                validate_workspace_snapshot(&bad),
+                Err("invalid_workspace_snapshot")
+            );
+        }
+        let mut with_extra = base.clone();
+        with_extra["credentials"] = json!("private-secret");
+        assert_eq!(
+            validate_workspace_snapshot(&with_extra),
+            Err("invalid_workspace_snapshot")
+        );
+
+        for field in ["cplane", "view", "command_phase"] {
+            let mut missing = base.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            assert_eq!(
+                validate_workspace_snapshot(&missing),
+                Err("invalid_workspace_snapshot")
+            );
+        }
+
+        for bad_cplane in [json!([]), json!(false), json!({})] {
+            let mut cand = base.clone();
+            cand["cplane"] = bad_cplane;
+            assert_eq!(
+                validate_workspace_snapshot(&cand),
+                Err("invalid_workspace_cplane")
+            );
+        }
+        let mut extra_cplane = base.clone();
+        extra_cplane["cplane"]["credentials"] = json!("private-secret");
+        assert_eq!(
+            validate_workspace_snapshot(&extra_cplane),
+            Err("invalid_workspace_cplane")
+        );
+
+        for axis in ["origin", "xaxis", "yaxis", "zaxis"] {
+            let mut missing_axis = base.clone();
+            missing_axis["cplane"].as_object_mut().unwrap().remove(axis);
+            assert_eq!(
+                validate_workspace_snapshot(&missing_axis),
+                Err("invalid_workspace_cplane")
+            );
+
+            for bad_vec in [
+                json!([]),
+                json!([0, 0]),
+                json!([0, 0, 0, 0]),
+                json!("xyz"),
+                Value::Null,
+            ] {
+                let mut cand = base.clone();
+                cand["cplane"][axis] = bad_vec;
+                assert_eq!(
+                    validate_workspace_snapshot(&cand),
+                    Err("invalid_workspace_cplane_vector")
+                );
+            }
+            for bad_coord in [json!(true), json!(false), json!("1"), Value::Null] {
+                let mut cand = base.clone();
+                cand["cplane"][axis] = json!([bad_coord, 0, 0]);
+                assert_eq!(
+                    validate_workspace_snapshot(&cand),
+                    Err("invalid_workspace_coordinate")
+                );
+            }
+        }
+
+        for bad_view in [json!([]), json!(false), json!({})] {
+            let mut cand = base.clone();
+            cand["view"] = bad_view;
+            assert_eq!(
+                validate_workspace_snapshot(&cand),
+                Err("invalid_workspace_view")
+            );
+        }
+        let mut extra_view = base.clone();
+        extra_view["view"]["credentials"] = json!("private-secret");
+        assert_eq!(
+            validate_workspace_snapshot(&extra_view),
+            Err("invalid_workspace_view")
+        );
+        for bad_name in [Value::Null, json!(1), json!([])] {
+            let mut cand = base.clone();
+            cand["view"]["name"] = bad_name;
+            assert_eq!(
+                validate_workspace_snapshot(&cand),
+                Err("invalid_workspace_view")
+            );
+        }
+        let mut too_long_name = base.clone();
+        too_long_name["view"]["name"] = json!("v".repeat(257));
+        assert_eq!(
+            validate_workspace_snapshot(&too_long_name),
+            Err("workspace_view_name_too_long")
+        );
+
+        for bad_proj in [
+            Value::Null,
+            json!(1),
+            json!([]),
+            json!("persp"),
+            json!("UNKNOWN"),
+        ] {
+            let mut cand = base.clone();
+            cand["view"]["projection"] = bad_proj;
+            assert_eq!(
+                validate_workspace_snapshot(&cand),
+                Err("invalid_workspace_view_projection")
+            );
+        }
+
+        for bad_phase in [json!(false), json!(1), json!([])] {
+            let mut cand = base.clone();
+            cand["command_phase"] = bad_phase;
+            assert_eq!(
+                validate_workspace_snapshot(&cand),
+                Err("invalid_workspace_command_phase")
+            );
+        }
+        let mut too_long_phase = base;
+        too_long_phase["command_phase"] = json!("p".repeat(65));
+        assert_eq!(
+            validate_workspace_snapshot(&too_long_phase),
+            Err("workspace_command_phase_too_long")
         );
     }
 }
