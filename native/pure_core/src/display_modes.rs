@@ -3,7 +3,7 @@
 //! Deterministic viewport display-mode policy and lookup for `SetDisplayMode`.
 //!
 //! Owns the canonical shortcut display-mode catalog (`Wireframe`, `Shaded`,
-//! `Rendered`, `Ghosted`, `X-Ray`, `Diffuse`, `Chrome`), unbuilt reference
+//! `Rendered`, `Ghosted`, `X-Ray`, `Diffuse`, `Chrome`, `Zebra`), unbuilt reference
 //! display-mode names (`Technical`, `Artistic`, `Pen`, `Arctic`, `Raytraced`,
 //! `Monochrome`), shading/overlay parameters, diagnostic shader parameters and
 //! color ramps, case-insensitive lookup, shortcut resolution, and Blender
@@ -16,7 +16,7 @@ use std::ptr;
 const MAX_INPUT: usize = 4096;
 
 /// Number of canonical shortcut viewport display modes in the catalog.
-pub const DISPLAY_MODE_COUNT: usize = 7;
+pub const DISPLAY_MODE_COUNT: usize = 8;
 
 /// Number of additional recognized but unbuilt reference display modes.
 pub const UNBUILT_MODE_COUNT: usize = 6;
@@ -32,14 +32,15 @@ pub const DISPLAY_MODE_GHOSTED: u32 = 3;
 pub const DISPLAY_MODE_XRAY: u32 = 4;
 pub const DISPLAY_MODE_DIFFUSE: u32 = 5;
 pub const DISPLAY_MODE_CHROME: u32 = 6;
+pub const DISPLAY_MODE_ZEBRA: u32 = 7;
 
 /// Additional recognized unbuilt reference display-mode IDs (no Ctrl+Alt shortcut).
-pub const DISPLAY_MODE_TECHNICAL: u32 = 7;
-pub const DISPLAY_MODE_ARTISTIC: u32 = 8;
-pub const DISPLAY_MODE_PEN: u32 = 9;
-pub const DISPLAY_MODE_ARCTIC: u32 = 10;
-pub const DISPLAY_MODE_RAYTRACED: u32 = 11;
-pub const DISPLAY_MODE_MONOCHROME: u32 = 12;
+pub const DISPLAY_MODE_TECHNICAL: u32 = 8;
+pub const DISPLAY_MODE_ARTISTIC: u32 = 9;
+pub const DISPLAY_MODE_PEN: u32 = 10;
+pub const DISPLAY_MODE_ARCTIC: u32 = 11;
+pub const DISPLAY_MODE_RAYTRACED: u32 = 12;
+pub const DISPLAY_MODE_MONOCHROME: u32 = 13;
 
 /// Host shading-mode tags returned in `DisplayModePolicy::shading_kind`.
 pub const SHADING_WIREFRAME: u32 = 0;
@@ -49,11 +50,13 @@ pub const SHADING_SOLID_GHOSTED: u32 = 3;
 pub const SHADING_NONE: u32 = 4;
 pub const SHADING_DIAGNOSTIC_DIFFUSE: u32 = 5;
 pub const SHADING_DIAGNOSTIC_CHROME: u32 = 6;
+pub const SHADING_DIAGNOSTIC_ZEBRA: u32 = 7;
 
 /// Diagnostic shader style tags (`DiagnosticStyle::style`), one per diagnostic
 /// display mode. The GLSL host glue switches on these; it owns no parameters.
 pub const STYLE_DIFFUSE: u32 = 0;
 pub const STYLE_CHROME: u32 = 1;
+pub const STYLE_ZEBRA: u32 = 2;
 
 /// Diffuse diagnostic style (`OURS`): matte lambert ramp with a small ambient
 /// floor so faces turned away from the key light stay readable.
@@ -68,6 +71,14 @@ pub const CHROME_AMBIENT: f64 = 0.05;
 pub const CHROME_RAMP_LOW: [f64; 4] = [0.08, 0.09, 0.11, 1.0];
 pub const CHROME_RAMP_MID: [f64; 4] = [0.55, 0.58, 0.62, 1.0];
 pub const CHROME_RAMP_HIGH: [f64; 4] = [0.98, 0.98, 0.99, 1.0];
+
+/// Zebra diagnostic style (`OURS`): alternating black/white bands on the
+/// reflection direction, one band every `2*pi / ZEBRA_STRIPE_FREQUENCY` radians.
+pub const ZEBRA_STRIPE_FREQUENCY: f64 = 9.0;
+pub const ZEBRA_AMBIENT: f64 = 0.0;
+pub const ZEBRA_RAMP_LOW: [f64; 4] = [0.02, 0.02, 0.02, 1.0];
+pub const ZEBRA_RAMP_MID: [f64; 4] = [0.5, 0.5, 0.5, 1.0];
+pub const ZEBRA_RAMP_HIGH: [f64; 4] = [0.98, 0.98, 0.98, 1.0];
 
 /// C ABI return codes.
 pub const DISPLAY_MODE_OK: i32 = 0;
@@ -165,6 +176,16 @@ pub fn diagnostic_style_by_id(mode_id: u32) -> Option<DiagnosticStyle> {
             CHROME_RAMP_MID,
             CHROME_RAMP_HIGH,
         )),
+        DISPLAY_MODE_ZEBRA => Some(diagnostic_style(
+            DISPLAY_MODE_ZEBRA,
+            STYLE_ZEBRA,
+            ZEBRA_STRIPE_FREQUENCY,
+            0.0,
+            ZEBRA_AMBIENT,
+            ZEBRA_RAMP_LOW,
+            ZEBRA_RAMP_MID,
+            ZEBRA_RAMP_HIGH,
+        )),
         _ => None,
     }
 }
@@ -177,6 +198,7 @@ const CANONICAL_KEYS: [&str; DISPLAY_MODE_COUNT] = [
     "xray",
     "diffuse",
     "chrome",
+    "zebra",
 ];
 
 const UNBUILT_KEYS: [&str; UNBUILT_MODE_COUNT] = [
@@ -288,6 +310,19 @@ pub const POLICIES: [DisplayModePolicy; DISPLAY_MODE_COUNT] = [
         mode_id: DISPLAY_MODE_CHROME,
         shading_kind: SHADING_DIAGNOSTIC_CHROME,
         shortcut_ascii: b'C',
+        implemented: 1,
+        show_xray: 0,
+        show_wireframes: 0,
+        lit: 0,
+        _pad: [0; 3],
+        xray_alpha: 1.0,
+        wireframe_threshold: 0.0,
+        wireframe_opacity: 1.0,
+    },
+    DisplayModePolicy {
+        mode_id: DISPLAY_MODE_ZEBRA,
+        shading_kind: SHADING_DIAGNOSTIC_ZEBRA,
+        shortcut_ascii: b'Z',
         implemented: 1,
         show_xray: 0,
         show_wireframes: 0,
@@ -630,7 +665,7 @@ mod tests {
 
     #[test]
     fn catalog_defines_implemented_modes_and_unbuilt_reference_entries() {
-        assert_eq!(narwhal_pure_core_display_mode_count(), 7);
+        assert_eq!(narwhal_pure_core_display_mode_count(), 8);
 
         let wf = policy_by_id(DISPLAY_MODE_WIREFRAME).unwrap();
         assert_eq!(wf.shading_kind, SHADING_WIREFRAME);
@@ -685,6 +720,13 @@ mod tests {
         assert_eq!(ch.show_xray, 0);
         assert_eq!(ch.show_wireframes, 0);
 
+        let zb = policy_by_id(DISPLAY_MODE_ZEBRA).unwrap();
+        assert_eq!(zb.shading_kind, SHADING_DIAGNOSTIC_ZEBRA);
+        assert_eq!(zb.shortcut_ascii, b'Z');
+        assert_eq!(zb.implemented, 1);
+        assert_eq!(zb.show_xray, 0);
+        assert_eq!(zb.show_wireframes, 0);
+
         let mono = policy_by_id(DISPLAY_MODE_MONOCHROME).unwrap();
         assert_eq!(mono.shading_kind, SHADING_NONE);
         assert_eq!(mono.shortcut_ascii, 0);
@@ -734,6 +776,14 @@ mod tests {
         assert_eq!(
             lookup_mode("ch"),
             LookupResult::Found(POLICIES[DISPLAY_MODE_CHROME as usize])
+        );
+        assert_eq!(
+            lookup_mode("Zebra"),
+            LookupResult::Found(POLICIES[DISPLAY_MODE_ZEBRA as usize])
+        );
+        assert_eq!(
+            lookup_mode("z"),
+            LookupResult::Found(POLICIES[DISPLAY_MODE_ZEBRA as usize])
         );
         // Single-letter 'r' must stay unambiguous for Rendered despite Raytraced.
         assert_eq!(
@@ -805,6 +855,13 @@ mod tests {
         assert_eq!(chrome.style, STYLE_CHROME);
         assert_eq!(chrome.ramp_low, CHROME_RAMP_LOW);
         assert!(diagnostic_style_by_id(DISPLAY_MODE_SHADED).is_none());
+
+        let zebra = diagnostic_style_by_id(DISPLAY_MODE_ZEBRA).unwrap();
+        assert_eq!(zebra.mode_id, DISPLAY_MODE_ZEBRA);
+        assert_eq!(zebra.style, STYLE_ZEBRA);
+        assert_eq!(zebra.stripe_frequency, ZEBRA_STRIPE_FREQUENCY);
+        assert_eq!(zebra.ramp_low, ZEBRA_RAMP_LOW);
+        assert_eq!(zebra.ramp_high, ZEBRA_RAMP_HIGH);
 
         let mut out = MaybeUninit::<DiagnosticStyle>::uninit();
         let rc = unsafe {
