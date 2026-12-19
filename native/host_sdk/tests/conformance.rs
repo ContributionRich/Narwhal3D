@@ -4,7 +4,18 @@ use narwhal_host_sdk::{
     TraceOp, KIND_CUSTOM_MIN, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+/// host_core keeps ONE process-wide registry and its API entry uses `try_lock`, so brief
+/// contention returns BUSY by contract (native/host_core/README.md, "API entry uses
+/// try_lock"). Two tests driving the real backend on parallel test threads therefore see
+/// each other's registry operations as BUSY. They take this lock so they never overlap;
+/// FakeHost tests stay parallel.
+static REAL_HOST_CORE: Mutex<()> = Mutex::new(());
+
+fn real_host_core() -> std::sync::MutexGuard<'static, ()> {
+    REAL_HOST_CORE.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 #[derive(Debug)]
 struct DropTracker {
@@ -38,6 +49,7 @@ fn conformance_suite_passes_against_fake_host() {
 
 #[test]
 fn conformance_suite_passes_against_real_host_core() {
+    let _serial = real_host_core();
     let backend = HostCoreBackend;
     let report = run_conformance_suite(&backend).expect("real host_core conformance should pass");
     assert_eq!(report.checks_passed, 11);
@@ -435,6 +447,7 @@ fn review_codec_extremes_and_real_backend_scope_invalidation() {
             }
         }
     }
+    let _serial = real_host_core();
     let backend = HostCoreBackend;
     let session = HostSession::open(&backend).unwrap();
     let document = session.create_document().unwrap();
