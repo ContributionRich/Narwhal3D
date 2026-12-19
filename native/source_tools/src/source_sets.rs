@@ -952,6 +952,16 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "the public allowlist includes the A1 attribute-batch foundation source, SDK glue, header, and tests",
+        &[
+            "native/document_mirror/include/narwhal_attribute_records.h",
+            "native/document_mirror/src/attribute_records.rs",
+            "native/document_mirror/attribute_records.cpp",
+            "native/document_mirror/tests/attribute_records.rs",
+            "native/document_mirror/tests/attribute_records_abi.c",
+        ],
+    ),
+    (
         "the public allowlist includes bounded AI Assistant state and transport tests",
         &["spike/test_ai_assistant.py", "spike/test_ai_transport.py"],
     ),
