@@ -20,6 +20,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <new>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -860,17 +861,32 @@ int32_t replace_model_impl(const ONX_Model& source_model,
 
 extern "C" {
 
-int32_t narwhal_sdk_group_archive_snapshot_3dm_v1(const uint8_t* dm_bytes,
-                                                   size_t dm_len,
-                                                   uint64_t* out_token,
-                                                   uint8_t* error_buf,
-                                                   size_t error_capacity,
-                                                   uint64_t* error_len) {
+#if defined(__GNUC__) || defined(__clang__)
+#define NARWHAL_GROUP_ARCHIVE_SDK_EXPORT __attribute__((visibility("default")))
+#else
+#define NARWHAL_GROUP_ARCHIVE_SDK_EXPORT
+#endif
+
+NARWHAL_GROUP_ARCHIVE_SDK_EXPORT int32_t narwhal_sdk_group_archive_snapshot_3dm_v1(
+    const uint8_t* dm_bytes,
+    size_t dm_len,
+    uint64_t* out_token,
+    uint8_t* error_buf,
+    size_t error_capacity,
+    uint64_t* error_len) {
     try {
         ON::Begin();
         if (!out_token || (!error_buf && error_capacity > 0)) {
             write_diag_out(error_buf, error_capacity, error_len, "invalid output arguments");
             return NARWHAL_GROUP_ARCHIVE_INVALID;
+        }
+        if (!dm_bytes || dm_len == 0) {
+            write_diag_out(error_buf, error_capacity, error_len, "invalid 3dm input span");
+            return NARWHAL_GROUP_ARCHIVE_INVALID;
+        }
+        if (dm_len > kMaxDmStreamBytes) {
+            write_diag_out(error_buf, error_capacity, error_len, "3dm input exceeds limit");
+            return NARWHAL_GROUP_ARCHIVE_LIMIT;
         }
         const auto model = read_3dm_bytes(dm_bytes, dm_len);
         return snapshot_model_impl(*model, out_token, error_buf, error_capacity, error_len);
@@ -883,23 +899,32 @@ int32_t narwhal_sdk_group_archive_snapshot_3dm_v1(const uint8_t* dm_bytes,
     }
 }
 
-int32_t narwhal_sdk_group_archive_replace_3dm_v1(const uint8_t* source_dm_bytes,
-                                                  size_t source_dm_len,
-                                                  uint64_t target_snapshot_token,
-                                                  const uint8_t* target_archive,
-                                                  uint64_t target_archive_len,
-                                                  uint8_t* out_dm_bytes,
-                                                  size_t out_dm_capacity,
-                                                  uint64_t* out_dm_len,
-                                                  uint8_t* refused_object_uuid,
-                                                  uint8_t* error_buf,
-                                                  size_t error_capacity,
-                                                  uint64_t* error_len) {
+NARWHAL_GROUP_ARCHIVE_SDK_EXPORT int32_t narwhal_sdk_group_archive_replace_3dm_v1(
+    const uint8_t* source_dm_bytes,
+    size_t source_dm_len,
+    uint64_t target_snapshot_token,
+    const uint8_t* target_archive,
+    uint64_t target_archive_len,
+    uint8_t* out_dm_bytes,
+    size_t out_dm_capacity,
+    uint64_t* out_dm_len,
+    uint8_t* refused_object_uuid,
+    uint8_t* error_buf,
+    size_t error_capacity,
+    uint64_t* error_len) {
     try {
         ON::Begin();
         if ((!out_dm_bytes && out_dm_capacity > 0) || (!error_buf && error_capacity > 0)) {
             write_diag_out(error_buf, error_capacity, error_len, "invalid output arguments");
             return NARWHAL_GROUP_ARCHIVE_INVALID;
+        }
+        if (!source_dm_bytes || source_dm_len == 0) {
+            write_diag_out(error_buf, error_capacity, error_len, "invalid source 3dm span");
+            return NARWHAL_GROUP_ARCHIVE_INVALID;
+        }
+        if (source_dm_len > kMaxDmStreamBytes) {
+            write_diag_out(error_buf, error_capacity, error_len, "source 3dm exceeds limit");
+            return NARWHAL_GROUP_ARCHIVE_LIMIT;
         }
         const auto source_model = read_3dm_bytes(source_dm_bytes, source_dm_len);
         std::unique_ptr<ONX_Model> private_model;
@@ -935,7 +960,7 @@ int32_t narwhal_sdk_group_archive_replace_3dm_v1(const uint8_t* source_dm_bytes,
     }
 }
 
-int32_t narwhal_sdk_group_archive_self_test_v1(void) {
+NARWHAL_GROUP_ARCHIVE_SDK_EXPORT int32_t narwhal_sdk_group_archive_self_test_v1(void) {
     try {
         ON::Begin();
         if (narwhal_group_archive_abi() != NARWHAL_GROUP_ARCHIVE_ABI_VERSION) {
@@ -1188,6 +1213,8 @@ int32_t narwhal_sdk_group_archive_self_test_v1(void) {
         }
 
         // 3. Missing referenced group refusal names object UUID and writes no replacement.
+        //    Tested against in-memory ONX_Model because ONX_Model::Read drops group indices
+        //    when no manifest mapping exists for that group index.
         {
             ONX_Model bad_model;
             auto pt = std::make_unique<ON_Point>(ON_3dPoint(0.0, 0.0, 0.0));
@@ -1207,34 +1234,24 @@ int32_t narwhal_sdk_group_archive_self_test_v1(void) {
             }
             comp.release();
 
-            const Bytes bad_3dm = write_3dm_bytes(bad_model);
+            std::unique_ptr<ONX_Model> bad_private;
             uint8_t refused[16] = {};
-            uint64_t bad_out_len = 777;
-            Bytes out_sentinel(128, 0x5Au);
-            const int32_t rc = narwhal_sdk_group_archive_replace_3dm_v1(bad_3dm.data(),
-                                                                        bad_3dm.size(),
-                                                                        snap_tok,
-                                                                        nullptr,
-                                                                        0,
-                                                                        out_sentinel.data(),
-                                                                        out_sentinel.size(),
-                                                                        &bad_out_len,
-                                                                        refused,
-                                                                        nullptr,
-                                                                        0,
-                                                                        nullptr);
-            if (rc != NARWHAL_GROUP_ARCHIVE_DANGLING_GROUP || bad_out_len != 777) {
+            const int32_t rc = replace_model_impl(bad_model,
+                                                  snap_tok,
+                                                  nullptr,
+                                                  0,
+                                                  bad_private,
+                                                  refused,
+                                                  nullptr,
+                                                  0,
+                                                  nullptr);
+            if (rc != NARWHAL_GROUP_ARCHIVE_DANGLING_GROUP || bad_private != nullptr) {
                 return __LINE__;
             }
             uint8_t expected_d[16];
             uuid_to_bytes(uuid_d, expected_d);
             if (std::memcmp(refused, expected_d, 16) != 0) {
                 return __LINE__;
-            }
-            for (uint8_t b : out_sentinel) {
-                if (b != 0x5Au) {
-                    return __LINE__;
-                }
             }
         }
 
