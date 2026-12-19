@@ -81,7 +81,7 @@ EXPECTED_RUNNABLE_COUNTS = {
     "Mesh": 0,
     "Drafting": 2,
     "Transform": 18,
-    "Analyze": 14,
+    "Analyze": 15,
     "Render": 0,
     "Tools": 16,
     "Window": 0,
@@ -98,7 +98,7 @@ EXPECTED_TODO_COUNTS = {
     "Mesh": 39,
     "Drafting": 32,
     "Transform": 17,
-    "Analyze": 0,
+    "Analyze": 1,
     "Render": 33,
     "Tools": 3,
     "Window": 2,
@@ -189,7 +189,7 @@ def _():
         for tab in data.toolbar_data.TABS for record in tab["buttons"]
         if record.get("command")
     }
-    assert len(todos) == 356, len(todos)
+    assert len(todos) == 357, len(todos)
     assert EXPECTED_SERVICE_TODOS <= payloads
     assert toolbar_commands - registered <= payloads
     for menu, label, command in todos:
@@ -296,7 +296,7 @@ def _():
         "menus": len(EXPECTED_MENUS),
         "source": "original",
     }, (data.REPORT, counts)
-    assert counts == {"items": 581, "separators": 21, "popups": 57}, counts
+    assert counts == {"items": 583, "separators": 21, "popups": 57}, counts
 
 
 @check("resource source retains original provenance")

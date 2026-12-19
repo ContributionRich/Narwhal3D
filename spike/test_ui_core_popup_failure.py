@@ -60,6 +60,10 @@ class PopupHostFailureSmokeTests(unittest.TestCase):
         PKG.uiscale = NS(current=lambda: 1, valid_percent=lambda percent: True)
         self.reg = po(popup, "register")
         self.reg.start()
+        # The failure escrow is under test, not painting: since A4 the shell popup paints
+        # through the native painter, which these stubs (no window pointer) cannot host.
+        self.paint = po(popup, "_native", return_value=False)
+        self.paint.start()
         self._reset()
 
     def tearDown(self):
@@ -67,6 +71,7 @@ class PopupHostFailureSmokeTests(unittest.TestCase):
             m.dispose()
         self._reset()
         self.reg.stop()
+        self.paint.stop()
 
     def _err(self, exc, fn, rx=None):
         with (self.assertRaisesRegex(exc, rx) if rx else self.assertRaises(exc)):

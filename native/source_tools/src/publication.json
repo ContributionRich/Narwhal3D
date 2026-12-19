@@ -1618,6 +1618,7 @@
       "native/automation_core/src/section_curve_family.rs",
       "native/automation_core/src/rail_pipe_design.rs",
       "native/automation_core/src/visual.rs",
+      "native/automation_core/tests/recipe_lineage_kinds.rs",
       "native/automation_core/tests/create_group_policy.rs",
       "native/automation_core/tests/cross_provider_recovery.rs",
       "native/automation_core/tests/fixtures/modeling_quality_v1.json",

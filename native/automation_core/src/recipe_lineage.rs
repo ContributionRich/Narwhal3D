@@ -765,27 +765,6 @@ mod tests {
     const ID: &str = "123e4567-e89b-12d3-a456-426614174000";
 
     #[test]
-    fn known_kinds_match_geometry_core() {
-        let source = include_str!("../../geometry_core/src/recipe.rs");
-        let start = source
-            .find("pub const NATIVE_KINDS: &[&str] = &[")
-            .expect("geometry_core NATIVE_KINDS");
-        let body = &source[start..];
-        let body = &body[body.find("= &[").unwrap() + 4..body.find("];").unwrap()];
-        let native: Vec<&str> = body
-            .split(',')
-            .map(|k| k.trim().trim_matches('"'))
-            .filter(|k| !k.is_empty())
-            .collect();
-        assert!(native.len() > 30, "{native:?}");
-        assert_eq!(
-            KNOWN_KINDS,
-            native.as_slice(),
-            "KNOWN_KINDS drifted from NATIVE_KINDS"
-        );
-    }
-
-    #[test]
     fn argument_validation_enforces_strict_uuid_only() {
         assert!(validate_arguments(json!({"object_id": ID}).as_object().unwrap()).is_ok());
         for bad in [

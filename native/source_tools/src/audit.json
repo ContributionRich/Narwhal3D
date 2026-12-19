@@ -453,6 +453,7 @@
       "native/automation_core/src/section_curve_family.rs",
       "native/automation_core/src/transport.rs",
       "native/automation_core/src/verification.rs",
+      "native/automation_core/tests/recipe_lineage_kinds.rs",
       "native/automation_core/tests/verify_current_geometry.rs",
       "native/automation_core/src/visual.rs",
       "native/automation_core/src/workflow_harness.rs",

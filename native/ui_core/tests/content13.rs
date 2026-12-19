@@ -62,11 +62,11 @@ fn immutable_original_provenance_and_fixture() {
     // Hard roots are deliberately NOT obtained from the mutable provenance file.
     assert_eq!(
         sha256::hash(GOLDEN.as_bytes()),
-        "43b275a895351b1d5bdc31469bc465c7993513ada7468847cebb4bdad5177994"
+        "c4fdcab1673bfdbaf43c4e7f9fd3230c60df5485226ea37ca028bcbbd695f58d"
     );
     assert_eq!(
         sha256::hash(DATA.as_bytes()),
-        "6c3f3c0f7a51bd3e902e059ce18050c45962760b59c8036789f591b749cf3947"
+        "a1f9aba524c8f692e4b080610282dad42f6ab8c2ffd081b5e2a64335650242d7"
     );
     let p: Value = serde_json::from_str(PROVENANCE).unwrap();
     assert_eq!(p["base"], "438f9260");

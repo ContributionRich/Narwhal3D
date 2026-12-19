@@ -71,7 +71,7 @@ EXPECTED_RUNNABLE_COUNTS = {
     "Mesh": 0,
     "Drafting": 2,
     "Transform": 18,
-    "Analyze": 14,
+    "Analyze": 15,
     "Render": 0,
     "Tools": 16,
     "Window": 0,
@@ -158,7 +158,7 @@ toolbar_commands = {
     for tab in resource.toolbar_data.TABS for record in tab["buttons"]
     if record.get("command")
 }
-check(len(todos) == 356 and EXPECTED_SERVICE_TODOS <= todo_payloads
+check(len(todos) == 357 and EXPECTED_SERVICE_TODOS <= todo_payloads
       and toolbar_commands - REGISTERED <= todo_payloads,
       "all public toolbar-only commands and service gaps are explicit menu leaves",
       repr({"todos": len(todos),
