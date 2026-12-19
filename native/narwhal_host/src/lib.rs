@@ -889,8 +889,26 @@ mod pane_modes {
             best([-10.0, -4.5, 0.0], tok("GRID_MAJOR")) <= 10,
             "major line"
         );
-        assert!(best([5.5, 0.0, 0.0], tok("AXIS_X")) <= 6, "X axis");
-        assert!(best([0.0, 3.5, 0.0], tok("AXIS_Y")) <= 6, "Y axis");
+        // The grid's ink blends with the background (MEASURED grid.frag.glsl `blendInk`
+        // and grid_render.py `draw`): MULTIPLY in a light theme shows min(axis, bg) per
+        // channel, ADDITIVE in a dark one max(axis, bg).
+        let bg = tok("VIEWPORT_BG");
+        let multiply = render::grid_multiply(
+            ui::token("GRID_MINOR").map(|v| v as f32),
+            ui::token("VIEWPORT_BG").map(|v| v as f32),
+        );
+        let shown = |n: &str| {
+            let c = tok(n);
+            [0, 1, 2, 3].map(|k| {
+                if multiply {
+                    c[k].min(bg[k])
+                } else {
+                    c[k].max(bg[k])
+                }
+            })
+        };
+        assert!(best([5.5, 0.0, 0.0], shown("AXIS_X")) <= 6, "X axis");
+        assert!(best([0.0, 3.5, 0.0], shown("AXIS_Y")) <= 6, "Y axis");
         assert!(best([-4.0, 2.5, 0.0], tok("WIRE")) <= 6, "black layer wire");
         let sel = rgb(render::SELECTED.map(|v| v as f64));
         assert_eq!(sel, [255, 217, 0, 255]);
@@ -972,6 +990,122 @@ mod pane_modes {
             };
             assert!(near([-9.5, -4.5, 0.0], bg) <= 3, "{t:?} background");
             assert!(near([-4.0, 2.5, 0.0], wire) <= 6, "{t:?} wire");
+        }
+        ui::TEST_THEME.with(|c| c.set(None));
+    }
+
+    /// The grid matches the Blender app's analytic grid (MEASURED narwhal3d/grid_render.py
+    /// `draw`, shaders/grid.frag.glsl, ui.py grid draw handler): drawn after the scene and
+    /// depth-tested, so a face above the CPlane hides it and one below shows it through;
+    /// it lies on each view's CPlane (a Front view's grid is the world XZ plane); and its
+    /// lines fade out when too dense (2 px per period), leaving the plain background.
+    #[test]
+    fn the_grid_is_depth_tested_on_the_cplane_and_fades_when_dense() {
+        ui::TEST_THEME.with(|c| c.set(Some(narwhal_ui_core::theme::ThemeId::Light)));
+        let quad = |z: f64, id: u8| document::Object {
+            id: [id; 16],
+            color: [40, 90, 200, 255],
+            geometry: document::Geometry::Mesh {
+                vertices: vec![
+                    [-11.0, -5.0, z],
+                    [-1.0, -5.0, z],
+                    [-1.0, 5.0, z],
+                    [-11.0, 5.0, z],
+                ],
+                triangles: vec![[0, 1, 2], [0, 2, 3]],
+            },
+        };
+        let shot = |doc: Document, setup: &dyn Fn(&mut camera::Camera)| {
+            let mut scene = Scene::new(doc, 201.0, 201.0);
+            scene.active = 0;
+            scene.maximize(true);
+            scene.views[0].mode = Mode::Shaded;
+            scene.views[0].camera.parallel = true;
+            scene.views[0].camera.rotation = camera::VIEW_TOP;
+            scene.views[0].camera.cplane = camera::CPLANE_TOP;
+            scene.views[0]
+                .camera
+                .zoom_extents([-12.0, -6.0, 0.0], [12.0, 6.0, 0.0]);
+            setup(&mut scene.views[0].camera);
+            let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+            let (w, _h, px) = scene.capture(&gpu, 0).unwrap();
+            (scene.views[0].camera, w, px)
+        };
+        let at = |cam: &camera::Camera, w: u32, px: &[u8], p: [f64; 3]| {
+            let (x, y) = snap::project(cam, p).unwrap();
+            let k = (y as usize * w as usize + x as usize) * 4;
+            [px[k] as i32, px[k + 1] as i32, px[k + 2] as i32]
+        };
+        // Darkest pixel within 1 px of `p` (a 1 px line may straddle two pixels).
+        let darkest = |cam: &camera::Camera, w: u32, px: &[u8], p: [f64; 3]| {
+            let (x, y) = snap::project(cam, p).unwrap();
+            let mut best = [255; 3];
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let k = ((y as i32 + dy) as usize * w as usize + (x as i32 + dx) as usize) * 4;
+                    let c = [px[k] as i32, px[k + 1] as i32, px[k + 2] as i32];
+                    if c.iter().sum::<i32>() < best.iter().sum::<i32>() {
+                        best = c;
+                    }
+                }
+            }
+            best
+        };
+        let bg = ui::token("VIEWPORT_BG").map(|v| (v * 255.0).round() as i32);
+        let bg = [bg[0], bg[1], bg[2]];
+        let none = |_: &mut camera::Camera| {};
+        // A face above the grid hides it; one below shows the grid line through it.
+        let doc = |z| Document {
+            objects: vec![quad(z, 1)],
+            ..Default::default()
+        };
+        let (cam, w, above) = shot(doc(1.0), &none);
+        let (_, _, below) = shot(doc(-1.0), &none);
+        let on_line = [-3.0, -2.5, 0.0];
+        let between = [-3.5, -2.5, 0.0];
+        let face_a = at(&cam, w, &above, between);
+        let face_b = at(&cam, w, &below, between);
+        assert!(
+            (0..3).all(|k| (face_a[k] - face_b[k]).abs() <= 3),
+            "the face itself {face_a:?} {face_b:?}"
+        );
+        let hidden = darkest(&cam, w, &above, on_line);
+        assert!(
+            (0..3).all(|k| (hidden[k] - face_a[k]).abs() <= 3),
+            "a face above the grid hides its line: {hidden:?} vs face {face_a:?}"
+        );
+        let through = darkest(&cam, w, &below, on_line);
+        assert!(
+            through.iter().sum::<i32>() + 15 < face_b.iter().sum::<i32>(),
+            "the grid line shows over a face below it: {through:?} vs face {face_b:?}"
+        );
+        // A Front view (CPlane world XZ) draws its grid: a minor line at x = 3.
+        let front = |c: &mut camera::Camera| {
+            c.rotation = camera::VIEW_FRONT;
+            c.cplane = camera::CPLANE_FRONT;
+            c.zoom_extents([-12.0, 0.0, -6.0], [12.0, 0.0, 6.0]);
+        };
+        let (fcam, w, fpx) = shot(Document::default(), &front);
+        let line = darkest(&fcam, w, &fpx, [3.0, 0.0, -4.5]);
+        let gap = at(&fcam, w, &fpx, [3.5, 0.0, -4.5]);
+        assert!(
+            (0..3).all(|k| (gap[k] - bg[k]).abs() <= 3),
+            "between lines: background {gap:?}"
+        );
+        assert!(
+            line.iter().sum::<i32>() + 15 < bg.iter().sum::<i32>(),
+            "the Front view's XZ grid line at x = 3: {line:?} vs {bg:?}"
+        );
+        // Zoomed far out (about 7 units per pixel): both lattices are denser than 2 px
+        // per period, so away from the axes the grid fades to the background.
+        let far = |c: &mut camera::Camera| c.zoom_extents([-700.0; 3], [700.0; 3]);
+        let (zcam, w, zpx) = shot(Document::default(), &far);
+        for p in [[37.0, 53.0, 0.0], [-81.0, 29.0, 0.0], [113.0, -67.0, 0.0]] {
+            let c = at(&zcam, w, &zpx, p);
+            assert!(
+                (0..3).all(|k| (c[k] - bg[k]).abs() <= 2),
+                "faded at {p:?}: {c:?} vs {bg:?}"
+            );
         }
         ui::TEST_THEME.with(|c| c.set(None));
     }

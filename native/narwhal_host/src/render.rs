@@ -129,6 +129,147 @@ struct PicVertex {
     uv: [f32; 2],
 }
 
+/// MEASURED narwhal3d/shaders/grid.frag.glsl and grid.vert.glsl, ported line for line:
+/// the finite analytic CPlane grid (box-filtered strokes, density fade at 4..2 px per
+/// period, minor/major lattices fading independently, positive half-axes coloured,
+/// clipped at `spacing * count`). Ink is a MULTIPLY or ADDITIVE factor (grid_render.py
+/// `draw`), converted to linear first on an sRGB target (`srgbTarget`).
+const GRID_SHADER: &str = r#"
+struct G {
+  m: mat4x4<f32>, params: vec4<f32>, bg: vec4<f32>, minor: vec4<f32>, major: vec4<f32>,
+  xaxis: vec4<f32>, yaxis: vec4<f32>, flags: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> g: G;
+struct V { @builtin(position) pos: vec4<f32>, @location(0) plane: vec2<f32> };
+@vertex fn vs(@location(0) p: vec3<f32>, @location(1) uv: vec2<f32>) -> V {
+  var o: V; o.pos = g.m * vec4<f32>(p, 1.0); o.plane = uv; return o;
+}
+fn interval_coverage(center: f32, footprint: f32, lo: f32, hi: f32) -> f32 {
+  let a = max(center - 0.5 * footprint, lo);
+  let b = min(center + 0.5 * footprint, hi);
+  return clamp((b - a) / footprint, 0.0, 1.0);
+}
+fn density_fade(footprint: f32, period: f32) -> f32 {
+  return 1.0 - smoothstep(0.25, 0.5, footprint / period);
+}
+fn pulse_integral(x: f32, period: f32, half_width: f32) -> f32 {
+  let cell = floor(x / period + 0.5);
+  return cell * (2.0 * half_width) + clamp(x - cell * period + half_width, 0.0, 2.0 * half_width);
+}
+fn lattice_coverage(x: f32, footprint: f32, half_width: f32, period: f32, last_line: f32) -> f32 {
+  let lo = max(x - 0.5 * footprint, -last_line - half_width);
+  let hi = min(x + 0.5 * footprint, last_line + half_width);
+  let covered = max(0.0, pulse_integral(hi, period, half_width) - pulse_integral(lo, period, half_width)) / footprint;
+  let zero = interval_coverage(x, footprint, -half_width, half_width);
+  return clamp(covered - zero, 0.0, 1.0);
+}
+fn target_color(c: vec3<f32>) -> vec3<f32> {
+  if (g.flags.w < 0.5) { return c; }
+  return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c < vec3<f32>(0.04045));
+}
+fn blend_ink(line: vec3<f32>) -> vec3<f32> {
+  let bg = target_color(g.bg.rgb);
+  let fg = target_color(line);
+  if (g.flags.z > 0.5) { return min(vec3<f32>(1.0), fg / max(bg, vec3<f32>(1e-20))); }
+  return max(vec3<f32>(0.0), fg - bg);
+}
+@fragment fn fs(v: V) -> @location(0) vec4<f32> {
+  let q = v.plane / g.params.x;
+  let footprint = max(fwidth(q), vec2<f32>(1e-8));
+  let dx = dpdx(q);
+  let dy = dpdy(q);
+  let pixel = max(sqrt(dx * dx + dy * dy), vec2<f32>(1e-8));
+  let n = g.params.y;
+  let every = g.params.z;
+  let last_major = floor(n / every) * every;
+  let half_width = min(0.5 * g.params.w * pixel, vec2<f32>(0.25));
+  let major_half = min(0.5 * g.params.w * pixel, vec2<f32>(0.25 * every));
+  var minor = vec2<f32>(0.0);
+  var majors = vec2<f32>(0.0);
+  for (var i = 0; i < 2; i++) {
+    let all_lines = lattice_coverage(q[i], footprint[i], half_width[i], 1.0, n);
+    let excluded = lattice_coverage(q[i], footprint[i], half_width[i], every, last_major);
+    minor[i] = max(0.0, all_lines - excluded);
+    majors[i] = lattice_coverage(q[i], footprint[i], major_half[i], every, last_major);
+  }
+  minor *= vec2<f32>(density_fade(footprint.x, 1.0), density_fade(footprint.y, 1.0));
+  majors *= vec2<f32>(density_fade(footprint.x, every), density_fade(footprint.y, every));
+  let axis_half = 0.5 * g.params.w * pixel;
+  let u_line = interval_coverage(q.x, footprint.x, -axis_half.x, axis_half.x);
+  let v_line = interval_coverage(q.y, footprint.y, -axis_half.y, axis_half.y);
+  let pos_u = interval_coverage(q.x, footprint.x, 0.0, n);
+  let pos_v = interval_coverage(q.y, footprint.y, 0.0, n);
+  let neg_u = interval_coverage(q.x, footprint.x, -n, 0.0);
+  let neg_v = interval_coverage(q.y, footprint.y, -n, 0.0);
+  let show_grid = g.flags.x > 0.5;
+  let show_axes = g.flags.y > 0.5;
+  let minor_cov = 1.0 - (1.0 - minor.x) * (1.0 - minor.y);
+  var major_cov = 1.0 - (1.0 - majors.x) * (1.0 - majors.y);
+  let x_cov = v_line * pos_u;
+  let y_cov = u_line * pos_v;
+  let hide = select(pos_u, 0.0, show_axes);
+  let hide_v = select(pos_v, 0.0, show_axes);
+  let origin_cov = 1.0 - (1.0 - v_line * (neg_u + hide)) * (1.0 - u_line * (neg_v + hide_v));
+  major_cov = 1.0 - (1.0 - major_cov) * (1.0 - origin_cov);
+  var ink = select(vec3<f32>(0.0), vec3<f32>(1.0), g.flags.z > 0.5);
+  if (show_grid) {
+    ink = mix(ink, blend_ink(g.minor.rgb), minor_cov);
+    ink = mix(ink, blend_ink(g.major.rgb), major_cov);
+  }
+  if (show_axes) {
+    ink = mix(ink, blend_ink(g.xaxis.rgb), x_cov);
+    ink = mix(ink, blend_ink(g.yaxis.rgb), y_cov);
+  }
+  if (any(abs(v.plane) > vec2<f32>(g.params.x * n))) { discard; }
+  return vec4<f32>(ink, 1.0);
+}
+"#;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GridUniforms {
+    m: [f32; 16],
+    params: [f32; 4],
+    bg: [f32; 4],
+    minor: [f32; 4],
+    major: [f32; 4],
+    xaxis: [f32; 4],
+    yaxis: [f32; 4],
+    /// show_grid, show_axes, multiply blend, sRGB target (1 = true).
+    flags: [f32; 4],
+}
+
+/// MEASURED narwhal3d/grid_render.py `draw` defaults: a 1 px stroke, and the grid pushed
+/// `depth_bias * max(view_distance, 1e-3)` away from the camera so a curve lying on a
+/// grid line is never overdrawn by it.
+pub const GRID_LINE_WIDTH: f64 = 1.0;
+pub const GRID_DEPTH_BIAS: f64 = 1e-4;
+
+/// MEASURED grid_render.py `draw`: MULTIPLY when every channel of the minor colour is at
+/// most the background's (a light theme), else ADDITIVE.
+pub fn grid_multiply(minor: [f32; 4], bg: [f32; 4]) -> bool {
+    (0..3).all(|k| minor[k] <= bg[k])
+}
+
+/// The grid quad for `cam`: the CPlane square of half-size `extent`, pushed away from
+/// the camera, as two triangles of world positions (relative to `origin`) and plane
+/// coordinates (grid_render.py `quad_data` and the `nudge` translation).
+fn grid_quad(cam: &Camera, extent: f64, origin: P3) -> [PicVertex; 6] {
+    let [o, x, y, _] = cam.cplane;
+    let f = cam.forward();
+    let nudge = GRID_DEPTH_BIAS * cam.distance.max(1e-3);
+    let corner = |u: f64, v: f64| PicVertex {
+        pos: f32v(
+            [0, 1, 2].map(|k| o[k] + u * x[k] + v * y[k] + f[k] * nudge),
+            origin,
+        ),
+        uv: [u as f32, v as f32],
+    };
+    let e = extent;
+    let c = [corner(-e, -e), corner(e, -e), corner(e, e), corner(-e, e)];
+    [c[0], c[1], c[2], c[0], c[2], c[3]]
+}
+
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -201,11 +342,14 @@ pub struct Renderer {
     glass_tris: Vec<[Vertex; 3]>,
     glass_buffer: Option<wgpu::Buffer>,
     lines: wgpu::RenderPipeline,
-    backdrop: wgpu::RenderPipeline,
+    /// Grid pipelines: [depth-tested, see-through (wireframe)] x [multiply, additive].
+    grid_pipelines: [[wgpu::RenderPipeline; 2]; 2],
+    grid_uniforms: wgpu::Buffer,
+    grid_bind: wgpu::BindGroup,
+    grid_quad: wgpu::Buffer,
     uniforms: wgpu::Buffer,
     bind: wgpu::BindGroup,
     origin: P3,
-    grid: Option<Buffer>,
     shaded: Option<Buffer>,
     /// Wires coloured for shaded views and for wireframe views (per-pane display mode).
     wires: Option<Buffer>,
@@ -337,8 +481,7 @@ impl Renderer {
         // Faces are pushed back slightly so their own edges draw on top.
         let lit = pipeline(wgpu::PrimitiveTopology::TriangleList, "fs_lit", 2, true);
         let lines = pipeline(wgpu::PrimitiveTopology::LineList, "fs_flat", 0, true);
-        // The grid is a backdrop: drawn first, never occluding or depth-fighting objects.
-        let backdrop = pipeline(wgpu::PrimitiveTopology::LineList, "fs_flat", 0, false);
+        let (grid_pipelines, grid_uniforms, grid_bind, grid_quad) = grid_resources(device, format);
         let picture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("picture"),
             entries: &[
@@ -428,11 +571,13 @@ impl Renderer {
             glass_tris: Vec::new(),
             glass_buffer: None,
             lines,
-            backdrop,
+            grid_pipelines,
+            grid_uniforms,
+            grid_bind,
+            grid_quad,
             uniforms,
             bind,
             origin: [0.0; 3],
-            grid: None,
             shaded: None,
             preview: None,
             wires: None,
@@ -456,7 +601,7 @@ impl Renderer {
         })
     }
 
-    /// Uploads the shaded mesh and grid; `origin` is the scene centre.
+    /// Uploads the shaded mesh; `origin` is the scene centre.
     pub fn set_scene(&mut self, gpu: &Gpu, origin: P3, shaded: &Shaded, colors: &[[f32; 4]]) {
         self.set_scene_skipping(gpu, origin, shaded, colors, &[]);
     }
@@ -502,7 +647,6 @@ impl Renderer {
                 mapped_at_creation: false,
             })
         });
-        self.grid = Self::upload(gpu, &grid_vertices(origin));
     }
 
     /// Uploads the Picture rectangles and their images (after [`Renderer::set_scene`],
@@ -720,6 +864,7 @@ impl Renderer {
         } else {
             (target, None, depth)
         };
+        let grid = self.write_grid(gpu, cam, cols);
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         {
             let [r, g, b, a] = if self.format.is_srgb() {
@@ -784,11 +929,6 @@ impl Renderer {
                 (cam.height as u32).max(1),
             );
             pass.set_bind_group(0, &self.bind, &[]);
-            if let Some(g) = &self.grid {
-                pass.set_pipeline(&self.backdrop);
-                pass.set_vertex_buffer(0, g.buffer.slice(..));
-                pass.draw(0..g.count, 0..1);
-            }
             if let (Mode::Shaded, Some(s)) = (mode, &self.shaded) {
                 pass.set_pipeline(&self.lit);
                 pass.set_vertex_buffer(0, s.buffer.slice(..));
@@ -822,6 +962,16 @@ impl Renderer {
                 pass.set_vertex_buffer(0, b.buffer.slice(..));
                 pass.draw(0..b.count, 0..1);
             }
+            // MEASURED ui.py grid draw handler: the grid draws AFTER the scene, depth-tested
+            // (LESS_EQUAL, no depth write) so objects in front hide it, and see-through
+            // (ALWAYS) only in a Wireframe view.
+            if let Some((multiply, n)) = grid {
+                let see_through = matches!(mode, Mode::Wireframe);
+                pass.set_pipeline(&self.grid_pipelines[see_through as usize][!multiply as usize]);
+                pass.set_bind_group(0, &self.grid_bind, &[]);
+                pass.set_vertex_buffer(0, self.grid_quad.slice(..));
+                pass.draw(0..n, 0..1);
+            }
         }
         gpu.queue.submit([enc.finish()]);
     }
@@ -846,37 +996,171 @@ fn wire_vertices(wires: &Wires, colors: &[[f32; 4]], origin: P3) -> Vec<Vertex> 
     v
 }
 
-/// CPlane grid lines from ui_core's default settings; positive half-axes coloured.
-fn grid_vertices(origin: P3) -> Vec<Vertex> {
-    let g = GridSettings::default();
-    let (minor, major) = (theme_f32("GRID_MINOR"), theme_f32("GRID_MAJOR"));
-    let (axis_x, axis_y) = (theme_f32("AXIS_X"), theme_f32("AXIS_Y"));
-    let n = g.line_count;
-    let ext = g.spacing * n as f64;
-    let mut v = Vec::new();
-    let mut line = |a: P3, b: P3, c: [f32; 4]| {
-        for p in [a, b] {
-            v.push(Vertex {
-                pos: f32v(p, origin),
-                normal: [0.0; 3],
-                color: c,
-            });
-        }
+/// The grid's pipelines (depth-tested / see-through x multiply / additive), uniform
+/// buffer, bind group and quad buffer.
+#[allow(clippy::type_complexity)]
+fn grid_resources(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+) -> (
+    [[wgpu::RenderPipeline; 2]; 2],
+    wgpu::Buffer,
+    wgpu::BindGroup,
+    wgpu::Buffer,
+) {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("grid"),
+        source: wgpu::ShaderSource::Wgsl(GRID_SHADER.into()),
+    });
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("grid"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    });
+    let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("grid"),
+        size: std::mem::size_of::<GridUniforms>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("grid"),
+        layout: &layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: uniforms.as_entire_binding(),
+        }],
+    });
+    let quad = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("grid quad"),
+        size: (6 * std::mem::size_of::<PicVertex>()) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("grid"),
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
+    // Blender GPU_BLEND_MULTIPLY (dst * src) and GPU_BLEND_ADDITIVE (src * a + dst; the
+    // grid writes a = 1).
+    let multiply = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::Src,
+        operation: wgpu::BlendOperation::Add,
     };
-    for i in -n..=n {
-        let s = i as f64 * g.spacing;
-        let c = if i % g.major_every == 0 { major } else { minor };
-        if i == 0 {
-            line([-ext, 0.0, 0.0], [0.0, 0.0, 0.0], major);
-            line([0.0, 0.0, 0.0], [ext, 0.0, 0.0], axis_x);
-            line([0.0, -ext, 0.0], [0.0, 0.0, 0.0], major);
-            line([0.0, 0.0, 0.0], [0.0, ext, 0.0], axis_y);
-        } else {
-            line([s, -ext, 0.0], [s, ext, 0.0], c);
-            line([-ext, s, 0.0], [ext, s, 0.0], c);
-        }
+    let additive = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    };
+    let make = |see_through: bool, color: wgpu::BlendComponent| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("grid"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<PicVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &attrs,
+                })],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState {
+                        color,
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Zero,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            // Two-sided, like the other viewport overlays (grid_render.py docstring).
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(if see_through {
+                    wgpu::CompareFunction::Always
+                } else {
+                    wgpu::CompareFunction::LessEqual
+                }),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let pipelines = [
+        [make(false, multiply), make(false, additive)],
+        [make(true, multiply), make(true, additive)],
+    ];
+    (pipelines, uniforms, bind, quad)
+}
+
+impl Renderer {
+    /// Writes the grid's uniforms and quad for `cam`; `None` when the grid is hidden
+    /// (grid_render.py `grid_parameters` returned None), else (multiply, vertex count).
+    fn write_grid(&self, gpu: &Gpu, cam: &Camera, view_proj: [f32; 16]) -> Option<(bool, u32)> {
+        let settings = GridSettings::default();
+        let p = narwhal_ui_core::grid_render::grid_parameters(settings, GRID_LINE_WIDTH)
+            .ok()
+            .flatten()?;
+        let bg = background().map(|v| v as f32);
+        let minor = theme_f32("GRID_MINOR");
+        let multiply = grid_multiply(minor, bg);
+        let flag = |b: bool| if b { 1.0 } else { 0.0 };
+        let u = GridUniforms {
+            m: view_proj,
+            params: [
+                p.spacing as f32,
+                p.line_count as f32,
+                p.major_every as f32,
+                p.line_width as f32,
+            ],
+            bg,
+            minor,
+            major: theme_f32("GRID_MAJOR"),
+            xaxis: theme_f32("AXIS_X"),
+            yaxis: theme_f32("AXIS_Y"),
+            flags: [
+                flag(settings.show_grid),
+                flag(settings.show_axes),
+                flag(multiply),
+                flag(self.format.is_srgb()),
+            ],
+        };
+        gpu.queue
+            .write_buffer(&self.grid_uniforms, 0, bytemuck::bytes_of(&u));
+        let quad = grid_quad(cam, p.spacing * p.line_count, self.origin);
+        gpu.queue
+            .write_buffer(&self.grid_quad, 0, bytemuck::cast_slice(&quad));
+        Some((multiply, 6))
     }
-    v
 }
 
 const DEPTH_COPY: &str = r"
