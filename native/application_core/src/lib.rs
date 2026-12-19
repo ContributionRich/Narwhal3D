@@ -9,6 +9,7 @@ pub mod binding_restore_delta;
 mod bounds_facts;
 mod group_restore;
 mod history;
+pub mod history_table_bundles;
 mod isolate_state;
 mod load_jobs;
 pub mod master_store;
