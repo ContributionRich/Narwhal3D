@@ -1050,3 +1050,350 @@ fn nil_ids_missing_entities_error_display_and_metadata_guards() {
         assert!(!err.to_string().is_empty());
     }
 }
+
+#[test]
+fn adversarial_guard_coverage() {
+    let mut table = BlockTable::new();
+    table.add_definition(make_def(1, "Alpha")).unwrap();
+    table
+        .add_instance(make_instance(
+            10,
+            1,
+            1,
+            ObjectState::Normal,
+            AffineTransform4x4::IDENTITY,
+        ))
+        .unwrap();
+
+    // 1. update_definition_metadata: NIL_ID, missing definition, oversized & NUL url / url_description / link_path.
+    assert_eq!(
+        table.update_definition_metadata(
+            NIL_ID,
+            String::new(),
+            String::new(),
+            String::new(),
+            [0.0, 0.0, 0.0],
+            BlockLinkMode::Embedded,
+            None,
+        ),
+        Err(BlockError::NilId)
+    );
+    assert_eq!(
+        table.update_definition_metadata(
+            999,
+            String::new(),
+            String::new(),
+            String::new(),
+            [0.0, 0.0, 0.0],
+            BlockLinkMode::Embedded,
+            None,
+        ),
+        Err(BlockError::DefinitionNotFound)
+    );
+    let oversized = "x".repeat(MAX_BLOCK_DESCRIPTION_BYTES + 1);
+    assert_eq!(
+        table.update_definition_metadata(
+            1,
+            String::new(),
+            oversized.clone(),
+            String::new(),
+            [0.0, 0.0, 0.0],
+            BlockLinkMode::Embedded,
+            None,
+        ),
+        Err(BlockError::CapacityExceeded)
+    );
+    assert_eq!(
+        table.update_definition_metadata(
+            1,
+            String::new(),
+            "https://bad\0url".to_string(),
+            String::new(),
+            [0.0, 0.0, 0.0],
+            BlockLinkMode::Embedded,
+            None,
+        ),
+        Err(BlockError::InvalidName)
+    );
+    assert_eq!(
+        table.update_definition_metadata(
+            1,
+            String::new(),
+            String::new(),
+            oversized.clone(),
+            [0.0, 0.0, 0.0],
+            BlockLinkMode::Embedded,
+            None,
+        ),
+        Err(BlockError::CapacityExceeded)
+    );
+    assert_eq!(
+        table.update_definition_metadata(
+            1,
+            String::new(),
+            String::new(),
+            "bad\0urldesc".to_string(),
+            [0.0, 0.0, 0.0],
+            BlockLinkMode::Embedded,
+            None,
+        ),
+        Err(BlockError::InvalidName)
+    );
+    assert_eq!(
+        table.update_definition_metadata(
+            1,
+            String::new(),
+            String::new(),
+            String::new(),
+            [0.0, 0.0, 0.0],
+            BlockLinkMode::Linked,
+            Some(oversized),
+        ),
+        Err(BlockError::CapacityExceeded)
+    );
+    assert_eq!(
+        table.update_definition_metadata(
+            1,
+            String::new(),
+            String::new(),
+            String::new(),
+            [0.0, 0.0, 0.0],
+            BlockLinkMode::Linked,
+            Some("bad\0path.3dm".to_string()),
+        ),
+        Err(BlockError::InvalidName)
+    );
+
+    // 2. set_definition_members: missing definition ID.
+    assert_eq!(
+        table.set_definition_members(999, vec![]),
+        Err(BlockError::DefinitionNotFound)
+    );
+
+    // 3. add_instance: NIL_ID definition_id, missing definition_id, invalid transform, oversized group_ids.
+    let bad_matrix = AffineTransform4x4 {
+        rows: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 2.0],
+        ],
+    };
+    let nan_matrix = AffineTransform4x4 {
+        rows: [
+            [f64::NAN, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+    };
+    assert_eq!(
+        table.add_instance(make_instance(
+            11,
+            NIL_ID,
+            1,
+            ObjectState::Normal,
+            AffineTransform4x4::IDENTITY
+        )),
+        Err(BlockError::NilId)
+    );
+    assert_eq!(
+        table.add_instance(make_instance(
+            11,
+            999,
+            1,
+            ObjectState::Normal,
+            AffineTransform4x4::IDENTITY
+        )),
+        Err(BlockError::DefinitionNotFound)
+    );
+    assert_eq!(
+        table.add_instance(make_instance(11, 1, 1, ObjectState::Normal, bad_matrix)),
+        Err(BlockError::InvalidTransform)
+    );
+    let mut too_many_groups =
+        make_instance(11, 1, 1, ObjectState::Normal, AffineTransform4x4::IDENTITY);
+    too_many_groups.group_ids = vec![1; MAX_BLOCK_MEMBERS + 1];
+    assert_eq!(
+        table.add_instance(too_many_groups),
+        Err(BlockError::CapacityExceeded)
+    );
+
+    // 4. set_instance_transform: invalid transforms (NaN and non-affine bottom row).
+    assert_eq!(
+        table.set_instance_transform(10, bad_matrix),
+        Err(BlockError::InvalidTransform)
+    );
+    assert_eq!(
+        table.set_instance_transform(10, nan_matrix),
+        Err(BlockError::InvalidTransform)
+    );
+
+    // 5. validate_members_for_definition: member.layer_id == NIL_ID, nested instance_id == NIL_ID,
+    //    nested definition_id == NIL_ID, nested invalid transform.
+    table.add_definition(make_def(2, "Beta")).unwrap();
+    assert_eq!(
+        table.set_definition_members(
+            2,
+            vec![BlockMember {
+                id: 201,
+                layer_id: NIL_ID,
+                kind: BlockMemberKind::Geometry {
+                    object_id: 201,
+                    kind: MemberGeometryKind::Curve,
+                },
+            }],
+        ),
+        Err(BlockError::NilId)
+    );
+    assert_eq!(
+        table.set_definition_members(
+            2,
+            vec![BlockMember {
+                id: 202,
+                layer_id: 1,
+                kind: BlockMemberKind::NestedInstance {
+                    instance_id: NIL_ID,
+                    definition_id: 1,
+                    transform: AffineTransform4x4::IDENTITY,
+                },
+            }],
+        ),
+        Err(BlockError::NilId)
+    );
+    assert_eq!(
+        table.set_definition_members(
+            2,
+            vec![BlockMember {
+                id: 203,
+                layer_id: 1,
+                kind: BlockMemberKind::NestedInstance {
+                    instance_id: 203,
+                    definition_id: NIL_ID,
+                    transform: AffineTransform4x4::IDENTITY,
+                },
+            }],
+        ),
+        Err(BlockError::NilId)
+    );
+    assert_eq!(
+        table.set_definition_members(
+            2,
+            vec![BlockMember {
+                id: 204,
+                layer_id: 1,
+                kind: BlockMemberKind::NestedInstance {
+                    instance_id: 204,
+                    definition_id: 1,
+                    transform: bad_matrix,
+                },
+            }],
+        ),
+        Err(BlockError::InvalidTransform)
+    );
+
+    // 6. decompose_trs determinant guard: column norms 1e-5 > SINGULAR_TOLERANCE (1e-12),
+    //    while det3x3 = 1e-15 <= SINGULAR_TOLERANCE.
+    let tiny_uniform = AffineTransform4x4::scale(1e-5, 1e-5, 1e-5).unwrap();
+    assert_eq!(
+        tiny_uniform.decompose_trs(),
+        Err(BlockError::SingularTransform)
+    );
+
+    // 7. compose_trs: non-finite translation/scale/rotation and near-zero scale.
+    let identity_rot = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    assert_eq!(
+        AffineTransform4x4::compose_trs(&TrsDecomposition {
+            translation: [f64::NAN, 0.0, 0.0],
+            rotation: identity_rot,
+            scale: [1.0, 1.0, 1.0],
+            det3x3: 1.0,
+        }),
+        Err(BlockError::InvalidTransform)
+    );
+    assert_eq!(
+        AffineTransform4x4::compose_trs(&TrsDecomposition {
+            translation: [0.0, f64::INFINITY, 0.0],
+            rotation: identity_rot,
+            scale: [1.0, 1.0, 1.0],
+            det3x3: 1.0,
+        }),
+        Err(BlockError::InvalidTransform)
+    );
+    assert_eq!(
+        AffineTransform4x4::compose_trs(&TrsDecomposition {
+            translation: [0.0, 0.0, 0.0],
+            rotation: identity_rot,
+            scale: [1.0, f64::NEG_INFINITY, 1.0],
+            det3x3: 1.0,
+        }),
+        Err(BlockError::InvalidTransform)
+    );
+    assert_eq!(
+        AffineTransform4x4::compose_trs(&TrsDecomposition {
+            translation: [0.0, 0.0, 0.0],
+            rotation: [[1.0, 0.0, 0.0], [0.0, f64::NAN, 0.0], [0.0, 0.0, 1.0]],
+            scale: [1.0, 1.0, 1.0],
+            det3x3: 1.0,
+        }),
+        Err(BlockError::InvalidTransform)
+    );
+    assert_eq!(
+        AffineTransform4x4::compose_trs(&TrsDecomposition {
+            translation: [0.0, 0.0, 0.0],
+            rotation: identity_rot,
+            scale: [1e-13, 1.0, 1.0],
+            det3x3: 1e-13,
+        }),
+        Err(BlockError::SingularTransform)
+    );
+    assert_eq!(
+        AffineTransform4x4::compose_trs(&TrsDecomposition {
+            translation: [0.0, 0.0, 0.0],
+            rotation: identity_rot,
+            scale: [1.0, -1e-13, 1.0],
+            det3x3: -1e-13,
+        }),
+        Err(BlockError::SingularTransform)
+    );
+
+    // 8. Non-blocking guards: negative/NaN tolerances, overflow in transform_point/vector,
+    //    direct add_definition/rename_definition invalid name & non-finite base_point.
+    let unit_trs = AffineTransform4x4::IDENTITY.decompose_trs().unwrap();
+    assert!(!unit_trs.is_uniform_scale(-1.0));
+    assert!(!unit_trs.is_uniform_scale(f64::NAN));
+    assert!(!unit_trs.is_unit_scale(-1.0));
+    assert!(!unit_trs.is_unit_scale(f64::NAN));
+
+    assert!(AffineTransform4x4::IDENTITY.is_singular(-1.0));
+    assert!(AffineTransform4x4::IDENTITY.is_singular(f64::NAN));
+    assert!(bad_matrix.is_singular(1e-6));
+    assert!(!AffineTransform4x4::IDENTITY.approx_eq(&AffineTransform4x4::IDENTITY, -1.0));
+    assert!(!AffineTransform4x4::IDENTITY.approx_eq(&AffineTransform4x4::IDENTITY, f64::NAN));
+    assert!(!nan_matrix.approx_eq(&nan_matrix, 1e-6));
+
+    let overflow_scale = AffineTransform4x4::scale(f64::MAX, 1.0, 1.0).unwrap();
+    assert_eq!(
+        overflow_scale.transform_point([2.0, 0.0, 0.0]),
+        Err(BlockError::InvalidTransform)
+    );
+    assert_eq!(
+        overflow_scale.transform_vector([2.0, 0.0, 0.0]),
+        Err(BlockError::InvalidTransform)
+    );
+
+    assert_eq!(
+        table.add_definition(make_def(3, "   ")),
+        Err(BlockError::InvalidName)
+    );
+    assert_eq!(
+        table.rename_definition(1, "bad\nname"),
+        Err(BlockError::InvalidName)
+    );
+    let mut bad_bp = make_def(4, "BadBasePoint");
+    bad_bp.base_point = [0.0, f64::INFINITY, 0.0];
+    assert_eq!(
+        table.add_definition(bad_bp),
+        Err(BlockError::InvalidTransform)
+    );
+}
