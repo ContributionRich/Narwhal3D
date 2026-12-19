@@ -269,7 +269,7 @@ struct Pending {
     direction: Side,
     current: Option<u64>,
 }
-struct History {
+pub(crate) struct History {
     limit: usize,
     generation: u64,
     state_id: u64,
@@ -281,13 +281,15 @@ struct History {
     undo: VecDeque<u64>,
     redo: VecDeque<u64>,
     records: HashMap<u64, Record>,
-    payloads: HashMap<u64, usize>,
+    pub(crate) payloads: HashMap<u64, usize>,
     garbage: BTreeSet<u64>,
     pending: Option<Pending>,
     /// Payload -> exact master capture (`master_store` snapshot) this history OWNS.
     /// Released natively when the payload retires, so a record's masters live exactly
     /// as long as the record that can restore them.
     masters: HashMap<u64, u64>,
+    /// Payload -> exact table-bundle attachment this history OWNS (#690).
+    pub(crate) table_bundles: crate::history_table_bundles::TableBundleMap,
 }
 #[derive(Default)]
 struct Budget {
@@ -299,7 +301,7 @@ struct Budget {
 #[derive(Default)]
 pub(crate) struct Registry {
     next_id: u64,
-    histories: HashMap<u64, History>,
+    pub(crate) histories: HashMap<u64, History>,
     budget: Budget,
 }
 fn ids(next: &mut u64, count: u64) -> Result<u64> {
@@ -340,6 +342,7 @@ impl Registry {
                 garbage: BTreeSet::new(),
                 pending: None,
                 masters: HashMap::new(),
+                table_bundles: crate::history_table_bundles::TableBundleMap::default(),
             };
             let info = Some(h.header());
             self.histories.insert(id, h);
@@ -359,6 +362,7 @@ impl Registry {
             for snapshot in h.masters.into_values() {
                 let _ = crate::master_store::release_snapshot(snapshot);
             }
+            h.table_bundles.close_all();
             return Ok(Reply {
                 result: Output::Null,
                 info: None,
@@ -483,8 +487,16 @@ impl History {
             .map(|_| ())
             .ok_or("generation_exhausted")
     }
-    fn payload(&self, payload: Option<u64>) -> Result<()> {
+    fn payload_registered(&self, payload: Option<u64>) -> Result<()> {
         if payload.is_some_and(|id| !self.payloads.contains_key(&id)) {
+            Err("invalid_payload")
+        } else {
+            Ok(())
+        }
+    }
+    fn payload(&self, payload: Option<u64>) -> Result<()> {
+        self.payload_registered(payload)?;
+        if payload.is_some_and(|id| self.table_bundles.is_retired(id)) {
             Err("invalid_payload")
         } else {
             Ok(())
@@ -502,6 +514,7 @@ impl History {
             *refs -= 1;
             if *refs == 0 {
                 self.garbage.insert(id);
+                self.table_bundles.release(id);
             }
         }
     }
@@ -561,20 +574,21 @@ impl History {
                 Output::Payload { payload }
             }
             DropPayload { payload, .. } => {
-                self.payload(Some(payload))?;
+                self.payload_registered(Some(payload))?;
                 if self.payloads[&payload] != 0 {
                     return Err("payload_in_use");
                 }
                 self.payloads.remove(&payload);
                 self.garbage.remove(&payload);
                 self.release_masters(payload);
+                self.table_bundles.forget(payload);
                 budget.payloads -= 1;
                 Output::Null
             }
             TakeMasters {
                 payload, rollback, ..
             } => {
-                self.payload(Some(payload))?;
+                self.payload_registered(Some(payload))?;
                 if self.masters.contains_key(&payload) {
                     return Err("masters_attached");
                 }
@@ -589,7 +603,7 @@ impl History {
                 Output::Null
             }
             PayloadMasters { payload, .. } => {
-                self.payload(Some(payload))?;
+                self.payload_registered(Some(payload))?;
                 Output::Masters {
                     masters: self.masters.get(&payload).copied(),
                 }
@@ -904,6 +918,7 @@ impl History {
                     self.garbage.remove(&id);
                     self.payloads.remove(&id);
                     self.release_masters(id);
+                    self.table_bundles.forget(id);
                     budget.payloads -= 1;
                 }
                 Output::Null

@@ -9978,6 +9978,31 @@
       },
       "issue": 686,
       "note": "Offline V1 foundation for A1 save-coordinator staged-history markers and native completion receipts (#686); 0 B Python retired pending qualified host activation and spike/test_save_queue.py runtime verification."
+    },
+    {
+      "id": "history-table-bundles-ownership",
+      "python_file": "narwhal3d/model.py",
+      "symbols": [
+        "_Snapshot",
+        "NarwhalModel._snapshot_document"
+      ],
+      "bytes": 2062,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/history_table_bundles.rs narwhal_history_table_bundles_attach_v1 / narwhal_history_table_bundles_acquire_v1 / narwhal_history_table_bundles_read_v1 / narwhal_history_table_bundles_release_v1",
+      "status": "twin",
+      "reachable": "Python _Snapshot still holds layers, groups, materials, linetypes, settings and user strings pending C++ SDK table serializer and actual host restore consumer qualification.",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/history_table_bundles.rs",
+          "spike/test_undo.py",
+          "spike/test_native_master_store.py"
+        ],
+        "mutants": [
+          "native/application_core/src/history.rs Request::Clear releases table_bundles despite escaped record lease: clear_retains_bundle_under_escaped_record_lease_and_release_frees_once RED, restored GREEN"
+        ]
+      },
+      "issue": 690,
+      "note": "A1 future history exact table-bundle ownership foundation (#690): opaque versioned table-bundle attachments keyed by existing (history, payload) IDs with History::reap and Registry::execute Close drain hooks. Pending serializers and actual host restore consumers keep Python _Snapshot table fields pending (0 B Python retired)."
     }
   ],
   "tooling_entries": [

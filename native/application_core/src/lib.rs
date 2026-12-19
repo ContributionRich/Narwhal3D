@@ -26,6 +26,7 @@ pub use import_layer_plan::{
     narwhal_import_layer_plan_abi, narwhal_import_layer_plan_prepare_v1,
     narwhal_import_layer_plan_read_v1, narwhal_import_layer_plan_release_v1,
 };
+pub mod history_table_bundles;
 mod isolate_state;
 pub mod load_admission;
 mod load_jobs;
