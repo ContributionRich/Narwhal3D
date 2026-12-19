@@ -161,6 +161,7 @@ pub struct Conversation {
     turn_intent: crate::inspection_requests::TurnIntent,
     active_turn_intent: crate::inspection_requests::TurnIntent,
     loft_input_reports: crate::loft_input_report::ReportPinStore,
+    workflows: crate::workflow_checkpoints::Coordinator,
     #[cfg(test)]
     fixture_primitives: bool,
 }
@@ -218,6 +219,7 @@ impl Conversation {
             turn_intent: crate::inspection_requests::TurnIntent::Normal,
             active_turn_intent: crate::inspection_requests::TurnIntent::Normal,
             loft_input_reports: crate::loft_input_report::ReportPinStore::default(),
+            workflows: crate::workflow_checkpoints::Coordinator::default(),
             #[cfg(test)]
             fixture_primitives: false,
         })
@@ -243,6 +245,7 @@ impl Conversation {
         self.external_draft_results.clear();
         self.clarified_parameters.clear();
         self.loft_input_reports.clear();
+        self.workflows.clear();
         self.used_call_ids.clear();
         self.staged_proposal_calls.clear();
         self.user_intents.clear();
@@ -376,6 +379,7 @@ impl Conversation {
         self.pinned_reads.clear();
         self.active_turn_intent = self.turn_intent;
         self.loft_input_reports.clear();
+        self.workflows.retire_active();
         // Counters and used IDs deliberately survive: abandonment is not a new
         // conversation and cannot refund limits or renew a spent approval.
     }
@@ -3044,6 +3048,178 @@ impl Conversation {
             "report": report,
         }))
     }
+
+    fn check_workflow_binding(
+        &self,
+        binding: &Binding,
+        context: Option<&crate::modeling::Context>,
+    ) -> Result<(), &'static str> {
+        if binding != &self.binding
+            || !binding.allow_reads
+            || context.is_some_and(|ctx| ctx.document_session != binding.document_context)
+        {
+            return Err("modeling_context_stale");
+        }
+        Ok(())
+    }
+
+    pub fn workflow_create(
+        &mut self,
+        binding: Binding,
+        spec: crate::workflow_checkpoints::WorkflowSpec,
+        context: crate::modeling::Context,
+    ) -> Result<Value, &'static str> {
+        self.check_workflow_binding(&binding, Some(&context))?;
+        self.workflows.create(spec, context)
+    }
+
+    pub fn workflow_status(
+        &self,
+        binding: Binding,
+        workflow_id: &str,
+    ) -> Result<Value, &'static str> {
+        self.check_workflow_binding(&binding, None)?;
+        self.workflows.status(workflow_id)
+    }
+
+    pub fn workflow_refresh_checkpoint(
+        &mut self,
+        binding: Binding,
+        workflow_id: &str,
+        current: crate::modeling::Context,
+    ) -> Result<Value, &'static str> {
+        self.check_workflow_binding(&binding, Some(&current))?;
+        let out = self.workflows.refresh_checkpoint(
+            &mut self.modeling,
+            self.id,
+            self.generation,
+            workflow_id,
+            current,
+        );
+        self.sync_receipt_timeline();
+        out
+    }
+
+    pub fn workflow_stage_node(
+        &mut self,
+        binding: Binding,
+        workflow_id: &str,
+        node_id: &str,
+        request_id: String,
+        current: crate::modeling::Context,
+    ) -> Result<Value, &'static str> {
+        self.modeling.clear_scope_violation();
+        self.check_workflow_binding(&binding, Some(&current))?;
+        self.sequence += 1;
+        let request_token = Token {
+            conversation: self.id,
+            generation: self.generation,
+            request: self.sequence,
+        };
+        let out = self.workflows.stage_node(
+            &mut self.modeling,
+            request_token,
+            &mut self.used_call_ids,
+            workflow_id,
+            node_id,
+            request_id,
+            current,
+        );
+        self.sync_receipt_timeline();
+        out
+    }
+
+    pub fn workflow_decide_node(
+        &mut self,
+        binding: Binding,
+        workflow_id: &str,
+        node_id: &str,
+        ticket: Option<crate::modeling::Ticket>,
+        current: crate::modeling::Context,
+        allow: bool,
+    ) -> Result<Value, &'static str> {
+        self.modeling.clear_scope_violation();
+        self.check_workflow_binding(&binding, Some(&current))?;
+        let out = self.workflows.decide_node(
+            &mut self.modeling,
+            workflow_id,
+            node_id,
+            ticket.as_ref(),
+            current,
+            allow,
+        );
+        self.sync_receipt_timeline();
+        out
+    }
+
+    pub fn workflow_consume_node(
+        &mut self,
+        binding: Binding,
+        workflow_id: &str,
+        node_id: &str,
+        ticket: crate::modeling::Ticket,
+        current: crate::modeling::Context,
+    ) -> Result<Value, &'static str> {
+        self.modeling.clear_scope_violation();
+        self.check_workflow_binding(&binding, Some(&current))?;
+        let out =
+            self.workflows
+                .consume_node(&mut self.modeling, workflow_id, node_id, &ticket, current);
+        self.sync_receipt_timeline();
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn workflow_record_publication(
+        &mut self,
+        binding: Binding,
+        workflow_id: &str,
+        node_id: &str,
+        request_id: &str,
+        output: Value,
+        is_error: bool,
+        post_context: Option<crate::modeling::Context>,
+    ) -> Result<Value, &'static str> {
+        self.check_workflow_binding(&binding, post_context.as_ref())?;
+        let out = self.workflows.record_publication(
+            &mut self.modeling,
+            workflow_id,
+            node_id,
+            request_id,
+            output,
+            is_error,
+            post_context,
+        );
+        self.sync_receipt_timeline();
+        out
+    }
+
+    pub fn workflow_poll_node(
+        &mut self,
+        binding: Binding,
+        workflow_id: &str,
+        node_id: &str,
+    ) -> Result<Value, &'static str> {
+        self.check_workflow_binding(&binding, None)?;
+        let out = self
+            .workflows
+            .poll_node(&mut self.modeling, workflow_id, node_id);
+        self.sync_receipt_timeline();
+        out
+    }
+
+    pub fn workflow_cancel(
+        &mut self,
+        binding: Binding,
+        workflow_id: &str,
+    ) -> Result<Value, &'static str> {
+        self.check_workflow_binding(&binding, None)?;
+        let out = self
+            .workflows
+            .cancel(&mut self.modeling, self.id, self.generation, workflow_id);
+        self.sync_receipt_timeline();
+        out
+    }
 }
 
 #[derive(Deserialize)]
@@ -3688,6 +3864,67 @@ pub enum Input {
         #[serde(default)]
         request_id: Option<String>,
         request: crate::candidate_workspace::DraftRequest,
+    },
+    WorkflowValidate {
+        spec: Value,
+        #[serde(default)]
+        tolerance: Option<f64>,
+    },
+    WorkflowCreate {
+        binding: Binding,
+        spec: Value,
+        context: crate::modeling::Context,
+    },
+    WorkflowStatus {
+        binding: Binding,
+        workflow_id: String,
+    },
+    WorkflowRefreshCheckpoint {
+        binding: Binding,
+        workflow_id: String,
+        current: crate::modeling::Context,
+    },
+    WorkflowStageNode {
+        binding: Binding,
+        workflow_id: String,
+        node_id: String,
+        request_id: String,
+        current: crate::modeling::Context,
+    },
+    WorkflowDecideNode {
+        binding: Binding,
+        workflow_id: String,
+        node_id: String,
+        #[serde(default)]
+        ticket: Option<crate::modeling::Ticket>,
+        current: crate::modeling::Context,
+        allow: bool,
+    },
+    WorkflowConsumeNode {
+        binding: Binding,
+        workflow_id: String,
+        node_id: String,
+        ticket: crate::modeling::Ticket,
+        current: crate::modeling::Context,
+    },
+    WorkflowRecordPublication {
+        binding: Binding,
+        workflow_id: String,
+        node_id: String,
+        request_id: String,
+        output: Value,
+        is_error: bool,
+        #[serde(default)]
+        post_context: Option<crate::modeling::Context>,
+    },
+    WorkflowPollNode {
+        binding: Binding,
+        workflow_id: String,
+        node_id: String,
+    },
+    WorkflowCancel {
+        binding: Binding,
+        workflow_id: String,
     },
     Cancel,
     Close,

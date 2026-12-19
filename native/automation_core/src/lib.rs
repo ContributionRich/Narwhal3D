@@ -53,6 +53,7 @@ pub mod surface_inspection;
 pub mod surface_net_variation;
 pub mod verification;
 pub mod visual;
+pub mod workflow_checkpoints;
 pub mod workspace;
 
 #[cfg(test)]
@@ -80,6 +81,19 @@ struct Sessions {
     items: HashMap<u64, Conversation>,
 }
 static SESSIONS: OnceLock<Mutex<Sessions>> = OnceLock::new();
+
+fn map_workflow_scope_error(
+    conversation: &mut Conversation,
+    result: Result<Value, &'static str>,
+) -> Result<Value, &'static str> {
+    match result {
+        Ok(v) => Ok(v),
+        Err(code) => match conversation.take_modeling_scope_violation(code) {
+            Some(v) => Ok(json!({"status":"failed","code":code,"violation":v.to_json()})),
+            None => Err(code),
+        },
+    }
+}
 
 fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     let value = crate::json::strict_json(input).map_err(|_| "invalid_json")?;
@@ -505,6 +519,15 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     if let Input::CompileRailPipeDesign { request } = request {
         let packet = rail_pipe_design::compile(&request)?;
         return Ok(json!({"status":"rail_pipe_design_compiled","packet":packet}));
+    }
+    if let Input::WorkflowValidate { spec, tolerance } = request {
+        let parsed = workflow_checkpoints::WorkflowSpec::parse_json(&spec)?;
+        parsed.validate(tolerance.unwrap_or(0.0))?;
+        return Ok(json!({
+            "status": "workflow_validated",
+            "workflow_id": parsed.workflow_id,
+            "node_count": parsed.nodes.len(),
+        }));
     }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());
@@ -1102,6 +1125,97 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             answers,
             document_units,
         } => conversation.external_parameter_answers(binding, request_id, answers, document_units),
+        Input::WorkflowCreate {
+            binding,
+            spec,
+            context,
+        } => workflow_checkpoints::WorkflowSpec::parse_json(&spec)
+            .and_then(|parsed| conversation.workflow_create(binding, parsed, context)),
+        Input::WorkflowStatus {
+            binding,
+            workflow_id,
+        } => conversation.workflow_status(binding, &workflow_id),
+        Input::WorkflowRefreshCheckpoint {
+            binding,
+            workflow_id,
+            current,
+        } => conversation.workflow_refresh_checkpoint(binding, &workflow_id, current),
+        Input::WorkflowStageNode {
+            binding,
+            workflow_id,
+            node_id,
+            request_id,
+            current,
+        } => {
+            let res = conversation.workflow_stage_node(
+                binding,
+                &workflow_id,
+                &node_id,
+                request_id,
+                current,
+            );
+            map_workflow_scope_error(conversation, res)
+        }
+        Input::WorkflowDecideNode {
+            binding,
+            workflow_id,
+            node_id,
+            ticket,
+            current,
+            allow,
+        } => {
+            let res = conversation.workflow_decide_node(
+                binding,
+                &workflow_id,
+                &node_id,
+                ticket,
+                current,
+                allow,
+            );
+            map_workflow_scope_error(conversation, res)
+        }
+        Input::WorkflowConsumeNode {
+            binding,
+            workflow_id,
+            node_id,
+            ticket,
+            current,
+        } => {
+            let res = conversation.workflow_consume_node(
+                binding,
+                &workflow_id,
+                &node_id,
+                ticket,
+                current,
+            );
+            map_workflow_scope_error(conversation, res)
+        }
+        Input::WorkflowRecordPublication {
+            binding,
+            workflow_id,
+            node_id,
+            request_id,
+            output,
+            is_error,
+            post_context,
+        } => conversation.workflow_record_publication(
+            binding,
+            &workflow_id,
+            &node_id,
+            &request_id,
+            output,
+            is_error,
+            post_context,
+        ),
+        Input::WorkflowPollNode {
+            binding,
+            workflow_id,
+            node_id,
+        } => conversation.workflow_poll_node(binding, &workflow_id, &node_id),
+        Input::WorkflowCancel {
+            binding,
+            workflow_id,
+        } => conversation.workflow_cancel(binding, &workflow_id),
         Input::State => Ok(conversation.public_state()),
         Input::Poll => Ok(conversation.poll_timeout()),
         Input::Cancel => Ok(conversation.cancel()),
