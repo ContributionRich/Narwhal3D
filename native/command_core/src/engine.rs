@@ -5541,22 +5541,6 @@ impl Session {
                 return Ok(next.after(request, step));
             }
         }
-        // MEASURED (research_all_13 #035, research_preview_14 P03): Enter at the
-        // default Radius step (not Diameter) or the End step accepts the sticky value.
-        if self.command == Some(CommandId::Cylinder) && blank {
-            if self.protocol.step_index == 1 && self.cylinder_size == CircleSizeMode::Radius {
-                let step = next
-                    .protocol
-                    .advance_arg(Arg::Number(next.cylinder_sticky.0));
-                return Ok(next.after(request, step));
-            }
-            if self.protocol.step_index == 2 {
-                let step = next
-                    .protocol
-                    .advance_arg(Arg::Number(next.cylinder_sticky.1));
-                return Ok(next.after(request, step));
-            }
-        }
         if self.command == Some(CommandId::Move) {
             if let Input::Text(t) = input {
                 if let Some(mode) = self.protocol.peek_mode(t, ctx) {

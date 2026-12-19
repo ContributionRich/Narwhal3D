@@ -4,6 +4,7 @@
 //! deviation by exact closest points. Same steps, counts and order as the Python.
 use crate::arclength::ArcLengthTable;
 use crate::nearest::{self, Nurbs};
+use narwhal_detmath::DetMath;
 
 type P3 = [f64; 3];
 
@@ -68,7 +69,7 @@ fn samples(c: &Nurbs, m: usize, closed: bool, tol: f64) -> Result<Vec<(f64, P3)>
 fn is_closed(c: &Nurbs, _cvs: &[f64]) -> bool {
     let (t0, t1) = c.domain();
     let (a, b) = (c.point(t0), c.point(t1));
-    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt() <= 1e-10
+    ((a[0] - b[0]).dpowi(2) + (a[1] - b[1]).dpowi(2) + (a[2] - b[2]).dpowi(2)).sqrt() <= 1e-10
 }
 
 fn unit(v: P3) -> P3 {
