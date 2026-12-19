@@ -9986,6 +9986,7 @@ mod control_points {
     /// MEASURED ui.py `_hover_target` edge prompts / `draw_hover_pick`: while
     /// FilletEdge waits for edges, the exact edge under the cursor (only that edge) is
     /// drawn in HOVER_PICK_COLOR, in every view.
+    #[cfg(feature = "exact")]
     #[test]
     fn an_edge_prompt_highlights_the_edge_under_the_cursor() {
         let mut a = four_views();

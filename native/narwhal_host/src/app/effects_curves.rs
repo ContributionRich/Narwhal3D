@@ -1742,6 +1742,7 @@ mod tests {
         assert_eq!(faces(&a), vec![2], "{:?}", a.hud.cmd.transcript());
     }
 
+    #[cfg(feature = "exact")]
     #[test]
     fn trim_finds_a_recipe_solid_under_the_pick() {
         let mut a = app();

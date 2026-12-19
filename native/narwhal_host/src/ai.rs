@@ -1859,6 +1859,7 @@ pub(crate) mod tests {
         hd::build::nurbs_curve(3, true, 3, 9, &cv, &knots).unwrap()
     }
 
+    #[cfg(feature = "exact")]
     fn line(a: [f64; 3], b: [f64; 3]) -> std::sync::Arc<[u8]> {
         let cv: Vec<f64> = a.iter().chain(b.iter()).copied().collect();
         hd::build::nurbs_curve(3, false, 2, 2, &cv, &[0.0, 1.0]).unwrap()
@@ -1875,6 +1876,7 @@ pub(crate) mod tests {
 
     /// Distances and clearances are OCCT's exact shape-to-shape distance (MEASURED
     /// ai_modeling.py measure_objects / clearance_report), with their shapes and codes.
+    #[cfg(feature = "exact")]
     #[test]
     fn measurements_are_exact_shape_distances() {
         let mut doc = crate::authority::Authority::new().unwrap().doc;
@@ -1937,6 +1939,7 @@ pub(crate) mod tests {
 
     /// Curve samples are exact openNURBS evaluations; a comparison measures each curve's
     /// points to the other's exact wire.
+    #[cfg(feature = "exact")]
     #[test]
     fn curve_reads_evaluate_the_exact_curve() {
         let mut doc = crate::authority::Authority::new().unwrap().doc;
