@@ -558,6 +558,11 @@ pub fn replay_flags(_json: &str, _flags: u32) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(not(feature = "exact"))]
+pub fn brep_bytes(_source: &Source) -> Result<Vec<u8>, String> {
+    Err("exact solids need the exact build".into())
+}
+
+#[cfg(not(feature = "exact"))]
 pub fn replay(_json: &str) -> Result<Vec<u8>, String> {
     Err("exact OCCT solids need a native host built with the `exact` feature".into())
 }

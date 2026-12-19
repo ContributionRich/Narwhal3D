@@ -247,6 +247,9 @@ impl App {
     }
 
     pub(super) fn surface_effect(&mut self, r: SurfaceRequest) -> Result<(String, bool), String> {
+        if matches!(r.command, CommandId::MoveFace | CommandId::MoveEdge) {
+            return self.move_part_effect(r);
+        }
         let doc = &self.scene.doc;
         let mut remove: Vec<String> = Vec::new();
         let mut self_remove: Vec<String> = Vec::new();
@@ -493,6 +496,10 @@ impl App {
                     remove = r.names.clone();
                 }
                 out
+            }
+            CommandId::Sweep2 => vec![super::effects_sweeps::sweep2(doc, &r)?],
+            CommandId::Sweep1 if r.sections.len() > 1 => {
+                vec![super::effects_sweeps::sweep1_freeform(doc, &r)?]
             }
             CommandId::Sweep1 => {
                 let rail = curve_named(doc, &r.names[0]).map(typed_profile)?;

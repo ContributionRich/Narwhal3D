@@ -24,6 +24,8 @@ pub const SURFACE_DELETE_INPUT: u32 = 4;
 pub const SURFACE_FLIP_ANGLE: u32 = 8;
 /// OffsetSrf ThroughPoint: `point` is the point to offset through (the host signs it).
 pub const SURFACE_THROUGH_POINT: u32 = 16;
+/// Sweep2 MaintainHeight=Yes: scale the section in width only.
+pub const SURFACE_MAINTAIN_HEIGHT: u32 = 32;
 
 /// MEASURED `OffsetSrfCmd.FLIP_PROMPT`.
 pub const FLIP_PROMPT: &str = "Select object to flip direction. Press Enter when done:";
@@ -34,9 +36,12 @@ pub const SHELL_FACES_PROMPT: &str = "Select faces to remove from closed polysur
 /// the 1-based face id
 /// (a viewport click on a face, never the CPlane point behind it; MEASURED `ShellCmd.pick_face`).
 pub const FACE_PICK: &str = "\u{1}face ";
+/// The host's edge pick at the MoveEdge edge prompts: this prefix, the solid's name, a space
+/// and the 1-based edge id (MEASURED `MoveEdgeCmd.pick_edge`).
+pub const EDGE_PICK: &str = "\u{1}edge ";
 
 /// Every surface command this module runs, in the brief's order.
-pub const COMMANDS: [CommandId; 12] = [
+pub const COMMANDS: [CommandId; 15] = [
     CommandId::PlanarSrf,
     CommandId::EdgeSrf,
     CommandId::Cap,
@@ -49,6 +54,9 @@ pub const COMMANDS: [CommandId; 12] = [
     CommandId::SrfPt,
     CommandId::DupEdge,
     CommandId::DupBorder,
+    CommandId::MoveFace,
+    CommandId::MoveEdge,
+    CommandId::Sweep2,
 ];
 
 pub fn is_surface(c: CommandId) -> bool {
@@ -94,7 +102,10 @@ impl SurfaceRequest {
         let mut out = vec![[self.distance, self.draft_deg, f64::from(self.flags)]];
         out.push(self.cplane_z);
         out.extend(self.point);
-        if self.command == CommandId::SrfPt {
+        if matches!(
+            self.command,
+            CommandId::SrfPt | CommandId::MoveFace | CommandId::MoveEdge
+        ) {
             out.extend(&self.picks);
         }
         out
@@ -118,6 +129,9 @@ pub fn effect_kind(c: CommandId) -> EffectKind {
         CommandId::SrfPt => EffectKind::CreateSrfPt,
         CommandId::DupEdge => EffectKind::DuplicateEdges,
         CommandId::DupBorder => EffectKind::DuplicateBorder,
+        CommandId::MoveFace => EffectKind::MoveFace,
+        CommandId::MoveEdge => EffectKind::MoveEdge,
+        CommandId::Sweep2 => EffectKind::CreateSweep2,
         _ => EffectKind::OffsetSrf,
     }
 }
@@ -139,6 +153,15 @@ fn output_layer() -> OptionSpec {
         "OutputLayer",
         OptionKind::Enum(vec!["Current".into(), "Input".into()]),
         Some(Value::Text("Current".into())),
+    )
+}
+
+/// An enum option whose default is its first choice.
+fn choice(name: &str, choices: &[&str]) -> OptionSpec {
+    option(
+        name,
+        OptionKind::Enum(choices.iter().map(|c| (*c).into()).collect()),
+        Some(Value::Text(choices[0].into())),
     )
 }
 
@@ -315,6 +338,65 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                 &[("Select surfaces or polysurfaces:", ObjectsMulti)],
                 vec![output_layer()],
             ),
+            // MEASURED `MoveFaceCmd.steps` / `options` (research_preview_14 P46).
+            build(
+                "MoveFace",
+                &[
+                    ("Select faces:", Objects),
+                    ("Select a face:", Point),
+                    ("Point to move from:", Point),
+                    ("To point:", Point),
+                ],
+                vec![
+                    choice("DirectionConstraint", &["None", "Normal"]),
+                    mode("ToBoundary"),
+                    toggle("DeleteBoundary", false),
+                ],
+            ),
+            // MEASURED `MoveEdgeCmd.steps` / `options` (research_preview_14 P45).
+            build(
+                "MoveEdge",
+                &[
+                    ("Select edges:", Objects),
+                    ("Select an edge:", Point),
+                    ("Point to move from:", Point),
+                    ("To point:", Point),
+                ],
+                vec![choice(
+                    "DirectionConstraint",
+                    &[
+                        "None",
+                        "FirstFaceNormal",
+                        "SecondFaceNormal",
+                        "AverageFacesNormal",
+                        "Vertical",
+                    ],
+                )],
+            ),
+            // MEASURED `Sweep2Cmd.steps` / `options`; rails and sections are told apart, so
+            // nothing is taken from a preselection (`preselect_names = 0`).
+            Arc::new(Descriptor {
+                preselect_names: 0,
+                ..(*build(
+                    "Sweep2",
+                    &[
+                        ("Select first rail:", Objects),
+                        ("Select second rail:", Objects),
+                        (
+                            "Select cross-section curves. Press Enter when done:",
+                            ObjectsMulti,
+                        ),
+                    ],
+                    vec![
+                        toggle("MaintainHeight", false),
+                        toggle("RefitRails", false),
+                        mode("ChainEdges"),
+                        mode("Point"),
+                        mode("ClosedSweep"),
+                    ],
+                ))
+                .clone()
+            }),
         ]
     });
     let i = COMMANDS.iter().position(|x| *x == c).unwrap_or(0);
@@ -444,15 +526,74 @@ pub fn payload(
             if r.sections.is_empty() {
                 return Err("Sweep1: select at least one cross-section curve".into());
             }
-            if r.sections.len() > 1 {
-                return Err(
-                    "Sweep1: more than one cross-section is not implemented in the \
-                            native host yet"
-                        .into(),
-                );
+            // MEASURED `Sweep1Cmd.execute`: two to four sections take the bounded
+            // Freeform route; `corners` carries the frame style.
+            r.corners = state.style.clone().unwrap_or_else(|| "Freeform".into());
+            let n = r.sections.len();
+            if n > 1 && (r.corners != "Freeform" || n > 4) {
+                return Err(format!(
+                    "Sweep1: {} with {n} cross-sections is not implemented yet; bounded \
+                     Freeform supports two to four. Nothing was created.",
+                    r.corners
+                ));
             }
         }
         CommandId::DupEdge | CommandId::DupBorder => r.corners = output_layer,
+        CommandId::Sweep2 => {
+            // MEASURED `_SweepCmd._feed_objects_step` / `_curves` / `Sweep2Cmd`.
+            let second = names_at(protocol, 1);
+            if r.names.len() != 1 || second.len() != 1 {
+                return Err(
+                    "Sweep2: select one curve, segment or surface edge for this rail".into(),
+                );
+            }
+            r.names.extend(second);
+            r.sections = names_at(protocol, 2)
+                .into_iter()
+                .filter(|n| !r.names.contains(n))
+                .collect();
+            let n = r.sections.len();
+            if n == 0 {
+                return Err(
+                    "Sweep2: no cross-section curve was selected. Nothing was created.".into(),
+                );
+            }
+            if n > 1 {
+                return Err(format!(
+                    "Sweep2: sweeping through {n} cross-sections is not implemented yet -- one \
+                     cross-section is. Nothing was created."
+                ));
+            }
+            if on(protocol, "RefitRails") {
+                // OURS: the rail refit (`bridge.refit_rail_curve`) is not ported yet.
+                return Err(
+                    "Sweep2: RefitRails is not implemented in the native host yet. Nothing was \
+                     created."
+                        .into(),
+                );
+            }
+            r.flags |= bit("MaintainHeight", SURFACE_MAINTAIN_HEIGHT);
+        }
+        CommandId::MoveFace | CommandId::MoveEdge => {
+            // `faces`: the picked part id (a viewport pick); else `picks[0]` is the typed
+            // point on the part. The last two picks are "from" and "to".
+            r.faces = state.part.into_iter().collect();
+            r.picks = protocol
+                .args
+                .iter()
+                .filter_map(|a| match a {
+                    Arg::Point(p) => Some(*p),
+                    _ => None,
+                })
+                .collect();
+            r.corners = match protocol.option_value("DirectionConstraint") {
+                Some(Value::Text(t)) => t.clone(),
+                _ => "None".into(),
+            };
+            if r.picks.len() != 2 + usize::from(r.faces.is_empty()) {
+                return Err(format!("{name}: nothing to move"));
+            }
+        }
         CommandId::Shell => {
             r.distance = number(protocol, "Thickness", 1.0);
             r.faces = state.faces.clone();
@@ -481,6 +622,10 @@ pub fn applied_message(r: &SurfaceRequest, text: &str) -> Option<String> {
     }
     Some(match r.command {
         CommandId::EdgeSrf => format!("Created {text} from {} edge curves", r.names.len()),
+        // MEASURED `_MoveSubObjectCmd._commit_move`; the host APPLIES "<id> of <name> by
+        // <x>,<y>,<z>".
+        CommandId::MoveFace => format!("Moved face {text}"),
+        CommandId::MoveEdge => format!("Moved edge {text}"),
         CommandId::Cap => format!("Capped: {text}"),
         // MEASURED `_DupEdgesBase.execute`: the host APPLIES the curve count.
         CommandId::DupEdge | CommandId::DupBorder => format!(
@@ -541,9 +686,92 @@ pub struct SurfaceState {
     /// Shell: picked face ids and points.
     pub faces: Vec<u32>,
     pub picks: Vec<[f64; 3]>,
+    /// MoveFace / MoveEdge: the part picked in the viewport (1-based id).
+    pub part: Option<u32>,
+    /// Sweep1's frame style (Freeform / Roadlike), None until one is chosen.
+    pub style: Option<String>,
 }
 
 impl SurfaceState {
+    /// MEASURED `Sweep1Cmd.on_mode`: Freeform / Roadlike set the frame style.
+    pub fn feed_sweep(
+        &mut self,
+        protocol: &mut Protocol,
+        input: Input<'_>,
+        ctx: &Context<'_>,
+    ) -> Result<Step, Error> {
+        let line = match input {
+            Input::Cancel => return Ok(Step::finish(Some("Sweep1 cancelled".into()))),
+            Input::Point(p) => return protocol.feed_point(p).ok_or(Error::Unsupported),
+            Input::CurvePoint(..) => return Err(Error::Malformed),
+            Input::Enter => "",
+            Input::Text(t) | Input::TextWithCursor(t, _) => t,
+        };
+        if let Some(m @ ("Freeform" | "Roadlike")) = protocol.peek_mode(line, ctx) {
+            self.style = Some(m.to_string());
+            return Ok(Step::stay(Some(format!("Sweep1: frame style {m}"))));
+        }
+        Ok(protocol.feed_text(line, ctx))
+    }
+
+    /// MEASURED `_MoveSubObjectCmd._feed` / `pick_face` / `MoveEdgeCmd.pick_edge`: a viewport
+    /// pick names the part (the click point is never stored); a typed point at "Select a
+    /// face/edge" is resolved on the exact solid by the host.
+    pub fn feed_move_part(
+        &mut self,
+        command: CommandId,
+        protocol: &mut Protocol,
+        input: Input<'_>,
+        ctx: &Context<'_>,
+    ) -> Result<Step, Error> {
+        let (name, kind, prefix) = if command == CommandId::MoveFace {
+            ("MoveFace", "face", FACE_PICK)
+        } else {
+            ("MoveEdge", "edge", EDGE_PICK)
+        };
+        let line = match input {
+            Input::Cancel => return Ok(Step::finish(Some(format!("{name} cancelled")))),
+            Input::Point(p) => return protocol.feed_point(p).ok_or(Error::Unsupported),
+            Input::CurvePoint(..) => return Err(Error::Malformed),
+            Input::Enter => "",
+            Input::Text(t) | Input::TextWithCursor(t, _) => t,
+        };
+        if let Some(pick) = line.strip_prefix(prefix) {
+            let (owner, id) = pick.rsplit_once(' ').ok_or(Error::Malformed)?;
+            let id: u32 = id.trim().parse().map_err(|_| Error::Malformed)?;
+            let step = protocol.step_index;
+            // MoveFace takes a face at "Select a face"; MoveEdge an edge at either prompt.
+            let accepts = step == 1 || (step == 0 && command == CommandId::MoveEdge);
+            if !accepts || protocol.has_pending_option() {
+                return Ok(Step::stay(None));
+            }
+            if step == 0 {
+                protocol.advance_arg(Arg::Names(vec![owner.to_string()]));
+            }
+            let solid = match protocol.args.first() {
+                Some(Arg::Names(n)) => n.first().cloned(),
+                Some(Arg::Text(n)) => Some(n.clone()),
+                _ => None,
+            }
+            .unwrap_or_default();
+            if solid != owner {
+                return Ok(Step::stay(Some(format!(
+                    "{name}: that {kind} belongs to {owner}, not to {solid}"
+                ))));
+            }
+            self.part = Some(id);
+            let mut s = protocol.advance_arg(Arg::Text(String::new()));
+            s.message = Some(format!("{kind} {id} of {solid} selected"));
+            return Ok(s);
+        }
+        if command == CommandId::MoveFace && protocol.peek_mode(line, ctx) == Some("ToBoundary") {
+            return Ok(Step::stay(Some(format!(
+                "{name}: ToBoundary is not implemented in the native host yet"
+            ))));
+        }
+        Ok(protocol.feed_text(line, ctx))
+    }
+
     /// MEASURED `OffsetSrfCmd.on_mode` / `_feed` / `on_option_set`.
     pub fn feed_offset(
         &mut self,

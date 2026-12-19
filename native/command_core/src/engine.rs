@@ -145,6 +145,9 @@ pub enum CommandId {
     Catenary = 88,
     Conic = 89,
     CurveThroughSrfControlPt = 90,
+    MoveFace = 55,
+    MoveEdge = 56,
+    Sweep2 = 69,
 }
 
 impl CommandId {
@@ -220,6 +223,9 @@ impl CommandId {
             88 => Some(Self::Catenary),
             89 => Some(Self::Conic),
             90 => Some(Self::CurveThroughSrfControlPt),
+            55 => Some(Self::MoveFace),
+            56 => Some(Self::MoveEdge),
+            69 => Some(Self::Sweep2),
             71 => Some(Self::Orient),
             72 => Some(Self::Orient3Pt),
             42 => Some(Self::Join),
@@ -885,7 +891,10 @@ impl CommandId {
             | Self::Shell
             | Self::SrfPt
             | Self::DupEdge
-            | Self::DupBorder) => surface_cmds::descriptor(c),
+            | Self::DupBorder
+            | Self::MoveFace
+            | Self::MoveEdge
+            | Self::Sweep2) => surface_cmds::descriptor(c),
             c @ (Self::Curve
             | Self::CurveThroughPt
             | Self::CurveThroughPolyline
@@ -1167,40 +1176,34 @@ pub enum Transition {
 /// 55-56 and 69-70: the remaining native-parity reservations (worker B: MoveFace,
 /// MoveEdge; then the rest of its range); the branch that implements one removes its row.
 pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
-    (55, "parity worker B (MoveFace)"),
-    (56, "parity worker B (MoveEdge)"),
-    (69, "parity worker B range"),
     (70, "parity worker B range"),
-    (73, "parity worker C range (g39-curves-1)"),
-    (74, "parity worker C range (g39-curves-1)"),
-    (75, "parity worker C range (g39-curves-1)"),
-    (76, "parity worker C range (g39-curves-1)"),
-    (77, "parity worker C range (g39-curves-1)"),
-    (78, "parity worker C range (g39-curves-1)"),
-    (79, "parity worker C range (g39-curves-1)"),
-    (80, "parity worker C range (g39-curves-1)"),
-    (81, "parity worker C range (g39-curves-1)"),
-    (82, "parity worker C range (g39-curves-1)"),
-    (83, "parity worker C range (g39-curves-1)"),
+    (73, "unassigned"),
+    (74, "unassigned"),
+    (75, "unassigned"),
+    (76, "unassigned"),
+    (77, "unassigned"),
+    (78, "unassigned"),
+    (79, "unassigned"),
+    (80, "unassigned"),
+    (81, "unassigned"),
+    (82, "unassigned"),
+    (83, "unassigned"),
 ];
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
 pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
-    (53, "parity worker B (MoveFace)"),
-    (54, "parity worker B (MoveEdge)"),
-    (67, "parity worker C range"),
-    (68, "parity worker C range"),
-    (69, "parity worker C range"),
-    (70, "parity worker C range"),
-    (71, "parity worker C range"),
-    (72, "parity worker C range"),
-    (73, "parity worker C range"),
-    (74, "parity worker C range"),
-    (75, "parity worker C range"),
-    (76, "parity worker C range"),
-    (77, "parity worker C range"),
-    (78, "parity worker C range"),
-    (79, "parity worker C range"),
+    (68, "unassigned"),
+    (69, "unassigned"),
+    (70, "unassigned"),
+    (71, "unassigned"),
+    (72, "unassigned"),
+    (73, "unassigned"),
+    (74, "unassigned"),
+    (75, "unassigned"),
+    (76, "unassigned"),
+    (77, "unassigned"),
+    (78, "unassigned"),
+    (79, "unassigned"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1388,6 +1391,9 @@ pub enum EffectKind {
     CreateCatenary = 84,
     CreateConic = 85,
     CreateCurveThroughSrfControlPt = 86,
+    MoveFace = 53,
+    MoveEdge = 54,
+    CreateSweep2 = 67,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -2977,7 +2983,10 @@ impl Session {
                         | CommandId::Shell
                         | CommandId::SrfPt
                         | CommandId::DupEdge
-                        | CommandId::DupBorder),
+                        | CommandId::DupBorder
+                        | CommandId::MoveFace
+                        | CommandId::MoveEdge
+                        | CommandId::Sweep2),
                     ) => {
                         match surface_cmds::payload(c, &self.surface, &self.protocol, self.cplane.z)
                         {
@@ -5505,6 +5514,16 @@ impl Session {
         }
         if self.command == Some(CommandId::Array) {
             let step = next.array.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if let Some(c @ (CommandId::MoveFace | CommandId::MoveEdge)) = self.command {
+            let step = next
+                .surface
+                .feed_move_part(c, &mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Sweep1) {
+            let step = next.surface.feed_sweep(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::SrfPt) {

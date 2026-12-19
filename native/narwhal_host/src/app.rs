@@ -32,7 +32,9 @@ mod dialogs;
 mod dir;
 mod docstate;
 mod effects_curves;
+mod effects_move_parts;
 mod effects_surfaces;
+mod effects_sweeps;
 mod extract;
 mod gumball_menu;
 mod input;
@@ -4180,6 +4182,7 @@ impl App {
                     Changed::default()
                 }
             },
+            Click::Viewport if self.picking_move_part().is_some() => self.move_part_click(x, y),
             Click::Viewport if self.picking_edges() => match self.edge_at(x, y) {
                 Some((name, edge)) => {
                     // command_core's bevel edge pick: [edge id, BEVEL_OP_ADD, 0] with the
