@@ -179,6 +179,8 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/curvature.rs",
     "native/command_core/src/crv_deviation.rs",
     "native/command_core/tests/crv_deviation.rs",
+    "native/command_core/src/close_curves_command_v1.rs",
+    "native/command_core/tests/close_curves_command_v1.rs",
 ];
 
 const COMPLETENESS_SOURCES: &[&str] = &[
