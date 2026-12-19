@@ -75,6 +75,28 @@ fn reopen(doc: &mut Document, s: &Scratch, name: &str) -> Document {
 }
 
 #[test]
+fn text_dot_preserves_anchor_and_text_after_reopen() {
+    use narwhal_host_document::display::{AnnotationKind, DisplayGeometry};
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("text-dot");
+    let mut doc = Document::new().unwrap();
+    let id = one(&mut doc, "EvaluatePt", |t| {
+        t.add_text_dot([1.5, -2., 3.], "1.5,-2,3").unwrap()
+    });
+    let again = reopen(&mut doc, &s, "dot.3dm");
+    for d in [&doc, &again] {
+        let DisplayGeometry::Annotation(dot) = d.display(id).unwrap() else {
+            panic!("missing dot");
+        };
+        assert_eq!(dot.kind, AnnotationKind::TextDot);
+        assert_eq!(dot.text, "1.5,-2,3");
+        assert_eq!(dot.points, [[1.5, -2., 3.]]);
+    }
+}
+
+#[test]
 fn text_and_leader_use_the_current_style_left_top_and_edit_with_undo() {
     if !require_opennurbs() {
         return;
