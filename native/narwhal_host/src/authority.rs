@@ -604,6 +604,16 @@ impl Authority {
     /// current layer, or another .3dm/.narwhal as loose objects keeping their layer paths
     /// (host_document's Insert rules). Returns how many objects arrived.
     pub fn import(&mut self, path: &Path) -> Result<usize, String> {
+        self.import_named(path, &mut |_| String::new())
+    }
+
+    /// [`Authority::import`] naming each foreign or mesh object `name(base)` (the app's
+    /// `next_name`: "Line1", "Arc2", "Mesh1", ...).
+    pub fn import_named(
+        &mut self,
+        path: &Path,
+        name: &mut dyn FnMut(&str) -> String,
+    ) -> Result<usize, String> {
         let layer = self.layer()?;
         let step = has_ext(path, &["step", "stp"]);
         let mesh = has_ext(path, &["stl", "obj"]);
@@ -618,9 +628,11 @@ impl Authority {
         let made = if step {
             t.import_step(path, layer)
         } else if mesh {
-            t.import_mesh_file(path, layer).map(|(ids, _note)| ids)
+            t.import_mesh_file_named(path, layer, name)
+                .map(|(ids, _note)| ids)
         } else if vector {
-            t.import_foreign(path, layer).map(|(ids, _message)| ids)
+            t.import_foreign_named(path, layer, name)
+                .map(|(ids, _message)| ids)
         } else {
             t.insert_file(path, None)
         };
@@ -640,13 +652,22 @@ impl Authority {
     /// host_document's `import_foreign`, ONE Undo step, returning the app's message; every
     /// other format through [`Authority::import`].
     pub fn import_message(&mut self, path: &Path) -> Result<String, String> {
+        self.import_message_named(path, &mut |_| String::new())
+    }
+
+    /// [`Authority::import_message`] naming the new objects as [`Authority::import_named`].
+    pub fn import_message_named(
+        &mut self,
+        path: &Path,
+        name: &mut dyn FnMut(&str) -> String,
+    ) -> Result<String, String> {
         if !has_ext(path, &["dxf", "svg", "pdf", "ai"]) {
-            let n = self.import(path)?;
+            let n = self.import_named(path, name)?;
             return Ok(format!("Imported {n} object(s) from {}", path.display()));
         }
         let layer = self.layer()?;
         let mut t = self.doc.begin("Import");
-        match t.import_foreign(path, layer) {
+        match t.import_foreign_named(path, layer, name) {
             Ok((_, message)) => {
                 t.commit();
                 Ok(message)
@@ -1584,5 +1605,55 @@ mod import_tests {
         );
         assert_eq!(a.doc.object_ids().len(), 7);
         assert_eq!(a.doc.undo_count(), 1);
+    }
+
+    /// Imported objects take the app's `next_name(base)`: the base names the app's
+    /// read_foreign planned (stored as names in the app fixtures) numbered per base for the
+    /// session, so a second import continues the count (Line1 .. Line2).
+    #[test]
+    fn imports_name_objects_like_the_apps_next_name() {
+        if !narwhal_host_document::opennurbs_available() {
+            return;
+        }
+        let fx = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../host_document/tests/fixtures");
+        let mut h = crate::edit::History::default();
+        h.authority = Some(super::Authority::new().unwrap());
+        let mut want = Vec::new();
+        let mut count = std::collections::HashMap::<String, u32>::new();
+        for (file, app) in [
+            ("dxf_import/mixed.dxf", "dxf_import/mixed.app.3dm"),
+            ("vector_import/mixed.svg", "vector_import/mixed_svg.app.3dm"),
+            ("dxf_import/mixed.dxf", "dxf_import/mixed.app.3dm"),
+        ] {
+            let app = narwhal_host_document::Document::open_3dm(&fx.join(app)).unwrap();
+            for &id in app.object_ids() {
+                let base = app.object(id).unwrap().attributes.name.clone();
+                let n = count.entry(base.clone()).or_default();
+                *n += 1;
+                want.push(format!("{base}{n}"));
+            }
+            h.import_message(&fx.join(file)).unwrap();
+        }
+        // STL / OBJ: the app's read_foreign plans base "Mesh" (import_commands._read_stl/_obj)
+        let dir = std::env::temp_dir().join(format!("nw-import-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stl = dir.join("t.stl");
+        std::fs::write(&stl, "solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n").unwrap();
+        let obj = dir.join("t.obj");
+        std::fs::write(&obj, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+        h.import_message(&stl).unwrap();
+        h.import_message(&obj).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        want.extend(["Mesh1".to_string(), "Mesh2".to_string()]);
+        let a = h.authority.as_ref().unwrap();
+        let got: Vec<String> = a
+            .doc
+            .object_ids()
+            .iter()
+            .map(|id| a.doc.object(*id).unwrap().attributes.name.clone())
+            .collect();
+        assert!(want.contains(&"Line2".to_string()), "{want:?}");
+        assert_eq!(got, want);
     }
 }

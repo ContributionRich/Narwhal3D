@@ -1133,16 +1133,19 @@ impl App {
             .filter_map(|&k| self.scene.doc.objects.get(k as usize))
             .map(|o| narwhal_host_document::Id(o.id))
             .collect();
-        let a = self.history.authority.as_mut().expect("set above");
-        let done = match word {
-            "import" => a.import_message(&path),
-            "export" if ids.is_empty() => Err("select objects first".into()),
-            "export" => a.export(&ids, &path).map(|m| {
-                m.unwrap_or_else(|| {
-                    format!("Exported {} object(s) to {}", ids.len(), path.display())
-                })
-            }),
-            _ => a.purge(),
+        let done = if word == "import" {
+            self.history.import_message(&path)
+        } else {
+            let a = self.history.authority.as_mut().expect("set above");
+            match word {
+                "export" if ids.is_empty() => Err("select objects first".into()),
+                "export" => a.export(&ids, &path).map(|m| {
+                    m.unwrap_or_else(|| {
+                        format!("Exported {} object(s) to {}", ids.len(), path.display())
+                    })
+                }),
+                _ => a.purge(),
+            }
         }
         .map_err(|e| format!("{title}: {e}"))?;
         if word != "export" {

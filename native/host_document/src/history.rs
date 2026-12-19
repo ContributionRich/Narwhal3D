@@ -1360,10 +1360,24 @@ impl<'a> Transaction<'a> {
         path: &std::path::Path,
         layer: Id,
     ) -> Result<(Vec<Id>, &'static str)> {
+        self.import_mesh_file_named(path, layer, &mut |_| String::new())
+    }
+
+    /// [`Transaction::import_mesh_file`] naming each new object `name("Mesh")` (the app's
+    /// `ctx.next_name(base_name)` inside `add_geometry`).
+    pub fn import_mesh_file_named(
+        &mut self,
+        path: &std::path::Path,
+        layer: Id,
+        name: &mut dyn FnMut(&str) -> String,
+    ) -> Result<(Vec<Id>, &'static str)> {
         let (objects, note) = self.doc.objects_from_mesh_file(path, layer)?;
         let ids = objects
             .into_iter()
-            .map(|o| self.add_object(o))
+            .map(|mut o| {
+                o.attributes.name = name("Mesh");
+                self.add_object(o)
+            })
             .collect::<Result<Vec<_>>>()?;
         Ok((ids, note))
     }
@@ -1376,6 +1390,18 @@ impl<'a> Transaction<'a> {
         &mut self,
         path: &std::path::Path,
         layer: Id,
+    ) -> Result<(Vec<Id>, String)> {
+        self.import_foreign_named(path, layer, &mut |_| String::new())
+    }
+
+    /// [`Transaction::import_foreign`] naming each new object `name(base)` with the item's
+    /// planned base name ("Line", "Arc", "Curve", ...), in file order -- the app's
+    /// `ctx.add_geometry(geom, base, layer)` -> `next_name(base)`.
+    pub fn import_foreign_named(
+        &mut self,
+        path: &std::path::Path,
+        layer: Id,
+        namer: &mut dyn FnMut(&str) -> String,
     ) -> Result<(Vec<Id>, String)> {
         let ext = path
             .extension()
@@ -1422,7 +1448,8 @@ impl<'a> Transaction<'a> {
                 },
                 _ => layer,
             };
-            let object = self.doc.new_object(item.geometry.clone(), target)?;
+            let mut object = self.doc.new_object(item.geometry.clone(), target)?;
+            object.attributes.name = namer(item.base);
             ids.push(self.add_object(object)?);
         }
         Ok((ids, got.summary(path, got.items.len())))
