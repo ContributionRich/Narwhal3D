@@ -200,3 +200,29 @@ fn ffi_layouts_and_hit_fail_closed() {
         STATUS_ERR_ARG
     );
 }
+
+#[test]
+fn display_panel_fits_every_registered_mode_button() {
+    // The diagnostic display modes (Diffuse, Chrome, Zebra, Curvature, Min
+    // Radius) are registered in pure_core but off by default; when the native
+    // host enables them the Display panel must still fit all nine buttons
+    // (Wireframe, Shaded, Rendered, Ghosted and the five diagnostics) at the
+    // default dock width, wrapping instead of clipping.
+    let m = DisplayMetrics {
+        pad: 11.0,
+        label_h: 28.0,
+        row_h: 30.0,
+        gap: 6.0,
+    };
+    let lay = display_layout([72.0, 0.0, 280.0, 700.0], 4, 9, &m);
+    assert_eq!(lay.modes.len(), 9);
+    assert_eq!(lay.viewports.len(), 4);
+    // Two columns at this width, so mode 1 shares mode 0's row and mode 2 wraps.
+    assert_eq!(lay.modes[0][1], lay.modes[1][1]);
+    assert!(lay.modes[2][1] < lay.modes[0][1]);
+    assert!(lay
+        .modes
+        .iter()
+        .chain(lay.viewports.iter())
+        .all(|b| b[1] >= 0.0 && b[3] <= 700.0));
+}

@@ -144,6 +144,7 @@ Status: **Mostly missing**.
 |---|---|---|
 | Wireframe/Shaded/Rendered viewport modes | Partial | Additional settings, saved presets, consistent reset behavior |
 | Ghosted/X-Ray | Partial | Ghosted implemented via Rust shading policy (`OURS:` alpha/overlay values) and Picture display support; true X-Ray (opaque shading with curves, points, and isocurves visible through surfaces) remains refused as "not implemented yet" |
+| Diagnostic display (Diffuse, Chrome) | Missing | The Rust catalog registers the modes with their shader parameters and color ramps (`native/pure_core/src/display_modes.rs`, #1119), off by default; the native host still has to enable and draw them. Display only, never a measurement path |
 | Materials/textures/lights/environments | Missing | Document types, editors, persistence, import/export |
 | Render output | Missing | Settings, camera/output workflow, color management and file output |
 | View capture | Missing | Clipboard/file actions and predictable resolution/framing |
