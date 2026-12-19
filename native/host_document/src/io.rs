@@ -233,7 +233,7 @@ impl Document {
             .ok_or_else(|| Error::new("refused: mesh export writes .stl or .obj"))?;
         let tolerance = tolerance.unwrap_or(self.units().1);
         let angle = angle_deg.unwrap_or(DEFAULT_MESH_ANGLE_DEG);
-        if !(tolerance > 0.0) {
+        if tolerance.is_nan() || tolerance <= 0.0 {
             return Err(Error::new(
                 "the export mesh tolerance must be greater than zero",
             ));
@@ -241,7 +241,7 @@ impl Document {
         if ids.is_empty() {
             return Err(Error::new("nothing to export"));
         }
-        let mut meshes: Vec<(String, Vec<[f64; 3]>, Vec<[u32; 3]>)> = Vec::new();
+        let mut meshes: Vec<NamedMesh> = Vec::new();
         let (mut refused, mut skipped) = (Vec::new(), Vec::new());
         for id in ids {
             let o = self
@@ -414,6 +414,9 @@ pub(crate) fn open_any(path: &Path) -> Result<Document> {
         Document::open_3dm(path)
     }
 }
+
+/// One exported mesh: its object name, vertices and triangles.
+type NamedMesh = (String, Vec<[f64; 3]>, Vec<[u32; 3]>);
 
 /// "STL" / "OBJ" by extension, case-insensitively; None otherwise.
 fn mesh_format(path: &Path) -> Option<&'static str> {
