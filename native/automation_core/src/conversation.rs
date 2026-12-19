@@ -161,6 +161,8 @@ pub struct Conversation {
     turn_intent: crate::inspection_requests::TurnIntent,
     active_turn_intent: crate::inspection_requests::TurnIntent,
     loft_input_reports: crate::loft_input_report::ReportPinStore,
+    journal_seq: u64,
+    journal_events: Vec<crate::conversation_journal::JournalEventInput>,
     #[cfg(test)]
     fixture_primitives: bool,
 }
@@ -218,6 +220,8 @@ impl Conversation {
             turn_intent: crate::inspection_requests::TurnIntent::Normal,
             active_turn_intent: crate::inspection_requests::TurnIntent::Normal,
             loft_input_reports: crate::loft_input_report::ReportPinStore::default(),
+            journal_seq: 0,
+            journal_events: Vec::new(),
             #[cfg(test)]
             fixture_primitives: false,
         })
@@ -270,6 +274,8 @@ impl Conversation {
         self.actions = 0;
         self.output_bytes = 0;
         self.reported_tokens = 0;
+        self.journal_seq = 0;
+        self.journal_events.clear();
         Ok(json!({
             "status": "reset",
             "generation": self.generation,
@@ -343,6 +349,10 @@ impl Conversation {
             .snapshot(live_authority, unconfirmed_count)
     }
     fn abandon_turn(&mut self) {
+        self.abandon_turn_with_journal(None);
+    }
+
+    fn abandon_turn_with_journal(&mut self, status_text: Option<&str>) {
         // Preserve confirmed publication provenance before clearing exchange-scoped gates.
         self.sync_receipt_timeline();
         let mut cancelled_ids = self.modeling.in_flight_call_ids();
@@ -376,12 +386,29 @@ impl Conversation {
         self.pinned_reads.clear();
         self.active_turn_intent = self.turn_intent;
         self.loft_input_reports.clear();
+        if let Some(text) = status_text {
+            self.record_journal_event(
+                crate::conversation_journal::EntryRole::Status,
+                text,
+                Some(crate::conversation_journal::TurnState::Cancelled),
+                None,
+            );
+        }
         // Counters and used IDs deliberately survive: abandonment is not a new
         // conversation and cannot refund limits or renew a spent approval.
     }
     pub fn cancel(&mut self) -> Value {
+        let had_active_work = self.pending.is_some()
+            || self.calls.is_some()
+            || self.modeling.has_in_flight()
+            || self.exports.has_in_flight()
+            || self.external_exports.has_in_flight();
         let cancelled = crate::http_transport::cancel_conversation(self.id);
-        self.abandon_turn();
+        if had_active_work {
+            self.abandon_turn_with_journal(Some("turn cancelled"));
+        } else {
+            self.abandon_turn();
+        }
         json!({"status":"cancelled","physical_http_cancelled":cancelled.physical_http_cancelled})
     }
     pub fn poll_timeout(&mut self) -> Value {
@@ -609,7 +636,7 @@ impl Conversation {
             intent.unwrap_or(self.turn_intent)
         } else if let Some(requested) = intent {
             if requested != self.active_turn_intent {
-                self.abandon_turn();
+                self.abandon_turn_with_journal(Some("turn interrupted"));
                 return Err("turn_intent_changed");
             }
             self.active_turn_intent
@@ -749,6 +776,14 @@ impl Conversation {
             self.verified_outputs.clear();
         }
         self.turns += 1;
+        if fresh_user_turn && let Some(ref req) = text {
+            self.record_journal_event(
+                crate::conversation_journal::EntryRole::User,
+                req,
+                Some(crate::conversation_journal::TurnState::Pending),
+                None,
+            );
+        }
         let mut ready = json!({"status":"ready","token":token,"binding":self.binding,"body":body,"timeout_ms":timeout_ms,"turn_intent":effective_intent});
         if schema_pin.mode == crate::schema_sessions::SubsetPinMode::ExplicitSubset {
             ready["schema_session"] = json!(schema_pin);
@@ -804,11 +839,10 @@ impl Conversation {
         }
         let pending = self.pending.take().unwrap();
         if Instant::now() >= pending.deadline {
-            self.abandon_turn();
+            self.abandon_turn_with_journal(Some("turn timed out"));
             return json!({"status":"timeout","physical_http_cancelled":physical_http_cancelled});
         }
         if failure.is_some() {
-            self.abandon_turn();
             let code = match failure.as_deref() {
                 Some("cancelled") => "cancelled",
                 Some("timeout") => "timeout",
@@ -820,6 +854,14 @@ impl Conversation {
                 Some("response_read_limit") => "response_read_limit",
                 _ => "transport_failed",
             };
+            let status_text = if code == "cancelled" {
+                "turn cancelled"
+            } else if code == "timeout" {
+                "turn timed out"
+            } else {
+                "turn interrupted"
+            };
+            self.abandon_turn_with_journal(Some(status_text));
             let status = if matches!(code, "cancelled" | "timeout") {
                 code
             } else {
@@ -844,6 +886,26 @@ impl Conversation {
         };
         match result {
             Ok(reply) => {
+                if reply.tool_calls.is_empty() {
+                    let display_text = if reply.text.trim().is_empty() {
+                        "(empty reply)"
+                    } else {
+                        &reply.text
+                    };
+                    self.record_journal_event(
+                        crate::conversation_journal::EntryRole::Assistant,
+                        display_text,
+                        Some(crate::conversation_journal::TurnState::Completed),
+                        None,
+                    );
+                } else if !reply.text.trim().is_empty() {
+                    self.record_journal_event(
+                        crate::conversation_journal::EntryRole::Assistant,
+                        &reply.text,
+                        Some(crate::conversation_journal::TurnState::Pending),
+                        None,
+                    );
+                }
                 json!({"status":if reply.tool_calls.is_empty(){"completed"}else{"tool_calls"},"token":token,"response":reply,"cad_state":self.cad_state(),"presentation":display_projection(&reply.text)})
             }
             Err(code) => {
@@ -900,7 +962,7 @@ impl Conversation {
                             "previous_confirmed_work_preserved":true});
                     }
                 }
-                self.abandon_turn();
+                self.abandon_turn_with_journal(Some("turn failed"));
                 json!({"status":"failed","code":code,"token":token})
             }
         }
@@ -1726,6 +1788,49 @@ impl Conversation {
         let out = self.modeling.publication(&ticket, output, is_error);
 
         self.sync_receipt_timeline();
+        if out.is_ok() {
+            if !is_error {
+                let snapshot = self.modeling.capsule_snapshot();
+                let committed_objects: Vec<_> = snapshot
+                    .committed_objects
+                    .into_iter()
+                    .filter(|obj| obj.call_id == ticket.call_id)
+                    .collect();
+                let receipts: Vec<_> = snapshot
+                    .receipts
+                    .into_iter()
+                    .filter(|r| r.call_id == ticket.call_id)
+                    .collect();
+                let confirmed = receipts.iter().any(|r| r.confirmed);
+                if confirmed {
+                    let prov = crate::conversation_journal::SanitizedProvenance {
+                        document_context: Some(self.binding.document_context.clone()),
+                        committed_objects,
+                        receipts,
+                    };
+                    self.record_journal_event(
+                        crate::conversation_journal::EntryRole::Status,
+                        "batch applied",
+                        Some(crate::conversation_journal::TurnState::Pending),
+                        Some(prov),
+                    );
+                } else {
+                    self.record_journal_event(
+                        crate::conversation_journal::EntryRole::Status,
+                        "modeling batch not applied",
+                        Some(crate::conversation_journal::TurnState::Pending),
+                        None,
+                    );
+                }
+            } else {
+                self.record_journal_event(
+                    crate::conversation_journal::EntryRole::Status,
+                    "modeling batch refused",
+                    Some(crate::conversation_journal::TurnState::Pending),
+                    None,
+                );
+            }
+        }
         out
     }
     pub fn modeling_result(&self, ticket: crate::modeling::Ticket) -> Result<Value, &'static str> {
@@ -2437,7 +2542,7 @@ impl Conversation {
         // Conservative prototype policy: editing any plan retires outstanding
         // action requests; it never transfers plan review into action approval.
         let mut retained = std::mem::take(&mut self.plan_draft);
-        self.abandon_turn();
+        self.abandon_turn_with_journal(Some("turn interrupted"));
         retained.rebind_planning_owner(Token {
             conversation: self.id,
             generation: self.generation,
@@ -2473,7 +2578,7 @@ impl Conversation {
             return Err("stale");
         }
         if Instant::now() >= pending.deadline {
-            self.abandon_turn();
+            self.abandon_turn_with_journal(Some("turn timed out"));
             return Err("timeout");
         }
         if context.append.document_session != self.binding.document_context {
@@ -2643,7 +2748,7 @@ impl Conversation {
             }
         }
         if serde_json::to_vec(&results).unwrap().len() > 16_384 {
-            self.abandon_turn();
+            self.abandon_turn_with_journal(Some("turn failed"));
             return Err("tool_result_budget");
         }
         let provider = self.binding.config.provider_id;
@@ -2666,7 +2771,7 @@ impl Conversation {
         {
             // A correlated result cannot fit. End the entire exchange rather
             // than retaining pending calls or truncating opaque provider replay.
-            self.abandon_turn();
+            self.abandon_turn_with_journal(Some("turn failed"));
             return Err("context_budget");
         }
         for (call, result) in reply.tool_calls.iter().zip(&results) {
@@ -2931,6 +3036,80 @@ impl Conversation {
             "unresolved_work": capsule.unresolved_work.len(),
             "spent_call_ids": self.used_call_ids.len(),
         }))
+    }
+
+    fn record_journal_event(
+        &mut self,
+        role: crate::conversation_journal::EntryRole,
+        raw_text: &str,
+        turn_state: Option<crate::conversation_journal::TurnState>,
+        provenance: Option<crate::conversation_journal::SanitizedProvenance>,
+    ) {
+        let Ok(text) = crate::conversation_journal::sanitize_entry_text(raw_text) else {
+            return;
+        };
+        let next_seq = self.journal_seq.saturating_add(1);
+        self.journal_seq = next_seq;
+        if self.journal_events.len() >= crate::conversation_journal::MAX_RECORDS_PER_NOTEBOOK {
+            self.journal_events.remove(0);
+        }
+        self.journal_events
+            .push(crate::conversation_journal::JournalEventInput {
+                seq: next_seq,
+                role,
+                text,
+                turn_state,
+                provenance,
+            });
+    }
+
+    /// Return buffered sanitized journal events emitted by this session.
+    /// Never carries credentials, opaque reasoning, tickets, permits, or Build authority.
+    pub fn journal_events(&self) -> &[crate::conversation_journal::JournalEventInput] {
+        &self.journal_events
+    }
+
+    /// Drain buffered sanitized journal events emitted by this session.
+    pub fn drain_journal_events(&mut self) -> Vec<crate::conversation_journal::JournalEventInput> {
+        std::mem::take(&mut self.journal_events)
+    }
+
+    /// Restore un-flushed events at the front of the session buffer while
+    /// preserving any newer events recorded in the meantime.
+    pub fn prepend_journal_events(
+        &mut self,
+        mut events: Vec<crate::conversation_journal::JournalEventInput>,
+    ) {
+        if events.is_empty() {
+            return;
+        }
+        events.append(&mut self.journal_events);
+        if events.len() > crate::conversation_journal::MAX_RECORDS_PER_NOTEBOOK {
+            let drop_count = events.len() - crate::conversation_journal::MAX_RECORDS_PER_NOTEBOOK;
+            events.drain(..drop_count);
+        }
+        self.journal_events = events;
+    }
+
+    /// Flush buffered sanitized journal events from this session into `store`
+    /// under `notebook_id` with monotonic sequence continuity.
+    pub fn flush_journal_events(
+        &mut self,
+        store: &crate::conversation_journal::JournalStore,
+        notebook_id: &str,
+    ) -> Result<Option<crate::conversation_journal::OpenedNotebook>, &'static str> {
+        crate::conversation_journal::validate_notebook_id(notebook_id)?;
+        let pending = self.drain_journal_events();
+        if pending.is_empty() {
+            return Ok(None);
+        }
+        match crate::conversation_journal::flush_events(store, notebook_id, pending) {
+            Ok(opened) => Ok(opened),
+            Err((code, remaining)) => {
+                self.prepend_journal_events(remaining);
+                Err(code)
+            }
+        }
     }
     pub fn open_pinned_read(
         &mut self,
@@ -3693,6 +3872,31 @@ pub enum Input {
         #[serde(default)]
         request_id: Option<String>,
         request: crate::candidate_workspace::DraftRequest,
+    },
+    JournalList {
+        root: std::path::PathBuf,
+    },
+    JournalOpen {
+        root: std::path::PathBuf,
+        notebook_id: String,
+    },
+    JournalAppend {
+        root: std::path::PathBuf,
+        notebook_id: String,
+        event: crate::conversation_journal::JournalEventInput,
+    },
+    JournalCheckpoint {
+        root: std::path::PathBuf,
+        notebook_id: String,
+    },
+    JournalDelete {
+        root: std::path::PathBuf,
+        notebook_id: String,
+    },
+    JournalSessionEvents,
+    JournalFlushSession {
+        root: std::path::PathBuf,
+        notebook_id: String,
     },
     Cancel,
     Close,

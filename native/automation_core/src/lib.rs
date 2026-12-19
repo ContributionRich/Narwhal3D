@@ -13,6 +13,7 @@ pub mod clearance_report;
 pub mod command_catalog;
 pub mod context_pack;
 pub mod conversation;
+pub mod conversation_journal;
 pub mod curve_detail_page;
 pub mod curve_inspection;
 pub mod diagnostics;
@@ -507,6 +508,40 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
         let packet = rail_pipe_design::compile(&request)?;
         return Ok(json!({"status":"rail_pipe_design_compiled","packet":packet}));
     }
+    if let Input::JournalList { root } = request {
+        return conversation_journal::execute_request(
+            conversation_journal::JournalRpcRequest::List { root },
+        );
+    }
+    if let Input::JournalOpen { root, notebook_id } = request {
+        return conversation_journal::execute_request(
+            conversation_journal::JournalRpcRequest::Open { root, notebook_id },
+        );
+    }
+    if let Input::JournalAppend {
+        root,
+        notebook_id,
+        event,
+    } = request
+    {
+        return conversation_journal::execute_request(
+            conversation_journal::JournalRpcRequest::Append {
+                root,
+                notebook_id,
+                event,
+            },
+        );
+    }
+    if let Input::JournalCheckpoint { root, notebook_id } = request {
+        return conversation_journal::execute_request(
+            conversation_journal::JournalRpcRequest::Checkpoint { root, notebook_id },
+        );
+    }
+    if let Input::JournalDelete { root, notebook_id } = request {
+        return conversation_journal::execute_request(
+            conversation_journal::JournalRpcRequest::Delete { root, notebook_id },
+        );
+    }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());
     }
@@ -647,6 +682,51 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
         return Ok(
             json!({"status":"closed","physical_http_cancelled":cancelled.physical_http_cancelled}),
         );
+    }
+    if let Input::JournalFlushSession { root, notebook_id } = request {
+        let pending = {
+            let conversation = sessions.items.get_mut(&handle).ok_or("unknown_session")?;
+            conversation.drain_journal_events()
+        };
+        drop(sessions);
+        let flush_res: Result<Value, (&'static str, Vec<conversation_journal::JournalEventInput>)> =
+            match conversation_journal::validate_notebook_id(&notebook_id)
+                .and_then(|()| conversation_journal::JournalStore::new(root))
+            {
+                Ok(store) => conversation_journal::flush_events(&store, &notebook_id, pending).map(
+                    |notebook| {
+                        json!({
+                            "status": "journal_session_flushed",
+                            "notebook": notebook,
+                        })
+                    },
+                ),
+                Err(code) => Err((code, pending)),
+            };
+        let mut sessions = SESSIONS
+            .get_or_init(|| {
+                Mutex::new(Sessions {
+                    next: 1,
+                    items: HashMap::new(),
+                })
+            })
+            .lock()
+            .map_err(|_| "backend_unavailable")?;
+        let final_result = match flush_res {
+            Ok(val) => Ok(val),
+            Err((code, remaining)) => {
+                if let Some(conversation) = sessions.items.get_mut(&handle) {
+                    conversation.prepend_journal_events(remaining);
+                }
+                Err(code)
+            }
+        };
+        if let Some(conversation) = sessions.items.get_mut(&handle) {
+            conversation
+                .trace
+                .record(&operation, trace_input, &final_result);
+        }
+        return final_result;
     }
     let conversation = sessions.items.get_mut(&handle).ok_or("unknown_session")?;
     let result = match request {
@@ -1103,6 +1183,13 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             answers,
             document_units,
         } => conversation.external_parameter_answers(binding, request_id, answers, document_units),
+        Input::JournalSessionEvents => Ok(json!({
+            "status": "journal_session_events",
+            "events": conversation.journal_events(),
+            "display_only": true,
+            "mode": modeling::Mode::Review,
+            "pending_count": 0,
+        })),
         Input::State => Ok(conversation.public_state()),
         Input::Poll => Ok(conversation.poll_timeout()),
         Input::Cancel => Ok(conversation.cancel()),
@@ -1159,6 +1246,50 @@ pub unsafe extern "C" fn narwhal_workflow_json(
         let result = std::str::from_utf8(bytes)
             .map_err(|_| "invalid_utf8")
             .and_then(|s| exchange(handle, s));
+        let value = diagnostics::annotate(
+            result.unwrap_or_else(|code| json!({"status":"failed","code":code})),
+        );
+        let bytes = serde_json::to_vec(&value).map_err(|_| ())?;
+        if bytes.len() > OUTPUT_CAPACITY {
+            return Err(());
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len());
+        }
+        Ok(bytes.len() as isize)
+    });
+    result.ok().and_then(Result::ok).unwrap_or(-1)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn narwhal_conversation_journal_abi() -> u32 {
+    1
+}
+
+/// Caller owns valid nonoverlapping buffers (`capacity >= OUTPUT_CAPACITY`,
+/// `length <= MAX_INPUT`). Exposes crash-safe local conversation notebook
+/// operations (`list`, `open`, `append`, `checkpoint`, `delete`) with zero
+/// carried execution authority.
+///
+/// # Safety
+///
+/// `input` must be valid for reads of `length` bytes and `output` valid for
+/// writes of `capacity` bytes, and the two ranges must not overlap.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_conversation_journal_json(
+    input: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> isize {
+    if input.is_null() || output.is_null() || length > MAX_INPUT || capacity < OUTPUT_CAPACITY {
+        return -1;
+    }
+    let result = std::panic::catch_unwind(|| {
+        let bytes = unsafe { std::slice::from_raw_parts(input, length) };
+        let result = std::str::from_utf8(bytes)
+            .map_err(|_| "invalid_utf8")
+            .and_then(conversation_journal::execute_rpc);
         let value = diagnostics::annotate(
             result.unwrap_or_else(|code| json!({"status":"failed","code":code})),
         );
