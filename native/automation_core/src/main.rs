@@ -581,22 +581,6 @@ mod tests {
             "narwhal.capture_view_result",
             "MCP async poll tool for staged viewport captures; in-app agent uses visual consent callback.",
         ),
-        (
-            "narwhal.surface_net_variation",
-            "Draft-only surface-net variation tool withheld from agent_definitions pending host qualification.",
-        ),
-        (
-            "narwhal.rail_pipe_design",
-            "Draft-only rail-pipe design tool withheld from agent_definitions pending host qualification.",
-        ),
-        (
-            "narwhal.draft",
-            "Host-gated candidate draft workspace tool withheld from agent_definitions until host qualification.",
-        ),
-        (
-            "narwhal.reconcile_resume",
-            "Legacy/compat resume-reconciliation tool withheld from active agent_definitions.",
-        ),
     ];
 
     fn agent_to_mcp_name(agent_name: &str) -> String {
