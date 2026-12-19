@@ -4,6 +4,8 @@ All notable public changes will be recorded here. Narwhal 3D is an extremely ear
 
 ## Unreleased
 
+- **Customizable keyboard shortcuts (native core):** a versioned keymap document models chords by physical key and portable modifiers (`Primary` is Ctrl on Windows/Linux and Cmd on macOS), with strict JSON validation, per-context and per-platform conflict detection, OS-reserved-chord checks and three presets (Narwhal Default, Classic CAD, Blender-friendly). See [the design](docs/KEYBOARD_CUSTOMIZATION.md). The Settings > Keyboard UI and host keymap application are follow-ups.
+
 ## 0.4.15 — 2026-11-28
 
 Changes since the published 0.4.14 packages:

@@ -120,6 +120,9 @@ pub mod ui_snap_marker;
 pub mod ui_subobject_preview_snapshot;
 pub mod ui_sweep_marker_draw_hit;
 mod unicode16;
+pub mod user_keymap;
+#[cfg(test)]
+mod user_keymap_tests;
 mod view_math;
 mod viewport_chrome;
 mod viewport_chrome_ffi;
