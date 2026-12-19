@@ -7762,6 +7762,30 @@
       },
       "issue": 699,
       "note": "Offline V1 foundation for curve-only ExtractControlPolygon exact control-net packets (#699); surface-grid/mesh output stays excluded and 0 B Python retired pending qualified host activation and curve-writer checks."
+    },
+    {
+      "id": "document-mirror-group-archive-restore",
+      "python_file": "narwhal3d/model.py",
+      "symbols": [
+        "NarwhalModel.group_records",
+        "NarwhalModel._replace_group_table"
+      ],
+      "bytes": 2553,
+      "native_adapter": null,
+      "native_replacement": "native/document_mirror/src/group_archive.rs narwhal_group_archive_snapshot_v1 / narwhal_group_archive_replace_v1 / narwhal_group_archive_read_v1 / narwhal_group_archive_release_v1",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; NarwhalModel.group_records and NarwhalModel._replace_group_table remain the live Python route pending native history archive hookup and Linux SDK build qualification",
+      "evidence": {
+        "tests": [
+          "native/document_mirror/tests/group_archive.rs",
+          "native/document_mirror/test_parity.py"
+        ],
+        "mutants": [
+          "native/document_mirror/src/group_archive.rs drop B membership during replacement: literal_acceptance_preserves_uuid_index_name_usertext_and_memberships and in_place_index_two_with_deleted_one_restores_usertext_and_memberships RED (B groups != [2]), restored GREEN"
+        ]
+      },
+      "issue": 667,
+      "note": "Offline A1 foundation for exact group archive snapshot, membership-coherent replacement via narwhal_history_json, C changed-object records, and openNURBS C++ SDK glue (#667); 0 B Python retired pending live history archive hookup."
     }
   ],
   "tooling_entries": [
