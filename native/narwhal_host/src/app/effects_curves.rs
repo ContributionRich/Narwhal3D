@@ -41,6 +41,9 @@ fn curve_of(c: &OutputCurve) -> Result<Geometry, String> {
     }))
 }
 
+/// CloseCrv: (input name, curve, its end, its start, its layer).
+pub(super) type CloseSegment = (String, NurbsCurve, [f64; 3], [f64; 3], Option<hd::Id>);
+
 /// A new object for one Undo record: what the display draws, and its exact archive
 /// (a curve's own NURBS, or a polycurve of exact segments).
 struct Made {
@@ -571,6 +574,17 @@ impl App {
     /// polycurve of the exact segments), in one Undo record. Anything that is not a curve
     /// is refused by name and nothing changes.
     fn join(&mut self, names: Vec<String>) -> Result<(String, bool), String> {
+        self.join_as(names, "Join", false)
+    }
+
+    /// [`Self::join`] as `cmd`; `keep` (JoinCopy) adds the joined results and deletes
+    /// no input ("Joined copies of ...", Python JoinCopyCmd).
+    pub(super) fn join_as(
+        &mut self,
+        names: Vec<String>,
+        cmd: &str,
+        keep: bool,
+    ) -> Result<(String, bool), String> {
         let tol = self
             .history
             .authority
@@ -586,14 +600,14 @@ impl App {
                 .objects
                 .iter()
                 .find(|o| &o.id_string() == name)
-                .ok_or_else(|| format!("Join: no object {name}"))?;
+                .ok_or_else(|| format!("{cmd}: no object {name}"))?;
             match &o.geometry {
                 Geometry::Curve(c) => {
                     curves.push(c.clone());
                     curve_names.push(name.clone());
                 }
                 Geometry::Brep { .. } | Geometry::Solid(_) => breps.push(hd::Id(o.id)),
-                _ => return Err(format!("Join: {name} is not a curve or surface")),
+                _ => return Err(format!("{cmd}: {name} is not a curve or surface")),
             }
         }
         // Surfaces: OCCT's exact sewing within twice the document tolerance (the app's
@@ -610,7 +624,7 @@ impl App {
             for (members, object) in a
                 .doc
                 .join_surfaces(&breps, 2.0 * tol)
-                .map_err(|e| format!("Join: {}; all inputs kept", e.message()))?
+                .map_err(|e| format!("{cmd}: {}; all inputs kept", e.message()))?
             {
                 joined_count += members.len();
                 remove.extend(members.into_iter().map(name_of));
@@ -630,8 +644,9 @@ impl App {
                     reverse,
                 })
                 .collect();
-            let object = assemble(&members, tol)
-                .ok_or("Join: the curves could not be joined exactly; nothing changed")?;
+            let object = assemble(&members, tol).ok_or(format!(
+                "{cmd}: the curves could not be joined exactly; nothing changed"
+            ))?;
             let parts: Vec<NurbsCurve> = object.iter().map(curve_of_nc).collect();
             made.push(joined(&parts)?);
             joined_count += chain.len();
@@ -639,20 +654,112 @@ impl App {
         }
         if made.is_empty() && surfaces.is_empty() {
             return Err(format!(
-                "Join: those objects do not touch end-to-end (within {tol})"
+                "{cmd}: those objects do not touch end-to-end (within {tol})"
             ));
         }
         let n = made.len() + surfaces.len();
-        let new = self.commit_exact("Join", &remove, made, None, surfaces)?;
+        if keep {
+            remove.clear();
+        }
+        let new = self.commit_exact(cmd, &remove, made, None, surfaces)?;
+        let verb = if keep { "Joined copies of" } else { "Joined" };
         let noun = if surface_count == 0 {
             "curves"
         } else {
             "objects"
         };
         Ok((
-            format!("Joined {joined_count} {noun} into {n}: {}", new.join("; ")),
+            format!("{verb} {joined_count} {noun} into {n}: {}", new.join("; ")),
             true,
         ))
+    }
+
+    /// CloseCrv's ONE Undo record: each `moved` curve replaced in place (same object),
+    /// and each `segments` curve joined exactly with a line from its end to its start,
+    /// the input replaced by the closed result (`Curve<n>`, on the input's layer).
+    /// Returns how many segments closed.
+    pub(super) fn close_with_segments(
+        &mut self,
+        moved: &[(String, NurbsCurve)],
+        segments: &[CloseSegment],
+        tol: f64,
+    ) -> Result<usize, String> {
+        let mut replaced = Vec::new();
+        for (name, c) in moved {
+            replaced.push((self.id_named(name)?, nurbs(c)?.archive));
+        }
+        let mut made = Vec::new();
+        for (name, c, end, start, layer) in segments {
+            let members = [
+                Member {
+                    segments: vec![nc_of(c)],
+                    reverse: false,
+                },
+                Member {
+                    segments: vec![nc_of(&crate::edit::line_curve(*end, *start))],
+                    reverse: false,
+                },
+            ];
+            let Some(object) = assemble(&members, tol) else {
+                continue;
+            };
+            let parts: Vec<NurbsCurve> = object.iter().map(curve_of_nc).collect();
+            made.push((self.id_named(name)?, joined(&parts)?.archive, *layer));
+        }
+        let closed = made.len();
+        let names: Vec<String> = made
+            .iter()
+            .map(|_| self.history.next_name("Curve"))
+            .collect();
+        let a = self
+            .history
+            .authority
+            .as_mut()
+            .ok_or("no document: edits need the native document")?;
+        let current = a.layer()?;
+        let mut swaps = Vec::new();
+        for (id, archive) in replaced {
+            let old = a
+                .doc
+                .object(id)
+                .ok_or("CloseCrv: the curve vanished")?
+                .clone();
+            let mut o = a
+                .doc
+                .new_object(archive, old.attributes.layer)
+                .map_err(|e| e.message().to_string())?;
+            o.id = old.id;
+            o.attributes = old.attributes;
+            swaps.push(o);
+        }
+        let mut adds = Vec::new();
+        for ((source, archive, layer), name) in made.into_iter().zip(names) {
+            let mut o = a
+                .doc
+                .new_object(archive, layer.unwrap_or(current))
+                .map_err(|e| e.message().to_string())?;
+            o.attributes.name = name;
+            adds.push((source, o));
+        }
+        let mut tx = a.doc.begin("CloseCrv");
+        let done = (|| {
+            for o in swaps {
+                tx.replace_object(o)?;
+            }
+            for (source, o) in adds {
+                tx.delete_object(source)?;
+                tx.add_object(o)?;
+            }
+            Ok::<_, hd::Error>(())
+        })();
+        if let Err(e) = done {
+            tx.cancel();
+            return Err(e.message().to_string());
+        }
+        tx.commit();
+        self.history.refresh(&mut self.scene.doc)?;
+        self.scene.rebuild();
+        Ok(closed)
     }
 
     /// Offset: pure_core's exact offset of the named curve (each result object a curve,

@@ -182,7 +182,7 @@ thread_local! {
 
 /// Area's `Units` choices (Python `AreaCmd.UNIT_CHOICES`) with their plural names and
 /// metres per unit.
-const AREA_UNIT_CHOICES: [(&str, &str, f64); 14] = [
+pub(super) const AREA_UNIT_CHOICES: [(&str, &str, f64); 14] = [
     ("ModelUnits", "", 0.0),
     ("Micron", "microns", 1e-6),
     ("Millimeter", "millimeters", 1e-3),
@@ -200,7 +200,7 @@ const AREA_UNIT_CHOICES: [(&str, &str, f64); 14] = [
 ];
 
 /// Metres per document unit (openNURBS unit codes), 0 when unknown.
-fn meters_per_unit(code: u32) -> f64 {
+pub(super) fn meters_per_unit(code: u32) -> f64 {
     match code {
         1 => 1e-6,
         2 => 1e-3,
@@ -367,7 +367,7 @@ pub(crate) fn bbox_report(label: &str, lo: P3, hi: P3) -> String {
 }
 
 /// The document unit as measurements print it (`unit_system().lower()`).
-fn unit_name(code: u32) -> &'static str {
+pub(super) fn unit_name(code: u32) -> &'static str {
     match code {
         1 => "microns",
         2 => "millimeters",
@@ -742,7 +742,7 @@ impl App {
     }
 
     /// The object a typed name answers (its name, else its id string).
-    fn object_named(&self, text: &str) -> Option<(u32, hd::Id)> {
+    pub(super) fn object_named(&self, text: &str) -> Option<(u32, hd::Id)> {
         let a = self.history.authority.as_ref()?;
         self.scene
             .doc

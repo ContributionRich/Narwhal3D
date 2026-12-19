@@ -1,0 +1,2297 @@
+//! Curve tools the host runs itself: Points, Lines, EvaluatePt, CloseCrv, MatchCrvDir,
+//! InsertKnot and JoinCopy.
+//!
+//! Ported from `narwhal3d/commands.py` (PointsCmd, LinesCmd, EvaluatePtCmd, CloseCrvCmd,
+//! MatchCrvDirCmd, InsertKnotCmd, JoinCopyCmd): the same prompts, options, defaults,
+//! report lines, object names (`next_name`) and layers. Every edit is exact on the
+//! curve's own NURBS (an endpoint CV moved, a knot inserted by Boehm's algorithm, a curve
+//! reversed) and is ONE Undo record; nothing is tessellated.
+//!
+//! OURS (intended differences, reported):
+//! - Typed object names answer by the object's name, else its id string (as measure.rs).
+//! - InsertKnot's closest parameter is pure_core's exact `nearest::search`; Python samples.
+use super::{App, Changed};
+use crate::document::{Geometry, NurbsCurve};
+use crate::tess::P3;
+use narwhal_host_document as hd;
+use narwhal_pure_core::nearest::Nurbs;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    Points,
+    Lines,
+    EvaluatePt,
+    CloseCrv,
+    MatchCrvDir,
+    InsertKnot,
+    JoinCopy,
+    Radius,
+    Diameter,
+    Distribute,
+    Dir,
+}
+
+const NAMES: [(&str, Kind); 11] = [
+    ("Points", Kind::Points),
+    ("Lines", Kind::Lines),
+    ("EvaluatePt", Kind::EvaluatePt),
+    ("CloseCrv", Kind::CloseCrv),
+    ("MatchCrvDir", Kind::MatchCrvDir),
+    ("InsertKnot", Kind::InsertKnot),
+    ("JoinCopy", Kind::JoinCopy),
+    ("Radius", Kind::Radius),
+    ("Diameter", Kind::Diameter),
+    ("Distribute", Kind::Distribute),
+    ("Dir", Kind::Dir),
+];
+
+/// The command names this module runs (for `HOST_RUN_COMMANDS`).
+#[cfg(test)]
+pub(super) fn names() -> Vec<&'static str> {
+    NAMES.iter().map(|(n, _)| *n).collect()
+}
+
+/// A running curve tool.
+pub(super) struct Running {
+    kind: Kind,
+    points: Vec<P3>,
+    /// MatchCrvDir: the curve to match (step 1 done). InsertKnot: the curve.
+    first: Option<hd::Id>,
+    reported: usize,
+    /// CloseCrv options.
+    close_wide: bool,
+    tolerance: f64,
+    /// InsertKnot options.
+    midpoints: bool,
+    symmetrical: bool,
+    /// Radius / Diameter: `SelectCurve` asked for the curve (`limit` once chosen),
+    /// `Mark<primary>`, and `Units`.
+    select_curve: bool,
+    limit: Option<hd::Id>,
+    mark: bool,
+    units: &'static str,
+    /// Distribute `Mode=Center`, and the objects to distribute.
+    center: bool,
+    set: Vec<hd::Id>,
+    /// NEW Distribute `Spacing=Distance` (None: Automatic), the distance being typed,
+    /// and the `Direction` pick (its start point in `points`).
+    spacing: Option<f64>,
+    asking_spacing: bool,
+    dir_pick: bool,
+    /// NEW EvaluatePt `Label`: a leader per point, coordinates in the CPlane or world.
+    label: bool,
+    label_cplane: bool,
+    /// Dir's session.
+    dir: Option<Box<super::dir::Session>>,
+}
+
+impl Running {
+    pub(super) fn dir_session(&self) -> Option<&super::dir::Session> {
+        self.dir.as_deref()
+    }
+    pub(super) fn dir_session_mut(&mut self) -> Option<&mut super::dir::Session> {
+        self.dir.as_deref_mut()
+    }
+}
+
+fn quiet() -> Changed {
+    Changed {
+        redraw: true,
+        ..Default::default()
+    }
+}
+
+fn edited() -> Changed {
+    Changed {
+        redraw: true,
+        geometry: true,
+        upload: true,
+    }
+}
+
+fn sub(a: P3, b: P3) -> P3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dist(a: P3, b: P3) -> f64 {
+    let d = sub(a, b);
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
+/// Python `_num`: `%.10g`, no -0.
+pub(super) fn num(v: f64) -> String {
+    let v = if v == 0.0 { 0.0 } else { v };
+    let s = format!("{v:.9e}");
+    let (m, e) = s.split_once('e').expect("exponent");
+    let e: i32 = e.parse().expect("exponent");
+    if (-5..10).contains(&e) {
+        let decimals = (9 - e).max(0) as usize;
+        let t = format!("{v:.decimals$}");
+        if t.contains('.') {
+            t.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            t
+        }
+    } else {
+        let m = if m.contains('.') {
+            m.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            m
+        };
+        format!("{m}e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs())
+    }
+}
+
+fn xyz(p: P3) -> String {
+    p.iter().map(|c| num(*c)).collect::<Vec<_>>().join(",")
+}
+
+/// A typed `x,y[,z]` point.
+fn typed_point(text: &str) -> Option<P3> {
+    let v: Vec<f64> = text
+        .split(',')
+        .filter_map(|t| t.trim().parse().ok())
+        .collect();
+    (v.len() == text.split(',').count() && (v.len() == 2 || v.len() == 3))
+        .then(|| [v[0], v[1], v.get(2).copied().unwrap_or(0.0)])
+}
+
+fn nurbs(c: &NurbsCurve) -> Option<Nurbs<'_>> {
+    Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
+}
+
+/// `ON_NurbsCurve::IsClosed`: at least four CVs, coincident ends, and the points at a
+/// third and two thirds of the domain distinct from the start and each other.
+pub(super) fn is_closed(c: &NurbsCurve) -> bool {
+    let Some(n) = nurbs(c) else { return false };
+    if c.cvs.len() / 4 < 4 {
+        return false;
+    }
+    let (t0, t1) = n.domain();
+    let (a, b) = (n.point(t0), n.point(t1));
+    let scale = 1.0 + a.iter().chain(b.iter()).fold(0.0f64, |m, v| m.max(v.abs()));
+    let near = |p: P3, q: P3| dist(p, q) <= 1e-12 * scale;
+    if !near(a, b) {
+        return false;
+    }
+    let p = n.point(t0 + (t1 - t0) / 3.0);
+    let q = n.point(t0 + 2.0 * (t1 - t0) / 3.0);
+    !near(a, p) && !near(a, q) && !near(p, q)
+}
+
+/// Boehm knot insertion (multiplicity 1) into an openNURBS curve at `t`; `None` when `t`
+/// is outside the open domain or already a knot of full multiplicity (openNURBS
+/// `InsertKnot` refuses both).
+pub(super) fn insert_knot(c: &NurbsCurve, t: f64) -> Option<NurbsCurve> {
+    let p = c.order - 1;
+    let n = nurbs(c)?;
+    let (t0, t1) = n.domain();
+    if !(t > t0 && t < t1) {
+        return None;
+    }
+    // Full knot vector U (openNURBS drops the two end knots).
+    let mut u = Vec::with_capacity(c.knots.len() + 2);
+    u.push(c.knots[0]);
+    u.extend_from_slice(&c.knots);
+    u.push(*c.knots.last()?);
+    let s = u.iter().filter(|k| **k == t).count();
+    if s >= p {
+        return None;
+    }
+    // Span k: U[k] <= t < U[k+1].
+    let k = (0..u.len() - 1)
+        .rev()
+        .find(|&i| u[i] <= t && t < u[i + 1])?;
+    let cv = |i: usize| -> [f64; 4] {
+        let h = &c.cvs[i * 4..i * 4 + 4];
+        [h[0], h[1], h[2], h[3]]
+    };
+    let count = c.cvs.len() / 4;
+    let mut out = Vec::with_capacity((count + 1) * 4);
+    for i in 0..=count {
+        let q = if i + p <= k {
+            cv(i)
+        } else if i > k - s {
+            cv(i - 1)
+        } else {
+            let a = (t - u[i]) / (u[i + p] - u[i]);
+            let (x, y) = (cv(i), cv(i - 1));
+            [
+                a * x[0] + (1.0 - a) * y[0],
+                a * x[1] + (1.0 - a) * y[1],
+                a * x[2] + (1.0 - a) * y[2],
+                a * x[3] + (1.0 - a) * y[3],
+            ]
+        };
+        out.extend_from_slice(&q);
+    }
+    let mut knots = c.knots.clone();
+    let at = knots.iter().position(|k| *k > t).unwrap_or(knots.len());
+    knots.insert(at, t);
+    Some(NurbsCurve {
+        order: c.order,
+        knots,
+        cvs: out,
+        rational: c.rational,
+    })
+}
+
+/// Python `_direction_samples`: open curves 33 points start to end, closed 64 as a loop.
+fn direction_samples(c: &NurbsCurve) -> Option<(bool, Vec<P3>)> {
+    let n = nurbs(c)?;
+    let (t0, t1) = n.domain();
+    let closed = is_closed(c);
+    let count = if closed { 64 } else { 33 };
+    let steps = if closed { count } else { count - 1 } as f64;
+    Some((
+        closed,
+        (0..count)
+            .map(|i| n.point(t0 + (t1 - t0) * i as f64 / steps))
+            .collect(),
+    ))
+}
+
+/// `native_curve_direction._REFUSALS`.
+fn direction_refusal(code: i32) -> &'static str {
+    match code {
+        -2 => "an open curve cannot be matched with a closed curve",
+        -3 => "is closed but has no usable plane to compare orientation in",
+        -4 => "the curve to match is closed but has no usable plane to compare orientation in",
+        _ => "has no direction (its start and end coincide and so does its middle)",
+    }
+}
+
+/// `analysis.curvature_radius`: `(radius, centre)` of the osculating circle at `t`;
+/// infinite (no centre) where the curve is straight. An arc or circle answers its OWN
+/// radius (Python `TryGetArc`).
+pub(super) fn curvature_radius(c: &NurbsCurve, t: f64) -> (f64, Option<P3>) {
+    let n = nurbs(c).expect("a curve");
+    let pts: Vec<P3> = c
+        .cvs
+        .chunks_exact(4)
+        .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+        .collect();
+    let size = pts.iter().map(|p| dist(*p, pts[0])).fold(0.0, f64::max);
+    let cross = |a: P3, b: P3| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let norm = |a: P3| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    // IsLinear: every control point on the chord.
+    let chord = sub(pts[pts.len() - 1], pts[0]);
+    if norm(chord) > 0.0
+        && pts
+            .iter()
+            .all(|p| norm(cross(sub(*p, pts[0]), chord)) / norm(chord) <= 1e-12 * size.max(1.0))
+    {
+        return (f64::INFINITY, None);
+    }
+    // TryGetArc: an exact arc or circle is equidistant from one centre everywhere.
+    let (t0, t1) = n.domain();
+    let samples: Vec<P3> = (0..=32)
+        .map(|i| n.point(t0 + (t1 - t0) * i as f64 / 32.0))
+        .collect();
+    let (a, m, b) = (samples[0], samples[11], samples[21]);
+    if crate::geom::arc3(a, m, b).is_some() {
+        let centre_of = || {
+            // The arc's centre: equidistant from its three points, in their plane.
+            let (u, v) = (sub(m, a), sub(b, a));
+            let nn = cross(u, v);
+            let d = 2.0 * (nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2]);
+            let uu = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+            let vv = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+            let k = cross(nn, u);
+            let l = cross(v, nn);
+            [
+                a[0] + (vv * k[0] + uu * l[0]) / d,
+                a[1] + (vv * k[1] + uu * l[1]) / d,
+                a[2] + (vv * k[2] + uu * l[2]) / d,
+            ]
+        };
+        let ctr = centre_of();
+        let r = dist(a, ctr);
+        let nrm = cross(sub(m, a), sub(b, a));
+        let on = samples.iter().all(|p| {
+            let d = sub(*p, ctr);
+            (dist(*p, ctr) - r).abs() <= 1e-10 * r
+                && (d[0] * nrm[0] + d[1] * nrm[1] + d[2] * nrm[2]).abs() <= 1e-10 * r * norm(nrm)
+        });
+        if on {
+            return (r, Some(ctr));
+        }
+    }
+    let [p, d1, d2] = n.derivatives(t);
+    let s2 = d1[0] * d1[0] + d1[1] * d1[1] + d1[2] * d1[2];
+    if s2 == 0.0 {
+        return (f64::INFINITY, None);
+    }
+    // Curvature vector: (d2 - (d2.T)T) / |d1|^2.
+    let dt = (d2[0] * d1[0] + d2[1] * d1[1] + d2[2] * d1[2]) / s2;
+    let k = [
+        (d2[0] - dt * d1[0]) / s2,
+        (d2[1] - dt * d1[1]) / s2,
+        (d2[2] - dt * d1[2]) / s2,
+    ];
+    let mag = norm(k);
+    if mag <= 1e-12 {
+        return (f64::INFINITY, None);
+    }
+    let r = 1.0 / mag;
+    (
+        r,
+        Some([
+            p[0] + k[0] * r * r,
+            p[1] + k[1] * r * r,
+            p[2] + k[2] * r * r,
+        ]),
+    )
+}
+
+/// One object's radius measurement at a pick (Python `_measure_at`).
+struct Measured {
+    /// `inf` on a straight curve or a plane; None where a face has no single radius.
+    radius: Option<f64>,
+    centre: Option<P3>,
+    /// The curvature circle's plane normal (a curve's radial x tangent, a face's axis).
+    normal: Option<P3>,
+    foot: P3,
+    /// "curve", or the face's surface type.
+    kind: &'static str,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        NAMES.iter().find(|(_, k)| *k == self).expect("named").0
+    }
+    fn options(self, r: &Running) -> Vec<String> {
+        let yn = |b: bool| if b { "Yes" } else { "No" };
+        match self {
+            Kind::Points => vec!["Undo".into()],
+            Kind::Lines if r.points.len() >= 3 => vec!["Close".into(), "Undo".into()],
+            Kind::Lines => vec!["Undo".into()],
+            // NEW: Label (leader labels; Style=Dot is refused by name).
+            Kind::EvaluatePt if r.label => vec![
+                "Label=Yes".into(),
+                "Style=Leader".into(),
+                format!(
+                    "CoordinateSystem={}",
+                    if r.label_cplane { "CPlane" } else { "World" }
+                ),
+            ],
+            Kind::EvaluatePt => vec!["Label=No".into()],
+            Kind::Distribute if r.asking_spacing || r.dir_pick => Vec::new(),
+            Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
+            Kind::CloseCrv => vec![
+                format!("CloseWideGapsWithLine={}", yn(r.close_wide)),
+                format!(
+                    "Tolerance={}",
+                    narwhal_pure_core::coords_message::py_format_g(r.tolerance)
+                ),
+            ],
+            Kind::InsertKnot if r.first.is_some() => vec![
+                "Automatic".into(),
+                format!("Midpoints={}", yn(r.midpoints)),
+                format!("Symmetrical={}", yn(r.symmetrical)),
+            ],
+            Kind::Radius | Kind::Diameter => vec![
+                "SelectCurve".into(),
+                format!("Mark{}={}", self.name(), yn(r.mark)),
+                format!("Units={}", r.units),
+                "SubCrv".into(),
+            ],
+            Kind::Distribute => vec![
+                "XAxis".into(),
+                "YAxis".into(),
+                "ZAxis".into(),
+                "Direction".into(),
+                format!("Mode={}", if r.center { "Center" } else { "Gap" }),
+                format!(
+                    "Spacing={}",
+                    if r.spacing.is_some() {
+                        "Distance"
+                    } else {
+                        "Automatic"
+                    }
+                ),
+            ],
+            _ => Vec::new(),
+        }
+    }
+    fn base_prompt(self, r: &Running) -> &'static str {
+        let n = r.points.len() + 1;
+        match self {
+            Kind::Points if n == 1 => "Location of point object:",
+            Kind::Points => "Location of point object. Press Enter when done:",
+            Kind::Lines if n == 1 => "Start of line:",
+            Kind::Lines if n == 2 => "End of line:",
+            Kind::Lines => "End of line. Press Enter when done:",
+            Kind::EvaluatePt => "Point to evaluate. Press Enter when done:",
+            Kind::CloseCrv => "Select open curves to close:",
+            Kind::MatchCrvDir if r.first.is_some() => "Select curves to change:",
+            Kind::MatchCrvDir => "Select curve to match:",
+            Kind::InsertKnot if r.first.is_some() => {
+                "Point on curve to add knot. Press Enter when done:"
+            }
+            Kind::InsertKnot => "Select curve or surface for knot insertion:",
+            Kind::JoinCopy => "Select objects to join:",
+            Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
+            Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
+            Kind::Diameter => {
+                "Select point on curve for diameter measurement. Press Enter when done:"
+            }
+            // NEW (OURS prompts): Spacing=Distance and the Direction pick.
+            Kind::Distribute if r.asking_spacing => "Spacing distance:",
+            Kind::Distribute if r.dir_pick && r.points.is_empty() => "Start of direction:",
+            Kind::Distribute if r.dir_pick => "End of direction:",
+            Kind::Distribute if r.first.is_some() => "Direction:",
+            Kind::Distribute => "Select objects to distribute:",
+            Kind::Dir => r
+                .dir
+                .as_ref()
+                .map_or(super::dir::SHOW_PROMPT, |d| d.prompt()),
+        }
+    }
+    fn wants_points(self, r: &Running) -> bool {
+        matches!(self, Kind::Points | Kind::Lines | Kind::EvaluatePt)
+            || (self == Kind::InsertKnot && r.first.is_some())
+            || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
+            || (matches!(self, Kind::Radius | Kind::Diameter)
+                && (!r.select_curve || r.limit.is_some()))
+    }
+}
+
+/// `opts.format_prompt`: `base ( A  B=C ):`.
+fn prompt(base: &str, options: &[String]) -> String {
+    if options.is_empty() {
+        return base.to_string();
+    }
+    let head = base.strip_suffix(':').unwrap_or(base);
+    format!("{head} ( {} ):", options.join("  "))
+}
+
+/// The visible option `text` names (case-insensitive, a unique prefix), and its value.
+fn match_option(text: &str, options: &[String]) -> Option<(String, Option<String>)> {
+    let (name, value) = match text.split_once('=') {
+        Some((n, v)) => (n.trim(), Some(v.trim().to_string())),
+        None => (text.trim(), None),
+    };
+    if name.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = options
+        .iter()
+        .map(|o| o.split('=').next().unwrap_or(o))
+        .collect();
+    if let Some(n) = names.iter().find(|n| n.eq_ignore_ascii_case(name)) {
+        return Some((n.to_string(), value));
+    }
+    let low = name.to_ascii_lowercase();
+    let hits: Vec<&&str> = names
+        .iter()
+        .filter(|n| n.to_ascii_lowercase().starts_with(&low))
+        .collect();
+    (hits.len() == 1).then(|| (hits[0].to_string(), value))
+}
+
+fn yes(value: Option<String>, current: bool) -> Option<bool> {
+    match value {
+        None => Some(!current),
+        Some(v) => narwhal_pure_core::options_coerce::parse_bool(&v),
+    }
+}
+
+impl App {
+    /// Starts a curve tool by name.
+    pub(super) fn curve_tool_command(&mut self, word: &str) -> Option<Changed> {
+        let word = word.trim_start_matches(['_', '-']);
+        let (name, kind) = NAMES
+            .into_iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(word))?;
+        self.hud.cmd.set_last(name);
+        if let Err(e) = self.ensure_authority() {
+            self.hud.cmd.message(format!("{name}: {e}"));
+            return Some(quiet());
+        }
+        let ids = self.selected_ids();
+        let mut r = Running {
+            kind,
+            points: Vec::new(),
+            first: None,
+            reported: 0,
+            close_wide: true,
+            tolerance: 0.0,
+            midpoints: false,
+            symmetrical: false,
+            select_curve: false,
+            limit: None,
+            mark: false,
+            units: "ModelUnits",
+            center: false,
+            set: Vec::new(),
+            spacing: None,
+            asking_spacing: false,
+            dir_pick: false,
+            label: false,
+            label_cplane: false,
+            dir: (kind == Kind::Dir).then(Box::default),
+        };
+        match kind {
+            // preselect_names = 1: a preselection answers the object step at once.
+            Kind::CloseCrv if !ids.is_empty() => return Some(self.close_curves(&r, &ids)),
+            Kind::JoinCopy if !ids.is_empty() => return Some(self.join_copy(&ids)),
+            Kind::InsertKnot if !ids.is_empty() => r.first = Some(ids[0]),
+            // Distribute stores the set in `first` (non-None: at the Direction step).
+            Kind::Distribute if !ids.is_empty() => {
+                r.first = Some(ids[0]);
+                r.set = ids.clone();
+            }
+            // preselect_names = 1: the selection is shown at once.
+            Kind::Dir if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.dir_enter(&ids));
+            }
+            Kind::Radius | Kind::Diameter if ids.len() == 1 => {
+                if let Some(msg) = self.preselected_circle(ids[0]) {
+                    self.hud.cmd.message(msg);
+                    self.sync();
+                    return Some(quiet());
+                }
+            }
+            _ => {}
+        }
+        self.crv_tool = Some(r);
+        self.ask_curve_tool();
+        Some(quiet())
+    }
+
+    /// Display wires of the running tool (Dir's arrows and hover arrow).
+    pub(super) fn curve_tool_wires(&self, cursor: Option<P3>) -> Vec<Vec<P3>> {
+        match &self.crv_tool {
+            Some(r) if r.kind == Kind::Dir => self.dir_wires(cursor),
+            _ => Vec::new(),
+        }
+    }
+
+    fn ask_curve_tool(&mut self) {
+        let Some(r) = &self.crv_tool else { return };
+        let text = prompt(r.kind.base_prompt(r), &r.kind.options(r));
+        self.sync();
+        self.hud.cmd.message(text);
+    }
+
+    pub(super) fn curve_tool_end(&mut self, msg: String, changed: bool) -> Changed {
+        self.crv_tool = None;
+        if !msg.is_empty() {
+            self.hud.cmd.message(msg);
+        }
+        self.sync();
+        if changed {
+            edited()
+        } else {
+            quiet()
+        }
+    }
+
+    /// Reports `msg` and keeps the tool running.
+    pub(super) fn curve_tool_say(&mut self, msg: String, changed: bool) -> Changed {
+        self.hud.cmd.message(msg);
+        self.ask_curve_tool();
+        if changed {
+            edited()
+        } else {
+            quiet()
+        }
+    }
+
+    pub(super) fn curve_tool_cancel(&mut self) -> Changed {
+        // Dir: Esc closes the session's ONE Undo record; its flips stand.
+        let changed = self
+            .crv_tool
+            .as_ref()
+            .and_then(Running::dir_session)
+            .is_some_and(|d| d.committed);
+        self.curve_tool_end("Cancelled".into(), changed)
+    }
+
+    /// A viewport click: a point for the point steps, else an object for the set steps.
+    pub(super) fn curve_tool_click(&mut self, x: f64, y: f64) -> Changed {
+        let r = self.crv_tool.as_ref().expect("running");
+        if r.kind.wants_points(r) {
+            return match self.snapped(x, y) {
+                Some(s) => self.curve_tool_point(s.point),
+                None => Changed::default(),
+            };
+        }
+        let Some(k) = self.pick_object(x, y) else {
+            return Changed::default();
+        };
+        if r.kind == Kind::Dir {
+            return self.dir_click(k);
+        }
+        let single = matches!(r.kind, Kind::InsertKnot)
+            || (r.kind == Kind::MatchCrvDir && r.first.is_none());
+        if single {
+            let id = hd::Id(self.scene.doc.objects[k as usize].id);
+            return self.curve_tool_objects(vec![id]);
+        }
+        if !self.scene.selected.contains(&k) {
+            self.scene.selected.push(k);
+        }
+        self.sync();
+        quiet()
+    }
+
+    fn curve_tool_point(&mut self, q: P3) -> Changed {
+        let r = self.crv_tool.as_mut().expect("running");
+        match r.kind {
+            Kind::Points | Kind::Lines => {
+                r.points.push(q);
+                self.ask_curve_tool();
+                quiet()
+            }
+            Kind::EvaluatePt => {
+                r.reported += 1;
+                let [o, x, y, z] = self.scene.camera().cplane;
+                let d = sub(q, o);
+                let dot = |a: P3| a[0] * d[0] + a[1] * d[1] + a[2] * d[2];
+                let local = [dot(x), dot(y), dot(z)];
+                let mut msg = format!(
+                    "Point in world coordinates = {}    CPlane coordinates = {}",
+                    xyz(q),
+                    xyz(local)
+                );
+                if !r.label {
+                    return self.curve_tool_say(msg, false);
+                }
+                // NEW: a leader from the point, its text the coordinates (OURS: the
+                // leader's elbow 2 units along the CPlane's x and y).
+                let text = xyz(if r.label_cplane { local } else { q });
+                let end = [0, 1, 2].map(|k| q[k] + 2.0 * (x[k] + y[k]));
+                let plane = narwhal_host_document::annotation::AnnotationPlane {
+                    origin: q,
+                    x_axis: x,
+                    y_axis: y,
+                };
+                let made = match self.history.authority.as_mut() {
+                    Some(a) => a.step("EvaluatePt", |tx| tx.add_leader(&[q, end], &text, &plane)),
+                    None => Err("no document".into()),
+                }
+                .and_then(|_| self.history.refresh_all(&mut self.scene.doc));
+                self.scene.rebuild();
+                match made {
+                    Ok(()) => self.curve_tool_say(msg, true),
+                    Err(e) => {
+                        msg += &format!("\nEvaluatePt: the label was not added: {e}");
+                        self.curve_tool_say(msg, false)
+                    }
+                }
+            }
+            Kind::InsertKnot => {
+                let id = r.first.expect("curve chosen");
+                self.insert_knots_at(id, Some(q))
+            }
+            Kind::Radius | Kind::Diameter => self.radius_at(q),
+            // NEW Direction pick: two points, the direction constrained to the CPlane.
+            Kind::Distribute if r.points.is_empty() => {
+                r.dir_pick = true;
+                r.points.push(q);
+                self.ask_curve_tool();
+                quiet()
+            }
+            Kind::Distribute => {
+                let [_, _, _, z] = self.scene.camera().cplane;
+                let d = sub(q, r.points[0]);
+                let dz = d[0] * z[0] + d[1] * z[1] + d[2] * z[2];
+                let d = [d[0] - dz * z[0], d[1] - dz * z[1], d[2] - dz * z[2]];
+                r.points.clear();
+                r.dir_pick = false;
+                if dist(d, [0.0; 3]) <= 1e-12 {
+                    return self.curve_tool_say(
+                        "Distribute: the direction has no length in the CPlane".into(),
+                        false,
+                    );
+                }
+                let ids = std::mem::take(&mut r.set);
+                let (center, spacing) = (r.center, r.spacing);
+                self.distribute(&ids, "Direction", Some(d), center, spacing)
+            }
+            _ => quiet(),
+        }
+    }
+
+    /// The object step answered (a click, Enter on the selection, or typed names).
+    fn curve_tool_objects(&mut self, ids: Vec<hd::Id>) -> Changed {
+        let r = self.crv_tool.as_mut().expect("running");
+        match r.kind {
+            Kind::CloseCrv => {
+                let r = self.crv_tool.take().expect("running");
+                self.close_curves(&r, &ids)
+            }
+            Kind::JoinCopy => {
+                self.crv_tool = None;
+                self.join_copy(&ids)
+            }
+            Kind::MatchCrvDir if r.first.is_none() => {
+                r.first = Some(ids[0]);
+                self.scene.selected.clear();
+                self.ask_curve_tool();
+                quiet()
+            }
+            Kind::MatchCrvDir => {
+                let reference = r.first.expect("chosen");
+                self.crv_tool = None;
+                self.match_curve_direction(reference, &ids)
+            }
+            Kind::Radius | Kind::Diameter => {
+                r.limit = Some(ids[0]);
+                self.ask_curve_tool();
+                quiet()
+            }
+            Kind::Distribute => {
+                r.first = Some(ids[0]);
+                r.set = ids;
+                self.ask_curve_tool();
+                quiet()
+            }
+            Kind::InsertKnot => {
+                r.first = Some(ids[0]);
+                self.scene.selected.clear();
+                if r.midpoints {
+                    return self.mark_knot_midpoints(ids[0]);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            _ => quiet(),
+        }
+    }
+
+    /// A typed answer: a point, an option, an object name or Enter.
+    pub(super) fn curve_tool_input(&mut self, line: &str) -> Changed {
+        let text = line.trim().to_string();
+        let Some(r) = self.crv_tool.as_mut() else {
+            return Changed::default();
+        };
+        let kind = r.kind;
+        if kind == Kind::Dir {
+            return self.dir_input(&text);
+        }
+        if kind == Kind::Distribute && r.asking_spacing {
+            return match text.parse::<f64>() {
+                Ok(v) if v.is_finite() && v >= 0.0 => {
+                    r.spacing = Some(v);
+                    r.asking_spacing = false;
+                    self.ask_curve_tool();
+                    quiet()
+                }
+                _ => {
+                    self.curve_tool_say("Spacing distance: type a number (0 or more)".into(), false)
+                }
+            };
+        }
+        let name = kind.name();
+        let options = kind.options(r);
+        if let Some((opt, value)) = match_option(&text, &options) {
+            return self.curve_tool_option(&opt, value);
+        }
+        if kind.wants_points(r) {
+            if let Some(q) = typed_point(&text) {
+                return self.curve_tool_point(q);
+            }
+            if !text.is_empty() {
+                return self.curve_tool_say(format!("Unknown answer \"{text}\""), false);
+            }
+            // Enter.
+            let r = self.crv_tool.as_ref().expect("running");
+            return match kind {
+                Kind::Points => {
+                    let pts = r.points.clone();
+                    self.add_points(pts)
+                }
+                Kind::Lines => {
+                    let pts = r.points.clone();
+                    self.add_lines(pts)
+                }
+                // "Press Enter when done": after a report Enter finishes.
+                Kind::EvaluatePt | Kind::Radius | Kind::Diameter if r.reported > 0 => {
+                    self.curve_tool_end(String::new(), false)
+                }
+                Kind::InsertKnot => self.curve_tool_end(String::new(), false),
+                _ => self.curve_tool_cancel(),
+            };
+        }
+        // An object step.
+        if !text.is_empty() {
+            let mut ids = Vec::new();
+            for word in text.split_whitespace() {
+                match self.object_named(word) {
+                    Some((_, id)) => ids.push(id),
+                    None => return self.curve_tool_say(format!("No object named '{word}'"), false),
+                }
+            }
+            return self.curve_tool_objects(ids);
+        }
+        let ids = self.selected_ids();
+        if ids.is_empty() {
+            // cancel_on_empty_set (CloseCrv, MatchCrvDir); an empty set ends the others.
+            let _ = name;
+            return self.curve_tool_cancel();
+        }
+        self.curve_tool_objects(ids)
+    }
+
+    fn curve_tool_option(&mut self, opt: &str, value: Option<String>) -> Changed {
+        let r = self.crv_tool.as_mut().expect("running");
+        let name = r.kind.name();
+        match (r.kind, opt) {
+            (Kind::Points | Kind::Lines, "Undo") => {
+                if r.points.pop().is_none() {
+                    return self
+                        .curve_tool_say(format!("{name}: there is no point to undo"), false);
+                }
+                let left = r.points.len();
+                self.curve_tool_say(
+                    format!("{name}: removed the last point ({left} left)"),
+                    false,
+                )
+            }
+            (Kind::Lines, "Close") => {
+                let mut pts = r.points.clone();
+                if dist(*pts.last().expect("three"), pts[0]) > 1e-9 {
+                    pts.push(pts[0]);
+                }
+                self.add_lines(pts)
+            }
+            (Kind::CloseCrv, "CloseWideGapsWithLine") => {
+                match yes(value, r.close_wide) {
+                    Some(b) => r.close_wide = b,
+                    None => {
+                        return self.curve_tool_say(
+                            "CloseWideGapsWithLine must be Yes or No".into(),
+                            false,
+                        )
+                    }
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::CloseCrv, "Tolerance") => {
+                match value.as_deref().map(str::parse::<f64>) {
+                    Some(Ok(v)) if v.is_finite() => r.tolerance = v,
+                    _ => return self.curve_tool_say("Tolerance: type a number".into(), false),
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::InsertKnot, "Midpoints") => {
+                match yes(value, r.midpoints) {
+                    Some(b) => r.midpoints = b,
+                    None => {
+                        return self.curve_tool_say("Midpoints must be Yes or No".into(), false)
+                    }
+                }
+                if r.midpoints {
+                    let id = r.first.expect("curve chosen");
+                    return self.mark_knot_midpoints(id);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::InsertKnot, "Symmetrical") => {
+                match yes(value, r.symmetrical) {
+                    Some(b) => r.symmetrical = b,
+                    None => {
+                        return self.curve_tool_say("Symmetrical must be Yes or No".into(), false)
+                    }
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::InsertKnot, "Automatic") => {
+                let id = r.first.expect("curve chosen");
+                self.insert_knots_at(id, None)
+            }
+            (Kind::Radius | Kind::Diameter, "SelectCurve") => {
+                if r.select_curve {
+                    let m = format!("{name}: SelectCurve is chosen before the first pick");
+                    return self.curve_tool_say(m, false);
+                }
+                r.select_curve = true;
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::Radius | Kind::Diameter, o) if o.starts_with("Mark") => {
+                match yes(value, r.mark) {
+                    Some(b) => r.mark = b,
+                    None => return self.curve_tool_say(format!("{o} must be Yes or No"), false),
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::Radius | Kind::Diameter, "Units") => {
+                let v = value.unwrap_or_default();
+                let msg = match super::measure::AREA_UNIT_CHOICES
+                    .iter()
+                    .find(|c| c.0.eq_ignore_ascii_case(&v))
+                {
+                    Some(("Liter", ..)) => {
+                        r.units = "ModelUnits";
+                        Some(format!("{name}: Liter is a volume unit, not a length unit"))
+                    }
+                    Some((c, ..)) => {
+                        r.units = c;
+                        None
+                    }
+                    None => Some(format!("Unknown answer \"{v}\"")),
+                };
+                if let Some(m) = msg {
+                    return self.curve_tool_say(m, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::Distribute, "Mode") => {
+                match value.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                    Some("gap") => r.center = false,
+                    Some("center") => r.center = true,
+                    _ => return self.curve_tool_say("Mode must be Gap or Center".into(), false),
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::Distribute, "Spacing") => {
+                match value.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                    Some("automatic") => r.spacing = None,
+                    // NEW: Spacing=Distance asks for the distance.
+                    Some("distance") => r.asking_spacing = true,
+                    _ => {
+                        return self
+                            .curve_tool_say("Spacing must be Automatic or Distance".into(), false)
+                    }
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::Distribute, "Direction") if r.first.is_none() => {
+                self.curve_tool_say("Distribute: select objects before Direction".into(), false)
+            }
+            (Kind::Distribute, "Direction") => {
+                r.dir_pick = true;
+                r.points.clear();
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::EvaluatePt, "Label") => {
+                match yes(value, r.label) {
+                    Some(b) => r.label = b,
+                    None => return self.curve_tool_say("Label must be Yes or No".into(), false),
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::EvaluatePt, "Style") => {
+                if value.is_some_and(|v| v.eq_ignore_ascii_case("Dot")) {
+                    return self.curve_tool_say(
+                        "EvaluatePt: Style=Dot is not implemented yet (the native document \
+                         cannot build text dots) -- labels are leaders"
+                            .into(),
+                        false,
+                    );
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::EvaluatePt, "CoordinateSystem") => {
+                match value.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                    Some("world") => r.label_cplane = false,
+                    Some("cplane") => r.label_cplane = true,
+                    None => r.label_cplane = !r.label_cplane,
+                    _ => {
+                        return self.curve_tool_say(
+                            "CoordinateSystem must be World or CPlane".into(),
+                            false,
+                        )
+                    }
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::Distribute, axis) if r.first.is_none() => {
+                self.curve_tool_say(format!("Distribute: select objects before {axis}"), false)
+            }
+            (Kind::Distribute, axis) => {
+                let ids = std::mem::take(&mut r.set);
+                let (center, spacing) = (r.center, r.spacing);
+                let axis = axis.to_string();
+                self.distribute(&ids, &axis, None, center, spacing)
+            }
+            _ => self.curve_tool_say(
+                format!("{name}: the {opt} option is not implemented yet"),
+                false,
+            ),
+        }
+    }
+
+    /// Adds `geometry` named `base<n>` on `layers` (None: the current layer) as ONE record.
+    fn add_named(
+        &mut self,
+        base: &str,
+        geometry: Vec<Geometry>,
+        layers: Vec<Option<hd::Id>>,
+    ) -> Result<Vec<String>, String> {
+        let attrs = self.history.named(base, layers);
+        self.history.set_new_attrs(attrs, Vec::new());
+        let r = self
+            .history
+            .add_all(&mut self.scene.doc, geometry, crate::edit::DEFAULT_COLOR);
+        self.scene.rebuild();
+        r
+    }
+
+    fn add_points(&mut self, pts: Vec<P3>) -> Changed {
+        if pts.is_empty() {
+            return self.curve_tool_end("Points: pick at least one location first".into(), false);
+        }
+        let n = pts.len();
+        let layers = vec![None; n];
+        if let Err(e) = self.add_named(
+            "Point",
+            pts.into_iter().map(Geometry::Point).collect(),
+            layers,
+        ) {
+            return self.curve_tool_end(format!("Points: {e}"), false);
+        }
+        let s = if n != 1 { "s" } else { "" };
+        self.curve_tool_end(format!("Created {n} point object{s}"), true)
+    }
+
+    fn add_lines(&mut self, pts: Vec<P3>) -> Changed {
+        if pts.len() < 2 {
+            return self.curve_tool_end("Lines: need at least 2 points".into(), false);
+        }
+        let lines: Vec<Geometry> = pts
+            .windows(2)
+            .map(|w| Geometry::Curve(crate::edit::line_curve(w[0], w[1])))
+            .collect();
+        let count = lines.len();
+        let closed = if pts.len() >= 3 && dist(pts[pts.len() - 1], pts[0]) < 1e-9 {
+            ", closed"
+        } else {
+            ""
+        };
+        if let Err(e) = self.add_named("Line", lines, vec![None; count]) {
+            return self.curve_tool_end(format!("Lines: {e}"), false);
+        }
+        self.curve_tool_end(format!("Created {count} line object(s){closed}"), true)
+    }
+
+    fn display_name(&self, id: hd::Id) -> Option<String> {
+        self.scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id == id.0)
+            .map(|o| o.id_string())
+    }
+
+    /// CloseCrv (Python CloseCrvCmd.execute).
+    fn close_curves(&mut self, r: &Running, ids: &[hd::Id]) -> Changed {
+        let tol = if r.tolerance > 0.0 { r.tolerance } else { 0.0 };
+        let (mut moved, mut added, mut left_open) = (0, 0, 0);
+        let (mut not_curves, mut already_closed) = (0, 0);
+        let mut modified: Vec<(String, NurbsCurve)> = Vec::new();
+        let mut segments: Vec<super::effects_curves::CloseSegment> = Vec::new();
+        for &id in ids {
+            let Some(g) = self.geometry_of(id) else {
+                continue;
+            };
+            let Geometry::Curve(c) = g else {
+                not_curves += 1;
+                continue;
+            };
+            let Some(n) = nurbs(&c) else {
+                not_curves += 1;
+                continue;
+            };
+            if is_closed(&c) {
+                already_closed += 1;
+                continue;
+            }
+            let (t0, t1) = n.domain();
+            let (start, end) = (n.point(t0), n.point(t1));
+            let gap = dist(start, end);
+            let display = self.display_name(id).expect("listed");
+            if tol == 0.0 || gap <= tol {
+                let count = c.cvs.len() / 4;
+                if count < 2 {
+                    left_open += 1;
+                    continue;
+                }
+                let mut m = c.clone();
+                let w = m.cvs[(count - 1) * 4 + 3];
+                m.cvs[(count - 1) * 4..count * 4].copy_from_slice(&[
+                    start[0] * w,
+                    start[1] * w,
+                    start[2] * w,
+                    w,
+                ]);
+                if is_closed(&m) {
+                    modified.push((display, m));
+                    moved += 1;
+                    continue;
+                }
+                // BH-0019 (OURS in Python): the move left the curve open -- close it with
+                // a segment instead.
+            }
+            if !r.close_wide && tol > 0.0 && gap > tol {
+                left_open += 1;
+                continue;
+            }
+            segments.push((display, c, end, start, self.layer_id_of(id)));
+        }
+        // ONE Undo record: the moved endpoints and the joined replacements together.
+        let changed = !modified.is_empty() || !segments.is_empty();
+        if changed {
+            match self.close_with_segments(&modified, &segments, tol.max(1e-9)) {
+                Ok(n) => {
+                    added += n;
+                    left_open += segments.len() - n;
+                }
+                Err(e) => return self.curve_tool_end(format!("CloseCrv: {e}"), false),
+            }
+        }
+        let mut parts = Vec::new();
+        if added > 0 {
+            parts.push(format!("{added} by adding segments"));
+        }
+        if moved > 0 {
+            parts.push(format!("{moved} by moving endpoints"));
+        }
+        let mut extras = Vec::new();
+        if left_open > 0 {
+            extras.push(format!("{left_open} left open"));
+        }
+        if not_curves > 0 {
+            extras.push(format!("{not_curves} not a curve"));
+        }
+        if already_closed > 0 {
+            extras.push(format!("{already_closed} already closed"));
+        }
+        if added == 0 && moved == 0 {
+            let mut msg = "CloseCrv: no open curves closed".to_string();
+            if !extras.is_empty() {
+                msg += &format!(" ({})", extras.join(", "));
+            }
+            return self.curve_tool_end(msg, false);
+        }
+        parts.extend(extras);
+        self.curve_tool_end(format!("Closed {}.", parts.join(" and ")), true)
+    }
+
+    /// MatchCrvDir (Python MatchCrvDirCmd.execute): every target decided first; any
+    /// refusal changes nothing; one Undo record reverses the rest.
+    fn match_curve_direction(&mut self, reference: hd::Id, targets: &[hd::Id]) -> Changed {
+        use narwhal_pure_core::curve_direction::{must_reverse, Samples};
+        let ref_name = self.label_of(reference);
+        let Some(Geometry::Curve(rc)) = self.geometry_of(reference) else {
+            return self.curve_tool_end(format!("MatchCrvDir: {ref_name} is not a curve"), false);
+        };
+        let targets: Vec<hd::Id> = targets
+            .iter()
+            .copied()
+            .filter(|t| *t != reference)
+            .collect();
+        if targets.is_empty() {
+            return self.curve_tool_end(
+                "MatchCrvDir: no curves to change (the curve to match was skipped)".into(),
+                false,
+            );
+        }
+        let Some((ref_closed, ref_points)) = direction_samples(&rc) else {
+            return self.curve_tool_end(format!("MatchCrvDir: {ref_name} is not a curve"), false);
+        };
+        let (mut reverse, mut matching, mut refused) = (Vec::new(), 0, Vec::new());
+        for id in targets {
+            let name = self.label_of(id);
+            match self.geometry_of(id) {
+                Some(Geometry::Curve(c)) => {
+                    let Some((closed, points)) = direction_samples(&c) else {
+                        refused.push(format!(
+                            "{name}: is not a curve -- MatchCrvDir applies to curves"
+                        ));
+                        continue;
+                    };
+                    match must_reverse(
+                        Samples {
+                            closed: ref_closed,
+                            points: &ref_points,
+                        },
+                        Samples {
+                            closed,
+                            points: &points,
+                        },
+                    ) {
+                        Ok(true) => reverse.push(self.display_name(id).expect("listed")),
+                        Ok(false) => matching += 1,
+                        Err(code) => refused.push(format!("{name}: {}", direction_refusal(code))),
+                    }
+                }
+                None => refused.push(format!("{name}: no object by that name")),
+                _ => refused.push(format!(
+                    "{name}: is not a curve -- MatchCrvDir applies to curves"
+                )),
+            }
+        }
+        if !refused.is_empty() {
+            let head = format!("MatchCrvDir: nothing changed -- {} refused", refused.len());
+            return self.curve_tool_end(
+                [head]
+                    .into_iter()
+                    .chain(refused)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                false,
+            );
+        }
+        if !reverse.is_empty() {
+            let r = self.history.modify(&mut self.scene.doc, &reverse, |g| {
+                if let Geometry::Curve(c) = g {
+                    *c = crate::authority::reversed(c);
+                }
+                Ok(())
+            });
+            self.scene.rebuild();
+            if let Err(e) = r {
+                return self.curve_tool_end(format!("MatchCrvDir: {e}"), false);
+            }
+        }
+        let plural = if reverse.len() == 1 {
+            "curve"
+        } else {
+            "curves"
+        };
+        let n = reverse.len();
+        self.curve_tool_end(
+            format!("MatchCrvDir: {n} {plural} reversed, {matching} already matching"),
+            n > 0,
+        )
+    }
+
+    /// InsertKnot's curve, or the refusal.
+    fn knot_curve(&self, id: hd::Id) -> Result<(String, NurbsCurve), String> {
+        let name = self.label_of(id);
+        match self.geometry_of(id) {
+            Some(Geometry::Curve(c)) if nurbs(&c).is_some() => Ok((name, c)),
+            None => Err(format!("No object named '{name}'")),
+            _ => Err(format!(
+                "InsertKnot: '{name}' is not a curve (knot insertion on surfaces needs a \
+                 direction, which this command does not take)"
+            )),
+        }
+    }
+
+    /// `Midpoints=Yes`: a point object midway along each span; the command finishes.
+    fn mark_knot_midpoints(&mut self, id: hd::Id) -> Changed {
+        let c = match self.knot_curve(id) {
+            Ok((_, c)) => c,
+            Err(e) => return self.curve_tool_end(e, false),
+        };
+        let n = nurbs(&c).expect("checked");
+        let mut knots = c.knots.clone();
+        knots.dedup();
+        let pts: Vec<Geometry> = knots
+            .windows(2)
+            .filter(|w| w[1] > w[0])
+            .map(|w| Geometry::Point(n.point((w[0] + w[1]) / 2.0)))
+            .collect();
+        let count = pts.len();
+        if let Err(e) = self.add_named("Point", pts, vec![None; count]) {
+            return self.curve_tool_end(format!("InsertKnot: {e}"), false);
+        }
+        self.curve_tool_end(format!("InsertKnot: {count} midpoint markers placed"), true)
+    }
+
+    /// One knot at the parameter closest to `at` (with `Symmetrical` its mirror too), or
+    /// with `at` None (Automatic) one halfway along every span: ONE Undo record, and the
+    /// loop asks for the next point.
+    fn insert_knots_at(&mut self, id: hd::Id, at: Option<P3>) -> Changed {
+        let (name, c) = match self.knot_curve(id) {
+            Ok(v) => v,
+            Err(e) => return self.curve_tool_end(e, false),
+        };
+        let symmetrical = self.crv_tool.as_ref().is_some_and(|r| r.symmetrical);
+        let n = nurbs(&c).expect("checked");
+        let params: Vec<f64> = match at {
+            Some(q) => {
+                let t = narwhal_pure_core::nearest::search(&n, q, is_closed(&c)).t;
+                let (t0, t1) = n.domain();
+                let mirror = t0 + t1 - t;
+                let mut ps = vec![t];
+                if symmetrical && (mirror - t).abs() > 1e-12 {
+                    ps.push(mirror);
+                }
+                ps.sort_by(f64::total_cmp);
+                ps
+            }
+            None => {
+                let mut knots = c.knots.clone();
+                knots.dedup();
+                knots
+                    .windows(2)
+                    .filter(|w| w[1] > w[0])
+                    .map(|w| (w[0] + w[1]) / 2.0)
+                    .collect()
+            }
+        };
+        let mut out = c.clone();
+        for &t in &params {
+            if let Some(k) = insert_knot(&out, t) {
+                out = k;
+            }
+        }
+        let display = self.display_name(id).expect("listed");
+        if out != c {
+            let r = self.history.modify(&mut self.scene.doc, &[display], |g| {
+                *g = Geometry::Curve(out.clone());
+                Ok(())
+            });
+            self.scene.rebuild();
+            if let Err(e) = r {
+                return self.curve_tool_end(format!("InsertKnot: {e}"), false);
+            }
+        }
+        let shown = params
+            .iter()
+            .map(|t| narwhal_pure_core::coords_message::py_format_g(*t))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let s = if params.len() != 1 { "s" } else { "" };
+        self.curve_tool_say(format!("{name}: knot{s} inserted at {shown}"), out != c)
+    }
+
+    fn unit_code(&self) -> u32 {
+        self.history
+            .authority
+            .as_ref()
+            .map_or(0, |a| a.doc.units().0)
+    }
+
+    /// Radius / Diameter `begin`: ONE preselected circle reports at once.
+    fn preselected_circle(&mut self, id: hd::Id) -> Option<String> {
+        let Some(Geometry::Curve(c)) = self.geometry_of(id) else {
+            return None;
+        };
+        if !is_closed(&c) {
+            return None;
+        }
+        let (r, Some(_)) = curvature_radius(&c, nurbs(&c)?.domain().0) else {
+            return None;
+        };
+        // An arc answer for a closed curve is its circle (curvature alone is not).
+        let n = nurbs(&c)?;
+        let (t0, t1) = n.domain();
+        let probe = curvature_radius(&c, (t0 + t1) / 2.0);
+        let circle = (0..8).all(|i| {
+            let t = t0 + (t1 - t0) * i as f64 / 8.0;
+            let [p, ..] = n.derivatives(t);
+            probe
+                .1
+                .is_some_and(|ctr| (dist(p, ctr) - r).abs() <= 1e-10 * r)
+        });
+        if !circle {
+            return None;
+        }
+        let unit = format!(" {}", super::measure::unit_name(self.unit_code()));
+        Some(format!(
+            "Diameter = {}{unit}\nRadius = {}{unit}",
+            num(2.0 * r),
+            num(r)
+        ))
+    }
+
+    /// One Radius / Diameter pick (Python `_CurvatureRadiusCmd.execute`).
+    fn radius_at(&mut self, q: P3) -> Changed {
+        let r = self.crv_tool.as_ref().expect("running");
+        let (kind, limit, mark, units) = (r.kind, r.limit, r.mark, r.units);
+        let cmd = kind.name();
+        let candidates: Vec<hd::Id> = match limit {
+            Some(id) => vec![id],
+            None => {
+                let sel = self.selected_ids();
+                if sel.is_empty() {
+                    self.scene
+                        .doc
+                        .objects
+                        .iter()
+                        .map(|o| hd::Id(o.id))
+                        .collect()
+                } else {
+                    sel
+                }
+            }
+        };
+        // Python `_measure_at` per candidate: a curve's exact curvature at its closest
+        // point, a surface's / solid's nearest face through OCCT (geometry_core
+        // `nearest_face_v1`, the face's own analytic radius). Nearest wins; on a TIE (the
+        // document tolerance) a curve beats a surface -- a curve drawn on a face is what
+        // a pick on it means.
+        let tol = self
+            .history
+            .authority
+            .as_ref()
+            .map_or(0.0, |a| a.doc.units().1);
+        // (distance, id, measurement, size, is_curve)
+        let mut best: Option<(f64, hd::Id, Measured, f64, bool)> = None;
+        for id in candidates {
+            let (d, m, size, is_curve) = match self.geometry_of(id) {
+                Some(Geometry::Curve(c)) if nurbs(&c).is_some() => {
+                    let n = nurbs(&c).expect("checked");
+                    let hit = narwhal_pure_core::nearest::search(&n, q, is_closed(&c));
+                    let (t0, t1) = n.domain();
+                    let pts: Vec<P3> = (0..=64)
+                        .map(|i| n.point(t0 + (t1 - t0) * i as f64 / 64.0))
+                        .collect();
+                    let (mut lo, mut hi) = (pts[0], pts[0]);
+                    for p in &pts {
+                        for k in 0..3 {
+                            lo[k] = lo[k].min(p[k]);
+                            hi[k] = hi[k].max(p[k]);
+                        }
+                    }
+                    let (radius, centre) = curvature_radius(&c, hit.t);
+                    let [_, tan] = n.point_and_tangent(hit.t);
+                    // The curvature circle's plane normal: radial x tangent.
+                    let normal = centre.map(|ctr| {
+                        let x = sub(hit.point, ctr);
+                        [
+                            x[1] * tan[2] - x[2] * tan[1],
+                            x[2] * tan[0] - x[0] * tan[2],
+                            x[0] * tan[1] - x[1] * tan[0],
+                        ]
+                    });
+                    let m = Measured {
+                        radius: Some(radius),
+                        centre,
+                        normal,
+                        foot: hit.point,
+                        kind: "curve",
+                    };
+                    (hit.distance, m, dist(lo, hi), true)
+                }
+                Some(Geometry::Brep { .. } | Geometry::Solid(_)) => {
+                    let Some(m) = self.face_radius_at(id, q) else {
+                        continue;
+                    };
+                    m
+                }
+                _ => continue,
+            };
+            let better = match &best {
+                None => true,
+                Some(b) => d < b.0 - tol || (d <= b.0 + tol && is_curve && !b.4),
+            };
+            if better {
+                best = Some((d, id, m, size, is_curve));
+            }
+        }
+        let Some((d, id, m, size, _)) = best else {
+            return self.curve_tool_say(
+                format!("{cmd}: no curve or surface to measure there"),
+                false,
+            );
+        };
+        let name = self.label_of(id);
+        if d > (0.05 * size).max(1e-9) {
+            return self.curve_tool_say(
+                format!(
+                    "{cmd}: that point is not on a curve or surface (nearest is {name}, {} away)",
+                    num(d)
+                ),
+                false,
+            );
+        }
+        if let Some(r) = self.crv_tool.as_mut() {
+            r.reported += 1;
+        }
+        let Some(radius) = m.radius else {
+            return self.curve_tool_say(
+                format!(
+                    "{cmd}: {name}'s {} surface has no single radius there",
+                    m.kind.to_lowercase()
+                ),
+                false,
+            );
+        };
+        if radius.is_infinite() {
+            return self.curve_tool_say("Radius of curvature is infinite.".into(), false);
+        }
+        let (factor, unit) = match super::measure::AREA_UNIT_CHOICES
+            .iter()
+            .find(|c| c.0 == units)
+        {
+            Some((_, plural, m)) if *m > 0.0 => {
+                let model = super::measure::meters_per_unit(self.unit_code());
+                (model / m, format!(" {plural}"))
+            }
+            _ => (1.0, String::new()),
+        };
+        let v = radius * factor;
+        let (rad, dia) = (
+            format!("Radius = {}{unit}", num(v)),
+            format!("Diameter = {}{unit}", num(2.0 * v)),
+        );
+        let mut msg = if kind == Kind::Radius {
+            format!("{rad}    {dia}")
+        } else {
+            format!("{dia}    {rad}")
+        };
+        if mark {
+            // Python `_mark`: a point at the foot + the curvature circle through it.
+            let layer = self.layer_id_of(id);
+            let foot = m.foot;
+            let mut out = vec![Geometry::Point(foot)];
+            match (m.centre, m.normal) {
+                (Some(ctr), Some(nrm)) => {
+                    let x = sub(foot, ctr);
+                    let y = [
+                        nrm[1] * x[2] - nrm[2] * x[1],
+                        nrm[2] * x[0] - nrm[0] * x[2],
+                        nrm[0] * x[1] - nrm[1] * x[0],
+                    ];
+                    let (lx, ly) = (dist(x, [0.0; 3]), dist(y, [0.0; 3]));
+                    if lx > 0.0 && ly > 0.0 {
+                        let ux = [x[0] / lx, x[1] / lx, x[2] / lx];
+                        let uy = [y[0] / ly, y[1] / ly, y[2] / ly];
+                        out.push(Geometry::Curve(crate::geom::circle(ctr, radius, ux, uy)));
+                        msg += " (marked)";
+                    } else {
+                        msg += " (point marked)";
+                    }
+                }
+                _ => msg += " (point marked; no single curvature circle here)",
+            }
+            let k = out.len();
+            if let Err(e) = self.add_named(cmd, out, vec![layer; k]) {
+                return self.curve_tool_say(format!("{cmd}: {e}"), false);
+            }
+            return self.curve_tool_say(msg, true);
+        }
+        self.curve_tool_say(msg, false)
+    }
+
+    /// A surface's or solid's nearest face at `q` (Python `nearest_face_radius` on the
+    /// object's exact OCCT shape): `(distance, measurement, size, false)`, or None when no
+    /// face can be measured (Python skips the object).
+    fn face_radius_at(&self, id: hd::Id, q: P3) -> Option<(f64, Measured, f64, bool)> {
+        let a = self.history.authority.as_ref()?;
+        let bytes = a.doc.exact_shape_of(id).ok()?;
+        let source = crate::exact::Source::Master(bytes.to_vec());
+        let f = crate::exact::nearest_face_radius(&source, q).ok()??;
+        let (lo, hi) = crate::exact::tight_bounds(&source).ok()?;
+        let m = Measured {
+            radius: f.radius,
+            centre: f.center,
+            normal: f.axis,
+            foot: f.foot,
+            kind: crate::exact::FACE_TYPES
+                .get(f.kind as usize)
+                .copied()
+                .unwrap_or("OTHERSURFACE"),
+        };
+        Some((f.distance, m, dist(lo, hi), false))
+    }
+
+    /// Distribute along a CPlane axis (Python `DistributeCmd._distribute_along`): each
+    /// object (groups move together) translated exactly, ONE Undo record.
+    /// `direction`: NEW, a picked CPlane direction (`axis` "Direction"); `spacing`: NEW
+    /// `Spacing=Distance`.
+    fn distribute(
+        &mut self,
+        ids: &[hd::Id],
+        axis: &str,
+        direction: Option<P3>,
+        center: bool,
+        spacing: Option<f64>,
+    ) -> Changed {
+        use narwhal_pure_core::bounding_box::Frame;
+        use narwhal_pure_core::distribute::{distribute_spaced, DistributeAxis, DistributeMode};
+        let a = self.history.authority.as_ref().expect("ensured");
+        // The selection plus its transitive group closure, in document order.
+        let objects: Vec<(hd::Id, Vec<hd::Id>)> = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .filter_map(|o| {
+                let id = hd::Id(o.id);
+                a.doc.object(id).map(|d| (id, d.attributes.groups.clone()))
+            })
+            .collect();
+        let mut wanted: Vec<hd::Id> = ids.to_vec();
+        let mut groups: Vec<hd::Id> = Vec::new();
+        loop {
+            let before = (wanted.len(), groups.len());
+            for (id, gs) in &objects {
+                if wanted.contains(id) || gs.iter().any(|g| groups.contains(g)) {
+                    if !wanted.contains(id) {
+                        wanted.push(*id);
+                    }
+                    for g in gs {
+                        if !groups.contains(g) {
+                            groups.push(*g);
+                        }
+                    }
+                }
+            }
+            if (wanted.len(), groups.len()) == before {
+                break;
+            }
+        }
+        let targets: Vec<&(hd::Id, Vec<hd::Id>)> = objects
+            .iter()
+            .filter(|(id, _)| wanted.contains(id))
+            .collect();
+        if targets.len() < 3 {
+            return self.curve_tool_end(
+                format!(
+                    "Distribute: requires at least 3 objects (groups count as one; got {})",
+                    targets.len()
+                ),
+                false,
+            );
+        }
+        let mut bounds = Vec::new();
+        let (mut offsets, mut gids) = (vec![0usize], Vec::new());
+        for (id, gs) in &targets {
+            match a.doc.exact_bounds(*id) {
+                Ok(b) => bounds.extend_from_slice(&b),
+                Err(e) => {
+                    let m = format!("Distribute: {}: {}", self.label_of(*id), e.message());
+                    return self.curve_tool_end(m, false);
+                }
+            }
+            gids.extend(
+                gs.iter()
+                    .filter_map(|g| groups.iter().position(|x| x == g))
+                    .map(|k| k as i32),
+            );
+            offsets.push(gids.len());
+        }
+        let [o, x, y, z] = self.scene.camera().cplane;
+        let frame = match direction {
+            // The picked direction as the frame's x axis, in the CPlane.
+            Some(d) => {
+                let l = dist(d, [0.0; 3]);
+                let u = [d[0] / l, d[1] / l, d[2] / l];
+                Frame {
+                    origin: o,
+                    xaxis: u,
+                    yaxis: [
+                        z[1] * u[2] - z[2] * u[1],
+                        z[2] * u[0] - z[0] * u[2],
+                        z[0] * u[1] - z[1] * u[0],
+                    ],
+                    zaxis: z,
+                }
+            }
+            None => Frame {
+                origin: o,
+                xaxis: x,
+                yaxis: y,
+                zaxis: z,
+            },
+        };
+        let ax = match axis {
+            "Direction" => DistributeAxis::X,
+            "XAxis" => DistributeAxis::X,
+            "YAxis" => DistributeAxis::Y,
+            _ => DistributeAxis::Z,
+        };
+        let mode = if center {
+            DistributeMode::Center
+        } else {
+            DistributeMode::Gap
+        };
+        let (deltas, units) =
+            match distribute_spaced(&bounds, &offsets, &gids, frame, ax, mode, spacing) {
+                Ok(v) => v,
+                Err(-5) => {
+                    return self.curve_tool_end(
+                        "Distribute: Distribute requires at least 3 objects (groups count as one)"
+                            .into(),
+                        false,
+                    )
+                }
+                Err(-2) => {
+                    return self.curve_tool_end(
+                        "Distribute: invalid bounding-box coordinates, groups, or CPlane frame"
+                            .into(),
+                        false,
+                    )
+                }
+                Err(c) => {
+                    return self.curve_tool_end(
+                        format!("Distribute: Distribute native protocol failure ({c})"),
+                        false,
+                    )
+                }
+            };
+        let moves: Vec<(hd::Id, P3)> = targets
+            .iter()
+            .zip(&deltas)
+            .filter(|(_, d)| **d != [0.0; 3])
+            .map(|((id, _), d)| (*id, *d))
+            .collect();
+        let names: Vec<String> = moves
+            .iter()
+            .filter_map(|(id, _)| self.display_name(*id))
+            .collect();
+        if let Some(a) = self.history.authority.as_mut() {
+            a.pending_xforms = moves
+                .iter()
+                .map(|(id, d)| (id.0, crate::geom::translation(*d)))
+                .collect();
+        }
+        let r = self
+            .history
+            .modify_each(&mut self.scene.doc, &names, |id, g| {
+                let d = moves.iter().find(|(k, _)| k.0 == *id).map(|(_, d)| *d);
+                crate::geom::translate(g, d.unwrap_or([0.0; 3]))
+            });
+        if let Some(a) = self.history.authority.as_mut() {
+            a.pending_xforms.clear();
+        }
+        self.scene.rebuild();
+        if let Err(e) = r {
+            return self.curve_tool_end(format!("Distribute: {e}"), false);
+        }
+        let mode = match (center, spacing) {
+            (true, None) => "Center".to_string(),
+            (false, None) => "Gap".to_string(),
+            (true, Some(s)) => format!("Center, spacing {}", num(s)),
+            (false, Some(s)) => format!("Gap, spacing {}", num(s)),
+        };
+        let moved = moves.len();
+        self.curve_tool_end(
+            format!("Distributed {units} item(s) along {axis} ({mode}; moved {moved})"),
+            moved > 0,
+        )
+    }
+
+    /// JoinCopy (Python JoinCopyCmd): Join, keeping the inputs.
+    fn join_copy(&mut self, ids: &[hd::Id]) -> Changed {
+        let names: Vec<String> = ids.iter().filter_map(|id| self.display_name(*id)).collect();
+        let msg = if names.len() < 2 {
+            "JoinCopy: select at least two objects to join".to_string()
+        } else {
+            match self.join_as(names, "JoinCopy", true) {
+                Ok((m, _)) => m,
+                Err(e) => e,
+            }
+        };
+        let changed = msg.starts_with("Joined copies of");
+        self.curve_tool_end(msg, changed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{app, typed};
+    use super::*;
+
+    fn said(a: &App, line: &str) -> bool {
+        a.hud.cmd.transcript().iter().any(|l| l.starts_with(line))
+    }
+
+    fn curve(a: &App, k: usize) -> NurbsCurve {
+        match &a.scene.doc.objects[k].geometry {
+            Geometry::Curve(c) => c.clone(),
+            g => panic!("not a curve: {g:?}"),
+        }
+    }
+
+    #[test]
+    fn every_tool_is_host_run() {
+        for n in names() {
+            assert!(super::super::HOST_RUN_COMMANDS.contains(&n), "{n}");
+        }
+    }
+
+    #[test]
+    fn num_is_python_10g() {
+        assert_eq!(num(1.0), "1");
+        assert_eq!(num(-0.0), "0");
+        assert_eq!(num(2.5), "2.5");
+        assert_eq!(num(1.0 / 3.0), "0.3333333333");
+        assert_eq!(num(1e-7), "1e-07");
+        assert_eq!(num(12345678901.0), "1.23456789e+10");
+    }
+
+    #[test]
+    fn points_and_lines_like_python() {
+        let mut a = app();
+        typed(&mut a, "Points\n");
+        assert!(said(&a, "Location of point object ( Undo ):"));
+        typed(&mut a, "1,2,3\n4,5,6\nUndo\n7,8,9\n");
+        assert!(said(&a, "Points: removed the last point (1 left)"));
+        assert!(said(
+            &a,
+            "Location of point object. Press Enter when done ( Undo ):"
+        ));
+        typed(&mut a, "\n");
+        assert!(said(&a, "Created 2 point objects"));
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        assert_eq!(
+            a.scene.doc.objects[1].geometry,
+            Geometry::Point([7.0, 8.0, 9.0])
+        );
+        // One Undo removes both.
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 0);
+
+        typed(&mut a, "Lines\n0,0,0\n");
+        assert!(said(&a, "End of line ( Undo ):"));
+        typed(&mut a, "4,0,0\n4,3,0\n");
+        assert!(said(
+            &a,
+            "End of line. Press Enter when done ( Close  Undo ):"
+        ));
+        typed(&mut a, "Close\n");
+        assert!(said(&a, "Created 3 line object(s), closed"));
+        assert_eq!(a.scene.doc.objects.len(), 3);
+        let c = curve(&a, 2);
+        assert_eq!(c.order, 2);
+        assert_eq!(&c.cvs[4..7], &[0.0, 0.0, 0.0]);
+        typed(&mut a, "Lines\n1,1,1\n\n");
+        assert!(said(&a, "Lines: need at least 2 points"));
+    }
+
+    #[test]
+    fn evaluate_pt_world_and_cplane() {
+        let mut a = app();
+        typed(&mut a, "EvaluatePt\n");
+        assert!(said(
+            &a,
+            "Point to evaluate. Press Enter when done ( Label=No ):"
+        ));
+        typed(&mut a, "1.5,-2,3\n");
+        assert!(said(
+            &a,
+            "Point in world coordinates = 1.5,-2,3    CPlane coordinates = 1.5,-2,3"
+        ));
+        assert_eq!(a.scene.doc.objects.len(), 0, "no label unless asked");
+        // NEW Label: a leader per point carrying the coordinates; ONE Undo each.
+        typed(&mut a, "Label\n");
+        assert!(said(
+            &a,
+            "Point to evaluate. Press Enter when done ( Label=Yes  Style=Leader  CoordinateSystem=World ):"
+        ));
+        typed(&mut a, "Style=Dot\n");
+        assert!(said(&a, "EvaluatePt: Style=Dot is not implemented yet"));
+        typed(&mut a, "4,5,6\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        let au = a.history.authority.as_ref().unwrap();
+        let id = au.doc.objects().next().expect("leader").id;
+        let info = au.doc.annotation_info(id).expect("an annotation");
+        assert_eq!(info.text, "4,5,6");
+        typed(&mut a, "\n");
+        assert!(a.crv_tool.is_none());
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 0);
+    }
+
+    #[test]
+    fn close_crv_moves_or_adds_like_python() {
+        let mut a = app();
+        // An open 4-point polyline (gap 0.1) and a 3-point one.
+        typed(&mut a, "Polyline\n0,0,0\n4,0,0\n4,3,0\n0,0.1,0\n\n");
+        typed(&mut a, "Polyline\n10,0,0\n14,0,0\n14,3,0\n\n");
+        typed(&mut a, "Circle\n0,0,5\n2\n");
+        let n = a.scene.doc.objects.len();
+        assert_eq!(n, 3);
+        a.scene.selected = vec![0, 1, 2];
+        a.sync();
+        typed(&mut a, "CloseCrv\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(
+            said(
+                &a,
+                "Closed 1 by adding segments and 1 by moving endpoints and 1 already closed."
+            ),
+            "{t}"
+        );
+        // The moved curve is closed exactly at its start; the 3-point one became a
+        // closed 4-CV polyline (named Curve<n>, on its layer).
+        let moved = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .filter_map(|o| match &o.geometry {
+                Geometry::Curve(c) => Some(c.clone()),
+                _ => None,
+            })
+            .filter(is_closed)
+            .count();
+        assert_eq!(moved, 3, "{t}");
+        typed(&mut a, "Undo\n");
+        let open = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .filter(|o| matches!(&o.geometry, Geometry::Curve(c) if !is_closed(c)))
+            .count();
+        assert_eq!(open, 2, "one Undo restores both");
+
+        // Tolerance > gap 0.1 and CloseWideGapsWithLine=No: the wide one stays open.
+        a.scene.selected.clear();
+        a.sync();
+        typed(&mut a, "CloseCrv\n");
+        assert!(said(
+            &a,
+            "Select open curves to close ( CloseWideGapsWithLine=Yes  Tolerance=0 ):"
+        ));
+        typed(&mut a, "CloseWideGapsWithLine=No\nTolerance=0.01\n");
+        let ids: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
+        typed(&mut a, &format!("{}\n", ids[..2].join(" ")));
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(
+            said(&a, "CloseCrv: no open curves closed (2 left open)"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn insert_knot_keeps_the_shape() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        let before = curve(&a, 0);
+        let n0 = nurbs(&before).unwrap();
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "InsertKnot\n");
+        assert!(said(
+            &a,
+            "Point on curve to add knot. Press Enter when done ( Automatic  Midpoints=No  Symmetrical=No ):"
+        ));
+        typed(&mut a, "1,-3,0\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains(": knot inserted at "), "{t}");
+        let after = curve(&a, 0);
+        assert_eq!(after.cvs.len() / 4, 10, "{t}");
+        let n1 = nurbs(&after).unwrap();
+        for i in 0..=40 {
+            let s = i as f64 / 40.0;
+            let (t0, t1) = n0.domain();
+            let p = n0.point(t0 + (t1 - t0) * s);
+            let q = n1.point(t0 + (t1 - t0) * s);
+            assert!(dist(p, q) < 1e-12, "shape changed at {s}");
+        }
+        typed(&mut a, "Automatic\n");
+        assert!(said(&a, "Point on curve to add knot"));
+        assert!(curve(&a, 0).cvs.len() / 4 > 10);
+        typed(&mut a, "\n");
+        assert!(a.crv_tool.is_none());
+        typed(&mut a, "Undo\n");
+        assert_eq!(curve(&a, 0).cvs.len() / 4, 10, "one Undo per insertion");
+    }
+
+    #[test]
+    fn match_crv_dir_like_python() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n5,0,0\n");
+        typed(&mut a, "Line\n5,1,0\n0,1,0\n");
+        typed(&mut a, "Line\n0,2,0\n5,2,0\n");
+        let ids: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
+        typed(&mut a, "MatchCrvDir\n");
+        assert!(said(&a, "Select curve to match:"));
+        typed(&mut a, &format!("{}\n", ids[0]));
+        assert!(said(&a, "Select curves to change:"));
+        typed(&mut a, &format!("{} {} {}\n", ids[0], ids[1], ids[2]));
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(
+            said(&a, "MatchCrvDir: 1 curve reversed, 1 already matching"),
+            "{t}"
+        );
+        let k = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| o.id_string() == ids[1])
+            .unwrap();
+        assert_eq!(&curve(&a, k).cvs[0..3], &[0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn join_copy_keeps_inputs() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n5,0,0\n");
+        typed(&mut a, "Line\n5,0,0\n5,3,0\n");
+        a.scene.selected = vec![0, 1];
+        a.sync();
+        typed(&mut a, "JoinCopy\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(said(&a, "Joined copies of 2 curves into 1: "), "{t}");
+        assert_eq!(a.scene.doc.objects.len(), 3, "inputs kept");
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "JoinCopy\n");
+        assert!(said(&a, "JoinCopy: select at least two objects to join"));
+    }
+
+    /// Python `nearest_face_radius`: a solid's / surface's face radius through OCCT.
+    #[test]
+    fn radius_on_solid_and_surface_faces_is_the_exact_face_radius() {
+        let mut a = app();
+        typed(&mut a, "Cylinder\n0,0,0\n2\n5\n");
+        typed(&mut a, "Box\n10,0,0\n13,2,0\n4\n");
+        typed(&mut a, "Sphere\n20,0,0\n1.5\n");
+        a.scene.selected.clear();
+        a.sync();
+        typed(&mut a, "Radius\n2,0,2.5\n");
+        assert!(
+            said(&a, "Radius = 2    Diameter = 4"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "0.5,0,5\n");
+        assert!(said(&a, "Radius of curvature is infinite."));
+        typed(&mut a, "21.5,0,0\n");
+        assert!(
+            said(&a, "Radius = 1.5    Diameter = 3"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "\n");
+        let n = a.scene.doc.objects.len();
+        // A box face (a document brep, measured through its exact OCCT form): a plane.
+        typed(&mut a, "Diameter\nMarkDiameter=Yes\n13,1,2\n");
+        assert!(said(&a, "Radius of curvature is infinite."));
+        // MarkDiameter on the cylinder wall: a point and the exact circle through it.
+        typed(&mut a, "0,-2,1\n");
+        assert!(
+            said(&a, "Diameter = 4    Radius = 2 (marked)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.scene.doc.objects.len(), n + 2);
+        let c = curve(&a, n + 1);
+        let e = nurbs(&c).expect("circle");
+        let (t0, t1) = e.domain();
+        for i in 0..8 {
+            let p = e.point(t0 + (t1 - t0) * i as f64 / 8.0);
+            assert!(
+                ((p[0] * p[0] + p[1] * p[1]).sqrt() - 2.0).abs() < 1e-9
+                    && (p[2] - 1.0).abs() < 1e-9,
+                "{p:?}"
+            );
+        }
+        typed(&mut a, "\n");
+    }
+
+    #[test]
+    fn radius_and_diameter_like_python() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "Radius\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(
+            t.contains("Diameter = 4 millimeters\nRadius = 2 millimeters"),
+            "{t}"
+        );
+        assert!(a.crv_tool.is_none());
+        a.scene.selected.clear();
+        a.sync();
+        typed(&mut a, "Radius\n0,2,0\n\n");
+        assert!(said(&a, "Radius = 2    Diameter = 4"));
+        // A degree-3 curve through points: the analytic curvature at the pick.
+        typed(&mut a, "Line\n10,0,0\n20,0,0\n");
+        typed(&mut a, "Diameter\n");
+        assert!(said(
+            &a,
+            "Select point on curve for diameter measurement. Press Enter when done ( SelectCurve  MarkDiameter=No  Units=ModelUnits  SubCrv ):"
+        ));
+        typed(&mut a, "0,2,0\n");
+        assert!(
+            said(&a, "Diameter = 4    Radius = 2"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "15,0,0\n");
+        assert!(said(&a, "Radius of curvature is infinite."));
+        typed(&mut a, "Units=Liter\n");
+        assert!(said(
+            &a,
+            "Diameter: Liter is a volume unit, not a length unit"
+        ));
+        typed(&mut a, "Units=Centimeter\nMarkDiameter=Yes\n0,-2,0\n");
+        assert!(
+            said(
+                &a,
+                "Diameter = 0.4 centimeters    Radius = 0.2 centimeters (marked)"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.scene.doc.objects.len(), 4, "a point and a circle");
+        let Geometry::Point(p) = a.scene.doc.objects[2].geometry else {
+            panic!("a point")
+        };
+        assert!(dist(p, [0.0, -2.0, 0.0]) < 1e-9);
+        let c = curve(&a, 3);
+        let (r, ctr) = curvature_radius(&c, 0.0);
+        assert!((r - 2.0).abs() < 1e-12 && dist(ctr.unwrap(), [0.0; 3]) < 1e-12);
+        typed(&mut a, "50,50,0\n");
+        assert!(said(
+            &a,
+            "Diameter: that point is not on a curve or surface (nearest is "
+        ));
+        typed(&mut a, "\n");
+        assert!(a.crv_tool.is_none(), "Enter after a report finishes");
+    }
+
+    #[test]
+    fn curvature_of_a_free_curve() {
+        // y = x^2 as a degree-2 Bezier: curvature at the vertex is 2, radius 1/2.
+        let c = NurbsCurve {
+            order: 3,
+            knots: vec![0.0, 0.0, 1.0, 1.0],
+            cvs: vec![-1.0, 1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0],
+            rational: false,
+        };
+        let (r, ctr) = curvature_radius(&c, 0.5);
+        assert!((r - 0.5).abs() < 1e-12, "{r}");
+        assert!(dist(ctr.unwrap(), [0.0, 0.5, 0.0]) < 1e-12);
+    }
+
+    /// NEW: Distribute along a picked Direction, and Spacing=Distance.
+    #[test]
+    fn distribute_direction_pick_and_spacing_distance() {
+        let start_x = |a: &App, y: f64| {
+            let k = a
+                .scene
+                .doc
+                .objects
+                .iter()
+                .position(|o| matches!(&o.geometry, Geometry::Curve(c) if c.cvs[1] == y))
+                .unwrap();
+            curve(a, k).cvs[0]
+        };
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        typed(&mut a, "Line\n2,1,0\n5,1,0\n");
+        typed(&mut a, "Line\n8,2,0\n10,2,0\n");
+        a.scene.selected = vec![0, 1, 2];
+        a.sync();
+        typed(&mut a, "Distribute\nDirection\n");
+        assert!(said(&a, "Start of direction:"));
+        // A diagonal direction, with a z component the CPlane drops. Along u = (x+y)/sqrt2
+        // the middle line's box starts at 2.121 and must start at 2.828: it moves 0.5 in x
+        // AND in y (along XAxis it would move 1 in x only).
+        typed(&mut a, "1,1,0\n3,3,7\n");
+        assert!(
+            said(&a, "Distributed 3 item(s) along Direction (Gap; moved 1)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let mid = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find_map(|o| match &o.geometry {
+                Geometry::Curve(c) if c.cvs[0] > 1.5 && c.cvs[0] < 7.0 => Some(c.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            dist([mid.cvs[0], mid.cvs[1], mid.cvs[2]], [2.5, 1.5, 0.0]) < 1e-6,
+            "{mid:?}"
+        );
+        typed(&mut a, "Undo\n");
+        assert!((start_x(&a, 1.0) - 2.0).abs() < 1e-12);
+        // Spacing=Distance 0.5, Gap along X: the 2nd starts at 1.5, the 3rd at 5.
+        a.scene.selected = vec![0, 1, 2];
+        a.sync();
+        typed(&mut a, "Distribute\nSpacing=Distance\n");
+        assert!(said(&a, "Spacing distance:"));
+        typed(&mut a, "x\n");
+        assert!(said(&a, "Spacing distance: type a number"));
+        typed(&mut a, "0.5\n");
+        assert!(said(
+            &a,
+            "Direction ( XAxis  YAxis  ZAxis  Direction  Mode=Gap  Spacing=Distance ):"
+        ));
+        typed(&mut a, "XAxis\n");
+        assert!(said(
+            &a,
+            "Distributed 3 item(s) along XAxis (Gap, spacing 0.5; moved 2)"
+        ));
+        // (OCCT's exact bounds carry a 1e-7 gap.)
+        assert!((start_x(&a, 1.0) - 1.5).abs() < 1e-6);
+        assert!((start_x(&a, 2.0) - 5.0).abs() < 1e-6);
+        // One Undo restores both.
+        typed(&mut a, "Undo\n");
+        assert!((start_x(&a, 2.0) - 8.0).abs() < 1e-12);
+        assert!((start_x(&a, 1.0) - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn distribute_gap_along_x() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        typed(&mut a, "Line\n2,1,0\n5,1,0\n");
+        typed(&mut a, "Line\n8,2,0\n10,2,0\n");
+        a.scene.selected = vec![0, 1, 2];
+        a.sync();
+        typed(&mut a, "Distribute\n");
+        assert!(said(
+            &a,
+            "Direction ( XAxis  YAxis  ZAxis  Direction  Mode=Gap  Spacing=Automatic ):"
+        ));
+        typed(&mut a, "XAxis\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(
+            said(&a, "Distributed 3 item(s) along XAxis (Gap; moved 1)"),
+            "{t}"
+        );
+        let k = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| matches!(&o.geometry, Geometry::Curve(c) if c.cvs[1] == 1.0))
+            .unwrap();
+        let c = curve(&a, k);
+        // Gap: (10 - 6) / 2 between the boxes, so the middle line starts at 3.
+        assert!(dist([c.cvs[0], c.cvs[1], c.cvs[2]], [3.0, 1.0, 0.0]) < 1e-12);
+        // The authoritative document moved too (not only the display).
+        let id = hd::Id(a.scene.doc.objects[k].id);
+        let b = a
+            .history
+            .authority
+            .as_ref()
+            .unwrap()
+            .doc
+            .exact_bounds(id)
+            .unwrap();
+        assert!((b[0] - 3.0).abs() < 1e-6, "{b:?}");
+        typed(&mut a, "Undo\n");
+        a.scene.selected = vec![0, 1];
+        a.sync();
+        typed(&mut a, "Distribute\nXAxis\n");
+        assert!(said(
+            &a,
+            "Distribute: requires at least 3 objects (groups count as one; got 2)"
+        ));
+    }
+}

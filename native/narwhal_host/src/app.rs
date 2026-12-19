@@ -25,7 +25,9 @@ mod ai_panel;
 mod annot;
 mod clipboard;
 mod ctxmenu;
+mod curves1;
 mod dialogs;
+mod dir;
 mod docstate;
 mod effects_curves;
 mod effects_surfaces;
@@ -129,6 +131,7 @@ pub struct App {
     /// A running annotation command (Text, Leader, Dim*).
     annotating: Option<annot::Pending>,
     tooling: Option<measure::Pending>,
+    crv_tool: Option<curves1::Running>,
     /// The AutoSave settings (None: this run never autosaves, e.g. tests).
     pub autosave_settings: Option<narwhal_host_document::autosave::AutosaveSettings>,
     /// The preferences file a real session keeps its settings in (None: tests,
@@ -466,7 +469,7 @@ fn closed_planar(c: &crate::document::NurbsCurve) -> bool {
 pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
 
 /// Catalog commands the host runs itself (structure, control points, selection).
-pub const HOST_RUN_COMMANDS: [&str; 55] = [
+pub const HOST_RUN_COMMANDS: [&str; 66] = [
     "Text",
     "Leader",
     "Dim",
@@ -522,6 +525,17 @@ pub const HOST_RUN_COMMANDS: [&str; 55] = [
     "ExtractControlPolygon",
     "ExtractPt",
     "ClearUndo",
+    "Points",
+    "Lines",
+    "EvaluatePt",
+    "CloseCrv",
+    "MatchCrvDir",
+    "InsertKnot",
+    "JoinCopy",
+    "Radius",
+    "Diameter",
+    "Distribute",
+    "Dir",
 ];
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
@@ -803,6 +817,7 @@ impl App {
             capture: None,
             annotating: None,
             tooling: None,
+            crv_tool: None,
             autosave_settings: None,
             prefs_path: None,
             prefs_seen: None,
@@ -1734,7 +1749,8 @@ impl App {
             || self.picturing.is_some()
             || self.picture_wait
             || self.annotating.is_some()
-            || self.tooling.is_some();
+            || self.tooling.is_some()
+            || self.crv_tool.is_some();
         self.hud.prompt = self.runner.prompt().map(str::to_string);
         if !active {
             self.lock = None;
@@ -1876,6 +1892,19 @@ impl App {
                             if let Some(seg) = clip(cam, a, b) {
                                 marks.preview.push(seg);
                             }
+                        }
+                    }
+                }
+            }
+        }
+        // A running curve tool's display wires (Dir's arrows), in every view.
+        for line in self.curve_tool_wires(snapped.map(|s| s.point)) {
+            for cam in &cams {
+                for w in line.windows(2) {
+                    if let (Some(a), Some(b)) = (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                    {
+                        if let Some(seg) = clip(cam, a, b) {
+                            marks.preview.push(seg);
                         }
                     }
                 }
@@ -2610,6 +2639,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.tool_command(word) {
+            return c;
+        }
+        if let Some(c) = self.curve_tool_command(word) {
             return c;
         }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {
@@ -3356,6 +3388,12 @@ impl App {
                 self.sync();
                 c
             }
+            Action::Run(line) if self.crv_tool.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.curve_tool_input(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.tooling.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.tool_input(&line);
@@ -3456,6 +3494,7 @@ impl App {
             }
             Action::Cancel if self.annotating.is_some() => self.annotation_cancel(),
             Action::Cancel if self.tooling.is_some() => self.tool_cancel(),
+            Action::Cancel if self.crv_tool.is_some() => self.curve_tool_cancel(),
             Action::Cancel if self.gum_menu.strength_prompt => {
                 self.gum_menu.strength_prompt = false;
                 self.hud.cmd.message("Gumball: drag strength unchanged");
@@ -4047,6 +4086,11 @@ impl App {
                 }
                 None => Changed::default(),
             },
+            Click::Viewport if self.crv_tool.is_some() => {
+                let c = self.curve_tool_click(x, y);
+                self.sync();
+                c
+            }
             Click::Viewport if self.tooling.is_some() => {
                 let c = self.tool_click(x, y);
                 self.sync();
@@ -5230,8 +5274,8 @@ mod tests {
         // Unknown names say so; others are refused honestly.
         typed(&mut a, "\u{1b}Qqqzzz\n");
         assert_eq!(last(&a), "Unknown command: Qqqzzz");
-        typed(&mut a, "Lines\n");
-        assert_eq!(last(&a), "Lines: not implemented in the native host yet");
+        typed(&mut a, "CageEdit\n");
+        assert_eq!(last(&a), "CageEdit: not implemented in the native host yet");
     }
 
     fn cvs(a: &App, k: usize) -> (usize, usize, bool) {

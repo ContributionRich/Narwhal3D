@@ -1769,6 +1769,23 @@ impl Document {
         Ok(out)
     }
 
+    /// The exact archive of an open brep object with every face's orientation reversed
+    /// (`ON_Brep::Flip`). A closed brep is refused: its faces cannot point inward.
+    /// Additive (narwhal_host Dir / Flip).
+    pub fn flipped_brep_archive(&self, id: Id) -> Result<Arc<[u8]>> {
+        let bytes = self.geometry_archive(id)?;
+        let info = codec::parse_geometry_info(&ffi::geometry_info(&bytes)?)?;
+        if info.class != "ON_Brep" {
+            return Err(Error::new("not a brep"));
+        }
+        if info.brep_solid {
+            return Err(Error::new(
+                "is a closed solid -- closed solids cannot be flipped inward",
+            ));
+        }
+        Ok(ffi::flip(&bytes)?.into())
+    }
+
     /// `object` (possibly not in the document) with a closed brep's faces pointing outward:
     /// flipped when a reflection left them inward. Additive (host_automation mirror).
     pub fn object_oriented_outward(&self, object: &Object) -> Result<Object> {
