@@ -621,6 +621,9 @@ mod window {
             surface.configure(&gpu.device, &config);
             // Composed text (CJK, dead keys) arrives as Ime::Commit.
             window.set_ime_allowed(true);
+            // HiDPI (bug #161): the window's scale factor scales markers, dashes and
+            // line widths (and the chrome layout); `WindowEvent::ScaleFactorChanged` keeps it current.
+            self.app.hud.chrome_state.scale = window.scale_factor();
             self.app.resize(config.width, config.height);
             let mut overlay = match narwhal_host::ui::Overlay::new(&gpu, format) {
                 Ok(o) => o,
@@ -676,6 +679,14 @@ mod window {
                         live.surface.configure(&live.gpu.device, &live.config);
                         live.depth = depth_view(&live.gpu, live.config.width, live.config.height);
                         self.app.resize(live.config.width, live.config.height);
+                        live.window.request_redraw();
+                    }
+                }
+                WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                    // HiDPI (bug #161): the window moved to a differently scaled
+                    // monitor or the scale changed; marker/dash/line sizes follow.
+                    self.app.hud.chrome_state.scale = scale_factor;
+                    if let Some(live) = &mut self.live {
                         live.window.request_redraw();
                     }
                 }
