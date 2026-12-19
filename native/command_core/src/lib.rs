@@ -17,6 +17,7 @@ pub mod create_control_curve_v1;
 pub mod create_interpolated_curve_v1;
 pub mod crv_deviation;
 pub mod curvature;
+pub mod curve_cmds;
 pub mod curve_endpoint_markers_v1;
 pub mod curve_input;
 pub mod curve_output;
@@ -877,6 +878,9 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 engine::Payload::CreatePlanarSurface(corners) => corners[0],
                 engine::Payload::CreatePipe(request) => request.rows()[1],
                 engine::Payload::Surface(request) => request.rows()[0],
+                engine::Payload::Curves(request) => {
+                    request.points.first().copied().unwrap_or([0.0; 3])
+                }
                 engine::Payload::CreateRevolve(request) => request.axis[0],
                 engine::Payload::MarkCurvature { point, .. } => *point,
                 _ => [0.0; 3],
@@ -1320,6 +1324,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             engine::Payload::CreatePlanarSurface(corners) => corners[0],
             engine::Payload::CreatePipe(request) => request.rows()[1],
             engine::Payload::Surface(request) => request.rows()[0],
+            engine::Payload::Curves(request) => request.points.first().copied().unwrap_or([0.0; 3]),
             engine::Payload::CreateRevolve(request) => request.axis[0],
             engine::Payload::CreateArrayPolar(request) => {
                 request.rows().get(3).copied().unwrap_or([0.0; 3])

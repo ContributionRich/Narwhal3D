@@ -205,6 +205,12 @@ pub fn py_repr_bytes(bytes: &[u8], kind: ByteLabel) -> String {
 /// notation for decimal exponents in `-4..6`, otherwise `d.ddddde±XX`; trailing
 /// zeros and a bare point removed. NaN is `nan` regardless of sign, as in CPython.
 pub fn py_format_g(value: f64) -> String {
+    py_format_g_prec(value, 6)
+}
+
+/// Exactly Python `'%.{p}g' % value` (`p >= 1`), the same rules with `p` significant digits.
+pub fn py_format_g_prec(value: f64, p: usize) -> String {
+    let p = p.max(1);
     if value.is_nan() {
         return "nan".into();
     }
@@ -222,19 +228,19 @@ pub fn py_format_g(value: f64) -> String {
         .filter(u8::is_ascii_digit)
         .map(|b| b - b'0')
         .collect();
-    let mut digits = all[..6].to_vec();
-    let rest = &all[6..];
+    let mut digits = all[..p].to_vec();
+    let rest = &all[p..];
     let round_up = match rest.first().copied().unwrap_or(0) {
         0..=4 => false,
-        5 => rest[1..].iter().any(|&d| d != 0) || digits[5] % 2 == 1,
+        5 => rest[1..].iter().any(|&d| d != 0) || digits[p - 1] % 2 == 1,
         _ => true,
     };
     if round_up {
-        let mut i = 6;
+        let mut i = p;
         loop {
             if i == 0 {
                 digits.insert(0, 1);
-                digits.truncate(6);
+                digits.truncate(p);
                 exp += 1;
                 break;
             }
@@ -248,7 +254,7 @@ pub fn py_format_g(value: f64) -> String {
         }
     }
     let text: String = digits.iter().map(|d| char::from(b'0' + d)).collect();
-    let body = if (-4..6).contains(&exp) {
+    let body = if (-4..p as i32).contains(&exp) {
         let (int, frac) = if exp >= 0 {
             let split = exp as usize + 1;
             (text[..split].to_string(), text[split..].to_string())
@@ -421,6 +427,22 @@ pub fn message(
 
 #[cfg(test)]
 mod tests {
+    /// Python `f"{v:.3g}"` (Catenary's deviation), MEASURED in CPython 3.13.
+    #[test]
+    fn py_format_g_prec_matches_python() {
+        for (v, want) in [
+            (0.000123456, "0.000123"),
+            (1234567.0, "1.23e+06"),
+            (0.5, "0.5"),
+            (2.675e-5, "2.67e-05"),
+            (999.6, "1e+03"),
+            (0.0, "0"),
+        ] {
+            assert_eq!(py_format_g_prec(v, 3), want, "{v}");
+        }
+        assert_eq!(py_format_g_prec(1.0 / 3.0, 6), py_format_g(1.0 / 3.0));
+    }
+
     use super::*;
 
     fn u(s: &str) -> Vec<u32> {

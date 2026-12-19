@@ -350,6 +350,29 @@ pub const HOST_GATED: &[(Provider, &str, CommandId)] = &[
     (Provider::Surface, "srfpt", CommandId::SrfPt),
     (Provider::Commands, "dupedge", CommandId::DupEdge),
     (Provider::Commands, "dupborder", CommandId::DupBorder),
+    (Provider::Commands, "curve", CommandId::Curve),
+    (
+        Provider::Commands,
+        "curvethroughpt",
+        CommandId::CurveThroughPt,
+    ),
+    (
+        Provider::Commands,
+        "curvethroughpolyline",
+        CommandId::CurveThroughPolyline,
+    ),
+    (
+        Provider::Commands,
+        "extractwireframe",
+        CommandId::ExtractWireframe,
+    ),
+    (Provider::Commands, "catenary", CommandId::Catenary),
+    (Provider::Commands, "conic", CommandId::Conic),
+    (
+        Provider::Commands,
+        "curvethroughsrfcontrolpt",
+        CommandId::CurveThroughSrfControlPt,
+    ),
 ];
 
 fn executor_for(

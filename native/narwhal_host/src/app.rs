@@ -25,6 +25,7 @@ mod ai_panel;
 mod annot;
 mod clipboard;
 mod ctxmenu;
+mod curve_cmds;
 mod curves1;
 mod dialogs;
 mod dir;
@@ -469,7 +470,7 @@ fn closed_planar(c: &crate::document::NurbsCurve) -> bool {
 pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
 
 /// Catalog commands the host runs itself (structure, control points, selection).
-pub const HOST_RUN_COMMANDS: [&str; 66] = [
+pub const HOST_RUN_COMMANDS: [&str; 67] = [
     "Text",
     "Leader",
     "Dim",
@@ -536,6 +537,7 @@ pub const HOST_RUN_COMMANDS: [&str; 66] = [
     "Diameter",
     "Distribute",
     "Dir",
+    "CheckForUpdates",
 ];
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
@@ -1999,6 +2001,7 @@ impl App {
         }
         let effect = match effect {
             Effect::Surface(r) => return self.surface_effect(*r),
+            Effect::Curves(r) => return self.curves_effect(*r),
             e => e,
         };
         if effects_curves::handles(&effect) {
@@ -2148,6 +2151,7 @@ impl App {
             }
             Effect::Rigid { .. } => Err("a curve effect outside its handler".into()),
             Effect::Surface(_) => Err("a surface effect outside its handler".into()),
+            Effect::Curves(_) => Err("a curve effect outside its handler".into()),
             Effect::SetMode(names, mode) => {
                 let a = h.authority.as_mut().ok_or("no document")?;
                 let ids: Vec<_> = names
@@ -2642,6 +2646,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.curve_tool_command(word) {
+            return c;
+        }
+        if let Some(c) = self.curve_host_command(word) {
             return c;
         }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {

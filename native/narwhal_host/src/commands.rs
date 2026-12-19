@@ -9,7 +9,7 @@
 
 use narwhal_command_core::catalog::{Catalog, Executor, HostFacts};
 use narwhal_command_core::engine::{
-    CommandId, Error, Input, Outcome, Payload, Reply, Session, Transition,
+    CommandId, Error, Input, Outcome, Payload, Reply, Session, StickyStore, Transition,
 };
 use narwhal_command_core::protocol::{CPlane, Context, StepKind};
 
@@ -26,7 +26,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 68] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 75] = [
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -95,6 +95,13 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 68] = [
     CommandId::SrfPt,
     CommandId::DupEdge,
     CommandId::DupBorder,
+    CommandId::Curve,
+    CommandId::CurveThroughPt,
+    CommandId::CurveThroughPolyline,
+    CommandId::ExtractWireframe,
+    CommandId::Catenary,
+    CommandId::Conic,
+    CommandId::CurveThroughSrfControlPt,
 ];
 
 /// A regular polygon's closed vertex loop. MEASURED (bridge.make_polygon and the
@@ -204,6 +211,7 @@ pub enum Effect {
     Pipe(narwhal_command_core::pipe::PipeRequest),
     /// A surface command's exact build (`surface_cmds`).
     Surface(Box<narwhal_command_core::surface_cmds::SurfaceRequest>),
+    Curves(Box<narwhal_command_core::curve_cmds::CurveRequest>),
     Loft {
         names: Vec<String>,
         style: &'static str,
@@ -262,6 +270,8 @@ pub struct Runner {
     /// Sphere/Cone/Cylinder: the `(radius, height)` each last USED, its next `<default>`s
     /// (MEASURED `_StickySizeMixin`, per command class for the process).
     sticky: Vec<(CommandId, [f64; 2])>,
+    /// Sticky option values (`engine::StickyStore`).
+    options: StickyStore,
 }
 
 impl Default for Runner {
@@ -293,6 +303,7 @@ impl Runner {
             cplane: CPlane::WORLD_TOP,
             curvature_faces: Vec::new(),
             sticky: Vec::new(),
+            options: StickyStore::new(),
         }
     }
 
@@ -379,7 +390,9 @@ impl Runner {
             cplane: self.cplane,
             ..Default::default()
         };
-        let (mut session, reply) = Session::new(id, self.revision, &ctx);
+        let (session, reply) = Session::new(id, self.revision, &ctx);
+        // Options that persist per command (MEASURED Python sticky options).
+        let (mut session, reply) = self.options.seed(session, reply);
         if id == CommandId::Extend {
             // OURS until the document reports one: the reference application's default absolute tolerance.
             if let Ok(s) = session.set_document_tolerance(DOCUMENT_TOLERANCE) {
@@ -532,6 +545,7 @@ impl Runner {
                     Payload::CreateRevolve(r) => Some(Effect::Revolve(r)),
                     Payload::CreatePipe(r) => Some(Effect::Pipe(r)),
                     Payload::Surface(r) => Some(Effect::Surface(r)),
+                    Payload::Curves(r) => Some(Effect::Curves(r)),
                     Payload::CreateLoft {
                         names,
                         style,
@@ -607,6 +621,8 @@ impl Runner {
         };
         match a.session.resolve(request, effect, outcome) {
             Ok((session, reply)) => {
+                self.options
+                    .record(StickyStore::completed(&session, &reply));
                 if let Some(a) = self.active.as_mut() {
                     a.session = session;
                     a.effect = None;
