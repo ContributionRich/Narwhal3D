@@ -1,5 +1,5 @@
 """Pure + native DLL tests for display modes: Ghosted, X-Ray refusal (#65) and
-diagnostic Diffuse/Chrome shading (#1119).
+diagnostic Diffuse/Chrome/Zebra shading (#1119).
 
 Runs under plain python (no Blender/bpy required) with NARWHAL_PURE_CORE
 pointing at the compiled narwhal_pure_core shared library.
@@ -121,7 +121,7 @@ def _():
     before = ndm._native_calls
     cat = ndm.catalog()
     assert ndm._native_calls > before, "catalog did not invoke native DLL"
-    assert len(cat) == 7, len(cat)
+    assert len(cat) == 8, len(cat)
     assert tuple((p.name, p.shortcut, p.implemented, p.shading) for p in cat) == views.DISPLAY_MODES
     assert views.DISPLAY_MODES == (
         ("Wireframe", "W", True, "WIREFRAME"),
@@ -131,6 +131,7 @@ def _():
         ("X-Ray", "X", False, None),
         ("Diffuse", "D", True, "DIAGNOSTIC_DIFFUSE"),
         ("Chrome", "C", True, "DIAGNOSTIC_CHROME"),
+        ("Zebra", "Z", True, "DIAGNOSTIC_ZEBRA"),
     ), views.DISPLAY_MODES
 
 
@@ -160,7 +161,7 @@ def _():
 @check("Diagnostic styles come from Rust with finite parameters and ramp colors")
 def _():
     by_name = {p.name: p for p in ndm.catalog()}
-    for name, want_style in (("Diffuse", 0), ("Chrome", 1)):
+    for name, want_style in (("Diffuse", 0), ("Chrome", 1), ("Zebra", 2)):
         before = ndm._native_calls
         style = ndm.diagnostic_style(by_name[name].mode_id)
         assert ndm._native_calls > before, f"{name} style did not invoke native DLL"
@@ -211,6 +212,9 @@ def _():
         ("d", "Diffuse", "DIAGNOSTIC_DIFFUSE"),
         ("Chrome", "Chrome", "DIAGNOSTIC_CHROME"),
         ("ch", "Chrome", "DIAGNOSTIC_CHROME"),
+        ("Zebra", "Zebra", "DIAGNOSTIC_ZEBRA"),
+        ("_zeb", "Zebra", "DIAGNOSTIC_ZEBRA"),
+        ("z", "Zebra", "DIAGNOSTIC_ZEBRA"),
     )
     for query, want_name, want_shading in implemented_cases:
         mode, err = views.display_mode(query)
@@ -262,6 +266,7 @@ def _():
     assert ndm.by_shortcut("D").name == "Diffuse"
     assert ndm.by_shortcut("d").name == "Diffuse"
     assert ndm.by_shortcut("C").name == "Chrome"
+    assert ndm.by_shortcut("Z").name == "Zebra"
     assert ndm.by_shortcut("M") is None
 
 
@@ -316,6 +321,7 @@ def _():
         "Ghosted",
         "Diffuse",
         "Chrome",
+        "Zebra",
         "Shaded",
     )
     for mode_name in sequence:
@@ -345,7 +351,7 @@ def _():
             assert sh.type == "WIREFRAME" and sh.show_xray is False
             assert ov.show_wireframes is False and ov.wireframe_threshold == 1.0
             assert pics == [], pics
-        elif mode_name in ("Diffuse", "Chrome"):
+        elif mode_name in ("Diffuse", "Chrome", "Zebra"):
             assert sh.type == "SOLID" and sh.light == "FLAT" and sh.show_xray is False
             assert sh.show_cavity is False and sh.show_shadows is False
             assert sh.color_type == "SINGLE"
