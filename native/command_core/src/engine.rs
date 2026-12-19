@@ -131,6 +131,8 @@ pub enum CommandId {
     OffsetSrf = 64,
     Shell = 65,
     SrfPt = 66,
+    DupEdge = 67,
+    DupBorder = 68,
 }
 
 impl CommandId {
@@ -197,6 +199,8 @@ impl CommandId {
             64 => Some(Self::OffsetSrf),
             65 => Some(Self::Shell),
             66 => Some(Self::SrfPt),
+            67 => Some(Self::DupEdge),
+            68 => Some(Self::DupBorder),
             42 => Some(Self::Join),
             47 => Some(Self::Sphere),
             48 => Some(Self::Cone),
@@ -815,7 +819,9 @@ impl CommandId {
             | Self::Sweep1
             | Self::OffsetSrf
             | Self::Shell
-            | Self::SrfPt) => surface_cmds::descriptor(c),
+            | Self::SrfPt
+            | Self::DupEdge
+            | Self::DupBorder) => surface_cmds::descriptor(c),
             // MEASURED: commands.py SplitCmd; `split::SplitState` owns the steps.
             Self::Split => split::descriptor(),
             // MEASURED: commands.py TrimCmd; `trim::TrimState` owns the picks.
@@ -1274,6 +1280,8 @@ pub enum EffectKind {
     OffsetSrf = 62,
     ShellSolid = 63,
     CreateSrfPt = 64,
+    DuplicateEdges = 65,
+    DuplicateBorder = 66,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -2830,7 +2838,9 @@ impl Session {
                         | CommandId::Sweep1
                         | CommandId::OffsetSrf
                         | CommandId::Shell
-                        | CommandId::SrfPt),
+                        | CommandId::SrfPt
+                        | CommandId::DupEdge
+                        | CommandId::DupBorder),
                     ) => {
                         match surface_cmds::payload(c, &self.surface, &self.protocol, self.cplane.z)
                         {
@@ -4186,6 +4196,8 @@ impl Session {
             Some(CommandId::Chamfer) => &["Distances"],
             // MEASURED `OffsetSrfCmd._sticky_distance`.
             Some(CommandId::OffsetSrf) => &["Distance"],
+            // MEASURED `_DupEdgesBase._sticky_output_layer` (per command).
+            Some(CommandId::DupEdge | CommandId::DupBorder) => &["OutputLayer"],
             _ => &[],
         }
     }

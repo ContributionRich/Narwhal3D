@@ -270,3 +270,39 @@ fn srfpt_steps_and_enter_triangle_match_python() {
     .1
     .is_none());
 }
+
+#[test]
+fn dupedge_dupborder_steps_and_output_layer_match_python() {
+    for id in [CommandId::DupEdge, CommandId::DupBorder] {
+        let (p, r, _) = run(id, &[Input::Text("id1"), Input::Enter]);
+        assert!(p[0].starts_with("Select surfaces or polysurfaces"), "{p:?}");
+        assert!(p[0].contains("OutputLayer=Current"), "{p:?}");
+        let r = r.unwrap();
+        assert_eq!(
+            (r.names.clone(), r.corners.as_str()),
+            (vec!["id1".into()], "Current")
+        );
+        let msg = sc::applied_message(&r, "3").unwrap();
+        let label = if id == CommandId::DupEdge {
+            "Edge"
+        } else {
+            "Border"
+        };
+        assert_eq!(
+            msg,
+            format!("Duplicate {label} -- 3 curve(s) from the selection")
+        );
+    }
+    let r = run(
+        CommandId::DupEdge,
+        &[
+            Input::Text("OutputLayer"),
+            Input::Text("Input"),
+            Input::Text("id1"),
+            Input::Enter,
+        ],
+    )
+    .1
+    .unwrap();
+    assert_eq!(r.corners, "Input");
+}
