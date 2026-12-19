@@ -765,6 +765,15 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         &["spike/test_native_document_mirror_shadow.py"],
     ),
     (
+        "the public allowlist includes the selected-object 3DM dependency-closure writer closure",
+        &[
+            "native/document_mirror/include/narwhal_selected_archive.h",
+            "native/document_mirror/selected_archive.cpp",
+            "native/document_mirror/src/selected_archive.rs",
+            "native/document_mirror/tests/selected_archive.rs",
+        ],
+    ),
+    (
         "the public allowlist includes bounded AI Assistant state and transport tests",
         &["spike/test_ai_assistant.py", "spike/test_ai_transport.py"],
     ),
