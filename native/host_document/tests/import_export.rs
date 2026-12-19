@@ -890,3 +890,87 @@ fn step_export_of_curves_and_points_is_exact_edges_and_vertices() {
         assert!(text.contains(p), "point cloud vertex {p}");
     }
 }
+
+/// .3dm export (the app's `_export_3dm`): a new file with the model units, every layer in
+/// order, and ONLY the selected objects with their attributes; exact bytes embedded, not
+/// referenced; written via a temporary file.
+#[test]
+fn export_3dm_writes_the_selected_objects_with_every_layer() {
+    if !ready() {
+        return;
+    }
+    let s = Scratch::new("io-3dm");
+    let fixture = s.file("f.3dm");
+    write_fixture(&fixture).unwrap();
+    let doc = Document::open_3dm(&fixture).unwrap();
+    let out = s.file("part.3dm");
+    let message = doc.export_3dm(&[oid(6), oid(4)], &out).unwrap();
+    assert_eq!(
+        message,
+        format!("Exported 2 object(s) to {}", out.display())
+    );
+    let back = Document::open_3dm(&out).unwrap();
+    assert_eq!(back.units().0, doc.units().0);
+    let names = |d: &Document| {
+        d.layers()
+            .iter()
+            .map(|l| (l.id, l.name.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&back), names(&doc), "every layer, in order");
+    let ids: Vec<Id> = back.objects().map(|o| o.id).collect();
+    assert_eq!(ids, [oid(6), oid(4)], "only the selection, in order");
+    for id in ids {
+        let (a, b) = (doc.object(id).unwrap(), back.object(id).unwrap());
+        assert_eq!(a.geometry.class, b.geometry.class);
+        assert_eq!(a.attributes.name, b.attributes.name);
+        assert_eq!(a.attributes.layer, b.attributes.layer);
+    }
+    assert!(!std::fs::read_dir(s.file("")).unwrap().any(|e| e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .ends_with(".tmp")));
+    assert_eq!(
+        doc.export_3dm(&[], &s.file("none.3dm"))
+            .unwrap_err()
+            .to_string(),
+        "nothing to export"
+    );
+    // A master named by a native_master_ref recipe leaves with its exact bytes embedded
+    // (kernel.embed_recipe): the file never points back into this document.
+    let mut mdoc = Document::new().unwrap();
+    let layer = mdoc.layers()[0].id;
+    let master = Master::measure(replay(CYL)).unwrap();
+    let hex: String = master.sha256.iter().map(|b| format!("{b:02x}")).collect();
+    let r = format!(
+        r#"{{"encoding": "OCCT BinTools", "kind": "native_master_ref", "sha256": "{hex}"}}"#
+    );
+    let mut tx = mdoc.begin("Add");
+    let o = tx
+        .document()
+        .object_from_master(master, layer, Some(&r))
+        .unwrap();
+    let mid = tx.add_object(o).unwrap();
+    tx.commit();
+    let solid = s.file("solid.3dm");
+    mdoc.export_3dm(&[mid], &solid).unwrap();
+    let back = Document::open_3dm(&solid).unwrap();
+    assert_eq!(back.objects().count(), 1);
+    let recipe = back
+        .objects()
+        .next()
+        .unwrap()
+        .geometry
+        .recipe()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        !recipe.contains("native_master_ref"),
+        "embedded, never a reference: {recipe}"
+    );
+    assert!(
+        recipe.contains("\"native_master\"") && recipe.contains("\"data\""),
+        "{recipe}"
+    );
+}
