@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+pub mod blocks;
 pub mod container;
 pub mod png;
 pub mod preview;
