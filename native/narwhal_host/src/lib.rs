@@ -68,7 +68,7 @@ pub struct Scene {
 pub struct View {
     pub name: String,
     pub camera: Camera,
-    /// This pane's display mode (Rhino keeps one per viewport).
+    /// This pane's display mode (the reference application keeps one per viewport).
     pub mode: Mode,
 }
 

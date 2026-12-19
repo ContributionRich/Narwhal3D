@@ -1636,7 +1636,7 @@ impl App {
         d.active = self.scene.active;
     }
 
-    /// SetDisplayMode: the active pane's display mode (Rhino keeps one per viewport).
+    /// SetDisplayMode: the active pane's display mode (the reference application keeps one per viewport).
     pub fn set_mode(&mut self, mode: Mode) {
         let k = self.scene.active;
         self.scene.views[k].mode = mode;

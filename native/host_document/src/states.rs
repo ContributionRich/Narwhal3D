@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 const LAYER_STATES_KEY: &str = "Narwhal3D:LayerStates";
 const SELECTIONS_KEY: &str = "Narwhal3D:NamedSelections";
 /// The native host's viewport layout (OURS: JSON of each pane's rectangle, camera and
-/// construction plane), saved with the document like Rhino saves its viewports.
+/// construction plane), saved with the document like the reference application saves its viewports.
 const VIEWPORTS_KEY: &str = "Narwhal3D:Viewports";
 
 /// One layer's remembered settings.
