@@ -757,13 +757,15 @@ pub fn wildcard_match_case_insensitive(pattern: &str, text: &str) -> bool {
     while ti < txt.len() {
         let p_ch = pat.get(pi).copied();
         let t_ch = txt.get(ti).copied();
-        if p_ch == Some('?') || (p_ch.is_some() && p_ch == t_ch) {
-            pi += 1;
-            ti += 1;
-        } else if p_ch == Some('*') {
+        // `*` must be tested before the literal branch: a literal `*` in the name would
+        // otherwise consume the wildcard as a plain character.
+        if p_ch == Some('*') {
             star_pi = Some(pi);
             match_ti = ti;
             pi += 1;
+        } else if p_ch == Some('?') || (p_ch.is_some() && p_ch == t_ch) {
+            pi += 1;
+            ti += 1;
         } else if let Some(sp) = star_pi {
             pi = sp + 1;
             match_ti += 1;

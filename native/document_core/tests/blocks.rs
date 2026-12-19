@@ -371,6 +371,10 @@ fn names_folding_wildcards_and_natural_sort() {
     assert!(!wildcard_match_case_insensitive("*CHAIR_?", "my_chair_AB"));
     assert!(wildcard_match_case_insensitive("a*b*c", "AxxBcccC"));
     assert!(wildcard_match_case_insensitive("***", ""));
+    // A literal `*` in the name must not swallow the pattern's wildcard.
+    assert!(wildcard_match_case_insensitive("*b", "*xb"));
+    assert!(wildcard_match_case_insensitive("*?", "*"));
+    assert!(wildcard_match_case_insensitive("a*", "a*"));
     assert!(!wildcard_match_case_insensitive("?", ""));
     assert!(!wildcard_match_case_insensitive(
         "a*a*a*a*a*a*a*a*a*b",
