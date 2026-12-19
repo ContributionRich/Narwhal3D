@@ -10,7 +10,9 @@ use super::App;
 use crate::document::Geometry;
 use crate::exact::{self, Source};
 use narwhal_command_core::engine::CommandId;
-use narwhal_command_core::surface_cmds::SurfaceRequest;
+use narwhal_command_core::surface_cmds::{
+    SurfaceRequest, SURFACE_DELETE_BOUNDARY, SURFACE_TO_BOUNDARY,
+};
 use narwhal_command_core::text::format_num;
 use serde_json::{json, Value};
 
@@ -113,13 +115,13 @@ fn subshapes(bytes: &[u8], kind: u32) -> Result<Vec<Vec<u8>>, String> {
 
 /// `occt_backend.face_plane`: the OUTWARD unit normal of a planar face, None when curved.
 #[cfg(feature = "exact")]
-fn face_normal(face: &[u8]) -> Result<Option<P3>, String> {
+fn face_plane(face: &[u8]) -> Result<Option<(P3, P3)>, String> {
     let mut out = [0f64; 12];
     let status = unsafe {
         ffi::narwhal_geometry_core_face_plane_v1(face.as_ptr(), face.len(), out.as_mut_ptr())
     };
     match status {
-        1 => Ok(Some([out[9], out[10], out[11]])),
+        1 => Ok(Some(([out[0], out[1], out[2]], [out[9], out[10], out[11]]))),
         0 => Ok(None),
         n => Err(format!("native face plane failed ({n})")),
     }
@@ -169,12 +171,16 @@ fn subshapes(_: &[u8], _: u32) -> Result<Vec<Vec<u8>>, String> {
     Err("moving faces and edges needs the exact (OCCT) build".into())
 }
 #[cfg(not(feature = "exact"))]
-fn face_normal(_: &[u8]) -> Result<Option<P3>, String> {
+fn face_plane(_: &[u8]) -> Result<Option<(P3, P3)>, String> {
     Err("moving faces and edges needs the exact (OCCT) build".into())
 }
 #[cfg(not(feature = "exact"))]
 fn signature(_: &[u8], _: u32, _: u32) -> Result<Value, String> {
     Err("moving faces and edges needs the exact (OCCT) build".into())
+}
+
+fn face_normal(face: &[u8]) -> Result<Option<P3>, String> {
+    Ok(face_plane(face)?.map(|(_, normal)| normal))
 }
 
 fn rounded(p: P3) -> String {
@@ -305,6 +311,45 @@ impl App {
         }
     }
 
+    // MATCH MoveFaceCmd._boundary_displacement: exact supporting planes, not display meshes.
+    fn boundary_displacement(&self, face: &[u8], name: &str) -> Result<P3, String> {
+        use narwhal_pure_core::solid_constraints as sc;
+        let object = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == name)
+            .ok_or_else(|| format!("no object named '{name}'"))?;
+        let Geometry::Solid(source) = &object.geometry else {
+            return Err(format!("'{name}' is not an exact surface"));
+        };
+        let faces = subshapes(&exact::brep_bytes(source)?, exact::COMPONENT_FACE)?;
+        // OURS: no boundary subface selector yet. Never guess a face on a polysurface.
+        let [boundary] = faces.as_slice() else {
+            return Err(format!(
+                "'{name}': ToBoundary requires a single-face boundary"
+            ));
+        };
+        let (origin, normal) =
+            face_plane(face)?.ok_or("a curved face has no single normal for ToBoundary")?;
+        let (target, axis) = face_plane(boundary)?.ok_or("the boundary face must be planar")?;
+        sc::move_face_to_boundary(origin, Some(normal), target, Some(axis)).map_err(|code| {
+            match code {
+                sc::FACE_ERR_DEGENERATE_NORMAL => "the face or boundary normal is degenerate",
+                sc::FACE_ERR_PARALLEL_BOUNDARY => {
+                    "the boundary plane is parallel to the move direction (unreachable)"
+                }
+                sc::FACE_ERR_ZERO_MOVE => "the face already lies on the boundary plane",
+                sc::FACE_ERR_TILTED_BOUNDARY => {
+                    "ToBoundary with a tilted (non-parallel) boundary plane is not implemented yet"
+                }
+                _ => "invalid ToBoundary face plane",
+            }
+            .to_string()
+        })
+    }
+
     /// The effect of a completed MoveFace / MoveEdge session.
     pub(super) fn move_part_effect(&mut self, r: SurfaceRequest) -> Result<(String, bool), String> {
         let face = r.command == CommandId::MoveFace;
@@ -329,16 +374,22 @@ impl App {
         };
         let source = source.clone();
         let bytes = exact::brep_bytes(&source).map_err(fail)?;
-        let (id, from, to) = match (r.faces.as_slice(), r.picks.as_slice()) {
-            ([id], [a, b]) => (*id, *a, *b),
-            ([], [p, a, b]) => {
-                let id = if face {
-                    face_at_point(&bytes, *p)
-                } else {
-                    edge_at_point(&bytes, *p)
-                };
-                (id.map_err(|e| format!("{cmd}: {e}"))?, *a, *b)
-            }
+        let boundary = if face && r.flags & SURFACE_TO_BOUNDARY != 0 {
+            Some(
+                r.boundary
+                    .as_deref()
+                    .ok_or("MoveFace: no boundary surface selected")?,
+            )
+        } else {
+            None
+        };
+        let (pick, points) = r
+            .picks
+            .split_at(usize::from(r.faces.is_empty()).min(r.picks.len()));
+        let id = match (r.faces.as_slice(), pick) {
+            ([id], []) => *id,
+            ([], [p]) if face => face_at_point(&bytes, *p).map_err(|e| format!("{cmd}: {e}"))?,
+            ([], [p]) => edge_at_point(&bytes, *p).map_err(|e| format!("{cmd}: {e}"))?,
             _ => return Err(format!("{cmd}: nothing to move")),
         };
         let parts = subshapes(&bytes, component).map_err(fail)?;
@@ -349,7 +400,13 @@ impl App {
                 parts.len()
             )));
         }
-        let v = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+        let v = match (boundary, points) {
+            (Some(target), []) => self
+                .boundary_displacement(&parts[id as usize - 1], target)
+                .map_err(fail)?,
+            (None, [from, to]) => [to[0] - from[0], to[1] - from[1], to[2] - from[2]],
+            _ => return Err(format!("{cmd}: nothing to move")),
+        };
         let v = self
             .constrain_part_move(face, &r, &bytes, id, v)
             .map_err(fail)?;
@@ -377,9 +434,18 @@ impl App {
                 *g = moved.clone();
                 Ok(())
             })?;
+        // OURS: History records deletion separately; Undo restores the boundary first.
+        let mut suffix = String::new();
+        if let Some(target) =
+            boundary.filter(|t| r.flags & SURFACE_DELETE_BOUNDARY != 0 && *t != name)
+        {
+            self.history
+                .delete(&mut self.scene.doc, &[target.to_owned()])?;
+            suffix = format!(" (deleted boundary {target})");
+        }
         Ok((
             format!(
-                "{id} of {name} by {},{},{}",
+                "{id} of {name} by {},{},{}{suffix}",
                 format_num(v[0]),
                 format_num(v[1]),
                 format_num(v[2])
@@ -511,6 +577,86 @@ mod tests {
         a.sync();
         let n = a.scene.doc.objects[0].id_string();
         (a, n)
+    }
+
+    fn boundary(a: &mut App, z: i32, rise: i32) -> String {
+        let h = z + rise;
+        let recipe = serde_json::json!({"kind":"planar_face","loops":[[{"ctype":"polyline",
+            "points":[[-1,-1,z],[11,-1,h],[11,11,h],[-1,11,z],[-1,-1,z]]}]]});
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Recipe(recipe.to_string())),
+            )
+            .unwrap();
+        a.sync();
+        a.scene.doc.objects.last().unwrap().id_string()
+    }
+
+    #[test]
+    fn moveface_boundary_exact() {
+        for option in ["", "DirectionConstraint\nNormal\n"] {
+            let (mut a, n) = boxed();
+            let b = boundary(&mut a, 6, 0);
+            typed(
+                &mut a,
+                &format!("MoveFace\n{n}\n5,5,4\n{option}ToBoundary\n{b}\n"),
+            );
+            assert!(
+                last(&a).ends_with(" by 0,0,2"),
+                "{:?}",
+                a.hud.cmd.transcript()
+            );
+            let (r, volume, tight) = measured(&a, &n);
+            assert_eq!(r["kind"], "local_move");
+            assert_eq!(r["vector"], serde_json::json!([0.0, 0.0, 2.0]));
+            assert!(tight && (volume - 600.0).abs() < 1e-6);
+            assert!(a.scene.doc.objects.iter().any(|o| o.id_string() == b));
+        }
+    }
+
+    #[test]
+    fn moveface_boundary_delete_undo() {
+        let (mut a, n) = boxed();
+        let b = boundary(&mut a, 6, 0);
+        typed(
+            &mut a,
+            &format!("MoveFace\n{n}\n5,5,4\nDeleteBoundary\nToBoundary\n{b}\n"),
+        );
+        assert!(
+            last(&a).ends_with(&format!(" (deleted boundary {b})")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        typed(&mut a, "Undo\n");
+        assert!(a.scene.doc.objects.iter().any(|o| o.id_string() == b));
+        assert_eq!(measured(&a, &n).0["kind"], "local_move");
+        typed(&mut a, "Undo\n");
+        assert_eq!(measured(&a, &n).0["kind"], "box");
+    }
+
+    #[test]
+    fn moveface_boundary_refusals() {
+        let (mut a, n) = boxed();
+        typed(&mut a, "MoveFace\nToBoundary\n");
+        assert_eq!(last(&a), "Unknown command: ToBoundary");
+        assert_eq!(measured(&a, &n).0["kind"], "box");
+        for (z, rise, reason) in [
+            (6, 1, "tilted"),
+            (4, 0, "already lies on the boundary plane"),
+            (0, 0, "single-face boundary"),
+        ] {
+            let (mut a, n) = boxed();
+            let b = if z == 0 {
+                n.clone()
+            } else {
+                boundary(&mut a, z, rise)
+            };
+            typed(&mut a, &format!("MoveFace\n{n}\n5,5,4\nToBoundary\n{b}\n"));
+            assert!(last(&a).contains(reason), "{:?}", a.hud.cmd.transcript());
+            assert_eq!(measured(&a, &n).0["kind"], "box");
+        }
     }
 
     #[test]
