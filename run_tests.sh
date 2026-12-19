@@ -762,7 +762,7 @@ if command -v cargo >/dev/null 2>&1; then
         run "Rust native host prototype (openNURBS read, chrome, viewports, authoritative document, offscreen pixels)" \
             env NARWHAL_HOST_REQUIRE_OPENNURBS=1 NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE=1 \
             NARWHAL_OPENNURBS_TREE="$OBSERVER_WORK/rhino3dm-8.35.0" NARWHAL_OPENNURBS_BUILD="$OBSERVER_WORK/on-observe-pic" \
-            NARWHAL_GEOMETRY_CORE_DIR="$ROOT/native/geometry_core/target/release" LD_LIBRARY_PATH="$OCCT_LIBS" \
+            NARWHAL_GEOMETRY_CORE_DIR="$ROOT/native/geometry_core/target/release" LD_LIBRARY_PATH="$OCCT_LIBS:$ROOT/native/geometry_core/target/release" \
             cargo +1.95.0 test --manifest-path native/narwhal_host/Cargo.toml --locked --offline --jobs 2
         # The exact host (OCCT solids, Cap/tapered extrusion through the converter
         # supervisor) is cfg(feature = "exact"); without this step those tests never run.

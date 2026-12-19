@@ -225,9 +225,12 @@ class HarnessTests(unittest.TestCase):
         writer.write_text('#!/bin/sh\nexit 0\n')
         writer.chmod(0o755)
         # The runner's own Cargo job default (2) is under test, so the caller's
-        # CARGO_BUILD_JOBS must not leak into the fixture environment.
+        # CARGO_BUILD_JOBS must not leak into the fixture environment. Nor may an
+        # enclosing gate's profile (NW_GATE_PROFILE=lean skips suites under test).
         self.env = {k: v for k, v in os.environ.items()
-                    if not k.startswith(('NARWHAL', 'HARNESS_')) and k != 'CARGO_BUILD_JOBS'}
+                    if not k.startswith(('NARWHAL', 'HARNESS_', 'NW_GATE_', 'GATE_'))
+                    and k != 'CARGO_BUILD_JOBS'}
+        self.env['NW_GATE_PROFILE'] = 'full'
         self.env.update(PATH=str(self.root / 'bin') + os.pathsep + os.environ['PATH'],
                         TMPDIR=str(self.root / 'scratch'), HARNESS_CALLS=str(self.calls),
                         DISPLAY='fixture-only', WAYLAND_DISPLAY='', PYTHONDONTWRITEBYTECODE='1',

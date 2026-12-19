@@ -384,7 +384,7 @@ class VariableFilletTests(unittest.TestCase):
                                  original)
         self.assertIsNone(bridge.bevel_edges_occt(source, 1, chamfer=True,
                                                 edge_radii={1: (0.5, 1.5)}))
-        self.assertIn("chamfers", bridge.last_occt_decline())
+        self.assertIn("one chamfer distance per edge", bridge.last_occt_decline())
         self.assertIsNone(bridge.bevel_edges_occt(source, 1, edge_indices=[2],
                                                 edge_radii={1: (0.5, 1.5)}))
         self.assertIn("outside", bridge.last_occt_decline())
