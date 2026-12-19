@@ -7,6 +7,8 @@
 //! separately qualified host integration.
 pub mod attribute_usertext;
 pub mod cage_session;
+pub mod dimension;
+pub mod dimension_solve;
 pub mod dir_plan;
 pub mod document_usertext;
 pub mod edgesrf;

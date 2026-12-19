@@ -4,6 +4,8 @@ All notable public changes will be recorded here. Narwhal 3D is an extremely ear
 
 ## Unreleased
 
+- **Driving dimension core (native):** the command core can now infer a planar dimension from a picked point, line, circle, arc or curve pair, offer the alternative interpretations for a quick toggle, and solve Driving dimensions locally with a damped least-squares step. Conflicting, redundant, unsatisfiable or non-convergent dimensions degrade to Reference with a non-modal message and leave geometry unchanged. See [the design](docs/DIMENSION_DRIVING.md).
+
 ## 0.4.15 — 2026-11-28
 
 Changes since the published 0.4.14 packages:
