@@ -3216,6 +3216,30 @@
       "note": "Inline retirement: Python quantization dict/loop and degenerate-triangle filter inside _weld_with_remap were deleted; thin wrapper remains to delegate to required narwhal3d/native_pure.py weld_with_remap."
     },
     {
+      "id": "bridge-weld-tessellation-edges",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_weld_tessellation_edges"
+      ],
+      "inline": true,
+      "bytes": 212,
+      "native_adapter": "narwhal3d/native_pure.py",
+      "native_replacement": "native/pure_core/src/weld.rs weld_mesh_with_edges + narwhal_pure_core_weld_mesh_edges_v1 via narwhal3d/native_pure.py weld_mesh_buffers",
+      "status": "retired",
+      "reachable": "none: bridge._weld_tessellation_edges routes through _weld_arrays to required native_pure.weld_mesh_buffers with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/weld.rs",
+          "spike/test_weld_buffers.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/weld.rs weld_mesh_with_edges omits edge endpoint canonicalization (pairs.push([ra, rb])): weld_mesh_with_edges_canonicalizes_dedups_sorts_and_drops_collapsed, ffi_weld_mesh_edges_maybe_uninit_and_refusals, test_frozen_530_golden_half_quantum_and_signed_zero_bit_identical, and test_bridge_returns_ndarray_views_and_zero_copy_consumes_them RED"
+        ]
+      },
+      "issue": 547,
+      "note": "Inline retirement: Python edge-remapping, min/max canonicalization, set deduplication, and sorted() loop inside _weld_tessellation_edges were deleted; thin wrapper returns zero-copy ndarray views over Rust flat buffers."
+    },
+    {
       "id": "analysis-curve-bounding-box",
       "python_file": "narwhal3d/analysis.py",
       "symbols": [

@@ -1215,6 +1215,7 @@
       "spike/test_usage_monitor.py",
       "spike/test_visibility.py",
       "spike/test_welcome_v44.py",
+      "spike/test_weld_buffers.py",
       "spike/test_what.py",
       "spike/test_windows_build.py",
       "spike/test_windows_collector.py",
