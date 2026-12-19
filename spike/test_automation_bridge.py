@@ -118,6 +118,7 @@ def app_fixture(rows=None, names=()):
         file=types.SimpleNamespace(Objects=table, Layers=[object()]),
         current_layer_index=0, object_count=lambda: len(table),
         unit_system=lambda: "Millimeters", absolute_tolerance=lambda: 0.01,
+        angle_tolerance_degrees=lambda: 1.0, relative_tolerance=lambda: 0.01,
         blender_name_for=lambda _oid: None)
     return types.SimpleNamespace(model=model, ctx=Selection(names),
                                  doc_title=lambda: "Untitled", doc_modified=lambda: False)
@@ -228,6 +229,8 @@ class Controls(unittest.TestCase):
         document = reader.read(TOOL, {})
         self.assertEqual(document, {"object_count": 1, "layer_count": 1,
                                    "unit_system": "Millimeters", "tolerance": .01,
+                                   "angle_tolerance_degrees": 1.0,
+                                   "relative_tolerance": 0.01,
                                    "current_layer_index": 0, "title": "Untitled",
                                    "modified": False, "revision": None})
         self.assertEqual(app.model.file.Objects.iterations, 0)
@@ -259,6 +262,14 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(self.tools.ReadError, "^read_failed$"):
             self.reader(app).read(TOOL, {})
         app.model.absolute_tolerance = lambda: float("inf")
+        with self.assertRaisesRegex(self.tools.ReadError, "^read_failed$"):
+            self.reader(app).read(TOOL, {})
+        app = app_fixture()
+        app.model.angle_tolerance_degrees = lambda: float("nan")
+        with self.assertRaisesRegex(self.tools.ReadError, "^read_failed$"):
+            self.reader(app).read(TOOL, {})
+        app = app_fixture()
+        app.model.relative_tolerance = lambda: -0.01
         with self.assertRaisesRegex(self.tools.ReadError, "^read_failed$"):
             self.reader(app).read(TOOL, {})
 

@@ -14,7 +14,7 @@ pub const READS: [(&str, &str, &str); 11] = [
     (
         "narwhal.document_summary",
         "narwhal_document_summary",
-        "Read units, tolerance and bounded document metadata; authoritative revision is unavailable.",
+        "Read units, absolute/angle/relative tolerances and bounded document metadata; authoritative revision is unavailable.",
     ),
     (
         "narwhal.selection_summary",

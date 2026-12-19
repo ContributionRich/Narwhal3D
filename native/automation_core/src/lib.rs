@@ -15,6 +15,7 @@ pub mod conversation;
 pub mod curve_detail_page;
 pub mod curve_inspection;
 pub mod diagnostics;
+pub mod document_settings;
 pub mod evidence_contract;
 pub mod export_action;
 mod group_casefold;
@@ -219,6 +220,11 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     {
         return Ok(
             json!({"status":"group_creation_plan","plan":group_state::creation(groups,objects,layers,name,new_id)?}),
+        );
+    }
+    if let Input::PlanDocumentSettings { action, current } = request {
+        return Ok(
+            json!({"status":"document_settings_plan","plan":document_settings::plan_settings(&action, &current)?}),
         );
     }
     if let Input::VerifyGroupMembers { expected, actual } = request {

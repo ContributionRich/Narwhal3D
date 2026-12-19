@@ -7,6 +7,7 @@ Blender integration. Required native components fail explicitly when unavailable
 from __future__ import annotations
 
 import contextlib
+import math
 import sys
 
 import rhino3dm as r3
@@ -1082,9 +1083,31 @@ class NarwhalModel:
 
     def set_absolute_tolerance(self, value) -> float:
         v = float(value)
-        if not v > 0.0:
+        if not math.isfinite(v) or not v > 0.0:
             raise ValueError("the absolute tolerance must be greater than zero")
         self.file.Settings.ModelAbsoluteTolerance = v
+        return v
+
+    def angle_tolerance_degrees(self) -> float:
+        """The document's angle tolerance in degrees (host `File3dm.Settings` stores radians)."""
+        return math.degrees(float(self.file.Settings.ModelAngleToleranceRadians))
+
+    def set_angle_tolerance_degrees(self, value) -> float:
+        v = float(value)
+        if not math.isfinite(v) or not v > 0.0:
+            raise ValueError("the angle tolerance must be greater than zero")
+        self.file.Settings.ModelAngleToleranceRadians = math.radians(v)
+        return v
+
+    def relative_tolerance(self) -> float:
+        """The document's relative tolerance ratio (from host `File3dm.Settings`)."""
+        return float(self.file.Settings.ModelRelativeTolerance)
+
+    def set_relative_tolerance(self, value) -> float:
+        v = float(value)
+        if not math.isfinite(v) or not v > 0.0:
+            raise ValueError("the relative tolerance must be greater than zero")
+        self.file.Settings.ModelRelativeTolerance = v
         return v
 
     def custom_unit_scale(self) -> float | None:
@@ -1887,7 +1910,12 @@ class NarwhalModel:
 
     def _snapshot_document(self, by_id, names):
         out = _Snapshot()
-        out.settings = (self.unit_system(), self.absolute_tolerance())
+        out.settings = (
+            self.unit_system(),
+            self.absolute_tolerance(),
+            float(self.file.Settings.ModelAngleToleranceRadians),
+            self.relative_tolerance(),
+        )
         # Native mode retains an immutable Rust state handle, not a copied table.
         # The same document undo record still groups metadata and geometry changes.
         out.strings = self._document_metadata.snapshot()
@@ -2085,9 +2113,14 @@ class NarwhalModel:
             self._layer_states_cache = None
         settings = getattr(snap, "settings", None)
         if settings:
-            # Undoing `Units` restores unit and tolerance with the geometry.
+            # Undoing `Units` or `document_settings` restores unit and all tolerances with geometry.
+            # settings[2] stores raw ModelAngleToleranceRadians to avoid degree/radian round-trip drift.
             self.file.Settings.ModelUnitSystem = getattr(r3.UnitSystem, settings[0])
             self.file.Settings.ModelAbsoluteTolerance = float(settings[1])
+            if len(settings) >= 3:
+                self.file.Settings.ModelAngleToleranceRadians = float(settings[2])
+            if len(settings) >= 4:
+                self.file.Settings.ModelRelativeTolerance = float(settings[3])
         target = getattr(snap, "by_id", None)
         if target is None:
             target = {str(e["id"]): e for e in snap}

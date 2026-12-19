@@ -741,7 +741,8 @@ fn classify_action_field(op: &str, key: &str) -> ChangeCategory {
     match (op, key) {
         ("attributes" | "create_layer" | "create_group", "name") => ChangeCategory::OutputName,
         ("attributes", "layer_id" | "color" | "visible")
-        | ("create_layer", "parent_id" | "color") => ChangeCategory::Attribute,
+        | ("create_layer", "parent_id" | "color")
+        | ("document_settings", _) => ChangeCategory::Attribute,
         (_, "source" | "left" | "right" | "sections" | "sources" | "object_ids") => {
             ChangeCategory::Reference
         }
