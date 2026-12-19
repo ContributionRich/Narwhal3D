@@ -1386,6 +1386,111 @@ class ModelingHost(unittest.TestCase):
         self.assertEqual(len(self.m.file.Layers), layers_before)
         self.assertEqual(len(self.ctx.undo.undo_names()), undo_before)
 
+    def test_update_layer_review_undo_layers_read_and_refusals(self):
+        from narwhal3d.automation_tools import ApplicationReader
+        self.ctx.undo.begin('Owned layer fixtures')
+        work_idx = self.m.add_layer('Work', (10, 20, 30))
+        sib_idx = self.m.add_layer('Sibling', (40, 50, 60))
+        self.m.set_layer_visible(sib_idx, False)
+        self.m.set_layer_locked(sib_idx, True)
+        self.ctx.undo.end()
+        default_id = str(self.m.file.Layers[0].Id)
+        work_id = str(self.m.file.Layers[work_idx].Id)
+        sib_id = str(self.m.file.Layers[sib_idx].Id)
+
+        # 1. Review mode updates name/color/current in one Undo record and reflects in narwhal.layers.
+        token, descriptor = self.stage([
+            step('edit', dict(
+                op='update_layer',
+                layer_id=work_id,
+                name='Frame',
+                color=[200, 100, 50],
+                make_current=True,
+            ))
+        ])
+        self.assertEqual(descriptor['status'], 'modeling_review_required')
+        self.w.modeling_exchange('decide_modeling', DOC, ticket=descriptor['ticket'],
+                                 current=ai_modeling.context(self.app, DOC), allow=True)
+        result = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(token, [result], DOC)
+        self.assertFalse(result['is_error'], result)
+        fact = result['output']['layer']
+        self.assertEqual(fact['name'], 'Frame')
+        self.assertEqual(fact['color'], [200, 100, 50, 255])
+        self.assertTrue(fact['is_current'])
+        self.assertEqual(self.m.current_layer_index, work_idx)
+
+        reader = ApplicationReader(self.app, '0.0.0')
+        layers_page = reader.read('narwhal.layers', {'offset': 0, 'limit': 32})['layers']
+        work_row = next(r for r in layers_page if r['layer_id'] == work_id.lower())
+        self.assertEqual(work_row['name'], 'Frame')
+        ws = reader.read('narwhal.workspace', {})
+        self.assertEqual(ws['current_layer_index'], work_idx)
+
+        # Undo restores previous name, color, and current_layer_index; Redo re-applies them.
+        self.assertEqual(len(self.ctx.undo.undo_names()), 2)
+        self.ctx.undo_last()
+        self.assertEqual(self.m.file.Layers[work_idx].Name, 'Work')
+        self.assertEqual(list(self.m.file.Layers[work_idx].Color), [10, 20, 30, 255])
+        self.assertEqual(self.m.current_layer_index, 0)
+        self.ctx.redo_last()
+        self.assertEqual(self.m.file.Layers[work_idx].Name, 'Frame')
+        self.assertEqual(self.m.current_layer_index, work_idx)
+
+        # 2. Refusals (duplicate sibling name, hiding/locking current, making hidden/locked current) leave zero extra Undo.
+        self.w.modeling_exchange('modeling_mode', DOC, mode='build')
+        undo_before = len(self.ctx.undo.undo_names())
+        for bad_action, expected_reason in [
+            (dict(op='update_layer', layer_id=sib_id, name='frame'), 'duplicate_layer_name'),
+            (dict(op='update_layer', layer_id=work_id, visible=False), 'current_layer_cannot_be_hidden'),
+            (dict(op='update_layer', layer_id=work_id, locked=True), 'current_layer_cannot_be_locked'),
+            (dict(op='update_layer', layer_id=sib_id, make_current=True), 'current_layer_cannot_be_hidden'),
+        ]:
+            token, descriptor = self.stage([step('bad', bad_action)], continuation=True)
+            res = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+            self.w.record_results(token, [res], DOC)
+            self.assertTrue(res['is_error'])
+            self.assertEqual(res['output']['reason'], expected_reason)
+            self.assertEqual(len(self.ctx.undo.undo_names()), undo_before)
+
+        # Combining make_current=True with visible=False is refused at conversation acceptance before staging.
+        self.call += 1
+        prepared = self.w.prepare(DOC, continuation=True)
+        bad_combo = dict(label='Bad combo', steps=[step('bad_combo', dict(
+            op='update_layer', layer_id=default_id, visible=False, make_current=True,
+        ))])
+        combo_outcome = self.w.finish(base.send(prepared, base.payload(
+            'openai_compatible', '', [(f'batch_{self.call}', 'narwhal_model', bad_combo)])), DOC)
+        self.assertNotEqual(combo_outcome['status'], 'tool_calls', combo_outcome)
+        self.assertEqual(len(self.ctx.undo.undo_names()), undo_before)
+
+        # Simultaneous unhide + unlock + make_current succeeds and updates narwhal.layers.
+        token, descriptor = self.stage([step('unblock', dict(
+            op='update_layer', layer_id=sib_id, visible=True, locked=False, make_current=True,
+        ))], continuation=True)
+        ok_res = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(token, [ok_res], DOC)
+        self.assertFalse(ok_res['is_error'], ok_res)
+        self.assertEqual(self.m.current_layer_index, sib_idx)
+        layers_after = reader.read('narwhal.layers', {'offset': 0, 'limit': 32})['layers']
+        sib_row = next(r for r in layers_after if r['layer_id'] == sib_id.lower())
+        self.assertTrue(sib_row['visible_local'])
+        self.assertFalse(sib_row['locked_local'])
+
+        # Precaught undo snapshot refreshes current_layer_id when current layer changed before note_change().
+        default_idx = 0
+        self.m.precapture_snapshot(lambda: (len(self.m.file.Objects), len(self.m.file.Layers)))
+        self.m.set_current_layer(default_idx)
+        token, descriptor = self.stage([step('recolor_cur', dict(
+            op='update_layer', layer_id=work_id, make_current=True,
+        ))], continuation=True)
+        precap_res = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(token, [precap_res], DOC)
+        self.assertFalse(precap_res['is_error'], precap_res)
+        self.assertEqual(self.m.current_layer_index, work_idx)
+        self.ctx.undo_last()
+        self.assertEqual(self.m.current_layer_index, default_idx)
+
     def test_create_group_explicit_uuids_undo_redo_save_and_rollback(self):
         rows = self.apply([
             step('a', dict(op='box', origin=[0, 0, 0], size=[2, 2, 2])),

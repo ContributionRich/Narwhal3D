@@ -3556,6 +3556,22 @@ pub enum Input {
         #[serde(deserialize_with = "crate::workspace::explicit_parent")]
         parent_id: Option<String>,
     },
+    ValidateUpdateLayer {
+        layers: Vec<crate::workspace::NamedLayerRow>,
+        #[serde(deserialize_with = "crate::workspace::explicit_parent")]
+        current_layer_id: Option<String>,
+        layer_id: String,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        color: Option<[u8; 3]>,
+        #[serde(default)]
+        visible: Option<bool>,
+        #[serde(default)]
+        locked: Option<bool>,
+        #[serde(default)]
+        make_current: Option<bool>,
+    },
     PlanSelection {
         mode: crate::ai_selection::SelectionMode,
         object_ids: Vec<String>,

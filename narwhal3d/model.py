@@ -134,6 +134,7 @@ class _Snapshot(list):
 
     settings = None
     layers = None
+    current_layer_id = None
     groups = None
     materials = None
     material_layers = None
@@ -1820,8 +1821,8 @@ class NarwhalModel:
             return None
         snap = held[0]
         fresh = self._snapshot_document({}, {})
-        for field in ('settings', 'strings', 'layers', 'groups', 'materials',
-                      'material_layers', 'linetypes', 'linetype_layers'):
+        for field in ('settings', 'strings', 'layers', 'current_layer_id', 'groups',
+                      'materials', 'material_layers', 'linetypes', 'linetype_layers'):
             setattr(snap, field, getattr(fresh, field))
         return snap
 
@@ -1892,6 +1893,11 @@ class NarwhalModel:
         # The same document undo record still groups metadata and geometry changes.
         out.strings = self._document_metadata.snapshot()
         out.layers = self.layer_records()           # layer edits participate in undo
+        out.current_layer_id = (
+            str(self.file.Layers[self.current_layer_index].Id)
+            if 0 <= self.current_layer_index < len(self.file.Layers)
+            else None
+        )
         out.groups = self.group_records()           # preserve table and memberships together
         out.materials = self.material_records()
         out.material_layers = tuple((str(layer.Id), layer.RenderMaterialIndex)
@@ -2031,12 +2037,24 @@ class NarwhalModel:
         groups = getattr(snap, "groups", None)
         whole = False
         if layers and layers != self.layer_records():
-            current_id = (str(self.file.Layers[self.current_layer_index].Id)
-                          if self.current_layer_index < len(self.file.Layers) else None)
+            current_id = getattr(snap, "current_layer_id", None)
+            if current_id is None:
+                current_id = (str(self.file.Layers[self.current_layer_index].Id)
+                              if self.current_layer_index < len(self.file.Layers) else None)
             self._replace_layer_table(layers)
             self.current_layer_index = next(
                 (i for i, r_ in enumerate(layers) if r_["Id"] == current_id), 0)
             whole = True                   # a new File3dm: nothing is shared any more
+        else:
+            snap_current_id = getattr(snap, "current_layer_id", None)
+            if snap_current_id is not None:
+                target_idx = next(
+                    (i for i in range(len(self.file.Layers))
+                     if str(self.file.Layers[i].Id) == snap_current_id),
+                    None,
+                )
+                if target_idx is not None:
+                    self.current_layer_index = target_idx
         if groups is not None and groups != self.group_records():
             self._replace_group_table(groups)
             # Group indices are positional. Re-add every object from the target so

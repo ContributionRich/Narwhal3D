@@ -143,31 +143,22 @@ fn inherited_flags_with_depth(
     }
 }
 
-/// Validate creating one empty layer against the live document layer table.
-///
-/// Enforces bounded names, explicit parent/root (`None` for root; nil UUID is
-/// refused), table and depth limits, sibling name uniqueness (case-insensitive),
-/// and inherited lock/visibility policy (never bypassing a locked or hidden
-/// parent or ancestor).
-pub fn validate_create_layer(
-    layers: Vec<NamedLayerRow>,
-    name: &str,
-    parent_id: Option<&str>,
-) -> Result<Value, &'static str> {
-    if !valid_layer_name(name) {
-        return Err("invalid_layer_name");
-    }
-    if let Some(pid) = parent_id
-        && !valid_parent_id(pid)
-    {
-        return Err("invalid_parent_id");
-    }
-    if layers.len() > MAX_LAYERS {
-        return Err("too_many_layers");
-    }
-    if layers.len() == MAX_LAYERS {
-        return Err("layer_limit_reached");
-    }
+fn map_parent_chain_error<T>(result: Result<T, &'static str>) -> Result<T, &'static str> {
+    result.map_err(|err| match err {
+        "unknown_target" => "parent_layer_not_found",
+        "missing_parent" => "parent_chain_broken",
+        "cycle" => "parent_cycle",
+        "depth_limit" => "layer_depth_limit",
+        other => other,
+    })
+}
+
+type NamedLayerTables = (
+    BTreeMap<String, LayerRow>,
+    BTreeMap<String, (Option<String>, String)>,
+);
+
+fn build_named_layer_tables(layers: Vec<NamedLayerRow>) -> Result<NamedLayerTables, &'static str> {
     let mut index = BTreeMap::new();
     let mut names = BTreeMap::new();
     for layer in layers {
@@ -199,16 +190,39 @@ pub fn validate_create_layer(
         }
         names.insert(id, (parent, layer.name));
     }
+    Ok((index, names))
+}
+
+/// Validate creating one empty layer against the live document layer table.
+///
+/// Enforces bounded names, explicit parent/root (`None` for root; nil UUID is
+/// refused), table and depth limits, sibling name uniqueness (case-insensitive),
+/// and inherited lock/visibility policy (never bypassing a locked or hidden
+/// parent or ancestor).
+pub fn validate_create_layer(
+    layers: Vec<NamedLayerRow>,
+    name: &str,
+    parent_id: Option<&str>,
+) -> Result<Value, &'static str> {
+    if !valid_layer_name(name) {
+        return Err("invalid_layer_name");
+    }
+    if let Some(pid) = parent_id
+        && !valid_parent_id(pid)
+    {
+        return Err("invalid_parent_id");
+    }
+    if layers.len() > MAX_LAYERS {
+        return Err("too_many_layers");
+    }
+    if layers.len() == MAX_LAYERS {
+        return Err("layer_limit_reached");
+    }
+    let (index, names) = build_named_layer_tables(layers)?;
     let normalized_parent = parent_id.map(str::to_ascii_lowercase);
     let depth = if let Some(pid) = normalized_parent.as_deref() {
-        let (visible, locked, ancestors) = match inherited_flags_with_depth(&index, pid) {
-            Ok(result) => result,
-            Err("unknown_target") => return Err("parent_layer_not_found"),
-            Err("missing_parent") => return Err("parent_chain_broken"),
-            Err("cycle") => return Err("parent_cycle"),
-            Err("depth_limit") => return Err("layer_depth_limit"),
-            Err(other) => return Err(other),
-        };
+        let (visible, locked, ancestors) =
+            map_parent_chain_error(inherited_flags_with_depth(&index, pid))?;
         if ancestors >= MAX_ANCESTORS {
             return Err("layer_depth_limit");
         }
@@ -236,6 +250,136 @@ pub fn validate_create_layer(
         "locked": false,
         "inherited_visible": true,
         "inherited_locked": false,
+        "depth": depth,
+        "source": "document_layer_parent_chain",
+    }))
+}
+
+pub struct UpdateLayerInput<'a> {
+    pub layers: Vec<NamedLayerRow>,
+    pub current_layer_id: Option<&'a str>,
+    pub layer_id: &'a str,
+    pub name: Option<&'a str>,
+    pub color: Option<[u8; 3]>,
+    pub visible: Option<bool>,
+    pub locked: Option<bool>,
+    pub make_current: Option<bool>,
+}
+
+/// Validate updating one existing layer (rename, color, visibility, lock, or
+/// making it the current layer) against the live document layer table.
+///
+/// Enforces bounded names, sibling name uniqueness (case-insensitive, excluding
+/// the target layer itself), and the application rule that the current layer
+/// cannot be hidden or locked (including inherited ancestor states and
+/// simultaneous `make_current` combinations).
+pub fn validate_update_layer(input: UpdateLayerInput<'_>) -> Result<Value, &'static str> {
+    if !valid_parent_id(input.layer_id) {
+        return Err("invalid_layer_id");
+    }
+    if input.name.is_none()
+        && input.color.is_none()
+        && input.visible.is_none()
+        && input.locked.is_none()
+        && input.make_current != Some(true)
+    {
+        return Err("empty_layer_update");
+    }
+    if let Some(name) = input.name
+        && !valid_layer_name(name)
+    {
+        return Err("invalid_layer_name");
+    }
+    if input.make_current == Some(true) && input.visible == Some(false) {
+        return Err("current_layer_cannot_be_hidden");
+    }
+    if input.make_current == Some(true) && input.locked == Some(true) {
+        return Err("current_layer_cannot_be_locked");
+    }
+    let current_id = input.current_layer_id.ok_or("current_layer_not_found")?;
+    if !valid_parent_id(current_id) {
+        return Err("invalid_current_layer_id");
+    }
+    if input.layers.len() > MAX_LAYERS {
+        return Err("too_many_layers");
+    }
+    let (mut index, names) = build_named_layer_tables(input.layers)?;
+    let canon_id = input.layer_id.to_ascii_lowercase();
+    let current_canon = current_id.to_ascii_lowercase();
+    if !index.contains_key(&current_canon) {
+        return Err("current_layer_not_found");
+    }
+    let (target_parent, existing_name, orig_visible, orig_locked) = {
+        let row = index.get(&canon_id).ok_or("layer_not_found")?;
+        let (_, existing_name) = names.get(&canon_id).ok_or("layer_not_found")?;
+        (
+            row.parent_id.clone(),
+            existing_name.as_str(),
+            row.visible,
+            row.locked,
+        )
+    };
+    if let Some(new_name) = input.name {
+        let needle = new_name.to_lowercase();
+        if names.iter().any(|(id, (parent, existing))| {
+            id != &canon_id && *parent == target_parent && existing.trim().to_lowercase() == needle
+        }) {
+            return Err("duplicate_layer_name");
+        }
+    }
+    let next_visible = input.visible.unwrap_or(orig_visible);
+    let next_locked = input.locked.unwrap_or(orig_locked);
+    let is_currently_current = current_canon == canon_id;
+    let will_be_current = is_currently_current || input.make_current == Some(true);
+    if (input.make_current == Some(true) || input.visible == Some(false))
+        && will_be_current
+        && !next_visible
+    {
+        return Err("current_layer_cannot_be_hidden");
+    }
+    if (input.make_current == Some(true) || input.locked == Some(true))
+        && will_be_current
+        && next_locked
+    {
+        return Err("current_layer_cannot_be_locked");
+    }
+    if let Some(row) = index.get_mut(&canon_id) {
+        row.visible = next_visible;
+        row.locked = next_locked;
+    }
+    let (inherited_visible, inherited_locked, depth) =
+        map_parent_chain_error(inherited_flags_with_depth(&index, &canon_id))?;
+    let effective_current = if input.make_current == Some(true) {
+        canon_id.as_str()
+    } else {
+        current_canon.as_str()
+    };
+    if input.make_current == Some(true)
+        || input.visible == Some(false)
+        || input.locked == Some(true)
+    {
+        let (cur_vis, cur_lock, _) =
+            map_parent_chain_error(inherited_flags_with_depth(&index, effective_current))?;
+        if !cur_vis {
+            return Err("current_layer_cannot_be_hidden");
+        }
+        if cur_lock {
+            return Err("current_layer_cannot_be_locked");
+        }
+    }
+    let next_name = input.name.unwrap_or(existing_name);
+    Ok(json!({
+        "allowed": true,
+        "layer_id": canon_id,
+        "name": next_name,
+        "parent_id": target_parent,
+        "color": input.color,
+        "visible": next_visible,
+        "locked": next_locked,
+        "make_current": input.make_current == Some(true),
+        "is_current": will_be_current,
+        "inherited_visible": inherited_visible,
+        "inherited_locked": inherited_locked,
         "depth": depth,
         "source": "document_layer_parent_chain",
     }))
@@ -742,6 +886,277 @@ mod tests {
         assert_eq!(
             validate_create_layer(full, "Overflow", None),
             Err("layer_limit_reached")
+        );
+    }
+
+    #[test]
+    fn update_layer_validates_names_sibling_uniqueness_and_current_layer_rules() {
+        let rows = || {
+            vec![
+                named_row(ROOT, "Default", None, true, false),
+                named_row(CHILD, "Details", Some(ROOT), true, false),
+                named_row(SIBLING, "Dimensions", Some(ROOT), false, true),
+                named_row(LEAF, "Details", None, true, false),
+            ]
+        };
+
+        // Rename/recolor current root layer succeeds; sibling name under another parent ("Details" at root) is allowed to be reused only if unique at that parent.
+        let plan = validate_update_layer(UpdateLayerInput {
+            layers: rows(),
+            current_layer_id: Some(ROOT),
+            layer_id: &ROOT.to_ascii_uppercase(),
+            name: Some("Model"),
+            color: Some([20, 40, 60]),
+            visible: None,
+            locked: None,
+            make_current: None,
+        })
+        .unwrap();
+        assert_eq!(plan["layer_id"], ROOT);
+        assert_eq!(plan["name"], "Model");
+        assert_eq!(plan["color"], json!([20, 40, 60]));
+        assert_eq!(plan["visible"], true);
+        assert_eq!(plan["locked"], false);
+        assert_eq!(plan["is_current"], true);
+
+        // Renaming a layer to its own name (case-preserving or case-changing) is allowed.
+        assert!(
+            validate_update_layer(UpdateLayerInput {
+                layers: rows(),
+                current_layer_id: Some(ROOT),
+                layer_id: CHILD,
+                name: Some("details"),
+                color: None,
+                visible: None,
+                locked: None,
+                make_current: None,
+            })
+            .is_ok()
+        );
+
+        // Sibling uniqueness is enforced case-insensitively under the same parent.
+        assert_eq!(
+            validate_update_layer(UpdateLayerInput {
+                layers: rows(),
+                current_layer_id: Some(ROOT),
+                layer_id: SIBLING,
+                name: Some("DETAILS"),
+                color: None,
+                visible: None,
+                locked: None,
+                make_current: None,
+            }),
+            Err("duplicate_layer_name")
+        );
+        // Same name as a non-sibling (under a different parent) is permitted.
+        assert!(
+            validate_update_layer(UpdateLayerInput {
+                layers: rows(),
+                current_layer_id: Some(ROOT),
+                layer_id: ROOT,
+                name: Some("Dimensions"),
+                color: None,
+                visible: None,
+                locked: None,
+                make_current: None,
+            })
+            .is_ok()
+        );
+
+        // Hiding or locking the current layer is refused.
+        assert_eq!(
+            validate_update_layer(UpdateLayerInput {
+                layers: rows(),
+                current_layer_id: Some(ROOT),
+                layer_id: ROOT,
+                name: None,
+                color: None,
+                visible: Some(false),
+                locked: None,
+                make_current: None,
+            }),
+            Err("current_layer_cannot_be_hidden")
+        );
+        assert_eq!(
+            validate_update_layer(UpdateLayerInput {
+                layers: rows(),
+                current_layer_id: Some(ROOT),
+                layer_id: ROOT,
+                name: None,
+                color: None,
+                visible: None,
+                locked: Some(true),
+                make_current: None,
+            }),
+            Err("current_layer_cannot_be_locked")
+        );
+
+        // Making a hidden or locked layer current without unhiding/unlocking it is refused.
+        assert_eq!(
+            validate_update_layer(UpdateLayerInput {
+                layers: rows(),
+                current_layer_id: Some(ROOT),
+                layer_id: SIBLING,
+                name: None,
+                color: None,
+                visible: None,
+                locked: Some(false),
+                make_current: Some(true),
+            }),
+            Err("current_layer_cannot_be_hidden")
+        );
+        assert_eq!(
+            validate_update_layer(UpdateLayerInput {
+                layers: rows(),
+                current_layer_id: Some(ROOT),
+                layer_id: SIBLING,
+                name: None,
+                color: None,
+                visible: Some(true),
+                locked: None,
+                make_current: Some(true),
+            }),
+            Err("current_layer_cannot_be_locked")
+        );
+
+        // Simultaneously unhiding + unlocking + making current succeeds.
+        let unblocked = validate_update_layer(UpdateLayerInput {
+            layers: rows(),
+            current_layer_id: Some(ROOT),
+            layer_id: SIBLING,
+            name: None,
+            color: None,
+            visible: Some(true),
+            locked: Some(false),
+            make_current: Some(true),
+        })
+        .unwrap();
+        assert_eq!(unblocked["visible"], true);
+        assert_eq!(unblocked["locked"], false);
+        assert_eq!(unblocked["is_current"], true);
+
+        // Combining make_current: true with visible: false or locked: true is refused.
+        assert_eq!(
+            validate_update_layer(UpdateLayerInput {
+                layers: rows(),
+                current_layer_id: Some(ROOT),
+                layer_id: CHILD,
+                name: None,
+                color: None,
+                visible: Some(false),
+                locked: None,
+                make_current: Some(true),
+            }),
+            Err("current_layer_cannot_be_hidden")
+        );
+        assert_eq!(
+            validate_update_layer(UpdateLayerInput {
+                layers: rows(),
+                current_layer_id: Some(ROOT),
+                layer_id: CHILD,
+                name: None,
+                color: None,
+                visible: None,
+                locked: Some(true),
+                make_current: Some(true),
+            }),
+            Err("current_layer_cannot_be_locked")
+        );
+
+        // Hiding/locking a parent of the current layer is refused via inherited check.
+        assert_eq!(
+            validate_update_layer(UpdateLayerInput {
+                layers: rows(),
+                current_layer_id: Some(CHILD),
+                layer_id: ROOT,
+                name: None,
+                color: None,
+                visible: Some(false),
+                locked: None,
+                make_current: None,
+            }),
+            Err("current_layer_cannot_be_hidden")
+        );
+        assert_eq!(
+            validate_update_layer(UpdateLayerInput {
+                layers: rows(),
+                current_layer_id: Some(CHILD),
+                layer_id: ROOT,
+                name: None,
+                color: None,
+                visible: None,
+                locked: Some(true),
+                make_current: None,
+            }),
+            Err("current_layer_cannot_be_locked")
+        );
+
+        // Unknown layer_id, invalid UUID, bad names, and empty no-op are refused by name.
+        assert_eq!(
+            validate_update_layer(UpdateLayerInput {
+                layers: rows(),
+                current_layer_id: Some(ROOT),
+                layer_id: MISSING,
+                name: Some("Valid"),
+                color: None,
+                visible: None,
+                locked: None,
+                make_current: None,
+            }),
+            Err("layer_not_found")
+        );
+        assert_eq!(
+            validate_update_layer(UpdateLayerInput {
+                layers: rows(),
+                current_layer_id: Some(ROOT),
+                layer_id: NIL_UUID,
+                name: Some("Valid"),
+                color: None,
+                visible: None,
+                locked: None,
+                make_current: None,
+            }),
+            Err("invalid_layer_id")
+        );
+        assert_eq!(
+            validate_update_layer(UpdateLayerInput {
+                layers: rows(),
+                current_layer_id: Some(ROOT),
+                layer_id: CHILD,
+                name: None,
+                color: None,
+                visible: None,
+                locked: None,
+                make_current: None,
+            }),
+            Err("empty_layer_update")
+        );
+        assert_eq!(
+            validate_update_layer(UpdateLayerInput {
+                layers: rows(),
+                current_layer_id: Some(ROOT),
+                layer_id: CHILD,
+                name: Some("A::B"),
+                color: None,
+                visible: None,
+                locked: None,
+                make_current: None,
+            }),
+            Err("invalid_layer_name")
+        );
+        // A missing current_layer_id cannot bypass current-layer protection.
+        assert_eq!(
+            validate_update_layer(UpdateLayerInput {
+                layers: rows(),
+                current_layer_id: None,
+                layer_id: ROOT,
+                name: None,
+                color: None,
+                visible: Some(false),
+                locked: None,
+                make_current: None,
+            }),
+            Err("current_layer_not_found")
         );
     }
 }

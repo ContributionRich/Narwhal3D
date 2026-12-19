@@ -98,6 +98,7 @@ pub enum ImpactKind {
     GeometryReplacement,
     NewObject,
     LayerCreation,
+    LayerUpdate,
     GroupCreation,
     UndoLastAiBatch,
 }
@@ -284,6 +285,7 @@ fn action_op_name(action: &Action) -> &'static str {
         Action::Outline { .. } => "outline",
         Action::Attributes { .. } => "attributes",
         Action::CreateLayer { .. } => "create_layer",
+        Action::UpdateLayer { .. } => "update_layer",
         Action::CreateGroup { .. } => "create_group",
     }
 }
@@ -318,6 +320,32 @@ fn classify_step_impact(step: &Step) -> (ImpactKind, bool, bool, Vec<String>) {
             (kind, false, true, fields)
         }
         Action::CreateLayer { .. } => (ImpactKind::LayerCreation, false, false, Vec::new()),
+        Action::UpdateLayer {
+            name,
+            color,
+            visible,
+            locked,
+            make_current,
+            ..
+        } => {
+            let mut fields = Vec::new();
+            if name.is_some() {
+                fields.push("name".to_string());
+            }
+            if color.is_some() {
+                fields.push("color".to_string());
+            }
+            if visible.is_some() {
+                fields.push("visible".to_string());
+            }
+            if locked.is_some() {
+                fields.push("locked".to_string());
+            }
+            if *make_current == Some(true) {
+                fields.push("make_current".to_string());
+            }
+            (ImpactKind::LayerUpdate, false, true, fields)
+        }
         Action::CreateGroup { .. } => (ImpactKind::GroupCreation, false, false, Vec::new()),
         Action::Undo { .. } => (ImpactKind::UndoLastAiBatch, false, false, Vec::new()),
         _ => {
@@ -351,7 +379,10 @@ pub fn classify_batch(batch: &Batch) -> BatchClassification {
         } else if step.publish
             && !matches!(
                 step.action,
-                Action::Undo { .. } | Action::CreateLayer { .. } | Action::CreateGroup { .. }
+                Action::Undo { .. }
+                    | Action::CreateLayer { .. }
+                    | Action::UpdateLayer { .. }
+                    | Action::CreateGroup { .. }
             )
         {
             new_outputs.push(step.id.clone());
@@ -518,7 +549,10 @@ pub fn build_report(
             let creates_new_object = step.replace.is_none()
                 && !matches!(
                     step.action,
-                    Action::Undo { .. } | Action::CreateLayer { .. } | Action::CreateGroup { .. }
+                    Action::Undo { .. }
+                        | Action::CreateLayer { .. }
+                        | Action::UpdateLayer { .. }
+                        | Action::CreateGroup { .. }
                 );
             proposed_outputs.push(ProposedOutput {
                 step_id: step.id.clone(),
