@@ -717,7 +717,12 @@ fn later_edits_and_store_mutations_cannot_change_frozen_plan() {
         },
         OK
     );
-    let initial_recipe = br#"{"step":1}"#;
+    assert_eq!(store_sha, sha256_raw(MASTER_BYTES_123));
+    let store_sha_hex = sha256_hex(MASTER_BYTES_123);
+    let initial_recipe = format!(
+        r#"{{"kind":"native_master_ref","encoding":"OCCT BinTools","sha256":"{store_sha_hex}"}}"#
+    )
+    .into_bytes();
     // SAFETY: Valid live buffers.
     assert_eq!(
         unsafe {
@@ -1175,6 +1180,33 @@ fn malformed_abi_alignment_aliasing_and_limits_refuse_before_writes() {
         unsafe { narwhal_save_staging_plan_stage_v1(&bad_ref_req, &mut token) },
         INVALID
     );
+
+    // MASTER_FLAG_RECIPE_REF without a recipe or with a non-ref recipe must refuse.
+    for recipe in [None, Some(br#"{"step":1}"#.as_slice())] {
+        let mut missing_ref = default_master(
+            UUID_A,
+            MASTER_BYTES_123,
+            WRAPPER_SOLID,
+            FACE_TYPES_PLANE6,
+            recipe,
+        );
+        missing_ref.flags |= MASTER_FLAG_RECIPE_REF;
+        let missing_ref_arr = [missing_ref];
+        let missing_ref_req = default_stage(
+            0,
+            DOC_3DM_LITERAL,
+            None,
+            None,
+            &missing_ref_arr,
+            None,
+            null_mut(),
+        );
+        // SAFETY: Valid pointer.
+        assert_eq!(
+            unsafe { narwhal_save_staging_plan_stage_v1(&missing_ref_req, &mut token) },
+            INVALID
+        );
+    }
 
     // 9999 masters for EXECUTE exceeds the 10,000 container entry limit once root files are counted.
     let mut over_container_req = default_stage(

@@ -474,15 +474,27 @@ fn validate_recipe_object(raw: &str) -> Result<String, i32> {
     Ok(raw.to_owned())
 }
 
-fn verify_recipe_ref_binding(recipe_json: Option<&str>, master_sha_hex: &str) -> Result<(), i32> {
+fn verify_recipe_ref_binding(
+    recipe_json: Option<&str>,
+    recipe_ref_matches_member: bool,
+    master_sha_hex: &str,
+) -> Result<(), i32> {
     let Some(raw) = recipe_json else {
-        return Ok(());
+        return if recipe_ref_matches_member {
+            Err(INVALID)
+        } else {
+            Ok(())
+        };
     };
     let value: serde_json::Value = serde_json::from_str(raw).map_err(|_| INVALID)?;
     let Some(obj) = value.as_object() else {
         return Err(INVALID);
     };
-    if obj.get("kind").and_then(|v| v.as_str()) == Some("native_master_ref") {
+    let is_ref = obj.get("kind").and_then(|v| v.as_str()) == Some("native_master_ref");
+    if recipe_ref_matches_member && !is_ref {
+        return Err(INVALID);
+    }
+    if is_ref {
         let Some(ref_sha) = obj.get("sha256").and_then(|v| v.as_str()) else {
             return Err(INVALID);
         };
@@ -894,7 +906,11 @@ fn parse_and_freeze_request(
         let member_path = format!("masters/{object_id}.brep");
         let sha256_hex = hex_lower(&sha256);
         let recipe_ref_matches_member = (raw.flags & MASTER_FLAG_RECIPE_REF) != 0;
-        verify_recipe_ref_binding(recipe_json.as_deref(), &sha256_hex)?;
+        verify_recipe_ref_binding(
+            recipe_json.as_deref(),
+            recipe_ref_matches_member,
+            &sha256_hex,
+        )?;
         if let Some(ref r) = recipe_json {
             aggregate_recipe_bytes = aggregate_recipe_bytes
                 .checked_add(r.len() as u64)
@@ -2152,7 +2168,7 @@ pub extern "C" fn narwhal_save_staging_plan_abort_v1(token: u64) -> i32 {
                     guard.abort_requested = true;
                     guard.state = STATE_ABORTED;
                     guard.outcome_status = ABORTED;
-                    if guard.cleaning {
+                    if guard.active_leases > 0 || guard.cleaning {
                         None
                     } else if let Some(dir) = guard.staging_dir.take() {
                         guard.cleaning = true;
@@ -2193,8 +2209,8 @@ pub extern "C" fn narwhal_save_staging_plan_abort_v1(token: u64) -> i32 {
 /// and returns `BUSY` (`15`): caller must retain and retry `release_v1`.
 #[unsafe(no_mangle)]
 pub extern "C" fn narwhal_save_staging_plan_release_v1(token: u64) -> i32 {
-    drain_pending_cleanup();
     match catch_unwind(AssertUnwindSafe(|| -> Result<(), i32> {
+        drain_pending_cleanup();
         let plan = lookup_plan(token)?;
         let (busy, staging_to_clean) = {
             let mut guard = plan.mutable.lock().map_err(|_| POISONED)?;
