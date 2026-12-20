@@ -395,9 +395,14 @@ fn native_is_claimed_only_for_implemented_commands_with_the_adapter_enabled() {
     got.sort_by_key(|(_, id)| *id as u32);
     // Reserved numbers leave gaps (README "Reserved ABI numbers"), so scan a bounded range.
     // HOST_ONLY commands have no registry row to claim (the host starts them by name).
+    // The unified Extrude is native-only for now: the host opens it by its typed ID and
+    // the Python registry has no entry for it yet.
+    let native_only = [CommandId::Extrude];
     let want: Vec<(String, CommandId)> = (1..=256)
         .filter_map(CommandId::from_raw)
-        .filter(|id| !narwhal_command_core::catalog::HOST_ONLY.contains(id))
+        .filter(|id| {
+            !narwhal_command_core::catalog::HOST_ONLY.contains(id) && !native_only.contains(id)
+        })
         .map(|id| (format!("{id:?}").to_lowercase(), id))
         .collect();
     // Data-driven: a new CommandId (Line, Copy, ...) fails here until NATIVE has its row.

@@ -39,6 +39,16 @@ extern "C" {
         corner_count: usize,
         solid: u32,
     ) -> i32;
+    fn narwhal_occt_adapter_replay_draft_prism(
+        context: *mut c_void,
+        d: *const f64,
+        angle: f64,
+        sharp: u32,
+        inward: u32,
+        solid: u32,
+        needs_cap: *mut u32,
+        reason: *mut u32,
+    ) -> i32;
 }
 
 /// ExtrudeCrvTapered Corners values (the retired Python `occt_backend.DRAFT_CORNERS`).
@@ -575,6 +585,93 @@ pub(crate) fn eval_tapered_extrusion(
         let capped = exact_cap(&shell, CAP_DEFAULT_TOLERANCE)?;
         pop(replay, 1, "extrusion")?;
         push_bytes(replay, &capped, "extrusion")?;
+    }
+    Ok(true)
+}
+
+/// ExtrudeSrfTapered (#1219): draft the outer wire of the operand face by the exact
+/// OCCT `MakeDraft`, then cap it when the face is closed and a solid is asked for.
+/// Returns Ok(false) when the recipe has no draft, so the plain prism path runs.
+/// The draft sign is `extrusion`'s: positive drafts inward; `flip` reverses it.
+pub(crate) fn eval_drafted_prism(
+    replay: &Replay,
+    recipe: &Map<String, Value>,
+) -> Result<bool, Refusal> {
+    let draft = match recipe.get("draft") {
+        None | Some(Value::Null) => 0.0,
+        Some(Value::Bool(b)) => f64::from(u8::from(*b)),
+        Some(v) => finite(Some(v), "the draft angle")?,
+    };
+    if draft == 0.0 {
+        return Ok(false);
+    }
+    if truthy(recipe.get("both"), false) {
+        return Err(refuse("a tapered extrusion has no BothSides"));
+    }
+    let corners = match recipe.get("corners") {
+        None => "Sharp",
+        Some(Value::String(c)) => c.as_str(),
+        Some(other) => {
+            return Err(refuse(format!(
+                "Corners={other} is not implemented for a surface extrusion (only Sharp, Round)"
+            )))
+        }
+    };
+    if corners == "Smooth" {
+        return Err(refuse(
+            "Corners=Smooth is not implemented for a surface extrusion yet",
+        ));
+    }
+    if !DRAFT_CORNERS.contains(&corners) {
+        return Err(refuse(format!(
+            "Corners={corners} is not implemented for a surface extrusion (only Sharp, Round)"
+        )));
+    }
+    let d = vec3(recipe.get("dir"), "dir")?;
+    let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if length <= 0.0 {
+        return Err(refuse("the extrusion distance is zero"));
+    }
+    let a = draft.abs().to_radians();
+    if a >= std::f64::consts::FRAC_PI_2 {
+        return Err(refuse("the draft angle must be less than 90 degrees"));
+    }
+    let inward = (draft > 0.0) != truthy(recipe.get("flip"), false);
+    let solid = truthy(recipe.get("solid"), true);
+    let mut needs_cap = 0u32;
+    let mut reason = 0u32;
+    let status = unsafe {
+        narwhal_occt_adapter_replay_draft_prism(
+            replay.context(),
+            d.as_ptr(),
+            a,
+            u32::from(corners == "Sharp"),
+            u32::from(inward),
+            u32::from(solid),
+            &mut needs_cap,
+            &mut reason,
+        )
+    };
+    if crate::adapter_error(status) == crate::ERROR_POLICY_REFUSED {
+        let detail = match reason {
+            1 => "a drafted extrusion needs one planar face",
+            2 => "a drafted extrusion needs a face without holes",
+            3 => "a drafted extrusion needs a closed outer wire",
+            4 => "the draft angle collapses the profile",
+            _ => "the drafted extrusion was refused",
+        };
+        return Err(Refusal {
+            code: crate::ERROR_POLICY_REFUSED,
+            detail: format!("the \"prism\" recipe: {detail}"),
+        });
+    }
+    replay.check(status, "prism")?;
+    if needs_cap == 1 {
+        require_supervised(replay, "prism")?;
+        let shell = top_bytes(replay, "prism")?;
+        let capped = exact_cap(&shell, CAP_DEFAULT_TOLERANCE)?;
+        pop(replay, 1, "prism")?;
+        push_bytes(replay, &capped, "prism")?;
     }
     Ok(true)
 }

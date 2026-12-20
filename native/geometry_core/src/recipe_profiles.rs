@@ -512,6 +512,11 @@ pub(crate) fn eval_profile_kind(
             if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= 0.0 {
                 return Err(refuse("the extrusion distance is zero"));
             }
+            // ExtrudeSrfTapered (#1219): the base face's outer wire is drafted by
+            // the exact OCCT MakeDraft; a zero draft stays the plain prism.
+            if crate::recipe_composite::eval_drafted_prism(replay, recipe)? {
+                return Ok(true);
+            }
             let both = u32::from(truthy(recipe.get("both"), false));
             let solid = u32::from(truthy(recipe.get("solid"), true));
             let split_at_tangents = u32::from(truthy(recipe.get("split_at_tangents"), false));
@@ -1187,6 +1192,107 @@ mod tests {
             assert_eq!(r.code, crate::ERROR_POLICY_REFUSED);
             assert!(r.detail.contains(needle), "{code}: {}", r.detail);
         }
+    }
+
+    #[test]
+    fn drafted_surface_extrusion_meets_the_issue_1219_acceptance_tests() {
+        use crate::recipe::replay_recipe;
+
+        fn bbox(bytes: &[u8]) -> [f64; 6] {
+            let mut out = [0.0; 6];
+            let status = unsafe {
+                crate::exact_conversion::narwhal_geometry_core_tight_bbox_v1(
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    0,
+                    out.as_mut_ptr(),
+                )
+            };
+            assert_eq!(status, 0, "tight bbox failed with {status}");
+            out
+        }
+
+        let outer = rect_loop(0.0, 0.0, 10.0, 10.0, 0.0);
+        let face = format!(r#"{{"kind":"planar_face","loops":[{outer}]}}"#);
+        let h = 10.0;
+        let prism = |extra: &str| {
+            format!(r#"{{"kind":"prism","a":{face},"dir":[0,0,{h}],"solid":true{extra}}}"#)
+        };
+        // Capped draft extrusions need the supervised worker contract.
+        let replay =
+            |json: &str| replay_recipe(json.as_bytes(), crate::recipe::REPLAY_FLAG_SUPERVISED);
+
+        // 1. A square extruded 10 with 0 angle equals a plain extrusion.
+        let plain = replay(&prism("")).expect("plain prism replays");
+        let zero = replay(&prism(r#","draft":0.0"#)).expect("zero draft replays");
+        assert_eq!(plain, zero, "a zero draft must replay as the plain prism");
+
+        // 2. A 5 degree draft grows the top by 10*tan(5 deg) on each side within 1e-9.
+        // The kernel's draft sign is ExtrudeCrvTapered's: positive drafts inward.
+        let grow = 5.0_f64;
+        let g = h * grow.to_radians().tan();
+        let grown = replay(&prism(r#","draft":-5.0"#)).expect("outward draft replays");
+        let b = bbox(&grown);
+        for (got, want) in [
+            (b[0], -g),
+            (b[1], -g),
+            (b[3], 10.0 + g),
+            (b[4], 10.0 + g),
+            (b[2], 0.0),
+            (b[5], h),
+        ] {
+            assert!(
+                (got - want).abs() <= 1e-9,
+                "bbox {b:?}: {got} vs {want} (growth {g})"
+            );
+        }
+        let shrunk = replay(&prism(r#","draft":5.0"#)).expect("inward draft replays");
+        let sf = inspect(&shrunk);
+        let top = 10.0 - 2.0 * g;
+        let want_volume = h / 3.0 * (100.0 + top * top + (100.0 * top * top).sqrt());
+        assert!(
+            (sf.volume - want_volume).abs() <= 1e-9 * want_volume,
+            "inward draft volume {} vs {want_volume}",
+            sf.volume
+        );
+
+        // 3. Result is closed and airtight.
+        let facts = inspect(&grown);
+        assert_eq!(
+            (facts.valid, facts.airtight),
+            (1, 1),
+            "the drafted solid must be airtight"
+        );
+
+        // 4. An angle that collapses the profile is refused.
+        let collapse = replay(&prism(r#","draft":80.0"#))
+            .expect_err("an 80 degree inward draft consumes the 10x10 profile and must refuse");
+        assert!(
+            collapse.detail.contains("collapses the profile"),
+            "{}",
+            collapse.detail
+        );
+
+        // A face with a hole is refused rather than drafted from its outer wire only.
+        let hole = rect_loop(2.0, 2.0, 4.0, 4.0, 0.0);
+        let holed = format!(
+            r#"{{"kind":"prism","a":{{"kind":"planar_face","loops":[{outer},{hole}]}},"dir":[0,0,{h}],"solid":true,"draft":-5.0}}"#
+        );
+        let refusal = replay(&holed).expect_err("a holed face must refuse");
+        assert!(
+            refusal.detail.contains("without holes"),
+            "{}",
+            refusal.detail
+        );
+
+        // Smooth corners are not built for a surface profile yet.
+        let smooth = replay(&prism(r#","draft":-5.0,"corners":"Smooth""#))
+            .expect_err("Smooth must refuse by name");
+        assert!(
+            smooth.detail.contains("Corners=Smooth"),
+            "{}",
+            smooth.detail
+        );
     }
 
     #[test]
