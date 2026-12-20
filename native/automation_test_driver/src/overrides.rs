@@ -5,15 +5,57 @@ use serde_json::Value;
 pub const OVERRIDE_SHA: &str = "7ce8c84275afd01897cc7f2acdebc78798e56ff93aee63299f1408601b1e22b1";
 pub const HISTORICAL_APPLIED_CATALOG_SHA: &str =
     "7f2d5151d8e3265bf7fc3e178cbcca45ffac44f0da79e56c8bb263fbe6fc975e";
-pub const APPLIED_CATALOG_SHA: &str =
+/// Frozen V3 applied catalog; V4 is derived from it and verified separately.
+pub const V3_APPLIED_CATALOG_SHA: &str =
     "d7e872141af74836ac33d645763682bda62a03afbd9015b418625fb1abc3d0b9";
+pub const APPLIED_CATALOG_SHA: &str =
+    "69022f564e42cda5a121dbdce6b8d8948e4fd890b15767d247ce77d86ce37c0d";
 /// V2: Main authorization 2026-12-06; provenance archive context only.
 /// V3: same deletion; context adds the #649 receipt-timeline block (9ca3aab4).
-pub const CONTEXT_VERSION: u32 = 3;
+/// V4: same mutations; context follows the journal refactor (bd44d475): the body
+/// moved to `abandon_turn_with_journal(status_text)`, callers pass a status, the
+/// provenance prefix also cancels file-action calls, and the completed-reply
+/// branch first records the assistant journal entry.
+pub const CONTEXT_VERSION: u32 = 4;
 const CANCEL_LABEL: &str = "review_invalidation_cancel";
-const ABANDON_HEAD: &str = "fn abandon_turn(&mut self) {\n";
+const V3_ABANDON_HEAD: &str = "fn abandon_turn(&mut self) {\n";
+const ABANDON_HEAD: &str = "fn abandon_turn_with_journal(&mut self, status_text: Option<&str>) {\n";
+/// V4 context-only rewrites: (label, historical text, current text, columns rewritten).
+/// Every rewrite applies to both the anchor and its mutant where present, so the
+/// semantic mutation (the anchor/mutant difference) is unchanged.
+const V4_CONTEXT: [(&str, &str, &str, usize); 3] = [
+    (
+        "review_capacity",
+        "self.abandon_turn();\n            return Err(\"context_budget\");",
+        "self.abandon_turn_with_journal(Some(\"turn failed\"));\n            return Err(\"context_budget\");",
+        1,
+    ),
+    (
+        "plan_edit_approval",
+        "self.abandon_turn();",
+        "self.abandon_turn_with_journal(Some(\"turn interrupted\"));",
+        1,
+    ),
+    (
+        "completed_http",
+        // Both the anchor and the mutant (which inserts `self.pending=Some(pending);`).
+        "\n                json!",
+        "\n                if reply.tool_calls.is_empty() {",
+        2,
+    ),
+];
+/// V4 context-only wraps: (label, file, prefix, suffix) added around both columns
+/// where a later PR (e4e0a039) duplicated the historical anchor text elsewhere.
+const V4_WRAP: [(&str, &str, &str, &str); 1] = [(
+    "review_expiry_boundary",
+    "approval_lifecycle.rs",
+    "record.expires_at_ms.is_some_and(|expiry| ",
+    ")\n            && let Ok(next) = record.state.transition(Event::Expire)",
+)];
 /// V3 (#649, 9ca3aab4): the receipt timeline records cancelled calls before the archive.
-const PROVENANCE_PREFIX: &str = "        // Preserve confirmed publication provenance before clearing exchange-scoped gates.\n        self.sync_receipt_timeline();\n        let mut cancelled_ids = self.modeling.in_flight_call_ids();\n        cancelled_ids.extend(self.exports.in_flight_call_ids());\n        cancelled_ids.extend(self.external_exports.in_flight_call_ids());\n        if !cancelled_ids.is_empty() || self.pending.is_some() || self.calls.is_some() {\n            self.receipt_timeline.record_cancelled(cancelled_ids);\n        }\n        self.archive_gate_provenance();\n";
+const V3_PROVENANCE_PREFIX: &str = "        // Preserve confirmed publication provenance before clearing exchange-scoped gates.\n        self.sync_receipt_timeline();\n        let mut cancelled_ids = self.modeling.in_flight_call_ids();\n        cancelled_ids.extend(self.exports.in_flight_call_ids());\n        cancelled_ids.extend(self.external_exports.in_flight_call_ids());\n        if !cancelled_ids.is_empty() || self.pending.is_some() || self.calls.is_some() {\n            self.receipt_timeline.record_cancelled(cancelled_ids);\n        }\n        self.archive_gate_provenance();\n";
+/// V4 (bd44d475): file-action in-flight calls are also recorded as cancelled.
+const PROVENANCE_PREFIX: &str = "        // Preserve confirmed publication provenance before clearing exchange-scoped gates.\n        self.sync_receipt_timeline();\n        let mut cancelled_ids = self.modeling.in_flight_call_ids();\n        cancelled_ids.extend(self.exports.in_flight_call_ids());\n        cancelled_ids.extend(self.external_exports.in_flight_call_ids());\n        cancelled_ids.extend(self.file_actions.in_flight_call_ids());\n        cancelled_ids.extend(self.external_file_actions.in_flight_call_ids());\n        if !cancelled_ids.is_empty() || self.pending.is_some() || self.calls.is_some() {\n            self.receipt_timeline.record_cancelled(cancelled_ids);\n        }\n        self.archive_gate_provenance();\n";
 const AUDIT: &str = include_str!("anchor_overrides_v1.json");
 const REVIEW_PREFIX: &str =
     ".result(&token, &call.id, self.review_clock.now_ms())?;\n                ";
@@ -97,9 +139,8 @@ fn historical_applied_catalog() -> Value {
     applied
 }
 
-/// Frozen v1 is verified first; v2 changes only the context of the same deletion.
-pub fn applied_catalog() -> Value {
-    assert_eq!(CONTEXT_VERSION, 3);
+/// Frozen v1 is verified first; v2/v3 change only the context of the same deletion.
+fn v3_applied_catalog() -> Value {
     let mut applied = historical_applied_catalog();
     let row = applied["v4"]
         .as_array_mut()
@@ -111,11 +152,11 @@ pub fn applied_catalog() -> Value {
     assert_eq!(row[4], "v4_a08");
     for column in [2, 3] {
         let old = row[column].as_str().unwrap();
-        assert!(old.starts_with(ABANDON_HEAD));
+        assert!(old.starts_with(V3_ABANDON_HEAD));
         row[column] = old
             .replacen(
-                ABANDON_HEAD,
-                &format!("{ABANDON_HEAD}{PROVENANCE_PREFIX}"),
+                V3_ABANDON_HEAD,
+                &format!("{V3_ABANDON_HEAD}{V3_PROVENANCE_PREFIX}"),
                 1,
             )
             .into();
@@ -129,8 +170,109 @@ pub fn applied_catalog() -> Value {
     );
     assert_eq!(
         hash(&serde_json::to_vec(&applied).unwrap()),
-        APPLIED_CATALOG_SHA,
+        V3_APPLIED_CATALOG_SHA,
         "v3 applied catalog drift"
+    );
+    applied
+}
+
+fn v3_row<'a>(catalog: &'a Value, label: &str) -> &'a Value {
+    catalog["v4"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r[0] == label)
+        .unwrap()
+}
+
+/// V4 rewrites only context around the frozen V3 mutations; each row keeps its
+/// label, file, filter and exact anchor/mutant difference.
+pub fn applied_catalog() -> Value {
+    assert_eq!(CONTEXT_VERSION, 4);
+    let v3 = v3_applied_catalog();
+    let mut applied = v3.clone();
+    let rows = applied["v4"].as_array_mut().unwrap();
+    for row in rows.iter_mut() {
+        if row[0] == CANCEL_LABEL {
+            let v3_prefix = format!("{V3_ABANDON_HEAD}{V3_PROVENANCE_PREFIX}");
+            for column in [2, 3] {
+                let old = row[column].as_str().unwrap();
+                assert!(old.starts_with(&v3_prefix));
+                row[column] = old
+                    .replacen(&v3_prefix, &format!("{ABANDON_HEAD}{PROVENANCE_PREFIX}"), 1)
+                    .into();
+            }
+            assert_eq!(
+                row[2]
+                    .as_str()
+                    .unwrap()
+                    .replace("\n        self.review_book.invalidate_all();", ""),
+                row[3]
+            );
+        } else if let Some((_, before, after, expected)) = V4_CONTEXT.iter().find(|c| row[0] == c.0)
+        {
+            assert_eq!(row[1], "conversation.rs");
+            let mut rewrites = 0;
+            for column in [2, 3] {
+                let text = row[column].as_str().unwrap();
+                assert!(text.matches(before).count() <= 1);
+                if text.contains(before) {
+                    rewrites += 1;
+                    row[column] = text.replacen(before, after, 1).into();
+                }
+            }
+            assert_eq!(rewrites, *expected, "V4 context column count");
+        } else if let Some((_, file, prefix, suffix)) = V4_WRAP.iter().find(|w| row[0] == w.0) {
+            assert_eq!(row[1], *file);
+            for column in [2, 3] {
+                let text = row[column].as_str().unwrap();
+                row[column] = format!("{prefix}{text}{suffix}").into();
+            }
+        }
+    }
+    // The mutant must still remove/insert exactly what V3 removed/inserted.
+    for (label, before, after, _) in V4_CONTEXT {
+        let old3 = v3_row(&v3, label);
+        let new4 = v3_row(&applied, label);
+        for column in [2, 3] {
+            assert_eq!(
+                new4[column].as_str().unwrap().replacen(after, before, 1),
+                old3[column].as_str().unwrap()
+            );
+        }
+    }
+    for (label, _, prefix, suffix) in V4_WRAP {
+        for column in [2, 3] {
+            let wrapped = v3_row(&applied, label)[column].as_str().unwrap();
+            let inner = wrapped
+                .strip_prefix(prefix)
+                .and_then(|t| t.strip_suffix(suffix))
+                .unwrap();
+            assert_eq!(inner, v3_row(&v3, label)[column].as_str().unwrap());
+        }
+    }
+    let mut differences = 0;
+    for (a, b) in v3["v4"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(applied["v4"].as_array().unwrap())
+    {
+        if a != b {
+            differences += 1;
+            for c in [0, 1, 4] {
+                assert_eq!(a[c], b[c]);
+            }
+        }
+    }
+    assert_eq!(differences, 5);
+    for suite in ["box", "plan"] {
+        assert_eq!(v3[suite], applied[suite]);
+    }
+    assert_eq!(
+        hash(&serde_json::to_vec(&applied).unwrap()),
+        APPLIED_CATALOG_SHA,
+        "v4 applied catalog drift"
     );
     applied
 }
@@ -172,6 +314,14 @@ pub fn apply_variant(suite: &str, row: &Value, text: &str) -> Result<String, Str
             .unwrap();
         if text.matches(historical[2].as_str().unwrap()).count() != 0 {
             return Err("v2 historical source count drift".into());
+        }
+        let v3 = v3_applied_catalog();
+        if text
+            .matches(v3_row(&v3, CANCEL_LABEL)[2].as_str().unwrap())
+            .count()
+            != 0
+        {
+            return Err("v3 historical source count drift".into());
         }
     }
     if suite == "v4" {
@@ -275,7 +425,7 @@ mod tests {
     }
     #[test]
     fn v2_cancel_context_preserves_exact_invalidation_mutation_and_rejects_drift() {
-        assert_eq!(CONTEXT_VERSION, 3);
+        assert_eq!(CONTEXT_VERSION, 4);
         let applied = applied_catalog();
         let row = applied["v4"]
             .as_array()
@@ -307,7 +457,20 @@ mod tests {
                 "self.archive_gate_provenance_changed();",
             ),
             format!("{text}\n{old}"),
-            format!("{text}\n{}", old.replace(PROVENANCE_PREFIX, "")),
+            format!(
+                "{text}\n{}",
+                old.replace(ABANDON_HEAD, V3_ABANDON_HEAD)
+                    .replace(PROVENANCE_PREFIX, "")
+            ),
+            format!(
+                "{text}\n{}",
+                old.replace(ABANDON_HEAD, V3_ABANDON_HEAD)
+                    .replace(PROVENANCE_PREFIX, V3_PROVENANCE_PREFIX)
+            ),
+            text.replace(
+                "        cancelled_ids.extend(self.file_actions.in_flight_call_ids());\n",
+                "",
+            ),
         ] {
             assert!(
                 apply_variant("v4", row, &stale).is_err(),

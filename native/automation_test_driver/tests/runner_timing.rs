@@ -381,8 +381,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g37-hooks: native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
 // and #381: + Rust UI-core gumball policy suite.
 // #1051: + curve offset/split/trim modeling batch host suite (BLENDER_SUITES).
+// g39: + #1098 view-cube cell mutation cargo test (UI-core block) and the #1051
+// curve-ops host suite now present in BLENDER_SUITES; base unchanged.
 const REVIEWED_DISPATCH_SHA: &str =
-    "73ff0dec7d0065b213c62c9e8c6118b3a2b22071ffd7b62dd1a0dfefc8096157";
+    "0c1fb28ccfd945734c8fae5f8ef3c96a853097916cb12a20bcdf4f93b6d25459";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -412,7 +414,7 @@ const REVIEWED_DISPATCH_SHA: &str =
 // g37-hooks: + native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
 // #381: + Rust UI-core gumball policy suite.
 // #1051: + curve offset/split/trim modeling batch host suite (BLENDER_SUITES).
-const REVIEWED_ADDITIONS: [&str; 161] = [
+const REVIEWED_ADDITIONS: [&str; 162] = [
     r#"    run "Rust welcome entry build" cargo +1.95.0 build --release \
         --manifest-path native/welcome/Cargo.toml --locked --offline
 "#,
@@ -876,6 +878,11 @@ fi
 "#,
     // #1051: curve offset/split/trim modeling batch host suite.
     r#"    spike/test_ai_curve_ops_host.py
+"#,
+    // #1098: view-cube cell red/green mutation cargo test in the UI-core block.
+    r#"    run "Rust UI-core view-cube cell mutation (red/green)" cargo +1.95.0 test \
+        --manifest-path native/ui_core/Cargo.toml --test view_cube_cell_mutations \
+        --locked --offline -- --ignored --nocapture
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

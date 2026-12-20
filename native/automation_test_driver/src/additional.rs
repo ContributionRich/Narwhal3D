@@ -1,7 +1,7 @@
 use crate::{applied_catalog, hash};
 use serde_json::Value;
 pub const EXECUTION_CATALOG_SHA: &str =
-    "ac0ad3607d6952628eac3de38720926a09c97fa4c3447500623ab8451d40a2f3";
+    "50886553c72890964a72d31b80a3eeb85d0096da3e258e938d9ece009a38b255";
 pub const ADDITIONAL_SHA: &str = "bc47b79ce8148c6e183ac0e50c56915b546bbaab69a099955561e46beac7dd12";
 pub const ADDITIONAL_PROVENANCE_SHA: &str =
     "4d9ce750aa65f1ac13a5b69f2c006b6b45abdbe751bad73e0adbecdc06ec7343";
