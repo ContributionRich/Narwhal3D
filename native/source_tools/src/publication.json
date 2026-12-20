@@ -889,6 +889,8 @@
       "native/command_core/tests/other_commands_groups.rs",
       "native/command_core/src/other_commands/cage_session.rs",
       "native/command_core/tests/other_commands_cage_session.rs",
+      "native/command_core/src/other_commands/explode_block.rs",
+      "native/command_core/tests/other_commands_explode_block.rs",
       "native/command_core/src/other_commands/add_objects_to_block.rs",
       "native/command_core/tests/other_commands_add_objects_to_block.rs",
       "native/command_core/src/other_commands/replace_block.rs",

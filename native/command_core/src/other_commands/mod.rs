@@ -35,6 +35,7 @@ pub mod edgesrf;
 pub mod ellipsoid;
 pub mod explode_surfaces;
 pub mod export_with_origin;
+pub mod explode_block;
 pub mod groups;
 pub mod hatch;
 pub mod history_commands;
