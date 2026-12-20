@@ -312,8 +312,17 @@ mod tests {
         };
         assert!(matches!(claim(&d).unwrap(), Role::Secondary(_)));
         drop(first);
-        let Role::Primary(next) = claim(&d).unwrap() else {
-            panic!("released lock")
+        // A child that another test is spawning can hold a forked copy of the lock
+        // descriptor until its exec closes it (CLOEXEC): allow that brief window.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let next = loop {
+            match claim(&d).unwrap() {
+                Role::Primary(next) => break next,
+                Role::Secondary(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(10))
+                }
+                Role::Secondary(_) => panic!("released lock"),
+            }
         };
         drop(next);
         fs::remove_dir_all(d).unwrap();

@@ -10114,7 +10114,7 @@ mod exact_solids {
         typed(&mut a, &format!("Join\n{l}\n{arc}\n\n"));
         let joined = a.scene.doc.objects.last().unwrap().id_string();
 
-        a.scene.selected = vec![a.scene.doc.objects.len() - 1];
+        a.scene.selected = vec![(a.scene.doc.objects.len() - 1) as u32];
         typed(&mut a, "ExtrudeCrv\nSolid=No\nSplitAtTangents=No\n10\n");
         let (v_no, faces_no) = solid(&a);
         assert_eq!(v_no["profile"]["ctype"], "nurbs");
@@ -10127,7 +10127,7 @@ mod exact_solids {
             .iter()
             .position(|o| o.id_string() == joined)
             .unwrap();
-        a.scene.selected = vec![idx];
+        a.scene.selected = vec![idx as u32];
         typed(&mut a, "ExtrudeCrv\nSolid=No\nSplitAtTangents=Yes\n10\n");
         let (v_yes, faces_yes) = solid(&a);
         assert_eq!(v_yes["profile"]["ctype"], "polycurve");
