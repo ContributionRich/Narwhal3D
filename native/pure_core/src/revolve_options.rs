@@ -21,6 +21,7 @@
 //!   when no start angle has been supplied yet, or preserving an already
 //!   entered start angle).
 
+use crate::detmath::DetMath;
 use crate::{checked_slice, raw_span_is_valid};
 use std::mem::{size_of, MaybeUninit};
 
@@ -518,7 +519,6 @@ fn _maybe_uninit_marker(_: MaybeUninit<f64>) {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::detmath::DetMath;
 
     #[test]
     fn validate_options_accepts_surface_defaults_and_refuses_unsupported() {
