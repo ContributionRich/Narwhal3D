@@ -134,6 +134,87 @@ impl PrintSettings {
         }
     }
 
+    /// The settings as the preferences file keeps them (`print_settings`, the keys
+    /// `ui.close_print_dialog` writes; sizes in mm).
+    pub fn to_saved(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut m = serde_json::Map::new();
+        m.insert("destination".into(), self.destination.into());
+        for (k, v) in [
+            ("cdr_version", &self.cdr_version),
+            ("size", &self.size),
+            ("orientation", &self.orientation),
+            ("color", &self.color),
+            ("area", &self.area),
+            ("scale", &self.scale),
+            ("width", &self.width),
+            ("view", &self.view),
+        ] {
+            m.insert(k.into(), v.as_str().into());
+        }
+        m.insert("selected_only".into(), self.selected_only.into());
+        m.insert("custom_w".into(), self.custom_w_mm.into());
+        m.insert("custom_h".into(), self.custom_h_mm.into());
+        m
+    }
+
+    /// printdialog.restore_settings: applies remembered settings. The View is
+    /// contextual and never restored; a remembered Custom size that is exactly a
+    /// default sheet keeps the document's own default. A value that is not one of the
+    /// dialog's choices is ignored (OURS: Python applies whatever was stored).
+    pub fn restore(&mut self, saved: &serde_json::Map<String, serde_json::Value>) {
+        let text = |k: &str, allowed: &[&str]| {
+            saved
+                .get(k)
+                .and_then(serde_json::Value::as_str)
+                .filter(|v| allowed.contains(v))
+                .map(str::to_string)
+        };
+        if let Some(d) = saved
+            .get("destination")
+            .and_then(serde_json::Value::as_u64)
+            .filter(|&d| (d as usize) < DESTINATIONS.len())
+        {
+            self.destination = d as usize;
+        }
+        let sizes: Vec<&str> = SIZES.iter().map(|s| s.0).chain([CUSTOM]).collect();
+        let colors: Vec<&str> = COLORS.iter().map(|c| c.0).collect();
+        let widths: Vec<String> = WIDTHS_MM.iter().map(|w| format!("{w:.2}")).collect();
+        let mut width_names: Vec<&str> = widths.iter().map(String::as_str).collect();
+        width_names.push("Hairline");
+        for (k, allowed, slot) in [
+            ("cdr_version", &["15", "17"][..], &mut self.cdr_version),
+            ("size", &sizes[..], &mut self.size),
+            ("orientation", &ORIENTATIONS[..], &mut self.orientation),
+            ("color", &colors[..], &mut self.color),
+            ("area", &AREAS[..], &mut self.area),
+            ("scale", &SCALES[..], &mut self.scale),
+            ("width", &width_names[..], &mut self.width),
+        ] {
+            if let Some(v) = text(k, allowed) {
+                *slot = v;
+            }
+        }
+        if let Some(b) = saved
+            .get("selected_only")
+            .and_then(serde_json::Value::as_bool)
+        {
+            self.selected_only = b;
+        }
+        let mm = |k: &str| {
+            saved
+                .get(k)
+                .and_then(serde_json::Value::as_f64)
+                .filter(|v| *v > 0.0 && *v <= MAX_CUSTOM_MM)
+        };
+        if let (Some(w), Some(h)) = (mm("custom_w"), mm("custom_h")) {
+            let default = [(210.0, 297.0), (215.9, 279.4)];
+            if !default.contains(&(w, h)) {
+                self.custom_w_mm = w;
+                self.custom_h_mm = h;
+            }
+        }
+    }
+
     /// The output file's extension (".pdf" ...).
     pub fn extension(&self) -> &'static str {
         DESTINATIONS[self.destination.min(DESTINATIONS.len() - 1)].1

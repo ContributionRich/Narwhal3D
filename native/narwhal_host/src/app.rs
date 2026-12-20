@@ -46,6 +46,7 @@ mod measure;
 mod parts;
 mod picture;
 mod previews;
+mod print_out;
 mod project;
 pub use ai_panel::service_ai_capture;
 pub use picture::service_capture;
@@ -196,6 +197,12 @@ pub struct App {
     float_drag: Option<(f64, f64)>,
     /// The Print dialog's last printed settings (it reopens on them).
     print_settings: Option<narwhal_host_chrome::panels::print_dialog::PrintSettings>,
+    /// The Print settings the preferences file keeps (`print_settings`): restored by
+    /// the session's first Print, rewritten by every close of the dialog.
+    print_saved: Option<serde_json::Map<String, serde_json::Value>>,
+    /// The file the next Print writes, without asking (tests and automation; Python
+    /// `print_dialog_print(path)`).
+    pub(crate) print_target: Option<std::path::PathBuf>,
     /// A clicked Gumball handle waiting for its typed value.
     gum_typed: Option<(
         narwhal_host_gumball::Mode,
@@ -713,6 +720,33 @@ const EXPORT_FILTERS: [(&str, &[&str]); 4] = [
     ("OBJ (*.obj)", &["obj"]),
 ];
 
+/// Print's file: the native save dialog for the chosen printer's format, starting at
+/// `start` (Python `filedialog.ask_save_path("Print", start, (filter,))`). Ok(None):
+/// cancelled; Err: no file dialog in this build.
+#[cfg(feature = "dialogs")]
+fn ask_print_path(
+    destination: usize,
+    start: &std::path::Path,
+) -> Result<Option<std::path::PathBuf>, ()> {
+    use narwhal_host_chrome::panels::print_dialog::DESTINATIONS;
+    let (name, ext) = DESTINATIONS[destination.min(DESTINATIONS.len() - 1)];
+    let mut d = rfd::FileDialog::new()
+        .set_title("Print")
+        .add_filter(name, &[&ext[1..]]);
+    if let Some(dir) = start.parent().filter(|p| p.is_dir()) {
+        d = d.set_directory(dir);
+    }
+    if let Some(n) = start.file_name() {
+        d = d.set_file_name(n.to_string_lossy());
+    }
+    Ok(d.save_file())
+}
+
+#[cfg(not(feature = "dialogs"))]
+fn ask_print_path(_: usize, _: &std::path::Path) -> Result<Option<std::path::PathBuf>, ()> {
+    Err(())
+}
+
 /// The native file dialog with `filters`. `None` when cancelled or without `dialogs`.
 #[cfg(feature = "dialogs")]
 fn ask_file(open: bool, filters: &[(&str, &[&str])]) -> Option<std::path::PathBuf> {
@@ -902,6 +936,8 @@ impl App {
             divider: None,
             float_drag: None,
             print_settings: None,
+            print_saved: None,
+            print_target: None,
         };
         app.width = (app.scene.area[0] + app.scene.area[2]) as u32;
         app.sync();
@@ -1802,6 +1838,7 @@ impl App {
         if self.width > 0 {
             self.resize(self.width, self.height);
         }
+        self.print_saved = p.print_settings.clone();
         self.prefs_seen = Some(p);
         self.load_ai_prefs(&path);
         self.prefs_path = Some(path);
@@ -1820,6 +1857,7 @@ impl App {
             dock_tab: Some(self.hud.chrome_state.dock_tab.name().to_string()),
             dock_open: self.hud.chrome_state.dock_open,
             dock_float: self.hud.chrome_state.dock_float,
+            print_settings: self.print_saved.clone(),
         }
     }
 
@@ -1862,6 +1900,13 @@ impl App {
 
     /// Writes changed preferences to the preferences file (no file: nothing). A failed
     /// write is reported once per change and retried on the next change.
+    /// [`Self::save_prefs`], reporting a failure on the command line.
+    pub(crate) fn save_prefs_quietly(&mut self) {
+        if let Err(e) = self.save_prefs() {
+            self.hud.cmd.message(format!("Preferences: {e}"));
+        }
+    }
+
     pub fn save_prefs(&mut self) -> Result<(), String> {
         let Some(path) = self.prefs_path.clone() else {
             return Ok(());

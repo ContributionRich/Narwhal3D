@@ -1287,6 +1287,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "narwhal-cdr-core"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "narwhal-detmath"
 version = "0.1.0"
 dependencies = [
@@ -1314,6 +1324,7 @@ dependencies = [
  "jpeg-encoder",
  "narwhal-application-core",
  "narwhal-automation",
+ "narwhal-cdr-core",
  "narwhal-document-core",
  "narwhal-host-automation",
  "narwhal-host-chrome",

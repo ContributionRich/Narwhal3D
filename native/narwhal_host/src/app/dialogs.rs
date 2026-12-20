@@ -88,10 +88,14 @@ impl App {
             .views
             .get(self.scene.active)
             .map(|v| v.name.clone());
-        let mut settings = self
-            .print_settings
-            .clone()
-            .unwrap_or_else(|| PrintSettings::new(unit, &views));
+        let mut settings = self.print_settings.clone().unwrap_or_else(|| {
+            // The first Print of a session opens on the preferences file's.
+            let mut s = PrintSettings::new(unit, &views);
+            if let Some(saved) = &self.print_saved {
+                s.restore(saved);
+            }
+            s
+        });
         // The View is contextual (Python restore_settings never restores it).
         if let Some(v) = active {
             settings.view = v;
@@ -133,6 +137,12 @@ impl App {
         if outcome == Outcome::Pending {
             return redraw();
         }
+        // The Print dialog's settings as they stand: closing remembers them too
+        // (ui.close_print_dialog saves 'print_settings' on every close).
+        let print_state = match self.hud.dialog.as_ref() {
+            Some(Dialog::Print(p)) => Some(p.settings.clone()),
+            _ => None,
+        };
         self.hud.dialog = None;
         let purpose = self.dialog_purpose.take();
         match (purpose, outcome) {
@@ -173,23 +183,96 @@ impl App {
             (Some(Purpose::Rebuild), Outcome::Rebuild(d)) => self.rebuild_answer(Some(d)),
             (Some(Purpose::Rebuild), _) => self.rebuild_answer(None),
             (Some(Purpose::Print), Outcome::Print(s)) => {
-                // The settings are the command's; writing the page is not built in
-                // the native host yet, and it says so (rule 4) rather than pretend.
-                let (name, ext) =
-                    narwhal_host_chrome::panels::print_dialog::DESTINATIONS[s.destination.min(3)];
-                self.hud.cmd.message(format!(
-                    "Print: {name} ({ext}) output is not implemented in the native host yet"
-                ));
-                self.print_settings = Some(s);
+                let msg = self.print_to_file(&s);
+                self.remember_print_settings(s);
+                self.hud.cmd.message(msg);
                 redraw()
             }
-            (Some(Purpose::Print), _) => redraw(),
+            (Some(Purpose::Print), _) => {
+                if let Some(s) = print_state {
+                    self.remember_print_settings(s);
+                }
+                redraw()
+            }
             (Some(Purpose::Units), _) => {
                 self.hud.cmd.message("Units: cancelled");
                 redraw()
             }
             _ => redraw(),
         }
+    }
+
+    /// Keeps the Print settings for the next Print and in the preferences file
+    /// (`print_settings`, restored on the next session).
+    fn remember_print_settings(
+        &mut self,
+        s: narwhal_host_chrome::panels::print_dialog::PrintSettings,
+    ) {
+        self.print_saved = Some(s.to_saved());
+        self.print_settings = Some(s);
+        self.save_prefs_quietly();
+    }
+
+    /// ui.print_dialog_print: lays the page out, asks for the file (or takes
+    /// `print_target`), and writes it. The message for the command line.
+    fn print_to_file(
+        &mut self,
+        s: &narwhal_host_chrome::panels::print_dialog::PrintSettings,
+    ) -> String {
+        let page = match self.print_page(s) {
+            Ok(p) => p,
+            Err(e) => return format!("Print: {e}"),
+        };
+        let ext = s.extension();
+        let path = match self.print_target.take() {
+            Some(p) => p,
+            None => match super::ask_print_path(s.destination, &self.print_start(ext)) {
+                Ok(Some(p)) => p,
+                Ok(None) => return "Print cancelled".into(),
+                Err(()) => {
+                    return "Print: no file dialog is available -- \
+                            the Print command's typed file name is not implemented yet"
+                        .into()
+                }
+            },
+        };
+        let path = if path.extension().is_none() {
+            path.with_extension(&ext[1..])
+        } else {
+            path
+        };
+        let title = path
+            .file_stem()
+            .map(|t| t.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        match super::print_out::write_page(&path, &page, &title, &s.cdr_version) {
+            Ok(_) => {
+                let mut msg = format!(
+                    "Printed {} curve(s) to {}",
+                    page.strokes.len(),
+                    path.display()
+                );
+                if !page.notes.is_empty() {
+                    msg += &format!(". NOTE: {}", page.notes.join("; "));
+                }
+                msg
+            }
+            Err(e) => format!("Print: {e}"),
+        }
+    }
+
+    /// The Print file dialog's starting file: the document's name (or Untitled) with
+    /// the printer's extension, beside the document.
+    fn print_start(&self, ext: &str) -> std::path::PathBuf {
+        let doc = self.history.authority.as_ref().and_then(|a| a.doc.path());
+        let stem = doc
+            .and_then(|p| p.file_stem())
+            .map_or("Untitled".into(), |n| n.to_string_lossy().into_owned());
+        let dir = doc
+            .and_then(|p| p.parent())
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
+        dir.join(format!("{stem}{ext}"))
     }
 
     /// Sets the unit system (scaling the geometry with `scale`) and the tolerance in one
@@ -261,69 +344,184 @@ mod tests {
         }
     }
 
-    /// Print (#1134): the dialog returns its typed settings to the command; Close and
-    /// Esc change nothing (document, Undo, remembered settings). Print keeps the
-    /// settings for the next Print and says that writing the file is not built.
-    #[test]
-    fn the_print_dialog_returns_its_settings_and_close_changes_nothing() {
+    fn print_point(a: &mut App, name: &str) -> (f64, f64) {
         use narwhal_host_chrome::Dialog;
+        a.hud.encode(a.width, a.height, &mut mono).unwrap();
+        let Some(Dialog::Print(p)) = a.hud.dialog.as_ref() else {
+            panic!("the Print dialog");
+        };
+        p.point_of(name).unwrap_or_else(|| panic!("{name} drawn"))
+    }
+
+    fn print_click(a: &mut App, name: &str) {
+        let (x, y) = print_point(a, name);
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+    }
+
+    fn print_scratch(label: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("nh-print-{}-{label}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Makes the Top view the active one (Print prints the active viewport).
+    fn activate_top(a: &mut App) {
+        a.scene.active = a.scene.views.iter().position(|v| v.name == "Top").unwrap();
+    }
+
+    /// Print (#1134): the dialog returns its typed settings to the command, which
+    /// writes the page (ui.print_dialog_print). Close and Esc change no document and
+    /// no Undo, but keep the settings as they stand (ui.close_print_dialog remembers
+    /// them on every close); the next Print opens on them.
+    #[test]
+    fn the_print_dialog_writes_the_file_and_close_keeps_the_settings() {
+        use narwhal_host_chrome::Dialog;
+        let dir = print_scratch("svg");
         let mut a = app();
+        activate_top(&mut a);
         typed(&mut a, "Line\n0,0,0\n10,0,0\n");
         let undos = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
         let n = undos(&a);
         let before = a.scene.doc.objects[0].geometry.clone();
-        let point = |a: &mut App, name: &str| {
-            a.hud.encode(a.width, a.height, &mut mono).unwrap();
-            let Some(Dialog::Print(p)) = a.hud.dialog.as_ref() else {
-                panic!("the Print dialog");
-            };
-            p.point_of(name).unwrap_or_else(|| panic!("{name} drawn"))
-        };
-        let click = |a: &mut App, name: &str| {
-            let (x, y) = point(a, name);
-            a.press_with(x, y, false, false);
-            a.release(x, y);
-        };
         typed(&mut a, "Print\n");
         assert!(a.dialog_open(), "{:?}", a.hud.cmd.transcript());
         assert_eq!(a.hud.dialog.as_ref().unwrap().heading(), "Print");
-        // Choose SVG, then Close: nothing is kept or changed.
-        click(&mut a, "destination");
-        click(&mut a, "item:3");
-        click(&mut a, "Close");
+        // Choose SVG, then Close: the choice is kept, nothing else changes.
+        print_click(&mut a, "destination");
+        print_click(&mut a, "item:3");
+        print_click(&mut a, "Close");
         assert!(!a.dialog_open());
-        assert!(a.print_settings.is_none(), "Close keeps nothing");
+        assert_eq!(a.print_settings.as_ref().map(|s| s.destination), Some(3));
         assert_eq!(undos(&a), n);
         assert_eq!(a.scene.doc.objects[0].geometry, before);
-        // Esc closes too, with nothing kept.
+        // Esc closes too, keeping the settings.
         typed(&mut a, "Print\n");
+        print_click(&mut a, "destination");
+        print_click(&mut a, "item:0");
+        a.key(Key::Esc, 0, "");
         a.key(Key::Esc, 0, "");
         assert!(!a.dialog_open());
-        assert!(a.print_settings.is_none());
-        // Print: the command receives the typed settings.
+        assert_eq!(a.print_settings.as_ref().map(|s| s.destination), Some(0));
+        // Print: SVG, written to the file.
+        let file = dir.join("plan");
+        a.print_target = Some(file.clone());
         typed(&mut a, "Print\n");
-        click(&mut a, "destination");
-        click(&mut a, "item:3");
-        click(&mut a, "selected_only");
-        click(&mut a, "Print");
+        print_click(&mut a, "destination");
+        print_click(&mut a, "item:3");
+        print_click(&mut a, "Print");
         assert!(!a.dialog_open());
         let s = a.print_settings.clone().expect("Print answers");
-        assert_eq!((s.destination, s.selected_only), (3, true));
         assert_eq!(s.extension(), ".svg");
         assert_eq!(undos(&a), n, "printing changes no document");
-        assert!(a
-            .hud
-            .cmd
-            .transcript()
-            .join("\n")
-            .contains("Print: SVG (.svg) output is not implemented"));
-        // The next Print opens on them.
+        let written = dir.join("plan.svg");
+        let said = a.hud.cmd.transcript().join("\n");
+        assert!(
+            said.contains(&format!("Printed 1 curve(s) to {}", written.display())),
+            "{said}"
+        );
+        let svg = std::fs::read_to_string(&written).expect("the SVG is written");
+        assert!(
+            svg.contains("width=\"279.4000mm\""),
+            "Letter landscape: {svg}"
+        );
+        assert_eq!(svg.matches("<path").count(), 1, "{svg}");
+        // The next Print opens on them, on the active view.
         typed(&mut a, "Print\n");
         let Some(Dialog::Print(p)) = a.hud.dialog.as_ref() else {
             panic!("the Print dialog");
         };
         assert_eq!(p.settings.destination, 3, "reopens on the printed settings");
-        assert_eq!(p.settings.view, a.scene.views[a.scene.active].name);
+        assert_eq!(p.settings.view, "Top");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The page is the active parallel view at the chosen scale: a 100 mm line printed
+    /// 1:1 from Top is 100 mm on the PDF page (283.4646 pt); a circle prints as its
+    /// exact cubic arcs; a perspective view is refused with the Python message and
+    /// writes nothing; a CorelDRAW v15 file is a CorelDRAW package.
+    #[test]
+    fn print_writes_pdf_cdr_and_refuses_perspective() {
+        let dir = print_scratch("pdf");
+        let mut a = app();
+        activate_top(&mut a);
+        typed(&mut a, "Line\n0,0,0\n100,0,0\n");
+        typed(&mut a, "Circle\n0,50,0\n20\n");
+        let mut s = narwhal_host_chrome::panels::print_dialog::PrintSettings::new(
+            "Millimeters",
+            &["Top".to_string()],
+        );
+        s.scale = "1:1".into();
+        let page = a.print_page(&s).unwrap();
+        assert_eq!(page.strokes.len(), 2);
+        let line = page.strokes.iter().find(|k| k.beziers.len() == 1).unwrap();
+        let [p0, .., p3] = line.beziers[0];
+        assert!(
+            ((p3[0] - p0[0]).abs() - 100.0).abs() < 1e-9,
+            "{p0:?} {p3:?}"
+        );
+        let circle = page
+            .strokes
+            .iter()
+            .find(|k| k.closed)
+            .expect("closed circle");
+        assert!(circle.beziers.len() >= 4, "{:?}", circle.beziers.len());
+        let file = dir.join("plan.pdf");
+        super::super::print_out::write_page(&file, &page, "plan", "15").unwrap();
+        let pdf = std::fs::read(&file).unwrap();
+        assert!(pdf.starts_with(b"%PDF-1.4"));
+        let cdr = dir.join("plan.cdr");
+        super::super::print_out::write_page(&cdr, &page, "plan", "15").unwrap();
+        let bytes = std::fs::read(&cdr).unwrap();
+        assert!(bytes.starts_with(b"PK"), "a CorelDRAW package");
+        // Perspective: refused, nothing written.
+        a.scene.active = a
+            .scene
+            .views
+            .iter()
+            .position(|v| !v.camera.parallel)
+            .unwrap();
+        let mut p = s.clone();
+        p.view = a.scene.views[a.scene.active].name.clone();
+        let e = a.print_page(&p).unwrap_err();
+        assert!(e.contains("PERSPECTIVE view is not implemented"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Print settings live in the preferences file (`print_settings`): the next
+    /// session's first Print opens on them, except the View (contextual).
+    #[test]
+    fn print_settings_persist_between_sessions() {
+        use narwhal_host_chrome::Dialog;
+        let dir = print_scratch("prefs");
+        let f = dir.join("preferences.json");
+        std::fs::write(&f, br#"{"theme":"dark"}"#).unwrap();
+        let mut a = app();
+        a.load_prefs(f.clone());
+        typed(&mut a, "Print\n");
+        print_click(&mut a, "destination");
+        print_click(&mut a, "item:2");
+        print_click(&mut a, "orientation");
+        print_click(&mut a, "item:1");
+        print_click(&mut a, "Close");
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+        assert_eq!(saved["print_settings"]["destination"], 2, "{saved}");
+        assert_eq!(saved["theme"], "dark", "other keys kept");
+        let mut b = app();
+        b.load_prefs(f.clone());
+        activate_top(&mut b);
+        typed(&mut b, "Print\n");
+        let Some(Dialog::Print(p)) = b.hud.dialog.as_ref() else {
+            panic!("the Print dialog");
+        };
+        assert_eq!(
+            p.settings.destination, 2,
+            "restored from the preferences file"
+        );
+        assert_eq!(p.settings.orientation, "Portrait");
+        assert_eq!(p.settings.view, "Top", "the View is the active one");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Units: a different unit system asks to scale; Yes scales the geometry, and the
