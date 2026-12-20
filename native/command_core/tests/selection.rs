@@ -1345,6 +1345,132 @@ fn selbadobjects_c_abi_round_trip() {
 }
 
 #[test]
+fn selnonmanifold_selects_non_manifold_polysurfaces_and_meshes_only() {
+    let mut grouped = obj("grouped_nm", OBJECT_BREP, OBJECT_NON_MANIFOLD, 3);
+    grouped.groups = vec![0];
+    let f = vec![
+        obj("tjunction", OBJECT_BREP, OBJECT_NON_MANIFOLD, 3),
+        obj("nm_mesh", OBJECT_MESH, OBJECT_NON_MANIFOLD, 0),
+        grouped,
+        obj("box", OBJECT_BREP, 0, 6),
+        obj("open_poly", OBJECT_BREP, 0, 3),
+        obj("srf", OBJECT_BREP, 0, 1),
+        obj("man_mesh", OBJECT_MESH, 0, 0),
+        obj("crv", OBJECT_CURVE, OBJECT_NON_MANIFOLD, 0),
+        obj("pt", OBJECT_POINT, OBJECT_NON_MANIFOLD, 0),
+        obj("ext", OBJECT_EXTRUSION, OBJECT_NON_MANIFOLD, 0),
+        obj("inst_ref", OBJECT_OTHER, OBJECT_NON_MANIFOLD, 0),
+        obj(
+            "hidden_nm",
+            OBJECT_BREP,
+            OBJECT_HIDDEN | OBJECT_NON_MANIFOLD,
+            3,
+        ),
+        obj(
+            "locked_nm",
+            OBJECT_MESH,
+            OBJECT_LOCKED | OBJECT_NON_MANIFOLD,
+            0,
+        ),
+        obj(
+            "inst_def",
+            OBJECT_BREP,
+            OBJECT_ABNORMAL | OBJECT_NON_MANIFOLD,
+            3,
+        ),
+    ];
+    let (rows, apply) = select(SELECT_NON_MANIFOLD, &f, &[]).unwrap();
+    assert_eq!(apply, APPLY_DOCUMENT);
+    let selected_names: Vec<&str> = rows.iter().map(|&i| f[i].name.as_str()).collect();
+    assert_eq!(selected_names, ["tjunction", "nm_mesh", "grouped_nm"]);
+    assert_eq!(
+        report(SELECT_NON_MANIFOLD, &f, &[], &rows, &[]).unwrap(),
+        "3 objects added to selection."
+    );
+    let poly_only = vec![
+        obj("tj1", OBJECT_BREP, OBJECT_NON_MANIFOLD, 3),
+        obj("tj2", OBJECT_BREP, OBJECT_NON_MANIFOLD, 4),
+        obj("box", OBJECT_BREP, 0, 6),
+    ];
+    let (pr, _) = select(SELECT_NON_MANIFOLD, &poly_only, &[]).unwrap();
+    assert_eq!(
+        report(SELECT_NON_MANIFOLD, &poly_only, &[], &pr, &[]).unwrap(),
+        "2 polysurfaces added to selection."
+    );
+    let mesh_only = vec![obj("m", OBJECT_MESH, OBJECT_NON_MANIFOLD, 0)];
+    let (mr, _) = select(SELECT_NON_MANIFOLD, &mesh_only, &[]).unwrap();
+    assert_eq!(
+        report(SELECT_NON_MANIFOLD, &mesh_only, &[], &mr, &[]).unwrap(),
+        "1 mesh added to selection."
+    );
+    assert_eq!(
+        report(SELECT_NON_MANIFOLD, &poly_only[2..], &[], &[], &[]).unwrap(),
+        "No objects added to selection."
+    );
+}
+
+#[test]
+fn selnonmanifold_reports_unreadable_objects_by_name_and_never_treats_them_as_manifold() {
+    let f = vec![
+        obj("nm_mesh", OBJECT_MESH, OBJECT_NON_MANIFOLD, 0),
+        obj("tri_solid", OBJECT_BREP, OBJECT_SHAPE_UNKNOWN, 12),
+        obj(
+            "tri_flagged_both",
+            OBJECT_BREP,
+            OBJECT_SHAPE_UNKNOWN | OBJECT_NON_MANIFOLD,
+            12,
+        ),
+        obj(
+            "hidden_unreadable",
+            OBJECT_BREP,
+            OBJECT_HIDDEN | OBJECT_SHAPE_UNKNOWN,
+            12,
+        ),
+    ];
+    let (rows, apply) = select(SELECT_NON_MANIFOLD, &f, &[]).unwrap();
+    assert_eq!(apply, APPLY_DOCUMENT);
+    let selected_names: Vec<&str> = rows.iter().map(|&i| f[i].name.as_str()).collect();
+    assert_eq!(selected_names, ["nm_mesh"]);
+    assert_eq!(
+        report(SELECT_NON_MANIFOLD, &f, &[], &rows, &[]).unwrap(),
+        "1 mesh added to selection. SelNonManifold: 2 unreadable objects could not be checked (tri_solid, tri_flagged_both)."
+    );
+
+    let only_unreadable = vec![obj("TriProxy", OBJECT_BREP, OBJECT_SHAPE_UNKNOWN, 12)];
+    let (none_rows, _) = select(SELECT_NON_MANIFOLD, &only_unreadable, &[]).unwrap();
+    assert!(none_rows.is_empty());
+    assert_eq!(
+        report(SELECT_NON_MANIFOLD, &only_unreadable, &[], &none_rows, &[]).unwrap(),
+        "No objects added to selection. SelNonManifold: 1 unreadable object could not be checked (TriProxy)."
+    );
+
+    // Verify the same unreadable report comes through the C ABI.
+    let abi_rows = [SelectionObject {
+        name: b"TriProxy".as_ptr(),
+        name_len: 8,
+        kind: OBJECT_BREP,
+        flags: OBJECT_SHAPE_UNKNOWN,
+        faces: 12,
+        layer: 0,
+        groups: ptr::null(),
+        group_count: 0,
+        user_text: ptr::null(),
+        user_text_count: 0,
+        fingerprint: ptr::null(),
+        fingerprint_len: 0,
+    }];
+    let (mut out, mut text) = ([0u32; 4], [0u8; 256]);
+    let mut r = request(SELECT_NON_MANIFOLD, &abi_rows, &mut out, &mut text);
+    assert_eq!(unsafe { nc_selection_compute(&mut r) }, OK);
+    assert_eq!((r.rows_len, r.apply), (0, APPLY_DOCUMENT));
+    assert_eq!(unsafe { nc_selection_report(&mut r) }, OK);
+    assert_eq!(
+        std::str::from_utf8(&text[..r.report_len]).unwrap(),
+        "No objects added to selection. SelNonManifold: 1 unreadable object could not be checked (TriProxy)."
+    );
+}
+
+#[test]
 fn c_abi_maybe_uninit_capacity_and_ok_leave_buffers_untouched_on_capacity() {
     let names = ["A", "B", "C"];
     let fp = b"fp1";

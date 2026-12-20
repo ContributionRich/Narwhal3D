@@ -645,6 +645,7 @@
       "native/pure_core/src/volume_moments.rs",
       "native/pure_core/src/check_report.rs",
       "native/pure_core/src/show_edges.rs",
+      "native/pure_core/src/non_manifold.rs",
       "native/pure_core/src/hydrostatics.rs",
       "native/pure_core/src/stl_import.rs",
       "native/pure_core/src/obj_import.rs",

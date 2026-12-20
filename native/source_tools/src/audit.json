@@ -901,6 +901,7 @@
       "native/pure_core/src/revolve_options.rs",
       "native/pure_core/src/show_edges.rs",
       "native/pure_core/tests/show_edges.rs",
+      "native/pure_core/src/non_manifold.rs",
       "native/pure_core/src/solid_constraints.rs",
       "native/pure_core/src/edgepick.rs",
       "native/pure_core/src/split_isocurve.rs",
