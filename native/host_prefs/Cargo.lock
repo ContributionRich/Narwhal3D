@@ -132,6 +132,7 @@ dependencies = [
  "base64",
  "flate2",
  "narwhal-app-paths",
+ "narwhal-document-mirror",
  "narwhal-platform-host",
  "narwhal-pure-core",
  "narwhal-startup",
@@ -146,6 +147,17 @@ name = "narwhal-detmath"
 version = "0.1.0"
 dependencies = [
  "libm",
+]
+
+[[package]]
+name = "narwhal-document-core"
+version = "1.0.0"
+
+[[package]]
+name = "narwhal-document-mirror"
+version = "0.1.0"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]
@@ -184,6 +196,7 @@ version = "0.1.0"
 name = "narwhal_command_core"
 version = "0.1.0"
 dependencies = [
+ "narwhal-document-core",
  "narwhal-pure-core",
 ]
 
