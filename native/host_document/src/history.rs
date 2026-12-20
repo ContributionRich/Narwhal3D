@@ -1443,12 +1443,101 @@ impl<'a> Transaction<'a> {
         path: &std::path::Path,
         layer: Id,
     ) -> Result<(Vec<Id>, &'static str)> {
+        self.import_mesh_file_named(path, layer, &mut |_| String::new())
+    }
+
+    /// [`Transaction::import_mesh_file`] naming each new object `name("Mesh")` (the app's
+    /// `ctx.next_name(base_name)` inside `add_geometry`).
+    pub fn import_mesh_file_named(
+        &mut self,
+        path: &std::path::Path,
+        layer: Id,
+        name: &mut dyn FnMut(&str) -> String,
+    ) -> Result<(Vec<Id>, &'static str)> {
         let (objects, note) = self.doc.objects_from_mesh_file(path, layer)?;
         let ids = objects
             .into_iter()
-            .map(|o| self.add_object(o))
+            .map(|mut o| {
+                o.attributes.name = name("Mesh");
+                self.add_object(o)
+            })
             .collect::<Result<Vec<_>>>()?;
         Ok((ids, note))
+    }
+
+    /// Import a foreign file the app's way (import_commands.import_into): `.dxf`,
+    /// `.svg`, `.pdf` and `.ai`. Each source layer is found by name or created (top level, the
+    /// file's colour); objects without a layer go on `layer`. One Undo record. Returns the
+    /// new objects and the app's message; nothing importable is refused with its message.
+    pub fn import_foreign(
+        &mut self,
+        path: &std::path::Path,
+        layer: Id,
+    ) -> Result<(Vec<Id>, String)> {
+        self.import_foreign_named(path, layer, &mut |_| String::new())
+    }
+
+    /// [`Transaction::import_foreign`] naming each new object `name(base)` with the item's
+    /// planned base name ("Line", "Arc", "Curve", ...), in file order -- the app's
+    /// `ctx.add_geometry(geom, base, layer)` -> `next_name(base)`.
+    pub fn import_foreign_named(
+        &mut self,
+        path: &std::path::Path,
+        layer: Id,
+        namer: &mut dyn FnMut(&str) -> String,
+    ) -> Result<(Vec<Id>, String)> {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase());
+        if !path.is_file() {
+            return Err(Error::new(format!("no such file: {}", path.display())));
+        }
+        let got = match ext.as_deref() {
+            Some("dxf") => self.doc.read_dxf(path)?,
+            Some("svg") => self.doc.read_svg(path)?,
+            Some("pdf" | "ai") => self.doc.read_pdf_ai(path)?,
+            _ => {
+                return Err(Error::new(format!(
+                    "refused: importing {} is not implemented yet",
+                    path.display()
+                )))
+            }
+        };
+        let name = crate::dxf_import::basename(path);
+        if got.items.is_empty() {
+            let mut m = format!("nothing in {name} could be imported");
+            if !got.notes.is_empty() {
+                m += &format!(". {}", got.notes.join("; "));
+            }
+            return Err(Error::new(m));
+        }
+        let mut ids = Vec::with_capacity(got.items.len());
+        for item in &got.items {
+            let target = match &item.layer {
+                Some(l) if !l.is_empty() => match self.doc.layers.iter().find(|x| &x.name == l) {
+                    Some(x) => x.id,
+                    None => {
+                        let [r, g, b] = got.layer_color(l).unwrap_or([0, 0, 0]);
+                        self.add_layer(crate::Layer {
+                            id: Id::new_random(),
+                            name: l.clone(),
+                            parent: Id::NIL,
+                            color: [r, g, b, 255],
+                            visible: true,
+                            locked: false,
+                            plot_color: None,
+                            plot_weight: 0.0,
+                        })?
+                    }
+                },
+                _ => layer,
+            };
+            let mut object = self.doc.new_object(item.geometry.clone(), target)?;
+            object.attributes.name = namer(item.base);
+            ids.push(self.add_object(object)?);
+        }
+        Ok((ids, got.summary(path, got.items.len())))
     }
 
     /// Insert another .3dm/.narwhal: its objects as loose objects (`as_block` None) or as

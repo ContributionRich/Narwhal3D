@@ -1345,6 +1345,77 @@ mod tests {
         replay_recipe(json.as_bytes(), 0).expect("cylinder UNION cylinder replays")
     }
 
+    unsafe extern "C" {
+        fn narwhal_occt_adapter_boolean_cleanup_probe(
+            data: *const u8,
+            length: usize,
+            radius: f64,
+            out: *mut f64,
+        ) -> i32;
+    }
+
+    /// [INTERNAL edge uses, one-use edges with two p-curves, top fillet valid (1/0/-1)].
+    fn cleanup_probe(brep: &[u8], radius: f64) -> [f64; 3] {
+        let mut out = [f64::NAN; 3];
+        let status = unsafe {
+            narwhal_occt_adapter_boolean_cleanup_probe(
+                brep.as_ptr(),
+                brep.len(),
+                radius,
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status, 0);
+        out
+    }
+
+    #[test]
+    fn boolean_cleanup_gives_a_one_sided_seam_one_curve() {
+        // mitcad#4417: a cylinder cut flat along its seam line (x = r, y = 0) down to a step.
+        // MEASURED before the port: the seam's piece above the step bounds the side once but
+        // keeps both seam p-curves, and the fillet of the top/cut edge ending on it is INVALID
+        // at r = 0.3, 0.5 and 1 (valid with the seam turned 90 degrees away).
+        let json = r#"{"kind":"boolean","op":"DIFFERENCE","a":{"kind":"cylinder","radius":5,"height":10},"b":{"kind":"box","dx":10,"dy":10,"dz":10,"xform":[1,0,0,3, 0,1,0,-10, 0,0,1,5, 0,0,0,1]}}"#;
+        let brep = replay_recipe(json.as_bytes(), 0).expect("stepped cylinder replays");
+        for radius in [0.3, 0.5, 1.0] {
+            let [_, lone, filleted] = cleanup_probe(&brep, radius);
+            assert_eq!(lone, 0.0, "a seam edge used once keeps two p-curves");
+            assert_eq!(
+                filleted, 1.0,
+                "fillet r={radius} of the top/cut edge is not valid"
+            );
+        }
+        // The raw builder result (no merge, no cleanup) is the defect itself: the fixture can
+        // fail.
+        let raw = json.replace(
+            r#""op":"DIFFERENCE","#,
+            r#""op":"DIFFERENCE","merge_coplanar":false,"#,
+        );
+        let raw = replay_recipe(raw.as_bytes(), 0).expect("raw stepped cylinder replays");
+        assert!(cleanup_probe(&raw, 0.5)[1] > 0.0);
+    }
+
+    #[test]
+    fn boolean_cleanup_removes_internal_edges_that_bound_nothing() {
+        // mitcad#1371: a box fused with a triangular prism whose ridge (5, 2..8, 10) lies on the
+        // box's top face. MEASURED before the port: the ridge stays an INTERNAL edge of the
+        // merged top face, through UnifySameDomain.
+        let prism = r#"{"kind":"polyhedron","vertices":[[2,2,5],[8,2,5],[5,2,10],[2,8,5],[8,8,5],[5,8,10]],"faces":[[[1,3,2]],[[4,5,6]],[[1,2,5,4]],[[2,3,6,5]],[[3,1,4,6]]]}"#;
+        let json = format!(
+            r#"{{"kind":"boolean","op":"UNION","a":{{"kind":"box","dx":10,"dy":10,"dz":10}},"b":{prism}}}"#
+        );
+        let brep = replay_recipe(json.as_bytes(), 0).expect("box UNION prism replays");
+        let [internal, _, filleted] = cleanup_probe(&brep, 1.0);
+        assert_eq!(internal, 0.0, "an internal edge bounding no face stayed");
+        assert_eq!(filleted, 1.0);
+        let raw = json.replace(
+            r#""op":"UNION","#,
+            r#""op":"UNION","merge_coplanar":false,"#,
+        );
+        let raw = replay_recipe(raw.as_bytes(), 0).expect("raw box UNION prism replays");
+        assert!(cleanup_probe(&raw, 1.0)[0] > 0.0);
+    }
+
     #[test]
     fn boolean_merge_coplanar_flag_selects_unification() {
         let merged = union("");

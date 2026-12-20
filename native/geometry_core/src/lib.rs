@@ -1293,6 +1293,62 @@ mod tests {
     }
 
     #[test]
+    fn span_integration_is_exact_on_a_many_span_boundary() {
+        use narwhal_detmath::DetMath;
+        // A prism (height 1) over a 10 x 10 square with a hole bounded by ONE closed degree-1
+        // B-spline of n = 2600 spans, the regular n-gon of circumradius 3. Closed forms: the
+        // hole's area n r^2 sin(2 pi / n) / 2 and perimeter 2 n r sin(pi / n). MEASURED before
+        // the span-wise port: OCCT's adaptive rule (it integrates at most 1953 intervals of a
+        // boundary curve) gave the cap 71.725913 for 71.725694 and the volume 71.733008.
+        let (n, r) = (2600.0_f64, 3.0_f64);
+        let hole = 0.5 * n * r * r * (2.0 * std::f64::consts::PI / n).dsin();
+        let perimeter = 2.0 * n * r * (std::f64::consts::PI / n).dsin();
+        let cap = 100.0 - hole;
+        let area = 2.0 * cap + 40.0 + perimeter;
+        let brep = unsafe { make_area_fixture(3) };
+        for eps in [1.0e-9, 1.0e-10] {
+            let mut out = [0.0; 5];
+            let status = unsafe {
+                narwhal_geometry_core_surface_properties_v1(
+                    brep.as_ptr(),
+                    brep.len(),
+                    eps,
+                    out.as_mut_ptr(),
+                )
+            };
+            assert_eq!(status, 0);
+            assert!(
+                (out[0] - area).abs() <= 1.0e-10 * area,
+                "eps {eps}: area {} != closed form {area}",
+                out[0]
+            );
+            for (axis, want) in [0.0, 0.0, 0.5].iter().enumerate() {
+                assert!(
+                    (out[1 + axis] - want).abs() <= 1.0e-9,
+                    "eps {eps}: centre[{axis}] {} != {want}",
+                    out[1 + axis]
+                );
+            }
+            let mut volume = [0.0; 5];
+            let status = unsafe {
+                narwhal_geometry_core_volume_properties_v1(
+                    brep.as_ptr(),
+                    brep.len(),
+                    eps,
+                    0,
+                    volume.as_mut_ptr(),
+                )
+            };
+            assert_eq!(status, 0);
+            assert!(
+                (volume[0] - cap).abs() <= 1.0e-10 * cap,
+                "eps {eps}: volume {} != closed form {cap}",
+                volume[0]
+            );
+        }
+    }
+
+    #[test]
     fn surface_properties_rejects_bad_spans_and_parameters() {
         let brep = unsafe { make_box(1.0, 2.0, 3.0) };
         let mut out = [7.0; 5];

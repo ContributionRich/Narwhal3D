@@ -351,7 +351,39 @@ pub const HOST_GATED: &[(Provider, &str, CommandId)] = &[
     (Provider::Surface, "srfpt", CommandId::SrfPt),
     (Provider::Commands, "dupedge", CommandId::DupEdge),
     (Provider::Commands, "dupborder", CommandId::DupBorder),
+    (Provider::Commands, "curve", CommandId::Curve),
+    (
+        Provider::Commands,
+        "curvethroughpt",
+        CommandId::CurveThroughPt,
+    ),
+    (
+        Provider::Commands,
+        "curvethroughpolyline",
+        CommandId::CurveThroughPolyline,
+    ),
+    (
+        Provider::Commands,
+        "extractwireframe",
+        CommandId::ExtractWireframe,
+    ),
+    (Provider::Commands, "catenary", CommandId::Catenary),
+    (Provider::Commands, "conic", CommandId::Conic),
+    (
+        Provider::Commands,
+        "curvethroughsrfcontrolpt",
+        CommandId::CurveThroughSrfControlPt,
+    ),
+    (Provider::Solid, "moveface", CommandId::MoveFace),
+    (Provider::Solid, "moveedge", CommandId::MoveEdge),
+    (Provider::Solid, "sweep2", CommandId::Sweep2),
 ];
+
+/// Commands the native host starts BY NAME: the measured app registry has no row for
+/// them (the reference application documents ArcBlend, but the registry this catalog
+/// mirrors never registered it), so they can never be catalog entries -- the host's
+/// name dispatch owns them and `tests/catalog.rs` excludes them from its coverage.
+pub const HOST_ONLY: &[CommandId] = &[CommandId::ArcBlend];
 
 fn executor_for(
     provider: Provider,

@@ -9,7 +9,7 @@
 
 use narwhal_command_core::catalog::{Catalog, Executor, HostFacts};
 use narwhal_command_core::engine::{
-    CommandId, Error, Input, Outcome, Payload, Reply, Session, Transition,
+    CommandId, Error, Input, Outcome, Payload, Reply, Session, StickyStore, Transition,
 };
 use narwhal_command_core::protocol::{CPlane, Context, StepKind};
 
@@ -26,7 +26,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 68] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 78] = [
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -95,6 +95,16 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 68] = [
     CommandId::SrfPt,
     CommandId::DupEdge,
     CommandId::DupBorder,
+    CommandId::Curve,
+    CommandId::CurveThroughPt,
+    CommandId::CurveThroughPolyline,
+    CommandId::ExtractWireframe,
+    CommandId::Catenary,
+    CommandId::Conic,
+    CommandId::CurveThroughSrfControlPt,
+    CommandId::MoveFace,
+    CommandId::MoveEdge,
+    CommandId::Sweep2,
 ];
 
 /// A regular polygon's closed vertex loop. MEASURED (bridge.make_polygon and the
@@ -169,6 +179,8 @@ pub enum Effect {
         chamfer: bool,
         request: narwhal_command_core::fillet::CornerRequest,
     },
+    /// ArcBlend: two tangent arcs blending two curves (command_core's exact request).
+    ArcBlend(narwhal_command_core::arc_blend::ArcBlendRequest),
     /// Object mode for the named objects (1 hidden, 2 locked).
     SetMode(Vec<String>, u8),
     /// Every object in mode `.0` back to normal (Show: 1, Unlock: 2).
@@ -204,6 +216,7 @@ pub enum Effect {
     Pipe(narwhal_command_core::pipe::PipeRequest),
     /// A surface command's exact build (`surface_cmds`).
     Surface(Box<narwhal_command_core::surface_cmds::SurfaceRequest>),
+    Curves(Box<narwhal_command_core::curve_cmds::CurveRequest>),
     Loft {
         names: Vec<String>,
         style: &'static str,
@@ -262,6 +275,8 @@ pub struct Runner {
     /// Sphere/Cone/Cylinder: the `(radius, height)` each last USED, its next `<default>`s
     /// (MEASURED `_StickySizeMixin`, per command class for the process).
     sticky: Vec<(CommandId, [f64; 2])>,
+    /// Sticky option values (`engine::StickyStore`).
+    options: StickyStore,
 }
 
 impl Default for Runner {
@@ -293,6 +308,7 @@ impl Runner {
             cplane: CPlane::WORLD_TOP,
             curvature_faces: Vec::new(),
             sticky: Vec::new(),
+            options: StickyStore::new(),
         }
     }
 
@@ -319,6 +335,19 @@ impl Runner {
     /// A solid primitive's (or Cylinder's) display-only wireframe at the cursor.
     pub fn primitive_preview(&self, at: [f64; 3]) -> Option<Vec<Vec<[f64; 3]>>> {
         self.active.as_ref()?.session.primitive_preview(at)
+    }
+
+    /// The transform Move / Copy / Rotate / Scale / Mirror would apply with the cursor at
+    /// `at` (row-major 4x4), the ghost today's app draws (`ui._draw_transform_ghost`
+    /// from command_core `transform_preview`); `None` before its live step.
+    pub fn transform_preview(&self, at: [f64; 3]) -> Option<[f64; 16]> {
+        let cols = self.active.as_ref()?.session.transform_preview(at).ok()??;
+        Some(crate::geom::from_columns(cols))
+    }
+
+    /// `Array` at its accept step: the selection's names and the copy offsets.
+    pub fn array_preview_offsets(&self) -> Option<(Vec<String>, Vec<[f64; 3]>)> {
+        self.active.as_ref()?.session.array_preview_offsets()
     }
 
     /// Points the running command has collected (rubber-band preview).
@@ -373,13 +402,30 @@ impl Runner {
                 return Some(step);
             }
         };
+        Some(self.start_with(id, entry.name))
+    }
+
+    /// Start a command the host dispatches by name rather than through a catalog entry
+    /// (ArcBlend: its shape is not one the catalog's measured rows describe). The caller
+    /// supplies the display name; the command always starts.
+    pub fn start_native(&mut self, id: CommandId, name: &str) -> Option<Step> {
+        Some(self.start_with(id, name.to_string()))
+    }
+
+    fn start_with(&mut self, id: CommandId, name: String) -> Step {
+        let mut step = Step {
+            messages: Vec::new(),
+            effect: None,
+        };
         let selection = self.selection.clone();
         let ctx = Context {
             selection: &selection,
             cplane: self.cplane,
             ..Default::default()
         };
-        let (mut session, reply) = Session::new(id, self.revision, &ctx);
+        let (session, reply) = Session::new(id, self.revision, &ctx);
+        // Options that persist per command (MEASURED Python sticky options).
+        let (mut session, reply) = self.options.seed(session, reply);
         if id == CommandId::Extend {
             // OURS until the document reports one: the reference application's default absolute tolerance.
             if let Ok(s) = session.set_document_tolerance(DOCUMENT_TOLERANCE) {
@@ -395,7 +441,7 @@ impl Runner {
             }
         }
         self.active = Some(Active {
-            name: entry.name.clone(),
+            name,
             session,
             prompt: String::new(),
             effect: None,
@@ -404,7 +450,7 @@ impl Runner {
             id,
         });
         self.apply(reply, &mut step);
-        Some(step)
+        step
     }
 
     fn apply(&mut self, reply: Reply, step: &mut Step) {
@@ -528,10 +574,12 @@ impl Runner {
                         chamfer: true,
                         request,
                     }),
+                    Payload::CreateArcBlend(request) => Some(Effect::ArcBlend(request)),
                     Payload::ExtrudeCrv(r) => Some(Effect::ExtrudeCrv(r)),
                     Payload::CreateRevolve(r) => Some(Effect::Revolve(r)),
                     Payload::CreatePipe(r) => Some(Effect::Pipe(r)),
                     Payload::Surface(r) => Some(Effect::Surface(r)),
+                    Payload::Curves(r) => Some(Effect::Curves(r)),
                     Payload::CreateLoft {
                         names,
                         style,
@@ -607,6 +655,8 @@ impl Runner {
         };
         match a.session.resolve(request, effect, outcome) {
             Ok((session, reply)) => {
+                self.options
+                    .record(StickyStore::completed(&session, &reply));
                 if let Some(a) = self.active.as_mut() {
                     a.session = session;
                     a.effect = None;
@@ -915,6 +965,56 @@ mod tests {
         assert!(r.start("Qqqqzz").is_none());
         assert_eq!(r.completions("li", 3)[0], "Line");
         assert_eq!(r.resolve("poi").as_deref(), Some("Point"));
+    }
+
+    #[test]
+    fn arc_blend_starts_by_name_feeds_two_curves_and_creates_two_arcs() {
+        let line = |name: &str, a: [f64; 3], b: [f64; 3]| {
+            let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+            let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            narwhal_command_core::curve_input::CurveData::new(
+                name,
+                0,
+                1,
+                0,
+                &[0.0, len],
+                &[a[0], a[1], a[2], 1.0, b[0], b[1], b[2], 1.0],
+            )
+            .unwrap()
+        };
+        let mut r = Runner::new();
+        r.selection = vec!["c1".into(), "c2".into()];
+        let s = r
+            .start_native(CommandId::ArcBlend, "ArcBlend")
+            .expect("a named command always starts");
+        assert!(s.messages.is_empty());
+        assert_eq!(r.active_name(), Some("ArcBlend"));
+        // The two selected names filled both object steps at once; the session now
+        // wants their exact data, one curve at a time.
+        assert_eq!(r.wanted_curve().as_deref(), Some("c1"));
+        r.feed_curve(line("c1", [10.0, 0.0, 0.0], [0.0, 0.0, 0.0]));
+        assert_eq!(r.wanted_curve().as_deref(), Some("c2"));
+        let s = r.feed_curve(line("c2", [0.0, 0.0, 0.0], [0.0, 10.0, 0.0]));
+        assert!(
+            s.messages
+                .iter()
+                .any(|m| m.contains("two arcs of radius 2.5")),
+            "{:?}",
+            s.messages
+        );
+        let s = r.feed(Input::Enter);
+        match s.effect {
+            Some(Effect::ArcBlend(req)) => {
+                use narwhal_command_core::arc_blend::{ADD_BLEND, ADD_BLEND2, REPLACE};
+                assert_eq!(req.names, ["c1", "c2"]);
+                // OURS default layout (Trim=Yes, Join=No): both inputs replaced, both
+                // arcs new objects.
+                assert_eq!(req.actions, [REPLACE, REPLACE]);
+                assert_eq!(req.flags, ADD_BLEND | ADD_BLEND2);
+                assert_eq!(req.curves.len(), 4);
+            }
+            other => panic!("expected an ArcBlend effect, got {other:?}"),
+        }
     }
 
     /// Prints which catalog commands the native host runs (run with --nocapture).

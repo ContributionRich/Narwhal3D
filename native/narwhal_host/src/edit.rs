@@ -119,6 +119,17 @@ impl History {
         format!("{base}{n}")
     }
 
+    /// Import as the app's Import command: the new objects named by [`Self::next_name`].
+    pub fn import_message(&mut self, path: &std::path::Path) -> Result<String, String> {
+        let counters = &mut self.counters;
+        let a = self.authority.as_mut().ok_or("no document authority")?;
+        a.import_message_named(path, &mut |base| {
+            let n = counters.entry(base.to_string()).or_insert(0);
+            *n += 1;
+            format!("{base}{n}")
+        })
+    }
+
     /// `next_name(base)` for each of `layers`' new objects, with that layer.
     pub fn named(
         &mut self,

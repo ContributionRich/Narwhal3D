@@ -1623,6 +1623,35 @@ where
 
 /// Closest point on an `ON_NurbsSurface` decoded by `nurbs_record::read_surface`,
 /// reusing `surface_offset::point_at` for evaluation.
+/// The point of an openNURBS-form NURBS surface nearest `target` (`cvs` homogeneous, 4 per
+/// point, `(i * count[1] + j)`; openNURBS knots): `nearest.closest_point_on_surface`.
+pub fn closest_on_nurbs_surface(
+    order: [usize; 2],
+    count: [usize; 2],
+    knots: [Vec<f64>; 2],
+    homogeneous: &[f64],
+    rational: bool,
+    target: [f64; 3],
+    tol: f64,
+) -> Result<ClosestSurface, i32> {
+    let cvs: Vec<f64> = if rational {
+        homogeneous.to_vec()
+    } else {
+        homogeneous
+            .chunks_exact(4)
+            .flat_map(|h| [h[0], h[1], h[2]])
+            .collect()
+    };
+    let srf = crate::nurbs_record::SurfaceRecord {
+        rational,
+        order,
+        count,
+        knots,
+        cvs,
+    };
+    search_nurbs_surface(&srf, false, false, target, tol)
+}
+
 pub(crate) fn search_nurbs_surface(
     srf: &crate::surface_offset::Surface,
     closed_u: bool,

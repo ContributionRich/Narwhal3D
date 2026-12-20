@@ -25,6 +25,13 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_build_text_dot_v1(
+            point: *const f64,
+            text: *const c_char,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_build_leader(
             style: *const u8,
             text_height: f64,
@@ -260,6 +267,19 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_build_dxf_curve(
+            kind: c_int,
+            v: *const f64,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_curve_dxf(
+            bytes: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_mesh_face_counts(
             bytes: *const u8,
             n: usize,
@@ -456,6 +476,9 @@ mod imp {
             height
         ))
     }
+    pub fn build_text_dot(point: &[f64; 3], text: &str) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_text_dot_v1(point.as_ptr(), text.as_ptr().cast(), text.len()))
+    }
     pub fn build_leader(
         style: (&[u8; 16], f64, f64),
         plane: &[f64; 9],
@@ -627,6 +650,12 @@ mod imp {
     pub fn mesh_face_counts(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_mesh_face_counts(bytes.as_ptr(), bytes.len()))
     }
+    pub fn curve_dxf(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_curve_dxf(bytes.as_ptr(), bytes.len()))
+    }
+    pub fn build_dxf_curve(kind: i32, v: &[f64]) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_dxf_curve(kind, v.as_ptr(), v.len()))
+    }
     pub fn build_mesh(verts: &[f64], faces: &[u32]) -> Result<Vec<u8>, Error> {
         call!(nhd_build_mesh(
             verts.as_ptr(),
@@ -746,6 +775,9 @@ mod imp {
     ) -> Result<Vec<u8>, Error> {
         no()
     }
+    pub fn build_text_dot(_: &[f64; 3], _: &str) -> Result<Vec<u8>, Error> {
+        no()
+    }
     pub fn build_leader(
         _: (&[u8; 16], f64, f64),
         _: &[f64; 9],
@@ -849,6 +881,12 @@ mod imp {
         no()
     }
     pub fn mesh_face_counts(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn curve_dxf(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn build_dxf_curve(_: i32, _: &[f64]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn build_mesh(_: &[f64], _: &[u32]) -> Result<Vec<u8>, Error> {

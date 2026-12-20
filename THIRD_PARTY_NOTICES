@@ -101,7 +101,35 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-10. Components not included in the public bundle
+10. MitCad geometry-kernel facade code
+--------------------------------------
+Use: `native/geometry_core/cpp/face_integral.inc` (span-wise Gauss area and volume integration, from MitCad's `geometry/analysis/src/face_integral.cpp`) `native/geometry_core/cpp/boolean_cleanup.inc` (internal-edge removal and single-curve seams after a boolean, from `geometry/src/boolean.cpp`) and `native/geometry_core/cpp/canonical_walked.inc` (walked fillet and chamfer faces put back on their analytic surfaces, from `canonical_walked` in `geometry/src/canonical.cpp`) are ported from MitCad, adapted to Narwhal's OCCT adapter. The OCCT patch series in `native/geometry_core/occt_patches/` is separate: it modifies OCCT and stays under OCCT's licence.
+Source: https://github.com/mitcad/Mitcad (commit 946268f51f7b6e47a353f7806323ef9e3675457b)
+License: MIT. The complete license text follows.
+
+MIT License
+
+Copyright (c) 2026 MitCad contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+11. Components not included in the public bundle
 ------------------------------------------------
 
 - CDR generations outside the embedded range can still use an optional local TraceDraw CLI fallback. Development runtime staging pins and verifies the same revision, but the executable is not bundled.

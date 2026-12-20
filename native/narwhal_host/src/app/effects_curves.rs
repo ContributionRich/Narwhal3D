@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Document effects of command_core's curve commands: Fillet and Chamfer between two curves.
+//! Document effects of command_core's curve commands: Fillet and Chamfer between two
+//! curves, and ArcBlend's two-arc blend.
 //! command_core owns the steps, options, refusals and the exact solvers; the host
 //! applies the exact output (new NURBS curves, or exact sub-curves of the fed curve) as ONE
 //! Undo record. A result the native host cannot hold yet (a joined curve of several
@@ -8,7 +9,7 @@ use super::App;
 use crate::commands::Effect;
 use crate::document::{Geometry, NurbsCurve};
 use narwhal_command_core::curve_output::OutputCurve;
-use narwhal_command_core::{fillet, offset, split, trim};
+use narwhal_command_core::{arc_blend, fillet, offset, split, trim};
 use narwhal_host_document as hd;
 use narwhal_pure_core::curve_join::{assemble, Member};
 use narwhal_pure_core::curve_offset::Nc;
@@ -25,6 +26,7 @@ pub(super) fn handles(effect: &Effect) -> bool {
             | Effect::Trim(_)
             | Effect::Divide(_)
             | Effect::Extend(_)
+            | Effect::ArcBlend(_)
             | Effect::Rigid { .. }
             | Effect::MarkCurvature { .. }
     )
@@ -40,6 +42,9 @@ fn curve_of(c: &OutputCurve) -> Result<Geometry, String> {
         rational: d.rational,
     }))
 }
+
+/// CloseCrv: (input name, curve, its end, its start, its layer).
+pub(super) type CloseSegment = (String, NurbsCurve, [f64; 3], [f64; 3], Option<hd::Id>);
 
 /// A new object for one Undo record: what the display draws, and its exact archive
 /// (a curve's own NURBS, or a polycurve of exact segments).
@@ -122,8 +127,9 @@ fn curve_of_nc(c: &Nc) -> NurbsCurve {
     }
 }
 
-/// The exact sub-curve of `c` over `[a, b]` (pure_core `nurbs_trim`).
-fn cut(c: &NurbsCurve, a: f64, b: f64) -> Result<NurbsCurve, String> {
+/// The exact sub-curve of `c` over `[a, b]` (pure_core `nurbs_trim`). Shared with
+/// CurveThroughPolyline's SubCrv (the temporary shortening).
+pub(super) fn cut(c: &NurbsCurve, a: f64, b: f64) -> Result<NurbsCurve, String> {
     let (knots, cvs) =
         narwhal_pure_core::nurbs_trim::trimmed(c.order, c.rational, &c.knots, &c.cvs, a, b)
             .ok_or("planned interval could not be cut")?;
@@ -520,6 +526,7 @@ impl App {
     pub(super) fn curve_effect(&mut self, effect: Effect) -> Result<(String, bool), String> {
         match effect {
             Effect::Corner { chamfer, request } => self.corner(chamfer, request),
+            Effect::ArcBlend(request) => self.arc_blend(request),
             Effect::Join(names) => self.join(names),
             Effect::Offset(request) => self.offset(request),
             Effect::Split(request) => self.split(request),
@@ -571,6 +578,17 @@ impl App {
     /// polycurve of the exact segments), in one Undo record. Anything that is not a curve
     /// is refused by name and nothing changes.
     fn join(&mut self, names: Vec<String>) -> Result<(String, bool), String> {
+        self.join_as(names, "Join", false)
+    }
+
+    /// [`Self::join`] as `cmd`; `keep` (JoinCopy) adds the joined results and deletes
+    /// no input ("Joined copies of ...", Python JoinCopyCmd).
+    pub(super) fn join_as(
+        &mut self,
+        names: Vec<String>,
+        cmd: &str,
+        keep: bool,
+    ) -> Result<(String, bool), String> {
         let tol = self
             .history
             .authority
@@ -586,14 +604,14 @@ impl App {
                 .objects
                 .iter()
                 .find(|o| &o.id_string() == name)
-                .ok_or_else(|| format!("Join: no object {name}"))?;
+                .ok_or_else(|| format!("{cmd}: no object {name}"))?;
             match &o.geometry {
                 Geometry::Curve(c) => {
                     curves.push(c.clone());
                     curve_names.push(name.clone());
                 }
                 Geometry::Brep { .. } | Geometry::Solid(_) => breps.push(hd::Id(o.id)),
-                _ => return Err(format!("Join: {name} is not a curve or surface")),
+                _ => return Err(format!("{cmd}: {name} is not a curve or surface")),
             }
         }
         // Surfaces: OCCT's exact sewing within twice the document tolerance (the app's
@@ -610,7 +628,7 @@ impl App {
             for (members, object) in a
                 .doc
                 .join_surfaces(&breps, 2.0 * tol)
-                .map_err(|e| format!("Join: {}; all inputs kept", e.message()))?
+                .map_err(|e| format!("{cmd}: {}; all inputs kept", e.message()))?
             {
                 joined_count += members.len();
                 remove.extend(members.into_iter().map(name_of));
@@ -630,8 +648,9 @@ impl App {
                     reverse,
                 })
                 .collect();
-            let object = assemble(&members, tol)
-                .ok_or("Join: the curves could not be joined exactly; nothing changed")?;
+            let object = assemble(&members, tol).ok_or(format!(
+                "{cmd}: the curves could not be joined exactly; nothing changed"
+            ))?;
             let parts: Vec<NurbsCurve> = object.iter().map(curve_of_nc).collect();
             made.push(joined(&parts)?);
             joined_count += chain.len();
@@ -639,20 +658,112 @@ impl App {
         }
         if made.is_empty() && surfaces.is_empty() {
             return Err(format!(
-                "Join: those objects do not touch end-to-end (within {tol})"
+                "{cmd}: those objects do not touch end-to-end (within {tol})"
             ));
         }
         let n = made.len() + surfaces.len();
-        let new = self.commit_exact("Join", &remove, made, None, surfaces)?;
+        if keep {
+            remove.clear();
+        }
+        let new = self.commit_exact(cmd, &remove, made, None, surfaces)?;
+        let verb = if keep { "Joined copies of" } else { "Joined" };
         let noun = if surface_count == 0 {
             "curves"
         } else {
             "objects"
         };
         Ok((
-            format!("Joined {joined_count} {noun} into {n}: {}", new.join("; ")),
+            format!("{verb} {joined_count} {noun} into {n}: {}", new.join("; ")),
             true,
         ))
+    }
+
+    /// CloseCrv's ONE Undo record: each `moved` curve replaced in place (same object),
+    /// and each `segments` curve joined exactly with a line from its end to its start,
+    /// the input replaced by the closed result (`Curve<n>`, on the input's layer).
+    /// Returns how many segments closed.
+    pub(super) fn close_with_segments(
+        &mut self,
+        moved: &[(String, NurbsCurve)],
+        segments: &[CloseSegment],
+        tol: f64,
+    ) -> Result<usize, String> {
+        let mut replaced = Vec::new();
+        for (name, c) in moved {
+            replaced.push((self.id_named(name)?, nurbs(c)?.archive));
+        }
+        let mut made = Vec::new();
+        for (name, c, end, start, layer) in segments {
+            let members = [
+                Member {
+                    segments: vec![nc_of(c)],
+                    reverse: false,
+                },
+                Member {
+                    segments: vec![nc_of(&crate::edit::line_curve(*end, *start))],
+                    reverse: false,
+                },
+            ];
+            let Some(object) = assemble(&members, tol) else {
+                continue;
+            };
+            let parts: Vec<NurbsCurve> = object.iter().map(curve_of_nc).collect();
+            made.push((self.id_named(name)?, joined(&parts)?.archive, *layer));
+        }
+        let closed = made.len();
+        let names: Vec<String> = made
+            .iter()
+            .map(|_| self.history.next_name("Curve"))
+            .collect();
+        let a = self
+            .history
+            .authority
+            .as_mut()
+            .ok_or("no document: edits need the native document")?;
+        let current = a.layer()?;
+        let mut swaps = Vec::new();
+        for (id, archive) in replaced {
+            let old = a
+                .doc
+                .object(id)
+                .ok_or("CloseCrv: the curve vanished")?
+                .clone();
+            let mut o = a
+                .doc
+                .new_object(archive, old.attributes.layer)
+                .map_err(|e| e.message().to_string())?;
+            o.id = old.id;
+            o.attributes = old.attributes;
+            swaps.push(o);
+        }
+        let mut adds = Vec::new();
+        for ((source, archive, layer), name) in made.into_iter().zip(names) {
+            let mut o = a
+                .doc
+                .new_object(archive, layer.unwrap_or(current))
+                .map_err(|e| e.message().to_string())?;
+            o.attributes.name = name;
+            adds.push((source, o));
+        }
+        let mut tx = a.doc.begin("CloseCrv");
+        let done = (|| {
+            for o in swaps {
+                tx.replace_object(o)?;
+            }
+            for (source, o) in adds {
+                tx.delete_object(source)?;
+                tx.add_object(o)?;
+            }
+            Ok::<_, hd::Error>(())
+        })();
+        if let Err(e) = done {
+            tx.cancel();
+            return Err(e.message().to_string());
+        }
+        tx.commit();
+        self.history.refresh(&mut self.scene.doc)?;
+        self.scene.rebuild();
+        Ok(closed)
     }
 
     /// Offset: pure_core's exact offset of the named curve (each result object a curve,
@@ -1169,6 +1280,52 @@ impl App {
         };
         Ok((shown.unwrap_or_default(), true))
     }
+
+    /// ArcBlend: two tangent arcs blending two curves. The request decides the layout:
+    /// a REPLACE action's input is replaced by its group's exact pieces (the trimmed
+    /// remainder, or the whole joined chain when Join and Trim are both on), a DELETE
+    /// action's input is deleted, KEEP leaves it; the new arcs are made from groups 2
+    /// (and 3) — ONE joined object when the Join option is on, one object per arc
+    /// otherwise. ONE Undo record; refusals change nothing.
+    fn arc_blend(&mut self, r: arc_blend::ArcBlendRequest) -> Result<(String, bool), String> {
+        let what = "ArcBlend";
+        let mut remove = Vec::new();
+        let mut made = Vec::new();
+        for (k, action) in r.actions.iter().enumerate() {
+            let Some(name) = r.names.get(k) else { continue };
+            match *action {
+                fillet::REPLACE => {
+                    made.push(group(&r.curves, k as u32, what)?);
+                    remove.push(name.clone());
+                }
+                fillet::DELETE => remove.push(name.clone()),
+                _ => {}
+            }
+        }
+        if r.flags & arc_blend::ADD_BLEND != 0 {
+            made.push(group(&r.curves, 2, what)?);
+            if r.flags & arc_blend::ADD_BLEND2 != 0 {
+                made.push(group(&r.curves, 3, what)?);
+            }
+        }
+        if made.is_empty() && remove.is_empty() {
+            return Ok((String::new(), false));
+        }
+        let color = r
+            .names
+            .first()
+            .map_or(crate::edit::DEFAULT_COLOR, |n| self.color_of(n));
+        let names = self.publish(&remove, made, color)?;
+        // Shown: the first new arc when the blend added arcs (after the replacements),
+        // else the first object (the joined chain that replaced the first input).
+        let repl_count = r.actions.iter().filter(|&&a| a == fillet::REPLACE).count();
+        let shown = if r.flags & arc_blend::ADD_BLEND != 0 {
+            names.get(repl_count).cloned()
+        } else {
+            names.first().cloned()
+        };
+        Ok((shown.unwrap_or_default(), true))
+    }
 }
 
 /// A rounded rectangle as ONE exact closed degree-2 NURBS curve (OURS): each side a
@@ -1344,6 +1501,81 @@ mod tests {
             "{:?}",
             (0..3).map(|k| ends(&a, k)).collect::<Vec<_>>()
         );
+    }
+
+    /// ArcBlend's default (Trim=Yes, Join=No) on two lines meeting at the origin:
+    /// both lines trimmed to the tangent points, two exact tangent arcs added, ONE
+    /// Undo record. The selection fills both object steps; the host feeds their exact
+    /// data and the blend plans itself (the page's type-zero auto mode).
+    #[test]
+    fn arc_blend_trims_both_lines_and_adds_two_exact_arcs_in_one_undo() {
+        let (mut a, l1, l2) = corner();
+        typed(&mut a, "SelAll\nArcBlend\n");
+        assert!(
+            last(&a).contains("two arcs of radius 2.5"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(a.scene.doc.objects.len(), 2, "nothing created before Enter");
+        typed(&mut a, "\n");
+        assert!(last(&a).contains("two-arc blend"), "{}", last(&a));
+        assert_eq!(a.scene.doc.objects.len(), 4, "{:?}", a.hud.cmd.transcript());
+        // The 90-degree corner splits into two 45-degree arcs of radius 2.5 on the
+        // circle about (2.5, 2.5, 0): each an exact rational quadratic, midpoint
+        // weight cos(pi/8).
+        let arcs: Vec<usize> = (0..4)
+            .filter(|k| curve(&a, *k).1.iter().any(|w| (w - 1.0).abs() > 1e-12))
+            .collect();
+        assert_eq!(arcs.len(), 2, "two rational arcs");
+        let qm = 2.5 * (1.0 - std::f64::consts::FRAC_1_SQRT_2);
+        let w = ((1.0 + std::f64::consts::FRAC_1_SQRT_2) / 2.0).sqrt();
+        for k in &arcs {
+            let (cvs, weights) = curve(&a, *k);
+            assert_eq!(cvs.len(), 3, "one exact 45-degree arc: 3 control points");
+            assert!((weights[1] - w).abs() < 1e-9, "weight={}", weights[1]);
+        }
+        let has = |p: P3, q: P3| {
+            (0..4).any(|k| {
+                let (s, e) = ends(&a, k);
+                (near(s, p) && near(e, q)) || (near(s, q) && near(e, p))
+            })
+        };
+        // The chain Q1 -> QM -> Q2: the arcs meet on the corner bisector and each
+        // meets a trimmed line at its tangent point.
+        assert!(has([2.5, 0.0, 0.0], [qm, qm, 0.0]), "arc 1");
+        assert!(has([qm, qm, 0.0], [0.0, 2.5, 0.0]), "arc 2");
+        assert!(has([10.0, 0.0, 0.0], [2.5, 0.0, 0.0]), "trimmed line 1");
+        assert!(has([0.0, 2.5, 0.0], [0.0, 10.0, 0.0]), "trimmed line 2");
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), vec![l1, l2], "one Undo restores both lines");
+    }
+
+    /// ArcBlend with Join=Yes (Trim stays Yes): the trimmed pieces and the two arcs
+    /// become ONE exact polycurve replacing the first input; the second input is
+    /// deleted.
+    #[test]
+    fn arc_blend_join_makes_one_polycurve_and_deletes_the_second_input() {
+        let (mut a, l1, l2) = corner();
+        typed(&mut a, &format!("ArcBlend\nJoin=Yes\n{l1}\n{l2}\n\n"));
+        assert!(
+            last(&a).contains("two-arc blend and joined"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let (class, what) = class_and_what(&a, 0);
+        assert_eq!(class, "ON_PolyCurve", "{what}");
+        // The chain runs from the first line's far end to the second's far end, and
+        // the arcs inside stay rational.
+        let (p, wts) = curve(&a, 0);
+        assert!(near(p[0], [10.0, 0.0, 0.0]), "{:?}", p[0]);
+        assert!(near(*p.last().unwrap(), [0.0, 10.0, 0.0]), "{:?}", p.last());
+        assert!(
+            wts.iter().any(|w| (w - 1.0).abs() > 1e-9),
+            "the arcs stay rational"
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), vec![l1, l2], "one Undo restores both lines");
     }
 
     /// The authority's class and What line of display object `k`.

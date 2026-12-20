@@ -394,8 +394,10 @@ fn native_is_claimed_only_for_implemented_commands_with_the_adapter_enabled() {
     let mut got = native(&with_unwired);
     got.sort_by_key(|(_, id)| *id as u32);
     // Reserved numbers leave gaps (README "Reserved ABI numbers"), so scan a bounded range.
+    // HOST_ONLY commands have no registry row to claim (the host starts them by name).
     let want: Vec<(String, CommandId)> = (1..=256)
         .filter_map(CommandId::from_raw)
+        .filter(|id| !narwhal_command_core::catalog::HOST_ONLY.contains(id))
         .map(|id| (format!("{id:?}").to_lowercase(), id))
         .collect();
     // Data-driven: a new CommandId (Line, Copy, ...) fails here until NATIVE has its row.
@@ -406,10 +408,12 @@ fn native_is_claimed_only_for_implemented_commands_with_the_adapter_enabled() {
         .map(|(_, _, id)| *id)
         .collect();
     assert_eq!(gated[0], CommandId::Polyline);
-    // The surface commands (surface_cmds) are performed only by the native host.
-    assert!(gated[1..]
-        .iter()
-        .all(|id| narwhal_command_core::surface_cmds::is_surface(*id)));
+    // The surface and curve commands (surface_cmds, curve_cmds) are performed only by the
+    // native host.
+    assert!(gated[1..].iter().all(|id| {
+        narwhal_command_core::surface_cmds::is_surface(*id)
+            || narwhal_command_core::curve_cmds::owns(*id)
+    }));
     let ungated: Vec<_> = want
         .iter()
         .filter(|(_, id)| !gated.contains(id))

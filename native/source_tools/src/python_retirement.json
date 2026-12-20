@@ -10809,6 +10809,1679 @@
       "inline": true
     },
     {
+      "id": "angle-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "AngleCmd"
+      ],
+      "bytes": 4107,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app/measure.rs (HOST_RUN_COMMANDS Angle; the host runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Angle itself (HOST_RUN_COMMANDS, no CommandId); AngleCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched",
+          "native/narwhal_host/src/app/measure.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete AngleCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "arc-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "ArcCmd"
+      ],
+      "bytes": 10814,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/arc.rs (CommandId::Arc session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Arc (NATIVE_HOST_COMMANDS, CommandId::Arc); ArcCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/arc.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete ArcCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "area-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "AreaCmd"
+      ],
+      "bytes": 5561,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app/measure.rs (HOST_RUN_COMMANDS Area; the host runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Area itself (HOST_RUN_COMMANDS, no CommandId); AreaCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched",
+          "native/narwhal_host/src/app/measure.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete AreaCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "area-centroid-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "AreaCentroidCmd"
+      ],
+      "bytes": 1554,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app/measure.rs (HOST_RUN_COMMANDS AreaCentroid; the host runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs AreaCentroid itself (HOST_RUN_COMMANDS, no CommandId); AreaCentroidCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched",
+          "native/narwhal_host/src/app/measure.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete AreaCentroidCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "array-linear-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "ArrayLinearCmd"
+      ],
+      "bytes": 6036,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/array.rs (CommandId::Array session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Array (NATIVE_HOST_COMMANDS, CommandId::Array); ArrayLinearCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/array.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete ArrayLinearCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "linear-array-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "LinearArrayCmd"
+      ],
+      "bytes": 2119,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/array_linear.rs (CommandId::ArrayLinear session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs ArrayLinear (NATIVE_HOST_COMMANDS, CommandId::ArrayLinear); LinearArrayCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/array_linear.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete LinearArrayCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "array-polar-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "ArrayPolarCmd"
+      ],
+      "bytes": 4739,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/array_polar.rs (CommandId::ArrayPolar session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs ArrayPolar (NATIVE_HOST_COMMANDS, CommandId::ArrayPolar); ArrayPolarCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/array_polar.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete ArrayPolarCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "boolean-difference-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "BooleanDifferenceCmd"
+      ],
+      "bytes": 1590,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/commands.rs (CommandId::BooleanDifference; the boolean effect is built here and applied by the host)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs BooleanDifference (NATIVE_HOST_COMMANDS, CommandId::BooleanDifference); BooleanDifferenceCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete BooleanDifferenceCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "boolean-intersection-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "BooleanIntersectionCmd"
+      ],
+      "bytes": 904,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/commands.rs (CommandId::BooleanIntersection; the boolean effect is built here and applied by the host)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs BooleanIntersection (NATIVE_HOST_COMMANDS, CommandId::BooleanIntersection); BooleanIntersectionCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete BooleanIntersectionCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "boolean-union-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "BooleanUnionCmd"
+      ],
+      "bytes": 690,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/commands.rs (CommandId::BooleanUnion; the boolean effect is built here and applied by the host)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs BooleanUnion (NATIVE_HOST_COMMANDS, CommandId::BooleanUnion); BooleanUnionCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete BooleanUnionCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "bounding-box-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "BoundingBoxCmd"
+      ],
+      "bytes": 7249,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app/measure.rs (HOST_RUN_COMMANDS BoundingBox; the host runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs BoundingBox itself (HOST_RUN_COMMANDS, no CommandId); BoundingBoxCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched",
+          "native/narwhal_host/src/app/measure.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete BoundingBoxCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "box-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "BoxCmd"
+      ],
+      "bytes": 3370,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs (CommandId::Box session dispatch; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Box (NATIVE_HOST_COMMANDS, CommandId::Box); BoxCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/rect_box_preview.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete BoxCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
+    },
+    {
+      "id": "cap-cmd-native-host-port",
+      "python_file": "narwhal3d/solid_commands.py",
+      "symbols": [
+        "CapCmd"
+      ],
+      "bytes": 2837,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/surface_cmds.rs (CommandId::Cap session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Cap (NATIVE_HOST_COMMANDS, CommandId::Cap); CapCmd in narwhal3d/solid_commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/surface_cmds.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete CapCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "chamfer-edge-cmd-native-host-port",
+      "python_file": "narwhal3d/solid_commands.py",
+      "symbols": [
+        "ChamferEdgeCmd"
+      ],
+      "bytes": 660,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs (CommandId::ChamferEdge session dispatch; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs ChamferEdge (NATIVE_HOST_COMMANDS, CommandId::ChamferEdge); ChamferEdgeCmd in narwhal3d/solid_commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete ChamferEdgeCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "change-degree-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "ChangeDegreeCmd"
+      ],
+      "bytes": 8168,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app/measure.rs (HOST_RUN_COMMANDS ChangeDegree; the host runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs ChangeDegree itself (HOST_RUN_COMMANDS, no CommandId); ChangeDegreeCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched",
+          "native/narwhal_host/src/app/measure.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete ChangeDegreeCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "change-layer-cmd-native-host-port",
+      "python_file": "narwhal3d/layer_commands.py",
+      "symbols": [
+        "ChangeLayerCmd"
+      ],
+      "bytes": 832,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app.rs (HOST_RUN_COMMANDS ChangeLayer; the host dispatches and runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs ChangeLayer itself (HOST_RUN_COMMANDS, no CommandId); ChangeLayerCmd in narwhal3d/layer_commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete ChangeLayerCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "change-to-current-layer-cmd-native-host-port",
+      "python_file": "narwhal3d/layer_commands.py",
+      "symbols": [
+        "ChangeToCurrentLayerCmd"
+      ],
+      "bytes": 248,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app.rs (HOST_RUN_COMMANDS ChangeToCurrentLayer; the host dispatches and runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs ChangeToCurrentLayer itself (HOST_RUN_COMMANDS, no CommandId); ChangeToCurrentLayerCmd in narwhal3d/layer_commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete ChangeToCurrentLayerCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "circle-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "CircleCmd"
+      ],
+      "bytes": 25513,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs (CommandId::Circle session dispatch; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Circle (NATIVE_HOST_COMMANDS, CommandId::Circle); CircleCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/protocol.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete CircleCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "cone-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "ConeCmd"
+      ],
+      "bytes": 4331,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/primitives.rs (CommandId::Cone session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Cone (NATIVE_HOST_COMMANDS, CommandId::Cone); ConeCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/primitives.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete ConeCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "copy-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "CopyCmd"
+      ],
+      "bytes": 12091,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs (CommandId::Copy session dispatch; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Copy (NATIVE_HOST_COMMANDS, CommandId::Copy); CopyCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete CopyCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "crv-deviation-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "CrvDeviationCmd"
+      ],
+      "bytes": 8787,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/crv_deviation.rs (CommandId::CrvDeviation session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs CrvDeviation (NATIVE_HOST_COMMANDS, CommandId::CrvDeviation); CrvDeviationCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/crv_deviation.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete CrvDeviationCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "curvature-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "CurvatureCmd"
+      ],
+      "bytes": 7786,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/curvature.rs (CommandId::Curvature session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Curvature (NATIVE_HOST_COMMANDS, CommandId::Curvature); CurvatureCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/curvature.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete CurvatureCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "cylinder-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "CylinderCmd"
+      ],
+      "bytes": 8061,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/primitives.rs (CommandId::Cylinder session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Cylinder (NATIVE_HOST_COMMANDS, CommandId::Cylinder); CylinderCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/primitives.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete CylinderCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "delete-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "DeleteCmd"
+      ],
+      "bytes": 2767,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs (CommandId::Delete session dispatch; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Delete (NATIVE_HOST_COMMANDS, CommandId::Delete); DeleteCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/protocol.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete DeleteCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "disable-osnap-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "DisableOsnapCmd"
+      ],
+      "bytes": 1633,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app.rs (HOST_RUN_COMMANDS DisableOsnap; the host dispatches and runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs DisableOsnap itself (HOST_RUN_COMMANDS, no CommandId); DisableOsnapCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete DisableOsnapCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "distance-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "DistanceCmd"
+      ],
+      "bytes": 1289,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app/measure.rs (HOST_RUN_COMMANDS Distance; the host runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Distance itself (HOST_RUN_COMMANDS, no CommandId); DistanceCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched",
+          "native/narwhal_host/src/app/measure.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete DistanceCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "divide-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "DivideCmd"
+      ],
+      "bytes": 9837,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/divide.rs (CommandId::Divide session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Divide (NATIVE_HOST_COMMANDS, CommandId::Divide); DivideCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/divide.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete DivideCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
+    },
+    {
+      "id": "dup-border-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "DupBorderCmd"
+      ],
+      "bytes": 663,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/surface_cmds.rs (CommandId::DupBorder session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs DupBorder (NATIVE_HOST_COMMANDS, CommandId::DupBorder); DupBorderCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/surface_cmds.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete DupBorderCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "dup-edge-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "DupEdgeCmd"
+      ],
+      "bytes": 669,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/surface_cmds.rs (CommandId::DupEdge session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs DupEdge (NATIVE_HOST_COMMANDS, CommandId::DupEdge); DupEdgeCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/surface_cmds.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete DupEdgeCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "edge-srf-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "EdgeSrfCmd"
+      ],
+      "bytes": 1180,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/surface_cmds.rs (CommandId::EdgeSrf session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs EdgeSrf (NATIVE_HOST_COMMANDS, CommandId::EdgeSrf); EdgeSrfCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/surface_cmds.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete EdgeSrfCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "ellipse-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "EllipseCmd"
+      ],
+      "bytes": 14165,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/ellipse.rs (CommandId::Ellipse session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Ellipse (NATIVE_HOST_COMMANDS, CommandId::Ellipse); EllipseCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete EllipseCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
+    },
+    {
+      "id": "explode-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "ExplodeCmd"
+      ],
+      "bytes": 5594,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app.rs (HOST_RUN_COMMANDS Explode; the host dispatches and runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Explode itself (HOST_RUN_COMMANDS, no CommandId); ExplodeCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete ExplodeCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "extend-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "ExtendCmd"
+      ],
+      "bytes": 9542,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/extend.rs (CommandId::Extend session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Extend (NATIVE_HOST_COMMANDS, CommandId::Extend); ExtendCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/extend.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete ExtendCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "extrude-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "ExtrudeCmd"
+      ],
+      "bytes": 12366,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/extrude.rs (CommandId::ExtrudeCrv session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs ExtrudeCrv (NATIVE_HOST_COMMANDS, CommandId::ExtrudeCrv); ExtrudeCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete ExtrudeCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
+    },
+    {
+      "id": "extrude-crv-tapered-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "ExtrudeCrvTaperedCmd"
+      ],
+      "bytes": 6140,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/surface_cmds.rs (CommandId::ExtrudeCrvTapered session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs ExtrudeCrvTapered (NATIVE_HOST_COMMANDS, CommandId::ExtrudeCrvTapered); ExtrudeCrvTaperedCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/surface_cmds.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete ExtrudeCrvTaperedCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "extrude-crv-to-point-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "ExtrudeCrvToPointCmd"
+      ],
+      "bytes": 3310,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/surface_cmds.rs (CommandId::ExtrudeCrvToPoint session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs ExtrudeCrvToPoint (NATIVE_HOST_COMMANDS, CommandId::ExtrudeCrvToPoint); ExtrudeCrvToPointCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/surface_cmds.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete ExtrudeCrvToPointCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "extrude-srf-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "ExtrudeSrfCmd"
+      ],
+      "bytes": 7233,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/surface_cmds.rs (CommandId::ExtrudeSrf session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs ExtrudeSrf (NATIVE_HOST_COMMANDS, CommandId::ExtrudeSrf); ExtrudeSrfCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/surface_cmds.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete ExtrudeSrfCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "fillet-edge-cmd-native-host-port",
+      "python_file": "narwhal3d/solid_commands.py",
+      "symbols": [
+        "FilletEdgeCmd"
+      ],
+      "bytes": 428,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs (CommandId::FilletEdge session dispatch; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs FilletEdge (NATIVE_HOST_COMMANDS, CommandId::FilletEdge); FilletEdgeCmd in narwhal3d/solid_commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete FilletEdgeCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "flip-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "FlipCmd"
+      ],
+      "bytes": 3496,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app.rs (HOST_RUN_COMMANDS Flip; the host dispatches and runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Flip itself (HOST_RUN_COMMANDS, no CommandId); FlipCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete FlipCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "gumball-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "GumballCmd"
+      ],
+      "bytes": 3026,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app.rs (HOST_RUN_COMMANDS Gumball; the host dispatches and runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Gumball itself (HOST_RUN_COMMANDS, no CommandId); GumballCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete GumballCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "hide-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "HideCmd"
+      ],
+      "bytes": 1417,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs (CommandId::Hide session dispatch; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Hide (NATIVE_HOST_COMMANDS, CommandId::Hide); HideCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/protocol.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete HideCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "hide-swap-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "HideSwapCmd"
+      ],
+      "bytes": 265,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app.rs (HOST_RUN_COMMANDS HideSwap; the host dispatches and runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs HideSwap itself (HOST_RUN_COMMANDS, no CommandId); HideSwapCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete HideSwapCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
+    },
+    {
+      "id": "intersect-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "IntersectCmd"
+      ],
+      "bytes": 8593,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app/intersect.rs (HOST_RUN_COMMANDS Intersect; the host runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Intersect itself (HOST_RUN_COMMANDS, no CommandId); IntersectCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched",
+          "native/narwhal_host/src/app/intersect.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete IntersectCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "isolate-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "IsolateCmd"
+      ],
+      "bytes": 3473,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app.rs (HOST_RUN_COMMANDS Isolate; the host dispatches and runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Isolate itself (HOST_RUN_COMMANDS, no CommandId); IsolateCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete IsolateCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "length-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "LengthCmd"
+      ],
+      "bytes": 7230,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app/measure.rs (HOST_RUN_COMMANDS Length; the host runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Length itself (HOST_RUN_COMMANDS, no CommandId); LengthCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched",
+          "native/narwhal_host/src/app/measure.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete LengthCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "line-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "LineCmd"
+      ],
+      "bytes": 23021,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs (CommandId::Line session dispatch; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Line (NATIVE_HOST_COMMANDS, CommandId::Line); LineCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/commands.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete LineCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
+    },
+    {
+      "id": "lock-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "LockCmd"
+      ],
+      "bytes": 1359,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs (CommandId::Lock session dispatch; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Lock (NATIVE_HOST_COMMANDS, CommandId::Lock); LockCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_mode_plan.rs",
+          "native/command_core/tests/other_commands_mode_swaps.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete LockCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "lock-swap-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "LockSwapCmd"
+      ],
+      "bytes": 504,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app.rs (HOST_RUN_COMMANDS LockSwap; the host dispatches and runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs LockSwap itself (HOST_RUN_COMMANDS, no CommandId); LockSwapCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete LockSwapCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
+    },
+    {
+      "id": "loft-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "LoftCmd"
+      ],
+      "bytes": 6890,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs (CommandId::Loft session dispatch; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Loft (NATIVE_HOST_COMMANDS, CommandId::Loft); LoftCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete LoftCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
+    },
+    {
+      "id": "mirror-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "MirrorCmd"
+      ],
+      "bytes": 6531,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs (CommandId::Mirror session dispatch; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Mirror (NATIVE_HOST_COMMANDS, CommandId::Mirror); MirrorCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete MirrorCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "offset-srf-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "OffsetSrfCmd"
+      ],
+      "bytes": 11129,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/surface_cmds.rs (CommandId::OffsetSrf session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs OffsetSrf (NATIVE_HOST_COMMANDS, CommandId::OffsetSrf); OffsetSrfCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/surface_cmds.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete OffsetSrfCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "orient-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "OrientCmd"
+      ],
+      "bytes": 2705,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs (CommandId::Orient session dispatch; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Orient (NATIVE_HOST_COMMANDS, CommandId::Orient); OrientCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete OrientCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "orient3-pt-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "Orient3PtCmd"
+      ],
+      "bytes": 2749,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs (CommandId::Orient3Pt session dispatch; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Orient3Pt (NATIVE_HOST_COMMANDS, CommandId::Orient3Pt); Orient3PtCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete Orient3PtCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "ortho-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "OrthoCmd"
+      ],
+      "bytes": 826,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app.rs (HOST_RUN_COMMANDS Ortho; the host dispatches and runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Ortho itself (HOST_RUN_COMMANDS, no CommandId); OrthoCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete OrthoCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "osnap-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "OsnapCmd"
+      ],
+      "bytes": 3959,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app.rs (HOST_RUN_COMMANDS Osnap; the host dispatches and runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Osnap itself (HOST_RUN_COMMANDS, no CommandId); OsnapCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete OsnapCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "pipe-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "PipeCmd"
+      ],
+      "bytes": 13811,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/pipe.rs (CommandId::Pipe session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Pipe (NATIVE_HOST_COMMANDS, CommandId::Pipe); PipeCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/pipe.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete PipeCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "planar-srf-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "PlanarSrfCmd"
+      ],
+      "bytes": 1869,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/surface_cmds.rs (CommandId::PlanarSrf session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs PlanarSrf (NATIVE_HOST_COMMANDS, CommandId::PlanarSrf); PlanarSrfCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/surface_cmds.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete PlanarSrfCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
+    },
+    {
+      "id": "plane-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "PlaneCmd"
+      ],
+      "bytes": 1586,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/rectangle.rs (CommandId::Plane session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Plane (NATIVE_HOST_COMMANDS, CommandId::Plane); PlaneCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/rect_box_preview.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete PlaneCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
+    },
+    {
+      "id": "point-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "PointCmd"
+      ],
+      "bytes": 2419,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs (CommandId::Point session dispatch; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Point (NATIVE_HOST_COMMANDS, CommandId::Point); PointCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete PointCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "points-off-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "PointsOffCmd"
+      ],
+      "bytes": 1086,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app.rs (HOST_RUN_COMMANDS PointsOff; the host dispatches and runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs PointsOff itself (HOST_RUN_COMMANDS, no CommandId); PointsOffCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete PointsOffCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "points-on-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "PointsOnCmd"
+      ],
+      "bytes": 2544,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app.rs (HOST_RUN_COMMANDS PointsOn; the host dispatches and runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs PointsOn itself (HOST_RUN_COMMANDS, no CommandId); PointsOnCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete PointsOnCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "polygon-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "PolygonCmd"
+      ],
+      "bytes": 7859,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/polygon.rs (CommandId::Polygon session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Polygon (NATIVE_HOST_COMMANDS, CommandId::Polygon); PolygonCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/polygon.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete PolygonCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
+    },
+    {
+      "id": "polyline-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "PolylineCmd"
+      ],
+      "bytes": 6098,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/polyline.rs (CommandId::Polyline session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Polyline (NATIVE_HOST_COMMANDS, CommandId::Polyline); PolylineCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/polyline.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete PolylineCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "project-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "ProjectCmd"
+      ],
+      "bytes": 12771,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app/project.rs (HOST_RUN_COMMANDS Project; the host runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Project itself (HOST_RUN_COMMANDS, no CommandId); ProjectCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched",
+          "native/narwhal_host/src/app/project.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete ProjectCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "rebuild-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "RebuildCmd"
+      ],
+      "bytes": 10370,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app.rs (HOST_RUN_COMMANDS Rebuild; the host dispatches and runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Rebuild itself (HOST_RUN_COMMANDS, no CommandId); RebuildCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete RebuildCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "rectangle-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "RectangleCmd"
+      ],
+      "bytes": 15887,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/rectangle.rs (CommandId::Rectangle session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Rectangle (NATIVE_HOST_COMMANDS, CommandId::Rectangle); RectangleCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/rect_box_preview.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete RectangleCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
+    },
+    {
+      "id": "revolve-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "RevolveCmd"
+      ],
+      "bytes": 9912,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/revolve.rs (CommandId::Revolve session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Revolve (NATIVE_HOST_COMMANDS, CommandId::Revolve); RevolveCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/revolve.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete RevolveCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "scale-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "ScaleCmd"
+      ],
+      "bytes": 2638,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs (CommandId::Scale session dispatch; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Scale (NATIVE_HOST_COMMANDS, CommandId::Scale); ScaleCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete ScaleCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "sel-last-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "SelLastCmd"
+      ],
+      "bytes": 173,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app.rs (HOST_RUN_COMMANDS SelLast; the host dispatches and runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs SelLast itself (HOST_RUN_COMMANDS, no CommandId); SelLastCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete SelLastCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "sel-prev-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "SelPrevCmd"
+      ],
+      "bytes": 186,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app.rs (HOST_RUN_COMMANDS SelPrev; the host dispatches and runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs SelPrev itself (HOST_RUN_COMMANDS, no CommandId); SelPrevCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete SelPrevCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "shell-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "ShellCmd"
+      ],
+      "bytes": 8061,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/surface_cmds.rs (CommandId::Shell session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Shell (NATIVE_HOST_COMMANDS, CommandId::Shell); ShellCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/surface_cmds.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete ShellCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "show-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "ShowCmd"
+      ],
+      "bytes": 954,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs (CommandId::Show session dispatch; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Show (NATIVE_HOST_COMMANDS, CommandId::Show); ShowCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/controller.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete ShowCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "snap-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "SnapCmd"
+      ],
+      "bytes": 535,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app.rs (HOST_RUN_COMMANDS Snap; the host dispatches and runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Snap itself (HOST_RUN_COMMANDS, no CommandId); SnapCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete SnapCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "split-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "SplitCmd"
+      ],
+      "bytes": 9127,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/split.rs (CommandId::Split session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Split (NATIVE_HOST_COMMANDS, CommandId::Split); SplitCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/split.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete SplitCmd and retire this entry with its evidence. review: judgement - prior coverage was a retired ledger entry only."
+    },
+    {
+      "id": "srf-pt-cmd-native-host-port",
+      "python_file": "narwhal3d/surface_commands.py",
+      "symbols": [
+        "SrfPtCmd"
+      ],
+      "bytes": 1283,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/surface_cmds.rs (CommandId::SrfPt session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs SrfPt (NATIVE_HOST_COMMANDS, CommandId::SrfPt); SrfPtCmd in narwhal3d/surface_commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/surface_cmds.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete SrfPtCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "truncated-cone-cmd-native-host-port",
+      "python_file": "narwhal3d/solid_commands.py",
+      "symbols": [
+        "TruncatedConeCmd"
+      ],
+      "bytes": 1807,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/primitives.rs (CommandId::TruncatedCone session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs TruncatedCone (NATIVE_HOST_COMMANDS, CommandId::TruncatedCone); TruncatedConeCmd in narwhal3d/solid_commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/primitives.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete TruncatedConeCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "truncated-pyramid-cmd-native-host-port",
+      "python_file": "narwhal3d/solid_commands.py",
+      "symbols": [
+        "TruncatedPyramidCmd"
+      ],
+      "bytes": 2861,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/primitives.rs (CommandId::TruncatedPyramid session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs TruncatedPyramid (NATIVE_HOST_COMMANDS, CommandId::TruncatedPyramid); TruncatedPyramidCmd in narwhal3d/solid_commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/primitives.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete TruncatedPyramidCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "tube-cmd-native-host-port",
+      "python_file": "narwhal3d/solid_commands.py",
+      "symbols": [
+        "TubeCmd"
+      ],
+      "bytes": 981,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/primitives.rs (CommandId::Tube session; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Tube (NATIVE_HOST_COMMANDS, CommandId::Tube); TubeCmd in narwhal3d/solid_commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/primitives.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete TubeCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "unisolate-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "UnisolateCmd"
+      ],
+      "bytes": 1448,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app.rs (HOST_RUN_COMMANDS Unisolate; the host dispatches and runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Unisolate itself (HOST_RUN_COMMANDS, no CommandId); UnisolateCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete UnisolateCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "unlock-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "UnlockCmd"
+      ],
+      "bytes": 876,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs (CommandId::Unlock session dispatch; the native host runs it through NATIVE_HOST_COMMANDS)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Unlock (NATIVE_HOST_COMMANDS, CommandId::Unlock); UnlockCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_mode_plan.rs",
+          "native/command_core/tests/other_commands_mode_swaps.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete UnlockCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "volume-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "VolumeCmd"
+      ],
+      "bytes": 2223,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app/measure.rs (HOST_RUN_COMMANDS Volume; the host runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs Volume itself (HOST_RUN_COMMANDS, no CommandId); VolumeCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched",
+          "native/narwhal_host/src/app/measure.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete VolumeCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "volume-centroid-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "VolumeCentroidCmd"
+      ],
+      "bytes": 898,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app/measure.rs (HOST_RUN_COMMANDS VolumeCentroid; the host runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs VolumeCentroid itself (HOST_RUN_COMMANDS, no CommandId); VolumeCentroidCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched",
+          "native/narwhal_host/src/app/measure.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete VolumeCentroidCmd and retire this entry with its evidence."
+    },
+    {
+      "id": "what-cmd-native-host-port",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "WhatCmd"
+      ],
+      "bytes": 3250,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app.rs (HOST_RUN_COMMANDS What; the host dispatches and runs it)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host runs What itself (HOST_RUN_COMMANDS, no CommandId); WhatCmd in narwhal3d/commands.py remains the Blender-host command implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app.rs::host_run_commands_are_dispatched"
+        ],
+        "mutants": []
+      },
+      "issue": 200,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete WhatCmd and retire this entry with its evidence."
+    },
+    {
       "id": "automation-tools-validate-workspace-snapshot",
       "python_file": "narwhal3d/automation_tools.py",
       "symbols": [

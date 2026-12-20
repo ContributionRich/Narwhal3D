@@ -50,6 +50,7 @@ pub const MAX_COMPLETIONS: usize = 8;
 /// OURS: point object marker half-size in pixels.
 pub const POINT_HALF_PX: f64 = 2.5;
 /// MEASURED narwhal3d/pointdisplay.py: DEFAULT_SIZE_PX, CONTROL_POLYGON_DASH_PX / _GAP_PX.
+/// Logical px at scale 1: `HostUi::encode` multiplies them by `chrome_state.scale`.
 pub const MARKER_SIZE_PX: f64 = 7.0;
 pub const POLYGON_DASH_PX: f64 = 4.0;
 pub const POLYGON_GAP_PX: f64 = 4.0;
@@ -629,6 +630,14 @@ impl HostUi {
     ) -> Result<Vec<u8>, DrawListError> {
         let mut l = DrawList::new(width, height, 1)?;
         let (w, h) = (width as f64, height as f64);
+        // HiDPI (bug #161): `chrome_state.scale` is the window's scale factor; marker
+        // sizes, dash lengths and line widths are LOGICAL pixels and render as this
+        // many PHYSICAL pixels (OURS: today's app rewrites pointdisplay.DEFAULT_SIZE_PX /
+        // CONTROL_POLYGON_DASH_PX / _GAP_PX and SNAP_MARKER_PX by the interface scale --
+        // `uiscale.apply` -- and a 1 px line is `pixelsize` physical px).
+        let s = self.chrome_state.scale;
+        // Baseline: every default-width line below is 1 logical px = s physical px.
+        l.line_width(s)?;
         // Frame rect (y down) -> list rect (y up).
         let flip = |r: [f64; 4]| [r[0], h - r[3], r[2], h - r[1]];
 
@@ -677,7 +686,9 @@ impl HostUi {
                     [x, h - y]
                 })
                 .collect();
-            if let Ok(segs) = pd::dashed_polyline(&xy, &valid, POLYGON_DASH_PX, POLYGON_GAP_PX) {
+            if let Ok(segs) =
+                pd::dashed_polyline(&xy, &valid, POLYGON_DASH_PX * s, POLYGON_GAP_PX * s)
+            {
                 dashes.extend(segs.iter().flat_map(|p| [p[0] as f32, p[1] as f32]));
             }
             if !dashes.is_empty() {
@@ -694,7 +705,7 @@ impl HostUi {
             let Some(st) = pd::Style::from_u32(style) else {
                 continue;
             };
-            let Ok((fill, outline)) = pd::marker(st, x, h - y, MARKER_SIZE_PX) else {
+            let Ok((fill, outline)) = pd::marker(st, x, h - y, MARKER_SIZE_PX * s) else {
                 continue;
             };
             if !fill.is_empty() {
@@ -743,14 +754,14 @@ impl HostUi {
             l.tris(&v, [sel[0], sel[1], sel[2], 0.35])?;
         }
         if !self.marks.parts.is_empty() {
-            l.line_width(3.0)?;
+            l.line_width(3.0 * s)?;
             for [(x0, y0), (x1, y1)] in &self.marks.parts {
                 l.lines(
                     &[*x0 as f32, (h - y0) as f32, *x1 as f32, (h - y1) as f32],
                     sel,
                 )?;
             }
-            l.line_width(1.0)?;
+            l.line_width(s)?;
         }
         for (x, y) in &self.marks.part_points {
             l.rect(flip([x - 4.0, y - 4.0, x + 4.0, y + 4.0]), sel)?;
@@ -763,14 +774,14 @@ impl HostUi {
             l.tris(&v, *c)?;
         }
         if !self.marks.gumball.is_empty() {
-            l.line_width(2.0)?;
+            l.line_width(2.0 * s)?;
             for (c, [(x0, y0), (x1, y1)]) in &self.marks.gumball {
                 l.lines(
                     &[*x0 as f32, (h - y0) as f32, *x1 as f32, (h - y1) as f32],
                     *c,
                 )?;
             }
-            l.line_width(1.0)?;
+            l.line_width(s)?;
         }
         // MEASURED ui.py draw_hover_pick (ui_core `ui_hover_highlight_snapshot`):
         // vertex squares of half POINT_SQUARE_HALF_PX, faces at FACE_FILL_ALPHA, then
@@ -797,11 +808,12 @@ impl HostUi {
             )?;
         }
         // MEASURED narwhal3d/ui.py snap marker: SNAP_MARKER_COLOR box of half-width
-        // SNAP_MARKER_PX at 1 px, the label in SNAP_LABEL_COLOR at
+        // SNAP_MARKER_PX * s (`uiscale.apply` rewrites SNAP_MARKER_PX by the interface
+        // scale), the label in SNAP_LABEL_COLOR at
         // (x + h + 4, y + h - 2) y up (ui_core `ui_snap_marker::snap_marker`).
         if let Some(((x, y), label)) = self.marks.snap {
             let c = SNAP_MARKER_COLOR;
-            let hs = SNAP_MARKER_PX;
+            let hs = SNAP_MARKER_PX * s;
             let r = flip([x - hs, y - hs, x + hs, y + hs]);
             l.lines(
                 &[
@@ -1396,5 +1408,156 @@ mod tests {
             .unwrap()
             .contains("not implemented"));
         assert_eq!(ui.click(100.0, 100.0, 640, 400), Click::Viewport);
+    }
+
+    /// HiDPI (bug #161): marker sizes, dash lengths and line widths are LOGICAL px;
+    /// the host renders them `chrome_state.scale` (the window's scale factor) times
+    /// larger in PHYSICAL px. Renders the same marks offscreen -- `Overlay::paint`
+    /// into a fresh `render::Offscreen`, read back with `read` (the pattern the
+    /// app's mark-pixel tests use; `Scene::render_readback` shows only the 3D view,
+    /// never the UI marks) -- at scale 1 and scale 2 and measures the pixels:
+    ///   - the point marker's solid square: MARKER_SIZE_PX = 7 is the FULL width
+    ///     (`pd::marker` halves it to a +-3.5 half-size); the outline stroke centred
+    ///     on the square's boundary overhangs it, so the measured run is
+    ///     scale x (7 + 1) = 8 px at scale 1 and 16 px at scale 2 (MEASURED);
+    ///   - the control polygon's dashes: POLYGON_DASH_PX / POLYGON_GAP_PX = 4 / 4,
+    ///     so the first dash is 4 px long with an 8 px start-to-start period at
+    ///     scale 1, 8 px / 16 px at scale 2;
+    ///   - a selected sub-object edge: `line_width(3.0)` is 3 px tall at scale 1,
+    ///     6 px at scale 2.
+    /// Rasterisation covers whole pixels, so a measured run can be 1 px off its
+    /// geometric length; every doubling assertion allows that.
+    #[test]
+    fn markers_dashes_and_line_widths_double_at_scale_2() {
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let (w, h) = (400u32, 400u32);
+        let mut render = |scale: f64| -> Vec<u8> {
+            let mut ui = HostUi::new();
+            ui.chrome_state.scale = scale;
+            // A solid red square marker (Style::Simple = 0), centre (200, 80).
+            ui.marks.points = vec![((200.0, 80.0), [1.0, 0.0, 0.0, 1.0], 0)];
+            // One dashed control-polygon run at y = 160, clipped to the whole frame.
+            ui.marks.polygon = vec![(
+                [0.0, 0.0, w as f64, h as f64],
+                vec![Some((60.0, 160.0)), Some((340.0, 160.0))],
+            )];
+            // A selected sub-object edge: 3 logical px wide at y = 240.
+            ui.marks.parts = vec![[(60.0, 240.0), (340.0, 240.0)]];
+            let t = crate::render::Offscreen::new(&gpu, w, h);
+            overlay.paint(&gpu, &mut ui, &t.ui_view, w, h).unwrap();
+            t.read(&gpu)
+        };
+        // Contiguous runs of pixels within 12 of `want` along one scan line:
+        // `runs` walks i = 0..n with `pick(i)` giving that pixel's RGBA.
+        let runs = |n: u32, pick: &dyn Fn(u32) -> [u8; 4], want: [f64; 3]| -> Vec<(u32, u32)> {
+            let mut out = Vec::new();
+            let mut start: Option<u32> = None;
+            for i in 0..n {
+                let p = pick(i);
+                let on = (0..3).all(|k| (p[k] as f64 - want[k]).abs() < 12.0);
+                match (on, start) {
+                    (true, None) => start = Some(i),
+                    (true, Some(_)) => {}
+                    (false, Some(x0)) => {
+                        out.push((x0, i - x0));
+                        start = None;
+                    }
+                    (false, None) => {}
+                }
+            }
+            if let Some(x0) = start {
+                out.push((x0, n - x0));
+            }
+            out
+        };
+        let px_at = |px: &Vec<u8>, k: usize| [px[k], px[k + 1], px[k + 2], px[k + 3]];
+        // The dash colour draws at alpha 0.9 over the transparent target, so its
+        // pixels are 0.9 x CONTROL_POLYGON (theme-independent: `token` reads it now).
+        let poly = token("CONTROL_POLYGON");
+        let poly90: [f64; 3] = [poly[0], poly[1], poly[2]].map(|v| v * 0.9 * 255.0);
+        let sel = crate::render::SELECTED.map(|v| v as f64);
+        let sel255: [f64; 3] = [sel[0] * 255.0, sel[1] * 255.0, sel[2] * 255.0];
+        let red: [f64; 3] = [255.0, 0.0, 0.0];
+        let (px1, px2) = (render(1.0), render(2.0));
+        // The marker's square on row 80 (the run containing x = 200).
+        let marker_width = |px: &Vec<u8>| {
+            let rs = runs(w, &|x: u32| px_at(px, ((80 * w + x) as usize) * 4), red);
+            rs.into_iter()
+                .find(|&(x0, l)| x0 <= 200 && 200 < x0 + l)
+                .map(|(_, l)| l)
+                .expect("the marker is on row 80")
+        };
+        // The dashes on row 160: first run length and start-to-start period.
+        let dashes =
+            |px: &Vec<u8>| runs(w, &|x: u32| px_at(px, ((160 * w + x) as usize) * 4), poly90);
+        // The edge's height in column 200 (the run containing y = 240).
+        let line_height = |px: &Vec<u8>| {
+            let rs = runs(
+                300,
+                &|y: u32| px_at(px, ((y * w + 200) as usize) * 4),
+                sel255,
+            );
+            rs.into_iter()
+                .find(|&(y0, l)| y0 <= 240 && 240 < y0 + l)
+                .map(|(_, l)| l)
+                .expect("the edge is in column 200")
+        };
+        let (mw1, mw2) = (marker_width(&px1), marker_width(&px2));
+        let (d1, d2) = (dashes(&px1), dashes(&px2));
+        let (lh1, lh2) = (line_height(&px1), line_height(&px2));
+        assert!(
+            d1.len() >= 2 && d2.len() >= 2,
+            "the dashes drew: {d1:?} -> {d2:?}"
+        );
+        // Marker: the fill square is MARKER_SIZE_PX * scale wide (7 / 14) and the
+        // outline stroke (width `scale`) overhangs its boundary, so the measured run
+        // is scale x (MARKER_SIZE_PX + 1) = 8 / 16 px; +-1 px for whole-pixel
+        // rasterisation.
+        assert!(
+            (7..=9).contains(&mw1),
+            "scale 1 marker {mw1} px, expected 8 +- 1"
+        );
+        assert!(
+            (15..=17).contains(&mw2),
+            "scale 2 marker {mw2} px, expected 16 +- 1"
+        );
+        assert!(
+            (mw2 as i64 - 2 * mw1 as i64).abs() <= 1,
+            "the marker doubles: {mw1} -> {mw2}"
+        );
+        // Dashes: the first dash 4 -> 8 px and the period (dash + gap = 8 * scale)
+        // 8 -> 16 px, each +-1 px for rasterisation.
+        let (f1, f2) = (d1[0].1, d2[0].1);
+        let (p1, p2) = (d1[1].0 - d1[0].0, d2[1].0 - d2[0].0);
+        assert!(
+            (4..=5).contains(&f1),
+            "scale 1 first dash {f1} px, expected 4 +- 1"
+        );
+        assert!(
+            (7..=9).contains(&f2),
+            "scale 2 first dash {f2} px, expected 8 +- 1"
+        );
+        assert!(
+            (f2 as i64 - 2 * f1 as i64).abs() <= 1,
+            "the first dash doubles: {f1} -> {f2}"
+        );
+        assert!(
+            (p2 as i64 - 2 * p1 as i64).abs() <= 1,
+            "the dash period doubles: {p1} -> {p2}"
+        );
+        // Line width: 3 px at scale 1 (`line_width(3.0 * 1)`), 6 px at scale 2.
+        assert!(
+            (2..=4).contains(&lh1),
+            "scale 1 line {lh1} px, expected 3 +- 1"
+        );
+        assert!(
+            (5..=7).contains(&lh2),
+            "scale 2 line {lh2} px, expected 6 +- 1"
+        );
+        assert!(
+            (lh2 as i64 - 2 * lh1 as i64).abs() <= 1,
+            "the line width doubles: {lh1} -> {lh2}"
+        );
     }
 }

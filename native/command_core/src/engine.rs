@@ -17,11 +17,13 @@
 //! "Showing <n> hidden objects." / "No objects are hidden." (and the Unlocking/locked
 //! forms), MEASURED Research13 #160/#161/#181. OURS: typed effect/acknowledgement records,
 //! request ordering, revision binding and the explicit `Unsupported` refusals.
+use crate::arc_blend;
 use crate::array;
 use crate::array_linear;
 use crate::array_polar;
 use crate::crv_deviation;
 use crate::curvature;
+use crate::curve_cmds;
 use crate::divide;
 use crate::ellipse;
 use crate::evaluate_uv_pt::{self, EvaluateUvPtOptions, EvaluateUvPtRequest};
@@ -113,6 +115,8 @@ pub enum CommandId {
     Orient = 71,
     /// `Orient3Pt`: a reference frame of three points onto a target frame.
     Orient3Pt = 72,
+    /// `ArcBlend`: a two-arc blend between two curve ends (NEW: no compatibility twin).
+    ArcBlend = 73,
     Join = 42,
     /// `Fillet` (curves): a tangent arc of a radius between two curves, trimming them.
     Fillet = 40,
@@ -139,7 +143,17 @@ pub enum CommandId {
     DupEdge = 67,
     DupBorder = 68,
     /// #979: surface `(u, v)` inverse evaluation at a picked location.
-    EvaluateUVPt = 73,
+    EvaluateUVPt = 91,
+    Curve = 84,
+    CurveThroughPt = 85,
+    CurveThroughPolyline = 86,
+    ExtractWireframe = 87,
+    Catenary = 88,
+    Conic = 89,
+    CurveThroughSrfControlPt = 90,
+    MoveFace = 55,
+    MoveEdge = 56,
+    Sweep2 = 69,
 }
 
 impl CommandId {
@@ -196,6 +210,7 @@ impl CommandId {
             44 => Some(Self::Offset),
             45 => Some(Self::Curvature),
             46 => Some(Self::CrvDeviation),
+            73 => Some(Self::ArcBlend),
             57 => Some(Self::PlanarSrf),
             58 => Some(Self::EdgeSrf),
             59 => Some(Self::Cap),
@@ -208,6 +223,16 @@ impl CommandId {
             66 => Some(Self::SrfPt),
             67 => Some(Self::DupEdge),
             68 => Some(Self::DupBorder),
+            84 => Some(Self::Curve),
+            85 => Some(Self::CurveThroughPt),
+            86 => Some(Self::CurveThroughPolyline),
+            87 => Some(Self::ExtractWireframe),
+            88 => Some(Self::Catenary),
+            89 => Some(Self::Conic),
+            90 => Some(Self::CurveThroughSrfControlPt),
+            55 => Some(Self::MoveFace),
+            56 => Some(Self::MoveEdge),
+            69 => Some(Self::Sweep2),
             71 => Some(Self::Orient),
             72 => Some(Self::Orient3Pt),
             42 => Some(Self::Join),
@@ -219,7 +244,7 @@ impl CommandId {
             52 => Some(Self::Pyramid),
             53 => Some(Self::TruncatedPyramid),
             54 => Some(Self::Tube),
-            73 => Some(Self::EvaluateUVPt),
+            91 => Some(Self::EvaluateUVPt),
             _ => None,
         }
     }
@@ -874,7 +899,17 @@ impl CommandId {
             | Self::Shell
             | Self::SrfPt
             | Self::DupEdge
-            | Self::DupBorder) => surface_cmds::descriptor(c),
+            | Self::DupBorder
+            | Self::MoveFace
+            | Self::MoveEdge
+            | Self::Sweep2) => surface_cmds::descriptor(c),
+            c @ (Self::Curve
+            | Self::CurveThroughPt
+            | Self::CurveThroughPolyline
+            | Self::ExtractWireframe
+            | Self::Catenary
+            | Self::Conic
+            | Self::CurveThroughSrfControlPt) => curve_cmds::descriptor(c),
             // MEASURED: commands.py SplitCmd; `split::SplitState` owns the steps.
             Self::Split => split::descriptor(),
             // MEASURED: commands.py TrimCmd; `trim::TrimState` owns the picks.
@@ -885,6 +920,8 @@ impl CommandId {
             // MEASURED round 08 R29; `array_linear::ArrayLinearState` owns the steps.
             Self::ArrayLinear => array_linear::descriptor(),
             Self::CrvDeviation => crv_deviation::descriptor(),
+            // NEW: the reference app's page documents the command; `arc_blend::ArcBlendState` owns the steps.
+            Self::ArcBlend => arc_blend::descriptor(),
             // MEASURED: commands.py RectangleCmd (#320). Dynamic steps/modes are owned by
             // `rectangle::RectangleState`; the descriptor supplies the canonical option list
             // and initial steps.
@@ -1150,16 +1187,32 @@ pub enum Transition {
 /// 55-56 and 69-70: the remaining native-parity reservations (worker B: MoveFace,
 /// MoveEdge; then the rest of its range); the branch that implements one removes its row.
 pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
-    (55, "parity worker B (MoveFace)"),
-    (56, "parity worker B (MoveEdge)"),
-    (69, "parity worker B range"),
     (70, "parity worker B range"),
+    (74, "unassigned"),
+    (75, "unassigned"),
+    (76, "unassigned"),
+    (77, "unassigned"),
+    (78, "unassigned"),
+    (79, "unassigned"),
+    (80, "unassigned"),
+    (81, "unassigned"),
+    (82, "unassigned"),
+    (83, "unassigned"),
 ];
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
 pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
-    (53, "parity worker B (MoveFace)"),
-    (54, "parity worker B (MoveEdge)"),
+    (69, "unassigned"),
+    (70, "unassigned"),
+    (71, "unassigned"),
+    (72, "unassigned"),
+    (73, "unassigned"),
+    (74, "unassigned"),
+    (75, "unassigned"),
+    (76, "unassigned"),
+    (77, "unassigned"),
+    (78, "unassigned"),
+    (79, "unassigned"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1326,6 +1379,12 @@ pub enum EffectKind {
     CreateFilletCurves = 39,
     /// One chamfer, laid out as [`EffectKind::CreateFilletCurves`] (group 2 is the line).
     CreateChamferCurves = 40,
+    /// One arc blend: `nc_session_effect_names` gives the first and second curve;
+    /// `nc_session_effect_points` row 0 is `[action_a, action_b, flags]`
+    /// (`arc_blend::KEEP`, `REPLACE`, `DELETE`; `ADD_BLEND`, `ADD_BLEND2`);
+    /// `nc_session_effect_curve` gives group 0/1 (each name's replacement) and group
+    /// 2/3 (the new arcs). APPLIED text = the display name the message shows.
+    CreateArcBlend = 68,
     /// Surface commands (`surface_cmds`): names = inputs (Sweep1: rail then sections);
     /// points = `SurfaceRequest::rows`. APPLIED text = the created display names.
     CreatePlanarSrf = 55,
@@ -1343,7 +1402,17 @@ pub enum EffectKind {
     /// Surface `(u, v)` evaluation (#979): `nc_session_effect_names` gives `[target_name]`;
     /// `nc_session_effect_points` gives `[point, [create_point, normalized, 0]]`;
     /// reply/claim `point` is `point`.
-    EvaluateUVPt = 67,
+    EvaluateUVPt = 87,
+    CreateControlCurve = 80,
+    CreateCurveThroughPt = 81,
+    CreateCurveThroughPolyline = 82,
+    ExtractWireframe = 83,
+    CreateCatenary = 84,
+    CreateConic = 85,
+    CreateCurveThroughSrfControlPt = 86,
+    MoveFace = 53,
+    MoveEdge = 54,
+    CreateSweep2 = 67,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1544,10 +1613,14 @@ pub enum Payload {
     CreateFilletCurves(fillet::CornerRequest),
     /// One chamfer's document change.
     CreateChamferCurves(fillet::CornerRequest),
+    /// One arc blend's document change.
+    CreateArcBlend(arc_blend::ArcBlendRequest),
     /// One surface command's exact build (`surface_cmds`).
     Surface(Box<surface_cmds::SurfaceRequest>),
     /// Surface `(u, v)` evaluation request (#979).
     EvaluateUVPt(EvaluateUvPtRequest),
+    /// One curve command's exact build (`curve_cmds`).
+    Curves(Box<curve_cmds::CurveRequest>),
     Execute(Vec<Arg>),
 }
 
@@ -1620,8 +1693,10 @@ impl Effect {
             Payload::JoinCurves(_) => EffectKind::JoinCurves,
             Payload::CreateFilletCurves(_) => EffectKind::CreateFilletCurves,
             Payload::CreateChamferCurves(_) => EffectKind::CreateChamferCurves,
+            Payload::CreateArcBlend(_) => EffectKind::CreateArcBlend,
             Payload::Surface(ref r) => r.kind(),
             Payload::EvaluateUVPt(_) => EffectKind::EvaluateUVPt,
+            Payload::Curves(ref r) => r.kind(),
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -1863,6 +1938,7 @@ pub struct Session {
     /// `Offset`'s OutputLayer bookkeeping.
     offset: offset::OffsetState,
     surface: surface_cmds::SurfaceState,
+    curves: curve_cmds::CurveState,
     /// `Split` mode, chosen objects and fed curves.
     split: split::SplitState,
     /// `Trim` cutters, fed data, the pending pick and the trim count.
@@ -1877,6 +1953,8 @@ pub struct Session {
     curvature: curvature::CurvatureState,
     /// `CrvDeviation` curve selection, SubCrv state, and computed deviation/markers.
     crv_deviation: crv_deviation::CrvDeviationState,
+    /// `ArcBlend` curve selection, SubCrv state and the planned blend.
+    arc_blend: arc_blend::ArcBlendState,
 }
 
 /// Display polylines as exact degree-1 output curves (preview only).
@@ -2052,6 +2130,7 @@ impl Session {
             extend: extend::ExtendState::default(),
             offset: offset::OffsetState::default(),
             surface: surface_cmds::SurfaceState::default(),
+            curves: curve_cmds::CurveState::default(),
             split: split::SplitState::default(),
             trim: trim::TrimState::default(),
             corner: fillet::CornerState::new(command == Some(CommandId::Chamfer)),
@@ -2059,6 +2138,7 @@ impl Session {
             array_linear: array_linear::ArrayLinearState::default(),
             curvature: curvature_state,
             crv_deviation: crv_deviation::CrvDeviationState::default(),
+            arc_blend: arc_blend::ArcBlendState::default(),
         };
         if command == Some(CommandId::Array) {
             session.array.sync(&mut session.protocol);
@@ -2112,7 +2192,7 @@ impl Session {
         if self.state == State::Finished {
             return Err(Error::Closed);
         }
-        if self.command != Some(CommandId::Polyline) {
+        if !matches!(self.command, Some(CommandId::Polyline | CommandId::Curve)) {
             return Err(Error::Unsupported);
         }
         if !tolerance.is_finite() || tolerance <= 0.0 {
@@ -2120,6 +2200,7 @@ impl Session {
         }
         let mut next = self.clone();
         next.polyline.tolerance = tolerance;
+        next.curves.tolerance = tolerance;
         Ok(next)
     }
 
@@ -2259,6 +2340,10 @@ impl Session {
                 next.crv_deviation
                     .feed_curve(&next.protocol, revision, curve)?
             }
+            Some(CommandId::ArcBlend) => {
+                next.arc_blend
+                    .feed_curve(&mut next.protocol, revision, curve)?
+            }
             _ => return Err(Error::Unsupported),
         };
         Ok(next.after(request, step))
@@ -2387,10 +2472,14 @@ impl Session {
         let prompt = if self.state == State::Active {
             if self.command == Some(CommandId::Polyline) {
                 crate::polyline::prompt(&self.protocol)
+            } else if self.command == Some(CommandId::Curve) {
+                curve_cmds::curve_prompt(&self.protocol)
             } else if let Some(c) = self.command.filter(|c| crate::primitives::owns(*c)) {
                 let base = self.prims.prompt(c, &self.protocol);
-                self.protocol
-                    .prompt_with_base_and_options(base.as_deref(), None)
+                self.protocol.prompt_with_base_and_options(
+                    base.as_deref(),
+                    self.prims.shown_options(c, self.protocol.step_index),
+                )
             } else if self.command == Some(CommandId::Polygon) {
                 self.protocol.prompt_with_base_and_options(
                     self.polygon.step_prompt(&self.protocol),
@@ -2691,6 +2780,19 @@ impl Session {
                             return (self, reply);
                         }
                     },
+                    Some(CommandId::ArcBlend) => match self.arc_blend.payload() {
+                        Some(payload) => payload,
+                        None => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some("ArcBlend: nothing to blend".into()),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
                     Some(CommandId::Trim) => match self.trim.payload() {
                         Some(payload) => payload,
                         None => {
@@ -2922,6 +3024,27 @@ impl Session {
                         }
                     }
                     Some(
+                        c @ (CommandId::Curve
+                        | CommandId::CurveThroughPt
+                        | CommandId::CurveThroughPolyline
+                        | CommandId::ExtractWireframe
+                        | CommandId::Catenary
+                        | CommandId::Conic
+                        | CommandId::CurveThroughSrfControlPt),
+                    ) => match curve_cmds::payload(c, &self.curves, &self.protocol, self.cplane.z) {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(
                         c @ (CommandId::PlanarSrf
                         | CommandId::EdgeSrf
                         | CommandId::Cap
@@ -2933,7 +3056,10 @@ impl Session {
                         | CommandId::Shell
                         | CommandId::SrfPt
                         | CommandId::DupEdge
-                        | CommandId::DupBorder),
+                        | CommandId::DupBorder
+                        | CommandId::MoveFace
+                        | CommandId::MoveEdge
+                        | CommandId::Sweep2),
                     ) => {
                         match surface_cmds::payload(c, &self.surface, &self.protocol, self.cplane.z)
                         {
@@ -4222,6 +4348,19 @@ impl Session {
         if matches!(self.command, Some(CommandId::Fillet | CommandId::Chamfer)) {
             return Ok(self.corner.snapshot(&self.protocol));
         }
+        if self.command == Some(CommandId::ArcBlend) {
+            // ArcBlend shares the record: role, the step, and the next curve to feed.
+            let st = self.arc_blend.snapshot(&self.protocol);
+            return Ok(divide::DivideSnapshot {
+                step_index: st.step_index,
+                step_count: st.step_count,
+                role: st.role,
+                flags: st.flags,
+                curve_count: st.curve_count,
+                value: 0.0,
+                names: st.names,
+            });
+        }
         if self.command != Some(CommandId::Divide) {
             return Err(Error::Unsupported);
         }
@@ -4314,6 +4453,8 @@ impl Session {
             Some(CommandId::OffsetSrf) => &["Distance"],
             // MEASURED `_DupEdgesBase._sticky_output_layer` (per command).
             Some(CommandId::DupEdge | CommandId::DupBorder) => &["OutputLayer"],
+            // MEASURED `CurveCmd._recorded`: the degree persists after a commit.
+            Some(CommandId::Curve) => &["Degree"],
             _ => &[],
         }
     }
@@ -5420,6 +5561,17 @@ impl Session {
             let step = next.polyline.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::Curve) {
+            let step = next.curves.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if let Some(
+            c @ (CommandId::Catenary | CommandId::Conic | CommandId::CurveThroughSrfControlPt),
+        ) = self.command
+        {
+            let step = next.curves.feed_fixed(c, &mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::Pipe) {
             let step = next.pipe.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
@@ -5457,12 +5609,26 @@ impl Session {
             let step = next.crv_deviation.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::ArcBlend) {
+            let step = next.arc_blend.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::ArrayPolar) {
             let step = next.array_polar.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::Array) {
             let step = next.array.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if let Some(c @ (CommandId::MoveFace | CommandId::MoveEdge)) = self.command {
+            let step = next
+                .surface
+                .feed_move_part(c, &mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Sweep1) {
+            let step = next.surface.feed_sweep(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::SrfPt) {
@@ -5888,7 +6054,20 @@ impl Session {
                 },
                 None => {
                     let peeked = self.protocol.peek_option(t, ctx);
-                    let step = next.protocol.feed_text(t, ctx);
+                    let (step, event) = next.protocol.feed_text_with_option_event(t, ctx);
+                    // MEASURED in VM (2026-12-18): `subcrv` at CurveThroughPolyline's
+                    // selection prompt enters the sub-curve picker
+                    // ("Select curve to temporarily shorten:"); its two raw picks are
+                    // projected, trimmed and fitted by the host (curve_cmds::subcrv_enter).
+                    if self.command == Some(CommandId::CurveThroughPolyline) {
+                        if let Some(OptionEvent::Mode(name)) = &event {
+                            if name == "SubCrv" {
+                                let step =
+                                    curve_cmds::subcrv_enter(&mut next.curves, &mut next.protocol);
+                                return Ok(next.after(request, step));
+                            }
+                        }
+                    }
                     // MEASURED `BooleanDifferenceCmd.on_option_set`: DeleteCutters=Yes
                     // requires DeleteInput=Yes; refuse without changing DeleteCutters.
                     if self.command == Some(CommandId::BooleanDifference)
@@ -6194,6 +6373,7 @@ impl Session {
                 &request.names
             }
             Payload::EvaluateUVPt(ref req) => std::slice::from_ref(&req.target_name),
+            Payload::CreateArcBlend(request) => &request.names,
             _ => &[],
         })
     }
@@ -6329,6 +6509,7 @@ impl Session {
                     0.0,
                 ],
             ],
+            Payload::CreateArcBlend(ref request) => request.rows(),
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
                 if let Some(r) = radius {
@@ -6368,6 +6549,7 @@ impl Session {
             Payload::CreateFilletCurves(request) | Payload::CreateChamferCurves(request) => {
                 request.curves.clone()
             }
+            Payload::CreateArcBlend(request) => request.curves.clone(),
             _ => Vec::new(),
         })
     }
@@ -6619,10 +6801,219 @@ impl Session {
         Ok(next.after(request, step))
     }
 
+    /// Arc / Ellipse / Polygon display-only previews at `cursor`, as `preview.py` draws
+    /// them with the same pure_core sampler ops (`None`: not one of them, or a variant
+    /// without one -- the host's rubber band then shows).
+    fn curve_preview(&self, cursor: [f64; 3]) -> Option<Vec<Vec<[f64; 3]>>> {
+        use narwhal_pure_core::preview_primitives::sample;
+        const N: usize = crate::primitives::PREVIEW_SEGMENTS;
+        let pts: Vec<[f64; 3]> = self
+            .protocol
+            .args
+            .iter()
+            .filter_map(|a| match a {
+                Arg::Point(p) => Some(*p),
+                _ => None,
+            })
+            .collect();
+        let first = *pts.first()?;
+        let flat = |ps: &[[f64; 3]]| ps.iter().flatten().copied().collect::<Vec<f64>>();
+        let rows = |op: u32, d: &[f64], n: usize, flags: u32| sample(op, d, n, flags).ok();
+        match self.command? {
+            // MEASURED preview.preview_arc, by route.
+            CommandId::Arc => {
+                use crate::arc::ArcFlow;
+                Some(match (self.arc_flow, pts.len()) {
+                    (_, 1) => vec![vec![first, cursor]],
+                    (ArcFlow::Center, 2) => {
+                        let d = flat(&[first, pts[1], cursor, self.cplane.z]);
+                        match rows(8, &d, N, 0).and_then(|mut r| r.pop()) {
+                            None => Vec::new(),
+                            Some(a) if a.len() == 2 => vec![vec![first, pts[1]]],
+                            Some(a) => vec![a, vec![first, pts[1]], vec![first, cursor]],
+                        }
+                    }
+                    (ArcFlow::Direction, 2) => vec![vec![first, pts[1]], vec![pts[1], cursor]],
+                    (_, 2) => {
+                        let d = flat(&[first, pts[1], cursor]);
+                        match rows(7, &d, N, 0).and_then(|mut r| r.pop()) {
+                            Some(a) if !a.is_empty() => vec![a],
+                            _ => vec![vec![first, pts[1]], vec![pts[1], cursor]],
+                        }
+                    }
+                    _ => return None,
+                })
+            }
+            // MEASURED preview._variant_preview: Diameter / FromFoci (op 11).
+            CommandId::Ellipse
+                if matches!(
+                    self.ellipse_mode,
+                    ellipse::Mode::Diameter | ellipse::Mode::FromFoci
+                ) =>
+            {
+                if pts.len() == 1 {
+                    return Some(vec![vec![first, cursor]]);
+                }
+                let third = pts.get(2).copied().unwrap_or(cursor);
+                let d = flat(&[first, pts[1], third, self.cplane.z]);
+                let foci = u32::from(self.ellipse_mode == ellipse::Mode::FromFoci);
+                rows(11, &d, N, foci)
+            }
+            // MEASURED preview.preview_ellipse (`picked_ellipse`, op 4): every other mode
+            // (Default, Vertical, Corner) draws the picked ellipse.
+            CommandId::Ellipse => {
+                let axis = pts.get(1).copied().unwrap_or(first);
+                let axis2 = pts.get(2).copied().unwrap_or(cursor);
+                let n = pts.len().min(3);
+                match n {
+                    1 => Some(vec![vec![first, cursor]]),
+                    2 => {
+                        let d = flat(&[first, axis, axis2, cursor]);
+                        let r = rows(4, &d, N, n as u32)?;
+                        let ring = r.into_iter().next()?;
+                        Some(if ring.len() == 2 {
+                            vec![vec![first, axis], vec![first, cursor]]
+                        } else {
+                            vec![ring, vec![first, cursor]]
+                        })
+                    }
+                    _ => None,
+                }
+            }
+            // MEASURED preview._variant_preview: the Star (op 12; stage 1 the live
+            // polygon, stage 2 the alternating radii), in CPlane-local coordinates.
+            CommandId::Polygon if self.polygon.variant == crate::polygon::Variant::Star => {
+                let outer = pts.get(1).copied().unwrap_or(cursor);
+                let local = |p: [f64; 3]| self.cplane.from_world(p);
+                let (c, o, q) = (local(first), local(outer), local(cursor));
+                let d = [c[0], c[1], o[0], o[1], q[0], q[1]];
+                let stage = if pts.len() == 1 { 1 } else { 2 };
+                let sides = self.polygon.num_sides as usize;
+                let r = rows(12, &d, sides, stage)?;
+                Some(
+                    r.into_iter()
+                        .map(|row| {
+                            row.into_iter()
+                                .map(|p| self.cplane.to_world(p[0], p[1], p[2]))
+                                .collect()
+                        })
+                        .collect(),
+                )
+            }
+            // MEASURED preview.preview_polygon, Edge: op 13 solves the local frame from
+            // the edge (its end the cursor until picked), op 3 draws it (Flip winds back).
+            CommandId::Polygon if self.polygon.variant == crate::polygon::Variant::Edge => {
+                let end = pts.get(1).copied().unwrap_or(cursor);
+                let flip = matches!(self.protocol.option_value("Flip"), Some(Value::Bool(true)));
+                let direction = if flip { -1.0 } else { 1.0 };
+                let (a, b) = (self.cplane.from_world(first), self.cplane.from_world(end));
+                let sides = self.polygon.num_sides as usize;
+                let frame = rows(13, &[a[0], a[1], a[2], b[0], b[1], direction], sides, 0)?;
+                let Some(f) = frame.first().filter(|f| f.len() == 2) else {
+                    return Some(Vec::new());
+                };
+                let center = self.cplane.to_world(f[0][0], f[0][1], f[0][2]);
+                let mut d = flat(&[center, self.cplane.x, self.cplane.y]);
+                d.extend([f[1][0], f[1][1], direction]);
+                rows(3, &d, sides, 1)
+            }
+            // MEASURED preview.preview_arraypolar: the angle-stage guide circle about the
+            // centre through the cursor, and the centre-cursor line.
+            CommandId::ArrayPolar => {
+                let kinds: Vec<u8> = self
+                    .protocol
+                    .args
+                    .iter()
+                    .map(|a| u8::from(matches!(a, Arg::Point(_))))
+                    .collect();
+                let center = match self.protocol.args.get(1) {
+                    Some(Arg::Point(p)) => *p,
+                    _ => [0.0; 3],
+                };
+                narwhal_pure_core::preview_compute_arraypolar::compute_arraypolar_preview(
+                    &kinds,
+                    center,
+                    cursor,
+                    self.cplane.x,
+                    self.cplane.y,
+                    N,
+                )
+                .ok()
+            }
+            // MEASURED preview.preview_polygon: the centre variant, its corner at the
+            // cursor (radius and phase in the CPlane), NumSides and Inscribed live.
+            CommandId::Polygon if self.polygon.variant == crate::polygon::Variant::Center => {
+                if pts.len() != 1 {
+                    return None;
+                }
+                let (x, y) = (self.cplane.x, self.cplane.y);
+                let v = sub(cursor, first);
+                let (du, dv) = (dot(v, x), dot(v, y));
+                let radius = narwhal_pure_core::detmath::DetMath::dhypot(du, dv);
+                if !(radius.is_finite() && radius > 0.0) {
+                    return Some(Vec::new());
+                }
+                let mut d = flat(&[first, x, y]);
+                d.extend([
+                    radius,
+                    narwhal_pure_core::detmath::DetMath::datan2(dv, du),
+                    1.0,
+                ]);
+                let sides = self.polygon.num_sides as usize;
+                rows(3, &d, sides, u32::from(self.polygon.inscribed))
+            }
+            _ => None,
+        }
+    }
+
+    /// MEASURED `preview.preview_array`: after the first cell corner, the cell rectangle
+    /// from it to the cursor (pure_core op 6 in the CPlane, at the corner's height).
+    fn array_cell_preview(&self, cursor: [f64; 3]) -> Option<Vec<Vec<[f64; 3]>>> {
+        let snap = self.array.snapshot(&self.protocol);
+        if snap.role != array::Role::OtherCorner || snap.flags & array::ARRAY_HAS_CORNER == 0 {
+            return None;
+        }
+        let a = self.cplane.from_world(snap.corner);
+        let b = self.cplane.from_world(cursor);
+        let d = [a[0], a[1], a[2], b[0], b[1], a[2]];
+        let r = narwhal_pure_core::preview_primitives::sample(6, &d, 0, 0).ok()?;
+        Some(
+            r.into_iter()
+                .map(|row| {
+                    row.into_iter()
+                        .map(|p| self.cplane.to_world(p[0], p[1], p[2]))
+                        .collect()
+                })
+                .collect(),
+        )
+    }
+
+    /// `Array` at "Press Enter to accept": the selection's names and the copy offsets
+    /// the preview draws them at (MEASURED `preview.preview_array`); `None` elsewhere.
+    pub fn array_preview_offsets(&self) -> Option<(Vec<String>, Vec<[f64; 3]>)> {
+        if self.state != State::Active || self.command != Some(CommandId::Array) {
+            return None;
+        }
+        if self.array.role(&self.protocol) != array::Role::Accept {
+            return None;
+        }
+        let axes = [self.cplane.x, self.cplane.y, self.cplane.z];
+        match self.array.payload(&self.protocol, axes).ok()? {
+            Payload::CreateArray(r) => Some((r.names, r.offsets)),
+            _ => None,
+        }
+    }
+
     /// A solid primitive's display-only wireframe at `cursor` (`None`: not one of them).
     pub fn primitive_preview(&self, cursor: [f64; 3]) -> Option<Vec<Vec<[f64; 3]>>> {
         if self.state != State::Active {
             return None;
+        }
+        if let Some(w) = self.curve_preview(cursor) {
+            return Some(w);
+        }
+        if self.command == Some(CommandId::Array) {
+            return self.array_cell_preview(cursor);
         }
         if self.command == Some(CommandId::Cylinder) {
             return Some(self.cylinder_preview(cursor));
@@ -6862,6 +7253,14 @@ impl Session {
                 next.revision = revision;
                 (Transition::Done, message)
             }
+            (Payload::CreateArcBlend(request), Outcome::Applied { revision, text }) => {
+                if revision <= pending.base_revision || !valid_text(text) {
+                    return Err(Error::Malformed);
+                }
+                let message = arc_blend::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                (Transition::Done, message)
+            }
             (Payload::TrimCurves(request), Outcome::Applied { revision, text }) => {
                 // One pick's trim published: the session continues for the next pick.
                 if revision <= pending.base_revision || !valid_text(text) {
@@ -6957,6 +7356,14 @@ impl Session {
                     return Err(Error::Malformed);
                 }
                 let message = revolve::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                (Transition::Done, message)
+            }
+            (Payload::Curves(request), Outcome::Applied { revision, text }) => {
+                if revision <= pending.base_revision || !valid_text(text) {
+                    return Err(Error::Malformed);
+                }
+                let message = curve_cmds::applied_message(request, text).ok_or(Error::Malformed)?;
                 next.revision = revision;
                 (Transition::Done, message)
             }
@@ -7199,6 +7606,9 @@ impl Session {
                         reason.to_owned()
                     };
                     (Transition::Failed, message)
+                } else if matches!(pending.payload, Payload::Curves(_)) && !reason.is_empty() {
+                    // MEASURED: the Python curve commands answer their refusal verbatim.
+                    (Transition::Failed, reason.to_owned())
                 } else {
                     let reason = if reason.is_empty() {
                         "the document refused the change"

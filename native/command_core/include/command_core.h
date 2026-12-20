@@ -100,11 +100,22 @@ extern "C" {
 #define NC_COMMAND_SRF_PT 66u /* surface_cmds */
 #define NC_COMMAND_DUP_EDGE 67u /* surface_cmds */
 #define NC_COMMAND_DUP_BORDER 68u /* surface_cmds */
+#define NC_COMMAND_CURVE 84u /* curve_cmds */
+#define NC_COMMAND_CURVE_THROUGH_PT 85u /* curve_cmds */
+#define NC_COMMAND_CURVE_THROUGH_POLYLINE 86u /* curve_cmds */
+#define NC_COMMAND_EXTRACT_WIREFRAME 87u /* curve_cmds */
+#define NC_COMMAND_CATENARY 88u /* curve_cmds */
+#define NC_COMMAND_CONIC 89u /* curve_cmds */
+#define NC_COMMAND_CURVE_THROUGH_SRF_CONTROL_PT 90u /* curve_cmds */
+#define NC_COMMAND_MOVE_FACE 55u /* surface_cmds */
+#define NC_COMMAND_MOVE_EDGE 56u /* surface_cmds */
+#define NC_COMMAND_SWEEP2 69u /* surface_cmds */
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
 #define NC_COMMAND_ORIENT 71u /* two reference points onto two target points; Scale No/1D/3D; TRANSFORM_OBJECTS / COPY_TRANSFORMED */
 #define NC_COMMAND_ORIENT3PT 72u /* three reference points onto three target points; Scale; TRANSFORM_OBJECTS / COPY_TRANSFORMED */
+#define NC_COMMAND_ARC_BLEND 73u /* two curves (with SubCrv), then each curve's data: two exact tangent arcs; CREATE_ARC_BLEND */
 #define NC_COMMAND_CURVATURE 45u /* #978: exact curve/surface curvature reporting and MarkCurvature */
-#define NC_COMMAND_EVALUATE_UV_PT 73u /* #979: surface (u,v) inverse evaluation, CreatePoint/Normalized options */
+#define NC_COMMAND_EVALUATE_UV_PT 91u /* #979: surface (u,v) inverse evaluation, CreatePoint/Normalized options */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -432,6 +443,17 @@ extern "C" {
 #define NC_EFFECT_CREATE_SRF_PT 64u
 #define NC_EFFECT_DUPLICATE_EDGES 65u
 #define NC_EFFECT_DUPLICATE_BORDER 66u
+#define NC_EFFECT_CREATE_CONTROL_CURVE 80u
+#define NC_EFFECT_CREATE_CURVE_THROUGH_PT 81u
+#define NC_EFFECT_CREATE_CURVE_THROUGH_POLYLINE 82u
+#define NC_EFFECT_EXTRACT_WIREFRAME 83u
+#define NC_EFFECT_CREATE_CATENARY 84u
+#define NC_EFFECT_CREATE_CONIC 85u
+#define NC_EFFECT_CREATE_CURVE_THROUGH_SRF_CONTROL_PT 86u
+#define NC_EFFECT_MOVE_FACE 53u
+#define NC_EFFECT_MOVE_EDGE 54u
+#define NC_EFFECT_CREATE_SWEEP2 67u
+#define NC_EFFECT_CREATE_ARC_BLEND 68u
 
 /* CrvDeviation: role 0/1 select first/second curve (option SubCrv), role 2 host feeds
  * both curves via nc_session_feed_curve, role 3 SubCrv picker active, role 4 markers
@@ -449,7 +471,7 @@ extern "C" {
  * nc_session_effect_points gives {point, {create_point, normalized, 0}}; point[] = point.
  * When create_point is 1, APPLIED requires revision > base_revision and non-empty text;
  * when 0, revision >= base_revision is accepted. */
-#define NC_EFFECT_EVALUATE_UV_PT 67u
+#define NC_EFFECT_EVALUATE_UV_PT 87u
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
 #define NC_POLYGON_FLAG_EDGE 2u

@@ -44,6 +44,7 @@ pub fn owns(cmd: CommandId) -> bool {
 pub enum Shape {
     Sphere {
         radius: f64,
+        surface: bool,
     },
     Cylinder {
         radius: f64,
@@ -105,7 +106,7 @@ impl PrimitiveRequest {
     pub fn points(&self) -> Vec<[f64; 3]> {
         let mut v = vec![self.center, self.x, self.y, self.z];
         match &self.shape {
-            Shape::Sphere { radius } => v.push([*radius, 0.0, 0.0]),
+            Shape::Sphere { radius, .. } => v.push([*radius, 0.0, 0.0]),
             // The CreateCylinder layout: `{center, x, y, [radius, height, 0]}`.
             Shape::Cylinder { radius, height } => {
                 return vec![self.center, self.x, self.y, [*radius, *height, 0.0]]
@@ -151,7 +152,7 @@ impl PrimitiveRequest {
     /// "Created {name}".
     pub fn created_message(&self, name: &str) -> String {
         match self.shape {
-            Shape::Sphere { radius } => format!("Created {name} (r={})", text::format_g(radius)),
+            Shape::Sphere { radius, .. } => format!("Created {name} (r={})", text::format_g(radius)),
             _ => format!("Created {name}"),
         }
     }
@@ -265,6 +266,7 @@ fn has_height(cmd: CommandId) -> bool {
 pub enum Mode {
     TwoPoint,
     ThreePoint,
+    FourPoint,
     Vertical,
     Orientation,
     AroundCurve,
@@ -305,6 +307,7 @@ fn mode_named(cmd: CommandId, name: &str) -> Option<Mode> {
             Some(Mode::FitPoints)
         }
         (CommandId::Cone | CommandId::Cylinder, "Vertical") => Some(Mode::Vertical),
+        (CommandId::Sphere, "4Point") => Some(Mode::FourPoint),
         (CommandId::Sphere, "Orientation") => Some(Mode::Orientation),
         _ => None,
     }
@@ -314,6 +317,7 @@ fn mode_label(m: Mode) -> &'static str {
     match m {
         Mode::TwoPoint => "2Point",
         Mode::ThreePoint => "3Point",
+        Mode::FourPoint => "4Point",
         Mode::Vertical => "Vertical",
         Mode::Orientation => "Orientation",
         Mode::AroundCurve => "AroundCurve",
@@ -637,7 +641,7 @@ impl PrimState {
         match self.mode {
             None | Some(Mode::Vertical) => Some(1),
             Some(Mode::Orientation | Mode::AroundCurve) => Some(2),
-            Some(Mode::TwoPoint | Mode::ThreePoint | Mode::FitPoints) => None,
+            Some(Mode::TwoPoint | Mode::ThreePoint | Mode::FourPoint | Mode::FitPoints) => None,
         }
     }
 
@@ -679,6 +683,29 @@ impl PrimState {
                     "the three points are in a line, so no circle passes through them",
                 )
             }),
+            // NEW: intersect the section circle's normal with the perpendicular
+            // bisector plane of the first and fourth points.
+            Mode::FourPoint => {
+                let (a, b, c, d) = (pt(0)?, pt(1)?, pt(2)?, pt(3)?);
+                pm::solve_3point(a, b, c)
+                    .map_err(|rc| frame_error(rc, "the first three points must be non-collinear"))
+                    .and_then(|mut f| {
+                        let chord = sub(d, a);
+                        let height = dot(chord, f.zaxis);
+                        // OURS: reject ill-conditioned, nearly coplanar input.
+                        if height.abs() <= 1e-12 * f.radius.max(text::dist(a, d)) {
+                            return Err("4Point requires four non-coplanar points".into());
+                        }
+                        let offset = dot(chord, sub(sub(d, f.center), sub(f.center, a)))
+                            / (2.0 * height);
+                        f.center = std::array::from_fn(|i| f.center[i] + offset * f.zaxis[i]);
+                        f.radius = f.radius.dhypot(offset);
+                        if !f.radius.is_finite() || !f.center.iter().all(|v| v.is_finite()) {
+                            return Err("4Point sphere is out of range".into());
+                        }
+                        Ok(f)
+                    })
+            }
             Mode::Vertical => {
                 // MEASURED `_vertical_axis_frame`: the locked radius, else the pick's
                 // distance (under the size mode when one is set).
@@ -766,6 +793,16 @@ impl PrimState {
             label = format!("{stem} <{v:.3}>:");
         }
         Some(label)
+    }
+
+    /// NEW: VM option order follows the step, not the shared Sphere descriptor.
+    pub(crate) fn shown_options(&self, cmd: CommandId, step: usize) -> Option<&'static [usize]> {
+        match (cmd, self.mode, step) {
+            (CommandId::Sphere, Some(Mode::FourPoint), _) => Some(&[]),
+            (CommandId::Sphere, None, 0) => Some(&[5, 6, 8, 9, 7, 10]),
+            (CommandId::Sphere, None, 1) if self.size == SizeMode::Radius => Some(&[0, 3, 1, 2]),
+            _ => None,
+        }
     }
 
     /// Feed one normalized input.
@@ -957,7 +994,7 @@ impl PrimState {
                 "cone"
             };
             match self.mode {
-                Some(m @ (Mode::TwoPoint | Mode::ThreePoint)) => {
+                Some(m @ (Mode::TwoPoint | Mode::ThreePoint | Mode::FourPoint)) => {
                     return Some(Step::stay(Some(format!(
                         "{name}: {mode} sets the size of a centre-and-radius {kind}; in {} \
                          mode the points fix the size",
@@ -1013,6 +1050,12 @@ impl PrimState {
                     ("First point:".into(), p),
                     ("Second point:".into(), p),
                     ("Third point:".into(), p),
+                ],
+                Mode::FourPoint => vec![
+                    ("First point:".into(), p),
+                    ("Second point:".into(), p),
+                    ("Third point ( Radius ):".into(), p),
+                    ("Fourth point ( Radius ):".into(), p),
                 ],
                 Mode::Vertical => vec![(base, p), ("Radius:".into(), p)],
                 Mode::Orientation => vec![
@@ -1111,7 +1154,10 @@ impl PrimState {
                 } else {
                     (f.xaxis, f.yaxis, f.zaxis)
                 };
-                req(f.center, fx, fy, fz, Shape::Sphere { radius: f.radius })
+                req(f.center, fx, fy, fz, Shape::Sphere {
+                    radius: f.radius,
+                    surface: self.mode == Some(Mode::FourPoint),
+                })
             } else {
                 let hi = self.height_step(cmd).unwrap_or(2);
                 let h = match a.get(hi) {
@@ -1145,7 +1191,7 @@ impl PrimState {
                 }
                 PrimitiveRequest {
                     sticky: Some([r, 0.0]),
-                    ..req(c, x, y, z, Shape::Sphere { radius: r })
+                    ..req(c, x, y, z, Shape::Sphere { radius: r, surface: false })
                 }
             }
             // MEASURED `CylinderCmd.execute` (and the native cylinder before it):

@@ -131,6 +131,33 @@ pub fn distribute_objects(
     axis: DistributeAxis,
     mode: DistributeMode,
 ) -> Result<(Vec<[f64; 3]>, usize), i32> {
+    distribute_spaced(
+        world_bounds,
+        group_offsets,
+        group_ids,
+        frame,
+        axis,
+        mode,
+        None,
+    )
+}
+
+/// [`distribute_objects`] with `Spacing=Distance` (NEW; the reference help: "Specifies the
+/// desired spacing"): with `spacing` the first unit stays and every later one, the last
+/// included, is placed `spacing` after its predecessor -- between box edges (Gap) or box
+/// centres (Center). `None` is `Spacing=Automatic`. `spacing` must be finite.
+pub fn distribute_spaced(
+    world_bounds: &[f64],
+    group_offsets: &[usize],
+    group_ids: &[i32],
+    frame: Frame,
+    axis: DistributeAxis,
+    mode: DistributeMode,
+    spacing: Option<f64>,
+) -> Result<(Vec<[f64; 3]>, usize), i32> {
+    if spacing.is_some_and(|s| !s.is_finite()) {
+        return Err(ERR_INPUT);
+    }
     if !world_bounds.len().is_multiple_of(6) {
         return Err(ERR_INPUT);
     }
@@ -250,48 +277,72 @@ pub fn distribute_objects(
     let mut unit_deltas: Vec<(usize, f64)> = Vec::with_capacity(unit_count);
     unit_deltas.push((units[0].root, 0.0));
     let span_count = (unit_count - 1) as f64;
-    match mode {
-        DistributeMode::Center => {
-            let first_center = units[0].center;
-            let last_center = units[unit_count - 1].center;
-            let step = (last_center - first_center) / span_count;
-            if !step.is_finite() {
+    if let Some(step) = spacing {
+        let mut cursor = match mode {
+            DistributeMode::Center => units[0].center,
+            DistributeMode::Gap => units[0].hi,
+        };
+        for unit in units.iter().skip(1) {
+            let delta = match mode {
+                DistributeMode::Center => {
+                    cursor += step;
+                    cursor - unit.center
+                }
+                DistributeMode::Gap => {
+                    let target_lo = cursor + step;
+                    cursor = target_lo + unit.width;
+                    target_lo - unit.lo
+                }
+            };
+            if !delta.is_finite() {
                 return Err(ERR_INPUT);
             }
-            for (k, unit) in units.iter().enumerate().take(unit_count - 1).skip(1) {
-                let target_center = first_center + step * (k as f64);
-                let delta = target_center - unit.center;
-                if !delta.is_finite() {
+            unit_deltas.push((unit.root, delta));
+        }
+    } else {
+        match mode {
+            DistributeMode::Center => {
+                let first_center = units[0].center;
+                let last_center = units[unit_count - 1].center;
+                let step = (last_center - first_center) / span_count;
+                if !step.is_finite() {
                     return Err(ERR_INPUT);
                 }
-                unit_deltas.push((unit.root, delta));
+                for (k, unit) in units.iter().enumerate().take(unit_count - 1).skip(1) {
+                    let target_center = first_center + step * (k as f64);
+                    let delta = target_center - unit.center;
+                    if !delta.is_finite() {
+                        return Err(ERR_INPUT);
+                    }
+                    unit_deltas.push((unit.root, delta));
+                }
             }
-        }
-        DistributeMode::Gap => {
-            let first_max = units[0].hi;
-            let last_min = units[unit_count - 1].lo;
-            let mut middle_widths = 0.0;
-            for unit in units.iter().take(unit_count - 1).skip(1) {
-                middle_widths += unit.width;
-            }
-            let free_span = last_min - first_max - middle_widths;
-            let gap = free_span / span_count;
-            if !gap.is_finite() {
-                return Err(ERR_INPUT);
-            }
-            let mut cursor = first_max;
-            for unit in units.iter().take(unit_count - 1).skip(1) {
-                let target_lo = cursor + gap;
-                let delta = target_lo - unit.lo;
-                if !delta.is_finite() {
+            DistributeMode::Gap => {
+                let first_max = units[0].hi;
+                let last_min = units[unit_count - 1].lo;
+                let mut middle_widths = 0.0;
+                for unit in units.iter().take(unit_count - 1).skip(1) {
+                    middle_widths += unit.width;
+                }
+                let free_span = last_min - first_max - middle_widths;
+                let gap = free_span / span_count;
+                if !gap.is_finite() {
                     return Err(ERR_INPUT);
                 }
-                unit_deltas.push((unit.root, delta));
-                cursor = target_lo + unit.width;
+                let mut cursor = first_max;
+                for unit in units.iter().take(unit_count - 1).skip(1) {
+                    let target_lo = cursor + gap;
+                    let delta = target_lo - unit.lo;
+                    if !delta.is_finite() {
+                        return Err(ERR_INPUT);
+                    }
+                    unit_deltas.push((unit.root, delta));
+                    cursor = target_lo + unit.width;
+                }
             }
         }
+        unit_deltas.push((units[unit_count - 1].root, 0.0));
     }
-    unit_deltas.push((units[unit_count - 1].root, 0.0));
 
     // Map each unit's scalar displacement to world translation vectors for all member objects.
     let mut offsets = vec![[0.0_f64; 3]; object_count];
@@ -493,6 +544,48 @@ mod tests {
                 b
             );
         }
+    }
+
+    /// NEW Spacing=Distance: the first unit stays, every later one (the last included)
+    /// sits `spacing` after its predecessor.
+    #[test]
+    fn spacing_distance_places_every_later_unit() {
+        let bounds = pack(&[unit_box_at_x(0.0), unit_box_at_x(7.0), unit_box_at_x(3.0)]);
+        let offsets = [0, 0, 0, 0];
+        let run = |mode| {
+            distribute_spaced(
+                &bounds,
+                &offsets,
+                &[],
+                world_frame(),
+                DistributeAxis::X,
+                mode,
+                Some(2.0),
+            )
+            .expect("spaced")
+            .0
+        };
+        // Gap 2: [0,1] stays, then [3,4] (sorted second, no move), then [6,7] (from 7: -1).
+        let g = run(DistributeMode::Gap);
+        approx(g[0], [0.0; 3], 1e-12);
+        approx(g[2], [0.0; 3], 1e-12);
+        approx(g[1], [-1.0, 0.0, 0.0], 1e-12);
+        // Center 2: centres 0.5 -> 2.5 -> 4.5.
+        let c = run(DistributeMode::Center);
+        approx(c[2], [-1.0, 0.0, 0.0], 1e-12);
+        approx(c[1], [-3.0, 0.0, 0.0], 1e-12);
+        assert_eq!(
+            distribute_spaced(
+                &bounds,
+                &offsets,
+                &[],
+                world_frame(),
+                DistributeAxis::X,
+                DistributeMode::Gap,
+                Some(f64::NAN)
+            ),
+            Err(ERR_INPUT)
+        );
     }
 
     #[test]
@@ -828,5 +921,26 @@ mod tests {
         approx([out[0], out[1], out[2]], [0.0, 0.0, 0.0], 1e-12);
         approx([out[3], out[4], out[5]], [3.5, 0.0, 0.0], 1e-12);
         approx([out[6], out[7], out[8]], [0.0, 0.0, 0.0], 1e-12);
+    }
+    #[test]
+    fn axis_from_u32_maps_documented_codes_and_refuses_others() {
+        // DistributeAxis declares exactly three variants with discriminants
+        // X = 0, Y = 1, Z = 2, so the only representable u32 codes are 0, 1, 2:
+        //   0 -> X, 1 -> Y, 2 -> Z, and everything else (3, u32::MAX) -> None.
+        assert_eq!(DistributeAxis::from_u32(0), Some(DistributeAxis::X));
+        assert_eq!(DistributeAxis::from_u32(1), Some(DistributeAxis::Y));
+        assert_eq!(DistributeAxis::from_u32(2), Some(DistributeAxis::Z));
+        assert_eq!(DistributeAxis::from_u32(3), None);
+        assert_eq!(DistributeAxis::from_u32(u32::MAX), None);
+    }
+
+    #[test]
+    fn mode_from_u32_maps_documented_codes_and_refuses_others() {
+        // DistributeMode declares exactly two variants, Gap = 0 and Center = 1, so
+        //   0 -> Gap, 1 -> Center, and everything else (2, u32::MAX) -> None.
+        assert_eq!(DistributeMode::from_u32(0), Some(DistributeMode::Gap));
+        assert_eq!(DistributeMode::from_u32(1), Some(DistributeMode::Center));
+        assert_eq!(DistributeMode::from_u32(2), None);
+        assert_eq!(DistributeMode::from_u32(u32::MAX), None);
     }
 }

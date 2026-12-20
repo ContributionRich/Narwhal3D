@@ -301,6 +301,11 @@ impl Transaction<'_> {
         )?)
     }
 
+    /// NEW: a screen-facing text dot anchored at a model point.
+    pub fn add_text_dot(&mut self, point: [f64; 3], text: &str) -> Result<Id> {
+        self.add_geometry(ffi::build_text_dot(&point, text)?)
+    }
+
     /// A leader through `points` (arrow at the first) with `text`, in the current style.
     pub fn add_leader(
         &mut self,

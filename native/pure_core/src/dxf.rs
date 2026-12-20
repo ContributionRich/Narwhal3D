@@ -1378,7 +1378,7 @@ const R24_MAX_PAIRS: usize = 4_000_000;
 const R24_MAX_DIGITS: usize = 16_384;
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct DxfReader24Diagnostic {
     pub code: i64,
     pub start: usize,
@@ -2050,6 +2050,18 @@ fn r24_decode(data: &[u8], int_limit: u32) -> Result<Vec<u8>, R24Error> {
     let mut out = R24_MAGIC.to_vec();
     root.encode(&mut out)?;
     Ok(out)
+}
+/// The reader24 typed result (the bytes `narwhal_pure_core_dxf_reader24_decode` writes) for
+/// Rust callers, or the diagnostic the C ABI would report (code, token span, detail).
+/// `int_limit` is Python's `sys.get_int_max_str_digits()` (0 = unlimited).
+pub fn reader24_decode(data: &[u8], int_limit: u32) -> Result<Vec<u8>, DxfReader24Diagnostic> {
+    r24_decode(data, int_limit).map_err(|e| DxfReader24Diagnostic {
+        code: e.code,
+        start: e.start,
+        len: e.len,
+        detail: e.detail,
+        required: 0,
+    })
 }
 /// Required reader24 protocol version, distinct from the legacy packed decoder.
 #[cfg_attr(feature = "c-abi", no_mangle)]

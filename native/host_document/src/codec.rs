@@ -172,6 +172,9 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
         let color = r.color()?;
         let visible = r.u8()? != 0;
         let locked = r.u8()? != 0;
+        let plot_set = r.u8()? != 0;
+        let plot = r.color()?;
+        let plot_weight = r.f64()?;
         by_index.insert(index, id);
         layers.push(Layer {
             id,
@@ -180,6 +183,8 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
             color,
             visible,
             locked,
+            plot_color: plot_set.then_some(plot),
+            plot_weight,
         });
     }
     let mut objects = Vec::new();
@@ -397,6 +402,9 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
         w.0.extend_from_slice(&layer.color);
         w.u8(layer.visible as u8);
         w.u8(layer.locked as u8);
+        w.u8(layer.plot_color.is_some() as u8);
+        w.0.extend_from_slice(&layer.plot_color.unwrap_or([0, 0, 0, 255]));
+        w.f64(layer.plot_weight);
     }
     w.u32(doc.groups.len() as u32);
     for group in &doc.groups {

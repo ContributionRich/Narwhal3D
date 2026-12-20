@@ -46,6 +46,40 @@ Six of MitCad's patches are not in the series:
 | 1521-chfi3d-ball-staying-put-at-a-plane-walked-its-point-contact-along-no-edge | MEASURED regression. It routes a fillet along a convex plane/cylinder edge, where the cylinder is an earlier rounding of the same radius, away from OCCT's analytic particular case. A box with two adjacent r=1 fillets keeps its face types and volume, but its maximum edge tolerance grows from 1e-7 to 1e-4. Narwhal's local-move session then no longer reproduces its stateless result (volume differs by 0.0147 mm³). Found by prefix bisection of the whole series against `geometry_core`'s tests. |
 | 2582, 4821, 4863, 5276, 5380 | don't apply without 1521 |
 
+### Retrial with `canonical_walked` (2026-12-18): still left out
+
+MEASURED on designserver: OCCT V8_0_1 plus all 584 MitCad patches (the 578
+here, 1521 and the five that need it, in MitCad's portfile order; all apply),
+built Release with `-Wl,-Bsymbolic-functions`, then `geometry_core`'s whole
+suite against it with `cpp/canonical_walked.inc` in place.
+
+- The tolerance regression is fixed. With 1521 the move fixture's second
+  fillet leaves 1e-4 on two exact circle edges, the corner sphere's pole
+  (a degenerated edge) and their vertices, although they lie within 1e-15 of
+  their faces. `canonical_walked` rebuilds them: every edge and vertex is back
+  at 1e-7 (`adjacent_fillets_keep_confusion_tolerance`, RED on the patched
+  kernel with the pole step removed).
+- The stateless move is unchanged. Moving face 2, edge 20 and vertex 1 gives
+  the unpatched volumes to within 3e-12.
+- The local-move session still differs from the stateless result, so
+  `edit_session_matches_stateless_and_uses_immutable_original` fails (its
+  1e-8 bar), and five more session tests fail only because that test poisons
+  their shared lock. The session differs by 2.4e-7 mm³ on the face-2 move
+  (6671.594079703706 against 6671.594079465292) and by 0.0147 mm³ on the
+  vertex-1 move (6753.790172680955 against 6753.775440135632). The edge-20
+  move matches. Face, edge and vertex counts and face kinds match. So the
+  difference is not tolerance: the session's cached plan (`live_source`,
+  `face_strategies`, `certified_merge_choices`) rebuilds these moves
+  differently on the 1521 fixture. One visible topological difference is the
+  corner sphere's parametrization: its axis is +Y with 1521 and -Y without it,
+  with the pole on the face boundary either way. Whether that is the cause is
+  NOT yet verified.
+- Every other test passes with the 584 patches, including the patch-series
+  cases and the cylinder/cone blend test.
+
+So the six patches stay out until the session reproduces the stateless move on
+the 1521 fixture.
+
 ## Checking the series
 
 ```bash

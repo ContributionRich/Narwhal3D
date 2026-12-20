@@ -25,10 +25,16 @@ mod ai_panel;
 mod annot;
 mod clipboard;
 mod ctxmenu;
+mod curve_cmds;
+mod curves1;
+mod curves3;
 mod dialogs;
+mod dir;
 mod docstate;
 mod effects_curves;
+mod effects_move_parts;
 mod effects_surfaces;
+mod effects_sweeps;
 mod extract;
 mod gumball_menu;
 mod input;
@@ -38,6 +44,7 @@ mod library;
 mod measure;
 mod parts;
 mod picture;
+mod previews;
 mod project;
 pub use ai_panel::service_ai_capture;
 pub use picture::service_capture;
@@ -129,6 +136,10 @@ pub struct App {
     /// A running annotation command (Text, Leader, Dim*).
     annotating: Option<annot::Pending>,
     tooling: Option<measure::Pending>,
+    evaluate_options: curves1::EvaluateOptions,
+    crv_tool: Option<curves1::Running>,
+    crv3: Option<curves3::Running>,
+    crv3_sticky: curves3::Sticky,
     /// The AutoSave settings (None: this run never autosaves, e.g. tests).
     pub autosave_settings: Option<narwhal_host_document::autosave::AutosaveSettings>,
     /// The preferences file a real session keeps its settings in (None: tests,
@@ -187,6 +198,8 @@ pub struct App {
     )>,
     /// When Alt went down during a Gumball drag (ms since the drag began).
     gum_alt: Option<std::time::Instant>,
+    /// A running transform command's shaded ghost is in `scene.preview`.
+    cmd_ghost: bool,
     /// The open "Choose object" menu's candidates and the gesture's modifiers.
     choosing: Option<(
         Vec<narwhal_host_select::Candidate>,
@@ -334,10 +347,15 @@ fn primitive_recipe(
             "origin": r.center, "axis": r.z, "angle": 360.0})
     };
     match &r.shape {
-        Shape::Sphere { radius } => (
-            "sphere",
-            serde_json::json!({"kind": "sphere", "radius": radius, "xform": xf(1., 1., 1.)}),
-        ),
+        Shape::Sphere { radius, surface } => {
+            let sphere = serde_json::json!({"kind": "sphere", "radius": radius, "xform": xf(1., 1., 1.)});
+            // NEW: VM SelLast reports one surface for 4Point, not a solid.
+            if *surface {
+                ("sphere", serde_json::json!({"kind": "face", "a": sphere, "index": 1}))
+            } else {
+                ("sphere", sphere)
+            }
+        }
         Shape::Cone {
             radius,
             height,
@@ -466,7 +484,7 @@ fn closed_planar(c: &crate::document::NurbsCurve) -> bool {
 pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
 
 /// Catalog commands the host runs itself (structure, control points, selection).
-pub const HOST_RUN_COMMANDS: [&str; 55] = [
+pub const HOST_RUN_COMMANDS: [&str; 72] = [
     "Text",
     "Leader",
     "Dim",
@@ -522,6 +540,23 @@ pub const HOST_RUN_COMMANDS: [&str; 55] = [
     "ExtractControlPolygon",
     "ExtractPt",
     "ClearUndo",
+    "Points",
+    "Lines",
+    "EvaluatePt",
+    "CloseCrv",
+    "MatchCrvDir",
+    "InsertKnot",
+    "JoinCopy",
+    "Radius",
+    "Diameter",
+    "Distribute",
+    "Dir",
+    "CheckForUpdates",
+    "InterpCrv",
+    "Helix",
+    "Spiral",
+    "Parabola",
+    "HandleCurve",
 ];
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
@@ -803,6 +838,10 @@ impl App {
             capture: None,
             annotating: None,
             tooling: None,
+            evaluate_options: Default::default(),
+            crv_tool: None,
+            crv3: None,
+            crv3_sticky: Default::default(),
             autosave_settings: None,
             prefs_path: None,
             prefs_seen: None,
@@ -831,6 +870,7 @@ impl App {
             gum: None,
             gum_typed: None,
             gum_alt: None,
+            cmd_ghost: false,
             divider: None,
         };
         app.width = (app.scene.area[0] + app.scene.area[2]) as u32;
@@ -1133,18 +1173,19 @@ impl App {
             .filter_map(|&k| self.scene.doc.objects.get(k as usize))
             .map(|o| narwhal_host_document::Id(o.id))
             .collect();
-        let a = self.history.authority.as_mut().expect("set above");
-        let done = match word {
-            "import" => a
-                .import(&path)
-                .map(|n| format!("Imported {n} object(s) from {}", path.display())),
-            "export" if ids.is_empty() => Err("select objects first".into()),
-            "export" => a.export(&ids, &path).map(|m| {
-                m.unwrap_or_else(|| {
-                    format!("Exported {} object(s) to {}", ids.len(), path.display())
-                })
-            }),
-            _ => a.purge(),
+        let done = if word == "import" {
+            self.history.import_message(&path)
+        } else {
+            let a = self.history.authority.as_mut().expect("set above");
+            match word {
+                "export" if ids.is_empty() => Err("select objects first".into()),
+                "export" => a.export(&ids, &path).map(|m| {
+                    m.unwrap_or_else(|| {
+                        format!("Exported {} object(s) to {}", ids.len(), path.display())
+                    })
+                }),
+                _ => a.purge(),
+            }
         }
         .map_err(|e| format!("{title}: {e}"))?;
         if word != "export" {
@@ -1159,7 +1200,10 @@ impl App {
         let path = path.ok_or(
             "Open: type \"Open <path>\" (the file dialog is not implemented in the native host yet)",
         )?;
-        let (authority, shown) = crate::authority::Authority::open(&path)?;
+        let (authority, shown, lost) = crate::authority::Authority::open_reported(&path)?;
+        for line in lost {
+            self.hud.cmd.message(format!("Open: {line}"));
+        }
         let n = shown.objects.len();
         self.scene.doc = shown;
         self.scene.selected.clear();
@@ -1730,7 +1774,9 @@ impl App {
             || self.picturing.is_some()
             || self.picture_wait
             || self.annotating.is_some()
-            || self.tooling.is_some();
+            || self.tooling.is_some()
+            || self.crv_tool.is_some()
+            || self.crv3.is_some();
         self.hud.prompt = self.runner.prompt().map(str::to_string);
         if !active {
             self.lock = None;
@@ -1851,7 +1897,8 @@ impl App {
             .position(|&k| k == self.scene.active);
         let snapped = self.cursor.and_then(|(x, y)| self.snapped(x, y));
         self.hud.set_coordinates(snapped.map(|s| s.point));
-        if active {
+        let mut ghost = None;
+        if active || self.crv3.is_some() {
             if let Some(s) = snapped {
                 let cursor_cam = self.cursor.and_then(|(x, y)| self.view_camera(x, y));
                 if let (Some(k), Some(cam)) = (s.kind, cursor_cam) {
@@ -1860,10 +1907,15 @@ impl App {
                     }
                 }
                 // The dynamic preview is drawn in every view, clipped to it.
-                let wires = self
-                    .runner
-                    .primitive_preview(s.point)
+                let mut wires = self
+                    .curve3_preview(s.point)
+                    .or_else(|| self.runner.primitive_preview(s.point))
                     .unwrap_or_else(|| vec![self.preview_shape(s.point)]);
+                ghost = self.runner.transform_preview(s.point);
+                if let Some(m) = &ghost {
+                    wires.extend(self.ghost_wires(m));
+                }
+                wires.extend(self.array_ghost_wires());
                 for cam in &cams {
                     for w in wires.iter().flat_map(|w| w.windows(2)) {
                         if let (Some(a), Some(b)) =
@@ -1872,6 +1924,19 @@ impl App {
                             if let Some(seg) = clip(cam, a, b) {
                                 marks.preview.push(seg);
                             }
+                        }
+                    }
+                }
+            }
+        }
+        // A running curve tool's display wires (Dir's arrows), in every view.
+        for line in self.curve_tool_wires(snapped.map(|s| s.point)) {
+            for cam in &cams {
+                for w in line.windows(2) {
+                    if let (Some(a), Some(b)) = (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                    {
+                        if let Some(seg) = clip(cam, a, b) {
+                            marks.preview.push(seg);
                         }
                     }
                 }
@@ -1897,6 +1962,57 @@ impl App {
         self.gumball_marks(&mut marks);
         self.hover_marks(&mut marks);
         self.hud.marks = marks;
+        // The shaded ghost (display triangles only; the exact edit happens on the pick).
+        if let Some(m) = &ghost {
+            let shaded = crate::preview::transformed(&self.scene.shaded, &self.scene.selected, m);
+            self.scene.set_preview(shaded);
+            self.cmd_ghost = true;
+        } else if std::mem::take(&mut self.cmd_ghost) && self.gum.is_none() {
+            self.scene.set_preview(Default::default());
+        }
+    }
+
+    /// The selected objects' wireframes under `m`: the transform ghost (MEASURED
+    /// `ui._draw_transform_ghost`, drawn in the preview colour in every view).
+    fn ghost_wires(&self, m: &[f64; 16]) -> Vec<Vec<P3>> {
+        let w = &self.scene.wires;
+        let mut out = Vec::new();
+        for (k, owner) in w.owner.iter().enumerate() {
+            if !self.scene.selected.contains(owner) {
+                continue;
+            }
+            let (a, b) = (w.offsets[k] as usize, w.offsets[k + 1] as usize);
+            out.push(w.points[a..b].iter().map(|p| geom::apply(m, *p)).collect());
+        }
+        out
+    }
+
+    /// NEW (native): `Array` at "Press Enter to accept" draws the selection's wireframes
+    /// at every copy offset (MEASURED `preview.preview_array`, `array_repeated_wires`).
+    fn array_ghost_wires(&self) -> Vec<Vec<P3>> {
+        let Some((names, offsets)) = self.runner.array_preview_offsets() else {
+            return Vec::new();
+        };
+        let w = &self.scene.wires;
+        let mut out = Vec::new();
+        for (k, owner) in w.owner.iter().enumerate() {
+            let Some(o) = self.scene.doc.objects.get(*owner as usize) else {
+                continue;
+            };
+            if !names.contains(&o.id_string()) {
+                continue;
+            }
+            let (a, b) = (w.offsets[k] as usize, w.offsets[k + 1] as usize);
+            for d in &offsets {
+                out.push(
+                    w.points[a..b]
+                        .iter()
+                        .map(|p| [p[0] + d[0], p[1] + d[1], p[2] + d[2]])
+                        .collect(),
+                );
+            }
+        }
+        out
     }
 
     /// World polyline previewing the running command with the cursor at `at`:
@@ -1925,6 +2041,29 @@ impl App {
                 [last[0], at[1], last[2]],
                 last,
             ],
+            // MEASURED preview.preview_rotate (`_axis_circle`): at the angle prompt, the
+            // circle about the CPlane normal through the cursor, then the radius line.
+            ("Rotate", 1) => {
+                let z = self.runner.cplane.z;
+                let v = [at[0] - last[0], at[1] - last[1], at[2] - last[2]];
+                let k = v[0] * z[0] + v[1] * z[1] + v[2] * z[2];
+                let u = [v[0] - k * z[0], v[1] - k * z[1], v[2] - k * z[2]];
+                if (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt() <= 1e-9 {
+                    return Vec::new();
+                }
+                let w = [
+                    z[1] * u[2] - z[2] * u[1],
+                    z[2] * u[0] - z[0] * u[2],
+                    z[0] * u[1] - z[1] * u[0],
+                ];
+                (0..=64)
+                    .map(|i| {
+                        let (s, c) = (std::f64::consts::TAU * i as f64 / 64.0).sin_cos();
+                        [0, 1, 2].map(|j| last[j] + c * u[j] + s * w[j])
+                    })
+                    .chain([last])
+                    .collect()
+            }
             // Every placed segment plus the rubber band to the cursor.
             ("Polyline", _) => pts.iter().copied().chain([at]).collect(),
             _ => vec![last, at],
@@ -1966,6 +2105,7 @@ impl App {
         }
         let effect = match effect {
             Effect::Surface(r) => return self.surface_effect(*r),
+            Effect::Curves(r) => return self.curves_effect(*r),
             e => e,
         };
         if effects_curves::handles(&effect) {
@@ -1986,6 +2126,7 @@ impl App {
             | Effect::Trim(_)
             | Effect::Divide(_)
             | Effect::Extend(_)
+            | Effect::ArcBlend(_)
             | Effect::MarkCurvature { .. } => Err("a curve effect outside its handler".into()),
             Effect::Point(p) => label(Geometry::Point(p), h, doc, "point"),
             Effect::Line(a, b) => label(Geometry::Curve(line_curve(a, b)), h, doc, "line"),
@@ -2115,6 +2256,7 @@ impl App {
             }
             Effect::Rigid { .. } => Err("a curve effect outside its handler".into()),
             Effect::Surface(_) => Err("a surface effect outside its handler".into()),
+            Effect::Curves(_) => Err("a curve effect outside its handler".into()),
             Effect::SetMode(names, mode) => {
                 let a = h.authority.as_mut().ok_or("no document")?;
                 let ids: Vec<_> = names
@@ -2607,6 +2749,29 @@ impl App {
         }
         if let Some(c) = self.tool_command(word) {
             return c;
+        }
+        if let Some(c) = self.curve_tool_command(word) {
+            return c;
+        }
+        if let Some(c) = self.curve_host_command(word) {
+            return c;
+        }
+        if let Some(c) = self.curve3_command(word) {
+            return c;
+        }
+        // ArcBlend is dispatched by name: it is not a catalog entry (the catalog's rows
+        // are measured from the reference app's own command sources; ArcBlend's shape is
+        // not one of them), so the catalog cannot resolve it.
+        if word.trim_start_matches(['_', '-']).eq_ignore_ascii_case("ArcBlend") {
+            self.runner.selection = self.selection_names();
+            let step = self
+                .runner
+                .start_native(narwhal_command_core::engine::CommandId::ArcBlend, "ArcBlend")
+                .expect("start_native always starts");
+            self.hud.cmd.set_last("ArcBlend");
+            let c = self.log(step);
+            changed.geometry |= c.geometry;
+            return changed;
         }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {
             let v = self.hud.bands(self.width, self.height).viewport;
@@ -3352,6 +3517,18 @@ impl App {
                 self.sync();
                 c
             }
+            Action::Run(line) if self.crv_tool.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.curve_tool_input(&line);
+                self.sync();
+                c
+            }
+            Action::Run(line) if self.crv3.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.curve3_input(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.tooling.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.tool_input(&line);
@@ -3452,6 +3629,8 @@ impl App {
             }
             Action::Cancel if self.annotating.is_some() => self.annotation_cancel(),
             Action::Cancel if self.tooling.is_some() => self.tool_cancel(),
+            Action::Cancel if self.crv_tool.is_some() => self.curve_tool_cancel(),
+            Action::Cancel if self.crv3.is_some() => self.curve3_cancel(),
             Action::Cancel if self.gum_menu.strength_prompt => {
                 self.gum_menu.strength_prompt = false;
                 self.hud.cmd.message("Gumball: drag strength unchanged");
@@ -4025,6 +4204,7 @@ impl App {
                     Changed::default()
                 }
             },
+            Click::Viewport if self.picking_move_part().is_some() => self.move_part_click(x, y),
             Click::Viewport if self.picking_edges() => match self.edge_at(x, y) {
                 Some((name, edge)) => {
                     // command_core's bevel edge pick: [edge id, BEVEL_OP_ADD, 0] with the
@@ -4043,6 +4223,16 @@ impl App {
                 }
                 None => Changed::default(),
             },
+            Click::Viewport if self.crv_tool.is_some() => {
+                let c = self.curve_tool_click(x, y);
+                self.sync();
+                c
+            }
+            Click::Viewport if self.crv3.is_some() => {
+                let c = self.curve3_click(x, y);
+                self.sync();
+                c
+            }
             Click::Viewport if self.tooling.is_some() => {
                 let c = self.tool_click(x, y);
                 self.sync();
@@ -5226,8 +5416,8 @@ mod tests {
         // Unknown names say so; others are refused honestly.
         typed(&mut a, "\u{1b}Qqqzzz\n");
         assert_eq!(last(&a), "Unknown command: Qqqzzz");
-        typed(&mut a, "Lines\n");
-        assert_eq!(last(&a), "Lines: not implemented in the native host yet");
+        typed(&mut a, "CageEdit\n");
+        assert_eq!(last(&a), "CageEdit: not implemented in the native host yet");
     }
 
     fn cvs(a: &App, k: usize) -> (usize, usize, bool) {
@@ -6889,6 +7079,65 @@ mod command_breadth {
                 && !prompt.contains(" Diameter "),
             "{prompt}"
         );
+    }
+
+    #[cfg(feature = "exact")]
+    #[test]
+    fn sphere_four_point_vm_flow() {
+        let mut a = app();
+        for (input, prompt) in [
+            ("Sphere\n", "Center of sphere ( 2Point  3Point  Tangent  AroundCurve  4Point  FitPoints ):"),
+            ("4Point\n", "First point:"),
+            ("w1,0,0\n", "Second point:"),
+            ("w0,1,0\n", "Third point ( Radius ):"),
+            ("w-1,0,0\n", "Fourth point ( Radius ):"),
+        ] {
+            typed(&mut a, input);
+            assert_eq!(a.runner.prompt().unwrap().to_string(), prompt);
+        }
+        typed(&mut a, "w0,0,1\n");
+        assert_eq!(last(&a), "Created Sphere (r=1)");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        let mut a = app();
+        typed(&mut a, "Sphere\n0,0,0\n");
+        assert_eq!(a.runner.prompt().unwrap().to_string(), "Radius <1.000> ( Diameter  Orientation  Circumference  Area ):");
+        typed(&mut a, "\n");
+        assert_eq!(last(&a), "Created Sphere (r=1)");
+    }
+
+    #[cfg(feature = "exact")]
+    #[test]
+    fn sphere_four_point_exact_face() {
+        let mut a = app();
+        // 9 + z² = (9 - z)² gives z = 4, r = 5, not the section radius 3.
+        typed(&mut a, "Sphere\n4Point\n3,0,0\n0,3,0\n-3,0,0\n0,0,9\n");
+        assert_eq!(last(&a), "Created Sphere (r=5)");
+        let o = a.scene.doc.objects.last().unwrap();
+        let Geometry::Solid(crate::exact::Source::Recipe(j)) = &o.geometry else { panic!() };
+        let recipe: serde_json::Value = serde_json::from_str(j).unwrap();
+        assert_eq!(recipe["kind"], "face");
+        assert_eq!(recipe["a"]["kind"], "sphere");
+        assert_eq!(a.scene.exact.get(&o.id).unwrap().faces.len(), 1);
+        let d = a.history.authority.as_ref().unwrap();
+        let h = d.doc.object(narwhal_host_document::Id(o.id)).unwrap().clone();
+        let m = h.master.unwrap().summary;
+        assert_eq!(m["airtight"], false, "{m:?}");
+        for (i, expected) in [-5., -5., -1., 5., 5., 9.].into_iter().enumerate() {
+            assert!((m["bounds"][i].as_f64().unwrap() - expected).abs() < 1e-6, "{m:?}");
+        }
+    }
+
+    #[test]
+    fn sphere_four_point_rejects_degenerate_input() {
+        for (points, why) in [
+            ("1,0,0\n0,1,0\n-1,0,0\n0,-1,0\n", "non-coplanar"),
+            ("1,0,0\n2,0,0\n3,0,0\n0,0,1\n", "non-collinear"),
+        ] {
+            let mut a = app();
+            typed(&mut a, &format!("Sphere\n4Point\n{points}"));
+            assert!(last(&a).contains(why), "{}", last(&a));
+            assert!(a.scene.doc.objects.is_empty());
+        }
     }
 
     /// Sphere/Cone construction modes (MEASURED `_PrimitiveModesMixin`, pure_core solvers):
@@ -10729,6 +10978,8 @@ mod exchange {
                 color: [0, 0, 0, 255],
                 visible: true,
                 locked: false,
+                plot_color: None,
+                plot_weight: 0.0,
             })
             .unwrap()
         };
@@ -10781,6 +11032,15 @@ mod exchange {
         assert!(part.exists(), "the selection is written as a new .3dm");
         let dxf = scratch("x.dxf");
         typed(&mut a, &format!("Export {}\n", dxf.display()));
+        // DXF writes the line exactly (#1139; export_commands._export_dxf's message).
+        assert!(
+            last(&a).starts_with("Exported 1 DXF entity to"),
+            "{}",
+            last(&a)
+        );
+        assert!(std::fs::read_to_string(&dxf).unwrap().contains("\nLINE\n"));
+        let svg = scratch("x.svg");
+        typed(&mut a, &format!("Export {}\n", svg.display()));
         assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
         typed(&mut a, "Import\n");
         assert!(last(&a).contains("Import <path>"), "{}", last(&a));
@@ -10816,6 +11076,72 @@ mod exchange {
         assert_eq!(m.summary["airtight"], serde_json::Value::Bool(true));
         typed(&mut b, "Undo\n");
         assert_eq!(b.scene.doc.objects.len(), 0);
+    }
+
+    /// #1138: a .3dm keeps only the recipe, so Open replays it (the app's
+    /// rehydrate_document): a filleted box reopens with an exact master, exports STEP with
+    /// its analytic fillet faces, and exports STL/OBJ from the master. Opening records no
+    /// Undo step and leaves the document unmodified. A recipe that does not replay keeps
+    /// the brep and is reported by name.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn open_3dm_replays_recipes_into_masters() {
+        let mut a = app();
+        let recipe = r#"{"kind":"fillet","size":1.0,"a":{"kind":"box","dx":10,"dy":8,"dz":6}}"#;
+        let solid = Geometry::Solid(crate::exact::Source::Recipe(recipe.into()));
+        a.history.add(&mut a.scene.doc, solid).unwrap();
+        let file = scratch("fillet.3dm");
+        typed(&mut a, &format!("Save {}\n", file.display()));
+        assert!(last(&a).starts_with("Saved"), "{}", last(&a));
+
+        let mut b = app();
+        typed(&mut b, &format!("Open {}\n", file.display()));
+        assert_eq!(b.scene.doc.objects.len(), 1, "{}", last(&b));
+        let d = doc(&b);
+        let m = d.object(d.object_ids()[0]).unwrap().master.as_ref();
+        let m = m.expect("Open rebuilt the exact master from the recipe");
+        assert_eq!(m.summary["airtight"], serde_json::Value::Bool(true));
+        assert!(!d.is_modified() && !d.can_undo(), "Open is not an edit");
+        typed(&mut b, "SelAll\n");
+        let step = scratch("fillet.step");
+        typed(&mut b, &format!("Export {}\n", step.display()));
+        let text = std::fs::read_to_string(&step).unwrap_or_else(|_| last(&b));
+        assert!(
+            text.contains("CYLINDRICAL_SURFACE") && text.contains("SPHERICAL_SURFACE"),
+            "{}",
+            last(&b)
+        );
+        for ext in ["stl", "obj"] {
+            let mesh = scratch(&format!("fillet.{ext}"));
+            typed(&mut b, &format!("Export {}\n", mesh.display()));
+            assert!(mesh.exists(), "{ext}: {}", last(&b));
+        }
+
+        // An invalid recipe: the object stays, without a master, and Open names it.
+        let mut hdoc = narwhal_host_document::Document::open_3dm(&file).unwrap();
+        let id = hdoc.object_ids()[0];
+        let broken = hdoc
+            .with_geometry_user_string(
+                id,
+                narwhal_host_document::RECIPE_KEY,
+                Some(r#"{"kind":"nonsense"}"#),
+            )
+            .unwrap();
+        let mut t = hdoc.begin("x");
+        t.replace_object(broken).unwrap();
+        t.commit();
+        let bad = scratch("bad.3dm");
+        hdoc.save_3dm(&bad).unwrap();
+        let mut c = app();
+        typed(&mut c, &format!("Open {}\n", bad.display()));
+        assert_eq!(c.scene.doc.objects.len(), 1);
+        let d = doc(&c);
+        assert!(d.object(d.object_ids()[0]).unwrap().master.is_none());
+        let said = c.hud.cmd.transcript().join("\n");
+        assert!(
+            said.contains("keeps its brep without an exact master"),
+            "{said}"
+        );
     }
 }
 

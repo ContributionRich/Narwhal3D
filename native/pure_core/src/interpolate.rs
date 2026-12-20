@@ -13,7 +13,7 @@ const ERR_INPUT: i32 = -2;
 const ERR_SIZE: i32 = -3;
 const ERR_SINGULAR: i32 = -4;
 const MAX_POINTS: usize = 2048;
-pub(crate) type Interpolation = (Vec<[f64; 3]>, Vec<f64>, usize);
+pub type Interpolation = (Vec<[f64; 3]>, Vec<f64>, usize);
 
 fn parameters(points: &[[f64; 3]], style: u8) -> Result<Vec<f64>, i32> {
     let n = points.len();
@@ -284,6 +284,17 @@ pub fn normalize_closed_polyline(points: &[[f64; 3]]) -> &[[f64; 3]] {
 
 /// Periodic cubic interpolation for closed-polyline inputs, normalizing a
 /// repeated closing endpoint before delegating to [`solve_periodic`].
+/// The exact open interpolant through `points` (`interpolate.interpolate_points`): control
+/// points, the FULL clamped knot vector and the degree. Errors are this module's codes.
+pub fn solve_open(points: &[[f64; 3]], degree: usize, style: u8) -> Result<Interpolation, i32> {
+    solve(points, degree, style)
+}
+
+/// The exact closed periodic cubic through `points`: controls, full knots, degree.
+pub fn solve_closed(points: &[[f64; 3]], style: u8) -> Result<Interpolation, i32> {
+    solve_periodic(points, style)
+}
+
 pub fn solve_closed_polyline(points: &[[f64; 3]], style: u8) -> Result<Interpolation, i32> {
     solve_periodic(normalize_closed_polyline(points), style)
 }
@@ -969,6 +980,48 @@ mod tests {
             solve_closed_polyline(&open_gap, 1).unwrap(),
             solve_periodic(&open_gap, 1).unwrap()
         );
+    }
+    #[test]
+    fn basis_matches_hand_computed_de_boor_values() {
+        // `basis` is the local Cox-de Boor triangle. On CLAMPED knot vectors the
+        // B-splines coincide with Bernstein polynomials, giving hand-computable values:
+        //
+        // Linear, k = [0, 0, 1, 1], p = 1, s = 1 (u in [k1, k2) = [0, 1)):
+        //   B0(u) = 1 - u, B1(u) = u.
+        //   u = 0.25 -> [1 - 0.25, 0.25] = [0.75, 0.25]
+        //   u = 0.50 -> [0.5, 0.5]
+        //   u = 0.75 -> [0.25, 0.75]
+        // The triangle trace agrees: l[1] = u - k[1] = u, r[1] = k[2] - u = 1 - u,
+        // den = r[1] + l[1] = 1, so n[0] = r[1] = 1 - u and n[1] = l[1] = u.
+        let k_lin = [0.0_f64, 0.0, 1.0, 1.0];
+        for (u, expect) in [
+            (0.25_f64, [0.75_f64, 0.25_f64]),
+            (0.5, [0.5, 0.5]),
+            (0.75, [0.25, 0.75]),
+        ] {
+            let b = basis(1, u, 1, &k_lin);
+            for j in 0..2 {
+                assert!((b[j] - expect[j]).abs() < 1e-12, "linear u={u}: {b:?}");
+            }
+            assert!((b[0] + b[1] - 1.0).abs() < 1e-12);
+        }
+
+        // Quadratic, k = [0, 0, 0, 1, 1, 1], p = 2, s = 2:
+        //   B0(u) = (1 - u)^2, B1(u) = 2 u (1 - u), B2(u) = u^2.
+        //   u = 0.5  -> [0.5^2, 2*0.5*0.5, 0.5^2] = [0.25, 0.5, 0.25]  (sum = 1)
+        //   u = 0.25 -> [0.75^2, 2*0.25*0.75, 0.25^2] = [0.5625, 0.375, 0.0625]
+        // The triangle trace for u = 0.25: degree-1 values [0.75, 0.25] (as linear
+        // above), then every denominator is 1, so n = [0.75*0.75, 0.25*0.75 +
+        // 0.75*0.25, 0.25*0.25] = [0.5625, 0.375, 0.0625].
+        let k_quad = [0.0_f64, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let b = basis(2, 0.5, 2, &k_quad);
+        for (j, expect) in [0.25_f64, 0.5, 0.25].into_iter().enumerate() {
+            assert!((b[j] - expect).abs() < 1e-12, "quad u=0.5: {b:?}");
+        }
+        let b = basis(2, 0.25, 2, &k_quad);
+        for (j, expect) in [0.5625_f64, 0.375, 0.0625].into_iter().enumerate() {
+            assert!((b[j] - expect).abs() < 1e-12, "quad u=0.25: {b:?}");
+        }
     }
 }
 
