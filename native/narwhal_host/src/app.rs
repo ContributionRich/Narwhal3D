@@ -487,8 +487,9 @@ fn closed_planar(c: &crate::document::NurbsCurve) -> bool {
 /// See [`App::thumbnail`].
 pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
 
-/// Catalog commands the host runs itself (structure, control points, selection).
-pub const HOST_RUN_COMMANDS: [&str; 72] = [
+/// Catalog commands the host runs itself (structure, control points, selection,
+/// clipboard).
+pub const HOST_RUN_COMMANDS: [&str; 75] = [
     "Text",
     "Leader",
     "Dim",
@@ -561,6 +562,9 @@ pub const HOST_RUN_COMMANDS: [&str; 72] = [
     "Spiral",
     "Parabola",
     "HandleCurve",
+    "CopyToClipboard",
+    "Cut",
+    "Paste",
 ];
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
@@ -5313,6 +5317,18 @@ mod tests {
         a.hud.cmd.transcript().last().cloned().unwrap_or_default()
     }
 
+    /// A catalog command with no host path is refused by name and changes nothing (#1303).
+    #[test]
+    fn refused_catalog_command_names_itself_and_changes_nothing() {
+        let mut a = app();
+        typed(&mut a, "BlendCrv\n");
+        assert_eq!(last(&a), "BlendCrv: not available in the native host yet");
+        assert!(a.scene.doc.objects.is_empty());
+        assert!(a.scene.selected.is_empty());
+        assert!(a.runner.active_name().is_none());
+        assert_eq!(a.prompt(), "Command:");
+    }
+
     #[test]
     fn line_from_two_snapped_clicks_with_one_undo_record() {
         let mut a = app();
@@ -5427,7 +5443,7 @@ mod tests {
         typed(&mut a, "\u{1b}Qqqzzz\n");
         assert_eq!(last(&a), "Unknown command: Qqqzzz");
         typed(&mut a, "CageEdit\n");
-        assert_eq!(last(&a), "CageEdit: not implemented in the native host yet");
+        assert_eq!(last(&a), "CageEdit: not available in the native host yet");
     }
 
     fn cvs(a: &App, k: usize) -> (usize, usize, bool) {

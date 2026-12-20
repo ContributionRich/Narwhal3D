@@ -4,8 +4,11 @@
 //! command's protocol (prompts, options, typed coordinates, Enter/Esc). The host only
 //! performs each effect and acknowledges it, exactly as the current runtime does.
 //!
-//! Implemented in this host: [`NATIVE_HOST_COMMANDS`]. Every other catalog command answers "<Name>: not implemented in the
-//! native host yet".
+//! Implemented in this host: [`NATIVE_HOST_COMMANDS`] (a `command_core` session whose
+//! effect the host performs) and the app's own dispatchers (`app::HOST_RUN_COMMANDS`,
+//! `app::HOST_CHROME_KEYS`, the selection policy). Everything else in the catalog is
+//! refused by name with [`NOT_YET`]; the exact list is [`NATIVE_HOST_REFUSED`], and the
+//! coverage tests pin it, so a new catalog command cannot do nothing.
 
 use narwhal_command_core::catalog::{Catalog, Executor, HostFacts};
 use narwhal_command_core::engine::{
@@ -106,6 +109,84 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 78] = [
     CommandId::MoveEdge,
     CommandId::Sweep2,
 ];
+
+/// The named refusal for a catalog command the native host does not run yet.
+pub const NOT_YET: &str = "not available in the native host yet";
+
+/// Catalog keys with no handler on the native host's typed-command path, in catalog
+/// order. Exactly one row per refused entry: a new catalog command fails the coverage
+/// test until it is wired or listed here, and a wired one fails until its row is
+/// removed. Wiring these command families is the rest of #1303.
+pub const NATIVE_HOST_REFUSED: &[&str] = &[
+    "tweencurves",
+    "planethroughpt",
+    "parabola3pt",
+    "hyperbola",
+    "projecttocplane",
+    "select",
+    "zoom",
+    "plan",
+    "seldup",
+    "selname",
+    "selid",
+    "selgroup",
+    "selkey",
+    "selvalue",
+    "selkeyvalue",
+    "sellayer",
+    "selbadobjects",
+    "showselected",
+    "unlockselected",
+    "rename",
+    "gumballalignment",
+    "setsnap",
+    "setortho",
+    "cplane",
+    "namedcplane",
+    "help",
+    "layer",
+    "optionsimport",
+    "optionsexport",
+    "setusertext",
+    "getusertext",
+    "setdocumentusertext",
+    "getdocumentusertext",
+    "grid",
+    "snapsize",
+    "tracepicture",
+    "blendcrv",
+    "projectosnap",
+    "snaptolocked",
+    "selshortcrv",
+    "selsmall",
+    "cageedit",
+    "incrementalsave",
+    "print",
+    "setlayertoobject",
+    "onelayeroff",
+    "matchlayer",
+    "sellayernumber",
+    "onelayeron",
+    "copytolayer",
+    "duplayer",
+];
+
+/// The named refusal for a catalog key, or `None` when the host runs it.
+pub fn refusal(key: &str) -> Option<&'static str> {
+    NATIVE_HOST_REFUSED.contains(&key).then_some(NOT_YET)
+}
+
+/// Native command IDs the host has no effect handler for yet, with the named refusal.
+/// `EvaluateUVPt` runs in `command_core`; the host does not perform its effect.
+pub const NATIVE_HOST_UNWIRED: &[(CommandId, &str)] = &[(CommandId::EvaluateUVPt, NOT_YET)];
+
+/// The named refusal for a native command ID the host cannot run, if any.
+pub fn unwired_reason(id: CommandId) -> Option<&'static str> {
+    NATIVE_HOST_UNWIRED
+        .iter()
+        .find(|(i, _)| *i == id)
+        .map(|(_, r)| *r)
+}
 
 /// A regular polygon's closed vertex loop. MEASURED (bridge.make_polygon and the
 /// solid_commands note on rhino3dm's polygons): inscribed has a CORNER on the frame's
@@ -390,15 +471,18 @@ impl Runner {
         };
         let id = match &entry.executor {
             Executor::Native(id) if NATIVE_HOST_COMMANDS.contains(id) => *id,
+            Executor::Native(id) => {
+                let reason = unwired_reason(*id).unwrap_or(NOT_YET);
+                step.messages.push(format!("{}: {reason}", entry.name));
+                return Some(step);
+            }
             Executor::Unavailable(reason) => {
                 step.messages.push(format!("{}: {reason}", entry.name));
                 return Some(step);
             }
-            _ => {
-                step.messages.push(format!(
-                    "{}: not implemented in the native host yet",
-                    entry.name
-                ));
+            Executor::HostCompatibility => {
+                let reason = refusal(&entry.key).unwrap_or(NOT_YET);
+                step.messages.push(format!("{}: {reason}", entry.name));
                 return Some(step);
             }
         };
@@ -960,7 +1044,7 @@ mod tests {
         let s = r.start("Lines").unwrap();
         assert_eq!(
             s.messages,
-            vec!["Lines: not implemented in the native host yet".to_string()]
+            vec!["Lines: not available in the native host yet".to_string()]
         );
         assert!(r.start("Qqqqzz").is_none());
         assert_eq!(r.completions("li", 3)[0], "Line");
@@ -1017,41 +1101,108 @@ mod tests {
         }
     }
 
-    /// Prints which catalog commands the native host runs (run with --nocapture).
+    /// Runs on some host path other than a `command_core` session: the app's own
+    /// dispatcher (`HOST_RUN_COMMANDS`, chrome keys) or the selection policy.
+    fn runs_in_the_app(e: &narwhal_command_core::catalog::Entry) -> bool {
+        crate::select::command(&e.name).is_some()
+            || crate::app::HOST_RUN_COMMANDS
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(&e.name))
+            || crate::app::HOST_CHROME_KEYS
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(&e.key))
+    }
+
+    /// Acceptance test 1 (#1303): every catalog entry either runs in the native host or
+    /// is refused by name. A new catalog command with no host path fails here, and so
+    /// does a stale refusal row, a duplicate one, or one for a command that now runs.
     #[test]
-    fn catalog_census() {
+    fn every_catalog_entry_runs_or_is_refused_by_name() {
         let r = Runner::new();
-        let (mut native, mut not, mut unavailable) = (Vec::new(), Vec::new(), Vec::new());
         for e in r.catalog().entries() {
-            match &e.executor {
-                Executor::Native(id) if NATIVE_HOST_COMMANDS.contains(id) => {
-                    native.push(e.name.clone())
-                }
-                Executor::Unavailable(_) => unavailable.push(e.name.clone()),
-                // Run by the host itself (selection policy, file, history and views).
-                _ if crate::select::command(&e.name).is_some()
-                    || crate::app::HOST_RUN_COMMANDS.contains(&e.name.as_str())
-                    || crate::app::HOST_CHROME_KEYS.contains(&e.name.to_lowercase().as_str()) =>
-                {
-                    native.push(e.name.clone())
-                }
-                _ => not.push(format!(
-                    "{}{}",
-                    e.name,
-                    if matches!(e.executor, Executor::Native(_)) {
-                        "*"
-                    } else {
-                        ""
-                    }
-                )),
+            let runs = match &e.executor {
+                // The catalog itself refuses it with a reason.
+                Executor::Unavailable(_) => true,
+                Executor::Native(id) => NATIVE_HOST_COMMANDS.contains(id) || runs_in_the_app(e),
+                Executor::HostCompatibility => runs_in_the_app(e),
+            };
+            match (runs, refusal(&e.key)) {
+                (true, None) | (false, Some(_)) => {}
+                (true, Some(_)) => panic!("{}: refused but the host runs it", e.name),
+                (false, None) => panic!("{}: no host handler and no named refusal", e.name),
             }
         }
-        eprintln!(
-            "CENSUS native={} not={} unavailable={}",
-            native.len(),
-            not.len(),
-            unavailable.len()
+        for key in NATIVE_HOST_REFUSED {
+            assert!(r.catalog().get(key).is_some(), "stale refusal: {key}");
+        }
+        let mut sorted = NATIVE_HOST_REFUSED.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), NATIVE_HOST_REFUSED.len(), "duplicate refusal");
+    }
+
+    /// Acceptance test 1 at the ID level: every native `CommandId` the catalog can
+    /// expose has a host effect handler or a named refusal. `HOST_ONLY` commands are
+    /// started by name and have no catalog row.
+    #[test]
+    fn every_native_command_id_has_a_host_handler_or_a_named_refusal() {
+        let mut seen = 0;
+        for raw in 1..=256u32 {
+            let Some(id) = CommandId::from_raw(raw) else {
+                continue;
+            };
+            if narwhal_command_core::catalog::HOST_ONLY.contains(&id) {
+                continue;
+            }
+            seen += 1;
+            assert!(
+                NATIVE_HOST_COMMANDS.contains(&id) ^ unwired_reason(id).is_some(),
+                "{id:?}: exactly one of a host effect handler and a named refusal"
+            );
+        }
+        assert!(seen > 70, "the ID closure stays populated: {seen}");
+    }
+
+    /// Acceptance test 3 (#1303): a refused command names itself and changes nothing.
+    #[test]
+    fn refused_commands_name_themselves_and_change_nothing() {
+        let refused: Vec<(String, String)> = Runner::new()
+            .catalog()
+            .entries()
+            .iter()
+            .filter(|e| matches!(e.executor, Executor::HostCompatibility) && !runs_in_the_app(e))
+            .map(|e| (e.name.clone(), e.key.clone()))
+            .collect();
+        assert!(!refused.is_empty());
+        for (name, key) in refused {
+            let mut r = Runner::new();
+            let before = r.revision;
+            let step = r.start(&name).expect("a catalog name resolves");
+            assert_eq!(
+                step.messages,
+                [format!("{name}: {}", refusal(&key).expect("listed"))],
+                "{name}"
+            );
+            assert_eq!(step.effect, None, "{name}");
+            assert_eq!(r.active_name(), None, "{name}");
+            assert_eq!(r.revision, before, "{name}");
+        }
+    }
+
+    /// A native ID with no host effect handler is refused by name, never started.
+    #[test]
+    fn an_unwired_native_id_is_refused_by_name() {
+        let mut r = Runner::new();
+        r.catalog.register(
+            narwhal_command_core::catalog::Provider::Commands,
+            "EvaluateUVPt",
         );
-        eprintln!("NOT {}", not.join(" "));
+        let step = r.start("EvaluateUVPt").expect("catalogued");
+        assert_eq!(
+            step.messages,
+            ["EvaluateUVPt: not available in the native host yet"]
+        );
+        assert_eq!(step.effect, None);
+        assert_eq!(r.active_name(), None);
     }
 }
