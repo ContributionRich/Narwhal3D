@@ -228,6 +228,8 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/other_commands_explode_block.rs",
     "native/command_core/src/other_commands/block_edit.rs",
     "native/command_core/tests/other_commands_block_edit.rs",
+    "native/command_core/src/other_commands/block_manager.rs",
+    "native/command_core/tests/other_commands_block_manager.rs",
     "native/command_core/src/rectangle.rs",
     "native/command_core/src/extract_control_polygon_v1.rs",
     "native/command_core/tests/extract_control_polygon_v1.rs",
