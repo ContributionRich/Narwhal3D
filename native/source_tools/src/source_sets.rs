@@ -1199,6 +1199,8 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/document_mirror/src/render_bundle.rs",
             "native/document_mirror/tests/render_bundle.rs",
         ],
+    ),
+    (
         "the public allowlist includes the native smart-patch solver core, host-neutral UI controller, CLI and C ABI",
         SMART_PATCH_SOURCES,
     ),
