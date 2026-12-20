@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 pub struct Prefs {
     pub grid_snap: bool,
     pub ortho: bool,
+    pub planar: bool,
     pub gumball: bool,
     pub osnap_modes: Modes,
     pub osnap_disabled: bool,
@@ -30,6 +31,7 @@ impl Default for Prefs {
         Prefs {
             grid_snap: false,
             ortho: false,
+            planar: false,
             gumball: true,
             osnap_modes: Modes::of(&narwhal_host_snaps::DEFAULT_ENABLED),
             osnap_disabled: false,
@@ -56,6 +58,7 @@ impl Prefs {
         Prefs {
             grid_snap: flag("grid_snap", d.grid_snap),
             ortho: flag("ortho", d.ortho),
+            planar: flag("planar", d.planar),
             gumball: flag("gumball", d.gumball),
             osnap_modes: modes,
             osnap_disabled: flag("osnap_disabled", d.osnap_disabled),
@@ -67,6 +70,7 @@ impl Prefs {
     pub fn write_into(&self, data: &mut Map<String, Value>) {
         data.insert("grid_snap".into(), self.grid_snap.into());
         data.insert("ortho".into(), self.ortho.into());
+        data.insert("planar".into(), self.planar.into());
         data.insert("gumball".into(), self.gumball.into());
         let names: Vec<Value> = self.osnap_modes.iter().map(|m| m.label().into()).collect();
         data.insert("osnap_modes".into(), Value::Array(names));

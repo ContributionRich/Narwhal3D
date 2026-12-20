@@ -466,7 +466,7 @@ fn closed_planar(c: &crate::document::NurbsCurve) -> bool {
 pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
 
 /// Catalog commands the host runs itself (structure, control points, selection).
-pub const HOST_RUN_COMMANDS: [&str; 55] = [
+pub const HOST_RUN_COMMANDS: [&str; 56] = [
     "Text",
     "Leader",
     "Dim",
@@ -485,6 +485,7 @@ pub const HOST_RUN_COMMANDS: [&str; 55] = [
     "Osnap",
     "DisableOsnap",
     "Ortho",
+    "Planar",
     "Snap",
     "Gumball",
     "HideSwap",
@@ -1595,8 +1596,14 @@ impl App {
     }
 
     fn snapped(&self, x: f64, y: f64) -> Option<Snapped> {
-        let camera = self.view_camera(x, y)?;
+        let mut planar_camera = *self.view_camera(x, y)?;
         let from = self.runner.active_name().and(self.from());
+        if let Some(base) = from.filter(|_| self.hud.flag("planar")) {
+            let [origin, _, _, normal] = planar_camera.cplane;
+            let height: f64 = (0..3).map(|i| (base[i] - origin[i]) * normal[i]).sum();
+            planar_camera.cplane[0] = [0, 1, 2].map(|i| origin[i] + normal[i] * height);
+        }
+        let camera = &planar_camera;
         let lock = from.and(self.lock);
         snap::snap(
             camera,
@@ -1662,6 +1669,8 @@ impl App {
         for (key, on) in [
             ("grid_snap", p.grid_snap),
             ("ortho", p.ortho),
+            ("planar", p.planar),
+            ("osnap", !p.osnap_disabled),
             ("gumball", p.gumball),
         ] {
             if self.hud.flag(key) != on {
@@ -1681,9 +1690,10 @@ impl App {
         crate::prefs::Prefs {
             grid_snap: self.hud.flag("grid_snap"),
             ortho: self.hud.flag("ortho"),
+            planar: self.hud.flag("planar"),
             gumball: self.hud.flag("gumball"),
             osnap_modes: self.osnap.enabled,
-            osnap_disabled: self.osnap.disabled,
+            osnap_disabled: self.osnap.disabled || !self.hud.flag("osnap"),
             osnap_project: self.osnap.project,
         }
     }
@@ -1711,6 +1721,9 @@ impl App {
         }
         // `mode` mirrors the active pane (picking and snapping follow what it shows).
         self.mode = self.scene.views[self.scene.active].mode;
+        if let Some(a) = self.history.authority.as_ref() {
+            self.hud.set_units(a.doc.units().0);
+        }
         self.sync_layers();
         self.sync_properties();
         self.sync_display_panel();
@@ -1850,7 +1863,13 @@ impl App {
             .iter()
             .position(|&k| k == self.scene.active);
         let snapped = self.cursor.and_then(|(x, y)| self.snapped(x, y));
-        self.hud.set_coordinates(snapped.map(|s| s.point));
+        let coordinates = self.cursor.and_then(|(x, y)| {
+            let camera = self.view_camera(x, y)?;
+            let p = snapped?.point;
+            let [origin, ax, ay, az] = camera.cplane;
+            Some([ax, ay, az].map(|axis| (0..3).map(|i| (p[i] - origin[i]) * axis[i]).sum()))
+        });
+        self.hud.set_coordinates(coordinates);
         if active {
             if let Some(s) = snapped {
                 let cursor_cam = self.cursor.and_then(|(x, y)| self.view_camera(x, y));
@@ -2917,6 +2936,7 @@ impl App {
         let name = [
             "DisableOsnap",
             "Ortho",
+            "Planar",
             "Snap",
             "Gumball",
             "HideSwap",
@@ -2937,6 +2957,9 @@ impl App {
         let done: Result<String, String> = match name {
             "DisableOsnap" => {
                 self.osnap.disabled = !self.osnap.disabled;
+                if self.hud.flag("osnap") == self.osnap.disabled {
+                    self.hud.toggle("osnap");
+                }
                 Ok(format!(
                     "Object snaps {}",
                     if self.osnap.disabled {
@@ -2948,6 +2971,10 @@ impl App {
             }
             "Ortho" => {
                 toggle(self, "ortho", "Ortho");
+                Ok(String::new())
+            }
+            "Planar" => {
+                toggle(self, "planar", "Planar");
                 Ok(String::new())
             }
             "Snap" => {
@@ -3962,6 +3989,20 @@ impl App {
         }
         if let Some(c) = self.title_press(x, y) {
             return c;
+        }
+        if self
+            .hud
+            .status_pane_at(x, y, self.width, self.height)
+            .as_deref()
+            == Some("osnap")
+        {
+            self.osnap.disabled = self.hud.flag("osnap");
+            self.hud.toggle("osnap");
+            self.sync();
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
         }
         let mut changed = match self.hud.click(x, y, self.width, self.height) {
             Click::Band => Changed {
@@ -11024,3 +11065,7 @@ mod host_gaps {
         std::fs::remove_dir_all(&dir).ok();
     }
 }
+
+#[cfg(test)]
+#[path = "app/status_acceptance.rs"]
+mod status_acceptance;

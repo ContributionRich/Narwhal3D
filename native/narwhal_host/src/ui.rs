@@ -336,6 +336,7 @@ impl HostUi {
             state,
             unimplemented: statusbar::STATUSBAR_UNIMPLEMENTED
                 .iter()
+                .filter(|s| **s != "planar")
                 .map(|s| s.to_string())
                 .collect(),
             layout: None,
@@ -431,6 +432,13 @@ impl HostUi {
                 self.state.insert(key.into(), Value::Bool(on));
             }
         }
+    }
+
+    pub fn set_units(&mut self, units: u32) {
+        let label = narwhal_host_chrome::panels::dialog::unit_name(units)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("Unit system {units}"));
+        self.state.insert("units".into(), label.into());
     }
 
     pub fn coordinates(&self) -> Option<[f64; 3]> {
@@ -601,6 +609,10 @@ impl HostUi {
         };
         // The host always has a viewport session and no separate Osnap panel, so the
         // Osnap pane toggles object snaps directly.
+        if id == "planar" {
+            self.toggle("planar");
+            return Click::Band;
+        }
         let d = statusbar::decide_click(&id, true, true, Some("Default"), &self.unimplemented);
         match d["action"].as_str().unwrap_or("none") {
             "toggle_grid_snap" => self.toggle("grid_snap"),
