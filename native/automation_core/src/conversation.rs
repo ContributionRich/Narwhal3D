@@ -1070,6 +1070,7 @@ impl Conversation {
                                 | "narwhal_clearance_report"
                                 | "narwhal_curve_detail_page"
                                 | "narwhal_select"
+                                | "narwhal_show_panel"
                                 | "narwhal_compare_candidates"
                         )
                     {
@@ -2259,6 +2260,10 @@ impl Conversation {
         if call.name == "narwhal_select" {
             return Ok(json!({"kind":"select_objects","arguments":call.arguments}));
         }
+        if call.name == "narwhal_show_panel" {
+            let normalized = crate::ui_state::normalize_show_panel_args(&call.arguments)?;
+            return Ok(json!({"kind":"show_panel","arguments":normalized}));
+        }
         if call.name == "narwhal_capture_view" {
             return Ok(
                 json!({"kind":"viewport_capture","allowed":self.visual_permits.contains(call_id)}),
@@ -3054,9 +3059,11 @@ impl Conversation {
         }
         let provider = self.binding.config.provider_id;
         let mut text_results = results.clone();
-        for result in &mut text_results {
+        for (call, result) in reply.tool_calls.iter().zip(&mut text_results) {
             if !result.is_error && result.output["kind"] == "viewport_image" {
                 result.output = crate::visual::summary(&result.output);
+            } else if !result.is_error && call.name == "narwhal_ui_state" {
+                result.output = crate::ui_state::sanitize_tool_output(&result.output)?;
             }
         }
         let mut messages = provider::tool_result_messages(provider, &text_results);
@@ -4629,6 +4636,18 @@ pub enum Input {
         request_id: Option<String>,
         request: crate::candidate_workspace::DraftRequest,
     },
+    UiStateRead {
+        snapshot: crate::ui_state::HostUiSnapshot,
+    },
+    ValidateShowPanel {
+        arguments: Value,
+    },
+    PlanShowPanel {
+        request: crate::ui_state::ShowPanelRequest,
+        open_panels: Vec<crate::ui_state::OpenPanelInput>,
+        #[serde(default)]
+        document_revision: Option<u64>,
+    },
     JournalList {
         root: std::path::PathBuf,
     },
@@ -5499,7 +5518,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 44);
+        assert_eq!(tools.len(), 46);
         assert!(
             tools
                 .iter()

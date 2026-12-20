@@ -654,7 +654,7 @@ fn manifest_entries_cover_agent_surface_exactly() {
     let agent_defs = catalog::agent_definitions();
     let agent_names: Vec<&str> = agent_defs.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, agent_names);
-    assert_eq!(names.len(), 40);
+    assert_eq!(names.len(), 42);
     // No arbitrary command surface is exposed.
     assert!(
         !names

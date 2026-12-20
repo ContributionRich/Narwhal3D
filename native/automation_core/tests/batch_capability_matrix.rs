@@ -571,7 +571,7 @@ fn every_current_batch_action_validates_and_stages_through_all_gates() {
 
 #[test]
 fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes() {
-    let expected_agent_tools: [&str; 40] = [
+    let expected_agent_tools: [&str; 42] = [
         "narwhal_application_info",
         "narwhal_context_pack",
         "narwhal_document_summary",
@@ -614,6 +614,8 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         "narwhal_rail_pipe_design",
         "narwhal_draft",
         "narwhal_reconcile_resume",
+        "narwhal_ui_state",
+        "narwhal_show_panel",
     ];
     let draft_only_tools: [&str; 0] = [];
     let host_gated_tools: [&str; 0] = [];

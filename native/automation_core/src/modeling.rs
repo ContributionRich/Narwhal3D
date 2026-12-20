@@ -2447,6 +2447,8 @@ pub fn mcp_schema(name: &str) -> Value {
         "narwhal.frame" => crate::catalog::frame_schema(),
         "narwhal.view" => crate::ai_view::schema(),
         "narwhal.select" => crate::ai_selection::schema(),
+        "narwhal.ui_state" => crate::ui_state::ui_state_schema(),
+        "narwhal.show_panel" => crate::ui_state::show_panel_schema(),
         "narwhal.measure" => crate::catalog::measurement_schema(),
         "narwhal.clearance_report" => crate::clearance_report::schema(),
         "narwhal.model" => obj(
@@ -2537,6 +2539,12 @@ pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result
     }
     if name == "narwhal.select" {
         return crate::ai_selection::validate_args(args);
+    }
+    if name == "narwhal.ui_state" {
+        return crate::ui_state::validate_ui_state_args(args);
+    }
+    if name == "narwhal.show_panel" {
+        return crate::ui_state::validate_show_panel_args(args);
     }
     if name == "narwhal.measure" {
         return crate::catalog::validate_measurement(args);

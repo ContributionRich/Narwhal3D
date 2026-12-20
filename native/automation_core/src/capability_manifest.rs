@@ -41,9 +41,13 @@ pub struct HostHooks {
     pub export_destination: bool,
     pub viewport_capture: bool,
     pub frame_view: bool,
+    #[serde(default)]
+    pub ui_state: bool,
+    #[serde(default)]
+    pub show_panel: bool,
 }
 impl HostHooks {
-    /// All four hooks present. Call ONLY from a host that actually observed
+    /// All six hooks present. Call ONLY from a host that actually observed
     /// each hook in the current session; it is never a default for an
     /// unobserved host (omitted hooks must stay unavailable, see lib.rs).
     pub fn present() -> Self {
@@ -52,15 +56,19 @@ impl HostHooks {
             export_destination: true,
             viewport_capture: true,
             frame_view: true,
+            ui_state: true,
+            show_panel: true,
         }
     }
-    /// No modeling hooks: the metadata-only reader attaches none of them.
+    /// No modeling/UI hooks: the metadata-only reader attaches none of them.
     pub fn metadata_only() -> Self {
         Self {
             modeling_review: false,
             export_destination: false,
             viewport_capture: false,
             frame_view: false,
+            ui_state: false,
+            show_panel: false,
         }
     }
 }
@@ -333,6 +341,24 @@ pub fn manifest(request: &ManifestRequest) -> Result<Value, &'static str> {
                         scope_blocker()
                     } else if !request.hooks.frame_view {
                         vec!["host_frame_view_hook_unavailable".to_string()]
+                    } else {
+                        Vec::new()
+                    };
+                    (tool_blockers.is_empty(), tool_blockers, false, false)
+                }
+                "narwhal_ui_state" => {
+                    let tool_blockers = if !request.hooks.ui_state {
+                        vec!["host_ui_state_hook_unavailable".to_string()]
+                    } else {
+                        Vec::new()
+                    };
+                    (tool_blockers.is_empty(), tool_blockers, false, false)
+                }
+                "narwhal_show_panel" => {
+                    let tool_blockers = if !modeling_scope {
+                        scope_blocker()
+                    } else if !request.hooks.show_panel {
+                        vec!["host_show_panel_hook_unavailable".to_string()]
                     } else {
                         Vec::new()
                     };

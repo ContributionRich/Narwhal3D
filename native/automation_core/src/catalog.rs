@@ -5,7 +5,7 @@ use crate::{
 };
 use serde_json::{Map, Value, json};
 
-pub const READS: [(&str, &str, &str); 12] = [
+pub const READS: [(&str, &str, &str); 13] = [
     (
         "narwhal.application_info",
         "narwhal_application_info",
@@ -57,6 +57,11 @@ pub const READS: [(&str, &str, &str); 12] = [
         "Build a bounded, deterministic context pack over explicitly requested object UUIDs and read kinds; arguments are a selection only (object_ids/read_kinds/budget_bytes), never facts. The host gathers current trusted reads for those IDs; mandatory identity first, optional detail evicted and marked explicitly.",
     ),
     (
+        "narwhal.ui_state",
+        "narwhal_ui_state",
+        "Read bounded, redacted app UI state: open panels, active tab IDs, command-line prompt/options, and last 16 command history entries (no paths, URLs, or clipboard contents).",
+    ),
+    (
         "narwhal.commands",
         "narwhal_commands",
         "Read the portable command registry and available native typed options; unavailable metadata is null. Not execution support.",
@@ -100,6 +105,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     tools.push(ToolDefinition{name:"narwhal_frame".into(),description:"Select and frame explicit existing object UUIDs together in the active viewport. Changes selection/view only, not document geometry. Before visual inspection frame all design components, not just the most recently created eye or marker. Hidden/unavailable objects are refused.".into(),parameters:frame_schema()});
     tools.push(ToolDefinition{name:crate::ai_view::TOOL_NAME.into(),description:"Set the active viewport to a standard view, existing named view, projection (perspective or parallel), or display mode. Changes viewport state only; never mutates document geometry or Undo. Unknown named views or display modes are refused by name.".into(),parameters:crate::ai_view::schema()});
     tools.push(ToolDefinition{name:"narwhal_select".into(),description:"Set/add/remove whole-object selection by explicit UUIDs without moving camera, expanding groups, or mutating geometry. Requires ordered expected_selection_ids snapshot.".into(),parameters:crate::ai_selection::schema()});
+    tools.push(ToolDefinition{name:"narwhal_show_panel".into(),description:"Bring an existing panel or tab forward by known panel_id and optional tab_id. View-only: no layout rearranging, no viewport splitting, zero Undo records, and no document revision change. Unknown panel or tab IDs are refused.".into(),parameters:crate::ui_state::show_panel_schema()});
     tools.push(ToolDefinition{name:"narwhal_curve_samples".into(),description:"Study an existing curve's actual shape through bounded normalized-parameter point/tangent/curvature samples, degree and control-point count. Works even when full NURBS inspection exceeds its point limit. Fractions refer to curve domain, not arc length. Start with 24 or32 samples; refine interesting fractional intervals. This does not rebuild or change the curve.".into(),parameters:crate::curve_inspection::samples_schema()});
     tools.push(ToolDefinition{name:"narwhal_compare_curves".into(),description:"Compare two existing curves by bidirectional sampled point-to-exact-curve distances and actual control-point counts. Use after synthesizing a simpler curve with curve/nurbs tools. The sampled maximum is approximate, NOT a certified global tolerance or Hausdorff bound; curves remain exact NURBS geometry. Original and candidate are not modified.".into(),parameters:crate::curve_inspection::compare_schema()});
     tools.push(ToolDefinition {
@@ -178,6 +184,8 @@ pub const SUBSET_ONLY_TOOLS: &[&str] = &[
     crate::capability_manifest::TOOL_NAME,
     "narwhal_compare_candidates",
     "narwhal_select",
+    "narwhal_ui_state",
+    "narwhal_show_panel",
     crate::ai_view::TOOL_NAME,
     "narwhal_curve_detail_page",
     "narwhal_clearance_report",
@@ -214,6 +222,7 @@ pub fn agent_definitions() -> Vec<ToolDefinition> {
                         | "narwhal_frame"
                         | "narwhal_view"
                         | "narwhal_select"
+                        | "narwhal_show_panel"
                         | "narwhal_curve_samples"
                         | "narwhal_compare_curves"
                         | "narwhal_receipt_timeline"
@@ -254,7 +263,7 @@ pub fn agent_definition(name: &str) -> Option<ToolDefinition> {
 #[test]
 fn current_agent_uses_general_batches_not_legacy_planner_gates() {
     let tools = agent_definitions();
-    assert_eq!(tools.len(), 40);
+    assert_eq!(tools.len(), 42);
     assert!(tools.iter().any(|t| t.name == "narwhal_pinned_read"));
     assert!(tools.iter().any(|t| t.name == "narwhal_capabilities"));
     assert!(tools.iter().any(|t| t.name == "narwhal_groups"));
@@ -333,6 +342,7 @@ pub fn schema(name: &str) -> Value {
             // trusted observations for exactly these IDs before assembly.
             json!({"type":"object","properties":{"object_ids":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":{"type":"string","format":"uuid","minLength":36,"maxLength":36}},"read_kinds":{"type":"array","maxItems":8,"items":{"type":"string","enum":["scalar","curve_detail","selection","layer"]}},"budget_bytes":{"type":"integer","minimum":64},"include_selection":{"type":"boolean"},"include_layer":{"type":"boolean"}},"required":["object_ids","budget_bytes"],"additionalProperties":false})
         }
+        "narwhal.ui_state" => crate::ui_state::ui_state_schema(),
         _ => json!({"type":"object","properties":{},"additionalProperties":false}),
     }
 }
@@ -474,6 +484,9 @@ pub fn validate(call: &ToolCall) -> Result<(), &'static str> {
     if call.name == "narwhal_select" {
         return crate::ai_selection::validate_args(&call.arguments);
     }
+    if call.name == "narwhal_show_panel" {
+        return crate::ui_state::validate_show_panel_args(&call.arguments);
+    }
     if call.name == "narwhal_capture_view" {
         return if call.arguments.is_empty() {
             Ok(())
@@ -546,8 +559,8 @@ mod tests {
     fn aliases_schemas_and_permissions_are_unambiguous() {
         let names: std::collections::HashSet<_> = READS.iter().map(|(n, _, _)| n).collect();
         let aliases: std::collections::HashSet<_> = READS.iter().map(|(_, a, _)| a).collect();
-        assert_eq!(names.len(), 12);
-        assert_eq!(aliases.len(), 12);
+        assert_eq!(names.len(), 13);
+        assert_eq!(aliases.len(), 13);
         assert!(
             validate_read(
                 "narwhal.objects",

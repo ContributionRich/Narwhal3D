@@ -59,6 +59,7 @@ pub mod surface_inspection;
 pub mod surface_net_variation;
 pub mod transcript_evidence;
 pub mod transport;
+pub mod ui_state;
 pub mod verification;
 pub mod visual;
 pub mod windows_mcp_supervisor;
@@ -217,6 +218,33 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             &output,
             tolerance,
         );
+    }
+    if let Input::UiStateRead { snapshot } = request {
+        return Ok(json!({
+            "status": "ui_state",
+            "ui_state": ui_state::build_ui_state(&snapshot)?,
+        }));
+    }
+    if let Input::ValidateShowPanel { arguments } = request {
+        let map = arguments
+            .as_object()
+            .ok_or("invalid_show_panel_arguments")?;
+        let normalized = ui_state::normalize_show_panel_args(map)?;
+        return Ok(json!({
+            "status": "show_panel_validated",
+            "request": normalized,
+        }));
+    }
+    if let Input::PlanShowPanel {
+        request,
+        open_panels,
+        document_revision,
+    } = request
+    {
+        return Ok(json!({
+            "status": "show_panel_plan",
+            "plan": ui_state::plan_show_panel(&request, &open_panels, document_revision)?,
+        }));
     }
     if let Input::PlanSelection {
         mode,

@@ -43,6 +43,7 @@ fn validate_arguments_for(
                 | "narwhal.frame"
                 | "narwhal.view"
                 | "narwhal.select"
+                | "narwhal.show_panel"
                 | "narwhal.curve_samples"
                 | "narwhal.compare_curves"
                 | "narwhal.pinned_read"
@@ -179,6 +180,10 @@ fn tool_list_for(modeling: bool) -> Vec<Tool> {
                 "Set, add to, or remove from the whole-object selection using explicit UUIDs without moving the camera or mutating document geometry. Never uses display names or expands groups. Requires expected_selection_ids as a non-authoritative locally read ordered selection snapshot guard.",
             ),
             (
+                "narwhal.show_panel",
+                "Bring an existing panel or tab forward by known panel_id and optional tab_id. View-only: no layout rearranging, no viewport splitting, zero Undo records, and no document revision change. Unknown panel or tab IDs are refused.",
+            ),
+            (
                 "narwhal.measure",
                 "Measure exact shape distance between two analytic solid/surface UUIDs in document units; never proxy meshes. Touching does not establish a unified solid.",
             ),
@@ -255,6 +260,7 @@ fn tool_list_for(modeling: bool) -> Vec<Tool> {
                                 | "narwhal.frame"
                                 | "narwhal.view"
                                 | "narwhal.select"
+                                | "narwhal.show_panel"
                                 | "narwhal.export"
                                 | "narwhal.capture_view"
                                 | "narwhal.draft"
@@ -360,6 +366,11 @@ impl Bridge {
             Some("scan_limit") => "scan_limit",
             Some("selection_unavailable") => "selection_unavailable",
             Some("application_unavailable") => "application_unavailable",
+            Some("unknown_panel_id") => "unknown_panel_id",
+            Some("unknown_tab_id") => "unknown_tab_id",
+            Some("panel_not_open") => "panel_not_open",
+            Some("ui_state_unavailable") => "ui_state_unavailable",
+            Some("invalid_show_panel_arguments") => "invalid_show_panel_arguments",
             _ => "application_read_failed",
         })
     }
@@ -472,7 +483,14 @@ impl ServerHandler for Server {
         };
         Ok(match result {
             Ok(Ok(data)) => {
-                let value = Value::Object(data);
+                let value = if request.name == "narwhal.ui_state" {
+                    match narwhal_automation::ui_state::sanitize_tool_output(&Value::Object(data)) {
+                        Ok(sanitized) => sanitized,
+                        Err(code) => return Ok(tool_error(code, modern)),
+                    }
+                } else {
+                    Value::Object(data)
+                };
                 let mut result =
                     CallToolResult::success(vec![ContentBlock::text(value.to_string())]);
                 if value["is_error"] == true || value["result"]["is_error"] == true {
@@ -736,8 +754,25 @@ mod tests {
             )
             .is_ok()
         );
-        assert_eq!(tool_list().len(), 13);
+        assert_eq!(tool_list().len(), 14);
         assert!(validate_arguments("narwhal.capabilities", &JsonObject::new()).is_ok());
+        assert!(validate_arguments("narwhal.ui_state", &JsonObject::new()).is_ok());
+        assert!(
+            validate_arguments(
+                "narwhal.ui_state",
+                json!({"path": "/home/alice"}).as_object().unwrap()
+            )
+            .is_err()
+        );
+        assert!(
+            validate_arguments(
+                "narwhal.show_panel",
+                json!({"panel_id": "right_dock", "tab_id": "layers"})
+                    .as_object()
+                    .unwrap()
+            )
+            .is_err()
+        );
         assert!(
             validate_arguments(
                 "narwhal.groups",
