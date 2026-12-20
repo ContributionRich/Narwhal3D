@@ -157,12 +157,15 @@ def extrusion_crease_curves(shape):
     may vanish at the crease, and skips a crease that is already a trim edge (#158). The master
     and recipe stay untouched; these curves have no editable edge IDs.
     """
+    return extrusion_crease_curves_bytes(shape_to_bytes(shape, triangles=False))
+
+
+def extrusion_crease_curves_bytes(data):
+    """Exact snap-only crease curves from immutable master bytes."""
     import ctypes
     import json
     from .. import native_geometry
 
-    _need()
-    data = bytes(shape_to_bytes(shape, triangles=False))
     if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
         raise KernelError("extrusion crease input exceeds transport budget")
     with native_geometry._lock:
@@ -361,12 +364,15 @@ def edge_curves(shape):
     and carries its map ``index``, the handle a bevel uses. NATIVE
     (`narwhal_geometry_core_edge_curves_v1`); Python only serializes the shape.
     """
+    return edge_curves_bytes(shape_to_bytes(shape, triangles=False))
+
+
+def edge_curves_bytes(data):
+    """Exact edge records in native map order, without a live shape handle."""
     import ctypes
     import json
     from .. import native_geometry
 
-    _need()
-    data = bytes(shape_to_bytes(shape, triangles=False))
     if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
         raise KernelError("edge curve input exceeds transport budget")
     bytep = ctypes.POINTER(ctypes.c_ubyte)

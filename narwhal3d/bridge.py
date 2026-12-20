@@ -4624,16 +4624,13 @@ def extract_wireframe(geom):
     hundreds of display-triangle edges.
     """
     k = _kernel()
-    master = k.master_of(geom)
     occt = _occt()
+    cold = k.cold_master_brep(geom)
+    if cold is not None and occt is not None:
+        return _wireframe_curves(occt.edge_curves_bytes(cold[0])), "master"
+    master = k.master_of(geom)
     if master is not None and occt is not None:
-        out = []
-        for d in occt.edge_curves(master):
-            try:
-                out.append(curve_from_recipe(d))
-            except Exception:  # noqa: BLE001
-                continue
-        return out, "master"
+        return _wireframe_curves(occt.edge_curves(master)), "master"
     # No master: fall back to the brep's own `Brep.Edges`, which works for a primitive
     # even without a kernel.
     out = []
@@ -4647,6 +4644,16 @@ def extract_wireframe(geom):
             except Exception:  # noqa: BLE001
                 continue
     return out, "brep"
+
+
+def _wireframe_curves(records):
+    out = []
+    for record in records:
+        try:
+            out.append(curve_from_recipe(record))
+        except Exception:  # noqa: BLE001 -- preserve the existing SDK conversion policy
+            continue
+    return out
 
 
 def explode_brep(geom):
@@ -9840,17 +9847,22 @@ def _polycurve_snap_targets(polycurve, name="", samples=SNAP_SAMPLES):
     return out
 
 
-def _analytic_snap_curves(geom):
+def _analytic_snap_curves(geom, cold=None):
     """Master boundary edges plus exact snap-only legacy crease isocurves.
 
     Creases are NOT inserted in ExtractWireframe's edge map and receive no edge
     IDs. Their temporary curve tag distinguishes them from editable topology.
     """
-    curves, source = extract_wireframe(geom)
-    if source != "master":
-        raise ValueError("analytic snap edges are unavailable for this solid")
-    master = _kernel().master_of(geom)
-    for record in _occt().extrusion_crease_curves(master):
+    occt = _occt()
+    if cold is not None:
+        curves = _wireframe_curves(occt.edge_curves_bytes(cold[0]))
+        creases = occt.extrusion_crease_curves_bytes(cold[0])
+    else:
+        curves, source = extract_wireframe(geom)
+        if source != "master":
+            raise ValueError("analytic snap edges are unavailable for this solid")
+        creases = occt.extrusion_crease_curves(_kernel().master_of(geom))
+    for record in creases:
         curve = curve_from_recipe(record)
         curve.SetUserString("Narwhal3D:SnapFeature", "crease-isocurve")
         curves.append(curve)
@@ -9879,8 +9891,10 @@ def geometry_snap_targets(geom, name="", samples=SNAP_SAMPLES):
     # is subordinate to its master. Reuse the exact OCCT -> openNURBS edge
     # conversion; all scoring/search stays
     # in the existing native selection/nearest engines. No new numerical fallback.
-    if _kernel().master_of(geom) is not None:
-        return [target for curve in _analytic_snap_curves(geom)
+    k = _kernel()
+    cold = k.cold_master_brep(geom)
+    if cold is not None or k.master_of(geom) is not None:
+        return [target for curve in _analytic_snap_curves(geom, cold)
                 if (target := curve_snap_target(curve, name=name, samples=samples))
                 is not None]
 
@@ -11374,9 +11388,11 @@ def object_snap_sources(geom):
         return [(geom, False, _safe_extent(_point_extent, geom))]
     # The live UI uses this lazy index rather than geometry_snap_targets directly.
     # Its extents AND targets must come from the same authoritative edge curves.
-    if _kernel().master_of(geom) is not None:
+    k = _kernel()
+    cold = k.cold_master_brep(geom)
+    if cold is not None or k.master_of(geom) is not None:
         return [(curve, True, _safe_extent(_curve_extent, curve))
-                for curve in _analytic_snap_curves(geom)]
+                for curve in _analytic_snap_curves(geom, cold)]
     if isinstance(geom, r3.Extrusion):
         geom = geom.ToBrep(True)
     edges = getattr(geom, "Edges", None)
