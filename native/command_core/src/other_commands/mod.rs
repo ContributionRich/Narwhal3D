@@ -11,6 +11,7 @@ pub mod attribute_usertext;
 pub mod audit_3dm_file;
 pub mod block;
 pub mod block_reset_scale;
+pub mod block_edit;
 pub mod cage_session;
 pub mod cap;
 pub mod center_mark;
