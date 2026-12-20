@@ -7,6 +7,13 @@
 //! (`Technical`, `Artistic`, `Pen`, `Arctic`, `Raytraced`, `Monochrome`),
 //! shading/overlay parameters, case-insensitive lookup, shortcut resolution,
 //! and Blender viewport shading readback classification.
+//!
+//! It also registers the diagnostic display modes (`Diffuse`, `Chrome`, ...)
+//! with their shader parameters and color ramps. Diagnostic modes are
+//! draw-only overlays over the viewport tessellation and are **off by
+//! default**: they live in their own registry, are absent from the canonical
+//! shortcut catalog, and nothing selects or draws them until the native host
+//! enables them.
 
 use crate::{checked_slice, raw_span_is_valid};
 use std::mem::size_of;
@@ -190,6 +197,184 @@ pub fn policy_by_id(mode_id: u32) -> Option<DisplayModePolicy> {
     } else {
         None
     }
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostic display modes (registered, off by default)
+//
+// Diagnostic modes are draw-only shading overlays over the viewport
+// tessellation: never a measurement, selection, Undo or export path. They are
+// registered with their shader parameters and color ramps, but they stay out
+// of `POLICIES` / `UNBUILT_REFERENCE_POLICIES`: the canonical catalog, its IDs
+// and its C ABI count are unchanged, so nothing selects, lists or draws them
+// by default. Enabling and drawing them is native-host work.
+// ---------------------------------------------------------------------------
+
+/// First `DIAGNOSTIC_*` ID. The registry uses its own ID space so a diagnostic
+/// ID can never be mistaken for a `DISPLAY_MODE_*` catalog ID.
+pub const DIAGNOSTIC_MODE_ID_BASE: u32 = 0x100;
+
+/// Number of registered diagnostic display modes.
+pub const DIAGNOSTIC_MODE_COUNT: usize = 2;
+
+/// Diagnostic display-mode IDs (stable registry order).
+pub const DIAGNOSTIC_DIFFUSE: u32 = DIAGNOSTIC_MODE_ID_BASE;
+pub const DIAGNOSTIC_CHROME: u32 = DIAGNOSTIC_MODE_ID_BASE + 1;
+
+/// Diagnostic shader style tags (`DiagnosticMode::style`), one per diagnostic
+/// display mode. The host shader glue switches on these; it owns no parameters.
+pub const STYLE_DIFFUSE: u32 = 0;
+pub const STYLE_CHROME: u32 = 1;
+
+/// Diffuse diagnostic style (`OURS`): matte lambert ramp with a small ambient
+/// floor so faces turned away from the key light stay readable.
+pub const DIFFUSE_AMBIENT: f64 = 0.18;
+pub const DIFFUSE_RAMP_LOW: [f64; 4] = [0.05, 0.09, 0.16, 1.0];
+pub const DIFFUSE_RAMP_MID: [f64; 4] = [0.45, 0.55, 0.68, 1.0];
+pub const DIFFUSE_RAMP_HIGH: [f64; 4] = [0.92, 0.95, 1.0, 1.0];
+
+/// Chrome diagnostic style (`OURS`): studio-environment reflection with a
+/// horizon ramp and a tight specular highlight.
+pub const CHROME_AMBIENT: f64 = 0.05;
+pub const CHROME_RAMP_LOW: [f64; 4] = [0.08, 0.09, 0.11, 1.0];
+pub const CHROME_RAMP_MID: [f64; 4] = [0.55, 0.58, 0.62, 1.0];
+pub const CHROME_RAMP_HIGH: [f64; 4] = [0.98, 0.98, 0.99, 1.0];
+
+/// One registered diagnostic display mode.
+///
+/// The fields are shader inputs, not measurements: the host paints them over
+/// the tessellated viewport and never reads them back into the document.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DiagnosticMode {
+    /// Stable registry ID (`DIAGNOSTIC_*`).
+    pub id: u32,
+    /// Catalog name shown by the command line and the Display panel once the
+    /// native host enables the mode.
+    pub name: &'static str,
+    /// Style tag the host shader switches on.
+    pub style: u32,
+    /// Stripe density (Zebra), in radians of reflection angle.
+    pub stripe_frequency: f64,
+    /// Curvature response (Curvature / Min Radius), in 1/model units.
+    pub curvature_scale: f64,
+    /// Ambient floor added after the ramp.
+    pub ambient: f64,
+    pub ramp_low: [f64; 4],
+    pub ramp_mid: [f64; 4],
+    pub ramp_high: [f64; 4],
+}
+
+// One flat const constructor keeps each registry row readable; the struct is
+// plain data, so the argument count is not a design smell here.
+#[allow(clippy::too_many_arguments)]
+const fn diagnostic_mode(
+    id: u32,
+    name: &'static str,
+    style: u32,
+    stripe_frequency: f64,
+    curvature_scale: f64,
+    ambient: f64,
+    ramp_low: [f64; 4],
+    ramp_mid: [f64; 4],
+    ramp_high: [f64; 4],
+) -> DiagnosticMode {
+    DiagnosticMode {
+        id,
+        name,
+        style,
+        stripe_frequency,
+        curvature_scale,
+        ambient,
+        ramp_low,
+        ramp_mid,
+        ramp_high,
+    }
+}
+
+/// Registered diagnostic display modes, in registry order.
+pub const DIAGNOSTIC_MODES: [DiagnosticMode; DIAGNOSTIC_MODE_COUNT] = [
+    diagnostic_mode(
+        DIAGNOSTIC_DIFFUSE,
+        "Diffuse",
+        STYLE_DIFFUSE,
+        0.0,
+        0.0,
+        DIFFUSE_AMBIENT,
+        DIFFUSE_RAMP_LOW,
+        DIFFUSE_RAMP_MID,
+        DIFFUSE_RAMP_HIGH,
+    ),
+    diagnostic_mode(
+        DIAGNOSTIC_CHROME,
+        "Chrome",
+        STYLE_CHROME,
+        0.0,
+        0.0,
+        CHROME_AMBIENT,
+        CHROME_RAMP_LOW,
+        CHROME_RAMP_MID,
+        CHROME_RAMP_HIGH,
+    ),
+];
+
+/// Return the registered diagnostic mode with `id`, if any.
+pub fn diagnostic_mode_by_id(id: u32) -> Option<DiagnosticMode> {
+    DIAGNOSTIC_MODES.iter().copied().find(|m| m.id == id)
+}
+
+/// Resolve a diagnostic-mode name (case-insensitive, `_`/`-`/space stripped).
+pub fn lookup_diagnostic_mode(text: &str) -> Option<DiagnosticMode> {
+    let normalized: String = text
+        .trim()
+        .trim_start_matches(['_', '-'])
+        .chars()
+        .filter(|&c| c != '-' && c != ' ')
+        .flat_map(char::to_lowercase)
+        .collect();
+    if normalized.is_empty() {
+        return None;
+    }
+    DIAGNOSTIC_MODES
+        .iter()
+        .copied()
+        .find(|m| m.name.to_lowercase() == normalized)
+}
+
+/// C ABI shader parameters for one diagnostic display mode.
+///
+/// The host shader glue reads these; the values, ramps and meanings stay here
+/// so the shader owns no tuning constants of its own.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DiagnosticStyle {
+    /// `DIAGNOSTIC_*` registry ID (never a `DISPLAY_MODE_*` catalog ID).
+    pub mode_id: u32,
+    pub style: u32,
+    pub _pad: [u32; 2],
+    /// Stripe density (Zebra), in radians of reflection angle.
+    pub stripe_frequency: f64,
+    /// Curvature response (Curvature / Min Radius), in 1/model units.
+    pub curvature_scale: f64,
+    /// Ambient floor added after the ramp.
+    pub ambient: f64,
+    pub ramp_low: [f64; 4],
+    pub ramp_mid: [f64; 4],
+    pub ramp_high: [f64; 4],
+}
+
+/// Shader parameters for a registered diagnostic mode, if `id` is one.
+pub fn diagnostic_style_by_id(id: u32) -> Option<DiagnosticStyle> {
+    diagnostic_mode_by_id(id).map(|m| DiagnosticStyle {
+        mode_id: m.id,
+        style: m.style,
+        _pad: [0; 2],
+        stripe_frequency: m.stripe_frequency,
+        curvature_scale: m.curvature_scale,
+        ambient: m.ambient,
+        ramp_low: m.ramp_low,
+        ramp_mid: m.ramp_mid,
+        ramp_high: m.ramp_high,
+    })
 }
 
 /// Result of resolving a user-typed display mode string.
@@ -430,6 +615,33 @@ pub unsafe extern "C" fn narwhal_pure_core_display_mode_by_shortcut(
     DISPLAY_MODE_OK
 }
 
+/// Write the diagnostic shader parameters for `mode_id` into `out_style`.
+///
+/// `mode_id` is a `DIAGNOSTIC_*` registry ID, not a `DISPLAY_MODE_*` catalog ID.
+/// Registered diagnostic modes are off by default; this only publishes their
+/// parameters to a host that has already decided to draw one.
+///
+/// Returns `DISPLAY_MODE_OK` (0) on success, `DISPLAY_MODE_ERR_UNKNOWN` (2) when
+/// `mode_id` is not a registered diagnostic mode, or `DISPLAY_MODE_ERR_INVALID`
+/// (-1) on an invalid output pointer.
+///
+/// # Safety
+/// `out_style` must reference one writable, aligned `DiagnosticStyle`.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_display_mode_diagnostic_style(
+    mode_id: u32,
+    out_style: *mut DiagnosticStyle,
+) -> i32 {
+    if !raw_span_is_valid(out_style.cast_const(), 1) {
+        return DISPLAY_MODE_ERR_INVALID;
+    }
+    let Some(style) = diagnostic_style_by_id(mode_id) else {
+        return DISPLAY_MODE_ERR_UNKNOWN;
+    };
+    unsafe { out_style.write(style) };
+    DISPLAY_MODE_OK
+}
+
 /// Classify Blender viewport shading parameters into a canonical `mode_id`.
 ///
 /// # Safety
@@ -606,6 +818,80 @@ mod tests {
             mode_from_shading("SOLID", false, true, 0.35),
             DISPLAY_MODE_GHOSTED
         );
+    }
+
+    #[test]
+    fn diagnostic_modes_are_registered_off_by_default() {
+        assert_eq!(DIAGNOSTIC_MODE_COUNT, 2);
+        // The canonical shortcut catalog is unchanged, so no diagnostic mode
+        // is selectable, listed in the panel or drawn by the existing host.
+        assert_eq!(narwhal_pure_core_display_mode_count(), 5);
+        assert_eq!(TOTAL_MODE_COUNT, 11);
+        for mode in DIAGNOSTIC_MODES {
+            assert!(mode.id >= DIAGNOSTIC_MODE_ID_BASE);
+            assert!(!mode.name.is_empty());
+            // Registered by ID and by name...
+            assert_eq!(diagnostic_mode_by_id(mode.id), Some(mode));
+            assert_eq!(
+                lookup_diagnostic_mode(&mode.name.to_lowercase()),
+                Some(mode)
+            );
+            // ...but absent from the live catalog, its lookup and its ID space.
+            assert_eq!(lookup_mode(mode.name), LookupResult::Unknown);
+            assert!(policy_by_id(mode.id).is_none());
+        }
+        // Registry IDs are stable, distinct and never reused by the catalog.
+        assert_eq!(DIAGNOSTIC_MODES[0].id, DIAGNOSTIC_DIFFUSE);
+        assert_eq!(DIAGNOSTIC_MODES[1].id, DIAGNOSTIC_CHROME);
+        // No diagnostic mode hijacks an existing Ctrl+Alt shortcut.
+        assert!(policy_by_shortcut(b'D').is_none());
+        assert!(policy_by_shortcut(b'C').is_none());
+    }
+
+    #[test]
+    fn diagnostic_styles_are_rust_owned_and_reject_catalog_ids() {
+        // Pinned literals: the host shader reads these numbers, so a change to
+        // any constant must turn this test red (see
+        // `tests/display_mode_mutations.rs` for the mutation run).
+        let diffuse = diagnostic_style_by_id(DIAGNOSTIC_DIFFUSE).unwrap();
+        assert_eq!(diffuse.mode_id, 0x100);
+        assert_eq!(diffuse.style, 0);
+        assert_eq!(diffuse.stripe_frequency, 0.0);
+        assert_eq!(diffuse.curvature_scale, 0.0);
+        assert_eq!(diffuse.ambient, 0.18);
+        assert_eq!(diffuse.ramp_low, [0.05, 0.09, 0.16, 1.0]);
+        assert_eq!(diffuse.ramp_mid, [0.45, 0.55, 0.68, 1.0]);
+        assert_eq!(diffuse.ramp_high, [0.92, 0.95, 1.0, 1.0]);
+
+        let chrome = diagnostic_style_by_id(DIAGNOSTIC_CHROME).unwrap();
+        assert_eq!(chrome.mode_id, 0x101);
+        assert_eq!(chrome.style, 1);
+        assert_eq!(chrome.ambient, 0.05);
+        assert_eq!(chrome.ramp_low, [0.08, 0.09, 0.11, 1.0]);
+        assert_eq!(chrome.ramp_mid, [0.55, 0.58, 0.62, 1.0]);
+        assert_eq!(chrome.ramp_high, [0.98, 0.98, 0.99, 1.0]);
+
+        // Catalog IDs never alias a diagnostic style.
+        for mode_id in 0..TOTAL_MODE_COUNT as u32 {
+            assert!(diagnostic_style_by_id(mode_id).is_none(), "{mode_id}");
+        }
+
+        let mut out = MaybeUninit::<DiagnosticStyle>::uninit();
+        let rc = unsafe {
+            narwhal_pure_core_display_mode_diagnostic_style(DIAGNOSTIC_CHROME, out.as_mut_ptr())
+        };
+        assert_eq!(rc, DISPLAY_MODE_OK);
+        assert_eq!(unsafe { out.assume_init() }, chrome);
+
+        let rc_unknown = unsafe {
+            narwhal_pure_core_display_mode_diagnostic_style(DISPLAY_MODE_SHADED, out.as_mut_ptr())
+        };
+        assert_eq!(rc_unknown, DISPLAY_MODE_ERR_UNKNOWN);
+
+        let rc_null = unsafe {
+            narwhal_pure_core_display_mode_diagnostic_style(DIAGNOSTIC_DIFFUSE, ptr::null_mut())
+        };
+        assert_eq!(rc_null, DISPLAY_MODE_ERR_INVALID);
     }
 
     #[test]
