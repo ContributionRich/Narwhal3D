@@ -746,14 +746,6 @@ mod window {
                     self.app.alt = alt;
                     self.app.shift = self.mods.shift_key();
                 }
-                WindowEvent::KeyboardInput { event, .. }
-                    if event.state.is_pressed()
-                        && self.mods.control_key()
-                        && matches!(&event.logical_key, winit::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("m")) =>
-                {
-                    let c = self.app.toggle_maximize();
-                    self.apply(c);
-                }
                 WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                     // Application shortcuts first (Ctrl+S, F1, Delete on an idle line...).
                     if let Some(name) = shortcut_name(&event.logical_key) {
