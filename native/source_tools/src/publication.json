@@ -3046,6 +3046,8 @@
       "native/ui_core/src/viewport_chrome.rs",
       "native/ui_core/src/viewport_chrome_ffi.rs",
       "native/ui_core/src/viewport_chrome_tests.rs",
+      "native/ui_core/src/workspace_layout.rs",
+      "native/ui_core/src/workspace_layout_tests.rs",
       "narwhal3d/native_viewport_chrome.py",
       "spike/test_ui_viewport_chrome.py",
       "native/ui_core/src/view_cube.rs",

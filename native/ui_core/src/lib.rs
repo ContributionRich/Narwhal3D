@@ -145,6 +145,9 @@ mod viewport_chrome;
 mod viewport_chrome_ffi;
 #[cfg(test)]
 mod viewport_chrome_tests;
+pub mod workspace_layout;
+#[cfg(test)]
+mod workspace_layout_tests;
 use editor::TextField;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
