@@ -293,6 +293,9 @@ pub(crate) fn read(
                         export_destination: false,
                         viewport_capture: false,
                         frame_view: false,
+                        // OBSERVED: this host serves narwhal.ui_state and narwhal.show_panel.
+                        ui_state: true,
+                        show_panel: true,
                     }
                 } else {
                     HostHooks::metadata_only()
