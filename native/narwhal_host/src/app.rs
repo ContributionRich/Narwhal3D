@@ -1910,24 +1910,26 @@ impl App {
                         marks.snap = Some((p, k.label()));
                     }
                 }
-                // The dynamic preview is drawn in every view, clipped to it.
-                let mut wires = self
-                    .curve3_preview(s.point)
-                    .or_else(|| self.runner.primitive_preview(s.point))
-                    .unwrap_or_else(|| vec![self.preview_shape(s.point)]);
                 ghost = self.runner.transform_preview(s.point);
-                if let Some(m) = &ghost {
-                    wires.extend(self.ghost_wires(m));
-                }
+            }
+            // The dynamic preview is drawn in every view, clipped to it.
+            let mut wires = snapped
+                .and_then(|s| self.curve3_preview(s.point))
+                .or_else(|| self.runner.dynamic_preview(snapped.map(|s| s.point)))
+                .or_else(|| snapped.map(|s| vec![self.preview_shape(s.point)]))
+                .unwrap_or_default();
+            if let Some(m) = &ghost {
+                wires.extend(self.ghost_wires(m));
+            }
+            if snapped.is_some() {
                 wires.extend(self.array_ghost_wires());
-                for cam in &cams {
-                    for w in wires.iter().flat_map(|w| w.windows(2)) {
-                        if let (Some(a), Some(b)) =
-                            (snap::project(cam, w[0]), snap::project(cam, w[1]))
-                        {
-                            if let Some(seg) = clip(cam, a, b) {
-                                marks.preview.push(seg);
-                            }
+            }
+            for cam in &cams {
+                for w in wires.iter().flat_map(|w| w.windows(2)) {
+                    if let (Some(a), Some(b)) = (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                    {
+                        if let Some(seg) = clip(cam, a, b) {
+                            marks.preview.push(seg);
                         }
                     }
                 }
@@ -5401,6 +5403,90 @@ mod tests {
             ((e[0] - 4.0) - (e[1] - 1.0)).abs() < 1e-9,
             "on the 45 degree ray: {e:?}"
         );
+    }
+
+    #[test]
+    fn fillet_dynamic_yes_draws_live_preview_marks_and_cancels_cleanly() {
+        let mut doc = Document::default();
+        let l1 = crate::document::Object {
+            id: [1; 16],
+            color: [255, 255, 255, 255],
+            geometry: Geometry::Curve(NurbsCurve {
+                order: 2,
+                knots: vec![0.0, 10.0],
+                cvs: vec![10.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                rational: false,
+            }),
+        };
+        let l2 = crate::document::Object {
+            id: [2; 16],
+            color: [255, 255, 255, 255],
+            geometry: Geometry::Curve(NurbsCurve {
+                order: 2,
+                knots: vec![0.0, 10.0],
+                cvs: vec![0.0, 0.0, 0.0, 1.0, 0.0, 10.0, 0.0, 1.0],
+                rational: false,
+            }),
+        };
+        let n1 = l1.id_string();
+        let n2 = l2.id_string();
+        doc.objects.push(l1);
+        doc.objects.push(l2);
+
+        let mut scene = Scene::new(doc, W as f64, ui::viewport_height(H) as f64);
+        scene.maximize(true);
+        scene
+            .camera_mut()
+            .zoom_extents([-10.0, -10.0, 0.0], [10.0, 10.0, 2.0]);
+        let mut a = App::new(scene, Mode::Shaded, H);
+        a.hud.encode(W, H, &mut mono).unwrap();
+
+        typed(
+            &mut a,
+            &format!("Fillet\nDynamic=Yes\nRadius=2\n{n1}\n{n2}\n"),
+        );
+        assert!(
+            a.prompt()
+                .starts_with("Specify fillet radius, or pick two points <2.000>"),
+            "{}",
+            a.prompt()
+        );
+        let (x0, y0) = snap::project(a.scene.camera(), [1.0, 1.0, 0.0]).unwrap();
+        assert!(
+            a.pick_cursor(x0, y0),
+            "StepKind::Distance enables crosshair"
+        );
+        // Typed Radius=2 preview is active even before cursor moves into viewport.
+        assert!(
+            a.hud.marks.preview.len() >= 64,
+            "expected arc + trimmed preview segments, got {}",
+            a.hud.marks.preview.len()
+        );
+
+        // Pick first radius point at (1, 1, 0), move cursor to (3.5, 1, 0) -> live preview updates.
+        click_at(&mut a, [1.0, 1.0, 0.0]);
+        assert!(a.prompt().starts_with("Second point for radius"));
+        let (x2, y2) = snap::project(a.scene.camera(), [3.5, 1.0, 0.0]).unwrap();
+        a.cursor(x2, y2);
+        assert!(
+            a.hud.marks.preview.len() >= 64,
+            "expected live two-point arc + trimmed preview segments, got {}",
+            a.hud.marks.preview.len()
+        );
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            2,
+            "preview must not mutate document"
+        );
+
+        // Escape cancels cleanly and clears preview marks.
+        typed(&mut a, "\u{1b}");
+        assert_eq!(
+            (a.prompt().as_str(), last(&a).as_str()),
+            ("Command:", "Fillet cancelled")
+        );
+        assert!(a.hud.marks.preview.is_empty());
+        assert_eq!(a.scene.doc.objects.len(), 2);
     }
 
     #[test]

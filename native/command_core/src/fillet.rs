@@ -178,6 +178,13 @@ pub fn applied_message(request: &CornerRequest, text: &str) -> Option<String> {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+struct PlannedCorner {
+    request: CornerRequest,
+    arc: OutputCurve,
+    trim_curves: Vec<OutputCurve>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct CornerState {
     chamfer: bool,
     /// The pick point of each object step (a typed name has none).
@@ -189,6 +196,10 @@ pub struct CornerState {
     planned: Option<CornerRequest>,
     /// Join coincidence (the document's absolute tolerance).
     tol: f64,
+    /// First picked point for two-point dynamic radius (`Dynamic=Yes`).
+    radius_base: Option<P3>,
+    /// True once the `Dynamic=Yes` radius step has been accepted or cancelled out of.
+    radius_confirmed: bool,
 }
 
 impl Default for CornerState {
@@ -228,7 +239,64 @@ impl CornerState {
             segs: Vec::new(),
             planned: None,
             tol: 0.001,
+            radius_base: None,
+            radius_confirmed: false,
         }
+    }
+
+    fn dynamic_enabled(&self, protocol: &Protocol) -> bool {
+        !self.chamfer && matches!(protocol.option_value("Dynamic"), Some(Value::Bool(true)))
+    }
+
+    fn current_radius(protocol: &Protocol) -> f64 {
+        match protocol.option_value("Radius") {
+            Some(Value::Number(r)) => *r,
+            _ => 1.0,
+        }
+    }
+
+    fn radius_prompt(&self, protocol: &Protocol) -> String {
+        if self.radius_base.is_some() {
+            "Second point for radius:".into()
+        } else {
+            format!(
+                "Specify fillet radius, or pick two points <{:.3}>:",
+                Self::current_radius(protocol)
+            )
+        }
+    }
+
+    fn sync_dynamic_step(&self, protocol: &mut Protocol) {
+        if self.dynamic_enabled(protocol) {
+            protocol
+                .replace_steps_from(2, vec![(self.radius_prompt(protocol), StepKind::Distance)]);
+        } else if protocol.step_index < 2 && protocol.steps().len() > 2 {
+            protocol.replace_steps_from(2, Vec::new());
+        }
+    }
+
+    fn distance_step(protocol: &Protocol) -> bool {
+        protocol
+            .steps()
+            .get(protocol.step_index)
+            .is_some_and(|s| s.1 == StepKind::Distance)
+    }
+
+    fn last_point(&self, protocol: &Protocol) -> Option<P3> {
+        if let Some(p) = self.radius_base {
+            return Some(p);
+        }
+        if let Some(p) = self.picks[1].or(self.picks[0]) {
+            return Some(p);
+        }
+        protocol.args.iter().rev().find_map(|a| match a {
+            Arg::Point(p) => Some(*p),
+            _ => None,
+        })
+    }
+
+    pub fn preview_points(&self) -> Vec<P3> {
+        self.radius_base.into_iter().collect()
     }
 
     fn name(&self) -> &'static str {
@@ -255,9 +323,12 @@ impl CornerState {
     }
 
     pub fn role(&self, protocol: &Protocol) -> u32 {
-        if self.chosen.is_some() {
+        if self.chosen.is_some() && self.fed.len() < 2 {
             ROLE_CURVES
-        } else if protocol.has_pending_option() || Self::number_step(protocol) {
+        } else if protocol.has_pending_option()
+            || Self::number_step(protocol)
+            || Self::distance_step(protocol)
+        {
             ROLE_VALUE
         } else {
             ROLE_SELECT
@@ -285,26 +356,111 @@ impl CornerState {
             .collect()
     }
 
+    fn finish_or_wait_curves(&mut self, protocol: &Protocol) -> Step {
+        if self.fed.len() < 2 {
+            return Step::stay(None);
+        }
+        match self.plan(protocol) {
+            Ok(request) => {
+                self.planned = Some(request);
+                Step::execute()
+            }
+            Err(message) => Step::finish(Some(message)),
+        }
+    }
+
+    fn finish_dynamic_radius(&mut self, protocol: &mut Protocol, radius: f64) -> Step {
+        self.radius_base = None;
+        self.radius_confirmed = true;
+        protocol.args.push(Arg::Number(radius));
+        protocol.step_index = protocol.steps().len();
+        self.finish_or_wait_curves(protocol)
+    }
+
+    fn accept_radius_point(&mut self, protocol: &mut Protocol, pt: P3) -> Result<Step, Error> {
+        if !pt.iter().all(|v| v.is_finite()) {
+            return Err(Error::Malformed);
+        }
+        let Some(base) = self.radius_base else {
+            self.radius_base = Some(pt);
+            self.sync_dynamic_step(protocol);
+            return Ok(Step::stay(None));
+        };
+        let typed = Self::current_radius(protocol);
+        let r = narwhal_pure_core::fillet_dynamic_preview::resolve_dynamic_radius(
+            true,
+            Some(base),
+            Some(pt),
+            typed,
+        )
+        .map_err(|_| Error::Malformed)?;
+        let Some(r) = r.filter(|r| *r > 0.0) else {
+            return Ok(Step::stay(Some(
+                "Fillet: the radius must be positive".into(),
+            )));
+        };
+        protocol.set_option_value("Radius", Value::Number(r));
+        Ok(self.finish_dynamic_radius(protocol, r))
+    }
+
     pub fn feed(
         &mut self,
         protocol: &mut Protocol,
         input: Input<'_>,
         ctx: &Context<'_>,
     ) -> Result<Step, Error> {
-        if self.chosen.is_some() {
+        let at = protocol.step_index;
+        if self.chosen.is_some()
+            && (self.fed.len() < 2 || self.chamfer || !self.dynamic_enabled(protocol) || at != 2)
+        {
             return Err(Error::Unsupported);
         }
-        let (line, cursor) = match input {
+        let (line, point, cursor) = match input {
             Input::Cancel => return Ok(Step::finish(Some(format!("{} cancelled", self.name())))),
-            Input::Enter => ("", None),
-            Input::Text(t) => (t, None),
-            Input::TextWithCursor(t, p) => (t, Some(p)),
+            Input::Enter => ("", None, None),
+            Input::Point(p) => ("", Some(p), None),
+            Input::Text(t) => (t, None, None),
+            Input::TextWithCursor(t, p) => (t, None, Some(p)),
             _ => return Err(Error::Unsupported),
         };
-        let at = protocol.step_index;
-        let number = Self::number_step(protocol) && !protocol.has_pending_option();
-        let object = !number && !protocol.has_pending_option() && at < 2;
+        let dynamic_step = !self.chamfer
+            && self.dynamic_enabled(protocol)
+            && at == 2
+            && !protocol.has_pending_option();
+        if let Some(pt) = point {
+            if !dynamic_step {
+                return Err(Error::Unsupported);
+            }
+            return self.accept_radius_point(protocol, pt);
+        }
         let typed = crate::protocol::strip(line);
+        if dynamic_step {
+            if typed.is_empty() {
+                if self.radius_base.is_some() {
+                    return Ok(Step::finish(Some("Fillet cancelled".into())));
+                }
+                let r = Self::current_radius(protocol);
+                return Ok(self.finish_dynamic_radius(protocol, r));
+            }
+            if !protocol.matches_option(line, ctx) {
+                if let Ok(value) = crate::text::parse_number(typed, ctx.model_unit) {
+                    if value.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+                        return Ok(Step::stay(Some(
+                            "Fillet: the radius must be positive".into(),
+                        )));
+                    }
+                    protocol.set_option_value("Radius", Value::Number(value));
+                    return Ok(self.finish_dynamic_radius(protocol, value));
+                }
+                let base = self.last_point(protocol);
+                return match crate::text::parse_point(typed, &ctx.cplane, base, ctx.model_unit) {
+                    Ok(pt) => self.accept_radius_point(protocol, pt),
+                    Err(e) => Ok(Step::stay(Some(e))),
+                };
+            }
+        }
+        let number = Self::number_step(protocol) && !protocol.has_pending_option();
+        let object = !number && !dynamic_step && !protocol.has_pending_option() && at < 2;
         let mut owned = String::new();
         if object && typed.is_empty() {
             // MEASURED `_TwoCurveCmd._feed_objects_step`: Enter takes the first selected
@@ -322,25 +478,35 @@ impl CornerState {
             owned = format!("{}", distances(protocol)[0]);
         }
         let text = if owned.is_empty() { line } else { &owned };
-        let radius_before = match protocol.option_value("Radius") {
-            Some(Value::Number(r)) => *r,
-            _ => 1.0,
-        };
+        let radius_before = Self::current_radius(protocol);
         let (mut step, event) = protocol.feed_text_with_option_event(text, ctx);
         match &event {
-            Some(OptionEvent::Set(name, Value::Number(r)))
-                if name == "Radius" && r.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) =>
-            {
-                protocol.set_option_value("Radius", Value::Number(radius_before));
-                return Ok(Step::stay(Some(
-                    "Fillet: the radius must be positive".into(),
-                )));
+            Some(OptionEvent::Set(name, Value::Number(r))) if name == "Radius" => {
+                if r.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+                    protocol.set_option_value("Radius", Value::Number(radius_before));
+                    return Ok(Step::stay(Some(
+                        "Fillet: the radius must be positive".into(),
+                    )));
+                }
+                self.sync_dynamic_step(protocol);
+                return Ok(step);
             }
-            Some(OptionEvent::Set(name, Value::Bool(true))) if name == "Dynamic" => {
-                protocol.set_option_value("Dynamic", Value::Bool(false));
-                return Ok(Step::stay(Some(
-                    "Fillet: Dynamic=True is not implemented yet".into(),
-                )));
+            Some(OptionEvent::Set(name, Value::Bool(enabled)))
+                if name == "Dynamic" && !self.chamfer =>
+            {
+                if *enabled {
+                    self.sync_dynamic_step(protocol);
+                    return Ok(step);
+                }
+                self.radius_base = None;
+                if at >= 2 {
+                    self.radius_confirmed = true;
+                    protocol.replace_steps_from(2, Vec::new());
+                    protocol.step_index = 2;
+                    return Ok(self.finish_or_wait_curves(protocol));
+                }
+                self.sync_dynamic_step(protocol);
+                return Ok(step);
             }
             Some(OptionEvent::Mode(name)) if name == "Distances" && self.chamfer => {
                 // MEASURED `ChamferCmd.on_mode`: the two numbers are asked for HERE.
@@ -363,18 +529,24 @@ impl CornerState {
             }
         }
         if object && protocol.step_index == at + 1 {
-            self.picks[at] = cursor;
+            if let Some(slot) = self.picks.get_mut(at) {
+                *slot = cursor;
+            }
         }
-        if matches!(step.next, Next::Execute) {
+        if matches!(step.next, Next::Execute)
+            || (object && at == 1 && protocol.step_index == 2 && self.chosen.is_none())
+        {
             let names = Self::chosen_names(protocol);
-            if names.len() < 2 {
+            let (Some(n0), Some(n1)) = (names.first(), names.get(1)) else {
                 return Ok(Step::finish(Some(format!(
                     "{}: select two curves",
                     self.name()
                 ))));
+            };
+            self.chosen = Some([n0.clone(), n1.clone()]);
+            if matches!(step.next, Next::Execute) {
+                step = Step::stay(step.message);
             }
-            self.chosen = Some([names[0].clone(), names[1].clone()]);
-            step = Step::stay(step.message);
         }
         Ok(step)
     }
@@ -438,6 +610,9 @@ impl CornerState {
         if self.fed.len() < 2 {
             return Ok(Step::stay(None));
         }
+        if !self.chamfer && self.dynamic_enabled(protocol) && !self.radius_confirmed {
+            return Ok(Step::stay(None));
+        }
         match self.plan(protocol) {
             Ok(request) => {
                 self.planned = Some(request);
@@ -487,11 +662,68 @@ impl CornerState {
         }
     }
 
+    /// Display-only dynamic Fillet preview (arc + optional trimmed curves) via `pure_core`.
+    pub fn preview(&self, protocol: &Protocol, cursor: Option<P3>) -> Option<Vec<Vec<P3>>> {
+        use narwhal_pure_core::fillet_dynamic_preview::{
+            fillet_arc_preview_packet, resolve_dynamic_radius, DEFAULT_ARC_SEGMENTS,
+        };
+        if self.chamfer
+            || !self.dynamic_enabled(protocol)
+            || protocol.step_index != 2
+            || self.fed.len() < 2
+        {
+            return None;
+        }
+        if let Some(cur) = cursor {
+            if !cur.iter().all(|v| v.is_finite()) {
+                return Some(Vec::new());
+            }
+        }
+        let radius = match resolve_dynamic_radius(
+            true,
+            self.radius_base,
+            cursor,
+            Self::current_radius(protocol),
+        ) {
+            Ok(Some(r)) => r,
+            Ok(None) | Err(_) => return Some(Vec::new()),
+        };
+        let mut o = self.options(protocol);
+        o.radius = radius;
+        let Ok(planned) = self.plan_with_opts(o) else {
+            return Some(Vec::new());
+        };
+        let Some(arc_nurbs) = planned.arc.data.as_ref().and_then(|d| d.nurbs()) else {
+            return Some(Vec::new());
+        };
+        let (t0, t1_dom) = arc_nurbs.domain();
+        let t1 = arc_nurbs.point(t0);
+        let mid = arc_nurbs.point(0.5 * (t0 + t1_dom));
+        let t2 = arc_nurbs.point(t1_dom);
+        let trim_rows: Vec<Vec<P3>> = planned
+            .trim_curves
+            .iter()
+            .filter_map(|c| sample_output_curve(c, DEFAULT_ARC_SEGMENTS))
+            .take(64)
+            .collect();
+        let extra_refs: Vec<&[P3]> = trim_rows.iter().map(Vec::as_slice).collect();
+        match fillet_arc_preview_packet(true, t1, mid, t2, &extra_refs, DEFAULT_ARC_SEGMENTS) {
+            Ok(packet) => Some(packet.rows()),
+            Err(_) => Some(Vec::new()),
+        }
+    }
+
     /// MEASURED `FilletCmd.execute` / `ChamferCmd.execute` and `_TwoCurveCmd._commit`.
     fn plan(&self, protocol: &Protocol) -> Result<CornerRequest, String> {
-        let o = self.options(protocol);
+        self.plan_with_opts(self.options(protocol))
+            .map(|p| p.request)
+    }
+
+    fn plan_with_opts(&self, o: Opts) -> Result<PlannedCorner, String> {
         let n = self.name();
-        let (fa, fb) = (&self.fed[0], &self.fed[1]);
+        let (Some(fa), Some(fb)) = (self.fed.first(), self.fed.get(1)) else {
+            return Err(format!("{n}: select two curves"));
+        };
         let what = if self.chamfer {
             format!(
                 "chamfer {},{}",
@@ -529,8 +761,8 @@ impl CornerState {
             segment_near(&f.segs, pick?)
         };
         let (sa, sb) = (picked(fa, self.picks[0]), picked(fb, self.picks[1]));
-        let ca = sa.map_or(&fa.whole, |i| &fa.segs[i]);
-        let cb = sb.map_or(&fb.whole, |i| &fb.segs[i]);
+        let ca = sa.and_then(|i| fa.segs.get(i)).unwrap_or(&fa.whole);
+        let cb = sb.and_then(|i| fb.segs.get(i)).unwrap_or(&fb.whole);
         let corner = if self.chamfer {
             chamfer(ca, cb, o.dists[0], o.dists[1], &o)
                 .map_err(|e| format!("Unable to chamfer the curves: {e}"))?
@@ -543,9 +775,11 @@ impl CornerState {
             let rejoin = |f: &Fed, i: Option<usize>, t: Vec<OutputCurve>| match i {
                 None => Some(t),
                 Some(i) => {
-                    let mut chain: Vec<OutputCurve> = f.segs[..i].iter().map(copy).collect();
+                    let prefix = f.segs.get(..i)?;
+                    let suffix = f.segs.get(i + 1..)?;
+                    let mut chain: Vec<OutputCurve> = prefix.iter().map(copy).collect();
                     chain.extend(t);
-                    chain.extend(f.segs[i + 1..].iter().map(copy));
+                    chain.extend(suffix.iter().map(copy));
                     chain_ok(&chain, self.tol).then_some(chain)
                 }
             };
@@ -566,6 +800,12 @@ impl CornerState {
                 }
             }
         }
+        let arc_preview = corner.curve.clone();
+        let trim_preview: Vec<OutputCurve> = if o.trim {
+            ta.iter().chain(tb.iter()).cloned().collect()
+        } else {
+            Vec::new()
+        };
         let names = vec![fa.whole.name.clone(), fb.whole.name.clone()];
         let kind_word = what.split(' ').next().unwrap_or("").to_owned();
         if o.join {
@@ -578,13 +818,17 @@ impl CornerState {
             let joined = join3(ta, corner.curve, tb, self.tol).ok_or_else(|| {
                 format!("{n}: the {kind_word} did not join to the trimmed curves (nothing changed)")
             })?;
-            return Ok(CornerRequest {
-                names,
-                actions: [REPLACE, DELETE],
-                flags: 0,
-                curves: group(joined, 0),
-                head: format!("{n}: {what} and joined"),
-                tail: String::new(),
+            return Ok(PlannedCorner {
+                request: CornerRequest {
+                    names,
+                    actions: [REPLACE, DELETE],
+                    flags: 0,
+                    curves: group(joined, 0),
+                    head: format!("{n}: {what} and joined"),
+                    tail: String::new(),
+                },
+                arc: arc_preview,
+                trim_curves: trim_preview,
             });
         }
         let mut curves = Vec::new();
@@ -598,17 +842,21 @@ impl CornerState {
         let mut c = corner.curve;
         (c.join, c.group) = (JOIN_NEW, 2);
         curves.push(c);
-        Ok(CornerRequest {
-            names,
-            actions,
-            flags: ADD_CORNER,
-            curves,
-            head: format!("{n}: {what}"),
-            tail: if o.trim {
-                " (inputs trimmed)".into()
-            } else {
-                String::new()
+        Ok(PlannedCorner {
+            request: CornerRequest {
+                names,
+                actions,
+                flags: ADD_CORNER,
+                curves,
+                head: format!("{n}: {what}"),
+                tail: if o.trim {
+                    " (inputs trimmed)".into()
+                } else {
+                    String::new()
+                },
             },
+            arc: arc_preview,
+            trim_curves: trim_preview,
         })
     }
 
@@ -622,7 +870,7 @@ impl CornerState {
         p1: P3,
         o: &Opts,
         what: &str,
-    ) -> Result<CornerRequest, String> {
+    ) -> Result<PlannedCorner, String> {
         let name = &f.whole.name;
         if !f.whole.is_curve() || f.whole.nurbs().is_none() {
             return Err(format!("Fillet: {name} is not a curve"));
@@ -664,39 +912,54 @@ impl CornerState {
             ext_other: ExtKind::Line,
             ..*o
         };
-        let corner = fillet(&segs[first], &segs[second], o.radius, &plain).map_err(unable)?;
+        let (Some(seg_first), Some(seg_second)) = (segs.get(first), segs.get(second)) else {
+            return Err(unable(static_error(cf::ERR_INPUT)));
+        };
+        let corner = fillet(seg_first, seg_second, o.radius, &plain).map_err(unable)?;
         if closed && count == 2 {
             let near = [0, 1, 2].map(|k| (p0[k] + p1[k]) / 2.0);
             let mid = midpoint(&corner.curve).ok_or_else(|| unable(static_error(cf::ERR_INPUT)))?;
-            cf::validate_adjacent_pair(count, true, i, j, Some((stops[0], stops[1], near, mid)))
+            let (Some(s0), Some(s1)) = (stops.first(), stops.get(1)) else {
+                return Err(unable(static_error(cf::ERR_INPUT)));
+            };
+            cf::validate_adjacent_pair(count, true, i, j, Some((*s0, *s1, near, mid)))
                 .map_err(|c| unable(static_error(c)))?;
         }
+        let arc_preview = corner.curve.clone();
         let names = vec![name.clone(), name.clone()];
         if !o.trim {
             let mut c = corner.curve;
             (c.join, c.group) = (JOIN_NEW, 2);
-            return Ok(CornerRequest {
-                names,
-                actions: [KEEP, KEEP],
-                flags: ADD_CORNER,
-                curves: vec![c],
-                head: format!("Fillet: {what}"),
-                tail: String::new(),
+            return Ok(PlannedCorner {
+                request: CornerRequest {
+                    names,
+                    actions: [KEEP, KEEP],
+                    flags: ADD_CORNER,
+                    curves: vec![c],
+                    head: format!("Fillet: {what}"),
+                    tail: String::new(),
+                },
+                arc: arc_preview,
+                trim_curves: Vec::new(),
             });
         }
-        let ta = corner.a.unwrap_or_else(|| vec![copy(&segs[first])]);
-        let tb = corner.b.unwrap_or_else(|| vec![copy(&segs[second])]);
+        let ta = corner.a.unwrap_or_else(|| vec![copy(seg_first)]);
+        let tb = corner.b.unwrap_or_else(|| vec![copy(seg_second)]);
+        let trim_preview: Vec<OutputCurve> = ta.iter().chain(tb.iter()).cloned().collect();
         let mut chain: Vec<OutputCurve> = Vec::new();
         if first < second {
-            chain.extend(segs[..first].iter().map(copy));
+            let prefix = segs.get(..first).unwrap_or(&[]);
+            let suffix = segs.get(second + 1..).unwrap_or(&[]);
+            chain.extend(prefix.iter().map(copy));
             chain.extend(ta);
             chain.push(corner.curve);
             chain.extend(tb);
-            chain.extend(segs[second + 1..].iter().map(copy));
+            chain.extend(suffix.iter().map(copy));
         } else {
             // The seam corner of a closed curve: last segment -> arc -> first segment.
+            let mid_segs = segs.get(1..count.saturating_sub(1)).unwrap_or(&[]);
             chain.extend(tb);
-            chain.extend(segs[1..count - 1].iter().map(copy));
+            chain.extend(mid_segs.iter().map(copy));
             chain.extend(ta);
             chain.push(corner.curve);
         }
@@ -705,17 +968,21 @@ impl CornerState {
                 "Fillet: the fillet did not join back into one curve (nothing changed)".into(),
             );
         }
-        Ok(CornerRequest {
-            names,
-            actions: [REPLACE, KEEP],
-            flags: 0,
-            curves: group(chain, 0),
-            head: format!(
-                "Fillet: {what} at the corner of segments {} and {} of {name}",
-                i + 1,
-                j + 1
-            ),
-            tail: String::new(),
+        Ok(PlannedCorner {
+            request: CornerRequest {
+                names,
+                actions: [REPLACE, KEEP],
+                flags: 0,
+                curves: group(chain, 0),
+                head: format!(
+                    "Fillet: {what} at the corner of segments {} and {} of {name}",
+                    i + 1,
+                    j + 1
+                ),
+                tail: String::new(),
+            },
+            arc: arc_preview,
+            trim_curves: trim_preview,
         })
     }
 }
@@ -1512,6 +1779,43 @@ pub fn chamfer(a: &CurveData, b: &CurveData, da: f64, db: f64, o: &Opts) -> Resu
         a: trim_at_point(a, sol.pa3, sol.pb3)?,
         b: trim_at_point(b, sol.pb3, sol.pa3)?,
     })
+}
+
+fn sample_output_curve(c: &OutputCurve, segments: u32) -> Option<Vec<P3>> {
+    let n = c.data.as_ref()?.nurbs()?;
+    let (t0, t1) = n.domain();
+    if !t0.is_finite() || !t1.is_finite() {
+        return None;
+    }
+    if c.kind == KIND_LINE
+        && c.data
+            .as_ref()
+            .is_some_and(|d| d.degree == 1 && d.cvs.len() == 8)
+    {
+        let p0 = n.point(t0);
+        let p1 = n.point(t1);
+        if p0.iter().chain(p1.iter()).all(|v| v.is_finite()) {
+            return Some(vec![p0, p1]);
+        }
+        return None;
+    }
+    let count = usize::try_from(segments.max(1)).ok()?;
+    let mut pts = Vec::with_capacity(count + 1);
+    for i in 0..=count {
+        let t = if i == 0 {
+            t0
+        } else if i == count {
+            t1
+        } else {
+            t0 + (t1 - t0) * (i as f64 / count as f64)
+        };
+        let p = n.point(t);
+        if !p.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        pts.push(p);
+    }
+    (pts.len() >= 2).then_some(pts)
 }
 
 /// MEASURED `fillet.segment_near`: the segment nearest `p` (exact distance).

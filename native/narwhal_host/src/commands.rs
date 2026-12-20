@@ -332,7 +332,8 @@ impl Runner {
             .and_then(|a| a.session.protocol().current_kind())
     }
 
-    /// A solid primitive's (or Cylinder's) display-only wireframe at the cursor.
+    /// A solid primitive's (or Cylinder's / Fillet Dynamic=Yes's) display-only wireframe at
+    /// the cursor.
     pub fn primitive_preview(&self, at: [f64; 3]) -> Option<Vec<Vec<[f64; 3]>>> {
         self.active.as_ref()?.session.primitive_preview(at)
     }
@@ -348,6 +349,11 @@ impl Runner {
     /// `Array` at its accept step: the selection's names and the copy offsets.
     pub fn array_preview_offsets(&self) -> Option<(Vec<String>, Vec<[f64; 3]>)> {
         self.active.as_ref()?.session.array_preview_offsets()
+    }
+
+    /// Display-only wireframe preview for an optional cursor (`None` when outside a viewport).
+    pub fn dynamic_preview(&self, at: Option<[f64; 3]>) -> Option<Vec<Vec<[f64; 3]>>> {
+        self.active.as_ref()?.session.dynamic_preview(at)
     }
 
     /// Points the running command has collected (rubber-band preview).
@@ -1053,5 +1059,71 @@ mod tests {
             unavailable.len()
         );
         eprintln!("NOT {}", not.join(" "));
+    }
+
+    #[test]
+    fn fillet_dynamic_yes_preview_and_two_point_effect_in_runner() {
+        use narwhal_command_core::curve_input::CurveData;
+        use narwhal_command_core::curve_output::KIND_ARC;
+
+        let line_curve = |name: &str, a: [f64; 3], b: [f64; 3]| {
+            let len =
+                ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
+            let cvs = [a[0], a[1], a[2], 1.0, b[0], b[1], b[2], 1.0];
+            CurveData::new(name, 0, 1, 0, &[0.0, len], &cvs).unwrap()
+        };
+
+        let mut r = Runner::new();
+        r.start("Fillet").unwrap();
+        r.feed(Input::Text("Dynamic=Yes"));
+        assert!(r.prompt().unwrap().contains("Dynamic=Yes"));
+        assert_eq!(r.step_kind(), Some(StepKind::Objects));
+
+        r.feed(Input::Text("LineA"));
+        assert!(r.dynamic_preview(Some([2.0, 0.0, 0.0])).is_none());
+        r.feed(Input::Text("LineB"));
+        assert_eq!(r.wanted_curve().as_deref(), Some("LineA"));
+        r.feed_curve(line_curve("LineA", [10.0, 0.0, 0.0], [0.0, 0.0, 0.0]));
+        assert_eq!(r.wanted_curve().as_deref(), Some("LineB"));
+        let step = r.feed_curve(line_curve("LineB", [0.0, 0.0, 0.0], [0.0, 10.0, 0.0]));
+        assert!(step.effect.is_none());
+        assert_eq!(r.wanted_curve(), None);
+        assert_eq!(r.step_kind(), Some(StepKind::Distance));
+        assert!(r
+            .prompt()
+            .unwrap()
+            .starts_with("Specify fillet radius, or pick two points <1.000>"));
+
+        // Pick first radius point at (1, 1, 0), preview with cursor at (3.5, 1, 0) -> R=2.5.
+        r.feed(Input::Point([1.0, 1.0, 0.0]));
+        assert!(r.prompt().unwrap().starts_with("Second point for radius"));
+        let wires = r
+            .dynamic_preview(Some([3.5, 1.0, 0.0]))
+            .expect("fillet dynamic preview");
+        assert_eq!(wires.len(), 3);
+        assert_eq!(wires[0].len(), 65);
+        for p in &wires[0] {
+            let d = ((p[0] - 2.5).powi(2) + (p[1] - 2.5).powi(2) + p[2].powi(2)).sqrt();
+            assert!((d - 2.5).abs() < 1e-9, "got d={d}");
+        }
+
+        // Second point commits exact R=2.5 Effect::Corner matching the preview.
+        let s = r.feed(Input::Point([3.5, 1.0, 0.0]));
+        let Some(Effect::Corner { chamfer, request }) = s.effect else {
+            panic!("expected Effect::Corner, got {:?}", s.effect);
+        };
+        assert!(!chamfer);
+        let arc = request
+            .curves
+            .iter()
+            .find(|c| c.group == 2)
+            .expect("fillet arc");
+        assert_eq!(arc.kind, KIND_ARC);
+        let n = arc.data.as_ref().unwrap().nurbs().unwrap();
+        let (t0, t1) = n.domain();
+        let p0 = n.point(t0);
+        let p1 = n.point(t1);
+        assert!((p0[0] - 2.5).abs() < 1e-12 && p0[1].abs() < 1e-12);
+        assert!(p1[0].abs() < 1e-12 && (p1[1] - 2.5).abs() < 1e-12);
     }
 }
