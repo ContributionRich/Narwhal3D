@@ -43,6 +43,8 @@
 //! Output geometry is exact: every arc is a true circular arc (centre, radius, plane,
 //! signed sweep); `command_core` turns one into a rational degree-2 NURBS arc. Never
 //! a polygonal approximation.
+// `!(a > b)` is deliberate: it also rejects NaN.
+#![allow(clippy::neg_cmp_op_on_partial_ord, clippy::needless_range_loop)]
 
 use crate::arclength::ArcLengthTable;
 use crate::detmath::DetMath;
@@ -289,7 +291,7 @@ pub fn solve(
     if !(hi > lo) {
         return Err(BlendError::NoSolution);
     }
-    let auto = delta.map_or(true, |d| d == 0.0);
+    let auto = delta.is_none_or(|d| d == 0.0);
     let target = delta.unwrap_or(0.0);
     // The closure at phi1: with r2 = r1 - target, the chain reaches Q2 exactly
     // when r1*(A+B) = w + target*B; the parallel part gives r1 and the
@@ -328,7 +330,7 @@ pub fn solve(
             if let Some((fr1, fr2)) = radii_at(phi1, dtheta, w) {
                 if fr1 > MIN_RADIUS && fr2 > MIN_RADIUS {
                     let gap = (fr1 - fr2).abs();
-                    if best.as_ref().map_or(true, |b| gap < b.3) {
+                    if best.as_ref().is_none_or(|b| gap < b.3) {
                         best = Some((phi1, fr1, fr2, gap));
                     }
                 }
@@ -520,7 +522,6 @@ fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f64::consts;
 
     fn end(point: P3, travel: P3) -> BlendEnd {
         BlendEnd { point, travel }

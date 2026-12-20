@@ -197,7 +197,7 @@ pub fn descriptor() -> Arc<Descriptor> {
     .clone()
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct ArcBlendState {
     picking: bool,
     subcrv_first: bool,
@@ -209,21 +209,6 @@ pub struct ArcBlendState {
     curve_revision: Option<u64>,
     curves: Vec<CurveData>,
     planned: Option<ArcBlendRequest>,
-}
-
-impl Default for ArcBlendState {
-    fn default() -> Self {
-        Self {
-            picking: false,
-            subcrv_first: false,
-            subcrv_second: false,
-            picks: [None, None],
-            chosen: None,
-            curve_revision: None,
-            curves: Vec::new(),
-            planned: None,
-        }
-    }
 }
 
 fn neg(p: P3) -> P3 {
@@ -611,7 +596,7 @@ impl ArcBlendState {
                         let pa = if a == End::Start { p1s } else { p1e };
                         let pb = if b == End::Start { p2s } else { p2e };
                         let d = dist(pa, pb);
-                        if best.map_or(true, |(bd, _, _)| d < bd) {
+                        if best.is_none_or(|(bd, _, _)| d < bd) {
                             best = Some((d, a, b));
                         }
                     }

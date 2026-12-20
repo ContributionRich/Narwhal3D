@@ -1522,7 +1522,7 @@ mod tests {
         let cutter_nurbs_line = nurbs_record(2, &[0.0, 1.0], &[[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]]);
         let cutter_poly2 =
             curvex::polyline_record(&[[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]], &[0.0, 1.0]);
-        let cutter_polycurve1 = polycurve_record(&[0.0, 1.0], &[cutter_line.clone()]);
+        let cutter_polycurve1 = polycurve_record(&[0.0, 1.0], std::slice::from_ref(&cutter_line));
 
         let mut out = [0.0f64; 20];
 
