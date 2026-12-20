@@ -2,6 +2,7 @@
 //!
 //! Integration tests for the offline `DimAngle` V1 session (#954).
 
+use narwhal_pure_core::detmath::DetMath;
 use std::f64::consts::PI;
 
 use narwhal_command_core::other_commands::dim_angle::v1::*;
@@ -248,7 +249,7 @@ fn lines_x_and_1_1_give_45_and_opposite_quadrant_gives_135() {
 #[test]
 fn arc_120_degree_sweep_gives_120_without_second_curve_prompt() {
     let half = (60.0_f64).to_radians();
-    let w = half.cos();
+    let w = half.dcos();
     let r = 8.0;
     let arc_nurbs = ExactCurveInput::Nurbs(NurbsCurveSpec {
         degree: 2,
@@ -256,10 +257,10 @@ fn arc_120_degree_sweep_gives_120_without_second_curve_prompt() {
         knots: vec![0.0, 0.0, 1.0, 1.0],
         cvs: vec![
             [r, 0.0, 0.0, 1.0],
-            [r * w, r * half.tan() * w, 0.0, w],
+            [r * w, r * half.dtan() * w, 0.0, w],
             [
-                r * (120.0_f64).to_radians().cos(),
-                r * (120.0_f64).to_radians().sin(),
+                r * (120.0_f64).to_radians().dcos(),
+                r * (120.0_f64).to_radians().dsin(),
                 0.0,
                 1.0,
             ],

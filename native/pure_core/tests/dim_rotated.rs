@@ -2,6 +2,7 @@
 //!
 //! Integration tests for `narwhal_pure_core::dim_rotated` (Issue #961).
 
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::dim_rotated::{
     compute_baseline_dim_rotated, compute_continue_dim_rotated, compute_dim_rotated,
     compute_dim_rotated_from_edge, compute_dim_rotated_with_resolved, resolve_direction,
@@ -160,8 +161,8 @@ fn custom_tilted_cplane_projects_points_and_computes_exact_value() {
     let theta = 30.0_f64.to_radians();
     let cplane = CPlane::new(
         [10.0, -4.0, 2.0],
-        [theta.cos(), theta.sin(), 0.0],
-        [-theta.sin(), theta.cos(), 0.0],
+        [theta.dcos(), theta.dsin(), 0.0],
+        [-theta.dsin(), theta.dcos(), 0.0],
     )
     .expect("valid rotated cplane");
 
@@ -186,7 +187,7 @@ fn custom_tilted_cplane_projects_points_and_computes_exact_value() {
     let m = compute_dim_rotated(&cplane, DirectionInput::AngleDeg(45.0), p1, p2, loc, &style)
         .expect("custom cplane dim");
 
-    let expected = 10.0 * 45.0_f64.to_radians().cos();
+    let expected = 10.0 * 45.0_f64.to_radians().dcos();
     assert!((m.value - expected).abs() <= 1e-12);
     assert_eq!(m.formatted_text, "7.0711");
 }
@@ -249,7 +250,7 @@ fn object_edge_accepts_exact_master_edge_and_refuses_display_proxy() {
         &style,
     )
     .expect("exact brep edge");
-    assert!((ok.value - 10.0 * 45.0_f64.to_radians().cos()).abs() <= 1e-12);
+    assert!((ok.value - 10.0 * 45.0_f64.to_radians().dcos()).abs() <= 1e-12);
 
     let proxy = ExactEdgeEndpoints {
         kind: ExactGeometryKind::DisplayMeshProxy,

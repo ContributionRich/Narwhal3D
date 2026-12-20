@@ -3,6 +3,7 @@
 //! Integration tests for the offline `DimArea` V1 session (Issue #955).
 
 use narwhal_command_core::other_commands::dim_area::v1::*;
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::dim_area::{
     AnnotationStyle, AreaGeometry, AreaSourceKind, ClosedPlanarCurveSpec, DimAreaPlacement,
     ExactFace, FieldStatus, MeshData, SurfaceRecordData, MISSING_FIELD_TEXT,
@@ -178,8 +179,8 @@ fn cylinder_with_proxy(radius: f64, height: f64) -> AreaGeometry {
     let segs = 8usize;
     for i in 0..segs {
         let a = 2.0 * PI * (i as f64) / (segs as f64);
-        vertices.push([radius * a.cos(), radius * a.sin(), 0.0]);
-        vertices.push([radius * a.cos(), radius * a.sin(), height]);
+        vertices.push([radius * a.dcos(), radius * a.dsin(), 0.0]);
+        vertices.push([radius * a.dcos(), radius * a.dsin(), height]);
     }
     let mut triangles = Vec::new();
     for i in 0..segs {

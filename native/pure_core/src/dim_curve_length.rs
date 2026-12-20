@@ -13,6 +13,7 @@
 //! support `recompute(lookup)` so geometry edits update the exact length and
 //! deleted curves transition cleanly to `FieldStatus::Missing`.
 
+use crate::detmath::DetMath;
 use std::f64::consts::TAU;
 use std::fmt;
 
@@ -690,7 +691,7 @@ fn helix_exact_length(radius: f64, pitch: f64, turns: f64) -> Result<f64, DimCur
         if !theta.is_finite() {
             return None;
         }
-        let (sin_t, cos_t) = theta.sin_cos();
+        let (sin_t, cos_t) = theta.dsin_cos();
         let s = dist3(
             [0.0, 0.0, 0.0],
             [

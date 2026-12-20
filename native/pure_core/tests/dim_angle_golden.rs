@@ -6,6 +6,7 @@
 //! Euclidean trigonometry and unit conversions rather than captured from a
 //! producer run.
 
+use narwhal_pure_core::detmath::DetMath;
 use std::f64::consts::PI;
 
 use narwhal_pure_core::dim_angle::{
@@ -28,11 +29,11 @@ fn rational_nurbs_arc_xy(radius: f64, start_deg: f64, sweep_deg: f64) -> NurbsCu
     // Multi-span quadratic rational NURBS circular arc (<= 90 deg per span).
     let spans = ((sweep_deg / 90.0).ceil() as usize).max(1);
     let delta = sweep_deg.to_radians() / (spans as f64);
-    let w_mid = (0.5 * delta).cos();
+    let w_mid = (0.5 * delta).dcos();
     let start_rad = start_deg.to_radians();
 
     let mut cvs = Vec::with_capacity(2 * spans + 1);
-    let p0 = [radius * start_rad.cos(), radius * start_rad.sin(), 0.0];
+    let p0 = [radius * start_rad.dcos(), radius * start_rad.dsin(), 0.0];
     cvs.push([p0[0], p0[1], p0[2], 1.0]);
 
     for s in 0..spans {
@@ -40,8 +41,8 @@ fn rational_nurbs_arc_xy(radius: f64, start_deg: f64, sweep_deg: f64) -> NurbsCu
         let a1 = a0 + delta;
         let amid = 0.5 * (a0 + a1);
         let r_tan = radius / w_mid;
-        let p_mid = [r_tan * amid.cos(), r_tan * amid.sin(), 0.0];
-        let p_end = [radius * a1.cos(), radius * a1.sin(), 0.0];
+        let p_mid = [r_tan * amid.dcos(), r_tan * amid.dsin(), 0.0];
+        let p_end = [radius * a1.dcos(), radius * a1.dsin(), 0.0];
         cvs.push([p_mid[0] * w_mid, p_mid[1] * w_mid, p_mid[2] * w_mid, w_mid]);
         cvs.push([p_end[0], p_end[1], p_end[2], 1.0]);
     }
@@ -147,8 +148,8 @@ fn arc_120_degree_sweep_analytic_three_point_and_rational_nurbs() {
         [2.0, -3.0, 1.0],
         [7.0, -3.0, 1.0],
         [
-            2.0 + 5.0 * (120.0_f64).to_radians().cos(),
-            -3.0 + 5.0 * (120.0_f64).to_radians().sin(),
+            2.0 + 5.0 * (120.0_f64).to_radians().dcos(),
+            -3.0 + 5.0 * (120.0_f64).to_radians().dsin(),
             1.0,
         ],
         [0.0, 0.0, 1.0],
@@ -180,13 +181,13 @@ fn arc_120_degree_sweep_analytic_three_point_and_rational_nurbs() {
     let three_pt = AnalyticArc::from_three_points(
         [10.0, 0.0, 0.0],
         [
-            10.0 * (60.0_f64).to_radians().cos(),
-            10.0 * (60.0_f64).to_radians().sin(),
+            10.0 * (60.0_f64).to_radians().dcos(),
+            10.0 * (60.0_f64).to_radians().dsin(),
             0.0,
         ],
         [
-            10.0 * (120.0_f64).to_radians().cos(),
-            10.0 * (120.0_f64).to_radians().sin(),
+            10.0 * (120.0_f64).to_radians().dcos(),
+            10.0 * (120.0_f64).to_radians().dsin(),
             0.0,
         ],
     )
@@ -203,8 +204,8 @@ fn arc_120_degree_sweep_analytic_three_point_and_rational_nurbs() {
     let m_nurbs_120 = compute_dim_angle(&DimAngleMeasureInput::Arc {
         arc: ExactCurveInput::Nurbs(nurbs_120),
         location: [
-            8.0 * (75.0_f64).to_radians().cos(),
-            8.0 * (75.0_f64).to_radians().sin(),
+            8.0 * (75.0_f64).to_radians().dcos(),
+            8.0 * (75.0_f64).to_radians().dsin(),
             0.0,
         ],
     })
@@ -369,7 +370,7 @@ fn unrounded_storage_and_format_time_document_angle_units() {
     let m = compute_dim_angle(&DimAngleMeasureInput::Points {
         apex: [0.0, 0.0, 0.0],
         point1: [1.0, 0.0, 0.0],
-        point2: [rad.cos(), rad.sin(), 0.0],
+        point2: [rad.dcos(), rad.dsin(), 0.0],
         location: [0.5, 0.2, 0.0],
     })
     .unwrap();
@@ -476,7 +477,7 @@ fn review_regressions_translation_invariance_nurbs_spans_and_numeric_bounds() {
     .unwrap();
     assert_close(
         m_np.angle_rad,
-        1e-9_f64.atan2(1.0),
+        1e-9_f64.datan2(1.0),
         1e-12,
         "near-parallel rad",
     );
@@ -496,11 +497,11 @@ fn review_regressions_translation_invariance_nurbs_spans_and_numeric_bounds() {
         let a0 = win[0].to_radians();
         let a1 = win[1].to_radians();
         let delta = a1 - a0;
-        let w = (0.5 * delta).cos();
+        let w = (0.5 * delta).dcos();
         let amid = 0.5 * (a0 + a1);
         let r_mid = 1.0 / w;
-        cvs_315.push([r_mid * amid.cos() * w, r_mid * amid.sin() * w, 0.0, w]);
-        cvs_315.push([a1.cos(), a1.sin(), 0.0, 1.0]);
+        cvs_315.push([r_mid * amid.dcos() * w, r_mid * amid.dsin() * w, 0.0, w]);
+        cvs_315.push([a1.dcos(), a1.dsin(), 0.0, 1.0]);
     }
     let arc_315 = ExactCurveInput::Nurbs(NurbsCurveSpec {
         degree: 2,

@@ -11,6 +11,7 @@
 //! The exact unrounded `f64` radius is preserved in [`DimRadiusRecord::radius`];
 //! rounding occurs solely at text-formatting time through [`crate::unitformat`].
 
+use crate::detmath::DetMath;
 use crate::nearest::Nurbs;
 use crate::unitformat::{format_checked, DisplayMode, UnitFormatError};
 use std::f64::consts::PI;
@@ -631,7 +632,7 @@ fn verify_nurbs_circle(
                 s1
             } else {
                 let theta = PI * (step as f64) / (samples as f64);
-                mid - half * theta.cos()
+                mid - half * theta.dcos()
             };
             let [pt, deriv] = curve.point_and_tangent(t);
             if !all_finite(&pt) || !all_finite(&deriv) {
@@ -680,7 +681,7 @@ fn verify_nurbs_circle(
             if let Some((px, py)) = prev_dir {
                 let cross_step = px * cy - py * cx;
                 let dot_step = px * cx + py * cy;
-                let d_theta = cross_step.atan2(dot_step);
+                let d_theta = cross_step.datan2(dot_step);
                 if d_theta.abs() > 1.0e-12 {
                     let sign = d_theta.signum();
                     match sweep_sign {
@@ -864,7 +865,7 @@ fn clamp_angle_to_arc(circle: &ExtractedCircle, angle: f64) -> f64 {
 }
 
 fn circle_point_at_angle(circle: &ExtractedCircle, angle: f64) -> Vec3 {
-    let (s, c) = angle.sin_cos();
+    let (s, c) = angle.dsin_cos();
     add(
         circle.center,
         add(
@@ -889,13 +890,13 @@ pub fn resolve_point_on_curve(
     let delta = sub(point, circle.center);
     let dx = dot(delta, circle.x_axis);
     let dy = dot(delta, circle.y_axis);
-    let planar_len = dx.hypot(dy);
+    let planar_len = dx.dhypot(dy);
     if !planar_len.is_finite() || planar_len <= MIN_RADIUS {
         return Err(DimRadiusError::PointOnCurveDegenerate {
             object_name: object_name.to_owned(),
         });
     }
-    let angle = clamp_angle_to_arc(circle, dy.atan2(dx));
+    let angle = clamp_angle_to_arc(circle, dy.datan2(dx));
     let pt = circle_point_at_angle(circle, angle);
     if !all_finite(&pt) {
         return Err(DimRadiusError::NonFinite {

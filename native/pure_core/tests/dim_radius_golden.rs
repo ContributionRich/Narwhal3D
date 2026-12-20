@@ -8,6 +8,7 @@
 //! `PointOnCurve` arrow placement, leader geometry, and `unitformat.rs` text
 //! formatting without rounding the underlying `f64` radius.
 
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::dim_radius::{
     build_dim_radius, compute_dim_radius, extract_circle, format_radius,
     nurbs_from_poles_weights_knots, resolve_point_on_curve, AnnotationStyle, DimRadiusError,
@@ -197,7 +198,7 @@ fn cylinder_master_edge_r7_with_coarse_proxy_gives_exact_7() {
         .map(|i| {
             let angle = (i as f64) * (2.0 * PI / 6.0);
             let proxy_r = if i % 2 == 0 { 6.2 } else { 6.7 };
-            [proxy_r * angle.cos(), proxy_r * angle.sin(), 5.0]
+            [proxy_r * angle.dcos(), proxy_r * angle.dsin(), 5.0]
         })
         .collect();
 

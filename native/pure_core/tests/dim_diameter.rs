@@ -2,6 +2,7 @@
 //!
 //! Integration tests for `narwhal_pure_core::dim_diameter` (#957).
 
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::dim_diameter::{
     compute_diameter_dimension, format_diameter_value, recognize_circular_target,
     AnnotationStyleSpec, DiameterTarget, DimDiameterError, DisplayProxyMesh, MasterEdgeGeometry,
@@ -76,8 +77,8 @@ fn make_nurbs_circle_3d(center: Point3, normal: Vec3, r: f64) -> (Vec<f64>, Vec<
 fn make_nurbs_arc_3d(center: Point3, normal: Vec3, r: f64, sweep_rad: f64) -> (Vec<f64>, Vec<f64>) {
     let (x, y, _) = make_orthonormal_basis(normal);
     let half = 0.5 * sweep_rad;
-    let w1 = half.cos();
-    let tan_half = half.tan();
+    let w1 = half.dcos();
+    let tan_half = half.dtan();
 
     let p0 = [
         center[0] + r * x[0],
@@ -85,9 +86,9 @@ fn make_nurbs_arc_3d(center: Point3, normal: Vec3, r: f64, sweep_rad: f64) -> (V
         center[2] + r * x[2],
     ];
     let p2 = [
-        center[0] + r * (sweep_rad.cos() * x[0] + sweep_rad.sin() * y[0]),
-        center[1] + r * (sweep_rad.cos() * x[1] + sweep_rad.sin() * y[1]),
-        center[2] + r * (sweep_rad.cos() * x[2] + sweep_rad.sin() * y[2]),
+        center[0] + r * (sweep_rad.dcos() * x[0] + sweep_rad.dsin() * y[0]),
+        center[1] + r * (sweep_rad.dcos() * x[1] + sweep_rad.dsin() * y[1]),
+        center[2] + r * (sweep_rad.dcos() * x[2] + sweep_rad.dsin() * y[2]),
     ];
     let p1 = [
         center[0] + r * (x[0] + tan_half * y[0]),
@@ -223,8 +224,8 @@ fn acceptance_drilled_box_cylinder_hole_edge_ignores_coarse_display_proxy() {
     for i in 0..6 {
         let theta = (i as f64) * std::f64::consts::PI / 3.0;
         vertices.push([
-            10.0 + proxy_radius * theta.cos(),
-            -5.0 + proxy_radius * theta.sin(),
+            10.0 + proxy_radius * theta.dcos(),
+            -5.0 + proxy_radius * theta.dsin(),
             20.0,
         ]);
     }
@@ -634,10 +635,10 @@ fn geometric_edge_cases_continuity_local_precision_skew_and_reversal() {
     let eps_ang = 1e-14_f64;
     let a1 = std::f64::consts::FRAC_PI_2;
     let a2 = a1 + eps_ang;
-    let w_a = (0.5 * a1).cos();
-    let w_b = (0.5 * eps_ang).cos();
+    let w_a = (0.5 * a1).dcos();
+    let w_b = (0.5 * eps_ang).dcos();
     let mid_b_ang = a1 + 0.5 * eps_ang;
-    let r_b = 1.0 / (0.5 * eps_ang).cos();
+    let r_b = 1.0 / (0.5 * eps_ang).dcos();
     let sliver_cvs = vec![
         1.0,
         0.0,
@@ -651,12 +652,12 @@ fn geometric_edge_cases_continuity_local_precision_skew_and_reversal() {
         1.0,
         0.0,
         1.0,
-        r_b * mid_b_ang.cos() * w_b,
-        r_b * mid_b_ang.sin() * w_b,
+        r_b * mid_b_ang.dcos() * w_b,
+        r_b * mid_b_ang.dsin() * w_b,
         0.0,
         w_b,
-        a2.cos(),
-        a2.sin(),
+        a2.dcos(),
+        a2.dsin(),
         0.0,
         1.0,
     ];

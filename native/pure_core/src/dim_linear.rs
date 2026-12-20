@@ -10,6 +10,7 @@
 //! verbatim; rounding happens solely at text formatting time via `unitformat`.
 
 use crate::cplane::{cross, dot, normalize};
+use crate::detmath::DetMath;
 use crate::nearest::Nurbs;
 use crate::unitformat::{format_checked, parse_mode, DisplayMode, UnitFormatError};
 
@@ -148,7 +149,7 @@ impl DimPlane {
         if !finite3(origin) || !angle_rad.is_finite() {
             return Err(DimLinearError::NonFiniteInput("rotated_z"));
         }
-        let (sin_a, cos_a) = angle_rad.sin_cos();
+        let (sin_a, cos_a) = angle_rad.dsin_cos();
         Self::new(
             origin,
             [cos_a, sin_a, 0.0],
@@ -423,8 +424,8 @@ pub fn extract_exact_endpoints(
                     "circular arc radius must be positive",
                 ));
             }
-            let (s0, c0) = start_angle.sin_cos();
-            let (s1, c1) = end_angle.sin_cos();
+            let (s0, c0) = start_angle.dsin_cos();
+            let (s1, c1) = end_angle.dsin_cos();
             let p1 = valid_plane.unproject([radius * c0, radius * s0, 0.0])?;
             let p2 = valid_plane.unproject([radius * c1, radius * s1, 0.0])?;
             Ok((p1, p2))
@@ -951,7 +952,7 @@ mod tests {
         )
         .expect("rotated dim");
         assert_eq!(dim.orientation, DimOrientation::Horizontal);
-        let expected = 10.0 * FRAC_PI_4.cos();
+        let expected = 10.0 * FRAC_PI_4.dcos();
         let rel = (dim.measured_value - expected).abs() / expected;
         assert!(
             rel <= 1e-12,

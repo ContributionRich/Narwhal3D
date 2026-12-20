@@ -2,6 +2,7 @@
 //!
 //! Integration tests for the offline `Dim` V1 session (#958).
 
+use narwhal_pure_core::detmath::DetMath;
 use std::f64::consts::FRAC_PI_4;
 
 use narwhal_command_core::other_commands::dim::v1::*;
@@ -341,7 +342,7 @@ fn rotated_cplane_45_measures_along_cplane_axes_and_round_trips() {
     let step = d.feed(ParsedInputV1::Point(loc_above));
     let dim = unwrap_ready(&step);
 
-    let expected = 10.0 * FRAC_PI_4.cos();
+    let expected = 10.0 * FRAC_PI_4.dcos();
     let rel_err = (dim.measured_value - expected).abs() / expected;
     assert!(rel_err <= 1e-9, "rel_err={rel_err}");
     assert_eq!(dim.formatted_text().expect("fmt"), "7.0711 mm");

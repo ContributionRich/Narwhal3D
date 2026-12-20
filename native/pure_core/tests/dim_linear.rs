@@ -3,6 +3,7 @@
 //! Integration tests for exact linear dimension math, exact curve/edge
 //! endpoint extraction, annotation style formatting, and lossless round-trip (#958).
 
+use narwhal_pure_core::detmath::DetMath;
 use std::f64::consts::FRAC_PI_4;
 
 use narwhal_pure_core::dim_linear::{
@@ -115,7 +116,7 @@ fn exact_nurbs_and_analytic_arc_edges_never_use_mesh_proxy() {
     )
     .expect("arc vertical dim");
     assert_eq!(arc_dim.orientation, DimOrientation::Vertical);
-    let expected_dy = 10.0 * (std::f64::consts::FRAC_PI_3).sin();
+    let expected_dy = 10.0 * (std::f64::consts::FRAC_PI_3).dsin();
     let rel = (arc_dim.measured_value - expected_dy).abs() / expected_dy;
     assert!(rel <= 1e-12);
 
@@ -168,7 +169,7 @@ fn rotated_cplane_45_deg_stores_exact_unrounded_cplane_projection() {
     .expect("horizontal on rotated CPlane");
     assert_eq!(dim_h.orientation, DimOrientation::Horizontal);
 
-    let expected = 10.0 * FRAC_PI_4.cos(); // 7.0710678118654755, NOT world 10.0
+    let expected = 10.0 * FRAC_PI_4.dcos(); // 7.0710678118654755, NOT world 10.0
     let rel_err = (dim_h.measured_value - expected).abs() / expected;
     assert!(
         rel_err <= 1e-9,

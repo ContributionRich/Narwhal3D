@@ -3,6 +3,7 @@
 //! Integration tests for the offline `DimRotated` V1 session (Issue #961).
 
 use narwhal_command_core::other_commands::dim_rotated::v1::*;
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::dim_rotated::{AnnotationStyle, ExactEdgeEndpoints, ExactGeometryKind};
 use narwhal_pure_core::unitformat::DisplayMode;
 
@@ -180,7 +181,7 @@ fn angle_45_points_0_0_to_10_0_matches_10_cos_45() {
     let FamilyPlanV1::DimRotated { dimensions, .. } = &plan.family;
     assert_eq!(dimensions.len(), 1);
     let actual = dimensions[0].measurement.value;
-    let expected = 10.0 * 45.0_f64.to_radians().cos();
+    let expected = 10.0 * 45.0_f64.to_radians().dcos();
     let rel_err = (actual - expected).abs() / expected;
     assert!(
         rel_err <= 1e-9,
@@ -299,7 +300,7 @@ fn options_persist_across_prompts_and_chaining_works() {
     assert_eq!(options.chain_mode, ChainModeV1::Continue);
     assert_eq!(options.annotation_style, custom_style);
     assert_eq!(dimensions.len(), 2);
-    let expected = 10.0 * 45.0_f64.to_radians().cos();
+    let expected = 10.0 * 45.0_f64.to_radians().dcos();
     assert!((dimensions[0].measurement.value - expected).abs() <= 1e-12);
     assert!((dimensions[1].measurement.value - expected).abs() <= 1e-12);
     assert_eq!(dimensions[0].measurement.formatted_text, "7.0711");
@@ -401,7 +402,7 @@ fn object_option_resolves_exact_edge_and_refuses_display_proxy() {
     plan.validate().expect("valid object plan");
     assert_eq!(plan.expected_operands, vec![operand]);
     let FamilyPlanV1::DimRotated { dimensions, .. } = &plan.family;
-    assert!((dimensions[0].measurement.value - 10.0 * 45.0_f64.to_radians().cos()).abs() <= 1e-12);
+    assert!((dimensions[0].measurement.value - 10.0 * 45.0_f64.to_radians().dcos()).abs() <= 1e-12);
 
     // Now verify DisplayMeshProxy is refused.
     let mut d_proxy = Driver::new();

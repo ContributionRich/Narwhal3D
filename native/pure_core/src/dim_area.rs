@@ -966,6 +966,7 @@ fn plane_basis(unit_normal: Point3) -> Option<(Point3, Point3)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detmath::DetMath;
     use std::f64::consts::PI;
 
     fn target(id: u8) -> AreaTargetRef {
@@ -1016,8 +1017,8 @@ mod tests {
         vertices.push([0.0, 0.0, height]);
         for i in 0..segments {
             let theta = 2.0 * PI * (i as f64) / (segments as f64);
-            let x = radius * theta.cos();
-            let y = radius * theta.sin();
+            let x = radius * theta.dcos();
+            let y = radius * theta.dsin();
             vertices.push([x, y, 0.0]);
             vertices.push([x, y, height]);
         }

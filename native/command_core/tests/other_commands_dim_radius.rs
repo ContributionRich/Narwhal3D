@@ -3,6 +3,7 @@
 //! Integration tests for the offline `DimRadius` V1 session (#960).
 
 use narwhal_command_core::other_commands::dim_radius::v1::*;
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::dim_radius::{
     nurbs_from_poles_weights_knots, AnnotationStyle, ExactRadiusSource, MasterEdgeKind, Vec3,
 };
@@ -205,7 +206,7 @@ fn cylinder_edge_r7_ignores_coarse_proxy_and_filleted_box_arc_keeps_exact_radius
     let coarse_proxy: Vec<Vec3> = (0..6)
         .map(|i| {
             let angle = (i as f64) * (2.0 * PI / 6.0);
-            [6.4 * angle.cos(), 6.4 * angle.sin(), 10.0]
+            [6.4 * angle.dcos(), 6.4 * angle.dsin(), 10.0]
         })
         .collect();
     let reply = ServiceReplyV1 {

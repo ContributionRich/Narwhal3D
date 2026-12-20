@@ -19,6 +19,7 @@
 //! - Computes diametric dimension-line endpoints spanning both sides of the
 //!   circle through the exact center to the dimension text location.
 
+use crate::detmath::DetMath;
 use std::f64::consts::PI;
 use std::fmt;
 
@@ -1220,7 +1221,7 @@ pub fn recognize_nurbs_circle(
             if let Some(prev_u) = span_prev_unit {
                 let sin_d = dot(normal, cross(prev_u, unit_r));
                 let cos_d = dot(prev_u, unit_r);
-                let dtheta = sin_d.atan2(cos_d);
+                let dtheta = sin_d.datan2(cos_d);
                 if dtheta.abs() > 1e-11 {
                     let s = if dtheta > 0.0 { 1 } else { -1 };
                     if step_sign == 0 {

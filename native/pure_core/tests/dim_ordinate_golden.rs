@@ -6,6 +6,7 @@
 //! values, exact analytic cylinder/circle hole centers independent of coarse
 //! display proxies, kinked leader geometry, and `unitformat` text formatting.
 
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::dim_ordinate::{
     compute_leader_polyline_uv, compute_ordinate_dimension, format_ordinate_value,
     resolve_exact_feature_center, select_ordinate_axis, AnnotationStyle, CPlaneFrame,
@@ -146,8 +147,8 @@ fn acceptance_exact_cylinder_hole_center_ignores_coarse_display_proxy_to_1e_minu
     for k in 0..5 {
         let theta = 0.2 + (k as f64) * 1.1;
         proxy_vertices.push([
-            exact_cx + radius * theta.cos(),
-            exact_cy + radius * theta.sin(),
+            exact_cx + radius * theta.dcos(),
+            exact_cy + radius * theta.dsin(),
             0.0,
         ]);
     }

@@ -2,6 +2,7 @@
 //!
 //! Integration tests for the offline `DimCurveLength` V1 command session (#956).
 
+use narwhal_pure_core::detmath::DetMath;
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
 
@@ -157,7 +158,7 @@ fn coarse_circle_polyline(r: f64, segments: usize) -> Vec<[f64; 3]> {
     (0..=segments)
         .map(|i| {
             let theta = TAU * (i as f64) / (segments as f64);
-            [r * theta.cos(), r * theta.sin(), 0.0]
+            [r * theta.dcos(), r * theta.dsin(), 0.0]
         })
         .collect()
 }
@@ -405,7 +406,7 @@ fn master_edge_and_helix_and_cubic_nurbs_measure_exact_lengths() {
         }),
     });
     let helix_plan = ready(&helix_driver.feed(ParsedInputV1::Point([0.0, 0.0, 1.0])));
-    let expected_helix = 3.0 * ((TAU * 2.0_f64).powi(2) + 1.5_f64.powi(2)).sqrt();
+    let expected_helix = 3.0 * ((TAU * 2.0_f64).dpowi(2) + 1.5_f64.dpowi(2)).sqrt();
     match &helix_plan.family {
         FamilyPlanV1::DimCurveLength { field, .. } => {
             assert_rel_close(

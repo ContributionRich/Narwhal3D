@@ -11,6 +11,7 @@
 //! values; rounding and unit formatting occur only at display time via
 //! [`crate::unitformat`].
 
+use crate::detmath::DetMath;
 use std::f64::consts::{PI, TAU};
 
 use crate::nearest::Nurbs;
@@ -673,7 +674,7 @@ fn compute_two_lines_dim(
     let ray2_dir = scale(d2, s2);
 
     let ray_cross = cross(ray1_dir, ray2_dir);
-    let angle_rad = norm(ray_cross).atan2(dot(ray1_dir, ray2_dir));
+    let angle_rad = norm(ray_cross).datan2(dot(ray1_dir, ray2_dir));
     let plane_normal = normalize(ray_cross).unwrap_or(base_normal);
 
     let measurement = DimAngleMeasurement {
@@ -741,7 +742,7 @@ fn compute_points_dim(
     }
 
     let base_normal = scale(cross_12, 1.0 / sin_mag);
-    let interior_rad = sin_mag.atan2(dot(u1, u2));
+    let interior_rad = sin_mag.datan2(dot(u1, u2));
 
     let rel = sub(location, apex);
     let v_plane = sub(rel, scale(base_normal, dot(rel, base_normal)));
@@ -1234,7 +1235,7 @@ fn normalize(a: Point3) -> Option<Point3> {
 fn signed_angle_pi(from: Point3, to: Point3, normal: Point3) -> f64 {
     let sin_val = dot(cross(from, to), normal);
     let cos_val = dot(from, to);
-    sin_val.atan2(cos_val)
+    sin_val.datan2(cos_val)
 }
 
 fn signed_angle_0_to_tau(from: Point3, to: Point3, normal: Point3) -> f64 {
@@ -1247,7 +1248,7 @@ fn signed_angle_0_to_tau(from: Point3, to: Point3, normal: Point3) -> f64 {
 }
 
 fn rotate_around_unit_axis(v: Point3, axis: Point3, angle_rad: f64) -> Point3 {
-    let (sin_a, cos_a) = angle_rad.sin_cos();
+    let (sin_a, cos_a) = angle_rad.dsin_cos();
     let k_cross_v = cross(axis, v);
     let k_dot_v = dot(axis, v);
     add(
@@ -1337,13 +1338,13 @@ mod tests {
     fn unit_rational_nurbs_arc_120_degrees() {
         // Exact degree-2 rational NURBS arc from 0 deg to 120 deg, R = 10.
         let half = (60.0_f64).to_radians();
-        let w = half.cos();
+        let w = half.dcos();
         let r = 10.0;
         let x_tan = r;
-        let y_tan = r * half.tan();
+        let y_tan = r * half.dtan();
         let p2 = [
-            r * (120.0_f64).to_radians().cos(),
-            r * (120.0_f64).to_radians().sin(),
+            r * (120.0_f64).to_radians().dcos(),
+            r * (120.0_f64).to_radians().dsin(),
             0.0,
         ];
         let nurbs = NurbsCurveSpec {

@@ -20,7 +20,10 @@
 //!
 //! Every function is a pure numeric policy: it never creates or changes
 //! document geometry, and it never samples or tessellates a surface.
+// Input guards read as one negated condition per argument; keep that form.
+#![allow(clippy::nonminimal_bool)]
 
+use crate::detmath::DetMath;
 use crate::{checked_slice, checked_slice_mut};
 use std::collections::HashMap;
 
@@ -381,7 +384,12 @@ fn angle_deg(a: [f64; 3], b: [f64; 3]) -> Option<f64> {
     if !(la.is_finite() && lb.is_finite()) || la <= 0.0 || lb <= 0.0 {
         return None;
     }
-    Some((dot(a, b) / (la * lb)).clamp(-1.0, 1.0).acos().to_degrees())
+    Some(
+        (dot(a, b) / (la * lb))
+            .clamp(-1.0, 1.0)
+            .dacos()
+            .to_degrees(),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1135,8 +1143,8 @@ pub fn conic_section(
         return Err(FIL_ERR_GEOMETRY);
     }
     let cosine = dot(un, vn).clamp(-1.0, 1.0);
-    let half_angle = cosine.acos() * 0.5;
-    let circular = half_angle.cos();
+    let half_angle = cosine.dacos() * 0.5;
+    let circular = half_angle.dcos();
     let (weight, kind) = match sharpness {
         None => (circular, SECTION_CIRCULAR),
         Some(value) => {
@@ -2900,7 +2908,7 @@ mod tests {
             for j in 0..=8 {
                 let v = f64::from(j) / 8.0;
                 let point = surface.point(u, v).expect("inside the patch");
-                let radial = ((point[0] - axis[0]).powi(2) + (point[1] - axis[1]).powi(2)).sqrt();
+                let radial = ((point[0] - axis[0]).dpowi(2) + (point[1] - axis[1]).dpowi(2)).sqrt();
                 worst_radius = worst_radius.max((radial - radius).abs());
                 worst_rule = worst_rule.max(dist(point, [base[0], base[1], length * v]));
             }
@@ -2915,7 +2923,7 @@ mod tests {
         );
         // A bilinear mesh of the same corners is far off the cylinder.
         let corner = [radius / 2.0, radius / 2.0, 0.0];
-        let radial = ((corner[0] - axis[0]).powi(2) + (corner[1] - axis[1]).powi(2)).sqrt();
+        let radial = ((corner[0] - axis[0]).dpowi(2) + (corner[1] - axis[1]).dpowi(2)).sqrt();
         assert!((radial - radius).abs() > 0.25 * radius);
         // One exact Bezier span in each direction: no approximation spans.
         let spans_u =

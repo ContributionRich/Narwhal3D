@@ -11,6 +11,7 @@
 //! and rejects display-mesh proxies in favor of exact geometry endpoints.
 
 use crate::cplane::{cross, frame_init, frame_vector_to_world, normalize};
+use crate::detmath::DetMath;
 use crate::unitformat::{format_checked, DisplayMode, UnitFormatError};
 
 /// Minimum 2D CPlane length for a two-point direction vector.
@@ -141,7 +142,7 @@ impl ResolvedDirection {
             && self.dir_cplane.iter().all(|v| v.is_finite())
             && self.normal_cplane.iter().all(|v| v.is_finite())
             && is_finite3(self.dir_world)
-            && (self.dir_cplane[0].hypot(self.dir_cplane[1]) - 1.0).abs() <= 1.0e-6
+            && (self.dir_cplane[0].dhypot(self.dir_cplane[1]) - 1.0).abs() <= 1.0e-6
             && (self.normal_cplane[0] + self.dir_cplane[1]).abs() <= 1.0e-9
             && (self.normal_cplane[1] - self.dir_cplane[0]).abs() <= 1.0e-9
     }
@@ -274,7 +275,7 @@ pub fn resolve_direction(
                 return Err(DimRotatedError::NonFinite);
             }
             let angle_rad = angle_deg.to_radians();
-            let (sin_a, cos_a) = angle_rad.sin_cos();
+            let (sin_a, cos_a) = angle_rad.dsin_cos();
             if !sin_a.is_finite() || !cos_a.is_finite() {
                 return Err(DimRotatedError::NonFinite);
             }
@@ -305,7 +306,7 @@ pub fn resolve_direction(
             let dv = delta_world[0] * y_axis[0]
                 + delta_world[1] * y_axis[1]
                 + delta_world[2] * y_axis[2];
-            let len = du.hypot(dv);
+            let len = du.dhypot(dv);
             if !len.is_finite() || len < DIR_NORM_EPS {
                 return Err(DimRotatedError::DegenerateDirection);
             }
@@ -314,7 +315,7 @@ pub fn resolve_direction(
             if !u_hat.is_finite() || !v_hat.is_finite() {
                 return Err(DimRotatedError::NonFinite);
             }
-            let angle_deg = v_hat.atan2(u_hat).to_degrees();
+            let angle_deg = v_hat.datan2(u_hat).to_degrees();
             if !angle_deg.is_finite() {
                 return Err(DimRotatedError::NonFinite);
             }
@@ -634,7 +635,7 @@ mod tests {
         let Ok(m) = res else {
             panic!("45 deg measurement failed");
         };
-        let expected = 10.0 * 45.0_f64.to_radians().cos();
+        let expected = 10.0 * 45.0_f64.to_radians().dcos();
         let rel_err = (m.value - expected).abs() / expected;
         assert!(rel_err <= 1e-12, "value={} expected={expected}", m.value);
         assert_eq!(m.formatted_text, "7.0711");

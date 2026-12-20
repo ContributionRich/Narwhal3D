@@ -3,6 +3,7 @@
 //! Integration tests for the offline `DimDiameter` V1 session (#957).
 
 use narwhal_command_core::other_commands::dim_diameter::v1::*;
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::dim_diameter::{
     DiameterTarget, DisplayProxyMesh, MasterEdgeGeometry, NonCircularKind,
 };
@@ -223,7 +224,7 @@ fn acceptance_drilled_box_hole_edge_ignores_display_proxy() {
     let mut proxy_verts = Vec::new();
     for i in 0..8 {
         let a = (i as f64) * std::f64::consts::FRAC_PI_4;
-        proxy_verts.push([5.0 * a.cos(), 5.0 * a.sin(), 10.0]);
+        proxy_verts.push([5.0 * a.dcos(), 5.0 * a.dsin(), 10.0]);
     }
     let proxy = DisplayProxyMesh {
         vertices: proxy_verts,

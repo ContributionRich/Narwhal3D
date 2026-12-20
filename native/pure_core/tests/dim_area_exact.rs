@@ -3,6 +3,7 @@
 //! Integration tests for exact live-field area computation and rendering in
 //! `narwhal_pure_core::dim_area` (Issue #955).
 
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::dim_area::{
     compute_area, AnnotationStyle, AreaError, AreaField, AreaGeometry, AreaSourceKind,
     AreaTargetRef, ClosedPlanarCurveSpec, ComponentKind, ComponentRef, DimAreaPlacement, ExactFace,
@@ -25,8 +26,8 @@ fn faceted_cylinder_proxy(radius: f64, height: f64, segments: usize) -> MeshData
     vertices.push([0.0, 0.0, height]);
     for i in 0..segments {
         let theta = 2.0 * PI * (i as f64) / (segments as f64);
-        let x = radius * theta.cos();
-        let y = radius * theta.sin();
+        let x = radius * theta.dcos();
+        let y = radius * theta.dsin();
         vertices.push([x, y, 0.0]);
         vertices.push([x, y, height]);
     }

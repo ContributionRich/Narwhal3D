@@ -7,6 +7,7 @@
 //! (circle circumference, arc length, helix arc length, Pythagorean line length)
 //! or independently compared against `narwhal_pure_core::arclength`.
 
+use narwhal_pure_core::detmath::DetMath;
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
 
@@ -63,7 +64,7 @@ fn coarse_circle_polyline(r: f64, segments: usize) -> Vec<[f64; 3]> {
     (0..=segments)
         .map(|i| {
             let theta = TAU * (i as f64) / (segments as f64);
-            [r * theta.cos(), r * theta.sin(), 0.0]
+            [r * theta.dcos(), r * theta.dsin(), 0.0]
         })
         .collect()
 }
@@ -99,7 +100,7 @@ fn helix_and_degree3_nurbs_match_arclength_exact_integration_and_closed_form() {
         },
         vec![[2.5, 0.0, 0.0], [2.5, 0.0, 12.0]],
     );
-    let expected_helix = turns * ((TAU * radius).powi(2) + pitch.powi(2)).sqrt();
+    let expected_helix = turns * ((TAU * radius).dpowi(2) + pitch.dpowi(2)).sqrt();
     let got_helix = exact_target_length(&helix).expect("helix length");
     assert_rel_close(got_helix, expected_helix, 1e-9, "analytic helix");
 

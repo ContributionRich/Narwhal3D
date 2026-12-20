@@ -13,6 +13,7 @@
 //! STEP AP214/AP203 export reads exclusively from the transformed exact
 //! analytic master and refuses mesh-only objects.
 
+use crate::detmath::DetMath;
 use crate::obj::format_9g;
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -2071,7 +2072,7 @@ fn tessellate_cylinder(
     verts.push(top_center);
     for i in 0..segs {
         let ang = std::f64::consts::TAU * (i as f64) / (segs as f64);
-        let (s, c) = ang.sin_cos();
+        let (s, c) = ang.dsin_cos();
         let radial = [
             (cyl.frame.x_axis[0] * c + cyl.frame.y_axis[0] * s) * cyl.radius,
             (cyl.frame.x_axis[1] * c + cyl.frame.y_axis[1] * s) * cyl.radius,
@@ -2113,10 +2114,10 @@ fn tessellate_sphere(
     let mut tris = Vec::new();
     for lat in 0..=lat_segs {
         let phi = std::f64::consts::PI * (lat as f64) / (lat_segs as f64);
-        let (sp, cp) = phi.sin_cos();
+        let (sp, cp) = phi.dsin_cos();
         for lon in 0..lon_segs {
             let theta = std::f64::consts::TAU * (lon as f64) / (lon_segs as f64);
-            let (st, ct) = theta.sin_cos();
+            let (st, ct) = theta.dsin_cos();
             let lx = sp * ct * sphere.radius;
             let ly = sp * st * sphere.radius;
             let lz = cp * sphere.radius;
