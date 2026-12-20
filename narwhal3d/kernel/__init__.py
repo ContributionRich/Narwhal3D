@@ -1104,23 +1104,28 @@ def register_master_bytes(proxy, data, wrapper_type=None):
     return register_master(proxy, admit_master_bytes(data, wrapper_type))
 
 
-def cold_master_brep(geom):
-    """Optional `(bytes, wrapper)` for an exact master with no live decoded handle.
-
-    Once a legacy consumer materializes the handle, its in-place edits can change
-    the current shape without changing the store generation. Never serve those
-    registration bytes as the current master in that case.
-    """
+def cold_master_identity(geom):
+    """Native identity without reading master bytes or materializing a handle."""
     key = master_key_of(geom)
     if not key:
         return None
     store = master_store()
-    generation = store.info(key)[0]
+    generation, _, digest, _ = store.info(key)
     if not generation or (key, generation) in _DECODED:
         return None
     wrapper = store.read(key, 1, generation).decode('ascii')
-    if wrapper == OPAQUE_WRAPPER:
+    if wrapper == OPAQUE_WRAPPER or (key, generation) in _DECODED:
         return None
+    return key, generation, digest, wrapper
+
+
+def cold_master_brep(geom):
+    """Optional `(bytes, wrapper)`; never serve stale bytes for a live OCP handle."""
+    identity = cold_master_identity(geom)
+    if identity is None:
+        return None
+    key, generation, _, wrapper = identity
+    store = master_store()
     data = store.read(key, 0, generation)
     if (key, generation) in _DECODED or store.info(key)[0] != generation:
         return None

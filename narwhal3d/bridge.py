@@ -4736,6 +4736,12 @@ def subobject_source_fingerprint(geom, *, source=None):
         return None
     try:
         kernel = _kernel()
+        cold = kernel.cold_master_identity(geom)
+        if cold is not None:
+            document = None if source == "master" else curve_fingerprint(geom)
+            if document is None and source != "master":
+                return None
+            return ("master", document, cold[-1], ("cold", *cold[:3]))
         master = kernel.master_of(geom)
         if source == "recipe" and master is None and _occt() is not None:
             recipe = geom.GetUserString(kernel.RECIPE_KEY)
@@ -5071,6 +5077,13 @@ def subobject_parts(geom):
 
     Not cached: the caller should keep the result for an object until it changes.
     """
+    if isinstance(geom, (r3.Brep, r3.Extrusion, r3.Surface)):
+        cold = _kernel().cold_master_brep(geom)
+        occt = _occt()
+        if cold is not None and occt is not None:
+            parts = occt.subobject_topology_bytes(cold[0])
+            parts["source"] = "master"
+            return parts
     try:
         raw = geom.GetUserString(_kernel().RECIPE_KEY)   # read BEFORE the replay
     except Exception:  # noqa: BLE001

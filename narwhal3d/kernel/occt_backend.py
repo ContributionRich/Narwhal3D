@@ -1731,10 +1731,14 @@ def subobject_topology(shape, deflection=DISPLAY_DEFLECTION, angle=DISPLAY_ANGLE
     simply absent, so the other ids do not shift.
     """
     _need()
+    return subobject_topology_bytes(_distance_bytes(shape), deflection, angle)
+
+
+def subobject_topology_bytes(data, deflection=DISPLAY_DEFLECTION, angle=DISPLAY_ANGLE):
+    """Hit-test topology for exact master bytes; tessellation is display only."""
     import ctypes
     from .. import native_geometry
 
-    data = _distance_bytes(shape)
     detail = ctypes.create_string_buffer(512)
     with native_geometry._lock:
         fn = _native_distance_fn(native_geometry, "subobject_topology")

@@ -204,14 +204,25 @@ class ImmutableMasterRegistrationTests(unittest.TestCase):
                 kernel.register_master_bytes(proxy, bytearray(data))
             kernel.register_master_bytes(proxy, data)
             self.assertEqual(kernel.cold_master_brep(proxy), (data, 'TopoDS_Solid'))
+            fingerprint = bridge.subobject_source_fingerprint(proxy, source='master')
+            parts = bridge.subobject_parts(proxy)
+            self.assertEqual(parts['source'], 'master')
+            self.assertEqual(len(parts['faces']), 3)
+            self.assertIsNotNone(fingerprint)
+            self.assertEqual(bridge.subobject_source_fingerprint(proxy, source='master'), fingerprint)
         from OCP.gp import gp_Trsf, gp_Vec
         from OCP.TopLoc import TopLoc_Location
         shape = kernel.master_of(proxy)
+        warm = bridge.subobject_source_fingerprint(proxy, source='master')
+        self.assertNotEqual(warm, fingerprint)
+        self.assertEqual(bridge.subobject_parts(proxy), parts)
         translation = gp_Trsf()
         translation.SetTranslation(gp_Vec(10, 0, 0))
         shape.Move(TopLoc_Location(translation))
         self.assertIs(kernel.master_of(proxy), shape)
         self.assertGreater(x_range(shape)[0], 7)
+        self.assertNotEqual(bridge.subobject_source_fingerprint(proxy, source='master'), warm)
+        self.assertEqual(min(p[0] for _, p in bridge.subobject_parts(proxy)['vertices']), 12)
         self.assertIsNone(kernel.cold_master_brep(proxy))
 
     def test_historical_bytes_one_undo_and_document_reload(self):
