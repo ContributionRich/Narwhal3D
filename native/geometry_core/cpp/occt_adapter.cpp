@@ -172,10 +172,13 @@ static std::atomic<HeightFieldSolver> g_height_field_solver{nullptr};
 // official libraries fails at link time instead of mixing ABIs at run time.
 #include <BRepBlend_RstRstConstRad.hxx>
 #include <Message_ThreadUserBreak.hxx>
+// volatile: the compiler may not fold the addresses away, so the references
+// reach the linker (an executable fails to link, a shared library to load).
+static bool (*volatile g_patched_user_break)() = &Message_ThreadUserBreak::UserBreak;
+static decltype(&BRepBlend_RstRstConstRad::BallOnTwoCurves) volatile g_patched_ball_on_two_curves =
+    &BRepBlend_RstRstConstRad::BallOnTwoCurves;
 extern "C" std::int32_t narwhal_occt_adapter_patched_kernel() noexcept {
-  bool (*const user_break)() = &Message_ThreadUserBreak::UserBreak;
-  const auto ball_on_two_curves = &BRepBlend_RstRstConstRad::BallOnTwoCurves;
-  return user_break != nullptr && ball_on_two_curves != nullptr ? 1 : 0;
+  return g_patched_user_break != nullptr && g_patched_ball_on_two_curves != nullptr ? 1 : 0;
 }
 #endif
 
