@@ -17,11 +17,18 @@ use std::{
 };
 
 /// `(label, anchor, mutant)` rows; each anchor must occur exactly once.
-const MUTANTS: &[(&str, &str, &str)] = &[(
-    "diffuse-ambient-changed",
-    "pub const DIFFUSE_AMBIENT: f64 = 0.18;",
-    "pub const DIFFUSE_AMBIENT: f64 = 0.19;",
-)];
+const MUTANTS: &[(&str, &str, &str)] = &[
+    (
+        "diffuse-ambient-changed",
+        "pub const DIFFUSE_AMBIENT: f64 = 0.18;",
+        "pub const DIFFUSE_AMBIENT: f64 = 0.19;",
+    ),
+    (
+        "zebra-stripe-frequency-changed",
+        "pub const ZEBRA_STRIPE_FREQUENCY: f64 = 9.0;",
+        "pub const ZEBRA_STRIPE_FREQUENCY: f64 = 8.0;",
+    ),
+];
 const TEST: &str = "display_modes::tests::diagnostic_styles_are_rust_owned_and_reject_catalog_ids";
 
 fn copy_dir(source: &Path, dest: &Path) {

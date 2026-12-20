@@ -8,7 +8,8 @@
 //! shading/overlay parameters, case-insensitive lookup, shortcut resolution,
 //! and Blender viewport shading readback classification.
 //!
-//! It also registers the diagnostic display modes (`Diffuse`, `Chrome`, ...)
+//! It also registers the diagnostic display modes (`Diffuse`, `Chrome`,
+//! `Zebra`, ...)
 //! with their shader parameters and color ramps. Diagnostic modes are
 //! draw-only overlays over the viewport tessellation and are **off by
 //! default**: they live in their own registry, are absent from the canonical
@@ -215,16 +216,18 @@ pub fn policy_by_id(mode_id: u32) -> Option<DisplayModePolicy> {
 pub const DIAGNOSTIC_MODE_ID_BASE: u32 = 0x100;
 
 /// Number of registered diagnostic display modes.
-pub const DIAGNOSTIC_MODE_COUNT: usize = 2;
+pub const DIAGNOSTIC_MODE_COUNT: usize = 3;
 
 /// Diagnostic display-mode IDs (stable registry order).
 pub const DIAGNOSTIC_DIFFUSE: u32 = DIAGNOSTIC_MODE_ID_BASE;
 pub const DIAGNOSTIC_CHROME: u32 = DIAGNOSTIC_MODE_ID_BASE + 1;
+pub const DIAGNOSTIC_ZEBRA: u32 = DIAGNOSTIC_MODE_ID_BASE + 2;
 
 /// Diagnostic shader style tags (`DiagnosticMode::style`), one per diagnostic
 /// display mode. The host shader glue switches on these; it owns no parameters.
 pub const STYLE_DIFFUSE: u32 = 0;
 pub const STYLE_CHROME: u32 = 1;
+pub const STYLE_ZEBRA: u32 = 2;
 
 /// Diffuse diagnostic style (`OURS`): matte lambert ramp with a small ambient
 /// floor so faces turned away from the key light stay readable.
@@ -239,6 +242,15 @@ pub const CHROME_AMBIENT: f64 = 0.05;
 pub const CHROME_RAMP_LOW: [f64; 4] = [0.08, 0.09, 0.11, 1.0];
 pub const CHROME_RAMP_MID: [f64; 4] = [0.55, 0.58, 0.62, 1.0];
 pub const CHROME_RAMP_HIGH: [f64; 4] = [0.98, 0.98, 0.99, 1.0];
+
+/// Zebra diagnostic style (`OURS`): alternating dark/light bands on the
+/// reflection direction, one band every `2*pi / ZEBRA_STRIPE_FREQUENCY`
+/// radians. Display only: the bands show surface flow, they measure nothing.
+pub const ZEBRA_STRIPE_FREQUENCY: f64 = 9.0;
+pub const ZEBRA_AMBIENT: f64 = 0.0;
+pub const ZEBRA_RAMP_LOW: [f64; 4] = [0.02, 0.02, 0.02, 1.0];
+pub const ZEBRA_RAMP_MID: [f64; 4] = [0.5, 0.5, 0.5, 1.0];
+pub const ZEBRA_RAMP_HIGH: [f64; 4] = [0.98, 0.98, 0.98, 1.0];
 
 /// One registered diagnostic display mode.
 ///
@@ -314,6 +326,17 @@ pub const DIAGNOSTIC_MODES: [DiagnosticMode; DIAGNOSTIC_MODE_COUNT] = [
         CHROME_RAMP_LOW,
         CHROME_RAMP_MID,
         CHROME_RAMP_HIGH,
+    ),
+    diagnostic_mode(
+        DIAGNOSTIC_ZEBRA,
+        "Zebra",
+        STYLE_ZEBRA,
+        ZEBRA_STRIPE_FREQUENCY,
+        0.0,
+        ZEBRA_AMBIENT,
+        ZEBRA_RAMP_LOW,
+        ZEBRA_RAMP_MID,
+        ZEBRA_RAMP_HIGH,
     ),
 ];
 
@@ -822,7 +845,7 @@ mod tests {
 
     #[test]
     fn diagnostic_modes_are_registered_off_by_default() {
-        assert_eq!(DIAGNOSTIC_MODE_COUNT, 2);
+        assert_eq!(DIAGNOSTIC_MODE_COUNT, 3);
         // The canonical shortcut catalog is unchanged, so no diagnostic mode
         // is selectable, listed in the panel or drawn by the existing host.
         assert_eq!(narwhal_pure_core_display_mode_count(), 5);
@@ -843,6 +866,7 @@ mod tests {
         // Registry IDs are stable, distinct and never reused by the catalog.
         assert_eq!(DIAGNOSTIC_MODES[0].id, DIAGNOSTIC_DIFFUSE);
         assert_eq!(DIAGNOSTIC_MODES[1].id, DIAGNOSTIC_CHROME);
+        assert_eq!(DIAGNOSTIC_MODES[2].id, DIAGNOSTIC_ZEBRA);
         // No diagnostic mode hijacks an existing Ctrl+Alt shortcut.
         assert!(policy_by_shortcut(b'D').is_none());
         assert!(policy_by_shortcut(b'C').is_none());
@@ -870,6 +894,16 @@ mod tests {
         assert_eq!(chrome.ramp_low, [0.08, 0.09, 0.11, 1.0]);
         assert_eq!(chrome.ramp_mid, [0.55, 0.58, 0.62, 1.0]);
         assert_eq!(chrome.ramp_high, [0.98, 0.98, 0.99, 1.0]);
+
+        let zebra = diagnostic_style_by_id(DIAGNOSTIC_ZEBRA).unwrap();
+        assert_eq!(zebra.mode_id, 0x102);
+        assert_eq!(zebra.style, 2);
+        assert_eq!(zebra.stripe_frequency, 9.0);
+        assert_eq!(zebra.curvature_scale, 0.0);
+        assert_eq!(zebra.ambient, 0.0);
+        assert_eq!(zebra.ramp_low, [0.02, 0.02, 0.02, 1.0]);
+        assert_eq!(zebra.ramp_mid, [0.5, 0.5, 0.5, 1.0]);
+        assert_eq!(zebra.ramp_high, [0.98, 0.98, 0.98, 1.0]);
 
         // Catalog IDs never alias a diagnostic style.
         for mode_id in 0..TOTAL_MODE_COUNT as u32 {
