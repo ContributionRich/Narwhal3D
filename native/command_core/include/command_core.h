@@ -110,6 +110,7 @@ extern "C" {
 #define NC_COMMAND_MOVE_FACE 55u /* surface_cmds */
 #define NC_COMMAND_MOVE_EDGE 56u /* surface_cmds */
 #define NC_COMMAND_SWEEP2 69u /* surface_cmds */
+#define NC_COMMAND_EXTRUDE 92u /* #1219: curves or surfaces, straight or tapered, with the popup's parameter set */
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
 #define NC_COMMAND_ORIENT 71u /* two reference points onto two target points; Scale No/1D/3D; TRANSFORM_OBJECTS / COPY_TRANSFORMED */
 #define NC_COMMAND_ORIENT3PT 72u /* three reference points onto three target points; Scale; TRANSFORM_OBJECTS / COPY_TRANSFORMED */
@@ -403,6 +404,20 @@ extern "C" {
 #define NC_TRIM_ITEM_SURFACE 1u
 #define NC_TRIM_JOINED 1u
 #define NC_TRIM_REMOVED_WRAPS 2u
+/* The unified Extrude (#1219). nc_session_effect_names = the profiles in selection
+ * order. nc_session_effect_points = [[distance, flags, taper_deg], unit direction];
+ * flags use NC_EXTRUDE_CMD_* and bits 8-9 hold the corner style (0 Sharp, 1 Round,
+ * 2 Smooth). taper_deg is the effective draft in degrees, positive growing outward;
+ * the host negates it for the kernel's inward-positive draft. APPLIED revision >
+ * effect_revision, text = created display names joined by ", ". */
+#define NC_EFFECT_EXTRUDE 88u
+#define NC_EXTRUDE_CMD_BOTH_SIDES 1u
+#define NC_EXTRUDE_CMD_SOLID 2u
+#define NC_EXTRUDE_CMD_DELETE_INPUT 4u
+#define NC_EXTRUDE_CMD_KEEP_ORIGINAL 8u
+#define NC_EXTRUDE_CMD_CLAMPED 16u
+#define NC_EXTRUDE_CMD_SPLIT_HALVES 32u
+#define NC_EXTRUDE_CMD_CORNERS_SHIFT 8u
 #define NC_DIVIDE_ROLE_SELECT 0u
 #define NC_DIVIDE_ROLE_VALUE 1u
 #define NC_DIVIDE_ROLE_CURVES 2u
