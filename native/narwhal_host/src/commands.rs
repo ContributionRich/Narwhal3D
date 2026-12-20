@@ -126,7 +126,6 @@ pub const NATIVE_HOST_REFUSED: &[&str] = &[
     "hyperbola",
     "projecttocplane",
     "select",
-    "zoom",
     "plan",
     "seldup",
     "selname",

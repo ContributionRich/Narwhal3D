@@ -489,7 +489,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard, mode settings).
-pub const HOST_RUN_COMMANDS: [&str; 80] = [
+pub const HOST_RUN_COMMANDS: [&str; 81] = [
     "Text",
     "Leader",
     "Dim",
@@ -514,6 +514,7 @@ pub const HOST_RUN_COMMANDS: [&str; 80] = [
     "ProjectOsnap",
     "SnapToLocked",
     "GumballAlignment",
+    "Zoom",
     "Gumball",
     "HideSwap",
     "LockSwap",
@@ -3117,6 +3118,7 @@ impl App {
             "ProjectOsnap",
             "SnapToLocked",
             "GumballAlignment",
+            "Zoom",
         ]
         .into_iter()
         .find(|w| w.eq_ignore_ascii_case(word))?;
@@ -3342,6 +3344,39 @@ impl App {
                     )),
                 }
             }
+            "Zoom" => {
+                let (mut all, mut action, mut bad) = (false, None, None);
+                for o in line.split_whitespace().skip(1) {
+                    if o.eq_ignore_ascii_case("all") {
+                        all = true;
+                    } else if o.eq_ignore_ascii_case("extents") {
+                        action = Some("Extents");
+                    } else if o.eq_ignore_ascii_case("selected") {
+                        action = Some("Selected");
+                    } else if o.eq_ignore_ascii_case("1to1") {
+                        action = Some("1to1");
+                    } else if o.eq_ignore_ascii_case("dynamic") {
+                        action = Some("Dynamic");
+                    } else {
+                        bad = Some(o);
+                        break;
+                    }
+                }
+                match (bad, action) {
+                    (Some(o), _) => Err(format!(
+                        "Zoom: unknown option {o:?} (options: Extents, Selected, All, 1to1, \
+                         Dynamic)"
+                    )),
+                    (None, None) => Ok("Zoom ( Extents Selected All 1to1 Dynamic ):".into()),
+                    (None, Some("1to1")) => {
+                        Err("Zoom: 1to1 is not implemented in the native host yet".into())
+                    }
+                    (None, Some("Dynamic")) => {
+                        Err("Zoom: Dynamic is not implemented in the native host yet".into())
+                    }
+                    (None, Some(a)) => Ok(self.zoom_to(a == "Selected", all)),
+                }
+            }
             _ => self.swap_modes(name),
         };
         match done {
@@ -3355,6 +3390,55 @@ impl App {
             upload: true,
             geometry: true,
         })
+    }
+
+    /// Zoom Extents / Selected in the active view (or every visible view with All).
+    fn zoom_to(&mut self, selected: bool, all: bool) -> String {
+        let bounds = if selected {
+            let (mut lo, mut hi, mut any) = ([f64::MAX; 3], [f64::MIN; 3], false);
+            for &k in &self.scene.selected {
+                let Some((a, b)) = self
+                    .scene
+                    .doc
+                    .objects
+                    .get(k as usize)
+                    .and_then(|o| crate::geom::bounds(&o.geometry))
+                else {
+                    continue;
+                };
+                for i in 0..3 {
+                    lo[i] = lo[i].min(a[i]);
+                    hi[i] = hi[i].max(b[i]);
+                }
+                any = true;
+            }
+            any.then_some((lo, hi))
+        } else {
+            crate::tess::bounds(&self.scene.shaded, &self.scene.wires)
+        };
+        let Some((lo, hi)) = bounds else {
+            return if selected {
+                "Zoom: select objects first".into()
+            } else {
+                "Zoom: nothing to frame".into()
+            };
+        };
+        let views: Vec<usize> = if all {
+            self.scene.visible_views()
+        } else {
+            vec![self.scene.active]
+        };
+        for v in views {
+            self.scene.views[v].camera.zoom_extents(lo, hi);
+        }
+        format!(
+            "Zoomed {}",
+            if selected {
+                "to the selection"
+            } else {
+                "to the extents"
+            }
+        )
     }
 
     /// HideSwap / LockSwap / Isolate / Unisolate as one object-mode transaction.
@@ -5655,6 +5739,66 @@ mod tests {
             last(&a).contains("Object alignment is not implemented"),
             "{}",
             last(&a)
+        );
+    }
+
+    /// Zoom Extents frames everything, Zoom Selected the selection, and All frames
+    /// every visible view; 1to1 and Dynamic are refused by name and change nothing.
+    #[test]
+    fn zoom_extents_and_selected_frame_the_view() {
+        let mut a = four_views();
+        for (id, pts) in [
+            (1u8, [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]]),
+            (2, [[10.0, 10.0, 0.0], [12.0, 10.0, 0.0]]),
+        ] {
+            a.scene.doc.objects.push(crate::document::Object {
+                id: [id; 16],
+                color: crate::edit::DEFAULT_COLOR,
+                geometry: Geometry::Curve(crate::geom::polyline(&pts)),
+            });
+        }
+        a.scene.rebuild();
+        a.scene.selected = vec![1];
+        typed(&mut a, "Zoom Selected\n");
+        let t = a.scene.camera().target;
+        assert!(
+            (t[0] - 11.0).abs() < 1e-9 && (t[1] - 10.0).abs() < 1e-9,
+            "{t:?}"
+        );
+        typed(&mut a, "Zoom Extents\n");
+        let t = a.scene.camera().target;
+        assert!(
+            (t[0] - 6.0).abs() < 1e-9 && (t[1] - 5.0).abs() < 1e-9,
+            "{t:?}"
+        );
+        let before: Vec<f64> = a.scene.views.iter().map(|v| v.camera.distance).collect();
+        typed(&mut a, "Zoom All Extents\n");
+        let after: Vec<f64> = a.scene.views.iter().map(|v| v.camera.distance).collect();
+        assert_eq!(after.len(), 4, "four views");
+        assert!(
+            before.iter().zip(&after).any(|(b, a)| (b - a).abs() > 1e-9),
+            "All reframes the other viewports too"
+        );
+        assert!(a
+            .scene
+            .views
+            .iter()
+            .all(|v| (v.camera.target[0] - 6.0).abs() < 1e-9));
+        let before = a.scene.camera().distance;
+        typed(&mut a, "Zoom 1to1\n");
+        assert_eq!(
+            last(&a),
+            "Zoom: 1to1 is not implemented in the native host yet"
+        );
+        typed(&mut a, "Zoom Dynamic\n");
+        assert_eq!(
+            last(&a),
+            "Zoom: Dynamic is not implemented in the native host yet"
+        );
+        assert_eq!(
+            a.scene.camera().distance,
+            before,
+            "a refusal changes nothing"
         );
     }
 
