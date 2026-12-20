@@ -343,6 +343,13 @@ pub fn manifest(request: &ManifestRequest) -> Result<Value, &'static str> {
                         matches!(tool.name.as_str(), "narwhal_inspect" | "narwhal_measure");
                     (tool_blockers.is_empty(), tool_blockers, false, kernel)
                 }
+                "narwhal_workspace" => {
+                    // Executable in both MetadataOnly and Modeling scopes; when
+                    // no viewport or UI snapshot exists, the response keeps the
+                    // missing fields explicitly unavailable instead of fabricating
+                    // a default World Top plane or fake view.
+                    (true, Vec::new(), false, false)
+                }
                 name if crate::catalog::canonical(name).is_some() || name == TOOL_NAME => {
                     (true, Vec::new(), false, false)
                 }

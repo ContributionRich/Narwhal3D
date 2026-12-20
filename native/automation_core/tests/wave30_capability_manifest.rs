@@ -87,7 +87,7 @@ fn metadata_only_manifest_is_read_only_with_modeling_unavailable() {
         assert_eq!(e["host_admitted"], false, "{name}");
         assert_eq!(e["executable"], false, "{name}");
     }
-    // Metadata reads themselves stay executable in this scope.
+    // Metadata reads themselves stay executable in this scope, even when hooks are absent.
     for name in [
         "narwhal_application_info",
         "narwhal_document_summary",
@@ -101,6 +101,15 @@ fn metadata_only_manifest_is_read_only_with_modeling_unavailable() {
         assert_eq!(e["requires_local_review"], false, "{name}");
         assert!(e["blockers"].as_array().unwrap().is_empty(), "{name}");
     }
+    let modeling_no_hooks = capability_manifest::manifest(&ManifestRequest::modeling_review(
+        HostHooks::metadata_only(),
+    ))
+    .unwrap();
+    let ws = entry(&modeling_no_hooks, "narwhal_workspace");
+    assert_eq!(ws["host_admitted"], true);
+    assert_eq!(ws["executable"], true);
+    assert_eq!(ws["requires_local_review"], false);
+    assert!(ws["blockers"].as_array().unwrap().is_empty());
 }
 
 #[test]

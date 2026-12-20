@@ -323,6 +323,13 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             "plan": workspace::validate_create_layer(layers, &name, parent_id.as_deref())?,
         }));
     }
+    if let Input::ValidateWorkspaceSnapshot { snapshot } = request {
+        let validated = workspace::validate_workspace_snapshot(&snapshot)?;
+        return Ok(json!({
+            "status": "workspace_snapshot_validated",
+            "snapshot": validated,
+        }));
+    }
     if let Input::ValidateUpdateLayer {
         layers,
         current_layer_id,

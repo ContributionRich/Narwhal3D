@@ -44,7 +44,7 @@ pub const READS: [(&str, &str, &str); 12] = [
     (
         "narwhal.workspace",
         "narwhal_workspace",
-        "Read units, tolerance, current layer and busy command; missing phase/CPlane/view hooks are explicit.",
+        "Read units, tolerance, current layer, active command/phase, active CPlane frame, and view name/projection when a viewport exists; missing UI or viewport stays explicitly unavailable.",
     ),
     (
         "narwhal.components",

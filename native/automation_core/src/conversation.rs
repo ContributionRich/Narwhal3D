@@ -4437,6 +4437,9 @@ pub enum Input {
         #[serde(deserialize_with = "crate::workspace::explicit_parent")]
         parent_id: Option<String>,
     },
+    ValidateWorkspaceSnapshot {
+        snapshot: Value,
+    },
     ValidateUpdateLayer {
         layers: Vec<crate::workspace::NamedLayerRow>,
         #[serde(deserialize_with = "crate::workspace::explicit_parent")]

@@ -10656,6 +10656,31 @@
       "issue": 381,
       "note": "Inline retirement: deleted double-click timing, relocate prompt/commit formatting, menu row formatting, and menu action dispatch policy bodies in narwhal3d/ui.py; Blender bpy operator/layout/app_state host glue remains.",
       "inline": true
+    },
+    {
+      "id": "automation-tools-validate-workspace-snapshot",
+      "python_file": "narwhal3d/automation_tools.py",
+      "symbols": [
+        "ApplicationReader._validate_workspace_snapshot"
+      ],
+      "bytes": 1330,
+      "native_adapter": null,
+      "native_replacement": "native/automation_core/src/workspace.rs validate_workspace_snapshot",
+      "status": "retired",
+      "reachable": "none: ApplicationReader._validate_workspace_snapshot deleted; ApplicationReader._workspace validates snapshots via ai_assistant.validate_workspace_snapshot -> narwhal_workflow_json validate_workspace_snapshot",
+      "evidence": {
+        "tests": [
+          "native/automation_core/tests/workspace_snapshot_policy.rs",
+          "spike/test_ai_workspace.py",
+          "spike/test_automation_context.py"
+        ],
+        "mutants": [
+          "native/automation_core/src/workspace.rs validate_view bypasses MAX_VIEW_NAME_CHARS (256) check: ffi_rejects_missing_extra_duplicate_and_malformed_snapshot_fields RED, restored GREEN",
+          "narwhal3d/ai_workspace.py WorkspaceSnapshots.workspace returns World Top CPlane when area is None: test_unavailable_ui_or_pane_never_reads_fallback RED, restored GREEN"
+        ]
+      },
+      "issue": 1045,
+      "note": "Deleted ApplicationReader._validate_workspace_snapshot in narwhal3d/automation_tools.py; schema validation and independent snapshot copying moved to native/automation_core/src/workspace.rs."
     }
   ],
   "tooling_entries": [
