@@ -50,6 +50,7 @@ pub mod planarsrf_plan;
 pub mod plane;
 pub mod purge_session;
 pub mod pyramid;
+pub mod sel_block_instance;
 pub mod selected_modes;
 pub mod show_edges;
 pub mod show_edges_off;
