@@ -144,6 +144,7 @@ pub(crate) struct Export {
     pub document_text: Vec<(String, String)>,
     pub cplanes: Vec<NamedCPlane>,
     pub views: Vec<NamedView>,
+    pub viewport_views: Vec<NamedView>,
     pub linetypes: Vec<Linetype>,
     pub layer_linetypes: HashMap<Id, Id>,
     pub dim_styles: Vec<DimStyle>,
@@ -270,6 +271,9 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
     let views = (0..r.u32()? as usize)
         .map(|i| r.view(i))
         .collect::<Result<Vec<_>>>()?;
+    let viewport_views = (0..r.u32()? as usize)
+        .map(|i| r.view(i))
+        .collect::<Result<Vec<_>>>()?;
     let mut linetypes = Vec::new();
     for _ in 0..r.u32()? {
         let id = r.id()?;
@@ -322,6 +326,7 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
         document_text,
         cplanes,
         views,
+        viewport_views,
         linetypes,
         layer_linetypes,
         dim_styles,
@@ -605,6 +610,20 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
             }
             w.p3(&v.target);
         }
+    }
+    w.u32(doc.viewport_views.len() as u32);
+    for v in &doc.viewport_views {
+        w.id(v.id);
+        w.str(&v.name);
+        w.u8(v.parallel as u8);
+        w.p3(&v.location);
+        w.p3(&v.direction);
+        w.p3(&v.up);
+        for f in v.frustum {
+            w.f64(f);
+        }
+        w.p3(&v.target);
+        w.id(v.display_mode);
     }
     w.0
 }

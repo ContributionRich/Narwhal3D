@@ -753,12 +753,25 @@ impl App {
             .authority
             .as_ref()
             .and_then(|a| a.doc.viewport_layout().map(str::to_string));
+        // A file written by another host may have no Narwhal layout JSON.
+        if saved.is_none() {
+            if let Some(a) = &self.history.authority {
+                for (pane, stored) in self.scene.views.iter_mut().zip(a.doc.viewport_views()) {
+                    if let Some(mode) = Mode::IMPLEMENTED
+                        .iter()
+                        .find(|m| m.document_id() == stored.display_mode)
+                    {
+                        pane.mode = *mode;
+                    }
+                }
+            }
+        }
         if let Some(j) = saved {
             if let Err(e) = self.scene.restore_layout(&j) {
                 self.hud.cmd.message(e);
             }
-            self.sync();
         }
+        self.sync();
     }
 
     /// The startup document is what the user started from: nothing is unsaved yet.
@@ -1205,6 +1218,7 @@ impl App {
         }
         // The panes (cameras, construction planes, layout) are saved with the document.
         a.doc.set_viewport_layout(&self.scene.layout_json());
+        a.doc.set_viewport_views(self.scene.document_views());
         a.save(&path)
             .map_err(|e| format!("Save: {}", crate::authority::save_hint(&e, &path)))?;
         if let Some(e) = a.doc.preview_error() {

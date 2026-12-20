@@ -114,6 +114,23 @@ pub const WIDE: &[(f32, f32)] = &[(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)
 pub const CREASE_COS: f32 = 0.766; // cos 40 degrees
 
 impl Mode {
+    /// MEASURED: pinned openNURBS ON_StandardDisplayModeId constants.
+    pub fn document_id(self) -> narwhal_host_document::Id {
+        let uuid = match self {
+            Self::Wireframe => "1311adcb-d89e-4051-a3f0-f64441fb8ec6",
+            Self::Shaded => "8bc8debe-c83b-4c47-b13c-9db074510cac",
+            Self::Rendered => "cae60bae-2d51-4299-abf7-a339fca86f3b",
+            Self::Ghosted => "ff608b97-81d3-4186-831c-41f7dc140881",
+            Self::XRay => "b5c19d5d-0aec-4ff7-a10e-e052e660263a",
+            Self::Technical => "63612c72-778f-4afd-b81b-17426fdfe8a6",
+            Self::Pen => "f4616fa5-a831-4620-a97e-9b807d5ec376",
+            Self::Artistic => "b46ab226-05a0-4568-b454-4b1ab721c675",
+        };
+        narwhal_host_document::Id::parse_uuid(uuid).expect("standard display UUID")
+    }
+}
+
+impl Mode {
     /// The implemented modes in the Blender app's catalog order (`views.DISPLAY_MODES`
     /// filtered on `implemented`, as its Display panel lists them).
     pub const IMPLEMENTED: [Mode; 8] = [
@@ -1470,7 +1487,7 @@ impl Renderer {
                 pass.draw(0..p.count, 0..1);
             }
             // NEW X-Ray: every edge and curve shows through every face.
-            pass.set_pipeline(if mode == Mode::XRay {
+            pass.set_pipeline(if matches!(mode, Mode::Ghosted | Mode::XRay) {
                 &self.lines_through
             } else {
                 &self.lines
