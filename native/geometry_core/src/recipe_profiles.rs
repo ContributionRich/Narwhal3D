@@ -1230,7 +1230,7 @@ mod tests {
         // 2. A 5 degree draft grows the top by 10*tan(5 deg) on each side within 1e-9.
         // The kernel's draft sign is ExtrudeCrvTapered's: positive drafts inward.
         let grow = 5.0_f64;
-        let g = h * grow.to_radians().tan();
+        let g = h * narwhal_detmath::DetMath::dtan(grow.to_radians());
         let grown = replay(&prism(r#","draft":-5.0"#)).expect("outward draft replays");
         let b = bbox(&grown);
         for (got, want) in [

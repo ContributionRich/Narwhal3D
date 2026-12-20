@@ -137,6 +137,7 @@ pub const NATIVE_HOST_REFUSED: &[&str] = &[
     "selkeyvalue",
     "sellayer",
     "selbadobjects",
+    "selnonmanifold",
     "showselected",
     "unlockselected",
     "rename",
@@ -1156,6 +1157,15 @@ mod tests {
                 continue;
             };
             if narwhal_command_core::catalog::HOST_ONLY.contains(&id) {
+                continue;
+            }
+            // No catalog row can start a NATIVE_ONLY command; it must not be listed as
+            // wired either (see the assertion after the loop).
+            if narwhal_command_core::catalog::NATIVE_ONLY.contains(&id) {
+                assert!(
+                    !NATIVE_HOST_COMMANDS.contains(&id),
+                    "{id:?} is wired: drop it from NATIVE_ONLY"
+                );
                 continue;
             }
             seen += 1;

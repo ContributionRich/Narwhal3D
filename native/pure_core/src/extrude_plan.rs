@@ -510,7 +510,7 @@ pub fn plan_extrusion(
     let (taper_deg, clamped) = params.effective_taper_deg()?;
     // Each side of a BothSides extrusion runs the full distance from the profile.
     let side_length = d.abs();
-    let taper_growth = side_length * taper_deg.to_radians().tan();
+    let taper_growth = side_length * narwhal_detmath::DetMath::dtan(taper_deg.to_radians());
     if taper_deg < 0.0 && profile_extent.is_finite() && profile_extent + taper_growth <= 1e-12 {
         return Err(ERR_TAPER_COLLAPSE);
     }
@@ -1009,7 +1009,7 @@ mod tests {
         )
         .unwrap();
         assert!(tapered_both.split_halves());
-        assert!((tapered_both.taper_growth - 4.0 * 5.0_f64.to_radians().tan()).abs() < 1e-12);
+        assert!((tapered_both.taper_growth - 4.0 * 5.0_f64.to_radians().dtan()).abs() < 1e-12);
         assert!(!tapered_both.clamped());
     }
 

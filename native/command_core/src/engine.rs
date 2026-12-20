@@ -154,9 +154,9 @@ pub enum CommandId {
     MoveFace = 55,
     MoveEdge = 56,
     Sweep2 = 69,
-        /// The unified Extrude: curves and surfaces, straight or tapered, with the
-        /// popup's parameters planned by `narwhal_pure_core::extrude_plan`.
-        Extrude = 92,
+    /// The unified Extrude: curves and surfaces, straight or tapered, with the
+    /// popup's parameters planned by `narwhal_pure_core::extrude_plan`.
+    Extrude = 92,
 }
 
 impl CommandId {
@@ -1475,10 +1475,10 @@ pub enum EffectKind {
     MoveFace = 53,
     MoveEdge = 54,
     CreateSweep2 = 67,
-        /// The unified Extrude (#1219): `nc_session_effect_names` gives the profiles in
-        /// selection order; `nc_session_effect_points` gives `[[distance, flags, taper_deg],
-        /// unit direction]` (`EXTRUDE_CMD_*`; corners in bits 8-9).
-        Extrude = 88,
+    /// The unified Extrude (#1219): `nc_session_effect_names` gives the profiles in
+    /// selection order; `nc_session_effect_points` gives `[[distance, flags, taper_deg],
+    /// unit direction]` (`EXTRUDE_CMD_*`; corners in bits 8-9).
+    Extrude = 88,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1687,8 +1687,8 @@ pub enum Payload {
     EvaluateUVPt(EvaluateUvPtRequest),
     /// One curve command's exact build (`curve_cmds`).
     Curves(Box<curve_cmds::CurveRequest>),
-        /// One unified Extrude build: names, direction, distance and popup parameters.
-        Extrude(extrude::ExtrudeCommandRequest),
+    /// One unified Extrude build: names, direction, distance and popup parameters.
+    Extrude(extrude::ExtrudeCommandRequest),
     Execute(Vec<Arg>),
 }
 

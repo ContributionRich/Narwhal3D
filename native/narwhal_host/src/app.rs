@@ -11685,7 +11685,11 @@ mod preferences {
         std::fs::write(&f, text.replace("\"Library\"", "\"Bogus\"")).unwrap();
         let mut e = app();
         e.load_prefs(f.clone());
-        assert_eq!(e.hud.chrome_state.dock_tab, DockTab::Layers, "unknown: Layers");
+        assert_eq!(
+            e.hud.chrome_state.dock_tab,
+            DockTab::Layers,
+            "unknown: Layers"
+        );
         // Without a preferences file (tests, headless) nothing is written.
         let mut c = app();
         c.hud.toggle("ortho");

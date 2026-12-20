@@ -2636,6 +2636,10 @@ mod tests {
     fn evaluate_uv_pt_create_point_is_one_undo_step() {
         let mut a = app();
         add_plane(&mut a);
+        // The authoritative document holds the plane before the command runs, so Undo
+        // has exactly the point to take back.
+        a.history.authority = None;
+        a.ensure_authority().unwrap();
         typed(&mut a, "EvaluateUVPt\nCreatePoint=Yes\n5,5,0\n");
         assert_eq!(a.scene.doc.objects.len(), 2, "{}", last(&a));
         assert!(

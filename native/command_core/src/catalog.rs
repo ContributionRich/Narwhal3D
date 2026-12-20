@@ -385,6 +385,12 @@ pub const HOST_GATED: &[(Provider, &str, CommandId)] = &[
 /// name dispatch owns them and `tests/catalog.rs` excludes them from its coverage.
 pub const HOST_ONLY: &[CommandId] = &[CommandId::ArcBlend];
 
+/// Native commands with no catalog row yet and no native-host effect handler: the
+/// unified Extrude (#1219) is planned and built in `command_core` and opened by its
+/// typed ID, but the measured registry has no entry for it and the native host does
+/// not perform its effect yet, so no catalog name can start it.
+pub const NATIVE_ONLY: &[CommandId] = &[CommandId::Extrude];
+
 fn executor_for(
     provider: Provider,
     key: &str,
