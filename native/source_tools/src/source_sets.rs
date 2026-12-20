@@ -868,6 +868,8 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/sweep_frames.rs",
             "native/pure_core/src/sweep_options.rs",
             "native/pure_core/src/tangent_circle.rs",
+            "native/pure_core/src/tangent_joins.rs",
+            "native/pure_core/tests/tangent_joins.rs",
             "native/pure_core/src/tapered_smooth_corners.rs",
             "native/pure_core/src/text_annotation.rs",
             "native/pure_core/tests/text_annotation_exact.rs",

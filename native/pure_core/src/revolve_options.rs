@@ -22,6 +22,7 @@
 //!   entered start angle).
 
 use crate::detmath::DetMath;
+use crate::tangent_joins::plan_tangent_merges;
 use crate::{checked_slice, raw_span_is_valid};
 use std::mem::{size_of, MaybeUninit};
 
@@ -108,59 +109,21 @@ pub fn validate_revolve_options(
     Ok(())
 }
 
-/// Classify whether two adjacent polycurve segment tangents meet tangentially
-/// (G1 continuous) within `angle_tol_rad`.
-///
-/// `OURS:` Degenerate (near-zero) or non-finite tangents, or invalid negative /
-/// non-finite tolerances, are conservatively classified as non-tangent (kinks)
-/// so they are never merged.
-pub fn is_tangent_join(t_prev: [f64; 3], t_next: [f64; 3], angle_tol_rad: f64) -> bool {
-    if !angle_tol_rad.is_finite() || angle_tol_rad < 0.0 {
-        return false;
-    }
-    if !t_prev.iter().all(|v| v.is_finite()) || !t_next.iter().all(|v| v.is_finite()) {
-        return false;
-    }
-    let n0 = (t_prev[0] * t_prev[0] + t_prev[1] * t_prev[1] + t_prev[2] * t_prev[2]).sqrt();
-    let n1 = (t_next[0] * t_next[0] + t_next[1] * t_next[1] + t_next[2] * t_next[2]).sqrt();
-    if n0 <= MIN_TANGENT_NORM || n1 <= MIN_TANGENT_NORM {
-        return false;
-    }
-    let u = [t_prev[0] / n0, t_prev[1] / n0, t_prev[2] / n0];
-    let v = [t_next[0] / n1, t_next[1] / n1, t_next[2] / n1];
-    let cx = u[1] * v[2] - u[2] * v[1];
-    let cy = u[2] * v[0] - u[0] * v[2];
-    let cz = u[0] * v[1] - u[1] * v[0];
-    let cross_norm = (cx * cx + cy * cy + cz * cz).sqrt();
-    let dot = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
-    let angle = cross_norm.datan2(dot);
-    angle <= angle_tol_rad
-}
+pub use crate::tangent_joins::is_tangent_join;
 
 /// Decide for each polycurve segment join whether the two adjacent segments
 /// should be merged into one exact NURBS profile curve (`true`) or kept as
 /// separate edges (`false`).
 ///
-/// - When `split_at_tangents == true`: every join returns `false` so tangent
-///   joins become joined edges and segments keep their analytic types.
-/// - When `split_at_tangents == false`: tangent joins return `true` (merge into
-///   one surface with no edge at the tangent join) and kinked joins return
-///   `false` (keep an edge at the kink).
+/// Delegates to [`crate::tangent_joins::plan_tangent_merges`] so `Revolve` and
+/// `ExtrudeCrv` / `ExtrudeSrf` share one tangent-join classifier.
 pub fn plan_revolve_tangent_merges(
     join_tangents: &[([f64; 3], [f64; 3])],
     angle_tol_rad: f64,
     split_at_tangents: bool,
 ) -> Result<Vec<bool>, RevolveTangentError> {
-    if !angle_tol_rad.is_finite() || !(0.0..=std::f64::consts::PI).contains(&angle_tol_rad) {
-        return Err(RevolveTangentError::InvalidAngleTolerance);
-    }
-    if split_at_tangents {
-        return Ok(vec![false; join_tangents.len()]);
-    }
-    Ok(join_tangents
-        .iter()
-        .map(|&(t_prev, t_next)| is_tangent_join(t_prev, t_next, angle_tol_rad))
-        .collect())
+    plan_tangent_merges(join_tangents, angle_tol_rad, split_at_tangents)
+        .map_err(|_| RevolveTangentError::InvalidAngleTolerance)
 }
 
 /// Keep an edge at every merge-planned join that lies ON the revolve axis.
@@ -519,6 +482,7 @@ fn _maybe_uninit_marker(_: MaybeUninit<f64>) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detmath::DetMath;
 
     #[test]
     fn validate_options_accepts_surface_defaults_and_refuses_unsupported() {
