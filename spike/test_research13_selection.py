@@ -271,7 +271,7 @@ ctx.model.add_object(nm, "HiddenNMMesh", 0)
 ctx.model.file.Objects[-1].Attributes.Mode = r3.ObjectMode.Hidden
 check(prop("selnonmanifold") == (["TJunctionMesh", "UnweldedTJunctionMesh"], "2 meshes added to selection."),
       "SelNonManifold selects visible, unlocked non-manifold meshes")
-tri_p = r3.Brep.CreateFromBox(r3.BoundingBox(0, 0, 0, 1, 1, 1))
+tri_p = r3.Brep.CreateFromBox(r3.Box(r3.BoundingBox(0, 0, 0, 1, 1, 1)))
 tri_p.SetUserString(bridge._kernel().DOCUMENT_FORM_KEY, "triangulated")
 ctx.model.add_object(tri_p, "TriProxy", 0)
 sel, msg = prop("selnonmanifold")
