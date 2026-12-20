@@ -300,8 +300,23 @@ fn fit_sample_count(degree: usize, span_count: usize) -> usize {
         .clamp(degree + 2, MAX_FIT_SAMPLES)
 }
 
-/// Plans and fits one single-span Bezier from the source curve.
-fn fit(curve: &Curve<'_>, verify_samples: usize) -> Result<SingleSpanCurve, SingleSpanError> {
+/// Approximates one single-span Bezier from the source curve.
+///
+/// This is an approximation, not an exact conversion: a multi-span NURBS chain
+/// generally has no same-degree single-Bezier representation of the same shape.
+/// The interior control points are least-squares fitted, with both end points
+/// pinned to the source's exact ends.
+///
+/// There is no analytic error bound. The deviation is bounded by measurement in
+/// [`deviation`]: the maximum same-parameter Euclidean distance over a dense
+/// pass (at least [`MIN_VERIFY_SAMPLES`] samples) refined by golden section
+/// around the worst sample. That measured maximum is returned in
+/// [`SingleSpanCurve::max_deviation`], and the caller refuses the result when it
+/// exceeds the requested tolerance ([`SingleSpanError::ToleranceNotMet`]).
+fn approx_fit(
+    curve: &Curve<'_>,
+    verify_samples: usize,
+) -> Result<SingleSpanCurve, SingleSpanError> {
     let p = curve.degree;
     let (t0, t1) = curve.domain();
     let span_count = curve.span_count();
@@ -460,13 +475,13 @@ pub fn convert_to_single_span(
             unchanged: true,
         });
     }
-    let fit = fit(&curve, verify_samples)?;
-    if fit.max_deviation > tolerance {
+    let fitted = approx_fit(&curve, verify_samples)?;
+    if fitted.max_deviation > tolerance {
         return Err(SingleSpanError::ToleranceNotMet {
-            best_deviation: fit.max_deviation,
+            best_deviation: fitted.max_deviation,
         });
     }
-    Ok(fit)
+    Ok(fitted)
 }
 
 #[cfg(test)]
