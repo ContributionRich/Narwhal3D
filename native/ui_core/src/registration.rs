@@ -37,6 +37,8 @@ pub const REGISTERED_CLASSES: &[&str] = &[
     "NARWHAL_OT_options_dialog",
     "NARWHAL_OT_rebuild_dialog",
     "NARWHAL_OT_rebuild_preview",
+    "NARWHAL_OT_extrude_dialog",
+    "NARWHAL_OT_extrude_reset",
     "NARWHAL_OT_ai_refresh_models",
     "NARWHAL_OT_ai_settings",
     "NARWHAL_OT_ai_read_consent",
@@ -75,9 +77,9 @@ mod tests {
 
     #[test]
     fn classes_are_unique_named_and_ordered() {
-        assert_eq!(REGISTERED_CLASSES.len(), 55);
+        assert_eq!(REGISTERED_CLASSES.len(), 57);
         assert_eq!(REGISTERED_CLASSES[0], "NARWHAL_OT_command_input");
-        assert_eq!(REGISTERED_CLASSES[54], "NARWHAL_MT_viewport_tab_add");
+        assert_eq!(REGISTERED_CLASSES[56], "NARWHAL_MT_viewport_tab_add");
         for (i, name) in REGISTERED_CLASSES.iter().enumerate() {
             assert!(
                 name.starts_with("NARWHAL_OT_") || name.starts_with("NARWHAL_MT_"),
@@ -91,7 +93,7 @@ mod tests {
     /// `CLASSES` tuples, and any reorder must be a reviewed change here.
     #[test]
     fn full_registration_order_is_pinned() {
-        const EXPECTED: [&str; 55] = [
+        const EXPECTED: [&str; 57] = [
             "NARWHAL_OT_command_input",
             "NARWHAL_OT_navigate",
             "NARWHAL_OT_navigate_mmb",
@@ -122,6 +124,8 @@ mod tests {
             "NARWHAL_OT_options_dialog",
             "NARWHAL_OT_rebuild_dialog",
             "NARWHAL_OT_rebuild_preview",
+            "NARWHAL_OT_extrude_dialog",
+            "NARWHAL_OT_extrude_reset",
             "NARWHAL_OT_ai_refresh_models",
             "NARWHAL_OT_ai_settings",
             "NARWHAL_OT_ai_read_consent",

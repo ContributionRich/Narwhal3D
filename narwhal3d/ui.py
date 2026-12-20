@@ -13328,6 +13328,237 @@ def draw_rebuild_preview():
         _restore_line_width(gpu, previous_width)
 
 
+# ---------------------------------------------------------------------------
+# Extrude popup (#1219): one compact dialog for straight and tapered extrusion.
+# The command and the Rust planner own the behavior; this is Blender UI glue.
+# ---------------------------------------------------------------------------
+
+_extrude_window = None
+#: The MVP defaults, and the per-session "last used" values the popup restores.
+_EXTRUDE_DEFAULTS = {
+    "mode": "Straight", "direction": "Normal", "distance": 10.0,
+    "taper_angle": 5.0, "both_sides": False, "flip": False,
+    "cap_ends": True, "keep_original": False, "advanced": False,
+}
+_extrude_last = dict(_EXTRUDE_DEFAULTS)
+
+
+def _extrude_source_current():
+    return _extrude_window is not None and _extrude_window["key"] == _doc_key()
+
+
+def _clear_extrude_window():
+    global _extrude_window
+    _extrude_window = None
+    _tag_redraw_viewports()
+
+
+def _extrude_params(operator):
+    return {"mode": operator.mode, "direction": operator.direction,
+            "distance": operator.distance, "taper_angle": operator.taper_angle,
+            "both_sides": operator.both_sides, "flip": operator.flip,
+            "cap_ends": operator.cap_ends, "keep_original": operator.keep_original}
+
+
+def _extrude_changed(operator):
+    """Recompute the display-only preview for the popup's current values."""
+    if not _extrude_source_current():
+        return
+    command = _extrude_window["command"]
+    try:
+        rows = command.preview_extrude(app_state.ctx, _extrude_params(operator))
+        _extrude_window["preview"] = tuple(rows)
+        _extrude_window["error"] = getattr(command, "_preview_warning", None) or ""
+    except ValueError as exc:
+        _extrude_window["preview"] = ()
+        _extrude_window["error"] = str(exc)
+    _tag_redraw_viewports()
+
+
+def _queue_extrude_window(command, ctx):
+    """The command's dialog opener: keep its resolved profiles, then show the popup."""
+    global _extrude_window
+    if not command._profiles:
+        return "Extrude: nothing selected", True
+    _extrude_window = {"command": command, "key": _doc_key(), "preview": (),
+                       "error": "", "operator": None}
+
+    def show():
+        if _extrude_source_current():
+            bpy.ops.narwhal.extrude_dialog("INVOKE_DEFAULT")
+        else:
+            _clear_extrude_window()
+        return None
+    bpy.app.timers.register(show, first_interval=0.01)
+    return None, True
+
+
+def _open_extrude_dialog():
+    """Dialog opener for `Extrude`: start the command, then let it open the popup."""
+    if bpy.app.background:
+        return False
+    app_state.start_command("-Extrude")
+    command = app_state.active_command
+    if command is None:
+        return False
+    command._dialog_opener = _queue_extrude_window
+    try:
+        has_selection = bool(app_state.ctx.selected_objects())
+        if not has_selection:
+            getter = getattr(app_state.ctx, "selected_subobjects", None)
+            has_selection = bool(getter()) if callable(getter) else False
+    except Exception:  # noqa: BLE001
+        has_selection = False
+    if has_selection:
+        app_state.feed_line("")
+    return True
+
+
+def draw_extrude_preview():
+    """Display-only ghost of the popup's live extrusion; never document history."""
+    if not _extrude_source_current() or not _extrude_window.get("preview"):
+        return
+    import gpu
+    shader, aa = _line_shader()
+    if shader is None:
+        return
+    previous_blend = gpu.state.blend_get()
+    previous_width = gpu.state.line_width_get()
+    gpu.state.blend_set("ALPHA")
+    try:
+        _line_begin(shader, aa)
+        _line_width(shader, aa, CURVE_WIRE_WIDTH)
+        shader.uniform_float("color", PREVIEW_COLOR)
+        for poly in _extrude_window["preview"]:
+            coords = [p for pair in zip(poly, poly[1:]) for p in pair]
+            if coords:
+                _line_batch(shader, aa, coords).draw(shader)
+    finally:
+        gpu.state.blend_set(previous_blend)
+        gpu.state.line_width_set(previous_width)
+
+
+class NARWHAL_OT_extrude_reset(Operator):
+    """Reset every Extrude popup value to its MVP default."""
+    bl_idname = "narwhal.extrude_reset"
+    bl_label = "Reset"
+    bl_options = {"INTERNAL"}
+
+    def execute(self, context):
+        operator = (_extrude_window or {}).get("operator")
+        if operator is not None:
+            for key, value in _EXTRUDE_DEFAULTS.items():
+                setattr(operator, key, value)
+        return {"FINISHED"}
+
+
+class NARWHAL_OT_extrude_dialog(Operator):
+    """Compact Extrude popup: mode, direction, distance, taper, and advanced caps.
+
+    The dialog edits one parameter object (`ExtrudeParams` in Rust); OK commits
+    through the command's single Undo record and Cancel changes nothing.
+    """
+    bl_idname = "narwhal.extrude_dialog"
+    bl_label = "Extrude"
+    bl_options = {"INTERNAL"}
+
+    mode: EnumProperty(
+        name="Mode", items=(("Straight", "Straight", "Straight extrusion"),
+                            ("Tapered", "Tapered", "Tapered (drafted) extrusion")),
+        default="Straight", update=lambda self, context: _extrude_changed(self))
+    direction: EnumProperty(
+        name="Direction",
+        items=(("Normal", "Normal", "Each profile's own normal"),
+               ("X", "X", "World X"), ("Y", "Y", "World Y"), ("Z", "Z", "World Z"),
+               ("View", "View", "Toward the viewer"),
+               ("PickAxis", "Pick axis", "Use the selected edge or two selected points")),
+        default="Normal", update=lambda self, context: _extrude_changed(self))
+    distance: bpy.props.FloatProperty(
+        name="Distance", default=10.0, min=0.0, soft_max=100.0,
+        description="Extrusion distance in model units",
+        update=lambda self, context: _extrude_changed(self))
+    taper_angle: bpy.props.FloatProperty(
+        name="Taper angle (deg)", default=5.0, min=-89.0, max=89.0,
+        description="Draft angle in degrees: positive grows outward, negative shrinks inward",
+        update=lambda self, context: _extrude_changed(self))
+    both_sides: BoolProperty(
+        name="Both sides", default=False,
+        description="Extrude the same distance to both sides of the profile",
+        update=lambda self, context: _extrude_changed(self))
+    flip: BoolProperty(
+        name="Flip", default=False, description="Reverse the extrusion direction",
+        update=lambda self, context: _extrude_changed(self))
+    advanced: BoolProperty(name="Advanced", default=False)
+    cap_ends: BoolProperty(
+        name="Cap ends", default=True,
+        description="Close the ends into a solid; off leaves an open shell",
+        update=lambda self, context: _extrude_changed(self))
+    keep_original: BoolProperty(
+        name="Keep original", default=False,
+        description="Keep the source curves or surfaces",
+        update=lambda self, context: _extrude_changed(self))
+
+    def invoke(self, context, event):
+        for key, value in _extrude_last.items():
+            setattr(self, key, value)
+        if _extrude_window is not None:
+            _extrude_window["operator"] = self
+        _extrude_changed(self)
+        return context.window_manager.invoke_props_dialog(self, width=340)
+
+    def draw(self, context):
+        col = self.layout.column()
+        row = col.row(align=True)
+        row.label(text="Mode")
+        row.prop(self, "mode", expand=True)
+        col.separator()
+        col.label(text="Direction")
+        col.prop(self, "direction", expand=True)
+        if self.direction == "PickAxis":
+            col.label(text="Uses one selected edge or two selected points.", icon="INFO")
+        col.separator()
+        col.prop(self, "distance", slider=True)
+        if self.mode == "Tapered":
+            col.prop(self, "taper_angle", slider=True)
+            if abs(self.taper_angle) >= 89.0:
+                col.label(text="Taper is limited to 89 degrees.", icon="ERROR")
+        row = col.row(align=True)
+        row.prop(self, "both_sides")
+        row.prop(self, "flip")
+        col.prop(self, "advanced", emboss=False,
+                 icon="TRIA_DOWN" if self.advanced else "TRIA_RIGHT")
+        if self.advanced:
+            box = col.box()
+            box.prop(self, "cap_ends")
+            box.prop(self, "keep_original")
+        error = (_extrude_window or {}).get("error")
+        if error:
+            col.label(text=error, icon="ERROR")
+        col.separator()
+        col.operator("narwhal.extrude_reset", text="Reset", icon="LOOP_BACK")
+
+    def execute(self, context):
+        if not _extrude_source_current():
+            return {"CANCELLED"}
+        params = _extrude_params(self)
+        command = _extrude_window["command"]
+        try:
+            message = command._recorded(
+                app_state.ctx, lambda: command.commit_extrude(app_state.ctx, params))
+        except ValueError as exc:
+            self.report({"ERROR"}, f"Extrude: {exc}")
+            _extrude_window["error"] = str(exc)
+            return {"CANCELLED"}
+        _extrude_last.update(params, advanced=self.advanced)
+        if message:
+            app_state.log(message)
+        _clear_extrude_window()
+        return {"FINISHED"}
+
+    def cancel(self, context):
+        _clear_extrude_window()
+
+
 class NARWHAL_OT_units_dialog(Operator):
     """Show document unit and tolerance settings.
 
@@ -19142,6 +19373,7 @@ def draw_command_preview():
     import bpy
 
     draw_rebuild_preview()
+    draw_extrude_preview()
     cmd = app_state.active_command
     if cmd is None:
         return
@@ -24741,6 +24973,7 @@ def register():
             # Looked up by name at call time, so the harness can stand in for it.
             app_state.dialog_openers["units"] = lambda: globals()["_open_units_dialog"]()
             app_state.dialog_openers["rebuild"] = lambda: globals()["_open_rebuild_dialog"]()
+            app_state.dialog_openers["extrude"] = lambda: globals()["_open_extrude_dialog"]()
             # the reference CAD application's status bar replaces Blender's. Done here rather than in
             # register so a failure cannot stop the classes registering.
             _install_statusbar()
@@ -24776,6 +25009,7 @@ def unregister():
     import sys
     from . import rebuild_popup
     rebuild_popup.close(sys.modules[__name__])
+    _clear_extrude_window()
     selection_menu.close()
     native_grip_visibility.reset_default_model()
     pick_candidates.clear()

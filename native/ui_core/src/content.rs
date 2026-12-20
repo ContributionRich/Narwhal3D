@@ -510,7 +510,9 @@ impl Content {
                     json!("planethroughpt"),
                 ]));
             }
-            if menu == "Surface" && registered.contains("extrudecrvtopoint") {
+            if menu == "Surface"
+                && (registered.contains("extrude") || registered.contains("extrudecrvtopoint"))
+            {
                 for row in &mut rows {
                     let is_create_from_curves =
                         row.get("v").and_then(Value::as_array).is_some_and(|a| {
@@ -526,12 +528,25 @@ impl Content {
                             .and_then(|c| c.get_mut("v"))
                             .and_then(Value::as_array_mut)
                         {
-                            children.push(tup(vec![
-                                json!("item"),
-                                json!("Extrude Curve to Point"),
-                                json!(""),
-                                json!("extrudecrvtopoint"),
-                            ]));
+                            if registered.contains("extrude") {
+                                children.insert(
+                                    0,
+                                    tup(vec![
+                                        json!("item"),
+                                        json!("Extrude (unified)"),
+                                        json!(""),
+                                        json!("extrude"),
+                                    ]),
+                                );
+                            }
+                            if registered.contains("extrudecrvtopoint") {
+                                children.push(tup(vec![
+                                    json!("item"),
+                                    json!("Extrude Curve to Point"),
+                                    json!(""),
+                                    json!("extrudecrvtopoint"),
+                                ]));
+                            }
                         }
                         break;
                     }
@@ -901,6 +916,32 @@ fn strip_registered_suffix(row: &mut Value, registered: &BTreeSet<String>, suffi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn contains_command(value: &Value, command: &str) -> bool {
+        match value {
+            Value::Array(items) => items.iter().any(|v| contains_command(v, command)),
+            Value::Object(map) => map.values().any(|v| contains_command(v, command)),
+            Value::String(text) => text == command,
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn a_registered_unified_extrude_joins_the_surface_menu() {
+        let content = Content::load(DATA).unwrap();
+        let tabs = field(content.resource("toolbar_data").unwrap(), "TABS").unwrap();
+        let mut registered = BTreeSet::new();
+        registered.insert("extrude".to_owned());
+        let menus = content.expanded(&registered, tabs).unwrap();
+        assert!(
+            contains_command(&menus, "extrude"),
+            "the Surface menu lists the registered unified Extrude command"
+        );
+        // It is conditional: an unregistered command is never invented.
+        let menus = content.expanded(&BTreeSet::new(), tabs).unwrap();
+        assert!(!contains_command(&menus, "extrude"));
+    }
+
     #[test]
     fn rejects_invalid_resource_schema_and_budgets() {
         assert_eq!(Content::load(DATA).err(), None);
