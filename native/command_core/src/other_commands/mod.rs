@@ -51,6 +51,7 @@ pub mod plane;
 pub mod purge_session;
 pub mod pyramid;
 pub mod sel_block_instance;
+pub mod sel_mirrored_blocks;
 pub mod selected_modes;
 pub mod show_edges;
 pub mod show_edges_off;
