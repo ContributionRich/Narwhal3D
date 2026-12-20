@@ -1165,6 +1165,7 @@ int32_t nc_controller_report(const NcControllerOutcome *outcome, NcControllerAct
 #define NC_SELECT_SMALL 34u /* SelSmall: arguments limit, OmitPoints; diagonal in fingerprint */
 #define NC_SELECT_ID 20u        /* arguments[0] = object ID; fingerprint carries Attributes.Id */
 #define NC_SELECT_BAD_OBJECTS 35u /* visible, unlocked objects failing the validity check (#999) */
+#define NC_SELECT_NON_MANIFOLD 36u /* visible, unlocked, non-abnormal non-manifold breps/meshes */
 /* 15-19 return their report from nc_selection_compute; rows past object_count +
  * before_count are arguments[]. */
 #define NC_OBJECT_OTHER 0u      /* kind: the rhino3dm geometry class */
@@ -1185,6 +1186,7 @@ int32_t nc_controller_report(const NcControllerOutcome *outcome, NcControllerAct
 #define NC_OBJECT_SHAPE_UNKNOWN 512u /* the four shape facts above were unreadable */
 /* NC_OBJECT_CLOSED / _UNKNOWN also carry a brep or extrusion IsSolid. */
 #define NC_OBJECT_INVALID 1024u  /* failed kernel/openNURBS validity check */
+#define NC_OBJECT_NON_MANIFOLD 2048u /* brep or mesh edge shared by 3 or more faces */
 #define NC_APPLY_VIEWPORT 1u    /* apply through the viewport session (refuse without one) */
 #define NC_APPLY_DOCUMENT 2u    /* apply on the document context */
 #define NC_APPLY_ADD 3u         /* apply on the document context; rows >= object_count are before[] */

@@ -11,9 +11,9 @@ use narwhal_pure_core::curve_fillet::{self, Plane3, Primitive3};
 use narwhal_pure_core::fillet_dynamic_preview::{
     arc_center_and_radius, fillet_arc_preview_packet, fillet_lines_preview_packet,
     fillet_primitives_preview_packet, narwhal_pure_core_fillet_dynamic_radius_v1,
-    narwhal_pure_core_preview_fillet_arc_v1, narwhal_pure_core_preview_fillet_lines_v1,
-    resolve_dynamic_radius, sample_fillet_arc, two_point_radius, FilletPreviewMetadata,
-    DEFAULT_ARC_SEGMENTS, ERR_INPUT, ERR_NULL, ERR_OK, ERR_SIZE,
+    narwhal_pure_core_preview_fillet_arc_v1, resolve_dynamic_radius, sample_fillet_arc,
+    two_point_radius, FilletPreviewMetadata, DEFAULT_ARC_SEGMENTS, ERR_INPUT, ERR_NULL, ERR_OK,
+    ERR_SIZE,
 };
 
 fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -369,22 +369,17 @@ fn c_abi_two_pass_transactional_safety_and_error_contracts() {
     assert_eq!(sentinel_off, [888; 2]);
 
     // 3. Aliasing / null / invalid input checks never write to outputs.
-    let line_a = [0.0, 0.0, 0.0, 10.0, 0.0, 0.0];
-    let line_b = [0.0, 0.0, 0.0, 0.0, 10.0, 0.0];
     let mut overlap_pos = [123.0f64; 128];
     let mut overlap_off = [456usize; 8];
     let mut overlap_meta = FilletPreviewMetadata::default();
     let rc_null = unsafe {
-        narwhal_pure_core_preview_fillet_lines_v1(
-            line_a.as_ptr(),
-            line_b.as_ptr(),
+        narwhal_pure_core_preview_fillet_arc_v1(
             1,
-            0,
+            arc_pts.as_ptr(),
             ptr::null(),
             0,
             ptr::null(),
-            1.0,
-            1,
+            0,
             16,
             overlap_pos.as_mut_ptr(),
             overlap_pos.len(),
@@ -397,16 +392,13 @@ fn c_abi_two_pass_transactional_safety_and_error_contracts() {
 
     // Overlapping metadata inside positions buffer is refused with ERR_NULL.
     let rc_alias = unsafe {
-        narwhal_pure_core_preview_fillet_lines_v1(
-            line_a.as_ptr(),
-            line_b.as_ptr(),
+        narwhal_pure_core_preview_fillet_arc_v1(
             1,
-            0,
+            arc_pts.as_ptr(),
             ptr::null(),
             0,
             ptr::null(),
-            1.0,
-            1,
+            0,
             16,
             overlap_pos.as_mut_ptr(),
             overlap_pos.len(),

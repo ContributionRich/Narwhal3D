@@ -392,18 +392,72 @@ pub fn transform(g: &mut Geometry, m: &[f64; 16]) -> Result<(), String> {
     Ok(())
 }
 
-/// Control-point bounding box (contains the exact geometry: NURBS lie in the hull).
+/// Validate packed homogeneous `[x*w, y*w, z*w, w]` control points with finite coordinates,
+/// `w > 0`, and finite dehomogenized `[x/w, y/w, z/w]`, passing each point to `visit`.
+fn validate_homogeneous_cvs_with(cvs: &[f64], mut visit: impl FnMut(P3)) -> Option<()> {
+    let (quads, rem) = cvs.as_chunks::<4>();
+    if !rem.is_empty() {
+        return None;
+    }
+    for &[x, y, z, w] in quads {
+        if !x.is_finite() || !y.is_finite() || !z.is_finite() || !w.is_finite() || w <= 0.0 {
+            return None;
+        }
+        let p = [x / w, y / w, z / w];
+        if !p.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        visit(p);
+    }
+    Some(())
+}
+
+/// Expand an axis-aligned bounding box accumulator by one point.
+fn merge_point(acc: Option<(P3, P3)>, p: P3) -> Option<(P3, P3)> {
+    Some(match acc {
+        None => (p, p),
+        Some((lo, hi)) => (
+            [0, 1, 2].map(|i| lo[i].min(p[i])),
+            [0, 1, 2].map(|i| hi[i].max(p[i])),
+        ),
+    })
+}
+
+/// Exact tight bounding box of a NURBS curve via `pure_core::bounding_box`.
+/// Falls back to the validated control-point hull when the parameter domain is degenerate (`!(t0 < t1)`).
+fn curve_tight_bounds(c: &NurbsCurve) -> Option<(P3, P3)> {
+    if !c.knots.iter().all(|v| v.is_finite())
+        || c.knots.windows(2).any(|w| matches!(w, [a, b] if b < a))
+    {
+        return None;
+    }
+    let mut hull: Option<(P3, P3)> = None;
+    validate_homogeneous_cvs_with(&c.cvs, |p| {
+        hull = merge_point(hull, p);
+    })?;
+    let nurbs = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)?;
+    let (t0, t1) = nurbs.domain();
+    if !(t0 < t1) {
+        return hull;
+    }
+    let [x0, y0, z0, x1, y1, z1] =
+        narwhal_pure_core::bounding_box::nurbs_curve_bounding_box(&nurbs)?;
+    Some(([x0, y0, z0], [x1, y1, z1]))
+}
+
+/// Tight exact bounding box for points, NURBS curves (`pure_core`), and exact OCCT
+/// solids (`exact::tight_bounds`), including block instance members; control-point
+/// hull for NURBS brep faces and vertex/anchor bounds for meshes and annotations.
 pub fn bounds(g: &Geometry) -> Option<(P3, P3)> {
     let mut pts: Vec<P3> = Vec::new();
-    let mut from = |cvs: &[f64]| {
-        for h in cvs.chunks_exact(4) {
-            pts.push([h[0] / h[3], h[1] / h[3], h[2] / h[3]]);
-        }
-    };
     match g {
-        Geometry::Point(p) => return Some((*p, *p)),
-        Geometry::Curve(c) => from(&c.cvs),
-        Geometry::Brep { faces, .. } => faces.iter().for_each(|f| from(&f.surface.cvs)),
+        Geometry::Point(p) => return p.iter().all(|v| v.is_finite()).then_some((*p, *p)),
+        Geometry::Curve(c) => return curve_tight_bounds(c),
+        Geometry::Brep { faces, .. } => {
+            for f in faces {
+                validate_homogeneous_cvs_with(&f.surface.cvs, |p| pts.push(p))?;
+            }
+        }
         Geometry::Mesh { vertices, .. } => pts.extend(vertices.iter().copied()),
         // Exact solids: the OCCT shape's exact bounds (instance members included).
         Geometry::Solid(src) => return crate::exact::tight_bounds(src).ok(),
@@ -422,13 +476,7 @@ pub fn bounds(g: &Geometry) -> Option<(P3, P3)> {
             }
         }
     }
-    let first = *pts.first()?;
-    Some(pts.iter().fold((first, first), |(lo, hi), p| {
-        (
-            [0, 1, 2].map(|i| lo[i].min(p[i])),
-            [0, 1, 2].map(|i| hi[i].max(p[i])),
-        )
-    }))
+    pts.into_iter().fold(None, merge_point)
 }
 
 #[cfg(test)]
@@ -518,5 +566,149 @@ mod tests {
         for p in eval(&c, 0) {
             assert!(((p[0] - 5.0).hypot(p[1]) - 1.0).abs() < 1e-12);
         }
+    }
+
+    #[test]
+    fn nurbs_curve_and_instance_bounds_are_tight_not_control_hull() {
+        // Degree-3 NURBS curve whose control hull overhangs [-4, 6] in Z while the
+        // curve itself satisfies z(t) = 18t - 48t^2 + 30t^3 with exact extrema at
+        // t = (8 +- sqrt(19)) / 15.
+        let wave = NurbsCurve {
+            order: 4,
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            cvs: vec![
+                0.0, 0.0, 0.0, 1.0, //
+                2.0, 0.0, 6.0, 1.0, //
+                5.0, 0.0, -4.0, 1.0, //
+                8.0, 0.0, 0.0, 1.0, //
+            ],
+            rational: false,
+        };
+        let s19 = 19.0_f64.sqrt();
+        let eval_z = |t: f64| 18.0 * t - 48.0 * t * t + 30.0 * t * t * t;
+        let want_zmin = eval_z((8.0 + s19) / 15.0);
+        let want_zmax = eval_z((8.0 - s19) / 15.0);
+        let (lo, hi) = bounds(&Geometry::Curve(wave.clone())).expect("tight curve bounds");
+        assert!(want_zmin - (-4.0) >= 3.0);
+        assert!(6.0 - want_zmax >= 3.0);
+        for (a, b) in lo
+            .iter()
+            .chain(&hi)
+            .zip([0.0, 0.0, want_zmin, 8.0, 0.0, want_zmax].iter())
+        {
+            assert!((a - b).abs() < 1e-12, "{lo:?}..{hi:?} vs {b}");
+        }
+
+        // 45-degree rotated rational circle of radius 5: corner CVs lie at +-5*sqrt(2)
+        // (~7.071), while the tight exact circle box is [-5, 5] in X and Y.
+        let d = std::f64::consts::FRAC_1_SQRT_2;
+        let rot_circle = circle([0.0, 0.0, 0.0], 5.0, [d, d, 0.0], [-d, d, 0.0]);
+        let (clo, chi) = bounds(&Geometry::Curve(rot_circle.clone())).expect("tight circle bounds");
+        for (a, b) in clo
+            .iter()
+            .chain(&chi)
+            .zip([-5.0, -5.0, 0.0, 5.0, 5.0, 0.0].iter())
+        {
+            assert!((a - b).abs() < 1e-12, "{clo:?}..{chi:?} vs {b}");
+        }
+
+        // Block instances propagate tight curve bounds across members.
+        let inst = Geometry::Instance(vec![
+            (Geometry::Curve(wave), [0, 0, 0, 255]),
+            (Geometry::Curve(rot_circle), [0, 0, 0, 255]),
+        ]);
+        let (ilo, ihi) = bounds(&inst).expect("tight instance bounds");
+        for (a, b) in ilo
+            .iter()
+            .chain(&ihi)
+            .zip([-5.0, -5.0, want_zmin, 8.0, 5.0, want_zmax].iter())
+        {
+            assert!((a - b).abs() < 1e-12, "{ilo:?}..{ihi:?} vs {b}");
+        }
+    }
+
+    #[test]
+    fn bounds_rejects_invalid_cvs_weights_and_knots() {
+        let base_curve = NurbsCurve {
+            order: 2,
+            knots: vec![0.0, 1.0],
+            cvs: vec![0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0],
+            rational: false,
+        };
+
+        // NaN / Inf coordinates return None instead of leaking or dropping CVs.
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut c = base_curve.clone();
+            c.cvs[1] = bad;
+            assert_eq!(bounds(&Geometry::Curve(c)), None);
+
+            let mut b = planar_quad([
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ]);
+            if let Geometry::Brep { ref mut faces, .. } = b {
+                faces[0].surface.cvs[0] = bad;
+            }
+            assert_eq!(bounds(&b), None);
+        }
+
+        // Zero, negative, NaN, and Inf weights return None.
+        for bad_w in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let mut c = base_curve.clone();
+            c.rational = true;
+            c.cvs[3] = bad_w;
+            assert_eq!(bounds(&Geometry::Curve(c)), None);
+
+            let mut b = planar_quad([
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ]);
+            if let Geometry::Brep { ref mut faces, .. } = b {
+                faces[0].surface.cvs[3] = bad_w;
+            }
+            assert_eq!(bounds(&b), None);
+        }
+
+        // Non-monotone and non-finite knots return None.
+        for bad_knots in [
+            vec![1.0, 0.0],
+            vec![0.0, f64::NAN],
+            vec![0.0, f64::INFINITY],
+        ] {
+            let mut c = base_curve.clone();
+            c.knots = bad_knots;
+            assert_eq!(bounds(&Geometry::Curve(c)), None);
+        }
+    }
+
+    #[test]
+    fn bounds_handles_zero_domain_clamped_and_unclamped_curves() {
+        // Clamped zero-domain polyline (`order = 2`, `knots = [0.0, 0.0]`) preserves `Some((p, p))`.
+        let p = [3.5, -2.25, 7.0];
+        let clamped_zero = polyline(&[p, p]);
+        assert_eq!(clamped_zero.knots, vec![0.0, 0.0]);
+        assert_eq!(bounds(&Geometry::Curve(clamped_zero)), Some((p, p)));
+
+        // Unclamped zero-domain curve (`domain() == (0.0, 0.0)`) must not panic in `pure_core`
+        // and returns the finite validated CV hull.
+        let unclamped_zero = NurbsCurve {
+            order: 3,
+            knots: vec![-1.0, 0.0, 0.0, 0.0, 1.0],
+            cvs: vec![
+                0.0, 0.0, 0.0, 1.0, //
+                2.0, -1.0, 3.0, 1.0, //
+                4.0, 5.0, -2.0, 1.0, //
+                1.0, 2.0, 1.0, 1.0, //
+            ],
+            rational: false,
+        };
+        assert_eq!(
+            bounds(&Geometry::Curve(unclamped_zero)),
+            Some(([0.0, -1.0, -2.0], [4.0, 5.0, 3.0]))
+        );
     }
 }
