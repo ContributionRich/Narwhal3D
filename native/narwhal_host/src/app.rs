@@ -3543,6 +3543,13 @@ impl App {
     }
 
     pub fn cursor(&mut self, x: f64, y: f64) -> Changed {
+        if self.hud.cmd.pointer_dragging() {
+            self.hud.command_pointer(x, y, self.height, true);
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Move { x, y }) {
             self.cursor = Some((x, y));
             return c;
@@ -3746,6 +3753,14 @@ impl App {
     /// however the hand moved; Alt forces the rectangle; within 3 px is a click) or a
     /// window (left to right) / crossing (right to left) rectangle.
     pub fn release(&mut self, x: f64, y: f64) -> Changed {
+        if self.hud.cmd.pointer_dragging() {
+            self.hud.command_pointer(x, y, self.height, true);
+            self.hud.cmd.pointer_release();
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Up { x, y }) {
             return c;
         }
@@ -3880,6 +3895,18 @@ impl App {
             };
         }
         self.activate_at(x, y);
+        if self.hud.choose_popup.is_none()
+            && self.hud.prop_popup.is_none()
+            && self.hud.osnap_popup.is_none()
+            && self.hud.layer_popup.is_none()
+            && self.hud.review.is_none()
+            && self.hud.command_pointer(x, y, self.height, false)
+        {
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         // An open popup is on top of everything, the chrome included.
         if self.hud.choose_popup.is_some() {
             let hit = self.hud.click(x, y, self.width, self.height);
@@ -11022,5 +11049,38 @@ mod host_gaps {
         );
         assert_eq!(au::geometry_note(a.doc.object(tag(1)).unwrap()), None);
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod command_bar_events {
+    use super::*;
+    #[test]
+    fn pointer_press_motion_release_select_input_without_viewport_pick() {
+        let mut a = super::tests::app();
+        a.hud.cmd.paste("Circle");
+        let mut mono = |s: &str, _: f64| s.chars().count() as f64 * 7.0;
+        a.hud.encode(a.width, a.height, &mut mono).unwrap();
+        let y = a.height as f64
+            - a.hud.bands(a.width, a.height).console[1]
+            - ui::PAD_Y
+            - ui::LINE_H / 2.0;
+        let origin = ui::PAD_X + 9.0 * 7.0;
+        a.press_with(origin + 3.0 * 7.0, y, false, false);
+        assert!(a.hud.cmd.pointer_dragging());
+        a.cursor(origin + 6.0 * 7.0, y);
+        a.release(origin + 6.0 * 7.0, y);
+        assert!(!a.hud.cmd.pointer_dragging());
+        assert_eq!(a.hud.cmd.selection(), Some((3, 6)));
+        assert_eq!(
+            a.hud.cmd.key(
+                narwhal_ui_core::routing::Key::C,
+                narwhal_ui_core::routing::CTRL,
+                "c"
+            ),
+            crate::cmdline::Outcome::Clipboard("cle".into())
+        );
+        assert!(a.press.is_none());
+        assert!(a.scene.selected.is_empty());
     }
 }
