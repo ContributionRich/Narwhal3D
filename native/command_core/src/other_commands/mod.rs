@@ -25,6 +25,7 @@ pub mod dim_diameter;
 pub mod dim_ordinate;
 pub mod dim_radius;
 pub mod dim_rotated;
+pub mod create_unique_block;
 pub mod dir_plan;
 pub mod document_usertext;
 pub mod dxf_export;

@@ -889,6 +889,8 @@
       "native/command_core/tests/other_commands_groups.rs",
       "native/command_core/src/other_commands/cage_session.rs",
       "native/command_core/tests/other_commands_cage_session.rs",
+      "native/command_core/src/other_commands/create_unique_block.rs",
+      "native/command_core/tests/other_commands_create_unique_block.rs",
       "native/command_core/src/other_commands/block_reset_scale.rs",
       "native/command_core/tests/other_commands_block_reset_scale.rs",
       "native/command_core/src/other_commands/sel_block_instance_named.rs",
