@@ -2,6 +2,9 @@
 //! Raw BinTools callers must isolate untrusted decoding; live SDK handles are serialized by the caller.
 use crate::*;
 
+type CageMap = unsafe extern "C" fn(*mut f64, usize) -> i32;
+type CageEmit = unsafe extern "C" fn(*const u8, usize) -> i32;
+
 extern "C" {
     fn narwhal_occt_adapter_master_brep_kind(
         input: *const u8,
@@ -10,6 +13,18 @@ extern "C" {
         max_edges: u64,
         max_vertices: u64,
         kind: *mut u32,
+    ) -> i32;
+
+    fn narwhal_occt_adapter_cage_pole_map(
+        input: *const u8,
+        length: usize,
+        degree: i32,
+        level: i32,
+        map: CageMap,
+        emit: CageEmit,
+        worst: *mut f64,
+        detail: *mut u8,
+        detail_size: usize,
     ) -> i32;
 
     fn narwhal_occt_adapter_nurbs_control_points(
@@ -351,6 +366,56 @@ pub unsafe extern "C" fn narwhal_geometry_core_nurbs_control_points_v1(
         }
     }))
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Apply the existing cage pole-map pass to privately converted NURBS bytes.
+/// # Safety
+/// Spans must be live and disjoint. The callbacks must not unwind across the ABI
+/// or retain borrowed pointers. Input is trusted, seam-safe converted B-rep data.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_cage_pole_map_v1(
+    input: *const u8,
+    length: usize,
+    degree: i32,
+    level: i32,
+    map: Option<CageMap>,
+    emit: Option<CageEmit>,
+    worst: *mut f64,
+    detail: *mut u8,
+    detail_size: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || detail_size > 4096 {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    let (Some(map), Some(emit)) = (map, emit) else {
+        return ERROR_INVALID_ARGUMENT;
+    };
+    if !span_metadata_is_valid(input, length)
+        || !span_metadata_is_valid(worst.cast_const(), 1)
+        || !output_metadata_is_valid(detail, detail_size)
+        || !(-25..=25).contains(&degree)
+        || !(0..=8).contains(&level)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let status = unsafe {
+        narwhal_occt_adapter_cage_pole_map(
+            input,
+            length,
+            degree,
+            level,
+            map,
+            emit,
+            worst,
+            detail,
+            detail_size,
+        )
+    };
+    if status == ADAPTER_OK {
+        0
+    } else {
+        adapter_error(status)
+    }
 }
 
 /// Result of [`narwhal_geometry_core_document_differences_v1`].
@@ -1541,6 +1606,74 @@ mod tests {
         let mut extra = solid;
         extra.push(0);
         assert_eq!(admit(&extra, 8), ERROR_MALFORMED_BREP);
+    }
+
+    #[test]
+    fn cage_maps_every_exact_box_face_edge_and_vertex_batch() {
+        use std::cell::{Cell, RefCell};
+        thread_local! {
+            static CALLS: Cell<usize> = const { Cell::new(0) };
+            static RESULT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        }
+        unsafe extern "C" fn map(data: *mut f64, count: usize) -> i32 {
+            CALLS.with(|calls| calls.set(calls.get() + 1));
+            for row in
+                unsafe { std::slice::from_raw_parts_mut(data, 3 * count) }.chunks_exact_mut(3)
+            {
+                row[0] += 7.;
+            }
+            0
+        }
+        unsafe extern "C" fn emit(data: *const u8, count: usize) -> i32 {
+            RESULT.with(|result| {
+                result
+                    .borrow_mut()
+                    .extend_from_slice(unsafe { std::slice::from_raw_parts(data, count) })
+            });
+            0
+        }
+        let box_bytes = box_bytes(2., 3., 4.);
+        let convert = |output, capacity| unsafe {
+            narwhal_geometry_core_nurbs_convert_seam_safe_v1(
+                box_bytes.as_ptr(),
+                box_bytes.len(),
+                output,
+                capacity,
+            )
+        };
+        let required = convert(ptr::null_mut(), 0);
+        assert!(required > 0);
+        let mut input = vec![0; required as usize];
+        assert_eq!(convert(input.as_mut_ptr(), input.len()), required);
+        let mut tolerance = -1.;
+        let mut detail = [0; 128];
+        let status = unsafe {
+            narwhal_geometry_core_cage_pole_map_v1(
+                input.as_ptr(),
+                input.len(),
+                3,
+                1,
+                Some(map),
+                Some(emit),
+                &mut tolerance,
+                detail.as_mut_ptr(),
+                detail.len(),
+            )
+        };
+        assert_eq!(status, 0, "{detail:?}");
+        assert_eq!(
+            CALLS.with(Cell::get),
+            19,
+            "6 faces, 12 edges, one vertex batch"
+        );
+        let output = RESULT.with(|out| out.take());
+        assert_eq!(&facts(&output).1[..4], &[1, 1, 1, 6]);
+        let (status, bounds) = bbox(&output, 0);
+        assert_eq!(status, 0);
+        for (actual, expected) in bounds.into_iter().zip([7., 0., 0., 9., 3., 4.]) {
+            assert!((actual - expected).abs() < 1e-10, "{bounds:?}");
+        }
+        assert!((0. ..=1e-6).contains(&tolerance));
     }
 
     fn box_bytes(dx: f64, dy: f64, dz: f64) -> Vec<u8> {

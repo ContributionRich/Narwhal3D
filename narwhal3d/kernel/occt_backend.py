@@ -2153,100 +2153,59 @@ def cage_pole_map(shape, mapper, min_degree=3, target_tolerance=1e-3, max_levels
 
 
 def _cage_pole_map_once(shape, mapper, min_degree, level):
-    """One pass of `cage_pole_map` with every knot span split `level` times."""
-    from OCP.BRep import BRep_Builder, BRep_Tool
-    from OCP.BRepLib import BRepLib
-    from OCP.Geom import Geom_BSplineCurve, Geom_BSplineSurface
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
-    from OCP.TopExp import TopExp
-    from OCP.collections import (
-        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as TopTools_IndexedMapOfShape)
-    from OCP.TopoDS import TopoDS
-    from OCP.gp import gp_Pnt
+    """One native refinement pass; the callback adapts the existing cage mapper."""
+    import ctypes
+    from .. import native_geometry
 
     was_solid = solid_count(shape) > 0
-    work = _nurbs_convert(shape)
-    done = []
+    data = _nurbs_convert_bytes(shape)
+    mapper_type = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.POINTER(ctypes.c_double), ctypes.c_size_t)
+    emit_type = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_void_p, ctypes.c_size_t)
+    output, errors = [], []
 
-    def fresh(geom):
-        if any(g is geom for g in done):
-            return False
-        done.append(geom)
-        return True
+    @mapper_type
+    def map_points(points, count):
+        try:
+            moved = mapper([tuple(points[3*i:3*i+3]) for i in range(count)])
+            if len(moved) != count:
+                raise KernelError("the cage pole mapper returned a different point count")
+            for i, (x, y, z) in enumerate(moved):
+                points[3*i], points[3*i+1], points[3*i+2] = x, y, z
+            return 0
+        except BaseException as error:
+            errors.append(error)
+            return 1
 
-    def located(sub):
-        if not sub.Location().IsIdentity():
-            raise KernelError("cage deformation of a located sub-shape is not implemented yet")
+    @emit_type
+    def emit(ptr, size):
+        try:
+            output.append(ctypes.string_at(ptr, size))
+            return 0
+        except BaseException as error:
+            errors.append(error)
+            return 1
 
-    fmap = TopTools_IndexedMapOfShape()
-    TopExp.MapShapes_s(work, TopAbs_FACE, fmap)
-    for i in range(1, fmap.Extent() + 1):
-        face = TopoDS.Face(fmap.FindKey(i))
-        located(face)
-        surf = BRep_Tool.Surface_s(face)
-        if not isinstance(surf, Geom_BSplineSurface):
-            raise KernelError(f"face {i} did not convert to an exact NURBS surface")
-        if not fresh(surf):
-            continue
-        if surf.UDegree() < min_degree or surf.VDegree() < min_degree:
-            surf.IncreaseDegree(max(min_degree, surf.UDegree()),
-                                max(min_degree, surf.VDegree()))
-        for _ in range(level):
-            us = [surf.UKnot(k) for k in range(1, surf.NbUKnots() + 1)]
-            for a, b in zip(us, us[1:]):
-                surf.InsertUKnot(0.5 * (a + b), 1, 0.0, True)
-            vs = [surf.VKnot(k) for k in range(1, surf.NbVKnots() + 1)]
-            for a, b in zip(vs, vs[1:]):
-                surf.InsertVKnot(0.5 * (a + b), 1, 0.0, True)
-        nu, nv = surf.NbUPoles(), surf.NbVPoles()
-        poles = [surf.Pole(a, b) for a in range(1, nu + 1) for b in range(1, nv + 1)]
-        moved = mapper([(p.X(), p.Y(), p.Z()) for p in poles])
-        for index, (x, y, z) in enumerate(moved):
-            a, b = divmod(index, nv)
-            surf.SetPole(a + 1, b + 1, gp_Pnt(x, y, z))
-    emap = TopTools_IndexedMapOfShape()
-    TopExp.MapShapes_s(work, TopAbs_EDGE, emap)
-    builder = BRep_Builder()
-    for i in range(1, emap.Extent() + 1):
-        edge = TopoDS.Edge(emap.FindKey(i))
-        if BRep_Tool.Degenerated_s(edge):
-            continue
-        located(edge)
-        first, last = BRep_Tool.Range_s(edge)
-        curve = BRep_Tool.Curve_s(edge, first, last)
-        if curve is None:
-            continue
-        if not isinstance(curve, Geom_BSplineCurve):
-            raise KernelError(f"edge {i} did not convert to an exact NURBS curve")
-        if not fresh(curve):
-            continue
-        if curve.Degree() < min_degree:
-            curve.IncreaseDegree(min_degree)
-        for _ in range(level):
-            ks = [curve.Knot(k) for k in range(1, curve.NbKnots() + 1)]
-            for a, b in zip(ks, ks[1:]):
-                curve.InsertKnot(0.5 * (a + b), 1, 0.0, True)
-        n = curve.NbPoles()
-        moved = mapper([(p.X(), p.Y(), p.Z()) for p in
-                        (curve.Pole(k) for k in range(1, n + 1))])
-        for k, (x, y, z) in enumerate(moved):
-            curve.SetPole(k + 1, gp_Pnt(x, y, z))
-    vmap = TopTools_IndexedMapOfShape()
-    TopExp.MapShapes_s(work, TopAbs_VERTEX, vmap)
-    vertices = [TopoDS.Vertex(vmap.FindKey(i)) for i in range(1, vmap.Extent() + 1)]
-    moved = mapper([(lambda p: (p.X(), p.Y(), p.Z()))(BRep_Tool.Pnt_s(v)) for v in vertices])
-    for v, (x, y, z) in zip(vertices, moved):
-        builder.UpdateVertex(v, gp_Pnt(x, y, z), BRep_Tool.Tolerance_s(v))
-    BRepLib.SameParameter_s(work, 1e-7, True)
-    BRepLib.UpdateTolerances_s(work, False)
+    worst, detail = ctypes.c_double(), ctypes.create_string_buffer(512)
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        fn = getattr(binding.library, "narwhal_geometry_core_cage_pole_map_v1", None) if binding else None
+        if fn is None:
+            raise KernelError("native cage pole mapping unavailable")
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int32, ctypes.c_int32,
+                       mapper_type, emit_type, ctypes.POINTER(ctypes.c_double),
+                       ctypes.c_void_p, ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+    status = fn(data, len(data), min_degree, level, map_points, emit, ctypes.byref(worst), detail, len(detail))
+    if errors:
+        raise errors[0]
+    if status or not output:
+        raise KernelError(detail.value.decode("utf-8", "replace") or f"native cage pole mapping refused ({status})")
+    work = shape_from_bytes(output[0])
     if not is_valid(work):
         raise KernelError("the cage-deformed shape is not valid")
     if was_solid and not is_airtight(work):
         raise KernelError("the cage-deformed solid is no longer airtight")
-    worst = 0.0
-    for i in range(1, emap.Extent() + 1):
-        worst = max(worst, BRep_Tool.Tolerance_s(TopoDS.Edge(emap.FindKey(i))))
-    return work, worst
+    return work, worst.value
 
 
 def mass_properties(shape, solid=True):
