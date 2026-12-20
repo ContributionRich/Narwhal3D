@@ -36,6 +36,7 @@ pub mod join;
 pub mod layer_commands;
 pub mod match_curve_direction_v1;
 pub mod offset;
+pub mod insert_knot_command_v1;
 pub mod other_commands;
 pub mod pipe;
 pub mod polygon;
