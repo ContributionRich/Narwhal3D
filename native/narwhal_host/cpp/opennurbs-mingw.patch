@@ -440,3 +440,17 @@
    localtime_s(&stm, &time);
  #else
    localtime_r(&time, &stm);
+--- a/opennurbs_font.cpp
++++ b/opennurbs_font.cpp
+@@ -6358,7 +6358,11 @@
+       m_windows_logfont_weight = installed_font->m_windows_logfont_weight;
+       m_apple_font_weight_trait = installed_font->m_apple_font_weight_trait;
+ 
++#if !defined(ON_RUNTIME_WIN)
++      // Narwhal3D: PANOSE-1 comes only from the document, never from the installed
++      // font, so a save is the same bytes on Windows and Linux (WINDOWS.md).
+       m_panose1 = installed_font->m_panose1;
++#endif
+ 
+       // share glyph cache
+       m_font_glyph_cache = installed_font->m_font_glyph_cache;

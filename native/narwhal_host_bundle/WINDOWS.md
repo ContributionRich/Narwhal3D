@@ -43,8 +43,15 @@ objects matched with their fresh ids masked). Run it on a private display with
 dbus-run-session; it uses a private WINEPREFIX. Wine has no Arial (it substitutes
 "WineArial"), so the script installs the given Arial files, as on a clean Windows.
 
-Result: every record is identical, including the new circle's geometry and attributes,
-except the default dimension style's font PANOSE-1 classification (10 bytes:
-`02 0b 06 04 02 02 02 02 02 04`). openNURBS on Windows fills it from the installed Arial
-through DirectWrite; on Linux it has no installed-font data and writes zeros. This is
-openNURBS's platform behaviour, not geometry; it is reported, not masked.
+Result: every record is identical, including the new circle's geometry and attributes
+and the default dimension style's font.
+
+PANOSE-1 rule (OURS): a font's PANOSE-1 classification (10 bytes) comes only from the
+document, never from the fonts installed on the machine. Stock openNURBS on Windows copies
+it from the installed font through DirectWrite (Arial: `02 0b 06 04 02 02 02 02 02 04`),
+while Linux has no installed-font data and keeps the document's bytes (zeros for a new
+document). The same document would then save different bytes on each platform, depending on
+which fonts happen to be installed. `opennurbs-mingw.patch` (opennurbs_font.cpp) stops that
+copy on Windows, so both platforms write what the document holds; a PANOSE read from a file
+is still preserved. Seen RED: with the copy restored the qualification reports
+`table 8: record ... differs` (the dimension style); restored, `same document: 7 records`.
