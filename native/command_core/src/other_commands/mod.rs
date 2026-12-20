@@ -55,6 +55,7 @@ pub mod pyramid;
 pub mod sel_block_instance;
 pub mod sel_mirrored_blocks;
 pub mod sel_block_instance_named;
+pub mod replace_block;
 pub mod selected_modes;
 pub mod show_edges;
 pub mod show_edges_off;

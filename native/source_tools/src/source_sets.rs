@@ -218,6 +218,8 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/other_commands_block_reset_scale.rs",
     "native/command_core/src/other_commands/create_unique_block.rs",
     "native/command_core/tests/other_commands_create_unique_block.rs",
+    "native/command_core/src/other_commands/replace_block.rs",
+    "native/command_core/tests/other_commands_replace_block.rs",
     "native/command_core/src/rectangle.rs",
     "native/command_core/src/extract_control_polygon_v1.rs",
     "native/command_core/tests/extract_control_polygon_v1.rs",
