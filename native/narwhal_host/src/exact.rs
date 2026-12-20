@@ -837,6 +837,19 @@ pub fn units_per_pixel(cam: &crate::camera::Camera, lo: P3, hi: P3) -> f64 {
     cam.units_per_pixel_at(near)
 }
 
+/// Exact planar face frame, indexed by OCCT topology, never inferred from render triangles.
+#[cfg(feature = "exact")]
+pub fn face_plane(source: &Source, index: u32) -> Result<Option<[P3; 4]>, String> {
+    let bytes = brep_bytes(source)?;
+    narwhal_host_scene::Master::from_bytes("cplane", &bytes)
+        .and_then(|m| m.face_plane(index))
+        .map_err(|e| e.to_string())
+}
+#[cfg(not(feature = "exact"))]
+pub fn face_plane(_: &Source, _: u32) -> Result<Option<[P3; 4]>, String> {
+    Err("CPlane Object requires the exact geometry feature".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

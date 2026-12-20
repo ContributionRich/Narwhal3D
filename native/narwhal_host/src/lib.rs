@@ -67,6 +67,8 @@ pub struct Scene {
 /// One viewport: its title and camera (whose `x0, y0, width, height` is its rect).
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
+    /// CPlane navigation is local to this pane, separate from document Undo.
+    pub cplane_undo: Vec<[camera::P3; 4]>,
     pub name: String,
     pub camera: Camera,
     /// This pane's display mode (the reference application keeps one per viewport).
@@ -163,6 +165,7 @@ impl Scene {
         let views = FOUR_VIEWS
             .iter()
             .map(|n| View {
+                cplane_undo: Vec::new(),
                 name: n.to_string(),
                 camera: Camera::named(n, width, height).expect("a default named view"),
                 mode: Mode::Shaded,
@@ -411,6 +414,7 @@ impl Scene {
                 camera.parallel = v.parallel;
                 camera.cplane = v.cplane;
                 View {
+                    cplane_undo: Vec::new(),
                     name: v.name.clone(),
                     camera,
                     mode: v.mode.unwrap_or(current),
@@ -443,6 +447,7 @@ impl Scene {
         self.views = names
             .iter()
             .map(|n| View {
+                cplane_undo: Vec::new(),
                 name: n.to_string(),
                 camera: Camera::named(n, w, h).expect("a default named view"),
                 mode,

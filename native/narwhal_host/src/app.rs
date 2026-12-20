@@ -24,6 +24,7 @@ use std::collections::BTreeSet;
 mod ai_panel;
 mod annot;
 mod clipboard;
+mod cplane;
 mod ctxmenu;
 mod curve_cmds;
 mod curves1;
@@ -142,6 +143,7 @@ pub struct App {
     crv_tool: Option<curves1::Running>,
     crv3: Option<curves3::Running>,
     crv3_sticky: curves3::Sticky,
+    cplaning: Option<cplane::Pending>,
     /// The AutoSave settings (None: this run never autosaves, e.g. tests).
     pub autosave_settings: Option<narwhal_host_document::autosave::AutosaveSettings>,
     /// The preferences file a real session keeps its settings in (None: tests,
@@ -588,6 +590,7 @@ pub const HOST_CHROME_KEYS: [&str; 23] = [
     "maxviewport",
     "4view",
     "setview",
+    "cplane",
     "setdisplaymode",
     "splitviewporthorizontal",
     "splitviewportvertical",
@@ -865,6 +868,7 @@ impl App {
             crv_tool: None,
             crv3: None,
             crv3_sticky: Default::default(),
+            cplaning: None,
             autosave_settings: None,
             prefs_path: None,
             prefs_seen: None,
@@ -1841,7 +1845,8 @@ impl App {
             || self.annotating.is_some()
             || self.tooling.is_some()
             || self.crv_tool.is_some()
-            || self.crv3.is_some();
+            || self.crv3.is_some()
+            || self.cplaning.is_some();
         self.hud.prompt = self.runner.prompt().map(str::to_string);
         if !active {
             self.lock = None;
@@ -2763,6 +2768,9 @@ impl App {
             }
             return changed;
         }
+        if let Some(c) = self.cplane_command(line) {
+            return c;
+        }
         if let Some(result) = self.view_command(line) {
             if let Err(msg) = result {
                 self.hud.cmd.message(msg);
@@ -3625,6 +3633,10 @@ impl App {
                 self.sync();
                 c
             }
+            Action::Run(line) if self.cplaning.is_some() => {
+                self.hud.cmd.clear();
+                self.cplane_input(&line)
+            }
             Action::Run(line) if self.tooling.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.tool_input(&line);
@@ -3727,6 +3739,7 @@ impl App {
             Action::Cancel if self.tooling.is_some() => self.tool_cancel(),
             Action::Cancel if self.crv_tool.is_some() => self.curve_tool_cancel(),
             Action::Cancel if self.crv3.is_some() => self.curve3_cancel(),
+            Action::Cancel if self.cplaning.is_some() => self.cplane_cancel(),
             Action::Cancel if self.gum_menu.strength_prompt => {
                 self.gum_menu.strength_prompt = false;
                 self.hud.cmd.message("Gumball: drag strength unchanged");
@@ -4370,6 +4383,7 @@ impl App {
                 self.sync();
                 c
             }
+            Click::Viewport if self.cplaning.is_some() => self.cplane_click(x, y),
             Click::Viewport if self.tooling.is_some() => {
                 let c = self.tool_click(x, y);
                 self.sync();
