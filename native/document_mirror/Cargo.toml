@@ -12,6 +12,10 @@ name = "narwhal_document_mirror"
 path = "src/lib.rs"
 crate-type = ["staticlib", "rlib"]
 
+[features]
+default = ["c-abi"]
+c-abi = []
+
 [dependencies]
 sha2 = "=0.10.9"
 

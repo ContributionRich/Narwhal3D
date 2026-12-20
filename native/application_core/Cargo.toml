@@ -25,8 +25,9 @@ narwhal-startup = { path = "../startup" }
 narwhal-pure-core = { path = "../pure_core", default-features = false }
 # The app's settings-file and data-folder locations, shared with native/host_document.
 narwhal-app-paths = { path = "../app_paths" }
-# Canonical NWMRC01 record-stream comparison (#687).
-narwhal-document-mirror = { path = "../document_mirror" }
+# Canonical NWMRC01 record-stream comparison (#687) and group-table restore planning (#667);
+# c-abi disabled to avoid duplicate C exports.
+narwhal-document-mirror = { path = "../document_mirror", default-features = false }
 
 [profile.dev]
 debug = 0

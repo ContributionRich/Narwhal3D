@@ -783,12 +783,14 @@ pub fn base64_decode(text: &[u8]) -> Result<Vec<u8>, String> {
 
 // ---------------------------------------------------------------- C ABI
 
+#[cfg(feature = "c-abi")]
 #[repr(C)]
 pub struct NwmBuffer {
     pub ptr: *mut u8,
     pub len: usize,
 }
 
+#[cfg(feature = "c-abi")]
 fn give(out: *mut NwmBuffer, data: Vec<u8>) {
     if out.is_null() {
         return;
@@ -800,6 +802,7 @@ fn give(out: *mut NwmBuffer, data: Vec<u8>) {
     unsafe { *out = NwmBuffer { ptr, len } };
 }
 
+#[cfg(feature = "c-abi")]
 unsafe fn slice<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
     if ptr.is_null() || len == 0 {
         &[]
@@ -808,6 +811,7 @@ unsafe fn slice<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
     }
 }
 
+#[cfg(feature = "c-abi")]
 fn guarded(out: *mut NwmBuffer, body: impl FnOnce() -> Result<(i32, Vec<u8>), String>) -> i32 {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
         Ok(Ok((code, data))) => {
@@ -829,6 +833,7 @@ fn guarded(out: *mut NwmBuffer, body: impl FnOnce() -> Result<(i32, Vec<u8>), St
 ///
 /// # Safety
 /// Pointers must reference `len` readable bytes; `out` must be writable.
+#[cfg(feature = "c-abi")]
 #[no_mangle]
 pub unsafe extern "C" fn nwm_compare(
     live: *const u8,
@@ -850,6 +855,7 @@ pub unsafe extern "C" fn nwm_compare(
 ///
 /// # Safety
 /// As for `nwm_compare`.
+#[cfg(feature = "c-abi")]
 #[no_mangle]
 pub unsafe extern "C" fn nwm_digests(stream: *const u8, len: usize, out: *mut NwmBuffer) -> i32 {
     let stream = slice(stream, len);
@@ -860,6 +866,7 @@ pub unsafe extern "C" fn nwm_digests(stream: *const u8, len: usize, out: *mut Nw
 ///
 /// # Safety
 /// As for `nwm_compare`.
+#[cfg(feature = "c-abi")]
 #[no_mangle]
 pub unsafe extern "C" fn nwm_plan(
     mirror: *const u8,
@@ -890,6 +897,7 @@ pub unsafe extern "C" fn nwm_plan(
 ///
 /// # Safety
 /// As for `nwm_compare`.
+#[cfg(feature = "c-abi")]
 #[no_mangle]
 pub unsafe extern "C" fn nwm_uncarried(
     inventory: *const u8,
@@ -910,6 +918,7 @@ pub unsafe extern "C" fn nwm_uncarried(
 ///
 /// # Safety
 /// `data` is readable for `len` bytes (or `len` is 0) and `out` is writable for 32 bytes.
+#[cfg(feature = "c-abi")]
 #[no_mangle]
 pub unsafe extern "C" fn nwm_sha256(data: *const u8, len: usize, out: *mut u8) {
     let digest = sha(slice(data, len));
@@ -918,6 +927,7 @@ pub unsafe extern "C" fn nwm_sha256(data: *const u8, len: usize, out: *mut u8) {
 
 /// # Safety
 /// As for `nwm_compare`.
+#[cfg(feature = "c-abi")]
 #[no_mangle]
 pub unsafe extern "C" fn nwm_base64_decode(
     text: *const u8,
@@ -930,6 +940,7 @@ pub unsafe extern "C" fn nwm_base64_decode(
 
 /// # Safety
 /// Returns an owned cache handle; free it with `nwm_cache_free`.
+#[cfg(feature = "c-abi")]
 #[no_mangle]
 pub extern "C" fn nwm_cache_new() -> *mut Cache {
     Box::into_raw(Box::default())
@@ -937,6 +948,7 @@ pub extern "C" fn nwm_cache_new() -> *mut Cache {
 
 /// # Safety
 /// `cache` must come from `nwm_cache_new` and be freed once.
+#[cfg(feature = "c-abi")]
 #[no_mangle]
 pub unsafe extern "C" fn nwm_cache_free(cache: *mut Cache) {
     if !cache.is_null() {
@@ -948,6 +960,7 @@ pub unsafe extern "C" fn nwm_cache_free(cache: *mut Cache) {
 ///
 /// # Safety
 /// `cache` is a live handle; other pointers as for `nwm_compare`.
+#[cfg(feature = "c-abi")]
 #[no_mangle]
 pub unsafe extern "C" fn nwm_cache_load(
     cache: *mut Cache,
@@ -966,6 +979,7 @@ pub unsafe extern "C" fn nwm_cache_load(
 ///
 /// # Safety
 /// As for `nwm_cache_load`.
+#[cfg(feature = "c-abi")]
 #[no_mangle]
 pub unsafe extern "C" fn nwm_cache_publish(
     cache: *mut Cache,
@@ -996,6 +1010,7 @@ pub unsafe extern "C" fn nwm_cache_publish(
 ///
 /// # Safety
 /// As for `nwm_cache_load`.
+#[cfg(feature = "c-abi")]
 #[no_mangle]
 pub unsafe extern "C" fn nwm_cache_compare(
     cache: *const Cache,
@@ -1029,6 +1044,7 @@ pub unsafe extern "C" fn nwm_cache_compare(
 ///
 /// # Safety
 /// `bytes` must reference `len` readable bytes; `out` must be writable.
+#[cfg(feature = "c-abi")]
 #[no_mangle]
 pub unsafe extern "C" fn nwm_snapshot_index(
     bytes: *const u8,
@@ -1044,6 +1060,7 @@ pub unsafe extern "C" fn nwm_snapshot_index(
 
 /// # Safety
 /// `buffer` must come from one of the functions above and be freed once.
+#[cfg(feature = "c-abi")]
 #[no_mangle]
 pub unsafe extern "C" fn nwm_free(buffer: NwmBuffer) {
     if !buffer.ptr.is_null() {
@@ -1063,8 +1080,10 @@ pub mod owned_mirror_facade;
 pub mod render_bundle;
 pub mod resource_bundle;
 pub mod selected_archive;
+pub mod group_archive;
+pub mod group_restore;
 pub mod snapshot;
 pub mod table_reference_admission;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "c-abi"))]
 mod tests;
