@@ -8927,6 +8927,30 @@
       "note": "Offline V1 foundation for curve-only ExtractControlPolygon exact control-net packets (#699); surface-grid/mesh output stays excluded and 0 B Python retired pending qualified host activation and curve-writer checks."
     },
     {
+      "id": "coil-command-helix-spiral-v1",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "_CoilCmd",
+        "HelixCmd",
+        "SpiralCmd"
+      ],
+      "bytes": 24946,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/coil_command_v1.rs coil_command_v1::Session",
+      "status": "twin",
+      "reachable": "production Helix and Spiral still execute _CoilCmd, HelixCmd, and SpiralCmd in narwhal3d/commands.py; the offline Rust coil_command_v1::Session foundation is not yet activated in runtime dispatch pending exact SDK NURBS curve-writer qualification and actual-host Undo/reload checks",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/coil_command_v1.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/coil_command_v1.rs Pitch update retains CoilPrecedence::Turns instead of setting CoilPrecedence::Pitch: witness_turns_pitch_precedence_axis_12_pitch_3_gives_4_turns_then_turns_6_gives_pitch_2, witness_spiral_flat_rejects_pitch_precedence_with_zero_allocations, v1_envelope_errors_unexpected_service_capacity_retry_and_mock_consumer_undo_redo (axis length 12, Pitch=3 fails literal 4-turn packet assertion), and around_curve_spiral_per_radius_size_modes_pitch_and_capability_refusals RED (11 passed, 4 failed); restored GREEN (15/15)"
+        ]
+      },
+      "issue": 694,
+      "note": "Offline Rust coil_command_v1::Session and PacketV1 foundation for Helix and Spiral (#694); 0 B Python retired pending qualified exact SDK NURBS curve-writer capability, CommandId/nc_* runtime registration, and actual-host Undo/reload checks."
+    },
+    {
       "id": "join-curves-command-v1",
       "python_file": "narwhal3d/commands.py",
       "symbols": [

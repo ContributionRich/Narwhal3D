@@ -229,6 +229,8 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/insert_knot_command_v1.rs",
     "native/command_core/src/join_curves_command_v1.rs",
     "native/command_core/tests/join_curves_command_v1.rs",
+    "native/command_core/src/coil_command_v1.rs",
+    "native/command_core/tests/coil_command_v1.rs",
 ];
 
 const COMPLETENESS_SOURCES: &[&str] = &[
