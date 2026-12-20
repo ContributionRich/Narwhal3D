@@ -197,3 +197,178 @@ impl Document {
         .map_err(|f| f.into_error(path))
     }
 }
+
+/// Exact polynomial-Bezier export subset, shared with the native CDR adapter.
+/// OURS: A4 paper in millimetres, model origin at lower-left, scale 1:1.
+/// No projection, fitting, rational-to-polynomial approximation or viewport mesh.
+pub(crate) fn exact_vector_paths(
+    doc: &Document,
+    ids: &[crate::Id],
+) -> Result<narwhal_pure_core::vector_export::ExactCubicPaths> {
+    use crate::{display::DisplayGeometry, Error};
+    let mm = model_unit_mm(doc)
+        .map_err(|_| Error::new("vector exact export: unsupported document units"))?;
+    let mut out = narwhal_pure_core::vector_export::ExactCubicPaths {
+        beziers: Vec::new(),
+        counts: Vec::new(),
+        closed: Vec::new(),
+        rgb: Vec::new(),
+        widths: Vec::new(),
+        layers: Vec::new(),
+        layer_lengths: Vec::new(),
+        page_mm: [210.0, 297.0],
+    };
+    for &id in ids {
+        let object = doc
+            .object(id)
+            .ok_or_else(|| Error::new("vector exact export: no such object"))?;
+        let refused = |why: &str| {
+            Error::new(format!(
+                "vector exact export: object {}: {why}",
+                id.to_uuid_string()
+            ))
+        };
+        let DisplayGeometry::Curve(c) = crate::display::decode(&doc.geometry_archive(id)?)? else {
+            return Err(refused("unsupported non-curve"));
+        };
+        let degree = c.order.saturating_sub(1);
+        if !(1..=3).contains(&degree) {
+            return Err(refused(
+                "unsupported degree (only polynomial degree 1-3 Bezier spans are implemented)",
+            ));
+        }
+        let Some(first) = c.cvs.chunks_exact(4).next() else {
+            return Err(refused("empty curve"));
+        };
+        let w = first[3];
+        if !w.is_finite() || w <= 0.0 || c.cvs.chunks_exact(4).any(|p| p[3] != w) {
+            return Err(refused(
+                "unsupported rational curve; no fitting is performed",
+            ));
+        }
+        let points: Vec<[f64; 2]> = c
+            .cvs
+            .chunks_exact(4)
+            .map(|p| [p[0] / w * mm, p[1] / w * mm])
+            .collect();
+        if c.cvs
+            .chunks_exact(4)
+            .any(|p| p[2] != 0.0 || p.iter().any(|v| !v.is_finite()))
+            || points.iter().flatten().any(|v| !v.is_finite())
+        {
+            return Err(refused("unsupported non-World-XY or nonfinite curve"));
+        }
+        if points.len() < degree + 1 || !(points.len() - 1).is_multiple_of(degree) {
+            return Err(refused("unsupported non-Bezier NURBS knot structure"));
+        }
+        let spans = (points.len() - 1) / degree;
+        // A clamped piecewise Bezier curve has each unique knot repeated degree
+        // times in openNURBS convention, with exactly spans+1 increasing values.
+        if c.knots.len() != (spans + 1) * degree {
+            return Err(refused("unsupported non-Bezier NURBS knot structure"));
+        }
+        let mut previous = None;
+        for group in c.knots.chunks_exact(degree) {
+            let v = group[0];
+            if !v.is_finite() || group.iter().any(|k| *k != v) || previous.is_some_and(|p| v <= p) {
+                return Err(refused("unsupported non-Bezier NURBS knot structure"));
+            }
+            previous = Some(v);
+        }
+        for span in 0..spans {
+            let p = &points[span * degree..=span * degree + degree];
+            // Exact polynomial degree elevation; never a sampled fit.
+            let (a, b) = match degree {
+                1 => (
+                    [
+                        p[0][0] + (p[1][0] - p[0][0]) / 3.0,
+                        p[0][1] + (p[1][1] - p[0][1]) / 3.0,
+                    ],
+                    [
+                        p[1][0] - (p[1][0] - p[0][0]) / 3.0,
+                        p[1][1] - (p[1][1] - p[0][1]) / 3.0,
+                    ],
+                ),
+                2 => (
+                    [
+                        (p[0][0] + 2.0 * p[1][0]) / 3.0,
+                        (p[0][1] + 2.0 * p[1][1]) / 3.0,
+                    ],
+                    [
+                        (2.0 * p[1][0] + p[2][0]) / 3.0,
+                        (2.0 * p[1][1] + p[2][1]) / 3.0,
+                    ],
+                ),
+                _ => (p[1], p[2]),
+            };
+            for q in [p[0], a, b, p[degree]] {
+                out.beziers.extend_from_slice(&q);
+            }
+        }
+        out.counts.push(spans as i64);
+        out.closed.push(i32::from(points.first() == points.last()));
+        let rgb = doc.object_color(id, None)?;
+        out.rgb
+            .extend(rgb[..3].iter().map(|v| f64::from(*v) / 255.0));
+        let layer = doc
+            .layer(object.attributes.layer)
+            .ok_or_else(|| refused("missing layer"))?;
+        out.layers.extend_from_slice(layer.name.as_bytes());
+        out.layer_lengths.push(layer.name.len() as i64);
+        out.widths.push(if layer.plot_weight > 0.0 {
+            layer.plot_weight
+        } else {
+            0.1
+        });
+    }
+    if out.counts.is_empty() {
+        return Err(Error::new("vector exact export: no curves selected"));
+    }
+    Ok(out)
+}
+
+impl Document {
+    /// Export the exactly representable polynomial Bezier subset to SVG or PDF/AI.
+    /// General rational curves and non-Bezier knot structures refuse by name.
+    pub fn export_vector_exact(&self, ids: &[crate::Id], path: &Path) -> Result<String> {
+        use crate::Error;
+        let extension = path
+            .extension()
+            .and_then(|v| v.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !["svg", "pdf", "ai"].contains(&extension.as_str()) {
+            return Err(Error::new("vector exact export: unsupported format"));
+        }
+        let paths = exact_vector_paths(self, ids)?;
+        let bytes =
+            narwhal_pure_core::vector_export::encode_exact_cubic_paths(&paths, extension == "svg")
+                .map_err(|code| {
+                    Error::new(format!("vector exact export: encoder refused ({code})"))
+                })?;
+        publish_vector_file(path, &bytes)?;
+        Ok(format!(
+            "Exported {} exact polynomial curve(s) to {} ({}; A4, millimetres, 1:1).",
+            ids.len(),
+            path.display(),
+            if extension == "ai" {
+                "PDF-compatible AI"
+            } else {
+                extension.as_str()
+            }
+        ))
+    }
+}
+
+pub(crate) fn publish_vector_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_file_name(format!(
+        "{}.saving-{}.tmp",
+        path.file_name()
+            .and_then(|v| v.to_str())
+            .unwrap_or("vector"),
+        std::process::id()
+    ));
+    std::fs::write(&tmp, bytes)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| crate::Error::new(format!("could not export {}: {e}", path.display())))
+}

@@ -11066,9 +11066,36 @@ mod exchange {
         assert!(std::fs::read_to_string(&dxf).unwrap().contains("\nLINE\n"));
         let svg = scratch("x.svg");
         typed(&mut a, &format!("Export {}\n", svg.display()));
-        assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
+        assert!(
+            last(&a).contains("exact polynomial curve(s)"),
+            "{}",
+            last(&a)
+        );
+        assert!(std::fs::read_to_string(&svg).unwrap().contains("<svg "));
         typed(&mut a, "Import\n");
         assert!(last(&a).contains("Import <path>"), "{}", last(&a));
+    }
+
+    #[test]
+    fn native_vector_export_uses_existing_encoders() {
+        let mut a = app();
+        typed(&mut a, "Line\n1,2,0\n7,5,0\n");
+        typed(&mut a, "SelAll\n");
+        for extension in ["svg", "pdf", "ai"] {
+            let file = scratch(&format!("native-vector.{extension}"));
+            typed(&mut a, &format!("Export {}\n", file.display()));
+            assert!(
+                last(&a).contains("1 exact polynomial curve(s)"),
+                "{}",
+                last(&a)
+            );
+            let bytes = std::fs::read(file).unwrap();
+            assert!(if extension == "svg" {
+                bytes.starts_with(b"<?xml")
+            } else {
+                bytes.starts_with(b"%PDF-")
+            });
+        }
     }
 
     #[test]
@@ -11082,7 +11109,8 @@ mod exchange {
         let bytes = std::fs::read_to_string(&path).unwrap();
         assert!(bytes.contains("\nSPLINE\n"));
         assert!(!bytes.contains("\nPOLYLINE\n"));
-        for extension in ["svg", "pdf", "ai", "cdr"] {
+        {
+            let extension = "cdr";
             let unsupported = scratch(&format!("unsupported.{extension}"));
             typed(&mut a, &format!("Export {}\n", unsupported.display()));
             assert!(last(&a).contains("not implemented yet"), "{}", last(&a));

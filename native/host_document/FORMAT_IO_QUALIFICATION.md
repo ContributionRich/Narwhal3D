@@ -76,3 +76,35 @@ unrelated lint change. New test needless_range_loop diagnostic was fixed.
 No complete run_tests/desktop/release/cross-platform qualification: GUI/Blender
 execution was prohibited. No push, PR/comment, designserver, integration-tree or
 personal-tree edits. Whole tracked Python remains 16,612,234 bytes, net zero.
+
+## Checkpoint 2 — native SVG/PDF/PDF-compatible AI polynomial subset
+
+The former unsupported-export entries above describe checkpoint 1. Now the native
+host wires `export_vector_exact` through the existing vector encoder. It accepts
+World-XY polynomial line/quadratic/cubic Bezier spans (including degree-elevated
+lines/quadratics and clamped piecewise Bezier chains), rejects non-Bezier knots,
+unequal rational weights, degree >3, nonzero Z and non-curves by object UUID.
+Circles/arcs represented by rational NURBS are refused, not fitted. The A4 page
+is explicitly OURS, 210x297 mm, origin lower left and model scale 1:1; no print
+layout UI or arbitrary document view projection is claimed.
+
+Existing serializers are reused with an additive safe Rust full-precision path:
+shortest round-trip decimal coordinates instead of legacy four-decimal PDF and
+SVG rounding. Original C ABI formatting remains byte-identical (16 existing
+vector-codec/job unit tests pass). AI is explicitly a PDF-compatible file, not
+legacy PostScript Illustrator. Existing importers perform the actual roundtrip.
+
+Independent literal line/quadratic/cubic tests check 33 Bernstein evaluations
+per curve through every format, mm and inch models, <1e-10 mm absolute error,
+exact curve degree/type (a line may stay a line), source archives unchanged and
+one existing Import Undo/Redo. Rational/nonplanar/non-Bezier refusal preserves
+an existing destination for all three formats. Public App Line->Export confirms
+all three production command routes create real SVG/PDF files.
+
+Five production mutations freshly RED/restored GREEN, repeated after formatting:
+wrong quadratic elevation coefficient, ignore model unit scale, allow unequal
+weights, allow nonzero Z, drop PDF full precision. New needless-range and
+single-element-loop/argument-count lints were fixed, not suppressed. Pure-core
+lib strict Clippy passes; document all-target and host lib/tests pass with only
+the previously recorded exact-base command-line allowances. No source allows.
+CDR is still unsupported at this checkpoint; full #1139 acceptance remains open.

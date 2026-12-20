@@ -785,6 +785,11 @@ impl Authority {
                 .export_mesh_file(ids, path, None, None)
                 .map(Some)
                 .map_err(err)
+        } else if has_ext(path, &["svg", "pdf", "ai"]) {
+            self.doc
+                .export_vector_exact(ids, path)
+                .map(Some)
+                .map_err(err)
         } else if has_ext(path, &["dxf"]) {
             self.doc.export_dxf_exact(ids, path).map(Some).map_err(err)
         } else {

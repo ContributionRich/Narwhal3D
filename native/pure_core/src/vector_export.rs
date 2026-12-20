@@ -67,8 +67,16 @@ fn line_stroke(
     beziers: &[f64],
     nseg: usize,
     seg_base: usize,
-    closed: bool,
+    flags: (bool, bool),
 ) {
+    let (closed, full_precision) = flags;
+    let f4_into = |out: &mut String, v: f64| {
+        if full_precision {
+            out.push_str(&v.to_string());
+        } else {
+            f4_into(out, v);
+        }
+    };
     line_rg(out, rgb[0], rgb[1], rgb[2]);
     out.push('\n');
     line_w(out, width_mm);
@@ -109,7 +117,7 @@ fn line_stroke(
 /// is the single format pass -- the dominant cost of the serializer -- and it
 /// writes into ONE buffer (no per-line allocation, no intermediate `join`).
 fn build_content(
-    stroke_count: usize,
+    count_precision: (usize, bool),
     seg_counts: &[i64],
     closed: &[i32],
     rgb: &[f64],
@@ -117,6 +125,7 @@ fn build_content(
     beziers: &[f64],
     layer_idx: &[Option<usize>],
 ) -> Vec<u8> {
+    let (stroke_count, full_precision) = count_precision;
     let mut out = String::new();
     let mut first = true;
     let mut seg_off = 0usize;
@@ -135,7 +144,7 @@ fn build_content(
                 beziers,
                 nseg,
                 seg_off,
-                closed[s] != 0,
+                (closed[s] != 0, full_precision),
             ),
             Some(k) => {
                 let _ = std::fmt::Write::write_fmt(&mut out, format_args!("/OC /L{} BDC\n", k));
@@ -146,7 +155,7 @@ fn build_content(
                     beziers,
                     nseg,
                     seg_off,
-                    closed[s] != 0,
+                    (closed[s] != 0, full_precision),
                 );
                 out.push_str("\nEMC");
             }
@@ -169,6 +178,7 @@ struct PdfInput<'a> {
     page_w_mm: f64,
     page_h_mm: f64,
     stroke_count: usize,
+    full_precision: bool,
 }
 
 /// The unit an SVG document's lengths are written in. Mirrors the Python
@@ -183,6 +193,7 @@ struct SvgUnit<'a> {
     mm_per_unit: f64,
     digits: usize,
     unclamped_rgb: bool,
+    full_precision: bool,
 }
 
 const SVG_LEGACY: SvgUnit<'static> = SvgUnit {
@@ -190,6 +201,7 @@ const SVG_LEGACY: SvgUnit<'static> = SvgUnit {
     mm_per_unit: 1.0,
     digits: 4,
     unclamped_rgb: false,
+    full_precision: false,
 };
 
 /// Longest accepted unit suffix (CSS absolute units are two letters).
@@ -202,7 +214,11 @@ impl SvgUnit<'_> {
     /// `"%.Nf" % (mm / k)`: the same IEEE-754 division, and both formatters
     /// print the exact decimal expansion rounded half-to-even.
     fn num(&self, mm: f64) -> String {
-        format!("{:.*}", self.digits, mm / self.mm_per_unit)
+        if self.full_precision {
+            (mm / self.mm_per_unit).to_string()
+        } else {
+            format!("{:.*}", self.digits, mm / self.mm_per_unit)
+        }
     }
 }
 
@@ -253,6 +269,12 @@ fn svg_path_into(
         return;
     }
     let xy = |out: &mut String, x: f64, y: f64| {
+        if unit.full_precision {
+            out.push_str(&unit.num(x));
+            out.push(' ');
+            out.push_str(&unit.num(page_h_mm - y));
+            return;
+        }
         let _ = write!(
             out,
             "{:.*} {:.*}",
@@ -495,7 +517,7 @@ fn build_pdf_title(input: &PdfInput, escaped_title: Option<&[u8]>) -> Vec<u8> {
         discover_layers(stroke_count, input.layer_concat, input.layer_lens);
     let n_layers = layer_names.len();
     let content = build_content(
-        stroke_count,
+        (stroke_count, input.full_precision),
         input.seg_counts,
         input.closed,
         input.rgb,
@@ -504,6 +526,13 @@ fn build_pdf_title(input: &PdfInput, escaped_title: Option<&[u8]>) -> Vec<u8> {
         &layer_idx,
     );
 
+    let f4 = |v: f64| {
+        if input.full_precision {
+            v.to_string()
+        } else {
+            f4(v)
+        }
+    };
     let w = input.page_w_mm * MM_TO_PT;
     let h = input.page_h_mm * MM_TO_PT;
 
@@ -709,6 +738,7 @@ fn prepare(raw: &RawInput) -> Result<PdfInput<'_>, i32> {
         page_w_mm: raw.page_w_mm,
         page_h_mm: raw.page_h_mm,
         stroke_count: strokes,
+        full_precision: false,
     })
 }
 
@@ -910,6 +940,7 @@ pub unsafe extern "C" fn narwhal_pure_core_svg_encode_unit_into(
         mm_per_unit,
         digits: digits as usize,
         unclamped_rgb: false,
+        full_precision: false,
     };
     unsafe { svg_encode(&raw, &unit, out, out_capacity, out_written) }
 }
@@ -1012,6 +1043,7 @@ mod tests {
             page_w_mm: w,
             page_h_mm: h,
             stroke_count,
+            full_precision: false,
         }
     }
 
@@ -1397,6 +1429,7 @@ mod tests {
         mm_per_unit: 25.4,
         digits: 6,
         unclamped_rgb: false,
+        full_precision: false,
     };
 
     #[test]
@@ -1695,6 +1728,7 @@ fn vector_prepare(r: &VectorRequestV1) -> Result<PdfInput<'_>, i32> {
         page_w_mm: r.page_w_mm,
         page_h_mm: r.page_h_mm,
         stroke_count: n,
+        full_precision: false,
     })
 }
 
@@ -1780,6 +1814,7 @@ pub unsafe extern "C" fn narwhal_pure_core_vector_encode_v1(
                 mm_per_unit: r.unit_mm,
                 digits: r.digits as usize,
                 unclamped_rgb: true,
+                full_precision: false,
             },
         )
     };
@@ -1945,4 +1980,90 @@ pub unsafe extern "C" fn narwhal_pure_core_vector_validate_v1(
     } else {
         -6
     }
+}
+
+/// Polynomial cubic strokes in millimetres, with one count/closed/color/width/layer
+/// entry per path. No fitting, flattening or coordinate rounding is performed.
+pub struct ExactCubicPaths {
+    pub beziers: Vec<f64>,
+    pub counts: Vec<i64>,
+    pub closed: Vec<i32>,
+    pub rgb: Vec<f64>,
+    pub widths: Vec<f64>,
+    pub layers: Vec<u8>,
+    pub layer_lengths: Vec<i64>,
+    pub page_mm: [f64; 2],
+}
+
+/// Reuse the established serializers with round-trip decimal coordinates. The
+/// original C ABIs retain their pinned formatting. `svg=false` is PDF (also AI).
+pub fn encode_exact_cubic_paths(paths: &ExactCubicPaths, svg: bool) -> Result<Vec<u8>, i32> {
+    let ds = |v: &Vec<f64>| VectorDoublesV1 {
+        data: v.as_ptr(),
+        len: v.len(),
+    };
+    let is = |v: &Vec<i64>| VectorIntsV1 {
+        data: v.as_ptr(),
+        len: v.len(),
+    };
+    let r = VectorRequestV1 {
+        size: std::mem::size_of::<VectorRequestV1>(),
+        format: u32::from(svg),
+        digits: 17,
+        page_w_mm: paths.page_mm[0],
+        page_h_mm: paths.page_mm[1],
+        unit_mm: 1.0,
+        segments: paths.beziers.len() / 8,
+        beziers: ds(&paths.beziers),
+        counts: is(&paths.counts),
+        closed: VectorFlagsV1 {
+            data: paths.closed.as_ptr(),
+            len: paths.closed.len(),
+        },
+        rgb: ds(&paths.rgb),
+        widths: ds(&paths.widths),
+        layers: VectorBytesV1 {
+            data: paths.layers.as_ptr(),
+            len: paths.layers.len(),
+        },
+        layer_lengths: is(&paths.layer_lengths),
+        title: VectorBytesV1 {
+            data: b"Exact curves".as_ptr(),
+            len: 12,
+        },
+        unit: VectorBytesV1 {
+            data: b"mm".as_ptr(),
+            len: 2,
+        },
+        title_parts: VectorIntsV1 {
+            data: std::ptr::null(),
+            len: 0,
+        },
+    };
+    let mut input = vector_prepare(&r)?;
+    if !paths.beziers.len().is_multiple_of(8)
+        || paths.counts.is_empty()
+        || paths.page_mm.iter().any(|v| !v.is_finite() || *v <= 0.0)
+    {
+        return Err(ERR_INPUT);
+    }
+    input.full_precision = true;
+    let bytes = if svg {
+        build_svg_in(
+            &input,
+            &SvgUnit {
+                suffix: "mm",
+                mm_per_unit: 1.0,
+                digits: 17,
+                unclamped_rgb: true,
+                full_precision: true,
+            },
+        )
+    } else {
+        build_pdf(&input)
+    };
+    if bytes.len() > VECTOR_MAX_BYTES || !vector_valid_document(u32::from(svg), &bytes) {
+        return Err(ERR_SIZE);
+    }
+    Ok(bytes)
 }
