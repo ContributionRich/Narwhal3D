@@ -528,3 +528,62 @@ pub fn selection_rects<F: FnMut(&[u32]) -> f64>(
 ) -> Result<Vec<(usize, f64, f64)>, LayoutError> {
     try_selection_rects(spans, text, sel, &mut |s| Ok(measure(s)))
 }
+
+/// Ported from the retired Python wrap-progress watchdog test: a width or metric that can
+/// never fit refuses with `NoProgress` after a bounded number of measurements, and the
+/// existing zero / infinite / non-additive behaviour is unchanged.
+#[cfg(test)]
+mod wrap_progress_tests {
+    use super::*;
+
+    fn chars(s: &str) -> Vec<u32> {
+        s.chars().map(|c| c as u32).collect()
+    }
+
+    #[test]
+    fn no_progress_refuses_without_unbounded_measurement() {
+        for (width, invalid_metric) in [(-1.0, false), (f64::NAN, false), (0.0, true)] {
+            let mut calls = 0usize;
+            let mut measure = |s: &[u32]| {
+                calls += 1;
+                assert!(calls <= 12, "unbounded wrap detected by the watchdog");
+                if invalid_metric {
+                    s.len().max(1) as f64
+                } else {
+                    s.len() as f64
+                }
+            };
+            assert_eq!(
+                wrap_spans(&chars("abc"), width, &mut measure),
+                Err(LayoutError::NoProgress),
+                "width {width}"
+            );
+        }
+    }
+
+    #[test]
+    fn zero_infinite_and_nonadditive_behaviour() {
+        let mut len = |s: &[u32]| s.len() as f64;
+        assert_eq!(
+            wrap_spans(&chars("abc"), 0.0, &mut len).unwrap(),
+            vec![(0, 1), (1, 2), (2, 3), (3, 3)]
+        );
+        assert_eq!(
+            wrap_spans(&chars("abc"), f64::INFINITY, &mut len).unwrap(),
+            vec![(0, 3)]
+        );
+        assert_eq!(
+            wrap_spans(&chars(""), -1.0, &mut len).unwrap(),
+            vec![(0, 0)]
+        );
+        let av = chars("AV");
+        let mut kerning = |s: &[u32]| {
+            let pairs = s.windows(2).filter(|w| *w == av.as_slice()).count();
+            s.len() as f64 * 10.0 - 8.0 * pairs as f64
+        };
+        assert_eq!(
+            wrap_spans(&chars("AV AV"), 13.0, &mut kerning).unwrap(),
+            vec![(0, 3), (3, 5)]
+        );
+    }
+}

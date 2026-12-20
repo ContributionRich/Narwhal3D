@@ -862,6 +862,7 @@ class BoundingBoxFailureRefusalTests(unittest.TestCase):
                 first=types.SimpleNamespace(prompt=_p, transition=native_cmd.PROMPT, message=None),
                 feed=lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("native feed must not run")),
                 close=lambda: closed.append(True),
+                preview_points=lambda: [],
             )
             ctx = self._ctx(loaded, ["Obj"], r3_stub)
             with patch.object(sys.modules["narwhal3d.native_document_adapter"], "configured", return_value=True), \
