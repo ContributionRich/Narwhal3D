@@ -49,6 +49,7 @@ mod previews;
 mod project;
 pub use ai_panel::service_ai_capture;
 pub use picture::service_capture;
+mod history_cplanes;
 mod props;
 mod report;
 mod unsaved;
@@ -629,7 +630,7 @@ pub const HOST_RUN_COMMANDS: [&str; 73] = [
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
-pub const HOST_CHROME_KEYS: [&str; 22] = [
+pub const HOST_CHROME_KEYS: [&str; 23] = [
     "units",
     "picture",
     "viewcapturetofile",
@@ -643,6 +644,7 @@ pub const HOST_CHROME_KEYS: [&str; 22] = [
     "purge",
     "close",
     "exit",
+    "cplane",
     "undo",
     "redo",
     "maxviewport",
@@ -994,6 +996,25 @@ impl App {
         Ok(())
     }
 
+    /// Menu and toolbar commands use the same history path as keyboard/typed commands.
+    fn run_chrome_command(&mut self, key: &str) -> Changed {
+        if !key.eq_ignore_ascii_case("undo")
+            && !key.eq_ignore_ascii_case("redo")
+            && self.runner.active_name().is_some()
+        {
+            let step = self.runner.feed(Input::Cancel);
+            let _ = self.log(step);
+        }
+        self.hud.cmd.message(format!("> {key}"));
+        let mut changed = self.run_name(key);
+        if changed.geometry {
+            self.scene.rebuild();
+            changed.upload = true;
+        }
+        self.sync();
+        changed
+    }
+
     /// Pointer or Escape input for the chrome. `None` when the chrome is off or the
     /// input is not its own (the viewport takes it).
     pub fn chrome_input(&mut self, input: ChromeInput) -> Option<Changed> {
@@ -1026,14 +1047,7 @@ impl App {
                 continue;
             }
             let c = match a {
-                ChromeAction::RunCommand(key) => {
-                    if self.runner.active_name().is_some() {
-                        let step = self.runner.feed(Input::Cancel);
-                        let _ = self.log(step);
-                    }
-                    self.hud.cmd.message(format!("> {key}"));
-                    self.run_name(&key)
-                }
+                ChromeAction::RunCommand(key) => self.run_chrome_command(&key),
                 ChromeAction::NotImplemented(what) => {
                     self.hud
                         .cmd
@@ -1846,6 +1860,19 @@ impl App {
     }
 
     pub fn sync(&mut self) {
+        self.sync_history_cplanes();
+        if let Some(notice) = self
+            .history
+            .authority
+            .as_mut()
+            .and_then(|a| a.doc.take_history_purge_notice())
+        {
+            self.hud.cmd.message(format!(
+                "Undo memory limit: purged {} steps; {} Undo and {} Redo steps remain",
+                notice.purged_steps, notice.remaining.undo, notice.remaining.redo
+            ));
+        }
+
         if let Some(m) = crate::authority::undrawn_message(&crate::authority::take_undrawn()) {
             self.hud.cmd.message(m);
         }
@@ -2769,6 +2796,14 @@ impl App {
             redraw: true,
             ..Default::default()
         };
+        if let Some(result) = self.history_cplane_command(line) {
+            if let Err(message) = result {
+                self.hud.cmd.message(message);
+            }
+            self.sync();
+            changed.upload = true;
+            return changed;
+        }
         if let Some(result) = self.subobject_filter_command(line) {
             self.hud.cmd.set_last(line.trim());
             match result {
@@ -3541,14 +3576,15 @@ impl App {
     }
 
     fn undo(&mut self, redo: bool) -> Changed {
-        if let Some(name) = self.runner.active_name() {
-            // MEASURED (ui.py UNDO/REDO): no document Undo from inside a running command.
-            let msg = format!("{name} is running -- press Esc first");
-            self.hud.cmd.message(msg);
-            return Changed {
-                redraw: true,
-                ..Default::default()
-            };
+        // The first Undo/Redo cancels a modal command; a second press navigates history.
+        if self.runner.active_name().is_some()
+            || self.inserting.is_some()
+            || self.picturing.is_some()
+            || self.picture_wait
+            || self.annotating.is_some()
+            || self.tooling.is_some()
+        {
+            return self.key(Key::Esc, 0, "");
         }
         let done = if redo {
             self.history.redo(&mut self.scene.doc)
@@ -5517,11 +5553,20 @@ mod tests {
             Geometry::Point(_)
         ));
         assert_eq!(a.hud.marks.points.len(), 1, "point objects are drawn");
-        // Undo from inside a command is refused, as in the app.
+        // Issue 1252 supersedes the old refusal: first cancel, then Undo on a second press.
         typed(&mut a, "Line\n");
         a.key(Key::Z, CTRL, "z");
-        assert_eq!(last(&a), "Line is running -- press Esc first");
-        assert_eq!(a.scene.doc.objects.len(), 2);
+        assert_eq!(last(&a), "Line cancelled");
+        assert!(a.runner.active_name().is_none());
+        assert_eq!(a.scene.doc.objects.len(), 2, "cancel does not Undo");
+        a.key(Key::Z, CTRL, "z");
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            1,
+            "second press undoes the point"
+        );
+        a.key(Key::Y, CTRL, "y");
+        assert_eq!(a.scene.doc.objects.len(), 2, "same Redo history");
     }
 
     #[test]
