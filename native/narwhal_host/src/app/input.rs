@@ -53,11 +53,23 @@ impl App {
     /// An application shortcut, or `None` when the key is not one (or is the command
     /// line's): the caller then routes it to [`App::key`].
     pub fn shortcut(&mut self, key: &str, mods: u32) -> Option<Changed> {
-        let command = shortcut_command(key, mods)?;
+        let command = if key == "F9" && mods == 0 {
+            "Snap"
+        } else {
+            shortcut_command(key, mods)?
+        };
         // The focused widget first: while a text field edits, its keys are its own
         // (Delete, Ctrl+C/V/X, Ctrl+S never reach the document behind it).
         if self.text_field_focused() {
             return None;
+        }
+        if matches!(
+            command,
+            "Ortho" | "Snap" | "Planar" | "Gumball" | "DisableOsnap"
+        ) {
+            let c = self.mode_command(command)?;
+            self.sync();
+            return Some(c);
         }
         let idle_line = self.hud.cmd.text().is_empty() && self.busy().is_none();
         if let Some(c) = self.clipboard_shortcut(command, idle_line) {
