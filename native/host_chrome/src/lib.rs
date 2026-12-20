@@ -152,6 +152,9 @@ pub struct ChromeState {
     /// Active toolbar category (`None` = the first one).
     pub active_tab: Option<String>,
     pub dock_tab: DockTab,
+    /// The dock's panel is shown (false: only the tab rail; the viewports take the
+    /// panel's width). OURS.
+    pub dock_open: bool,
     pub layers: Vec<LayerRow>,
     pub current_layer: Option<u64>,
     pub selection: Vec<SelectedObject>,
@@ -169,6 +172,7 @@ impl Default for ChromeState {
             scale: 1.0,
             active_tab: None,
             dock_tab: DockTab::Layers,
+            dock_open: true,
             layers: Vec::new(),
             current_layer: None,
             selection: Vec::new(),
@@ -207,6 +211,8 @@ pub enum Target {
     /// Index into the active category's buttons.
     Tool(usize),
     DockTab(DockTab),
+    /// The dock panel's close button (title row).
+    DockClose,
     /// A Layers cell: layer id and ui_core column (`layers_panel::COL_*`).
     LayerCell {
         id: u64,
@@ -275,7 +281,10 @@ pub enum Action {
     MenuOpened(String),
     MenuClosed,
     SetToolbarTab(String),
+    /// Show this dock panel (opening the dock if it is closed).
     SetDockTab(DockTab),
+    /// Close the dock panel, leaving the tab rail.
+    CloseDock,
     SetCurrentLayer(u64),
     ToggleLayerVisible(u64),
     ToggleLayerLocked(u64),
@@ -486,6 +495,12 @@ impl Chrome {
 
     /// Region rectangles for a window, list coordinates.
     pub fn regions(width: u32, height: u32, scale: f64) -> Regions {
+        Self::regions_dock(width, height, scale, true)
+    }
+
+    /// [`Self::regions`] with the dock panel open or closed (closed: the right band is
+    /// only the tab rail).
+    pub fn regions_dock(width: u32, height: u32, scale: f64, dock_open: bool) -> Regions {
         let (w, h, s) = (width as f64, height as f64, scale);
         let menubar = [0.0, (h - m::MENUBAR_H * s).max(0.0), w, h];
         let category = [
@@ -499,7 +514,8 @@ impl Chrome {
         let status_top = (m::STATUS_H * s).min(console[1]);
         let status = [0.0, 0.0, w, status_top];
         let left_x1 = (m::LEFT_PANEL_W * s).min(w);
-        let right_x0 = (w - (m::RIGHT_RAIL_W + m::RIGHT_PANEL_W) * s).max(left_x1);
+        let panel_w = if dock_open { m::RIGHT_PANEL_W } else { 0.0 };
+        let right_x0 = (w - (m::RIGHT_RAIL_W + panel_w) * s).max(left_x1);
         Regions {
             menubar,
             category,
@@ -523,7 +539,7 @@ impl Chrome {
     ) -> Result<&Frame, DrawListError> {
         let s = state.scale;
         let t = state.theme;
-        let regions = Self::regions(width, height, s);
+        let regions = Self::regions_dock(width, height, s, state.dock_open);
         let mut hits: Vec<(Rect, Target)> = Vec::new();
 
         self.draw_menubar(l, &regions, state, measure, &mut hits)?;
@@ -832,7 +848,9 @@ impl Chrome {
         };
         l.rect(at(dock.strip), rgba(t, "RAIL_BG"))?;
         let body = at(dock.body);
-        l.rect(body, rgba(t, "PANEL_BG"))?;
+        if state.dock_open {
+            l.rect(body, rgba(t, "PANEL_BG"))?;
+        }
         l.rect(
             [body[0], body[1], body[0] + 1.0, body[3]],
             rgba(t, "BORDER"),
@@ -841,7 +859,7 @@ impl Chrome {
         let icon_px = m::TAB_ICON * s;
         for (tab, b) in DockTab::ALL.iter().zip(&dock.tabs) {
             let b = at(*b);
-            let active = *tab == state.dock_tab;
+            let active = state.dock_open && *tab == state.dock_tab;
             if active {
                 l.rect(b, rgba(t, "PANEL_BG"))?;
             } else if self.hover == Some(Target::DockTab(*tab)) {
@@ -875,6 +893,9 @@ impl Chrome {
             )?;
             hits.push((b, Target::DockTab(*tab)));
         }
+        if !state.dock_open {
+            return Ok(());
+        }
         // Panel title row.
         let title_h = (m::PANEL_TITLE_H * s).min(body[3] - body[1]);
         let title = [body[0], body[3] - title_h, body[2], body[3]];
@@ -886,6 +907,31 @@ impl Chrome {
             rgba(t, "TEXT_STRONG"),
             state.dock_tab.name().as_bytes(),
         )?;
+        // Close button: an X at the title row's right end (OURS).
+        let cs = title_h;
+        let close = [title[2] - cs, title[1], title[2], title[3]];
+        if self.hover == Some(Target::DockClose) {
+            l.rect(close, rgba(t, "TOOL_HOVER"))?;
+        }
+        let (cx, cy, k) = (
+            ((close[0] + close[2]) / 2.0) as f32,
+            ((close[1] + close[3]) / 2.0) as f32,
+            (5.0 * s) as f32,
+        );
+        l.lines(
+            &[
+                cx - k,
+                cy - k,
+                cx + k,
+                cy + k,
+                cx - k,
+                cy + k,
+                cx + k,
+                cy - k,
+            ],
+            rgba(t, "TEXT_MUTED"),
+        )?;
+        hits.push((close, Target::DockClose));
         let content = [body[0], body[1], body[2], title[1]];
         match state.dock_tab {
             DockTab::Layers => self.draw_layers(l, content, state, hits)?,
@@ -1501,6 +1547,9 @@ impl Chrome {
             }
             Target::DockTab(tab) if button == PointerButton::Left => {
                 vec![Action::SetDockTab(tab), Action::Redraw]
+            }
+            Target::DockClose if button == PointerButton::Left => {
+                vec![Action::CloseDock, Action::Redraw]
             }
             Target::LayerCell { id, column } if button == PointerButton::Left => {
                 match layers_panel::click_action(

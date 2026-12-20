@@ -995,10 +995,14 @@ impl App {
                     Changed::default()
                 }
                 ChromeAction::SetDockTab(t) => {
-                    self.hud.chrome_state.dock_tab = t;
+                    self.show_dock(t);
                     if t == narwhal_host_chrome::DockTab::Library {
                         self.library_refresh();
                     }
+                    Changed::default()
+                }
+                ChromeAction::CloseDock => {
+                    self.set_dock_open(false);
                     Changed::default()
                 }
                 ChromeAction::SetCurrentLayer(row) => {
@@ -1600,7 +1604,7 @@ impl App {
                     .iter()
                     .find(|t| t.name().to_ascii_lowercase().replace(' ', "_") == id)
                 {
-                    Some(t) => self.hud.chrome_state.dock_tab = *t,
+                    Some(t) => self.show_dock(*t),
                     None => self.hud.cmd.message(format!("{id}: no such panel")),
                 }
             }
@@ -1770,6 +1774,7 @@ impl App {
         }) {
             self.hud.chrome_state.dock_tab = t;
         }
+        self.set_dock_open(p.dock_open);
         self.prefs_seen = Some(p);
         self.load_ai_prefs(&path);
         self.prefs_path = Some(path);
@@ -1786,6 +1791,23 @@ impl App {
             osnap_disabled: self.osnap.disabled || !self.hud.flag("osnap"),
             osnap_project: self.osnap.project,
             dock_tab: Some(self.hud.chrome_state.dock_tab.name().to_string()),
+            dock_open: self.hud.chrome_state.dock_open,
+        }
+    }
+
+    /// Shows `tab` in the dock, opening the dock if it was closed.
+    pub(crate) fn show_dock(&mut self, tab: narwhal_host_chrome::DockTab) {
+        self.hud.chrome_state.dock_tab = tab;
+        self.set_dock_open(true);
+    }
+
+    /// Opens or closes the dock panel; the viewports take or give back its width.
+    pub(crate) fn set_dock_open(&mut self, open: bool) {
+        if self.hud.chrome_state.dock_open != open {
+            self.hud.chrome_state.dock_open = open;
+            if self.width > 0 {
+                self.resize(self.width, self.height);
+            }
         }
     }
 
@@ -11441,7 +11463,17 @@ mod preferences {
         std::fs::write(&f, text.replace("\"Library\"", "\"Bogus\"")).unwrap();
         let mut e = app();
         e.load_prefs(f.clone());
-        assert_eq!(e.hud.chrome_state.dock_tab, DockTab::Layers, "unknown: Layers");
+        assert_eq!(
+            e.hud.chrome_state.dock_tab,
+            DockTab::Layers,
+            "unknown: Layers"
+        );
+        // A closed dock stays closed on restart.
+        e.hud.chrome_state.dock_open = false;
+        e.save_prefs().unwrap();
+        let mut g = app();
+        g.load_prefs(f.clone());
+        assert!(!g.hud.chrome_state.dock_open, "closed dock restored");
         // Without a preferences file (tests, headless) nothing is written.
         let mut c = app();
         c.hud.toggle("ortho");

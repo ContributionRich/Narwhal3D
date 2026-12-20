@@ -808,17 +808,11 @@ mod window {
                 WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                     (MouseButton::Right, ElementState::Pressed) => {
                         let (x, y) = self.cursor;
-                        let input = narwhal_host_chrome::Input::PointerDown {
-                            x,
-                            y,
-                            button: narwhal_host_chrome::PointerButton::Right,
-                        };
-                        if let Some(c) = self.app.chrome_input(input) {
+                        let right = narwhal_host_chrome::PointerButton::Right;
+                        if let Some(c) = self.app.nav_press(x, y, right) {
                             self.apply(c);
                             return;
                         }
-                        // Navigating a viewport makes it the active one.
-                        self.app.activate_at(x, y);
                         let now = self.now_ms();
                         self.buttons.press(Button::Right, x, y, now);
                     }
@@ -833,8 +827,11 @@ mod window {
                     }
                     (MouseButton::Middle, ElementState::Pressed) => {
                         let (x, y) = self.cursor;
-                        // Navigating a viewport makes it the active one.
-                        self.app.activate_at(x, y);
+                        let middle = narwhal_host_chrome::PointerButton::Middle;
+                        if let Some(c) = self.app.nav_press(x, y, middle) {
+                            self.apply(c);
+                            return;
+                        }
                         let now = self.now_ms();
                         self.buttons.press(Button::Middle, x, y, now);
                     }

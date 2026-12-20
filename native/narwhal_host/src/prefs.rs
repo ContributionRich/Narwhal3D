@@ -26,6 +26,8 @@ pub struct Prefs {
     /// The right dock's open panel, by its tab name (`right_dock_tab`; OURS: the
     /// Blender host always opens on Layers). None or an unknown name: Layers.
     pub dock_tab: Option<String>,
+    /// The dock panel is open (`right_dock_open`; OURS). Default open.
+    pub dock_open: bool,
 }
 
 impl Default for Prefs {
@@ -40,6 +42,7 @@ impl Default for Prefs {
             osnap_disabled: false,
             osnap_project: false,
             dock_tab: None,
+            dock_open: true,
         }
     }
 }
@@ -71,6 +74,7 @@ impl Prefs {
                 .get("right_dock_tab")
                 .and_then(Value::as_str)
                 .map(str::to_string),
+            dock_open: flag("right_dock_open", d.dock_open),
         }
     }
 
@@ -87,6 +91,7 @@ impl Prefs {
         if let Some(t) = &self.dock_tab {
             data.insert("right_dock_tab".into(), t.as_str().into());
         }
+        data.insert("right_dock_open".into(), self.dock_open.into());
     }
 }
 

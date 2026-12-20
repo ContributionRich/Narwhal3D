@@ -111,6 +111,23 @@ impl App {
             || (st.dock_tab == DockTab::Library && st.library.search_focused)
     }
 
+    /// A right or middle press. The chrome (menus, toolbars, the dock) takes it first;
+    /// otherwise the viewport under it becomes active (navigating a viewport activates
+    /// it) and the caller starts its drag-or-click tracking. `Some`: the chrome took it.
+    pub fn nav_press(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: narwhal_host_chrome::PointerButton,
+    ) -> Option<Changed> {
+        let input = narwhal_host_chrome::Input::PointerDown { x, y, button };
+        if let Some(c) = self.chrome_input(input) {
+            return Some(c);
+        }
+        self.activate_at(x, y);
+        None
+    }
+
     /// A stationary right click in a viewport: Enter -- accepts the running command's
     /// step, or repeats the last command when idle. On a viewport title it opens the
     /// title menu instead (MEASURED, see `viewmenu`).
@@ -289,6 +306,73 @@ mod tests {
         a.hud.chrome_state.report.focused = false;
         assert!(a.shortcut("DEL", 0).is_some());
         assert!(a.scene.doc.objects.is_empty());
+    }
+
+    /// A chrome app and the window point at the middle of `t`'s box.
+    fn chrome_app() -> (
+        App,
+        impl Fn(&mut App, narwhal_host_chrome::Target) -> (f64, f64),
+    ) {
+        use crate::document::Document;
+        use crate::render::Mode;
+        use crate::Scene;
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        let at = move |a: &mut App, t: narwhal_host_chrome::Target| {
+            a.hud
+                .encode(w, h, &mut |s: &str, px: f64| s.len() as f64 * px * 0.5)
+                .unwrap();
+            let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(&t);
+            let q = q.unwrap_or_else(|| panic!("{t:?} drawn"));
+            ((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0)
+        };
+        (a, at)
+    }
+
+    /// #1135: a middle (or right) press over the dock goes to the chrome, never to the
+    /// viewport's navigation or the middle-button popup.
+    #[test]
+    fn middle_and_right_presses_over_the_dock_go_to_the_chrome() {
+        use narwhal_host_chrome::{DockTab, PointerButton, Target};
+        let (mut a, at) = chrome_app();
+        let (x, y) = at(&mut a, Target::DockTab(DockTab::Display));
+        for b in [PointerButton::Middle, PointerButton::Right] {
+            assert!(a.nav_press(x, y, b).is_some(), "{b:?} over the dock");
+            assert_eq!(
+                a.hud.chrome_state.dock_tab,
+                DockTab::Layers,
+                "not a left click"
+            );
+        }
+        // Over a viewport the press is the viewport's.
+        let v = a.scene.area;
+        let (cx, cy) = (v[0] + v[2] / 2.0, v[1] + v[3] / 2.0);
+        assert!(a.nav_press(cx, cy, PointerButton::Middle).is_none());
+    }
+
+    /// #1134: the dock closes to its tab rail (the viewports take the panel's width)
+    /// and a tab reopens it on that panel.
+    #[test]
+    fn the_dock_closes_and_a_tab_reopens_it() {
+        use narwhal_host_chrome::{DockTab, Target};
+        let (mut a, at) = chrome_app();
+        let open_w = a.scene.area[2];
+        let (x, y) = at(&mut a, Target::DockClose);
+        a.click(x, y);
+        assert!(!a.hud.chrome_state.dock_open);
+        assert_eq!(
+            a.scene.area[2],
+            open_w + 208.0,
+            "viewports take the panel width"
+        );
+        let (x, y) = at(&mut a, Target::DockTab(DockTab::Display));
+        a.click(x, y);
+        assert!(a.hud.chrome_state.dock_open);
+        assert_eq!(a.hud.chrome_state.dock_tab, DockTab::Display);
+        assert_eq!(a.scene.area[2], open_w);
     }
 
     #[test]

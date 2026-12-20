@@ -380,7 +380,12 @@ impl HostUi {
     pub fn bands(&self, width: u32, height: u32) -> Bands {
         let (w, h) = (width as f64, height as f64);
         if self.chrome.is_some() {
-            let r = Chrome::regions(width, height, self.chrome_state.scale);
+            let r = Chrome::regions_dock(
+                width,
+                height,
+                self.chrome_state.scale,
+                self.chrome_state.dock_open,
+            );
             let v = r.viewport;
             return Bands {
                 status_h: r.status[3] - r.status[1],
