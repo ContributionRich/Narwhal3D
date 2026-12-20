@@ -1547,6 +1547,205 @@ mod tests {
     }
 
     #[test]
+    fn trim_extend_cutting_lines_cuts_curve_and_rejects_non_line_without_opennurbs() {
+        use super::super::tests::{H, W};
+        use super::super::{App, Mode};
+        use crate::commands::Effect;
+        use crate::document::{Document, Object};
+        use crate::edit::{History, DEFAULT_COLOR};
+        use crate::Scene;
+        use narwhal_command_core::engine::Input;
+
+        let obj = |id: u8, geometry| Object {
+            id: [id; 16],
+            color: DEFAULT_COLOR,
+            geometry,
+        };
+        let target_obj = obj(
+            1,
+            Geometry::Curve(crate::geom::polyline(&[[-5.0, 5.0, 0.0], [5.0, 5.0, 0.0]])),
+        );
+        let short_cutter_obj = obj(
+            2,
+            Geometry::Curve(crate::geom::polyline(&[[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]])),
+        );
+        let arc_cutter_obj = obj(
+            3,
+            Geometry::Curve(
+                crate::geom::arc3([0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0])
+                    .expect("valid arc"),
+            ),
+        );
+        let target_name = target_obj.id_string();
+        let short_name = short_cutter_obj.id_string();
+        let arc_name = arc_cutter_obj.id_string();
+
+        let doc = Document {
+            objects: vec![target_obj, short_cutter_obj, arc_cutter_obj],
+            ..Default::default()
+        };
+        let mut scene = Scene::new(doc, W as f64, crate::ui::viewport_height(H) as f64);
+        scene.maximize(true);
+        let mut a = App::with_history(scene, Mode::Shaded, H, History::default());
+
+        // Start Trim with short line cutter and default ExtendCuttingLines=No.
+        a.runner.start("Trim").expect("Trim starts");
+        a.runner.feed(Input::Text(&short_name));
+        a.runner.feed(Input::Enter);
+        while let Some(cname) = a.runner.wanted_curve() {
+            let data = a.curve_data(&cname);
+            a.runner.feed_curve(data);
+        }
+
+        // ExtendCuttingLines=No: does not cross target.
+        a.runner.feed(Input::Point([3.0, 5.0, 0.0]));
+        let pick_no = a.runner.wanted_target().expect("pick pending");
+        let under_no = a.curve_under(pick_no).expect("target under pick");
+        assert_eq!(under_no, target_name);
+        let data_no = a.curve_data(&under_no);
+        let step_no = a.runner.feed_curve(data_no);
+        assert!(step_no.effect.is_none());
+        assert_eq!(
+            step_no.messages,
+            vec![format!(
+                "Trim: the cutting objects do not cross {target_name}"
+            )]
+        );
+
+        // Enable ExtendCuttingLines=Yes and pick again -> cuts at (0, 5, 0).
+        let opt_step = a.runner.feed(Input::Text("ExtendCuttingLines=Yes"));
+        assert_eq!(
+            opt_step.messages,
+            vec!["ExtendCuttingLines=Yes".to_string()]
+        );
+        a.runner.feed(Input::Point([3.0, 5.0, 0.0]));
+        let pick_yes = a.runner.wanted_target().expect("pick pending");
+        let under_yes = a.curve_under(pick_yes).expect("target under pick");
+        let data_yes = a.curve_data(&under_yes);
+        let step_yes = a.runner.feed_curve(data_yes);
+        let Some(Effect::Trim(req)) = step_yes.effect else {
+            panic!("expected Trim effect, got {:?}", step_yes);
+        };
+        assert_eq!(req.kind, narwhal_command_core::trim::ITEM_CURVE);
+        assert_eq!(req.spans.len(), 1);
+        let rows: Vec<[f64; 3]> = req.spans.iter().map(|s| [s[0], s[1], 0.0]).collect();
+        let kept = a.cut_curve(&target_name, &rows).expect("cut_curve");
+        assert_eq!(kept.len(), 1);
+        let p0 = [
+            kept[0].cvs[0] / kept[0].cvs[3],
+            kept[0].cvs[1] / kept[0].cvs[3],
+            kept[0].cvs[2] / kept[0].cvs[3],
+        ];
+        let p1 = [
+            kept[0].cvs[4] / kept[0].cvs[7],
+            kept[0].cvs[5] / kept[0].cvs[7],
+            kept[0].cvs[6] / kept[0].cvs[7],
+        ];
+        assert!(near(p0, [-5.0, 5.0, 0.0]), "{p0:?}");
+        assert!(near(p1, [0.0, 5.0, 0.0]), "{p1:?}");
+        a.runner.feed(Input::Cancel);
+
+        // Non-line arc cutter is NOT extended even with ExtendCuttingLines=Yes.
+        a.runner.start("Trim").expect("Trim starts");
+        a.runner.feed(Input::Text("ExtendCuttingLines=Yes"));
+        a.runner.feed(Input::Text(&arc_name));
+        a.runner.feed(Input::Enter);
+        while let Some(cname) = a.runner.wanted_curve() {
+            let data = a.curve_data(&cname);
+            a.runner.feed_curve(data);
+        }
+        a.runner.feed(Input::Point([3.0, 5.0, 0.0]));
+        let pick_arc = a.runner.wanted_target().expect("pick pending");
+        let under_arc = a.curve_under(pick_arc).expect("target under pick");
+        let data_arc = a.curve_data(&under_arc);
+        let step_arc = a.runner.feed_curve(data_arc);
+        assert!(step_arc.effect.is_none());
+        assert_eq!(
+            step_arc.messages,
+            vec![format!(
+                "Trim: the cutting objects do not cross {target_name} (non-line cutters are not extended)"
+            )]
+        );
+    }
+
+    #[test]
+    fn trim_extend_cutting_lines_closed_circle_without_opennurbs() {
+        use super::super::tests::{H, W};
+        use super::super::{App, Mode};
+        use crate::commands::Effect;
+        use crate::document::{Document, Object};
+        use crate::edit::{History, DEFAULT_COLOR};
+        use crate::Scene;
+        use narwhal_command_core::engine::Input;
+
+        let obj = |id: u8, geometry| Object {
+            id: [id; 16],
+            color: DEFAULT_COLOR,
+            geometry,
+        };
+        let circle_obj = obj(
+            1,
+            Geometry::Curve(crate::geom::circle(
+                [0.0, 0.0, 0.0],
+                5.0,
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+            )),
+        );
+        let cutter_obj = obj(
+            2,
+            Geometry::Curve(crate::geom::polyline(&[
+                [0.0, -10.0, 0.0],
+                [0.0, -7.0, 0.0],
+            ])),
+        );
+        let circle_name = circle_obj.id_string();
+        let cutter_name = cutter_obj.id_string();
+        let doc = Document {
+            objects: vec![circle_obj, cutter_obj],
+            ..Default::default()
+        };
+        let mut scene = Scene::new(doc, W as f64, crate::ui::viewport_height(H) as f64);
+        scene.maximize(true);
+        let mut a = App::with_history(scene, Mode::Shaded, H, History::default());
+
+        a.runner.start("Trim").expect("Trim starts");
+        a.runner.feed(Input::Text("ExtendCuttingLines=Yes"));
+        a.runner.feed(Input::Text(&cutter_name));
+        a.runner.feed(Input::Enter);
+        while let Some(cname) = a.runner.wanted_curve() {
+            let data = a.curve_data(&cname);
+            a.runner.feed_curve(data);
+        }
+        a.runner.feed(Input::Point([-5.0, 0.0, 0.0]));
+        let pick = a.runner.wanted_target().expect("pick pending");
+        let under = a.curve_under(pick).expect("circle under pick");
+        assert_eq!(under, circle_name);
+        let data = a.curve_data(&under);
+        let step = a.runner.feed_curve(data);
+        let Some(Effect::Trim(req)) = step.effect else {
+            panic!("expected Trim effect, got {:?}", step);
+        };
+        assert_ne!(req.flags & narwhal_command_core::trim::TRIM_JOINED, 0);
+        assert_eq!(req.spans.len(), 2);
+        let rows: Vec<[f64; 3]> = req.spans.iter().map(|s| [s[0], s[1], 0.0]).collect();
+        let parts = a.cut_curve(&circle_name, &rows).expect("cut_curve");
+        assert_eq!(parts.len(), 2);
+        let end_pt = |c: &crate::document::NurbsCurve, last: bool| {
+            let idx = if last { c.cvs.len() - 4 } else { 0 };
+            [
+                c.cvs[idx] / c.cvs[idx + 3],
+                c.cvs[idx + 1] / c.cvs[idx + 3],
+                c.cvs[idx + 2] / c.cvs[idx + 3],
+            ]
+        };
+        assert!(near(end_pt(&parts[0], false), [0.0, -5.0, 0.0]));
+        assert!(near(end_pt(&parts[0], true), [5.0, 0.0, 0.0]));
+        assert!(near(end_pt(&parts[1], false), [5.0, 0.0, 0.0]));
+        assert!(near(end_pt(&parts[1], true), [0.0, 5.0, 0.0]));
+    }
+
+    #[test]
     fn curvature_marks_the_exact_point_and_circle_in_one_undo() {
         let mut a = app();
         typed(&mut a, "Circle\n0,0,0\n5\n");

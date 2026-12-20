@@ -12,7 +12,7 @@
 //! * ignoring cuts at the curve's own ends and closed-curve seam opening (`plan_splits`),
 //! * nearest-piece selection for Trim (`trim_select`).
 
-use crate::{checked_slice, checked_slice_mut, curvex, raw_span_is_valid};
+use crate::{checked_slice, curvex, raw_span_is_valid};
 use std::mem::size_of;
 use std::ptr;
 
@@ -336,6 +336,42 @@ pub(crate) fn extend_line_cutter_hits(
     }
 }
 
+/// Compute intersection hits between NURBS curves `target` and `cutter`, optionally
+/// extending line cutters (`order == 2`, `cv_count == 2`, non-degenerate) to infinite lines.
+///
+/// Returns `(hits, cutter_extended)`.
+/// OURS: Non-line cutters (degree >= 2 or more than 2 control points, such as arcs,
+/// circles, curved NURBS, or multi-segment polylines) are never extended even when
+/// `extend_cutting_lines` is `true`, returning `false` for `cutter_extended`. Degenerate
+/// zero-length line cutters return `InvalidInput`.
+pub fn extend_line_cutter_nurbs_hits(
+    target: curvex::NurbsView<'_>,
+    cutter: curvex::NurbsView<'_>,
+    extend_cutting_lines: bool,
+    tol: f64,
+    max_depth: usize,
+) -> Result<(Vec<curvex::CurveHit>, bool), CutPolicyError> {
+    let target_shape = curvex::shape_from_view(target).ok_or(CutPolicyError::InvalidInput)?;
+    let cutter_shape = curvex::shape_from_view(cutter).ok_or(CutPolicyError::InvalidInput)?;
+    let (hits, extended) = extend_line_cutter_hits(
+        &target_shape,
+        &cutter_shape,
+        extend_cutting_lines,
+        tol,
+        max_depth,
+    )?;
+    Ok((
+        hits.into_iter()
+            .map(|h| curvex::CurveHit {
+                point: h.point,
+                t_a: h.t_a,
+                t_b: h.t_b,
+            })
+            .collect(),
+        extended,
+    ))
+}
+
 /// Compute Trim/Split intersection hits between encoded `target` and `cutter` curves,
 /// optionally extending line cutters (`extend_cutting_lines != 0`) to infinite lines.
 ///
@@ -447,11 +483,12 @@ pub unsafe extern "C" fn narwhal_pure_core_trim_extend_line_cutter_v1(
         let Some(needed_values) = need.checked_mul(5) else {
             return ERR_ABI;
         };
-        let Some(out_slice) = (unsafe { checked_slice_mut(out_hits, needed_values) }) else {
-            return ERR_ABI;
-        };
-        for (slot, hit) in out_slice.chunks_exact_mut(5).zip(&hits) {
-            slot.copy_from_slice(&[hit.point[0], hit.point[1], hit.point[2], hit.t_a, hit.t_b]);
+        let mut packed = Vec::with_capacity(needed_values);
+        for hit in &hits {
+            packed.extend_from_slice(&[hit.point[0], hit.point[1], hit.point[2], hit.t_a, hit.t_b]);
+        }
+        unsafe {
+            ptr::copy_nonoverlapping(packed.as_ptr(), out_hits, needed_values);
         }
     }
     OK
@@ -1522,7 +1559,7 @@ mod tests {
         let cutter_nurbs_line = nurbs_record(2, &[0.0, 1.0], &[[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]]);
         let cutter_poly2 =
             curvex::polyline_record(&[[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]], &[0.0, 1.0]);
-        let cutter_polycurve1 = polycurve_record(&[0.0, 1.0], &[cutter_line.clone()]);
+        let cutter_polycurve1 = polycurve_record(&[0.0, 1.0], std::slice::from_ref(&cutter_line));
 
         let mut out = [0.0f64; 20];
 
@@ -1815,5 +1852,103 @@ mod tests {
         assert_eq!((code_o, cnt_o, ext_o), (OK, 2, 1));
         assert!((out[3] - 1.0).abs() <= 1e-12, "t0={}", out[3]);
         assert!((out[8] - 3.0).abs() <= 1e-12, "t1={}", out[8]);
+    }
+
+    #[test]
+    fn issue_455_nurbs_view_extend_and_uninit_ffi() {
+        use crate::nurbs_record::line_record;
+        use std::mem::MaybeUninit;
+
+        let target_cvs = [-5.0, 5.0, 0.0, 1.0, 5.0, 5.0, 0.0, 1.0];
+        let target_view = curvex::NurbsView {
+            order: 2,
+            knots: &[0.0, 10.0],
+            cvs: &target_cvs,
+            rational: false,
+        };
+        // Non-rational 2-CV line cutter extends to hit (0, 5, 0) at t_a = 5.0.
+        let cutter_cvs = [0.0, -1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0];
+        let cutter_view = curvex::NurbsView {
+            order: 2,
+            knots: &[0.0, 2.0],
+            cvs: &cutter_cvs,
+            rational: false,
+        };
+        let (hits_off, ext_off) =
+            extend_line_cutter_nurbs_hits(target_view, cutter_view, false, 1e-6, 40)
+                .expect("valid views");
+        assert!((hits_off.len(), ext_off) == (0, false));
+
+        let (hits_on, ext_on) =
+            extend_line_cutter_nurbs_hits(target_view, cutter_view, true, 1e-6, 40)
+                .expect("valid views");
+        assert!(ext_on);
+        assert_eq!(hits_on.len(), 1);
+        assert!((hits_on[0].point[0] - 0.0).abs() <= 1e-12);
+        assert!((hits_on[0].point[1] - 5.0).abs() <= 1e-12);
+        assert!((hits_on[0].t_a - 5.0).abs() <= 1e-12);
+
+        // Multi-segment polyline (order=2, 3 CVs) is non-line and not extended.
+        let poly_cvs = [0.0, -2.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0];
+        let poly_view = curvex::NurbsView {
+            order: 2,
+            knots: &[0.0, 2.0, 3.0],
+            cvs: &poly_cvs,
+            rational: false,
+        };
+        let (hits_poly, ext_poly) =
+            extend_line_cutter_nurbs_hits(target_view, poly_view, true, 1e-6, 40)
+                .expect("valid poly view");
+        assert!((hits_poly.len(), ext_poly) == (0, false));
+
+        // Degenerate zero-length line returns InvalidInput.
+        let degen_cvs = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        let degen_view = curvex::NurbsView {
+            order: 2,
+            knots: &[0.0, 1.0],
+            cvs: &degen_cvs,
+            rational: false,
+        };
+        assert_eq!(
+            extend_line_cutter_nurbs_hits(target_view, degen_view, true, 1e-6, 40),
+            Err(CutPolicyError::InvalidInput)
+        );
+
+        // MaybeUninit caller buffer test for narwhal_pure_core_trim_extend_line_cutter_v1.
+        let target_rec = line_record(&[-5.0, 5.0, 0.0, 5.0, 5.0, 0.0], (0.0, 1.0));
+        let cutter_rec = line_record(&[0.0, -1.0, 0.0, 0.0, 1.0, 0.0], (0.0, 1.0));
+        let mut uninit_hits: [MaybeUninit<f64>; 5] = [MaybeUninit::uninit(); 5];
+        let mut count = MaybeUninit::<usize>::uninit();
+        let mut ext = MaybeUninit::<u8>::uninit();
+        let code = unsafe {
+            narwhal_pure_core_trim_extend_line_cutter_v1(
+                target_rec.as_ptr(),
+                target_rec.len(),
+                cutter_rec.as_ptr(),
+                cutter_rec.len(),
+                1,
+                1e-6,
+                40,
+                uninit_hits.as_mut_ptr().cast::<f64>(),
+                1,
+                count.as_mut_ptr(),
+                ext.as_mut_ptr(),
+            )
+        };
+        assert_eq!(code, OK);
+        let (count_val, ext_val) = unsafe { (count.assume_init(), ext.assume_init()) };
+        assert_eq!((count_val, ext_val), (1, 1));
+        let vals = unsafe {
+            [
+                uninit_hits[0].assume_init(),
+                uninit_hits[1].assume_init(),
+                uninit_hits[2].assume_init(),
+                uninit_hits[3].assume_init(),
+            ]
+        };
+        assert!((vals[0] - 0.0).abs() <= 1e-12);
+        assert!((vals[1] - 5.0).abs() <= 1e-12);
+        assert!((vals[2] - 0.0).abs() <= 1e-12);
+        assert!((vals[3] - 0.5).abs() <= 1e-12);
     }
 }

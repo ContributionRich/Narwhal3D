@@ -436,12 +436,6 @@ fn a_trimmed_cutter_keeps_cutting_as_its_pieces() {
 #[test]
 fn unimplemented_options_are_refused_and_stay_at_their_defaults() {
     let mut d = line_with_two_cutters();
-    let r = d.line("ExtendCuttingLines");
-    assert_eq!(
-        r.message,
-        "Trim: ExtendCuttingLines=Yes is not implemented yet"
-    );
-    assert!(r.prompt.contains("ExtendCuttingLines=No"), "{}", r.prompt);
     let r = d.line("ApparentIntersections");
     assert_eq!(
         r.message,
@@ -472,5 +466,94 @@ fn a_surface_cutter_is_refused_by_name_at_the_pick_even_with_nothing_under_it() 
     assert_eq!(
         r.message,
         "Trim: BoxCutter is not a curve -- trimming with a surface is not implemented yet"
+    );
+}
+
+#[test]
+fn extend_cutting_lines_extends_short_line_and_toggles_back_to_no() {
+    let target = line_curve("L", [-5.0, 5.0, 0.0], [5.0, 5.0, 0.0]);
+    let short_cutter = line_curve("C", [0.0, -1.0, 0.0], [0.0, 1.0, 0.0]);
+
+    let (mut d, _) = Drive::with(&["C"]);
+    d.curve(short_cutter);
+
+    // Default ExtendCuttingLines=No: short cutter does not cross L.
+    let r_no = d.pick([3.0, 5.0, 0.0], target.clone());
+    assert_eq!(r_no.transition, Transition::Prompt);
+    assert_eq!(r_no.message, "Trim: the cutting objects do not cross L");
+
+    // Toggle ExtendCuttingLines=Yes at the pick step.
+    let r_opt = d.line("ExtendCuttingLines");
+    assert_eq!(r_opt.message, "ExtendCuttingLines=Yes");
+    assert!(
+        r_opt.prompt.contains("ExtendCuttingLines=Yes"),
+        "{}",
+        r_opt.prompt
+    );
+
+    // Extended cutter intersects L at (0, 5, 0) (parameter 5.0 on [0, 10]), removing x > 0.
+    let r_yes = d.pick([3.0, 5.0, 0.0], target);
+    let req = request(&r_yes);
+    assert_eq!(req.names, vec!["L".to_string()]);
+    assert_eq!(req.kind, ITEM_CURVE);
+    assert!(close(&req.spans, &[[0.0, 5.0]]), "{req:?}");
+    assert!(close(&[req.removed], &[[5.0, 10.0]]), "{req:?}");
+    assert!((req.removed_ends[0][0] - 0.0).abs() <= 1e-12);
+    assert!((req.removed_ends[0][1] - 5.0).abs() <= 1e-12);
+    assert!((req.removed_ends[1][0] - 5.0).abs() <= 1e-12);
+    assert!((req.removed_ends[1][1] - 5.0).abs() <= 1e-12);
+
+    let cont = d.applied(&r_yes, "L1");
+    assert_eq!(cont.transition, Transition::Continue);
+
+    // Toggle back to No: a second non-crossing line is not cut.
+    let r_off = d.line("ExtendCuttingLines=No");
+    assert_eq!(r_off.message, "ExtendCuttingLines=No");
+    assert!(
+        r_off.prompt.contains("ExtendCuttingLines=No"),
+        "{}",
+        r_off.prompt
+    );
+
+    let target2 = line_curve("L2", [-5.0, 8.0, 0.0], [5.0, 8.0, 0.0]);
+    let r_after = d.pick([3.0, 8.0, 0.0], target2);
+    assert_eq!(r_after.transition, Transition::Prompt);
+    assert_eq!(r_after.message, "Trim: the cutting objects do not cross L2");
+}
+
+#[test]
+fn extend_cutting_lines_before_selection_cuts_circle_and_ignores_non_line_cutters() {
+    // Set ExtendCuttingLines=Yes at ROLE_SELECT before choosing the short line cutter.
+    let (mut d, _) = Drive::with(&[]);
+    let opt = d.line("ExtendCuttingLines=Yes");
+    assert_eq!(opt.message, "ExtendCuttingLines=Yes");
+    d.line("V");
+    let r = d.line("");
+    assert_eq!(r.transition, Transition::Prompt);
+    let r_fed = d.curve(line_curve("V", [0.0, -10.0, 0.0], [0.0, -7.0, 0.0]));
+    assert!(
+        r_fed.prompt.contains("ExtendCuttingLines=Yes"),
+        "{}",
+        r_fed.prompt
+    );
+
+    // Vertical line x = 0 extends across circle O (radius 5) at pi/2 and 3pi/2.
+    let req = request(&d.pick([-5.0, 0.0, 0.0], circle("O", 5.0)));
+    let (q, h) = (0.5 * PI, 1.5 * PI);
+    assert!(close(&req.spans, &[[h, 2.0 * PI], [0.0, q]]), "{req:?}");
+    assert_eq!(req.flags, TRIM_JOINED);
+
+    // Multi-segment polyline cutter is non-line and is NOT extended even when enabled.
+    let poly_cvs = [0.0, -2.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0];
+    let poly_cutter = CurveData::new("Poly", 0, 1, 0, &[0.0, 2.0, 3.0], &poly_cvs).unwrap();
+    let (mut d2, _) = Drive::with(&["Poly"]);
+    d2.curve(poly_cutter);
+    d2.line("ExtendCuttingLines=Yes");
+    let target = line_curve("L", [-5.0, 5.0, 0.0], [5.0, 5.0, 0.0]);
+    let r_poly = d2.pick([3.0, 5.0, 0.0], target);
+    assert_eq!(r_poly.transition, Transition::Prompt);
+    assert_eq!(
+        r_poly.message,
+        "Trim: the cutting objects do not cross L (non-line cutters are not extended)"
     );
 }

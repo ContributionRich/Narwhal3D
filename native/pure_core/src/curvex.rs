@@ -2234,6 +2234,21 @@ pub struct CurveHit {
     pub t_b: f64,
 }
 
+pub(crate) fn shape_from_view(c: NurbsView<'_>) -> Option<Shape> {
+    let cv_count = c.cvs.len() / S;
+    let ok = (2..=MAX_ORDER).contains(&c.order)
+        && cv_count <= MAX_CVS
+        && cv_count >= c.order
+        && c.cvs.len() == cv_count * S
+        && c.knots.len() + 2 == c.order + cv_count;
+    if !ok {
+        return None;
+    }
+    curve_from(c.order, cv_count, c.rational, c.knots, c.cvs)
+        .ok()
+        .map(Shape::Nurbs)
+}
+
 /// `narwhal_pure_core_curve_curve_hits` for Rust callers: the point crossings of two
 /// NURBS curves at `tol`, or `None` for a curve or tolerance it refuses.
 pub fn curve_curve_hits(
@@ -2245,20 +2260,8 @@ pub fn curve_curve_hits(
     if !tol.is_finite() || max_depth > MAX_DEPTH {
         return None;
     }
-    let read = |c: NurbsView<'_>| {
-        let cv_count = c.cvs.len() / S;
-        let ok = (2..=MAX_ORDER).contains(&c.order)
-            && cv_count <= MAX_CVS
-            && cv_count >= c.order
-            && c.cvs.len() == cv_count * S
-            && c.knots.len() + 2 == c.order + cv_count;
-        if !ok {
-            return None;
-        }
-        curve_from(c.order, cv_count, c.rational, c.knots, c.cvs).ok()
-    };
-    let (a, b) = (read(a)?, read(b)?);
-    let hits = point_hits(&Shape::Nurbs(a), &Shape::Nurbs(b), tol, max_depth)?;
+    let (a, b) = (shape_from_view(a)?, shape_from_view(b)?);
+    let hits = point_hits(&a, &b, tol, max_depth)?;
     Some(
         hits.into_iter()
             .map(|h| CurveHit {
