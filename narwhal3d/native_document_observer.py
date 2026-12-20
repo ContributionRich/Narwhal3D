@@ -136,6 +136,11 @@ def _lifetime_allowed(evidence, digest, tag):
     try:
         return (proof.get('abi') == 1 and proof.get('platform') == tag
                 and proof.get('library_sha256') == digest
+                and proof.get('native_abi_sha256') is not None
+                and any(e.get('native_abi_sha256') == proof['native_abi_sha256']
+                        and e.get('sha256') == digest and e.get('status') == 'GREEN'
+                        and e.get('label') in ('control', 'restored')
+                        for e in evidence.get('entries', ()))
                 and proof.get('host_sha256') == _selected_hosts(tag)[tag]
                 and proof.get('source_sha256') == evidence.get('source_sha256')
                 and proof.get('source_sha256') == _sha(root / 'native/document_observer/observer.cpp')
@@ -174,13 +179,16 @@ def load_candidate(library: str | Path, receipt: str | Path) -> Observer:
                     or runtime['sha256'] != _HOSTS[tag] or _sha(host_path) != _HOSTS[tag]):
                 raise ObservationUnavailable('unqualified rhino3dm binary/ABI pair')
             expected = _sha(library)
+            native_digest = (_sha(library.with_name('libnarwhal_document_observer.so'))
+                             if tag == 'linux-x86_64' else None)
             controls = [entry for entry in evidence['entries'] if entry['label'] in ('control', 'restored')
-                        and entry['status'] == 'GREEN' and entry['sha256'] == expected]
+                        and entry['status'] == 'GREEN' and entry['sha256'] == expected
+                        and (native_digest is None or entry.get('native_abi_sha256') == native_digest)]
             if not controls:
                 raise ObservationUnavailable('observer does not match a qualified control')
             if _loaded is not None:
-                digest, module = _loaded
-                if digest != expected:
+                digest, loaded_native, module = _loaded
+                if digest != expected or loaded_native != native_digest:
                     raise ObservationUnavailable('different observer already loaded; use a fresh process')
                 return Observer(module, lifetime=_lifetime_allowed(evidence, expected, tag),
                                 evidence=evidence, digest=expected)
@@ -194,7 +202,7 @@ def load_candidate(library: str | Path, receipt: str | Path) -> Observer:
             if not all(callable(getattr(module, name, None)) for name in ('observe', 'index', 'masters', 'copy_attributes', 'object_count')):
                 raise ObservationUnavailable('observer entry point missing')
             sys.modules[_MODULE] = module
-            _loaded = (expected, module)
+            _loaded = (expected, native_digest, module)
             return Observer(module, lifetime=_lifetime_allowed(evidence, expected, tag),
                             evidence=evidence, digest=expected)
         except ObservationUnavailable:
@@ -286,6 +294,7 @@ class Observer:
                     or proof.get('version') != 1
                     or proof.get('resource_contract') != 'explicit-opt-in-cooperative-sdk-v1'
                     or proof.get('observer_sha256') != self._digest
+                    or proof.get('native_abi_sha256') != _sha(Path(self._module.__file__).with_name('libnarwhal_document_observer.so'))
                     or not callable(getattr(self._module, 'observe_compact', None))):
                 raise ObservationUnavailable(refusal)
             core = _loaded_core_sha(library)
@@ -385,6 +394,9 @@ def compact_requested() -> bool:
 
 
 _COMPACT_FIXED = ('native/document_observer/observer.cpp',
+                  'native/document_observer/Cargo.toml', 'native/document_observer/Cargo.lock',
+                  'native/document_observer/build.rs', 'native/document_observer/native_sdk.cpp',
+                  'native/document_observer/observer_abi.h', 'native/document_observer/src/lib.rs',
                   'native/application_core/Cargo.toml', 'native/application_core/Cargo.lock',
                   'native/command_core/Cargo.toml', 'native/pure_core/Cargo.toml',
                   'native/application_core/include/narwhal_application_core.h',

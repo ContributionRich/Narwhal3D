@@ -178,6 +178,18 @@ pub const CDR: Core = Core {
     development_slots: Some("cdr-core"),
 };
 
+/// Plain observer ABI; native document clients admit this descriptor before use.
+pub const DOCUMENT_OBSERVER: Core = Core {
+    component: "document observer",
+    env: "NARWHAL_DOCUMENT_OBSERVER_CORE",
+    stem: "narwhal_document_observer",
+    abi_symbol: "nwo_abi_version",
+    abi: 1,
+    exports: &["nwo_observe_v1", "nwo_free_v1"],
+    expand_user: true,
+    development_slots: Some("document-observer-core"),
+};
+
 /// Every core admitted before the Python preflight, in admission order.
 pub const REQUIRED: [Core; 3] = [PURE, SELECTION, CDR];
 
