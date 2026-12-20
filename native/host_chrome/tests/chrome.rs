@@ -26,6 +26,7 @@ fn registry() -> BTreeSet<String> {
 fn layers() -> Vec<LayerRow> {
     vec![
         LayerRow {
+            depth: 0,
             id: 3,
             name: "Default".into(),
             color: [0, 0, 0],
@@ -33,6 +34,7 @@ fn layers() -> Vec<LayerRow> {
             locked: false,
         },
         LayerRow {
+            depth: 0,
             id: 7,
             name: "Layer 01".into(),
             color: [200, 30, 30],
@@ -40,6 +42,7 @@ fn layers() -> Vec<LayerRow> {
             locked: true,
         },
         LayerRow {
+            depth: 0,
             id: 9,
             name: "Layer 02".into(),
             color: [30, 160, 40],
@@ -825,4 +828,31 @@ fn library_panel_lists_and_acts() {
     assert!(t.contains(&"Search: b|".to_string()), "{t:?}");
     assert_eq!(s.library.search_key(&DialogKey::Enter), Some(false));
     assert!(!s.library.search_focused);
+}
+
+#[test]
+fn layer_tree_depth_indents_painted_name_without_changing_action_id() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let mut s = state();
+    let x_of = |ops: &[PaintOp]| {
+        ops.iter()
+            .find_map(|op| match op {
+                PaintOp::Text { text, x, .. } if text == "Layer 01" => Some(*x),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let root_x = x_of(&lay(&mut c, &s));
+    s.layers[1].depth = 2;
+    let child_x = x_of(&lay(&mut c, &s));
+    assert_eq!(child_x - root_x, 24.0);
+    let r = c
+        .frame()
+        .rect_of(&Target::LayerCell {
+            id: 7,
+            column: narwhal_ui_core::layers_panel::COL_CURRENT,
+        })
+        .unwrap();
+    let actions = click(&mut c, r, PointerButton::Left);
+    assert!(actions.contains(&Action::SetCurrentLayer(7)));
 }

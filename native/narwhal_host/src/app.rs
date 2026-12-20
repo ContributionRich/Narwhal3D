@@ -888,7 +888,11 @@ impl App {
             dialogs: false,
             clipboard: Box::new(MemoryClipboard::default()),
             thumbnail: None,
-            osnap: narwhal_host_snaps::Settings::default(),
+            osnap: narwhal_host_snaps::Settings {
+                // OURS (#1246): locking a layer must not disable object snaps.
+                snap_to_locked: true,
+                ..Default::default()
+            },
             alt: false,
             cursor: None,
             lock: None,
@@ -1036,7 +1040,8 @@ impl App {
                     if let (Some(id), Some(a)) =
                         (self.layer_of(row), self.history.authority.as_mut())
                     {
-                        a.current_layer = Some(id);
+                        let done = a.set_current_layer(id);
+                        return Some(self.after_layer_edit(done.map(|_| String::new())));
                     }
                     Changed::default()
                 }
@@ -1587,17 +1592,18 @@ impl App {
         };
         let current = a.layer().ok();
         let st = &mut self.hud.chrome_state;
-        st.layers = a
-            .doc
-            .layers()
-            .iter()
-            .enumerate()
-            .map(|(k, l)| narwhal_host_chrome::LayerRow {
-                id: k as u64 + 1,
-                name: l.name.clone(),
-                color: [l.color[0], l.color[1], l.color[2]],
-                visible: l.visible,
-                locked: l.locked,
+        st.layers = crate::authority::layer_tree(&a.doc)
+            .into_iter()
+            .map(|(k, depth)| {
+                let l = &a.doc.layers()[k];
+                narwhal_host_chrome::LayerRow {
+                    depth,
+                    id: k as u64 + 1,
+                    name: l.name.clone(),
+                    color: [l.color[0], l.color[1], l.color[2]],
+                    visible: l.visible,
+                    locked: l.locked,
+                }
             })
             .collect();
         st.current_layer = a
@@ -1634,7 +1640,9 @@ impl App {
             }
             A::SetCurrentLayer(id) => {
                 if let Some(a) = self.history.authority.as_mut() {
-                    a.current_layer = Some(id);
+                    if let Err(e) = a.set_current_layer(id) {
+                        self.hud.cmd.message(format!("Layers: {e}"));
+                    }
                 }
             }
         }
@@ -6800,7 +6808,7 @@ mod command_breadth {
         let auth = a.history.authority.as_mut().unwrap();
         let src_layer = auth.doc.object(id).unwrap().attributes.layer;
         let other = auth.new_layer(narwhal_host_document::Id::NIL).unwrap();
-        auth.current_layer = Some(other);
+        auth.set_current_layer(other).unwrap();
         typed(&mut a, &format!("Mirror\n{l}\n\n0,0,0\n0,1,0\n"));
         assert_eq!(a.scene.doc.objects.len(), 2);
         let auth = a.history.authority.as_ref().unwrap();
@@ -11737,5 +11745,215 @@ mod command_bar_events {
         );
         assert!(a.press.is_none());
         assert!(a.scene.selected.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod layers_acceptance {
+    use super::*;
+    use narwhal_host_document as hd;
+    use narwhal_ui_core::layer_popup::MenuItem;
+
+    fn doc(a: &App) -> &hd::Document {
+        &a.history.authority.as_ref().unwrap().doc
+    }
+    fn state(a: &App) -> (Vec<hd::Layer>, hd::Id) {
+        (doc(a).layers().to_vec(), doc(a).current_layer())
+    }
+    struct Scratch(std::path::PathBuf);
+    impl Scratch {
+        fn new() -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "nw-layers-{}",
+                hd::Id::new_random().to_uuid_string()
+            ));
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn current(a: &mut App, row: u64) {
+        use narwhal_host_chrome::Target;
+        a.width = 1280;
+        a.enable_chrome().unwrap();
+        a.resize(1280, 800);
+        a.sync();
+        let mut mono = |s: &str, _: f64| s.chars().count() as f64 * 7.0;
+        a.hud.encode(1280, 800, &mut mono).unwrap();
+        let r = a
+            .hud
+            .chrome
+            .as_ref()
+            .unwrap()
+            .frame()
+            .rect_of(&Target::LayerCell {
+                id: row,
+                column: narwhal_ui_core::layers_panel::COL_CURRENT,
+            })
+            .unwrap();
+        a.click((r[0] + r[2]) / 2.0, 800.0 - (r[1] + r[3]) / 2.0);
+    }
+    fn snap_at(a: &App, camera: &crate::camera::Camera, p: P3) -> Option<Snapped> {
+        let (x, y) = snap::project(camera, p).unwrap();
+        snap::snap(
+            camera,
+            &a.scene.doc,
+            &a.scene.exact,
+            None,
+            x,
+            y,
+            snap::Modes {
+                osnap: true,
+                suspend: false,
+                first_point: true,
+                grid: false,
+                ortho: false,
+                grid_spacing: 1.0,
+            },
+            (None, None),
+            &a.osnap,
+        )
+    }
+
+    #[test]
+    fn child_is_in_tree_and_saved_with_its_parent() {
+        let mut a = super::tests::app();
+        assert!(hd::opennurbs_available());
+        let parent = doc(&a).layers()[0].id;
+        assert_eq!(doc(&a).layers()[0].name, "Default");
+        a.layer_menu(1, MenuItem::NewLayer);
+        a.layer_menu(1, MenuItem::NewSublayer);
+        a.sync();
+        let child = doc(&a).layers()[2].id;
+        let rows = &a.hud.chrome_state.layers;
+        assert_eq!(
+            rows.iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>(),
+            [(1, 0), (3, 1), (2, 0)]
+        );
+        assert_eq!(doc(&a).layer(child).unwrap().parent, parent);
+        let s = Scratch::new();
+        let p = s.0.join("child.3dm");
+        a.history.authority.as_mut().unwrap().save(&p).unwrap();
+        let reopened = hd::Document::open_3dm(&p).unwrap();
+        assert_eq!(reopened.layer(child).unwrap().parent, parent);
+    }
+
+    #[test]
+    fn hidden_layer_is_absent_from_all_viewports_picks_and_snaps() {
+        let mut a = super::tests::app();
+        a.perform(Effect::Line([0.0; 3], [3.0, 0.0, 0.0])).unwrap();
+        a.scene.maximize(false);
+        a.resize(800, 600);
+        a.toggle_layer(1, true);
+        assert!(a.scene.doc.objects.is_empty());
+        assert!(a.scene.wires.owner.is_empty());
+        assert!(a.scene.shaded.owner.is_empty());
+        for view in &a.scene.views {
+            let (x, y) = snap::project(&view.camera, [0.0; 3]).unwrap();
+            assert_eq!(a.pick_object(x, y), None);
+            assert!(snap_at(&a, &view.camera, [0.0; 3]).is_none_or(|s| s.kind.is_none()));
+        }
+    }
+
+    #[test]
+    fn locked_layer_stays_visible_and_snappable_but_not_pickable() {
+        let mut a = super::tests::app();
+        let p = [1.0, 2.0, 0.0];
+        a.perform(Effect::Point(p)).unwrap();
+        a.scene.maximize(false);
+        a.resize(800, 600);
+        a.toggle_layer(1, false);
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        for view in &a.scene.views {
+            let (x, y) = snap::project(&view.camera, p).unwrap();
+            assert_eq!(a.pick_object(x, y), None);
+            let s = snap_at(&a, &view.camera, p).expect("locked layer point must still snap");
+            assert!(s.kind.is_some());
+            assert_eq!(s.point, p);
+        }
+    }
+
+    #[test]
+    fn every_layer_edit_undoes_and_redoes_as_one_document_step() {
+        for op in 0..5 {
+            let mut a = super::tests::app();
+            a.layer_menu(1, MenuItem::NewLayer);
+            let before = state(&a);
+            let n = doc(&a).undo_count();
+            match op {
+                0 => {
+                    a.layer_menu(1, MenuItem::Rename);
+                    super::tests::typed(&mut a, "Walls\n");
+                }
+                1 => {
+                    a.set_layer_color(1, [23, 145, 211]);
+                }
+                2 => {
+                    a.toggle_layer(1, true);
+                }
+                3 => {
+                    a.toggle_layer(1, false);
+                }
+                _ => current(&mut a, 2),
+            }
+            let after = state(&a);
+            assert_ne!(after, before, "edit {op}");
+            assert_eq!(doc(&a).undo_count(), n + 1, "edit {op}");
+            a.undo(false);
+            assert_eq!(state(&a), before, "undo edit {op}");
+            assert_eq!(doc(&a).undo_count(), n);
+            a.undo(true);
+            assert_eq!(state(&a), after, "redo edit {op}");
+            assert_eq!(doc(&a).undo_count(), n + 1);
+            assert_eq!(
+                a.history.authority.as_ref().unwrap().layer().unwrap(),
+                doc(&a).current_layer()
+            );
+        }
+    }
+
+    #[test]
+    fn nonempty_layer_delete_reports_refusal_without_a_history_step() {
+        let mut a = super::tests::app();
+        a.layer_menu(1, MenuItem::NewLayer);
+        current(&mut a, 2);
+        a.perform(Effect::Point([1.0, 0.0, 0.0])).unwrap();
+        current(&mut a, 1);
+        let before = state(&a);
+        let n = doc(&a).undo_count();
+        a.layer_menu(2, MenuItem::Delete);
+        let msg = a.hud.cmd.transcript().last().unwrap();
+        assert!(
+            msg.contains("refused") && msg.contains("holds 1 object"),
+            "{msg}"
+        );
+        assert_eq!(state(&a), before);
+        assert_eq!(doc(&a).undo_count(), n);
+    }
+
+    #[test]
+    fn save_reopen_preserves_tree_colors_flags_and_current_layer() {
+        let mut a = super::tests::app();
+        a.layer_menu(1, MenuItem::NewSublayer);
+        a.layer_menu(2, MenuItem::Rename);
+        super::tests::typed(&mut a, "Walls\n");
+        a.set_layer_color(2, [17, 83, 139]);
+        a.toggle_layer(2, true);
+        a.toggle_layer(2, false);
+        current(&mut a, 2);
+        let before = state(&a);
+        let tree = crate::authority::layer_tree(doc(&a));
+        let s = Scratch::new();
+        let p = s.0.join("layers.3dm");
+        a.history.authority.as_mut().unwrap().save(&p).unwrap();
+        let (reopened, _) = crate::authority::Authority::open(&p).unwrap();
+        assert_eq!(reopened.doc.layers(), before.0);
+        assert_eq!(reopened.doc.current_layer(), before.1);
+        assert_eq!(reopened.layer().unwrap(), before.1);
+        assert_eq!(crate::authority::layer_tree(&reopened.doc), tree);
     }
 }

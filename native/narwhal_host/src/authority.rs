@@ -55,9 +55,6 @@ pub struct Authority {
     pub pending_attrs: std::collections::VecDeque<NewAttrs>,
     /// New groups made by the next edit (indexed by [`NewAttrs::group`]), same Undo step.
     pub pending_groups: Vec<String>,
-    /// Where new objects go (the reference application's current layer; not an Undo step). `None` or a
-    /// deleted layer means the first layer.
-    pub current_layer: Option<hd::Id>,
 }
 
 fn err(e: hd::Error) -> String {
@@ -136,7 +133,6 @@ impl Authority {
             pending_edits: Vec::new(),
             pending_attrs: Default::default(),
             pending_groups: Vec::new(),
-            current_layer: None,
         })
     }
 
@@ -175,7 +171,6 @@ impl Authority {
                 pending_edits: Vec::new(),
                 pending_attrs: Default::default(),
                 pending_groups: Vec::new(),
-                current_layer: None,
             },
             shown,
             lost,
@@ -194,16 +189,26 @@ impl Authority {
             pending_edits: Vec::new(),
             pending_attrs: Default::default(),
             pending_groups: Vec::new(),
-            current_layer: None,
         }
     }
 
     /// The current layer (where new objects go).
     pub fn layer(&self) -> Result<hd::Id, String> {
-        self.current_layer
+        Some(self.doc.current_layer())
             .filter(|id| self.doc.layer(*id).is_some())
             .or_else(|| self.doc.layers().first().map(|l| l.id))
             .ok_or_else(|| "the document has no layer".to_string())
+    }
+
+    /// Make the document layer current as one persisted, undoable transaction.
+    pub fn set_current_layer(&mut self, id: hd::Id) -> Result<(), String> {
+        if self.doc.current_layer() == id {
+            return Ok(());
+        }
+        let mut tx = self.doc.begin("Current layer");
+        tx.set_current_layer(id).map_err(err)?;
+        tx.commit();
+        Ok(())
     }
 
     /// Sets a layer's visible/locked flags as ONE Undo step (reference application: layer changes undo).
@@ -1681,4 +1686,37 @@ mod import_tests {
         assert!(want.contains(&"Line2".to_string()), "{want:?}");
         assert_eq!(got, want);
     }
+/// Stable document indices in tree preorder, with indentation depth. Row IDs remain
+/// document indices, so rearranging the tree cannot retarget a panel edit.
+pub fn layer_tree(doc: &hd::Document) -> Vec<(usize, usize)> {
+    let layers = doc.layers();
+    let ids: std::collections::HashSet<_> = layers.iter().map(|l| l.id).collect();
+    let mut children: std::collections::HashMap<hd::Id, Vec<usize>> = Default::default();
+    let mut roots = Vec::new();
+    for (i, l) in layers.iter().enumerate() {
+        if l.parent == hd::Id::NIL || !ids.contains(&l.parent) {
+            roots.push(i);
+        } else {
+            children.entry(l.parent).or_default().push(i);
+        }
+    }
+    let mut stack: Vec<_> = roots.into_iter().rev().map(|i| (i, 0)).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut rows = Vec::with_capacity(layers.len());
+    while let Some((i, depth)) = stack.pop() {
+        if !seen.insert(i) {
+            continue;
+        }
+        rows.push((i, depth));
+        if let Some(sub) = children.get(&layers[i].id) {
+            stack.extend(sub.iter().rev().map(|i| (*i, depth + 1)));
+        }
+    }
+    // Malformed imported cycles stay visible rather than disappearing from the panel.
+    rows.extend(
+        (0..layers.len())
+            .filter(|i| !seen.contains(i))
+            .map(|i| (i, 0)),
+    );
+    rows
 }

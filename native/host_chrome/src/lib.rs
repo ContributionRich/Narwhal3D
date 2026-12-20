@@ -103,6 +103,8 @@ impl DockTab {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerRow {
     pub id: u64,
+    /// Depth in the document layer tree (0 for roots).
+    pub depth: usize,
     pub name: String,
     pub color: [u8; 3],
     pub visible: bool,
@@ -963,7 +965,7 @@ impl Chrome {
                 (name[3] - name[1]) as i32,
             )?;
             l.text(
-                name[0] + 8.0 * s,
+                name[0] + (8.0 + 12.0 * layer.depth.min(32) as f64) * s,
                 row[1] + 8.0 * s,
                 12.0 * s,
                 0,
