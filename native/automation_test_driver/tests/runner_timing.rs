@@ -381,10 +381,11 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g37-hooks: native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
 // and #381: + Rust UI-core gumball policy suite.
 // #1051: + curve offset/split/trim modeling batch host suite (BLENDER_SUITES).
-// g39: + #1098 view-cube cell mutation cargo test (UI-core block) and the #1051
-// curve-ops host suite now present in BLENDER_SUITES; base unchanged.
+// g39: + #1098 cell mutation cargo test (UI-core block) and the #1051
+// curve-ops host suite now present in BLENDER_SUITES; #1307 replaces the
+// ui_core mutation command with the view-gizmo depth/axis test; base unchanged.
 const REVIEWED_DISPATCH_SHA: &str =
-    "0c1fb28ccfd945734c8fae5f8ef3c96a853097916cb12a20bcdf4f93b6d25459";
+    "0a4ab91f9bb06ed5740cb08d0d928d2e24b0cb6183b9463917a4522caceb0eea";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -879,9 +880,9 @@ fi
     // #1051: curve offset/split/trim modeling batch host suite.
     r#"    spike/test_ai_curve_ops_host.py
 "#,
-    // #1098: view-cube cell red/green mutation cargo test in the UI-core block.
-    r#"    run "Rust UI-core view-cube cell mutation (red/green)" cargo +1.95.0 test \
-        --manifest-path native/ui_core/Cargo.toml --test view_cube_cell_mutations \
+    // #1307: view-gizmo depth/axis red/green mutation cargo test in the UI-core block.
+    r#"    run "Rust UI-core view-gizmo depth/axis mutation (red/green)" cargo +1.95.0 test \
+        --manifest-path native/ui_core/Cargo.toml --test view_gizmo_mutations \
         --locked --offline -- --ignored --nocapture
 "#,
 ];

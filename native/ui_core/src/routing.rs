@@ -741,6 +741,7 @@ pub const CP_DRAG: u32 = 1 << 11;
 pub const TRIM_DRAG: u32 = 1 << 12;
 pub const SEL_DRAG: u32 = 1 << 13;
 pub const PENDING_MENU: u32 = 1 << 14;
+pub const GIZMO_DRAG: u32 = 1 << 15;
 
 /// Pointer-owning gestures. Each holds the mouse until its end event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -752,6 +753,7 @@ pub enum Capture {
     ControlPoint,
     Trim,
     Selection,
+    Gizmo,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1005,6 +1007,14 @@ fn capture_step(e: &Event, owners: u32) -> Option<Stage> {
             _ => {}
         }
     }
+    if has(GIZMO_DRAG) {
+        if e.key == Key::MouseMove {
+            return cap(Capture::Gizmo, S::Move);
+        }
+        if lmb_release {
+            return cap(Capture::Gizmo, S::End);
+        }
+    }
     for (bit, capture) in [
         (CP_DRAG, Capture::ControlPoint),
         (TRIM_DRAG, Capture::Trim),
@@ -1207,7 +1217,7 @@ pub const PTR_COMPLETION_ITEM: u64 = 1 << 33;
 pub const PTR_COMPLETION_BOX: u64 = 1 << 34;
 pub const PTR_GUMBALL_NUMERIC: u64 = 1 << 35;
 pub const PTR_AT_SELECTION_STEP: u64 = 1 << 36;
-pub const PTR_VIEW_CUBE: u64 = 1 << 37;
+pub const PTR_VIEW_GIZMO: u64 = 1 << 37;
 pub const POINTER_HIT_MASK: u64 = (1u64 << 38) - 1;
 
 /// Ordered pointer-routing action returned by [`pointer_plan`].
@@ -1272,7 +1282,7 @@ pub enum PointerStage {
     SelectionIdle,
     SelectionCommand,
     // Chrome that also exists in ShellChrome.
-    ViewCube,
+    ViewGizmo,
 }
 
 /// Max stages any one pointer event plans.
@@ -1424,8 +1434,8 @@ pub fn pointer_plan(phase: PointerPhase, e: &Event, hits: u64) -> PointerPlan {
             stage!(PointerStage::UpdateConsoleFocus {
                 focused: has(PTR_CMDBAR_BODY),
             });
-            if has(PTR_VIEW_CUBE) {
-                stage!(PointerStage::ViewCube);
+            if has(PTR_VIEW_GIZMO) {
+                stage!(PointerStage::ViewGizmo);
             }
             if has(PTR_VIEWPORT_TAB) {
                 stage!(PointerStage::ChromeViewportTab);
@@ -1504,14 +1514,14 @@ pub fn pointer_plan(phase: PointerPhase, e: &Event, hits: u64) -> PointerPlan {
                 stage!(PointerStage::PassThrough);
             }
             stage!(PointerStage::ActivatePane);
-            // The view cube is chrome: it navigates before a command can place a
-            // point, but never over the floating autocomplete list.
+            // The axis orientation gizmo is chrome: it navigates before a command
+            // can place a point, but never over the floating autocomplete list.
             if has(PTR_HAS_REGION)
-                && has(PTR_VIEW_CUBE)
+                && has(PTR_VIEW_GIZMO)
                 && !has(PTR_COMPLETION_ITEM)
                 && !has(PTR_COMPLETION_BOX)
             {
-                stage!(PointerStage::ViewCube);
+                stage!(PointerStage::ViewGizmo);
             }
             if has(PTR_ACTIVE_COMMAND) && has(PTR_WANTS_POINT) && has(PTR_HAS_REGION) {
                 stage!(PointerStage::OfferPointPick);

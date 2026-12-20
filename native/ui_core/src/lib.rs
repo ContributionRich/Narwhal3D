@@ -137,10 +137,10 @@ mod unicode16;
 pub mod user_keymap;
 #[cfg(test)]
 mod user_keymap_tests;
-pub mod view_cube;
-mod view_cube_ffi;
+pub mod view_gizmo;
+mod view_gizmo_ffi;
 #[cfg(test)]
-mod view_cube_tests;
+mod view_gizmo_tests;
 mod view_math;
 mod viewport_chrome;
 mod viewport_chrome_ffi;

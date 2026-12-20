@@ -21,8 +21,8 @@ pub struct ModalStage {
     pub detail: u32,
 }
 
-/// Owner snapshot bits accepted by [`narwhal_ui_modal_plan`] (EXIT_CONFIRM..PENDING_MENU).
-pub const OWNER_MASK: u32 = (1 << 15) - 1;
+/// Owner snapshot bits accepted by [`narwhal_ui_modal_plan`] (EXIT_CONFIRM..GIZMO_DRAG).
+pub const OWNER_MASK: u32 = (1 << 16) - 1;
 
 #[no_mangle]
 pub extern "C" fn narwhal_ui_modal_abi() -> u32 {
@@ -74,6 +74,7 @@ fn capture_code(c: Capture, s: CaptureStep) -> u32 {
         Capture::ControlPoint => 4,
         Capture::Trim => 5,
         Capture::Selection => 6,
+        Capture::Gizmo => 7,
     };
     let s = match s {
         CaptureStep::Move => 0,
@@ -347,7 +348,7 @@ pub fn pointer_stage_code(stage: PointerStage) -> ModalStage {
         PointerStage::OfferGumballBegin => (46, 0),
         PointerStage::SelectionIdle => (47, 0),
         PointerStage::SelectionCommand => (48, 0),
-        PointerStage::ViewCube => (49, 0),
+        PointerStage::ViewGizmo => (49, 0),
     };
     ModalStage { kind, detail }
 }
