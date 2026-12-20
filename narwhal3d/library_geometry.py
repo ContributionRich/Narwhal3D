@@ -227,20 +227,28 @@ def _embed_picture(item, model):
 
 def _bounds(items, *, framing=False):
     """Union bounds of `items`. ``framing=True`` is for a thumbnail CAMERA only: it reads
-    each object's display box instead of the exact OCCT extrema. MEASURED: the exact
-    `tight_bbox` of the 33 solids in a 113-object file cost 6.6 s of every Save's preview,
-    on the main thread, to place a picture's camera (which is refitted to the displayed
-    vertices afterwards anyway). Geometry-facing callers keep the exact default."""
+    each non-curve object's display box instead of the exact OCCT extrema (MEASURED: the
+    exact `tight_bbox` of the 33 solids in a 113-object file cost 6.6 s of every Save's
+    preview, on the main thread, to place a picture's camera, which is refitted to the
+    displayed vertices afterwards anyway), while curves still use the shared Rust tight
+    box. Geometry-facing callers keep the exact default."""
+    from . import analysis
+
     box = None
     for item in items:
-        # OCCT tight bounds, never display triangles, for analytic masters.
-        master = None if framing else kernel.master_of(item.Geometry)
-        if master is not None:
-            from .kernel import occt_backend
-            low, high = occt_backend.tight_bbox(master)
-            part = r3.BoundingBox(r3.Point3d(*low), r3.Point3d(*high))
+        geom = item.Geometry
+        if framing and not isinstance(geom, r3.Curve):
+            part = geom.GetBoundingBox()
         else:
-            part = item.Geometry.GetBoundingBox()
+            # OCCT tight bounds, never display triangles, for analytic masters.
+            master = None if framing else kernel.master_of(geom)
+            if master is not None:
+                from .kernel import occt_backend
+                low, high = occt_backend.tight_bbox(master)
+                part = r3.BoundingBox(r3.Point3d(*low), r3.Point3d(*high))
+            else:
+                low, high = analysis.bounding_box(geom)
+                part = r3.BoundingBox(low, high)
         box = part if box is None else r3.BoundingBox.Union(box, part)
     if box is None or not box.IsValid:
         raise LibraryGeometryError('Asset has no finite bounding box')

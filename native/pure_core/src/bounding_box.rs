@@ -1080,6 +1080,55 @@ mod tests {
     }
 
     #[test]
+    fn nurbs_curve_tight_bbox_and_bottom_centre_ignore_z_hull_overhang() {
+        // Degree-3 NURBS curve whose control hull dips below its lowest curve point by > 3 units:
+        // control points (0,0,0), (2,0,6), (5,0,-4), (8,0,0) -> hull z in [-4, 6],
+        // while z(t) = 18t - 48t^2 + 30t^3 has exact minimum at t = (8 + sqrt(19))/15 (~ -0.97523).
+        let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let cvs = [
+            0.0, 0.0, 0.0, 1.0, //
+            2.0, 0.0, 6.0, 1.0, //
+            5.0, 0.0, -4.0, 1.0, //
+            8.0, 0.0, 0.0, 1.0, //
+        ];
+        let curve = Nurbs::new(4, &knots, &cvs, false).unwrap();
+        let got = nurbs_curve_bounding_box(&curve).unwrap();
+
+        let s19 = 19.0_f64.sqrt();
+        let eval_z = |t: f64| 18.0 * t - 48.0 * t * t + 30.0 * t * t * t;
+        let want_zmin = eval_z((8.0 + s19) / 15.0);
+        let want_zmax = eval_z((8.0 - s19) / 15.0);
+
+        let hull_zmin = -4.0_f64;
+        assert!(want_zmin - hull_zmin >= 1.0);
+        assert_close(&got, &[0.0, 0.0, want_zmin, 8.0, 0.0, want_zmax], 1e-12);
+
+        // Library base point is the world-XY bounding box bottom centre:
+        // translating the curve by -base places its lowest point at Z = 0 within 1e-9.
+        let base = [0.5 * (got[0] + got[3]), 0.5 * (got[1] + got[4]), got[2]];
+        assert_close(&base, &[4.0, 0.0, want_zmin], 1e-9);
+        assert!((want_zmin - base[2]).abs() < 1e-9);
+        assert!((want_zmin - hull_zmin) >= 1.0);
+
+        // Verify the C ABI produces the exact same tight bounds.
+        let mut abi_out = [0.0_f64; 6];
+        let rc = unsafe {
+            narwhal_pure_core_bounding_box_nurbs_curve_v1(
+                4,
+                knots.as_ptr(),
+                knots.len(),
+                cvs.as_ptr(),
+                4,
+                0,
+                abi_out.as_mut_ptr(),
+                6,
+            )
+        };
+        assert_eq!(rc, OK);
+        assert_close(&abi_out, &got, 1e-12);
+    }
+
+    #[test]
     fn nurbs_curve_tight_bbox_rational_circle_r5_axis_aligned_and_rotated() {
         // 9-CV rational quadratic circle (order 3, 4 quarter-arc spans), radius 5.
         // Control hull is [-5, 5]^2 for axis-aligned, and [-5*sqrt(2), 5*sqrt(2)]^2 when rotated,
