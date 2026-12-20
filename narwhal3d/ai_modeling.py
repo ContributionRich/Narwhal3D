@@ -757,7 +757,7 @@ def context(app, document_session):
                 layer_available=append['layer_available'], undo_top_serial=app.ctx.undo.top_serial)
 
 
-def inspect_geometry(geom, tolerance, *, probe_profile=False, surface_net=True):
+def inspect_geometry(geom, tolerance, *, probe_profile=False, surface_net=True, curve_net=True):
     from . import bridge, kernel
     from .kernel import occt_backend as occt
     import rhino3dm as r3
@@ -769,7 +769,7 @@ def inspect_geometry(geom, tolerance, *, probe_profile=False, surface_net=True):
                  solid=False, airtight=False)
     if isinstance(geom, r3.Curve):
         facts.update(closed=bool(geom.IsClosed), planar=bool(geom.IsPlanar(tolerance)), degree=geom.Degree)
-        if probe_profile:
+        if probe_profile and curve_net:
             nurbs = geom.ToNurbsCurve()
             if len(nurbs.Points) <= 64 and len(nurbs.Knots) <= 70:
                 facts['nurbs'] = dict(available=True, degree=nurbs.Degree, closed=bool(nurbs.IsClosed),
@@ -831,7 +831,7 @@ def inspect_geometry(geom, tolerance, *, probe_profile=False, surface_net=True):
     return facts
 
 
-def inspect_object(app, object_id, *, surface_net=True, include_edges=False):
+def inspect_object(app, object_id, *, surface_net=True, include_edges=False, curve_detail=True):
     ai_assistant.WorkflowSession._main_thread()
     obj = app.model.file.Objects.FindId(object_id)
     if obj is None:
@@ -840,7 +840,7 @@ def inspect_object(app, object_id, *, surface_net=True, include_edges=False):
     info = dict(object_id=object_id, name=obj.Attributes.Name,
                 attributes=dict(layer_id=str(layer.Id), color=list(obj.Attributes.ObjectColor),
                                 color_source=str(obj.Attributes.ColorSource), visible=bool(obj.Attributes.Visible)),
-                **inspect_geometry(obj.Geometry, app.model.absolute_tolerance(), probe_profile=True, surface_net=surface_net))
+                **inspect_geometry(obj.Geometry, app.model.absolute_tolerance(), probe_profile=True, surface_net=surface_net, curve_net=curve_detail))
     if include_edges:
         import json
         import rhino3dm as r3
@@ -2032,6 +2032,141 @@ def _geometry_centroid(geom):
     return None
 
 
+def _construct_offset_curve(action, resolve, tolerance):
+    """Host glue for `offset_curve`: delegates exact planar curve offset to `bridge.offset_curve`."""
+    from . import analysis, bridge
+    import rhino3dm as r3
+    import math
+
+    source = resolve(action['source'])
+    if not isinstance(source, r3.Curve) or not source.IsValid:
+        raise ValueError('curve_source_required')
+    nx, ny, nz = (float(v) for v in action['plane_normal'])
+    n_len = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if not math.isfinite(n_len) or n_len <= 1e-12:
+        raise ValueError('offset_plane_mismatch')
+    normal = (nx / n_len, ny / n_len, nz / n_len)
+
+    winding = analysis.curve_plane(source)
+    if winding is not None:
+        wn = winding[1]
+        if abs(wn[0] * normal[0] + wn[1] * normal[1] + wn[2] * normal[2]) < 1.0 - 1e-4:
+            raise ValueError('offset_plane_mismatch')
+    elif source.IsLinear():
+        t = source.TangentAt(source.Domain.T0)
+        t_len = math.sqrt(t.X * t.X + t.Y * t.Y + t.Z * t.Z)
+        if not math.isfinite(t_len) or t_len <= 1e-12:
+            raise ValueError('offset_plane_mismatch')
+        if abs((normal[0] * t.X + normal[1] * t.Y + normal[2] * t.Z) / t_len) > 1e-4:
+            raise ValueError('offset_plane_mismatch')
+    else:
+        raise ValueError('offset_plane_mismatch')
+
+    source_is_polyline = isinstance(source, r3.PolylineCurve) or bool(source.IsPolyline())
+    try:
+        res = bridge.offset_curve(source, action['distance'], plane_normal=normal, tolerance=tolerance)
+    except (ValueError, RuntimeError) as exc:
+        raise ValueError('offset_curve_refused') from exc
+    out = res.curve
+    if out is None or not out.IsValid:
+        raise ValueError('offset_curve_refused')
+    if not source_is_polyline and isinstance(out, r3.PolylineCurve):
+        raise ValueError('exact_curve_required')
+    if source.TryGetCircle() is not None:
+        if not isinstance(out, r3.NurbsCurve) or out.Degree != 2 or not out.IsRational or out.TryGetCircle() is None:
+            raise ValueError('exact_curve_required')
+    elif source.TryGetArc() is not None:
+        if not isinstance(out, r3.NurbsCurve) or out.Degree != 2 or not out.IsRational or out.TryGetArc() is None:
+            raise ValueError('exact_curve_required')
+    if not res.exact:
+        raise ValueError('offset_exact_unsupported')
+    return out
+
+
+def _construct_split_curve(action, resolve, tolerance):
+    """Host glue for `split_curve`: delegates exact domain cuts to `intersect.split_curve_at_params`."""
+    from . import arclength, intersect
+    import rhino3dm as r3
+
+    source = resolve(action['source'])
+    if not isinstance(source, r3.Curve) or not source.IsValid:
+        raise ValueError('curve_source_required')
+    dom = source.Domain
+    span = dom.T1 - dom.T0
+    if not (span > 0.0):
+        raise ValueError('split_curve_failed')
+    raw_norm = [float(u) for u in action['parameters']]
+    source_closed = bool(source.IsClosed)
+    ordered_norm, rejoin_seam = intersect._native_cut_policy().plan_splits(
+        0.0, 1.0, source_closed, True, raw_norm
+    )
+    if not ordered_norm:
+        raise ValueError('split_curve_no_interior_cuts')
+    if len(ordered_norm) != len(raw_norm):
+        raise ValueError('split_curve_failed')
+    ordered = [dom.T0 + span * u for u in ordered_norm]
+    source_is_polyline = isinstance(source, r3.PolylineCurve) or bool(source.IsPolyline())
+    pieces = intersect._trim_pieces(source, dom.T0, dom.T1, ordered)
+    if rejoin_seam and len(pieces) >= 2:
+        pieces = [intersect._join([pieces[-1], pieces[0]])] + pieces[1:-1]
+    expected_count = len(ordered) if (source_closed and rejoin_seam) else (len(ordered) + 1)
+    if not pieces or len(pieces) != expected_count:
+        raise ValueError('split_curve_failed')
+    seam_opened = False
+    if len(pieces) == 1:
+        if not (source_closed and rejoin_seam and len(ordered) == 1):
+            raise ValueError('split_curve_no_interior_cuts')
+        cut_pt = source.PointAt(ordered[0])
+        tol_pt = max(float(tolerance), 1e-6)
+        seam_opened = (
+            pieces[0].PointAtStart.DistanceTo(cut_pt) <= tol_pt
+            and pieces[0].PointAtEnd.DistanceTo(cut_pt) <= tol_pt
+            and pieces[0].Encode() != source.Encode()
+        )
+        if not seam_opened:
+            raise ValueError('split_curve_no_interior_cuts')
+    for piece in pieces:
+        if piece is None or not piece.IsValid:
+            raise ValueError('split_curve_failed')
+        if not source_is_polyline and isinstance(piece, r3.PolylineCurve):
+            raise ValueError('exact_curve_required')
+    source_length = float(arclength.length_of(source, tolerance=tolerance))
+    piece_lengths = [float(arclength.length_of(piece, tolerance=tolerance)) for piece in pieces]
+    if abs(sum(piece_lengths) - source_length) > max(tolerance, 1e-6 * max(1.0, source_length)):
+        raise ValueError('split_curve_failed')
+    return pieces, source_length, piece_lengths, source_is_polyline, source_closed, seam_opened
+
+
+def _construct_trim_curve(action, resolve, tolerance):
+    """Host glue for `trim_curve`: intersects via `bridge.split_curve` and selects kept side via Rust."""
+    from . import bridge, intersect, native_cut_policy
+    import rhino3dm as r3
+
+    source = resolve(action['source'])
+    cutter = resolve(action['cutter'])
+    if (not isinstance(source, r3.Curve) or not isinstance(cutter, r3.Curve)
+            or not source.IsValid or not cutter.IsValid):
+        raise ValueError('curve_source_required')
+    if source is cutter:
+        raise ValueError('trim_self_intersection_unsupported')
+    source_is_polyline = isinstance(source, r3.PolylineCurve) or bool(source.IsPolyline())
+    pieces = bridge.split_curve(source, [cutter], tol=tolerance)
+    if len(pieces) < 2:
+        raise ValueError('trim_no_intersection')
+    keep_pt = tuple(float(v) for v in action['keep_point'])
+    distances = [float(intersect._dist_point_to_curve(p, keep_pt)) for p in pieces]
+    keep_idx, _discarded = native_cut_policy.trim_select(distances)
+    sorted_dists = sorted(distances)
+    if len(sorted_dists) >= 2 and sorted_dists[1] - sorted_dists[0] <= max(tolerance, 1e-6):
+        raise ValueError('trim_ambiguous_keep_point')
+    kept = pieces[keep_idx]
+    if kept is None or not kept.IsValid:
+        raise ValueError('trim_no_intersection')
+    if not source_is_polyline and isinstance(kept, r3.PolylineCurve):
+        raise ValueError('exact_curve_required')
+    return kept
+
+
 def _construct(action, resolve, tolerance=1e-6, *, app=None, workflow=None):
     from . import bridge, cplane, kernel
     import rhino3dm as r3
@@ -2264,6 +2399,10 @@ def _construct(action, resolve, tolerance=1e-6, *, app=None, workflow=None):
                     pass
             raise ValueError('cap_planar_closure_refused')
         return out
+    if op == 'offset_curve':
+        return _construct_offset_curve(action, resolve, tolerance)
+    if op == 'trim_curve':
+        return _construct_trim_curve(action, resolve, tolerance)
     raise ValueError('unsupported_modeling_operation')
 
 
@@ -2765,6 +2904,31 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                 if action.get('visible') is not None:
                     changes.append(('Visible', action['visible']))
                 attribute_changes[step['id']] = changes
+            if action['op'] == 'split_curve':
+                (
+                    pieces,
+                    source_length,
+                    piece_lengths,
+                    source_is_polyline,
+                    source_closed,
+                    seam_opened,
+                ) = _construct_split_curve(action, resolve, expected['tolerance'])
+                facts[step['id']] = [
+                    dict(
+                        inspect_geometry(piece, expected['tolerance']),
+                        length=plen,
+                        source_length=source_length,
+                        source_closed=source_closed,
+                        seam_opened=seam_opened,
+                        source_is_polyline=source_is_polyline,
+                        piece_index=idx,
+                        piece_count=len(pieces),
+                    )
+                    for idx, (piece, plen) in enumerate(zip(pieces, piece_lengths))
+                ]
+                prepared[step['id']] = pieces
+                yield dict(phase='preparing', step=step['id'])
+                continue
             if action['op'] == 'command':
                 plan = workflow._exchange(dict(
                     op='plan_allowlisted_command', command=action,
@@ -2816,6 +2980,12 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                 facts[step['id']]['outward_normals_verified'] = fixed
                 if src_fact.get('solid') and (not facts[step['id']]['airtight'] or facts[step['id']]['volume'] <= 0 or not fixed):
                     raise ValueError('solid_validation_failed')
+            if action['op'] in ('offset_curve', 'trim_curve'):
+                import rhino3dm as r3
+                src_geom = resolve(action['source'])
+                facts[step['id']]['source_is_polyline'] = bool(
+                    isinstance(src_geom, r3.PolylineCurve) or src_geom.IsPolyline()
+                )
             if action['op'] == 'boolean' and action['kind'] == 'difference':
                 left_id = action['left']
                 left_fact = facts.get(left_id) or inspect_geometry(resolve(left_id), expected['tolerance'])
@@ -2883,6 +3053,18 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                 continue
             active_step = step['id']
             check()
+            if step['action']['op'] == 'split_curve':
+                pieces = prepared[step['id']]
+                piece_facts = facts[step['id']]
+                for piece, pfact in zip(pieces, piece_facts):
+                    piece.SetUserString('NarwhalAI.Component', step['name'])
+                    piece.SetUserString('NarwhalAI.Batch', token)
+                    oid, name = ctx.add_geometry(piece, step['name'], publication_check=check)
+                    added.append(oid)
+                    created_names.add(name)
+                    counter_additions[step['name']] = counter_additions.get(step['name'], 0) + 1
+                    output_objects.append(dict(step=step['id'], object_id=oid, name=name, **pfact))
+                continue
             geom = prepared[step['id']]
             if isinstance(geom, list):
                 for copy_geom, copy_fact in zip(geom, facts[step['id']]):
@@ -2928,7 +3110,28 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
         check()
         # Inspect persisted geometry, not merely successful producer return values.
         for row in output_objects:
-            row.update(inspect_object(app, row['object_id'], surface_net=False))
+            is_split = 'piece_index' in row
+            row.update(inspect_object(app, row['object_id'], surface_net=False, curve_detail=not is_split))
+            if is_split:
+                import rhino3dm as r3
+                from . import arclength
+                persisted = file.Objects.FindId(row['object_id'])
+                if persisted is None or not isinstance(persisted.Geometry, r3.Curve):
+                    raise ValueError('modeling_curve_unverified')
+                prep_piece = prepared[row['step']][row['piece_index']]
+                p_geom = persisted.Geometry
+                pt_tol = max(expected['tolerance'], 1e-6)
+                if (p_geom.PointAtStart.DistanceTo(prep_piece.PointAtStart) > pt_tol
+                        or p_geom.PointAtEnd.DistanceTo(prep_piece.PointAtEnd) > pt_tol
+                        or p_geom.PointAt(0.5 * (p_geom.Domain.T0 + p_geom.Domain.T1)).DistanceTo(
+                            prep_piece.PointAt(0.5 * (prep_piece.Domain.T0 + prep_piece.Domain.T1))
+                        ) > pt_tol):
+                    raise ValueError('modeling_curve_unverified')
+                actual_len = float(arclength.length_of(p_geom, tolerance=expected['tolerance']))
+                prep_len = float(row['length'])
+                if abs(actual_len - prep_len) > max(expected['tolerance'], 1e-6, prep_len * 1e-6):
+                    raise ValueError('modeling_curve_unverified')
+                row['length'] = actual_len
         # SDK writes must be read back before history is finalized. The native
         # general receipt preflight checks geometry, while its attribute policy
         # is enforced again only when the canonical receipt is recorded.
@@ -2965,6 +3168,10 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                         'modeling_context_stale', 'modeling_context_changed', 'modeling_document_changed',
             'solid_validation_failed', 'exact_geometry_required',
             'join_connected_group_required', 'cap_planar_closure_refused',
+            'offset_curve_refused', 'offset_plane_mismatch', 'offset_exact_unsupported',
+            'split_curve_no_interior_cuts', 'split_curve_failed',
+            'trim_no_intersection', 'trim_ambiguous_keep_point', 'trim_self_intersection_unsupported',
+            'exact_curve_required', 'modeling_receipt_budget',
             'constraint_solid_unmet', 'constraint_airtight_unmet',
             'constraint_curve_closure_unmet', 'constraint_curve_degree_unmet',
             'constraint_dimensions_unmet', 'constraint_receipt_missing_step',

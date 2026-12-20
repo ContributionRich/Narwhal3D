@@ -380,6 +380,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g37-offset: + native curve Offset Blender host suite; - the retired Python Offset dispatch suites.
 // and g37-hooks: native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
 // and #381: + Rust UI-core gumball policy suite.
+// #1051: + curve offset/split/trim modeling batch host suite (BLENDER_SUITES).
 const REVIEWED_DISPATCH_SHA: &str =
     "73ff0dec7d0065b213c62c9e8c6118b3a2b22071ffd7b62dd1a0dfefc8096157";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
@@ -410,7 +411,8 @@ const REVIEWED_DISPATCH_SHA: &str =
 // g37 (#1073): + application-core real-kernel STEP export job against the gate-built geometry core.
 // g37-hooks: + native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
 // #381: + Rust UI-core gumball policy suite.
-const REVIEWED_ADDITIONS: [&str; 160] = [
+// #1051: + curve offset/split/trim modeling batch host suite (BLENDER_SUITES).
+const REVIEWED_ADDITIONS: [&str; 161] = [
     r#"    run "Rust welcome entry build" cargo +1.95.0 build --release \
         --manifest-path native/welcome/Cargo.toml --locked --offline
 "#,
@@ -871,6 +873,9 @@ if [[ -n "${NARWHAL_HOOKS_BLENDER:-}" ]]; then
 fi
 "#,
     r#"    run "Command bar painted by the UI core (R4)" "$PYTHON" spike/test_cmdbar_native_paint_gui.py --launch
+"#,
+    // #1051: curve offset/split/trim modeling batch host suite.
+    r#"    spike/test_ai_curve_ops_host.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

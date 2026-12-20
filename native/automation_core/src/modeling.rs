@@ -89,6 +89,17 @@ pub const GROUP_IDENTITY_SCOPE: &str = "stable_uuid_not_name_or_index";
 const NIL_UUID: &str = "00000000-0000-0000-0000-000000000000";
 const MAX_BATCH_BYTES: usize = 48_000;
 pub const MAX_RECEIPT_BYTES: usize = 48_000;
+
+pub(crate) fn check_receipt_budget(output: &Value) -> Result<(), &'static str> {
+    if serde_json::to_vec(output)
+        .map_err(|_| "modeling_receipt_invalid")?
+        .len()
+        > MAX_RECEIPT_BYTES
+    {
+        return Err("modeling_receipt_budget");
+    }
+    Ok(())
+}
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
@@ -235,6 +246,20 @@ pub enum Action {
     },
     Outline {
         source: String,
+    },
+    OffsetCurve {
+        source: String,
+        distance: f64,
+        plane_normal: [f64; 3],
+    },
+    SplitCurve {
+        source: String,
+        parameters: Vec<f64>,
+    },
+    TrimCurve {
+        source: String,
+        cutter: String,
+        keep_point: [f64; 3],
     },
     Attributes {
         source: String,
@@ -411,6 +436,9 @@ impl Action {
             Self::Bevel { .. } => "bevel",
             Self::Thickness { .. } => "thickness",
             Self::Outline { .. } => "outline",
+            Self::OffsetCurve { .. } => "offset_curve",
+            Self::SplitCurve { .. } => "split_curve",
+            Self::TrimCurve { .. } => "trim_curve",
             Self::Attributes { .. } => "attributes",
             Self::CreateLayer { .. } => "create_layer",
             Self::UpdateLayer { .. } => "update_layer",
@@ -461,7 +489,11 @@ impl Action {
             | Self::Thickness { source, .. }
             | Self::Outline { source }
             | Self::Attributes { source, .. } => vec![source],
-            Self::Pipe { source, .. } | Self::Revolve { source, .. } => vec![source],
+            Self::Pipe { source, .. }
+            | Self::Revolve { source, .. }
+            | Self::OffsetCurve { source, .. }
+            | Self::SplitCurve { source, .. } => vec![source],
+            Self::TrimCurve { source, cutter, .. } => vec![source, cutter],
             Self::Boolean { left, right, .. } => vec![left, right],
             Self::Loft { sections } => sections.iter().map(String::as_str).collect(),
             Self::Join { sources } => sources.iter().map(String::as_str).collect(),
@@ -563,6 +595,28 @@ impl Action {
                         && (*visible == Some(false) || *locked == Some(true)))
             }
             Self::Outline { .. } => true,
+            Self::OffsetCurve {
+                distance,
+                plane_normal,
+                ..
+            } => positive(distance.abs(), tol) && direction(plane_normal),
+            Self::SplitCurve { parameters, .. } => {
+                if !(1..=32).contains(&parameters.len())
+                    || !parameters
+                        .iter()
+                        .all(|u| u.is_finite() && *u > 1e-7 && *u < 0.999_999_9)
+                {
+                    return false;
+                }
+                let mut sorted = parameters.clone();
+                sorted.sort_by(f64::total_cmp);
+                sorted.windows(2).all(|w| w[1] - w[0] > 1e-7)
+            }
+            Self::TrimCurve {
+                source,
+                cutter,
+                keep_point,
+            } => source != cutter && vector(keep_point),
             Self::Revolve {
                 axis_start,
                 axis_end,
@@ -741,6 +795,61 @@ impl Action {
         }
     }
 }
+fn pair_published_objects<'a>(
+    published: &[&'a Step],
+    objects: &'a [Value],
+) -> Result<Vec<(&'a Step, &'a [Value])>, &'static str> {
+    let mut paired = Vec::with_capacity(published.len());
+    let mut cursor = 0usize;
+    for &step in published {
+        if cursor >= objects.len() {
+            return Err("modeling_receipt_invalid");
+        }
+        if let Action::SplitCurve { parameters, .. } = &step.action {
+            let start = cursor;
+            while let Some(fact) = objects.get(cursor) {
+                if fact.get("step").and_then(Value::as_str) == Some(step.id.as_str()) {
+                    cursor += 1;
+                } else {
+                    break;
+                }
+            }
+            let slice = objects.get(start..cursor).ok_or("modeling_receipt_invalid")?;
+            if slice.is_empty() || slice.len() > parameters.len() + 1 {
+                return Err("modeling_receipt_invalid");
+            }
+            paired.push((step, slice));
+        } else {
+            // Array publishes `count` copies; every other step publishes one.
+            let n = step.published_output_count().max(1);
+            let slice = objects
+                .get(cursor..cursor + n)
+                .ok_or("modeling_receipt_invalid")?;
+            cursor += n;
+            paired.push((step, slice));
+        }
+    }
+    if cursor != objects.len() {
+        return Err("modeling_receipt_invalid");
+    }
+    Ok(paired)
+}
+/// One expected step per published receipt object, in order (split_curve
+/// steps publish a variable run of pieces; array steps publish `count`).
+fn expected_output_steps<'a>(
+    steps: &'a [Step],
+    objects: &'a [Value],
+) -> Result<Vec<&'a Step>, &'static str> {
+    let published: Vec<&Step> = steps
+        .iter()
+        .filter(|s| s.published_output_count() > 0)
+        .collect();
+    let mut expected = Vec::with_capacity(objects.len());
+    for (step, slice) in pair_published_objects(&published, objects)? {
+        expected.extend(std::iter::repeat_n(step, slice.len()));
+    }
+    Ok(expected)
+}
 impl Batch {
     pub fn validate(&self, tolerance: f64) -> Result<(), &'static str> {
         if self.label.trim().is_empty()
@@ -813,6 +922,7 @@ impl Batch {
         }
         let mut ids = HashSet::new();
         let mut array_ids = HashSet::new();
+        let mut split_step_ids = HashSet::new();
         let mut replaced = HashSet::new();
         for step in &self.steps {
             if let Action::Bevel {
@@ -955,6 +1065,9 @@ impl Batch {
             {
                 user_text_limits(edits)?;
             }
+            if matches!(step.action, Action::SplitCurve { .. }) && step.replace.is_some() {
+                return Err("invalid_replacement");
+            }
             if let Action::Attributes { source, .. } = &step.action
                 && (!step.publish
                     || !catalog::uuid(source)
@@ -974,6 +1087,9 @@ impl Batch {
                 if array_ids.contains(source) {
                     return Err("array_step_cannot_be_single_source");
                 }
+                if split_step_ids.contains(source) {
+                    return Err("split_curve_reference_ambiguous");
+                }
                 if !ids.contains(source) && !catalog::uuid(source) {
                     return Err("unresolved_modeling_reference");
                 }
@@ -988,6 +1104,9 @@ impl Batch {
             }
             if matches!(step.action, Action::Array { .. }) {
                 array_ids.insert(step.id.as_str());
+            }
+            if matches!(step.action, Action::SplitCurve { .. }) {
+                split_step_ids.insert(step.id.as_str());
             }
         }
         if !self.steps.iter().any(|s| s.publish) {
@@ -1251,18 +1370,101 @@ impl Batch {
         let objects = output["objects"]
             .as_array()
             .ok_or("modeling_receipt_invalid")?;
-        let mut expected_steps: Vec<&Step> = Vec::new();
-        for step in &self.steps {
-            for _ in 0..step.published_output_count() {
-                expected_steps.push(step);
-            }
-        }
-        if objects.len() != expected_steps.len() || output["applied"] != true {
+        let published: Vec<&Step> = self
+            .steps
+            .iter()
+            .filter(|s| s.published_output_count() > 0)
+            .collect();
+        if output["applied"] != true {
             return Err("modeling_receipt_invalid");
         }
+        let paired = pair_published_objects(&published, objects)?;
         let mut ids = HashSet::new();
         let mut array_groups: Vec<(&Step, Vec<&Value>)> = Vec::new();
+        let mut expected_steps: Vec<&Step> = Vec::new();
+        for (step, slice) in paired {
+            expected_steps.extend(std::iter::repeat_n(step, slice.len()));
+            if let Action::SplitCurve { source, parameters } = &step.action {
+                let first = slice.first().ok_or("modeling_curve_unverified")?;
+                let source_length = first["source_length"]
+                    .as_f64()
+                    .ok_or("modeling_curve_unverified")?;
+                if !source_length.is_finite() || source_length <= 0.0 {
+                    return Err("modeling_curve_unverified");
+                }
+                let source_closed = first["source_closed"]
+                    .as_bool()
+                    .ok_or("modeling_curve_unverified")?;
+                if let Some(expected_closed) = self.direct_curve_closure(source)
+                    && source_closed != expected_closed
+                {
+                    return Err("modeling_curve_unverified");
+                }
+                if source_closed {
+                    if slice.len() != parameters.len() {
+                        return Err("modeling_curve_unverified");
+                    }
+                    if slice.len() == 1 && first["seam_opened"] != true {
+                        return Err("modeling_curve_unverified");
+                    }
+                } else if slice.len() < 2 || slice.len() != parameters.len() + 1 {
+                    return Err("modeling_curve_unverified");
+                }
+                let disallow_polyline = self.curve_lineage_forbids_polyline(source, first);
+                let mut joined_length = 0.0;
+                for (piece_idx, fact) in slice.iter().enumerate() {
+                    let id = fact["object_id"]
+                        .as_str()
+                        .ok_or("modeling_receipt_invalid")?;
+                    let bounds: [[f64; 3]; 2] = serde_json::from_value(fact["bounds"].clone())
+                        .map_err(|_| "modeling_receipt_invalid")?;
+                    if !catalog::uuid(id)
+                        || !ids.insert(id)
+                        || fact["valid"] != true
+                        || fact["step"] != step.id
+                        || !bounds.iter().all(vector)
+                        || (0..3).any(|i| bounds[0][i] > bounds[1][i])
+                    {
+                        return Err("modeling_receipt_invalid");
+                    }
+                    let row_source_length = fact["source_length"]
+                        .as_f64()
+                        .ok_or("modeling_curve_unverified")?;
+                    if !row_source_length.is_finite()
+                        || (row_source_length - source_length).abs()
+                            > 1e-9 * source_length.max(1.0)
+                        || fact["source_closed"].as_bool() != Some(source_closed)
+                    {
+                        return Err("modeling_curve_unverified");
+                    }
+                    if fact["piece_index"].as_u64() != Some(piece_idx as u64)
+                        || fact["piece_count"].as_u64() != Some(slice.len() as u64)
+                        || fact["solid"] == true
+                        || fact["degree"].as_u64().is_none_or(|d| d < 1)
+                        || fact["type"] == "Mesh"
+                        || (disallow_polyline && fact["type"] == "PolylineCurve")
+                    {
+                        return Err("modeling_curve_unverified");
+                    }
+                    let piece_len = fact["length"]
+                        .as_f64()
+                        .ok_or("modeling_curve_unverified")?;
+                    if !piece_len.is_finite() || piece_len <= 0.0 {
+                        return Err("modeling_curve_unverified");
+                    }
+                    joined_length += piece_len;
+                }
+                let len_tol = tolerance.max(1e-6).max(source_length * 1e-6);
+                if (joined_length - source_length).abs() > len_tol {
+                    return Err("modeling_curve_unverified");
+                }
+                continue;
+            }
+        }
         for (fact, step) in objects.iter().zip(&expected_steps) {
+            if matches!(step.action, Action::SplitCurve { .. }) {
+                continue;
+            }
             let id = fact["object_id"]
                 .as_str()
                 .ok_or("modeling_receipt_invalid")?;
@@ -1298,6 +1500,23 @@ impl Batch {
                     [center[0] + radius, center[1] + radius, center[2]],
                     None,
                 )),
+                Action::OffsetCurve {
+                    source, distance, ..
+                } => self
+                    .steps
+                    .iter()
+                    .find(|s| s.id == *source)
+                    .and_then(|s| match s.action {
+                        Action::Circle { center, radius } if radius + distance > 0.0 => {
+                            let new_r = radius + distance;
+                            Some((
+                                [center[0] - new_r, center[1] - new_r, center[2]],
+                                [center[0] + new_r, center[1] + new_r, center[2]],
+                                None,
+                            ))
+                        }
+                        _ => None,
+                    }),
                 Action::Cylinder {
                     center,
                     radius,
@@ -1355,6 +1574,53 @@ impl Batch {
             {
                 return Err("modeling_curve_unverified");
             }
+            if let Action::OffsetCurve { source, .. } = &step.action {
+                if fact["solid"] == true
+                    || fact["degree"].as_u64().is_none_or(|d| d < 1)
+                    || fact["type"] == "Mesh"
+                {
+                    return Err("modeling_curve_unverified");
+                }
+                if let Some(src) = self.steps.iter().find(|s| s.id == *source)
+                    && let Action::Circle { .. } = src.action
+                {
+                    if fact["type"] != "NurbsCurve"
+                        || fact["degree"] != 2
+                        || fact["closed"] != true
+                    {
+                        return Err("modeling_curve_unverified");
+                    }
+                    if let Some(nurbs) = fact.get("nurbs").filter(|v| !v.is_null()) {
+                        let rational = nurbs["points"].as_array().is_some_and(|pts| {
+                            pts.iter().any(|p| {
+                                p.get(3)
+                                    .and_then(Value::as_f64)
+                                    .is_some_and(|w| (w - 1.0).abs() > 1e-6)
+                            })
+                        });
+                        if nurbs["available"] != true || nurbs["degree"] != 2 || !rational {
+                            return Err("modeling_curve_unverified");
+                        }
+                    }
+                } else if self.curve_lineage_forbids_polyline(source, fact)
+                    && fact["type"] == "PolylineCurve"
+                {
+                    return Err("modeling_curve_unverified");
+                }
+            }
+            if let Action::TrimCurve { source, .. } = &step.action {
+                if fact["solid"] == true
+                    || fact["degree"].as_u64().is_none_or(|d| d < 1)
+                    || fact["type"] == "Mesh"
+                {
+                    return Err("modeling_curve_unverified");
+                }
+                if self.curve_lineage_forbids_polyline(source, fact)
+                    && fact["type"] == "PolylineCurve"
+                {
+                    return Err("modeling_curve_unverified");
+                }
+            }
             if matches!(step.action, Action::Cap { .. }) && fact["solid"] != true {
                 return Err("modeling_cap_solid_unverified");
             }
@@ -1402,6 +1668,42 @@ impl Batch {
             }
         }
         Ok(())
+    }
+    fn root_curve_step<'a>(&'a self, mut id: &'a str) -> Option<&'a Step> {
+        for _ in 0..self.steps.len() {
+            let step = self.steps.iter().find(|s| s.id == id)?;
+            match &step.action {
+                Action::OffsetCurve { source, .. }
+                | Action::TrimCurve { source, .. }
+                | Action::Transform { source, .. } => id = source.as_str(),
+                _ => return Some(step),
+            }
+        }
+        None
+    }
+    fn direct_curve_closure<'a>(&'a self, mut id: &'a str) -> Option<bool> {
+        for _ in 0..self.steps.len() {
+            let step = self.steps.iter().find(|s| s.id == id)?;
+            match &step.action {
+                Action::Circle { .. } => return Some(true),
+                Action::Curve { closed, .. } | Action::Nurbs { closed, .. } => return Some(*closed),
+                Action::OffsetCurve { source, .. } | Action::Transform { source, .. } => {
+                    id = source.as_str();
+                }
+                Action::TrimCurve { .. } => return Some(false),
+                _ => return None,
+            }
+        }
+        None
+    }
+    fn curve_lineage_forbids_polyline(&self, source_id: &str, fact: &Value) -> bool {
+        if let Some(root) = self.root_curve_step(source_id) {
+            return matches!(
+                root.action,
+                Action::Circle { .. } | Action::Curve { .. } | Action::Nurbs { .. }
+            );
+        }
+        fact.get("source_is_polyline").and_then(Value::as_bool) != Some(true)
     }
     pub(crate) fn check_cylinder_subtraction(
         &self,
@@ -2107,13 +2409,7 @@ impl Gate {
         if &r.ticket != ticket || r.state != State::Consumed {
             return Err("modeling_publication_spent");
         }
-        if serde_json::to_vec(&output)
-            .map_err(|_| "modeling_receipt_invalid")?
-            .len()
-            > MAX_RECEIPT_BYTES
-        {
-            return Err("modeling_receipt_budget");
-        }
+        check_receipt_budget(&output)?;
         let mut constraint_report = None;
         if !is_error {
             r.batch.check_output(&output, r.context.tolerance)?;
@@ -2133,13 +2429,8 @@ impl Gate {
             let objects = output["objects"]
                 .as_array()
                 .ok_or("modeling_receipt_invalid")?;
-            let mut expected_steps: Vec<&Step> = Vec::new();
-            for step in &r.batch.steps {
-                for _ in 0..step.published_output_count() {
-                    expected_steps.push(step);
-                }
-            }
-            if objects.len() != expected_steps.len() || output["applied"] != true {
+            let expected_steps = expected_output_steps(&r.batch.steps, objects)?;
+            if output["applied"] != true {
                 return Err("modeling_receipt_invalid");
             }
             for (fact, step) in objects.iter().zip(&expected_steps) {
@@ -2184,22 +2475,6 @@ impl Gate {
                 {
                     return Err("modeling_solid_unverified");
                 }
-                if matches!(
-                    step.action,
-                    Action::Curve { closed: true, .. }
-                        | Action::Nurbs { closed: true, .. }
-                        | Action::Circle { .. }
-                ) && fact["closed"] != true
-                {
-                    return Err("modeling_curve_unverified");
-                }
-                r.batch.check_cylinder_subtraction(
-                    step,
-                    &output,
-                    fact,
-                    r.context.tolerance,
-                    None,
-                )?;
             }
         } else {
             let validated = crate::step_feedback::validate_error_receipt(&r.batch, output)?;
@@ -2819,6 +3094,27 @@ pub fn schema() -> Value {
         ("thickness", json!({"source":reference,"distance":length})),
         ("outline", json!({"source":reference})),
         (
+            "offset_curve",
+            json!({"source":reference,"distance":{"type":"number"},"plane_normal":point}),
+        ),
+        (
+            "split_curve",
+            json!({
+                "source":reference,
+                "parameters":{
+                    "type":"array",
+                    "items":{"type":"number","exclusiveMinimum":1e-7,"exclusiveMaximum":0.999_999_9},
+                    "minItems":1,
+                    "maxItems":32,
+                    "description":"Distinct normalized interior split parameters strictly in (1e-7, 0.9999999), separated by more than 1e-7."
+                }
+            }),
+        ),
+        (
+            "trim_curve",
+            json!({"source":reference,"cutter":reference,"keep_point":point}),
+        ),
+        (
             "nurbs_surface",
             json!({"degree_u":{"type":"integer","minimum":1,"maximum":7},
                 "degree_v":{"type":"integer","minimum":1,"maximum":7},
@@ -2982,6 +3278,21 @@ pub fn schema() -> Value {
                 "Update one existing layer's name, RGB color, visibility, lock state, or current-layer status in its own single-step batch (publish=true, replace=null). Null or absent optional fields preserve existing values; at least one update must be requested. Sibling name uniqueness is enforced. Hiding or locking the current layer, or making a hidden or locked layer current without unhiding/unlocking it, is refused. Reparenting and deletion are refused."
             );
         }
+        if op == "offset_curve" {
+            variant["description"] = json!(
+                "Offset a planar curve by signed distance in the plane with plane_normal. Preserves exact geometry (an offset circle stays a degree-2 rational NurbsCurve of radius r+distance; planar polylines yield exact polylines; nonplanar sources, free-form curves lacking an exact NURBS offset, degenerate inward offsets, and plane mismatches are refused by name)."
+            );
+        }
+        if op == "split_curve" {
+            variant["description"] = json!(
+                "Split source curve at distinct normalized interior parameters in (1e-7, 0.9999999), publishing exact pieces whose joined arc length equals the original within tolerance. Never returns polyline approximations for curved sources (only existing polyline sources may split into polylines); cannot use replace or be referenced as a single-curve step."
+            );
+        }
+        if op == "trim_curve" {
+            variant["description"] = json!(
+                "Trim source curve by intersecting it with cutter and keeping the exact curve piece nearest keep_point. Missing intersections, ambiguous keep_point ties, self-trimming, and polyline approximations of curved sources (only existing polyline sources may trim into polylines) are refused by name."
+            );
+        }
         variants.push(variant);
     }
     obj(
@@ -2993,7 +3304,7 @@ pub fn schema() -> Value {
     )
 }
 pub fn definition() -> crate::provider::ToolDefinition {
-    crate::provider::ToolDefinition{name:"narwhal_model".into(),parameters:schema(),description:"Exact CAD transaction. nurbs_surface: U/V degree1-7, <=32 controls/axis,256 total, homogeneous U rows/V columns, FULL knots; inspect surface_data before replacement. Not necessarily solid. Curves: smooth cubic interpolation or rational NURBS degree2-7, <=64 homogeneous controls, exact knots. Exact primitives/transforms/mirror/array(linear|polar, 2-64)/extrusion, pipe (cap requires solidity), revolve (solid requires solidity), smooth loft, analytic booleans, connected-Brep Join (not boolean), planar Cap to airtight solid, all-edge or selected-edge (1-256 revision-pinned) fillet/chamfer. Attributes: name/RGB/visibility/unlocked layer UUID/user_text (<=16 keys of 1-64 bytes, values <=1024 bytes, null removes a key); source=replace, publish=true; null preserves. CreateLayer: single-step publish=true,replace=null; explicit root parent_id=null or unlocked visible parent UUID. No delete/reparent/reassign. CreateGroup: single-step publish=true,replace=null; 1-64 existing non-nil UUIDs, stable group_id. DocumentSettings: single-step publish=true,replace=null; unit_system with explicit scale_geometry boolean and/or tolerances. UpdateLayer: single-step publish=true,replace=null; existing layer_id UUID, optional name/color/visible/locked/make_current (null preserves); refuses hiding/locking current layer. UpdateGroup/Ungroup: single-step publish=true,replace=null; existing group_id. Thickness: untransformed extrusion recipes only. Outline: curve/extrusion profile to World XY, not general Brep silhouette. Dependencies use earlier step IDs; inspect existing UUIDs. publish=false: intermediates. replace=null: append; UUID: edit. Review needs approval; Build separate authorization. No file/shell. State unit defaults. Inspect receipts/results; appearance unverified, assemblies not unified.".into()}
+    crate::provider::ToolDefinition{name:"narwhal_model".into(),parameters:schema(),description:"Exact CAD transaction. nurbs_surface: U/V degree1-7, <=32 controls/axis,256 total, homogeneous U rows/V columns, FULL knots; inspect surface_data before replacement. Not necessarily solid. Curves: smooth cubic interpolation or rational NURBS degree2-7, <=64 homogeneous controls, exact knots; exact offset_curve/split_curve/trim_curve preserve exact NURBS for curved sources (polyline outputs only for polyline inputs; inexact offsets refused). Exact primitives/transforms/mirror/array(linear|polar, 2-64)/extrusion, pipe (cap requires solidity), revolve (solid requires solidity), smooth loft, analytic booleans, connected-Brep Join (not boolean), planar Cap to airtight solid, all-edge or selected-edge (1-256 revision-pinned) fillet/chamfer. Attributes: name/RGB/visibility/unlocked layer UUID/user_text (<=16 keys of 1-64 bytes, values <=1024 bytes, null removes a key); source=replace, publish=true; null preserves. CreateLayer: single-step publish=true,replace=null; explicit root parent_id=null or unlocked visible parent UUID. No delete/reparent/reassign. CreateGroup: single-step publish=true,replace=null; 1-64 existing non-nil UUIDs, stable group_id. DocumentSettings: single-step publish=true,replace=null; unit_system with explicit scale_geometry boolean and/or tolerances. UpdateLayer: single-step publish=true,replace=null; existing layer_id UUID, optional name/color/visible/locked/make_current (null preserves); refuses hiding/locking current layer. UpdateGroup/Ungroup: single-step publish=true,replace=null; existing group_id. Thickness: untransformed extrusion recipes only. Outline: curve/extrusion profile to World XY, not general Brep silhouette. Dependencies use earlier step IDs; inspect existing UUIDs. publish=false: intermediates. replace=null: append; UUID: edit. Review needs approval; Build separate authorization. No file/shell. State unit defaults. Inspect receipts/results; appearance unverified, assemblies not unified.".into()}
 }
 
 #[cfg(test)]
@@ -3473,5 +3784,371 @@ mod tests {
             }]
         });
         assert_eq!(cyl_sub_batch.check_output(&genuine_removal, 0.001), Ok(()));
+    }
+
+    #[test]
+    fn offset_curve_schema_validation_and_receipt_exactness() {
+        let schema_json = schema().to_string();
+        assert!(schema_json.contains("\"offset_curve\""));
+
+        let valid: Batch = serde_json::from_value(json!({
+            "label": "offset-circle",
+            "steps": [
+                {"id": "c", "name": "C", "publish": false, "replace": null,
+                 "action": {"op": "circle", "center": [1.0, 2.0, 0.0], "radius": 10.0}},
+                {"id": "o", "name": "O", "publish": true, "replace": null,
+                 "action": {"op": "offset_curve", "source": "c", "distance": 2.5, "plane_normal": [0.0, 0.0, 1.0]}}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(valid.validate(0.001), Ok(()));
+        assert_eq!(valid.steps[1].action.references(), vec!["c"]);
+
+        for (field, bad_val) in [
+            ("distance", json!(0.0)),
+            ("distance", json!(1e-5)),
+            ("distance", json!(-1e-5)),
+            ("distance", json!(1e9)),
+            ("plane_normal", json!([0.0, 0.0, 0.0])),
+            ("plane_normal", json!([1e9, 0.0, 0.0])),
+        ] {
+            let mut bad = serde_json::to_value(&valid).unwrap();
+            bad["steps"][1]["action"][field] = bad_val;
+            let parsed: Batch = serde_json::from_value(bad).unwrap();
+            assert_eq!(parsed.validate(0.001), Err("invalid_modeling_step"), "{field}");
+        }
+
+        let mut unresolved = valid.clone();
+        unresolved.steps[1].action = Action::OffsetCurve {
+            source: "missing".into(),
+            distance: 1.0,
+            plane_normal: [0.0, 0.0, 1.0],
+        };
+        assert_eq!(unresolved.validate(0.001), Err("unresolved_modeling_reference"));
+
+        let out_id = "11111111-1111-4111-8111-111111111111";
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let exact_receipt = json!({
+            "applied": true,
+            "objects": [{
+                "step": "o",
+                "object_id": out_id,
+                "valid": true,
+                "type": "NurbsCurve",
+                "degree": 2,
+                "closed": true,
+                "planar": true,
+                "solid": false,
+                "bounds": [[-11.5, -10.5, 0.0], [13.5, 14.5, 0.0]],
+                "nurbs": {
+                    "available": true,
+                    "degree": 2,
+                    "closed": true,
+                    "points": [[13.5, 2.0, 0.0, 1.0], [13.5 * w, 14.5 * w, 0.0, w], [1.0, 14.5, 0.0, 1.0]]
+                }
+            }]
+        });
+        assert_eq!(valid.check_output(&exact_receipt, 0.001), Ok(()));
+
+        // Mutation check at Rust receipt layer: a polyline approximation of an offset circle must be refused.
+        let mut polyline_receipt = exact_receipt.clone();
+        polyline_receipt["objects"][0]["type"] = json!("PolylineCurve");
+        polyline_receipt["objects"][0]["degree"] = json!(1);
+        assert_eq!(
+            valid.check_output(&polyline_receipt, 0.001),
+            Err("modeling_curve_unverified")
+        );
+
+        let mut wrong_radius = exact_receipt.clone();
+        wrong_radius["objects"][0]["bounds"] = json!([[-9.0, -8.0, 0.0], [11.0, 12.0, 0.0]]);
+        assert_eq!(
+            valid.check_output(&wrong_radius, 0.001),
+            Err("modeling_dimensions_unverified")
+        );
+
+        let mut non_rational = exact_receipt.clone();
+        non_rational["objects"][0]["nurbs"]["points"] =
+            json!([[13.5, 2.0, 0.0, 1.0], [13.5, 14.5, 0.0, 1.0], [1.0, 14.5, 0.0, 1.0]]);
+        assert_eq!(
+            valid.check_output(&non_rational, 0.001),
+            Err("modeling_curve_unverified")
+        );
+
+        // Bounds check applies regardless of normal vector magnitude (e.g. [2e-6, 0, 1]).
+        let mut unnormalized = valid;
+        unnormalized.steps[1].action = Action::OffsetCurve {
+            source: "c".into(),
+            distance: 2.5,
+            plane_normal: [2e-6, 0.0, 1.0],
+        };
+        assert_eq!(unnormalized.validate(0.001), Ok(()));
+        assert_eq!(
+            unnormalized.check_output(&wrong_radius, 0.001),
+            Err("modeling_dimensions_unverified")
+        );
+
+        // L-shaped polyline UUID chain: both direct UUID and unpublished intermediate accept
+        // exact PolylineCurve only when source_is_polyline is true, and forbid it otherwise.
+        let poly_uuid = "44444444-4444-4444-8444-444444444444";
+        let poly_chain: Batch = serde_json::from_value(json!({
+            "label": "poly-chain",
+            "steps": [
+                {"id": "o1", "name": "O1", "publish": false, "replace": null,
+                 "action": {"op": "offset_curve", "source": poly_uuid, "distance": 1.0, "plane_normal": [0, 0, 1]}},
+                {"id": "o2", "name": "O2", "publish": true, "replace": null,
+                 "action": {"op": "offset_curve", "source": "o1", "distance": 1.0, "plane_normal": [0, 0, 1]}}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(poly_chain.validate(0.001), Ok(()));
+        let poly_receipt = json!({
+            "applied": true,
+            "objects": [{
+                "step": "o2",
+                "object_id": out_id,
+                "valid": true,
+                "type": "PolylineCurve",
+                "degree": 1,
+                "closed": false,
+                "solid": false,
+                "source_is_polyline": true,
+                "bounds": [[0.0, 0.0, 0.0], [5.0, 5.0, 0.0]]
+            }]
+        });
+        assert_eq!(poly_chain.check_output(&poly_receipt, 0.001), Ok(()));
+        let mut nonpoly_uuid_receipt = poly_receipt;
+        nonpoly_uuid_receipt["objects"][0]["source_is_polyline"] = json!(false);
+        assert_eq!(
+            poly_chain.check_output(&nonpoly_uuid_receipt, 0.001),
+            Err("modeling_curve_unverified")
+        );
+    }
+
+    #[test]
+    fn split_curve_schema_validation_and_multi_piece_receipt_checks() {
+        let schema_json = schema().to_string();
+        assert!(schema_json.contains("\"split_curve\""));
+
+        let valid: Batch = serde_json::from_value(json!({
+            "label": "split-nurbs",
+            "steps": [
+                {"id": "c", "name": "C", "publish": false, "replace": null,
+                 "action": {"op": "curve", "points": [[0,0,0],[2,3,0],[5,2,0],[8,0,0]], "closed": false}},
+                {"id": "sp", "name": "Sp", "publish": true, "replace": null,
+                 "action": {"op": "split_curve", "source": "c", "parameters": [0.25, 0.75]}}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(valid.validate(0.001), Ok(()));
+        assert_eq!(valid.steps[1].action.references(), vec!["c"]);
+
+        for bad_params in [
+            json!([]),
+            json!([0.0]),
+            json!([1.0]),
+            json!([5e-10]),
+            json!([0.99999999]),
+            json!([0.25, 0.25]),
+            json!([0.25, 0.25000005]),
+            json!([-0.2]),
+            json!([1.2]),
+            json!(vec![0.5; 33]),
+        ] {
+            let mut bad = serde_json::to_value(&valid).unwrap();
+            bad["steps"][1]["action"]["parameters"] = bad_params;
+            let parsed: Batch = serde_json::from_value(bad).unwrap();
+            assert_eq!(parsed.validate(0.001), Err("invalid_modeling_step"));
+        }
+
+        let mut replace_bad = valid.clone();
+        replace_bad.steps[1].replace = Some("11111111-1111-4111-8111-111111111111".into());
+        assert_eq!(replace_bad.validate(0.001), Err("invalid_replacement"));
+
+        let mut downstream_bad = valid.clone();
+        downstream_bad.steps.push(Step {
+            id: "ext".into(),
+            name: "Ext".into(),
+            publish: true,
+            replace: None,
+            action: Action::Extrude {
+                source: "sp".into(),
+                distance: 2.0,
+                direction: [0.0, 0.0, 1.0],
+                solid: false,
+            },
+        });
+        assert_eq!(
+            downstream_bad.validate(0.001),
+            Err("split_curve_reference_ambiguous")
+        );
+
+        let id1 = "11111111-1111-4111-8111-111111111111";
+        let id2 = "22222222-2222-4222-8222-222222222222";
+        let id3 = "33333333-3333-4333-8333-333333333333";
+        let split_receipt = json!({
+            "applied": true,
+            "objects": [
+                {"step": "sp", "piece_index": 0, "piece_count": 3, "object_id": id1, "valid": true,
+                 "type": "NurbsCurve", "degree": 3, "closed": false, "solid": false,
+                 "length": 2.5, "source_length": 10.0, "source_closed": false, "bounds": [[0,0,0],[2,3,0]]},
+                {"step": "sp", "piece_index": 1, "piece_count": 3, "object_id": id2, "valid": true,
+                 "type": "NurbsCurve", "degree": 3, "closed": false, "solid": false,
+                 "length": 5.0, "source_length": 10.0, "source_closed": false, "bounds": [[2,2,0],[5,3,0]]},
+                {"step": "sp", "piece_index": 2, "piece_count": 3, "object_id": id3, "valid": true,
+                 "type": "NurbsCurve", "degree": 3, "closed": false, "solid": false,
+                 "length": 2.5, "source_length": 10.0, "source_closed": false, "bounds": [[5,0,0],[8,2,0]]}
+            ]
+        });
+        assert_eq!(valid.check_output(&split_receipt, 0.001), Ok(()));
+
+        let mut gate = Gate::default();
+        gate.set_mode(Mode::Build).unwrap();
+        let staged = gate.stage(owner(), "sp1".into(), valid.clone(), context()).unwrap();
+        let ticket: Ticket = serde_json::from_value(staged["ticket"].clone()).unwrap();
+        gate.consume(&ticket, &context()).unwrap();
+        assert!(gate.publication(&ticket, split_receipt.clone(), false).is_ok());
+
+        let mut wrong_len = split_receipt.clone();
+        wrong_len["objects"][2]["length"] = json!(1.0);
+        assert_eq!(
+            valid.check_output(&wrong_len, 0.001),
+            Err("modeling_curve_unverified")
+        );
+
+        let mut mismatched_source_len = split_receipt.clone();
+        mismatched_source_len["objects"][1]["source_length"] = json!(12.0);
+        assert_eq!(
+            valid.check_output(&mismatched_source_len, 0.001),
+            Err("modeling_curve_unverified")
+        );
+
+        let mut polyline_piece = split_receipt;
+        polyline_piece["objects"][1]["type"] = json!("PolylineCurve");
+        assert_eq!(
+            valid.check_output(&polyline_piece, 0.001),
+            Err("modeling_curve_unverified")
+        );
+
+        // Open curve with 1 cut cannot return 1 unsplit piece.
+        let single_open: Batch = serde_json::from_value(json!({
+            "label": "split-open-one",
+            "steps": [
+                {"id": "c", "name": "C", "publish": false, "replace": null,
+                 "action": {"op": "curve", "points": [[0,0,0],[2,3,0],[5,2,0],[8,0,0]], "closed": false}},
+                {"id": "sp", "name": "Sp", "publish": true, "replace": null,
+                 "action": {"op": "split_curve", "source": "c", "parameters": [0.5]}}
+            ]
+        }))
+        .unwrap();
+        let unsplit_receipt = json!({
+            "applied": true,
+            "objects": [{
+                "step": "sp", "piece_index": 0, "piece_count": 1, "object_id": id1, "valid": true,
+                "type": "NurbsCurve", "degree": 3, "closed": false, "solid": false,
+                "length": 10.0, "source_length": 10.0, "source_closed": false, "bounds": [[0,0,0],[8,3,0]]
+            }]
+        });
+        assert_eq!(
+            single_open.check_output(&unsplit_receipt, 0.001),
+            Err("modeling_curve_unverified")
+        );
+
+        // Closed circle with 1 cut accepts 1 piece ONLY with seam_opened == true.
+        let single_closed: Batch = serde_json::from_value(json!({
+            "label": "split-circle-one",
+            "steps": [
+                {"id": "c", "name": "C", "publish": false, "replace": null,
+                 "action": {"op": "circle", "center": [0, 0, 0], "radius": 5}},
+                {"id": "sp", "name": "Sp", "publish": true, "replace": null,
+                 "action": {"op": "split_curve", "source": "c", "parameters": [0.5]}}
+            ]
+        }))
+        .unwrap();
+        let mut opened_receipt = json!({
+            "applied": true,
+            "objects": [{
+                "step": "sp", "piece_index": 0, "piece_count": 1, "object_id": id1, "valid": true,
+                "type": "PolyCurve", "degree": 2, "closed": true, "solid": false,
+                "length": 31.4159265, "source_length": 31.4159265, "source_closed": true,
+                "seam_opened": true, "bounds": [[-5,-5,0],[5,5,0]]
+            }]
+        });
+        assert_eq!(single_closed.check_output(&opened_receipt, 0.001), Ok(()));
+        opened_receipt["objects"][0]["seam_opened"] = json!(false);
+        assert_eq!(
+            single_closed.check_output(&opened_receipt, 0.001),
+            Err("modeling_curve_unverified")
+        );
+
+        // Receipt budget guard accepts normal receipts and rejects >48 KiB receipts.
+        assert_eq!(check_receipt_budget(&opened_receipt), Ok(()));
+        let huge = json!({"objects": vec!["x".repeat(1000); 60]});
+        assert_eq!(check_receipt_budget(&huge), Err("modeling_receipt_budget"));
+    }
+
+    #[test]
+    fn trim_curve_schema_validation_and_receipt_checks() {
+        let schema_json = schema().to_string();
+        assert!(schema_json.contains("\"trim_curve\""));
+
+        let valid: Batch = serde_json::from_value(json!({
+            "label": "trim-circle",
+            "steps": [
+                {"id": "c", "name": "C", "publish": false, "replace": null,
+                 "action": {"op": "circle", "center": [0, 0, 0], "radius": 5}},
+                {"id": "cut", "name": "Cut", "publish": false, "replace": null,
+                 "action": {"op": "nurbs", "degree": 2, "closed": false,
+                            "points": [[-10, 0, 0, 1], [0, 0, 0, 1], [10, 0, 0, 1]],
+                            "knots": [0, 0, 1, 1]}},
+                {"id": "tr", "name": "Tr", "publish": true, "replace": null,
+                 "action": {"op": "trim_curve", "source": "c", "cutter": "cut", "keep_point": [0, 5, 0]}}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(valid.validate(0.001), Ok(()));
+        assert_eq!(valid.steps[2].action.references(), vec!["c", "cut"]);
+
+        let mut self_trim = valid.clone();
+        self_trim.steps[2].action = Action::TrimCurve {
+            source: "c".into(),
+            cutter: "c".into(),
+            keep_point: [0.0, 5.0, 0.0],
+        };
+        assert_eq!(self_trim.validate(0.001), Err("invalid_modeling_step"));
+
+        let mut missing_cutter = valid.clone();
+        missing_cutter.steps[2].action = Action::TrimCurve {
+            source: "c".into(),
+            cutter: "missing".into(),
+            keep_point: [0.0, 5.0, 0.0],
+        };
+        assert_eq!(
+            missing_cutter.validate(0.001),
+            Err("unresolved_modeling_reference")
+        );
+
+        let out_id = "11111111-1111-4111-8111-111111111111";
+        let trim_receipt = json!({
+            "applied": true,
+            "objects": [{
+                "step": "tr",
+                "object_id": out_id,
+                "valid": true,
+                "type": "NurbsCurve",
+                "degree": 2,
+                "closed": false,
+                "planar": true,
+                "solid": false,
+                "bounds": [[-5.0, 0.0, 0.0], [5.0, 5.0, 0.0]]
+            }]
+        });
+        assert_eq!(valid.check_output(&trim_receipt, 0.001), Ok(()));
+
+        let mut polyline_trim = trim_receipt;
+        polyline_trim["objects"][0]["type"] = json!("PolylineCurve");
+        assert_eq!(
+            valid.check_output(&polyline_trim, 0.001),
+            Err("modeling_curve_unverified")
+        );
     }
 }

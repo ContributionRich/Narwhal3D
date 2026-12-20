@@ -164,7 +164,7 @@ fn modeling_manifest_generates_variants_from_live_schema() {
             assert!(actual_fields.contains(&required.as_str().unwrap()), "{op}");
         }
     }
-    // Independent expected discriminator set (31 current batch actions).
+    // Independent expected discriminator set (34 current batch actions).
     let expected: BTreeSet<&str> = [
         "undo",
         "point",
@@ -189,6 +189,9 @@ fn modeling_manifest_generates_variants_from_live_schema() {
         "bevel",
         "thickness",
         "outline",
+        "offset_curve",
+        "split_curve",
+        "trim_curve",
         "attributes",
         "create_layer",
         "update_layer",
@@ -880,4 +883,52 @@ fn new_modeling_tools_are_not_advertised_as_metadata_authority() {
                 .any(|v| v == "modeling_reader_not_opted_in")
         );
     }
+}
+
+#[test]
+fn curve_ops_variants_are_registered_in_manifest_with_truthful_blockers() {
+    let blocked = capability_manifest::manifest(&ManifestRequest::metadata_only()).unwrap();
+    let blocked_model = entry(&blocked, "narwhal_model");
+    assert_eq!(blocked_model["executable"], false);
+    assert!(
+        blocked_model["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b == "modeling_reader_not_opted_in")
+    );
+    let blocked_variants: BTreeSet<&str> = blocked_model["action_variants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["op"].as_str().unwrap())
+        .collect();
+    for op in ["offset_curve", "split_curve", "trim_curve"] {
+        assert!(blocked_variants.contains(op), "missing {op} in metadata manifest");
+    }
+
+    let admitted = capability_manifest::manifest(&ManifestRequest::modeling_review(
+        HostHooks::present(),
+    ))
+    .unwrap();
+    let admitted_model = entry(&admitted, "narwhal_model");
+    assert_eq!(admitted_model["executable"], true);
+    let by_op: std::collections::BTreeMap<&str, &Value> = admitted_model["action_variants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| (v["op"].as_str().unwrap(), v))
+        .collect();
+    assert_eq!(
+        by_op["offset_curve"]["required"],
+        json!(["distance", "plane_normal", "source"])
+    );
+    assert_eq!(
+        by_op["split_curve"]["required"],
+        json!(["parameters", "source"])
+    );
+    assert_eq!(
+        by_op["trim_curve"]["required"],
+        json!(["cutter", "keep_point", "source"])
+    );
 }

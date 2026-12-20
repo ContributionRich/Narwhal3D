@@ -1639,4 +1639,42 @@ mod parity {
             "in-app only: {missing_in_mcp:?}; MCP only: {missing_in_app:?}"
         );
     }
+
+    #[test]
+    fn curve_ops_in_external_mcp_follow_modeling_gating() {
+        let valid_batch = json!({
+            "request_id": "curve-ops-1",
+            "batch": {
+                "label": "Curve ops",
+                "steps": [
+                    {"id": "c", "name": "C", "publish": false, "replace": null,
+                     "action": {"op": "circle", "center": [0, 0, 0], "radius": 5}},
+                    {"id": "o", "name": "O", "publish": false, "replace": null,
+                     "action": {"op": "offset_curve", "source": "c", "distance": 1.5, "plane_normal": [0, 0, 1]}},
+                    {"id": "cut", "name": "Cut", "publish": false, "replace": null,
+                     "action": {"op": "nurbs", "degree": 2, "closed": false,
+                                "points": [[-10, 0, 0, 1], [0, 0, 0, 1], [10, 0, 0, 1]],
+                                "knots": [0, 0, 1, 1]}},
+                    {"id": "tr", "name": "Trim", "publish": true, "replace": null,
+                     "action": {"op": "trim_curve", "source": "o", "cutter": "cut", "keep_point": [0, 6.5, 0]}},
+                    {"id": "sp", "name": "Split", "publish": true, "replace": null,
+                     "action": {"op": "split_curve", "source": "c", "parameters": [0.25, 0.75]}}
+                ]
+            }
+        });
+        let args = valid_batch.as_object().unwrap();
+        if !modeling_enabled() {
+            assert_eq!(
+                validate_arguments("narwhal.model", args),
+                Err("tool_not_allowed")
+            );
+        }
+        assert!(narwhal_automation::modeling::validate_mcp("narwhal.model", args).is_ok());
+
+        let schema = narwhal_automation::modeling::mcp_schema("narwhal.model");
+        let schema_text = schema.to_string();
+        for op in ["offset_curve", "split_curve", "trim_curve"] {
+            assert!(schema_text.contains(op), "missing {op} in mcp schema");
+        }
+    }
 }

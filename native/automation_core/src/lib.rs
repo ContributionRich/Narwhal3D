@@ -161,13 +161,7 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
         if !tolerance.is_finite() || tolerance <= 0. {
             return Err("invalid_tolerance");
         }
-        if serde_json::to_vec(&output)
-            .map_err(|_| "modeling_receipt_invalid")?
-            .len()
-            > modeling::MAX_RECEIPT_BYTES
-        {
-            return Err("modeling_receipt_budget");
-        }
+        modeling::check_receipt_budget(&output)?;
         batch.validate(tolerance)?;
         batch.check_output(&output, tolerance)?;
         if require_planar {
