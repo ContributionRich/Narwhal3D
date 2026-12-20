@@ -67,7 +67,9 @@ pub enum Outcome {
     /// The Units dialog's OK: the unit system (openNURBS `ON::LengthUnitSystem`) and
     /// the absolute tolerance in those units.
     Units { units: u32, tolerance: f64 },
-    /// The Units dialog was cancelled.
+    /// The Rebuild dialog's OK: the settings to rebuild with.
+    Rebuild(narwhal_ui_core::rebuild_popup::Draft),
+    /// The Units or Rebuild dialog was cancelled.
     Cancelled,
 }
 
@@ -123,6 +125,7 @@ pub enum UnitsHit {
 pub enum Dialog {
     Question(Question),
     Units(Units),
+    Rebuild(Box<super::rebuild_dialog::Rebuild>),
 }
 
 const UNITS_W: f64 = 360.0; // OURS
@@ -172,6 +175,7 @@ impl Dialog {
         match self {
             Dialog::Question(q) => &q.spec.heading,
             Dialog::Units(_) => "Units and tolerances",
+            Dialog::Rebuild(_) => "Rebuild",
         }
     }
 
@@ -206,6 +210,7 @@ impl Dialog {
                 Ok(())
             }
             Dialog::Units(u) => u.paint(l, w, h, theme, scale, measure),
+            Dialog::Rebuild(r) => r.paint(l, w, h, theme, scale),
         }
     }
 
@@ -214,6 +219,7 @@ impl Dialog {
         match self {
             Dialog::Question(q) => q.event(input, height),
             Dialog::Units(u) => u.event(input, height),
+            Dialog::Rebuild(r) => r.event(input, height),
         }
     }
 }

@@ -5,4 +5,5 @@ pub mod ai;
 pub mod dialog;
 pub mod display;
 pub mod library;
+pub mod rebuild_dialog;
 pub mod report;

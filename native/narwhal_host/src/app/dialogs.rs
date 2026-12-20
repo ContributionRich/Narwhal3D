@@ -24,6 +24,8 @@ pub(super) enum Purpose {
         units: u32,
         tolerance: f64,
     },
+    /// The Rebuild dialog: the running Rebuild (`tooling`) waits on it.
+    Rebuild,
 }
 
 fn redraw() -> Changed {
@@ -129,6 +131,8 @@ impl App {
                     redraw()
                 }
             },
+            (Some(Purpose::Rebuild), Outcome::Rebuild(d)) => self.rebuild_answer(Some(d)),
+            (Some(Purpose::Rebuild), _) => self.rebuild_answer(None),
             (Some(Purpose::Units), _) => {
                 self.hud.cmd.message("Units: cancelled");
                 redraw()
@@ -257,6 +261,66 @@ mod tests {
         // Undo restores both.
         typed(&mut a, "Undo\n");
         assert_eq!(doc(&a).0, 2);
+    }
+
+    /// Rebuild with the window: the chosen curve opens the Rebuild dialog. Cancel (its
+    /// button) ends the command with the document unchanged; OK returns the typed
+    /// settings and the curve is rebuilt with them in ONE Undo step.
+    #[test]
+    fn the_rebuild_dialog_returns_its_settings_and_cancel_changes_nothing() {
+        use crate::document::Geometry;
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        a.scene.selected.clear();
+        a.sync();
+        let name = a.scene.doc.objects[0].id_string();
+        let before = a.scene.doc.objects[0].geometry.clone();
+        let undos = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        let n = undos(&a);
+        typed(&mut a, &format!("Rebuild\n{name}\n\n"));
+        assert!(a.dialog_open(), "{:?}", a.hud.cmd.transcript());
+        assert_eq!(a.hud.dialog.as_ref().unwrap().heading(), "Rebuild");
+        a.hud.encode(a.width, a.height, &mut mono).unwrap();
+        // Cancel, by pointer: nothing changes and the command ends.
+        let Some(narwhal_host_chrome::Dialog::Rebuild(r)) = a.hud.dialog.as_ref() else {
+            panic!("the Rebuild dialog");
+        };
+        let (x, y) = r.point_of("cancel").expect("Cancel drawn");
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+        assert!(!a.dialog_open());
+        assert_eq!(undos(&a), n, "Cancel leaves no Undo step");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        assert_eq!(
+            a.scene.doc.objects[0].geometry, before,
+            "Cancel changes nothing"
+        );
+        assert_eq!(a.prompt(), "Command:");
+        // OK with Point count 7 typed into the dialog (not the circle's own 8).
+        typed(&mut a, &format!("Rebuild\n{name}\n\n"));
+        assert!(a.dialog_open());
+        a.hud.encode(a.width, a.height, &mut mono).unwrap();
+        a.key(Key::BackSpace, 0, "");
+        a.key(Key::BackSpace, 0, "");
+        keys(&mut a, "7");
+        a.key(Key::Ret, 0, "");
+        assert!(!a.dialog_open());
+        assert_eq!(undos(&a), n + 1, "one Undo step");
+        assert_eq!(a.scene.doc.objects.len(), 1, "Delete input is on");
+        let Geometry::Curve(c) = &a.scene.doc.objects[0].geometry else {
+            panic!("a curve");
+        };
+        assert_eq!(c.order, 4, "degree 3");
+        // The circle is periodic: 7 points plus `degree` wrapped CVs (its own count
+        // would give 11, the default 10 would give 13).
+        let count = c.cvs.len() / 4;
+        assert_eq!(count, 7 + 3, "7 points asked: {count} CVs");
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .join("\n")
+            .contains("Rebuilt 1 curve(s)"));
     }
 
     /// Keyboard focus: while a dialog is open its keys go to the dialog, never to the
