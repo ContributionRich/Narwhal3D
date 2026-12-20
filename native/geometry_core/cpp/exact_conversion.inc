@@ -262,6 +262,38 @@ extern "C" std::int32_t narwhal_occt_adapter_cage_pole_map(
   } catch (...) { return kUnexpectedFailure; }
 }
 
+// Canonicalize only analysis cache flags, on a private decoded shape.
+extern "C" std::int32_t narwhal_occt_adapter_document_cache_flags(
+    const std::uint8_t* input, std::size_t length, std::uint32_t version,
+    std::uint32_t expected_type, std::uint8_t* output, std::size_t capacity,
+    std::size_t* required) noexcept {
+  try {
+    if (version > BinTools_FormatVersion_CURRENT || expected_type > TopAbs_SHAPE)
+      return kInvalidArgument;
+    auto shape = deserialize_shape(input, length);
+    if (expected_type != TopAbs_SHAPE && shape.ShapeType() != expected_type)
+      return kMalformedBrep;
+    const auto clear = [](TopoDS_Shape part) {
+      part.Checked(false);
+      part.Modified(false);
+    };
+    clear(shape);
+    for (int kind = TopAbs_COMPOUND; kind < TopAbs_SHAPE; ++kind) {
+      ShapeMap parts;
+      map_shapes(shape, static_cast<TopAbs_ShapeEnum>(kind), parts);
+      for (int i = 1; i <= parts.Extent(); ++i) clear(parts.FindKey(i));
+    }
+    if (version == 0)
+      return copy_serialized(serialize_shape(shape), output, capacity, required);
+    std::ostringstream stream(std::ios::out | std::ios::binary);
+    BinTools::Write(shape, stream, false, false, static_cast<BinTools_FormatVersion>(version));
+    if (!stream.good()) return kKernelFailure;
+    return copy_serialized(stream.str(), output, capacity, required);
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
 extern "C" std::int32_t narwhal_occt_adapter_conversion_fixture(
     std::uint32_t kind,std::uint8_t* output,std::size_t capacity,std::size_t* required) noexcept {
   try {

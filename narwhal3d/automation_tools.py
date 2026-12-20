@@ -610,9 +610,7 @@ def document_revision_token(app_state, object_id):
         raw = bytes(occt.shape_to_bytes(master, triangles=False))
         if not raw or len(raw) > 8 * 1024 * 1024:
             return None
-        private = occt.shape_from_bytes(raw)
-        occt.document_clear_cache_flags(private)
-        canonical = bytes(occt.shape_to_bytes(private, triangles=False))
+        canonical = occt.document_canonical_brep(raw)
         if not canonical or len(canonical) > 8 * 1024 * 1024:
             return None
         master_bytes = canonical.hex()

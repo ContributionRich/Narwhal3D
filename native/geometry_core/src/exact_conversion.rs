@@ -34,6 +34,15 @@ extern "C" {
         capacity: usize,
         count: *mut usize,
     ) -> i32;
+    fn narwhal_occt_adapter_document_cache_flags(
+        input: *const u8,
+        length: usize,
+        version: u32,
+        expected_type: u32,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_nurbs_convert_seam_safe(
         input: *const u8,
         length: usize,
@@ -416,6 +425,55 @@ pub unsafe extern "C" fn narwhal_geometry_core_cage_pole_map_v1(
     } else {
         adapter_error(status)
     }
+}
+
+/// Re-encode an exact B-rep without triangulation or the Checked/Modified flags.
+/// Version 0 means current; expected type 8 admits any TopoDS shape.
+/// # Safety
+/// Input/output spans must be live and disjoint. Decode only trusted bytes or
+/// use the document worker's process limits for archive data.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_document_cache_flags_v1(
+    input: *const u8,
+    length: usize,
+    version: u32,
+    expected_type: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(input, length)
+        || (capacity != 0 && !span_metadata_is_valid(output.cast_const(), capacity))
+        || spans_overlap(input, length, output, capacity)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut required = 0;
+        let status = unsafe {
+            narwhal_occt_adapter_document_cache_flags(
+                input,
+                length,
+                version,
+                expected_type,
+                output,
+                capacity,
+                &mut required,
+            )
+        };
+        if status == ADAPTER_OK || status == ADAPTER_BUFFER_TOO_SMALL {
+            if required > MAX_BUFFER_BYTES {
+                ERROR_LIMIT_EXCEEDED
+            } else {
+                required as i64
+            }
+        } else {
+            adapter_error(status)
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
 
 /// Result of [`narwhal_geometry_core_document_differences_v1`].

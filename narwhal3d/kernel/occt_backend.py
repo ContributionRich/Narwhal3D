@@ -1023,31 +1023,26 @@ def native_master_bytes(recipe):
     return data
 
 
-def document_clear_cache_flags(shape):
-    """Clear OCCT's per-TShape analysis-cache flags on a caller-owned copy.
+def document_canonical_brep(data, *, format_version=None, wrapper_type=None):
+    """Private exact B-rep bytes, clearing only Checked and Modified."""
+    import ctypes
+    from .. import native_geometry
 
-    MEASURED: viewport meshing (BRepMesh) clears `Checked` on every meshed face of
-    a live master, and BinTools writes that flag even with triangles omitted, so
-    otherwise identical exact geometry no longer encodes identically. `Checked` and
-    `Modified` are kernel bookkeeping, not geometry; orientation, closure, convexity
-    and every geometric/topological field are untouched. Returns `shape`.
-    """
-    _need()
-    from OCP.TopAbs import (TopAbs_COMPOUND, TopAbs_COMPSOLID, TopAbs_EDGE, TopAbs_FACE,
-                            TopAbs_SHELL, TopAbs_SOLID, TopAbs_VERTEX, TopAbs_WIRE)
-    from OCP.TopExp import TopExp_Explorer
-
-    shape.Checked(False)
-    shape.Modified(False)
-    for kind in (TopAbs_COMPOUND, TopAbs_COMPSOLID, TopAbs_SOLID, TopAbs_SHELL,
-                 TopAbs_FACE, TopAbs_WIRE, TopAbs_EDGE, TopAbs_VERTEX):
-        explorer = TopExp_Explorer(shape, kind)
-        while explorer.More():
-            item = explorer.Current()
-            item.Checked(False)
-            item.Modified(False)
-            explorer.Next()
-    return shape
+    kinds = ("Compound", "CompSolid", "Solid", "Shell", "Face", "Wire", "Edge", "Vertex", "Shape")
+    kind = (wrapper_type or "TopoDS_Shape").replace("TopoDS_", "")
+    if kind not in kinds:
+        raise KernelError(f"cannot read a binary BRep back as a {wrapper_type}")
+    args = (data, len(data), 0 if format_version is None else format_version, kinds.index(kind))
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "document_cache_flags")
+        size = int(fn(*args, None, 0))
+        if not 0 < size <= native_geometry.MAX_BUFFER_BYTES:
+            raise KernelError(f"native document cache normalization refused ({size})")
+        out = (ctypes.c_ubyte * size)()
+        written = int(fn(*args, out, size))
+        if written != size:
+            raise KernelError(f"native document cache normalization output changed ({written})")
+    return bytes(out)
 
 
 def document_current_binary_format():
@@ -2792,6 +2787,8 @@ def _native_distance_fn(native_geometry, name):
         "reencode_document_master": [ctypes.c_char_p, sz, ctypes.c_uint32,
                                      ctypes.POINTER(ctypes.c_ubyte), sz],
         "document_summary_json": [ctypes.c_char_p, sz, ctypes.POINTER(ctypes.c_ubyte), sz],
+        "document_cache_flags": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.c_uint32,
+                                 ctypes.POINTER(ctypes.c_ubyte), sz],
         "binary_format": [],
         "validation_threads": [ctypes.c_uint32],
         "part_info": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.c_uint64, dp,
