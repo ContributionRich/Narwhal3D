@@ -66,12 +66,15 @@ PRISTINE = load(ROOT / LOADER, '_pristine_loader')
 SOURCES = PRISTINE.compact_sources(ROOT)
 GLUE = [path for path in SOURCES if path.startswith('narwhal3d/')]
 _shared = None  # the one observer extension this process may load
+_packages = []  # TemporaryDirectory objects, removed at interpreter exit
 
 
 class Admission(unittest.TestCase):
     def build(self, packaged):
         temp = tempfile.TemporaryDirectory(prefix='nw-compact-package-', dir='/var/tmp')
-        self.addCleanup(temp.cleanup)
+        # The one shared observer extension stays loaded from the first package, and
+        # its C ABI library is re-read beside it, so packages live until process exit.
+        _packages.append(temp)
         root = Path(temp.name)
         for path in (GLUE if packaged else SOURCES):
             (root / path).parent.mkdir(parents=True, exist_ok=True)
