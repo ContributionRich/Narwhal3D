@@ -252,6 +252,7 @@
     "LICENSE",
     "README.md",
     "POPUP.md",
+    "COMMAND_LINE.md",
     "TRANSCRIPT.md",
     "ROUTING.md",
     "narwhal_ui_core.h",

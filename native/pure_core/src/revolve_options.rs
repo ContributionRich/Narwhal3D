@@ -21,7 +21,6 @@
 //!   when no start angle has been supplied yet, or preserving an already
 //!   entered start angle).
 
-use crate::detmath::DetMath;
 use crate::tangent_joins::plan_tangent_merges;
 use crate::{checked_slice, raw_span_is_valid};
 use std::mem::{size_of, MaybeUninit};

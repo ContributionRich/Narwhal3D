@@ -23,6 +23,8 @@ fn host(tag: &str) -> (App, std::path::PathBuf) {
     (app, dir)
 }
 
+// The exact cylinder needs the OCCT kernel: it runs in the `exact` host suite.
+#[cfg(feature = "exact")]
 #[test]
 fn properties_exact_cylinder_ignores_proxy_and_cached_summary() {
     let (mut app, dir) = host("exact");

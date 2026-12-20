@@ -40,7 +40,7 @@ pub struct Bands {
 
 /// OURS: band geometry in physical pixels.
 pub const STATUS_H: u32 = 26;
-pub const COMMAND_H: u32 = 62;
+pub const COMMAND_H: u32 = 44;
 pub const LINE_H: f64 = 18.0;
 pub const PAD_X: f64 = 8.0;
 pub const PAD_Y: f64 = 4.0;
@@ -1695,7 +1695,8 @@ mod command_selection_acceptance {
             ui.key(Key::C, routing::CTRL, "c"),
             Action::Clipboard("cle".into())
         );
-        let (x, y) = point(&ui, cmdbar::ITEM_HISTORY_ROW, 0, 0.0, 720);
+        // The bare (no chrome) band shows one history row: the newest, "Sphere".
+        let (x, y) = point(&ui, cmdbar::ITEM_HISTORY_ROW, 1, 1.0, 720);
         assert!(ui.command_pointer(x, y, 720, false));
         let (x, y) = point(&ui, cmdbar::ITEM_HISTORY_ROW, 1, 6.0, 720);
         assert!(ui.command_pointer(x, y, 720, true));
@@ -1704,7 +1705,7 @@ mod command_selection_acceptance {
         assert!(!painted.is_empty());
         assert_eq!(
             ui.key(Key::C, routing::CTRL, "c"),
-            Action::Clipboard("Box\nSphere".into())
+            Action::Clipboard("phere".into())
         );
     }
 }

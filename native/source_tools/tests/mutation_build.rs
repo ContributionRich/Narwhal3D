@@ -123,6 +123,7 @@ pub const COMPILE_INPUTS: &[&str] = &[
     // Path dependency of this crate.
     "native/platform_host/Cargo.toml",
     "native/platform_host/src/lib.rs",
+    "native/platform_host/src/instance.rs",
 ];
 
 pub fn copy_compile_inputs(original: &Path, scratch: &Path) {
