@@ -78,3 +78,12 @@ source tree (exact C++ function assertions and deliberate native-guard mutation)
 Source-level tests do not replace the required owned-candidate GUI qualification.
 Do not publish or attest a runtime before its executable is rebuilt and that
 qualification passes.
+
+## Checked removal inventory
+
+The Rust `source_tools blender-inventory table` command lists remaining tracked
+Blender API sites, their category, and replacement issue (or explicit `unassigned`).
+The `Blender dependency budget` CI workflow rejects new sites and budget increases.
+See `docs/PYTHON_RETIREMENT.md` for scope, conservative lexical limitations and
+baseline refresh instructions. Inventory rows are not claims that patches have
+already been replaced.

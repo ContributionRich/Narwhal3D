@@ -101,3 +101,47 @@ observed RED mutation evidence. Reintroducing even a comment-only file fails the
 check. Original source hashes and Git references make the accounting reproducible.
 Production adapter fallback rules are unchanged; tooling entries do not authorize
 new Python fallbacks or removal of actual SDK/host coverage.
+
+## Blender dependency budget (#1257)
+
+`cargo run --manifest-path native/source_tools/Cargo.toml --bin narwhal-source-tools -- blender-inventory table`
+emits tracked source file/line, canonical symbol, kind and replacement issue. Unknown
+ownership is explicitly `unassigned`; #1257 is not used as a fake replacement.
+Known patch boundaries map to #1253–#1256. Kinds are deterministic lexical routing
+hints, not proof of a native replacement's completeness.
+
+`blender-inventory check` checks the committed per-file/symbol occurrence budget in
+`native/source_tools/fixtures/blender_inventory.json`. New sites fail even when an
+unrelated site is removed. Line movement alone is allowed. After a retirement,
+`blender-inventory refresh` must lower the baseline (stale budgets fail); CI also compares against the PR
+base, so refreshing cannot admit new sites or raise the budget. The initial baseline
+bootstrap requires review. CI does not run Blender or need geometry libraries.
+
+Scope: all Git-tracked `.py`, `.pyi`, `.rs`, C/C++ headers/sources, `.patch`, `.sh`
+and `.ps1` files, including tests, vendor sources and embedded code strings. Counted
+roots are bpy, bpy_extras, bmesh, mathutils, bgl, blf, gpu and gpu_extras, dotted
+accesses, Python module aliases, and Blender C API prefixes BKE/BLI/BLO/DEG/DNA/ED/
+GPU/RNA/WM. Strings and comments intentionally count conservatively. This can
+include non-Blender GPU identifiers; it is a reproducible lexical upper bound,
+not a semantic call graph. Dynamic construction of arbitrary API names and bare
+names imported via `from` cannot be resolved statically; the module import itself
+is counted. Missing tracked files count as retirements; unreadable or non-UTF-8 source files fail.
+Untracked files do not enter CI's source inventory until staged/tracked. No Python
+runtime or Blender process is invoked. Exact geometry and save/history behavior are
+untouched.
+
+Qualification for the initial inventory: eight Rust contracts in
+`native/source_tools/tests/blender_inventory.rs` cover table/CLI output, categories,
+module aliases, explicit unassigned rows, a tracked fixture import, malformed
+source, stale budgets, PR-base laundering and the five-second full-tree limit.
+Observed temporary implementation/configuration faults were wrong category,
+disabled new-site refusal, changed unassigned label, skipped Python extension,
+six-second scan delay, removed patch mapping, stale-budget bypass, skipped PR-base
+comparison and removed workflow base argument: each was assertion RED, restored
+GREEN. A real tracked lifetime fixture's added import also made the actual CLI
+fail with its file/line, then passed after restoration. The final debug CLI check
+measured 0.964 seconds on the full tracked source tree (warm local filesystem;
+not a cross-machine performance guarantee). Scoped tests, Rust formatting and
+all-target Clippy passed. An additional existing Python-retirement suite attempt
+hit its 350-second process limit; it is not reported as a full-suite pass. No
+Blender runtime or full application gate qualification is claimed.
