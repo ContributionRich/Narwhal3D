@@ -375,6 +375,51 @@ mod tests {
         assert_eq!(a.scene.area[2], open_w);
     }
 
+    /// #1134: the floating panel resizes by its bottom-right grip (never below its
+    /// smallest size), and the new size is written to the preferences file on release
+    /// and restored on the next session.
+    #[test]
+    fn the_floating_panel_resizes_and_its_size_is_restored() {
+        use narwhal_host_chrome::Target;
+        let (mut a, at) = chrome_app();
+        let dir = std::env::temp_dir().join(format!("nh-float-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("preferences.json");
+        a.load_prefs(file.clone());
+        let (x, y) = at(&mut a, Target::DockUndock);
+        a.click(x, y);
+        let f = a.hud.chrome_state.dock_float.expect("floating");
+        let (x, y) = at(&mut a, Target::FloatResize);
+        a.press_with(x, y, false, false);
+        a.cursor(x + 60.0, y + 40.0);
+        a.release(x + 60.0, y + 40.0);
+        let g = a.hud.chrome_state.dock_float.unwrap();
+        assert_eq!(
+            (g[0], g[1]),
+            (f[0], f[1]),
+            "the corner moves, not the panel"
+        );
+        assert_eq!((g[2], g[3]), (f[2] + 60.0, f[3] + 40.0), "resized");
+        // Written on release, without another change.
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["right_dock_float"][2], g[2], "{saved}");
+        assert_eq!(saved["right_dock_float"][3], g[3], "{saved}");
+        // Never smaller than its smallest size.
+        let (x, y) = at(&mut a, Target::FloatResize);
+        a.press_with(x, y, false, false);
+        a.cursor(x - 2000.0, y - 2000.0);
+        a.release(x - 2000.0, y - 2000.0);
+        let m = a.hud.chrome_state.dock_float.unwrap();
+        assert_eq!([m[2], m[3]], narwhal_host_chrome::Chrome::FLOAT_MIN);
+        // The next session restores the size.
+        let (mut b, _) = chrome_app();
+        b.load_prefs(file);
+        assert_eq!(b.hud.chrome_state.dock_float, Some(m), "restored");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// #1134: the panel undocks into a floating panel over the viewports (they take
     /// the docked width), works there, moves by its title bar, docks back, and its
     /// floating place is restored on restart.

@@ -195,6 +195,9 @@ pub struct App {
     divider: Option<(bool, f64)>,
     /// The floating dock panel being moved: the grab point's offset from its corner.
     float_drag: Option<(f64, f64)>,
+    /// The floating dock panel being resized: the grab point's offset from its
+    /// bottom-right corner.
+    float_resize: Option<(f64, f64)>,
     /// The Print dialog's last printed settings (it reopens on them).
     print_settings: Option<narwhal_host_chrome::panels::print_dialog::PrintSettings>,
     /// The Print settings the preferences file keeps (`print_settings`): restored by
@@ -935,6 +938,7 @@ impl App {
             cmd_ghost: false,
             divider: None,
             float_drag: None,
+            float_resize: None,
             print_settings: None,
             print_saved: None,
             print_target: None,
@@ -1054,6 +1058,12 @@ impl App {
                 }
                 ChromeAction::RedockPanel => {
                     self.set_dock_float(None);
+                    Changed::default()
+                }
+                ChromeAction::FloatResizeGrab { x, y } => {
+                    if let Some([fx, fy, fw, fh]) = self.hud.chrome_state.dock_float {
+                        self.float_resize = Some((x - (fx + fw), y - (fy + fh)));
+                    }
                     Changed::default()
                 }
                 ChromeAction::FloatGrab { x, y } => {
@@ -3953,6 +3963,19 @@ impl App {
             self.cursor = Some((x, y));
             return c;
         }
+        if let Some((dx, dy)) = self.float_resize {
+            self.cursor = Some((x, y));
+            let s = self.hud.chrome_state.scale;
+            let [mw, mh] = narwhal_host_chrome::Chrome::FLOAT_MIN.map(|v| v * s);
+            if let Some(f) = self.hud.chrome_state.dock_float.as_mut() {
+                f[2] = (x - dx - f[0]).max(mw);
+                f[3] = (y - dy - f[1]).max(mh);
+            }
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         if let Some((dx, dy)) = self.float_drag {
             self.cursor = Some((x, y));
             if let Some(f) = self.hud.chrome_state.dock_float.as_mut() {
@@ -4173,6 +4196,14 @@ impl App {
         }
         if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Up { x, y }) {
             return c;
+        }
+        if self.float_resize.take().is_some() {
+            // The new size is kept in the preferences file (right_dock_float).
+            self.save_prefs_quietly();
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
         }
         if self.float_drag.take().is_some() {
             // Keep the panel where it was dropped (its title bar inside the window).

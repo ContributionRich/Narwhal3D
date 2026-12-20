@@ -168,6 +168,9 @@ pub struct ChromeState {
     pub ai: AiPanel,
 }
 
+/// The floating panel's resize grip side, at scale 1 (OURS).
+const FLOAT_GRIP: f64 = 14.0;
+
 impl ChromeState {
     /// The panel is open AND docked (it takes width from the viewports).
     pub fn docked_open(&self) -> bool {
@@ -229,6 +232,8 @@ pub enum Target {
     /// The floating panel's title bar (drag to move) and its dock-back button.
     FloatTitle,
     FloatRedock,
+    /// The floating panel's resize grip (bottom-right corner; drag to resize).
+    FloatResize,
     /// A Layers cell: layer id and ui_core column (`layers_panel::COL_*`).
     LayerCell {
         id: u64,
@@ -310,6 +315,12 @@ pub enum Action {
     /// The floating panel's title bar was pressed at this window point: the host
     /// moves the panel with the pointer until release.
     FloatGrab {
+        x: f64,
+        y: f64,
+    },
+    /// The floating panel's resize grip was pressed at this window point: the host
+    /// resizes the panel with the pointer until release.
+    FloatResizeGrab {
         x: f64,
         y: f64,
     },
@@ -1025,6 +1036,9 @@ impl Chrome {
         Ok(())
     }
 
+    /// The floating panel's smallest size, at scale 1 (OURS).
+    pub const FLOAT_MIN: [f64; 2] = [180.0, 160.0];
+
     /// Where the floating panel draws for a `width` x `height` window: its stored
     /// rectangle, moved so its title bar stays inside the window. List coordinates.
     pub fn float_rect(width: u32, height: u32, state: &ChromeState) -> Option<Rect> {
@@ -1058,7 +1072,18 @@ impl Chrome {
         )?;
         l.rect(r, rgba(t, "PANEL_BG"))?;
         hits.push((r, Target::Surface));
-        self.draw_panel(l, r, state, measure, hits, true)
+        self.draw_panel(l, r, state, measure, hits, true)?;
+        // The resize grip (OURS): three diagonal strokes in the bottom-right corner,
+        // over the panel's content.
+        let g = FLOAT_GRIP * state.scale;
+        let grip = [r[2] - g, r[1], r[2], r[1] + g];
+        for k in 1..=3 {
+            let d = (g * f64::from(k) / 4.0) as f32;
+            let (x1, y0) = ((r[2] - 2.0) as f32, (r[1] + 2.0) as f32);
+            l.lines(&[x1 - d, y0, x1, y0 + d], rgba(t, "TEXT_MUTED"))?;
+        }
+        hits.push((grip, Target::FloatResize));
+        Ok(())
     }
 
     fn draw_layers(
@@ -1582,6 +1607,9 @@ impl Chrome {
                 };
                 if target == Target::FloatTitle && button == PointerButton::Left {
                     return vec![Action::FloatGrab { x, y }];
+                }
+                if target == Target::FloatResize && button == PointerButton::Left {
+                    return vec![Action::FloatResizeGrab { x, y }];
                 }
                 self.click(target, button)
             }
