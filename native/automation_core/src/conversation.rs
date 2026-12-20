@@ -1053,6 +1053,7 @@ impl Conversation {
                                 | "narwhal_capture_view"
                                 | "narwhal_export"
                                 | "narwhal_frame"
+                                | "narwhal_view"
                                 | "narwhal_curve_samples"
                                 | "narwhal_compare_curves"
                                 | "narwhal_rail_pipe_design"
@@ -2241,6 +2242,19 @@ impl Conversation {
         }
         if call.name == "narwhal_frame" {
             return Ok(json!({"kind":"frame_objects","arguments":call.arguments}));
+        }
+        if call.name == crate::ai_view::TOOL_NAME {
+            let req = crate::ai_view::parse_request(&call.arguments)?;
+            if let crate::ai_view::ViewRequest::DisplayMode(ref mode) = req
+                && let Err(refusal) = crate::ai_view::validate_display_mode_policy(mode, None)
+            {
+                return Ok(json!({
+                    "kind": "result",
+                    "is_error": true,
+                    "output": refusal,
+                }));
+            }
+            return Ok(json!({"kind":"set_view","arguments":call.arguments}));
         }
         if call.name == "narwhal_select" {
             return Ok(json!({"kind":"select_objects","arguments":call.arguments}));
@@ -4489,6 +4503,13 @@ pub enum Input {
         candidates: Vec<crate::ai_selection::CandidateObject>,
         layers: Vec<crate::workspace::LayerRow>,
     },
+    PlanView {
+        request: serde_json::Map<String, Value>,
+        #[serde(default)]
+        named_views: Vec<crate::ai_view::NamedViewRow>,
+        #[serde(default)]
+        available_display_modes: Option<Vec<String>>,
+    },
     Catalog,
     CompactToolDiscovery {},
     ToolSchema {
@@ -5478,7 +5499,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 43);
+        assert_eq!(tools.len(), 44);
         assert!(
             tools
                 .iter()

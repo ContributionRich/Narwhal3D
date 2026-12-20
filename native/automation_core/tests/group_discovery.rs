@@ -31,7 +31,7 @@ fn default_discovery_and_catalog_include_bounded_groups_without_drift() {
     );
 
     let agent_tools = catalog::agent_definitions();
-    assert_eq!(agent_tools.len(), 39);
+    assert_eq!(agent_tools.len(), 40);
     let group_tool = agent_tools
         .iter()
         .find(|t| t.name == "narwhal_groups")
@@ -40,7 +40,7 @@ fn default_discovery_and_catalog_include_bounded_groups_without_drift() {
     assert_eq!(group_tool.parameters["additionalProperties"], json!(false));
 
     let full = catalog::definitions();
-    assert_eq!(full.len(), 43);
+    assert_eq!(full.len(), 44);
 
     let ops = actions::agent_operations();
     let reads = ops["read_tools"].as_array().unwrap();

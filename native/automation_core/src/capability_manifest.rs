@@ -328,7 +328,7 @@ pub fn manifest(request: &ManifestRequest) -> Result<Value, &'static str> {
                         false,
                     )
                 }
-                "narwhal_frame" => {
+                "narwhal_frame" | "narwhal_view" => {
                     let tool_blockers = if !modeling_scope {
                         scope_blocker()
                     } else if !request.hooks.frame_view {

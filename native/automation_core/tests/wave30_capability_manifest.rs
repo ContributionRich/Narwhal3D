@@ -78,6 +78,7 @@ fn metadata_only_manifest_is_read_only_with_modeling_unavailable() {
         "narwhal_inspect",
         "narwhal_measure",
         "narwhal_frame",
+        "narwhal_view",
         "narwhal_curve_samples",
         "narwhal_compare_curves",
         "narwhal_export",
@@ -653,7 +654,7 @@ fn manifest_entries_cover_agent_surface_exactly() {
     let agent_defs = catalog::agent_definitions();
     let agent_names: Vec<&str> = agent_defs.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, agent_names);
-    assert_eq!(names.len(), 39);
+    assert_eq!(names.len(), 40);
     // No arbitrary command surface is exposed.
     assert!(
         !names
@@ -702,6 +703,7 @@ fn capability_manifest_real_consumers_missing_hooks_refuse() {
             "host_viewport_capture_hook_unavailable",
         ),
         ("narwhal_frame", "host_frame_view_hook_unavailable"),
+        ("narwhal_view", "host_frame_view_hook_unavailable"),
     ];
     let unavailable_hooks = json!({
         "modeling_review": false,
