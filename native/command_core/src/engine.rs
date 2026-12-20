@@ -5949,7 +5949,20 @@ impl Session {
                 },
                 None => {
                     let peeked = self.protocol.peek_option(t, ctx);
-                    let step = next.protocol.feed_text(t, ctx);
+                    let (step, event) = next.protocol.feed_text_with_option_event(t, ctx);
+                    // MEASURED in VM (2026-12-18): `subcrv` at CurveThroughPolyline's
+                    // selection prompt enters the sub-curve picker
+                    // ("Select curve to temporarily shorten:"); its two raw picks are
+                    // projected, trimmed and fitted by the host (curve_cmds::subcrv_enter).
+                    if self.command == Some(CommandId::CurveThroughPolyline) {
+                        if let Some(OptionEvent::Mode(name)) = &event {
+                            if name == "SubCrv" {
+                                let step =
+                                    curve_cmds::subcrv_enter(&mut next.curves, &mut next.protocol);
+                                return Ok(next.after(request, step));
+                            }
+                        }
+                    }
                     // MEASURED `BooleanDifferenceCmd.on_option_set`: DeleteCutters=Yes
                     // requires DeleteInput=Yes; refuse without changing DeleteCutters.
                     if self.command == Some(CommandId::BooleanDifference)

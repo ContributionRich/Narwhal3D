@@ -125,8 +125,9 @@ fn curve_of_nc(c: &Nc) -> NurbsCurve {
     }
 }
 
-/// The exact sub-curve of `c` over `[a, b]` (pure_core `nurbs_trim`).
-fn cut(c: &NurbsCurve, a: f64, b: f64) -> Result<NurbsCurve, String> {
+/// The exact sub-curve of `c` over `[a, b]` (pure_core `nurbs_trim`). Shared with
+/// CurveThroughPolyline's SubCrv (the temporary shortening).
+pub(super) fn cut(c: &NurbsCurve, a: f64, b: f64) -> Result<NurbsCurve, String> {
     let (knots, cvs) =
         narwhal_pure_core::nurbs_trim::trimmed(c.order, c.rational, &c.knots, &c.cvs, a, b)
             .ok_or("planned interval could not be cut")?;
