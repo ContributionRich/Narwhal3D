@@ -4995,12 +4995,20 @@ def geometry_is_valid(geom):
         return False
     if isinstance(geom, (r3.Brep, r3.Extrusion, r3.Surface)):
         k = _kernel()
-        master = k.master_of(geom)
-        if k.representation_of(geom) == k.ANALYTIC_MASTER and master is None:
+        cold = k.cold_master_brep(geom)
+        master = k.master_of(geom) if cold is None else None
+        has_master = cold is not None or master is not None
+        if k.representation_of(geom) == k.ANALYTIC_MASTER and not has_master:
             return False
-        if master is not None:
+        if has_master:
             occt = _occt()
-            if occt is not None and occt.available() and not occt.check_shape_valid(master):
+            if occt is None:
+                return False
+            try:
+                valid = occt.shape_facts_bytes(cold[0])[0] if cold is not None else occt.is_valid(master)
+            except occt.KernelError:
+                return False
+            if not valid:
                 return False
             if k.faceted_in_file(geom):
                 return True

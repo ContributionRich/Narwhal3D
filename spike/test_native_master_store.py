@@ -206,6 +206,9 @@ class ImmutableMasterRegistrationTests(unittest.TestCase):
             self.assertEqual(kernel.cold_master_brep(proxy), (data, 'TopoDS_Solid'))
             fingerprint = bridge.subobject_source_fingerprint(proxy, source='master')
             parts = bridge.subobject_parts(proxy)
+            self.assertTrue(bridge.geometry_is_valid(proxy))
+            with mock.patch.object(ob, 'shape_facts_bytes', side_effect=kernel.KernelError('native shape facts unavailable')):
+                self.assertFalse(bridge.geometry_is_valid(proxy))
             wire, source = bridge.extract_wireframe(proxy)
             self.assertEqual((len(wire), source), (3, 'master'))
             curves = [bridge.curve_recipe(c) for c, _, _ in bridge.object_snap_sources(proxy)]
