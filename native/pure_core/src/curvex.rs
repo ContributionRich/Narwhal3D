@@ -632,7 +632,7 @@ fn normalized_parameter_at(d: (f64, f64), t: f64) -> f64 {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Polyline {
     pub(crate) points: Vec<P3>,
-    t: Vec<f64>,
+    pub(crate) t: Vec<f64>,
 }
 
 impl Polyline {
@@ -1216,7 +1216,7 @@ fn arc_split(a: &Arc, t: f64) -> Option<(Arc, Arc)> {
 /// segments) and its segments, each a curve this module reads.
 #[derive(Clone)]
 pub(crate) struct Poly {
-    t: Vec<f64>,
+    pub(crate) t: Vec<f64>,
     pub(crate) segments: Vec<Shape>,
 }
 
@@ -2060,7 +2060,7 @@ unsafe fn write_hits(
 /// One curve from its encoded record: a NURBS curve (checked as `read_curve` checks the
 /// arrays) or a 3-D polyline with 2 to `MAX_CVS` points, strictly increasing parameters
 /// and every value `ON_IS_VALID`. Anything else is `ERR_INPUT`, for the Python.
-pub(crate) fn shape_from_record(data: &[u8]) -> Result<Shape, i32> {
+fn shape_from_record(data: &[u8]) -> Result<Shape, i32> {
     shape_at_depth(data, 0)
 }
 

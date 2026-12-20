@@ -372,128 +372,6 @@ pub fn extend_line_cutter_nurbs_hits(
     ))
 }
 
-/// Compute Trim/Split intersection hits between encoded `target` and `cutter` curves,
-/// optionally extending line cutters (`extend_cutting_lines != 0`) to infinite lines.
-///
-/// Each hit writes 5 `f64` values `[x, y, z, t_target, t_cutter]`.
-/// Writes `*out_count` and `*out_cutter_extended` (`1` if a line cutter was extended,
-/// `0` otherwise). When `capacity < *out_count`, returns `ERR_SHORT` with `*out_count` set.
-///
-/// # Safety
-/// Input record spans must be readable for their lengths, `out_hits` writable for
-/// `capacity * 5` `f64` values, `out_count` and `out_cutter_extended` writable, and all
-/// output spans must be disjoint from input spans and from one another.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn narwhal_pure_core_trim_extend_line_cutter_v1(
-    target_record: *const u8,
-    target_len: usize,
-    cutter_record: *const u8,
-    cutter_len: usize,
-    extend_cutting_lines: u8,
-    tol: f64,
-    max_depth: usize,
-    out_hits: *mut f64,
-    capacity: usize,
-    out_count: *mut usize,
-    out_cutter_extended: *mut u8,
-) -> i32 {
-    let Some(out_values) = capacity.checked_mul(5) else {
-        return ERR_ABI;
-    };
-    if out_values > MAX_CUT_PARAMS {
-        return ERR_ABI;
-    }
-    if !raw_span_is_valid(target_record, target_len)
-        || !raw_span_is_valid(cutter_record, cutter_len)
-        || !raw_span_is_valid(out_hits.cast_const(), out_values)
-        || out_count.is_null()
-        || !raw_span_is_valid(out_count.cast_const(), 1)
-        || out_cutter_extended.is_null()
-        || !raw_span_is_valid(out_cutter_extended.cast_const(), 1)
-    {
-        return ERR_ABI;
-    }
-
-    let (
-        Some(target_span),
-        Some(cutter_span),
-        Some(out_hits_span),
-        Some(out_count_span),
-        Some(out_ext_span),
-    ) = (
-        byte_span(target_record, target_len),
-        byte_span(cutter_record, cutter_len),
-        byte_span(out_hits.cast_const(), out_values),
-        byte_span(out_count.cast_const(), 1),
-        byte_span(out_cutter_extended.cast_const(), 1),
-    )
-    else {
-        return ERR_ABI;
-    };
-
-    if has_buffer_overlap(
-        &[target_span, cutter_span],
-        &[out_hits_span, out_count_span, out_ext_span],
-    ) {
-        return ERR_ABI;
-    }
-
-    let extend_flag = match extend_cutting_lines {
-        0 => false,
-        1 => true,
-        _ => return ERR_INPUT,
-    };
-    if !tol.is_finite() || tol < 0.0 || max_depth > curvex::MAX_DEPTH {
-        return ERR_INPUT;
-    }
-
-    let Some(target_slice) = (unsafe { checked_slice(target_record, target_len) }) else {
-        return ERR_ABI;
-    };
-    let Some(cutter_slice) = (unsafe { checked_slice(cutter_record, cutter_len) }) else {
-        return ERR_ABI;
-    };
-    if target_slice.is_empty() || cutter_slice.is_empty() {
-        return ERR_INPUT;
-    }
-
-    let Ok(target) = curvex::shape_from_record(target_slice) else {
-        return ERR_INPUT;
-    };
-    let Ok(cutter) = curvex::shape_from_record(cutter_slice) else {
-        return ERR_INPUT;
-    };
-
-    let (hits, extended) =
-        match extend_line_cutter_hits(&target, &cutter, extend_flag, tol, max_depth) {
-            Ok(res) => res,
-            Err(err) => return err.code(),
-        };
-
-    let need = hits.len();
-    unsafe {
-        ptr::write(out_count, need);
-        ptr::write(out_cutter_extended, u8::from(extended));
-    }
-    if capacity < need {
-        return ERR_SHORT;
-    }
-    if need > 0 {
-        let Some(needed_values) = need.checked_mul(5) else {
-            return ERR_ABI;
-        };
-        let mut packed = Vec::with_capacity(needed_values);
-        for hit in &hits {
-            packed.extend_from_slice(&[hit.point[0], hit.point[1], hit.point[2], hit.t_a, hit.t_b]);
-        }
-        unsafe {
-            ptr::copy_nonoverlapping(packed.as_ptr(), out_hits, needed_values);
-        }
-    }
-    OK
-}
-
 /// Snap crossing parameters onto exact cutter-end parameters lying on `curve`.
 ///
 /// Any cutter end whose distance to `curve` is `<= tol` is eligible. Each crossing
@@ -1513,76 +1391,92 @@ mod tests {
         assert_eq!(out_buf[0].to_bits(), 0xDEAD_BEEF_DEAD_BEEFu64);
     }
 
-    fn arc_semicircle_record() -> Vec<u8> {
-        // `ArcCurve.CreateFromArc(Arc((0,0,0), (1,1,0), (2,0,0))).Encode()`, rhino3dm 8.35.0.
-        let hex = "fa7f02003101000000000000fbff020014000000000000002abe33cfb409d411bffb0010830122f0961cce81fcff0200f90000000000000010000000000000f03f00000000000000000000000000000080000000000000f0bf000000000000000000000000000000000000000000000000000000000000f03f000000000000000000000000000000000000000000000000000000000000f0bf00000000000000000000000000000000000000000000f0bf0000000000000080000000000000f03f000000000000000000000000000000000000000000000000ffffffffffffef3f000000000000f03f00000000000000000000000000000040075c143326a6a13c00000000000000000000000000000000182d4454fb2109400000000000000000182d4454fb21094003000000a34137b9ff7f02800000000000000000";
-        (0..hex.len() / 2)
-            .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
-            .collect()
+    fn line_shape(from: [f64; 3], to: [f64; 3]) -> curvex::Shape {
+        curvex::Shape::Line(curvex::Line {
+            from,
+            to,
+            t0: 0.0,
+            t1: 1.0,
+        })
     }
 
-    fn call_extend_abi(
-        target_rec: &[u8],
-        cutter_rec: &[u8],
-        extend: u8,
-        tol: f64,
-        max_depth: usize,
-        out: &mut [f64],
-    ) -> (i32, usize, u8) {
-        let mut count = 99usize;
-        let mut extended = 0x55u8;
-        let cap = out.len() / 5;
-        let code = unsafe {
-            narwhal_pure_core_trim_extend_line_cutter_v1(
-                target_rec.as_ptr(),
-                target_rec.len(),
-                cutter_rec.as_ptr(),
-                cutter_rec.len(),
-                extend,
-                tol,
-                max_depth,
-                out.as_mut_ptr(),
-                cap,
-                &mut count,
-                &mut extended,
-            )
-        };
-        (code, count, extended)
+    fn nurbs_shape(order: usize, knots: &[f64], points: &[[f64; 3]]) -> curvex::Shape {
+        let cvs: Vec<f64> = points
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2], 1.0])
+            .collect();
+        curvex::shape_from_view(curvex::NurbsView {
+            order,
+            knots,
+            cvs: &cvs,
+            rational: false,
+        })
+        .expect("valid NURBS test shape")
+    }
+
+    fn arc_semicircle_shape() -> curvex::Shape {
+        // Semicircle from (0, 0, 0) through (1, 1, 0) to (2, 0, 0).
+        curvex::Shape::Arc(Box::new(crate::nearest_record::Arc {
+            origin: [1.0, 0.0, 0.0],
+            xaxis: [1.0, 0.0, 0.0],
+            yaxis: [0.0, 1.0, 0.0],
+            zaxis: [0.0, 0.0, 1.0],
+            equation: [0.0, 0.0, 1.0, 0.0],
+            radius: 1.0,
+            angle: (0.0, std::f64::consts::PI),
+            t: (0.0, std::f64::consts::PI),
+        }))
     }
 
     #[test]
     fn issue_455_extend_cutting_lines_acceptance_and_types() {
-        use crate::nurbs_record::{line_record, nurbs_record, polycurve_record};
-
-        let target = line_record(&[-5.0, 5.0, 0.0, 5.0, 5.0, 0.0], (0.0, 1.0));
-        let cutter_line = line_record(&[0.0, -1.0, 0.0, 0.0, 1.0, 0.0], (0.0, 1.0));
-        let cutter_nurbs_line = nurbs_record(2, &[0.0, 1.0], &[[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]]);
-        let cutter_poly2 =
-            curvex::polyline_record(&[[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]], &[0.0, 1.0]);
-        let cutter_polycurve1 = polycurve_record(&[0.0, 1.0], std::slice::from_ref(&cutter_line));
-
-        let mut out = [0.0f64; 20];
+        let target = line_shape([-5.0, 5.0, 0.0], [5.0, 5.0, 0.0]);
+        let cutter_line = line_shape([0.0, -1.0, 0.0], [0.0, 1.0, 0.0]);
+        let cutter_nurbs_line = nurbs_shape(2, &[0.0, 1.0], &[[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]]);
+        let cutter_poly2 = curvex::Shape::Polyline(curvex::Polyline {
+            points: vec![[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]],
+            t: vec![0.0, 1.0],
+        });
+        let cutter_polycurve1 = curvex::Shape::Poly(curvex::Poly {
+            t: vec![0.0, 1.0],
+            segments: vec![cutter_line.clone()],
+        });
 
         // ExtendCuttingLines=No: no intersection, unchanged.
-        let (code_no, cnt_no, ext_no) =
-            call_extend_abi(&target, &cutter_line, 0, 1e-6, 40, &mut out);
-        assert_eq!((code_no, cnt_no, ext_no), (OK, 0, 0));
+        let (hits_no, ext_no) =
+            extend_line_cutter_hits(&target, &cutter_line, false, 1e-6, 40).expect("valid");
+        assert!(hits_no.is_empty());
+        assert!(!ext_no);
 
         // ExtendCuttingLines=Yes across LineCurve, degree-1 NURBS, 2-pt Polyline, 1-seg PolyCurve.
-        for (label, cutter_rec) in [
+        for (label, cutter_shape) in [
             ("LineCurve", &cutter_line),
             ("degree-1 NurbsCurve", &cutter_nurbs_line),
             ("2-pt PolylineCurve", &cutter_poly2),
             ("1-seg PolyCurve", &cutter_polycurve1),
         ] {
-            let (code, cnt, ext) = call_extend_abi(&target, cutter_rec, 1, 1e-6, 40, &mut out);
-            assert_eq!((code, cnt, ext), (OK, 1, 1), "{label}");
-            assert!((out[0] - 0.0).abs() <= 1e-12, "{label}: x={}", out[0]);
-            assert!((out[1] - 5.0).abs() <= 1e-12, "{label}: y={}", out[1]);
-            assert!((out[2] - 0.0).abs() <= 1e-12, "{label}: z={}", out[2]);
-            assert!((out[3] - 0.5).abs() <= 1e-12, "{label}: t_a={}", out[3]);
+            let (hits, ext) =
+                extend_line_cutter_hits(&target, cutter_shape, true, 1e-6, 40).expect(label);
+            assert!(ext, "{label}");
+            assert_eq!(hits.len(), 1, "{label}");
+            assert!(
+                (hits[0].point[0] - 0.0).abs() <= 1e-12,
+                "{label}: {:?}",
+                hits[0]
+            );
+            assert!(
+                (hits[0].point[1] - 5.0).abs() <= 1e-12,
+                "{label}: {:?}",
+                hits[0]
+            );
+            assert!(
+                (hits[0].point[2] - 0.0).abs() <= 1e-12,
+                "{label}: {:?}",
+                hits[0]
+            );
+            assert!((hits[0].t_a - 0.5).abs() <= 1e-12, "{label}: {:?}", hits[0]);
             // Verify Trim selection at pick (3, 5, 0) removes x > 0 and keeps (-5,5,0)->(0,5,0).
-            let plan = plan_splits(0.0, 1.0, false, true, &[out[3]]).expect("plan");
+            let plan = plan_splits(0.0, 1.0, false, true, &[hits[0].t_a]).expect("plan");
             assert_eq!(plan.interior_cuts.len(), 1);
             let cut_t = plan.interior_cuts[0];
             // Distances from pick (3, 5, 0) to left piece [-5, 0] (dist 3.0) and right piece [0, 5] (dist 0.0).
@@ -1596,22 +1490,23 @@ mod tests {
 
     #[test]
     fn issue_455_non_line_cutters_are_not_extended() {
-        use crate::nurbs_record::{line_record, nurbs_record, polycurve_record};
-
-        let arc = arc_semicircle_record();
+        let arc = arc_semicircle_shape();
         // Target at y = -0.5: only a full circle (extending the upper arc) would cross y = -0.5.
-        let target_below = line_record(&[-5.0, -0.5, 0.0, 5.0, -0.5, 0.0], (0.0, 1.0));
-        let mut out = [0.0f64; 20];
-        let (code, cnt, ext) = call_extend_abi(&target_below, &arc, 1, 1e-6, 40, &mut out);
-        assert_eq!((code, cnt, ext), (OK, 0, 0));
+        let target_below = line_shape([-5.0, -0.5, 0.0], [5.0, -0.5, 0.0]);
+        let (hits_b, ext_b) =
+            extend_line_cutter_hits(&target_below, &arc, true, 1e-6, 40).expect("arc below");
+        assert!(hits_b.is_empty());
+        assert!(!ext_b);
 
         // Target at y = 0.5 crosses the upper semicircle directly (unextended hits still work).
-        let target_cross = line_record(&[-5.0, 0.5, 0.0, 5.0, 0.5, 0.0], (0.0, 1.0));
-        let (code_c, cnt_c, ext_c) = call_extend_abi(&target_cross, &arc, 1, 1e-6, 40, &mut out);
-        assert_eq!((code_c, cnt_c, ext_c), (OK, 2, 0));
+        let target_cross = line_shape([-5.0, 0.5, 0.0], [5.0, 0.5, 0.0]);
+        let (hits_c, ext_c) =
+            extend_line_cutter_hits(&target_cross, &arc, true, 1e-6, 40).expect("arc cross");
+        assert_eq!(hits_c.len(), 2);
+        assert!(!ext_c);
 
         // Curved cubic NURBS cutter is not extended.
-        let curved_nurbs = nurbs_record(
+        let curved_nurbs = nurbs_shape(
             4,
             &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
             &[
@@ -1621,45 +1516,50 @@ mod tests {
                 [0.0, 1.0, 0.0],
             ],
         );
-        let target_top = line_record(&[-5.0, 5.0, 0.0, 5.0, 5.0, 0.0], (0.0, 1.0));
-        let (code_n, cnt_n, ext_n) =
-            call_extend_abi(&target_top, &curved_nurbs, 1, 1e-6, 40, &mut out);
-        assert_eq!((code_n, cnt_n, ext_n), (OK, 0, 0));
+        let target_top = line_shape([-5.0, 5.0, 0.0], [5.0, 5.0, 0.0]);
+        let (hits_n, ext_n) = extend_line_cutter_hits(&target_top, &curved_nurbs, true, 1e-6, 40)
+            .expect("curved nurbs");
+        assert!(hits_n.is_empty());
+        assert!(!ext_n);
 
         // Multi-segment polyline cutter is not extended.
-        let multi_poly = curvex::polyline_record(
-            &[[0.0, -2.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
-            &[0.0, 1.0, 2.0],
-        );
-        let (code_p, cnt_p, ext_p) =
-            call_extend_abi(&target_top, &multi_poly, 1, 1e-6, 40, &mut out);
-        assert_eq!((code_p, cnt_p, ext_p), (OK, 0, 0));
+        let multi_poly = curvex::Shape::Polyline(curvex::Polyline {
+            points: vec![[0.0, -2.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+            t: vec![0.0, 1.0, 2.0],
+        });
+        let (hits_p, ext_p) =
+            extend_line_cutter_hits(&target_top, &multi_poly, true, 1e-6, 40).expect("multi poly");
+        assert!(hits_p.is_empty());
+        assert!(!ext_p);
 
         // Multi-segment PolyCurve cutter is not extended.
-        let seg1 = line_record(&[0.0, -2.0, 0.0, 0.0, 0.0, 0.0], (0.0, 1.0));
-        let seg2 = line_record(&[0.0, 0.0, 0.0, 1.0, 1.0, 0.0], (0.0, 1.0));
-        let multi_pc = polycurve_record(&[0.0, 1.0, 2.0], &[seg1, seg2]);
-        let (code_pc, cnt_pc, ext_pc) =
-            call_extend_abi(&target_top, &multi_pc, 1, 1e-6, 40, &mut out);
-        assert_eq!((code_pc, cnt_pc, ext_pc), (OK, 0, 0));
+        let seg1 = line_shape([0.0, -2.0, 0.0], [0.0, 0.0, 0.0]);
+        let seg2 = line_shape([0.0, 0.0, 0.0], [1.0, 1.0, 0.0]);
+        let multi_pc = curvex::Shape::Poly(curvex::Poly {
+            t: vec![0.0, 1.0, 2.0],
+            segments: vec![seg1, seg2],
+        });
+        let (hits_pc, ext_pc) = extend_line_cutter_hits(&target_top, &multi_pc, true, 1e-6, 40)
+            .expect("multi polycurve");
+        assert!(hits_pc.is_empty());
+        assert!(!ext_pc);
     }
 
     #[test]
     fn issue_455_arc_nurbs_targets_parallel_skew_and_degenerate() {
-        use crate::nurbs_record::{line_record, nurbs_record};
-
         // Line cutter extended against an ArcCurve target: hits apex (1, 1, 0).
-        let arc = arc_semicircle_record();
-        let cutter = line_record(&[1.0, -5.0, 0.0, 1.0, -2.0, 0.0], (0.0, 1.0));
-        let mut out = [0.0f64; 20];
-        let (code_a, cnt_a, ext_a) = call_extend_abi(&arc, &cutter, 1, 1e-6, 40, &mut out);
-        assert_eq!((code_a, cnt_a, ext_a), (OK, 1, 1));
-        assert!((out[0] - 1.0).abs() <= 1e-12);
-        assert!((out[1] - 1.0).abs() <= 1e-12);
-        assert!((out[2] - 0.0).abs() <= 1e-12);
+        let arc = arc_semicircle_shape();
+        let cutter = line_shape([1.0, -5.0, 0.0], [1.0, -2.0, 0.0]);
+        let (hits_a, ext_a) =
+            extend_line_cutter_hits(&arc, &cutter, true, 1e-6, 40).expect("arc target");
+        assert!(ext_a);
+        assert_eq!(hits_a.len(), 1);
+        assert!((hits_a[0].point[0] - 1.0).abs() <= 1e-12);
+        assert!((hits_a[0].point[1] - 1.0).abs() <= 1e-12);
+        assert!((hits_a[0].point[2] - 0.0).abs() <= 1e-12);
 
         // Line cutter extended against a curved cubic NURBS target: crosses at x = 0, y = 4.75.
-        let cubic = nurbs_record(
+        let cubic = nurbs_shape(
             4,
             &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
             &[
@@ -1669,196 +1569,90 @@ mod tests {
                 [4.0, 4.0, 0.0],
             ],
         );
-        let vertical = line_record(&[0.0, -2.0, 0.0, 0.0, 0.0, 0.0], (0.0, 1.0));
-        let (code_c, cnt_c, ext_c) = call_extend_abi(&cubic, &vertical, 1, 1e-6, 40, &mut out);
-        assert_eq!((code_c, cnt_c, ext_c), (OK, 1, 1));
-        assert!((out[0] - 0.0).abs() <= 1e-12);
-        assert!((out[1] - 4.75).abs() <= 1e-12);
+        let vertical = line_shape([0.0, -2.0, 0.0], [0.0, 0.0, 0.0]);
+        let (hits_c, ext_c) =
+            extend_line_cutter_hits(&cubic, &vertical, true, 1e-6, 40).expect("cubic target");
+        assert!(ext_c);
+        assert_eq!(hits_c.len(), 1);
+        assert!((hits_c[0].point[0] - 0.0).abs() <= 1e-12);
+        assert!((hits_c[0].point[1] - 4.75).abs() <= 1e-12);
 
         // Parallel non-intersecting lines -> 0 hits.
-        let target_h = line_record(&[-5.0, 5.0, 0.0, 5.0, 5.0, 0.0], (0.0, 1.0));
-        let parallel = line_record(&[0.0, 0.0, 0.0, 5.0, 0.0, 0.0], (0.0, 1.0));
-        let (code_par, cnt_par, ext_par) =
-            call_extend_abi(&target_h, &parallel, 1, 1e-6, 40, &mut out);
-        assert_eq!((code_par, cnt_par, ext_par), (OK, 0, 1));
+        let target_h = line_shape([-5.0, 5.0, 0.0], [5.0, 5.0, 0.0]);
+        let parallel = line_shape([0.0, 0.0, 0.0], [5.0, 0.0, 0.0]);
+        let (hits_par, ext_par) =
+            extend_line_cutter_hits(&target_h, &parallel, true, 1e-6, 40).expect("parallel");
+        assert!(hits_par.is_empty());
+        assert!(ext_par);
 
         // Skew 3D non-intersecting lines -> 0 hits.
-        let skew = line_record(&[0.0, -1.0, 1.0, 0.0, 1.0, 1.0], (0.0, 1.0));
-        let (code_sk, cnt_sk, ext_sk) = call_extend_abi(&target_h, &skew, 1, 1e-6, 40, &mut out);
-        assert_eq!((code_sk, cnt_sk, ext_sk), (OK, 0, 1));
+        let skew = line_shape([0.0, -1.0, 1.0], [0.0, 1.0, 1.0]);
+        let (hits_sk, ext_sk) =
+            extend_line_cutter_hits(&target_h, &skew, true, 1e-6, 40).expect("skew");
+        assert!(hits_sk.is_empty());
+        assert!(ext_sk);
 
-        // Degenerate zero-length cutters (LineCurve and 2-CV NURBS and 2-pt Polyline) -> ERR_INPUT.
-        let degen_line = line_record(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0], (0.0, 1.0));
-        let degen_nurbs = nurbs_record(2, &[0.0, 1.0], &[[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]);
-        let degen_poly = curvex::polyline_record(&[[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]], &[0.0, 1.0]);
+        // Degenerate zero-length cutters (LineCurve, 2-CV NURBS, and 2-pt Polyline) -> InvalidInput.
+        let degen_line = line_shape([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]);
+        let degen_nurbs = nurbs_shape(2, &[0.0, 1.0], &[[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]);
+        let degen_poly = curvex::Shape::Polyline(curvex::Polyline {
+            points: vec![[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+            t: vec![0.0, 1.0],
+        });
         for degen in [&degen_line, &degen_nurbs, &degen_poly] {
-            let mut count = 77usize;
-            let mut ext = 0x55u8;
-            let mut buf = [f64::from_bits(0xDEAD_BEEF_DEAD_BEEF); 5];
-            let code = unsafe {
-                narwhal_pure_core_trim_extend_line_cutter_v1(
-                    target_h.as_ptr(),
-                    target_h.len(),
-                    degen.as_ptr(),
-                    degen.len(),
-                    1,
-                    1e-6,
-                    40,
-                    buf.as_mut_ptr(),
-                    1,
-                    &mut count,
-                    &mut ext,
-                )
-            };
-            assert_eq!(code, ERR_INPUT);
-            assert_eq!(count, 77);
-            assert_eq!(ext, 0x55u8);
-            assert_eq!(buf[0].to_bits(), 0xDEAD_BEEF_DEAD_BEEF);
-        }
-    }
-
-    #[test]
-    fn issue_455_extend_ffi_short_capacity_and_error_isolation() {
-        use crate::nurbs_record::line_record;
-
-        let arc = arc_semicircle_record();
-        let target = line_record(&[-5.0, 0.5, 0.0, 5.0, 0.5, 0.0], (0.0, 1.0));
-        let mut out_short = [f64::from_bits(0xCAFE_BABE_CAFE_BABE); 5];
-        let (code_s, cnt_s, ext_s) = call_extend_abi(&target, &arc, 1, 1e-6, 40, &mut out_short);
-        assert_eq!((code_s, cnt_s, ext_s), (ERR_SHORT, 2, 0));
-        assert_eq!(out_short[0].to_bits(), 0xCAFE_BABE_CAFE_BABE);
-
-        // Invalid extend flag, NaN tol, depth > MAX_DEPTH, null pointers, buffer overlap -> no writes.
-        let cutter = line_record(&[0.0, -1.0, 0.0, 0.0, 1.0, 0.0], (0.0, 1.0));
-        let mut count = 88usize;
-        let mut ext = 0x33u8;
-        let mut buf = [f64::from_bits(0x1234_5678_9ABC_DEF0); 10];
-        unsafe {
             assert_eq!(
-                narwhal_pure_core_trim_extend_line_cutter_v1(
-                    target.as_ptr(),
-                    target.len(),
-                    cutter.as_ptr(),
-                    cutter.len(),
-                    2,
-                    1e-6,
-                    40,
-                    buf.as_mut_ptr(),
-                    2,
-                    &mut count,
-                    &mut ext,
-                ),
-                ERR_INPUT
-            );
-            assert_eq!(
-                narwhal_pure_core_trim_extend_line_cutter_v1(
-                    target.as_ptr(),
-                    target.len(),
-                    cutter.as_ptr(),
-                    cutter.len(),
-                    1,
-                    f64::NAN,
-                    40,
-                    buf.as_mut_ptr(),
-                    2,
-                    &mut count,
-                    &mut ext,
-                ),
-                ERR_INPUT
-            );
-            assert_eq!(
-                narwhal_pure_core_trim_extend_line_cutter_v1(
-                    target.as_ptr(),
-                    target.len(),
-                    cutter.as_ptr(),
-                    cutter.len(),
-                    1,
-                    1e-6,
-                    curvex::MAX_DEPTH + 1,
-                    buf.as_mut_ptr(),
-                    2,
-                    &mut count,
-                    &mut ext,
-                ),
-                ERR_INPUT
-            );
-            assert_eq!(
-                narwhal_pure_core_trim_extend_line_cutter_v1(
-                    target.as_ptr(),
-                    target.len(),
-                    cutter.as_ptr(),
-                    cutter.len(),
-                    1,
-                    1e-6,
-                    40,
-                    buf.as_mut_ptr(),
-                    2,
-                    std::ptr::null_mut(),
-                    &mut ext,
-                ),
-                ERR_ABI
-            );
-            // Output alias between out_count and out_cutter_extended -> ERR_ABI
-            assert_eq!(
-                narwhal_pure_core_trim_extend_line_cutter_v1(
-                    target.as_ptr(),
-                    target.len(),
-                    cutter.as_ptr(),
-                    cutter.len(),
-                    1,
-                    1e-6,
-                    40,
-                    buf.as_mut_ptr(),
-                    2,
-                    &mut count,
-                    (&raw mut count).cast::<u8>(),
-                ),
-                ERR_ABI
+                extend_line_cutter_hits(&target_h, degen, true, 1e-6, 40),
+                Err(CutPolicyError::InvalidInput)
             );
         }
-        assert_eq!(count, 88);
-        assert_eq!(ext, 0x33u8);
-        assert_eq!(buf[0].to_bits(), 0x1234_5678_9ABC_DEF0);
+
+        // NaN tolerance and depth > MAX_DEPTH return InvalidInput.
+        let valid_cutter = line_shape([0.0, -1.0, 0.0], [0.0, 1.0, 0.0]);
+        assert_eq!(
+            extend_line_cutter_hits(&target_h, &valid_cutter, true, f64::NAN, 40),
+            Err(CutPolicyError::InvalidInput)
+        );
+        assert_eq!(
+            extend_line_cutter_hits(&target_h, &valid_cutter, true, 1e-6, curvex::MAX_DEPTH + 1),
+            Err(CutPolicyError::InvalidInput)
+        );
     }
 
     #[test]
     fn issue_455_far_cutter_and_collinear_overlap_departure_filtering() {
-        use crate::nurbs_record::line_record;
-
         // Large-coordinate cutter far from origin still intersects target at (0, 5, 0).
-        let target = line_record(&[-5.0, 5.0, 0.0, 5.0, 5.0, 0.0], (0.0, 1.0));
-        let far_cutter = line_record(&[0.0, 1e18, 0.0, 0.0, 2e18, 0.0], (0.0, 1.0));
-        let mut out = [0.0f64; 20];
-        let (code, cnt, ext) = call_extend_abi(&target, &far_cutter, 1, 1e-6, 40, &mut out);
-        assert_eq!((code, cnt, ext), (OK, 1, 1));
-        assert!((out[0] - 0.0).abs() <= 1e-12);
-        assert!((out[1] - 5.0).abs() <= 1e-12);
+        let target = line_shape([-5.0, 5.0, 0.0], [5.0, 5.0, 0.0]);
+        let far_cutter = line_shape([0.0, 1e18, 0.0], [0.0, 2e18, 0.0]);
+        let (hits, ext) =
+            extend_line_cutter_hits(&target, &far_cutter, true, 1e-6, 40).expect("far cutter");
+        assert!(ext);
+        assert_eq!(hits.len(), 1);
+        assert!((hits[0].point[0] - 0.0).abs() <= 1e-12);
+        assert!((hits[0].point[1] - 5.0).abs() <= 1e-12);
 
         // Polyline with two collinear horizontal segments overlapping an extended cutter:
         // only departure cuts at t = 1.0 and t = 3.0 are emitted, not interior break t = 2.0.
-        let u_shape = curvex::polyline_record(
-            &[
+        let u_shape = curvex::Shape::Polyline(curvex::Polyline {
+            points: vec![
                 [0.0, 1.0, 0.0],
                 [0.0, 0.0, 0.0],
                 [1.0, 0.0, 0.0],
                 [2.0, 0.0, 0.0],
                 [2.0, 1.0, 0.0],
             ],
-            &[0.0, 1.0, 2.0, 3.0, 4.0],
-        );
-        let overlap_cutter = line_record(&[-1.0, 0.0, 0.0, 3.0, 0.0, 0.0], (0.0, 1.0));
-        let (code_o, cnt_o, ext_o) =
-            call_extend_abi(&u_shape, &overlap_cutter, 1, 1e-6, 40, &mut out);
-        assert_eq!((code_o, cnt_o, ext_o), (OK, 2, 1));
-        assert!((out[3] - 1.0).abs() <= 1e-12, "t0={}", out[3]);
-        assert!((out[8] - 3.0).abs() <= 1e-12, "t1={}", out[8]);
+            t: vec![0.0, 1.0, 2.0, 3.0, 4.0],
+        });
+        let overlap_cutter = line_shape([-1.0, 0.0, 0.0], [3.0, 0.0, 0.0]);
+        let (hits_o, ext_o) =
+            extend_line_cutter_hits(&u_shape, &overlap_cutter, true, 1e-6, 40).expect("overlap");
+        assert!(ext_o);
+        assert_eq!(hits_o.len(), 2);
+        assert!((hits_o[0].t_a - 1.0).abs() <= 1e-12, "t0={}", hits_o[0].t_a);
+        assert!((hits_o[1].t_a - 3.0).abs() <= 1e-12, "t1={}", hits_o[1].t_a);
     }
 
     #[test]
-    fn issue_455_nurbs_view_extend_and_uninit_ffi() {
-        use crate::nurbs_record::line_record;
-        use std::mem::MaybeUninit;
-
+    fn issue_455_nurbs_view_extend() {
         let target_cvs = [-5.0, 5.0, 0.0, 1.0, 5.0, 5.0, 0.0, 1.0];
         let target_view = curvex::NurbsView {
             order: 2,
@@ -1913,42 +1707,5 @@ mod tests {
             extend_line_cutter_nurbs_hits(target_view, degen_view, true, 1e-6, 40),
             Err(CutPolicyError::InvalidInput)
         );
-
-        // MaybeUninit caller buffer test for narwhal_pure_core_trim_extend_line_cutter_v1.
-        let target_rec = line_record(&[-5.0, 5.0, 0.0, 5.0, 5.0, 0.0], (0.0, 1.0));
-        let cutter_rec = line_record(&[0.0, -1.0, 0.0, 0.0, 1.0, 0.0], (0.0, 1.0));
-        let mut uninit_hits: [MaybeUninit<f64>; 5] = [MaybeUninit::uninit(); 5];
-        let mut count = MaybeUninit::<usize>::uninit();
-        let mut ext = MaybeUninit::<u8>::uninit();
-        let code = unsafe {
-            narwhal_pure_core_trim_extend_line_cutter_v1(
-                target_rec.as_ptr(),
-                target_rec.len(),
-                cutter_rec.as_ptr(),
-                cutter_rec.len(),
-                1,
-                1e-6,
-                40,
-                uninit_hits.as_mut_ptr().cast::<f64>(),
-                1,
-                count.as_mut_ptr(),
-                ext.as_mut_ptr(),
-            )
-        };
-        assert_eq!(code, OK);
-        let (count_val, ext_val) = unsafe { (count.assume_init(), ext.assume_init()) };
-        assert_eq!((count_val, ext_val), (1, 1));
-        let vals = unsafe {
-            [
-                uninit_hits[0].assume_init(),
-                uninit_hits[1].assume_init(),
-                uninit_hits[2].assume_init(),
-                uninit_hits[3].assume_init(),
-            ]
-        };
-        assert!((vals[0] - 0.0).abs() <= 1e-12);
-        assert!((vals[1] - 5.0).abs() <= 1e-12);
-        assert!((vals[2] - 0.0).abs() <= 1e-12);
-        assert!((vals[3] - 0.5).abs() <= 1e-12);
     }
 }
