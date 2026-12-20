@@ -561,6 +561,12 @@ impl Protocol {
         };
         if let Some(i) = self.pending_option {
             let o = &self.desc.options[i];
+            // NEW: measured V8 Shell value prompt, including the current default.
+            if self.desc.name == "Shell" && o.name == "Thickness" {
+                if let Some(Value::Number(t)) = self.option_value("Thickness") {
+                    return format!("Thickness <{t:.3}>:");
+                }
+            }
             return match &o.kind {
                 OptionKind::Enum(choices) => {
                     let fields: Vec<Vec<u32>> = choices.iter().map(|c| cps(c)).collect();
