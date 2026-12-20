@@ -222,6 +222,11 @@ fn resolve_action_references(action: &mut Action, map: &BTreeMap<String, String>
                 replace_one(id);
             }
         }
+        Action::UpdateGroup { add, remove, .. } => {
+            for id in add.iter_mut().chain(remove.iter_mut()) {
+                replace_one(id);
+            }
+        }
         Action::Undo {}
         | Action::Point { .. }
         | Action::Circle { .. }
@@ -232,7 +237,9 @@ fn resolve_action_references(action: &mut Action, map: &BTreeMap<String, String>
         | Action::Sphere { .. }
         | Action::Cylinder { .. }
         | Action::Cone { .. }
-        | Action::CreateLayer { .. } => {}
+        | Action::CreateLayer { .. }
+        | Action::UpdateLayer { .. }
+        | Action::Ungroup { .. } => {}
     }
 }
 

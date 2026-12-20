@@ -46,6 +46,8 @@ pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "outline",
     "attributes",
     "create_layer",
+    // `update_layer` targets existing layer UUIDs rather than `ScopeGrantSpec.sources`/`replacements`,
+    // so scoped grants fail closed until layer-target authority is modeled explicitly.
     "create_group",
     // Intentionally excludes `update_group` and `ungroup`: `ScopeGrantSpec` only
     // scopes object UUIDs (`sources`/`replacements`), not group table UUIDs or

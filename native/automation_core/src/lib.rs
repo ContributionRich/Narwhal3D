@@ -54,11 +54,11 @@ pub mod step_feedback;
 pub mod surface_inspection;
 pub mod surface_net_variation;
 pub mod transcript_evidence;
+pub mod transport;
 pub mod verification;
 pub mod visual;
-pub mod workflow_checkpoints;
-pub mod transport;
 pub mod windows_mcp_supervisor;
+pub mod workflow_checkpoints;
 pub mod workspace;
 
 #[cfg(test)]
@@ -315,6 +315,31 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
         return Ok(json!({
             "status": "create_layer_validated",
             "plan": workspace::validate_create_layer(layers, &name, parent_id.as_deref())?,
+        }));
+    }
+    if let Input::ValidateUpdateLayer {
+        layers,
+        current_layer_id,
+        layer_id,
+        name,
+        color,
+        visible,
+        locked,
+        make_current,
+    } = request
+    {
+        return Ok(json!({
+            "status": "update_layer_validated",
+            "plan": workspace::validate_update_layer(workspace::UpdateLayerInput {
+                layers,
+                current_layer_id: current_layer_id.as_deref(),
+                layer_id: &layer_id,
+                name: name.as_deref(),
+                color,
+                visible,
+                locked,
+                make_current,
+            })?,
         }));
     }
     if let Input::CheckPrimitiveGeometry { arguments, facts } = request {

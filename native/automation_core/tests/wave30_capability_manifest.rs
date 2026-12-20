@@ -150,7 +150,7 @@ fn modeling_manifest_generates_variants_from_live_schema() {
             assert!(actual_fields.contains(&required.as_str().unwrap()), "{op}");
         }
     }
-    // Independent expected discriminator set (26 current batch actions).
+    // Independent expected discriminator set (27 current batch actions).
     let expected: BTreeSet<&str> = [
         "undo",
         "point",
@@ -175,6 +175,7 @@ fn modeling_manifest_generates_variants_from_live_schema() {
         "outline",
         "attributes",
         "create_layer",
+        "update_layer",
         "create_group",
         "update_group",
         "ungroup",
@@ -251,7 +252,7 @@ fn separate_batch_restrictions_are_pinned_and_enforced() {
         let op = variant["op"].as_str().unwrap();
         let expected = matches!(
             op,
-            "undo" | "create_layer" | "create_group" | "update_group" | "ungroup"
+            "undo" | "create_layer" | "update_layer" | "create_group" | "update_group" | "ungroup"
         );
         assert_eq!(variant["separate_batch_only"], expected, "{op}");
     }
@@ -263,6 +264,12 @@ fn separate_batch_restrictions_are_pinned_and_enforced() {
     assert_eq!(
         batch_json(json!([box_step.clone(), layer_step])).validate(0.001),
         Err("create_layer_must_be_separate_batch")
+    );
+    let update_layer_step = json!({"id":"ul","name":"UL","publish":true,"replace":null,
+        "action":{"op":"update_layer","layer_id":"00000000-0000-0000-0000-000000000001","name":"Details"}});
+    assert_eq!(
+        batch_json(json!([box_step.clone(), update_layer_step])).validate(0.001),
+        Err("update_layer_must_be_separate_batch")
     );
     let group_step = json!({"id":"g","name":"G","publish":true,"replace":null,
         "action":{"op":"create_group","object_ids":["00000000-0000-0000-0000-000000000001"],"name":null}});

@@ -151,7 +151,7 @@ fn property<'a>(variant: &'a Value, name: &str) -> &'a Value {
 /// Action variants generated from `modeling::schema`: op discriminator,
 /// generated field/required lists, the verbatim variant schema, and the
 /// separate-batch restriction the batch validator enforces for undo,
-/// create_layer, create_group, update_group and ungroup.
+/// create_layer, update_layer, create_group, update_group and ungroup.
 fn action_variants(modeling_schema: &Value) -> Vec<Value> {
     modeling_variants(modeling_schema)
         .iter()
@@ -186,7 +186,7 @@ fn action_variants(modeling_schema: &Value) -> Vec<Value> {
                 "required": required,
                 "separate_batch_only": matches!(
                     op,
-                    "undo" | "create_layer" | "create_group" | "update_group" | "ungroup"
+                    "undo" | "create_layer" | "update_layer" | "create_group" | "update_group" | "ungroup"
                 ),
                 "schema": variant,
             });

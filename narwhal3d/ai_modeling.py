@@ -1976,6 +1976,12 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                 raise ValueError('undo_unavailable')
             output = dict(applied=True, objects=[], undo_performed=True, label='Undo ' + name)
             workflow.modeling_exchange('modeling_publication', document_session, ticket=ticket, output=output, is_error=False)
+            try:
+                rebuild = getattr(app, '_rebuild_layers', None)
+                if callable(rebuild):
+                    rebuild()
+            except Exception:
+                pass
         except Exception:
             workflow.modeling_exchange('modeling_publication', document_session, ticket=ticket,
                 output=dict(code='undo_outcome_unknown', phase='undo', applied=None,
@@ -1983,6 +1989,9 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
         return workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']
     if batch['steps'][0]['action']['op'] == 'create_layer':
         return (yield from _publish_create_layer(
+            app, workflow, ticket, batch, consumed['context'], consumed, document_session, scope_check))
+    if batch['steps'][0]['action']['op'] == 'update_layer':
+        return (yield from _publish_update_layer(
             app, workflow, ticket, batch, consumed['context'], consumed, document_session, scope_check))
     if batch['steps'][0]['action']['op'] in ('create_group', 'update_group', 'ungroup'):
         return (yield from _publish_group_tx(app, workflow, consumed, document_session, scope_check))
@@ -2562,5 +2571,247 @@ def _publish_create_layer(app, workflow, ticket, batch, expected, consumed, docu
                 rebuild()
         except Exception:
             pass  # panel refresh is presentation, not part of the committed transaction
+        return result
+    return workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']
+
+
+_UPDATE_LAYER_REASONS = frozenset((
+    'invalid_layer_name', 'invalid_layer_id', 'invalid_current_layer_id',
+    'invalid_parent_id', 'duplicate_layer_id', 'too_many_layers',
+    'layer_not_found', 'current_layer_not_found', 'empty_layer_update',
+    'parent_chain_broken', 'parent_cycle', 'layer_depth_limit',
+    'duplicate_layer_name', 'current_layer_cannot_be_hidden',
+    'current_layer_cannot_be_locked', 'modeling_layer_unverified',
+    'layer_update_failed', 'modeling_context_stale',
+    'modeling_context_changed', 'modeling_document_changed',
+    'update_layer_must_be_separate_batch',
+))
+
+
+def _publish_update_layer(app, workflow, ticket, batch, expected, consumed, document_session, scope_check):
+    """Minimal SDK glue for one Rust-validated layer edit with one Undo."""
+    import sys
+    from .ai_workspace import NIL_UUID
+
+    model, file, ctx = app.model, app.model.file, app.ctx
+    step = batch['steps'][0]
+    action = step['action']
+    serial = 0
+    committed = False
+    target_index = None
+    orig_state = None
+    changed_current = False
+    pre_pub_current_index = None
+    baseline_layers = model.layer_records()
+    baseline_material_layers = tuple((str(l.Id), l.RenderMaterialIndex) for l in file.Layers)
+    baseline_encoded = file.Encode()
+    code = 'modeling_preparation_failed'
+
+    def check():
+        scope_check()
+        if app.model is not model or model.file is not file or app.ctx is not ctx:
+            raise ValueError('modeling_document_changed')
+        from .ai_box import context as append_context
+        live = append_context(app, document_session, record=serial)
+        if (live['units'] != expected['units'] or live['tolerance'] != expected['tolerance']
+                or not live['layer_available'] or not live['command_idle'] or not live['undo_ready']):
+            raise ValueError('modeling_context_changed')
+
+    def layer_rows():
+        rows = []
+        for idx in range(len(file.Layers)):
+            layer = file.Layers[idx]
+            parent = str(layer.ParentLayerId)
+            rows.append({
+                'id': str(layer.Id),
+                'name': str(layer.Name or ''),
+                'parent_id': None if parent == NIL_UUID else parent,
+                'visible': bool(layer.Visible),
+                'locked': bool(layer.Locked),
+            })
+        return rows
+
+    def current_layer_id():
+        idx = int(model.current_layer_index)
+        return str(file.Layers[idx].Id) if 0 <= idx < len(file.Layers) else None
+
+    try:
+        check()
+        pre_yield_current_id = current_layer_id()
+        plan = workflow._exchange(dict(
+            op='validate_update_layer',
+            layers=layer_rows(),
+            current_layer_id=pre_yield_current_id,
+            layer_id=action['layer_id'],
+            name=action.get('name'),
+            color=action.get('color'),
+            visible=action.get('visible'),
+            locked=action.get('locked'),
+            make_current=action.get('make_current'),
+        ))['plan']
+        yield dict(phase='preparing', step=step['id'])
+        check()
+        if current_layer_id() != pre_yield_current_id:
+            raise ValueError('modeling_context_changed')
+        if context(app, document_session) != expected:
+            raise ValueError('modeling_context_stale')
+        code = 'modeling_publication_failed'
+        target_index = next(
+            (i for i in range(len(file.Layers)) if str(file.Layers[i].Id).lower() == plan['layer_id']),
+            None,
+        )
+        if target_index is None:
+            raise ValueError('layer_not_found')
+        serial = ctx.undo.begin('AI ' + batch['label'])
+        ctx.note_change()
+        layer = file.Layers[target_index]
+        orig_parent_raw = str(layer.ParentLayerId)
+        orig_parent_id = None if orig_parent_raw == NIL_UUID else orig_parent_raw.lower()
+        orig_state = (str(layer.Name or ''), tuple(layer.Color), bool(layer.Visible), bool(layer.Locked))
+        pre_pub_current_index = int(model.current_layer_index)
+        if action.get('name') is not None:
+            layer.Name = plan['name']
+        if plan['color'] is not None:
+            rgb = plan['color']
+            layer.Color = (int(rgb[0]), int(rgb[1]), int(rgb[2]), 255)
+        if action.get('visible') is not None:
+            layer.Visible = bool(plan['visible'])
+        if action.get('locked') is not None:
+            layer.Locked = bool(plan['locked'])
+        if plan['make_current']:
+            changed_current = True
+            model.set_current_layer(target_index)
+        updated = file.Layers[target_index]
+        if str(updated.Id).lower() != plan['layer_id']:
+            raise ValueError('modeling_layer_unverified')
+        actual_parent = str(updated.ParentLayerId)
+        actual_parent_id = None if actual_parent == NIL_UUID else actual_parent.lower()
+        if actual_parent_id != orig_parent_id:
+            raise ValueError('modeling_layer_unverified')
+        check()
+        post_rows = [
+            {'id': r['id'], 'parent_id': r['parent_id'], 'visible': r['visible'], 'locked': r['locked']}
+            for r in layer_rows()
+        ]
+        inherited = workflow._exchange(dict(
+            op='workspace_layers',
+            layers=post_rows,
+            targets=[str(updated.Id)],
+        ))['flags'].get(str(updated.Id), {})
+        if not inherited.get('available'):
+            raise ValueError('modeling_layer_unverified')
+        object_count = sum(1 for o in file.Objects if int(o.Attributes.LayerIndex) == target_index)
+        layer_fact = dict(
+            step=step['id'],
+            layer_id=str(updated.Id).lower(),
+            name=str(updated.Name or ''),
+            parent_id=actual_parent_id,
+            color=list(updated.Color),
+            visible=bool(updated.Visible),
+            locked=bool(updated.Locked),
+            inherited_visible=bool(inherited['visible']),
+            inherited_locked=bool(inherited['locked']),
+            is_current=(int(model.current_layer_index) == target_index),
+            object_count=object_count,
+        )
+        output = dict(
+            applied=True,
+            label=batch['label'],
+            objects=[],
+            layer=layer_fact,
+            units=expected['units'],
+            undo='AI ' + batch['label'],
+            undo_serial=serial,
+            assembly=False,
+            visual_quality_evaluated=False,
+        )
+        workflow._exchange(dict(
+            op='check_modeling_receipt',
+            batch=batch,
+            output=output,
+            tolerance=expected['tolerance'],
+            require_planar=consumed['require_planar'],
+        ))
+        try:
+            ctx.undo.end()
+        except Exception:
+            if ctx.undo.current_serial != 0 or ctx.undo.top_serial != serial:
+                raise
+        serial = 0
+        committed = True
+    except Exception as failure:
+        reason = failure.args[0] if failure.args and isinstance(failure.args[0], str) else ''
+        reason = reason if reason in _UPDATE_LAYER_REASONS else 'exact_operation_or_publication_failed'
+        unchanged = False
+        try:
+            if (orig_state is not None and target_index is not None and model.file is file
+                    and 0 <= target_index < len(file.Layers)
+                    and str(file.Layers[target_index].Id).lower() == plan['layer_id']):
+                layer = file.Layers[target_index]
+                layer.Name, layer.Color, layer.Visible, layer.Locked = orig_state
+                if changed_current and pre_pub_current_index is not None and int(model.current_layer_index) == target_index:
+                    model.current_layer_index = pre_pub_current_index
+            unchanged = (
+                model.layer_records() == baseline_layers
+                and (not changed_current or pre_pub_current_index is None
+                     or int(model.current_layer_index) == pre_pub_current_index)
+                and tuple((str(l.Id), l.RenderMaterialIndex) for l in model.file.Layers) == baseline_material_layers
+                if model.file is file else file.Encode() == baseline_encoded
+            )
+            if serial:
+                if unchanged or model.file is not file:
+                    ctx.undo.abandon()
+                else:
+                    ctx.undo.end()
+                serial = 0
+        except Exception:
+            unchanged = False
+        if serial and ctx.undo.current_serial == serial:
+            if model.file is not file:
+                ctx.undo.abandon()
+            else:
+                ctx.undo.end()
+        output = dict(
+            code=code,
+            reason=reason,
+            failed_step=step['id'],
+            applied=False if unchanged else None,
+            rollback_confirmed=unchanged,
+            retry_safe=False,
+            guidance='Inspect current layers, then submit a corrected new batch with new call IDs. Never replay this ticket.',
+        )
+        workflow.modeling_exchange('modeling_publication', document_session, ticket=ticket, output=output, is_error=True)
+    if committed:
+        try:
+            rebuild = getattr(app, '_rebuild_layers', None)
+            if callable(rebuild):
+                rebuild()
+            ui_mod = sys.modules.get(__package__ + '.ui')
+            if ui_mod is not None and getattr(ui_mod, 'app_state', None) is app:
+                ui_mod.apply_layer_state()
+                ui_mod._tag_redraw_viewports()
+        except Exception:
+            pass  # panel refresh is presentation, not part of the committed transaction
+        result = None
+        try:
+            try:
+                workflow.modeling_exchange('modeling_publication', document_session,
+                    ticket=ticket, output=output, is_error=False)
+            except Exception:
+                try:
+                    result = workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']
+                except ai_assistant.WorkflowUnavailable as failure:
+                    if str(failure) != 'modeling_result_pending':
+                        raise
+                    try:
+                        workflow.modeling_exchange('modeling_publication', document_session,
+                            ticket=ticket, output=output, is_error=False)
+                    except Exception:
+                        pass
+            if result is None:
+                result = workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']
+        except Exception:
+            raise ai_assistant.WorkflowUnavailable(
+                'modeling_committed_acknowledgment_unknown_inspect_no_replay') from None
         return result
     return workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']

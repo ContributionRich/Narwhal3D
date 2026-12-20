@@ -2035,8 +2035,10 @@ class NarwhalModel:
         groups = getattr(snap, "groups", None)
         whole = False
         if layers and layers != self.layer_records():
-            current_id = (str(self.file.Layers[self.current_layer_index].Id)
-                          if self.current_layer_index < len(self.file.Layers) else None)
+            current_id = getattr(snap, "current_layer", None)
+            if current_id is None:
+                current_id = (str(self.file.Layers[self.current_layer_index].Id)
+                              if self.current_layer_index < len(self.file.Layers) else None)
             self._replace_layer_table(layers)
             self.current_layer_index = next(
                 (i for i, r_ in enumerate(layers) if r_["Id"] == current_id), 0)

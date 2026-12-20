@@ -585,6 +585,7 @@
       "native/automation_core/tests/review_group_bounds.rs",
       "native/automation_core/tests/review_layer_identity.rs",
       "native/automation_core/tests/create_layer_policy.rs",
+      "native/automation_core/tests/update_layer_policy.rs",
       "native/automation_core/tests/wave30_candidate_diff.rs",
       "native/automation_core/src/group_state.rs",
       "native/automation_core/tests/review_group_state_wire.rs",

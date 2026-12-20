@@ -98,6 +98,7 @@ pub enum ImpactKind {
     GeometryReplacement,
     NewObject,
     LayerCreation,
+    LayerUpdate,
     GroupCreation,
     GroupUpdate,
     Ungroup,
@@ -286,6 +287,7 @@ fn action_op_name(action: &Action) -> &'static str {
         Action::Outline { .. } => "outline",
         Action::Attributes { .. } => "attributes",
         Action::CreateLayer { .. } => "create_layer",
+        Action::UpdateLayer { .. } => "update_layer",
         Action::CreateGroup { .. } => "create_group",
         Action::UpdateGroup { .. } => "update_group",
         Action::Ungroup { .. } => "ungroup",
@@ -322,6 +324,32 @@ fn classify_step_impact(step: &Step) -> (ImpactKind, bool, bool, Vec<String>) {
             (kind, false, true, fields)
         }
         Action::CreateLayer { .. } => (ImpactKind::LayerCreation, false, false, Vec::new()),
+        Action::UpdateLayer {
+            name,
+            color,
+            visible,
+            locked,
+            make_current,
+            ..
+        } => {
+            let mut fields = Vec::new();
+            if name.is_some() {
+                fields.push("name".to_string());
+            }
+            if color.is_some() {
+                fields.push("color".to_string());
+            }
+            if visible.is_some() {
+                fields.push("visible".to_string());
+            }
+            if locked.is_some() {
+                fields.push("locked".to_string());
+            }
+            if *make_current == Some(true) {
+                fields.push("make_current".to_string());
+            }
+            (ImpactKind::LayerUpdate, false, true, fields)
+        }
         Action::CreateGroup { .. } => (ImpactKind::GroupCreation, false, false, Vec::new()),
         Action::UpdateGroup { .. } => (ImpactKind::GroupUpdate, false, false, Vec::new()),
         Action::Ungroup { .. } => (ImpactKind::Ungroup, false, false, Vec::new()),
@@ -359,6 +387,7 @@ pub fn classify_batch(batch: &Batch) -> BatchClassification {
                 step.action,
                 Action::Undo { .. }
                     | Action::CreateLayer { .. }
+                    | Action::UpdateLayer { .. }
                     | Action::CreateGroup { .. }
                     | Action::UpdateGroup { .. }
                     | Action::Ungroup { .. }
@@ -530,6 +559,7 @@ pub fn build_report(
                     step.action,
                     Action::Undo { .. }
                         | Action::CreateLayer { .. }
+                        | Action::UpdateLayer { .. }
                         | Action::CreateGroup { .. }
                         | Action::UpdateGroup { .. }
                         | Action::Ungroup { .. }
