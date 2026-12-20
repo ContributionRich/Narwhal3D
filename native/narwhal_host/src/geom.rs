@@ -392,17 +392,28 @@ pub fn transform(g: &mut Geometry, m: &[f64; 16]) -> Result<(), String> {
     Ok(())
 }
 
+/// Validate packed homogeneous `[x*w, y*w, z*w, w]` control points with finite coordinates and `w > 0`.
+fn valid_homogeneous_cvs(cvs: &[f64]) -> Option<&[[f64; 4]]> {
+    let (quads, rem) = cvs.as_chunks::<4>();
+    if !rem.is_empty() {
+        return None;
+    }
+    for &[x, y, z, w] in quads {
+        if !x.is_finite() || !y.is_finite() || !z.is_finite() || !w.is_finite() || w <= 0.0 {
+            return None;
+        }
+    }
+    Some(quads)
+}
+
 /// Exact tight bounding box of a NURBS curve via `pure_core::bounding_box`.
 fn curve_tight_bounds(c: &NurbsCurve) -> Option<(P3, P3)> {
     if !c.knots.iter().all(|v| v.is_finite())
-        || c.knots.windows(2).any(|w| w[1] < w[0])
-        || !c.cvs.len().is_multiple_of(4)
-        || c.cvs
-            .chunks_exact(4)
-            .any(|h| !h[0..3].iter().all(|v| v.is_finite()) || !h[3].is_finite() || h[3] <= 0.0)
+        || c.knots.windows(2).any(|w| matches!(w, [a, b] if b < a))
     {
         return None;
     }
+    valid_homogeneous_cvs(&c.cvs)?;
     let nurbs = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)?;
     let [x0, y0, z0, x1, y1, z1] =
         narwhal_pure_core::bounding_box::nurbs_curve_bounding_box(&nurbs)?;
@@ -415,14 +426,8 @@ fn curve_tight_bounds(c: &NurbsCurve) -> Option<(P3, P3)> {
 pub fn bounds(g: &Geometry) -> Option<(P3, P3)> {
     let mut pts: Vec<P3> = Vec::new();
     let mut from = |cvs: &[f64]| -> Option<()> {
-        if !cvs.len().is_multiple_of(4) {
-            return None;
-        }
-        for h in cvs.chunks_exact(4) {
-            if !h[0..3].iter().all(|v| v.is_finite()) || !h[3].is_finite() || h[3] <= 0.0 {
-                return None;
-            }
-            let p = [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+        for &[x, y, z, w] in valid_homogeneous_cvs(cvs)? {
+            let p = [x / w, y / w, z / w];
             if !p.iter().all(|v| v.is_finite()) {
                 return None;
             }
