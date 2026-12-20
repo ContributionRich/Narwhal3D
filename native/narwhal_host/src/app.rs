@@ -36,6 +36,7 @@ mod effects_move_parts;
 mod effects_surfaces;
 mod effects_sweeps;
 mod extract;
+mod file_entry;
 mod gumball_menu;
 mod input;
 mod insert;

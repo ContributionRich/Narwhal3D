@@ -16,6 +16,7 @@ pub mod commands;
 pub mod document;
 pub mod edit;
 pub mod exact;
+pub mod file_entry;
 pub mod geom;
 pub mod gumball;
 pub mod layout;

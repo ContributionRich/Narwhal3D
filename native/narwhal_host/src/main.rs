@@ -77,6 +77,10 @@ fn xy(v: &str, what: &str) -> Result<(f64, f64), String> {
 }
 
 fn parse() -> Result<Args, String> {
+    parse_from(std::env::args_os().skip(1))
+}
+
+fn parse_from(arguments: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Args, String> {
     let mut a = Args {
         file: None,
         headless: false,
@@ -92,10 +96,20 @@ fn parse() -> Result<Args, String> {
         maximize: false,
         bare: false,
     };
-    let mut it = std::env::args().skip(1);
-    while let Some(arg) = it.next() {
-        let mut value = || it.next().ok_or(format!("{arg} needs a value"));
-        match arg.as_str() {
+    let mut it = arguments.into_iter();
+    while let Some(raw) = it.next() {
+        if !raw.as_encoded_bytes().starts_with(b"--") && a.file.is_none() {
+            a.file = Some(raw.into());
+            continue;
+        }
+        let arg = raw.to_str().ok_or("option is not valid Unicode")?;
+        let mut value = || {
+            it.next()
+                .ok_or(format!("{arg} needs a value"))?
+                .into_string()
+                .map_err(|_| format!("{arg} value is not valid Unicode"))
+        };
+        match arg {
             "--headless" => a.headless = true,
             "--maximize" => a.maximize = true,
             "--bare" => a.bare = true,
@@ -155,7 +169,6 @@ fn parse() -> Result<Args, String> {
             }
             "--frames" => a.frames = value()?.parse().map_err(|_| "bad --frames")?,
             "--write-fixture" => a.fixture = Some(value()?.into()),
-            f if !f.starts_with("--") && a.file.is_none() => a.file = Some(f.into()),
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -163,17 +176,22 @@ fn parse() -> Result<Args, String> {
 }
 
 type Authority = narwhal_host::authority::Authority;
+type Loaded = (Scene, Option<Authority>, Option<String>);
 
 /// The startup document: an opened file is the authoritative document (host_document)
 /// and its display cache, decoded by host_document; no file is a new document.
-fn load(args: &Args) -> Result<(Scene, Option<Authority>), String> {
+fn load(args: &Args) -> Result<Loaded, String> {
     let t = Instant::now();
-    let (mut doc, authority) = match &args.file {
-        Some(f) => {
-            let (a, shown) = Authority::open(f)?;
-            (shown, Some(a))
-        }
-        None => (document::Document::default(), None),
+    let (mut doc, authority, error) = match &args.file {
+        Some(f) => match Authority::open(f) {
+            Ok((a, shown)) => (shown, Some(a), None),
+            Err(e) => (
+                document::Document::default(),
+                None,
+                Some(format!("Open: {e}")),
+            ),
+        },
+        None => (document::Document::default(), None, None),
     };
     for (k, s) in args.solids.iter().enumerate() {
         // Ids distinct from the edit history's (`nwhost` suffix) and the file's.
@@ -201,14 +219,14 @@ fn load(args: &Args) -> Result<(Scene, Option<Authority>), String> {
         scene.wires.owner.len(),
         t.elapsed().as_secs_f64() * 1e3
     );
-    Ok((scene, authority))
+    Ok((scene, authority, error))
 }
 
 /// OURS: the Save preview is rendered at this size; narwhal-document-core scales it to
 /// the openNURBS preview size, as the app does.
 const THUMBNAIL: (u32, u32) = (600, 400);
 
-fn make_app(loaded: (Scene, Option<Authority>), mode: Mode, height: u32) -> App {
+fn make_app(loaded: Loaded, mode: Mode, height: u32) -> App {
     let mut app = make_app_inner(loaded, mode, height);
     // Its own GPU device, made on the first Save only.
     let mut gpu: Option<Gpu> = None;
@@ -223,11 +241,17 @@ fn make_app(loaded: (Scene, Option<Authority>), mode: Mode, height: u32) -> App 
     app
 }
 
-fn make_app_inner(loaded: (Scene, Option<Authority>), mode: Mode, height: u32) -> App {
-    match loaded {
-        (scene, Some(a)) => App::open(a, scene, mode, height),
-        (scene, None) => App::new(scene, mode, height),
+fn make_app_inner(loaded: Loaded, mode: Mode, height: u32) -> App {
+    let (scene, authority, error) = loaded;
+    let mut app = match authority {
+        Some(a) => App::open(a, scene, mode, height),
+        None => App::new(scene, mode, height),
+    };
+    if let Some(e) = error {
+        eprintln!("narwhal-host: {e}");
+        app.hud.cmd.message(e);
     }
+    app
 }
 
 fn report_picks(scene: &mut Scene, args: &Args) {
@@ -382,6 +406,7 @@ mod window {
         exit_after: Option<u32>,
         presented: u32,
         events: Vec<Ev>,
+        instance: narwhal_platform_host::instance::Receiver,
     }
 
     /// winit key -> ui_core routing key and its typed text.
@@ -530,16 +555,33 @@ mod window {
         /// The AI link is serviced every loop turn; while one is attached the loop wakes
         /// at least every 50 ms (OURS) so requests are answered without input events.
         fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+            // Poll the private mailbox even when idle; never overwrite a save prompt.
+            if !self.app.file_entry_busy() {
+                match self.instance.receive() {
+                    Ok(Some(request)) => {
+                        if let Some(path) = &request.path {
+                            let c = self.app.request_file(path.clone());
+                            self.apply(c);
+                        }
+                        if let Err(e) = request.acknowledge() {
+                            eprintln!("file handoff: {e}");
+                        }
+                        if let Some(live) = &self.live {
+                            live.window.focus_window();
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => self.app.hud.cmd.message(format!("File handoff: {e}")),
+                }
+            }
+            el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
+                Instant::now() + std::time::Duration::from_millis(50),
+            ));
             if self.app.automation.is_some() {
                 let c = self.app.automation_frame();
                 self.apply(c);
                 el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
                     Instant::now() + std::time::Duration::from_millis(50),
-                ));
-            } else if self.app.autosave_settings.is_some() {
-                // The autosave tick runs at least every 30 s (OURS) while idle.
-                el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
-                    Instant::now() + std::time::Duration::from_secs(30),
                 ));
             }
             if self.app.ai_busy() {
@@ -666,6 +708,10 @@ mod window {
 
     impl Win {
         fn handle(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+            if let Some(c) = self.app.file_event(&event) {
+                self.apply(c);
+                return;
+            }
             match event {
                 // Vetoed (the window stays) while unsaved changes wait for an answer.
                 WindowEvent::CloseRequested => {
@@ -881,7 +927,11 @@ mod window {
         }
     }
 
-    pub fn run(loaded: (Scene, Option<super::Authority>), args: Args) -> Result<(), String> {
+    pub fn run(
+        loaded: Loaded,
+        args: Args,
+        instance: narwhal_platform_host::instance::Receiver,
+    ) -> Result<(), String> {
         let el = EventLoop::new().map_err(|e| e.to_string())?;
         let mut app = super::make_app(loaded, args.mode, args.size.1);
         app.dialogs = cfg!(feature = "dialogs");
@@ -924,6 +974,7 @@ mod window {
             exit_after: args.exit_after,
             presented: 0,
             events: args.events,
+            instance,
         };
         el.run_app(&mut win).map_err(|e| e.to_string())?;
         // A clean exit: preferences written, the recovery file finished (deleted).
@@ -938,7 +989,9 @@ mod window {
 }
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some(narwhal_host::supervised::WORKER_ARG) {
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(narwhal_host::supervised::WORKER_ARG))
+    {
         narwhal_host::supervised::serve();
     }
     let started = Instant::now();
@@ -950,13 +1003,86 @@ fn main() {
             headless(args, started)
         } else {
             {
-                let loaded = load(&args)?;
-                window::run(loaded, args)
+                let directory = instance_directory()?;
+                match narwhal_platform_host::instance::claim(&directory)
+                    .map_err(|e| format!("Single instance: {e}"))?
+                {
+                    narwhal_platform_host::instance::Role::Secondary(sender) => {
+                        let path = args
+                            .file
+                            .as_ref()
+                            .map(|p| std::path::absolute(p).map_err(|e| e.to_string()))
+                            .transpose()?;
+                        sender
+                            .forward(path.as_deref(), std::time::Duration::from_secs(10))
+                            .map_err(|e| format!("Single instance: {e}"))
+                    }
+                    narwhal_platform_host::instance::Role::Primary(receiver) => {
+                        let loaded = load(&args)?;
+                        window::run(loaded, args, receiver)
+                    }
+                }
             }
         }
     });
     if let Err(e) = result {
         eprintln!("narwhal-host: {e}");
         std::process::exit(1);
+    }
+}
+
+/// Private per-user application data on both platforms. Override is useful for
+/// isolated sessions/tests, not a shared public temporary folder.
+fn instance_directory() -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("NARWHAL_HOST_INSTANCE_DIR") {
+        return Ok(path.into());
+    }
+    narwhal_platform_host::Os::current()
+        .and_then(|os| os.data_dir("narwhal3d", |key| std::env::var(key).ok()))
+        .map(|p| p.join("native-instance"))
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod file_entry_tests {
+    use super::*;
+    fn args(path: &std::path::Path) -> Args {
+        parse_from([path.as_os_str().to_os_string()]).unwrap()
+    }
+    #[test]
+    fn b6_cli_spaces_unicode_and_missing_file_stays_open_empty() {
+        let directory = std::env::temp_dir().join(format!("nw-cli-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("圆 柱 é.3dm");
+        document::write_fixture(&path).unwrap();
+        let app = make_app_inner(load(&args(&path)).unwrap(), Mode::Shaded, 400);
+        assert!(!app.scene.doc.objects.is_empty());
+        assert_eq!(
+            app.history.authority.as_ref().unwrap().doc.path(),
+            Some(path.as_path())
+        );
+        let missing = directory.join("not here.3dm");
+        let app = make_app_inner(load(&args(&missing)).unwrap(), Mode::Shaded, 400);
+        assert!(app.scene.doc.objects.is_empty());
+        assert!(app.hud.cmd.transcript().last().unwrap().contains("Open:"));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+    #[test]
+    fn b6_cli_preserves_native_path_and_options() {
+        let path = PathBuf::from("a space/曲面.3dm");
+        let a = parse_from([
+            "--size".into(),
+            "640x400".into(),
+            path.as_os_str().to_os_string(),
+        ])
+        .unwrap();
+        assert_eq!(a.file, Some(path));
+        assert_eq!(a.size, (640, 400));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let path = PathBuf::from(std::ffi::OsString::from_vec(vec![b'/', 255, b'x']));
+            assert_eq!(args(&path).file, Some(path));
+        }
     }
 }

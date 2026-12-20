@@ -59,6 +59,17 @@ fn opennurbs_tool(name: &str, target: &str, host: &str) -> String {
     if name == "CXX" { "c++" } else { "ar" }.into()
 }
 
+/// Rust rejects repeated explicit modifiers for one native library, even identical
+/// ones. host_document compiles two glue archives in the same build script.
+fn emit_opennurbs_library(kind: &str, lib: &str) {
+    if kind == "static:-bundle" && lib == "stdc++" {
+        static STDCXX: std::sync::Once = std::sync::Once::new();
+        STDCXX.call_once(|| println!("cargo:rustc-link-lib={kind}={lib}"));
+    } else {
+        println!("cargo:rustc-link-lib={kind}={lib}");
+    }
+}
+
 /// Compiles `source` into lib`archive`.a and emits the link lines. `tree` and `build` are
 /// NARWHAL_OPENNURBS_TREE / NARWHAL_OPENNURBS_BUILD.
 fn build_opennurbs_glue(
@@ -130,6 +141,6 @@ fn build_opennurbs_glue(
     }
     println!("cargo:rustc-link-lib=static={archive}");
     for (kind, lib) in libs {
-        println!("cargo:rustc-link-lib={kind}={lib}");
+        emit_opennurbs_library(kind, lib);
     }
 }
