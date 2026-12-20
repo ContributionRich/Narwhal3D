@@ -1182,6 +1182,14 @@ def preview_extend(args, cursor, plane, resolve, cmd=None):
     return fn(resolve, cursor) if callable(fn) else []
 
 
+def preview_fillet(args, cursor, plane, resolve, cmd=None):
+    """`Fillet` (`Dynamic=Yes`): display-only fillet arc and trimmed curve preview."""
+    fn = getattr(cmd, "preview_curves", None)
+    if not callable(fn) or not args or len(args) < 2:
+        return []
+    return fn(resolve, cursor)
+
+
 def preview_trace_picture(args, cursor, plane, resolve, cmd=None):
     """`TracePicture` (OURS): the cut lines for the current options, drawn on the picture
     while the options are adjusted. The running command traces once per option change."""
@@ -1314,6 +1322,7 @@ PREVIEWS_WITH_DOC = {
     "divide": preview_divide,
     "crvdeviation": preview_divide,
     "extend": preview_extend,
+    "fillet": preview_fillet,
     "tracepicture": preview_trace_picture,
     "extrudecrv": preview_extrudecrv,
     "extrudecrvtapered": preview_extrudecrv,

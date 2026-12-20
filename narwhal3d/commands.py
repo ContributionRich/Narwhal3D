@@ -19966,7 +19966,8 @@ class FilletCmd(_TwoCurveCmd):
     end." Options built: `Radius`, `Join`, `Trim`, `ExtendOtherCurvesBy` (`Line`, `Smooth`),
     `ExtendArcsBy` (`Arc` keeps existing behavior; `Line` extends a short arc with a tangent
     line joined to the arc, per `commands/fillet.htm`: "Line - Extends an arc with a line
-    segment, which is joined to the arc."). Declared, not implemented: `Dynamic`.
+    segment, which is joined to the arc."), `Dynamic` (`Yes`/`No` live preview while
+    picking two radius points or typing the radius).
 
     The kernel is `fillet.fillet_curves`: exact for lines and arcs, Newton on the exact
     distance for free-form curves; the arc is a rational degree-2 NURBS, never a polyline.
@@ -20010,6 +20011,31 @@ class FilletCmd(_TwoCurveCmd):
     def __init__(self):
         super().__init__()
         self.opt["Radius"] = FilletCmd._sticky_radius[0]
+        self._radius_base = None
+
+    def _radius_prompt(self):
+        if getattr(self, "_radius_base", None) is not None:
+            return "Second point for radius:"
+        return (f"Specify fillet radius, or pick two points "
+                f"<{float(self.opt.get('Radius', 1.0)):.3f}>:")
+
+    def _sync_dynamic_step(self):
+        if bool(self.opt.get("Dynamic", False)):
+            step = (self._radius_prompt(), globals().get("DISTANCE", "distance"))
+            if len(self.steps) == 2:
+                self.steps.append(step)
+            else:
+                self.steps[2] = step
+        elif self.step_index < 2 and len(self.steps) > 2:
+            del self.steps[2:]
+
+    def _distance_base(self):
+        return getattr(self, "_radius_base", None)
+
+    def _enter_default(self, ctx):
+        if self.step_index == 2 and getattr(self, "_radius_base", None) is None:
+            return float(self.opt.get("Radius", 1.0))
+        return super()._enter_default(ctx)
 
     def on_option_set(self, option, value, ctx):
         if option.name == "Radius":
@@ -20021,11 +20047,61 @@ class FilletCmd(_TwoCurveCmd):
                 self.opt["Radius"] = FilletCmd._sticky_radius[0]
                 return "Fillet: the radius must be positive", False
             FilletCmd._sticky_radius[0] = r
+            self._sync_dynamic_step()
             return None
-        if option.name == "Dynamic" and value != option.default:
-            self.opt[option.name] = option.default
-            return f"Fillet: {option.name}={value} is not implemented yet", False
+        if option.name == "Dynamic":
+            if not value:
+                self._radius_base = None
+                if self.step_index >= 2:
+                    del self.steps[2:]
+                    self.step_index = len(self.steps)
+                    return self.execute(ctx)
+            self._sync_dynamic_step()
+            return None
         return super().on_option_set(option, value, ctx)
+
+    def _feed(self, text, ctx):
+        if self.step_index != 2 or self.pending_option is not None:
+            return super()._feed(text, ctx)
+        raw = (text or "").strip()
+        if not raw or (self.options and not self._numeric_input_wins(raw)
+                       and self._match_visible(raw).status != opts.NONE):
+            return super()._feed(text, ctx)
+        try:
+            value = parse_number(raw)
+        except ValueError:
+            value = None
+        if value is not None:
+            if not value > 0.0:
+                return "Fillet: the radius must be positive", False
+            self.opt["Radius"] = float(value)
+            FilletCmd._sticky_radius[0] = float(value)
+            self._radius_base = None
+            self.args.append(float(value))
+            self.step_index = len(self.steps)
+            return self.execute(ctx)
+        base = self._distance_base() or self._last_point()
+        try:
+            point = parse_point(raw, self._active_cplane(ctx), base)
+        except ValueError as e:
+            return str(e), False
+        pt = tuple(float(c) for c in point)
+        if self._radius_base is None:
+            self._radius_base = pt
+            self._sync_dynamic_step()
+            return None, False
+        from . import native_preview
+        r = native_preview.fillet_dynamic_radius(
+            True, self._radius_base, pt, float(self.opt.get("Radius", 1.0))
+        )
+        if r is None or not r > 0.0:
+            return "Fillet: the radius must be positive", False
+        self.opt["Radius"] = r
+        FilletCmd._sticky_radius[0] = r
+        self._radius_base = None
+        self.args.append(r)
+        self.step_index = len(self.steps)
+        return self.execute(ctx)
 
     #: the reference CAD application's own refusal names both causes in the command UI
     UNABLE = ("Unable to fillet the curves. The fillet radius may be too big or the curves "
@@ -20086,17 +20162,54 @@ class FilletCmd(_TwoCurveCmd):
         return (f"{self.name}: fillet R{_num(radius)} at the corner of segments {i + 1} and "
                 f"{j + 1} of {name} -> {new}")
 
-    def execute(self, ctx: NarwhalContext):
-        radius = float(self.opt.get("Radius", 1.0))
-        trim = bool(self.opt.get("Trim", True))
+    @staticmethod
+    def _arc_points3(arc):
+        if hasattr(arc, "PointAt") and hasattr(arc, "Domain"):
+            dom = arc.Domain
+            p0 = arc.PointAtStart
+            pm = arc.PointAt(0.5 * (dom.T0 + dom.T1))
+            p1 = arc.PointAtEnd
+            return ((p0.X, p0.Y, p0.Z), (pm.X, pm.Y, pm.Z), (p1.X, p1.Y, p1.Z))
+        import math as _m
+
+        a = arc.TryGetArc()
+        p0, p1 = a.StartPoint, a.EndPoint
+        ang = 0.5 * (float(a.StartAngle) + float(a.EndAngle))
+        c, x, y, r = a.Center, a.Plane.XAxis, a.Plane.YAxis, float(a.Radius)
+        ca, sa = _m.cos(ang), _m.sin(ang)
+        pm = (c.X + r * (ca * x.X + sa * y.X),
+              c.Y + r * (ca * x.Y + sa * y.Y),
+              c.Z + r * (ca * x.Z + sa * y.Z))
+        return ((p0.X, p0.Y, p0.Z), pm, (p1.X, p1.Y, p1.Z))
+
+    @staticmethod
+    def _trim_preview_row(curve):
+        if curve is None:
+            return None
+        fn = getattr(bridge, "overlay_curve_points", None)
+        if callable(fn):
+            pts = fn(curve)
+            return pts if len(pts) >= 2 else None
+        if isinstance(curve, r3.LineCurve):
+            a, b = curve.PointAtStart, curve.PointAtEnd
+            return [(a.X, a.Y, a.Z), (b.X, b.Y, b.Z)]
+        return None
+
+    def _compute_two_curve_result(self, resolve, radius, trim, ctx=None):
+        """Compute exact two-curve `CornerResult` via `bridge.fillet_curves` without mutating document."""
         names = [a for a in self.args if isinstance(a, str)]
-        picks = getattr(self, "pick_points", None) or {}
-        if (len(names) >= 2 and names[0].lower() == names[1].lower()
-                and 0 in picks and 1 in picks):
-            return self._fillet_one_curve(ctx, names[0], radius, trim), True
-        pair = self._curves(ctx)
-        if isinstance(pair, str):
-            return pair, True
+        if len(names) < 2:
+            return f"{self.name}: select two curves"
+        if names[0].lower() == names[1].lower():
+            return f"{self.name}: select two DIFFERENT curves"
+        pair = []
+        for nm in names[:2]:
+            geom = resolve(nm)
+            if geom is None:
+                return f"No object named {nm!r}"
+            if not isinstance(geom, r3.Curve):
+                return f"{self.name}: {nm} is not a curve"
+            pair.append((nm, geom))
         (na, a), (nb, b) = pair
         sa, sb = self._picked_segment(a, 0), self._picked_segment(b, 1)
         ca = sa[0][sa[1]] if sa else a
@@ -20107,7 +20220,7 @@ class FilletCmd(_TwoCurveCmd):
                 ca, cb, radius, trim, extend_other=extend_other,
                 extend_arcs_by=self.opt.get("ExtendArcsBy", "Arc"))
         except ValueError as e:
-            return f"{self.UNABLE} ({e})", True
+            return f"{self.UNABLE} ({e})"
         if trim and (sa or sb):
             from . import fillet as _fillet
 
@@ -20116,8 +20229,69 @@ class FilletCmd(_TwoCurveCmd):
             if new_a is None or new_b is None:
                 which = na if new_a is None else nb
                 return (f"{self.name}: filleting that segment would cut {which} in two -- "
-                        f"not implemented yet (nothing changed)"), True
+                        f"not implemented yet (nothing changed)")
             res = _fillet.CornerResult(res.curve, new_a, new_b)
+        return tuple(pair), res
+
+    def preview_curves(self, resolve, cursor):
+        """Display-only dynamic fillet arc (and trimmed curves when Trim=Yes)."""
+        from . import fillet as _fillet
+        from . import native_preview
+
+        radius = native_preview.fillet_dynamic_radius(
+            bool(self.opt.get("Dynamic", False)),
+            getattr(self, "_radius_base", None),
+            cursor,
+            float(self.opt.get("Radius", 1.0)),
+        )
+        if radius is None or not callable(resolve):
+            return []
+        names = [a for a in self.args if isinstance(a, str)]
+        if len(names) < 2:
+            return []
+        trim = bool(self.opt.get("Trim", True))
+        picks = getattr(self, "pick_points", None) or {}
+        if names[0].lower() == names[1].lower() and 0 in picks and 1 in picks:
+            geom = resolve(names[0])
+            if not isinstance(geom, r3.Curve):
+                return []
+            picked = self._picked_segment(geom, 0)
+            if picked is None:
+                return []
+            segments, _i = picked
+            p0, p1 = picks[0], picks[1]
+            near = tuple((a + b) / 2.0 for a, b in zip(p0, p1))
+            try:
+                i, j = _fillet.corner_for_picks(segments, bool(geom.IsClosed), p0, p1)
+                arc, pieces = _fillet.fillet_adjacent_segments(
+                    segments, bool(geom.IsClosed), i, j, radius, trim, near,
+                    extend_arcs_by=self.opt.get("ExtendArcsBy", "Arc"))
+            except ValueError:
+                return []
+            trim_curves = [p for p in pieces if p is not arc] if trim else []
+        else:
+            solved = self._compute_two_curve_result(resolve, radius, trim)
+            if isinstance(solved, str):
+                return []
+            _pair, res = solved
+            arc = res.curve
+            trim_curves = [res.trimmed_a, res.trimmed_b] if trim else []
+        t1, mid, t2 = self._arc_points3(arc)
+        trim_rows = [row for row in (self._trim_preview_row(c) for c in trim_curves) if row]
+        return native_preview.fillet_arc(True, t1, mid, t2, trim_rows=trim_rows)
+
+    def execute(self, ctx: NarwhalContext):
+        radius = float(self.opt.get("Radius", 1.0))
+        trim = bool(self.opt.get("Trim", True))
+        names = [a for a in self.args if isinstance(a, str)]
+        picks = getattr(self, "pick_points", None) or {}
+        if (len(names) >= 2 and names[0].lower() == names[1].lower()
+                and 0 in picks and 1 in picks):
+            return self._fillet_one_curve(ctx, names[0], radius, trim), True
+        solved = self._compute_two_curve_result(ctx.geom_by_name, radius, trim, ctx=ctx)
+        if isinstance(solved, str):
+            return solved, True
+        pair, res = solved
         return self._commit(ctx, pair, res, f"fillet R{_num(radius)}"), True
 
 

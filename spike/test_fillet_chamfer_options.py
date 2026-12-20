@@ -1089,7 +1089,11 @@ class CurveFilletChamferExtendArcsByTests(unittest.TestCase):
         self.assertIn("ExtendOtherCurvesBy must be one of Line, Smooth (got 'Arc')", msg_other)
         msg_dyn, done_dyn = cmd.feed("Dynamic=Yes", ctx)
         self.assertFalse(done_dyn)
-        self.assertIn("Dynamic=True is not implemented yet", msg_dyn)
+        self.assertTrue(cmd.opt["Dynamic"])
+        msg_dyn_no, done_dyn_no = cmd.feed("Dynamic=No", ctx)
+        self.assertFalse(done_dyn_no)
+        self.assertFalse(cmd.opt["Dynamic"])
+        _ = (msg_dyn, msg_dyn_no)
 
         # ExtendArcsBy=Line succeeds, places fillet center at (-4, 11), extends arc with tangent line.
         msg_opt, done_opt = cmd.feed("ExtendArcsBy=Line", ctx)
