@@ -197,7 +197,6 @@ pub mod svgpath;
 pub mod sweep_frames;
 pub mod sweep_options;
 pub mod tangent_circle;
-pub mod tangent_joins;
 pub mod tapered_smooth_corners;
 pub mod text_annotation;
 pub mod transform_normal;

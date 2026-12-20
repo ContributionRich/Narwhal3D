@@ -2093,8 +2093,6 @@
       "native/pure_core/src/units_layer_states.rs",
       "native/pure_core/src/sweep_options.rs",
       "native/pure_core/src/tangent_circle.rs",
-      "native/pure_core/src/tangent_joins.rs",
-      "native/pure_core/tests/tangent_joins.rs",
       "native/automation_core/tests/document_settings_policy.rs",
       "native/pure_core/src/tapered_smooth_corners.rs",
       "native/pure_core/src/text_annotation.rs",

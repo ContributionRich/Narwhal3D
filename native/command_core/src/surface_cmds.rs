@@ -36,8 +36,6 @@ pub const SURFACE_TO_BOUNDARY: u32 = 128;
 /// MoveFace ToBoundary + DeleteBoundary=Yes: the host deletes the boundary object after
 /// the move (a second history record; see effects_move_parts).
 pub const SURFACE_DELETE_BOUNDARY: u32 = 256;
-/// ExtrudeSrf SplitAtTangents: split tangent-continuous boundary joins into separate faces.
-pub const SURFACE_SPLIT_AT_TANGENTS: u32 = 512;
 
 /// MEASURED `OffsetSrfCmd.FLIP_PROMPT`.
 pub const FLIP_PROMPT: &str = "Select object to flip direction. Press Enter when done:";
@@ -232,7 +230,6 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                     toggle("Solid", false),
                     toggle("DeleteInput", false),
                     mode("ToBoundary"),
-                    toggle("SplitAtTangents", false),
                     mode("SetBasePoint"),
                 ],
             ),
@@ -509,8 +506,7 @@ pub fn payload(
     r.flags = bit("Solid", SURFACE_SOLID)
         | bit("BothSides", SURFACE_BOTH_SIDES)
         | bit("DeleteInput", SURFACE_DELETE_INPUT)
-        | bit("FlipAngle", SURFACE_FLIP_ANGLE)
-        | bit("SplitAtTangents", SURFACE_SPLIT_AT_TANGENTS);
+        | bit("FlipAngle", SURFACE_FLIP_ANGLE);
     match c {
         CommandId::EdgeSrf if !(2..=4).contains(&r.names.len()) => {
             return Err("EdgeSrf: select 2, 3, or 4 curves".into());
