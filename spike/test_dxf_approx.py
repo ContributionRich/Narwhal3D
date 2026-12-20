@@ -20,6 +20,7 @@ import os
 import sys
 import tempfile
 import types
+import uuid
 
 import rhino3dm as r3
 
@@ -144,6 +145,31 @@ entities, exact = export._dxf_entities(joined, 1e-3, 25.4)
 check([e["type"] for e in entities] == ["LINE", "POLYLINE"] and not exact
       and native._native_dxf_approx_calls == before + 1,
       "a polycurve's tilted arc segment is approximated in Rust")
+empty_pc = r3.PolyCurve()
+try:
+    export._dxf_entities(empty_pc, 1e-3, 1.0)
+    refused = None
+except native.DxfApproxRefused as exc:
+    refused = str(exc)
+check(refused is not None and "empty PolyCurve" in refused,
+      f"an empty PolyCurve raises DxfApproxRefused directly: {refused!r}")
+empty_attrs = r3.ObjectAttributes()
+empty_attrs.Name = "empty polycurve"
+empty_attrs.Id = uuid.uuid4()
+empty_obj = types.SimpleNamespace(Geometry=empty_pc, Attributes=empty_attrs)
+mixed_path = path + "3"
+msg = export._export_dxf(model, list(doc.Objects) + [empty_obj], mixed_path, 1e-3)
+check("Exported 2 DXF entities" in msg and "empty polycurve" in msg
+      and "empty PolyCurve" in msg and os.path.isfile(mixed_path),
+      f"an empty PolyCurve is skipped and named while the rest of the DXF is written: {msg!r}")
+try:
+    export._export_dxf(model, [empty_obj], path + "4", 1e-3)
+    msg = None
+except ValueError as exc:
+    msg = str(exc)
+check(msg is not None and "empty polycurve" in msg and "empty PolyCurve" in msg
+      and not os.path.exists(path + "4"),
+      f"nothing written when only an empty PolyCurve is exported: {msg!r}")
 
 print("\n-- the library is required: no fallback --")
 real_fn, real_env = native._dxf_approx_fn, os.environ.get("NARWHAL_PURE_CORE")
