@@ -530,6 +530,17 @@ fn main() {
         let code = narwhal_automation::mcp_launch_resolution::run_cli(stdin.lock(), stdout.lock());
         std::process::exit(code);
     }
+    let all_args: Vec<String> = std::env::args().skip(1).collect();
+    if all_args.as_slice() == ["launch-policy", "mcp-private-lifecycle"]
+        || all_args
+            .iter()
+            .any(|arg| arg == narwhal_automation::mcp_private_lifecycle::CLI_FLAG)
+    {
+        let stdin = std::io::stdin();
+        let stdout = std::io::stdout();
+        let code = narwhal_automation::mcp_private_lifecycle::run_cli(stdin.lock(), stdout.lock());
+        std::process::exit(code);
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

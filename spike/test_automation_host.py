@@ -647,25 +647,6 @@ class CliTests(unittest.TestCase):
         self.assertIn("not the visible app", self.cli.CONSENT)
         self.assertNotIn("losing unsaved work", self.cli.CONSENT)
 
-    def test_reap_owned_kill_fallback(self):
-        child = Child()
-        child.terminate = Mock()  # A child which ignores SIGTERM.
-        other = Child()
-        self.cli.reap_owned([child])
-        self.assertTrue(child.killed)
-        self.assertFalse(other.terminated)
-        self.assertFalse(other.killed)
-
-    def test_unreapable_child_does_not_skip_other_child(self):
-        stuck, other = Child(), Child()
-        stuck.wait = Mock(side_effect=subprocess.TimeoutExpired("owned", 0))
-        other.wait = Mock(return_value=-15)
-        with self.assertRaisesRegex(self.cli.LaunchError, "bounded kill"):
-            self.cli.reap_owned([stuck, other])
-        self.assertTrue(stuck.killed)
-        self.assertTrue(other.terminated)
-        self.assertEqual(other.wait.call_count, 2)
-
     def test_startup_queue_is_bounded(self):
         with patch.object(self.cli, "MAX_PENDING", 8):
             self.supervise_case("overflow")
@@ -808,16 +789,38 @@ class CliTests(unittest.TestCase):
         self.supervise_case("revoke")
 
     def test_unused_config_is_removed(self):
+        self.require_planner()
         with self.cli.PrivateConfig() as config:
             path = config.path
         self.assertFalse(path.exists())
 
     def test_ambiguous_spawn_preserves_config(self):
+        self.require_planner()
         with self.cli.PrivateConfig() as config:
             config.launch_attempted = True
             path = config.path
         self.addCleanup(lambda: self.cli.shutil.rmtree(path, ignore_errors=True))
         self.assertTrue(path.exists())
+
+    def test_real_child_reap_and_private_config_retention_via_planner(self):
+        self.require_planner()
+        cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
+        owned, unowned = subprocess.Popen(cmd), subprocess.Popen(cmd)
+        self.addCleanup(lambda: [p.kill() or p.wait(5) for p in (owned, unowned) if p.poll() is None])
+        self.cli.reap_owned([owned])
+        self.assertIsNotNone(owned.poll())
+        self.assertIsNone(unowned.poll())
+        with self.cli.PrivateConfig() as cfg:
+            cfg.launch_attempted, cfg.app = True, unowned
+            live = cfg.path
+        self.addCleanup(lambda: self.cli.shutil.rmtree(live, ignore_errors=True))
+        self.assertTrue(live.is_dir())
+        unowned.kill()
+        unowned.wait(timeout=5)
+        with self.cli.PrivateConfig() as cfg:
+            cfg.launch_attempted, cfg.app = True, unowned
+            exited = cfg.path
+        self.assertFalse(exited.exists())
 
     def test_child_descriptors_stdio_ready_and_reap(self):
         self.supervise_case("success")
@@ -853,8 +856,11 @@ def mutation_checks():
         (CliTests, "test_ready_eof_preserves_app_and_config",
          ("# Deliberately exclude the GUI", "children.append(app)\n        # Deliberately exclude the GUI")),
         (CliTests, "test_ready_eof_preserves_app_and_config",
-         ("elif self.app.poll() is None:\n            return",
-          "elif self.app.poll() is None:\n            shutil.rmtree(self.path)\n            return")),
+         ('        if plan["delete_dir"]:\n            shutil.rmtree(self.path)',
+          '        if plan["delete_dir"] or app_state == "running":\n            shutil.rmtree(self.path)')),
+        (CliTests, "test_ambiguous_spawn_preserves_config",
+         ('        if plan["delete_dir"]:\n            shutil.rmtree(self.path)',
+          '        if plan["delete_dir"] or (self.launch_attempted and self.app is None):\n            shutil.rmtree(self.path)')),
         # The environment producer is now the Rust planner; the former
         # per-key Python override mutants are retired with it. This boundary
         # mutant copies the inherited data-dir override into the executed

@@ -476,6 +476,8 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "spike/test_automation_bridge.py",
     "spike/test_automation_context.py",
     "spike/test_automation_host.py",
+    "native/automation_core/src/mcp_private_lifecycle.rs",
+    "native/automation_core/tests/mcp_private_lifecycle.rs",
     "spike/test_automation_lifecycle.py",
     "spike/test_automation_live.py",
     "spike/test_automation_mcp.py",
