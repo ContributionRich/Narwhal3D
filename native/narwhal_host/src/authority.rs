@@ -642,10 +642,10 @@ impl Authority {
         let layer = self.layer()?;
         let step = has_ext(path, &["step", "stp"]);
         let mesh = has_ext(path, &["stl", "obj"]);
-        let vector = has_ext(path, &["dxf", "svg", "pdf", "ai"]);
+        let vector = has_ext(path, &["dxf", "svg", "pdf", "ai", "cdr"]);
         if !step && !mesh && !vector && !has_ext(path, &["3dm", "narwhal"]) {
             return Err(format!(
-                "refused: importing {} is not implemented yet (STEP, STL, OBJ, DXF, SVG, PDF, AI, .3dm and .narwhal are)",
+                "refused: importing {} is not implemented yet (STEP, STL, OBJ, DXF, SVG, PDF, AI, CDR v15 curve subset, .3dm and .narwhal are)",
                 path.display()
             ));
         }
@@ -673,7 +673,7 @@ impl Authority {
         }
     }
 
-    /// Import as the app's Import command words it: a foreign vector file (.dxf, .svg, .pdf, .ai) through
+    /// Import as the app's Import command words it: a foreign vector file (.dxf, .svg, .pdf, .ai, .cdr subset) through
     /// host_document's `import_foreign`, ONE Undo step, returning the app's message; every
     /// other format through [`Authority::import`].
     pub fn import_message(&mut self, path: &Path) -> Result<String, String> {
@@ -686,7 +686,7 @@ impl Authority {
         path: &Path,
         name: &mut dyn FnMut(&str) -> String,
     ) -> Result<String, String> {
-        if !has_ext(path, &["dxf", "svg", "pdf", "ai"]) {
+        if !has_ext(path, &["dxf", "svg", "pdf", "ai", "cdr"]) {
             let n = self.import_named(path, name)?;
             return Ok(format!("Imported {n} object(s) from {}", path.display()));
         }
@@ -785,6 +785,8 @@ impl Authority {
                 .export_mesh_file(ids, path, None, None)
                 .map(Some)
                 .map_err(err)
+        } else if has_ext(path, &["cdr"]) {
+            self.doc.export_cdr_exact(ids, path).map(Some).map_err(err)
         } else if has_ext(path, &["svg", "pdf", "ai"]) {
             self.doc
                 .export_vector_exact(ids, path)
@@ -794,7 +796,7 @@ impl Authority {
             self.doc.export_dxf_exact(ids, path).map(Some).map_err(err)
         } else {
             Err(format!(
-                "refused: exporting {} is not implemented yet (.3dm, STEP, STL, OBJ and DXF are)",
+                "refused: exporting {} is not implemented yet (.3dm, STEP, STL, OBJ, DXF, SVG/PDF/AI polynomial curves and CDR v15 fixed-grid curves are)",
                 path.display()
             ))
         }

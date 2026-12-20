@@ -372,3 +372,108 @@ pub(crate) fn publish_vector_file(path: &Path, bytes: &[u8]) -> Result<()> {
         .and_then(|()| std::fs::rename(&tmp, path))
         .map_err(|e| crate::Error::new(format!("could not export {}: {e}", path.display())))
 }
+
+impl Document {
+    /// Native CDR v15 fixed-grid polynomial curve subset, not general CDR support.
+    pub fn export_cdr_exact(&self, ids: &[crate::Id], path: &Path) -> Result<String> {
+        use narwhal_cdr_core::{Layer, Request, Stroke};
+        let paths = exact_vector_paths(self, ids)?;
+        let mut offset = 0;
+        let mut name_offset = 0;
+        let mut strokes = Vec::new();
+        let mut layers = std::collections::BTreeMap::new();
+        for (index, &count) in paths.counts.iter().enumerate() {
+            let length = paths.layer_lengths[index] as usize;
+            let name = String::from_utf8(paths.layers[name_offset..name_offset + length].to_vec())
+                .map_err(|_| crate::Error::new("CDR exact export: invalid layer name"))?;
+            name_offset += length;
+            let object = self
+                .object(ids[index])
+                .ok_or_else(|| crate::Error::new("no such object"))?;
+            layers.insert(name.clone(), object.attributes.layer.0);
+            let mut beziers = Vec::new();
+            for _ in 0..count {
+                let s = &paths.beziers[offset..offset + 8];
+                offset += 8;
+                beziers.push([[s[0], s[1]], [s[2], s[3]], [s[4], s[5]], [s[6], s[7]]]);
+            }
+            strokes.push(Stroke {
+                beziers,
+                closed: paths.closed[index] != 0,
+                rgb: [
+                    paths.rgb[3 * index],
+                    paths.rgb[3 * index + 1],
+                    paths.rgb[3 * index + 2],
+                ],
+                width_mm: paths.widths[index],
+                layer: name,
+            });
+        }
+        let request = Request {
+            page_w_mm: paths.page_mm[0],
+            page_h_mm: paths.page_mm[1],
+            hairline: false,
+            title: "Exact polynomial curve subset".into(),
+            strokes,
+            layers: layers
+                .into_iter()
+                .map(|(name, guid_le)| Layer { name, guid_le })
+                .collect(),
+        };
+        let bytes = narwhal_cdr_core::encode_exact_v15_package(&request)
+            .map_err(|e| crate::Error::new(format!("CDR exact export refused: {e}")))?;
+        publish_vector_file(path, &bytes)?;
+        Ok(format!("Exported {} exact polynomial curve(s) to {} (CDR v15 fixed-grid subset, A4, millimetres, 1:1).",ids.len(),path.display()))
+    }
+
+    /// Decode only the established bounded v15 curve subset. Every refusal is
+    /// named before any object is published by the existing Import transaction.
+    pub fn read_cdr(&self, path: &Path) -> Result<Imported> {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|file| file.take(64 * 1024 * 1024 + 1).read_to_end(&mut bytes))
+            .map_err(|e| crate::Error::new(format!("CDR import refused: {e}")))?;
+        let drawing = narwhal_cdr_core::decode_v15_subset(&bytes)
+            .map_err(|e| crate::Error::new(format!("CDR import refused: {e}")))?;
+        let mm = model_unit_mm(self).map_err(|f| f.into_error(path))?;
+        let mut out = Imported::default();
+        for object in drawing.objects {
+            // Imported's layer table has a single display colour per layer.
+            // OURS: distinguish differently coloured objects without losing colour.
+            let [r, g, b] = object.rgb;
+            let layer = format!("{} [#{r:02X}{g:02X}{b:02X}]", object.layer);
+            if !out.layers.iter().any(|(name, _)| name == &layer) {
+                out.layers.push((layer.clone(), object.rgb));
+            }
+            for path in object.paths {
+                let mut cv = Vec::new();
+                for (index, segment) in path.beziers.iter().enumerate() {
+                    if index != 0 && path.beziers[index - 1][3] != segment[0] {
+                        return Err(crate::Error::new(
+                            "CDR import refused: disconnected cubic path",
+                        ));
+                    }
+                    for p in segment.iter().skip(if index == 0 { 0 } else { 1 }) {
+                        cv.extend_from_slice(&[p[0] / mm, p[1] / mm, 0.0]);
+                    }
+                }
+                if path.beziers.is_empty() {
+                    continue;
+                }
+                let knots: Vec<f64> = (0..=path.beziers.len())
+                    .flat_map(|i| [i as f64; 3])
+                    .collect();
+                let geometry =
+                    crate::build::nurbs_curve(3, false, 4, (cv.len() / 3) as i32, &cv, &knots)?;
+                out.items.push(ImportedItem {
+                    geometry,
+                    base: "Curve",
+                    layer: Some(layer.clone()),
+                });
+            }
+        }
+        out.notes.push("CDR v15 polynomial curve subset; millimetres scaled to model units; colours use per-colour layers; original layer hierarchy and outline widths are not imported; general CDR features are not implemented".into());
+        Ok(out)
+    }
+}

@@ -11077,6 +11077,33 @@ mod exchange {
     }
 
     #[test]
+    fn native_cdr_subset_exports_imports_and_undoes_once() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n15,15,0\n");
+        typed(&mut a, "SelAll\n");
+        let path = scratch("native-subset.cdr");
+        typed(&mut a, &format!("Export {}\n", path.display()));
+        assert!(
+            last(&a).contains("CDR v15 fixed-grid subset"),
+            "{}",
+            last(&a)
+        );
+        assert!(std::fs::read(&path).unwrap().starts_with(b"PK\x03\x04"));
+        let before = doc(&a).object_ids().len();
+        typed(&mut a, &format!("Import {}\n", path.display()));
+        assert!(
+            last(&a).contains("CDR v15 polynomial curve subset"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(doc(&a).object_ids().len(), before + 1);
+        typed(&mut a, "Undo\n");
+        assert_eq!(doc(&a).object_ids().len(), before);
+        typed(&mut a, "Redo\n");
+        assert_eq!(doc(&a).object_ids().len(), before + 1);
+    }
+
+    #[test]
     fn native_vector_export_uses_existing_encoders() {
         let mut a = app();
         typed(&mut a, "Line\n1,2,0\n7,5,0\n");
@@ -11109,13 +11136,6 @@ mod exchange {
         let bytes = std::fs::read_to_string(&path).unwrap();
         assert!(bytes.contains("\nSPLINE\n"));
         assert!(!bytes.contains("\nPOLYLINE\n"));
-        {
-            let extension = "cdr";
-            let unsupported = scratch(&format!("unsupported.{extension}"));
-            typed(&mut a, &format!("Export {}\n", unsupported.display()));
-            assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
-            assert!(!unsupported.exists());
-        }
     }
 
     /// An exact cylinder exports to STEP with its cylindrical face analytic and imports
