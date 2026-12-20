@@ -259,6 +259,35 @@ mod tests {
         assert_eq!(doc(&a).0, 2);
     }
 
+    /// Keyboard focus: while a dialog is open its keys go to the dialog, never to the
+    /// command line; once it closes (OK or Cancel) typing goes to the command line.
+    #[test]
+    fn keyboard_focus_moves_into_a_dialog_and_back() {
+        let mut a = app();
+        typed(&mut a, "Units\n");
+        assert!(a.dialog_open());
+        let before = a.hud.cmd.text();
+        keys(&mut a, "7");
+        assert_eq!(
+            a.hud.cmd.text(),
+            before,
+            "a dialog key never reaches the command line"
+        );
+        a.key(Key::Esc, 0, "");
+        assert!(!a.dialog_open());
+        keys(&mut a, "Li");
+        assert_eq!(a.hud.cmd.text(), "Li", "focus is back on the command line");
+        // OK (Enter on the unchanged units) also hands focus back.
+        for _ in 0..2 {
+            a.key(Key::BackSpace, 0, "");
+        }
+        typed(&mut a, "Units\n");
+        a.key(Key::Ret, 0, "");
+        assert!(!a.dialog_open());
+        keys(&mut a, "Ci");
+        assert_eq!(a.hud.cmd.text(), "Ci");
+    }
+
     /// With the window, the unsaved-changes question is a dialog: its No discards and
     /// goes on (New), its Cancel keeps the document.
     #[test]
