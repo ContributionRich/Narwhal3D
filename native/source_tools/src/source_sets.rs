@@ -155,6 +155,8 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/other_commands_dim_area.rs",
     "native/command_core/src/other_commands/export_with_origin.rs",
     "native/command_core/tests/other_commands_export_with_origin.rs",
+    "native/command_core/src/other_commands/block.rs",
+    "native/command_core/tests/other_commands_block.rs",
     "native/command_core/src/extrude.rs",
     "native/command_core/src/polygon.rs",
     "native/command_core/tests/polygon.rs",

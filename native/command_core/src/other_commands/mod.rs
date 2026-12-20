@@ -8,6 +8,7 @@
 pub mod area_moments;
 pub mod attribute_usertext;
 pub mod audit_3dm_file;
+pub mod block;
 pub mod cage_session;
 pub mod cap;
 pub mod center_mark;
