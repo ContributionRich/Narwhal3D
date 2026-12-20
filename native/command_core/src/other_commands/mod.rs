@@ -6,6 +6,7 @@
 //! `nc_planarsrf_plan` drives `planarsrf` (#715), and `nc_dir_plan` decides `Dir`. Every other module still requires
 //! separately qualified host integration.
 pub mod area_moments;
+pub mod add_objects_to_block;
 pub mod attribute_usertext;
 pub mod audit_3dm_file;
 pub mod block;

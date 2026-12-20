@@ -220,6 +220,8 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/other_commands_create_unique_block.rs",
     "native/command_core/src/other_commands/replace_block.rs",
     "native/command_core/tests/other_commands_replace_block.rs",
+    "native/command_core/src/other_commands/add_objects_to_block.rs",
+    "native/command_core/tests/other_commands_add_objects_to_block.rs",
     "native/command_core/src/rectangle.rs",
     "native/command_core/src/extract_control_polygon_v1.rs",
     "native/command_core/tests/extract_control_polygon_v1.rs",
