@@ -1691,7 +1691,7 @@ mod tests {
         let mut tx = auth.doc.begin("Layer");
         let other = tx.add_layer_path("Other", &settings).unwrap();
         tx.commit();
-        auth.current_layer = Some(other);
+        auth.set_current_layer(other).unwrap();
         let layer_of = |a: &super::App, k: usize| {
             let auth = a.history.authority.as_ref().unwrap();
             let id = narwhal_host_document::Id(a.scene.doc.objects[k].id);
