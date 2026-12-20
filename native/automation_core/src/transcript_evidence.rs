@@ -1751,6 +1751,9 @@ impl Store {
                     ReceiptSource::AcceptedReview
                 }
                 crate::resume_capsule::ReceiptSource::LocalExport => ReceiptSource::LocalExport,
+                // Save/open/import receipts (PR #1160) are host-completed file
+                // actions; they are not exports of selected objects.
+                crate::resume_capsule::ReceiptSource::LocalFileAction => ReceiptSource::HostReceipt,
             };
             let is_export = source == ReceiptSource::LocalExport;
             let exported = is_export && receipt.confirmed;

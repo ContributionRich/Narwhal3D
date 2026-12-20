@@ -468,3 +468,68 @@ pub fn schema() -> Value {
         "additionalProperties": false
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modeling::{Action, Step};
+
+    #[test]
+    fn split_curve_multi_piece_constraint_evaluation() {
+        let batch = Batch {
+            label: "split-constraints".into(),
+            steps: vec![
+                Step {
+                    id: "c".into(),
+                    name: "C".into(),
+                    publish: false,
+                    replace: None,
+                    action: Action::Curve {
+                        points: vec![
+                            [0.0, 0.0, 0.0],
+                            [2.0, 3.0, 0.0],
+                            [5.0, 2.0, 0.0],
+                            [8.0, 0.0, 0.0],
+                        ],
+                        closed: false,
+                    },
+                },
+                Step {
+                    id: "sp".into(),
+                    name: "Sp".into(),
+                    publish: true,
+                    replace: None,
+                    action: Action::SplitCurve {
+                        source: "c".into(),
+                        parameters: vec![0.5],
+                    },
+                },
+            ],
+        };
+        let env = ConstraintEnvelope {
+            checks: vec![StepConstraint {
+                step_id: "sp".into(),
+                check: ConstraintCheck::Curve {
+                    require_closed: Some(false),
+                    min_degree: Some(3),
+                    max_degree: None,
+                },
+            }],
+        };
+        let output = json!({
+            "applied": true,
+            "objects": [
+                {"step": "sp", "valid": true, "type": "NurbsCurve", "degree": 3, "closed": false},
+                {"step": "sp", "valid": true, "type": "NurbsCurve", "degree": 3, "closed": false}
+            ]
+        });
+        assert!(env.evaluate(&batch, &output, 0.001).is_ok());
+
+        let mut bad_piece = output;
+        bad_piece["objects"][1]["closed"] = json!(true);
+        assert_eq!(
+            env.evaluate(&batch, &bad_piece, 0.001),
+            Err("constraint_curve_closure_unmet")
+        );
+    }
+}

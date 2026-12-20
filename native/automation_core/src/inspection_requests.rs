@@ -103,7 +103,8 @@ pub fn classify_tool(name: &str) -> Option<ToolEffectClass> {
         "narwhal_frame" | "narwhal_view" => Some(ToolEffectClass::ViewportEffect),
         "narwhal_show_panel" => Some(ToolEffectClass::ViewportEffect),
         "narwhal_capture_view" => Some(ToolEffectClass::VisualCapture),
-        "narwhal_export" => Some(ToolEffectClass::FileExport),
+        "narwhal_export" | "narwhal_save" | "narwhal_save_as" => Some(ToolEffectClass::FileExport),
+        "narwhal_open" | "narwhal_import" => Some(ToolEffectClass::DocumentMutation),
         "narwhal_model"
         | "narwhal_create_box"
         | "narwhal_propose_circle"
@@ -243,7 +244,7 @@ mod tests {
         let normal = allowed_agent_definitions(TurnIntent::Normal);
         let inspect = allowed_agent_definitions(TurnIntent::Inspect);
         // API12 catalog (aidr): agent tools and their read-only subset.
-        assert_eq!(normal.len(), 42);
+        assert_eq!(normal.len(), 46);
         assert_eq!(inspect.len(), 27); // + narwhal_reconcile_resume (read-only report)
         for read_tool in [
             "narwhal_application_info",
@@ -281,6 +282,10 @@ mod tests {
             ("narwhal_frame", ToolEffectClass::ViewportEffect),
             ("narwhal_capture_view", ToolEffectClass::VisualCapture),
             ("narwhal_export", ToolEffectClass::FileExport),
+            ("narwhal_save", ToolEffectClass::FileExport),
+            ("narwhal_save_as", ToolEffectClass::FileExport),
+            ("narwhal_open", ToolEffectClass::DocumentMutation),
+            ("narwhal_import", ToolEffectClass::DocumentMutation),
             ("narwhal_create_box", ToolEffectClass::DocumentMutation),
             ("narwhal_propose_circle", ToolEffectClass::DocumentMutation),
             ("narwhal_create_cylinder", ToolEffectClass::DocumentMutation),

@@ -204,7 +204,13 @@ fn resolve_action_references(action: &mut Action, map: &BTreeMap<String, String>
         | Action::Revolve { source, .. }
         | Action::Cap { source }
         | Action::Mirror { source, .. }
-        | Action::Array { source, .. } => replace_one(source),
+        | Action::Array { source, .. }
+        | Action::OffsetCurve { source, .. }
+        | Action::SplitCurve { source, .. } => replace_one(source),
+        Action::TrimCurve { source, cutter, .. } => {
+            replace_one(source);
+            replace_one(cutter);
+        }
         Action::Boolean { left, right, .. } => {
             replace_one(left);
             replace_one(right);

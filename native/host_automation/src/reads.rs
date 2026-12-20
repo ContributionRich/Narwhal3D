@@ -337,6 +337,8 @@ pub(crate) fn read(
                         // OBSERVED: this host serves narwhal.ui_state and narwhal.show_panel.
                         ui_state: true,
                         show_panel: true,
+                        // Save/open/import (PR #1160) are not served by this host yet.
+                        file_actions: false,
                     }
                 } else {
                     HostHooks::metadata_only()

@@ -23,7 +23,7 @@ const UUID_A: &str = "00000000-0000-0000-0000-000000000001";
 const UUID_B: &str = "00000000-0000-0000-0000-000000000002";
 
 /// Independent list of every current `modeling::Action` discriminator.
-const EXPECTED_BATCH_ACTIONS: [&str; 31] = [
+const EXPECTED_BATCH_ACTIONS: [&str; 34] = [
     "undo",
     "point",
     "circle",
@@ -47,6 +47,9 @@ const EXPECTED_BATCH_ACTIONS: [&str; 31] = [
     "bevel",
     "thickness",
     "outline",
+    "offset_curve",
+    "split_curve",
+    "trim_curve",
     "attributes",
     "create_layer",
     "update_layer",
@@ -85,6 +88,9 @@ fn action_discriminator(action: &Action) -> &'static str {
         Action::Thickness { .. } => "thickness",
         Action::Outline { .. } => "outline",
         Action::DocumentSettings { .. } => "document_settings",
+        Action::OffsetCurve { .. } => "offset_curve",
+        Action::SplitCurve { .. } => "split_curve",
+        Action::TrimCurve { .. } => "trim_curve",
         Action::Attributes { .. } => "attributes",
         Action::CreateLayer { .. } => "create_layer",
         Action::UpdateLayer { .. } => "update_layer",
@@ -221,6 +227,20 @@ fn sample_actions() -> Vec<Action> {
         },
         Action::Outline {
             source: UUID_A.into(),
+        },
+        Action::OffsetCurve {
+            source: UUID_A.into(),
+            distance: 2.0,
+            plane_normal: [0.0, 0.0, 1.0],
+        },
+        Action::SplitCurve {
+            source: UUID_A.into(),
+            parameters: vec![0.25, 0.75],
+        },
+        Action::TrimCurve {
+            source: UUID_A.into(),
+            cutter: UUID_B.into(),
+            keep_point: [0.0, 5.0, 0.0],
         },
         Action::Attributes {
             source: UUID_A.into(),
@@ -583,7 +603,7 @@ fn every_current_batch_action_validates_and_stages_through_all_gates() {
 
 #[test]
 fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes() {
-    let expected_agent_tools: [&str; 42] = [
+    let expected_agent_tools: [&str; 46] = [
         "narwhal_application_info",
         "narwhal_context_pack",
         "narwhal_document_summary",
@@ -601,6 +621,10 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         "narwhal_measure",
         "narwhal_capture_view",
         "narwhal_export",
+        "narwhal_save",
+        "narwhal_save_as",
+        "narwhal_open",
+        "narwhal_import",
         "narwhal_frame",
         "narwhal_view",
         "narwhal_select",

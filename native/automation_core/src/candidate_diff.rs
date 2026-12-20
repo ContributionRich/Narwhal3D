@@ -637,6 +637,7 @@ fn is_sequence_field(op: &str, key: &str) -> bool {
             | ("loft", "sections")
             | ("join", "sources")
             | ("bevel", "edges")
+            | ("split_curve", "parameters")
             | ("create_group", "object_ids")
             | ("update_group", "add" | "remove")
             | ("command", "points" | "objects")
@@ -751,7 +752,7 @@ fn classify_action_field(op: &str, key: &str) -> ChangeCategory {
         | ("document_settings", _) => ChangeCategory::Attribute,
         (
             _,
-            "source" | "left" | "right" | "sections" | "sources" | "object_ids" | "objects"
+            "source" | "left" | "right" | "cutter" | "sections" | "sources" | "object_ids" | "objects"
             | "group_id" | "add" | "remove",
         ) => ChangeCategory::Reference,
         _ => ChangeCategory::GeometryParameter,
