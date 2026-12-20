@@ -2072,6 +2072,10 @@ def _nurbs_convert(shape):
     conversion. No surface/trim fitting, tolerance widening or iso-flag forcing
     is introduced. The live master remains unchanged, including its render mesh.
     """
+    return shape_from_bytes(_nurbs_convert_bytes(shape))
+
+
+def _nurbs_convert_bytes(shape):
     import ctypes
     from .. import native_geometry
 
@@ -2094,45 +2098,26 @@ def _nurbs_convert(shape):
         written = int(fn(source, len(data), output, required))
         if written != required:
             raise KernelError(f"exact NURBS conversion output changed ({written})")
-    return shape_from_bytes(bytes(output))
+    return bytes(output)
 
 
 def nurbs_control_points(shape):
-    """Every control point of `shape`'s exact NURBS form (surface poles, edge-curve poles
-    and vertices), as xyz tuples. The hull of these holds the whole shape, so a cage
-    around them reaches every point `cage_pole_map` will move."""
-    _need()
-    from OCP.BRep import BRep_Tool
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
-    from OCP.TopExp import TopExp
-    from OCP.TopoDS import TopoDS
-    from OCP.collections import (
-        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as TopTools_IndexedMapOfShape)
+    """Exact NURBS face poles, edge poles and vertices, in native map order."""
+    import ctypes
+    from .. import native_geometry
 
-    work = _nurbs_convert(shape)
-    out = []
-    for kind, cast in ((TopAbs_FACE, TopoDS.Face), (TopAbs_EDGE, TopoDS.Edge),
-                       (TopAbs_VERTEX, TopoDS.Vertex)):
-        m = TopTools_IndexedMapOfShape()
-        TopExp.MapShapes_s(work, kind, m)
-        for i in range(1, m.Extent() + 1):
-            sub = cast(m.FindKey(i))
-            if kind == TopAbs_FACE:
-                g = BRep_Tool.Surface_s(sub)
-                pts = [g.Pole(a, b) for a in range(1, g.NbUPoles() + 1)
-                       for b in range(1, g.NbVPoles() + 1)]
-            elif kind == TopAbs_EDGE:
-                if BRep_Tool.Degenerated_s(sub):
-                    continue
-                first, last = BRep_Tool.Range_s(sub)
-                g = BRep_Tool.Curve_s(sub, first, last)
-                if g is None:
-                    continue
-                pts = [g.Pole(k) for k in range(1, g.NbPoles() + 1)]
-            else:
-                pts = [BRep_Tool.Pnt_s(sub)]
-            out.extend((p.X(), p.Y(), p.Z()) for p in pts)
-    return out
+    _need()
+    data = _nurbs_convert_bytes(shape)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "nurbs_control_points")
+        count = int(fn(data, len(data), None, 0))
+        if not 0 <= count <= native_geometry.MAX_BUFFER_BYTES // 8 or count % 3:
+            raise KernelError(f"native NURBS control points refused ({count})")
+        out = (ctypes.c_double * count)()
+        written = int(fn(data, len(data), out, count))
+        if written != count:
+            raise KernelError(f"native NURBS control points changed size ({written})")
+    return [(out[i], out[i + 1], out[i + 2]) for i in range(0, count, 3)]
 
 
 def cage_pole_map(shape, mapper, min_degree=3, target_tolerance=1e-3, max_levels=8):
@@ -2839,6 +2824,7 @@ def _native_distance_fn(native_geometry, name):
                                ctypes.c_char_p, sz],
         "face_plane": [ctypes.c_char_p, sz, dp],
         "schema1_volume": [ctypes.c_char_p, sz, dp],
+        "nurbs_control_points": [ctypes.c_char_p, sz, dp, sz],
         "kink_parameters": [ctypes.c_char_p, sz, dp, sz],
         "wire_samples": [ctypes.c_char_p, sz, ctypes.c_uint32, dp],
         "edge_ends": [ctypes.c_char_p, sz, ctypes.c_uint64, dp, ctypes.POINTER(ctypes.c_uint64)],

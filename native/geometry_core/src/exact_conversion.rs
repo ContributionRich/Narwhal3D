@@ -12,6 +12,13 @@ extern "C" {
         kind: *mut u32,
     ) -> i32;
 
+    fn narwhal_occt_adapter_nurbs_control_points(
+        input: *const u8,
+        length: usize,
+        output: *mut f64,
+        capacity: usize,
+        count: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_nurbs_convert_seam_safe(
         input: *const u8,
         length: usize,
@@ -309,6 +316,41 @@ pub unsafe extern "C" fn narwhal_geometry_core_master_brep_kind_v1(
         return ERROR_POLICY_REFUSED;
     }
     i64::from(kind)
+}
+
+/// XYZ triples from the exact seam-safe NURBS conversion output, in face, edge,
+/// and vertex map order. Returns the number of doubles; short outputs are untouched.
+/// # Safety
+/// Input and output spans must be valid and disjoint. Use trusted B-rep bytes or
+/// invoke under the kernel decoder supervisor.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_nurbs_control_points_v1(
+    input: *const u8,
+    length: usize,
+    output: *mut f64,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES / 8 {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(input, length)
+        || (capacity != 0 && !span_metadata_is_valid(output.cast_const(), capacity))
+        || spans_overlap(input, length, output.cast::<u8>(), capacity * 8)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut count = 0;
+        let status = unsafe {
+            narwhal_occt_adapter_nurbs_control_points(input, length, output, capacity, &mut count)
+        };
+        if status == ADAPTER_OK || status == ADAPTER_BUFFER_TOO_SMALL {
+            count as i64
+        } else {
+            adapter_error(status)
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
 
 /// Result of [`narwhal_geometry_core_document_differences_v1`].
@@ -1633,6 +1675,57 @@ mod tests {
             narwhal_geometry_core_shape_facts_v1(bytes.as_ptr(), bytes.len(), out.as_mut_ptr())
         };
         (status, out)
+    }
+
+    #[test]
+    fn nurbs_control_points_include_face_edge_and_vertex_rows() {
+        let source = box_bytes(2., 3., 4.);
+        let convert = |out: &mut [u8]| unsafe {
+            narwhal_geometry_core_nurbs_convert_seam_safe_v1(
+                source.as_ptr(),
+                source.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        let n = convert(&mut []);
+        assert!(n > 0);
+        let mut converted = vec![0; n as usize];
+        assert_eq!(convert(&mut converted), n);
+        let points = |out: &mut [f64]| unsafe {
+            narwhal_geometry_core_nurbs_control_points_v1(
+                converted.as_ptr(),
+                converted.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        // Six four-pole planes, twelve two-pole edges and eight vertices.
+        let required = 3 * (6 * 4 + 12 * 2 + 8);
+        assert_eq!(points(&mut []), required as i64);
+        let mut short = [-123.; 3];
+        assert_eq!(points(&mut short), required as i64);
+        assert_eq!(short, [-123.; 3]);
+        let mut output = vec![0.; required];
+        assert_eq!(points(&mut output), required as i64);
+        let mut vertices: Vec<_> = output[3 * 48..]
+            .chunks_exact(3)
+            .map(|p| (p[0] as i32, p[1] as i32, p[2] as i32))
+            .collect();
+        vertices.sort_unstable();
+        assert_eq!(
+            vertices,
+            [
+                (0, 0, 0),
+                (0, 0, 4),
+                (0, 3, 0),
+                (0, 3, 4),
+                (2, 0, 0),
+                (2, 0, 4),
+                (2, 3, 0),
+                (2, 3, 4)
+            ]
+        );
     }
 
     fn replayed(json: &str) -> Vec<u8> {

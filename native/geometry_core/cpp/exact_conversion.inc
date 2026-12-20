@@ -113,6 +113,54 @@ extern "C" std::int32_t narwhal_occt_adapter_master_brep_kind(
   } catch (...) { return kUnexpectedFailure; }
 }
 
+// Input is the output of the exact seam-safe converter. Read it once, as the old
+// Python enumerator did. BRep_Tool's overloads apply face/edge locations.
+extern "C" std::int32_t narwhal_occt_adapter_nurbs_control_points(
+    const std::uint8_t* input, std::size_t length, double* output,
+    std::size_t capacity, std::size_t* count) noexcept {
+  try {
+    const auto shape = deserialize_shape(input, length);
+    std::vector<double> points;
+    constexpr std::size_t max_values = (64 * 1024 * 1024) / sizeof(double);
+    const auto append = [&](const gp_Pnt& point) {
+      if (points.size() > max_values - 3) return false;
+      points.insert(points.end(), {point.X(), point.Y(), point.Z()});
+      return true;
+    };
+    ShapeMap faces, edges, vertices;
+    map_shapes(shape, TopAbs_FACE, faces);
+    map_shapes(shape, TopAbs_EDGE, edges);
+    map_shapes(shape, TopAbs_VERTEX, vertices);
+    for (int i = 1; i <= faces.Extent(); ++i) {
+      const auto surface = Handle(Geom_BSplineSurface)::DownCast(
+          BRep_Tool::Surface(TopoDS::Face(faces.FindKey(i))));
+      if (surface.IsNull()) return kKernelFailure;
+      for (int u = 1; u <= surface->NbUPoles(); ++u)
+        for (int v = 1; v <= surface->NbVPoles(); ++v)
+          if (!append(surface->Pole(u, v))) return kLimitExceeded;
+    }
+    for (int i = 1; i <= edges.Extent(); ++i) {
+      const auto edge = TopoDS::Edge(edges.FindKey(i));
+      if (BRep_Tool::Degenerated(edge)) continue;
+      double first = 0., last = 0.;
+      const auto basis = BRep_Tool::Curve(edge, first, last);
+      if (basis.IsNull()) continue;
+      const auto curve = Handle(Geom_BSplineCurve)::DownCast(basis);
+      if (curve.IsNull()) return kKernelFailure;
+      for (int k = 1; k <= curve->NbPoles(); ++k)
+        if (!append(curve->Pole(k))) return kLimitExceeded;
+    }
+    for (int i = 1; i <= vertices.Extent(); ++i)
+      if (!append(BRep_Tool::Pnt(TopoDS::Vertex(vertices.FindKey(i))))) return kLimitExceeded;
+    *count = points.size();
+    if (capacity < points.size()) return kBufferTooSmall;
+    if (!points.empty()) std::copy(points.begin(), points.end(), output);
+    return kOk;
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
 extern "C" std::int32_t narwhal_occt_adapter_conversion_fixture(
     std::uint32_t kind,std::uint8_t* output,std::size_t capacity,std::size_t* required) noexcept {
   try {
