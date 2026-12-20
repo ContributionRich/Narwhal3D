@@ -3,8 +3,13 @@
 //! Offline `Insert` command-state and request planning (#994).
 //!
 //! This module is a pure-Rust, offline V1 contract under `other_commands::insert::v1`.
+//! It builds directly on the shared document block table foundation in
+//! `narwhal_document_core::blocks` (`BlockTable`, `BlockDefinition`, `BlockInstance`,
+//! `BlockMember`, `BlockMemberKind`, `BlockLinkMode`, `AffineTransform4x4`,
+//! `ObjectId`, `BlockDefinitionId`, `LayerId`, `normalize_definition_name`, and
+//! `next_unique_definition_name`).
 //! It does not allocate a production `CommandId`, set `Executor::Native` in `catalog.rs`,
-//! add C ABI exports, touch Python files, or mutate any document directly.
+//! add C ABI exports, touch Python files, or mutate any live document directly.
 //!
 //! # State machine
 //!
@@ -23,7 +28,8 @@
 //! # OURS choices
 //!
 //! - The V1 record shapes, correlation/request rules, service correlation matching,
-//!   resource limits, and deterministic `Name 01` conflict renaming are this project's contract.
+//!   resource limits, and `BlockTable::next_unique_definition_name` (`Name_1`)
+//!   conflict renaming are this project's contract.
 //! - Scale of `0.0` on any axis is refused at option/input time without advancing stage;
 //!   non-finite scalars/points are rejected (`NonFinite`) without advancing the watermark.
 //! - `As=Group` and `As=Objects` always set `preserve_exact_analytic_members = true`
@@ -31,6 +37,13 @@
 
 pub mod v1 {
     use crate::protocol::{strip, Descriptor, OptionKind, OptionSpec, StepKind, Value};
+    pub use narwhal_document_core::blocks::{
+        fold_definition_name, normalize_definition_name, AffineTransform4x4, BlockDefinition,
+        BlockDefinitionId, BlockError, BlockInstance, BlockLinkMode, BlockMember, BlockMemberKind,
+        BlockTable, LayerId, MemberGeometryKind, ObjectId, ObjectState, MAX_BLOCK_DEFINITIONS,
+        MAX_BLOCK_MEMBERS, MAX_BLOCK_NAME_BYTES, MAX_NESTING_DEPTH, NIL_ID,
+    };
+    use narwhal_pure_core::detmath::DetMath;
     use std::collections::{BTreeMap, BTreeSet};
 
     /// Only schema version accepted or emitted by this module.
@@ -39,7 +52,7 @@ pub mod v1 {
     pub const MAX_RECORDS: usize = 65_536;
     /// OURS: maximum planned output instances in one plan.
     pub const MAX_OUTPUT_INSTANCES: usize = 65_536;
-    /// OURS: maximum UTF-8 byte length for any single text field.
+    /// OURS: maximum UTF-8 byte length for any single non-name text field.
     pub const MAX_TEXT_BYTES: usize = 16_384;
     /// OURS: maximum aggregate UTF-8/blob payload bytes across one envelope.
     pub const MAX_PAYLOAD_BYTES: usize = 33_554_432;
@@ -52,10 +65,6 @@ pub mod v1 {
 
     /// A world point or vector `[x, y, z]`.
     pub type Point3 = [f64; 3];
-    /// Row-major 4x4 homogeneous affine transform matrix.
-    pub type Matrix4 = [[f64; 4]; 4];
-    /// Stable 16-byte object identity. All-zero is nil and invalid.
-    pub type ObjectIdV1 = [u8; 16];
 
     /// Sub-object component kind.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,7 +77,7 @@ pub mod v1 {
     /// Typed sub-object reference.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct ComponentRefV1 {
-        pub owner_id: ObjectIdV1,
+        pub owner_id: ObjectId,
         pub kind: ComponentKindV1,
         pub occurrence: u32,
         pub revision: u64,
@@ -77,7 +86,7 @@ pub mod v1 {
     /// Object (or sub-object) reference pinned to an exact revision.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct OperandRefV1 {
-        pub object_id: ObjectIdV1,
+        pub object_id: ObjectId,
         pub revision: u64,
         pub component: Option<ComponentRefV1>,
     }
@@ -144,6 +153,9 @@ pub mod v1 {
         TessellatedGeometryRefused,
         DegenerateCPlaneAxis,
         InvalidLayer,
+        CycleDetected,
+        NestingDepthExceeded,
+        InvalidTransform,
     }
 
     /// Which typed field an error concerns.
@@ -157,7 +169,7 @@ pub mod v1 {
         DocumentRevision,
         CPlane,
         Operand,
-        ExistingDefinitions,
+        BlockTable,
         CurrentLayer,
         DefinitionName,
         FilePath,
@@ -172,6 +184,7 @@ pub mod v1 {
         ServiceKind,
         ServiceReply,
         Plan,
+        PlacedInstance,
         ConsumeIds,
         Family,
     }
@@ -261,20 +274,6 @@ pub mod v1 {
         KeepBoth,
     }
 
-    /// Block link mode. External models are always embedded, never linked.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum DefinitionLinkModeV1 {
-        Embedded,
-    }
-
-    /// Summary of an existing block definition supplied at `Session::begin`.
-    #[derive(Clone, Debug, PartialEq)]
-    pub struct DefinitionSummaryV1 {
-        pub name: String,
-        pub base_point: Point3,
-        pub member_count: usize,
-    }
-
     /// Current command options.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct InsertOptionsV1 {
@@ -300,7 +299,8 @@ pub mod v1 {
     pub struct FamilyInputV1 {
         pub operation: InsertOperationV1,
         pub cplane: CPlaneFrameV1,
-        pub existing_definitions: Vec<DefinitionSummaryV1>,
+        pub block_table: BlockTable,
+        pub current_layer_id: LayerId,
         pub current_layer: String,
         pub options: InsertOptionsV1,
     }
@@ -371,7 +371,7 @@ pub mod v1 {
         ExternalModelLoaded {
             incoming_name: String,
             base_point: Point3,
-            member_count: usize,
+            members: Vec<BlockMember>,
             exact_members_preserved: bool,
             source_sha256: [u8; 32],
         },
@@ -379,7 +379,7 @@ pub mod v1 {
             incoming_name: String,
             existing_name: String,
             base_point: Point3,
-            member_count: usize,
+            members: Vec<BlockMember>,
             exact_members_preserved: bool,
             source_sha256: [u8; 32],
         },
@@ -510,16 +510,45 @@ pub mod v1 {
         ExistingSingleRecordOnApply,
     }
 
+    /// Resolved world placement for one exploded geometry member (`As=Group` or `As=Objects`).
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct PlacedMemberV1 {
+        pub source_object_id: ObjectId,
+        pub layer_id: LayerId,
+        pub kind: MemberGeometryKind,
+        pub transform: AffineTransform4x4,
+        pub preserve_exact_analytic_members: bool,
+    }
+
+    /// Result of applying a validated [`PlanV1`] onto a [`BlockTable`].
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum PlacementOutcomeV1 {
+        BlockInstance(BlockInstance),
+        Group {
+            layer_id: LayerId,
+            members: Vec<PlacedMemberV1>,
+            preserve_exact_analytic_members: bool,
+        },
+        Objects {
+            layer_id: LayerId,
+            members: Vec<PlacedMemberV1>,
+            preserve_exact_analytic_members: bool,
+        },
+    }
+
     /// Operation-specific plan payload emitted when `Session::feed` reaches `Ready`.
     #[derive(Clone, Debug, PartialEq)]
     pub enum FamilyPlanV1 {
         Insert {
+            definition_id: BlockDefinitionId,
             definition_name: String,
             source_file: Option<String>,
             source_sha256: Option<[u8; 32]>,
-            link_mode: DefinitionLinkModeV1,
+            link_mode: BlockLinkMode,
             conflict_resolution: Option<ConflictResolutionV1>,
+            external_members: Vec<BlockMember>,
             insert_as: InsertAsV1,
+            current_layer_id: LayerId,
             current_layer: String,
             base_point: Point3,
             insertion_point: Point3,
@@ -527,7 +556,8 @@ pub mod v1 {
             angle_degrees: f64,
             angle_radians: f64,
             cplane: CPlaneFrameV1,
-            transform: Matrix4,
+            transform: AffineTransform4x4,
+            placed_instance: Option<BlockInstance>,
             preserve_exact_analytic_members: bool,
         },
     }
@@ -538,13 +568,13 @@ pub mod v1 {
         pub schema_version: u32,
         pub correlation: CorrelationV1,
         pub expected_operands: Vec<OperandRefV1>,
-        pub consume_ids: Vec<ObjectIdV1>,
+        pub consume_ids: Vec<ObjectId>,
         pub history_intent: HistoryIntentV1,
         pub family: FamilyPlanV1,
     }
 
     impl PlanV1 {
-        /// Validate schema version, correlation, bounds, scale, exactness, and transform math.
+        /// Validate schema version, correlation, bounds, scale, exactness, instance, and transform math.
         pub fn validate(&self) -> Result<(), ErrorV1> {
             if self.schema_version != SCHEMA_VERSION {
                 return Err(ErrorV1::new(
@@ -591,7 +621,7 @@ pub mod v1 {
                 validate_operand(operand)?;
             }
             for id in &self.consume_ids {
-                if *id == [0; 16] {
+                if *id == NIL_ID {
                     return Err(ErrorV1::new(
                         ErrorCodeV1::InvalidIdentity,
                         corr,
@@ -603,12 +633,15 @@ pub mod v1 {
             }
             match &self.family {
                 FamilyPlanV1::Insert {
+                    definition_id,
                     definition_name,
                     source_file,
                     source_sha256,
                     link_mode,
-                    conflict_resolution: _,
-                    insert_as: _,
+                    conflict_resolution,
+                    external_members,
+                    insert_as,
+                    current_layer_id,
                     current_layer,
                     base_point,
                     insertion_point,
@@ -617,8 +650,27 @@ pub mod v1 {
                     angle_radians,
                     cplane,
                     transform,
+                    placed_instance,
                     preserve_exact_analytic_members,
                 } => {
+                    if *definition_id == NIL_ID {
+                        return Err(ErrorV1::new(
+                            ErrorCodeV1::InvalidIdentity,
+                            corr,
+                            FamilyFieldV1::Plan,
+                            "Insert: block definition identity cannot be nil",
+                            false,
+                        ));
+                    }
+                    if *current_layer_id == NIL_ID {
+                        return Err(ErrorV1::new(
+                            ErrorCodeV1::InvalidLayer,
+                            corr,
+                            FamilyFieldV1::CurrentLayer,
+                            "Insert: current layer identity cannot be nil",
+                            false,
+                        ));
+                    }
                     match (&source_file, &source_sha256) {
                         (None, Some(_)) => {
                             return Err(ErrorV1::new(
@@ -649,12 +701,42 @@ pub mod v1 {
                         }
                         _ => {}
                     }
-                    if *link_mode != DefinitionLinkModeV1::Embedded {
+                    if source_file.is_some() {
+                        if *link_mode != BlockLinkMode::Embedded {
+                            return Err(ErrorV1::new(
+                                ErrorCodeV1::UnsupportedRoute,
+                                corr,
+                                FamilyFieldV1::Plan,
+                                "Insert: external models must be embedded",
+                                false,
+                            ));
+                        }
+                        if *conflict_resolution != Some(ConflictResolutionV1::KeepExisting) {
+                            if external_members.is_empty() {
+                                return Err(ErrorV1::new(
+                                    ErrorCodeV1::EmptyMembers,
+                                    corr,
+                                    FamilyFieldV1::Plan,
+                                    "Insert: external definition requires non-empty members",
+                                    false,
+                                ));
+                            }
+                            validate_members_slice(external_members, corr, FamilyFieldV1::Plan)?;
+                        } else if !external_members.is_empty() {
+                            return Err(ErrorV1::new(
+                                ErrorCodeV1::ReplyMismatch,
+                                corr,
+                                FamilyFieldV1::Plan,
+                                "Insert: KeepExisting plan must not carry external replacement members",
+                                false,
+                            ));
+                        }
+                    } else if !external_members.is_empty() {
                         return Err(ErrorV1::new(
-                            ErrorCodeV1::UnsupportedRoute,
+                            ErrorCodeV1::ReplyMismatch,
                             corr,
                             FamilyFieldV1::Plan,
-                            "Insert: only embedded definitions are supported",
+                            "Insert: existing definition plan must not carry external members",
                             false,
                         ));
                     }
@@ -667,14 +749,9 @@ pub mod v1 {
                             false,
                         ));
                     }
-                    let mut payload_bytes = 0usize;
-                    validate_nonempty_text(
-                        definition_name,
-                        &mut payload_bytes,
-                        corr,
-                        FamilyFieldV1::DefinitionName,
-                        "Insert: definition name is empty",
-                    )?;
+                    normalize_definition_name(definition_name)
+                        .map_err(|err| map_block_error(err, corr, FamilyFieldV1::DefinitionName))?;
+                    let mut payload_bytes = definition_name.len();
                     if let Some(path) = source_file {
                         validate_nonempty_text(
                             path,
@@ -734,19 +811,9 @@ pub mod v1 {
                             false,
                         ));
                     }
-                    for row in transform {
-                        for value in row {
-                            if !value.is_finite() {
-                                return Err(ErrorV1::new(
-                                    ErrorCodeV1::NonFinite,
-                                    corr,
-                                    FamilyFieldV1::Plan,
-                                    "Insert: transform contains non-finite value",
-                                    false,
-                                ));
-                            }
-                        }
-                    }
+                    transform
+                        .validate()
+                        .map_err(|err| map_block_error(err, corr, FamilyFieldV1::Plan))?;
                     let expected = build_insert_transform(
                         *base_point,
                         *insertion_point,
@@ -755,7 +822,7 @@ pub mod v1 {
                         cplane.z_axis,
                         corr,
                     )?;
-                    if !matrices_close(transform, &expected, TRANSFORM_VERIFY_TOL) {
+                    if !transform.approx_eq(&expected, TRANSFORM_VERIFY_TOL) {
                         return Err(ErrorV1::new(
                             ErrorCodeV1::ReplyMismatch,
                             corr,
@@ -764,10 +831,306 @@ pub mod v1 {
                             false,
                         ));
                     }
+                    match (*insert_as, placed_instance) {
+                        (InsertAsV1::BlockInstance, Some(instance)) => {
+                            if instance.id == NIL_ID {
+                                return Err(ErrorV1::new(
+                                    ErrorCodeV1::InvalidIdentity,
+                                    corr,
+                                    FamilyFieldV1::PlacedInstance,
+                                    "Insert: placed block instance id cannot be nil",
+                                    false,
+                                ));
+                            }
+                            if instance.definition_id != *definition_id {
+                                return Err(ErrorV1::new(
+                                    ErrorCodeV1::ReplyMismatch,
+                                    corr,
+                                    FamilyFieldV1::PlacedInstance,
+                                    "Insert: placed instance definition_id disagrees with plan",
+                                    false,
+                                ));
+                            }
+                            if instance.layer_id != *current_layer_id {
+                                return Err(ErrorV1::new(
+                                    ErrorCodeV1::ReplyMismatch,
+                                    corr,
+                                    FamilyFieldV1::PlacedInstance,
+                                    "Insert: placed instance layer_id disagrees with plan",
+                                    false,
+                                ));
+                            }
+                            if instance.state != ObjectState::Normal
+                                || !instance.group_ids.is_empty()
+                            {
+                                return Err(ErrorV1::new(
+                                    ErrorCodeV1::ReplyMismatch,
+                                    corr,
+                                    FamilyFieldV1::PlacedInstance,
+                                    "Insert: newly placed block instance must be Normal and ungrouped",
+                                    false,
+                                ));
+                            }
+                            instance.transform.validate().map_err(|err| {
+                                map_block_error(err, corr, FamilyFieldV1::PlacedInstance)
+                            })?;
+                            if !instance
+                                .transform
+                                .approx_eq(transform, TRANSFORM_VERIFY_TOL)
+                            {
+                                return Err(ErrorV1::new(
+                                    ErrorCodeV1::ReplyMismatch,
+                                    corr,
+                                    FamilyFieldV1::PlacedInstance,
+                                    "Insert: placed instance transform disagrees with plan",
+                                    false,
+                                ));
+                            }
+                        }
+                        (InsertAsV1::BlockInstance, None) => {
+                            return Err(ErrorV1::new(
+                                ErrorCodeV1::ReplyMismatch,
+                                corr,
+                                FamilyFieldV1::PlacedInstance,
+                                "Insert: As=BlockInstance plan requires a placed BlockInstance",
+                                false,
+                            ));
+                        }
+                        (InsertAsV1::Group | InsertAsV1::Objects, Some(_)) => {
+                            return Err(ErrorV1::new(
+                                ErrorCodeV1::ReplyMismatch,
+                                corr,
+                                FamilyFieldV1::PlacedInstance,
+                                "Insert: As=Group/Objects plan must not carry a BlockInstance",
+                                false,
+                            ));
+                        }
+                        (InsertAsV1::Group | InsertAsV1::Objects, None) => {}
+                    }
                 }
             }
             Ok(())
         }
+
+        /// Transactionally applies this validated plan onto `table`, adding/updating external
+        /// definitions as planned and placing either a `#1270` [`BlockInstance`] (`As=BlockInstance`)
+        /// or exact composed member placements (`As=Group` / `As=Objects`).
+        pub fn apply_to_block_table(
+            &self,
+            table: &mut BlockTable,
+        ) -> Result<PlacementOutcomeV1, ErrorV1> {
+            self.validate()?;
+            let corr = Some(self.correlation);
+            let FamilyPlanV1::Insert {
+                definition_id,
+                definition_name,
+                source_file,
+                source_sha256: _,
+                link_mode,
+                conflict_resolution,
+                external_members,
+                insert_as,
+                current_layer_id,
+                current_layer: _,
+                base_point,
+                insertion_point: _,
+                scale: _,
+                angle_degrees: _,
+                angle_radians: _,
+                cplane: _,
+                transform,
+                placed_instance,
+                preserve_exact_analytic_members,
+            } = &self.family;
+
+            let mut next = table.clone();
+            if source_file.is_some() {
+                match conflict_resolution {
+                    Some(ConflictResolutionV1::KeepExisting) => {
+                        let existing = next.definition(*definition_id).ok_or_else(|| {
+                            ErrorV1::new(
+                                ErrorCodeV1::UnknownDefinition,
+                                corr,
+                                FamilyFieldV1::BlockTable,
+                                "Insert: KeepExisting definition is missing from block table",
+                                false,
+                            )
+                        })?;
+                        if fold_definition_name(&existing.name)
+                            != fold_definition_name(definition_name)
+                        {
+                            return Err(ErrorV1::new(
+                                ErrorCodeV1::ReplyMismatch,
+                                corr,
+                                FamilyFieldV1::DefinitionName,
+                                "Insert: KeepExisting definition name disagrees with block table",
+                                false,
+                            ));
+                        }
+                    }
+                    Some(ConflictResolutionV1::Replace) => {
+                        next.update_definition_metadata(
+                            *definition_id,
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            *base_point,
+                            *link_mode,
+                            None,
+                        )
+                        .map_err(|err| map_block_error(err, corr, FamilyFieldV1::BlockTable))?;
+                        next.set_definition_members(*definition_id, external_members.clone())
+                            .map_err(|err| map_block_error(err, corr, FamilyFieldV1::BlockTable))?;
+                    }
+                    Some(ConflictResolutionV1::KeepBoth) | None => {
+                        let new_def = BlockDefinition {
+                            id: *definition_id,
+                            name: definition_name.clone(),
+                            description: String::new(),
+                            url: String::new(),
+                            url_description: String::new(),
+                            base_point: *base_point,
+                            link_mode: *link_mode,
+                            link_path: None,
+                            members: external_members.clone(),
+                        };
+                        next.add_definition(new_def)
+                            .map_err(|err| map_block_error(err, corr, FamilyFieldV1::BlockTable))?;
+                    }
+                }
+            } else {
+                let existing = next.definition(*definition_id).ok_or_else(|| {
+                    ErrorV1::new(
+                        ErrorCodeV1::UnknownDefinition,
+                        corr,
+                        FamilyFieldV1::BlockTable,
+                        "Insert: target block definition is missing from block table",
+                        false,
+                    )
+                })?;
+                if existing.members.is_empty() {
+                    return Err(ErrorV1::new(
+                        ErrorCodeV1::EmptyMembers,
+                        corr,
+                        FamilyFieldV1::BlockTable,
+                        format!(
+                            "Insert: block definition '{}' has no members",
+                            existing.name
+                        ),
+                        false,
+                    ));
+                }
+            }
+
+            let outcome = match insert_as {
+                InsertAsV1::BlockInstance => {
+                    let instance = placed_instance.clone().ok_or_else(|| {
+                        ErrorV1::new(
+                            ErrorCodeV1::ReplyMismatch,
+                            corr,
+                            FamilyFieldV1::PlacedInstance,
+                            "Insert: missing placed BlockInstance",
+                            false,
+                        )
+                    })?;
+                    next.add_instance(instance.clone())
+                        .map_err(|err| map_block_error(err, corr, FamilyFieldV1::PlacedInstance))?;
+                    PlacementOutcomeV1::BlockInstance(instance)
+                }
+                InsertAsV1::Group => {
+                    let members =
+                        expand_definition_members(&next, *definition_id, *transform, corr)?;
+                    PlacementOutcomeV1::Group {
+                        layer_id: *current_layer_id,
+                        members,
+                        preserve_exact_analytic_members: *preserve_exact_analytic_members,
+                    }
+                }
+                InsertAsV1::Objects => {
+                    let members =
+                        expand_definition_members(&next, *definition_id, *transform, corr)?;
+                    PlacementOutcomeV1::Objects {
+                        layer_id: *current_layer_id,
+                        members,
+                        preserve_exact_analytic_members: *preserve_exact_analytic_members,
+                    }
+                }
+            };
+
+            *table = next;
+            Ok(outcome)
+        }
+    }
+
+    fn expand_definition_members(
+        table: &BlockTable,
+        root_def_id: BlockDefinitionId,
+        root_transform: AffineTransform4x4,
+        corr: Option<CorrelationV1>,
+    ) -> Result<Vec<PlacedMemberV1>, ErrorV1> {
+        let mut out = Vec::new();
+        let mut stack: Vec<(BlockDefinitionId, AffineTransform4x4, usize)> =
+            vec![(root_def_id, root_transform, 0usize)];
+
+        while let Some((def_id, world_xform, depth)) = stack.pop() {
+            let def = table.definition(def_id).ok_or_else(|| {
+                ErrorV1::new(
+                    ErrorCodeV1::UnknownDefinition,
+                    corr,
+                    FamilyFieldV1::BlockTable,
+                    "Insert: referenced nested definition is missing from block table",
+                    false,
+                )
+            })?;
+            // Push in reverse order for nested instances so DFS preserves declaration order.
+            let mut nested_children = Vec::new();
+            for member in &def.members {
+                match member.kind {
+                    BlockMemberKind::Geometry { object_id, kind } => {
+                        if out.len() >= MAX_OUTPUT_INSTANCES {
+                            return Err(ErrorV1::new(
+                                ErrorCodeV1::LimitExceeded,
+                                corr,
+                                FamilyFieldV1::Plan,
+                                "Insert: expanded member count exceeds output limit",
+                                false,
+                            ));
+                        }
+                        out.push(PlacedMemberV1 {
+                            source_object_id: object_id,
+                            layer_id: member.layer_id,
+                            kind,
+                            transform: world_xform,
+                            preserve_exact_analytic_members: true,
+                        });
+                    }
+                    BlockMemberKind::NestedInstance {
+                        instance_id: _,
+                        definition_id,
+                        transform,
+                    } => {
+                        let next_depth = depth + 1;
+                        if next_depth > MAX_NESTING_DEPTH {
+                            return Err(ErrorV1::new(
+                                ErrorCodeV1::NestingDepthExceeded,
+                                corr,
+                                FamilyFieldV1::BlockTable,
+                                "Insert: nested block expansion exceeds maximum nesting depth",
+                                false,
+                            ));
+                        }
+                        let child_xform = world_xform
+                            .compose(&transform)
+                            .map_err(|err| map_block_error(err, corr, FamilyFieldV1::Plan))?;
+                        nested_children.push((definition_id, child_xform, next_depth));
+                    }
+                }
+            }
+            for child in nested_children.into_iter().rev() {
+                stack.push(child);
+            }
+        }
+        Ok(out)
     }
 
     /// Build the protocol descriptor for `Insert` (offline metadata only; not registered in catalog).
@@ -841,17 +1204,22 @@ pub mod v1 {
         path: String,
         source_sha256: Option<[u8; 32]>,
         incoming_name: String,
+        existing_id: BlockDefinitionId,
         existing_name: String,
-        base_point: Point3,
+        incoming_base_point: Point3,
+        incoming_members: Vec<BlockMember>,
     }
 
     #[derive(Clone, Debug)]
     struct ResolvedSource {
+        definition_id: BlockDefinitionId,
         definition_name: String,
         base_point: Point3,
+        link_mode: BlockLinkMode,
         source_file: Option<String>,
         source_sha256: Option<[u8; 32]>,
         conflict_resolution: Option<ConflictResolutionV1>,
+        external_members: Vec<BlockMember>,
     }
 
     /// Independent offline `Insert` session.
@@ -862,7 +1230,8 @@ pub mod v1 {
         correlation: CorrelationV1,
         revision: u64,
         cplane: CPlaneFrameV1,
-        existing_definitions: BTreeMap<String, DefinitionSummaryV1>,
+        block_table: BlockTable,
+        current_layer_id: LayerId,
         current_layer: String,
         options: InsertOptionsV1,
         stage: StageV1,
@@ -877,7 +1246,7 @@ pub mod v1 {
     impl Session {
         /// Validate initial snapshot and begin at `DefinitionOrFile`.
         pub fn begin(input: InputV1) -> Result<(Self, StepV1), ErrorV1> {
-            let existing_definitions = validate_input(&input)?;
+            validate_input(&input)?;
             let correlation = input.correlation;
             let session = Self {
                 session_id: correlation.session_id,
@@ -885,7 +1254,8 @@ pub mod v1 {
                 correlation,
                 revision: correlation.document_revision,
                 cplane: input.family.cplane,
-                existing_definitions,
+                block_table: input.family.block_table,
+                current_layer_id: input.family.current_layer_id,
                 current_layer: strip(&input.family.current_layer).to_owned(),
                 options: input.family.options,
                 stage: StageV1::DefinitionOrFile,
@@ -951,6 +1321,11 @@ pub mod v1 {
         /// Current command options.
         pub fn options(&self) -> &InsertOptionsV1 {
             &self.options
+        }
+
+        /// Read-only view of the session's [`BlockTable`] snapshot.
+        pub fn block_table(&self) -> &BlockTable {
+            &self.block_table
         }
 
         /// Last accepted event correlation.
@@ -1368,45 +1743,49 @@ pub mod v1 {
                     "Insert: block definition was already chosen",
                 ));
             }
-            let trimmed = strip(raw_name);
-            if trimmed.is_empty() {
-                return Ok(self.non_terminal_refusal(
-                    ErrorCodeV1::InvalidDefinitionName,
-                    FamilyFieldV1::DefinitionName,
-                    "Insert: block definition name is required",
-                ));
-            }
-            let key = trimmed.to_lowercase();
-            if let Some(summary) = self.existing_definitions.get(&key) {
-                if summary.member_count == 0 {
+            let normalized = match normalize_definition_name(raw_name) {
+                Ok(name) => name,
+                Err(_) => {
+                    return Ok(self.non_terminal_refusal(
+                        ErrorCodeV1::InvalidDefinitionName,
+                        FamilyFieldV1::DefinitionName,
+                        "Insert: block definition name is invalid",
+                    ));
+                }
+            };
+            if let Some(def) = self.block_table.definition_by_name(&normalized) {
+                if def.members.is_empty() {
                     return Ok(self.non_terminal_refusal(
                         ErrorCodeV1::EmptyMembers,
                         FamilyFieldV1::DefinitionName,
-                        format!("Insert: block definition '{}' has no members", summary.name),
+                        format!("Insert: block definition '{}' has no members", def.name),
                     ));
                 }
                 self.resolved_source = Some(ResolvedSource {
-                    definition_name: summary.name.clone(),
-                    base_point: summary.base_point,
+                    definition_id: def.id,
+                    definition_name: def.name.clone(),
+                    base_point: def.base_point,
+                    link_mode: def.link_mode,
                     source_file: None,
                     source_sha256: None,
                     conflict_resolution: None,
+                    external_members: Vec::new(),
                 });
                 self.stage = StageV1::InsertionPoint;
                 return Ok(self.await_current());
             }
 
             let candidates: Vec<String> = self
-                .existing_definitions
-                .values()
+                .block_table
+                .definitions()
                 .map(|d| d.name.clone())
                 .collect();
-            let suggestions = suggest_close_names(trimmed, &candidates, MAX_CLOSE_MATCHES);
+            let suggestions = suggest_close_names(&normalized, &candidates, MAX_CLOSE_MATCHES);
             let diagnostic = if suggestions.is_empty() {
-                format!("Insert: block definition '{trimmed}' was not found")
+                format!("Insert: block definition '{normalized}' was not found")
             } else {
                 format!(
-                    "Insert: block definition '{trimmed}' was not found; close matches: {}",
+                    "Insert: block definition '{normalized}' was not found; close matches: {}",
                     suggestions.join(", ")
                 )
             };
@@ -1487,28 +1866,80 @@ pub mod v1 {
                     "Insert: missing pending conflict state",
                 ));
             };
-            let (resolved_name, resolved_base) = match resolution {
+            let source = match resolution {
                 ConflictResolutionV1::KeepExisting => {
-                    let base = self
-                        .existing_definitions
-                        .get(&conflict.existing_name.to_lowercase())
-                        .map(|d| d.base_point)
-                        .unwrap_or(conflict.base_point);
-                    (conflict.existing_name, base)
+                    let existing = self
+                        .block_table
+                        .definition(conflict.existing_id)
+                        .ok_or_else(|| {
+                            self.error(
+                                ErrorCodeV1::UnknownDefinition,
+                                Some(self.correlation),
+                                FamilyFieldV1::ConflictResolution,
+                                "Insert: existing block definition is missing from block table",
+                            )
+                        })?;
+                    ResolvedSource {
+                        definition_id: existing.id,
+                        definition_name: existing.name.clone(),
+                        base_point: existing.base_point,
+                        link_mode: existing.link_mode,
+                        source_file: Some(conflict.path),
+                        source_sha256: conflict.source_sha256,
+                        conflict_resolution: Some(resolution),
+                        external_members: Vec::new(),
+                    }
                 }
-                ConflictResolutionV1::Replace => (conflict.existing_name, conflict.base_point),
-                ConflictResolutionV1::KeepBoth => (
-                    next_available_name(&conflict.incoming_name, &self.existing_definitions),
-                    conflict.base_point,
-                ),
+                ConflictResolutionV1::Replace => {
+                    let mut check_table = self.block_table.clone();
+                    check_table
+                        .set_definition_members(
+                            conflict.existing_id,
+                            conflict.incoming_members.clone(),
+                        )
+                        .map_err(|err| {
+                            map_block_error(
+                                err,
+                                Some(self.correlation),
+                                FamilyFieldV1::ConflictResolution,
+                            )
+                        })?;
+                    ResolvedSource {
+                        definition_id: conflict.existing_id,
+                        definition_name: conflict.existing_name,
+                        base_point: conflict.incoming_base_point,
+                        link_mode: BlockLinkMode::Embedded,
+                        source_file: Some(conflict.path),
+                        source_sha256: conflict.source_sha256,
+                        conflict_resolution: Some(resolution),
+                        external_members: conflict.incoming_members,
+                    }
+                }
+                ConflictResolutionV1::KeepBoth => {
+                    let unique_name = self
+                        .block_table
+                        .next_unique_definition_name(&conflict.incoming_name)
+                        .map_err(|err| {
+                            map_block_error(
+                                err,
+                                Some(self.correlation),
+                                FamilyFieldV1::ConflictResolution,
+                            )
+                        })?;
+                    let new_id = next_definition_id(&self.block_table, Some(self.correlation))?;
+                    ResolvedSource {
+                        definition_id: new_id,
+                        definition_name: unique_name,
+                        base_point: conflict.incoming_base_point,
+                        link_mode: BlockLinkMode::Embedded,
+                        source_file: Some(conflict.path),
+                        source_sha256: conflict.source_sha256,
+                        conflict_resolution: Some(resolution),
+                        external_members: conflict.incoming_members,
+                    }
+                }
             };
-            self.resolved_source = Some(ResolvedSource {
-                definition_name: resolved_name,
-                base_point: resolved_base,
-                source_file: Some(conflict.path),
-                source_sha256: conflict.source_sha256,
-                conflict_resolution: Some(resolution),
-            });
+            self.resolved_source = Some(source);
             self.stage = StageV1::InsertionPoint;
             Ok(self.await_current())
         }
@@ -1637,6 +2068,24 @@ pub mod v1 {
                 self.cplane.z_axis,
                 Some(self.correlation),
             )?;
+            let placed_instance = match self.options.insert_as {
+                InsertAsV1::BlockInstance => Some(BlockInstance {
+                    id: next_object_id(&self.block_table, Some(self.correlation))?,
+                    definition_id: source.definition_id,
+                    transform,
+                    layer_id: self.current_layer_id,
+                    state: ObjectState::Normal,
+                    group_ids: Vec::new(),
+                }),
+                InsertAsV1::Group | InsertAsV1::Objects => None,
+            };
+            let link_mode = if source.source_file.is_some()
+                && source.conflict_resolution != Some(ConflictResolutionV1::KeepExisting)
+            {
+                BlockLinkMode::Embedded
+            } else {
+                source.link_mode
+            };
             let plan = PlanV1 {
                 schema_version: SCHEMA_VERSION,
                 correlation: self.correlation,
@@ -1644,12 +2093,15 @@ pub mod v1 {
                 consume_ids: Vec::new(),
                 history_intent: HistoryIntentV1::ExistingSingleRecordOnApply,
                 family: FamilyPlanV1::Insert {
+                    definition_id: source.definition_id,
                     definition_name: source.definition_name.clone(),
                     source_file: source.source_file.clone(),
                     source_sha256: source.source_sha256,
-                    link_mode: DefinitionLinkModeV1::Embedded,
+                    link_mode,
                     conflict_resolution: source.conflict_resolution,
+                    external_members: source.external_members.clone(),
                     insert_as: self.options.insert_as,
+                    current_layer_id: self.current_layer_id,
                     current_layer: self.current_layer.clone(),
                     base_point: source.base_point,
                     insertion_point,
@@ -1658,6 +2110,7 @@ pub mod v1 {
                     angle_radians,
                     cplane: self.cplane,
                     transform,
+                    placed_instance,
                     preserve_exact_analytic_members: true,
                 },
             };
@@ -1747,31 +2200,32 @@ pub mod v1 {
                 FamilyServiceResultV1::ExternalModelLoaded {
                     incoming_name,
                     base_point,
-                    member_count,
+                    members,
                     exact_members_preserved,
                     source_sha256,
                 } => {
-                    let trimmed = strip(&incoming_name);
-                    if trimmed.is_empty() {
-                        return Err(self.error(
-                            ErrorCodeV1::InvalidDefinitionName,
-                            Some(*event),
-                            FamilyFieldV1::ServiceReply,
-                            "Insert: loaded model has empty definition name",
-                        ));
-                    }
-                    if member_count == 0 {
+                    let normalized_in =
+                        normalize_definition_name(&incoming_name).map_err(|err| {
+                            map_block_error(err, Some(*event), FamilyFieldV1::ServiceReply)
+                        })?;
+                    if members.is_empty() {
                         return Ok(StepOutcomeV1::Refused {
                             error: ErrorV1::new(
                                 ErrorCodeV1::EmptyMembers,
                                 Some(*event),
                                 FamilyFieldV1::ServiceReply,
-                                format!("Insert: external model '{trimmed}' has no members"),
+                                format!("Insert: external model '{normalized_in}' has no members"),
                                 false,
                             ),
                             terminal: true,
                         });
                     }
+                    validate_external_members(
+                        &members,
+                        &self.block_table,
+                        Some(*event),
+                        FamilyFieldV1::ServiceReply,
+                    )?;
                     if !exact_members_preserved {
                         return Ok(StepOutcomeV1::Refused {
                             error: ErrorV1::new(
@@ -1792,26 +2246,31 @@ pub mod v1 {
                             "Insert: external model source SHA-256 digest cannot be nil",
                         ));
                     }
-                    let key = trimmed.to_lowercase();
-                    if let Some(existing) = self.existing_definitions.get(&key) {
+                    if let Some(existing) = self.block_table.definition_by_name(&normalized_in) {
                         self.pending = None;
                         self.pending_conflict = Some(PendingConflict {
                             path,
                             source_sha256: Some(source_sha256),
-                            incoming_name: trimmed.to_owned(),
+                            incoming_name: normalized_in,
+                            existing_id: existing.id,
                             existing_name: existing.name.clone(),
-                            base_point,
+                            incoming_base_point: base_point,
+                            incoming_members: members,
                         });
                         self.stage = StageV1::ConflictResolution;
                         return Ok(self.await_current());
                     }
+                    let definition_id = next_definition_id(&self.block_table, Some(*event))?;
                     self.pending = None;
                     self.resolved_source = Some(ResolvedSource {
-                        definition_name: trimmed.to_owned(),
+                        definition_id,
+                        definition_name: normalized_in,
                         base_point,
+                        link_mode: BlockLinkMode::Embedded,
                         source_file: Some(path),
                         source_sha256: Some(source_sha256),
                         conflict_resolution: None,
+                        external_members: members,
                     });
                     self.stage = StageV1::InsertionPoint;
                     Ok(self.await_current())
@@ -1820,32 +2279,36 @@ pub mod v1 {
                     incoming_name,
                     existing_name,
                     base_point,
-                    member_count,
+                    members,
                     exact_members_preserved,
                     source_sha256,
                 } => {
-                    let trimmed_in = strip(&incoming_name);
-                    let trimmed_ex = strip(&existing_name);
-                    if trimmed_in.is_empty() || trimmed_ex.is_empty() {
-                        return Err(self.error(
-                            ErrorCodeV1::InvalidDefinitionName,
-                            Some(*event),
-                            FamilyFieldV1::ServiceReply,
-                            "Insert: conflict reply has empty definition name",
-                        ));
-                    }
-                    if member_count == 0 {
+                    let normalized_in =
+                        normalize_definition_name(&incoming_name).map_err(|err| {
+                            map_block_error(err, Some(*event), FamilyFieldV1::ServiceReply)
+                        })?;
+                    let normalized_ex =
+                        normalize_definition_name(&existing_name).map_err(|err| {
+                            map_block_error(err, Some(*event), FamilyFieldV1::ServiceReply)
+                        })?;
+                    if members.is_empty() {
                         return Ok(StepOutcomeV1::Refused {
                             error: ErrorV1::new(
                                 ErrorCodeV1::EmptyMembers,
                                 Some(*event),
                                 FamilyFieldV1::ServiceReply,
-                                format!("Insert: external model '{trimmed_in}' has no members"),
+                                format!("Insert: external model '{normalized_in}' has no members"),
                                 false,
                             ),
                             terminal: true,
                         });
                     }
+                    validate_external_members(
+                        &members,
+                        &self.block_table,
+                        Some(*event),
+                        FamilyFieldV1::ServiceReply,
+                    )?;
                     if !exact_members_preserved {
                         return Ok(StepOutcomeV1::Refused {
                             error: ErrorV1::new(
@@ -1866,13 +2329,28 @@ pub mod v1 {
                             "Insert: external model conflict SHA-256 digest cannot be nil",
                         ));
                     }
+                    let existing = self
+                        .block_table
+                        .definition_by_name(&normalized_ex)
+                        .ok_or_else(|| {
+                            self.error(
+                                ErrorCodeV1::UnknownDefinition,
+                                Some(*event),
+                                FamilyFieldV1::ServiceReply,
+                                format!(
+                                    "Insert: conflicting definition '{normalized_ex}' was not found in block table"
+                                ),
+                            )
+                        })?;
                     self.pending = None;
                     self.pending_conflict = Some(PendingConflict {
                         path,
                         source_sha256: Some(source_sha256),
-                        incoming_name: trimmed_in.to_owned(),
-                        existing_name: trimmed_ex.to_owned(),
-                        base_point,
+                        incoming_name: normalized_in,
+                        existing_id: existing.id,
+                        existing_name: existing.name.clone(),
+                        incoming_base_point: base_point,
+                        incoming_members: members,
                     });
                     self.stage = StageV1::ConflictResolution;
                     Ok(self.await_current())
@@ -1881,7 +2359,8 @@ pub mod v1 {
         }
     }
 
-    /// Build `T(insertion) * R(angle_radians about CPlane Z) * S(sx, sy, sz) * T(-base)`.
+    /// Build `T(insertion) * R(angle_radians about CPlane Z) * S(sx, sy, sz) * T(-base)`
+    /// as a validated [`AffineTransform4x4`].
     pub fn build_insert_transform(
         base: Point3,
         insertion: Point3,
@@ -1889,7 +2368,7 @@ pub mod v1 {
         angle_radians: f64,
         cplane_z: Point3,
         correlation: Option<CorrelationV1>,
-    ) -> Result<Matrix4, ErrorV1> {
+    ) -> Result<AffineTransform4x4, ErrorV1> {
         validate_finite_point(
             base,
             correlation,
@@ -1913,56 +2392,36 @@ pub mod v1 {
 
         let [bx, by, bz] = base;
         let [ix, iy, iz] = insertion;
-        let t_neg_base = translation_matrix([-bx, -by, -bz]);
-        let s_mat = scale_matrix(scale);
-        let r_mat = rotation_axis_angle(unit_z, angle_radians);
-        let t_ins = translation_matrix([ix, iy, iz]);
-
-        let scaled = mat4_mul(&s_mat, &t_neg_base);
-        let rotated = mat4_mul(&r_mat, &scaled);
-        let full = mat4_mul(&t_ins, &rotated);
-        for row in full {
-            for value in row {
-                if !value.is_finite() {
-                    return Err(ErrorV1::new(
-                        ErrorCodeV1::NonFinite,
-                        correlation,
-                        FamilyFieldV1::Plan,
-                        "Insert: computed transform overflows to non-finite value",
-                        false,
-                    ));
-                }
-            }
-        }
-        Ok(full)
-    }
-
-    fn translation_matrix(delta: Point3) -> Matrix4 {
-        let [dx, dy, dz] = delta;
-        [
-            [1.0, 0.0, 0.0, dx],
-            [0.0, 1.0, 0.0, dy],
-            [0.0, 0.0, 1.0, dz],
-            [0.0, 0.0, 0.0, 1.0],
-        ]
-    }
-
-    fn scale_matrix(scale: [f64; 3]) -> Matrix4 {
         let [sx, sy, sz] = scale;
-        [
-            [sx, 0.0, 0.0, 0.0],
-            [0.0, sy, 0.0, 0.0],
-            [0.0, 0.0, sz, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ]
+        let t_neg_base = AffineTransform4x4::translation(-bx, -by, -bz)
+            .map_err(|err| map_block_error(err, correlation, FamilyFieldV1::Plan))?;
+        let s_mat = AffineTransform4x4::scale(sx, sy, sz)
+            .map_err(|err| map_block_error(err, correlation, FamilyFieldV1::Scale))?;
+        let r_mat = rotation_axis_angle(unit_z, angle_radians, correlation)?;
+        let t_ins = AffineTransform4x4::translation(ix, iy, iz)
+            .map_err(|err| map_block_error(err, correlation, FamilyFieldV1::InsertionPoint))?;
+
+        let scaled = s_mat
+            .compose(&t_neg_base)
+            .map_err(|err| map_block_error(err, correlation, FamilyFieldV1::Plan))?;
+        let rotated = r_mat
+            .compose(&scaled)
+            .map_err(|err| map_block_error(err, correlation, FamilyFieldV1::Plan))?;
+        t_ins
+            .compose(&rotated)
+            .map_err(|err| map_block_error(err, correlation, FamilyFieldV1::Plan))
     }
 
-    fn rotation_axis_angle(unit_axis: Point3, angle_radians: f64) -> Matrix4 {
+    fn rotation_axis_angle(
+        unit_axis: Point3,
+        angle_radians: f64,
+        correlation: Option<CorrelationV1>,
+    ) -> Result<AffineTransform4x4, ErrorV1> {
         let [kx, ky, kz] = unit_axis;
-        let c = angle_radians.cos();
-        let s = angle_radians.sin();
+        let c = angle_radians.dcos();
+        let s = angle_radians.dsin();
         let t = 1.0 - c;
-        [
+        AffineTransform4x4::from_rows([
             [
                 c + kx * kx * t,
                 kx * ky * t - kz * s,
@@ -1982,37 +2441,191 @@ pub mod v1 {
                 0.0,
             ],
             [0.0, 0.0, 0.0, 1.0],
-        ]
+        ])
+        .map_err(|err| map_block_error(err, correlation, FamilyFieldV1::Plan))
     }
 
-    fn mat4_mul(a: &Matrix4, b: &Matrix4) -> Matrix4 {
-        let [a0, a1, a2, a3] = *a;
-        let [[b00, b01, b02, b03], [b10, b11, b12, b13], [b20, b21, b22, b23], [b30, b31, b32, b33]] =
-            *b;
-        let mul_row = |ar: [f64; 4]| -> [f64; 4] {
-            let [ar0, ar1, ar2, ar3] = ar;
-            [
-                ar0 * b00 + ar1 * b10 + ar2 * b20 + ar3 * b30,
-                ar0 * b01 + ar1 * b11 + ar2 * b21 + ar3 * b31,
-                ar0 * b02 + ar1 * b12 + ar2 * b22 + ar3 * b32,
-                ar0 * b03 + ar1 * b13 + ar2 * b23 + ar3 * b33,
-            ]
+    fn next_definition_id(
+        table: &BlockTable,
+        correlation: Option<CorrelationV1>,
+    ) -> Result<BlockDefinitionId, ErrorV1> {
+        if table.definition_count() >= MAX_BLOCK_DEFINITIONS {
+            return Err(ErrorV1::new(
+                ErrorCodeV1::LimitExceeded,
+                correlation,
+                FamilyFieldV1::BlockTable,
+                "Insert: block definition table capacity exceeded",
+                false,
+            ));
+        }
+        if let Some(last_id) = table.definitions().map(|d| d.id).max() {
+            if let Some(next_id) = last_id.checked_add(1) {
+                return Ok(next_id);
+            }
+        } else {
+            return Ok(1);
+        }
+        for candidate in 1..=u64::MAX {
+            if table.definition(candidate).is_none() {
+                return Ok(candidate);
+            }
+        }
+        Err(ErrorV1::new(
+            ErrorCodeV1::LimitExceeded,
+            correlation,
+            FamilyFieldV1::BlockTable,
+            "Insert: block definition ID space exhausted",
+            false,
+        ))
+    }
+
+    fn next_object_id(
+        table: &BlockTable,
+        correlation: Option<CorrelationV1>,
+    ) -> Result<ObjectId, ErrorV1> {
+        let max_instance = table.instances().map(|i| i.id).max().unwrap_or(0);
+        if let Some(mut candidate) = max_instance.checked_add(1) {
+            while table.instance(candidate).is_some() || table.is_non_instance(candidate) {
+                candidate = candidate.checked_add(1).ok_or_else(|| {
+                    ErrorV1::new(
+                        ErrorCodeV1::LimitExceeded,
+                        correlation,
+                        FamilyFieldV1::BlockTable,
+                        "Insert: object ID space exhausted",
+                        false,
+                    )
+                })?;
+            }
+            return Ok(candidate);
+        }
+        for candidate in 1..=u64::MAX {
+            if table.instance(candidate).is_none() && !table.is_non_instance(candidate) {
+                return Ok(candidate);
+            }
+        }
+        Err(ErrorV1::new(
+            ErrorCodeV1::LimitExceeded,
+            correlation,
+            FamilyFieldV1::BlockTable,
+            "Insert: object ID space exhausted",
+            false,
+        ))
+    }
+
+    fn map_block_error(
+        err: BlockError,
+        correlation: Option<CorrelationV1>,
+        field: FamilyFieldV1,
+    ) -> ErrorV1 {
+        let code = match err {
+            BlockError::NilId | BlockError::DuplicateId => ErrorCodeV1::InvalidIdentity,
+            BlockError::InvalidName => ErrorCodeV1::InvalidDefinitionName,
+            BlockError::DuplicateName => ErrorCodeV1::NameConflict,
+            BlockError::DefinitionNotFound | BlockError::InstanceNotFound => {
+                ErrorCodeV1::UnknownDefinition
+            }
+            BlockError::DefinitionInUse => ErrorCodeV1::UnsupportedRoute,
+            BlockError::CycleDetected => ErrorCodeV1::CycleDetected,
+            BlockError::NestingDepthExceeded => ErrorCodeV1::NestingDepthExceeded,
+            BlockError::CapacityExceeded => ErrorCodeV1::LimitExceeded,
+            BlockError::InvalidTransform
+            | BlockError::SingularTransform
+            | BlockError::NonOrthogonalTransform
+            | BlockError::InvalidMirrorNormal => ErrorCodeV1::InvalidTransform,
         };
-        [mul_row(a0), mul_row(a1), mul_row(a2), mul_row(a3)]
+        ErrorV1::new(code, correlation, field, format!("Insert: {err}"), false)
     }
 
-    fn matrices_close(a: &Matrix4, b: &Matrix4, tol: f64) -> bool {
-        let [a0, a1, a2, a3] = *a;
-        let [b0, b1, b2, b3] = *b;
-        let rows = [(a0, b0), (a1, b1), (a2, b2), (a3, b3)];
-        for (ra, rb) in rows {
-            for (va, vb) in ra.iter().zip(rb.iter()) {
-                if (va - vb).abs() > tol {
-                    return false;
+    fn validate_members_slice(
+        members: &[BlockMember],
+        correlation: Option<CorrelationV1>,
+        field: FamilyFieldV1,
+    ) -> Result<(), ErrorV1> {
+        if members.len() > MAX_BLOCK_MEMBERS {
+            return Err(ErrorV1::new(
+                ErrorCodeV1::LimitExceeded,
+                correlation,
+                field,
+                "Insert: block member count exceeds limit",
+                false,
+            ));
+        }
+        let mut seen_ids = BTreeSet::new();
+        for member in members {
+            if member.id == NIL_ID || member.layer_id == NIL_ID {
+                return Err(ErrorV1::new(
+                    ErrorCodeV1::InvalidIdentity,
+                    correlation,
+                    field,
+                    "Insert: block member or layer identity cannot be nil",
+                    false,
+                ));
+            }
+            if !seen_ids.insert(member.id) {
+                return Err(ErrorV1::new(
+                    ErrorCodeV1::InvalidIdentity,
+                    correlation,
+                    field,
+                    "Insert: duplicate block member identity",
+                    false,
+                ));
+            }
+            match member.kind {
+                BlockMemberKind::Geometry { object_id, .. } => {
+                    if object_id == NIL_ID {
+                        return Err(ErrorV1::new(
+                            ErrorCodeV1::InvalidIdentity,
+                            correlation,
+                            field,
+                            "Insert: geometry member object_id cannot be nil",
+                            false,
+                        ));
+                    }
+                }
+                BlockMemberKind::NestedInstance {
+                    instance_id,
+                    definition_id,
+                    transform,
+                } => {
+                    if instance_id == NIL_ID || definition_id == NIL_ID {
+                        return Err(ErrorV1::new(
+                            ErrorCodeV1::InvalidIdentity,
+                            correlation,
+                            field,
+                            "Insert: nested instance or definition identity cannot be nil",
+                            false,
+                        ));
+                    }
+                    transform
+                        .validate()
+                        .map_err(|err| map_block_error(err, correlation, field))?;
                 }
             }
         }
-        true
+        Ok(())
+    }
+
+    fn validate_external_members(
+        members: &[BlockMember],
+        table: &BlockTable,
+        correlation: Option<CorrelationV1>,
+        field: FamilyFieldV1,
+    ) -> Result<(), ErrorV1> {
+        validate_members_slice(members, correlation, field)?;
+        for member in members {
+            if let BlockMemberKind::NestedInstance { definition_id, .. } = member.kind {
+                if table.definition(definition_id).is_none() {
+                    return Err(ErrorV1::new(
+                        ErrorCodeV1::UnknownDefinition,
+                        correlation,
+                        field,
+                        "Insert: external nested member references unknown block definition",
+                        false,
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn normalize_axis(axis: Point3, correlation: Option<CorrelationV1>) -> Result<Point3, ErrorV1> {
@@ -2069,26 +2682,8 @@ pub mod v1 {
         text
     }
 
-    fn next_available_name(
-        base_name: &str,
-        existing: &BTreeMap<String, DefinitionSummaryV1>,
-    ) -> String {
-        let trimmed = strip(base_name);
-        let mut counter = 1u64;
-        loop {
-            let suffix = format!(" {counter:02}");
-            let max_prefix = MAX_TEXT_BYTES.saturating_sub(suffix.len());
-            let prefix = bound_utf8_text(trimmed.to_owned(), max_prefix);
-            let candidate = format!("{prefix}{suffix}");
-            if !existing.contains_key(&candidate.to_lowercase()) {
-                return candidate;
-            }
-            counter = counter.saturating_add(1);
-        }
-    }
-
     fn suggest_close_names(query: &str, candidates: &[String], max_count: usize) -> Vec<String> {
-        let q_lower = strip(query).to_lowercase();
+        let q_lower = fold_definition_name(query);
         if q_lower.is_empty() || candidates.is_empty() || max_count == 0 {
             return Vec::new();
         }
@@ -2102,7 +2697,7 @@ pub mod v1 {
             if trimmed.is_empty() {
                 continue;
             }
-            let c_lower = trimmed.to_lowercase();
+            let c_lower = fold_definition_name(trimmed);
             let c_chars: Vec<char> = c_lower.chars().collect();
             let len_diff = q_chars.len().abs_diff(c_chars.len());
             let prefix = c_lower.starts_with(&q_lower) || q_lower.starts_with(&c_lower);
@@ -2205,7 +2800,7 @@ pub mod v1 {
     }
 
     fn validate_operand(operand: &OperandRefV1) -> Result<(), ErrorV1> {
-        if operand.object_id == [0; 16] {
+        if operand.object_id == NIL_ID {
             return Err(ErrorV1::new(
                 ErrorCodeV1::InvalidIdentity,
                 None,
@@ -2215,7 +2810,7 @@ pub mod v1 {
             ));
         }
         if let Some(component) = &operand.component {
-            if component.owner_id == [0; 16] {
+            if component.owner_id == NIL_ID {
                 return Err(ErrorV1::new(
                     ErrorCodeV1::InvalidIdentity,
                     None,
@@ -2344,7 +2939,7 @@ pub mod v1 {
         Ok(())
     }
 
-    fn validate_input(input: &InputV1) -> Result<BTreeMap<String, DefinitionSummaryV1>, ErrorV1> {
+    fn validate_input(input: &InputV1) -> Result<(), ErrorV1> {
         if input.schema_version != SCHEMA_VERSION {
             return Err(ErrorV1::new(
                 ErrorCodeV1::UnsupportedVersion,
@@ -2375,12 +2970,12 @@ pub mod v1 {
             )
         })?;
         let total = op_records
-            .checked_add(input.family.existing_definitions.len())
+            .checked_add(input.family.block_table.definition_count())
             .ok_or_else(|| {
                 ErrorV1::new(
                     ErrorCodeV1::LimitExceeded,
                     corr,
-                    FamilyFieldV1::ExistingDefinitions,
+                    FamilyFieldV1::BlockTable,
                     "Insert: input record count overflows",
                     false,
                 )
@@ -2389,7 +2984,7 @@ pub mod v1 {
             return Err(ErrorV1::new(
                 ErrorCodeV1::LimitExceeded,
                 corr,
-                FamilyFieldV1::ExistingDefinitions,
+                FamilyFieldV1::BlockTable,
                 "Insert: input exceeds record limit",
                 false,
             ));
@@ -2428,29 +3023,18 @@ pub mod v1 {
         }
         normalize_axis(input.family.cplane.z_axis, corr)?;
 
-        let mut payload_bytes = 0usize;
-        if input.family.current_layer.len() > MAX_TEXT_BYTES
+        if input.family.current_layer_id == NIL_ID
+            || input.family.current_layer.len() > MAX_TEXT_BYTES
             || strip(&input.family.current_layer).is_empty()
         {
             return Err(ErrorV1::new(
                 ErrorCodeV1::InvalidLayer,
                 corr,
                 FamilyFieldV1::CurrentLayer,
-                "Insert: current layer name is invalid",
+                "Insert: current layer id or name is invalid",
                 false,
             ));
         }
-        payload_bytes = payload_bytes
-            .checked_add(input.family.current_layer.len())
-            .ok_or_else(|| {
-                ErrorV1::new(
-                    ErrorCodeV1::LimitExceeded,
-                    corr,
-                    FamilyFieldV1::CurrentLayer,
-                    "Insert: payload size overflows",
-                    false,
-                )
-            })?;
 
         validate_scale(input.family.options.scale, corr)?;
         if input.family.options.scale_mode == ScaleModeV1::Uniform {
@@ -2472,47 +3056,40 @@ pub mod v1 {
             "Insert: default angle is not finite",
         )?;
 
-        let mut defs = BTreeMap::new();
-        let mut seen_keys = BTreeSet::new();
-        for def in &input.family.existing_definitions {
-            validate_nonempty_text(
-                &def.name,
-                &mut payload_bytes,
-                corr,
-                FamilyFieldV1::ExistingDefinitions,
-                "Insert: existing block definition name cannot be empty",
-            )?;
-            validate_finite_point(
-                def.base_point,
-                corr,
-                FamilyFieldV1::ExistingDefinitions,
-                "Insert: existing block definition base point is not finite",
-            )?;
-            let trimmed = strip(&def.name);
-            let key = trimmed.to_lowercase();
-            if !seen_keys.insert(key.clone()) {
-                return Err(ErrorV1::new(
-                    ErrorCodeV1::InvalidDefinitionName,
+        let mut payload_bytes = input.family.current_layer.len();
+        for def in input.family.block_table.definitions() {
+            normalize_definition_name(&def.name)
+                .map_err(|err| map_block_error(err, corr, FamilyFieldV1::BlockTable))?;
+            payload_bytes = payload_bytes.checked_add(def.name.len()).ok_or_else(|| {
+                ErrorV1::new(
+                    ErrorCodeV1::LimitExceeded,
                     corr,
-                    FamilyFieldV1::ExistingDefinitions,
-                    format!("Insert: duplicate definition name '{trimmed}' in snapshot"),
+                    FamilyFieldV1::BlockTable,
+                    "Insert: payload size overflows",
+                    false,
+                )
+            })?;
+            if payload_bytes > MAX_PAYLOAD_BYTES {
+                return Err(ErrorV1::new(
+                    ErrorCodeV1::LimitExceeded,
+                    corr,
+                    FamilyFieldV1::BlockTable,
+                    "Insert: aggregate payload exceeds limit",
                     false,
                 ));
             }
-            defs.insert(
-                key,
-                DefinitionSummaryV1 {
-                    name: trimmed.to_owned(),
-                    base_point: def.base_point,
-                    member_count: def.member_count,
-                },
-            );
+            validate_finite_point(
+                def.base_point,
+                corr,
+                FamilyFieldV1::BlockTable,
+                "Insert: existing block definition base point is not finite",
+            )?;
         }
 
         match input.family.operation {
             InsertOperationV1::Insert => {}
         }
-        Ok(defs)
+        Ok(())
     }
 
     fn validate_event_bounds(event: &EventV1) -> Result<(), ErrorV1> {
@@ -2633,6 +3210,7 @@ pub mod v1 {
                     FamilyServiceResultV1::ExternalModelLoaded {
                         incoming_name,
                         base_point,
+                        members,
                         ..
                     } => {
                         if incoming_name.len() > MAX_TEXT_BYTES {
@@ -2641,6 +3219,15 @@ pub mod v1 {
                                 corr,
                                 FamilyFieldV1::ServiceReply,
                                 "Insert: definition name exceeds limit",
+                                false,
+                            ));
+                        }
+                        if members.len() > MAX_BLOCK_MEMBERS {
+                            return Err(ErrorV1::new(
+                                ErrorCodeV1::LimitExceeded,
+                                corr,
+                                FamilyFieldV1::ServiceReply,
+                                "Insert: external member count exceeds limit",
                                 false,
                             ));
                         }
@@ -2655,6 +3242,7 @@ pub mod v1 {
                         incoming_name,
                         existing_name,
                         base_point,
+                        members,
                         ..
                     } => {
                         if incoming_name.len() > MAX_TEXT_BYTES
@@ -2665,6 +3253,15 @@ pub mod v1 {
                                 corr,
                                 FamilyFieldV1::ServiceReply,
                                 "Insert: definition name exceeds limit",
+                                false,
+                            ));
+                        }
+                        if members.len() > MAX_BLOCK_MEMBERS {
+                            return Err(ErrorV1::new(
+                                ErrorCodeV1::LimitExceeded,
+                                corr,
+                                FamilyFieldV1::ServiceReply,
+                                "Insert: external member count exceeds limit",
                                 false,
                             ));
                         }
