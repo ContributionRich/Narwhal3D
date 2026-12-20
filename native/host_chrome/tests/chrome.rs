@@ -368,9 +368,12 @@ fn properties_and_unbuilt_panels() {
     let mut c = Chrome::new(&registry()).unwrap();
     let mut s = state();
     s.dock_tab = DockTab::Properties;
-    assert!(texts(&lay(&mut c, &s)).contains(&"No selected object".to_string()));
+    s.document_info = "Document: 8 objects, units 2".into();
+    assert!(texts(&lay(&mut c, &s)).contains(&s.document_info));
     s.selection = vec![SelectedObject {
         name: "Box".into(),
+        type_name: "closed polysurface".into(),
+        exact_summary: "3 faces: Plane 2, Cylinder 1, closed".into(),
         layer: "Layer 01".into(),
         color: [200, 30, 30],
         color_source: "By Layer".into(),
@@ -381,6 +384,8 @@ fn properties_and_unbuilt_panels() {
     let t = texts(&lay(&mut c, &s));
     for want in [
         "Box",
+        "closed polysurface",
+        "3 faces: Plane 2, Cylinder 1, closed",
         "Layer 01",
         "#C81E1E By Layer",
         "Dashed",
@@ -423,10 +428,10 @@ fn properties_and_unbuilt_panels() {
     assert!(t.contains(&"faceted legacy geometry".to_string()), "{t:?}");
     s.selection[1].geometry_note.clear();
     let t = texts(&lay(&mut c, &s));
-    assert_eq!(t.iter().filter(|x| *x == "(varies)").count(), 3, "{t:?}");
+    assert_eq!(t.iter().filter(|x| *x == "(varies)").count(), 5, "{t:?}");
     s.selection[0].geometry_note.clear();
     let t = texts(&lay(&mut c, &s));
-    assert_eq!(t.iter().filter(|x| *x == "(varies)").count(), 2, "{t:?}");
+    assert_eq!(t.iter().filter(|x| *x == "(varies)").count(), 4, "{t:?}");
     assert!(
         t.contains(&"Layer 01".to_string()),
         "a shared value is shown"
