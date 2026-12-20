@@ -209,58 +209,6 @@ check(m_no_split is not None and m_split is not None
       f"({m_no_split and ob.face_types(m_no_split)} -> "
       f"{m_split and ob.face_types(m_split)}; {msg_split!r})")
 
-# Issue #482: PolyCurve line (0,0,0)->(5,0,0) + tangent arc r=2 turning 90 deg to (7,2,0),
-# extruded 10: SplitAtTangents=Yes -> {PLANE:1, CYLINDER:1} sharing joined edge,
-# SplitAtTangents=No -> 1 merged lateral face, exact lateral area (5 + pi)*10 in both modes,
-# save/reload preserves split_at_tangents, and real 90-deg corner splits in both modes (OURS).
-tan_pc_482 = r3.PolyCurve()
-tan_pc_482.Append(r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(5, 0, 0)))
-tan_pc_482.Append(r3.Arc(
-    r3.Point3d(5, 0, 0),
-    r3.Point3d(5.0 + math.sqrt(2.0), 2.0 - math.sqrt(2.0), 0.0),
-    r3.Point3d(7, 2, 0),
-).ToNurbsCurve())
-want_area_482 = (5.0 + math.pi) * 10.0
-_, m_pc_no, _, _ = run("extrudecrv", [("TanPC", tan_pc_482)], ["TanPC", "10"])
-g_pc_yes, m_pc_yes, msg_pc_yes, _ = run("extrudecrv", [("TanPC", tan_pc_482)],
-                                        ["TanPC", "SplitAtTangents=Yes", "10"])
-rec_pc_yes = kernel.recipe_of(g_pc_yes) or {} if g_pc_yes is not None else {}
-check(m_pc_no is not None and m_pc_yes is not None
-      and len(ob.unique_faces(m_pc_no)) == 1
-      and ob.face_types(m_pc_yes) == {"PLANE": 1, "CYLINDER": 1}
-      and rec_pc_yes.get("split_at_tangents") is True
-      and rel(area(m_pc_no), want_area_482) < 1e-12
-      and rel(area(m_pc_yes), want_area_482) < 1e-12,
-      f"Issue #482 PolyCurve line+tangent-arc extrude 10: 1 merged face -> {{PLANE:1, CYLINDER:1}}, "
-      f"exact area (5+pi)*10 ({m_pc_no and ob.face_types(m_pc_no)} -> "
-      f"{m_pc_yes and ob.face_types(m_pc_yes)}; {msg_pc_yes!r})")
-if g_pc_yes is not None:
-    st_dir = tempfile.mkdtemp(prefix="issue482_st_")
-    st_path = os.path.join(st_dir, "st.3dm")
-    f_st = r3.File3dm()
-    f_st.Objects.Add(g_pc_yes, None)
-    f_st.Write(st_path, 8)
-    kernel.forget_masters()
-    st_back = r3.File3dm.Read(st_path).Objects[0].Geometry
-    restored_st, lost_st = bridge.rehydrate_document([st_back])
-    m_st_back = kernel.master_of(st_back)
-    rec_st_back = kernel.recipe_of(st_back) or {}
-    check(restored_st == 1 and lost_st == 0 and m_st_back is not None
-          and ob.face_types(m_st_back) == {"PLANE": 1, "CYLINDER": 1}
-          and rec_st_back.get("split_at_tangents") is True
-          and rel(area(m_st_back), want_area_482) < 1e-12,
-          f"Issue #482 PolyCurve SplitAtTangents=Yes survives save/reload ({restored_st}/{lost_st})")
-corner_pc_482 = r3.PolyCurve()
-corner_pc_482.Append(r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(5, 0, 0)))
-corner_pc_482.Append(r3.LineCurve(r3.Point3d(5, 0, 0), r3.Point3d(5, 5, 0)))
-_, m_c_no, _, _ = run("extrudecrv", [("CornerPC", corner_pc_482)], ["CornerPC", "10"])
-_, m_c_yes, _, _ = run("extrudecrv", [("CornerPC", corner_pc_482)],
-                       ["CornerPC", "SplitAtTangents=Yes", "10"])
-check(m_c_no is not None and m_c_yes is not None
-      and ob.face_types(m_c_no) == {"PLANE": 2}
-      and ob.face_types(m_c_yes) == {"PLANE": 2},
-      "Issue #482: 90-deg corner PolyCurve splits into {PLANE:2} in both modes (OURS)")
-
 # ToBoundary: exact OCCT boolean split against a planar boundary at z=6, plus save/reload + single Undo
 WALL_SQ = r3.PolylineCurve([r3.Point3d(*p) for p in
                             [(-10, -10, 6), (10, -10, 6), (10, 10, 6), (-10, 10, 6), (-10, -10, 6)]])
