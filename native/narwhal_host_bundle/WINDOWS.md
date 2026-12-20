@@ -1,0 +1,50 @@
+# Windows native host: build and headless Wine qualification (#1142)
+
+MEASURED 2026-12-20 on Linux with MinGW-w64 (UCRT) and Wine 11.21, no VM.
+
+## Build
+
+```sh
+scripts/build_opennurbs_cross.sh x86_64-pc-windows-gnu rhino3dm-8.35.0.tar.gz WORK
+# prints NARWHAL_OPENNURBS_TREE / NARWHAL_OPENNURBS_BUILD; then, in native/narwhal_host:
+NARWHAL_HOST_REQUIRE_OPENNURBS=1 NARWHAL_HOSTDOC_REQUIRE_OPENNURBS=1 \
+  cargo build --offline --locked --target x86_64-pc-windows-gnu --bin narwhal-host
+```
+
+The result is one self-contained `narwhal-host.exe`: libstdc++/libgcc are static and its
+import table names only Windows system DLLs (kernel32, user32, gdi32, dwrite, dxgi,
+opengl32, ole32, the UCRT `api-ms-win-crt-*` set, ...). No MinGW runtime DLL is shipped
+or needed. Not yet covered: the `exact` feature (Windows OCCT build), MSVC, release/LTO,
+an installer and its uninstall.
+
+Two Windows-only defects were fixed on the way:
+
+* `native/narwhal_host/cpp/opennurbs_link.rs`: host_document builds two glue archives,
+  and naming `static:-bundle=stdc++` twice made rustc refuse the Windows build
+  ("overriding linking modifiers"). The link libraries are now emitted once.
+* `opennurbs-mingw.patch` (opennurbs_string_format.cpp): under MinGW openNURBS took the
+  clang `vswprintf` path for wide formatting, which returned empty strings, so every
+  `ON_wString::Format` result was lost: a saved dimension style dropped its "1 = 10"
+  scale and its 0.1 scale became NaN. Windows now uses the UCRT positional formatters
+  like the MSVC build (MinGW declares them only when `<wchar.h>` precedes `<stdio.h>`,
+  so the patch defines them as MinGW's own `<wchar.h>` does). Test:
+  `native/host_document/tests/formatted_text.rs`, run on Linux and under Wine
+  (`CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER=wine`); RED with the old patch.
+
+## Qualification: open, edit, save, compare with Linux
+
+```sh
+scripts/qualify_windows_native_host.sh LINUX_HOST WINDOWS_EXE SAME_DOCUMENT ARIAL_DIR WORK
+```
+
+Both builds open the same fixture, draw `Circle 0,0,0 5` and `SaveAs`; the
+`same_document` example of host_document compares the canonical record streams (new
+objects matched with their fresh ids masked). Run it on a private display with
+dbus-run-session; it uses a private WINEPREFIX. Wine has no Arial (it substitutes
+"WineArial"), so the script installs the given Arial files, as on a clean Windows.
+
+Result: every record is identical, including the new circle's geometry and attributes,
+except the default dimension style's font PANOSE-1 classification (10 bytes:
+`02 0b 06 04 02 02 02 02 02 04`). openNURBS on Windows fills it from the installed Arial
+through DirectWrite; on Linux it has no installed-font data and writes zeros. This is
+openNURBS's platform behaviour, not geometry; it is reported, not masked.
