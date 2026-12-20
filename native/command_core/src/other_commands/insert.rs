@@ -47,6 +47,8 @@ pub mod v1 {
     const AXIS_NORM_EPS: f64 = 1.0e-12;
     const TRANSFORM_VERIFY_TOL: f64 = 1.0e-12;
     const MAX_CLOSE_MATCHES: usize = 5;
+    const MAX_FUZZY_CHARS: usize = 128;
+    const MAX_FUZZY_CELLS: usize = 500_000;
 
     /// A world point or vector `[x, y, z]`.
     pub type Point3 = [f64; 3];
@@ -371,6 +373,7 @@ pub mod v1 {
             base_point: Point3,
             member_count: usize,
             exact_members_preserved: bool,
+            source_sha256: Option<[u8; 32]>,
         },
         ExternalModelConflict {
             incoming_name: String,
@@ -378,6 +381,7 @@ pub mod v1 {
             base_point: Point3,
             member_count: usize,
             exact_members_preserved: bool,
+            source_sha256: Option<[u8; 32]>,
         },
         NamedRefusal(NamedRefusal),
     }
@@ -512,6 +516,7 @@ pub mod v1 {
         Insert {
             definition_name: String,
             source_file: Option<String>,
+            source_sha256: Option<[u8; 32]>,
             link_mode: DefinitionLinkModeV1,
             conflict_resolution: Option<ConflictResolutionV1>,
             insert_as: InsertAsV1,
@@ -600,6 +605,7 @@ pub mod v1 {
                 FamilyPlanV1::Insert {
                     definition_name,
                     source_file,
+                    source_sha256,
                     link_mode,
                     conflict_resolution: _,
                     insert_as: _,
@@ -613,6 +619,15 @@ pub mod v1 {
                     transform,
                     preserve_exact_analytic_members,
                 } => {
+                    if source_file.is_none() && source_sha256.is_some() {
+                        return Err(ErrorV1::new(
+                            ErrorCodeV1::InvalidIdentity,
+                            corr,
+                            FamilyFieldV1::Plan,
+                            "Insert: source digest requires a source file path",
+                            false,
+                        ));
+                    }
                     if *link_mode != DefinitionLinkModeV1::Embedded {
                         return Err(ErrorV1::new(
                             ErrorCodeV1::UnsupportedRoute,
@@ -794,6 +809,7 @@ pub mod v1 {
     #[derive(Clone, Debug)]
     struct PendingConflict {
         path: String,
+        source_sha256: Option<[u8; 32]>,
         incoming_name: String,
         existing_name: String,
         base_point: Point3,
@@ -804,6 +820,7 @@ pub mod v1 {
         definition_name: String,
         base_point: Point3,
         source_file: Option<String>,
+        source_sha256: Option<[u8; 32]>,
         conflict_resolution: Option<ConflictResolutionV1>,
     }
 
@@ -999,12 +1016,12 @@ pub mod v1 {
                     "Insert: the event belongs to another session or document",
                 ));
             }
-            if correlation.document_revision < self.revision {
+            if correlation.document_revision != self.revision {
                 return Err(self.error(
                     ErrorCodeV1::StaleRevision,
                     Some(*correlation),
                     FamilyFieldV1::DocumentRevision,
-                    "Insert: the document revision is stale",
+                    "Insert: the document revision changed since session snapshot",
                 ));
             }
             if correlation.request_id == 0 {
@@ -1313,6 +1330,7 @@ pub mod v1 {
                     definition_name: summary.name.clone(),
                     base_point: summary.base_point,
                     source_file: None,
+                    source_sha256: None,
                     conflict_resolution: None,
                 });
                 self.stage = StageV1::InsertionPoint;
@@ -1429,6 +1447,7 @@ pub mod v1 {
                 definition_name: resolved_name,
                 base_point: resolved_base,
                 source_file: Some(conflict.path),
+                source_sha256: conflict.source_sha256,
                 conflict_resolution: Some(resolution),
             });
             self.stage = StageV1::InsertionPoint;
@@ -1560,6 +1579,7 @@ pub mod v1 {
                 family: FamilyPlanV1::Insert {
                     definition_name: source.definition_name.clone(),
                     source_file: source.source_file.clone(),
+                    source_sha256: source.source_sha256,
                     link_mode: DefinitionLinkModeV1::Embedded,
                     conflict_resolution: source.conflict_resolution,
                     insert_as: self.options.insert_as,
@@ -1662,6 +1682,7 @@ pub mod v1 {
                     base_point,
                     member_count,
                     exact_members_preserved,
+                    source_sha256,
                 } => {
                     let trimmed = strip(&incoming_name);
                     if trimmed.is_empty() {
@@ -1701,6 +1722,7 @@ pub mod v1 {
                         self.pending = None;
                         self.pending_conflict = Some(PendingConflict {
                             path,
+                            source_sha256,
                             incoming_name: trimmed.to_owned(),
                             existing_name: existing.name.clone(),
                             base_point,
@@ -1713,6 +1735,7 @@ pub mod v1 {
                         definition_name: trimmed.to_owned(),
                         base_point,
                         source_file: Some(path),
+                        source_sha256,
                         conflict_resolution: None,
                     });
                     self.stage = StageV1::InsertionPoint;
@@ -1724,6 +1747,7 @@ pub mod v1 {
                     base_point,
                     member_count,
                     exact_members_preserved,
+                    source_sha256,
                 } => {
                     let trimmed_in = strip(&incoming_name);
                     let trimmed_ex = strip(&existing_name);
@@ -1762,6 +1786,7 @@ pub mod v1 {
                     self.pending = None;
                     self.pending_conflict = Some(PendingConflict {
                         path,
+                        source_sha256,
                         incoming_name: trimmed_in.to_owned(),
                         existing_name: trimmed_ex.to_owned(),
                         base_point,
@@ -1960,6 +1985,7 @@ pub mod v1 {
         }
         let q_chars: Vec<char> = q_lower.chars().collect();
         let max_dist = (q_chars.len().div_ceil(2)).max(2);
+        let mut fuzzy_cells_used = 0usize;
 
         let mut ranked: BTreeMap<(u8, usize, String), String> = BTreeMap::new();
         for candidate in candidates {
@@ -1969,12 +1995,32 @@ pub mod v1 {
             }
             let c_lower = trimmed.to_lowercase();
             let c_chars: Vec<char> = c_lower.chars().collect();
-            let dist = levenshtein_chars(&q_chars, &c_chars);
-            let bucket = if c_lower.starts_with(&q_lower) || q_lower.starts_with(&c_lower) {
+            let len_diff = q_chars.len().abs_diff(c_chars.len());
+            let prefix = c_lower.starts_with(&q_lower) || q_lower.starts_with(&c_lower);
+            let substr = !prefix && (c_lower.contains(&q_lower) || q_lower.contains(&c_lower));
+            let subseq = !prefix && !substr && is_subsequence(&q_chars, &c_chars);
+
+            let mut dist = len_diff;
+            let mut fuzzy_match = false;
+            if !prefix
+                && !substr
+                && q_chars.len() <= MAX_FUZZY_CHARS
+                && c_chars.len() <= MAX_FUZZY_CHARS
+                && len_diff <= max_dist
+            {
+                let needed = q_chars.len().saturating_mul(c_chars.len());
+                if fuzzy_cells_used.saturating_add(needed) <= MAX_FUZZY_CELLS {
+                    fuzzy_cells_used = fuzzy_cells_used.saturating_add(needed);
+                    dist = levenshtein_chars(&q_chars, &c_chars);
+                    fuzzy_match = dist <= max_dist;
+                }
+            }
+
+            let bucket = if prefix {
                 Some(0u8)
-            } else if c_lower.contains(&q_lower) || q_lower.contains(&c_lower) {
+            } else if substr {
                 Some(1u8)
-            } else if is_subsequence(&q_chars, &c_chars) || dist <= max_dist {
+            } else if subseq || fuzzy_match {
                 Some(2u8)
             } else {
                 None
