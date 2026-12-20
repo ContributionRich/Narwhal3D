@@ -517,6 +517,7 @@
       "native/pure_core/tests/preview_compute_extrudesrf.rs",
       "native/pure_core/tests/preview_compute_pyramid.rs",
       "native/pure_core/tests/preview_compute_curve.rs",
+      "native/pure_core/tests/display_mode_mutations.rs",
       "native/pure_core/tests/preview_compute_interpcrv.rs",
       "native/pure_core/tests/fillet_dynamic_preview.rs",
       "native/pure_core/tests/preview_compute_srfpt.rs",

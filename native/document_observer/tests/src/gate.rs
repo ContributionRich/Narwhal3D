@@ -249,7 +249,15 @@ pub fn gate_run_spec(
             heavy_lock_path(lock_dir),
         ]);
     }
-    argv.extend(memory_prefix(root, "1024M", mode_override));
+    // OURS: the single-job cargo build of application_core (which now links command_core's
+    // full engine) peaks above 1 GiB, so the compile step gets a larger bound; every
+    // qualified runtime step keeps 1 GiB.
+    let limit = if command.first().is_some_and(|c| c == "cargo") {
+        "3072M"
+    } else {
+        "1024M"
+    };
+    argv.extend(memory_prefix(root, limit, mode_override));
     argv.extend([
         "timeout".into(),
         "--kill-after=5s".into(),

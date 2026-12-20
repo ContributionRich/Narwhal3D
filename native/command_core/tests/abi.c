@@ -222,8 +222,7 @@ int main(void) {
     entry.name_capacity = sizeof cname;
     entry.reason = (uint8_t *)reason;
     entry.reason_capacity = sizeof reason;
-    CHECK(nc_catalog_count() == 225);
-    CHECK(nc_catalog_count() == 201);
+    CHECK(nc_catalog_count() == 226);
     CHECK(nc_catalog_resolve((const uint8_t *)"m", 1, &entry) == NC_OK);
     CHECK(entry.executor == NC_EXECUTOR_HOST && entry.key_len == 4 && memcmp(key, "move", 4) == 0);
     NcCatalogConfig cfg = {NC_ABI_VERSION, sizeof cfg, 1, 7,

@@ -1200,6 +1200,7 @@
       "native/pure_core/tests/preview_compute_truncatedcone.rs",
       "native/pure_core/src/preview_compute_truncatedcone.rs",
       "native/pure_core/tests/preview_compute_curve.rs",
+      "native/pure_core/tests/display_mode_mutations.rs",
       "native/pure_core/src/preview_compute_curve.rs",
       "native/pure_core/tests/preview_compute_interpcrv.rs",
       "native/pure_core/src/preview_compute_interpcrv.rs",
