@@ -235,14 +235,44 @@ fn profile_of(doc: &crate::document::Document, name: &str) -> Result<serde_json:
     Ok(curve_profile(c))
 }
 
-/// An extrusion profile: a non-rational degree-1 curve travels as a `polyline` (its poles
-/// are exactly its vertices), so each straight segment extrudes to its own PLANE face and
-/// a rectangle gives 4 sides + 2 caps, as the reference does (it splits kinky surfaces at
-/// creases). A single kinked degree-1 B-spline face would be one creased face. Any other
-/// curve is `curve_profile`.
-fn extrusion_profile_of(
+fn polycurve_join_params(
+    authority: Option<&crate::authority::Authority>,
     doc: &crate::document::Document,
     name: &str,
+) -> Option<Vec<f64>> {
+    let auth = authority?;
+    let id = doc
+        .objects
+        .iter()
+        .find(|o| o.id_string() == name)
+        .map(|o| narwhal_host_document::Id(o.id))?;
+    if auth.doc.object(id)?.geometry.class != "ON_PolyCurve" {
+        return None;
+    }
+    let archive = auth.doc.geometry_archive(id).ok()?;
+    let leaves = narwhal_host_document::display::polycurve_leaves(&archive).ok()?;
+    if leaves.len() < 2 {
+        return None;
+    }
+    Some(
+        leaves
+            .iter()
+            .take(leaves.len() - 1)
+            .map(|l| l.domain[1])
+            .collect(),
+    )
+}
+
+/// Build the exact `extrusion` recipe for `ExtrudeCrv`, applying `SplitAtTangents`
+/// via `pure_core::tangent_joins`.
+pub(super) fn extrude_crv_recipe(
+    authority: Option<&crate::authority::Authority>,
+    doc: &crate::document::Document,
+    name: &str,
+    dir: P3,
+    both: bool,
+    solid: bool,
+    split_at_tangents: bool,
 ) -> Result<serde_json::Value, String> {
     let o = doc
         .objects
@@ -252,7 +282,20 @@ fn extrusion_profile_of(
     let Geometry::Curve(c) = &o.geometry else {
         return Err(format!("{name}: not a curve"));
     };
-    Ok(extrusion_profile(c))
+    let join_params = polycurve_join_params(authority, doc, name);
+    let profile =
+        effects_surfaces::split_curve_for_extrusion(c, join_params.as_deref(), split_at_tangents)?;
+    let mut recipe = serde_json::json!({
+        "kind": "extrusion",
+        "profile": profile,
+        "dir": dir,
+        "both": both,
+        "solid": solid,
+    });
+    if split_at_tangents {
+        recipe["split_at_tangents"] = serde_json::json!(true);
+    }
+    Ok(recipe)
 }
 
 pub(crate) fn extrusion_profile(c: &crate::document::NurbsCurve) -> serde_json::Value {
@@ -2168,17 +2211,22 @@ impl App {
                 }
                 let both = r.flags & ex::EXTRUDE_BOTH_SIDES != 0;
                 let solid = r.flags & ex::EXTRUDE_SOLID != 0;
+                let split_at_tangents = r.flags & ex::EXTRUDE_SPLIT_AT_TANGENTS != 0;
                 let dir = r.direction.map(|v| v * r.distance);
                 let made: Vec<Geometry> = r
                     .names
                     .iter()
                     .map(|n| {
-                        let profile = extrusion_profile_of(doc, n)?;
-                        exact_solid(
-                            "extrusion",
-                            serde_json::json!({"kind": "extrusion", "profile": profile,
-                                "dir": dir, "both": both, "solid": solid}),
-                        )
+                        let recipe = extrude_crv_recipe(
+                            h.authority.as_ref(),
+                            doc,
+                            n,
+                            dir,
+                            both,
+                            solid,
+                            split_at_tangents,
+                        )?;
+                        exact_solid("extrusion", recipe)
                     })
                     .collect::<Result<_, String>>()?;
                 let remove = if r.flags & ex::EXTRUDE_DELETE_INPUT != 0 {
@@ -11022,5 +11070,135 @@ mod host_gaps {
         );
         assert_eq!(au::geometry_note(a.doc.object(tag(1)).unwrap()), None);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn extrudecrv_split_at_tangents_plans_tangent_and_corner_profiles_without_opennurbs() {
+        use crate::document::{Document, Geometry, NurbsCurve};
+        let mut doc = Document::default();
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let line_plus_arc = NurbsCurve {
+            order: 3,
+            rational: true,
+            knots: vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0],
+            cvs: vec![
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+                2.5,
+                0.0,
+                0.0,
+                1.0,
+                5.0,
+                0.0,
+                0.0,
+                1.0,
+                10.0 * w,
+                0.0,
+                0.0,
+                w,
+                10.0,
+                5.0,
+                0.0,
+                1.0,
+            ],
+        };
+        let id = [7_u8; 16];
+        doc.objects.push(crate::document::Object {
+            id,
+            color: crate::edit::DEFAULT_COLOR,
+            geometry: Geometry::Curve(line_plus_arc),
+        });
+        let name = doc.objects[0].id_string();
+
+        let no_split =
+            super::extrude_crv_recipe(None, &doc, &name, [0.0, 0.0, 10.0], false, false, false)
+                .unwrap();
+        assert_eq!(no_split["kind"], "extrusion");
+        assert_eq!(no_split["profile"]["ctype"], "nurbs");
+        assert_eq!(no_split["profile"]["extrusion_kinks"], 1);
+        assert!(no_split.get("split_at_tangents").is_none());
+
+        let yes_split =
+            super::extrude_crv_recipe(None, &doc, &name, [0.0, 0.0, 10.0], false, false, true)
+                .unwrap();
+        assert_eq!(yes_split["kind"], "extrusion");
+        assert_eq!(yes_split["split_at_tangents"], true);
+        assert_eq!(yes_split["profile"]["ctype"], "polycurve");
+        let segs = yes_split["profile"]["segments"].as_array().unwrap();
+        assert_eq!(segs.len(), 2);
+        assert_eq!(segs[0]["ctype"], "polyline");
+        assert_eq!(segs[1]["ctype"], "arc");
+
+        // Collinear polyline merges on SplitAtTangents=No and keeps vertex on Yes.
+        let mut poly_doc = Document::default();
+        let poly = NurbsCurve {
+            order: 2,
+            rational: false,
+            knots: vec![0.0, 1.0, 2.0, 3.0],
+            cvs: vec![
+                0.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 1.0, 5.0, 0.0, 0.0, 1.0, 5.0, 3.0, 0.0, 1.0,
+            ],
+        };
+        poly_doc.objects.push(crate::document::Object {
+            id: [8_u8; 16],
+            color: crate::edit::DEFAULT_COLOR,
+            geometry: Geometry::Curve(poly),
+        });
+        let poly_name = poly_doc.objects[0].id_string();
+        let poly_no = super::extrude_crv_recipe(
+            None,
+            &poly_doc,
+            &poly_name,
+            [0.0, 0.0, 5.0],
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(poly_no["profile"]["points"].as_array().unwrap().len(), 3);
+        let poly_yes = super::extrude_crv_recipe(
+            None,
+            &poly_doc,
+            &poly_name,
+            [0.0, 0.0, 5.0],
+            false,
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(poly_yes["profile"]["points"].as_array().unwrap().len(), 4);
+    }
+
+    #[cfg(feature = "exact")]
+    #[test]
+    fn extrudecrv_split_at_tangents_exact_face_counts_on_joined_line_and_arc() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n5,0,0\n");
+        typed(&mut a, "Arc\n5,5,0\n5,0,0\n10,5,0\n");
+        let l = a.scene.doc.objects[0].id_string();
+        let arc = a.scene.doc.objects[1].id_string();
+        typed(&mut a, &format!("Join\n{l}\n{arc}\n\n"));
+        let joined = a.scene.doc.objects.last().unwrap().id_string();
+
+        a.scene.selected = vec![a.scene.doc.objects.len() - 1];
+        typed(&mut a, "ExtrudeCrv\nSolid=No\nSplitAtTangents=No\n10\n");
+        let (v_no, faces_no) = solid(&a);
+        assert_eq!(v_no["profile"]["ctype"], "nurbs");
+        assert_eq!(faces_no, 1);
+
+        let idx = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| o.id_string() == joined)
+            .unwrap();
+        a.scene.selected = vec![idx];
+        typed(&mut a, "ExtrudeCrv\nSolid=No\nSplitAtTangents=Yes\n10\n");
+        let (v_yes, faces_yes) = solid(&a);
+        assert_eq!(v_yes["profile"]["ctype"], "polycurve");
+        assert_eq!(faces_yes, 2);
     }
 }

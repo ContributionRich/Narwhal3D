@@ -481,6 +481,7 @@ fn _maybe_uninit_marker(_: MaybeUninit<f64>) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detmath::DetMath;
 
     #[test]
     fn validate_options_accepts_surface_defaults_and_refuses_unsupported() {

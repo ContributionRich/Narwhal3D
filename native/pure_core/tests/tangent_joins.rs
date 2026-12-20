@@ -2,6 +2,7 @@
 //!
 //! Integration and C ABI tests for `tangent_joins` (Issue #482).
 
+use narwhal_detmath::DetMath;
 use narwhal_pure_core::tangent_joins::{
     classify_joins, is_tangent_join, narwhal_pure_core_classify_tangent_joins_v1,
     narwhal_pure_core_plan_tangent_splits_v1, narwhal_pure_core_tangent_joins_abi,
@@ -194,7 +195,7 @@ fn acceptance_line_plus_tangent_arc_extrude_10_splits_yes_and_merges_no() {
     for k in 0..=32 {
         let u = u_join + (u_end - u_join) * (k as f64) / 32.0;
         let p = eval_rational_bspline(2, &poles, &weights, &knots, u);
-        let radial_err = ((p[0] - 5.0).hypot(p[1] - 2.0) - 2.0).abs();
+        let radial_err = ((p[0] - 5.0).dhypot(p[1] - 2.0) - 2.0).abs();
         assert!(radial_err < 1e-12 && p[2].abs() < 1e-12);
     }
 
@@ -239,12 +240,12 @@ fn tolerance_boundaries_degenerate_inputs_and_invalid_tolerances() {
     let two = 2.0_f64.to_radians();
     assert!(is_tangent_join(
         [1.0, 0.0, 0.0],
-        [half.cos(), half.sin(), 0.0],
+        [half.dcos(), half.dsin(), 0.0],
         tol
     ));
     assert!(!is_tangent_join(
         [1.0, 0.0, 0.0],
-        [two.cos(), two.sin(), 0.0],
+        [two.dcos(), two.dsin(), 0.0],
         tol
     ));
     assert!(is_tangent_join([1.0, 0.0, 0.0], [1.0, 0.0, 0.0], 0.0));

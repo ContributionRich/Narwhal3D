@@ -24,6 +24,8 @@ pub const SURFACE_DELETE_INPUT: u32 = 4;
 pub const SURFACE_FLIP_ANGLE: u32 = 8;
 /// OffsetSrf ThroughPoint: `point` is the point to offset through (the host signs it).
 pub const SURFACE_THROUGH_POINT: u32 = 16;
+/// ExtrudeSrf SplitAtTangents: split tangent-continuous boundary joins into separate faces.
+pub const SURFACE_SPLIT_AT_TANGENTS: u32 = 32;
 
 /// MEASURED `OffsetSrfCmd.FLIP_PROMPT`.
 pub const FLIP_PROMPT: &str = "Select object to flip direction. Press Enter when done:";
@@ -192,6 +194,7 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                     toggle("Solid", false),
                     toggle("DeleteInput", false),
                     mode("ToBoundary"),
+                    toggle("SplitAtTangents", false),
                     mode("SetBasePoint"),
                 ],
             ),
@@ -407,7 +410,8 @@ pub fn payload(
     r.flags = bit("Solid", SURFACE_SOLID)
         | bit("BothSides", SURFACE_BOTH_SIDES)
         | bit("DeleteInput", SURFACE_DELETE_INPUT)
-        | bit("FlipAngle", SURFACE_FLIP_ANGLE);
+        | bit("FlipAngle", SURFACE_FLIP_ANGLE)
+        | bit("SplitAtTangents", SURFACE_SPLIT_AT_TANGENTS);
     match c {
         CommandId::EdgeSrf if !(2..=4).contains(&r.names.len()) => {
             return Err("EdgeSrf: select 2, 3, or 4 curves".into());

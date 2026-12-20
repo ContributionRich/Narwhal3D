@@ -306,3 +306,27 @@ fn dupedge_dupborder_steps_and_output_layer_match_python() {
     .unwrap();
     assert_eq!(r.corners, "Input");
 }
+
+#[test]
+fn extrudesrf_split_at_tangents_defaults_no_and_toggles_yes() {
+    let (prompts, r, _) = run(
+        CommandId::ExtrudeSrf,
+        &[Input::Text("srf1"), Input::Text("5")],
+    );
+    assert!(prompts[0].contains("SplitAtTangents=No"), "{prompts:?}");
+    let r = r.unwrap();
+    assert!(!r.flag(sc::SURFACE_SPLIT_AT_TANGENTS));
+
+    let r = run(
+        CommandId::ExtrudeSrf,
+        &[
+            Input::Text("srf1"),
+            Input::Text("SplitAtTangents=Yes"),
+            Input::Text("5"),
+        ],
+    )
+    .1
+    .unwrap();
+    assert!(r.flag(sc::SURFACE_SPLIT_AT_TANGENTS));
+    assert_eq!(r.distance, 5.0);
+}
