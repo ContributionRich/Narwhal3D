@@ -259,6 +259,8 @@ pub enum Target {
     AiField(AiField),
     AiConsent,
     AiSave,
+    /// AI settings: Cancel (discard the edits).
+    AiCancel,
     AiSend,
     AiDecide(bool),
     /// Any other chrome surface (panel backgrounds, headers): consumes clicks.
@@ -348,6 +350,9 @@ pub enum Action {
     AiToggleConsent,
     /// AI panel (the host's): save the settings, send the message, decide the change.
     AiSaveSettings,
+    /// AI panel (the host's): close the settings, discarding the edits (Cancel, or
+    /// the Settings toggle while they are open).
+    AiCancelSettings,
     AiSend,
     AiDecide(bool),
     /// Chrome-only state changed (hover, open submenu): repaint.
@@ -1719,6 +1724,7 @@ impl Chrome {
             | Target::AiField(_)
             | Target::AiConsent
             | Target::AiSave
+            | Target::AiCancel
             | Target::AiSend
             | Target::AiDecide(_))
                 if button == PointerButton::Left =>

@@ -512,6 +512,7 @@ fn ai_panel_converses_and_asks_before_changes() {
         (Target::AiProvider, Action::AiNextProvider),
         (Target::AiConsent, Action::AiToggleConsent),
         (Target::AiSave, Action::AiSaveSettings),
+        (Target::AiCancel, Action::AiCancelSettings),
         (
             Target::AiField(AiField::Model),
             Action::AiFocus(Some(AiField::Model)),
@@ -529,6 +530,9 @@ fn ai_panel_converses_and_asks_before_changes() {
     s.ai.key(&DialogKey::Char('m'));
     assert_eq!(s.ai.model, "m");
     assert!(!s.ai.apply(&Action::AiSaveSettings), "Save is the host's");
+    // Closing discards the edits, which only the host can restore.
+    assert!(!s.ai.apply(&Action::AiCancelSettings), "Cancel is the host's");
+    assert!(!s.ai.apply(&Action::AiToggleSettings), "closing is the host's");
 }
 
 /// The Display panel marks the active viewport's mode (or with All the shared one),

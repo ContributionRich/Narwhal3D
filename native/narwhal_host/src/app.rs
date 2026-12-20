@@ -1073,6 +1073,7 @@ impl App {
                 | ChromeAction::AiNextProvider
                 | ChromeAction::AiToggleConsent
                 | ChromeAction::AiSaveSettings
+                | ChromeAction::AiCancelSettings
                 | ChromeAction::AiSend
                 | ChromeAction::AiDecide(_)
                 | ChromeAction::MenuOpened(_)
