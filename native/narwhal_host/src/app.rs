@@ -9676,6 +9676,36 @@ mod exact_solids {
         t.sort_unstable();
         t
     }
+
+    #[test]
+    fn extrudecrv_split_at_tangents_exact_face_counts_on_joined_line_and_arc() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n5,0,0\n");
+        typed(&mut a, "Arc\n5,5,0\n5,0,0\n10,5,0\n");
+        let l = a.scene.doc.objects[0].id_string();
+        let arc = a.scene.doc.objects[1].id_string();
+        typed(&mut a, &format!("Join\n{l}\n{arc}\n\n"));
+        let joined = a.scene.doc.objects.last().unwrap().id_string();
+
+        a.scene.selected = vec![a.scene.doc.objects.len() - 1];
+        typed(&mut a, "ExtrudeCrv\nSolid=No\nSplitAtTangents=No\n10\n");
+        let (v_no, faces_no) = solid(&a);
+        assert_eq!(v_no["profile"]["ctype"], "nurbs");
+        assert_eq!(faces_no, 1);
+
+        let idx = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| o.id_string() == joined)
+            .unwrap();
+        a.scene.selected = vec![idx];
+        typed(&mut a, "ExtrudeCrv\nSolid=No\nSplitAtTangents=Yes\n10\n");
+        let (v_yes, faces_yes) = solid(&a);
+        assert_eq!(v_yes["profile"]["ctype"], "polycurve");
+        assert_eq!(faces_yes, 2);
+    }
 }
 
 #[cfg(test)]
@@ -11169,36 +11199,5 @@ mod host_gaps {
         )
         .unwrap();
         assert_eq!(poly_yes["profile"]["points"].as_array().unwrap().len(), 4);
-    }
-
-    #[cfg(feature = "exact")]
-    #[test]
-    fn extrudecrv_split_at_tangents_exact_face_counts_on_joined_line_and_arc() {
-        let mut a = app();
-        typed(&mut a, "Line\n0,0,0\n5,0,0\n");
-        typed(&mut a, "Arc\n5,5,0\n5,0,0\n10,5,0\n");
-        let l = a.scene.doc.objects[0].id_string();
-        let arc = a.scene.doc.objects[1].id_string();
-        typed(&mut a, &format!("Join\n{l}\n{arc}\n\n"));
-        let joined = a.scene.doc.objects.last().unwrap().id_string();
-
-        a.scene.selected = vec![a.scene.doc.objects.len() - 1];
-        typed(&mut a, "ExtrudeCrv\nSolid=No\nSplitAtTangents=No\n10\n");
-        let (v_no, faces_no) = solid(&a);
-        assert_eq!(v_no["profile"]["ctype"], "nurbs");
-        assert_eq!(faces_no, 1);
-
-        let idx = a
-            .scene
-            .doc
-            .objects
-            .iter()
-            .position(|o| o.id_string() == joined)
-            .unwrap();
-        a.scene.selected = vec![idx];
-        typed(&mut a, "ExtrudeCrv\nSolid=No\nSplitAtTangents=Yes\n10\n");
-        let (v_yes, faces_yes) = solid(&a);
-        assert_eq!(v_yes["profile"]["ctype"], "polycurve");
-        assert_eq!(faces_yes, 2);
     }
 }
