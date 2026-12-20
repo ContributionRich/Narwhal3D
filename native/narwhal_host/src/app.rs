@@ -11419,7 +11419,7 @@ mod preferences {
 
 #[cfg(test)]
 mod host_gaps {
-    use super::tests::{app, typed};
+    use super::tests::{app, last, typed};
     use crate::authority as au;
     use narwhal_host_document as hd;
 
@@ -11438,9 +11438,119 @@ mod host_gaps {
         hd::Id(b)
     }
 
-    /// A point cloud (not drawable yet) is reported by count and class on Open.
+    /// #1302 end to end through the app: legacy and mixed documents (curves, a surface,
+    /// exact solids with recipes, a brep whose master is missing, a mesh, a point cloud,
+    /// an extrusion, a point; blocks, annotations, hidden and locked objects; files the
+    /// app wrote) open, save and reopen record for record; Move on one exact solid changes
+    /// ONLY that object's record; and the objects the host cannot draw are reported by
+    /// name, never omitted.
     #[test]
-    fn undrawn_objects_are_reported_by_class() {
+    #[cfg(feature = "exact")]
+    fn mixed_documents_round_trip_and_an_edit_changes_only_its_object() {
+        let (dir, f) = fixture("mixed");
+        let structures = dir.join("structures.3dm");
+        hd::testing::write_structures_fixture(&structures).unwrap();
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../host_document/tests/fixtures");
+        let mut files = vec![f.clone(), structures];
+        for sub in [
+            "dxf_import/mixed.app.3dm",
+            "vector_import/mixed_svg.app.3dm",
+        ] {
+            files.push(repo.join(sub));
+        }
+        for (k, src) in files.iter().enumerate() {
+            let mut a = app();
+            typed(&mut a, &format!("Open {}\n", src.display()));
+            let held = a.history.authority.as_ref().unwrap().doc.object_ids().len();
+            assert!(held > 0, "{}: {:?}", src.display(), a.hud.cmd.transcript());
+            let out = dir.join(format!("out{k}.3dm"));
+            typed(&mut a, &format!("SaveAs {}\n", out.display()));
+            assert!(
+                last(&a).starts_with("Saved "),
+                "{}: {}",
+                src.display(),
+                last(&a)
+            );
+            assert_eq!(
+                hd::testing::records(src).unwrap().tables,
+                hd::testing::records(&out).unwrap().tables,
+                "{}: an unedited save changes records",
+                src.display()
+            );
+            let again = hd::Document::open_3dm(&out).unwrap();
+            assert_eq!(again.object_ids().len(), held, "{}", src.display());
+        }
+
+        // The fixture's cylinder recipe is not one geometry_core replays: Move refuses it
+        // by name and nothing changes. Add an exact recipe box, save, reopen, move the
+        // box: only its record changes, and it stays exact.
+        let mut a = app();
+        typed(&mut a, &format!("Open {}\n", f.display()));
+        let cyl = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id == tag(4).0)
+            .expect("the cylinder is drawn")
+            .id_string();
+        let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+        typed(&mut a, &format!("Move\n{cyl}\n\n0,0,0\n5,0,0\n"));
+        assert!(last(&a).contains("does not replay"), "{}", last(&a));
+        assert_eq!(a.history.authority.as_ref().unwrap().doc.undo_count(), n);
+        let bx = a
+            .history
+            .add(
+                &mut a.scene.doc,
+                crate::document::Geometry::Solid(crate::exact::Source::Recipe(
+                    r#"{"kind":"box","dx":2,"dy":3,"dz":4}"#.into(),
+                )),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        a.sync();
+        let base = dir.join("base.3dm");
+        typed(&mut a, &format!("SaveAs {}\n", base.display()));
+        assert!(last(&a).starts_with("Saved "), "{}", last(&a));
+        let mut a = app();
+        typed(&mut a, &format!("Open {}\n", base.display()));
+        typed(&mut a, &format!("Move\n{bx}\n\n0,0,0\n5,0,0\n"));
+        let out = dir.join("moved.3dm");
+        typed(&mut a, &format!("SaveAs {}\n", out.display()));
+        assert!(last(&a).starts_with("Saved "), "{}", last(&a));
+        let (before, after) = (
+            hd::testing::records(&base).unwrap().tables,
+            hd::testing::records(&out).unwrap().tables,
+        );
+        assert_eq!(before.len(), after.len());
+        let changed: Vec<_> = before
+            .iter()
+            .filter(|(key, v)| after.get(key) != Some(v))
+            .map(|(key, _)| key.1.to_uuid_string())
+            .collect();
+        assert_eq!(
+            changed,
+            [bx.clone()],
+            "only the moved object: {:?}",
+            a.hud.cmd.transcript()
+        );
+        let mut doc = hd::Document::open_3dm(&out).unwrap();
+        doc.restore_masters(crate::exact::replay);
+        let id = *doc
+            .object_ids()
+            .iter()
+            .find(|i| i.to_uuid_string() == bx)
+            .unwrap();
+        let m = doc.object(id).unwrap().master.clone().expect("still exact");
+        assert_eq!(m.summary["face_types"], serde_json::json!({"PLANE": 6}));
+        assert_eq!(m.summary["bounds"][0].as_f64(), Some(5.0));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A point cloud (not drawable yet) is reported by count, class and name on Open.
+    #[test]
+    fn undrawn_objects_are_reported_by_class_and_name() {
         let (dir, f) = fixture("undrawn");
         let mut a = app();
         let _ = au::take_undrawn();
@@ -11450,7 +11560,15 @@ mod host_gaps {
             t.contains("Not drawn (not supported by the native host yet): 1 ON_PointCloud"),
             "{t}"
         );
+        assert!(t.contains("1 ON_PointCloud (\"cloud\")"), "by name: {t}");
         assert!(au::take_undrawn().is_empty(), "reported once");
+        // Unnamed objects are named by id; past five of a class the rest are counted.
+        let ids: Vec<String> = (0..7).map(|k| format!("id{k}")).collect();
+        let m = au::undrawn_message(&[("ON_Hatch".into(), ids)]).unwrap();
+        assert!(
+            m.ends_with(": 7 ON_Hatch (id0, id1, id2, id3, id4, 2 more)"),
+            "{m}"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
