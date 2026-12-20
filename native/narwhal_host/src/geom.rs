@@ -392,8 +392,9 @@ pub fn transform(g: &mut Geometry, m: &[f64; 16]) -> Result<(), String> {
     Ok(())
 }
 
-/// Validate packed homogeneous `[x*w, y*w, z*w, w]` control points with finite coordinates and `w > 0`.
-fn valid_homogeneous_cvs(cvs: &[f64]) -> Option<&[[f64; 4]]> {
+/// Validate packed homogeneous `[x*w, y*w, z*w, w]` control points with finite coordinates,
+/// `w > 0`, and finite dehomogenized `[x/w, y/w, z/w]`, passing each point to `visit`.
+fn validate_homogeneous_cvs_with(cvs: &[f64], mut visit: impl FnMut(P3)) -> Option<()> {
     let (quads, rem) = cvs.as_chunks::<4>();
     if !rem.is_empty() {
         return None;
@@ -402,19 +403,43 @@ fn valid_homogeneous_cvs(cvs: &[f64]) -> Option<&[[f64; 4]]> {
         if !x.is_finite() || !y.is_finite() || !z.is_finite() || !w.is_finite() || w <= 0.0 {
             return None;
         }
+        let p = [x / w, y / w, z / w];
+        if !p.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        visit(p);
     }
-    Some(quads)
+    Some(())
+}
+
+/// Expand an axis-aligned bounding box accumulator by one point.
+fn merge_point(acc: Option<(P3, P3)>, p: P3) -> Option<(P3, P3)> {
+    Some(match acc {
+        None => (p, p),
+        Some((lo, hi)) => (
+            [0, 1, 2].map(|i| lo[i].min(p[i])),
+            [0, 1, 2].map(|i| hi[i].max(p[i])),
+        ),
+    })
 }
 
 /// Exact tight bounding box of a NURBS curve via `pure_core::bounding_box`.
+/// Falls back to the validated control-point hull when the parameter domain is degenerate (`!(t0 < t1)`).
 fn curve_tight_bounds(c: &NurbsCurve) -> Option<(P3, P3)> {
     if !c.knots.iter().all(|v| v.is_finite())
         || c.knots.windows(2).any(|w| matches!(w, [a, b] if b < a))
     {
         return None;
     }
-    valid_homogeneous_cvs(&c.cvs)?;
+    let mut hull: Option<(P3, P3)> = None;
+    validate_homogeneous_cvs_with(&c.cvs, |p| {
+        hull = merge_point(hull, p);
+    })?;
     let nurbs = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)?;
+    let (t0, t1) = nurbs.domain();
+    if !(t0 < t1) {
+        return hull;
+    }
     let [x0, y0, z0, x1, y1, z1] =
         narwhal_pure_core::bounding_box::nurbs_curve_bounding_box(&nurbs)?;
     Some(([x0, y0, z0], [x1, y1, z1]))
@@ -425,22 +450,12 @@ fn curve_tight_bounds(c: &NurbsCurve) -> Option<(P3, P3)> {
 /// hull for NURBS brep faces and vertex/anchor bounds for meshes and annotations.
 pub fn bounds(g: &Geometry) -> Option<(P3, P3)> {
     let mut pts: Vec<P3> = Vec::new();
-    let mut from = |cvs: &[f64]| -> Option<()> {
-        for &[x, y, z, w] in valid_homogeneous_cvs(cvs)? {
-            let p = [x / w, y / w, z / w];
-            if !p.iter().all(|v| v.is_finite()) {
-                return None;
-            }
-            pts.push(p);
-        }
-        Some(())
-    };
     match g {
         Geometry::Point(p) => return p.iter().all(|v| v.is_finite()).then_some((*p, *p)),
         Geometry::Curve(c) => return curve_tight_bounds(c),
         Geometry::Brep { faces, .. } => {
             for f in faces {
-                from(&f.surface.cvs)?;
+                validate_homogeneous_cvs_with(&f.surface.cvs, |p| pts.push(p))?;
             }
         }
         Geometry::Mesh { vertices, .. } => pts.extend(vertices.iter().copied()),
@@ -461,13 +476,7 @@ pub fn bounds(g: &Geometry) -> Option<(P3, P3)> {
             }
         }
     }
-    let first = *pts.first()?;
-    Some(pts.iter().fold((first, first), |(lo, hi), p| {
-        (
-            [0, 1, 2].map(|i| lo[i].min(p[i])),
-            [0, 1, 2].map(|i| hi[i].max(p[i])),
-        )
-    }))
+    pts.into_iter().fold(None, merge_point)
 }
 
 #[cfg(test)]
@@ -674,5 +683,32 @@ mod tests {
             c.knots = bad_knots;
             assert_eq!(bounds(&Geometry::Curve(c)), None);
         }
+    }
+
+    #[test]
+    fn bounds_handles_zero_domain_clamped_and_unclamped_curves() {
+        // Clamped zero-domain polyline (`order = 2`, `knots = [0.0, 0.0]`) preserves `Some((p, p))`.
+        let p = [3.5, -2.25, 7.0];
+        let clamped_zero = polyline(&[p, p]);
+        assert_eq!(clamped_zero.knots, vec![0.0, 0.0]);
+        assert_eq!(bounds(&Geometry::Curve(clamped_zero)), Some((p, p)));
+
+        // Unclamped zero-domain curve (`domain() == (0.0, 0.0)`) must not panic in `pure_core`
+        // and returns the finite validated CV hull.
+        let unclamped_zero = NurbsCurve {
+            order: 3,
+            knots: vec![-1.0, 0.0, 0.0, 0.0, 1.0],
+            cvs: vec![
+                0.0, 0.0, 0.0, 1.0, //
+                2.0, -1.0, 3.0, 1.0, //
+                4.0, 5.0, -2.0, 1.0, //
+                1.0, 2.0, 1.0, 1.0, //
+            ],
+            rational: false,
+        };
+        assert_eq!(
+            bounds(&Geometry::Curve(unclamped_zero)),
+            Some(([0.0, -1.0, -2.0], [4.0, 5.0, 3.0]))
+        );
     }
 }
