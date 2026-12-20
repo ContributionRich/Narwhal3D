@@ -349,7 +349,9 @@ impl Bridge {
         Ok(Self {
             io: Some(FramedRead::new(
                 socket,
-                LinesCodec::new_with_max_length(MAX_FRAME - 1),
+                LinesCodec::new_with_max_length(
+                    narwhal_automation::host_service::MAX_REPLY_FRAME - 1,
+                ),
             )),
             session,
             seq: 0,

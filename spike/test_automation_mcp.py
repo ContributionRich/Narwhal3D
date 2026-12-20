@@ -28,7 +28,7 @@ TOOLS = {"narwhal.application_info", "narwhal.document_summary",
          "narwhal.selection_summary", "narwhal.object_summary", "narwhal.objects",
          "narwhal.layers", "narwhal.groups", "narwhal.workspace",
          "narwhal.components", "narwhal.operations", "narwhal.capabilities",
-         "narwhal.context_pack", "narwhal.commands"}
+         "narwhal.context_pack", "narwhal.commands", "narwhal.ui_state"}
 
 
 class Client:

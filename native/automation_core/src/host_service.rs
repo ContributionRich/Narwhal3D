@@ -19,6 +19,9 @@
 use std::time::{Duration, Instant};
 
 pub const MAX_FRAME: usize = 65_536;
+/// OURS: one reply may be larger than one request frame. The capability manifest of the
+/// full modeling tool set is ~90 KB, so replies get their own bound (requests keep 64 KiB).
+pub const MAX_REPLY_FRAME: usize = 262_144;
 pub const RECV_BUDGET: usize = 4096;
 pub const SEND_BUDGET: usize = 4096;
 pub const PENDING_TIMEOUT: Duration = Duration::from_secs(5);
@@ -329,7 +332,7 @@ impl<C: Channel> Service<C> {
             Outcome::Error(_) => self.error(seq, "read_failed"),
         };
         // A reply that cannot fit one frame closes, exactly like `result_too_large`.
-        if reply.len() > MAX_FRAME {
+        if reply.len() > MAX_REPLY_FRAME {
             return Err(fail);
         }
         self.output = reply;
@@ -1053,7 +1056,7 @@ mod tests {
         );
         s.tick(t0, true, &mut |_, _| {
             let mut big = b"{\"x\":\"".to_vec();
-            big.resize(MAX_FRAME, b'a');
+            big.resize(MAX_REPLY_FRAME, b'a');
             big.extend_from_slice(b"\"}");
             Outcome::Result(big)
         });

@@ -586,7 +586,7 @@ pub(crate) fn fingerprint(session: &str, doc: &Document) -> String {
 fn encode(result: Result<Value, &'static str>) -> Outcome {
     match result {
         Ok(Value::Object(map)) => match ascii_json(&Value::Object(map)) {
-            Some(bytes) if bytes.len() <= narwhal_automation::host_service::MAX_FRAME => {
+            Some(bytes) if bytes.len() <= narwhal_automation::host_service::MAX_REPLY_FRAME => {
                 Outcome::Result(bytes)
             }
             Some(_) => Outcome::Error("result_too_large".into()),

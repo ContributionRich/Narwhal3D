@@ -46,6 +46,7 @@ from . import coords
 from . import pickconstraint
 from . import ortho
 from . import printdialog
+from . import native_text_layout
 from . import workspace_overlay
 from . import bugreport
 from . import usage_monitor
