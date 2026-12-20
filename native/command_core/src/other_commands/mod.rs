@@ -11,6 +11,7 @@ pub mod dir_plan;
 pub mod document_usertext;
 pub mod edgesrf;
 pub mod ellipsoid;
+pub mod explode_block;
 pub mod groups;
 pub mod history_commands;
 pub mod layer_states_session;

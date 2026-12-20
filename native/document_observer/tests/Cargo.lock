@@ -216,6 +216,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "narwhal-document-core"
+version = "1.0.0"
+
+[[package]]
 name = "narwhal-platform-host"
 version = "0.1.0"
 
@@ -252,6 +256,7 @@ version = "0.1.0"
 name = "narwhal_command_core"
 version = "0.1.0"
 dependencies = [
+ "narwhal-document-core",
  "narwhal-pure-core",
 ]
 
