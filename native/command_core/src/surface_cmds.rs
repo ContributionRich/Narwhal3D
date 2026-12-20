@@ -26,6 +26,10 @@ pub const SURFACE_FLIP_ANGLE: u32 = 8;
 pub const SURFACE_THROUGH_POINT: u32 = 16;
 /// Sweep2 MaintainHeight=Yes: scale the section in width only.
 pub const SURFACE_MAINTAIN_HEIGHT: u32 = 32;
+/// Sweep2 RefitRails=Yes: refit both rails to a cubic NURBS within the document's
+/// absolute tolerance before sweeping (the toggle reads that tolerance -- the
+/// command-layer convention documented in pure_core `sweep_options`).
+pub const SURFACE_REFIT_RAILS: u32 = 64;
 
 /// MEASURED `OffsetSrfCmd.FLIP_PROMPT`.
 pub const FLIP_PROMPT: &str = "Select object to flip direction. Press Enter when done:";
@@ -564,15 +568,8 @@ pub fn payload(
                      cross-section is. Nothing was created."
                 ));
             }
-            if on(protocol, "RefitRails") {
-                // OURS: the rail refit (`bridge.refit_rail_curve`) is not ported yet.
-                return Err(
-                    "Sweep2: RefitRails is not implemented in the native host yet. Nothing was \
-                     created."
-                        .into(),
-                );
-            }
-            r.flags |= bit("MaintainHeight", SURFACE_MAINTAIN_HEIGHT);
+            r.flags |= bit("MaintainHeight", SURFACE_MAINTAIN_HEIGHT)
+                | bit("RefitRails", SURFACE_REFIT_RAILS);
         }
         CommandId::MoveFace | CommandId::MoveEdge => {
             // `faces`: the picked part id (a viewport pick); else `picks[0]` is the typed

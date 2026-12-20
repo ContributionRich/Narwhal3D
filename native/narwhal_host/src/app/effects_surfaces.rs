@@ -497,7 +497,12 @@ impl App {
                 }
                 out
             }
-            CommandId::Sweep2 => vec![super::effects_sweeps::sweep2(doc, &r)?],
+            CommandId::Sweep2 => {
+                // Q7-fix: RefitRails refits to the DOCUMENT's absolute tolerance (the
+                // Units dialog's field), not a hard-coded constant.
+                let tol = super::effects_sweeps::refit_tolerance(self.history.authority.as_ref());
+                vec![super::effects_sweeps::sweep2(doc, &r, tol)?]
+            }
             CommandId::Sweep1 if r.sections.len() > 1 => {
                 vec![super::effects_sweeps::sweep1_freeform(doc, &r)?]
             }
