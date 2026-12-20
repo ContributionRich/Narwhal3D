@@ -77,18 +77,51 @@ impl App {
         changed()
     }
 
+    /// Every producer submits its final frame to the ONE document history (#1252):
+    /// one CPlane change is one Undo step, shared with objects and properties.
     fn cplane_apply(&mut self, frame: [P3; 4]) -> Changed {
         let Some(p) = self.cplaning.take() else {
             return changed();
         };
-        let view = &mut self.scene.views[p.viewport];
-        if view.camera.cplane != frame {
-            view.cplane_undo.push(view.camera.cplane);
-            view.camera.cplane = frame;
+        match self.set_viewport_cplane(p.viewport, frame) {
+            Ok(_) => {
+                self.scene.refresh_wires();
+                self.hud.cmd.message("CPlane: construction plane set");
+            }
+            Err(e) => self.hud.cmd.message(e),
         }
-        self.scene.refresh_wires();
         self.sync();
-        self.hud.cmd.message("CPlane: construction plane set");
+        changed()
+    }
+
+    /// `CPlane Undo`: the shared history's latest step, only when it is a CPlane change
+    /// of THIS viewport; anything else is refused by name, never undone silently.
+    fn cplane_undo(&mut self, pane: usize) -> Changed {
+        let doc_top = self
+            .history
+            .authority
+            .as_ref()
+            .and_then(|a| a.doc.undo_name().map(str::to_string));
+        let before: Vec<_> = self.scene.views.iter().map(|v| v.camera.cplane).collect();
+        let msg = if doc_top.as_deref() != Some("CPlane") {
+            "CPlane: the last Undo step is not a construction plane change"
+        } else if !self.history.undo(&mut self.scene.doc) {
+            "CPlane: nothing to Undo"
+        } else {
+            self.sync_history_cplanes();
+            let moved = |k: usize| self.scene.views[k].camera.cplane != before[k];
+            if moved(pane) {
+                "CPlane: restored previous construction plane"
+            } else {
+                // Another viewport's change: put it back and refuse.
+                self.history.redo(&mut self.scene.doc);
+                self.sync_history_cplanes();
+                "CPlane: the last construction plane change belongs to another viewport"
+            }
+        };
+        self.scene.refresh_wires();
+        self.hud.cmd.message(msg);
+        self.sync();
         changed()
     }
 
@@ -140,20 +173,7 @@ impl App {
             }
             "undo" => {
                 self.cplaning = None;
-                let view = &mut self.scene.views[k];
-                if let Some(frame) = view.cplane_undo.pop() {
-                    view.camera.cplane = frame;
-                    self.scene.refresh_wires();
-                    self.sync();
-                    self.hud
-                        .cmd
-                        .message("CPlane: restored previous construction plane");
-                } else {
-                    self.hud
-                        .cmd
-                        .message("CPlane: nothing to Undo for this viewport");
-                }
-                return changed();
+                return self.cplane_undo(k);
             }
             _ if p.mode == Mode::Object => {
                 self.hud
@@ -375,7 +395,12 @@ mod tests {
             typed(&mut a, "CPlane Undo\n");
         }
         assert_eq!(a.scene.camera().cplane, original);
-        assert!(a.scene.views[a.scene.active].cplane_undo.is_empty());
+        typed(&mut a, "CPlane Undo\n");
+        assert_eq!(
+            a.scene.camera().cplane,
+            original,
+            "an eleventh CPlane Undo is refused"
+        );
         typed(&mut a, "CPlane 3Point\n1,2,3\n\u{1b}");
         assert!(a.cplaning.is_none());
         assert_eq!(a.scene.camera().cplane, original);
@@ -448,5 +473,38 @@ mod tests {
         a.cplane_face(id, index);
         close(a.scene.camera().cplane[0], [0.0, 0.0, 4.0]);
         assert_eq!(a.scene.doc.objects[0].id, original.id);
+    }
+
+    #[test]
+    fn b5_cplane_is_one_step_of_the_shared_document_history() {
+        use narwhal_ui_core::routing::{Key, CTRL};
+        let mut a = app();
+        let original = a.scene.camera().cplane;
+        let steps = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        typed(&mut a, "Line\n0,0,0\n2,0,0\n");
+        let n = steps(&a);
+        typed(&mut a, "CPlane 3Point\nw1,2,3\nw3,4,3\nw1,2,5\n");
+        let rotated = a.scene.camera().cplane;
+        assert_ne!(rotated, original);
+        assert_eq!(
+            steps(&a),
+            n + 1,
+            "one CPlane change is exactly one Undo step"
+        );
+        typed(&mut a, "Line\n0,0,0\n2,0,0\n");
+        // Ctrl+Z walks the same history: Line, then the CPlane, then the first Line.
+        a.key(Key::Z, CTRL, "z");
+        assert_eq!(a.scene.camera().cplane, rotated);
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        a.key(Key::Z, CTRL, "z");
+        assert_eq!(a.scene.camera().cplane, original);
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        a.key(Key::Y, CTRL, "y");
+        assert_eq!(a.scene.camera().cplane, rotated, "Redo restores the CPlane");
+        // CPlane Undo refuses a non-CPlane step instead of undoing geometry.
+        typed(&mut a, "Line\n0,0,0\n2,0,0\n");
+        typed(&mut a, "CPlane Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        assert_eq!(a.scene.camera().cplane, rotated);
     }
 }

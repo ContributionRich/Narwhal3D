@@ -570,7 +570,7 @@ pub const HOST_RUN_COMMANDS: [&str; 73] = [
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
-pub const HOST_CHROME_KEYS: [&str; 23] = [
+pub const HOST_CHROME_KEYS: [&str; 24] = [
     "units",
     "picture",
     "viewcapturetofile",
@@ -2734,14 +2734,6 @@ impl App {
             redraw: true,
             ..Default::default()
         };
-        if let Some(result) = self.history_cplane_command(line) {
-            if let Err(message) = result {
-                self.hud.cmd.message(message);
-            }
-            self.sync();
-            changed.upload = true;
-            return changed;
-        }
         if let Some(result) = self.subobject_filter_command(line) {
             self.hud.cmd.set_last(line.trim());
             match result {
