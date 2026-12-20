@@ -42,9 +42,11 @@ label-placement or hit-test fallback, and no Python widget code or fallback.
 
 The identity view quaternion is Top view. Each world unit axis is rotated by
 `conj(camera_quat)` into view space `v`; its endpoint is
-`centre + ring_radius * (v.x, -v.y)` with depth `v.z` (larger is nearer). Layout
-returns endpoints back to front by depth, so +X is right, +Y is up and +Z is
-toward the viewer at identity.
+`centre + ring_radius * (v.x, v.y)` with depth `v.z` (larger is nearer). Region
+pixels use the same bottom-left origin and +y-up convention as the viewport
+chrome and the previous cube widget, so +Y is up on screen. Layout returns
+endpoints back to front by depth, so +X is right, +Y is up and +Z is toward the
+viewer at identity.
 
 - **Placement:** an 88 px square at 100% DPI (inside the 80-100 px target), just
   below the pane corner button with the same region-fit rule as before. All

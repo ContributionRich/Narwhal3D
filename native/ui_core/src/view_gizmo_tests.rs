@@ -158,7 +158,7 @@ fn identity_camera_projects_pos_x_right_pos_y_up_pos_z_toward_viewer() {
     assert!((x.center[0] - (center[0] + GIZMO_RING_RADIUS)).abs() < 1e-9);
     assert!((x.center[1] - center[1]).abs() < 1e-9);
     assert!((y.center[0] - center[0]).abs() < 1e-9);
-    assert!((y.center[1] - (center[1] - GIZMO_RING_RADIUS)).abs() < 1e-9);
+    assert!((y.center[1] - (center[1] + GIZMO_RING_RADIUS)).abs() < 1e-9);
     assert!((z.center[0] - center[0]).abs() < 1e-9);
     assert!((z.center[1] - center[1]).abs() < 1e-9);
     assert!(z.depth > 0.99, "pos Z must face the viewer: {}", z.depth);

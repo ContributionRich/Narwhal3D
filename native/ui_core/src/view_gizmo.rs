@@ -2,10 +2,11 @@
 //! view targets, slerp/orbit math and the complete NWDL draw list (#1307).
 //!
 //! The widget is an orientation indicator, not document geometry. Six world
-//! unit axes (+/-X, +/-Y, +/-Z) are rotated into view space; the screen is
-//! `centre + R * (v.x, -v.y)` with depth `v.z` (larger is nearer). With the
-//! identity view quaternion the camera looks from +Z (Top view), so +X points
-//! right, +Y points up and +Z points toward the viewer.
+//! unit axes (+/-X, +/-Y, +/-Z) are rotated into view space; in region pixels
+//! (origin bottom-left, +y up, like the viewport chrome and the previous cube)
+//! the screen is `centre + R * (v.x, v.y)` with depth `v.z` (larger is nearer).
+//! With the identity view quaternion the camera looks from +Z (Top view), so
+//! +X points right, +Y points up and +Z points toward the viewer.
 //!
 //! The module owns everything the host paints: the draw list carries the
 //! tessellated discs, positive-axis spokes, hover backdrop/highlight and labels
@@ -406,7 +407,7 @@ pub fn layout(cam: Quat, rect: Rect, opts: &AxisGizmoOptions) -> Option<[Endpoin
         } * unit;
         endpoints[index] = Endpoint {
             axis,
-            center: [center[0] + v[0] * ring, center[1] - v[1] * ring],
+            center: [center[0] + v[0] * ring, center[1] + v[1] * ring],
             radius,
             depth: v[2],
         };
