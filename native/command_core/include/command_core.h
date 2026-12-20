@@ -113,6 +113,7 @@ extern "C" {
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
 #define NC_COMMAND_ORIENT 71u /* two reference points onto two target points; Scale No/1D/3D; TRANSFORM_OBJECTS / COPY_TRANSFORMED */
 #define NC_COMMAND_ORIENT3PT 72u /* three reference points onto three target points; Scale; TRANSFORM_OBJECTS / COPY_TRANSFORMED */
+#define NC_COMMAND_ARC_BLEND 73u /* two curves (with SubCrv), then each curve's data: two exact tangent arcs; CREATE_ARC_BLEND */
 #define NC_COMMAND_CURVATURE 45u /* #978: exact curve/surface curvature reporting and MarkCurvature */
 
 #define NC_INPUT_ENTER 1u
@@ -451,6 +452,7 @@ extern "C" {
 #define NC_EFFECT_MOVE_FACE 53u
 #define NC_EFFECT_MOVE_EDGE 54u
 #define NC_EFFECT_CREATE_SWEEP2 67u
+#define NC_EFFECT_CREATE_ARC_BLEND 68u
 
 /* CrvDeviation: role 0/1 select first/second curve (option SubCrv), role 2 host feeds
  * both curves via nc_session_feed_curve, role 3 SubCrv picker active, role 4 markers

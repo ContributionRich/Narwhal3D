@@ -378,6 +378,12 @@ pub const HOST_GATED: &[(Provider, &str, CommandId)] = &[
     (Provider::Solid, "sweep2", CommandId::Sweep2),
 ];
 
+/// Commands the native host starts BY NAME: the measured app registry has no row for
+/// them (the reference application documents ArcBlend, but the registry this catalog
+/// mirrors never registered it), so they can never be catalog entries -- the host's
+/// name dispatch owns them and `tests/catalog.rs` excludes them from its coverage.
+pub const HOST_ONLY: &[CommandId] = &[CommandId::ArcBlend];
+
 fn executor_for(
     provider: Provider,
     key: &str,
