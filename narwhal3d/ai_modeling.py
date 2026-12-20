@@ -17,6 +17,15 @@ _CURVE_DETAIL_PAGE_CODES = frozenset((
     'invalid_knot_value', 'non_monotonic_knots', 'invalid_document_fingerprint',
 ))
 
+_ALLOWLISTED_COMMAND_CODES = frozenset((
+    'command_not_allowlisted', 'unknown_command_option',
+    'invalid_command_option_type', 'invalid_command_option_value',
+    'missing_command_option', 'missing_command_point', 'invalid_command_point',
+    'unexpected_command_prompt', 'invalid_command_object_id',
+    'duplicate_command_object', 'missing_command_object',
+    'command_exact_representation_required',
+))
+
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
@@ -39,8 +48,9 @@ class ModelingReader:
         try:
             self._workflow._exchange(dict(op='validate_modeling_mcp', name=tool, arguments=arguments))
         except ai_assistant.WorkflowUnavailable as exc:
-            if str(exc) == 'capability_manifest_unsupported_version':
-                raise ReadError('capability_manifest_unsupported_version') from None
+            code = str(exc)
+            if code == 'capability_manifest_unsupported_version' or code in _ALLOWLISTED_COMMAND_CODES:
+                raise ReadError(code) from None
             raise ReadError('invalid_arguments') from None
 
     def _retry_advice(self, *, domain, binding, request_id=None, status=None, code=None, is_error=False):
@@ -1875,6 +1885,40 @@ def _construct(action, resolve, tolerance=1e-6, *, app=None, workflow=None):
     raise ValueError('unsupported_modeling_operation')
 
 
+def _construct_allowlisted_command(plan):
+    """Host SDK glue for Rust-planned `command` actions (rhino3dm/OCCT bindings only)."""
+    from . import bridge, cplane
+    kind = plan['kind']
+    if kind == 'line':
+        geom = bridge.make_line(plan['start'], plan['end'])
+    elif kind == 'circle':
+        center = plan['center']
+        pl = plan['plane']
+        frame = (cplane.CPlane(origin=center, xaxis=(1, 0, 0), yaxis=(0, 1, 0)) if pl == 'world_xy'
+                 else cplane.CPlane(origin=center, xaxis=(1, 0, 0), yaxis=(0, 0, 1)) if pl == 'world_xz'
+                 else cplane.CPlane(origin=center, xaxis=(0, 1, 0), yaxis=(0, 0, 1)))
+        geom = bridge.make_circle(center, plan['radius'], plane=frame)
+    elif kind == 'polyline':
+        pts = list(plan['points'])
+        if plan['closed']:
+            pts.append(pts[0])
+        geom = bridge.make_polyline(pts, degree=1)
+    elif kind == 'arc':
+        geom = bridge.make_arc(plan['start'], plan['on_arc'], plan['end'])
+    elif kind == 'planar_surface':
+        corners = plan['corners']
+        boundary = bridge.make_polyline([*corners, corners[0]], degree=1)
+        surfaces = bridge.make_planar_srf([boundary])
+        if len(surfaces) != 1:
+            raise ValueError('command_exact_representation_required')
+        geom = surfaces[0]
+    else:
+        raise ValueError('command_not_allowlisted')
+    if plan.get('tag'):
+        geom.SetUserString('NarwhalAI.CommandTag', plan['tag'])
+    return geom
+
+
 def publish(app, workflow, descriptor, document_session, scope_check):
     """Synchronous adapter for owned headless tests; the UI uses publish_steps."""
     job = publish_steps(app, workflow, descriptor, document_session, scope_check)
@@ -2341,7 +2385,13 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                 if action.get('visible') is not None:
                     changes.append(('Visible', action['visible']))
                 attribute_changes[step['id']] = changes
-            geom = _construct(action, resolve, expected['tolerance'], app=app, workflow=workflow)
+            if action['op'] == 'command':
+                plan = workflow._exchange(dict(
+                    op='plan_allowlisted_command', command=action,
+                    tolerance=expected['tolerance']))['plan']
+                geom = _construct_allowlisted_command(plan)
+            else:
+                geom = _construct(action, resolve, expected['tolerance'], app=app, workflow=workflow)
             if action['op'] == 'array':
                 source_geom = resolve(action['source'])
                 src_fact = facts.get(action['source']) or inspect_geometry(source_geom, expected['tolerance'])
@@ -2544,6 +2594,7 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
             'unknown_constraint_check',
             'absent_subtraction_not_reported_as_hole',
             'subtraction_evidence_unavailable',
+            *_ALLOWLISTED_COMMAND_CODES,
             'invalid_bevel_size', 'bevel_edges_empty', 'bevel_edges_limit',
             'bevel_selected_edges_require_existing_source',
             'unknown_bevel_edge_index', 'invalid_bevel_source_revision',

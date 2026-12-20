@@ -4636,6 +4636,10 @@ pub enum Input {
         request_id: Option<String>,
         request: crate::candidate_workspace::DraftRequest,
     },
+    PlanAllowlistedCommand {
+        command: crate::modeling::Action,
+        tolerance: f64,
+    },
     UiStateRead {
         snapshot: crate::ui_state::HostUiSnapshot,
     },

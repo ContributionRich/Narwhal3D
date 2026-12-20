@@ -160,7 +160,12 @@ fn property<'a>(variant: &'a Value, name: &str) -> &'a Value {
 /// generated field/required lists, the verbatim variant schema, and the
 /// separate-batch restriction the batch validator enforces for undo,
 /// create_layer, update_layer, create_group, update_group, ungroup and document_settings.
-fn action_variants(modeling_schema: &Value) -> Vec<Value> {
+fn action_variants(
+    modeling_schema: &Value,
+    command_executable: bool,
+    command_requires_review: bool,
+    command_blockers: &[String],
+) -> Vec<Value> {
     modeling_variants(modeling_schema)
         .iter()
         .map(|variant| {
@@ -200,6 +205,12 @@ fn action_variants(modeling_schema: &Value) -> Vec<Value> {
             });
             if let Some(description) = variant.get("description") {
                 entry["description"] = description.clone();
+            }
+            if op == "command" {
+                entry["executable"] = json!(command_executable);
+                entry["requires_local_review"] = json!(command_requires_review);
+                entry["blockers"] = json!(command_blockers);
+                entry["allowlisted_commands"] = crate::allowlisted_commands::manifest_entries();
             }
             entry
         })
@@ -418,7 +429,12 @@ pub fn manifest(request: &ManifestRequest) -> Result<Value, &'static str> {
             entry["read_only"] = json!(true);
         }
         if tool.name == "narwhal_model" {
-            entry["action_variants"] = json!(action_variants(&modeling_schema));
+            entry["action_variants"] = json!(action_variants(
+                &modeling_schema,
+                executable,
+                requires_review,
+                &tool_blockers,
+            ));
         }
         entries.push(entry);
     }

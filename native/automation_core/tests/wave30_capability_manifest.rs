@@ -160,7 +160,7 @@ fn modeling_manifest_generates_variants_from_live_schema() {
             assert!(actual_fields.contains(&required.as_str().unwrap()), "{op}");
         }
     }
-    // Independent expected discriminator set (30 current batch actions).
+    // Independent expected discriminator set (31 current batch actions).
     let expected: BTreeSet<&str> = [
         "undo",
         "point",
@@ -192,6 +192,7 @@ fn modeling_manifest_generates_variants_from_live_schema() {
         "create_group",
         "update_group",
         "ungroup",
+        "command",
     ]
     .into_iter()
     .collect();

@@ -224,6 +224,11 @@ fn resolve_action_references(action: &mut Action, map: &BTreeMap<String, String>
                 replace_one(id);
             }
         }
+        Action::Command { objects, .. } => {
+            for id in objects {
+                replace_one(id);
+            }
+        }
         Action::UpdateGroup { add, remove, .. } => {
             for id in add.iter_mut().chain(remove.iter_mut()) {
                 replace_one(id);

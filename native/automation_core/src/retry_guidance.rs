@@ -198,6 +198,7 @@ fn is_unsupported_or_missing_native(code: &str) -> bool {
                 | "display_mode_unavailable"
                 | "viewport_capture_unavailable"
                 | "tool_not_allowed"
+                | "command_not_allowlisted"
         )
 }
 
@@ -326,6 +327,17 @@ fn is_invalid_arguments(code: &str) -> bool {
             | "modeling_document_settings_unverified"
             | "modeling_planar_profile_unverified"
             | "modeling_surface_unverified"
+            | "unknown_command_option"
+            | "invalid_command_option_type"
+            | "invalid_command_option_value"
+            | "missing_command_option"
+            | "missing_command_point"
+            | "invalid_command_point"
+            | "unexpected_command_prompt"
+            | "invalid_command_object_id"
+            | "duplicate_command_object"
+            | "missing_command_object"
+            | "command_exact_representation_required"
             | "invalid_bevel_size"
             | "bevel_edges_empty"
             | "bevel_edges_limit"

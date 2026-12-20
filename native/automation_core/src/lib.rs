@@ -2,6 +2,7 @@
 pub mod actions;
 pub mod ai_selection;
 pub mod ai_view;
+pub mod allowlisted_commands;
 pub mod approval_lifecycle;
 pub mod bevel_edges;
 pub mod box_action;
@@ -641,6 +642,21 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     if let Input::CompileRailPipeDesign { request } = request {
         let packet = rail_pipe_design::compile(&request)?;
         return Ok(json!({"status":"rail_pipe_design_compiled","packet":packet}));
+    }
+    if let Input::PlanAllowlistedCommand { command, tolerance } = request {
+        let modeling::Action::Command {
+            name,
+            options,
+            points,
+            objects,
+        } = command
+        else {
+            return Err("command_not_allowlisted");
+        };
+        let plan = allowlisted_commands::plan_command_action(
+            &name, &options, &points, &objects, tolerance,
+        )?;
+        return Ok(json!({"status":"allowlisted_command_planned","plan":plan}));
     }
     if let Input::JournalList { root } = request {
         return conversation_journal::execute_request(

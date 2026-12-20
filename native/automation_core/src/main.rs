@@ -878,6 +878,75 @@ mod tests {
             ),
             Err("invalid_view_arguments")
         );
+        assert_eq!(
+            validate_arguments("narwhal.model", &JsonObject::new()),
+            Err("tool_not_allowed")
+        );
+    }
+
+    #[test]
+    fn mcp_model_gates_and_validates_allowlisted_command_action() {
+        let schema = narwhal_automation::modeling::mcp_schema("narwhal.model");
+        let variants = schema["properties"]["batch"]["properties"]["steps"]["items"]["properties"]
+            ["action"]["oneOf"]
+            .as_array()
+            .unwrap();
+        assert!(
+            variants
+                .iter()
+                .any(|v| v["properties"]["op"]["const"] == "command")
+        );
+
+        let valid = json!({
+            "request_id": "cmd-mcp-1",
+            "batch": {
+                "label": "line command",
+                "steps": [{
+                    "id": "line_1",
+                    "name": "Line 1",
+                    "publish": true,
+                    "replace": null,
+                    "action": {
+                        "op": "command",
+                        "name": "Line",
+                        "options": {"both_sides": true},
+                        "points": [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+                        "objects": []
+                    }
+                }]
+            }
+        });
+        assert_eq!(
+            narwhal_automation::modeling::validate_mcp("narwhal.model", valid.as_object().unwrap()),
+            Ok(())
+        );
+
+        let unlisted = json!({
+            "request_id": "cmd-mcp-2",
+            "batch": {
+                "label": "bad command",
+                "steps": [{
+                    "id": "bad_1",
+                    "name": "Bad 1",
+                    "publish": true,
+                    "replace": null,
+                    "action": {
+                        "op": "command",
+                        "name": "RunPythonScript",
+                        "options": {},
+                        "points": [],
+                        "objects": []
+                    }
+                }]
+            }
+        });
+        assert_eq!(
+            narwhal_automation::modeling::validate_mcp(
+                "narwhal.model",
+                unlisted.as_object().unwrap()
+            ),
+            Err("command_not_allowlisted")
+        );
     }
 
     #[test]

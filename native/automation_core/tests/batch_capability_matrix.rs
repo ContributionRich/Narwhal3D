@@ -23,7 +23,7 @@ const UUID_A: &str = "00000000-0000-0000-0000-000000000001";
 const UUID_B: &str = "00000000-0000-0000-0000-000000000002";
 
 /// Independent list of every current `modeling::Action` discriminator.
-const EXPECTED_BATCH_ACTIONS: [&str; 30] = [
+const EXPECTED_BATCH_ACTIONS: [&str; 31] = [
     "undo",
     "point",
     "circle",
@@ -54,6 +54,7 @@ const EXPECTED_BATCH_ACTIONS: [&str; 30] = [
     "create_group",
     "update_group",
     "ungroup",
+    "command",
 ];
 
 /// Exhaustive discriminator match with NO wildcard arm: any new `Action`
@@ -88,6 +89,7 @@ fn action_discriminator(action: &Action) -> &'static str {
         Action::CreateLayer { .. } => "create_layer",
         Action::UpdateLayer { .. } => "update_layer",
         Action::CreateGroup { .. } => "create_group",
+        Action::Command { .. } => "command",
         Action::UpdateGroup { .. } => "update_group",
         Action::Ungroup { .. } => "ungroup",
     }
@@ -243,6 +245,15 @@ fn sample_actions() -> Vec<Action> {
         Action::CreateGroup {
             object_ids: vec![UUID_A.into(), UUID_B.into()],
             name: Some("Hull Assembly".into()),
+        },
+        Action::Command {
+            name: "Line".into(),
+            options: std::collections::BTreeMap::from([(
+                "both_sides".into(),
+                serde_json::json!(false),
+            )]),
+            points: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+            objects: vec![],
         },
         Action::UpdateGroup {
             group_id: UUID_A.into(),

@@ -57,6 +57,7 @@ pub const SUPPORTED_OPERATIONS: &[&str] = &[
     // Intentionally excludes `update_group` and `ungroup`: `ScopeGrantSpec` only
     // scopes object UUIDs (`sources`/`replacements`), not group table UUIDs or
     // existing multi-member group memberships.
+    "command",
 ];
 
 pub fn is_supported_operation(op: &str) -> bool {

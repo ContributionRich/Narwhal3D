@@ -294,6 +294,7 @@ fn action_op_name(action: &Action) -> &'static str {
         Action::CreateLayer { .. } => "create_layer",
         Action::UpdateLayer { .. } => "update_layer",
         Action::CreateGroup { .. } => "create_group",
+        Action::Command { .. } => "command",
         Action::UpdateGroup { .. } => "update_group",
         Action::Ungroup { .. } => "ungroup",
         Action::DocumentSettings { .. } => "document_settings",
