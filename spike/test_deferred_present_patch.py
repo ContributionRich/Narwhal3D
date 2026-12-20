@@ -105,7 +105,7 @@ marker_args = shlex.split(marker_invocation.replace("\\\n", ""))
 expected_marker_args = [
     "$INSTALL_DIR/.narwhal3d-native-runtime.json", "$BRANDED_BINARY",
     "$REQUIRED_COMMIT", "$SOURCE_DATE_EPOCH", "$VERSION_FIRST_LINE",
-    "$BRANDING_PATCH", "$APP_DRAWN_PATCH",
+    "$BRANDING_PATCH",,
     "$DEFERRED_PRESENT_PATCH", "$STATUSBAR_HEIGHT_PATCH", "$ICON_SOURCE",
     "$WINDOW_OVERLAY_PATCH", "$PRECLOSE_PATCH", "$ROOT_DIR",
     "$WINDOW_ICON_BUNDLE", "$HOST_CORE_PATCH", "$NATIVE_STARTUP_PATCH", "${HOST_CORE_INPUTS[@]}",
@@ -128,7 +128,6 @@ expected_host_inputs = ["$ROOT_DIR/native/host_core/" + name for name in (
 # Icon bundle is argv[14]; Linux-only host patcher and its source inputs start at 15.
 expected_mapping = """logical_inputs = (
     ("blender_patches/apply_narwhal3d_branding.py", Path(sys.argv[6])),
-    ("blender_patches/apply_app_drawn.py", Path(sys.argv[7])),
     ("blender_patches/apply_deferred_first_present.py", Path(sys.argv[8])),
     ("blender_patches/apply_statusbar_height.rs", Path(sys.argv[9])),
     ("blender_patches/narwhal3d_app_icon.svg", Path(sys.argv[10])),

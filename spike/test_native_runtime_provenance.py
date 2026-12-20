@@ -21,7 +21,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 COMMIT = "d13f752e3b9c4f8c261cda552b1021f8bcc0382c"
 INPUTS = (
-    "blender_patches/apply_app_drawn.py",
     "blender_patches/apply_deferred_first_present.py",
     "blender_patches/apply_narwhal3d_branding.py",
     "blender_patches/apply_preclose.rs",
@@ -154,14 +153,14 @@ class NativeProvenanceTests(unittest.TestCase):
             shutil.copyfile(ROOT / name, destination)
         # Statusbar and overlay patch application is real. Legacy patches assert that the
         # driver supplies the right source path/icon, without needing Blender.
-        write(self.root / INPUTS[2], """from pathlib import Path
+        write(self.root / INPUTS[1], """from pathlib import Path
 def apply(source, icon):
     assert Path(source).name == 'source fixture'
     assert Path(icon).name == 'narwhal3d_app_icon.svg'
     return []
 """)
-        # App-drawn and deferred-present keep stub drivers.
-        for name in (INPUTS[0], INPUTS[1]):
+        # Deferred-present keeps a stub driver.
+        for name in (INPUTS[0],):
             write(self.root / name, """from pathlib import Path
 def main():
     assert Path(SRC).parts[-2:] == ('source', 'blender')

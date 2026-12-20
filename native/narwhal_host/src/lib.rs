@@ -25,6 +25,7 @@ pub mod prefs;
 pub mod preview;
 pub mod render;
 pub mod select;
+mod shadow;
 pub mod snap;
 pub mod strokefont;
 pub mod supervised;
@@ -57,7 +58,8 @@ pub struct Scene {
     /// Each view's rectangle as fractions of the area ([`layout`]), parallel to `views`.
     pub rects: Vec<layout::Rect>,
     /// A running drag's shaded preview (display only; see [`preview`]).
-    pub preview: tess::Shaded,
+    pub preview: preview::TransientPreview,
+    pub(crate) picture_preview: Option<preview::PicturePreview>,
     /// The preview changed since the renderer last took it.
     pub preview_dirty: bool,
     wire_ppu: f64,
@@ -142,6 +144,7 @@ impl Scene {
             area: [0.0, 0.0, width, height],
             selected: Vec::new(),
             preview: Default::default(),
+            picture_preview: None,
             preview_dirty: false,
             rects: layout::four(),
             exact,
@@ -606,13 +609,32 @@ impl Scene {
             .map(|o| matches!(o.geometry, document::Geometry::Curve(_)))
             .collect();
         renderer.set_rendered_wires(gpu, &self.wires, &self.colors(Mode::Shaded, true), &curves);
+        self.upload_previews(gpu, renderer);
+    }
+
+    /// Upload only disposable helper layers after pointer motion (no geometry rebuild).
+    pub fn upload_previews(&self, gpu: &Gpu, renderer: &mut Renderer) {
         renderer.set_preview(gpu, &self.preview);
+        renderer.set_picture_preview(gpu, self.picture_preview.as_ref());
+    }
+
+    pub(crate) fn set_picture_preview(&mut self, next: Option<preview::PicturePreview>) {
+        let unchanged = match (&self.picture_preview, &next) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                std::sync::Arc::ptr_eq(&a.image, &b.image) && a.corners == b.corners
+            }
+            _ => false,
+        };
+        if !unchanged {
+            self.picture_preview = next;
+            self.preview_dirty = true;
+        }
     }
 
     /// Sets the drag preview (empty: none).
     pub fn set_preview(&mut self, preview: tess::Shaded) {
-        if !(preview.triangles.is_empty() && self.preview.triangles.is_empty()) {
-            self.preview = preview;
+        if self.preview.replace(preview) {
             self.preview_dirty = true;
         }
     }

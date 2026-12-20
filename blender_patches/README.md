@@ -13,39 +13,12 @@ window icon. It deliberately does not alter file formats, version numbers, Pytho
 names, or behavior. `spike/branding_test.py` applies it to a miniature source tree,
 asserts every configured anchor plus idempotence. Set
 `NARWHAL3D_VALIDATE_NATIVE_RUNTIME=1` after rebuilding to validate the ignored installed
-runtime too. Run the patch before the two behavioral patches:
+runtime too. Run the patch before the behavioral patches:
 
 ```bash
 python3 blender_patches/apply_narwhal3d_branding.py
 ```
 
-
-## `app_drawn.patch` — keep app-drawn objects out of the dependency graph
-
-**Why.** The application draws CAD curves itself, while Blender retains their objects for
-selection. Keeping those objects in Blender's dependency graph adds evaluation and rebuild
-work even though Blender does not draw them. An excluded collection avoids that work but
-removes the view-layer base required for selection.
-
-**What the patch does.** It adds a collection flag, `Collection.narwhal_app_drawn`
-(`COLLECTION_APP_DRAWN`). Objects in such a collection:
-
-* keep their view-layer base, so selection, the active object and hide flags work as before;
-* get `BASE_APP_DRAWN`, which `DepsgraphBuilder::need_pull_base_into_graph` refuses.
-
-An ordinary scene never sets the flag, so Blender behaves as stock everywhere else.
-
-**What the app does in return.**
-
-* `bridge.curve_collection()` sets the flag when the build has it (`bridge.app_drawn_ok()`).
-* Objects outside the graph raise no `depsgraph_update_post` event when their mesh or
-  matrix is written. Every application writer therefore calls
-  `bridge.note_display_changed(...)`, and the curve pass listens.
-* Their evaluated `bound_box` reads zeros; `bridge.local_box_corners(ob)` reads the mesh.
-* Zoom's `bridge.blender_sees_curves()` clears the flag for its duration, because the
-  framing operators read evaluated bounds.
-
-Test: `spike/test_app_drawn.py`, run in `run_tests.sh` on the patched binary.
 
 ## `apply_deferred_first_present.py` — first visible frame is Narwhal
 

@@ -289,7 +289,7 @@ foreach ($OwnedPath in @($NarwhalSource, $BlenderSource, $OcctSource, $BuildDire
 }
 $RuntimeMarker = Join-Path $BuildDirectory "bin\.narwhal3d-native-runtime.json"
 $NativeInputNames = @(
-    "apply_narwhal3d_branding.py", "apply_app_drawn.py",
+    "apply_narwhal3d_branding.py",
     "apply_deferred_first_present.py", "apply_statusbar_height.rs",
     "narwhal3d_app_icon.svg", "narwhal3d_window_icons.json", "apply_window_overlay.rs",
     "apply_preclose.rs",
@@ -607,7 +607,7 @@ def load(name, path):
 branding = load("narwhal_branding", patch_dir / "apply_narwhal3d_branding.py")
 changed = branding.apply(str(source), str(patch_dir / "narwhal3d_app_icon.svg"))
 print(f"branding changed {len(changed)} path(s)")
-for name in ("apply_app_drawn.py", "apply_deferred_first_present.py"):
+for name in ("apply_deferred_first_present.py",):
     module = load("narwhal_" + name.replace(".py", ""), patch_dir / name)
     module.SRC = str(source / "source" / "blender")
     module.main()
@@ -747,7 +747,7 @@ from pathlib import Path
 import sys
 
 NATIVE_MARKERS = (b'NARWHAL3D_DEFER_FIRST_PRESENT', b'NARWHAL3D_STATUSBAR_HEIGHT',
-                  b'RNA_WINDOW_DRAW_HANDLE', b'narwhal_app_drawn',
+                  b'RNA_WINDOW_DRAW_HANDLE',
                   b'narwhal_defer_close', b'narwhal_close_requested',
                   b'NARWHAL_HOST_CORE_PILOT_V1', b'NARWHAL_NATIVE_STARTUP_V1')
 REQUIRED_PATCH_INPUTS = (
@@ -834,7 +834,6 @@ def require(ok, message):
 require(os.environ.get('NARWHAL3D_NATIVE_STARTUP') == f'1:{os.getpid()}',
         'missing native startup hook marker (NARWHAL_NATIVE_STARTUP_V1)')
 
-require('narwhal_app_drawn' in bpy.types.Collection.bl_rna.properties, 'missing Collection app-drawn API')
 require(callable(getattr(bpy.types.STATUSBAR_HT_header, 'draw', None)), 'missing statusbar header draw API')
 for owner, region in ((bpy.types.SpaceView3D, 'HEADER'), (bpy.types.SpaceInfo, 'WINDOW')):
     handle = owner.draw_handler_add(lambda: None, (), region, 'POST_PIXEL')

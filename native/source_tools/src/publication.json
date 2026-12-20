@@ -127,8 +127,6 @@
       "rhino3dm_patches/compare_loaded.sh",
       "rhino3dm_patches/mutate.sh",
       "blender_patches/README.md",
-      "blender_patches/app_drawn.patch",
-      "blender_patches/apply_app_drawn.py",
       "blender_patches/apply_deferred_first_present.py",
       "blender_patches/apply_statusbar_height.rs",
       "blender_patches/apply_window_overlay.rs",

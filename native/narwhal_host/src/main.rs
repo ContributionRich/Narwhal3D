@@ -478,8 +478,9 @@ mod window {
                     c.geometry |= more.geometry;
                 }
                 if std::mem::take(&mut self.app.scene.preview_dirty) {
-                    live.renderer
-                        .set_preview(&live.gpu, &self.app.scene.preview);
+                    self.app
+                        .scene
+                        .upload_previews(&live.gpu, &mut live.renderer);
                     live.window.request_redraw();
                 }
                 if c.upload || c.geometry {
