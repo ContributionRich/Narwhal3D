@@ -96,6 +96,7 @@ def runtime_key():
 # platform (e.g. Windows loopback execution still needs a real Windows run).
 _PLANNER_TIMEOUT = 10.0
 _PLANNER_MAX_REPLY = 4_194_304
+_PLANNER_BAD_REPLY = ("native launch planner failed", "native launch planner timed out")
 _PLANNER_ERRORS = frozenset({
     "required bundled executable missing; ask Main to package the automation runtime",
     "invalid package version manifest",
@@ -369,7 +370,12 @@ def reap_owned(children: Sequence[subprocess.Popen[bytes]]):
     n = len(children)
     req: dict = {"op": "reap_owned", "phase": "init", "alive": [c.poll() is None for c in children], "now_ns": time.monotonic_ns()}
     for _ in range(3 * n + 2):
-        step = _planner_rpc(req)
+        try:
+            step = _planner_rpc(req)
+        except LaunchError as exc:
+            if not children and str(exc) not in _PLANNER_BAD_REPLY:
+                return
+            raise
         act, st = step.get("action"), step.get("state")
         if act == "done" and len(step) == 1:
             return
@@ -405,7 +411,13 @@ class PrivateConfig:
 
     def __exit__(self, *_exception):
         app_state = "absent" if self.app is None else "running" if self.app.poll() is None else "exited"
-        plan = _planner_rpc({"op": "private_config_retention", "launch_attempted": bool(self.launch_attempted), "app_state": app_state})
+        try:
+            plan = _planner_rpc({"op": "private_config_retention", "launch_attempted": bool(self.launch_attempted), "app_state": app_state})
+        except LaunchError as exc:
+            if not self.launch_attempted and self.app is None and str(exc) not in _PLANNER_BAD_REPLY:
+                shutil.rmtree(self.path)
+                return
+            raise
         if type(plan.get("wait_app")) is not bool or type(plan.get("delete_dir")) is not bool or plan.get("signal_app") is not False:
             raise LaunchError("native launch planner failed")
         if plan["wait_app"] and self.app is not None:

@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -287,6 +288,43 @@ class LoopbackContractTests(unittest.TestCase):
         with self.assertRaisesRegex(self.cli.LaunchError, "authentication"):
             self.cli._accept_authenticated_peer(listener2, TOKEN, time.monotonic() + 3.0)
         t2.join(timeout=3)
+
+    def test_missing_planner_refuses_launch_and_cleans_unused_private_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rt = self.cli.Runtime(
+                root,
+                root / "tools/blender-patched/blender.exe",
+                root / "runtime/windows-x86_64/bin/narwhal-automation.exe",
+                root / "launch/bootstrap.py",
+                "windows-x86_64",
+                "0.4.6-test",
+            )
+            with patch.object(self.cli, "ROOT", root), \
+                 patch.object(self.cli.sys, "platform", "win32"), \
+                 patch.object(self.cli.platform, "machine", return_value="AMD64"):
+                with self.cli.PrivateConfig() as cfg:
+                    unused_path = cfg.path
+                    self.addCleanup(lambda p=unused_path: self.cli.shutil.rmtree(p, ignore_errors=True))
+                    self.assertTrue(unused_path.is_dir())
+                    with self.assertRaisesRegex(self.cli.LaunchError, "required bundled executable missing"):
+                        self.cli.supervise(rt, cfg, io.BytesIO(), io.BytesIO(), io.StringIO())
+                self.assertFalse(unused_path.exists())
+
+                # Attempted launch without planner fails closed and retains directory.
+                ambiguous = self.cli.PrivateConfig()
+                ambiguous.launch_attempted = True
+                self.addCleanup(lambda p=ambiguous.path: self.cli.shutil.rmtree(p, ignore_errors=True))
+                with self.assertRaisesRegex(self.cli.LaunchError, "required bundled executable missing"):
+                    ambiguous.__exit__(None, None, None)
+                self.assertTrue(ambiguous.path.exists())
+
+            # Malformed planner reply still fails closed even on unused config.
+            malformed = self.cli.PrivateConfig()
+            self.addCleanup(lambda p=malformed.path: self.cli.shutil.rmtree(p, ignore_errors=True))
+            with patch.object(self.cli, "_planner_rpc", side_effect=self.cli.LaunchError("native launch planner failed")):
+                with self.assertRaisesRegex(self.cli.LaunchError, "native launch planner failed"):
+                    malformed.__exit__(None, None, None)
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows MSVC binary E2E requires win32")

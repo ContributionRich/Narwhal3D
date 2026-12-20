@@ -9889,7 +9889,7 @@
       "native_replacement": "native/automation_core/src/mcp_private_lifecycle.rs plan_private_config / reap_init / reap_step via narwhal-automation --mcp-launch-plan and launch-policy mcp-private-lifecycle",
       "status": "retired",
       "inline": true,
-      "reachable": "none: reap_owned and PrivateConfig.__exit__ route unconditionally through _planner_rpc (narwhal-automation --mcp-launch-plan) and fail closed with LaunchError if the native helper is missing, malformed, or returns invalid replies",
+      "reachable": "none: reap_owned and PrivateConfig.__exit__ route through _planner_rpc (narwhal-automation --mcp-launch-plan) and fail closed with LaunchError on malformed replies or attempted launches; when the planner binary is unavailable before any launch (not launch_attempted and app is None), empty children/unused tempdirs clean up without leaking",
       "evidence": {
         "tests": [
           "native/automation_core/src/mcp_private_lifecycle.rs",
@@ -9900,7 +9900,8 @@
         "mutants": [
           "native/automation_core/src/mcp_private_lifecycle.rs plan_private_config deletes directory when launch_attempted=true and app_state=absent: unused_config_is_deleted_and_ambiguous_or_live_app_retains, cli_round_trip_duplicate_keys_and_malformed_state_refused, compiled_helper_private_config_retention_both_dispatch_routes, and spike/test_automation_host.py::CliTests::test_ambiguous_spawn_preserves_config RED, restored GREEN",
           "native/automation_core/src/mcp_private_lifecycle.rs reap_step WaitFinal returns Err(ERR_UNREAPED_CHILD) immediately on first child timeout instead of reaping remaining children: unreapable_child_does_not_skip_other_child_and_enforces_two_second_phases and compiled_helper_reap_owned_escalation_and_unreaped_second_child RED, restored GREEN",
-          "scripts/narwhal_mcp.py PrivateConfig.__exit__ deletes directory on app_state==running or ambiguous launch_attempted: test_ready_eof_preserves_app_and_config and test_ambiguous_spawn_preserves_config RED"
+          "scripts/narwhal_mcp.py PrivateConfig.__exit__ deletes directory on app_state==running or ambiguous launch_attempted: test_ready_eof_preserves_app_and_config and test_ambiguous_spawn_preserves_config RED",
+          "scripts/narwhal_mcp.py PrivateConfig.__exit__ propagates missing-planner LaunchError without removing unused directory: spike/test_automation_windows_transport.py::LoopbackContractTests::test_missing_planner_refuses_launch_and_cleans_unused_private_config RED, restored GREEN"
         ]
       },
       "issue": 818,
