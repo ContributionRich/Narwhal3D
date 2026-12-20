@@ -21,6 +21,7 @@ use crate::arc_blend;
 use crate::array;
 use crate::array_linear;
 use crate::array_polar;
+use crate::convert_to_single_spans;
 use crate::crv_deviation;
 use crate::curvature;
 use crate::curve_cmds;
@@ -117,6 +118,8 @@ pub enum CommandId {
     Orient3Pt = 72,
     /// `ArcBlend`: a two-arc blend between two curve ends (NEW: no compatibility twin).
     ArcBlend = 73,
+    /// #1287: rebuild multi-span NURBS curves as one Bezier span of the same degree.
+    ConvertToSingleSpans = 92,
     Join = 42,
     /// `Fillet` (curves): a tangent arc of a radius between two curves, trimming them.
     Fillet = 40,
@@ -214,6 +217,7 @@ impl CommandId {
             45 => Some(Self::Curvature),
             46 => Some(Self::CrvDeviation),
             73 => Some(Self::ArcBlend),
+            92 => Some(Self::ConvertToSingleSpans),
             57 => Some(Self::PlanarSrf),
             58 => Some(Self::EdgeSrf),
             59 => Some(Self::Cap),
@@ -987,6 +991,8 @@ impl CommandId {
             Self::CrvDeviation => crv_deviation::descriptor(),
             // NEW: the reference app's page documents the command; `arc_blend::ArcBlendState` owns the steps.
             Self::ArcBlend => arc_blend::descriptor(),
+            // NEW (#1287): `convert_to_single_spans::ConvertToSingleSpansState` owns the steps.
+            Self::ConvertToSingleSpans => convert_to_single_spans::descriptor(),
             // MEASURED: commands.py RectangleCmd (#320). Dynamic steps/modes are owned by
             // `rectangle::RectangleState`; the descriptor supplies the canonical option list
             // and initial steps.
@@ -1450,6 +1456,9 @@ pub enum EffectKind {
     /// `nc_session_effect_curve` gives group 0/1 (each name's replacement) and group
     /// 2/3 (the new arcs). APPLIED text = the display name the message shows.
     CreateArcBlend = 68,
+    /// One ConvertToSingleSpans run (#1287): names via `nc_session_effect_names`, exact
+    /// replacement curves via `nc_session_effect_curve`; `rows()` carries the deviations.
+    ConvertToSingleSpans = 88,
     /// Surface commands (`surface_cmds`): names = inputs (Sweep1: rail then sections);
     /// points = `SurfaceRequest::rows`. APPLIED text = the created display names.
     CreatePlanarSrf = 55,
@@ -1684,6 +1693,8 @@ pub enum Payload {
     CreateChamferCurves(fillet::CornerRequest),
     /// One arc blend's document change.
     CreateArcBlend(arc_blend::ArcBlendRequest),
+    /// One ConvertToSingleSpans run: the exact replacement curves and their deviations.
+    ConvertToSingleSpans(convert_to_single_spans::ConvertToSingleSpansRequest),
     /// One surface command's exact build (`surface_cmds`).
     Surface(Box<surface_cmds::SurfaceRequest>),
     /// Surface `(u, v)` evaluation request (#979).
@@ -1765,6 +1776,7 @@ impl Effect {
             Payload::CreateFilletCurves(_) => EffectKind::CreateFilletCurves,
             Payload::CreateChamferCurves(_) => EffectKind::CreateChamferCurves,
             Payload::CreateArcBlend(_) => EffectKind::CreateArcBlend,
+            Payload::ConvertToSingleSpans(_) => EffectKind::ConvertToSingleSpans,
             Payload::Surface(ref r) => r.kind(),
             Payload::EvaluateUVPt(_) => EffectKind::EvaluateUVPt,
             Payload::Curves(ref r) => r.kind(),
@@ -2027,6 +2039,8 @@ pub struct Session {
     crv_deviation: crv_deviation::CrvDeviationState,
     /// `ArcBlend` curve selection, SubCrv state and the planned blend.
     arc_blend: arc_blend::ArcBlendState,
+    /// `ConvertToSingleSpans` fed curves and their planned single-span rebuilds.
+    convert_to_single_spans: convert_to_single_spans::ConvertToSingleSpansState,
 }
 
 /// Display polylines as exact degree-1 output curves (preview only).
@@ -2217,6 +2231,7 @@ impl Session {
             curvature: curvature_state,
             crv_deviation: crv_deviation::CrvDeviationState::default(),
             arc_blend: arc_blend::ArcBlendState::default(),
+            convert_to_single_spans: convert_to_single_spans::ConvertToSingleSpansState::default(),
         };
         if command == Some(CommandId::Array) {
             session.array.sync(&mut session.protocol);
@@ -2422,6 +2437,9 @@ impl Session {
                 next.arc_blend
                     .feed_curve(&mut next.protocol, revision, curve)?
             }
+            Some(CommandId::ConvertToSingleSpans) => next
+                .convert_to_single_spans
+                .feed_curve(&next.protocol, curve)?,
             _ => return Err(Error::Unsupported),
         };
         Ok(next.after(request, step))
@@ -2916,6 +2934,21 @@ impl Session {
                             return (self, reply);
                         }
                     },
+                    Some(CommandId::ConvertToSingleSpans) => {
+                        match self.convert_to_single_spans.payload(&self.protocol) {
+                            Ok(payload) => payload,
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
                     Some(CommandId::ArrayLinear) => match self.array_linear.payload(&self.protocol)
                     {
                         Ok(payload) => payload,
@@ -4467,6 +4500,19 @@ impl Session {
         Ok(self.divide.snapshot(&self.protocol))
     }
 
+    /// Read-only `ConvertToSingleSpans` session state for the host's curve feed.
+    pub fn convert_to_single_spans_state(
+        &self,
+    ) -> Result<convert_to_single_spans::ConvertToSingleSpansSnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if self.command != Some(CommandId::ConvertToSingleSpans) {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.convert_to_single_spans.snapshot(&self.protocol))
+    }
+
     /// Read-only `ArrayLinear` session state for the host's prompt mirror and preview.
     pub fn array_linear_state(&self) -> Result<array_linear::ArrayLinearSnapshot, Error> {
         if self.state == State::Finished {
@@ -5730,6 +5776,12 @@ impl Session {
             let step = next.arc_blend.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::ConvertToSingleSpans) {
+            let step = next
+                .convert_to_single_spans
+                .feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::ArrayPolar) {
             let step = next.array_polar.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
@@ -6492,6 +6544,7 @@ impl Session {
             }
             Payload::EvaluateUVPt(ref req) => std::slice::from_ref(&req.target_name),
             Payload::CreateArcBlend(request) => &request.names,
+            Payload::ConvertToSingleSpans(request) => &request.names,
             _ => &[],
         })
     }
@@ -6636,6 +6689,7 @@ impl Session {
                 ],
             ],
             Payload::CreateArcBlend(ref request) => request.rows(),
+            Payload::ConvertToSingleSpans(ref request) => request.rows(),
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
                 if let Some(r) = radius {
@@ -6676,6 +6730,7 @@ impl Session {
                 request.curves.clone()
             }
             Payload::CreateArcBlend(request) => request.curves.clone(),
+            Payload::ConvertToSingleSpans(request) => request.curves.clone(),
             _ => Vec::new(),
         })
     }
@@ -7409,6 +7464,15 @@ impl Session {
                     return Err(Error::Malformed);
                 }
                 let message = arc_blend::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                (Transition::Done, message)
+            }
+            (Payload::ConvertToSingleSpans(request), Outcome::Applied { revision, text }) => {
+                if revision <= pending.base_revision || !valid_text(text) {
+                    return Err(Error::Malformed);
+                }
+                let message = convert_to_single_spans::applied_message(request, text)
+                    .ok_or(Error::Malformed)?;
                 next.revision = revision;
                 (Transition::Done, message)
             }

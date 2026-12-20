@@ -29,6 +29,7 @@ pub(super) fn handles(effect: &Effect) -> bool {
             | Effect::Divide(_)
             | Effect::Extend(_)
             | Effect::ArcBlend(_)
+            | Effect::ConvertToSingleSpans(_)
             | Effect::Rigid { .. }
             | Effect::MarkCurvature { .. }
             | Effect::EvaluateUVPt(_)
@@ -530,6 +531,7 @@ impl App {
         match effect {
             Effect::Corner { chamfer, request } => self.corner(chamfer, request),
             Effect::ArcBlend(request) => self.arc_blend(request),
+            Effect::ConvertToSingleSpans(request) => self.convert_to_single_spans(request),
             Effect::Join(names) => self.join(names),
             Effect::Offset(request) => self.offset(request),
             Effect::Split(request) => self.split(request),
@@ -1374,6 +1376,64 @@ impl App {
             names.first().cloned()
         };
         Ok((shown.unwrap_or_default(), true))
+    }
+
+    /// ConvertToSingleSpans (#1287): every named curve replaced in place by the exact
+    /// single-span NURBS command_core fitted, in ONE Undo record. APPLIED: the count.
+    fn convert_to_single_spans(
+        &mut self,
+        r: narwhal_command_core::convert_to_single_spans::ConvertToSingleSpansRequest,
+    ) -> Result<(String, bool), String> {
+        if r.curves.len() != r.names.len() {
+            return Err("ConvertToSingleSpans: one replacement per curve is required".into());
+        }
+        let ids = r
+            .names
+            .iter()
+            .map(|n| self.id_named(n))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut made = Vec::with_capacity(r.curves.len());
+        for out in &r.curves {
+            let Geometry::Curve(c) = curve_of(out)? else {
+                return Err("ConvertToSingleSpans: the output is not one curve".into());
+            };
+            made.push(nurbs(&c)?);
+        }
+        let a = self
+            .history
+            .authority
+            .as_mut()
+            .ok_or("no document: edits need the native document")?;
+        let mut swaps = Vec::with_capacity(ids.len());
+        for (id, made) in ids.into_iter().zip(made) {
+            let old = a
+                .doc
+                .object(id)
+                .ok_or("ConvertToSingleSpans: the curve vanished")?
+                .clone();
+            let mut o = a
+                .doc
+                .new_object(made.archive, old.attributes.layer)
+                .map_err(|e| e.message().to_string())?;
+            o.id = old.id;
+            o.attributes = old.attributes;
+            swaps.push(o);
+        }
+        let mut tx = a.doc.begin("ConvertToSingleSpans");
+        let done = (|| {
+            for o in swaps {
+                tx.replace_object(o)?;
+            }
+            Ok::<_, hd::Error>(())
+        })();
+        if let Err(e) = done {
+            tx.cancel();
+            return Err(e.message().to_string());
+        }
+        tx.commit();
+        self.history.refresh(&mut self.scene.doc)?;
+        self.scene.rebuild();
+        Ok((r.names.len().to_string(), true))
     }
 
     /// ArcBlend: two tangent arcs blending two curves. The request decides the layout:
@@ -2415,6 +2475,60 @@ mod tests {
         ];
         assert!(super::rounded_rectangle(quad, 3.0).is_ok());
         assert!(super::rounded_rectangle(quad, 3.5).is_err());
+    }
+
+    /// ConvertToSingleSpans (#1287): a multi-span interpolated cubic becomes one
+    /// Bezier span in place, the deviation is printed, and ONE Undo restores the
+    /// original curve exactly.
+    #[test]
+    fn convert_to_single_spans_rebuilds_in_place_and_one_undo_restores() {
+        if !narwhal_host_document::opennurbs_available() {
+            return; // the document authority needs the openNURBS glue
+        }
+        let mut a = app();
+        typed(&mut a, "New\n");
+        typed(&mut a, "Curve\n0,0,0\n1,2,0\n2,-1,0\n3,2,0\n4,0,0\n\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let name = names(&a)[0].clone();
+        let Geometry::Curve(before) = a.scene.doc.objects[0].geometry.clone() else {
+            panic!("not a curve")
+        };
+        assert!(before.knots.len() > 6, "a multi-span interpolated cubic");
+        typed(
+            &mut a,
+            &format!("ConvertToSingleSpans\nTolerance=100\n{name}\n\n"),
+        );
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(last(&a).contains("max deviation"), "{t}");
+        let Geometry::Curve(after) = &a.scene.doc.objects[0].geometry else {
+            panic!("not a curve")
+        };
+        assert_eq!(after.cvs.len() / 4, 4, "degree + 1 control points");
+        assert_eq!(after.knots.len(), 6, "one cubic span: {t}");
+        assert_eq!(names(&a), vec![name.clone()], "replaced in place");
+        typed(&mut a, "Undo\n");
+        let Geometry::Curve(undone) = &a.scene.doc.objects[0].geometry else {
+            panic!("not a curve")
+        };
+        assert_eq!(undone.cvs, before.cvs, "one Undo restores the curve");
+        assert_eq!(undone.knots, before.knots);
+        assert_eq!(names(&a), vec![name]);
+    }
+
+    /// A curve already in single-span form is reported and left untouched.
+    #[test]
+    fn convert_to_single_spans_reports_an_already_single_span_curve() {
+        if !narwhal_host_document::opennurbs_available() {
+            return; // the document authority needs the openNURBS glue
+        }
+        let mut a = app();
+        typed(&mut a, "New\n");
+        typed(&mut a, "Line\n0,0,0\n5,0,0\n");
+        let name = names(&a)[0].clone();
+        typed(&mut a, &format!("ConvertToSingleSpans\n{name}\n\n"));
+        assert!(last(&a).contains("already single span"), "{}", last(&a));
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        assert_eq!(names(&a), vec![name]);
     }
 
     #[test]

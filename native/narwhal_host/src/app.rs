@@ -479,6 +479,10 @@ fn by_name_command(word: &str) -> Option<(narwhal_command_core::engine::CommandI
             "ArcBlend",
         ),
         (narwhal_command_core::engine::CommandId::Extrude, "Extrude"),
+        (
+            narwhal_command_core::engine::CommandId::ConvertToSingleSpans,
+            "ConvertToSingleSpans",
+        ),
     ]
     .into_iter()
     .find(|(_, n)| bare.eq_ignore_ascii_case(n))
@@ -2730,6 +2734,7 @@ impl App {
             | Effect::Divide(_)
             | Effect::Extend(_)
             | Effect::ArcBlend(_)
+            | Effect::ConvertToSingleSpans(_)
             | Effect::MarkCurvature { .. }
             | Effect::EvaluateUVPt(_) => Err("a curve effect outside its handler".into()),
             Effect::Point(p) => label(Geometry::Point(p), h, doc, "point"),

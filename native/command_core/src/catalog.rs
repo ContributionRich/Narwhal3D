@@ -385,7 +385,11 @@ pub const HOST_GATED: &[(Provider, &str, CommandId)] = &[
 /// name dispatch owns them and `tests/catalog.rs` excludes them from its coverage.
 /// The unified Extrude (#1219) is one too: the measured registry has no entry for it,
 /// so the native host starts it by name (#1303).
-pub const HOST_ONLY: &[CommandId] = &[CommandId::ArcBlend, CommandId::Extrude];
+pub const HOST_ONLY: &[CommandId] = &[
+    CommandId::ArcBlend,
+    CommandId::Extrude,
+    CommandId::ConvertToSingleSpans,
+];
 
 /// Native commands with no catalog row yet and no native-host effect handler. Empty
 /// since the native host runs the unified Extrude (#1303); a new entry must say why.
