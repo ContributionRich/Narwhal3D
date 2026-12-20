@@ -12,10 +12,7 @@ an input.
 from __future__ import annotations
 
 import array
-import base64
 import ctypes
-import math
-import operator
 import os
 from pathlib import Path
 import sys
@@ -24,8 +21,6 @@ import threading
 _ABI_VERSION = 1
 _ENV_PATH = "NARWHAL_PURE_CORE"
 _DEFAULT_OVERLAP_SAMPLES = 120
-_MAX_EXTEND_DEPTH = 64
-_FIRST_HIT_CAPACITY = 64
 
 _OK = 0
 _ERR_SHORT = 1
@@ -147,27 +142,11 @@ def _bindings():
                 _SIZEP,
             ]
             trim_fn.restype = ctypes.c_int32
-
-            extend_fn = lib.narwhal_pure_core_trim_extend_line_cutter_v1
-            extend_fn.argtypes = [
-                ctypes.c_char_p,
-                ctypes.c_size_t,
-                ctypes.c_char_p,
-                ctypes.c_size_t,
-                ctypes.c_ubyte,
-                ctypes.c_double,
-                ctypes.c_size_t,
-                _F64P,
-                ctypes.c_size_t,
-                _SIZEP,
-                _U8P,
-            ]
-            extend_fn.restype = ctypes.c_int32
         except (AttributeError, OSError) as exc:
             raise NativeCutPolicyError(
                 f"required cut-policy native library missing or stale: {path}: {exc}"
             ) from exc
-        _cache = (signature, (snap_fn, overlap_fn, plan_fn, trim_fn, extend_fn))
+        _cache = (signature, (snap_fn, overlap_fn, plan_fn, trim_fn))
         return _cache[1]
 
 
@@ -361,108 +340,3 @@ def trim_select(distances) -> tuple[int, list[int]]:
     _check_code(code, "trim_select")
     _native_calls += 1
     return int(drop_idx.value), [int(kept_buf[i]) for i in range(kept_len.value)]
-
-
-def extend_line_cutter_record_hits(
-    target_record: bytes,
-    cutter_record: bytes,
-    extend_cutting_lines: bool,
-    tol: float = 1e-6,
-    max_depth: int = 40,
-) -> tuple[list[tuple[tuple[float, float, float], float, float]], bool]:
-    """Compute curve-cutter hits from encoded records, optionally extending line cutters."""
-    global _native_calls
-    if not isinstance(target_record, (bytes, bytearray)) or not isinstance(
-        cutter_record, (bytes, bytearray)
-    ):
-        raise CutPolicyInputError("encoded curve records must be bytes")
-    target_bytes = bytes(target_record)
-    cutter_bytes = bytes(cutter_record)
-    if not target_bytes or not cutter_bytes:
-        raise CutPolicyInputError("encoded curve records must not be empty")
-    try:
-        depth = operator.index(max_depth)
-        tol_f = float(tol)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise CutPolicyInputError(f"invalid tolerance or max_depth: {exc}") from exc
-    if not (0 <= depth <= _MAX_EXTEND_DEPTH and math.isfinite(tol_f) and tol_f >= 0.0):
-        raise CutPolicyInputError(
-            f"tolerance {tol_f!r} must be finite >= 0 and depth {depth} within 0..{_MAX_EXTEND_DEPTH}"
-        )
-
-    extend_fn = _bindings()[4]
-    out_count = ctypes.c_size_t()
-    out_extended = ctypes.c_ubyte()
-    capacity = _FIRST_HIT_CAPACITY
-    for _ in range(2):
-        out_buf = array.array("d", bytes(40 * capacity))
-        out_ptr = (ctypes.c_double * (5 * capacity)).from_buffer(out_buf)
-        code = extend_fn(
-            target_bytes,
-            len(target_bytes),
-            cutter_bytes,
-            len(cutter_bytes),
-            1 if extend_cutting_lines else 0,
-            tol_f,
-            depth,
-            out_ptr,
-            capacity,
-            ctypes.byref(out_count),
-            ctypes.byref(out_extended),
-        )
-        if code != _ERR_SHORT:
-            break
-        capacity = max(1, out_count.value)
-    _check_code(code, "trim_extend_line_cutter")
-    _native_calls += 1
-    hits = [
-        (
-            (out_buf[5 * i], out_buf[5 * i + 1], out_buf[5 * i + 2]),
-            out_buf[5 * i + 3],
-            out_buf[5 * i + 4],
-        )
-        for i in range(out_count.value)
-    ]
-    return hits, bool(out_extended.value)
-
-
-def _curve_is_valid(curve) -> bool:
-    if type(curve).__name__ == "PolyCurve" and hasattr(curve, "Explode"):
-        return all(_curve_is_valid(seg) for seg in curve.Explode())
-    return bool(getattr(curve, "IsValid", False))
-
-
-def _encode_curve_record(curve, role: str) -> bytes:
-    if not _curve_is_valid(curve):
-        raise CutPolicyInputError(f"trim: {role} curve ({type(curve).__name__}) is not valid")
-    encode = getattr(curve, "Encode", None)
-    if not callable(encode):
-        raise CutPolicyInputError(
-            f"trim: {role} curve ({type(curve).__name__}) cannot be encoded for native solver"
-        )
-    encoded = encode()
-    data = encoded.get("data") if isinstance(encoded, dict) else None
-    if not data:
-        raise CutPolicyInputError(
-            f"trim: {role} curve ({type(curve).__name__}) produced an empty encoded record"
-        )
-    return base64.b64decode(data)
-
-
-def extend_line_cutter_hits(
-    target_curve,
-    cutter_curve,
-    extend_cutting_lines: bool = True,
-    tol: float = 1e-6,
-    max_depth: int = 40,
-) -> tuple[list[tuple[tuple[float, float, float], float, float]], bool]:
-    """Intersect `target_curve` with `cutter_curve` via Rust, extending line cutters when enabled."""
-    target_bytes = _encode_curve_record(target_curve, "target")
-    cutter_bytes = _encode_curve_record(cutter_curve, "cutter")
-    return extend_line_cutter_record_hits(
-        target_bytes,
-        cutter_bytes,
-        extend_cutting_lines,
-        tol=tol,
-        max_depth=max_depth,
-    )

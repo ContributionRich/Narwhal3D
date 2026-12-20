@@ -20657,7 +20657,7 @@ class TrimCmd(Command):
     the cutting objects themselves to trim away." -- so the pick marks the part REMOVED,
     and a cutting object may itself be trimmed. Each pick trims and the command waits for
     the next ("Select object to trim. Press Enter when done", the command UI); Enter ends.
-    Declared, not implemented: `ApparentIntersections`, `Line`.
+    Declared, not implemented: `ExtendCuttingLines`, `ApparentIntersections`, `Line`.
     a pick ON a planar surface (and not on a curve) trims that surface EXACTLY --
     the piece under the pick is removed (`bridge.trim_planar_surface`). CURVED single
     surfaces trim exactly too (`bridge.trim_surface`). Polysurfaces, and surfaces as
@@ -20677,7 +20677,7 @@ class TrimCmd(Command):
     cancel_on_empty_set = True
     options = (
         opts.Option("ExtendCuttingLines", opts.TOGGLE, default=False,
-                    help="Imaginary extensions of line cutters are used."),
+                    help="Imaginary extensions of the line are used (not implemented yet)."),
         opts.Option("ApparentIntersections", opts.TOGGLE, default=True,
                     help="Trim where curves appear to intersect in the active view."),
         opts.Option("Line", opts.MODE,
@@ -20816,7 +20816,8 @@ class TrimCmd(Command):
         return base
 
     def on_option_set(self, option, value, ctx):
-        if option.name == "ApparentIntersections" and value != option.default:
+        if option.name in ("ExtendCuttingLines", "ApparentIntersections") \
+                and value != option.default:
             self.opt[option.name] = option.default
             return f"Trim: {option.name}={'Yes' if value else 'No'} is not implemented yet", False
         return super().on_option_set(option, value, ctx)
@@ -20871,25 +20872,11 @@ class TrimCmd(Command):
         if not mine:
             return f"Trim: {name} is the only cutting object -- it cannot cut itself", False
         # One split: bridge.trim_curve would intersect the curve with the cutters a second time.
-        extend_cutting_lines = bool(self.opt.get("ExtendCuttingLines", False))
-        non_line_cutters = [] if extend_cutting_lines else None
         try:
-            if extend_cutting_lines:
-                split = bridge.split_curve(
-                    geom,
-                    mine,
-                    extend_cutting_lines=True,
-                    non_line_cutters=non_line_cutters,
-                )
-            else:
-                split = bridge.split_curve(geom, mine)
+            split = bridge.split_curve(geom, mine)
         except ValueError as e:         # a curve pair the intersection refuses, by name
             return f"Trim: {name}: {e}", False
         if len(split) < 2:
-            if extend_cutting_lines and non_line_cutters:
-                # OURS: non-line cutters are not extended; report clearly when no direct cut occurs.
-                return (f"Trim: the cutting objects do not cross {name} "
-                        f"(non-line cutters are not extended)"), False
             return f"Trim: the cutting objects do not cross {name}", False
         # only the picked piece goes; the rest stays whole, so later picks still cross (#128)
         pieces, removed = bridge.trim_split_pieces(geom, split, pick)
