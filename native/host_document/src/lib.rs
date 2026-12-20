@@ -642,6 +642,8 @@ pub struct Document {
     pub(crate) document_text: Vec<(String, String)>,
     pub(crate) cplanes: Vec<NamedCPlane>,
     pub(crate) views: Vec<NamedView>,
+    /// Standard .3dm viewport table, separate from named views and Undo.
+    viewport_views: Vec<NamedView>,
     pub(crate) base: SettingsBase,
     /// The opened file's current layer (Id::NIL when it names none); it cannot be deleted.
     current_layer: Id,
@@ -753,6 +755,7 @@ impl Document {
             document_text: export.document_text.clone(),
             cplanes: export.cplanes.clone(),
             views: export.views.clone(),
+            viewport_views: export.viewport_views,
             base: SettingsBase {
                 document_text: export.document_text,
                 cplanes: export.cplanes,
@@ -906,6 +909,16 @@ impl Document {
     pub fn named_cplanes(&self) -> &[NamedCPlane] {
         &self.cplanes
     }
+    /// The standard .3dm viewport table (not the named-view table).
+    pub fn viewport_views(&self) -> &[NamedView] {
+        &self.viewport_views
+    }
+
+    /// View state is not an edit and does not create another Undo history.
+    pub fn set_viewport_views(&mut self, views: Vec<NamedView>) {
+        self.viewport_views = views;
+    }
+
     pub fn named_views(&self) -> &[NamedView] {
         &self.views
     }

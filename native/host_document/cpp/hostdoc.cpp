@@ -228,7 +228,11 @@ void take_view(In& in, ON_3dmView& v) {
     double f[6]; for (double& x : f) x = in.f64();
     const ON_3dPoint target = take_p3(in);
     v.m_vp.SetProjection(parallel ? ON::parallel_view : ON::perspective_view);
-    if (!v.m_vp.SetCameraLocation(loc) || !v.m_vp.SetCameraDirection(ON_3dVector(dir)) || !v.m_vp.SetCameraUp(ON_3dVector(up)))
+    // Set both axes together: one axis may be parallel to the previous frame's other
+    // axis (e.g. default Perspective -> Front), so intermediate frames need not exist.
+    v.m_vp.SetCameraDirection(ON_3dVector(dir));
+    v.m_vp.SetCameraUp(ON_3dVector(up));
+    if (!v.m_vp.SetCameraLocation(loc) || !v.m_vp.IsValidCamera())
         throw std::runtime_error("a named view's camera is not valid");
     if (!v.m_vp.SetFrustum(f[0], f[1], f[2], f[3], f[4], f[5])) throw std::runtime_error("a named view's frustum is not valid");
     v.m_vp.SetTargetPoint(target);
@@ -458,6 +462,8 @@ Bytes export_model(const ONX_Model& m) {
     for (int i = 0; i < m.m_settings.m_named_cplanes.Count(); ++i) put_cplane(o, m.m_settings.m_named_cplanes[i]);
     o.u32(static_cast<uint32_t>(m.m_settings.m_named_views.Count()));
     for (int i = 0; i < m.m_settings.m_named_views.Count(); ++i) put_view(o, m.m_settings.m_named_views[i]);
+    o.u32(static_cast<uint32_t>(m.m_settings.m_views.Count()));
+    for (int i = 0; i < m.m_settings.m_views.Count(); ++i) put_view(o, m.m_settings.m_views[i]);
     // linetypes: id, name, segments [length, 1 line / 2 space]
     Out lts; uint32_t nlt = 0;
     ONX_ModelComponentIterator lti(m, ON_ModelComponent::Type::LinePattern);
@@ -1433,7 +1439,19 @@ int nhd_save(const void* model, const uint8_t* plan, size_t n, const char* path,
             }
             fresh.m_settings.m_named_views = views;
         }
+        // Live viewport table; named views remain independent. Preserve page/display
+        // settings of existing panes while updating their camera and standard mode id.
+        const uint32_t nvp = in.u32();
+        ON_ClassArray<ON_3dmView> panes;
+        for (uint32_t i = 0; i < nvp; ++i) {
+            ON_3dmView& v = panes.AppendNew();
+            if (i < static_cast<uint32_t>(fresh.m_settings.m_views.Count())) v = fresh.m_settings.m_views[i];
+            take_view(in, v);
+            v.m_display_mode_id = in.id();
+        }
+        fresh.m_settings.m_views = panes;
         if (in.at != n) throw std::runtime_error("host plan has trailing bytes");
+
         // Every object is re-added in the plan's (the document's) order: an edited object
         // keeps its place. Kept objects are the very source objects (not copies), borrowed.
         auto key = [](const ON_UUID& id) { return std::string(reinterpret_cast<const char*>(&id), 16); };

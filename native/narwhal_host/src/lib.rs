@@ -158,6 +158,40 @@ impl Scene {
         scene
     }
 
+    /// Exact camera and standard display id for the .3dm live viewport table.
+    pub fn document_views(&self) -> Vec<narwhal_host_document::NamedView> {
+        use narwhal_host_document::{Id, NamedView};
+        self.views
+            .iter()
+            .enumerate()
+            .map(|(k, v)| {
+                let c = &v.camera;
+                let near = c.distance * 1e-3;
+                let far = c.distance * 1e3;
+                let half = if c.parallel { c.distance } else { near } * camera::SENSOR_MM
+                    / (2.0 * camera::LENS_MM);
+                let scale = c.width.max(c.height);
+                let x = half * c.width / scale;
+                let y = half * c.height / scale;
+                let mut id = [0u8; 16];
+                id[..8].copy_from_slice(&(k as u64 + 1).to_le_bytes());
+                id[8..].copy_from_slice(b"nwview\x40\x80");
+                let mut view = NamedView::new(
+                    &v.name,
+                    c.parallel,
+                    c.eye(),
+                    c.forward(),
+                    camera::rotate(c.rotation, [0.0, 1.0, 0.0]),
+                    [-x, x, -y, y, near, far],
+                    c.target,
+                );
+                view.id = Id(id);
+                view.display_mode = v.mode.document_id();
+                view
+            })
+            .collect()
+    }
+
     pub fn camera(&self) -> &Camera {
         &self.views[self.active].camera
     }
