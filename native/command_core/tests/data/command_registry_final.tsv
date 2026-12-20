@@ -31,6 +31,7 @@ catenary	Catenary	CatenaryCmd	commands
 helix	Helix	HelixCmd	commands
 spiral	Spiral	SpiralCmd	commands
 extrudecrv	ExtrudeCrv	ExtrudeCmd	commands
+extrude	Extrude	UnifiedExtrudeCmd	commands
 revolve	Revolve	RevolveCmd	commands
 loft	Loft	LoftCmd	commands
 offset	Offset	OffsetCmd	commands

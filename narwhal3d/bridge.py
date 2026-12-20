@@ -5071,6 +5071,23 @@ def subobject_parts(geom):
     return {"faces": faces, "edges": edges, "vertices": verts, "source": "brep"}
 
 
+def outer_loop_points(geom):
+    """Ordered world points of a single-face surface's outer trim loop, or None.
+
+    Display/planning only: exact topology is sampled, never a proxy's triangles.
+    A multi-face polysurface returns None (use `subobject_parts` per face).
+    """
+    if isinstance(geom, r3.Extrusion):
+        geom = geom.ToBrep(False)
+    if not isinstance(geom, r3.Brep) or len(geom.Faces) != 1:
+        return None
+    try:
+        pts = _loop_points_3d(geom, geom.Faces[0].OuterLoop)
+    except Exception:  # noqa: BLE001 - no loop is a normal answer
+        return None
+    return pts if len(pts) >= 2 else None
+
+
 def extract_subobject(geom, kind, sub_id):
     """the EXACT geometry of one part of `geom` -- what the reference CAD application's ExtractSrf / DupEdge
     give. `kind` is ``"face"``, ``"edge"`` or ``"vertex"``; `sub_id` an id from

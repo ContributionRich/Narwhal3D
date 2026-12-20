@@ -7819,7 +7819,11 @@ class _ExtrudeCurveCmd(_ExtrudeAxisMixin, Command):
 
     @staticmethod
     def _delete_profiles(ctx, names):
-        """Delete every source profile after all outputs have been built successfully."""
+        """Delete every source profile after all outputs have been built successfully.
+
+    Deprecated in favor of `UnifiedExtrudeCmd` (`Extrude`); kept for scripts and
+    legacy toolbar entries.
+    """
         for name in names:
             ob = ctx.object_by_name(name) if hasattr(ctx, "object_by_name") else None
             if ob is not None:
@@ -8066,7 +8070,11 @@ class ExtrudeCrvTaperedCmd(_StickyDistanceMixin, _ExtrudeStepsMixin, _ExtrudeCur
     DeleteInput, FlipAngle, ToBoundary, SetBasePoint, SplitAtTangents. Shares ExtrudeCrv's
     code. Exact: OCCT MakeDraft (Sharp, Round) and exact degree-5 G2 corner blends (Smooth)
     via native `extrusion` recipe replay (recipe_composite.inc). DraftAngle defaults 5 deg
-    (no default is documented anywhere we hold); positive tapers INWARD."""
+    (no default is documented anywhere we hold); positive tapers INWARD.
+
+    Deprecated in favor of `UnifiedExtrudeCmd` (`Extrude`); kept for scripts and
+    legacy toolbar entries.
+    """
     name = "ExtrudeCrvTapered"
     description = "Extrude a curve straight, tapering at a draft angle."
     _sticky_first = 1.0          # MEASURED (P37): "Extrusion distance <1>" on first use
@@ -8174,6 +8182,9 @@ class ExtrudeCrvToPointCmd(Command):
     Options: Output (Surface; SubD refused by name), Solid (OURS: caps only the
     profile because the apex is a vertex), DeleteInput, ToBoundary (refused by name),
     SplitAtTangents (refused by name).
+
+    Deprecated in favor of `UnifiedExtrudeCmd` (`Extrude`); kept for scripts and
+    legacy toolbar entries.
     """
     name = "ExtrudeCrvToPoint"
     description = "Extrude a curve straight to a picked apex point."
@@ -8731,7 +8742,11 @@ class ExtrudeSrfCmd(_StickyDistanceMixin, _ExtrudeStepsMixin, Command):
     is the z direction of the active CPlane"; prompt "Extrusion distance". Built options:
     BothSides, Solid, DeleteInput. Direction / ToBoundary / SplitAtTangents are declared and
     report not implemented. Solid defaults No, DeleteInput No (MEASURED: research_all_13
-    and research_preview_14 P38 both show "Solid=No  DeleteInput=No")."""
+    and research_preview_14 P38 both show "Solid=No  DeleteInput=No").
+
+    Deprecated in favor of `UnifiedExtrudeCmd` (`Extrude`); kept for scripts and
+    legacy toolbar entries.
+    """
     name = "ExtrudeSrf"
     description = "Extrude a surface straight. Select it, then a distance."
     steps = [("Select surfaces to Extrude:", OBJECTS), ("Extrusion distance:", DISTANCE)]
@@ -8864,6 +8879,417 @@ class ExtrudeSrfCmd(_StickyDistanceMixin, _ExtrudeStepsMixin, Command):
                 ctx.model.remove_object(oid)
         _, display = ctx.add_geometry(solid, "Extrusion")
         return f"Created {display} (d={distance:g})", True
+
+
+class _ExtrudeInput:
+    """One resolved profile for the unified Extrude command.
+
+    `geom` is exact document geometry (a curve, a surface or an extracted face).
+    `sources` names whole document objects this profile came from; only those may
+    be deleted by KeepOriginal=No -- a sub-object never deletes its owner.
+    """
+
+    __slots__ = ("label", "geom", "sources")
+
+    def __init__(self, label, geom, sources=()):
+        self.label = label
+        self.geom = geom
+        self.sources = list(sources)
+
+    def __repr__(self):  # pragma: no cover - debugging aid
+        return f"_ExtrudeInput({self.label!r}, {type(self.geom).__name__}, {self.sources!r})"
+
+
+class UnifiedExtrudeCmd(Command):
+    """`Extrude` -- ONE command for curves, sketches, surfaces and faces.
+
+    Straight and tapered extrusion are the same tool: Straight is exactly
+    ``taper = 0``. The popup (``ui.NARWHAL_OT_extrude_dialog``) edits the same
+    parameter object this command-line form exposes as options.
+
+    Selection is the existing selection: whole curves/surfaces, curve segments or
+    edges, and faces. Curves that touch end-to-end are chained automatically;
+    several closed coplanar profiles become one region group (nested loops are
+    holes). Every profile runs along its own normal in Normal mode.
+
+    Options: Mode (Straight/Tapered), Distance, TaperAngle, Direction
+    (Normal/X/Y/Z/View/PickAxis), BothSides, Flip, CapEnds, KeepOriginal.
+    """
+    name = "Extrude"
+    description = ("Extrude curves, sketches, surfaces or faces. "
+                   "Straight or tapered, along a normal, axis, view or picked axis.")
+    steps = [("Select curves, sketches, surfaces or faces to Extrude:", OBJECTS_MULTI)]
+    preselect_names = 1
+    accepts_subobjects = True
+    options = (
+        opts.Option("Mode", opts.ENUM, choices=("Straight", "Tapered"),
+                    default="Straight", help="Straight extrusion or a tapered (drafted) one."),
+        opts.Option("Distance", opts.VALUE, default=10.0, value_kind="number",
+                    help="How far to extrude, in model units."),
+        opts.Option("TaperAngle", opts.VALUE, default=5.0, value_kind="number",
+                    help="Draft angle in degrees: positive grows outward, negative shrinks."),
+        opts.Option("Direction", opts.ENUM,
+                    choices=("Normal", "X", "Y", "Z", "View", "PickAxis"),
+                    default="Normal",
+                    help="Along each profile's normal, a world axis, the view, or a picked axis."),
+        opts.Option("BothSides", opts.TOGGLE, default=False,
+                    help="Extrude the same distance to both sides of the profile."),
+        opts.Option("Flip", opts.TOGGLE, default=False,
+                    help="Reverse the extrusion direction."),
+        opts.Option("CapEnds", opts.TOGGLE, default=True,
+                    help="Close the ends into a solid; off leaves an open shell."),
+        opts.Option("KeepOriginal", opts.TOGGLE, default=False,
+                    help="Keep the source curves or surfaces after the extrusion."),
+    )
+
+    def __init__(self):
+        super().__init__()
+        self._profiles = []
+        self._preview_warning = None
+
+    # -- selection ---------------------------------------------------------
+    @staticmethod
+    def _selected_subobjects(ctx):
+        """The UI's ordered sub-object picks, or none headless."""
+        getter = getattr(ctx, "selected_subobjects", None)
+        if not callable(getter):
+            try:
+                from . import ui
+                getter = ui.ordered_selected_subobjects
+            except (ImportError, AttributeError):
+                getter = None
+        try:
+            return list(getter() or []) if callable(getter) else []
+        except Exception as exc:  # noqa: BLE001 - a failed pick read is never ignored
+            raise curve_inputs.CurveInputError(
+                f"cannot read sub-object selection: {exc}") from exc
+
+    def _selection_refs(self, ctx):
+        """The current selection as ordered refs: face/edge/segment sub-objects
+        first, then whole objects that are not already represented by a part."""
+        refs, owners = [], set()
+        for item in self._selected_subobjects(ctx):
+            owner, kind, index = item
+            kind_l = str(kind).lower()
+            if kind_l == "face":
+                owners.add(owner)
+                refs.append(("face", owner, int(index)))
+            elif kind_l in ("segment", "edge"):
+                owners.add(owner)
+                refs.append(curve_inputs.reference_from_selection(item))
+        getter = getattr(ctx, "selected_objects", None)
+        try:
+            selected = list(getter()) if callable(getter) else []
+        except Exception:  # noqa: BLE001
+            selected = []
+        for ob in selected:
+            if ob.name not in owners and ob.name not in refs:
+                refs.append(ob.name)
+        return refs
+
+    def _take_objects_selection(self, ctx):
+        if self.args:
+            return 0
+        try:
+            refs = self._selection_refs(ctx)
+        except curve_inputs.CurveInputError:
+            return 0                    # execute re-reads and reports the reason
+        if not refs:
+            return 0
+        self.args.append(refs)
+        self.step_index += 1
+        return 1
+
+    def _feed_objects_multi_step(self, text, ctx):
+        if text:
+            self._pending_multi.append(text)
+            return (f"{text} added ({len(self._pending_multi)} so far) -- "
+                    f"press Enter when done"), False
+        typed = [n for n in self._pending_multi if isinstance(n, str)]
+        if typed:
+            refusal = self._refuse_unknown_names(typed, ctx)
+            if refusal is not None:
+                self._pending_multi = []
+                return refusal, False
+        refs = list(self._pending_multi)
+        if not refs:
+            try:
+                refs = self._selection_refs(ctx)
+            except curve_inputs.CurveInputError as exc:
+                return f"{self.name}: {exc}", False
+        if not refs:
+            return "Nothing selected", False
+        self._pending_multi = []
+        self.args.append(refs)
+        self.step_index += 1
+        if self.step_index >= len(self.steps):
+            return self.execute(ctx)
+        return None, False
+
+    # -- resolution --------------------------------------------------------
+    def _resolve_profiles(self, ctx):
+        raw = self.args[0] if self.args else None
+        if not raw:
+            try:
+                raw = self._selection_refs(ctx)
+            except curve_inputs.CurveInputError as exc:
+                return None, f"{self.name}: {exc}"
+            except Exception as exc:  # noqa: BLE001 - a failed pick read is never ignored
+                return None, f"{self.name}: cannot read the selection: {exc}"
+        if not raw:
+            return None, f"{self.name}: select curves, surfaces or faces to extrude"
+        out, seen = [], set()
+        for ref in raw:
+            key = repr(ref)
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                if isinstance(ref, str):
+                    geom = ctx.geom_by_name(ref)
+                    if geom is None:
+                        return None, f"{self.name}: no object named {ref!r}"
+                    out.append(_ExtrudeInput(ref, geom, (ref,)))
+                elif isinstance(ref, tuple) and ref and ref[0] == "face":
+                    _kind, owner, index = ref
+                    parent = ctx.geom_by_name(owner)
+                    if parent is None:
+                        return None, f"{self.name}: no object named {owner!r}"
+                    geom = bridge.extract_subobject(parent, "face", int(index))
+                    out.append(_ExtrudeInput(f"{owner}/face {index}", geom))
+                else:
+                    geom = curve_inputs.resolve(ctx, ref)
+                    out.append(_ExtrudeInput(curve_inputs.humanlabel(ref), geom))
+            except ValueError as exc:     # CurveInputError and SubObjectError
+                return None, f"{self.name}: {exc}"
+        bad = [p.label for p in out
+               if not isinstance(p.geom, (r3.Curve, r3.Brep, r3.Extrusion, r3.Surface))]
+        if bad:
+            return None, (f"{self.name}: unsupported for extrusion: {', '.join(bad)} "
+                          f"(use curves, surfaces or faces)")
+        solids = [p.label for p in out
+                  if isinstance(p.geom, r3.Brep) and getattr(p.geom, "IsSolid", False)]
+        if solids:
+            return None, (f"{self.name}: {', '.join(solids)} is a solid -- "
+                          f"select a face or a surface to extrude")
+        return out, None
+
+    @staticmethod
+    def _profile_samples(geom, count=96):
+        """Display-only wires sampled from the exact profile: one for a curve,
+        one per edge for a surface. Never committed geometry."""
+        if isinstance(geom, r3.Curve):
+            sampled = bridge.sample_curve_xyz(geom, count) or []
+            return [sampled] if len(sampled) >= 2 else []
+        loop = bridge.outer_loop_points(geom)
+        if loop:
+            return [loop]
+        parts = bridge.subobject_parts(geom)
+        if not parts:
+            return []
+        return [list(pl) for _i, pl in parts.get("edges", ()) if len(pl) >= 2]
+
+    def _profile_normal(self, profile, ctx):
+        geom = profile.geom
+        plane = self._active_cplane(ctx)
+        z = tuple(float(c) for c in getattr(plane, "zaxis", (0.0, 0.0, 1.0)))
+        if isinstance(geom, r3.Curve):
+            normal = bridge.profile_normal(geom) if geom.IsClosed else None
+        else:
+            occt = bridge._occt()
+            shape = bridge.planar_face_shape(geom) if occt is not None else None
+            normal = tuple(occt.face_plane(shape)[3]) if shape is not None else None
+        try:
+            return native_extrude_plan.default_direction(normal, z)
+        except ValueError:
+            return z
+
+    def _picked_axis(self, ctx):
+        """The PickAxis vector from the selection: one edge's tangent, or two points."""
+        try:
+            subs = list(self._selected_subobjects(ctx))
+        except curve_inputs.CurveInputError:
+            subs = []
+        edges = [s for s in subs if str(s[1]).lower() == "edge"]
+        if len(edges) == 1:
+            owner, _kind, index = edges[0]
+            parent = ctx.geom_by_name(owner)
+            if parent is not None:
+                try:
+                    curve = bridge.extract_subobject(parent, "edge", int(index))
+                except bridge.SubObjectError:
+                    curve = None
+                if isinstance(curve, r3.Curve):
+                    tangent = curve.TangentAt(curve.Domain.T0)
+                    return (tangent.X, tangent.Y, tangent.Z)
+        getter = getattr(ctx, "selected_objects", None)
+        try:
+            selected = list(getter()) if callable(getter) else []
+        except Exception:  # noqa: BLE001
+            selected = []
+        points = []
+        for ob in selected:
+            geom = ctx.geom_by_name(ob.name)
+            if isinstance(geom, r3.Point):
+                loc = geom.Location
+                points.append((loc.X, loc.Y, loc.Z))
+        if len(points) == 2:
+            return (points[1][0] - points[0][0], points[1][1] - points[0][1],
+                    points[1][2] - points[0][2])
+        return None
+
+    def _params(self):
+        return {
+            "mode": self.opt.get("Mode", "Straight"),
+            "direction": self.opt.get("Direction", "Normal"),
+            "distance": float(self.opt.get("Distance", 10.0)),
+            "taper_angle": float(self.opt.get("TaperAngle", 5.0)),
+            "both_sides": bool(self.opt.get("BothSides")),
+            "flip": bool(self.opt.get("Flip")),
+            "cap_ends": bool(self.opt.get("CapEnds", True)),
+            "keep_original": bool(self.opt.get("KeepOriginal")),
+        }
+
+    def _plan_for(self, profile, params, ctx):
+        view = self._active_view_direction(ctx) or (0.0, 1.0, 0.0)
+        normal = self._profile_normal(profile, ctx)
+        picked = self._picked_axis(ctx) if params["direction"] == "PickAxis" else None
+        wires = self._profile_samples(profile.geom)
+        extent = 0.0
+        if wires and len(wires[0]) >= 2:
+            try:
+                extent = native_extrude_plan.profile_extent(wires[0])
+            except ValueError:
+                extent = 0.0
+        plan = native_extrude_plan.plan(
+            params, normal=normal, camera_forward=view, picked_axis=picked,
+            profile_extent=extent)
+        return plan, wires
+
+    # -- preview / commit --------------------------------------------------
+    def preview_extrude(self, ctx, params):
+        """Display-only ghost lines for the popup; never changes the document."""
+        from .native_preview import extrudecrv as _native_preview
+
+        rows = []
+        self._preview_warning = None
+        for profile in self._profiles:
+            try:
+                plan, wires = self._plan_for(profile, params, ctx)
+            except ValueError as exc:
+                self._preview_warning = self._preview_warning or str(exc)
+                continue
+            for wire in wires:
+                if len(wire) < 2:
+                    continue
+                origin = tuple(wire[0])
+                cursor = tuple(origin[i] + plan.direction[i] * params["distance"]
+                               for i in range(3))
+                try:
+                    rows.extend(_native_preview(
+                        [wire], origin, plan.direction, cursor,
+                        both_sides=bool(params["both_sides"]),
+                        draft=-plan.taper_deg, flip=False))
+                except Exception as exc:  # noqa: BLE001 - preview is never fatal
+                    self._preview_warning = self._preview_warning or \
+                        f"preview unavailable: {exc}"
+                    continue
+        return rows
+
+    @staticmethod
+    def _outer_loop_curve(geom):
+        """The single outer boundary of a planar face, or None (holes refused)."""
+        if isinstance(geom, r3.Extrusion):
+            geom = geom.ToBrep(False)
+        faces = getattr(geom, "Faces", None)
+        if not isinstance(geom, r3.Brep) or faces is None or len(faces) != 1:
+            return None
+        face = faces[0]
+        loops = getattr(face, "Loops", None)
+        if loops is not None and len(loops) != 1:
+            return None
+        try:
+            curve = face.OuterLoop.To3dCurve()
+        except Exception:  # noqa: BLE001
+            return None
+        return curve if isinstance(curve, r3.Curve) and curve.IsClosed else None
+
+    def _build_one(self, profile, params, ctx):
+        plan, _samples = self._plan_for(profile, params, ctx)
+        direction, distance = plan.direction, float(params["distance"])
+        taper = plan.taper_deg
+        both, cap = bool(params["both_sides"]), bool(params["cap_ends"])
+        geom = profile.geom
+        # The exact kernel's draft sign is the opposite of the user-facing rule:
+        # there a positive draft tapers INWARD; the popup's positive angle grows out.
+        draft = -taper if taper else None
+
+        if isinstance(geom, r3.Curve):
+            build = lambda d, b, draft_deg: bridge.extrude_curve(  # noqa: E731
+                geom, distance, direction=d, both=b, solid=cap, draft_deg=draft_deg)
+        else:
+            if taper:
+                boundary = self._outer_loop_curve(geom)
+                if boundary is None:
+                    raise ValueError(
+                        "tapered extrusion of this surface needs one planar outer loop "
+                        "(faces with holes are not supported yet)")
+                if not boundary.IsPlanar(1e-7):
+                    raise ValueError("tapered extrusion needs a planar profile")
+                build = lambda d, b, draft_deg: bridge.extrude_curve(  # noqa: E731
+                    boundary, distance, direction=d, both=b, solid=cap, draft_deg=draft_deg)
+            else:
+                build = lambda d, b, _draft_deg: bridge.make_extrude_srf(  # noqa: E731
+                    geom, distance, direction=d, both=b, solid=cap)
+
+        if taper and both:
+            if not cap:
+                raise ValueError("uncapped tapered BothSides is not supported yet")
+            neg = (-direction[0], -direction[1], -direction[2])
+            lower = build(neg, False, draft)
+            upper = build(direction, False, draft)
+            joined = bridge.boolean_occt(lower, upper, "UNION")
+            if joined is None:
+                raise ValueError("the two tapered halves could not be joined exactly")
+            return joined
+        return build(direction, both, draft)
+
+    def commit_extrude(self, ctx, params):
+        """Build every profile, then publish all of it inside the caller's one Undo
+        record. Returns the user-facing message; raises ValueError on refusal with
+        the document untouched."""
+        if not self._profiles:
+            raise ValueError("nothing selected to extrude")
+        built = [self._build_one(profile, params, ctx) for profile in self._profiles]
+        if not built:
+            raise ValueError("nothing was built")
+        note_change = getattr(ctx, "note_change", None)
+        if callable(note_change):
+            note_change(self.name)
+        made = [ctx.add_geometry(result, "Extrusion")[1] for result in built]
+        if not params.get("keep_original"):
+            sources = []
+            for profile in self._profiles:
+                sources.extend(profile.sources)
+            if sources:
+                ExtrudeCmd._delete_profiles(ctx, sources)
+        count = len(made)
+        return (f"Created {count} extrusion{'s' if count != 1 else ''}: "
+                f"{', '.join(made)}")
+
+    def execute(self, ctx: NarwhalContext):
+        profiles, reason = self._resolve_profiles(ctx)
+        if reason is not None:
+            return reason, True
+        self._profiles = profiles
+        opener = getattr(self, "_dialog_opener", None)
+        if callable(opener):
+            self._dialog_opener = None
+            return opener(self, ctx)
+        try:
+            return self.commit_extrude(ctx, self._params()), True
+        except ValueError as exc:
+            return f"{self.name}: {exc}", True
 
 
 # ---------------------------------------------------------------------------
@@ -26196,7 +26622,7 @@ def _build_registry():
                 RectangleCmd, PlaneCmd, PlaneThroughPtCmd, EllipseCmd, PolygonCmd, ArcCmd, ConicCmd,
                 ParabolaCmd, Parabola3PtCmd, HyperbolaCmd, CatenaryCmd,
                 HelixCmd, SpiralCmd,
-                ExtrudeCmd, RevolveCmd,
+                ExtrudeCmd, UnifiedExtrudeCmd, RevolveCmd,
                 LoftCmd, OffsetCmd,
                 MoveCmd, RotateCmd, ScaleCmd, CopyCmd, ArrayLinearCmd,
                 CopyToClipboardCmd, CutCmd, PasteCmd,

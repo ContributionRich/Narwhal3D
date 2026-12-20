@@ -65,7 +65,7 @@ fn final_registry_matches_the_measured_python_registry_in_order() {
         .into_iter()
         .map(|r| (r[0].clone(), r[1].clone(), r[3].clone()))
         .collect();
-    assert_eq!(want.len(), 226);
+    assert_eq!(want.len(), 227);
     assert_eq!(got, want);
 }
 
@@ -329,7 +329,7 @@ fn late_registration_replaces_in_place_and_appends_new_names() {
         .iter()
         .position(|e| e.key == "layer")
         .unwrap();
-    assert_eq!(layer, 121);
+    assert_eq!(layer, 122);
     assert_eq!(catalog.entries()[layer].provider, Provider::Layer);
     let save = catalog
         .entries()
@@ -338,7 +338,7 @@ fn late_registration_replaces_in_place_and_appends_new_names() {
         .unwrap();
     assert_eq!(
         (save, catalog.entries()[save].provider),
-        (118, Provider::File)
+        (119, Provider::File)
     );
 
     let mut catalog = catalog;
@@ -350,7 +350,7 @@ fn late_registration_replaces_in_place_and_appends_new_names() {
         .iter()
         .position(|e| e.key == "zoom")
         .unwrap();
-    assert_eq!((zoom, catalog.entries()[zoom].name.as_str()), (62, "ZOOM"));
+    assert_eq!((zoom, catalog.entries()[zoom].name.as_str()), (63, "ZOOM"));
     catalog.register(Provider::Display, "Brand");
     assert_eq!(catalog.entries().last().unwrap().key, "brand");
     assert_eq!(catalog.entries().len(), len + 1);
@@ -525,7 +525,7 @@ fn late_providers_register_in_the_order_the_host_reports() {
         "unlisted providers follow in LATE order"
     );
     assert_eq!(
-        catalog.entries()[121].provider,
+        catalog.entries()[122].provider,
         Provider::Layer,
         "replaced in place"
     );

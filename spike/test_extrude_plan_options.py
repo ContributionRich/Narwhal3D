@@ -152,6 +152,10 @@ def _run_command_wiring_tests():
     stub_bridge.extrude_curve_to_boundary = _rec("extrude_curve_to_boundary")
     stub_bridge.make_extrude_srf = _rec("make_extrude_srf")
     stub_bridge.make_extrude_srf_to_boundary = _rec("make_extrude_srf_to_boundary")
+    stub_bridge.boolean_occt = _rec("boolean_occt")
+    stub_bridge.extract_subobject = lambda geom, kind, index: _StubBrep()
+    stub_bridge.subobject_parts = lambda geom: None
+    stub_bridge.sample_curve_xyz = lambda geom, count: None
     stub_bridge.make_planar_srf = lambda curves: [_StubBrep()]
     stub_bridge.LOFT_STYLES = ("Normal", "Loose", "Tight", "Straight")
     stub_bridge.SWEEP_STYLES = ("Freeform", "Roadlike")
@@ -238,12 +242,25 @@ def _run_command_wiring_tests():
         commands = _load_direct("narwhal3d.commands", "narwhal3d/commands.py")
         setattr(_pkg, "commands", commands)
 
+        class _Model:
+            def __init__(self, ctx):
+                self.ctx = ctx
+                self.removed = []
+
+            def object_id_by_name(self, name):
+                return name if name in self.ctx._objs else None
+
+            def remove_object(self, oid):
+                self.removed.append(oid)
+                self.ctx._objs.pop(oid, None)
+
         class _Ctx:
             def __init__(self, objs):
                 self._objs = dict(objs)
                 self.added = []
                 self._undo_stack = []
                 self._undo_open = False
+                self.model = _Model(self)
 
             def begin_undo(self, label=""):
                 self._undo_open = True
@@ -272,8 +289,14 @@ def _run_command_wiring_tests():
             def selected_objects(self):
                 return []
 
+            def selected_subobjects(self):
+                return []
+
             def active_cplane(self):
                 return None
+
+            def active_view_direction(self):
+                return (0.0, 1.0, 0.0)
 
             def note_change(self, label=None):
                 pass
@@ -463,6 +486,118 @@ def _run_command_wiring_tests():
                 and len(ctx.added) == 1 and ctx.undo_one() and len(ctx.added) == 0,
                 f"{label} SetBasePoint -> ToBoundary strips pending base step and reverts in 1 Undo ({rec}; {msg!r})",
             )
+
+        print("\n-- unified Extrude command (#1219) --")
+
+        def _drive_unified(lines, objs=None):
+            calls.clear()
+            ctx = _Ctx(objs if objs is not None else {"Prof": crv})
+            cmd = commands.UnifiedExtrudeCmd()
+            msg, done = cmd.begin(ctx)
+            for line in lines:
+                if done:
+                    break
+                msg, done = cmd.feed(line, ctx)
+            return cmd, msg, done, ctx, list(calls)
+
+        cmd, msg, done, ctx, rec = _drive_unified(["Prof", ""])
+        check(
+            done and len(rec) == 1 and rec[0][0] == "extrude_curve"
+            and rec[0][1] == (crv, 10.0)
+            and rec[0][2]["direction"] == (0.0, 0.0, 1.0)
+            and rec[0][2]["solid"] is True and rec[0][2]["draft_deg"] is None
+            and len(ctx.added) == 1,
+            f"Extrude straight defaults to the profile normal, distance 10 ({rec}; {msg!r})",
+        )
+
+        cmd, msg, done, ctx, rec = _drive_unified(
+            ["Mode=Tapered", "TaperAngle=5", "Distance=4", "Prof", ""])
+        draft = rec[0][2].get("draft_deg") if rec else None
+        check(
+            done and len(rec) == 1 and draft is not None and abs(draft + 5.0) < 1e-12,
+            f"Extrude Tapered +5 grows OUTWARD (kernel draft {draft}) ({msg!r})",
+        )
+
+        cmd, msg, done, ctx, rec = _drive_unified(
+            ["Mode=Tapered", "TaperAngle=120", "Prof", ""])
+        draft = rec[0][2].get("draft_deg") if rec else None
+        check(
+            done and draft == -89.0,
+            f"Extrude clamps a 120 degree taper to 89 instead of failing ({draft})",
+        )
+
+        cmd, msg, done, ctx, rec = _drive_unified(
+            ["Mode=Tapered", "TaperAngle=0", "Prof", ""])
+        draft = rec[0][2].get("draft_deg") if rec else "no call"
+        check(
+            done and len(rec) == 1 and draft is None,
+            f"Extrude Tapered at 0 degrees equals a plain extrusion ({draft})",
+        )
+
+        cmd, msg, done, ctx, rec = _drive_unified(["BothSides=Yes", "Prof", ""])
+        check(
+            done and rec and rec[0][2]["both"] is True,
+            f"Extrude BothSides is one prism on the straight path ({rec})",
+        )
+
+        cmd, msg, done, ctx, rec = _drive_unified(
+            ["Mode=Tapered", "BothSides=Yes", "Prof", ""])
+        names = [c[0] for c in rec]
+        check(
+            done and names == ["extrude_curve", "extrude_curve", "boolean_occt"]
+            and rec[0][2]["direction"] == (0.0, 0.0, -1.0)
+            and rec[1][2]["direction"] == (0.0, 0.0, 1.0)
+            and len(ctx.added) == 1,
+            f"Extrude tapered BothSides builds two halves and joins them ({names})",
+        )
+
+        cmd, msg, done, ctx, rec = _drive_unified(["Flip=Yes", "Prof", ""])
+        check(
+            done and rec and rec[0][2]["direction"] == (0.0, 0.0, -1.0),
+            f"Extrude Flip reverses the normal ({rec[0][2]['direction'] if rec else None})",
+        )
+
+        cmd, msg, done, ctx, rec = _drive_unified(["Distance=0", "Prof", ""])
+        check(
+            done and not rec and not ctx.added and "distance" in (msg or "").lower(),
+            f"Extrude refuses a zero distance without touching the document ({msg!r})",
+        )
+
+        cmd, msg, done, ctx, rec = _drive_unified(["Missing", ""])
+        check(
+            not done and not rec and not ctx.added and "no object" in (msg or "").lower(),
+            f"Extrude refuses an unknown selection by name and keeps prompting ({msg!r})",
+        )
+
+        cmd, msg, done, ctx, rec = _drive_unified(
+            ["Prof", "Srf", ""], {"Prof": crv, "Srf": srf})
+        names = [c[0] for c in rec]
+        check(
+            done and names == ["extrude_curve", "make_extrude_srf"] and len(ctx.added) == 2,
+            f"Extrude handles a mixed curve + surface selection ({names}; {msg!r})",
+        )
+
+        cmd, msg, done, ctx, rec = _drive_unified(
+            ["Mode=Tapered", "TaperAngle=-80", "Distance=10", "Prof", ""])
+        check(
+            done and not rec and not ctx.added and "collapse" in (msg or "").lower(),
+            f"Extrude refuses a taper that collapses the profile ({msg!r})",
+        )
+
+        cmd, msg, done, ctx, rec = _drive_unified(["Prof", ""])
+        check(
+            "Prof" not in ctx._objs and ctx.model.removed == ["Prof"],
+            "Extrude KeepOriginal=No removes the source in the same action",
+        )
+        cmd, msg, done, ctx, rec = _drive_unified(["KeepOriginal=Yes", "Prof", ""])
+        check(
+            "Prof" in ctx._objs and not ctx.model.removed,
+            "Extrude KeepOriginal=Yes keeps the source",
+        )
+        check(
+            ctx.undo_one() and not ctx.added,
+            "Extrude's whole action is one Undo step",
+        )
     finally:
         for full_name, old in saved_sys.items():
             if old is _SENTINEL:
@@ -528,6 +663,10 @@ def _run_native_extrude_session_tests():
     stub_bridge.make_extrude_srf = _rec("make_extrude_srf")
     stub_bridge.make_extrude_srf_to_boundary = _rec("make_extrude_srf_to_boundary")
     stub_bridge.make_planar_srf = lambda curves: [_StubBrep()]
+    stub_bridge.boolean_occt = _rec("boolean_occt")
+    stub_bridge.extract_subobject = lambda geom, kind, index: _StubBrep()
+    stub_bridge.subobject_parts = lambda geom: None
+    stub_bridge.sample_curve_xyz = lambda geom, count: None
     stub_bridge.LOFT_STYLES = ("Normal", "Loose", "Tight", "Straight")
     stub_bridge.SWEEP_STYLES = ("Freeform", "Roadlike")
     stub_bridge.CURVE_EXTEND_TYPES = ("Line", "Arc", "Smooth", "Natural")
