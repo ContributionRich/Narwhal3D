@@ -2418,8 +2418,10 @@ impl Session {
                 curve_cmds::curve_prompt(&self.protocol)
             } else if let Some(c) = self.command.filter(|c| crate::primitives::owns(*c)) {
                 let base = self.prims.prompt(c, &self.protocol);
-                self.protocol
-                    .prompt_with_base_and_options(base.as_deref(), None)
+                self.protocol.prompt_with_base_and_options(
+                    base.as_deref(),
+                    self.prims.shown_options(c, self.protocol.step_index),
+                )
             } else if self.command == Some(CommandId::Polygon) {
                 self.protocol.prompt_with_base_and_options(
                     self.polygon.step_prompt(&self.protocol),
