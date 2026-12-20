@@ -87,19 +87,30 @@ def drilled_box():
 
 class ImmutableMasterRegistrationTests(unittest.TestCase):
     def test_circular_extrusion_producer_keeps_exact_master_cold_until_legacy_access(self):
+        self._check_axial_producer(
+            lambda: bridge.extrude_curve(bridge.make_circle((0, 0, 0), 2), 4, direction=(0, 0, 1)),
+            'extrusion', (2,))
+        with self.assertRaisesRegex(ValueError, 'the extrusion distance must not be zero'):
+            bridge.extrude_curve(bridge.make_circle((0, 0, 0), 2), 0, direction=(0, 0, 1))
+
+    def test_tube_producer_keeps_exact_master_cold_until_legacy_access(self):
+        self._check_axial_producer(lambda: bridge.make_tube((0, 0, 0), 1, 2, 4), 'tube', (1, 2))
+
+    def _check_axial_producer(self, make, kind, radii):
         import math
         import rhino3dm as r3
 
+        face_count = 2 + len(radii)
         with mock.patch.object(ob, 'shape_from_bytes', side_effect=AssertionError('OCP decode')), \
                 mock.patch.object(ob, 'available', side_effect=AssertionError('OCP required')):
-            proxy = bridge.extrude_curve(bridge.make_circle((0, 0, 0), 2), 4, direction=(0, 0, 1))
+            proxy = make()
             data, wrapper = kernel.cold_master_brep(proxy)
-            self.assertEqual(wrapper, 'TopoDS_Solid')
-            self.assertEqual(ob.shape_facts_bytes(data)[:4], (1, 1, 1, 3))
-        self.assertEqual(len(proxy.Faces), 3)
+            self.assertEqual(ob.shape_facts_bytes(data)[:4], (1, 1, 1, face_count))
+        self.assertEqual(len(proxy.Faces), face_count)
         self.assertTrue(proxy.IsSolid)
         recipe = kernel.recipe_of(proxy)
-        self.assertEqual(recipe['kind'], 'extrusion')
+        self.assertEqual(recipe['kind'], kind)
+        self.assertEqual(wrapper, type(ob.from_recipe(recipe)).__name__)
         model = NarwhalModel()
         history = History(model)
         oid, _ = history.step('Circular extrusion', lambda: model.add_object(proxy, 'Circular extrusion', 0))
@@ -116,15 +127,22 @@ class ImmutableMasterRegistrationTests(unittest.TestCase):
             exact = exported.Objects.FindId(oid).Geometry
             self.assertEqual(kernel.recipe_of(exact), recipe)
             self.assertTrue(exact.IsSolid)
-            self.assertEqual(len(exact.Faces), 3)
-            face, = (f for f in exact.Faces if not f.IsPlanar(1e-9))
-            self.assertTrue(face.UnderlyingSurface().ToNurbsSurface().IsRational)
-            ud, vd = face.Domain(0), face.Domain(1)
-            for u in range(11):
-                for v in range(11):
-                    pt = face.PointAt(ud.T0 + (ud.T1 - ud.T0) * u / 10,
-                                      vd.T0 + (vd.T1 - vd.T0) * v / 10)
-                    self.assertAlmostEqual(math.hypot(pt.X, pt.Y), 2, delta=1e-9)
+            self.assertEqual(len(exact.Faces), face_count)
+            measured_radii = []
+            for face in exact.Faces:
+                if face.IsPlanar(1e-9):
+                    continue
+                self.assertTrue(face.UnderlyingSurface().ToNurbsSurface().IsRational)
+                ud, vd = face.Domain(0), face.Domain(1)
+                pt = face.PointAt(ud.T0, vd.T0)
+                radius = min(radii, key=lambda r: abs(r - math.hypot(pt.X, pt.Y)))
+                measured_radii.append(radius)
+                for u in range(11):
+                    for v in range(11):
+                        pt = face.PointAt(ud.T0 + (ud.T1 - ud.T0) * u / 10,
+                                          vd.T0 + (vd.T1 - vd.T0) * v / 10)
+                        self.assertAlmostEqual(math.hypot(pt.X, pt.Y), radius, delta=1e-9)
+            self.assertEqual(sorted(measured_radii), list(radii))
             target = Path(folder) / 'cylinder.narwhal'
             self.assertTrue(doc.save_model(model, target))
             self.assertFalse(model.last_save_warnings)
@@ -133,14 +151,12 @@ class ImmutableMasterRegistrationTests(unittest.TestCase):
             item = reopened.file.Objects.FindId(oid).Geometry
             self.assertEqual(kernel.recipe_of(item), recipe)
             master = kernel.master_of(item)
-            self.assertEqual(ob.face_types(master), {'CYLINDER': 1, 'PLANE': 2})
+            self.assertEqual(ob.face_types(master), {'CYLINDER': len(radii), 'PLANE': 2})
             self.assertTrue(ob.is_airtight(master))
-            self.assertAlmostEqual(ob.volume(master), 16 * math.pi, delta=1e-9)
+            self.assertAlmostEqual(ob.volume(master), 4 * math.pi * (radii[-1]**2 - (radii[0]**2 if len(radii) == 2 else 0)), delta=1e-9)
             step = Path(folder) / 'cylinder.step'
             ob.export_step(master, str(step))
             self.assertIn('CYLINDRICAL_SURFACE', step.read_text())
-        with self.assertRaisesRegex(ValueError, 'the extrusion distance must not be zero'):
-            bridge.extrude_curve(bridge.make_circle((0, 0, 0), 2), 0, direction=(0, 0, 1))
 
     def test_replay_admission_and_legacy_mutable_handle(self):
         recipe = {'kind': 'cylinder', 'radius': 2, 'height': 4}

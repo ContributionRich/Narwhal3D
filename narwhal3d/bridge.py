@@ -2922,12 +2922,20 @@ def make_cone(center, base_radius, height, plane=None, solid=True):
 # exact primitives the reference CAD application has and we lacked
 # --------------------------------------------------------------------------
 
-def _occt_primitive(label, recipe):
+def _occt_primitive(label, recipe, *, byte_faces=None):
     """Build `recipe` in OCCT and return the document object (master + recipe), or raise
     ValueError naming what is wrong. Every one must come back ONE closed solid."""
     occt = _occt()
     if occt is None:
         raise ValueError(f"{label} needs the OCCT kernel, which is not installed")
+    if byte_faces is not None and _onbrep().ensure():
+        try:
+            data = occt.replay_brep_bytes(recipe)
+        except Exception as e:  # noqa: BLE001
+            raise ValueError(f"{label}: {e}") from e
+        proxy = _try_exact_byte_master(occt, data, recipe, byte_faces)
+        if proxy is not None:
+            return proxy
     try:
         shape = occt.from_recipe(recipe)
     except Exception as e:  # noqa: BLE001
@@ -2984,7 +2992,7 @@ def make_tube(center, radius_a, radius_b, height, plane=None):
     ro, ri = max(float(radius_a), float(radius_b)), min(float(radius_a), float(radius_b))
     return _occt_primitive("Tube", {
         "kind": "tube", "outer": ro, "inner": ri, "height": float(height),
-        "xform": _xform_matrix(_plane_xform(center, plane))})
+        "xform": _xform_matrix(_plane_xform(center, plane))}, byte_faces=4)
 
 
 def make_ellipsoid(center, rx, ry, rz, plane=None):
@@ -3715,16 +3723,9 @@ def extrude_curve(curve, distance, direction=None, both=False, solid=True, draft
             data = occt.replay_brep_bytes(recipe)
         except Exception as e:  # noqa: BLE001
             raise ValueError(str(e)) from e
-        if occt.shape_facts_bytes(data)[:4] == (1, 1, 1, 3):
-            proxy = _onbrep().exact_brep_bytes(data, occt)
-            if proxy is not None:
-                k = _kernel()
-                if not k.record_recipe(proxy, recipe):
-                    raise ProxyBuildError("could not persist the exact geometry recipe")
-                k.register_master_bytes(proxy, data, "TopoDS_Solid")
-                proxy.SetUserString(k.DOCUMENT_FORM_KEY, "exact")
-                _LAST_DOC_FORM[:] = ["exact", None]
-                return proxy
+        proxy = _try_exact_byte_master(occt, data, recipe, 3)
+        if proxy is not None:
+            return proxy
     try:
         shape = occt.from_recipe(recipe)
     except Exception as e:  # noqa: BLE001
@@ -7164,6 +7165,26 @@ def _onbrep():
     except ImportError:
         from kernel import onbrep
     return onbrep
+
+
+def _try_exact_byte_master(occt, data, recipe, face_count):
+    """Publish a proved solid only when the exact document writer accepts it."""
+    try:
+        facts = occt.shape_facts_bytes(data)
+    except occt.KernelError:
+        return None
+    if facts[:4] != (1, 1, 1, face_count):
+        return None
+    proxy = _onbrep().exact_brep_bytes(data, occt)
+    if proxy is None:
+        return None
+    k = _kernel()
+    if not k.record_recipe(proxy, recipe):
+        raise ProxyBuildError("could not persist the exact geometry recipe")
+    k.register_master_bytes(proxy, data)
+    proxy.SetUserString(k.DOCUMENT_FORM_KEY, "exact")
+    _LAST_DOC_FORM[:] = ["exact", None]
+    return proxy
 
 
 def occt_backed(shape, recipe):
