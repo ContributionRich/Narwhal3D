@@ -1037,6 +1037,8 @@
       "native/ui_core/src/keymap_policy.rs",
       "native/ui_core/src/keymap_policy_ffi.rs",
       "native/ui_core/src/keymap_policy_tests.rs",
+      "native/ui_core/src/user_keymap.rs",
+      "native/ui_core/src/user_keymap_tests.rs",
       "native/ui_core/src/ai_panel.rs",
       "native/ui_core/src/ai_panel_ffi.rs",
       "native/ui_core/src/ai_panel_tests.rs",

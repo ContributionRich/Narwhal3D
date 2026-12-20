@@ -319,6 +319,8 @@
     "src/keymap_policy.rs",
     "src/keymap_policy_ffi.rs",
     "src/keymap_policy_tests.rs",
+    "src/user_keymap.rs",
+    "src/user_keymap_tests.rs",
     "src/ai_panel.rs",
     "src/ai_panel_ffi.rs",
     "src/ai_panel_tests.rs",
