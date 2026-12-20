@@ -22,6 +22,9 @@ pub struct Prefs {
     pub osnap_modes: Modes,
     pub osnap_disabled: bool,
     pub osnap_project: bool,
+    /// The right dock's open panel, by its tab name (`right_dock_tab`; OURS: the
+    /// Blender host always opens on Layers). None or an unknown name: Layers.
+    pub dock_tab: Option<String>,
 }
 
 impl Default for Prefs {
@@ -34,6 +37,7 @@ impl Default for Prefs {
             osnap_modes: Modes::of(&narwhal_host_snaps::DEFAULT_ENABLED),
             osnap_disabled: false,
             osnap_project: false,
+            dock_tab: None,
         }
     }
 }
@@ -60,6 +64,10 @@ impl Prefs {
             osnap_modes: modes,
             osnap_disabled: flag("osnap_disabled", d.osnap_disabled),
             osnap_project: flag("osnap_project", d.osnap_project),
+            dock_tab: data
+                .get("right_dock_tab")
+                .and_then(Value::as_str)
+                .map(str::to_string),
         }
     }
 
@@ -72,6 +80,9 @@ impl Prefs {
         data.insert("osnap_modes".into(), Value::Array(names));
         data.insert("osnap_disabled".into(), self.osnap_disabled.into());
         data.insert("osnap_project".into(), self.osnap_project.into());
+        if let Some(t) = &self.dock_tab {
+            data.insert("right_dock_tab".into(), t.as_str().into());
+        }
     }
 }
 

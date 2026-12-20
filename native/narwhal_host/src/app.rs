@@ -1719,6 +1719,13 @@ impl App {
         self.osnap.enabled = p.osnap_modes;
         self.osnap.disabled = p.osnap_disabled;
         self.osnap.project = p.osnap_project;
+        if let Some(t) = p.dock_tab.as_deref().and_then(|n| {
+            narwhal_host_chrome::DockTab::ALL
+                .into_iter()
+                .find(|t| t.name() == n)
+        }) {
+            self.hud.chrome_state.dock_tab = t;
+        }
         self.prefs_seen = Some(p);
         self.load_ai_prefs(&path);
         self.prefs_path = Some(path);
@@ -1733,6 +1740,7 @@ impl App {
             osnap_modes: self.osnap.enabled,
             osnap_disabled: self.osnap.disabled,
             osnap_project: self.osnap.project,
+            dock_tab: Some(self.hud.chrome_state.dock_tab.name().to_string()),
         }
     }
 
@@ -11201,6 +11209,19 @@ mod preferences {
         assert!(b.hud.flag("ortho"));
         assert!(!b.hud.flag("gumball"));
         assert!(b.osnap.enabled.contains(narwhal_host_snaps::Mode::Near));
+        // The open dock panel is restored on restart; an unknown name opens Layers.
+        use narwhal_host_chrome::DockTab;
+        assert_eq!(b.hud.chrome_state.dock_tab, DockTab::Layers);
+        b.hud.chrome_state.dock_tab = DockTab::Library;
+        b.save_prefs().unwrap();
+        let mut d = app();
+        d.load_prefs(f.clone());
+        assert_eq!(d.hud.chrome_state.dock_tab, DockTab::Library, "restored");
+        let text = std::fs::read_to_string(&f).unwrap();
+        std::fs::write(&f, text.replace("\"Library\"", "\"Bogus\"")).unwrap();
+        let mut e = app();
+        e.load_prefs(f.clone());
+        assert_eq!(e.hud.chrome_state.dock_tab, DockTab::Layers, "unknown: Layers");
         // Without a preferences file (tests, headless) nothing is written.
         let mut c = app();
         c.hud.toggle("ortho");
