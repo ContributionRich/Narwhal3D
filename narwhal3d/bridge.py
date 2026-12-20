@@ -614,7 +614,8 @@ def offset_curve(curve, distance, plane_normal=None, corner="Sharp", tolerance=1
                                   loose=loose, trim=trim, cap=cap)
 
 
-def split_curve(curve, cutters, tol: float = 1e-6):
+def split_curve(curve, cutters, tol: float = 1e-6, extend_cutting_lines: bool = False,
+                non_line_cutters=None):
     """Thin wrapper over `intersect.split_curve_by` (the reference CAD application's Split).
 
     Splits `curve` where the `cutters` cross it; returns pieces in order (a
@@ -622,10 +623,17 @@ def split_curve(curve, cutters, tol: float = 1e-6):
     are reopened/rejoined at the seam so N cuts give N pieces. Command wiring is
     the command layer's, in commands.py.
     """
-    return _intersect().split_curve_by(curve, cutters, tol)
+    if not extend_cutting_lines and non_line_cutters is None:
+        return _intersect().split_curve_by(curve, cutters, tol)
+    return _intersect().split_curve_by(
+        curve, cutters, tol,
+        extend_cutting_lines=extend_cutting_lines,
+        non_line_cutters=non_line_cutters,
+    )
 
 
-def trim_curve(curve, cutters, keep_point, tol: float = 1e-6, pieces=None):
+def trim_curve(curve, cutters, keep_point, tol: float = 1e-6, pieces=None,
+               extend_cutting_lines: bool = False):
     """the reference CAD application's Trim of one curve: see :func:`trim_split_pieces`.
 
     Discards the piece nearest `keep_point` (the clicked "trim away" part) and returns what
@@ -633,7 +641,8 @@ def trim_curve(curve, cutters, keep_point, tol: float = 1e-6, pieces=None):
     arguments, if the caller has it.
     """
     if pieces is None:
-        pieces = split_curve(curve, cutters, tol)
+        pieces = split_curve(
+            curve, cutters, tol, extend_cutting_lines=extend_cutting_lines)
     return trim_split_pieces(curve, pieces, keep_point)[0]
 
 
