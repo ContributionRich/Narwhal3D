@@ -8,13 +8,13 @@ use std::{
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Guard {
-    model: u64,
-    context: u64,
-    serial: u64,
-    state: u64,
-    generation: Option<u64>,
-    path: Option<String>,
+pub(crate) struct Guard {
+    pub(crate) model: u64,
+    pub(crate) context: u64,
+    pub(crate) serial: u64,
+    pub(crate) state: u64,
+    pub(crate) generation: Option<u64>,
+    pub(crate) path: Option<String>,
 }
 impl Guard {
     fn valid(&self) -> bool {
@@ -23,7 +23,7 @@ impl Guard {
 }
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-enum Request {
+pub(crate) enum Request {
     Create,
     #[serde(rename = "request")]
     Enqueue {
@@ -54,11 +54,11 @@ enum Request {
     },
 }
 #[derive(Default, Serialize, Debug)]
-struct Reply {
-    action: &'static str,
-    queue: u64,
-    job: Option<u64>,
-    replaced: Option<u64>,
+pub(crate) struct Reply {
+    pub(crate) action: &'static str,
+    pub(crate) queue: u64,
+    pub(crate) job: Option<u64>,
+    pub(crate) replaced: Option<u64>,
 }
 #[derive(Debug)]
 struct Job {
@@ -77,13 +77,13 @@ struct Queue {
     closed: bool,
 }
 #[derive(Default)]
-struct Registry {
+pub(crate) struct Registry {
     queues: BTreeMap<u64, Queue>,
     next_queue: u64,
     next_job: u64,
 }
 impl Registry {
-    fn execute(&mut self, request: Request) -> Result<Reply, &'static str> {
+    pub(crate) fn execute(&mut self, request: Request) -> Result<Reply, &'static str> {
         if matches!(request, Request::Create) {
             if self.queues.len() >= 64 {
                 return Err("load_queue_limit");
