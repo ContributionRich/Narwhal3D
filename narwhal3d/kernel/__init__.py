@@ -1079,12 +1079,54 @@ def register_master(proxy, shape):
     Returns the master id. The proxy is tagged :data:`ANALYTIC_MASTER` here rather than by
     the caller, so a registered master and its declaration cannot drift apart.
     """
+    return _register_master(proxy, lambda key: _publish_master(key, shape))
+
+
+def register_master_bytes(proxy, data, wrapper_type=None):
+    """Opt-in registration of trusted replay or already validated archive bytes.
+
+    The caller must supply a proxy built from this exact shape, as with `register_master`.
+    The store owns the original immutable bytes. Legacy access through `master_of`
+    still lazily materializes the same typed, mutable OCP handle as before.
+    """
+    wrapper = _occt().admitted_brep_wrapper(data, wrapper_type)
+    return _register_master(proxy, lambda key: master_store().put(key, data, wrapper))
+
+
+def cold_master_brep(geom):
+    """Optional `(bytes, wrapper)` for an exact master with no live decoded handle.
+
+    Once a legacy consumer materializes the handle, its in-place edits can change
+    the current shape without changing the store generation. Never serve those
+    registration bytes as the current master in that case.
+    """
+    key = master_key_of(geom)
+    if not key:
+        return None
+    store = master_store()
+    generation = store.info(key)[0]
+    if not generation or (key, generation) in _DECODED:
+        return None
+    wrapper = store.read(key, 1, generation).decode('ascii')
+    if wrapper == OPAQUE_WRAPPER:
+        return None
+    data = store.read(key, 0, generation)
+    if (key, generation) in _DECODED or store.info(key)[0] != generation:
+        return None
+    return data, wrapper
+
+
+def _register_master(proxy, publish):
     import uuid
 
     collect_masters()
     key = f"m-{uuid.uuid4().hex}"
-    _publish_master(key, shape)
-    _mirror_recipe(key, proxy)
+    publish(key)
+    try:
+        _mirror_recipe(key, proxy)
+    except Exception:
+        _evict(key)
+        raise
     setter = getattr(proxy, "SetUserString", None)
     if callable(setter):
         try:

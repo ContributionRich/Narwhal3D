@@ -100,6 +100,19 @@ extern "C" std::int32_t narwhal_occt_adapter_nurbs_convert_seam_safe(
   } catch (...) {return kUnexpectedFailure;}
 }
 
+extern "C" std::int32_t narwhal_occt_adapter_master_brep_kind(
+    const std::uint8_t* input, std::size_t length, std::uint64_t max_faces,
+    std::uint64_t max_edges, std::uint64_t max_vertices, std::uint32_t* kind) noexcept {
+  try {
+    const auto shape = deserialize_shape(input, length);
+    if (!within_resource_caps(shape, max_faces, max_edges, max_vertices)) return kLimitExceeded;
+    *kind = static_cast<std::uint32_t>(shape.ShapeType());
+    return kOk;
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
 extern "C" std::int32_t narwhal_occt_adapter_conversion_fixture(
     std::uint32_t kind,std::uint8_t* output,std::size_t capacity,std::size_t* required) noexcept {
   try {

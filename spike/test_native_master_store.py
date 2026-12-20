@@ -85,6 +85,64 @@ def drilled_box():
     return bridge.boolean_brep(box, bridge.make_cylinder((3, 5, -1), 1, 12), 'DIFFERENCE')
 
 
+class ImmutableMasterRegistrationTests(unittest.TestCase):
+    def test_replay_admission_and_legacy_mutable_handle(self):
+        recipe = {'kind': 'cylinder', 'radius': 2, 'height': 4}
+        with mock.patch.object(ob, 'shape_from_bytes', side_effect=AssertionError('OCP decode')):
+            data = ob.replay_brep_bytes(recipe)
+            proxy = bridge.make_cylinder((0, 0, 0), 2, 4)
+            with self.assertRaisesRegex(kernel.KernelError, 'back as a TopoDS_Face'):
+                kernel.register_master_bytes(proxy, data, 'TopoDS_Face')
+            self.assertIsNone(kernel.master_key_of(proxy))
+            with self.assertRaisesRegex(kernel.KernelError, 'immutable B-rep bytes'):
+                kernel.register_master_bytes(proxy, bytearray(data))
+            kernel.register_master_bytes(proxy, data)
+            self.assertEqual(kernel.cold_master_brep(proxy), (data, 'TopoDS_Solid'))
+        from OCP.gp import gp_Trsf, gp_Vec
+        from OCP.TopLoc import TopLoc_Location
+        shape = kernel.master_of(proxy)
+        translation = gp_Trsf()
+        translation.SetTranslation(gp_Vec(10, 0, 0))
+        shape.Move(TopLoc_Location(translation))
+        self.assertIs(kernel.master_of(proxy), shape)
+        self.assertGreater(x_range(shape)[0], 7)
+        self.assertIsNone(kernel.cold_master_brep(proxy))
+
+    def test_historical_bytes_one_undo_and_document_reload(self):
+        proxy = drilled_box()
+        recipe = kernel.recipe_of(proxy)
+        shape = kernel.master_of(proxy)
+        wrapper = type(shape).__name__
+        for version in (1, 2, 3, 4):
+            with self.subTest(version=version):
+                wire = ob.shape_to_bytes(shape, triangles=False, format_version=version)
+                trial = proxy.Duplicate()
+                kernel.register_master_bytes(trial, wire, wrapper)
+                self.assertEqual(kernel.cold_master_brep(trial), (wire, wrapper))
+        wire = ob.replay_brep_bytes(recipe)
+        key = kernel.register_master_bytes(proxy, wire, wrapper)
+        model = NarwhalModel()
+        history = History(model)
+        oid, _ = history.step('Add immutable master', lambda: model.add_object(proxy, 'Drilled', 0))
+        self.assertEqual(history.undo(), 'Add immutable master')
+        self.assertIsNone(model.file.Objects.FindId(oid))
+        self.assertIsNone(history.stack.undo(model.snapshot(), restore=model.restore))
+        self.assertEqual(history.redo(), 'Add immutable master')
+        item = model.file.Objects.FindId(oid)
+        self.assertEqual(kernel.master_key_of(item.Geometry), key)
+        self.assertEqual(kernel.master_store_entry(item.Geometry)['sha256'], hashlib.sha256(wire).hexdigest())
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / 'immutable-master.narwhal'
+            self.assertTrue(doc.save_model(model, target))
+            self.assertFalse(model.last_save_warnings, model.last_save_warnings)
+            reopened = doc.load_model(target)
+            self.assertEqual(doc.commit_masters(reopened), 1)
+            item = reopened.file.Objects.FindId(oid)
+            self.assertIsNotNone(item)
+            self.assertEqual(kernel.recipe_of(item.Geometry), recipe)
+            self.assertEqual(summary(kernel.master_of(item.Geometry)), summary(shape))
+
+
 class NativeMasterStoreTests(unittest.TestCase):
     def setUp(self):
         self.geometry = drilled_box()

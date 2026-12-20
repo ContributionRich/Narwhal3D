@@ -630,9 +630,14 @@ def from_recipe(recipe, _depth=0):
     result back as an OCP handle for its callers. Trees that need exact Cap closure decode
     untrusted data, so they replay inside the supervised Cap worker.
     """
+    _need()
+    return _downcast(shape_from_bytes(replay_brep_bytes(recipe)))
+
+
+def replay_brep_bytes(recipe):
+    """Exact native recipe output, without materializing an OCP Python handle."""
     native_geometry = _sibling("native_geometry")
     cap_worker = _sibling("cap_worker")
-    _need()
     payload = replay_payload(recipe)
     if native_geometry is None:
         raise KernelError("native recipe replay is unavailable: geometry-core loader missing")
@@ -642,12 +647,31 @@ def from_recipe(recipe, _depth=0):
         result = native_geometry.replay_recipe(payload)
         if (result.refused and "supervised worker" in (result.detail or "")
                 and cap_worker is not None):
-            return _downcast(cap_worker.submit("native_replay", recipe=recipe)[0])
+            return cap_worker.submit("native_replay", recipe=recipe, raw=True)[0]
     if result.unavailable:
         raise KernelError("native recipe replay is unavailable; rebuild/install geometry-core")
     if not result.ok:
         raise KernelError(result.detail or f"native recipe replay failed ({result.status})")
-    return _downcast(shape_from_bytes(result.data))
+    return bytes(result.data)
+
+
+_BREP_TYPES = ("TopoDS_Compound", "TopoDS_CompSolid", "TopoDS_Solid", "TopoDS_Shell",
+               "TopoDS_Face", "TopoDS_Wire", "TopoDS_Edge", "TopoDS_Vertex", "TopoDS_Shape")
+
+
+def admitted_brep_wrapper(data, wrapper_type=None):
+    """Validate trusted bytes in the native decoder and keep any declared wrapper."""
+    if type(data) is not bytes:
+        raise KernelError("exact master registration requires immutable B-rep bytes")
+    if wrapper_type is not None and wrapper_type not in _BREP_TYPES:
+        raise KernelError(f"cannot read a binary BRep back as a {wrapper_type}")
+    expected = 8 if wrapper_type is None else _BREP_TYPES.index(wrapper_type)
+    kind = _native("master_brep_kind", data, len(data), expected)
+    if kind == -7:
+        raise KernelError(f"cannot read a binary BRep back as a {wrapper_type}")
+    if not 0 <= kind < 8:
+        raise KernelError(f"native exact master BRep admission refused ({kind})")
+    return _BREP_TYPES[kind] if wrapper_type is None else wrapper_type
 
 
 def _sibling(name):
@@ -2810,6 +2834,7 @@ def _native_distance_fn(native_geometry, name):
         "kink_parameters": [ctypes.c_char_p, sz, dp, sz],
         "wire_samples": [ctypes.c_char_p, sz, ctypes.c_uint32, dp],
         "edge_ends": [ctypes.c_char_p, sz, ctypes.c_uint64, dp, ctypes.POINTER(ctypes.c_uint64)],
+        "master_brep_kind": [ctypes.c_char_p, sz, ctypes.c_uint32],
         "binary_format": [],
         "validation_threads": [ctypes.c_uint32],
         "part_info": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.c_uint64, dp,

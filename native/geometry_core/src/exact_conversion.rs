@@ -3,6 +3,15 @@
 use crate::*;
 
 extern "C" {
+    fn narwhal_occt_adapter_master_brep_kind(
+        input: *const u8,
+        length: usize,
+        max_faces: u64,
+        max_edges: u64,
+        max_vertices: u64,
+        kind: *mut u32,
+    ) -> i32;
+
     fn narwhal_occt_adapter_nurbs_convert_seam_safe(
         input: *const u8,
         length: usize,
@@ -261,6 +270,45 @@ pub unsafe extern "C" fn narwhal_geometry_core_nurbs_convert_seam_safe_v1(
         }
     }))
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Admit trusted replay or already-supervised BinTools bytes without rewriting
+/// them. Returns TopAbs kind 0..7, or a negative status. `expected` is 8 for any.
+/// # Safety
+/// Input is readable and immutable; do not pass unsupervised archive data to OCCT.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_master_brep_kind_v1(
+    input: *const u8,
+    length: usize,
+    expected: u32,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if expected > 8 || !span_metadata_is_valid(input, length) {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let mut kind = 8;
+    let status = unsafe {
+        narwhal_occt_adapter_master_brep_kind(
+            input,
+            length,
+            MAX_DECODED_FACES,
+            MAX_DECODED_EDGES,
+            MAX_DECODED_VERTICES,
+            &mut kind,
+        )
+    };
+    if status != ADAPTER_OK {
+        return adapter_error(status);
+    }
+    if kind >= 8 {
+        return ERROR_MALFORMED_BREP;
+    }
+    if expected != 8 && kind != expected {
+        return ERROR_POLICY_REFUSED;
+    }
+    i64::from(kind)
 }
 
 /// Result of [`narwhal_geometry_core_document_differences_v1`].
@@ -1437,6 +1485,20 @@ mod tests {
             );
         }
         assert_eq!(data, [0x5a; 8]);
+    }
+
+    #[test]
+    fn master_brep_admission_checks_the_exact_wrapper_and_stream() {
+        let solid = box_bytes(2., 3., 4.);
+        let admit = |bytes: &[u8], kind| unsafe {
+            narwhal_geometry_core_master_brep_kind_v1(bytes.as_ptr(), bytes.len(), kind)
+        };
+        assert_eq!(admit(&solid, 8), 2);
+        assert_eq!(admit(&solid, 2), 2);
+        assert_eq!(admit(&solid, 4), ERROR_POLICY_REFUSED);
+        let mut extra = solid;
+        extra.push(0);
+        assert_eq!(admit(&extra, 8), ERROR_MALFORMED_BREP);
     }
 
     fn box_bytes(dx: f64, dy: f64, dz: f64) -> Vec<u8> {
