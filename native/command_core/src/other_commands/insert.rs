@@ -702,16 +702,16 @@ pub mod v1 {
                         _ => {}
                     }
                     if source_file.is_some() {
-                        if *link_mode != BlockLinkMode::Embedded {
-                            return Err(ErrorV1::new(
-                                ErrorCodeV1::UnsupportedRoute,
-                                corr,
-                                FamilyFieldV1::Plan,
-                                "Insert: external models must be embedded",
-                                false,
-                            ));
-                        }
                         if *conflict_resolution != Some(ConflictResolutionV1::KeepExisting) {
+                            if *link_mode != BlockLinkMode::Embedded {
+                                return Err(ErrorV1::new(
+                                    ErrorCodeV1::UnsupportedRoute,
+                                    corr,
+                                    FamilyFieldV1::Plan,
+                                    "Insert: external models must be embedded",
+                                    false,
+                                ));
+                            }
                             if external_members.is_empty() {
                                 return Err(ErrorV1::new(
                                     ErrorCodeV1::EmptyMembers,

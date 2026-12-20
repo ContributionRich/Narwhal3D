@@ -1064,3 +1064,81 @@ fn replace_conflict_updates_definition_and_objects_mode_composes_nested_transfor
         replacement_members
     );
 }
+
+#[test]
+fn keep_existing_preserves_embedded_and_linked_definition_link_mode() {
+    let mut table = default_block_table();
+    let linked_members = vec![geom_member(401, 4001, MemberGeometryKind::Solid)];
+    table
+        .add_definition(BlockDefinition {
+            id: 20,
+            name: "Linked_Gear".into(),
+            description: String::new(),
+            url: String::new(),
+            url_description: String::new(),
+            base_point: [0.0, 0.0, 0.0],
+            link_mode: BlockLinkMode::EmbeddedAndLinked,
+            link_path: Some("/libs/gear.3dm".into()),
+            members: linked_members.clone(),
+        })
+        .expect("add EmbeddedAndLinked definition");
+
+    let mut driver = Driver::with_table(CPlaneFrameV1::WORLD_TOP, table.clone());
+    let req = match driver
+        .feed(ParsedInputV1::Option(InsertOptionV1::File(
+            "/incoming/gear.nwblk".into(),
+        )))
+        .outcome
+    {
+        StepOutcomeV1::AwaitService { request } => request,
+        other => panic!("expected AwaitService, got {other:?}"),
+    };
+    driver.reply(ServiceReplyV1 {
+        schema_version: SCHEMA_VERSION,
+        correlation: req.correlation,
+        result: FamilyServiceResultV1::ExternalModelConflict {
+            incoming_name: "Linked_Gear".into(),
+            existing_name: "Linked_Gear".into(),
+            base_point: [5.0, 5.0, 0.0],
+            members: vec![geom_member(499, 4999, MemberGeometryKind::Curve)],
+            exact_members_preserved: true,
+            source_sha256: [8u8; 32],
+        },
+    });
+    driver.feed(ParsedInputV1::ConflictResolution(
+        ConflictResolutionV1::KeepExisting,
+    ));
+    driver.feed(ParsedInputV1::Point([1.0, 2.0, 3.0]));
+    driver.feed(ParsedInputV1::Enter);
+    let ready = driver.feed(ParsedInputV1::Enter);
+    let plan = match ready.outcome {
+        StepOutcomeV1::Ready { plan } => plan,
+        other => panic!("expected Ready, got {other:?}"),
+    };
+    plan.validate().expect("KeepExisting plan must validate");
+    match &plan.family {
+        FamilyPlanV1::Insert {
+            definition_id,
+            link_mode,
+            conflict_resolution,
+            external_members,
+            ..
+        } => {
+            assert_eq!(*definition_id, 20);
+            assert_eq!(*link_mode, BlockLinkMode::EmbeddedAndLinked);
+            assert_eq!(
+                *conflict_resolution,
+                Some(ConflictResolutionV1::KeepExisting)
+            );
+            assert!(external_members.is_empty());
+        }
+    }
+
+    let outcome = plan
+        .apply_to_block_table(&mut table)
+        .expect("apply KeepExisting");
+    assert!(matches!(outcome, PlacementOutcomeV1::BlockInstance(_)));
+    let kept = table.definition(20).expect("kept definition");
+    assert_eq!(kept.link_mode, BlockLinkMode::EmbeddedAndLinked);
+    assert_eq!(kept.members, linked_members);
+}
