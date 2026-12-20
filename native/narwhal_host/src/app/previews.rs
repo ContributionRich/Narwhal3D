@@ -5,6 +5,32 @@
 //! command_core's `transform_preview` matrix -- the wireframe today's app draws
 //! (`ui._draw_transform_ghost`) and the selection's shaded display triangles.
 
+impl super::App {
+    /// Sample exact construction data only for drawing. Neither these curves nor their
+    /// samples enter document objects, the analytic master store, or Undo history.
+    pub(super) fn command_curve_preview(
+        &self,
+        cursor: crate::tess::P3,
+    ) -> Option<Vec<Vec<crate::tess::P3>>> {
+        let curves = if let Some(degree) = self.runner.control_curve_degree() {
+            let mut points = self.runner.preview_points();
+            if points.is_empty() {
+                return Some(Vec::new());
+            }
+            points.push(cursor);
+            vec![super::curve_cmds::control_point_curve(&points, degree)]
+        } else {
+            self.runner.preview_curves(cursor)?
+        };
+        Some(
+            curves
+                .iter()
+                .map(|c| crate::tess::sample_curve(c, 0.0))
+                .collect(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::{four_views, typed};
@@ -135,5 +161,139 @@ mod tests {
             assert!(ghost_has(&a, p), "{p:?} {}", a.prompt());
         }
         assert!(a.scene.doc.objects.is_empty());
+    }
+    #[test]
+    fn h1140_control_curve_previews_the_curve_not_just_the_last_control_edge() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Curve\n0,0,0\n0,4,0\n4,4,0\n");
+        top_cursor(&mut a, [4.0, 0.0, 0.0]);
+        assert!(
+            ghost_has(&a, [2.0, 3.0, 0.0]),
+            "cubic midpoint missing: {}",
+            a.prompt()
+        );
+        assert!(a.scene.doc.objects.is_empty());
+        typed(&mut a, "\u{1b}");
+        assert!(a.hud.marks.preview.is_empty());
+        assert!(a.scene.doc.objects.is_empty());
+    }
+
+    #[test]
+    fn h1140_box_height_previews_all_edges_before_committing() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Box\n0,0,0\n2,1,0\n");
+        let (x, y) = snap::project(&a.scene.views[2].camera, [2.0, 0.0, 3.0]).unwrap();
+        a.cursor(x, y);
+        // In Front the lifted left corner is distinct from the old rubber band at x=2.
+        let (x, y) = snap::project(&a.scene.views[2].camera, [0.0, 0.0, 3.0]).unwrap();
+        assert!(
+            a.hud
+                .marks
+                .preview
+                .iter()
+                .flatten()
+                .any(|q| (q.0 - x).abs() < 1.5 && (q.1 - y).abs() < 1.5),
+            "top left edge missing: {}",
+            a.prompt()
+        );
+        assert!(a.scene.doc.objects.is_empty());
+        typed(&mut a, "\u{1b}");
+        assert!(a.hud.marks.preview.is_empty());
+        assert!(a.scene.doc.objects.is_empty());
+    }
+    #[test]
+    fn h1140_preview_motion_cancel_and_commit_preserve_exact_document_state() {
+        for (command, first, second, finish) in [
+            (
+                "Curve\n0,0,0\n0,4,0\n4,4,0\n",
+                [4.0, 0.0, 0.0],
+                [6.0, 0.0, 0.0],
+                "6,0,0\n\n",
+            ),
+            (
+                "Rectangle\n0,0,0\n",
+                [2.0, 1.0, 0.0],
+                [4.0, 3.0, 0.0],
+                "4,3,0\n",
+            ),
+            (
+                "Plane\n0,0,0\n",
+                [2.0, 1.0, 0.0],
+                [4.0, 3.0, 0.0],
+                "4,3,0\n",
+            ),
+            (
+                "Box\n0,0,0\n",
+                [2.0, 1.0, 0.0],
+                [4.0, 3.0, 0.0],
+                "4,3,0\n2\n",
+            ),
+        ] {
+            let mut a = four_views();
+            a.scene.active = 0;
+            typed(&mut a, "Line\n-8,-8,0\n-7,-7,0\n");
+            let before = a.scene.doc.objects[0].clone();
+            let history = (a.history.can_undo(), a.history.can_redo());
+            typed(&mut a, command);
+            let picks = a.runner.preview_points();
+            top_cursor(&mut a, first);
+            let old = a.hud.marks.preview.clone();
+            top_cursor(&mut a, second);
+            assert_ne!(
+                old, a.hud.marks.preview,
+                "{command}: cursor must move the shape"
+            );
+            assert_eq!(
+                a.runner.preview_points(),
+                picks,
+                "motion must not answer a prompt"
+            );
+            assert_eq!(a.scene.doc.objects.len(), 1);
+            assert_eq!(a.scene.doc.objects[0], before);
+            assert_eq!((a.history.can_undo(), a.history.can_redo()), history);
+            typed(&mut a, "\u{1b}");
+            assert!(a.hud.marks.preview.is_empty(), "{command}: cancellation");
+            assert!(a.scene.preview.triangles.is_empty());
+            assert_eq!(a.scene.doc.objects, vec![before.clone()]);
+            // No preview record may intercept Undo of the preceding real edit.
+            typed(&mut a, "Undo\n");
+            assert!(a.scene.doc.objects.is_empty());
+            typed(&mut a, "Redo\n");
+            assert_eq!(a.scene.doc.objects, vec![before.clone()]);
+            typed(&mut a, command);
+            top_cursor(&mut a, second);
+            typed(&mut a, finish);
+            assert_eq!(
+                a.scene.doc.objects.len(),
+                2,
+                "{command}: only final input publishes"
+            );
+            assert!(a.hud.marks.preview.is_empty());
+            typed(&mut a, "Undo\n");
+            assert_eq!(a.scene.doc.objects, vec![before], "{command}: one Undo");
+        }
+    }
+
+    #[test]
+    fn h1140_curve_preview_uses_the_live_degree_and_exact_commit_builder() {
+        for degree in [2, 3] {
+            let mut a = four_views();
+            a.scene.active = 0;
+            typed(
+                &mut a,
+                &format!("Curve\nDegree={degree}\n0,0,0\n0,4,0\n4,4,0\n"),
+            );
+            let cursor = [4.0, 0.0, 0.0];
+            let wires = a.command_curve_preview(cursor).unwrap();
+            typed(&mut a, "4,0,0\n\n");
+            let crate::document::Geometry::Curve(c) = &a.scene.doc.objects[0].geometry else {
+                panic!("Curve must publish NURBS, never preview samples");
+            };
+            assert_eq!(c.order, degree + 1);
+            assert_eq!(c.cvs.len(), 16);
+            assert_eq!(wires, vec![crate::tess::sample_curve(c, 0.0)]);
+        }
     }
 }

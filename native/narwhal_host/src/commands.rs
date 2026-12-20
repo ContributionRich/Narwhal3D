@@ -337,6 +337,41 @@ impl Runner {
         self.active.as_ref()?.session.primitive_preview(at)
     }
 
+    /// Exact session preview curves, evaluated on a private cursor snapshot. The running
+    /// session is not fed a point and no effect can be acknowledged by this path.
+    pub fn preview_curves(&self, at: [f64; 3]) -> Option<Vec<crate::document::NurbsCurve>> {
+        let session = self.active.as_ref()?.session.set_preview_cursor(at).ok()?;
+        Some(
+            session
+                .preview_curves()
+                .into_iter()
+                .filter_map(|c| {
+                    let d = c.data?;
+                    Some(crate::document::NurbsCurve {
+                        order: d.degree + 1,
+                        knots: d.knots,
+                        cvs: d.cvs,
+                        rational: d.rational,
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    /// Curve's effective live Degree option (the same session that owns its picks).
+    pub fn control_curve_degree(&self) -> Option<i64> {
+        use narwhal_command_core::protocol::Value;
+        let a = self.active.as_ref()?;
+        if a.name != "Curve" {
+            return None;
+        }
+        match a.session.protocol().option_value("Degree")? {
+            Value::Text(v) => v.parse().ok(),
+            Value::Number(v) => Some(*v as i64),
+            _ => None,
+        }
+    }
+
     /// The transform Move / Copy / Rotate / Scale / Mirror would apply with the cursor at
     /// `at` (row-major 4x4), the ghost today's app draws (`ui._draw_transform_ghost`
     /// from command_core `transform_preview`); `None` before its live step.

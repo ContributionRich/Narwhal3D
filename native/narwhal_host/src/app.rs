@@ -1913,6 +1913,7 @@ impl App {
                 // The dynamic preview is drawn in every view, clipped to it.
                 let mut wires = self
                     .curve3_preview(s.point)
+                    .or_else(|| self.command_curve_preview(s.point))
                     .or_else(|| self.runner.primitive_preview(s.point))
                     .unwrap_or_else(|| vec![self.preview_shape(s.point)]);
                 ghost = self.runner.transform_preview(s.point);
