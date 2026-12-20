@@ -232,6 +232,8 @@ def _dxf_entities(curve, tol, k):
     if isinstance(curve, r3.PolyCurve):
         from . import native_nearest
 
+        if curve.SegmentCount == 0:
+            raise native_nearest.DxfApproxRefused("not written: empty PolyCurve")
         segs = curve.Explode()
         if not segs:
             raise native_nearest.DxfApproxRefused("not written: empty PolyCurve")
