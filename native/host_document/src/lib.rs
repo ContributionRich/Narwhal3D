@@ -29,6 +29,10 @@ mod codec;
 pub mod display;
 mod ffi;
 mod history;
+mod history_memory;
+mod viewport_cplanes;
+pub use history::{HistoryUsage, PurgeNotice, DEFAULT_UNDO_BYTES};
+pub use viewport_cplanes::ViewportCPlane;
 mod io;
 pub mod properties;
 pub mod read_only_model;
@@ -1786,6 +1790,17 @@ impl Document {
     }
     pub fn redo(&mut self) -> Result<String> {
         history::redo(self)
+    }
+    /// Conservative budget for retained Undo AND Redo; purges oldest reachable steps.
+    pub fn set_undo_memory_budget(&mut self, bytes: usize) {
+        self.history.set_budget(bytes);
+    }
+    pub fn history_usage(&self) -> HistoryUsage {
+        self.history.usage()
+    }
+    /// One aggregated notice since the previous call (does not create an edit).
+    pub fn take_history_purge_notice(&mut self) -> Option<PurgeNotice> {
+        self.history.take_notice()
     }
     pub fn set_undo_limit(&mut self, records: usize) {
         self.history.set_limit(records);
