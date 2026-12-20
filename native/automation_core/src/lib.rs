@@ -240,6 +240,32 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             json!({"status":"group_creation_plan","plan":group_state::creation(groups,objects,layers,name,new_id)?}),
         );
     }
+    if let Input::ValidateUpdateGroup {
+        groups,
+        group_id,
+        current_members,
+        add_objects,
+        remove_objects,
+        layers,
+    } = request
+    {
+        return Ok(json!({
+            "status": "group_update_plan",
+            "plan": group_state::plan_update(groups, group_id, current_members, add_objects, remove_objects, layers)?
+        }));
+    }
+    if let Input::ValidateUngroup {
+        groups,
+        group_id,
+        current_members,
+        layers,
+    } = request
+    {
+        return Ok(json!({
+            "status": "ungroup_plan",
+            "plan": group_state::plan_ungroup(groups, group_id, current_members, layers)?
+        }));
+    }
     if let Input::VerifyGroupMembers { expected, actual } = request {
         return Ok(
             json!({"status":"group_members","plan":group_state::verify_members(expected,actual)?}),

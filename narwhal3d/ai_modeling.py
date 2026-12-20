@@ -1632,12 +1632,68 @@ def publish(app, workflow, descriptor, document_session, scope_check):
             return done.value
 
 
-def _publish_create_group(app, workflow, consumed, document_session, scope_check):
-    """Host SDK glue for Rust-approved `create_group`.
+_GROUP_REASONS = frozenset((
+    'modeling_cancelled', 'object_not_found', 'duplicate_group_member',
+    'conflicting_group_member', 'already_group_member', 'not_group_member',
+    'empty_group_update', 'invalid_group_id', 'group_not_found', 'group_empty',
+    'invalid_object_id', 'group_member_limit', 'group_member_unavailable',
+    'group_name_collision', 'group_table_limit', 'modeling_group_unverified',
+    'modeling_context_stale', 'modeling_context_changed', 'modeling_document_changed',
+))
 
-    Creates ONE group row from explicit existing unlocked object UUIDs inside a
-    single Undo transaction, verifies persisted table + membership via Rust, and
-    rolls back both table and memberships on any failure.
+
+def _group_member_row(file, oid, obj=None):
+    if obj is None:
+        obj = file.Objects.FindId(oid)
+    layer_id = None
+    if obj is not None:
+        index = int(obj.Attributes.LayerIndex)
+        if 0 <= index < len(file.Layers):
+            layer_id = str(file.Layers[index].Id)
+    return dict(
+        requested_id=oid,
+        object_id=None if obj is None else str(obj.Attributes.Id),
+        locked=False if obj is None else str(obj.Attributes.Mode).endswith('Locked'),
+        layer_id=layer_id,
+    )
+
+
+def _group_layer_rows(file):
+    layers = []
+    for layer in file.Layers:
+        parent = str(layer.ParentLayerId)
+        layers.append(dict(
+            id=str(layer.Id),
+            parent_id=None if parent == '00000000-0000-0000-0000-000000000000' else parent,
+            visible=bool(layer.Visible),
+            locked=bool(layer.Locked),
+        ))
+    return layers
+
+
+def _group_current_members(file, groups_before, group_id):
+    target = next((rec for rec in groups_before if rec['Id'].lower() == group_id.lower()), None)
+    if target is None:
+        return []
+    gi = target['Index']
+    rows = []
+    for obj in file.Objects:
+        groups_on_obj = [int(g) for g in (obj.Attributes.GetGroupList2() or [])]
+        if gi in groups_on_obj:
+            if len(rows) >= 64:
+                raise ValueError('group_member_limit')
+            oid = str(obj.Attributes.Id)
+            rows.append(_group_member_row(file, oid, obj=obj))
+    return rows
+
+
+def _publish_group_tx(app, workflow, consumed, document_session, scope_check):
+    """Host SDK glue for Rust-approved `create_group`, `update_group`, and `ungroup`.
+
+    All validation, refusal policy, and membership verification live in Rust
+    (`group_state` + `modeling`). Python only reads `file.Groups`/`file.Objects`
+    and applies `AddToGroup`/`RemoveFromGroup` inside one Undo transaction,
+    rolling back owned edits on failure.
     """
     import uuid as _uuid
     import rhino3dm as r3
@@ -1647,9 +1703,9 @@ def _publish_create_group(app, workflow, consumed, document_session, scope_check
     expected = consumed['context']
     step = batch['steps'][0]
     action = step['action']
+    op = action['op']
     model, file, ctx = app.model, app.model.file, app.ctx
     baseline = None
-    groups_before = None
     def revision():
         import hashlib
         return dict(document_session=document_session,
@@ -1669,8 +1725,10 @@ def _publish_create_group(app, workflow, consumed, document_session, scope_check
     serial = 0
     committed = False
     group_added = False
-    created_gi = None
-    modified_members = []
+    owned_group_id = None
+    target_gi = None
+    added_members = []
+    removed_members = []
     code = 'modeling_preparation_failed'
     active_step = step['id']
 
@@ -1688,30 +1746,35 @@ def _publish_create_group(app, workflow, consumed, document_session, scope_check
         check()
         baseline = model.snapshot()
         groups_before = model.group_records()
-        objects = []
-        for oid in action['object_ids']:
-            obj = file.Objects.FindId(oid)
-            layer_id = None
-            if obj is not None:
-                index = int(obj.Attributes.LayerIndex)
-                if 0 <= index < len(file.Layers):
-                    layer_id = str(file.Layers[index].Id)
-            objects.append(dict(requested_id=oid,
-                object_id=None if obj is None else str(obj.Attributes.Id),
-                locked=False if obj is None else str(obj.Attributes.Mode).endswith('Locked'),
-                layer_id=layer_id))
-        layers = []
-        for layer in file.Layers:
-            parent = str(layer.ParentLayerId)
-            layers.append(dict(id=str(layer.Id), parent_id=None if parent == '00000000-0000-0000-0000-000000000000' else parent,
-                               visible=bool(layer.Visible), locked=bool(layer.Locked)))
-        plan = workflow._exchange(dict(op='validate_create_group', groups=groups_before,
-            objects=objects, layers=layers, name=action.get('name'), new_id=str(_uuid.uuid4())))['plan']
-        target_ids, gname = plan['member_ids'], plan['name']
-        probe = r3.Group()
-        probe.Name = gname
-        if probe.Name != gname:
-            raise ValueError('modeling_group_unverified')
+        layers = _group_layer_rows(file)
+        if op == 'create_group':
+            objects = [_group_member_row(file, oid) for oid in action['object_ids']]
+            plan = workflow._exchange(dict(op='validate_create_group', groups=groups_before,
+                objects=objects, layers=layers, name=action.get('name'), new_id=str(_uuid.uuid4())))['plan']
+            probe = r3.Group()
+            probe.Name = plan['name']
+            if probe.Name != plan['name']:
+                raise ValueError('modeling_group_unverified')
+        elif op == 'update_group':
+            current_members = _group_current_members(file, groups_before, action['group_id'])
+            plan = workflow._exchange(dict(
+                op='validate_update_group',
+                groups=groups_before,
+                group_id=action['group_id'],
+                current_members=current_members,
+                add_objects=[_group_member_row(file, oid) for oid in action['add']],
+                remove_objects=[_group_member_row(file, oid) for oid in action['remove']],
+                layers=layers,
+            ))['plan']
+        else:
+            current_members = _group_current_members(file, groups_before, action['group_id'])
+            plan = workflow._exchange(dict(
+                op='validate_ungroup',
+                groups=groups_before,
+                group_id=action['group_id'],
+                current_members=current_members,
+                layers=layers,
+            ))['plan']
 
         yield dict(phase='preparing', step=step['id'])
         check()
@@ -1722,52 +1785,80 @@ def _publish_create_group(app, workflow, consumed, document_session, scope_check
         serial = ctx.undo.begin('AI ' + batch['label'])
         ctx.note_change()
 
-        group = r3.Group()
-        group.Name = gname
-        group.Id = plan['group_id']
         owned_group_id = plan['group_id']
-        try:
-            file.Groups.Add(group)
-        finally:
-            # Ownership is stable UUID, never len(table)-1 on a sparse table.
-            for rec in model.group_records():
-                if rec['Id'].lower() == owned_group_id:
-                    group_added = True
-                    created_gi = rec['Index']
-        gi = created_gi
-        if not group_added or file.Groups.FindIndex(gi).Name != gname:
-            raise ValueError('modeling_group_unverified')
+        if op == 'create_group':
+            gname = plan['name']
+            group = r3.Group()
+            group.Name = gname
+            group.Id = owned_group_id
+            try:
+                file.Groups.Add(group)
+            finally:
+                # Ownership is stable UUID, never len(table)-1 on a sparse table.
+                for rec in model.group_records():
+                    if rec['Id'].lower() == owned_group_id:
+                        group_added = True
+                        target_gi = rec['Index']
+            if not group_added or file.Groups.FindIndex(target_gi).Name != gname:
+                raise ValueError('modeling_group_unverified')
+            add_ids, remove_ids, expected_ids = plan['member_ids'], [], plan['member_ids']
+        else:
+            target_gi = plan['group_index']
+            existing = file.Groups.FindIndex(target_gi)
+            if existing is None or str(existing.Id).lower() != owned_group_id:
+                raise ValueError('modeling_group_unverified')
+            add_ids = plan.get('add_ids', [])
+            remove_ids = plan['remove_ids']
+            expected_ids = plan.get('expected_member_ids', [])
 
-        for lower in target_ids:
+        gi = target_gi
+        for lower in add_ids:
             obj = file.Objects.FindId(lower)
             if obj is None or str(obj.Attributes.Id).lower() != lower:
                 raise ValueError('object_not_found')
-            modified_members.append(lower)
+            added_members.append(lower)
             obj.Attributes.AddToGroup(gi)
+        for lower in remove_ids:
+            obj = file.Objects.FindId(lower)
+            if obj is None or str(obj.Attributes.Id).lower() != lower:
+                raise ValueError('object_not_found')
+            before_groups = [int(g) for g in (obj.Attributes.GetGroupList2() or [])]
+            obj.Attributes.RemoveFromGroup(gi)
+            after_groups = [int(g) for g in (obj.Attributes.GetGroupList2() or [])]
+            removed_members.append((lower, before_groups, after_groups))
 
         check()
         persisted = file.Groups.FindIndex(gi)
         group_id = str(persisted.Id).lower()
-        persisted_name = persisted.Name
+        persisted_name = persisted.Name or ''
         actual_members = []
         for obj in file.Objects:
             groups_on_obj = [int(g) for g in (obj.Attributes.GetGroupList2() or [])]
             if gi in groups_on_obj:
                 actual_members.append(str(obj.Attributes.Id).lower())
-        member_plan = workflow._exchange(dict(op='verify_group_members', expected=target_ids, actual=actual_members))['plan']
+        member_plan = workflow._exchange(dict(op='verify_group_members', expected=expected_ids, actual=actual_members))['plan']
+
+        group_fact = dict(
+            step=step['id'],
+            group_id=group_id,
+            identity_scope='stable_uuid_not_name_or_index',
+            name=persisted_name,
+            member_ids=member_plan['member_ids'],
+            member_count=len(member_plan['member_ids']),
+        )
+        if op == 'update_group':
+            group_fact['added_ids'] = add_ids
+            group_fact['removed_ids'] = remove_ids
+            group_fact['group_retained'] = True
+        elif op == 'ungroup':
+            group_fact['removed_ids'] = remove_ids
+            group_fact['group_retained'] = True
 
         output = dict(
             applied=True,
             label=batch['label'],
             objects=[],
-            group=dict(
-                step=step['id'],
-                group_id=group_id,
-                identity_scope='stable_uuid_not_name_or_index',
-                name=persisted_name,
-                member_ids=member_plan['member_ids'],
-                member_count=len(target_ids),
-            ),
+            group=group_fact,
             units=expected['units'],
             undo='AI ' + batch['label'],
             undo_serial=serial,
@@ -1788,20 +1879,25 @@ def _publish_create_group(app, workflow, consumed, document_session, scope_check
     except (Exception, GeneratorExit) as failure:
         reason = ("modeling_cancelled" if isinstance(failure, GeneratorExit) else
                   failure.args[0] if failure.args and isinstance(failure.args[0], str) else '')
-        reason = reason if reason in (
-            'modeling_cancelled', 'object_not_found', 'duplicate_group_member', 'group_member_unavailable',
-            'group_name_collision', 'group_table_limit', 'modeling_group_unverified',
-            'modeling_context_stale', 'modeling_context_changed', 'modeling_document_changed',
-        ) else 'exact_operation_or_publication_failed'
+        reason = reason if reason in _GROUP_REASONS else 'exact_operation_or_publication_failed'
         unchanged = False
         try:
-            for lower in reversed(modified_members):
+            for lower in reversed(added_members):
                 obj = file.Objects.FindId(lower)
                 if obj is None:
                     continue
                 current_groups = [int(g) for g in (obj.Attributes.GetGroupList2() or [])]
-                if created_gi is not None and created_gi in current_groups:
-                    obj.Attributes.RemoveFromGroup(created_gi)
+                if target_gi is not None and target_gi in current_groups:
+                    obj.Attributes.RemoveFromGroup(target_gi)
+            for lower, before_groups, after_groups in reversed(removed_members):
+                obj = file.Objects.FindId(lower)
+                if obj is None:
+                    continue
+                current_groups = [int(g) for g in (obj.Attributes.GetGroupList2() or [])]
+                if current_groups == after_groups:
+                    obj.Attributes.RemoveFromAllGroups()
+                    for idx in before_groups:
+                        obj.Attributes.AddToGroup(idx)
             if group_added and model.file is file:
                 # Remove only our stable UUID, preserving callback-created rows
                 # and memberships; never restore the full table over a callback.
@@ -1888,8 +1984,8 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
     if batch['steps'][0]['action']['op'] == 'create_layer':
         return (yield from _publish_create_layer(
             app, workflow, ticket, batch, consumed['context'], consumed, document_session, scope_check))
-    if batch['steps'][0]['action']['op'] == 'create_group':
-        return (yield from _publish_create_group(app, workflow, consumed, document_session, scope_check))
+    if batch['steps'][0]['action']['op'] in ('create_group', 'update_group', 'ungroup'):
+        return (yield from _publish_group_tx(app, workflow, consumed, document_session, scope_check))
     expected = consumed['context']
     prepared, facts, originals, added, replaced = {}, {}, {}, [], []
     display_meshes = {}
