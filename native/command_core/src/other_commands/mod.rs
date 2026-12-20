@@ -42,6 +42,7 @@ pub mod hatch;
 pub mod history_commands;
 pub mod hydrostatics;
 pub mod join_surfaces;
+pub mod insert;
 pub mod layer_states_session;
 pub mod leader;
 pub mod mode_plan;
