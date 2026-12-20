@@ -289,7 +289,7 @@ foreach ($OwnedPath in @($NarwhalSource, $BlenderSource, $OcctSource, $BuildDire
 }
 $RuntimeMarker = Join-Path $BuildDirectory "bin\.narwhal3d-native-runtime.json"
 $NativeInputNames = @(
-    "apply_narwhal3d_branding.py", "apply_app_drawn.py", "boundary_wire_patcher.rs",
+    "apply_narwhal3d_branding.py", "apply_app_drawn.py",
     "apply_deferred_first_present.py", "apply_statusbar_height.rs",
     "narwhal3d_app_icon.svg", "narwhal3d_window_icons.json", "apply_window_overlay.rs",
     "apply_preclose.rs",
@@ -363,30 +363,6 @@ function Invoke-PreclosePatch([switch]$Check) {
     $PrecloseArguments = @((Join-Path $BlenderSource 'source\blender'))
     if ($Check) { $PrecloseArguments += '--check' }
     Run-Native $PrecloseTool $PrecloseArguments 'apply or verify current native preclose source'
-}
-function Invoke-BoundaryWirePatch([switch]$Check) {
-    # Same CRLF discipline as the preclose patch: the Rust patcher matches
-    # canonical LF anchors; normalize only during application, never check.
-    if (-not $Check) {
-        foreach ($Relative in @('makesdna\DNA_mesh_types.h', 'makesrna\intern\rna_mesh.cc',
-                                 'draw\intern\mesh_extractors\extract_mesh_vbo_edge_fac.cc')) {
-            $SourceFile = Join-Path (Join-Path $BlenderSource 'source\blender') $Relative
-            $OriginalText = [IO.File]::ReadAllText($SourceFile)
-            $CanonicalText = $OriginalText.Replace("`r`n", "`n")
-            if ($OriginalText -ne $CanonicalText) {
-                [IO.File]::WriteAllText($SourceFile, $CanonicalText, (New-Object Text.UTF8Encoding($false)))
-            }
-        }
-    }
-    $RustupCommand = Get-Command rustup.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    $PinnedRustup = if ($RustupCommand) { $RustupCommand.Source } else { Join-Path $env:USERPROFILE '.cargo\bin\rustup.exe' }
-    if (-not (Test-Path -LiteralPath $PinnedRustup -PathType Leaf)) { throw 'rustup.exe is required for the native CAD boundary-wire patch' }
-    $BoundaryTool = Join-Path $Workspace 'apply_narwhal_boundary_wires.exe'
-    Run-Native $PinnedRustup @('run', '1.95.0', 'rustc', '--edition', '2024',
-        (Join-Path $PatchDirectory 'boundary_wire_patcher.rs'), '-o', $BoundaryTool) 'compile source-bound CAD boundary-wire patch tool'
-    $BoundaryArguments = @((Join-Path $BlenderSource 'source\blender'))
-    if ($Check) { $BoundaryArguments += '--check' }
-    Run-Native $BoundaryTool $BoundaryArguments 'apply or verify current native CAD boundary-wire source'
 }
 function Invoke-StatusbarAndOverlayPatches([switch]$Check) {
     if (-not $Check) {
@@ -641,7 +617,6 @@ Remove-Item -LiteralPath $RuntimeMarker -Force -ErrorAction SilentlyContinue
 Run-Native $Python @('-B', $PatchDriver, $BlenderSource, $PatchDirectory) "apply Narwhal native patches"
 Invoke-StatusbarAndOverlayPatches
 Invoke-PreclosePatch
-Invoke-BoundaryWirePatch
 Invoke-HostCorePatch
 # Requires the host_core ABI header installed just above.
 Invoke-NativeStartupPatch
@@ -772,7 +747,7 @@ from pathlib import Path
 import sys
 
 NATIVE_MARKERS = (b'NARWHAL3D_DEFER_FIRST_PRESENT', b'NARWHAL3D_STATUSBAR_HEIGHT',
-                  b'RNA_WINDOW_DRAW_HANDLE', b'narwhal_app_drawn', b'narwhal_boundary_wires',
+                  b'RNA_WINDOW_DRAW_HANDLE', b'narwhal_app_drawn',
                   b'narwhal_defer_close', b'narwhal_close_requested',
                   b'NARWHAL_HOST_CORE_PILOT_V1', b'NARWHAL_NATIVE_STARTUP_V1')
 REQUIRED_PATCH_INPUTS = (
@@ -860,7 +835,6 @@ require(os.environ.get('NARWHAL3D_NATIVE_STARTUP') == f'1:{os.getpid()}',
         'missing native startup hook marker (NARWHAL_NATIVE_STARTUP_V1)')
 
 require('narwhal_app_drawn' in bpy.types.Collection.bl_rna.properties, 'missing Collection app-drawn API')
-require('narwhal_boundary_wires' in bpy.types.Mesh.bl_rna.properties, 'missing Mesh boundary-wire API')
 require(callable(getattr(bpy.types.STATUSBAR_HT_header, 'draw', None)), 'missing statusbar header draw API')
 for owner, region in ((bpy.types.SpaceView3D, 'HEADER'), (bpy.types.SpaceInfo, 'WINDOW')):
     handle = owner.draw_handler_add(lambda: None, (), region, 'POST_PIXEL')
@@ -913,7 +887,6 @@ foreach ($HookExport in $RequiredHookExports) {
     }
 }
 
-Invoke-BoundaryWirePatch -Check
 Invoke-StatusbarAndOverlayPatches -Check
 Invoke-PreclosePatch -Check
 Invoke-HostCorePatch -Check
