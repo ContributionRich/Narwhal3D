@@ -103,3 +103,14 @@ unpatched OCCT libraries from the locked `cadquery-ocp-novtk` wheel. Shipping th
 patched kernel means building OCCT from this source plus the series, and loading
 those libraries in place of the wheel's (see the ABI note above). The release
 notices must then name these patches.
+
+### Building geometry_core against the patched kernel
+
+The kernel is chosen by the `patched-occt` cargo feature, OFF by default, never
+inferred. With it, `NARWHAL_OCCT_SOURCE_DIR` must hold V8_0_1 with this whole
+series applied (`build.rs` checks for every file the series creates) and
+`NARWHAL_OCCT_LIB_DIR` the libraries built from that tree. Without it, a patched
+source is refused. The patched adapter references functions only the patched
+TKernel and TKFillet export, so pairing patched headers with official libraries
+fails to link. `narwhal_geometry_core_occt_patched()` is exported only by a
+patched build. The default switches only after the Python OCP bindings are gone.

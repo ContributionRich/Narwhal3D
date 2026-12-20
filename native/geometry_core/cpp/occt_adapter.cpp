@@ -166,6 +166,19 @@ using HeightFieldSolver = std::int32_t (*)(const double* samples, std::size_t sa
                                            std::size_t capacity, void* result);
 static std::atomic<HeightFieldSolver> g_height_field_solver{nullptr};
 
+#ifdef NARWHAL_OCCT_PATCHED
+// Feature `patched-occt`: odr-use functions that only the occt_patches series
+// adds (TKernel and TKFillet), so linking these patched headers against the
+// official libraries fails at link time instead of mixing ABIs at run time.
+#include <BRepBlend_RstRstConstRad.hxx>
+#include <Message_ThreadUserBreak.hxx>
+extern "C" std::int32_t narwhal_occt_adapter_patched_kernel() noexcept {
+  bool (*const user_break)() = &Message_ThreadUserBreak::UserBreak;
+  const auto ball_on_two_curves = &BRepBlend_RstRstConstRad::BallOnTwoCurves;
+  return user_break != nullptr && ball_on_two_curves != nullptr ? 1 : 0;
+}
+#endif
+
 extern "C" void narwhal_occt_adapter_set_height_field_solver(HeightFieldSolver solver) noexcept {
   g_height_field_solver.store(solver);
 }

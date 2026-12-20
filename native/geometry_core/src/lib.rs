@@ -482,6 +482,21 @@ fn lookup_session(handle: u64) -> Result<Arc<SessionEntry>, i64> {
     slot.entry.clone().ok_or(ERROR_INVALID_HANDLE)
 }
 
+#[cfg(occt_patched)]
+extern "C" {
+    fn narwhal_occt_adapter_patched_kernel() -> i32;
+}
+
+/// Return 1: this build uses the patched OCCT kernel (feature `patched-occt`).
+/// The adapter references functions only the patched libraries export, so a
+/// build against the official libraries cannot link. Absent from official builds.
+#[cfg(occt_patched)]
+#[no_mangle]
+pub extern "C" fn narwhal_geometry_core_occt_patched() -> u32 {
+    // SAFETY: argument-free adapter function without side effects.
+    u32::from(unsafe { narwhal_occt_adapter_patched_kernel() } == 1)
+}
+
 /// Return the stable geometry-core C ABI version.
 #[no_mangle]
 pub extern "C" fn narwhal_geometry_core_abi_version() -> u32 {
@@ -1085,6 +1100,12 @@ pub unsafe extern "C" fn narwhal_geometry_core_edit_session_move(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[cfg(occt_patched)]
+    fn patched_kernel_is_linked() {
+        assert_eq!(super::narwhal_geometry_core_occt_patched(), 1);
+    }
+
     use super::*;
     use std::sync::MutexGuard;
     use std::thread;
