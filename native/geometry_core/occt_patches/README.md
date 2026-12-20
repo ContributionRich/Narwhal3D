@@ -136,6 +136,15 @@ toolkits `build.rs` links. With `--features patched-occt`:
   wires in reverse order. MEASURED: the series without 3897 passes. Adopting the
   series therefore needs those two goldens re-frozen, or 3897 dropped.
 
+  Decision: keep 3897 (all 578). MEASURED (2026-12-20) replaying #79 and #89 with the
+  official and the patched geometry core and comparing through OCP: equal volume
+  (128 and 4π), face kinds, edge counts, tolerances and validity; each minus the other
+  has volume 0; vertex sets and every edge's and face's B-spline control-point set are
+  equal up to ordering (12 decimals). So the two goldens are re-frozen for the patched
+  kernel only: `sha256_patched_occt` in `spike/data/native_recipe_goldens.json`, used
+  when the loaded core exports `narwhal_geometry_core_occt_patched()`. The official
+  kernel's goldens are unchanged and still checked against it.
+
 The six left-out patches, retried on top of the series in portfile order (each
 needs the ones before it: 1521 <- 2582 <- 4821 <- 4863 <- 5380, 4863 <- 5276):
 all FAIL `edit_session_matches_stateless_and_uses_immutable_original` with the
