@@ -1314,6 +1314,7 @@ dependencies = [
  "narwhal-host-scene",
  "narwhal-host-select",
  "narwhal-host-snaps",
+ "narwhal-platform-host",
  "narwhal-pure-core",
  "narwhal-selection-core",
  "narwhal-ui-paint-wgpu",
