@@ -1686,6 +1686,8 @@ mod import_tests {
         assert!(want.contains(&"Line2".to_string()), "{want:?}");
         assert_eq!(got, want);
     }
+}
+
 /// Stable document indices in tree preorder, with indentation depth. Row IDs remain
 /// document indices, so rearranging the tree cannot retarget a panel edit.
 pub fn layer_tree(doc: &hd::Document) -> Vec<(usize, usize)> {

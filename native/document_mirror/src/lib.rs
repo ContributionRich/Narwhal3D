@@ -1074,14 +1074,14 @@ pub mod attribute_records;
 pub mod definition_bundle;
 pub mod document_state_archive;
 pub mod geometry_records;
+pub mod group_archive;
+pub mod group_restore;
 pub mod layer_archive;
 pub mod material_archive;
 pub mod owned_mirror_facade;
 pub mod render_bundle;
 pub mod resource_bundle;
 pub mod selected_archive;
-pub mod group_archive;
-pub mod group_restore;
 pub mod snapshot;
 pub mod table_reference_admission;
 
