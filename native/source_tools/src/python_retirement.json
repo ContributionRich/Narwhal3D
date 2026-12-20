@@ -8927,6 +8927,29 @@
       "note": "Offline V1 foundation for curve-only ExtractControlPolygon exact control-net packets (#699); surface-grid/mesh output stays excluded and 0 B Python retired pending qualified host activation and curve-writer checks."
     },
     {
+      "id": "join-curves-command-v1",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "JoinCmd",
+        "JoinCopyCmd"
+      ],
+      "bytes": 19060,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/join_curves_command_v1.rs join_curves_command_v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python JoinCmd and JoinCopyCmd in narwhal3d/commands.py still handle production Join/JoinCopy dispatch (both curve-only and surface/mixed branches) pending exact SDK curve creation/consumption capability and actual-host Undo/reload qualification",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/join_curves_command_v1.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/join_curves_command_v1.rs curve_join_tolerance returns document_tolerance * 2.0 (surface 2x tolerance applied to curve Join): curve_policy_uses_1x_document_tolerance_not_surface_2x_tolerance RED (panicked at tests/join_curves_command_v1.rs:543:9: assertion failed: session.is_closed(); 7 passed, 1 failed); restored GREEN (8 passed, 0 failed)"
+        ]
+      },
+      "issue": 695,
+      "note": "Offline V1 foundation for curve-only Join and JoinCopy command planning packets (#695); surface/mixed Join policy stays excluded outside this lane and 0 B Python retired pending qualified host activation and exact SDK curve consumer checks."
+    },
+    {
       "id": "insert-knot-command-packets",
       "python_file": "narwhal3d/commands.py",
       "symbols": [

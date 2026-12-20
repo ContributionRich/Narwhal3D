@@ -288,6 +288,8 @@
       "native/command_core/tests/extract_control_polygon_v1.rs",
       "native/command_core/src/curve_endpoint_markers_v1.rs",
       "native/command_core/tests/curve_endpoint_markers_v1.rs",
+      "native/command_core/src/join_curves_command_v1.rs",
+      "native/command_core/tests/join_curves_command_v1.rs",
       "native/command_core/src/insert_knot_command_v1.rs",
       "native/command_core/tests/insert_knot_command_v1.rs",
       "native/command_core/src/match_curve_direction_v1.rs",
