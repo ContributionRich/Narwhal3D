@@ -51,13 +51,27 @@ pub const TAG_RDK_XML: u8 = 15;
 
 /// Field order is fixed per kind. Semantic fields come before the archives so a
 /// report names the most specific field that differs.
-pub const LAYER_TAGS: [u8; 6] = [TAG_ID, TAG_NAME, TAG_INDEX, TAG_PARENT, TAG_USER_STRINGS, TAG_LAYER_ARCHIVE];
+pub const LAYER_TAGS: [u8; 6] = [
+    TAG_ID,
+    TAG_NAME,
+    TAG_INDEX,
+    TAG_PARENT,
+    TAG_USER_STRINGS,
+    TAG_LAYER_ARCHIVE,
+];
 pub const DOCUMENT_TAGS: [u8; 4] = [TAG_SETTINGS, TAG_PROPERTIES, TAG_USER_STRINGS, TAG_RDK_XML];
 pub const DIMSTYLE_TAGS: [u8; 4] = [TAG_ID, TAG_NAME, TAG_INDEX, TAG_LAYER_ARCHIVE];
 pub const PLUGIN_TAGS: [u8; 2] = [TAG_ID, TAG_PLUGIN_DATA];
 pub const COMPONENT_TAGS: [u8; 5] = [TAG_ID, TAG_TABLE, TAG_NAME, TAG_INDEX, TAG_LAYER_ARCHIVE];
 pub const OBJECT_TAGS: [u8; 8] = [
-    TAG_ID, TAG_NAME, TAG_INDEX, TAG_LAYER_ID, TAG_USER_STRINGS, TAG_GEOMETRY_CLASS, TAG_GEOMETRY, TAG_ATTRIBUTES,
+    TAG_ID,
+    TAG_NAME,
+    TAG_INDEX,
+    TAG_LAYER_ID,
+    TAG_USER_STRINGS,
+    TAG_GEOMETRY_CLASS,
+    TAG_GEOMETRY,
+    TAG_ATTRIBUTES,
 ];
 
 const MAX_RECORDS: u32 = 200_000;
@@ -112,9 +126,16 @@ fn tags_of(kind: u8) -> &'static [u8] {
 
 /// Stream order of the kinds: document, layers, dimstyles, components, plug-in data, objects.
 fn rank(kind: u8) -> Option<usize> {
-    [KIND_DOCUMENT, KIND_LAYER, KIND_DIMSTYLE, KIND_COMPONENT, KIND_PLUGIN, KIND_OBJECT]
-        .iter()
-        .position(|k| *k == kind)
+    [
+        KIND_DOCUMENT,
+        KIND_LAYER,
+        KIND_DIMSTYLE,
+        KIND_COMPONENT,
+        KIND_PLUGIN,
+        KIND_OBJECT,
+    ]
+    .iter()
+    .position(|k| *k == kind)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,7 +193,11 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
-        let end = self.at.checked_add(n).filter(|end| *end <= self.data.len()).ok_or("truncated record stream")?;
+        let end = self
+            .at
+            .checked_add(n)
+            .filter(|end| *end <= self.data.len())
+            .ok_or("truncated record stream")?;
         let out = &self.data[self.at..end];
         self.at = end;
         Ok(out)
@@ -249,14 +274,25 @@ fn parse_stream(data: &[u8]) -> Result<Records, String> {
         let tags = tags_of(kind);
         let field_count = reader.u8()?;
         if usize::from(field_count) != tags.len() {
-            return Err(format!("{} record has {field_count} fields, expected {}", kind_name(kind), tags.len()));
+            return Err(format!(
+                "{} record has {field_count} fields, expected {}",
+                kind_name(kind),
+                tags.len()
+            ));
         }
         let mut fields = Vec::with_capacity(tags.len());
-        let mut id = if kind == KIND_DOCUMENT { "document".to_string() } else { String::new() };
+        let mut id = if kind == KIND_DOCUMENT {
+            "document".to_string()
+        } else {
+            String::new()
+        };
         for expected in tags {
             let tag = reader.u8()?;
             if tag != *expected {
-                return Err(format!("{} field tag {tag}, expected {expected}", kind_name(kind)));
+                return Err(format!(
+                    "{} field tag {tag}, expected {expected}",
+                    kind_name(kind)
+                ));
             }
             let bytes = reader.blob()?;
             if tag == TAG_ID {
@@ -275,7 +311,12 @@ fn parse_stream(data: &[u8]) -> Result<Records, String> {
             });
         }
         let digest = record_digest(kind, tags, &fields);
-        records.table(kind).push(Record { kind, id, fields, digest });
+        records.table(kind).push(Record {
+            kind,
+            id,
+            fields,
+            digest,
+        });
     }
     if reader.at != data.len() {
         return Err("trailing bytes after record stream".into());
@@ -299,20 +340,34 @@ fn field_report(a: &Record, b: &Record) -> String {
 fn compare_order(kind: u8, live: &[&str], mirror: &[&str]) -> Option<String> {
     for (position, (a, b)) in live.iter().zip(mirror).enumerate() {
         if a != b {
-            return Some(format!("{} membership/order differs at position {position}: live {a} mirror {b}",
-                                kind_name(kind)));
+            return Some(format!(
+                "{} membership/order differs at position {position}: live {a} mirror {b}",
+                kind_name(kind)
+            ));
         }
     }
-    (live.len() != mirror.len())
-        .then(|| format!("{} count differs: live {} mirror {}", kind_name(kind), live.len(), mirror.len()))
+    (live.len() != mirror.len()).then(|| {
+        format!(
+            "{} count differs: live {} mirror {}",
+            kind_name(kind),
+            live.len(),
+            mirror.len()
+        )
+    })
 }
 
 fn compare_kind(kind: u8, live: &[Record], mirror: &[Record]) -> Option<String> {
     let ids = |records: &[Record]| records.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
     let (a, b) = (ids(live), ids(mirror));
-    let (a, b): (Vec<&str>, Vec<&str>) = (a.iter().map(String::as_str).collect(), b.iter().map(String::as_str).collect());
+    let (a, b): (Vec<&str>, Vec<&str>) = (
+        a.iter().map(String::as_str).collect(),
+        b.iter().map(String::as_str).collect(),
+    );
     compare_order(kind, &a, &b).or_else(|| {
-        live.iter().zip(mirror).find(|(x, y)| x.digest != y.digest).map(|(x, y)| field_report(x, y))
+        live.iter()
+            .zip(mirror)
+            .find(|(x, y)| x.digest != y.digest)
+            .map(|(x, y)| field_report(x, y))
     })
 }
 
@@ -329,7 +384,8 @@ fn compare_tables(live: &Records, mirror: &Records) -> Option<String> {
 pub fn compare(live: &[u8], mirror: &[u8]) -> Result<Option<String>, String> {
     let live = parse(live).map_err(|e| format!("live: {e}"))?;
     let mirror = parse(mirror).map_err(|e| format!("mirror: {e}"))?;
-    Ok(compare_tables(&live, &mirror).or_else(|| compare_kind(KIND_OBJECT, &live.objects, &mirror.objects)))
+    Ok(compare_tables(&live, &mirror)
+        .or_else(|| compare_kind(KIND_OBJECT, &live.objects, &mirror.objects)))
 }
 
 /// Per-id digest cache of the MIRROR side, updated from partial streams at each
@@ -351,7 +407,12 @@ impl Cache {
 
     /// Apply a mirror-side publication: tables replaced (the document only when present),
     /// `removed` dropped, partial objects upserted, then put in the mirror's `order`.
-    pub fn publish(&mut self, partial: &[u8], removed: &[&str], order: &[&str]) -> Result<(), String> {
+    pub fn publish(
+        &mut self,
+        partial: &[u8],
+        removed: &[&str],
+        order: &[&str],
+    ) -> Result<(), String> {
         // Transactional: nothing changes unless the whole publication applies.
         let partial = parse_partial(partial)?;
         let removed: HashSet<&str> = removed.iter().copied().collect();
@@ -370,9 +431,21 @@ impl Cache {
         }
         let mut objects = Vec::with_capacity(order.len());
         for id in order {
-            objects.push((*by_id.get(id).ok_or("mirror cache order names an unknown id")?).clone());
+            objects.push(
+                (*by_id
+                    .get(id)
+                    .ok_or("mirror cache order names an unknown id")?)
+                .clone(),
+            );
         }
-        let Records { document, layers, dimstyles, components, plugins, .. } = partial;
+        let Records {
+            document,
+            layers,
+            dimstyles,
+            components,
+            plugins,
+            ..
+        } = partial;
         if let Some(document) = document.into_iter().next() {
             self.records.document = vec![document];
         }
@@ -387,10 +460,19 @@ impl Cache {
     /// Compare a live PARTIAL stream (complete tables, optional document, changed objects)
     /// plus the complete live object order against the cache; with an NWOBS01 witness,
     /// every object's name/geometry/attribute bytes are compared too (no serialization).
-    pub fn compare(&self, live: &[u8], order: &[&str], witness: Option<&[u8]>) -> Result<Option<String>, String> {
+    pub fn compare(
+        &self,
+        live: &[u8],
+        order: &[&str],
+        witness: Option<&[u8]>,
+    ) -> Result<Option<String>, String> {
         let live = parse_partial(live).map_err(|e| format!("live: {e}"))?;
         let mirror = Records {
-            document: if live.document.is_empty() { Vec::new() } else { self.records.document.clone() },
+            document: if live.document.is_empty() {
+                Vec::new()
+            } else {
+                self.records.document.clone()
+            },
             layers: self.records.layers.clone(),
             dimstyles: self.records.dimstyles.clone(),
             components: self.records.components.clone(),
@@ -403,16 +485,23 @@ impl Cache {
         if let Some(report) = compare_order(KIND_OBJECT, order, &self.object_ids()) {
             return Ok(Some(report));
         }
-        let index: std::collections::HashMap<&str, &Record> =
-            self.records.objects.iter().map(|r| (r.id.as_str(), r)).collect();
+        let index: std::collections::HashMap<&str, &Record> = self
+            .records
+            .objects
+            .iter()
+            .map(|r| (r.id.as_str(), r))
+            .collect();
         for record in &live.objects {
-            let cached = index.get(record.id.as_str()).ok_or_else(|| format!("live object {} not in order", record.id))?;
+            let cached = index
+                .get(record.id.as_str())
+                .ok_or_else(|| format!("live object {} not in order", record.id))?;
             if record.digest != cached.digest {
                 return Ok(Some(field_report(record, cached)));
             }
         }
         if let Some(witness) = witness {
-            return witness_compare(witness, &self.records.objects).map_err(|e| format!("witness: {e}"));
+            return witness_compare(witness, &self.records.objects)
+                .map_err(|e| format!("witness: {e}"));
         }
         Ok(None)
     }
@@ -452,7 +541,10 @@ const LARGE_FIELD_TAG: &[u8] = b"NWM-SHA256\0";
 /// NWOBS01/NWOBS02 rows (id, name, geometry witness, attribute witness) against cached digests.
 /// MEASURED: the mirror's canonical archives are byte-identical to the observer's witness.
 fn witness_compare(witness: &[u8], objects: &[Record]) -> Result<Option<String>, String> {
-    let mut reader = Reader { data: witness, at: 0 };
+    let mut reader = Reader {
+        data: witness,
+        at: 0,
+    };
     let version2 = match reader.take(8)? {
         b"NWOBS01\0" => false,
         b"NWOBS02\0" => true,
@@ -485,7 +577,11 @@ fn witness_compare(witness: &[u8], objects: &[Record]) -> Result<Option<String>,
     }
     // OBJECT_TAGS positions: 1 name, 6 geometry, 7 attributes.
     for ((id, row), record) in ids.iter().zip(&rows).zip(objects) {
-        for (slot, digest, name) in [(1, row.0, "name"), (6, row.1, "geometry"), (7, row.2, "attributes")] {
+        for (slot, digest, name) in [
+            (1, row.0, "name"),
+            (6, row.1, "geometry"),
+            (7, row.2, "attributes"),
+        ] {
             if record.fields[slot] != digest {
                 return Ok(Some(format!("object {id} field {name} differs")));
             }
@@ -516,7 +612,13 @@ pub fn split_ids(data: &[u8]) -> Result<Vec<&str>, String> {
         return Err("id list length is not a multiple of 36".into());
     }
     data.chunks(ID_LEN)
-        .map(|id| if valid_id(id) { Ok(std::str::from_utf8(id).unwrap_or_default()) } else { Err("invalid id".to_string()) })
+        .map(|id| {
+            if valid_id(id) {
+                Ok(std::str::from_utf8(id).unwrap_or_default())
+            } else {
+                Err("invalid id".to_string())
+            }
+        })
         .collect()
 }
 
@@ -527,7 +629,11 @@ pub fn split_ids(data: &[u8]) -> Result<Vec<&str>, String> {
 /// subsequence of the survivors stays in place (changed ids there update in place); every
 /// later id is (re)appended. The caller still verifies the whole mirror afterwards, so a
 /// wrong inference becomes a mismatch and a rebuild, never silent divergence.
-pub fn plan<'a>(mirror: &[&'a str], live: &[&'a str], changed: &[&str]) -> Result<Vec<(Op, &'a str)>, String> {
+pub fn plan<'a>(
+    mirror: &[&'a str],
+    live: &[&'a str],
+    changed: &[&str],
+) -> Result<Vec<(Op, &'a str)>, String> {
     let live_set: HashSet<&str> = live.iter().copied().collect();
     if live_set.len() != live.len() {
         return Err("duplicate live id".into());
@@ -537,7 +643,11 @@ pub fn plan<'a>(mirror: &[&'a str], live: &[&'a str], changed: &[&str]) -> Resul
         return Err("duplicate mirror id".into());
     }
     let changed: HashSet<&str> = changed.iter().copied().collect();
-    let survivors: Vec<&str> = mirror.iter().copied().filter(|id| live_set.contains(id)).collect();
+    let survivors: Vec<&str> = mirror
+        .iter()
+        .copied()
+        .filter(|id| live_set.contains(id))
+        .collect();
     let mut j = 0;
     let mut prefix = 0;
     for id in live {
@@ -570,7 +680,8 @@ pub fn plan<'a>(mirror: &[&'a str], live: &[&'a str], changed: &[&str]) -> Resul
 
 pub fn digests(data: &[u8]) -> Result<Vec<u8>, String> {
     let records = parse(data)?;
-    let mut out = Vec::with_capacity((records.layers.len() + records.objects.len()) * (1 + ID_LEN + 32));
+    let mut out =
+        Vec::with_capacity((records.layers.len() + records.objects.len()) * (1 + ID_LEN + 32));
     for record in records
         .layers
         .iter()
@@ -620,8 +731,12 @@ pub const CARRIED: [&str; 18] = [
 pub fn uncarried(inventory: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for line in inventory.lines().filter(|line| !line.is_empty()) {
-        let (name, count) = line.split_once(' ').ok_or_else(|| format!("malformed inventory line {line:?}"))?;
-        let count: u64 = count.parse().map_err(|_| format!("malformed inventory count {line:?}"))?;
+        let (name, count) = line
+            .split_once(' ')
+            .ok_or_else(|| format!("malformed inventory line {line:?}"))?;
+        let count: u64 = count
+            .parse()
+            .map_err(|_| format!("malformed inventory count {line:?}"))?;
         if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric()) {
             return Err(format!("malformed inventory name {line:?}"));
         }
@@ -686,7 +801,11 @@ fn give(out: *mut NwmBuffer, data: Vec<u8>) {
 }
 
 unsafe fn slice<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
-    if ptr.is_null() || len == 0 { &[] } else { std::slice::from_raw_parts(ptr, len) }
+    if ptr.is_null() || len == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(ptr, len)
+    }
 }
 
 fn guarded(out: *mut NwmBuffer, body: impl FnOnce() -> Result<(i32, Vec<u8>), String>) -> i32 {
@@ -711,7 +830,13 @@ fn guarded(out: *mut NwmBuffer, body: impl FnOnce() -> Result<(i32, Vec<u8>), St
 /// # Safety
 /// Pointers must reference `len` readable bytes; `out` must be writable.
 #[no_mangle]
-pub unsafe extern "C" fn nwm_compare(live: *const u8, live_len: usize, mirror: *const u8, mirror_len: usize, out: *mut NwmBuffer) -> i32 {
+pub unsafe extern "C" fn nwm_compare(
+    live: *const u8,
+    live_len: usize,
+    mirror: *const u8,
+    mirror_len: usize,
+    out: *mut NwmBuffer,
+) -> i32 {
     let (live, mirror) = (slice(live, live_len), slice(mirror, mirror_len));
     guarded(out, || {
         Ok(match compare(live, mirror)? {
@@ -737,10 +862,19 @@ pub unsafe extern "C" fn nwm_digests(stream: *const u8, len: usize, out: *mut Nw
 /// As for `nwm_compare`.
 #[no_mangle]
 pub unsafe extern "C" fn nwm_plan(
-    mirror: *const u8, mirror_len: usize, live: *const u8, live_len: usize,
-    changed: *const u8, changed_len: usize, out: *mut NwmBuffer,
+    mirror: *const u8,
+    mirror_len: usize,
+    live: *const u8,
+    live_len: usize,
+    changed: *const u8,
+    changed_len: usize,
+    out: *mut NwmBuffer,
 ) -> i32 {
-    let (mirror, live, changed) = (slice(mirror, mirror_len), slice(live, live_len), slice(changed, changed_len));
+    let (mirror, live, changed) = (
+        slice(mirror, mirror_len),
+        slice(live, live_len),
+        slice(changed, changed_len),
+    );
     guarded(out, || {
         let (mirror, live, changed) = (split_ids(mirror)?, split_ids(live)?, split_ids(changed)?);
         let mut data = Vec::new();
@@ -757,10 +891,15 @@ pub unsafe extern "C" fn nwm_plan(
 /// # Safety
 /// As for `nwm_compare`.
 #[no_mangle]
-pub unsafe extern "C" fn nwm_uncarried(inventory: *const u8, len: usize, out: *mut NwmBuffer) -> i32 {
+pub unsafe extern "C" fn nwm_uncarried(
+    inventory: *const u8,
+    len: usize,
+    out: *mut NwmBuffer,
+) -> i32 {
     let inventory = slice(inventory, len);
     guarded(out, || {
-        let text = std::str::from_utf8(inventory).map_err(|_| "inventory is not UTF-8".to_string())?;
+        let text =
+            std::str::from_utf8(inventory).map_err(|_| "inventory is not UTF-8".to_string())?;
         Ok((0, uncarried(text)?.join("\n").into_bytes()))
     })
 }
@@ -780,7 +919,11 @@ pub unsafe extern "C" fn nwm_sha256(data: *const u8, len: usize, out: *mut u8) {
 /// # Safety
 /// As for `nwm_compare`.
 #[no_mangle]
-pub unsafe extern "C" fn nwm_base64_decode(text: *const u8, len: usize, out: *mut NwmBuffer) -> i32 {
+pub unsafe extern "C" fn nwm_base64_decode(
+    text: *const u8,
+    len: usize,
+    out: *mut NwmBuffer,
+) -> i32 {
     let text = slice(text, len);
     guarded(out, || Ok((0, base64_decode(text)?)))
 }
@@ -806,9 +949,16 @@ pub unsafe extern "C" fn nwm_cache_free(cache: *mut Cache) {
 /// # Safety
 /// `cache` is a live handle; other pointers as for `nwm_compare`.
 #[no_mangle]
-pub unsafe extern "C" fn nwm_cache_load(cache: *mut Cache, stream: *const u8, len: usize, out: *mut NwmBuffer) -> i32 {
+pub unsafe extern "C" fn nwm_cache_load(
+    cache: *mut Cache,
+    stream: *const u8,
+    len: usize,
+    out: *mut NwmBuffer,
+) -> i32 {
     let stream = slice(stream, len);
-    let Some(cache) = cache.as_mut() else { return -1 };
+    let Some(cache) = cache.as_mut() else {
+        return -1;
+    };
     guarded(out, || cache.load(stream).map(|()| (0, Vec::new())))
 }
 
@@ -818,13 +968,27 @@ pub unsafe extern "C" fn nwm_cache_load(cache: *mut Cache, stream: *const u8, le
 /// As for `nwm_cache_load`.
 #[no_mangle]
 pub unsafe extern "C" fn nwm_cache_publish(
-    cache: *mut Cache, partial: *const u8, partial_len: usize, removed: *const u8, removed_len: usize,
-    order: *const u8, order_len: usize, out: *mut NwmBuffer,
+    cache: *mut Cache,
+    partial: *const u8,
+    partial_len: usize,
+    removed: *const u8,
+    removed_len: usize,
+    order: *const u8,
+    order_len: usize,
+    out: *mut NwmBuffer,
 ) -> i32 {
-    let (partial, removed, order) = (slice(partial, partial_len), slice(removed, removed_len), slice(order, order_len));
-    let Some(cache) = cache.as_mut() else { return -1 };
+    let (partial, removed, order) = (
+        slice(partial, partial_len),
+        slice(removed, removed_len),
+        slice(order, order_len),
+    );
+    let Some(cache) = cache.as_mut() else {
+        return -1;
+    };
     guarded(out, || {
-        cache.publish(partial, &split_ids(removed)?, &split_ids(order)?).map(|()| (0, Vec::new()))
+        cache
+            .publish(partial, &split_ids(removed)?, &split_ids(order)?)
+            .map(|()| (0, Vec::new()))
     })
 }
 
@@ -834,11 +998,23 @@ pub unsafe extern "C" fn nwm_cache_publish(
 /// As for `nwm_cache_load`.
 #[no_mangle]
 pub unsafe extern "C" fn nwm_cache_compare(
-    cache: *const Cache, live: *const u8, live_len: usize, order: *const u8, order_len: usize,
-    witness: *const u8, witness_len: usize, out: *mut NwmBuffer,
+    cache: *const Cache,
+    live: *const u8,
+    live_len: usize,
+    order: *const u8,
+    order_len: usize,
+    witness: *const u8,
+    witness_len: usize,
+    out: *mut NwmBuffer,
 ) -> i32 {
-    let (live, order, witness) = (slice(live, live_len), slice(order, order_len), slice(witness, witness_len));
-    let Some(cache) = cache.as_ref() else { return -1 };
+    let (live, order, witness) = (
+        slice(live, live_len),
+        slice(order, order_len),
+        slice(witness, witness_len),
+    );
+    let Some(cache) = cache.as_ref() else {
+        return -1;
+    };
     guarded(out, || {
         let witness = (!witness.is_empty()).then_some(witness);
         Ok(match cache.compare(live, &split_ids(order)?, witness)? {
@@ -854,9 +1030,16 @@ pub unsafe extern "C" fn nwm_cache_compare(
 /// # Safety
 /// `bytes` must reference `len` readable bytes; `out` must be writable.
 #[no_mangle]
-pub unsafe extern "C" fn nwm_snapshot_index(bytes: *const u8, len: usize, wchar_size: u32, out: *mut NwmBuffer) -> i32 {
+pub unsafe extern "C" fn nwm_snapshot_index(
+    bytes: *const u8,
+    len: usize,
+    wchar_size: u32,
+    out: *mut NwmBuffer,
+) -> i32 {
     let bytes = slice(bytes, len);
-    guarded(out, || Ok((0, snapshot::encode(&snapshot::index(bytes, wchar_size)?))))
+    guarded(out, || {
+        Ok((0, snapshot::encode(&snapshot::index(bytes, wchar_size)?)))
+    })
 }
 
 /// # Safety
@@ -864,19 +1047,21 @@ pub unsafe extern "C" fn nwm_snapshot_index(bytes: *const u8, len: usize, wchar_
 #[no_mangle]
 pub unsafe extern "C" fn nwm_free(buffer: NwmBuffer) {
     if !buffer.ptr.is_null() {
-        drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(buffer.ptr, buffer.len)));
+        drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+            buffer.ptr, buffer.len,
+        )));
     }
 }
 
-pub mod owned_mirror_facade;
 pub mod attribute_records;
+pub mod definition_bundle;
 pub mod document_state_archive;
 pub mod geometry_records;
+pub mod layer_archive;
+pub mod material_archive;
+pub mod owned_mirror_facade;
 pub mod render_bundle;
 pub mod resource_bundle;
-pub mod material_archive;
-pub mod definition_bundle;
-pub mod layer_archive;
 pub mod selected_archive;
 pub mod snapshot;
 pub mod table_reference_admission;

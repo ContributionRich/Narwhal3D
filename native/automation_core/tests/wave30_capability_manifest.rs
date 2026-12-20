@@ -904,13 +904,15 @@ fn curve_ops_variants_are_registered_in_manifest_with_truthful_blockers() {
         .map(|v| v["op"].as_str().unwrap())
         .collect();
     for op in ["offset_curve", "split_curve", "trim_curve"] {
-        assert!(blocked_variants.contains(op), "missing {op} in metadata manifest");
+        assert!(
+            blocked_variants.contains(op),
+            "missing {op} in metadata manifest"
+        );
     }
 
-    let admitted = capability_manifest::manifest(&ManifestRequest::modeling_review(
-        HostHooks::present(),
-    ))
-    .unwrap();
+    let admitted =
+        capability_manifest::manifest(&ManifestRequest::modeling_review(HostHooks::present()))
+            .unwrap();
     let admitted_model = entry(&admitted, "narwhal_model");
     assert_eq!(admitted_model["executable"], true);
     let by_op: std::collections::BTreeMap<&str, &Value> = admitted_model["action_variants"]

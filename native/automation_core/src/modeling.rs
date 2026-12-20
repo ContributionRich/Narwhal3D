@@ -814,7 +814,9 @@ fn pair_published_objects<'a>(
                     break;
                 }
             }
-            let slice = objects.get(start..cursor).ok_or("modeling_receipt_invalid")?;
+            let slice = objects
+                .get(start..cursor)
+                .ok_or("modeling_receipt_invalid")?;
             if slice.is_empty() || slice.len() > parameters.len() + 1 {
                 return Err("modeling_receipt_invalid");
             }
@@ -1431,8 +1433,7 @@ impl Batch {
                         .as_f64()
                         .ok_or("modeling_curve_unverified")?;
                     if !row_source_length.is_finite()
-                        || (row_source_length - source_length).abs()
-                            > 1e-9 * source_length.max(1.0)
+                        || (row_source_length - source_length).abs() > 1e-9 * source_length.max(1.0)
                         || fact["source_closed"].as_bool() != Some(source_closed)
                     {
                         return Err("modeling_curve_unverified");
@@ -1446,9 +1447,7 @@ impl Batch {
                     {
                         return Err("modeling_curve_unverified");
                     }
-                    let piece_len = fact["length"]
-                        .as_f64()
-                        .ok_or("modeling_curve_unverified")?;
+                    let piece_len = fact["length"].as_f64().ok_or("modeling_curve_unverified")?;
                     if !piece_len.is_finite() || piece_len <= 0.0 {
                         return Err("modeling_curve_unverified");
                     }
@@ -1584,9 +1583,7 @@ impl Batch {
                 if let Some(src) = self.steps.iter().find(|s| s.id == *source)
                     && let Action::Circle { .. } = src.action
                 {
-                    if fact["type"] != "NurbsCurve"
-                        || fact["degree"] != 2
-                        || fact["closed"] != true
+                    if fact["type"] != "NurbsCurve" || fact["degree"] != 2 || fact["closed"] != true
                     {
                         return Err("modeling_curve_unverified");
                     }
@@ -1686,7 +1683,9 @@ impl Batch {
             let step = self.steps.iter().find(|s| s.id == id)?;
             match &step.action {
                 Action::Circle { .. } => return Some(true),
-                Action::Curve { closed, .. } | Action::Nurbs { closed, .. } => return Some(*closed),
+                Action::Curve { closed, .. } | Action::Nurbs { closed, .. } => {
+                    return Some(*closed);
+                }
                 Action::OffsetCurve { source, .. } | Action::Transform { source, .. } => {
                     id = source.as_str();
                 }
@@ -3815,7 +3814,11 @@ mod tests {
             let mut bad = serde_json::to_value(&valid).unwrap();
             bad["steps"][1]["action"][field] = bad_val;
             let parsed: Batch = serde_json::from_value(bad).unwrap();
-            assert_eq!(parsed.validate(0.001), Err("invalid_modeling_step"), "{field}");
+            assert_eq!(
+                parsed.validate(0.001),
+                Err("invalid_modeling_step"),
+                "{field}"
+            );
         }
 
         let mut unresolved = valid.clone();
@@ -3824,7 +3827,10 @@ mod tests {
             distance: 1.0,
             plane_normal: [0.0, 0.0, 1.0],
         };
-        assert_eq!(unresolved.validate(0.001), Err("unresolved_modeling_reference"));
+        assert_eq!(
+            unresolved.validate(0.001),
+            Err("unresolved_modeling_reference")
+        );
 
         let out_id = "11111111-1111-4111-8111-111111111111";
         let w = std::f64::consts::FRAC_1_SQRT_2;
@@ -3867,8 +3873,11 @@ mod tests {
         );
 
         let mut non_rational = exact_receipt.clone();
-        non_rational["objects"][0]["nurbs"]["points"] =
-            json!([[13.5, 2.0, 0.0, 1.0], [13.5, 14.5, 0.0, 1.0], [1.0, 14.5, 0.0, 1.0]]);
+        non_rational["objects"][0]["nurbs"]["points"] = json!([
+            [13.5, 2.0, 0.0, 1.0],
+            [13.5, 14.5, 0.0, 1.0],
+            [1.0, 14.5, 0.0, 1.0]
+        ]);
         assert_eq!(
             valid.check_output(&non_rational, 0.001),
             Err("modeling_curve_unverified")
@@ -4003,10 +4012,15 @@ mod tests {
 
         let mut gate = Gate::default();
         gate.set_mode(Mode::Build).unwrap();
-        let staged = gate.stage(owner(), "sp1".into(), valid.clone(), context()).unwrap();
+        let staged = gate
+            .stage(owner(), "sp1".into(), valid.clone(), context())
+            .unwrap();
         let ticket: Ticket = serde_json::from_value(staged["ticket"].clone()).unwrap();
         gate.consume(&ticket, &context()).unwrap();
-        assert!(gate.publication(&ticket, split_receipt.clone(), false).is_ok());
+        assert!(
+            gate.publication(&ticket, split_receipt.clone(), false)
+                .is_ok()
+        );
 
         let mut wrong_len = split_receipt.clone();
         wrong_len["objects"][2]["length"] = json!(1.0);

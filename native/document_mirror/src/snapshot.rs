@@ -54,15 +54,21 @@ pub fn index(bytes: &[u8], wchar_size: u32) -> Result<Vec<Section>, String> {
     }
     let version = u32_at(bytes, 8);
     if version != VERSION {
-        return Err(format!("host snapshot refused: unsupported snapshot version {version}"));
+        return Err(format!(
+            "host snapshot refused: unsupported snapshot version {version}"
+        ));
     }
     let host_wchar = u32_at(bytes, 12);
     if host_wchar != wchar_size {
-        return Err(format!("host snapshot refused: host wchar_t is {host_wchar} bytes, ours {wchar_size}"));
+        return Err(format!(
+            "host snapshot refused: host wchar_t is {host_wchar} bytes, ours {wchar_size}"
+        ));
     }
     let archive = u32_at(bytes, 16);
     if archive != ARCHIVE_VERSION {
-        return Err(format!("host snapshot refused: archive version {archive}, expected {ARCHIVE_VERSION}"));
+        return Err(format!(
+            "host snapshot refused: archive version {archive}, expected {ARCHIVE_VERSION}"
+        ));
     }
     let count = u32_at(bytes, 20) as usize;
     let mut sections = Vec::with_capacity(count.min(64));
@@ -78,7 +84,10 @@ pub fn index(bytes: &[u8], wchar_size: u32) -> Result<Vec<Section>, String> {
             return Err(format!("host snapshot refused: unknown section tag {tag}"));
         }
         if len > (bytes.len() - at) as u64 {
-            return Err(format!("host snapshot refused: truncated {} section", name(tag)));
+            return Err(format!(
+                "host snapshot refused: truncated {} section",
+                name(tag)
+            ));
         }
         // Canonical order: properties, settings, document strings (0..n), RDK XML (0..1).
         let previous = sections.last().map(|s: &Section| s.tag).unwrap_or(0);
@@ -89,12 +98,19 @@ pub fn index(bytes: &[u8], wchar_size: u32) -> Result<Vec<Section>, String> {
             _ => previous == TAG_SETTINGS || previous == TAG_DOCUMENT_STRINGS,
         };
         if !in_order {
-            return Err(format!("host snapshot refused: {} section out of order", name(tag)));
+            return Err(format!(
+                "host snapshot refused: {} section out of order",
+                name(tag)
+            ));
         }
         if tag == TAG_RDK_XML && len % u64::from(wchar_size) != 0 {
             return Err("host snapshot refused: RDK document XML is not whole characters".into());
         }
-        sections.push(Section { tag, offset: at as u64, len });
+        sections.push(Section {
+            tag,
+            offset: at as u64,
+            len,
+        });
         at += len as usize;
     }
     if at != bytes.len() {
@@ -102,7 +118,10 @@ pub fn index(bytes: &[u8], wchar_size: u32) -> Result<Vec<Section>, String> {
     }
     for required in [TAG_PROPERTIES, TAG_SETTINGS] {
         if !sections.iter().any(|s| s.tag == required) {
-            return Err(format!("host snapshot refused: no {} section", name(required)));
+            return Err(format!(
+                "host snapshot refused: no {} section",
+                name(required)
+            ));
         }
     }
     Ok(sections)

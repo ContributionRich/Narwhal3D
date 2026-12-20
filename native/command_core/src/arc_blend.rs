@@ -32,7 +32,9 @@
 //! a typed radius difference until Enter creates the blend as ONE effect.
 
 use crate::curve_input::CurveData;
-use crate::curve_output::{OutputCurve, JOIN_JOINED, KIND_ARC, KIND_LINE, KIND_NURBS, KIND_POLYLINE};
+use crate::curve_output::{
+    OutputCurve, JOIN_JOINED, KIND_ARC, KIND_LINE, KIND_NURBS, KIND_POLYLINE,
+};
 use crate::engine::{Error, Input, Payload};
 use crate::protocol::{
     strip, Arg, Context, Descriptor, OptionEvent, OptionKind, OptionSpec, Protocol, Step, StepKind,
@@ -40,9 +42,7 @@ use crate::protocol::{
 };
 use crate::text;
 use narwhal_pure_core::arc_blend as solver;
-use narwhal_pure_core::arc_blend::{
-   ArcGeom, BlendEnd, BlendError, DEFAULT_EXTENT_FRACTION,
-};
+use narwhal_pure_core::arc_blend::{ArcGeom, BlendEnd, BlendError, DEFAULT_EXTENT_FRACTION};
 use narwhal_pure_core::arclength::ArcLengthTable;
 use narwhal_pure_core::curvex::arc_nurbs;
 use narwhal_pure_core::nurbs_trim::trimmed;
@@ -469,10 +469,7 @@ impl ArcBlendState {
     /// The adjust step's label shows the radius difference the next Enter would keep.
     fn sync_label(&self, protocol: &mut Protocol) {
         let d = delta_of(protocol).unwrap_or(0.0);
-        protocol.set_step_label(
-            2,
-            format!("Radius difference <{}>:", text::format_num(d)),
-        );
+        protocol.set_step_label(2, format!("Radius difference <{}>:", text::format_num(d)));
     }
 
     /// One fed record: the two curves in `chosen` order at one document revision; the
@@ -656,18 +653,15 @@ impl ArcBlendState {
                 format!("{NAME}: no blend arc fits these curve ends")
             }
         })?;
-        let arc1 = arc_output(&sol.arcs[0]).ok_or_else(|| {
-            format!("{NAME}: the blend arc is degenerate (nothing changed)")
-        })?;
-        let arc2 = arc_output(&sol.arcs[1]).ok_or_else(|| {
-            format!("{NAME}: the blend arc is degenerate (nothing changed)")
-        })?;
+        let arc1 = arc_output(&sol.arcs[0])
+            .ok_or_else(|| format!("{NAME}: the blend arc is degenerate (nothing changed)"))?;
+        let arc2 = arc_output(&sol.arcs[1])
+            .ok_or_else(|| format!("{NAME}: the blend arc is degenerate (nothing changed)"))?;
         let piece = |c: &CurveData, n: &narwhal_pure_core::nearest::Nurbs, end: End, t: f64| {
             let (t0, t1) = n.domain();
             let (a, b) = if end == End::End { (t0, t) } else { (t, t1) };
-            piece_of(c, a, b).ok_or_else(|| {
-                format!("{NAME}: {} has no curve to keep at the blend", c.name)
-            })
+            piece_of(c, a, b)
+                .ok_or_else(|| format!("{NAME}: {} has no curve to keep at the blend", c.name))
         };
         let (actions, flags, curves, head, tail) = if join && trim {
             // OURS: one chain (piece, arc, arc, piece) replacing the first input; the
@@ -717,7 +711,10 @@ impl ArcBlendState {
             (
                 [KEEP, KEEP],
                 ADD_BLEND | ADD_BLEND2,
-                group(vec![arc1], 2).into_iter().chain(group(vec![arc2], 3)).collect(),
+                group(vec![arc1], 2)
+                    .into_iter()
+                    .chain(group(vec![arc2], 3))
+                    .collect(),
                 format!("{NAME}: two-arc blend"),
                 String::new(),
             )

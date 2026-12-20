@@ -152,7 +152,9 @@ impl PrimitiveRequest {
     /// "Created {name}".
     pub fn created_message(&self, name: &str) -> String {
         match self.shape {
-            Shape::Sphere { radius, .. } => format!("Created {name} (r={})", text::format_g(radius)),
+            Shape::Sphere { radius, .. } => {
+                format!("Created {name} (r={})", text::format_g(radius))
+            }
             _ => format!("Created {name}"),
         }
     }
@@ -696,8 +698,8 @@ impl PrimState {
                         if height.abs() <= 1e-12 * f.radius.max(text::dist(a, d)) {
                             return Err("4Point requires four non-coplanar points".into());
                         }
-                        let offset = dot(chord, sub(sub(d, f.center), sub(f.center, a)))
-                            / (2.0 * height);
+                        let offset =
+                            dot(chord, sub(sub(d, f.center), sub(f.center, a))) / (2.0 * height);
                         f.center = std::array::from_fn(|i| f.center[i] + offset * f.zaxis[i]);
                         f.radius = f.radius.dhypot(offset);
                         if !f.radius.is_finite() || !f.center.iter().all(|v| v.is_finite()) {
@@ -1154,10 +1156,16 @@ impl PrimState {
                 } else {
                     (f.xaxis, f.yaxis, f.zaxis)
                 };
-                req(f.center, fx, fy, fz, Shape::Sphere {
-                    radius: f.radius,
-                    surface: self.mode == Some(Mode::FourPoint),
-                })
+                req(
+                    f.center,
+                    fx,
+                    fy,
+                    fz,
+                    Shape::Sphere {
+                        radius: f.radius,
+                        surface: self.mode == Some(Mode::FourPoint),
+                    },
+                )
             } else {
                 let hi = self.height_step(cmd).unwrap_or(2);
                 let h = match a.get(hi) {
@@ -1191,7 +1199,16 @@ impl PrimState {
                 }
                 PrimitiveRequest {
                     sticky: Some([r, 0.0]),
-                    ..req(c, x, y, z, Shape::Sphere { radius: r, surface: false })
+                    ..req(
+                        c,
+                        x,
+                        y,
+                        z,
+                        Shape::Sphere {
+                            radius: r,
+                            surface: false,
+                        },
+                    )
                 }
             }
             // MEASURED `CylinderCmd.execute` (and the native cylinder before it):

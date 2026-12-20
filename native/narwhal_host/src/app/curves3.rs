@@ -583,7 +583,12 @@ fn spine_eval(spine: &Spine) -> Option<(P3, P3, P3)> {
     let (t0, t1) = n.domain();
     let [p0, d0, _] = n.derivatives(t0);
     let p1 = n.point(t1);
-    if p0.iter().chain(d0.iter()).chain(p1.iter()).any(|v| !v.is_finite()) {
+    if p0
+        .iter()
+        .chain(d0.iter())
+        .chain(p1.iter())
+        .any(|v| !v.is_finite())
+    {
         return None;
     }
     Some((p0, d0, p1))
@@ -788,10 +793,7 @@ fn around_curve(
     }
     // native_coil also checks the knots are sorted with clamped ends.
     let used = &raw.knots[..nk];
-    if used.windows(2).any(|w| w[1] < w[0])
-        || used[..3] != [0.0; 3]
-        || used[nk - 3..] != [1.0; 3]
-    {
+    if used.windows(2).any(|w| w[1] < w[0]) || used[..3] != [0.0; 3] || used[nk - 3..] != [1.0; 3] {
         return Err(invalid.into());
     }
     let poles: Vec<P3> = raw.poles[..np]
@@ -1065,10 +1067,15 @@ impl App {
                 "{cmd}: no curve selected -- select a curve, then press Enter"
             )));
         };
-        let Some(obj) = self.scene.doc.objects.iter().find(|o| o.id_string() == name) else {
+        let Some(obj) = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == name)
+        else {
             let cmd = self.crv3.as_ref().map(Running::name).unwrap_or_default();
-            return self
-                .curve3_say(Some(format!("{cmd}: no curve named {}", text::repr(&name))));
+            return self.curve3_say(Some(format!("{cmd}: no curve named {}", text::repr(&name))));
         };
         let curve = match &obj.geometry {
             Geometry::Curve(c) => c.clone(),
@@ -1612,7 +1619,9 @@ impl App {
                     let mut steps = vec![("Select curve:".to_string(), StepKind::Objects)];
                     for &(label, kind) in &own[2..] {
                         let label = if r.coil.diameter {
-                            label.replace("radius", "diameter").replace("Radius", "Diameter")
+                            label
+                                .replace("radius", "diameter")
+                                .replace("Radius", "Diameter")
                         } else {
                             label.to_string()
                         };
@@ -2083,17 +2092,24 @@ mod tests {
         let mut a = four_views();
         let rail_name = rail(&mut a);
         // Two radii: the first locks until Enter, the second commits (MEASURED).
-        typed(&mut a, &format!("Spiral\nAroundCurve\nTurns=2\n{rail_name}\n3\n\n1\n"));
+        typed(
+            &mut a,
+            &format!("Spiral\nAroundCurve\nTurns=2\n{rail_name}\n3\n\n1\n"),
+        );
         assert!(said(&a, "Spiral: AroundCurve -- select a spine curve"));
         assert!(
-            last(&a)
-                .starts_with("Created Spiral1 (2 turns, pitch 5, radii 3->1, NURBS deviation "),
+            last(&a).starts_with("Created Spiral1 (2 turns, pitch 5, radii 3->1, NURBS deviation "),
             "{}",
             last(&a)
         );
         let forward = curve_at(&a, 1);
-        let n =
-            Nurbs::new(forward.order, &forward.knots, &forward.cvs, forward.rational).unwrap();
+        let n = Nurbs::new(
+            forward.order,
+            &forward.knots,
+            &forward.cvs,
+            forward.rational,
+        )
+        .unwrap();
         let (t0, t1) = n.domain();
         assert!(text::dist(n.point(t0), [3.0, 0.0, 0.0]) < 1e-9);
         assert!(text::dist(n.point(t1), [1.0, 0.0, 10.0]) < 1e-6);
@@ -2102,9 +2118,10 @@ mod tests {
         let rho = (mid[0] * mid[0] + mid[1] * mid[1]).sqrt();
         assert!((rho - 2.0).abs() < 0.02);
         // ReverseTwist flips the sense of the winding around the rail.
-        typed(&mut a, &format!(
-            "Spiral\nAroundCurve\nTurns=2\nReverseTwist\n{rail_name}\n3\n\n1\n"
-        ));
+        typed(
+            &mut a,
+            &format!("Spiral\nAroundCurve\nTurns=2\nReverseTwist\n{rail_name}\n3\n\n1\n"),
+        );
         assert!(said(&a, "Spiral: ReverseTwist=Yes"));
         assert!(last(&a).starts_with("Created Spiral2 ("), "{}", last(&a));
         let rev = curve_at(&a, 2);
@@ -2140,7 +2157,10 @@ mod tests {
             g => panic!("the rail is not a curve: {g:?}"),
         };
         let rail_name = a.scene.doc.objects[0].id_string();
-        typed(&mut a, &format!("Helix\nAroundCurve\nTurns=6\n{rail_name}\n1.5\n\n"));
+        typed(
+            &mut a,
+            &format!("Helix\nAroundCurve\nTurns=6\n{rail_name}\n1.5\n\n"),
+        );
         assert!(
             last(&a).starts_with("Created Helix1 (6 turns, pitch "),
             "{}",
@@ -2194,13 +2214,22 @@ mod tests {
         assert!(said(&a, "Helix: AroundCurve -- select a spine curve"));
         // Vertical is refused in both orders.
         typed(&mut a, "Vertical\n");
-        assert!(said(&a, "Helix: Vertical cannot be combined with AroundCurve"));
+        assert!(said(
+            &a,
+            "Helix: Vertical cannot be combined with AroundCurve"
+        ));
         typed(&mut a, "\u{1b}");
         typed(&mut a, "Helix\n0,0,0\nAroundCurve\n");
-        assert!(said(&a, "Helix: AroundCurve must be chosen before the axis start"));
+        assert!(said(
+            &a,
+            "Helix: AroundCurve must be chosen before the axis start"
+        ));
         typed(&mut a, "\u{1b}");
         typed(&mut a, "Helix\nVertical\nAroundCurve\n");
-        assert!(said(&a, "Helix: AroundCurve cannot be combined with Vertical"));
+        assert!(said(
+            &a,
+            "Helix: AroundCurve cannot be combined with Vertical"
+        ));
         typed(&mut a, "\u{1b}");
         // An empty selection at the curve step stays (Esc cancels).
         typed(&mut a, "Helix\nAroundCurve\n\n");

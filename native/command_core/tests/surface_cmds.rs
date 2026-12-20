@@ -539,7 +539,12 @@ fn sweep2_refit_rails_token_is_accepted_and_wired_as_a_flag() {
     // Without the token the flag stays off (acceptance test 2's command half).
     let (_, r, m) = run(
         CommandId::Sweep2,
-        &[Input::Text("a"), Input::Text("b"), Input::Text("s"), Input::Enter],
+        &[
+            Input::Text("a"),
+            Input::Text("b"),
+            Input::Text("s"),
+            Input::Enter,
+        ],
     );
     let r = r.unwrap_or_else(|| panic!("{m}"));
     assert!(!r.flag(sc::SURFACE_REFIT_RAILS));

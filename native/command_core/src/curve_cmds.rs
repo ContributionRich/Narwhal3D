@@ -316,7 +316,10 @@ pub(crate) fn subcrv_enter(state: &mut CurveState, protocol: &mut Protocol) -> S
     protocol.args.clear();
     protocol.step_index = 0;
     protocol.set_steps(vec![
-        ("Select curve to temporarily shorten:".into(), StepKind::Objects),
+        (
+            "Select curve to temporarily shorten:".into(),
+            StepKind::Objects,
+        ),
         ("Start of curve:".into(), StepKind::Point),
         ("End of curve:".into(), StepKind::Point),
     ]);
@@ -505,9 +508,7 @@ impl CurveState {
                         "Conic: pick start on curve ({name}), end, apex, then curvature point or rho"
                     )
                 } else {
-                    format!(
-                        "Conic: pick end on curve ({name}), apex, then curvature point or rho"
-                    )
+                    format!("Conic: pick end on curve ({name}), apex, then curvature point or rho")
                 }
             }
             other => format!("Conic: {other} is not implemented yet"),
@@ -644,10 +645,7 @@ pub fn payload(
             .as_ref()
             .map(|(name, _)| name.clone())
             .unwrap_or_default(),
-        conic_constraint_end: state
-            .constraint
-            .as_ref()
-            .map_or(0, |(_, end)| *end),
+        conic_constraint_end: state.constraint.as_ref().map_or(0, |(_, end)| *end),
         plane_normal: cplane_z,
         subcrv: false,
     };

@@ -341,9 +341,7 @@ pub fn solve(
     // are one circle split at any point). Each family contributes its middle
     // sample as one representative root.
     const FAMILY_MIN_RUN: usize = 4;
-    let family_tol = |s: &(f64, f64, f64, f64)| {
-        s.3.abs() <= 1e-9 * (1.0 + s.1.abs() + s.2.abs())
-    };
+    let family_tol = |s: &(f64, f64, f64, f64)| s.3.abs() <= 1e-9 * (1.0 + s.1.abs() + s.2.abs());
     let mut in_family = vec![false; samples.len()];
     let mut roots: Vec<(f64, f64, f64)> = Vec::new();
     let mut i = 0;
@@ -403,9 +401,8 @@ pub fn solve(
         .copied()
         .filter(|r| {
             let phi2 = dtheta - r.0;
-            let split_circle =
-                (r.1 - r.2).abs() <= EQUAL_TOL * (1.0 + r.1.max(r.2))
-                    && r.0.signum() == phi2.signum();
+            let split_circle = (r.1 - r.2).abs() <= EQUAL_TOL * (1.0 + r.1.max(r.2))
+                && r.0.signum() == phi2.signum();
             !split_circle
         })
         .collect();
@@ -586,7 +583,11 @@ mod tests {
         );
         // OURS: the symmetric split of the unit circle through both ends.
         assert!(approx(s.r1, 1.0, 1e-6), "r1={}", s.r1);
-        assert_eq!(s.solutions, 1, "the family is one solution: {}", s.solutions);
+        assert_eq!(
+            s.solutions, 1,
+            "the family is one solution: {}",
+            s.solutions
+        );
     }
 
     /// A 60-degree corner in the xy-plane whose end offset is w = (3, 1) in the
@@ -630,10 +631,14 @@ mod tests {
         assert!(approx(long.r1 - long.r2, 0.5, 1e-9));
         assert!(long.longer);
         let len = |s: &Solution| {
-            s.arcs[0].radius * s.arcs[0].sweep.abs()
-                + s.arcs[1].radius * s.arcs[1].sweep.abs()
+            s.arcs[0].radius * s.arcs[0].sweep.abs() + s.arcs[1].radius * s.arcs[1].sweep.abs()
         };
-        assert!(len(&long) > len(&short) + 1e-3, "long={} short={}", len(&long), len(&short));
+        assert!(
+            len(&long) > len(&short) + 1e-3,
+            "long={} short={}",
+            len(&long),
+            len(&short)
+        );
     }
 
     #[test]
@@ -646,8 +651,7 @@ mod tests {
         assert!(
             s.s_shape,
             "phi1={} phi2={}",
-            s.arcs[0].sweep,
-            s.arcs[1].sweep
+            s.arcs[0].sweep, s.arcs[1].sweep
         );
         assert!(approx(s.arcs[0].sweep + s.arcs[1].sweep, 0.0, 1e-9));
         assert!(s.equal_radii);
@@ -664,7 +668,10 @@ mod tests {
     fn collinear_ends_are_refused() {
         let e1 = end([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
         let e2 = end([2.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
-        assert_eq!(solve(&e1, &e2, None, false), Err(BlendError::DegenerateEnds));
+        assert_eq!(
+            solve(&e1, &e2, None, false),
+            Err(BlendError::DegenerateEnds)
+        );
     }
 
     #[test]

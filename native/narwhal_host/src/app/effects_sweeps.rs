@@ -329,11 +329,7 @@ fn refit_rail(c: &NurbsCurve, tolerance: f64) -> Result<NurbsCurve, String> {
                 })
             }
             Ok(next) => points = next,
-            Err(e) => {
-                return Err(format!(
-                    "could not refit a rail within tolerance ({e:?})"
-                ))
-            }
+            Err(e) => return Err(format!("could not refit a rail within tolerance ({e:?})")),
         }
     }
     Err("exceeded the maximum refit iterations".into())
@@ -386,18 +382,18 @@ pub(super) fn sweep2(
     // rebinds its local `rail`), the document's rail objects are never rewritten -- the
     // sweep consumes the refitted copies and the user's curves stay theirs.
     let refitted: Vec<NurbsCurve>;
-    let rails: Vec<&NurbsCurve> =
-        if r.flag(narwhal_command_core::surface_cmds::SURFACE_REFIT_RAILS) {
-            refitted = vec![
-                refit_rail(rails[0], tolerance)
-                    .map_err(|e| format!("Sweep2: RefitRails {e}. Nothing was created."))?,
-                refit_rail(rails[1], tolerance)
-                    .map_err(|e| format!("Sweep2: RefitRails {e}. Nothing was created."))?,
-            ];
-            refitted.iter().collect()
-        } else {
-            rails
-        };
+    let rails: Vec<&NurbsCurve> = if r.flag(narwhal_command_core::surface_cmds::SURFACE_REFIT_RAILS)
+    {
+        refitted = vec![
+            refit_rail(rails[0], tolerance)
+                .map_err(|e| format!("Sweep2: RefitRails {e}. Nothing was created."))?,
+            refit_rail(rails[1], tolerance)
+                .map_err(|e| format!("Sweep2: RefitRails {e}. Nothing was created."))?,
+        ];
+        refitted.iter().collect()
+    } else {
+        rails
+    };
     fn nurbs(c: &NurbsCurve) -> Result<Nurbs<'_>, String> {
         Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
             .ok_or_else(|| "a rail is not a valid curve".to_string())
@@ -690,7 +686,11 @@ mod tests {
         let run = |a: &mut crate::app::App, opt: &str| {
             let before = a.history.authority.as_ref().unwrap().doc.undo_count();
             typed(a, &format!("Sweep2\n{}\n{}\n{opt}{}\n\n", n[0], n[1], n[2]));
-            assert!(last(a).starts_with("Created "), "{:?}", a.hud.cmd.transcript());
+            assert!(
+                last(a).starts_with("Created "),
+                "{:?}",
+                a.hud.cmd.transcript()
+            );
             assert_eq!(
                 a.history.authority.as_ref().unwrap().doc.undo_count(),
                 before + 1,
@@ -746,8 +746,15 @@ mod tests {
         a.sync();
         add_arch(&mut a, [[0.0, 0.0, 0.0], [0.0, 2.0, 2.0], [0.0, 4.0, 0.0]]);
         let n: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
-        typed(&mut a, &format!("Sweep2\n{}\n{}\nRefitRails\n{}\n\n", n[0], n[1], n[2]));
-        assert!(last(&a).starts_with("Created "), "{:?}", a.hud.cmd.transcript());
+        typed(
+            &mut a,
+            &format!("Sweep2\n{}\n{}\nRefitRails\n{}\n\n", n[0], n[1], n[2]),
+        );
+        assert!(
+            last(&a).starts_with("Created "),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
         let d = distances(&a, &[0.0, 2.0, 1.0, 10.0, 4.0, 2.0]);
         assert!(d.iter().all(|d| *d < 1e-6), "{d:?}");
     }
@@ -849,8 +856,15 @@ mod tests {
         };
         let run = |a: &mut crate::app::App, doc_tol: f64| -> String {
             set_doc_tolerance(a, doc_tol);
-            typed(a, &format!("Sweep2\n{}\n{}\nRefitRails\n{}\n\n", n[0], n[1], n[2]));
-            assert!(last(a).starts_with("Created "), "{:?}", a.hud.cmd.transcript());
+            typed(
+                a,
+                &format!("Sweep2\n{}\n{}\nRefitRails\n{}\n\n", n[0], n[1], n[2]),
+            );
+            assert!(
+                last(a).starts_with("Created "),
+                "{:?}",
+                a.hud.cmd.transcript()
+            );
             recipe_of_last(a)
         };
         let tight = run(&mut a, 0.001);

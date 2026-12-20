@@ -42,11 +42,11 @@ pub mod grid_settings;
 mod grid_settings_ffi;
 #[cfg(test)]
 mod grid_settings_tests;
-pub mod host_hooks;
 pub mod gumball_policy;
 mod gumball_policy_ffi;
 #[cfg(test)]
 mod gumball_policy_tests;
+pub mod host_hooks;
 pub mod keymap_policy;
 mod keymap_policy_ffi;
 #[cfg(test)]
@@ -133,13 +133,13 @@ pub mod ui_snap_marker;
 pub mod ui_subobject_preview_snapshot;
 pub mod ui_sweep_marker_draw_hit;
 mod unicode16;
+pub mod user_keymap;
+#[cfg(test)]
+mod user_keymap_tests;
 pub mod view_cube;
 mod view_cube_ffi;
 #[cfg(test)]
 mod view_cube_tests;
-pub mod user_keymap;
-#[cfg(test)]
-mod user_keymap_tests;
 mod view_math;
 mod viewport_chrome;
 mod viewport_chrome_ffi;

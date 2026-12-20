@@ -752,8 +752,8 @@ fn classify_action_field(op: &str, key: &str) -> ChangeCategory {
         | ("document_settings", _) => ChangeCategory::Attribute,
         (
             _,
-            "source" | "left" | "right" | "cutter" | "sections" | "sources" | "object_ids" | "objects"
-            | "group_id" | "add" | "remove",
+            "source" | "left" | "right" | "cutter" | "sections" | "sources" | "object_ids"
+            | "objects" | "group_id" | "add" | "remove",
         ) => ChangeCategory::Reference,
         _ => ChangeCategory::GeometryParameter,
     }

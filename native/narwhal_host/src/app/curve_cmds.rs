@@ -383,8 +383,8 @@ impl App {
         } else {
             (end.t, start.t, true)
         };
-        let mut span =
-            super::effects_curves::cut(&c, a, b).map_err(|e| fail(format!("the picked span could not be cut ({e})")))?;
+        let mut span = super::effects_curves::cut(&c, a, b)
+            .map_err(|e| fail(format!("the picked span could not be cut ({e})")))?;
         if reverse {
             let (knots, cvs) = nurbs_trim::reversed(&span.knots, &span.cvs);
             span.knots = knots;
@@ -396,8 +396,7 @@ impl App {
             return Err(fail("selected span is not a polyline".into()));
         };
         let fit = if r.interpolated {
-            interpolated_curve(&vertices, r.degree, r.knots, true)
-                .map_err(|e| fail(e))?
+            interpolated_curve(&vertices, r.degree, r.knots, true).map_err(|e| fail(e))?
         } else {
             control_point_curve(&vertices, r.degree)
         };
@@ -615,15 +614,13 @@ impl App {
         } else {
             (r.points[1], r.points[0])
         };
-        let (curve_point, curve_tangent) = self
-            .nearest_curve_at(curve_pick)
-            .ok_or_else(|| {
-                format!(
-                    "Conic: no visible curve within pick tolerance -- select a visible \
+        let (curve_point, curve_tangent) = self.nearest_curve_at(curve_pick).ok_or_else(|| {
+            format!(
+                "Conic: no visible curve within pick tolerance -- select a visible \
                      curve for the {} constraint",
-                    r.conic_constraint
-                )
-            })?;
+                r.conic_constraint
+            )
+        })?;
         let (shape_mode, rho_in, through_point) = if r.value.is_nan() {
             (cm::SHAPE_THROUGH_POINT, 0.0, Some(r.points[3]))
         } else {
@@ -693,11 +690,7 @@ impl App {
                 .sqrt();
             let tol = (0.05 * diag).max(TOLERANCE);
             let cl = nearest::search(&n, pick, false);
-            if cl.distance <= tol
-                && best
-                    .as_ref()
-                    .map_or(true, |(d, _, _)| cl.distance < *d)
-            {
+            if cl.distance <= tol && best.as_ref().map_or(true, |(d, _, _)| cl.distance < *d) {
                 best = Some((cl.distance, cl.point, n.point_and_tangent(cl.t)[1]));
             }
         }
@@ -912,7 +905,8 @@ mod tests {
         // `subcrv` enters "Select curve to temporarily shorten:".
         typed(&mut a, "CurveThroughPolyline\n");
         assert!(
-            a.prompt().contains("Select polylines to build curves through"),
+            a.prompt()
+                .contains("Select polylines to build curves through"),
             "{}",
             a.prompt()
         );
@@ -969,9 +963,7 @@ mod tests {
         // Start at v4=(6,0,0), end at v2=(2,0,0): the reverse of the forward fit.
         typed(
             &mut a,
-            &format!(
-                "CurveThroughPolyline\nCurveType=Interpolated\nsubcrv\n{pl}\n6,0,0\n2,0,0\n"
-            ),
+            &format!("CurveThroughPolyline\nCurveType=Interpolated\nsubcrv\n{pl}\n6,0,0\n2,0,0\n"),
         );
         assert!(said(&a, "Created 1 curve"), "{:?}", a.hud.cmd.transcript());
         let fit = last_curve(&a);
@@ -979,8 +971,14 @@ mod tests {
             .expect("valid fit");
         let (t0, t1) = n.domain();
         let near = |p: [f64; 3], q: [f64; 3]| (0..3).all(|k| (p[k] - q[k]).abs() < 1e-6);
-        assert!(near(n.point(t0), [6.0, 0.0, 0.0]), "reversed fit starts at v4");
-        assert!(near(n.point(t1), [2.0, 0.0, 0.0]), "reversed fit ends at v2");
+        assert!(
+            near(n.point(t0), [6.0, 0.0, 0.0]),
+            "reversed fit starts at v4"
+        );
+        assert!(
+            near(n.point(t1), [2.0, 0.0, 0.0]),
+            "reversed fit ends at v2"
+        );
     }
 
     /// Refusals: a smooth (non-polyline) source's span has no vertices -- the Python
@@ -993,9 +991,7 @@ mod tests {
         let circle = a.scene.doc.objects[0].id_string();
         typed(
             &mut a,
-            &format!(
-                "CurveThroughPolyline\nsubcrv\n{circle}\n2,0,0\n-2,0,0\n"
-            ),
+            &format!("CurveThroughPolyline\nsubcrv\n{circle}\n2,0,0\n-2,0,0\n"),
         );
         assert!(
             said(&a, "CurveThroughPolyline: selected span is not a polyline"),
@@ -1200,7 +1196,10 @@ mod tests {
         );
         typed(&mut a, "0,0,0\n5,5,0\n7,2,0\n\n");
         assert!(
-            said(&a, "Created Conic1 (rho 0.5, exact rational quadratic, Tangent)"),
+            said(
+                &a,
+                "Created Conic1 (rho 0.5, exact rational quadratic, Tangent)"
+            ),
             "{:?}",
             a.hud.cmd.transcript()
         );
@@ -1221,7 +1220,11 @@ mod tests {
         assert!(tan[1].abs() < 1e-9 && tan[2].abs() < 1e-9, "{tan:?}");
         assert!(tan[0] > 0.0, "{tan:?}");
         // The midpoint of the constrained arc is the hand-computed (65/12, 5/4, 0).
-        assert!(near(n.point(0.5 * (t0 + t1)), [65.0 / 12.0, 1.25, 0.0]), "{:?}", n.point(0.5 * (t0 + t1)));
+        assert!(
+            near(n.point(0.5 * (t0 + t1)), [65.0 / 12.0, 1.25, 0.0]),
+            "{:?}",
+            n.point(0.5 * (t0 + t1))
+        );
     }
 
     /// Conic `Perpendicular` at the start: the end tangent is perpendicular to the
@@ -1310,7 +1313,10 @@ mod tests {
         assert!(near(n.point(t1), [5.0, 0.0, 0.0]), "{:?}", n.point(t1));
         assert!(near(n.point(t0), [0.0, 0.0, 0.0]));
         let tan = n.point_and_tangent(t1)[1];
-        assert!(tan[0].abs() < 1e-9 && tan[2].abs() < 1e-9, "perpendicular: {tan:?}");
+        assert!(
+            tan[0].abs() < 1e-9 && tan[2].abs() < 1e-9,
+            "perpendicular: {tan:?}"
+        );
         assert!(tan[1] < 0.0, "along P2 - P1 = (0,-5,0): {tan:?}");
         assert!(near(n.point(0.5 * (t0 + t1)), [3.75, 2.5, 0.0]));
     }
@@ -1325,7 +1331,10 @@ mod tests {
         // Too late: two points are already placed.
         typed(&mut a, "Conic\n0,0,0\n5,5,0\nTangent\n");
         assert!(
-            said(&a, "Conic: Tangent must be chosen before the end point is placed"),
+            said(
+                &a,
+                "Conic: Tangent must be chosen before the end point is placed"
+            ),
             "{:?}",
             a.hud.cmd.transcript()
         );
@@ -1336,7 +1345,10 @@ mod tests {
         typed(&mut a, "\u{1b}");
         // Apex cannot pair with a constraint, in either order.
         typed(&mut a, "Conic\nTangent\nApex\n");
-        assert!(said(&a, "Conic: Apex pick order cannot be combined with Tangent"));
+        assert!(said(
+            &a,
+            "Conic: Apex pick order cannot be combined with Tangent"
+        ));
         typed(&mut a, "\u{1b}");
         typed(&mut a, "Conic\nApex\nTangent\n");
         assert!(said(&a, "Conic: Tangent cannot be combined with Apex mode"));
@@ -1383,7 +1395,10 @@ mod tests {
         typed(&mut a, "Line\n0,0,0\n10,0,0\n");
         typed(&mut a, "Conic\nTangent\n0,0,0\n0,4,0\n3,0,0\n2.25,0.5,0\n");
         assert!(
-            said(&a, "Created Conic1 (rho 0.75, exact rational quadratic, Tangent)"),
+            said(
+                &a,
+                "Created Conic1 (rho 0.75, exact rational quadratic, Tangent)"
+            ),
             "{:?}",
             a.hud.cmd.transcript()
         );
@@ -1400,7 +1415,10 @@ mod tests {
             .expect("valid");
         let tan = n.point_and_tangent(n.domain().0)[1];
         // The constrained end tangent is still the line's tangent.
-        assert!(tan[1].abs() < 1e-9 && tan[2].abs() < 1e-9 && tan[0] > 0.0, "{tan:?}");
+        assert!(
+            tan[1].abs() < 1e-9 && tan[2].abs() < 1e-9 && tan[0] > 0.0,
+            "{tan:?}"
+        );
         let near = |p: P3, q: P3| (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9);
         assert!(near(n.point(0.5), [2.25, 0.5, 0.0]), "{:?}", n.point(0.5));
     }

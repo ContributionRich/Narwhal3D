@@ -477,7 +477,11 @@ mod imp {
         ))
     }
     pub fn build_text_dot(point: &[f64; 3], text: &str) -> Result<Vec<u8>, Error> {
-        call!(nhd_build_text_dot_v1(point.as_ptr(), text.as_ptr().cast(), text.len()))
+        call!(nhd_build_text_dot_v1(
+            point.as_ptr(),
+            text.as_ptr().cast(),
+            text.len()
+        ))
     }
     pub fn build_leader(
         style: (&[u8; 16], f64, f64),

@@ -10,9 +10,7 @@ use narwhal_command_core::curve_input::{
     CurveData, CURVE_CLOSED, CURVE_MISSING, CURVE_NOT_A_CURVE,
 };
 use narwhal_command_core::curve_output::{OutputCurve, JOIN_JOINED, KIND_ARC, KIND_LINE};
-use narwhal_command_core::engine::{
-    CommandId, Error, Input, Outcome, Reply, Session, Transition,
-};
+use narwhal_command_core::engine::{CommandId, Error, Input, Outcome, Reply, Session, Transition};
 use narwhal_command_core::protocol::{CPlane, Context};
 use narwhal_pure_core::detmath::DetMath;
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
@@ -294,7 +292,8 @@ fn prompts_and_the_documented_option_surface() {
     // adjust step's prompt.
     let r = d.line("Curve 1");
     assert!(
-        r.prompt.starts_with("Select the second curve near the end you want to blend"),
+        r.prompt
+            .starts_with("Select the second curve near the end you want to blend"),
         "{:?}",
         r.prompt
     );
@@ -326,7 +325,14 @@ fn basic_blend_is_two_exact_tangent_arcs_and_trims_the_inputs() {
     let (names, row, curves) = d.effect(&go);
     assert_eq!(names, ["Curve 1", "Curve 2"]);
     // OURS default layout: both inputs replaced, both arcs new objects.
-    assert_eq!(row, [f64::from(REPLACE), f64::from(REPLACE), f64::from(ADD_BLEND | ADD_BLEND2)]);
+    assert_eq!(
+        row,
+        [
+            f64::from(REPLACE),
+            f64::from(REPLACE),
+            f64::from(ADD_BLEND | ADD_BLEND2)
+        ]
+    );
     assert_eq!(curves.len(), 4);
     let (p1, p2, a1, a2) = (&curves[0], &curves[1], &curves[2], &curves[3]);
     assert_eq!((p1.group, p2.group, a1.group, a2.group), (0, 1, 2, 3));
@@ -374,7 +380,10 @@ fn basic_blend_is_two_exact_tangent_arcs_and_trims_the_inputs() {
     // The applied message names the first blend object.
     let done = d.applied(&go, "ArcBlend 01");
     assert_eq!(done.transition, Transition::Done);
-    assert_eq!(done.message, "ArcBlend: two-arc blend -> ArcBlend 01 (inputs trimmed)");
+    assert_eq!(
+        done.message,
+        "ArcBlend: two-arc blend -> ArcBlend 01 (inputs trimmed)"
+    );
 }
 
 #[test]
@@ -444,10 +453,7 @@ fn alternate_takes_the_longest_of_several_solutions() {
     let r2 = arc_circle(&long[3]).1;
     assert!((r1 - r2 - 0.5).abs() < 1e-9, "r1={r1} r2={r2}");
     let l_long = arc_length(&long[2]) + arc_length(&long[3]);
-    assert!(
-        l_long > l_short + 1e-3,
-        "long={l_long} short={l_short}"
-    );
+    assert!(l_long > l_short + 1e-3, "long={l_long} short={l_short}");
 }
 
 #[test]
@@ -470,7 +476,10 @@ fn the_adjust_step_resolves_again_and_commits_on_enter() {
     // The label follows the typed difference (the option list follows the command's
     // instances-steps rule: narrowing applies only to the default steps).
     assert!(
-        d.session.protocol().prompt().starts_with("Radius difference <0.5>"),
+        d.session
+            .protocol()
+            .prompt()
+            .starts_with("Radius difference <0.5>"),
         "{:?}",
         d.session.protocol().prompt()
     );
@@ -495,10 +504,7 @@ fn the_adjust_step_resolves_again_and_commits_on_enter() {
     d.choose_and_feed(ca, cb);
     let r = d.line("0.5");
     assert_eq!(r.transition, Transition::Cancelled);
-    assert_eq!(
-        r.message,
-        "ArcBlend: no blend arc fits these curve ends"
-    );
+    assert_eq!(r.message, "ArcBlend: no blend arc fits these curve ends");
 }
 
 #[test]
@@ -528,7 +534,10 @@ fn join_layouts_one_object() {
     assert!(close(ends(&curves[3]).0, Q2, 1e-9));
     assert!(close(ends(&curves[3]).1, [0.0, 10.0, 0.0], 1e-9));
     let done = d.applied(&go, "ArcBlend 01");
-    assert_eq!(done.message, "ArcBlend: two-arc blend and joined -> ArcBlend 01");
+    assert_eq!(
+        done.message,
+        "ArcBlend: two-arc blend and joined -> ArcBlend 01"
+    );
 
     // Join=Yes with Trim=No: the two arcs alone, one joined object, inputs kept.
     let (ca, cb) = corner_curves();
@@ -539,7 +548,10 @@ fn join_layouts_one_object() {
     assert_eq!(plan.transition, Transition::Prompt, "{:?}", plan.message);
     let go = d.enter();
     let (_names, row, curves) = d.effect(&go);
-    assert_eq!(row, [f64::from(KEEP), f64::from(KEEP), f64::from(ADD_BLEND)]);
+    assert_eq!(
+        row,
+        [f64::from(KEEP), f64::from(KEEP), f64::from(ADD_BLEND)]
+    );
     assert_eq!(curves.len(), 2);
     assert!(curves.iter().all(|c| c.group == 2 && c.kind == KIND_ARC));
     assert!(close(ends(&curves[0]).1, ends(&curves[1]).0, 1e-9));
@@ -567,9 +579,19 @@ fn subcrv_selects_part_of_a_curve_as_input() {
     let (role, _, names, _) = d.role();
     assert_eq!(role, ROLE_CURVES);
     assert_eq!(names, ["SubCurveOne", "SubCurveTwo"]);
-    let plan = d.curve(line_curve("SubCurveOne", 0, [10.0, 0.0, 0.0], [0.0, 0.0, 0.0]));
+    let plan = d.curve(line_curve(
+        "SubCurveOne",
+        0,
+        [10.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+    ));
     assert_eq!(plan.transition, Transition::Prompt);
-    let plan = d.curve(line_curve("SubCurveTwo", 0, [0.0, 0.0, 0.0], [0.0, 10.0, 0.0]));
+    let plan = d.curve(line_curve(
+        "SubCurveTwo",
+        0,
+        [0.0, 0.0, 0.0],
+        [0.0, 10.0, 0.0],
+    ));
     assert_eq!(plan.transition, Transition::Prompt);
     let go = d.enter();
     let (names, _row, curves) = d.effect(&go);
@@ -594,15 +616,7 @@ fn refusals_name_the_problem_and_change_nothing() {
     d.line(&na);
     d.line(&nb);
     d.curve(ca);
-    let r = d.curve(CurveData::new(
-        "Curve 2",
-        CURVE_NOT_A_CURVE,
-        0,
-        0,
-        &[],
-        &[],
-    )
-    .unwrap());
+    let r = d.curve(CurveData::new("Curve 2", CURVE_NOT_A_CURVE, 0, 0, &[], &[]).unwrap());
     assert_eq!(r.transition, Transition::Cancelled);
     assert_eq!(r.message, "ArcBlend: Curve 2 is not a curve");
     // A closed curve.
@@ -610,7 +624,12 @@ fn refusals_name_the_problem_and_change_nothing() {
     let r = d.line("Ring");
     assert_eq!(r.transition, Transition::Prompt);
     d.line("Curve 2");
-    d.curve(line_curve("Ring", CURVE_CLOSED, [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]));
+    d.curve(line_curve(
+        "Ring",
+        CURVE_CLOSED,
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+    ));
     let r = d.curve(line_curve("Curve 2", 0, [0.0, 0.0, 0.0], [0.0, 10.0, 0.0]));
     assert_eq!(r.transition, Transition::Cancelled);
     assert_eq!(r.message, "ArcBlend: closed curves cannot be blended");

@@ -1511,11 +1511,7 @@ mod tests {
     fn arc_blend_trims_both_lines_and_adds_two_exact_arcs_in_one_undo() {
         let (mut a, l1, l2) = corner();
         typed(&mut a, "SelAll\nArcBlend\n");
-        assert!(
-            last(&a).contains("two arcs of radius 2.5"),
-            "{}",
-            last(&a)
-        );
+        assert!(last(&a).contains("two arcs of radius 2.5"), "{}", last(&a));
         assert_eq!(a.scene.doc.objects.len(), 2, "nothing created before Enter");
         typed(&mut a, "\n");
         assert!(last(&a).contains("two-arc blend"), "{}", last(&a));

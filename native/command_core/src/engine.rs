@@ -3031,19 +3031,21 @@ impl Session {
                         | CommandId::Catenary
                         | CommandId::Conic
                         | CommandId::CurveThroughSrfControlPt),
-                    ) => match curve_cmds::payload(c, &self.curves, &self.protocol, self.cplane.z) {
-                        Ok(payload) => payload,
-                        Err(reason) => {
-                            self.state = State::Finished;
-                            let reply = self.reply(
-                                request,
-                                Transition::Cancelled,
-                                Some(reason),
-                                clear_selection,
-                            );
-                            return (self, reply);
+                    ) => {
+                        match curve_cmds::payload(c, &self.curves, &self.protocol, self.cplane.z) {
+                            Ok(payload) => payload,
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
                         }
-                    },
+                    }
                     Some(
                         c @ (CommandId::PlanarSrf
                         | CommandId::EdgeSrf

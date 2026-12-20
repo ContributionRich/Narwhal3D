@@ -348,10 +348,14 @@ fn primitive_recipe(
     };
     match &r.shape {
         Shape::Sphere { radius, surface } => {
-            let sphere = serde_json::json!({"kind": "sphere", "radius": radius, "xform": xf(1., 1., 1.)});
+            let sphere =
+                serde_json::json!({"kind": "sphere", "radius": radius, "xform": xf(1., 1., 1.)});
             // NEW: VM SelLast reports one surface for 4Point, not a solid.
             if *surface {
-                ("sphere", serde_json::json!({"kind": "face", "a": sphere, "index": 1}))
+                (
+                    "sphere",
+                    serde_json::json!({"kind": "face", "a": sphere, "index": 1}),
+                )
             } else {
                 ("sphere", sphere)
             }
@@ -2762,11 +2766,17 @@ impl App {
         // ArcBlend is dispatched by name: it is not a catalog entry (the catalog's rows
         // are measured from the reference app's own command sources; ArcBlend's shape is
         // not one of them), so the catalog cannot resolve it.
-        if word.trim_start_matches(['_', '-']).eq_ignore_ascii_case("ArcBlend") {
+        if word
+            .trim_start_matches(['_', '-'])
+            .eq_ignore_ascii_case("ArcBlend")
+        {
             self.runner.selection = self.selection_names();
             let step = self
                 .runner
-                .start_native(narwhal_command_core::engine::CommandId::ArcBlend, "ArcBlend")
+                .start_native(
+                    narwhal_command_core::engine::CommandId::ArcBlend,
+                    "ArcBlend",
+                )
                 .expect("start_native always starts");
             self.hud.cmd.set_last("ArcBlend");
             let c = self.log(step);
@@ -7086,7 +7096,10 @@ mod command_breadth {
     fn sphere_four_point_vm_flow() {
         let mut a = app();
         for (input, prompt) in [
-            ("Sphere\n", "Center of sphere ( 2Point  3Point  Tangent  AroundCurve  4Point  FitPoints ):"),
+            (
+                "Sphere\n",
+                "Center of sphere ( 2Point  3Point  Tangent  AroundCurve  4Point  FitPoints ):",
+            ),
             ("4Point\n", "First point:"),
             ("w1,0,0\n", "Second point:"),
             ("w0,1,0\n", "Third point ( Radius ):"),
@@ -7100,7 +7113,10 @@ mod command_breadth {
         assert_eq!(a.scene.doc.objects.len(), 1);
         let mut a = app();
         typed(&mut a, "Sphere\n0,0,0\n");
-        assert_eq!(a.runner.prompt().unwrap().to_string(), "Radius <1.000> ( Diameter  Orientation  Circumference  Area ):");
+        assert_eq!(
+            a.runner.prompt().unwrap().to_string(),
+            "Radius <1.000> ( Diameter  Orientation  Circumference  Area ):"
+        );
         typed(&mut a, "\n");
         assert_eq!(last(&a), "Created Sphere (r=1)");
     }
@@ -7113,17 +7129,26 @@ mod command_breadth {
         typed(&mut a, "Sphere\n4Point\n3,0,0\n0,3,0\n-3,0,0\n0,0,9\n");
         assert_eq!(last(&a), "Created Sphere (r=5)");
         let o = a.scene.doc.objects.last().unwrap();
-        let Geometry::Solid(crate::exact::Source::Recipe(j)) = &o.geometry else { panic!() };
+        let Geometry::Solid(crate::exact::Source::Recipe(j)) = &o.geometry else {
+            panic!()
+        };
         let recipe: serde_json::Value = serde_json::from_str(j).unwrap();
         assert_eq!(recipe["kind"], "face");
         assert_eq!(recipe["a"]["kind"], "sphere");
         assert_eq!(a.scene.exact.get(&o.id).unwrap().faces.len(), 1);
         let d = a.history.authority.as_ref().unwrap();
-        let h = d.doc.object(narwhal_host_document::Id(o.id)).unwrap().clone();
+        let h = d
+            .doc
+            .object(narwhal_host_document::Id(o.id))
+            .unwrap()
+            .clone();
         let m = h.master.unwrap().summary;
         assert_eq!(m["airtight"], false, "{m:?}");
         for (i, expected) in [-5., -5., -1., 5., 5., 9.].into_iter().enumerate() {
-            assert!((m["bounds"][i].as_f64().unwrap() - expected).abs() < 1e-6, "{m:?}");
+            assert!(
+                (m["bounds"][i].as_f64().unwrap() - expected).abs() < 1e-6,
+                "{m:?}"
+            );
         }
     }
 
