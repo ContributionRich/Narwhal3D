@@ -28,6 +28,16 @@ const MUTANTS: &[(&str, &str, &str)] = &[
         "pub const ZEBRA_STRIPE_FREQUENCY: f64 = 9.0;",
         "pub const ZEBRA_STRIPE_FREQUENCY: f64 = 8.0;",
     ),
+    (
+        "curvature-scale-changed",
+        "pub const CURVATURE_SCALE: f64 = 12.0;",
+        "pub const CURVATURE_SCALE: f64 = 11.0;",
+    ),
+    (
+        "min-radius-ramp-inverted",
+        "pub const MIN_RADIUS_RAMP_LOW: [f64; 4] = [0.85, 0.10, 0.08, 1.0];",
+        "pub const MIN_RADIUS_RAMP_LOW: [f64; 4] = [0.10, 0.25, 0.75, 1.0];",
+    ),
 ];
 const TEST: &str = "display_modes::tests::diagnostic_styles_are_rust_owned_and_reject_catalog_ids";
 
