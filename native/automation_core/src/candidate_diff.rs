@@ -745,7 +745,7 @@ fn classify_action_field(op: &str, key: &str) -> ChangeCategory {
         ("attributes" | "create_layer" | "update_layer" | "create_group", "name") => {
             ChangeCategory::OutputName
         }
-        ("attributes", "layer_id" | "color" | "visible")
+        ("attributes", "layer_id" | "color" | "visible" | "user_text")
         | ("create_layer", "parent_id" | "color")
         | ("update_layer", "layer_id" | "color" | "visible" | "locked" | "make_current")
         | ("document_settings", _) => ChangeCategory::Attribute,

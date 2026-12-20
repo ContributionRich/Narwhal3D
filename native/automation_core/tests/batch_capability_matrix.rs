@@ -228,6 +228,7 @@ fn sample_actions() -> Vec<Action> {
             layer_id: None,
             color: Some([10, 20, 30]),
             visible: Some(true),
+            user_text: None,
         },
         Action::CreateLayer {
             name: "Details".into(),

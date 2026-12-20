@@ -9,7 +9,7 @@
 use crate::{HostAutomation, HostFacts, Staged, reads};
 use narwhal_automation::modeling::{Action, Batch, Step, Ticket};
 use narwhal_host_document::{Document, Id, Layer, Object, build, geometry_facts};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
 /// An exact analytic solid the native host's kernel must build.
@@ -332,6 +332,7 @@ fn fact(
         "solid":solid,"airtight":solid,
         "attributes":{"layer_id":o.attributes.layer.to_uuid_string(),"visible":o.attributes.visible,
             "color":o.attributes.color,
+            "user_text":o.attributes.user_strings.iter().map(|(k,v)|(k.clone(),json!(v))).collect::<Map<String,Value>>(),
             "color_source": if o.attributes.color_source == 1 { "ObjectColorSource.ColorFromObject" } else { "ObjectColorSource.ColorFromLayer" }}});
     if let Some(c) = closed {
         row["closed"] = json!(c);
@@ -514,6 +515,7 @@ fn construct(
             layer_id,
             color,
             visible,
+            user_text,
         } => {
             let Source::Document(src) = resolve(doc, built, source)? else {
                 return Err("native_intermediate_attributes_unavailable");
@@ -533,6 +535,17 @@ fn construct(
             }
             if let Some(v) = visible {
                 copy.attributes.visible = *v;
+            }
+            for (key, value) in user_text.iter().flatten() {
+                let list = &mut copy.attributes.user_strings;
+                match (list.iter().position(|(k, _)| k == key), value) {
+                    (Some(i), Some(v)) => list[i].1.clone_from(v),
+                    (Some(i), None) => {
+                        list.remove(i);
+                    }
+                    (None, Some(v)) => list.push((key.clone(), v.clone())),
+                    (None, None) => {}
+                }
             }
             let closed = closed_of(&copy);
             Built::Object {
