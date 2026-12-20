@@ -2,6 +2,7 @@
 pub mod actions;
 pub mod ai_selection;
 pub mod approval_lifecycle;
+pub mod bevel_edges;
 pub mod box_action;
 pub mod candidate_workspace;
 
@@ -188,6 +189,9 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     if let Input::ValidateModelingMcp { name, arguments } = request {
         modeling::validate_mcp(&name, &arguments)?;
         return Ok(json!({"status":"valid_modeling_mcp"}));
+    }
+    if let Input::PlanBevelEdges(plan_req) = request {
+        return bevel_edges::plan_bevel_edges(&plan_req);
     }
     if let Input::CompileNegativeSpaceDesign { design, tolerance } = request {
         let tol = tolerance.unwrap_or(0.0);

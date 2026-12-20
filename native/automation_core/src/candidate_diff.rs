@@ -636,6 +636,7 @@ fn is_sequence_field(op: &str, key: &str) -> bool {
             | ("nurbs_surface", "knots_u" | "knots_v")
             | ("loft", "sections")
             | ("join", "sources")
+            | ("bevel", "edges")
             | ("create_group", "object_ids")
             | ("update_group", "add" | "remove")
     )

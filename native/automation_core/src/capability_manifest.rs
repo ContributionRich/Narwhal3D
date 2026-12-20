@@ -221,6 +221,9 @@ fn resource_limits(modeling_schema: &Value) -> Value {
     let group = variant_by_op(&variants, "create_group")
         .cloned()
         .unwrap_or(Value::Null);
+    let bevel = variant_by_op(&variants, "bevel")
+        .cloned()
+        .unwrap_or(Value::Null);
     let array = variant_by_op(&variants, "array")
         .cloned()
         .unwrap_or(Value::Null);
@@ -228,6 +231,7 @@ fn resource_limits(modeling_schema: &Value) -> Value {
         "steps_per_batch": steps["maxItems"],
         "loft_sections": {"minItems": bound(&loft, "sections", "minItems"), "maxItems": bound(&loft, "sections", "maxItems")},
         "join_sources": {"minItems": bound(&join, "sources", "minItems"), "maxItems": bound(&join, "sources", "maxItems")},
+        "bevel_edges": {"minItems": bound(&bevel, "edges", "minItems"), "maxItems": bound(&bevel, "edges", "maxItems")},
         "interpolated_curve_points_max": bound(&curve, "points", "maxItems"),
         "nurbs_curve_points_max": bound(&nurbs, "points", "maxItems"),
         "nurbs_surface_rows_max": bound(&surface, "points", "maxItems"),

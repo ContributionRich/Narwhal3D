@@ -809,6 +809,95 @@ class ModelingHost(unittest.TestCase):
         self.assertAlmostEqual(rows[0]['bounds'][1][2],12,places=5)
         self.assertTrue(rows[1]['closed'] and rows[1]['planar'])
 
+    def test_selected_edge_bevel_four_vertical_box_edges_and_refusals(self):
+        from narwhal3d.automation_tools import document_revision_token
+        rows = self.apply([
+            step('stock', dict(op='box', origin=[0, 0, 0], size=[10, 10, 10])),
+        ])
+        box_id = rows[0]['object_id']
+        inspected = ai_modeling.inspect_object(self.app, box_id, include_edges=True)
+        rev = inspected['revision_token']
+        self.assertTrue(rev and rev == document_revision_token(self.app, box_id))
+        self.assertEqual(inspected['edge_count'], 12)
+        vertical = [
+            dict(edge_index=e['edge_index'], source_revision=e['source_revision'])
+            for e in inspected['edges']
+            if abs(e['endpoints'][0][0] - e['endpoints'][1][0]) < 1e-6
+            and abs(e['endpoints'][0][1] - e['endpoints'][1][1]) < 1e-6
+            and abs(e['endpoints'][0][2] - e['endpoints'][1][2]) > 1.0
+        ]
+        self.assertEqual(len(vertical), 4)
+
+        # Refused named cases never silently widen to all 12 edges.
+        for bad_edges, expected_code in [
+            ([], 'bevel_edges_empty'),
+            ([vertical[0], vertical[0]], 'duplicate_bevel_edge'),
+            ([dict(edge_index=13, source_revision=rev)], 'unknown_bevel_edge_index'),
+            ([dict(edge_index=vertical[0]['edge_index'], source_revision='docobs:1:999:stale')],
+             'stale_bevel_source_revision'),
+        ]:
+            bad_steps = [step('bad', dict(op='bevel', source=box_id, size=1.0,
+                                           chamfer=False, edges=bad_edges), replace=box_id)]
+            if expected_code in ('bevel_edges_empty', 'duplicate_bevel_edge'):
+                self.call += 1
+                prepared = self.w.prepare(DOC, user_text=None, continuation=True)
+                outcome = self.w.finish(base.send(prepared, base.payload(
+                    'openai_compatible', '', [(f'batch_{self.call}', 'narwhal_model',
+                    dict(label='Design', steps=bad_steps))])), DOC)
+                self.assertEqual(outcome['status'], 'failed')
+                self.assertEqual(outcome['code'], expected_code)
+            else:
+                tok, desc = self.stage(bad_steps, continuation=True)
+                res = ai_modeling.publish(self.app, self.w, desc, DOC, lambda: None)
+                self.w.record_results(tok, [res], DOC)
+                self.assertTrue(res['is_error'])
+                self.assertEqual(res['output']['reason'], expected_code)
+
+        # Filleting only the 4 vertical edges yields {PLANE: 6, CYLINDER: 4}, airtight, one Undo.
+        filleted = self.apply([
+            step('fillet4', dict(op='bevel', source=box_id, size=1.0,
+                                 chamfer=False, edges=vertical), replace=box_id),
+        ], continuation=True)
+        self.assertEqual(filleted[0]['face_types'], {'PLANE': 6, 'CYLINDER': 4})
+        self.assertTrue(filleted[0]['airtight'] and filleted[0]['solid'])
+        self.assertEqual(filleted[0]['bevel_edges'], sorted(e['edge_index'] for e in vertical))
+        saved_recipe = kernel.recipe_of(self.m.file.Objects.FindId(box_id).Geometry)
+        self.assertEqual(saved_recipe['kind'], 'fillet')
+        self.assertEqual(saved_recipe['edges'], sorted(e['edge_index'] for e in vertical))
+
+        with tempfile.TemporaryDirectory(prefix='ai-selected-bevel-') as folder:
+            path = str(Path(folder) / 'selected_bevel.3dm')
+            self.assertTrue(self.m.save(path))
+            kernel.forget_masters()
+            reopened = model.NarwhalModel.load(path)
+            facts = ai_modeling.inspect_geometry(reopened.file.Objects.FindId(box_id).Geometry, .001)
+            self.assertEqual(facts['face_types'], {'PLANE': 6, 'CYLINDER': 4})
+            self.assertTrue(facts['airtight'])
+            self.assertEqual(facts['bevel_edges'], sorted(e['edge_index'] for e in vertical))
+
+        # Single Undo restores original 6-plane box; Redo restores 4-edge fillet.
+        self.ctx.undo_last()
+        self.assertEqual(ai_modeling.inspect_object(self.app, box_id)['face_types'], {'PLANE': 6})
+        self.ctx.redo_last()
+        self.assertEqual(ai_modeling.inspect_object(self.app, box_id)['face_types'], {'PLANE': 6, 'CYLINDER': 4})
+
+        # Chamfering 4 vertical edges of a fresh box yields {PLANE: 10}.
+        box2 = self.apply([step('stock2', dict(op='box', origin=[20, 0, 0], size=[10, 10, 10]))], continuation=True)[0]['object_id']
+        insp2 = ai_modeling.inspect_object(self.app, box2, include_edges=True)
+        vert2 = [
+            dict(edge_index=e['edge_index'], source_revision=e['source_revision'])
+            for e in insp2['edges']
+            if abs(e['endpoints'][0][0] - e['endpoints'][1][0]) < 1e-6
+            and abs(e['endpoints'][0][1] - e['endpoints'][1][1]) < 1e-6
+            and abs(e['endpoints'][0][2] - e['endpoints'][1][2]) > 1.0
+        ]
+        chamfered = self.apply([
+            step('chamfer4', dict(op='bevel', source=box2, size=1.0,
+                                  chamfer=True, edges=vert2), replace=box2),
+        ], continuation=True)
+        self.assertEqual(chamfered[0]['face_types'], {'PLANE': 10})
+        self.assertTrue(chamfered[0]['airtight'] and chamfered[0]['solid'])
+
     def test_explicit_2d_rejects_relief_and_cancelled_preparation_publishes_nothing(self):
         self.prompt = 'Make an outline in 2D'
         self.w.modeling_exchange('modeling_mode', DOC, mode='build')
@@ -1871,6 +1960,9 @@ def host_mutations():
         ('cleanup_owned_allocations', 'publish_steps',
          [('ctx._remove_publication_allocations(allocations)', "ctx._remove_publication_allocations({'objects': [], 'meshes': []})")],
          'test_document_switch_callback_rolls_back_only_ai_allocations'),
+        ('bevel_selected_edges_not_all_edges', '_construct',
+         [('edge_indices=plan[\'edge_indices\'])', 'edge_indices=None)')],
+         'test_selected_edge_bevel_four_vertical_box_edges_and_refusals'),
         ('old_file_undo_history', 'publish_steps',
          [('if unchanged or model.file is not file:', 'if unchanged:'),
           ('            if model.file is not file:\n                ctx.undo.abandon()\n            else:\n                ctx.undo.end()', '            ctx.undo.end()')],

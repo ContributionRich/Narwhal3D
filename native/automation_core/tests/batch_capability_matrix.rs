@@ -211,6 +211,7 @@ fn sample_actions() -> Vec<Action> {
             source: UUID_A.into(),
             size: 0.5,
             chamfer: false,
+            edges: None,
         },
         Action::Thickness {
             source: UUID_A.into(),

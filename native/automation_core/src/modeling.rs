@@ -1,6 +1,12 @@
 //! Generalized exact-CAD batches. No kernel, filesystem, provider or host calls.
 //! Authority enters only through trusted-host mode/decision calls, never model text.
-use crate::{catalog, conversation::Token, provider::ToolResult};
+pub use crate::bevel_edges::{BevelEdgeRef, MAX_BEVEL_EDGES};
+use crate::{
+    bevel_edges::{reject_null_bevel_edges, validate_bevel_step, verify_bevel_receipt},
+    catalog,
+    conversation::Token,
+    provider::ToolResult,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -216,6 +222,12 @@ pub enum Action {
         source: String,
         size: f64,
         chamfer: bool,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "reject_null_bevel_edges"
+        )]
+        edges: Option<Vec<BevelEdgeRef>>,
     },
     Thickness {
         source: String,
@@ -547,7 +559,12 @@ impl Action {
                     && end_degrees - start_degrees <= 360.
             }
             Self::Pipe { radius, .. } => positive(*radius, tol),
-            Self::Bevel { size, .. } => positive(*size, tol),
+            Self::Bevel {
+                source,
+                size,
+                edges,
+                ..
+            } => validate_bevel_step(source, *size, edges.as_deref(), tol).is_ok(),
             Self::Thickness { distance, .. } => positive(*distance, tol),
             Self::Point { point } => vector(point),
             Self::Circle { center, radius } | Self::Sphere { center, radius } => {
@@ -767,6 +784,15 @@ impl Batch {
         let mut array_ids = HashSet::new();
         let mut replaced = HashSet::new();
         for step in &self.steps {
+            if let Action::Bevel {
+                source,
+                size,
+                edges,
+                ..
+            } = &step.action
+            {
+                validate_bevel_step(source, *size, edges.as_deref(), tolerance)?;
+            }
             if let Action::DocumentSettings {
                 unit_system,
                 scale_geometry,
@@ -1284,6 +1310,9 @@ impl Batch {
             }
             if matches!(step.action, Action::Cap { .. }) && fact["airtight"] != true {
                 return Err("modeling_cap_solid_unverified");
+            }
+            if let Action::Bevel { chamfer, edges, .. } = &step.action {
+                verify_bevel_receipt(*chamfer, edges.as_deref(), fact)?;
             }
             if let Action::Mirror { source, .. } = &step.action {
                 let hint = crate::mirror_array::source_hint_for_step(self, source);
@@ -2642,7 +2671,38 @@ pub fn schema() -> Value {
         ("cap", json!({"source":reference})),
         (
             "bevel",
-            json!({"source":reference,"size":length,"chamfer":{"type":"boolean"}}),
+            json!({
+                "source": reference,
+                "size": length,
+                "chamfer": {"type": "boolean"},
+                "edges": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": MAX_BEVEL_EDGES,
+                    "uniqueItems": true,
+                    "description": "Optional 1..=256 revision-pinned edge references on an existing source UUID. Omit to bevel all sharp edges; never pass an empty array or null.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "edge_index": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 2147483647,
+                                "description": "1-based OCCT edge index from exact source inspection."
+                            },
+                            "source_revision": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256,
+                                "pattern": "^[A-Za-z0-9_:-]+$",
+                                "description": "Exact revision_token of the source object at inspection time."
+                            }
+                        },
+                        "required": ["edge_index", "source_revision"],
+                        "additionalProperties": false
+                    }
+                }
+            }),
         ),
         ("thickness", json!({"source":reference,"distance":length})),
         ("outline", json!({"source":reference})),
@@ -2723,7 +2783,11 @@ pub fn schema() -> Value {
         } else if op == "array" {
             vec!["op", "source", "kind", "count"]
         } else {
-            fields.keys().map(String::as_str).collect()
+            fields
+                .keys()
+                .map(String::as_str)
+                .filter(|key| !(op == "bevel" && *key == "edges"))
+                .collect()
         };
         let mut variant = obj(json!(fields), required);
         if op == "update_group" {
@@ -2781,6 +2845,11 @@ pub fn schema() -> Value {
                 "Cap a single exact Brep's planar boundaries with analytic planar faces, yielding one airtight solid. Nonplanar boundaries cannot be capped and are refused with the kernel reason; there is no faceted fallback. The source is unchanged. For a closed-section Normal loft with planar ends, create the loft surface with publish=false, then cap that earlier step ID; do not boolean an open loft."
             );
         }
+        if op == "bevel" {
+            variant["description"] = json!(
+                "Exact analytic rolling-ball fillet (chamfer=false) or flat chamfer (chamfer=true) via OpenCASCADE. Omit edges to bevel all edges; supply 1..=256 revision-pinned {edge_index, source_revision} items for selected edges. Stale revisions, empty arrays, duplicates, or unknown/out-of-range edge indices are refused by name and never widened to all edges."
+            );
+        }
         if op == "create_layer" {
             variant["description"] = json!(
                 "Create one empty layer in its own single-step batch (publish=true, replace=null), distinct from assigning objects via attributes. Specify parent_id=null for a root layer or an existing unlocked visible parent layer UUID. Duplicate sibling names, locked/hidden parents, deletion, reparenting and mass reassignment are refused."
@@ -2802,7 +2871,7 @@ pub fn schema() -> Value {
     )
 }
 pub fn definition() -> crate::provider::ToolDefinition {
-    crate::provider::ToolDefinition{name:"narwhal_model".into(),parameters:schema(),description:"Exact CAD transaction. nurbs_surface: U/V degree1-7, <=32 controls/axis,256 total, homogeneous U rows/V columns, FULL knots; inspect surface_data before replacement. Not necessarily solid. Curves: smooth cubic interpolation or rational NURBS degree2-7, <=64 homogeneous controls, exact knots. Exact primitives/transforms/mirror/array(linear|polar, 2-64)/extrusion, pipe (cap requires solidity), revolve (solid requires solidity), smooth loft, analytic booleans, connected-Brep Join (not boolean), planar Cap to airtight solid, all-edge fillet/chamfer. Attributes: name/RGB/visibility/unlocked layer UUID; source=replace, publish=true; null preserves. CreateLayer: single-step publish=true,replace=null; explicit root parent_id=null or unlocked visible parent UUID. No delete/reparent/reassign. CreateGroup: single-step publish=true,replace=null; 1-64 existing non-nil UUIDs, stable group_id. DocumentSettings: single-step publish=true,replace=null; unit_system with explicit scale_geometry boolean and/or tolerances. UpdateLayer: single-step publish=true,replace=null; existing layer_id UUID, optional name/color/visible/locked/make_current (null preserves); refuses hiding/locking current layer. UpdateGroup/Ungroup: single-step publish=true,replace=null; existing group_id. Thickness: untransformed extrusion recipes only. Outline: curve/extrusion profile to World XY, not general Brep silhouette. Dependencies use earlier step IDs; inspect existing UUIDs. publish=false: intermediates. replace=null: append; UUID: edit. Review needs approval; Build separate authorization. No file/shell. State unit defaults. Inspect receipts/results; appearance unverified, assemblies not unified.".into()}
+    crate::provider::ToolDefinition{name:"narwhal_model".into(),parameters:schema(),description:"Exact CAD transaction. nurbs_surface: U/V degree1-7, <=32 controls/axis,256 total, homogeneous U rows/V columns, FULL knots; inspect surface_data before replacement. Not necessarily solid. Curves: smooth cubic interpolation or rational NURBS degree2-7, <=64 homogeneous controls, exact knots. Exact primitives/transforms/mirror/array(linear|polar, 2-64)/extrusion, pipe (cap requires solidity), revolve (solid requires solidity), smooth loft, analytic booleans, connected-Brep Join (not boolean), planar Cap to airtight solid, all-edge or selected-edge (1-256 revision-pinned) fillet/chamfer. Attributes: name/RGB/visibility/unlocked layer UUID; source=replace, publish=true; null preserves. CreateLayer: single-step publish=true,replace=null; explicit root parent_id=null or unlocked visible parent UUID. No delete/reparent/reassign. CreateGroup: single-step publish=true,replace=null; 1-64 existing non-nil UUIDs, stable group_id. DocumentSettings: single-step publish=true,replace=null; unit_system with explicit scale_geometry boolean and/or tolerances. UpdateLayer: single-step publish=true,replace=null; existing layer_id UUID, optional name/color/visible/locked/make_current (null preserves); refuses hiding/locking current layer. UpdateGroup/Ungroup: single-step publish=true,replace=null; existing group_id. Thickness: untransformed extrusion recipes only. Outline: curve/extrusion profile to World XY, not general Brep silhouette. Dependencies use earlier step IDs; inspect existing UUIDs. publish=false: intermediates. replace=null: append; UUID: edit. Review needs approval; Build separate authorization. No file/shell. State unit defaults. Inspect receipts/results; appearance unverified, assemblies not unified.".into()}
 }
 
 #[cfg(test)]

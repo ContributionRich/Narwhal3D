@@ -149,6 +149,7 @@ fn bevel_finish_node() -> WorkflowNodeSpec {
                     source: "body_solid".into(),
                     size: 0.75,
                     chamfer: false,
+                    edges: None,
                 },
             }],
         },

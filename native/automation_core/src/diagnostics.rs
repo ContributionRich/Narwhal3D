@@ -217,6 +217,21 @@ fn safe_code(code: &str) -> &'static str {
         "modeling_publication_failed" => "modeling_publication_failed",
         "solid_validation_failed" => "solid_validation_failed",
         "modeling_planar_profile_unverified" => "modeling_planar_profile_unverified",
+        "invalid_bevel_size" => "invalid_bevel_size",
+        "bevel_edges_empty" => "bevel_edges_empty",
+        "bevel_edges_limit" => "bevel_edges_limit",
+        "bevel_selected_edges_require_existing_source" => {
+            "bevel_selected_edges_require_existing_source"
+        }
+        "unknown_bevel_edge_index" => "unknown_bevel_edge_index",
+        "invalid_bevel_source_revision" => "invalid_bevel_source_revision",
+        "stale_bevel_source_revision" => "stale_bevel_source_revision",
+        "duplicate_bevel_edge" => "duplicate_bevel_edge",
+        "modeling_bevel_recipe_unverified" => "modeling_bevel_recipe_unverified",
+        "modeling_bevel_edges_unverified" => "modeling_bevel_edges_unverified",
+        "modeling_bevel_analytic_surface_unverified" => {
+            "modeling_bevel_analytic_surface_unverified"
+        }
         "attributes_require_existing_replacement" => "attributes_require_existing_replacement",
         "create_layer_must_be_separate_batch" => "create_layer_must_be_separate_batch",
         "update_layer_must_be_separate_batch" => "update_layer_must_be_separate_batch",

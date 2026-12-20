@@ -4051,6 +4051,7 @@ pub enum Input {
         name: String,
         arguments: serde_json::Map<String, Value>,
     },
+    PlanBevelEdges(crate::bevel_edges::BevelEdgePlanRequest),
     ExternalRevolvedProfileDesign {
         binding: Binding,
         request_id: String,

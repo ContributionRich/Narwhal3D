@@ -80,6 +80,7 @@ fn abcd_batch() -> Batch {
                     source: "B".into(),
                     size: 0.5,
                     chamfer: false,
+                    edges: None,
                 },
             },
             Step {
@@ -130,6 +131,7 @@ fn circle_extrude_bevel_batch() -> Batch {
                     source: "s2_extrude".into(),
                     size: 1.0,
                     chamfer: false,
+                    edges: None,
                 },
             },
         ],
