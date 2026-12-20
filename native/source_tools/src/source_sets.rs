@@ -212,6 +212,8 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/other_commands_orient.rs",
     "native/command_core/src/other_commands/sel_mirrored_blocks.rs",
     "native/command_core/tests/other_commands_sel_mirrored_blocks.rs",
+    "native/command_core/src/other_commands/sel_block_instance_named.rs",
+    "native/command_core/tests/other_commands_sel_block_instance_named.rs",
     "native/command_core/src/rectangle.rs",
     "native/command_core/src/extract_control_polygon_v1.rs",
     "native/command_core/tests/extract_control_polygon_v1.rs",
