@@ -18,6 +18,7 @@ mod cmdbar_select_ffi;
 mod cmdbar_select_tests;
 #[cfg(test)]
 mod cmdbar_tests;
+pub mod command_line;
 pub mod completion;
 mod completion_ffi;
 #[cfg(test)]
