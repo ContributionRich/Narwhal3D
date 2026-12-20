@@ -1068,3 +1068,6 @@ pub mod table_reference_admission;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "native-reader")]
+pub mod native_reader;

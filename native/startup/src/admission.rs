@@ -190,6 +190,18 @@ pub const DOCUMENT_OBSERVER: Core = Core {
     development_slots: Some("document-observer-core"),
 };
 
+/// Python-free exact native document mirror reader.
+pub const DOCUMENT_MIRROR: Core = Core {
+    component: "document mirror",
+    env: "NARWHAL_DOCUMENT_MIRROR_CORE",
+    stem: "narwhal_document_mirror",
+    abi_symbol: "nwm_reader_abi_version",
+    abi: 1,
+    exports: &["nwm_read_v1", "nwm_free"],
+    expand_user: true,
+    development_slots: Some("document-mirror-core"),
+};
+
 /// Every core admitted before the Python preflight, in admission order.
 pub const REQUIRED: [Core; 3] = [PURE, SELECTION, CDR];
 
