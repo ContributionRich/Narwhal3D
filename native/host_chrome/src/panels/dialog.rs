@@ -607,3 +607,36 @@ fn paint_op(
     }
     Ok(())
 }
+
+/// The text a dialog draws on its primary (accent) button must read: WCAG contrast
+/// of its ink against the button's fill (painted list, by label).
+#[cfg(test)]
+pub(crate) fn primary_label_contrast(list: DrawList, label: &str, t: ThemeId) -> f64 {
+    let ops = narwhal_ui_paint_wgpu::decode_v4(&list.finish().unwrap())
+        .unwrap()
+        .ops;
+    // The last text with this label (a title may share it; buttons paint later).
+    let ink = ops
+        .iter()
+        .rev()
+        .find_map(|o| match o {
+            narwhal_ui_paint_wgpu::PaintOp::Text { text, color, .. } if text == label => {
+                Some(*color)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{label} drawn"));
+    let lum = |c: [f64; 4]| {
+        let f = |v: f64| {
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2])
+    };
+    let a = lum(ink.map(|v| v as f64));
+    let b = lum(rgba(t, "ACCENT"));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}

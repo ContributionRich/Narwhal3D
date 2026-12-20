@@ -636,7 +636,25 @@ impl Print {
             };
             text(l, vr, vr[0] + 6.0 * s, &shown, "TEXT_STRONG")?;
             if *kind == Kind::Choice {
-                text(l, vr, v[2] - 14.0 * s, "\u{25be}", "TEXT_MUTED")?;
+                // A down chevron (the UI font has no U+25BE glyph).
+                let (cx, cy, k) = (
+                    (v[2] - 10.0 * s) as f32,
+                    ((v[1] + v[3]) / 2.0) as f32,
+                    (3.5 * s) as f32,
+                );
+                l.lines(
+                    &[
+                        cx - k,
+                        cy + k / 2.0,
+                        cx,
+                        cy - k / 2.0,
+                        cx,
+                        cy - k / 2.0,
+                        cx + k,
+                        cy + k / 2.0,
+                    ],
+                    rgba(t, "TEXT_MUTED"),
+                )?;
             }
         }
         // Preview: the page outline at its proportions (the drawing preview is not
@@ -676,7 +694,7 @@ impl Print {
             )?;
             let tw = pd::text_width(BUTTONS[i], fs);
             let ink = if i == 0 {
-                "RAIL_ACTIVE_TEXT"
+                "ACTIVE_TITLE_TEXT"
             } else {
                 "TEXT_STRONG"
             };
@@ -797,6 +815,18 @@ mod tests {
         let esc = DialogInput::Key(DialogKey::Escape);
         assert_eq!(p.event(&esc, 800.0), Outcome::Pending, "closes the list");
         assert_eq!(p.event(&esc, 800.0), Outcome::Cancelled);
+    }
+
+    /// The Print button's label reads on its accent fill in both themes.
+    #[test]
+    fn the_print_label_reads_on_its_button() {
+        for t in [ThemeId::Light, ThemeId::Dark] {
+            let mut p = painted();
+            let mut l = DrawList::new(1280, 800, 1).unwrap();
+            p.paint(&mut l, 1280.0, 800.0, t, 1.0).unwrap();
+            let c = super::super::dialog::primary_label_contrast(l, "Print", t);
+            assert!(c >= 4.5, "{t:?}: contrast {c:.2}");
+        }
     }
 
     /// A size out of range is refused with the Python message, the old size kept.

@@ -454,7 +454,7 @@ impl Rebuild {
                 rgba(
                     t,
                     if primary {
-                        "RAIL_ACTIVE_TEXT"
+                        "ACTIVE_TITLE_TEXT"
                     } else {
                         "TEXT_STRONG"
                     },
@@ -484,5 +484,23 @@ impl Rebuild {
         .ok()?;
         let r = lay.targets.get(name).or_else(|| lay.rects.get(name))?;
         Some((r.x + r.w / 2.0, h - (r.y + r.h / 2.0)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Visual check finding: OK's label was the accent's own blue on the accent fill
+    /// (invisible). It is the Python popup's on_accent ink and reads in both themes.
+    #[test]
+    fn the_ok_label_reads_on_its_button() {
+        for t in [ThemeId::Light, ThemeId::Dark] {
+            let mut r = Rebuild::new(Draft::default(), vec![(8, 2)]);
+            let mut l = DrawList::new(1280, 800, 1).unwrap();
+            r.paint(&mut l, 1280.0, 800.0, t, 1.0).unwrap();
+            let c = super::super::dialog::primary_label_contrast(l, "OK", t);
+            assert!(c >= 4.5, "{t:?}: contrast {c:.2}");
+        }
     }
 }
