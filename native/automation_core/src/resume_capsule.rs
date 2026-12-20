@@ -95,6 +95,7 @@ pub enum ReceiptSource {
     BoxVerification,
     AcceptedReview,
     LocalExport,
+    LocalFileAction,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -116,6 +117,7 @@ pub enum UnresolvedKind {
     PendingToolCalls,
     PendingModelingReview,
     PendingExport,
+    PendingFileAction,
     FailedModelingCall,
     PlanDraft,
     UserFollowUp,

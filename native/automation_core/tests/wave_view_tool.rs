@@ -105,6 +105,7 @@ fn catalog_mcp_and_capability_manifest_gate_narwhal_view() {
             viewport_capture: true,
             frame_view: false,
             show_panel: false,
+            file_actions: false,
             ui_state: false,
         }))
         .unwrap();

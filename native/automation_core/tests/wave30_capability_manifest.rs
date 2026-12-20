@@ -82,6 +82,10 @@ fn metadata_only_manifest_is_read_only_with_modeling_unavailable() {
         "narwhal_curve_samples",
         "narwhal_compare_curves",
         "narwhal_export",
+        "narwhal_save",
+        "narwhal_save_as",
+        "narwhal_open",
+        "narwhal_import",
         "narwhal_capture_view",
     ] {
         let e = entry(&manifest, name);
@@ -655,7 +659,7 @@ fn manifest_entries_cover_agent_surface_exactly() {
     let agent_defs = catalog::agent_definitions();
     let agent_names: Vec<&str> = agent_defs.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, agent_names);
-    assert_eq!(names.len(), 42);
+    assert_eq!(names.len(), 46);
     // No arbitrary command surface is exposed.
     assert!(
         !names
@@ -699,6 +703,10 @@ fn capability_manifest_real_consumers_missing_hooks_refuse() {
     let gated = [
         ("narwhal_model", "host_modeling_review_hook_unavailable"),
         ("narwhal_export", "host_export_destination_hook_unavailable"),
+        ("narwhal_save", "host_file_action_hook_unavailable"),
+        ("narwhal_save_as", "host_file_action_hook_unavailable"),
+        ("narwhal_open", "host_file_action_hook_unavailable"),
+        ("narwhal_import", "host_file_action_hook_unavailable"),
         (
             "narwhal_capture_view",
             "host_viewport_capture_hook_unavailable",
@@ -711,6 +719,7 @@ fn capability_manifest_real_consumers_missing_hooks_refuse() {
         "export_destination": false,
         "viewport_capture": false,
         "frame_view": false,
+        "file_actions": false,
     });
 
     // 1. FFI consumer with modeling scope but hooks omitted (unobserved):
@@ -777,6 +786,7 @@ fn capability_manifest_real_consumers_missing_hooks_refuse() {
         "export_destination": true,
         "viewport_capture": true,
         "frame_view": true,
+        "file_actions": true,
     });
     let build = ffi_exchange(&json!({
         "op": "capability_manifest", "scope": "modeling",
@@ -795,6 +805,18 @@ fn capability_manifest_real_consumers_missing_hooks_refuse() {
         true,
         "Build never substitutes for a NEW export destination choice"
     );
+    for file_tool in [
+        "narwhal_save",
+        "narwhal_save_as",
+        "narwhal_open",
+        "narwhal_import",
+    ] {
+        assert_eq!(
+            entry(manifest, file_tool)["requires_local_review"],
+            true,
+            "Build never substitutes for per-call local consent on {file_tool}"
+        );
+    }
     assert_eq!(
         entry(manifest, "narwhal_capture_view")["requires_local_review"],
         true,
@@ -806,6 +828,7 @@ fn capability_manifest_real_consumers_missing_hooks_refuse() {
     let mut partial_hooks = present_hooks.clone();
     partial_hooks["export_destination"] = json!(false);
     partial_hooks["viewport_capture"] = json!(false);
+    partial_hooks["file_actions"] = json!(false);
     let partial = ffi_exchange(&json!({
         "op": "capability_manifest", "scope": "modeling",
         "hooks": partial_hooks, "local_review_required": false,
@@ -814,6 +837,10 @@ fn capability_manifest_real_consumers_missing_hooks_refuse() {
     assert_eq!(entry(manifest, "narwhal_model")["executable"], true);
     for (name, blocker) in [
         ("narwhal_export", "host_export_destination_hook_unavailable"),
+        ("narwhal_save", "host_file_action_hook_unavailable"),
+        ("narwhal_save_as", "host_file_action_hook_unavailable"),
+        ("narwhal_open", "host_file_action_hook_unavailable"),
+        ("narwhal_import", "host_file_action_hook_unavailable"),
         (
             "narwhal_capture_view",
             "host_viewport_capture_hook_unavailable",

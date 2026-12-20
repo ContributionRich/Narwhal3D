@@ -2490,6 +2490,10 @@ pub fn mcp_schema(name: &str) -> Value {
         "narwhal.capture_view_result" => crate::visual::mcp_schema(true),
         "narwhal.export" => crate::export_action::mcp_schema(false),
         "narwhal.export_result" => crate::export_action::mcp_schema(true),
+        "narwhal.save" | "narwhal.save_as" | "narwhal.open" | "narwhal.import" => {
+            crate::file_action::mcp_schema(false)
+        }
+        "narwhal.file_action_result" => crate::file_action::mcp_schema(true),
         "narwhal.curve_samples" => crate::curve_inspection::samples_schema(),
         "narwhal.compare_curves" => crate::curve_inspection::compare_schema(),
         "narwhal.pinned_read" => crate::pinned_reads::schema(),
@@ -2571,6 +2575,16 @@ pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result
     }
     if matches!(name, "narwhal.export" | "narwhal.export_result") {
         return crate::export_action::validate_mcp(args, name == "narwhal.export_result");
+    }
+    if matches!(
+        name,
+        "narwhal.save"
+            | "narwhal.save_as"
+            | "narwhal.open"
+            | "narwhal.import"
+            | "narwhal.file_action_result"
+    ) {
+        return crate::file_action::validate_mcp(args, name == "narwhal.file_action_result");
     }
     if name == "narwhal.curve_samples" {
         return crate::curve_inspection::validate_samples(args);

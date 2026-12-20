@@ -69,6 +69,8 @@ class ModelingHost(unittest.TestCase):
         reader=ai_modeling.ModelingReader(self.app,'test',DOC,lambda:None)
         self.addCleanup(reader.close)
         hooks=reader._host_hooks()
+        if bpy.app.background:
+            self.assertFalse(hooks['file_actions'])
         manifest=reader.read('narwhal.capabilities',{})
         self.assertEqual(manifest['reader_scope'],'modeling')
         self.assertTrue(manifest['local_review_required_for_modeling'])
@@ -77,6 +79,10 @@ class ModelingHost(unittest.TestCase):
         for name,field,blocker in (
                 ('narwhal_model','modeling_review','host_modeling_review_hook_unavailable'),
                 ('narwhal_export','export_destination','host_export_destination_hook_unavailable'),
+                ('narwhal_save','file_actions','host_file_action_hook_unavailable'),
+                ('narwhal_save_as','file_actions','host_file_action_hook_unavailable'),
+                ('narwhal_open','file_actions','host_file_action_hook_unavailable'),
+                ('narwhal_import','file_actions','host_file_action_hook_unavailable'),
                 ('narwhal_capture_view','viewport_capture','host_viewport_capture_hook_unavailable'),
                 ('narwhal_frame','frame_view','host_frame_view_hook_unavailable'),
                 ('narwhal_view','frame_view','host_frame_view_hook_unavailable')):

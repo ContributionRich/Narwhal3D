@@ -3,7 +3,7 @@
 //! document mutations and historical local export outcomes. Never carries live
 //! authority, file paths, images, provider narration, or secret bytes.
 
-use crate::{catalog, export_action, modeling, resume_capsule};
+use crate::{catalog, export_action, file_action, modeling, resume_capsule};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
@@ -22,6 +22,7 @@ const MAX_CALL_ID_BYTES: usize = 96;
 pub enum EventCategory {
     Modeling,
     Export,
+    FileAction,
     Session,
 }
 
@@ -35,6 +36,7 @@ pub enum TimelineState {
     Refused,
     Cancelled,
     Exported,
+    Completed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,6 +58,15 @@ pub(crate) struct ExportTransition {
     pub format: export_action::Format,
     pub object_ids: Vec<String>,
     pub file_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileActionTransition {
+    pub call_id: String,
+    pub kind: file_action::FileActionKind,
+    pub outcome: file_action::Outcome,
+    pub file_bytes: u64,
+    pub object_count: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -262,6 +273,45 @@ impl Timeline {
         );
     }
 
+    pub(crate) fn record_file_action(&mut self, event: FileActionTransition) {
+        let completed = event.outcome == file_action::Outcome::Completed;
+        let state = if completed {
+            TimelineState::Completed
+        } else if event.outcome == file_action::Outcome::Canceled {
+            TimelineState::Cancelled
+        } else {
+            TimelineState::Refused
+        };
+        let document_mutated = completed
+            && matches!(
+                event.kind,
+                file_action::FileActionKind::Open | file_action::FileActionKind::Import
+            );
+        let transition = match event.kind {
+            file_action::FileActionKind::Save => "file_save",
+            file_action::FileActionKind::SaveAs => "file_save_as",
+            file_action::FileActionKind::Open => "file_open",
+            file_action::FileActionKind::Import => "file_import",
+        };
+        self.push_event(
+            EventCategory::FileAction,
+            state,
+            transition,
+            &event.call_id,
+            document_mutated,
+            false,
+            false,
+            document_mutated,
+            Some(event.outcome.code()),
+            Vec::new(),
+            event.object_count as usize,
+            false,
+            None,
+            None,
+            (event.file_bytes > 0).then_some(event.file_bytes),
+        );
+    }
+
     pub(crate) fn record_cancelled(&mut self, call_ids: Vec<String>) {
         if call_ids.is_empty() {
             self.push_event(
@@ -327,6 +377,36 @@ impl Timeline {
                         true,
                         false,
                         Some(if exported { "exported" } else { "not_exported" }),
+                        object_ids,
+                        object_count,
+                        false,
+                        None,
+                        None,
+                        None,
+                    );
+                }
+                resume_capsule::ReceiptSource::LocalFileAction => {
+                    let completed = receipt.confirmed;
+                    let state = if completed {
+                        TimelineState::Completed
+                    } else {
+                        TimelineState::Refused
+                    };
+                    let document_mutated = completed && receipt.applied;
+                    self.push_event(
+                        EventCategory::FileAction,
+                        state,
+                        "resumed_receipt",
+                        &receipt.call_id,
+                        document_mutated,
+                        false,
+                        true,
+                        document_mutated,
+                        Some(if completed {
+                            "completed"
+                        } else {
+                            "not_completed"
+                        }),
                         object_ids,
                         object_count,
                         false,
