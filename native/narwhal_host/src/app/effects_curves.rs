@@ -1487,6 +1487,38 @@ mod tests {
         assert_eq!(names(&a), vec![l1, l2], "one Undo restores both lines");
     }
 
+    #[cfg(has_opennurbs)]
+    #[test]
+    fn fillet_dynamic_yes_commits_exact_arc_in_one_undo_matching_preview() {
+        let (mut a, l1, l2) = corner();
+        typed(&mut a, &format!("Fillet\nDynamic=Yes\n{l1}\n{l2}\n"));
+        assert!(
+            a.prompt()
+                .starts_with("Specify fillet radius, or pick two points"),
+            "{}",
+            a.prompt()
+        );
+        typed(&mut a, "1,1,0\n");
+        assert!(a.prompt().starts_with("Second point for radius"));
+        let (x, y) = crate::snap::project(a.scene.camera(), [3.5, 1.0, 0.0]).unwrap();
+        a.cursor(x, y);
+        assert!(a.hud.marks.preview.len() >= 64);
+        typed(&mut a, "3.5,1,0\n");
+        assert_eq!(a.scene.doc.objects.len(), 3, "{:?}", a.hud.cmd.transcript());
+        assert!(a.hud.marks.preview.is_empty());
+        let arc = (0..3)
+            .find(|k| curve(&a, *k).1.iter().any(|w| (w - 1.0).abs() > 1e-12))
+            .expect("a rational arc");
+        let (s, e) = ends(&a, arc);
+        assert!(
+            (near(s, [2.5, 0.0, 0.0]) && near(e, [0.0, 2.5, 0.0]))
+                || (near(e, [2.5, 0.0, 0.0]) && near(s, [0.0, 2.5, 0.0])),
+            "{s:?} {e:?}"
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), vec![l1, l2], "one Undo restores both lines");
+    }
+
     #[test]
     fn chamfer_cuts_both_lines_and_adds_the_exact_chamfer_line() {
         let (mut a, l1, l2) = corner();

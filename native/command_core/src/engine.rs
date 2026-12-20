@@ -7006,11 +7006,22 @@ impl Session {
         }
     }
 
-    /// A solid primitive's display-only wireframe at `cursor` (`None`: not one of them).
+    /// A solid primitive's (or Cylinder's / Fillet Dynamic=Yes's) display-only wireframe at
+    /// `cursor` (`None`: not one of them).
     pub fn primitive_preview(&self, cursor: [f64; 3]) -> Option<Vec<Vec<[f64; 3]>>> {
+        self.dynamic_preview(Some(cursor))
+    }
+
+    /// Display-only wireframe preview for an optional `cursor` (`None` when the cursor
+    /// is outside a viewport, used by `Fillet Dynamic=Yes` before picking radius points).
+    pub fn dynamic_preview(&self, cursor: Option<[f64; 3]>) -> Option<Vec<Vec<[f64; 3]>>> {
         if self.state != State::Active {
             return None;
         }
+        if self.command == Some(CommandId::Fillet) {
+            return self.corner.preview(&self.protocol, cursor);
+        }
+        let cursor = cursor?;
         if let Some(w) = self.curve_preview(cursor) {
             return Some(w);
         }
@@ -7030,6 +7041,9 @@ impl Session {
         }
         if self.command == Some(CommandId::Curvature) {
             return Ok(self.curvature.preview_points());
+        }
+        if self.command == Some(CommandId::Fillet) {
+            return Ok(self.corner.preview_points());
         }
         let mut points: Vec<[f64; 3]> = self
             .protocol

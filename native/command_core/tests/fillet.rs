@@ -224,7 +224,8 @@ fn a_radius_that_is_not_positive_is_refused_and_the_old_one_kept() {
     assert_eq!(r.message, "Fillet: the radius must be positive");
     assert!(r.prompt.contains("Radius=1 "), "{}", r.prompt);
     let r = d.line("Dynamic=Yes");
-    assert_eq!(r.message, "Fillet: Dynamic=True is not implemented yet");
+    assert!(r.prompt.contains("Dynamic=Yes"), "{}", r.prompt);
+    let r = d.line("Dynamic=No");
     assert!(r.prompt.contains("Dynamic=No"), "{}", r.prompt);
 }
 
@@ -534,4 +535,194 @@ fn a_typed_radius_or_distances_is_remembered_even_when_cancelled() {
             vec![("Distances", Value::Text("2,1".into()))]
         ))
     );
+}
+
+#[test]
+fn dynamic_yes_two_point_preview_equals_result_and_supports_all_step2_paths() {
+    let (mut d, _) = Drive::new(CommandId::Fillet, &[]);
+    let r = d.line("Dynamic=Yes");
+    assert!(r.prompt.contains("Dynamic=Yes"), "{}", r.prompt);
+
+    // Before both curves are picked/fed, no dynamic preview is active.
+    d.line("LineA");
+    assert!(d.session.dynamic_preview(Some([2.0, 0.0, 0.0])).is_none());
+
+    // After both curves are chosen, host feeds curves and enters step 2 (Distance prompt).
+    let r2 = d.line("LineB");
+    assert_eq!(r2.transition, Transition::Prompt);
+    assert_eq!(
+        d.role(),
+        (ROLE_CURVES, 0, vec!["LineA".into(), "LineB".into()])
+    );
+    assert_eq!(d.input(Input::Text("2")), Err(Error::Unsupported));
+    d.curve(line_curve("LineA", 0, [10.0, 0.0, 0.0], [0.0, 0.0, 0.0]));
+    let r_step2 = d.curve(line_curve("LineB", 0, [0.0, 0.0, 0.0], [0.0, 10.0, 0.0]));
+    assert_eq!(r_step2.transition, Transition::Prompt);
+    assert!(
+        r_step2
+            .prompt
+            .starts_with("Specify fillet radius, or pick two points <1.000>"),
+        "{}",
+        r_step2.prompt
+    );
+
+    // Before first radius point, typed/default Radius=1 previews even with cursor=None.
+    let initial_wires = d.session.dynamic_preview(None).expect("preview active");
+    assert_eq!(initial_wires.len(), 3);
+    assert_eq!(initial_wires[0].len(), 65);
+    for p in &initial_wires[0] {
+        let dist_c = ((p[0] - 1.0).dpowi(2) + (p[1] - 1.0).dpowi(2) + p[2].dpowi(2)).sqrt();
+        assert!((dist_c - 1.0).abs() < 1e-9, "dist={dist_c}");
+    }
+
+    // First radius point via Input::Point([1,1,0]) switches to second-point prompt.
+    let r_p1 = d.input(Input::Point([1.0, 1.0, 0.0])).unwrap();
+    assert_eq!(r_p1.transition, Transition::Prompt);
+    assert!(
+        r_p1.prompt.starts_with("Second point for radius"),
+        "{}",
+        r_p1.prompt
+    );
+    assert_eq!(d.session.preview_points().unwrap(), vec![[1.0, 1.0, 0.0]]);
+
+    // Coincident cursor gives empty preview without ending command; (3.5,1,0) gives R=2.5.
+    assert!(d
+        .session
+        .dynamic_preview(Some([1.0, 1.0, 0.0]))
+        .unwrap()
+        .is_empty());
+    let wires = d
+        .session
+        .dynamic_preview(Some([3.5, 1.0, 0.0]))
+        .expect("preview wires");
+    assert_eq!(wires.len(), 3);
+    assert_eq!(wires[0].len(), 65);
+    for p in &wires[0] {
+        let dist_c = ((p[0] - 2.5).dpowi(2) + (p[1] - 2.5).dpowi(2) + p[2].dpowi(2)).sqrt();
+        assert!((dist_c - 2.5).abs() < 1e-9, "preview R=2.5, got {dist_c}");
+    }
+    assert!(close(wires[0][0], [2.5, 0.0, 0.0], 1e-9));
+    assert!(close(wires[0][64], [0.0, 2.5, 0.0], 1e-9));
+
+    // Zero-distance second pick is refused and stays at second-point prompt.
+    let r_zero = d.input(Input::Point([1.0, 1.0, 0.0])).unwrap();
+    assert_eq!(r_zero.message, "Fillet: the radius must be positive");
+    assert_eq!(r_zero.transition, Transition::Prompt);
+
+    // Oversized cursor radius produces empty preview without breaking the session.
+    assert!(d
+        .session
+        .dynamic_preview(Some([51.0, 1.0, 0.0]))
+        .unwrap()
+        .is_empty());
+
+    // Second point (3.5,1,0) commits exact R=2.5 NURBS arc matching the preview.
+    let r_done = d.input(Input::Point([3.5, 1.0, 0.0])).unwrap();
+    assert_eq!(r_done.transition, Transition::Effect, "{}", r_done.message);
+    let (_, _, curves) = d.effect(&r_done);
+    let arc = &in_group(&curves, 2)[0];
+    assert_eq!(
+        (arc.kind, arc.degree(), arc.rational()),
+        (KIND_ARC, 2, true)
+    );
+    assert!(close(ends(arc).0, [2.5, 0.0, 0.0], 1e-12));
+    assert!(close(ends(arc).1, [0.0, 2.5, 0.0], 1e-12));
+    for i in 0..=8 {
+        let p = at(arc, f64::from(i) / 8.0);
+        let r = ((p[0] - 2.5).dpowi(2) + (p[1] - 2.5).dpowi(2)).sqrt();
+        assert!((r - 2.5).abs() < 1e-12, "exact R=2.5, got {r}");
+    }
+    let done = d.applied(&r_done, "Curve 03");
+    assert_eq!(done.transition, Transition::Done);
+    assert_eq!(
+        done.message,
+        "Fillet: fillet R2.5 -> Curve 03 (inputs trimmed)"
+    );
+}
+
+#[test]
+fn dynamic_yes_typed_radius_option_trim_no_enter_toggle_no_and_cancel() {
+    // 1) Dynamic=Yes + Trim=No + Radius=2 -> 1-row arc preview, bare number 2.25 commits R=2.25.
+    let (mut d, _) = Drive::new(CommandId::Fillet, &[]);
+    d.line("Dynamic=Yes");
+    d.line("Trim=No");
+    d.line("Radius=2");
+    d.line("LineA");
+    d.line("LineB");
+    d.curve(line_curve("LineA", 0, [10.0, 0.0, 0.0], [0.0, 0.0, 0.0]));
+    let r2 = d.curve(line_curve("LineB", 0, [0.0, 0.0, 0.0], [0.0, 10.0, 0.0]));
+    assert!(
+        r2.prompt
+            .starts_with("Specify fillet radius, or pick two points <2.000>"),
+        "{}",
+        r2.prompt
+    );
+    let wires = d.session.dynamic_preview(Some([9.0, 9.0, 0.0])).unwrap();
+    assert_eq!(wires.len(), 1, "Trim=No emits only the arc row");
+    for p in &wires[0] {
+        let dist_c = ((p[0] - 2.0).dpowi(2) + (p[1] - 2.0).dpowi(2)).sqrt();
+        assert!((dist_c - 2.0).abs() < 1e-9);
+    }
+    let r_neg = d.line("-0.5");
+    assert_eq!(r_neg.message, "Fillet: the radius must be positive");
+    assert_eq!(r_neg.transition, Transition::Prompt);
+    let r_num = d.line("2.25");
+    assert_eq!(r_num.transition, Transition::Effect, "{}", r_num.message);
+    let (_, _, curves) = d.effect(&r_num);
+    let arc = &in_group(&curves, 2)[0];
+    assert!(close(ends(arc).0, [2.25, 0.0, 0.0], 1e-12));
+    assert!(close(ends(arc).1, [0.0, 2.25, 0.0], 1e-12));
+
+    // 2) Enter at step 2 before picking point 1 accepts current Radius=3.
+    let (mut d2, _) = Drive::new(CommandId::Fillet, &[]);
+    d2.line("Dynamic=Yes");
+    d2.line("LineA");
+    d2.line("LineB");
+    d2.curve(line_curve("LineA", 0, [10.0, 0.0, 0.0], [0.0, 0.0, 0.0]));
+    d2.curve(line_curve("LineB", 0, [0.0, 0.0, 0.0], [0.0, 10.0, 0.0]));
+    let r_opt = d2.line("Radius=3");
+    assert!(r_opt.prompt.contains("<3.000>"), "{}", r_opt.prompt);
+    let r_enter = d2.input(Input::Enter).unwrap();
+    assert_eq!(
+        r_enter.transition,
+        Transition::Effect,
+        "{}",
+        r_enter.message
+    );
+    let (_, _, curves2) = d2.effect(&r_enter);
+    assert!(close(
+        ends(&in_group(&curves2, 2)[0]).0,
+        [3.0, 0.0, 0.0],
+        1e-12
+    ));
+
+    // 3) Toggling Dynamic=No at step 2 (even after first point) commits with Radius=1.75.
+    let (mut d3, _) = Drive::new(CommandId::Fillet, &[]);
+    d3.line("Dynamic=Yes");
+    d3.line("Radius=1.75");
+    d3.line("LineA");
+    d3.line("LineB");
+    d3.curve(line_curve("LineA", 0, [10.0, 0.0, 0.0], [0.0, 0.0, 0.0]));
+    d3.curve(line_curve("LineB", 0, [0.0, 0.0, 0.0], [0.0, 10.0, 0.0]));
+    d3.line("0,0,0");
+    let r_off = d3.line("Dynamic=No");
+    assert_eq!(r_off.transition, Transition::Effect, "{}", r_off.message);
+    let (_, _, curves3) = d3.effect(&r_off);
+    assert!(close(
+        ends(&in_group(&curves3, 2)[0]).0,
+        [1.75, 0.0, 0.0],
+        1e-12
+    ));
+
+    // 4) Empty Enter after picking first radius point cancels cleanly.
+    let (mut d4, _) = Drive::new(CommandId::Fillet, &[]);
+    d4.line("Dynamic=Yes");
+    d4.line("LineA");
+    d4.line("LineB");
+    d4.curve(line_curve("LineA", 0, [10.0, 0.0, 0.0], [0.0, 0.0, 0.0]));
+    d4.curve(line_curve("LineB", 0, [0.0, 0.0, 0.0], [0.0, 10.0, 0.0]));
+    d4.line("0,0,0");
+    let r_cancel = d4.input(Input::Enter).unwrap();
+    assert_eq!(r_cancel.transition, Transition::Cancelled);
+    assert_eq!(r_cancel.message, "Fillet cancelled");
 }
