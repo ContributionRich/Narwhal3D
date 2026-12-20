@@ -702,6 +702,20 @@ impl Document {
             } else {
                 format!("{} ({id:?})", object.attributes.name)
             };
+            // A master snapshot (a .3dm's embedded `native_master`, kernel.compact_loaded_
+            // recipe): its bytes ARE the master, taken as stored (never re-serialized), and
+            // the recipe is kept as the verified ref to them.
+            if let Some(data) = object.geometry.recipe().and_then(recipe::snapshot_bytes) {
+                match self.adopt_snapshot(id, data) {
+                    Ok(()) => continue,
+                    Err(why) => {
+                        lost.push(format!(
+                            "{name} keeps its brep without an exact master: {why}"
+                        ));
+                        continue;
+                    }
+                }
+            }
             let built = match object.geometry.recipe() {
                 None => Err("it has no recipe".to_string()),
                 Some(raw) => match recipe::ref_sha(raw) {
@@ -728,6 +742,28 @@ impl Document {
             }
         }
         lost
+    }
+
+    fn adopt_snapshot(&mut self, id: Id, data: Vec<u8>) -> std::result::Result<(), String> {
+        let master = Master::measure(data.into()).map_err(|e| e.message().to_string())?;
+        let sha = narwhal::hex(&master.sha256);
+        let raw = self.objects[&id]
+            .geometry
+            .recipe()
+            .unwrap_or_default()
+            .to_string();
+        let compact = recipe::compact(&raw, &sha).map_err(|e| e.message().to_string())?;
+        let archive = self
+            .geometry_archive(id)
+            .map_err(|e| e.message().to_string())?;
+        let bytes = ffi::set_user_string(&archive, RECIPE_KEY, Some(&compact))
+            .map_err(|e| e.message().to_string())?;
+        let geometry = geometry_from(bytes.into()).map_err(|e| e.message().to_string())?;
+        self.ref_bytes.insert(sha, master.bintools.clone());
+        let object = self.objects.get_mut(&id).expect("listed");
+        object.geometry = geometry;
+        object.master = Some(master);
+        Ok(())
     }
 
     fn from_native(native: ffi::Model, path: Option<PathBuf>) -> Result<Self> {
@@ -1729,6 +1765,18 @@ impl Document {
                     };
                     bytes = Some(ffi::set_user_string(&base, RECIPE_KEY, Some(&embedded))?.into());
                 }
+            }
+            // A master with no recipe at all (a STEP import, a local edit, a Boolean of
+            // masters): a plain .3dm carries its exact bytes as a `native_master` recipe,
+            // as the app's occt_backend.native_master_recipe, so Open restores the master.
+            if let (false, Some(master), None) = (narwhal, &object.master, object.geometry.recipe())
+            {
+                let base = match &bytes {
+                    Some(b) => b.clone(),
+                    None => self.geometry_archive(object.id)?,
+                };
+                let snapshot = recipe::snapshot(&master.bintools);
+                bytes = Some(ffi::set_user_string(&base, RECIPE_KEY, Some(&snapshot))?.into());
             }
             if narwhal {
                 if let Some(digest) = &own {

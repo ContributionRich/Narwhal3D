@@ -8476,6 +8476,214 @@ mod exact_solids {
         assert!((lo_x(&m) + 2.0).abs() < 1e-9);
     }
 
+    /// #1304 acceptance on a master-only solid: Rotate/Scale/Mirror transform the master
+    /// in OCCT (still 3 faces {CYLINDER:1, PLANE:2}); a moved master saved and reopened
+    /// exports STEP from its NEW position; Union and Intersection with a master stay exact
+    /// and airtight; and Undo restores the original master BYTES, not just its bounds.
+    #[test]
+    fn master_only_transforms_reopen_and_undo_restore_exact_bytes() {
+        let mut a = app();
+        let bytes = crate::exact::replay(r#"{"kind":"cylinder","radius":2,"height":4}"#).unwrap();
+        let cyl = a
+            .history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Master(bytes)),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        a.sync();
+        let held = |a: &App, name: &str| {
+            let o = a
+                .scene
+                .doc
+                .objects
+                .iter()
+                .find(|o| o.id_string() == name)
+                .unwrap_or_else(|| panic!("{name} shown: {:?}", a.hud.cmd.transcript()));
+            let h = a
+                .history
+                .authority
+                .as_ref()
+                .unwrap()
+                .doc
+                .object(narwhal_host_document::Id(o.id))
+                .unwrap()
+                .clone();
+            let m = h
+                .master
+                .unwrap_or_else(|| panic!("{name}: no OCCT master {:?}", a.hud.cmd.transcript()));
+            // No recipe is invented; a reopened .3dm keeps only the verified ref to its
+            // OWN master (the app's kernel.compact_loaded_recipe).
+            if let Some(r) = h.geometry.recipe() {
+                let sha: String = m.sha256.iter().map(|b| format!("{b:02x}")).collect();
+                let v: serde_json::Value = serde_json::from_str(r).unwrap();
+                assert_eq!(
+                    v["kind"], "native_master_ref",
+                    "{name}: invented recipe {r}"
+                );
+                assert_eq!(v["sha256"], sha.as_str(), "{name}: {r}");
+                assert!(v.get("xform").is_none(), "{name}: {r}");
+            }
+            (m.bintools.to_vec(), m.summary.as_ref().clone())
+        };
+        let b = |m: &serde_json::Map<String, serde_json::Value>, k: usize| {
+            m["bounds"][k].as_f64().unwrap()
+        };
+        let vol = |m: &serde_json::Map<String, serde_json::Value>| m["volume"].as_f64().unwrap();
+        let pi16 = std::f64::consts::PI * 16.0;
+        let cyl_types = serde_json::json!({"CYLINDER": 1, "PLANE": 2});
+        let (original, m0) = held(&a, &cyl);
+        let undos = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+
+        // Moved to x in [8,12], then Rotate 90 about the origin: x bounds become y bounds.
+        typed(&mut a, &format!("Move\n{cyl}\n\n0,0,0\n10,0,0\n"));
+        let (moved, m) = held(&a, &cyl);
+        assert!((b(&m, 0) - 8.0).abs() < 1e-9, "{m:?}");
+        let n = undos(&a);
+        typed(&mut a, &format!("Rotate\n{cyl}\n\n0,0,0\n90\n"));
+        assert_eq!(undos(&a), n + 1, "{:?}", a.hud.cmd.transcript());
+        let (_, m) = held(&a, &cyl);
+        assert_eq!(m["face_types"], cyl_types);
+        assert!(
+            (b(&m, 1) - 8.0).abs() < 1e-9 && b(&m, 0).abs() < 2.0 + 1e-9,
+            "{m:?} {:?}",
+            a.hud.cmd.transcript()
+        );
+        assert!((vol(&m) - pi16).abs() < 1e-9);
+        typed(&mut a, "Undo\n");
+        assert_eq!(
+            held(&a, &cyl).0,
+            moved,
+            "Undo restores the moved master's bytes"
+        );
+
+        // Scale 2 about the origin: exact, volume x8, still a true cylinder.
+        typed(&mut a, &format!("Scale\n{cyl}\n\n0,0,0\n2\n"));
+        let (_, m) = held(&a, &cyl);
+        assert_eq!(m["face_types"], cyl_types);
+        assert!((b(&m, 0) - 16.0).abs() < 1e-9, "{m:?}");
+        assert!((vol(&m) - 8.0 * pi16).abs() < 1e-9, "{m:?}");
+        typed(&mut a, "Undo\n");
+        assert_eq!(held(&a, &cyl).0, moved);
+
+        // Mirror across the y-z plane through the origin: x in [-12, -8], airtight.
+        // Mirror copies by default: the copy is a new master-only object.
+        typed(&mut a, &format!("Mirror\n{cyl}\n\n0,0,0\n0,1,0\n"));
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(
+            held(&a, &cyl).0,
+            moved,
+            "the mirrored original is unchanged"
+        );
+        let mirrored = a.scene.doc.objects[1].id_string();
+        let (_, m) = held(&a, &mirrored);
+        assert_eq!(m["face_types"], cyl_types);
+        assert!(
+            (b(&m, 0) + 12.0).abs() < 1e-9 && (b(&m, 3) + 8.0).abs() < 1e-9,
+            "{m:?}"
+        );
+        assert_eq!(m["airtight"], serde_json::Value::Bool(true));
+        assert!(
+            (vol(&m) - pi16).abs() < 1e-9,
+            "mirror keeps a positive volume: {m:?}"
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(held(&a, &cyl).0, moved);
+
+        // Saved and reopened, the moved master exports from x in [8, 12].
+        let dir = std::env::temp_dir().join(format!("nw-c1304-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("moved.3dm");
+        typed(&mut a, &format!("Save {}\n", file.display()));
+        assert!(last(&a).starts_with("Saved "), "{}", last(&a));
+        let mut r = app();
+        typed(&mut r, &format!("Open {}\n", file.display()));
+        assert_eq!(r.scene.doc.objects.len(), 1, "{:?}", r.hud.cmd.transcript());
+        let (reopened, m) = held(&r, &cyl);
+        assert_eq!(reopened, moved, "the reopened master is the moved bytes");
+        assert!((b(&m, 0) - 8.0).abs() < 1e-9, "{m:?}");
+        let step = dir.join("moved.step");
+        r.select_names(std::slice::from_ref(&cyl));
+        typed(&mut r, &format!("Export {}\n", step.display()));
+        assert!(last(&r).starts_with("Exported 1"), "{}", last(&r));
+        let text = std::fs::read_to_string(&step).unwrap();
+        assert!(text.contains("CYLINDRICAL_SURFACE"));
+        let xs: Vec<f64> = text
+            .match_indices("CARTESIAN_POINT")
+            .filter_map(|(i, _)| {
+                let t = &text[i..];
+                // CARTESIAN_POINT('',(x,y,z))
+                let open = t.find(",(")? + 2;
+                let close = t[open..].find(')')? + open;
+                // 3D points only (pcurves carry 2D parameter points).
+                let c: Vec<&str> = t[open..close].split(',').collect();
+                (c.len() == 3).then(|| c[0].trim().parse().ok())?
+            })
+            .collect();
+        assert!(!xs.is_empty());
+        assert!(
+            // The file's world placement sits at 0; every geometric point is in [8, 12]
+            // (unmoved, the seam would be at x = 2 and the axis at 0 only).
+            xs.iter()
+                .all(|&x| x == 0.0 || (8.0 - 1e-6..=12.0 + 1e-6).contains(&x))
+                && xs.iter().any(|&x| (x - 12.0).abs() < 1e-6)
+                && xs.iter().filter(|&&x| (x - 10.0).abs() < 1e-6).count() >= 2,
+            "STEP points outside the moved position: {xs:?}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+
+        // Union and Intersection of a recipe box with the moved master: exact, airtight.
+        let bx = a
+            .history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Recipe(
+                    r#"{"kind":"box","dx":4,"dy":4,"dz":2,"xform":[1,0,0,8,0,1,0,0,0,0,1,1,0,0,0,1]}"#
+                        .into(),
+                )),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        a.sync();
+        let n = undos(&a);
+        typed(&mut a, &format!("BooleanIntersection\n{bx}\n\n{cyl}\n\n"));
+        assert!(last(&a).starts_with("Created "), "{}", last(&a));
+        assert_eq!(undos(&a), n + 1);
+        let made = last(&a)["Created ".len()..].trim().to_string();
+        let (_, m) = held(&a, &made);
+        // Box x in [8,12], y in [0,4], z in [1,3]: half the disc (y >= 0) times height 2.
+        assert_eq!(m["airtight"], serde_json::Value::Bool(true), "{m:?}");
+        assert_eq!(
+            m["face_types"],
+            serde_json::json!({"CYLINDER": 1, "PLANE": 3}),
+            "{m:?}"
+        );
+        assert!((vol(&m) - std::f64::consts::PI * 4.0).abs() < 1e-9, "{m:?}");
+        typed(&mut a, "Undo\n");
+        typed(&mut a, &format!("BooleanUnion\n{bx}\n{cyl}\n\n"));
+        assert!(last(&a).starts_with("Created "), "{}", last(&a));
+        let made = last(&a)["Created ".len()..].trim().to_string();
+        let (_, m) = held(&a, &made);
+        assert_eq!(m["airtight"], serde_json::Value::Bool(true), "{m:?}");
+        let pi4 = std::f64::consts::PI * 4.0;
+        assert!((vol(&m) - (pi16 + 32.0 - pi4)).abs() < 1e-9, "{m:?}");
+        assert!(m["face_types"]["CYLINDER"].as_u64().unwrap() >= 1, "{m:?}");
+
+        // Undo all the way back: the ORIGINAL master bytes, byte for byte.
+        while undos(&a) > 0 && a.scene.doc.objects.iter().any(|o| o.id_string() != cyl)
+            || held(&a, &cyl).1["bounds"][0].as_f64().unwrap() > 0.0
+        {
+            typed(&mut a, "Undo\n");
+        }
+        let (back, m) = held(&a, &cyl);
+        assert_eq!(
+            back, original,
+            "Undo restores the original master bytes exactly"
+        );
+        assert_eq!(m, m0);
+    }
+
     /// Delete with a picked face removes THAT face exactly: the box becomes an open
     /// polysurface of 5 planar faces (not airtight, no recipe), one Undo; DeleteFace
     /// does the same, and picked edges are still refused by name.

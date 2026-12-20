@@ -104,6 +104,55 @@ pub fn ref_sha(raw: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// occt_backend.native_master_recipe: exact BinTools bytes as a top-level `native_master`
+/// recipe, so a master with no construction recipe travels in a plain `.3dm`.
+pub fn snapshot(bytes: &[u8]) -> String {
+    let mut recipe = Map::new();
+    recipe.insert("kind".into(), Value::from("native_master"));
+    recipe.insert("encoding".into(), Value::from("OCCT BinTools"));
+    recipe.insert(
+        "data".into(),
+        Value::from(base64::engine::general_purpose::STANDARD.encode(bytes)),
+    );
+    dumps(&Value::Object(recipe))
+}
+
+/// The exact bytes of a top-level `native_master` recipe that is only a snapshot (no
+/// transform or other key), decoded as stored; `None` for anything else.
+pub fn snapshot_bytes(raw: &str) -> Option<Vec<u8>> {
+    if !raw.contains("native_master") {
+        return None;
+    }
+    let recipe = parse(raw).ok()?;
+    if recipe.get("kind").and_then(Value::as_str) != Some("native_master")
+        || recipe
+            .get("encoding")
+            .and_then(Value::as_str)
+            .unwrap_or("OCCT BinTools")
+            != "OCCT BinTools"
+        || recipe
+            .keys()
+            .any(|k| !matches!(k.as_str(), "kind" | "encoding" | "data" | "wrapper_type"))
+    {
+        return None;
+    }
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(recipe.get("data")?.as_str()?)
+        .ok()?;
+    (!data.is_empty()).then_some(data)
+}
+
+/// kernel.compact_recipe: a top-level embedded `native_master` replaced by its verified
+/// ref (`sha256` = the bytes' digest, which the caller registers).
+pub fn compact(raw: &str, sha256: &str) -> Result<String> {
+    let mut recipe = parse(raw)?;
+    recipe.remove("data");
+    recipe.insert("kind".into(), Value::from(REF_KIND));
+    recipe.insert("encoding".into(), Value::from("OCCT BinTools"));
+    recipe.insert("sha256".into(), Value::from(sha256));
+    Ok(dumps(&Value::Object(recipe)))
+}
+
 /// kernel.expand_recipe: the ref replaced by its embedded exact bytes.
 pub fn embed(raw: &str, bytes: &[u8]) -> Result<String> {
     let mut recipe = parse(raw)?;
