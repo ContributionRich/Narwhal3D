@@ -488,8 +488,8 @@ fn closed_planar(c: &crate::document::NurbsCurve) -> bool {
 pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
 
 /// Catalog commands the host runs itself (structure, control points, selection,
-/// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 75] = [
+/// clipboard, mode settings).
+pub const HOST_RUN_COMMANDS: [&str; 80] = [
     "Text",
     "Leader",
     "Dim",
@@ -509,6 +509,11 @@ pub const HOST_RUN_COMMANDS: [&str; 75] = [
     "DisableOsnap",
     "Ortho",
     "Snap",
+    "SetOrtho",
+    "SetSnap",
+    "ProjectOsnap",
+    "SnapToLocked",
+    "GumballAlignment",
     "Gumball",
     "HideSwap",
     "LockSwap",
@@ -2718,7 +2723,7 @@ impl App {
         if let Some(c) = self.select_command(line) {
             return c;
         }
-        if let Some(c) = self.mode_command(word) {
+        if let Some(c) = self.mode_command(line) {
             return c;
         }
         if let Some(c) = self.sel_more_command(word) {
@@ -3090,10 +3095,13 @@ impl App {
         best.map(|(_, n, e)| (n, e))
     }
 
-    /// Status toggles (DisableOsnap, Ortho, Snap, Gumball), visibility swaps
-    /// (HideSwap, LockSwap, Isolate, Unisolate; each ONE Undo step) and Flip (selected
-    /// curves reversed exactly, one Undo step).
-    fn mode_command(&mut self, word: &str) -> Option<Changed> {
+    /// Status toggles (DisableOsnap, Ortho, Snap, Gumball, SetOrtho, SetSnap, ProjectOsnap,
+    /// SnapToLocked), visibility swaps (HideSwap, LockSwap, Isolate, Unisolate; each ONE
+    /// Undo step) and Flip (selected curves reversed exactly, one Undo step).
+    fn mode_command(&mut self, line: &str) -> Option<Changed> {
+        let mut words = line.split_whitespace();
+        let word = words.next()?;
+        let arg = words.next();
         let name = [
             "DisableOsnap",
             "Ortho",
@@ -3104,6 +3112,11 @@ impl App {
             "Isolate",
             "Unisolate",
             "Flip",
+            "SetOrtho",
+            "SetSnap",
+            "ProjectOsnap",
+            "SnapToLocked",
+            "GumballAlignment",
         ]
         .into_iter()
         .find(|w| w.eq_ignore_ascii_case(word))?;
@@ -3113,6 +3126,15 @@ impl App {
             a.hud
                 .cmd
                 .message(format!("{label} {}", if on { "on" } else { "off" }));
+        };
+        // Sets (or flips, `want` None) a HUD flag and returns the new state.
+        let set_flag = |a: &mut App, key: &str, want: Option<bool>| -> bool {
+            let now = a.hud.flag(key);
+            let next = want.unwrap_or(!now);
+            if next != now {
+                a.hud.toggle(key);
+            }
+            next
         };
         let done: Result<String, String> = match name {
             "DisableOsnap" => {
@@ -3164,6 +3186,160 @@ impl App {
                     self.scene.rebuild();
                     self.scene.selected = keep;
                     r.map(|n| format!("Flipped {n} curve(s)"))
+                }
+            }
+            "SetOrtho" => match arg {
+                Some(v) if v.eq_ignore_ascii_case("on") => {
+                    set_flag(self, "ortho", Some(true));
+                    Ok(String::new()) // MEASURED (R7 SetOrtho): silent
+                }
+                Some(v) if v.eq_ignore_ascii_case("off") => {
+                    set_flag(self, "ortho", Some(false));
+                    Ok(String::new())
+                }
+                Some(v) if v.eq_ignore_ascii_case("toggle") => {
+                    set_flag(self, "ortho", None);
+                    Ok(String::new())
+                }
+                Some(v) => Err(format!(
+                    "SetOrtho: unknown option {v:?} (options: On, Off, Toggle)"
+                )),
+                None => Ok(format!(
+                    "Ortho is {}. New value ( On Off Toggle ):",
+                    if self.hud.flag("ortho") { "on" } else { "off" }
+                )),
+            },
+            "SetSnap" => match arg {
+                Some(v) if v.eq_ignore_ascii_case("on") => {
+                    set_flag(self, "grid_snap", Some(true));
+                    Ok("Grid snap is on.".into())
+                }
+                Some(v) if v.eq_ignore_ascii_case("off") => {
+                    set_flag(self, "grid_snap", Some(false));
+                    Ok("Grid snap is off.".into())
+                }
+                Some(v) if v.eq_ignore_ascii_case("toggle") => {
+                    set_flag(self, "grid_snap", None);
+                    Ok(format!(
+                        "Grid snap is {}.",
+                        if self.hud.flag("grid_snap") {
+                            "on"
+                        } else {
+                            "off"
+                        }
+                    ))
+                }
+                Some(v) => Err(format!(
+                    "SetSnap: unknown option {v:?} (options: On, Off, Toggle)"
+                )),
+                None => Ok(format!(
+                    "Grid snap is {}. New value ( On Off Toggle ):",
+                    if self.hud.flag("grid_snap") {
+                        "on"
+                    } else {
+                        "off"
+                    }
+                )),
+            },
+            "ProjectOsnap" => match arg {
+                Some(v) if v.eq_ignore_ascii_case("enable") => {
+                    self.osnap.project = true;
+                    Ok("Osnap projection is enabled.".into())
+                }
+                Some(v) if v.eq_ignore_ascii_case("disable") => {
+                    self.osnap.project = false;
+                    Ok("Osnap projection is disabled.".into())
+                }
+                Some(v) if v.eq_ignore_ascii_case("toggle") => {
+                    self.osnap.project = !self.osnap.project;
+                    Ok(format!(
+                        "Osnap projection is {}.",
+                        if self.osnap.project {
+                            "enabled"
+                        } else {
+                            "disabled"
+                        }
+                    ))
+                }
+                Some(v) => Err(format!(
+                    "ProjectOsnap: unknown option {v:?} (options: Enable, Disable, Toggle)"
+                )),
+                None => Ok(format!(
+                    "Osnap projection is {}. New value ( Enable Disable Toggle ):",
+                    if self.osnap.project {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    }
+                )),
+            },
+            "SnapToLocked" => match arg {
+                Some(v) if v.eq_ignore_ascii_case("enable") => {
+                    self.osnap.snap_to_locked = true;
+                    Ok("Snapping to locked objects is now enabled.".into())
+                }
+                Some(v) if v.eq_ignore_ascii_case("disable") => {
+                    self.osnap.snap_to_locked = false;
+                    Ok("Snapping to locked objects is now disabled.".into())
+                }
+                Some(v) if v.eq_ignore_ascii_case("toggle") => {
+                    self.osnap.snap_to_locked = !self.osnap.snap_to_locked;
+                    Ok(format!(
+                        "Snapping to locked objects is now {}.",
+                        if self.osnap.snap_to_locked {
+                            "enabled"
+                        } else {
+                            "disabled"
+                        }
+                    ))
+                }
+                Some(v) => Err(format!(
+                    "SnapToLocked: unknown option {v:?} (options: Enable, Disable, Toggle)"
+                )),
+                None => Ok(format!(
+                    "Snap to locked objects {}. New value ( Enable Disable Toggle ):",
+                    if self.osnap.snap_to_locked {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    }
+                )),
+            },
+            "GumballAlignment" => {
+                use crate::app::gumball_menu::Align;
+                let now = self.gum_menu.align;
+                let set = |a: &mut App, align: Align| {
+                    a.gum_menu.align = align;
+                    a.gum_menu.turn = None;
+                    format!("Gumball aligned to {align:?}")
+                };
+                match arg {
+                    Some(v) if v.eq_ignore_ascii_case("cplane") => Ok(set(self, Align::CPlane)),
+                    Some(v) if v.eq_ignore_ascii_case("world") => Ok(set(self, Align::World)),
+                    Some(v) if v.eq_ignore_ascii_case("view") => Ok(set(self, Align::View)),
+                    // OURS: the reference app cycles CPlane, Object, World; Object has no
+                    // native alignment yet, so Cycle skips it.
+                    Some(v) if v.eq_ignore_ascii_case("cycle") => {
+                        let next = match now {
+                            Align::CPlane => Align::World,
+                            Align::World => Align::View,
+                            Align::View => Align::CPlane,
+                        };
+                        Ok(set(self, next))
+                    }
+                    Some(v) if v.eq_ignore_ascii_case("object") => Err(
+                        "GumballAlignment: the Object alignment is not implemented in the \
+                         native host yet"
+                            .into(),
+                    ),
+                    Some(v) => Err(format!(
+                        "GumballAlignment: unknown option {v:?} (options: CPlane, Object, \
+                         World, View, Cycle)"
+                    )),
+                    None => Ok(format!(
+                        "Gumball alignment <{now:?}>. New value ( CPlane Object World View \
+                         Cycle ):"
+                    )),
                 }
             }
             _ => self.swap_modes(name),
@@ -5445,6 +5621,41 @@ mod tests {
         assert_eq!(last(&a), "Unknown command: Qqqzzz");
         typed(&mut a, "CageEdit\n");
         assert_eq!(last(&a), "CageEdit: not available in the native host yet");
+    }
+
+    /// SetOrtho / SetSnap / ProjectOsnap / SnapToLocked set, flip or report their mode;
+    /// the bare command reports the state and the options and changes nothing.
+    #[test]
+    fn set_mode_commands_set_flip_or_report() {
+        let mut a = app();
+        let ortho = a.hud.flag("ortho");
+        typed(&mut a, "SetOrtho Toggle\n");
+        assert_eq!(a.hud.flag("ortho"), !ortho);
+        typed(&mut a, "SetOrtho On\n");
+        assert!(a.hud.flag("ortho"));
+        typed(&mut a, "SetOrtho Off\n");
+        assert!(!a.hud.flag("ortho"));
+        typed(&mut a, "SetOrtho\n");
+        assert_eq!(last(&a), "Ortho is off. New value ( On Off Toggle ):");
+        assert!(!a.hud.flag("ortho"), "the bare command changes nothing");
+        typed(&mut a, "SetSnap On\n");
+        assert!(a.hud.flag("grid_snap"));
+        assert_eq!(last(&a), "Grid snap is on.");
+        typed(&mut a, "ProjectOsnap Enable\n");
+        assert!(a.osnap.project);
+        let locked = a.osnap.snap_to_locked;
+        typed(&mut a, "SnapToLocked Toggle\n");
+        assert_eq!(a.osnap.snap_to_locked, !locked);
+        typed(&mut a, "SetOrtho Sideways\n");
+        assert!(last(&a).contains("unknown option"), "{}", last(&a));
+        typed(&mut a, "GumballAlignment World\n");
+        assert_eq!(a.gum_menu.align, crate::app::gumball_menu::Align::World);
+        typed(&mut a, "GumballAlignment Object\n");
+        assert!(
+            last(&a).contains("Object alignment is not implemented"),
+            "{}",
+            last(&a)
+        );
     }
 
     fn cvs(a: &App, k: usize) -> (usize, usize, bool) {
