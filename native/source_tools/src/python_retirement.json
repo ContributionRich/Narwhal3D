@@ -8927,6 +8927,29 @@
       "note": "Offline V1 foundation for curve-only ExtractControlPolygon exact control-net packets (#699); surface-grid/mesh output stays excluded and 0 B Python retired pending qualified host activation and curve-writer checks."
     },
     {
+      "id": "orient-commands-session-planning",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "OrientCmd",
+        "Orient3PtCmd"
+      ],
+      "bytes": 5456,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/orient.rs other_commands::orient::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python OrientCmd and Orient3PtCmd still handle production Orient/Orient3Pt dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_orient.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/orient.rs plan_scale_witness chooses [0, 2] (target1, target3) for Orient3Point instead of [0, 1]: witness_three_point_selects_first_two_point_ratio_and_copy_retains_sources RED (left [0, 2] != right [0, 1]) and two_independent_sessions_do_not_share_state_or_counters RED (ReplyMismatch), restored GREEN"
+        ]
+      },
+      "issue": 703,
+      "note": "Offline V1 foundation for Orient and Orient3Pt (#703); 0 B Python retired pending qualified host activation."
+    },
+    {
       "id": "split-curve-python-command",
       "python_file": "narwhal3d/commands.py",
       "symbols": [
