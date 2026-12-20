@@ -168,7 +168,9 @@ class ImmutableMasterRegistrationTests(unittest.TestCase):
                 finally:
                     kernel.record_recipe(item.Geometry, recipe)
             target = Path(folder) / 'cylinder.narwhal'
-            self.assertTrue(doc.save_model(model, target))
+            with mock.patch.object(ob, 'shape_from_bytes', side_effect=AssertionError('OCP decode')):
+                self.assertTrue(doc.save_model(model, target))
+            self.assertEqual(kernel.cold_master_brep(item.Geometry), (data, wrapper))
             self.assertFalse(model.last_save_warnings)
             reopened = doc.load_model(target)
             self.assertEqual(doc.commit_masters(reopened), 1)
@@ -209,6 +211,8 @@ class ImmutableMasterRegistrationTests(unittest.TestCase):
         for version in (1, 2, 3, 4):
             with self.subTest(version=version):
                 wire = ob.shape_to_bytes(shape, triangles=False, format_version=version)
+                self.assertEqual(ob.document_master_bytes(wire, version), ob.shape_to_bytes(
+                    ob.shape_from_bytes(wire, wrapper), triangles=False, format_version=version))
                 trial = proxy.Duplicate()
                 kernel.register_master_bytes(trial, wire, wrapper)
                 self.assertEqual(kernel.cold_master_brep(trial), (wire, wrapper))

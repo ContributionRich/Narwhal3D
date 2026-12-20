@@ -246,10 +246,22 @@ def _demote(model, file_object, why):
             f"validated ({why}). Undo and save again, or rebuild this object, to keep it exact.")
 
 
+def _cold_save_master(geometry):
+    if (kernel.representation_of(geometry) != kernel.ANALYTIC_MASTER
+            or geometry.GetUserString(kernel.DOCUMENT_FORM_KEY) != "exact"):
+        return None
+    cold = kernel.cold_master_brep(geometry)
+    if cold is not None and (kernel.recipe_of(geometry) or {}).get("kind") in ("tube", "extrusion"):
+        return cold
+    return None
+
+
 def _prepare_for_save(model, notes):
     """Repair declaration problems that would otherwise refuse the whole Save."""
     for file_object in list(model.file.Objects):
         geometry = file_object.Geometry
+        if _cold_save_master(geometry) is not None:
+            continue  # native summary and the independent worker verify it in Save
         problem = kernel.honesty_problem(geometry)
         master = kernel.master_of(geometry)
         declared = kernel.representation_of(geometry)
@@ -430,28 +442,31 @@ def _stage(model, target: str | os.PathLike, *, preview=True) -> StagedSave:
                 object_id = _object_uuid(file_object)
                 object_ids.append(object_id)
                 geometry = file_object.Geometry
-                problem = kernel.honesty_problem(geometry)
-                if problem is not None:
-                    raise NarwhalDocumentError(
-                        f"{file_object.Attributes.Name or '(unnamed)'} cannot be saved: {problem}")
-                declared = kernel.representation_of(geometry)
-                master = kernel.master_of(geometry)
-                if master is not None and declared != kernel.ANALYTIC_MASTER:
-                    raise NarwhalDocumentError(
-                        f"{file_object.Attributes.Name or '(unnamed)'} has an exact master "
-                        f"but declares {declared!r}")
-                if declared == kernel.ANALYTIC_MASTER and master is None:
-                    raise NarwhalDocumentError(
-                        f"{file_object.Attributes.Name or '(unnamed)'} claims an exact master "
-                        "but none is registered")
-                if master is None:
-                    continue
-                if kernel.recipe_of(geometry) is None:
-                    # The master is the geometry; it becomes its own exact recipe.
-                    _rebase_recipe(geometry, master)
+                cold = _cold_save_master(geometry)
+                master = None
+                if cold is None:
+                    problem = kernel.honesty_problem(geometry)
+                    if problem is not None:
+                        raise NarwhalDocumentError(
+                            f"{file_object.Attributes.Name or '(unnamed)'} cannot be saved: {problem}")
+                    declared = kernel.representation_of(geometry)
+                    master = kernel.master_of(geometry)
+                    if master is not None and declared != kernel.ANALYTIC_MASTER:
+                        raise NarwhalDocumentError(
+                            f"{file_object.Attributes.Name or '(unnamed)'} has an exact master "
+                            f"but declares {declared!r}")
+                    if declared == kernel.ANALYTIC_MASTER and master is None:
+                        raise NarwhalDocumentError(
+                            f"{file_object.Attributes.Name or '(unnamed)'} claims an exact master "
+                            "but none is registered")
+                    if master is None:
+                        continue
+                    if kernel.recipe_of(geometry) is None:
+                        _rebase_recipe(geometry, master)
                 try:
-                    data = bytes(occt_backend.shape_to_bytes(
-                        master, triangles=False, format_version=bintools_format))
+                    data = (occt_backend.document_master_bytes(cold[0], bintools_format) if cold else
+                            bytes(occt_backend.shape_to_bytes(
+                                master, triangles=False, format_version=bintools_format)))
                 except Exception as exc:  # noqa: BLE001
                     raise NarwhalDocumentError(
                         f"master {object_id} could not be serialized "
@@ -464,7 +479,7 @@ def _stage(model, target: str | os.PathLike, *, preview=True) -> StagedSave:
                     raise NarwhalDocumentError("exact master payloads exceed 2 GiB")
                 digest = hashlib.sha256(data).hexdigest()
                 member = f"masters/{object_id}.brep"
-                if _snapshot_recipe_differs(geometry, digest):
+                if cold is None and _snapshot_recipe_differs(geometry, digest):
                     # A bare snapshot recipe (no construction history) of another
                     # encoding: the master is the geometry, so the recipe becomes the
                     # master's own bytes -- a ref to this member, proven by digest on Open.
@@ -473,11 +488,19 @@ def _stage(model, target: str | os.PathLike, *, preview=True) -> StagedSave:
                         "wrapper_type": type(master).__name__,
                         "data": base64.b64encode(data).decode("ascii")})
                 (root / member).write_bytes(data)
-                if summary_contract is None:
-                    summary_contract = _shape_summary_contract()   # once per Save
-                records.append(_shape_record(
-                    file_object, master, member, digest, reuse_save_summary=True,
-                    summary_contract=summary_contract))
+                if cold is not None:
+                    try:
+                        summary = occt_backend.document_master_summary(data)
+                    except occt_backend.KernelError as exc:
+                        raise NarwhalDocumentError(f"master {object_id} is an invalid exact OCCT shape: {exc}") from exc
+                    records.append(dict(summary, wrapper_type=cold[1], object_id=object_id,
+                                        member=member, sha256=digest))
+                else:
+                    if summary_contract is None:
+                        summary_contract = _shape_summary_contract()   # once per Save
+                    records.append(_shape_record(
+                        file_object, master, member, digest, reuse_save_summary=True,
+                        summary_contract=summary_contract))
                 geometry = file_object.Geometry
                 getter = getattr(geometry, "GetUserString", None)
                 setter = getattr(geometry, "SetUserString", None)

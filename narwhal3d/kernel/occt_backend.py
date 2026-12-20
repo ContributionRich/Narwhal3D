@@ -2834,6 +2834,9 @@ def _native_distance_fn(native_geometry, name):
         "edge_ends": [ctypes.c_char_p, sz, ctypes.c_uint64, dp, ctypes.POINTER(ctypes.c_uint64)],
         "verify_step_master": [ctypes.c_char_p, sz, ctypes.c_char_p, sz],
         "master_brep_kind": [ctypes.c_char_p, sz, ctypes.c_uint32],
+        "reencode_document_master": [ctypes.c_char_p, sz, ctypes.c_uint32,
+                                     ctypes.POINTER(ctypes.c_ubyte), sz],
+        "document_summary_json": [ctypes.c_char_p, sz, ctypes.POINTER(ctypes.c_ubyte), sz],
         "binary_format": [],
         "validation_threads": [ctypes.c_uint32],
         "part_info": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.c_uint64, dp,
@@ -3131,6 +3134,31 @@ def _legacy_bintools():
     _need()
     from OCP.BinTools import BinTools, BinTools_FormatVersion
     return BinTools, BinTools_FormatVersion
+
+
+def _document_bytes_query(name, data, *args):
+    import ctypes
+    from .. import native_geometry
+
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, name)
+        args = (data, len(data), *args)
+        size = int(fn(*args, None, 0))
+        if not 0 < size <= native_geometry.MAX_BUFFER_BYTES:
+            raise KernelError(f"native {name.replace('_', ' ')} refused ({size})")
+        out = (ctypes.c_ubyte * size)()
+        if int(fn(*args, out, size)) != size:
+            raise KernelError(f"native {name.replace('_', ' ')} changed size")
+    return bytes(out)
+
+
+def document_master_bytes(data, format_version):
+    return _document_bytes_query("reencode_document_master", data, format_version)
+
+
+def document_master_summary(data):
+    import json
+    return json.loads(_document_bytes_query("document_summary_json", data))
 
 
 def legacy_document_format():

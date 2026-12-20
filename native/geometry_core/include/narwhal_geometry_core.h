@@ -256,6 +256,8 @@ int64_t narwhal_geometry_core_part_transform_v1(const uint8_t*, size_t, uint32_t
  * 4 parametrization, 5 trim, 6 invalid result. */
 int64_t narwhal_geometry_core_face_points_v1(const uint8_t*, size_t, const double*, size_t, uint32_t, uint8_t*, size_t, int32_t*);
 /* Document masters (native host): schema-1 summary (24 doubles) and exact similarity transform. */
+int64_t narwhal_geometry_core_reencode_document_master_v1(const uint8_t*, size_t, uint32_t, uint8_t*, size_t);
+int64_t narwhal_geometry_core_document_summary_json_v1(const uint8_t*, size_t, uint8_t*, size_t);
 int32_t narwhal_geometry_core_shape_summary_v1(const uint8_t*, size_t, double*);
 int64_t narwhal_geometry_core_transform_brep_v1(const uint8_t*, size_t, const double*, uint32_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_faces_from_nurbs_v1(const uint8_t*, size_t, uint32_t, uint8_t*, size_t);
