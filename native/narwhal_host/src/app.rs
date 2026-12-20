@@ -9916,13 +9916,28 @@ mod control_points {
     #[cfg(feature = "exact")]
     #[test]
     fn trimmed_surface_points_move_exactly() {
+        check_trimmed_surface_points(false);
+    }
+
+    #[cfg(feature = "exact")]
+    #[test]
+    fn h1141_trimmed_point_edit_replaces_stale_recipe() {
+        check_trimmed_surface_points(true);
+    }
+
+    #[cfg(feature = "exact")]
+    fn check_trimmed_surface_points(recipe_source: bool) {
         const HOLED: &str = r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[0,0,0],[9,0,0],[9,9,0],[0,9,0],[0,0,0]]}],[{"ctype":"circle","center":[4,4,0],"normal":[0,0,1],"xaxis":[1,0,0],"radius":2}]]}"#;
         let mut a = four_views();
         let bytes = crate::exact::replay(HOLED).unwrap();
         a.history
             .add(
                 &mut a.scene.doc,
-                Geometry::Solid(crate::exact::Source::Master(bytes)),
+                Geometry::Solid(if recipe_source {
+                    crate::exact::Source::Recipe(HOLED.into())
+                } else {
+                    crate::exact::Source::Master(bytes)
+                }),
             )
             .unwrap();
         a.scene.rebuild();
@@ -9939,13 +9954,67 @@ mod control_points {
             o.master.as_ref().unwrap().summary["face_types"].clone()
         };
         assert_eq!(faces(&a), serde_json::json!({"PLANE": 1}));
+        let stored = |a: &App| {
+            a.history
+                .authority
+                .as_ref()
+                .unwrap()
+                .doc
+                .object(narwhal_host_document::Id(id))
+                .unwrap()
+                .clone()
+        };
+        let original = stored(&a);
+        if recipe_source {
+            assert_eq!(original.geometry.recipe(), Some(HOLED));
+        }
+        let history = a.history.authority.as_ref().unwrap().doc.undo_count();
         a.sel_points = vec![(id, 1)];
+
         let m = [
             1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 3.0, 0.0, 0.0, 0.0, 1.0,
         ];
         assert_eq!(a.move_points(&m).unwrap(), 1);
         assert_eq!(faces(&a), serde_json::json!({"BSPLINE": 1}));
+        let edited = stored(&a);
+        assert_eq!(edited.id, original.id);
+        assert_eq!(edited.attributes, original.attributes);
+        assert_ne!(
+            edited.master.as_ref().unwrap().bintools,
+            original.master.as_ref().unwrap().bintools
+        );
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            history + 1
+        );
+        assert!(
+            edited
+                .geometry
+                .user_string(narwhal_host_document::RECIPE_KEY)
+                .is_none(),
+            "old construction recipe must not rebuild the unedited face"
+        );
+        let narwhal_host_document::display::DisplayGeometry::Brep { faces: exact, .. } = a
+            .history
+            .authority
+            .as_ref()
+            .unwrap()
+            .doc
+            .display(narwhal_host_document::Id(id))
+            .unwrap()
+        else {
+            panic!("exact trimmed B-rep required")
+        };
+        assert_eq!(exact.len(), 1);
+        assert_eq!(
+            exact[0].loops.len(),
+            2,
+            "outer boundary and exact hole retained"
+        );
+        assert_eq!(exact[0].surface.order, [2, 2]);
+        assert_eq!(exact[0].surface.count, [2, 2]);
         let after = a.control_points(&id);
+
         for k in 0..4 {
             let want = if k == 1 {
                 [before[k][0], before[k][1], before[k][2] + 3.0]
@@ -9961,6 +10030,16 @@ mod control_points {
         }
         typed(&mut a, "Undo\n");
         assert_eq!(faces(&a), serde_json::json!({"PLANE": 1}), "ONE Undo");
+        assert_eq!(
+            stored(&a).master.as_ref().unwrap().bintools,
+            original.master.as_ref().unwrap().bintools
+        );
+        typed(&mut a, "Redo\n");
+        assert_eq!(
+            stored(&a).master.as_ref().unwrap().bintools,
+            edited.master.as_ref().unwrap().bintools
+        );
+        typed(&mut a, "Undo\n");
         // Mixed with another object's points: refused by name, nothing moves.
         a.sel_points = vec![(id, 0), ([9; 16], 0)];
         assert!(a.move_points(&m).unwrap_err().contains("on their own"));
@@ -10544,6 +10623,165 @@ mod control_points {
             .transcript()
             .join(" ")
             .contains("polysurface control points cannot be turned on"));
+    }
+
+    /// Actual pointer/Gumball dispatch on a rational surface, checked against the
+    /// independent tensor-product Bernstein displacement, not render triangles.
+    #[test]
+    fn h1141_surface_gumball_drag_preserves_rational_surface() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        let mut cvs = Vec::new();
+        for i in 0..3 {
+            for j in 0..3 {
+                let w = if (i, j) == (1, 1) { 0.5 } else { 1.0 };
+                cvs.extend([
+                    i as f64 * 2.0 * w,
+                    j as f64 * 2.0 * w,
+                    if (i, j) == (1, 1) { w } else { 0.0 },
+                    w,
+                ]);
+            }
+        }
+        let face = crate::document::Face {
+            surface: crate::document::NurbsSurface {
+                order: [3, 3],
+                count: [3, 3],
+                knots: [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
+                cvs,
+                rational: true,
+            },
+            planar: true,
+            outer_loop: Vec::new(),
+            inner_loops: Vec::new(),
+            uv_loops: Vec::new(),
+        };
+        let srf = Geometry::Brep {
+            faces: vec![face],
+            edges: Vec::new(),
+        };
+        a.history.add(&mut a.scene.doc, srf).unwrap();
+        a.scene.rebuild();
+        a.sync();
+        let id = a.scene.doc.objects[0].id;
+        let surface = |a: &App| {
+            let d = &a.history.authority.as_ref().unwrap().doc;
+            let narwhal_host_document::display::DisplayGeometry::Surface(s) =
+                d.display(narwhal_host_document::Id(id)).unwrap()
+            else {
+                panic!("expected an exact NURBS surface, never a mesh")
+            };
+            crate::document::NurbsSurface {
+                order: s.order,
+                count: s.count,
+                knots: s.knots.clone(),
+                cvs: s.cvs.clone(),
+                rational: s.rational,
+            }
+        };
+        let before = surface(&a);
+        let count = a.history.authority.as_ref().unwrap().doc.undo_count();
+        a.scene.selected = vec![0];
+        typed(&mut a, "PointsOn\n");
+        assert_eq!(a.control_points(&id).len(), 9);
+        assert_eq!(a.control_polygon(&id).len(), 6);
+        for (k, h) in before.cvs.chunks_exact(4).enumerate() {
+            assert_eq!(
+                a.control_points(&id)[k],
+                [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+            );
+        }
+        let net = a.control_polygon(&id);
+        for (i, row) in net.iter().take(3).enumerate() {
+            for (j, point) in row.iter().enumerate() {
+                let h = &before.cvs[(i * 3 + j) * 4..(i * 3 + j) * 4 + 4];
+                let p = [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+                assert_eq!(*point, p, "exact U control net");
+                assert_eq!(net[3 + j][i], p, "exact V control net");
+            }
+        }
+        let (x, y) = at(&a, [2.0, 2.0, 1.0]);
+        a.click(x, y);
+        assert_eq!(a.sel_points, vec![(id, 4)]);
+        let cam = a.scene.views[0].camera;
+        let widget = crate::gumball::widget(&cam, [2.0, 2.0, 1.0]).unwrap();
+        let arrow = widget
+            .handles
+            .iter()
+            .find(|h| h.kind == narwhal_host_gumball::KIND_MOVE && h.axis == 0)
+            .unwrap();
+        let (hx, hy) = snap::project(&cam, arrow.hot[0][arrow.hot[0].len() / 2]).unwrap();
+        let distance = 40.0 * crate::gumball::world_per_pixel(&cam, [2.0, 2.0, 1.0]).unwrap();
+        a.press_with(hx, hy, false, false);
+        a.cursor(hx + 40.0, hy);
+        assert_eq!(
+            surface(&a).cvs,
+            before.cvs,
+            "preview cannot publish geometry"
+        );
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            count
+        );
+        a.release(hx + 40.0, hy);
+        let after = surface(&a);
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            count + 1
+        );
+        assert_eq!(after.order, before.order);
+        assert_eq!(after.count, before.count);
+        assert_eq!(after.knots, before.knots);
+        assert_eq!(after.rational, before.rational);
+        for (k, (old, new)) in before
+            .cvs
+            .chunks_exact(4)
+            .zip(after.cvs.chunks_exact(4))
+            .enumerate()
+        {
+            assert_eq!(old[3], new[3], "weight {k}");
+            for c in 0..3 {
+                let expected = old[c]
+                    + if k == 4 && c == 0 {
+                        distance * old[3]
+                    } else {
+                        0.0
+                    };
+                assert!(
+                    (new[c] - expected).abs() < 1e-12,
+                    "CV {k}/{c}: {new:?} expected {expected}"
+                );
+            }
+        }
+        let params = [0.0, 0.125, 0.25, 0.5, 0.75, 0.875, 1.0];
+        let old_grid = crate::tess::surface_grid(&before, &params, &params).unwrap();
+        let new_grid = crate::tess::surface_grid(&after, &params, &params).unwrap();
+        for (i, u) in params.iter().enumerate() {
+            for (j, v) in params.iter().enumerate() {
+                let basis = (2.0 * u * (1.0 - u)) * (2.0 * v * (1.0 - v));
+                let influence = (0.5 * basis) / (1.0 - 0.5 * basis);
+                assert!(
+                    (old_grid[i][j][2] - influence).abs() < 1e-12,
+                    "independent curved surface evaluation"
+                );
+                let expected = distance * influence;
+                for c in 0..3 {
+                    let delta = new_grid[i][j][c] - old_grid[i][j][c];
+                    assert!(
+                        (delta - if c == 0 { expected } else { 0.0 }).abs() < 1e-12,
+                        "evaluated ({u},{v})/{c}: {delta} vs {expected}"
+                    );
+                }
+            }
+        }
+        typed(&mut a, "Undo\n");
+        assert_eq!(
+            surface(&a).cvs,
+            before.cvs,
+            "one Undo restores exact rational net"
+        );
+        typed(&mut a, "Redo\n");
+        assert_eq!(surface(&a).cvs, after.cvs, "Redo restores same NURBS");
     }
 
     /// A point edit is one exact transaction on the SAME object: its name, layer and other
