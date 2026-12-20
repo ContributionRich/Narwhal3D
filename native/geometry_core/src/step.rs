@@ -47,6 +47,49 @@ extern "C" {
     ) -> i32;
 }
 
+/// Verify a cold STEP operand: 0 = verified, 1 = not one valid airtight solid,
+/// 2 = not byte-identical to exact replay (including replay refusal).
+/// # Safety
+/// Both input spans must be readable. B-rep bytes must come from the trusted
+/// master store, not directly from an unsupervised archive.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_verify_step_master_v1(
+    data: *const u8,
+    length: usize,
+    recipe: *const u8,
+    recipe_length: usize,
+) -> i64 {
+    if length == 0
+        || length > MAX_BUFFER_BYTES
+        || recipe_length == 0
+        || recipe_length > MAX_BUFFER_BYTES
+    {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(data, length) || !span_metadata_is_valid(recipe, recipe_length) {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        use crate::exact_conversion::{narwhal_geometry_core_shape_facts_v1, SHAPE_FACTS_LEN};
+        let mut facts = [0; SHAPE_FACTS_LEN];
+        let status =
+            unsafe { narwhal_geometry_core_shape_facts_v1(data, length, facts.as_mut_ptr()) };
+        if status != 0 {
+            return status;
+        }
+        if facts[..3] != [1, 1, 1] {
+            return 1;
+        }
+        let recipe = unsafe { std::slice::from_raw_parts(recipe, recipe_length) };
+        let bytes = unsafe { std::slice::from_raw_parts(data, length) };
+        match crate::recipe::replay_recipe(recipe, 0) {
+            Ok(replayed) if replayed == bytes => 0,
+            _ => 2,
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
 /// Export exact BinTools bytes as a STEP file in `unit`.
 pub fn export_step(brep: &[u8], unit: &str) -> Result<Vec<u8>, i64> {
     if brep.is_empty() || !STEP_UNITS.contains(&unit) {
@@ -431,6 +474,26 @@ mod tests {
             serde_json::from_slice(&packed[4..4 + n]).unwrap(),
             &packed[4 + n..],
         )
+    }
+
+    #[test]
+    fn cold_step_master_proof_refuses_a_different_analytic_solid() {
+        let recipe = br#"{"kind":"cylinder","radius":1,"height":2}"#;
+        let original = crate::recipe::replay_recipe(recipe, 0).unwrap();
+        let wrong =
+            crate::recipe::replay_recipe(br#"{"kind":"cylinder","radius":2,"height":2}"#, 0)
+                .unwrap();
+        let prove = |brep: &[u8]| unsafe {
+            narwhal_geometry_core_verify_step_master_v1(
+                brep.as_ptr(),
+                brep.len(),
+                recipe.as_ptr(),
+                recipe.len(),
+            )
+        };
+        assert_eq!(prove(&original), 0);
+        assert_eq!(prove(&wrong), 2);
+        assert!(prove(b"malformed") < 0);
     }
 
     #[test]

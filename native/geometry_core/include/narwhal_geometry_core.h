@@ -280,6 +280,7 @@ int32_t narwhal_geometry_core_verify_cap_v1(const uint8_t*, size_t, const uint8_
  * faces stay analytic) in `unit` (MM CM M KM INCH FT UM MI MIL UIN), declared and assumed;
  * process-global unit statics are restored. Caller-owned two-pass output. */
 #define NARWHAL_GEOMETRY_CAPABILITY_STEP_EXPORT (UINT64_C(1) << 12)
+int64_t narwhal_geometry_core_verify_step_master_v1(const uint8_t*, size_t, const uint8_t*, size_t);
 int64_t narwhal_geometry_core_step_export_v1(const uint8_t *brep, size_t length,
                                              const char *unit, uint8_t *output,
                                              size_t capacity);

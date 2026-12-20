@@ -2832,6 +2832,7 @@ def _native_distance_fn(native_geometry, name):
         "kink_parameters": [ctypes.c_char_p, sz, dp, sz],
         "wire_samples": [ctypes.c_char_p, sz, ctypes.c_uint32, dp],
         "edge_ends": [ctypes.c_char_p, sz, ctypes.c_uint64, dp, ctypes.POINTER(ctypes.c_uint64)],
+        "verify_step_master": [ctypes.c_char_p, sz, ctypes.c_char_p, sz],
         "master_brep_kind": [ctypes.c_char_p, sz, ctypes.c_uint32],
         "binary_format": [],
         "validation_threads": [ctypes.c_uint32],
@@ -3512,11 +3513,32 @@ def export_step(shape, path, unit="MM"):
     both unit statics and restores them; Python only writes the returned bytes.
     """
     _need()
-    from .. import native_geometry
+    _require_step_unit(unit)
+    return export_step_bytes(shape_to_bytes(shape, triangles=False), path, unit)
 
+
+def verify_step_master(data, recipe):
+    """Require native solid validity and exact recipe identity before cold export."""
+    payload = replay_payload(recipe).encode()
+    status = _native("verify_step_master", data, len(data), payload, len(payload))
+    if status:
+        reason = {1: "cold master is not one valid airtight solid",
+                  2: "cold master differs from exact recipe replay"}.get(status)
+        raise KernelError(f"STEP export needs analytic geometry: "
+                          f"{reason or f'cold master verification refused ({status})'}")
+
+
+def _require_step_unit(unit):
     if str(unit) not in STEP_UNITS.values():
         raise KernelError(f"OCCT does not know the STEP unit {unit!r}")
-    result = native_geometry.export_step(shape_to_bytes(shape, triangles=False), str(unit))
+
+
+def export_step_bytes(data, path, unit="MM"):
+    """Write trusted exact master bytes using the native STEP writer."""
+    from .. import native_geometry
+
+    _require_step_unit(unit)
+    result = native_geometry.export_step(data, str(unit))
     if not result.ok:
         raise KernelError(f"STEP export failed: {result.detail}")
     with open(path, "wb") as stream:

@@ -99,6 +99,7 @@ class ImmutableMasterRegistrationTests(unittest.TestCase):
     def _check_axial_producer(self, make, kind, radii):
         import math
         import rhino3dm as r3
+        from narwhal3d import export_commands
 
         face_count = 2 + len(radii)
         with mock.patch.object(ob, 'shape_from_bytes', side_effect=AssertionError('OCP decode')), \
@@ -143,6 +144,29 @@ class ImmutableMasterRegistrationTests(unittest.TestCase):
                                           vd.T0 + (vd.T1 - vd.T0) * v / 10)
                         self.assertAlmostEqual(math.hypot(pt.X, pt.Y), radius, delta=1e-9)
             self.assertEqual(sorted(measured_radii), list(radii))
+            step = Path(folder) / 'cylinder.step'
+            item = model.file.Objects.FindId(oid)
+            with mock.patch.object(ob, 'shape_from_bytes', side_effect=AssertionError('OCP decode')), \
+                    mock.patch.object(ob, 'available', side_effect=AssertionError('OCP required')):
+                export_commands._export_step(model, [item], str(step))
+            emitted = step.read_bytes()
+            self.assertIn(b'CYLINDRICAL_SURFACE', emitted)
+            solid, = ob.import_step(step, 'MM')['solids']
+            types = {'CYLINDER': len(radii), 'PLANE': 2}
+            volume = 4 * math.pi * (radii[-1]**2 - (radii[0]**2 if len(radii) == 2 else 0))
+            self.assertEqual(ob.face_types(solid), types)
+            self.assertTrue(ob.is_airtight(solid))
+            self.assertAlmostEqual(ob.volume(solid), volume, delta=1e-9)
+            self.assertEqual(kernel.recipe_of(item.Geometry), recipe)
+            self.assertEqual(kernel.cold_master_brep(item.Geometry), (data, wrapper))
+            if kind == 'tube':
+                kernel.record_recipe(item.Geometry, dict(recipe, height=5))
+                try:
+                    with self.assertRaisesRegex(ValueError, 'cold master differs from exact recipe replay'):
+                        export_commands._export_step(model, [item], str(step))
+                    self.assertEqual(step.read_bytes(), emitted)
+                finally:
+                    kernel.record_recipe(item.Geometry, recipe)
             target = Path(folder) / 'cylinder.narwhal'
             self.assertTrue(doc.save_model(model, target))
             self.assertFalse(model.last_save_warnings)
@@ -151,12 +175,9 @@ class ImmutableMasterRegistrationTests(unittest.TestCase):
             item = reopened.file.Objects.FindId(oid).Geometry
             self.assertEqual(kernel.recipe_of(item), recipe)
             master = kernel.master_of(item)
-            self.assertEqual(ob.face_types(master), {'CYLINDER': len(radii), 'PLANE': 2})
+            self.assertEqual(ob.face_types(master), types)
             self.assertTrue(ob.is_airtight(master))
-            self.assertAlmostEqual(ob.volume(master), 4 * math.pi * (radii[-1]**2 - (radii[0]**2 if len(radii) == 2 else 0)), delta=1e-9)
-            step = Path(folder) / 'cylinder.step'
-            ob.export_step(master, str(step))
-            self.assertIn('CYLINDRICAL_SURFACE', step.read_text())
+            self.assertAlmostEqual(ob.volume(master), volume, delta=1e-9)
 
     def test_replay_admission_and_legacy_mutable_handle(self):
         recipe = {'kind': 'cylinder', 'radius': 2, 'height': 4}
