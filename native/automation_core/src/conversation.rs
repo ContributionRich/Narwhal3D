@@ -4234,6 +4234,24 @@ pub enum Input {
     ModelingResult {
         ticket: crate::modeling::Ticket,
     },
+    MirrorTransformPlan {
+        origin: [f64; 3],
+        normal: [f64; 3],
+    },
+    ArrayTransformPlan {
+        kind: crate::mirror_array::ArrayKind,
+        count: u32,
+        #[serde(default)]
+        offset: Option<[f64; 3]>,
+        #[serde(default)]
+        axis_origin: Option<[f64; 3]>,
+        #[serde(default)]
+        axis_direction: Option<[f64; 3]>,
+        #[serde(default)]
+        angle_degrees: Option<f64>,
+        #[serde(default)]
+        tolerance: Option<f64>,
+    },
     GeometrySummaryContract {
         claim: Box<crate::evidence_contract::GeometrySummaryClaim>,
     },

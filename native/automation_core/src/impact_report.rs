@@ -278,6 +278,8 @@ fn action_op_name(action: &Action) -> &'static str {
         Action::Cylinder { .. } => "cylinder",
         Action::Cone { .. } => "cone",
         Action::Transform { .. } => "transform",
+        Action::Mirror { .. } => "mirror",
+        Action::Array { .. } => "array",
         Action::Revolve { .. } => "revolve",
         Action::Pipe { .. } => "pipe",
         Action::Extrude { .. } => "extrude",

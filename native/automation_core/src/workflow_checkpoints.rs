@@ -202,7 +202,9 @@ fn resolve_action_references(action: &mut Action, map: &BTreeMap<String, String>
         | Action::Attributes { source, .. }
         | Action::Pipe { source, .. }
         | Action::Revolve { source, .. }
-        | Action::Cap { source } => replace_one(source),
+        | Action::Cap { source }
+        | Action::Mirror { source, .. }
+        | Action::Array { source, .. } => replace_one(source),
         Action::Boolean { left, right, .. } => {
             replace_one(left);
             replace_one(right);

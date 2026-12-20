@@ -159,7 +159,7 @@ fn modeling_manifest_generates_variants_from_live_schema() {
             assert!(actual_fields.contains(&required.as_str().unwrap()), "{op}");
         }
     }
-    // Independent expected discriminator set (28 current batch actions).
+    // Independent expected discriminator set (30 current batch actions).
     let expected: BTreeSet<&str> = [
         "undo",
         "point",
@@ -172,6 +172,8 @@ fn modeling_manifest_generates_variants_from_live_schema() {
         "cylinder",
         "cone",
         "transform",
+        "mirror",
+        "array",
         "revolve",
         "pipe",
         "extrude",
@@ -248,6 +250,7 @@ fn knot_conventions_and_limits_are_pinned_from_schema() {
     assert_eq!(limits["nurbs_curve_points_max"], 64);
     assert_eq!(limits["nurbs_surface_rows_max"], 32);
     assert_eq!(limits["group_members_max"], modeling::MAX_GROUP_MEMBERS);
+    assert_eq!(limits["array_count"], json!({"minimum": 2, "maximum": 64}));
 }
 
 #[test]

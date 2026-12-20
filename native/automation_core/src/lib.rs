@@ -30,6 +30,7 @@ pub mod inspection_requests;
 pub mod json;
 pub mod loft_input_report;
 pub mod mcp_launch_resolution;
+pub mod mirror_array;
 pub mod modeling;
 pub mod modeling_cancel;
 pub mod modeling_constraints;
@@ -153,6 +154,13 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     {
         if !tolerance.is_finite() || tolerance <= 0. {
             return Err("invalid_tolerance");
+        }
+        if serde_json::to_vec(&output)
+            .map_err(|_| "modeling_receipt_invalid")?
+            .len()
+            > modeling::MAX_RECEIPT_BYTES
+        {
+            return Err("modeling_receipt_budget");
         }
         batch.validate(tolerance)?;
         batch.check_output(&output, tolerance)?;
@@ -745,6 +753,31 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             }));
         }
         return Ok(value);
+    }
+    if let Input::MirrorTransformPlan { origin, normal } = request {
+        let plan = mirror_array::mirror_matrix(origin, normal)?;
+        return Ok(json!({"status": "mirror_transform_plan", "plan": plan}));
+    }
+    if let Input::ArrayTransformPlan {
+        kind,
+        count,
+        offset,
+        axis_origin,
+        axis_direction,
+        angle_degrees,
+        tolerance,
+    } = request
+    {
+        let plan = mirror_array::array_transforms(
+            kind,
+            count,
+            offset,
+            axis_origin,
+            axis_direction,
+            angle_degrees,
+            tolerance.unwrap_or(0.0),
+        )?;
+        return Ok(json!({"status": "array_transform_plan", "plan": plan}));
     }
     let mut sessions = SESSIONS
         .get_or_init(|| {

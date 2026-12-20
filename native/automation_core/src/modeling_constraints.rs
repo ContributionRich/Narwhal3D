@@ -383,23 +383,23 @@ impl ConstraintEnvelope {
             .get("objects")
             .and_then(Value::as_array)
             .ok_or("modeling_receipt_invalid")?;
-        let mut by_step: BTreeMap<&str, &Value> = BTreeMap::new();
+        let mut by_step: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
         for fact in objects {
             let Some(step_id) = fact.get("step").and_then(Value::as_str) else {
                 return Err("modeling_receipt_invalid");
             };
-            if by_step.insert(step_id, fact).is_some() {
-                return Err("modeling_receipt_invalid");
-            }
+            by_step.entry(step_id).or_default().push(fact);
         }
         for item in &self.checks {
-            let Some(fact) = by_step.get(item.step_id.as_str()).copied() else {
+            let Some(facts) = by_step.get(item.step_id.as_str()) else {
                 return Err("constraint_receipt_missing_step");
             };
-            if fact.get("valid").and_then(Value::as_bool) != Some(true) {
-                return Err("modeling_receipt_invalid");
+            for &fact in facts {
+                if fact.get("valid").and_then(Value::as_bool) != Some(true) {
+                    return Err("modeling_receipt_invalid");
+                }
+                item.check.evaluate(fact, doc_tolerance)?;
             }
-            item.check.evaluate(fact, doc_tolerance)?;
         }
         Ok(ConstraintReport {
             satisfied: true,
