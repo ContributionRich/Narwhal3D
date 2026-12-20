@@ -689,8 +689,8 @@ MEASURED parity: `tests/protocol.rs` replays traces captured from the real Pytho
 ## Selection family (#223), first native slice
 
 `src/selection.rs`, exports 17-18 (`nc_selection_compute`, `nc_selection_report`):
-SelAll, SelNone, Invert, SelCrv, SelSrf, SelPolysrf, SelPt, SelClosedCrv and SelOpenCrv
-are native by default. The host reports `(name, kind, flags, faces)` per named object
+SelAll, SelNone, Invert, SelCrv, SelSrf, SelPolysrf, SelPt, SelClosedCrv, SelOpenCrv and
+SelNonManifold (#1010) are native by default. The host reports `(name, kind, flags, faces)` per named object
 (`commands._selection_facts`), applies the returned rows (REPLACE) in
 `_NativeSelectCmd.execute` and prints the returned report. SelAll/Invert take only
 visible, unlocked objects (MEASURED). Deliberate correction: the type filters now skip
