@@ -136,4 +136,31 @@ mod tests {
         }
         assert!(a.scene.doc.objects.is_empty());
     }
+
+    /// #1140 acceptance 1-3 for the drawing commands: each previews at the cursor
+    /// before its last pick, and Esc leaves no ghost and an empty document.
+    #[test]
+    fn drawing_commands_preview_at_the_cursor_and_cancel_cleanly() {
+        for (cmd, cursor, at) in [
+            ("Line\n0,0,0\n", [4.0, 0.0, 0.0], [4.0, 0.0, 0.0]),
+            ("Polyline\n0,0,0\n4,0,0\n", [4.0, 4.0, 0.0], [4.0, 4.0, 0.0]),
+            ("Curve\n0,0,0\n4,0,0\n", [4.0, 4.0, 0.0], [4.0, 4.0, 0.0]),
+            ("Circle\n0,0,0\n", [3.0, 0.0, 0.0], [0.0, 3.0, 0.0]),
+            ("Rectangle\n0,0,0\n", [4.0, 2.0, 0.0], [4.0, 0.0, 0.0]),
+            ("Box\n0,0,0\n", [4.0, 2.0, 0.0], [0.0, 2.0, 0.0]),
+            ("Cylinder\n0,0,0\n", [3.0, 0.0, 0.0], [-3.0, 0.0, 0.0]),
+            ("Sphere\n0,0,0\n", [3.0, 0.0, 0.0], [0.0, -3.0, 0.0]),
+        ] {
+            let mut a = four_views();
+            a.scene.active = 0;
+            typed(&mut a, cmd);
+            top_cursor(&mut a, cursor);
+            assert!(ghost_has(&a, at), "{cmd:?} at {:?}", a.prompt());
+            assert!(a.scene.doc.objects.is_empty(), "{cmd:?} display only");
+            typed(&mut a, "\u{1b}");
+            top_cursor(&mut a, cursor);
+            assert!(a.hud.marks.preview.is_empty(), "{cmd:?} cancelled ghost");
+            assert!(a.scene.doc.objects.is_empty(), "{cmd:?} cancelled doc");
+        }
+    }
 }

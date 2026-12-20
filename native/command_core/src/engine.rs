@@ -7020,6 +7020,17 @@ impl Session {
         if self.command == Some(CommandId::Cylinder) {
             return Some(self.cylinder_preview(cursor));
         }
+        // #1140: Rectangle/Plane and Box draw the same polylines as `preview_curves`,
+        // straight from the live cursor (display only; nothing is stored).
+        match (self.command, &self.rectangle) {
+            (Some(CommandId::Rectangle | CommandId::Plane), Some(rect)) => {
+                return Some(rect.preview_polylines(cursor, &self.cplane));
+            }
+            (Some(CommandId::Box), _) if cursor.iter().all(|v| v.is_finite()) => {
+                return Some(self.box_preview(cursor));
+            }
+            _ => {}
+        }
         let c = self.command.filter(|c| crate::primitives::owns(*c))?;
         self.prims.preview(c, &self.protocol, cursor, &self.cplane)
     }
