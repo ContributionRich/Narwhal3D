@@ -1332,18 +1332,11 @@ def _shape_facts(shape):
     import ctypes
     from .. import native_geometry
 
-    import io
-
-    from OCP.BinTools import BinTools
-
     _need()
-    # Own serializer, WITH triangulation: BRepCheck must see a stale face mesh (a
-    # general transform invalidates it), as the in-process analyzer did. Not routed
-    # through `shape_to_bytes`, whose callers and test doubles mean geometry only.
-    buf = io.BytesIO()
+    # BRepCheck must see stale edge polygons on triangulation. Use the shared
+    # exact encoder, not the triangle-free geometry identity transport.
     try:
-        BinTools.Write_s(shape, buf)
-        data = buf.getvalue()
+        data = _encode_brep(shape, triangles=True, format_version=None)
     except Exception as exc:  # noqa: BLE001
         raise KernelError(f"shape facts: the shape could not be serialized: {exc}") from exc
     if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
@@ -3122,6 +3115,10 @@ def shape_to_bytes(shape, triangles=True, *, format_version=None):
     two shapes' GEOMETRY byte for byte).
     """
     _need()
+    return _encode_brep(shape, triangles=triangles, format_version=format_version)
+
+
+def _encode_brep(shape, *, triangles, format_version):
     import io
 
     from OCP.BinTools import BinTools, BinTools_FormatVersion
