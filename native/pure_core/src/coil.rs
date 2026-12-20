@@ -2618,4 +2618,60 @@ mod tests {
             Err(other) => panic!("unexpected error: {other:?}"),
         }
     }
+    #[test]
+    fn catenary_value_matches_closed_form_sag() {
+        // catenary_value(a, half) = a * (cosh(half / a) - 1): the sag of the
+        // symmetric catenary with parameter a over half-span `half`.
+        //
+        // Case 1 (exact via the double-angle identity cosh(2x) = 1 + 2 sinh^2(x)):
+        // with a = 4 and half = 8 * asinh(0.5), half / a = 2 * asinh(0.5), and
+        //   cosh(2 asinh(0.5)) = 1 + 2 * 0.5^2 = 1.5
+        //   value = 4 * (1.5 - 1) = 4 * 0.5 = 2.
+        let half = 8.0 * f64::asinh(0.5);
+        assert!((catenary_value(4.0, half) - 2.0).abs() < 1e-12);
+
+        // Case 2 (literal closed form): a = 2, half = 1 gives half / a = 0.5 and
+        //   cosh(0.5) = (e^0.5 + e^-0.5) / 2
+        //            = (1.6487212707001282 + 0.6065306597126334) / 2
+        //            = 2.2552519304127616 / 2 = 1.1276259652063808
+        //   value = 2 * (1.1276259652063808 - 1) = 2 * 0.1276259652063808
+        //         = 0.2552519304127616
+        assert!((catenary_value(2.0, 1.0) - 0.2552519304127616).abs() < 1e-12);
+
+        // Case 3 (exact zero): half = 0 gives cosh(0) - 1 = 1 - 1 = 0, so the
+        // value is exactly 0.0.
+        assert_eq!(catenary_value(1.0, 0.0), 0.0);
+
+        // Case 4 (overflow guard): half / a = 701 / 1 = 701 > 700, so the guard
+        // returns +INFINITY instead of evaluating cosh(701).
+        assert!(catenary_value(1.0, 701.0).is_infinite());
+    }
+
+    #[test]
+    fn solve_symmetric_catenary_parameter_recovers_hand_computed_a() {
+        // The solver inverts catenary_value: it finds a with
+        //   a * (cosh(half / a) - 1) = sag
+        // by bisection (the sag is strictly decreasing in a).
+        //
+        // Case 1: half = 2 * asinh(1), sag = 2.0 is satisfied exactly by a = 1,
+        // because cosh(2 asinh(1)) = 1 + 2 sinh^2(asinh(1)) = 1 + 2 * 1 = 3, so
+        //   value(1) = 1 * (3 - 1) = 2 = sag.
+        let a = solve_symmetric_catenary_parameter(2.0 * f64::asinh(1.0), 2.0)
+            .expect("solve case 1");
+        assert!((a - 1.0).abs() < 1e-9, "a = {a}");
+
+        // Case 2: half = 8 * asinh(0.5), sag = 2.0 is satisfied exactly by a = 4
+        // (cosh(2 asinh(0.5)) = 1.5, value(4) = 4 * 0.5 = 2; see the test above).
+        let a = solve_symmetric_catenary_parameter(8.0 * f64::asinh(0.5), 2.0)
+            .expect("solve case 2");
+        assert!((a - 4.0).abs() < 1e-9, "a = {a}");
+
+        // Case 3 (guards): non-finite inputs, half <= 0 and sag <= 0 are refused
+        // with None: 0.0 <= 0.0, -1.0 <= 0.0, NaN and +INFINITY fail is_finite.
+        assert_eq!(solve_symmetric_catenary_parameter(0.0, 2.0), None);
+        assert_eq!(solve_symmetric_catenary_parameter(1.0, 0.0), None);
+        assert_eq!(solve_symmetric_catenary_parameter(1.0, -1.0), None);
+        assert_eq!(solve_symmetric_catenary_parameter(f64::NAN, 2.0), None);
+        assert_eq!(solve_symmetric_catenary_parameter(1.0, f64::INFINITY), None);
+    }
 }
