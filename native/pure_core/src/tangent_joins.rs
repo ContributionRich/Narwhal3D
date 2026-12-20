@@ -36,6 +36,10 @@ pub type TangentPair = ([f64; 3], [f64; 3]);
 pub enum TangentJoinError {
     /// Angle tolerance was non-finite or outside `[0, PI]` radians.
     InvalidAngleTolerance,
+    /// Input curve data is malformed or has an invalid parameter domain.
+    InvalidCurve,
+    /// A split or wrapped curve segment could not be rebuilt cleanly.
+    SegmentRebuildFailed,
 }
 
 fn valid_angle_tolerance(angle_tol_rad: f64) -> Result<(), TangentJoinError> {
@@ -426,6 +430,9 @@ pub fn plan_polyline_points_for_extrusion(
     split_at_tangents: bool,
 ) -> Result<Vec<[f64; 3]>, TangentJoinError> {
     valid_angle_tolerance(angle_tol_rad)?;
+    if !points.iter().flatten().all(|v| v.is_finite()) {
+        return Err(TangentJoinError::InvalidCurve);
+    }
     if split_at_tangents || points.len() < 3 {
         return Ok(points.to_vec());
     }
@@ -552,11 +559,11 @@ pub fn split_nurbs_for_extrusion(
         cvs: cvs.to_vec(),
     };
     let Some(nurbs) = Nurbs::new(order, knots, cvs, rational) else {
-        return Ok(vec![whole()]);
+        return Err(TangentJoinError::InvalidCurve);
     };
     let (t_min, t_max) = nurbs.domain();
     if !t_min.is_finite() || !t_max.is_finite() || t_min >= t_max {
-        return Ok(vec![whole()]);
+        return Err(TangentJoinError::InvalidCurve);
     }
     let count = cvs.len() / 4;
     let params: Vec<f64> = match join_params {
@@ -633,10 +640,10 @@ pub fn split_nurbs_for_extrusion(
         let mut out = Vec::with_capacity(bounds.len() - 1);
         for w in bounds.windows(2) {
             let [a, b] = *w else {
-                return Ok(vec![whole()]);
+                return Err(TangentJoinError::SegmentRebuildFailed);
             };
             let Some(piece) = trim_piece(a, b) else {
-                return Ok(vec![whole()]);
+                return Err(TangentJoinError::SegmentRebuildFailed);
             };
             out.push(piece);
         }
@@ -647,29 +654,29 @@ pub fn split_nurbs_for_extrusion(
     // merged: middle runs come from interior_cuts[i..i+1], and the seam-wrapping run
     // concatenates [last_cut, t_max] + [t_min, first_cut].
     let Some(&first_cut) = interior_cuts.first() else {
-        return Ok(vec![whole()]);
+        return Err(TangentJoinError::SegmentRebuildFailed);
     };
     let Some(&last_cut) = interior_cuts.last() else {
-        return Ok(vec![whole()]);
+        return Err(TangentJoinError::SegmentRebuildFailed);
     };
     let mut out = Vec::with_capacity(interior_cuts.len());
     for w in interior_cuts.windows(2) {
         let [a, b] = *w else {
-            return Ok(vec![whole()]);
+            return Err(TangentJoinError::SegmentRebuildFailed);
         };
         let Some(piece) = trim_piece(a, b) else {
-            return Ok(vec![whole()]);
+            return Err(TangentJoinError::SegmentRebuildFailed);
         };
         out.push(piece);
     }
     let Some(tail) = trim_piece(last_cut, t_max) else {
-        return Ok(vec![whole()]);
+        return Err(TangentJoinError::SegmentRebuildFailed);
     };
     let Some(head) = trim_piece(t_min, first_cut) else {
-        return Ok(vec![whole()]);
+        return Err(TangentJoinError::SegmentRebuildFailed);
     };
     let Some(wrapped) = merge_nurbs_pair(&tail, &head) else {
-        return Ok(vec![whole()]);
+        return Err(TangentJoinError::SegmentRebuildFailed);
     };
     out.push(wrapped);
     Ok(out)
@@ -916,6 +923,22 @@ mod tests {
         assert_eq!(
             plan_polyline_points_for_extrusion(&closed, DEFAULT_TANGENT_ANGLE_TOL_RAD, true),
             Ok(closed.to_vec())
+        );
+    }
+
+    #[test]
+    fn split_nurbs_refuses_invalid_curve_instead_of_silent_fallback() {
+        assert_eq!(
+            split_nurbs_for_extrusion(
+                1,
+                false,
+                &[0.0, 1.0],
+                &[0.0, 0.0, 0.0, 1.0],
+                None,
+                DEFAULT_TANGENT_ANGLE_TOL_RAD,
+                true,
+            ),
+            Err(TangentJoinError::InvalidCurve)
         );
     }
 }

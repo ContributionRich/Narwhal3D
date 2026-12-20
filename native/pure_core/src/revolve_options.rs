@@ -20,7 +20,7 @@
 //! - `FullCircle` sets the revolution angle to `360.0` degrees (using `0.0`
 //!   when no start angle has been supplied yet, or preserving an already
 //!   entered start angle).
-use crate::tangent_joins::{plan_tangent_merges, TangentJoinError};
+use crate::tangent_joins::plan_tangent_merges;
 use crate::{checked_slice, raw_span_is_valid};
 use std::mem::{size_of, MaybeUninit};
 
@@ -120,9 +120,8 @@ pub fn plan_revolve_tangent_merges(
     angle_tol_rad: f64,
     split_at_tangents: bool,
 ) -> Result<Vec<bool>, RevolveTangentError> {
-    plan_tangent_merges(join_tangents, angle_tol_rad, split_at_tangents).map_err(
-        |TangentJoinError::InvalidAngleTolerance| RevolveTangentError::InvalidAngleTolerance,
-    )
+    plan_tangent_merges(join_tangents, angle_tol_rad, split_at_tangents)
+        .map_err(|_| RevolveTangentError::InvalidAngleTolerance)
 }
 
 /// Keep an edge at every merge-planned join that lies ON the revolve axis.

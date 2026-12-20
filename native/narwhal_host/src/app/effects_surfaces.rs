@@ -9,8 +9,8 @@ use narwhal_command_core::engine::CommandId;
 use narwhal_command_core::other_commands::planarsrf_plan as psp;
 use narwhal_command_core::surface_cmds::{self as sc, SurfaceRequest};
 use narwhal_pure_core::tangent_joins::{
-    is_straight_nurbs, merge_nurbs_pair, nurbs_end_tangents, plan_polyline_points_for_extrusion,
-    plan_tangent_splits, split_nurbs_for_extrusion, NurbsData, DEFAULT_TANGENT_ANGLE_TOL_RAD,
+    is_straight_nurbs, nurbs_end_tangents, plan_polyline_points_for_extrusion, plan_tangent_splits,
+    split_nurbs_for_extrusion, NurbsData, TangentJoinError, DEFAULT_TANGENT_ANGLE_TOL_RAD,
 };
 use serde_json::{json, Value};
 
@@ -896,7 +896,21 @@ fn nurbs_has_join_knots(curve: &NurbsCurve) -> bool {
     false
 }
 
-fn nurbs_data_to_profile(data: &NurbsData, split_at_tangents: bool) -> Value {
+fn tangent_join_error_message(err: TangentJoinError) -> &'static str {
+    match err {
+        TangentJoinError::InvalidAngleTolerance => {
+            "SplitAtTangents: invalid tangent angle tolerance"
+        }
+        TangentJoinError::InvalidCurve => {
+            "SplitAtTangents: curve data is invalid and cannot be split"
+        }
+        TangentJoinError::SegmentRebuildFailed => {
+            "SplitAtTangents: curve segment could not be rebuilt cleanly"
+        }
+    }
+}
+
+fn nurbs_data_to_profile(data: &NurbsData, split_at_tangents: bool) -> Result<Value, String> {
     if data.order == 2 && !data.rational && data.cvs.len() >= 8 {
         let pts: Vec<P3> = data
             .cvs
@@ -908,11 +922,11 @@ fn nurbs_data_to_profile(data: &NurbsData, split_at_tangents: bool) -> Value {
             DEFAULT_TANGENT_ANGLE_TOL_RAD,
             split_at_tangents,
         )
-        .unwrap_or(pts);
-        return json!({"ctype": "polyline", "points": pts});
+        .map_err(|e| tangent_join_error_message(e).to_string())?;
+        return Ok(json!({"ctype": "polyline", "points": pts}));
     }
     if let Some((a, b)) = is_straight_nurbs(data, 1e-9) {
-        return json!({"ctype": "polyline", "points": [a, b]});
+        return Ok(json!({"ctype": "polyline", "points": [a, b]}));
     }
     let curve = NurbsCurve {
         order: data.order,
@@ -926,25 +940,24 @@ fn nurbs_data_to_profile(data: &NurbsData, split_at_tangents: bool) -> Value {
     {
         profile["extrusion_kinks"] = json!(if split_at_tangents { 2 } else { 1 });
     }
-    profile
+    Ok(profile)
 }
 
-/// Split or merge an exact curve for `ExtrudeCrv` / `ExtrudeSrf` according to
-/// `split_at_tangents` using `pure_core::tangent_joins`.
+/// Split an exact curve for `ExtrudeCrv` / `ExtrudeSrf` when `SplitAtTangents=Yes`,
+/// keeping the `origin/main` default profile topologically unchanged when `false`.
 pub(super) fn split_curve_for_extrusion(
     c: &NurbsCurve,
     join_params: Option<&[f64]>,
     split_at_tangents: bool,
 ) -> Result<Value, String> {
+    if !split_at_tangents {
+        return Ok(crate::app::extrusion_profile(c));
+    }
     let rational = c.cvs.chunks_exact(4).any(|h| (h[3] - 1.0).abs() > 0.0);
     if c.order == 2 && !rational && c.cvs.len() >= 8 && join_params.is_none() {
         let pts: Vec<P3> = c.cvs.chunks_exact(4).map(|h| [h[0], h[1], h[2]]).collect();
-        let pts = plan_polyline_points_for_extrusion(
-            &pts,
-            DEFAULT_TANGENT_ANGLE_TOL_RAD,
-            split_at_tangents,
-        )
-        .map_err(|_| "invalid tangent angle tolerance".to_string())?;
+        let pts = plan_polyline_points_for_extrusion(&pts, DEFAULT_TANGENT_ANGLE_TOL_RAD, true)
+            .map_err(|e| tangent_join_error_message(e).to_string())?;
         return Ok(json!({"ctype": "polyline", "points": pts}));
     }
     if join_params.is_none() {
@@ -963,17 +976,17 @@ pub(super) fn split_curve_for_extrusion(
         &c.cvs,
         join_params,
         DEFAULT_TANGENT_ANGLE_TOL_RAD,
-        split_at_tangents,
+        true,
     )
-    .map_err(|_| "invalid tangent angle tolerance".to_string())?;
+    .map_err(|e| tangent_join_error_message(e).to_string())?;
     let mut segments: Vec<Value> = pieces
         .iter()
-        .map(|p| nurbs_data_to_profile(p, split_at_tangents))
-        .collect();
+        .map(|p| nurbs_data_to_profile(p, true))
+        .collect::<Result<_, _>>()?;
     if segments.len() == 1 {
         return segments
             .pop()
-            .ok_or_else(|| "empty extrusion profile".to_string());
+            .ok_or_else(|| "SplitAtTangents: empty extrusion profile".to_string());
     }
     Ok(json!({"ctype": "polycurve", "segments": segments}))
 }
@@ -985,7 +998,16 @@ fn arc_value_to_nurbs_data(v: &Value) -> Option<NurbsData> {
     let r = v.get("radius")?.as_f64()?;
     let start = v.get("start")?.as_f64()?;
     let end = v.get("end")?.as_f64()?;
-    if !r.is_finite() || r <= 0.0 || !start.is_finite() || !end.is_finite() || start == end {
+    if !r.is_finite()
+        || r <= 0.0
+        || !start.is_finite()
+        || !end.is_finite()
+        || start == end
+        || (end - start).abs() > std::f64::consts::TAU + 1e-9
+        || !c.iter().chain(&n).chain(&x).all(|v| v.is_finite())
+        || dot(n, n) <= 1e-18
+        || dot(x, x) <= 1e-18
+    {
         return None;
     }
     let y = cross(n, x);
@@ -1105,120 +1127,136 @@ fn segment_endpoints_and_tangents(v: &Value) -> Option<(P3, P3, P3, P3)> {
     ))
 }
 
-fn merge_segment_run(run: &[Value]) -> Result<Value, String> {
-    if run.len() == 1 {
-        return run
-            .first()
-            .cloned()
-            .ok_or_else(|| "empty segment run".to_string());
-    }
-    if run.iter().all(|s| {
-        matches!(
-            s.get("ctype").and_then(Value::as_str),
-            Some("line" | "polyline")
-        )
-    }) {
-        let mut pts: Vec<P3> = Vec::new();
-        for s in run {
-            let seg_pts: Vec<P3> = match s.get("ctype").and_then(Value::as_str) {
-                Some("line") => {
-                    let a: P3 = serde_json::from_value(s.get("a").cloned().unwrap_or(Value::Null))
-                        .map_err(|e| e.to_string())?;
-                    let b: P3 = serde_json::from_value(s.get("b").cloned().unwrap_or(Value::Null))
-                        .map_err(|e| e.to_string())?;
-                    vec![a, b]
-                }
-                _ => serde_json::from_value(s.get("points").cloned().unwrap_or(Value::Null))
-                    .map_err(|e| e.to_string())?,
-            };
-            for p in seg_pts {
-                if pts
-                    .last()
-                    .is_none_or(|&prev| dot(sub(p, prev), sub(p, prev)).sqrt() > 1e-9)
-                {
-                    pts.push(p);
-                }
-            }
-        }
-        let pts = plan_polyline_points_for_extrusion(&pts, DEFAULT_TANGENT_ANGLE_TOL_RAD, false)
-            .map_err(|_| "invalid tangent angle tolerance".to_string())?;
-        return Ok(json!({"ctype": "polyline", "points": pts}));
-    }
-    let mut acc: Option<NurbsData> = None;
-    for s in run {
-        let seg_data = profile_value_to_nurbs_data(s)
-            .ok_or_else(|| "unsupported segment in polycurve".to_string())?;
-        acc = Some(match acc {
-            None => seg_data,
-            Some(prev) => merge_nurbs_pair(&prev, &seg_data)
-                .ok_or_else(|| "failed to merge tangent polycurve segments".to_string())?,
-        });
-    }
-    let merged = acc.ok_or_else(|| "empty segment run".to_string())?;
-    Ok(nurbs_data_to_profile(&merged, false))
-}
-
 fn split_recipe_profile(profile: &Value, split_at_tangents: bool) -> Result<Value, String> {
-    let Some(ctype) = profile.get("ctype").and_then(Value::as_str) else {
+    if !split_at_tangents {
         return Ok(profile.clone());
+    }
+    let Some(ctype) = profile.get("ctype").and_then(Value::as_str) else {
+        return Err("SplitAtTangents: profile segment is missing 'ctype'".into());
     };
     match ctype {
-        "circle" | "arc" | "line" => Ok(profile.clone()),
+        "circle" => {
+            let valid = profile
+                .get("radius")
+                .and_then(Value::as_f64)
+                .is_some_and(|r| r.is_finite() && r > 0.0)
+                && profile
+                    .get("center")
+                    .and_then(|v| serde_json::from_value::<P3>(v.clone()).ok())
+                    .is_some_and(|p| p.iter().all(|c| c.is_finite()))
+                && profile
+                    .get("normal")
+                    .and_then(|v| serde_json::from_value::<P3>(v.clone()).ok())
+                    .is_some_and(|n| n.iter().all(|c| c.is_finite()) && dot(n, n) > 1e-18);
+            if !valid {
+                return Err("SplitAtTangents: circle profile segment cannot be rebuilt".into());
+            }
+            Ok(profile.clone())
+        }
+        "arc" => {
+            arc_value_to_nurbs_data(profile).ok_or_else(|| {
+                "SplitAtTangents: arc profile segment cannot be rebuilt".to_string()
+            })?;
+            Ok(profile.clone())
+        }
+        "line" => {
+            let a = profile
+                .get("a")
+                .and_then(|v| serde_json::from_value::<P3>(v.clone()).ok())
+                .filter(|p| p.iter().all(|c| c.is_finite()))
+                .ok_or_else(|| {
+                    "SplitAtTangents: line profile segment has invalid start".to_string()
+                })?;
+            let b = profile
+                .get("b")
+                .and_then(|v| serde_json::from_value::<P3>(v.clone()).ok())
+                .filter(|p| p.iter().all(|c| c.is_finite()))
+                .ok_or_else(|| {
+                    "SplitAtTangents: line profile segment has invalid end".to_string()
+                })?;
+            if dot(sub(b, a), sub(b, a)) <= 0.0 {
+                return Err(
+                    "SplitAtTangents: degenerate zero-length line segment cannot be rebuilt".into(),
+                );
+            }
+            Ok(profile.clone())
+        }
         "polyline" => {
             let pts: Vec<P3> =
-                serde_json::from_value(profile.get("points").cloned().unwrap_or(Value::Null))
-                    .map_err(|e| e.to_string())?;
-            let pts = plan_polyline_points_for_extrusion(
-                &pts,
-                DEFAULT_TANGENT_ANGLE_TOL_RAD,
-                split_at_tangents,
-            )
-            .map_err(|_| "invalid tangent angle tolerance".to_string())?;
+                serde_json::from_value(profile.get("points").cloned().ok_or_else(|| {
+                    "SplitAtTangents: polyline profile is missing 'points'".to_string()
+                })?)
+                .map_err(|e| format!("SplitAtTangents: invalid polyline points: {e}"))?;
+            if pts.len() < 2 {
+                return Err("SplitAtTangents: polyline profile needs at least 2 points".into());
+            }
+            let pts = plan_polyline_points_for_extrusion(&pts, DEFAULT_TANGENT_ANGLE_TOL_RAD, true)
+                .map_err(|e| tangent_join_error_message(e).to_string())?;
             Ok(json!({"ctype": "polyline", "points": pts}))
         }
         "nurbs" => {
             let data = profile_value_to_nurbs_data(profile)
-                .ok_or_else(|| "invalid nurbs profile".to_string())?;
+                .ok_or_else(|| "SplitAtTangents: invalid nurbs profile segment".to_string())?;
             let curve = NurbsCurve {
                 order: data.order,
                 knots: data.knots,
                 cvs: data.cvs,
                 rational: data.rational,
             };
-            split_curve_for_extrusion(&curve, None, split_at_tangents)
+            split_curve_for_extrusion(&curve, None, true)
         }
         "polycurve" => {
-            let Some(segs) = profile.get("segments").and_then(Value::as_array) else {
-                return Ok(profile.clone());
-            };
+            let segs = profile
+                .get("segments")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    "SplitAtTangents: polycurve profile is missing 'segments'".to_string()
+                })?;
+            if segs.is_empty() {
+                return Err("SplitAtTangents: polycurve profile has no segments".into());
+            }
             let mut flat: Vec<Value> = Vec::new();
             for seg in segs {
-                let transformed = split_recipe_profile(seg, split_at_tangents)?;
+                let transformed = split_recipe_profile(seg, true)?;
                 if transformed.get("ctype").and_then(Value::as_str) == Some("polycurve") {
-                    if let Some(inner) = transformed.get("segments").and_then(Value::as_array) {
-                        flat.extend(inner.iter().cloned());
-                    }
+                    let inner = transformed
+                        .get("segments")
+                        .and_then(Value::as_array)
+                        .ok_or_else(|| {
+                            "SplitAtTangents: nested polycurve is missing 'segments'".to_string()
+                        })?;
+                    flat.extend(inner.iter().cloned());
                 } else {
                     flat.push(transformed);
                 }
             }
-            if flat.len() < 2 {
-                return Ok(flat.into_iter().next().unwrap_or_else(|| profile.clone()));
+            if flat.is_empty() {
+                return Err("SplitAtTangents: polycurve profile produced no segments".into());
             }
-            let Some(info) = flat
-                .iter()
-                .map(segment_endpoints_and_tangents)
-                .collect::<Option<Vec<_>>>()
-            else {
-                return Ok(json!({"ctype": "polycurve", "segments": flat}));
-            };
+            if flat.len() == 1 {
+                return flat.into_iter().next().ok_or_else(|| {
+                    "SplitAtTangents: polycurve profile produced no segments".into()
+                });
+            }
+            let mut info = Vec::with_capacity(flat.len());
+            for (idx, seg) in flat.iter().enumerate() {
+                let parsed = segment_endpoints_and_tangents(seg).ok_or_else(|| {
+                    let seg_type = seg
+                        .get("ctype")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown");
+                    format!(
+                        "SplitAtTangents: polycurve segment {idx} ({seg_type}) cannot be rebuilt"
+                    )
+                })?;
+                info.push(parsed);
+            }
             let (Some(first), Some(last)) = (info.first(), info.last()) else {
-                return Ok(json!({"ctype": "polycurve", "segments": flat}));
+                return Err("SplitAtTangents: polycurve profile produced no endpoints".into());
             };
             let is_closed = dot(sub(first.0, last.1), sub(first.0, last.1)).sqrt()
                 <= 1e-6 * (1.0 + dot(first.0, first.0).sqrt());
-            let interior_count = flat.len() - 1;
-            let mut join_tangents = Vec::with_capacity(interior_count + usize::from(is_closed));
+            let mut join_tangents = Vec::with_capacity(flat.len() - 1 + usize::from(is_closed));
             for w in info.windows(2) {
                 if let [a, b] = *w {
                     join_tangents.push((a.3, b.2));
@@ -1227,78 +1265,49 @@ fn split_recipe_profile(profile: &Value, split_at_tangents: bool) -> Result<Valu
             if is_closed {
                 join_tangents.push((last.3, first.2));
             }
-            let splits = plan_tangent_splits(
-                &join_tangents,
-                DEFAULT_TANGENT_ANGLE_TOL_RAD,
-                split_at_tangents,
-            )
-            .map_err(|_| "invalid tangent angle tolerance".to_string())?;
-            let split_set: std::collections::BTreeSet<usize> = splits.iter().copied().collect();
-            let mut out_segs: Vec<Value> = if is_closed && split_set.is_empty() {
-                vec![merge_segment_run(&flat)?]
-            } else {
-                let mut ordered = flat;
-                let mut active_splits = split_set;
-                if is_closed && !active_splits.contains(&interior_count) {
-                    if let Some(&first_split) = active_splits.iter().next() {
-                        let shift = first_split + 1;
-                        let n = ordered.len();
-                        ordered.rotate_left(shift);
-                        active_splits = active_splits
-                            .into_iter()
-                            .map(|idx| (idx + n - shift) % n)
-                            .collect();
-                    }
-                }
-                let mut runs: Vec<Vec<Value>> = Vec::new();
-                for (idx, seg) in ordered.into_iter().enumerate() {
-                    if let Some(last_run) = runs.last_mut() {
-                        last_run.push(seg);
-                    } else {
-                        runs.push(vec![seg]);
-                    }
-                    if active_splits.contains(&idx) && idx < interior_count {
-                        runs.push(Vec::new());
-                    }
-                }
-                runs.retain(|r| !r.is_empty());
-                runs.into_iter()
-                    .map(|run| merge_segment_run(&run))
-                    .collect::<Result<Vec<_>, _>>()?
-            };
-            if out_segs.len() == 1 {
-                Ok(out_segs.pop().unwrap_or_else(|| profile.clone()))
-            } else {
-                Ok(json!({"ctype": "polycurve", "segments": out_segs}))
-            }
+            let _splits = plan_tangent_splits(&join_tangents, DEFAULT_TANGENT_ANGLE_TOL_RAD, true)
+                .map_err(|e| tangent_join_error_message(e).to_string())?;
+            Ok(json!({"ctype": "polycurve", "segments": flat}))
         }
-        _ => Ok(profile.clone()),
+        other => Err(format!(
+            "SplitAtTangents: unsupported profile segment type '{other}' cannot be rebuilt"
+        )),
     }
 }
 
 fn split_planar_loop(loop_val: &Value, split_at_tangents: bool) -> Result<Value, String> {
-    let Some(items) = loop_val.as_array() else {
+    if !split_at_tangents {
         return Ok(loop_val.clone());
+    }
+    let items = loop_val
+        .as_array()
+        .ok_or_else(|| "SplitAtTangents: planar_face loop must be an array".to_string())?;
+    if items.is_empty() {
+        return Err("SplitAtTangents: planar_face loop has no segments".into());
+    }
+    let as_profile = match items.as_slice() {
+        [only] => only.clone(),
+        many => json!({"ctype": "polycurve", "segments": many}),
     };
-    let as_profile = if items.len() == 1 {
-        items
-            .first()
-            .cloned()
-            .unwrap_or_else(|| json!({"ctype": "polycurve", "segments": items}))
-    } else {
-        json!({"ctype": "polycurve", "segments": items})
-    };
-    let transformed = split_recipe_profile(&as_profile, split_at_tangents)?;
+    let transformed = split_recipe_profile(&as_profile, true)?;
     if transformed.get("ctype").and_then(Value::as_str) == Some("polycurve") {
-        if let Some(segs) = transformed.get("segments") {
-            return Ok(segs.clone());
-        }
+        let segs = transformed
+            .get("segments")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                "SplitAtTangents: rebuilt polycurve loop is missing 'segments'".to_string()
+            })?;
+        return Ok(Value::Array(segs.clone()));
     }
     Ok(json!([transformed]))
 }
 
-/// Build the exact `extrusion` or `prism` recipe for `ExtrudeSrf`, applying
-/// `SplitAtTangents` via `pure_core::tangent_joins`.
+/// Build the exact `extrusion` or `prism` recipe for `ExtrudeSrf`.
+///
+/// When `split_at_tangents == false` (the default), keeps existing recipes and the
+/// default build path topologically identical to `origin/main` (`ef3f3716`).
+/// When `split_at_tangents == true`, splits tangent-continuous joins via
+/// `pure_core::tangent_joins` and refuses unrebuildable loop segments by name.
 pub(super) fn extrude_srf_recipe(
     a: &Value,
     dir: P3,
@@ -1306,66 +1315,80 @@ pub(super) fn extrude_srf_recipe(
     solid: bool,
     split_at_tangents: bool,
 ) -> Result<Value, String> {
+    if !split_at_tangents {
+        let loops = a["loops"].as_array().map_or(0, Vec::len);
+        let single = a["loops"][0].as_array().filter(|l| l.len() == 1);
+        return Ok(match single {
+            Some(l) if loops == 1 => json!({
+                "kind": "extrusion",
+                "profile": l[0],
+                "dir": dir,
+                "both": both,
+                "solid": solid,
+            }),
+            _ => json!({
+                "kind": "prism",
+                "a": a,
+                "dir": dir,
+                "both": both,
+                "solid": solid,
+            }),
+        });
+    }
     let is_planar_face = a.get("kind").and_then(Value::as_str) == Some("planar_face");
     if is_planar_face {
-        let loop_count = a.get("loops").and_then(Value::as_array).map_or(0, Vec::len);
-        if loop_count == 1 {
-            let Some(first_loop) = a
-                .get("loops")
-                .and_then(Value::as_array)
-                .and_then(|l| l.first())
-            else {
-                return Err("planar_face has no outer loop".into());
-            };
+        let loops = a
+            .get("loops")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "SplitAtTangents: planar_face has no loops".to_string())?;
+        if loops.is_empty() {
+            return Err("SplitAtTangents: planar_face has no loops".into());
+        }
+        if loops.len() == 1 {
+            let first_loop = loops
+                .first()
+                .ok_or_else(|| "SplitAtTangents: planar_face has no outer loop".to_string())?;
             let as_profile = match first_loop.as_array().map(Vec::as_slice) {
+                Some([]) => {
+                    return Err("SplitAtTangents: planar_face outer loop has no segments".into())
+                }
                 Some([only]) => only.clone(),
                 Some(many) => json!({"ctype": "polycurve", "segments": many}),
-                None => return Err("planar_face loop must be an array".into()),
+                None => return Err("SplitAtTangents: planar_face loop must be an array".into()),
             };
-            let profile = split_recipe_profile(&as_profile, split_at_tangents)?;
-            let mut recipe = json!({
+            let profile = split_recipe_profile(&as_profile, true)?;
+            return Ok(json!({
                 "kind": "extrusion",
                 "profile": profile,
                 "dir": dir,
                 "both": both,
                 "solid": solid,
-            });
-            if split_at_tangents {
-                recipe["split_at_tangents"] = json!(true);
-            }
-            return Ok(recipe);
+                "split_at_tangents": true,
+            }));
         }
         let mut transformed_a = a.clone();
-        if let Some(loops) = a.get("loops").and_then(Value::as_array) {
-            let new_loops = loops
-                .iter()
-                .map(|lp| split_planar_loop(lp, split_at_tangents))
-                .collect::<Result<Vec<_>, _>>()?;
-            transformed_a["loops"] = Value::Array(new_loops);
-        }
-        let mut recipe = json!({
+        let new_loops = loops
+            .iter()
+            .map(|lp| split_planar_loop(lp, true))
+            .collect::<Result<Vec<_>, _>>()?;
+        transformed_a["loops"] = Value::Array(new_loops);
+        return Ok(json!({
             "kind": "prism",
             "a": transformed_a,
             "dir": dir,
             "both": both,
             "solid": solid,
-        });
-        if split_at_tangents {
-            recipe["split_at_tangents"] = json!(true);
-        }
-        return Ok(recipe);
+            "split_at_tangents": true,
+        }));
     }
-    let mut recipe = json!({
+    Ok(json!({
         "kind": "prism",
         "a": a,
         "dir": dir,
         "both": both,
         "solid": solid,
-    });
-    if split_at_tangents {
-        recipe["split_at_tangents"] = json!(true);
-    }
-    Ok(recipe)
+        "split_at_tangents": true,
+    }))
 }
 
 #[cfg(all(test, feature = "exact"))]
@@ -1846,56 +1869,66 @@ mod unit_tests {
 
     #[test]
     fn extrudesrf_command_toggles_split_at_tangents_and_builds_recipes() {
-        // Closed stadium polycurve planar_face recipe: SplitAtTangents=No merges tangent
-        // joins into one smooth NURBS profile; SplitAtTangents=Yes splits all 4 segments.
-        let stadium_face = json!({
+        // Keyhole planar_face recipe (line + tangent semicircle arc + line + line):
+        // default / SplitAtTangents=No keeps the profile and loops 100% topologically
+        // unchanged from origin/main (no merging of tangent-continuous segments);
+        // SplitAtTangents=Yes keeps/splits all 4 segments and records split_at_tangents.
+        let keyhole_face = json!({
             "kind": "planar_face",
             "loops": [[{
                 "ctype": "polycurve",
                 "segments": [
-                    {"ctype": "line", "a": [0.0, 0.0, 0.0], "b": [4.0, 0.0, 0.0]},
-                    {"ctype": "arc", "center": [4.0, 2.0, 0.0], "normal": [0.0, 0.0, 1.0],
-                     "xaxis": [0.0, -1.0, 0.0], "radius": 2.0, "start": 0.0,
+                    {"ctype": "line", "a": [0.0, 0.0, 0.0], "b": [40.0, 0.0, 0.0]},
+                    {"ctype": "arc", "center": [40.0, 20.0, 0.0], "normal": [0.0, 0.0, 1.0],
+                     "xaxis": [0.0, -1.0, 0.0], "radius": 20.0, "start": 0.0,
                      "end": std::f64::consts::PI},
-                    {"ctype": "line", "a": [4.0, 4.0, 0.0], "b": [0.0, 4.0, 0.0]},
-                    {"ctype": "arc", "center": [0.0, 2.0, 0.0], "normal": [0.0, 0.0, 1.0],
-                     "xaxis": [0.0, 1.0, 0.0], "radius": 2.0, "start": 0.0,
-                     "end": std::f64::consts::PI},
+                    {"ctype": "line", "a": [40.0, 40.0, 0.0], "b": [0.0, 40.0, 0.0]},
+                    {"ctype": "line", "a": [0.0, 40.0, 0.0], "b": [0.0, 0.0, 0.0]},
                 ]
             }]]
         });
-        let no_split =
-            extrude_srf_recipe(&stadium_face, [0.0, 0.0, 3.0], false, true, false).unwrap();
-        assert_eq!(no_split["kind"], "extrusion");
-        assert_eq!(no_split["profile"]["ctype"], "nurbs");
-        assert_eq!(no_split["profile"]["extrusion_kinks"], 1);
-        assert!(no_split.get("split_at_tangents").is_none());
+        let keyhole_default =
+            extrude_srf_recipe(&keyhole_face, [0.0, 0.0, 10.0], false, true, false).unwrap();
+        assert_eq!(keyhole_default["kind"], "extrusion");
+        assert_eq!(keyhole_default["profile"], keyhole_face["loops"][0][0]);
+        assert!(keyhole_default.get("split_at_tangents").is_none());
 
-        let yes_split =
-            extrude_srf_recipe(&stadium_face, [0.0, 0.0, 3.0], false, true, true).unwrap();
-        assert_eq!(yes_split["kind"], "extrusion");
-        assert_eq!(yes_split["split_at_tangents"], true);
-        assert_eq!(yes_split["profile"]["ctype"], "polycurve");
+        let keyhole_yes =
+            extrude_srf_recipe(&keyhole_face, [0.0, 0.0, 10.0], false, true, true).unwrap();
+        assert_eq!(keyhole_yes["kind"], "extrusion");
+        assert_eq!(keyhole_yes["split_at_tangents"], true);
+        assert_eq!(keyhole_yes["profile"]["ctype"], "polycurve");
         assert_eq!(
-            yes_split["profile"]["segments"].as_array().unwrap().len(),
+            keyhole_yes["profile"]["segments"].as_array().unwrap().len(),
             4
         );
 
-        // Holed planar_face goes through prism and carries split_at_tangents + transformed loops.
+        // Multi-segment outer loop (without polycurve wrapper) also stays unchanged by default.
+        let keyhole_multi_loop = json!({
+            "kind": "planar_face",
+            "loops": [keyhole_face["loops"][0][0]["segments"].clone()]
+        });
+        let multi_default =
+            extrude_srf_recipe(&keyhole_multi_loop, [0.0, 0.0, 10.0], false, true, false).unwrap();
+        assert_eq!(multi_default["kind"], "prism");
+        assert_eq!(multi_default["a"], keyhole_multi_loop);
+        assert!(multi_default.get("split_at_tangents").is_none());
+
+        // Holed planar_face goes through prism: default preserves original loops unchanged,
+        // SplitAtTangents=Yes carries split_at_tangents + split loops.
         let holed_face = json!({
             "kind": "planar_face",
             "loops": [
-                stadium_face["loops"][0].clone(),
-                [{"ctype": "circle", "center": [2.0, 2.0, 0.0], "normal": [0.0, 0.0, 1.0],
-                  "radius": 0.5}]
+                keyhole_face["loops"][0].clone(),
+                [{"ctype": "circle", "center": [20.0, 20.0, 0.0], "normal": [0.0, 0.0, 1.0],
+                  "radius": 5.0}]
             ]
         });
         let holed_no =
             extrude_srf_recipe(&holed_face, [0.0, 0.0, 2.0], false, true, false).unwrap();
         assert_eq!(holed_no["kind"], "prism");
         assert!(holed_no.get("split_at_tangents").is_none());
-        assert_eq!(holed_no["a"]["loops"][0].as_array().unwrap().len(), 1);
-        assert_eq!(holed_no["a"]["loops"][0][0]["ctype"], "nurbs");
+        assert_eq!(holed_no["a"], holed_face);
 
         let holed_yes =
             extrude_srf_recipe(&holed_face, [0.0, 0.0, 2.0], false, true, true).unwrap();
@@ -1909,5 +1942,30 @@ mod unit_tests {
         assert!(a.prompt().contains("SplitAtTangents=No"), "{}", a.prompt());
         typed(&mut a, "SplitAtTangents=Yes\n");
         assert!(last(&a).contains("SplitAtTangents=Yes"), "{}", last(&a));
+    }
+
+    #[test]
+    fn extrudesrf_split_at_tangents_refuses_unrebuildable_loop_segment_by_name() {
+        let bad_loop_face = json!({
+            "kind": "planar_face",
+            "loops": [[
+                {"ctype": "line", "a": [0.0, 0.0, 0.0], "b": [4.0, 0.0, 0.0]},
+                {"ctype": "circle", "center": [2.0, 0.0, 0.0], "normal": [0.0, 0.0, 1.0],
+                 "radius": 2.0}
+            ]]
+        });
+        let err = extrude_srf_recipe(&bad_loop_face, [0.0, 0.0, 2.0], false, true, true)
+            .expect_err("unrebuildable circle inside polycurve loop must be refused");
+        assert!(err.contains("SplitAtTangents:"), "{err}");
+        assert!(err.contains("cannot be rebuilt"), "{err}");
+
+        let unknown_seg_face = json!({
+            "kind": "planar_face",
+            "loops": [[{"ctype": "bogus_curve"}]]
+        });
+        let err = extrude_srf_recipe(&unknown_seg_face, [0.0, 0.0, 2.0], false, true, true)
+            .expect_err("unknown segment type must be refused");
+        assert!(err.contains("SplitAtTangents:"), "{err}");
+        assert!(err.contains("bogus_curve"), "{err}");
     }
 }
