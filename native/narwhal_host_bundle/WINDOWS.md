@@ -85,3 +85,45 @@ registry delete (the Narwhal3D key is reported), without the deferred self-remov
 The standard `...\CurrentVersion\Uninstall` key, which every Windows has and a fresh Wine
 prefix lacks, is created before the snapshot. Not done: Start-menu shortcut and `.3dm`
 association (both need registry/COM work that the uninstaller must then undo).
+
+## Exact geometry (OCCT) on Windows
+
+MEASURED 2026-12-20, MinGW-w64 cross build, run under Wine. OCCT 8.0.1 (the pinned
+`vendor/occt-src`) is built **static** with the same toolkit list as Linux:
+
+```sh
+cmake -S vendor/occt-src -B OCCT_WIN -DCMAKE_SYSTEM_NAME=Windows \
+  -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++ \
+  -DCMAKE_RC_COMPILER=x86_64-w64-mingw32-windres -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_LIBRARY_TYPE=Static -DCMAKE_CXX_FLAGS=-Wa,-mbig-obj \
+  -DUSE_FREETYPE=OFF -DUSE_FREEIMAGE=OFF -DUSE_OPENGL=OFF -DUSE_GLES2=OFF -DUSE_D3D=OFF \
+  -DUSE_TBB=OFF -DUSE_VTK=OFF -DUSE_TK=OFF -DUSE_TCL=OFF -DBUILD_MODULE_<each>=OFF \
+  "-DBUILD_ADDITIONAL_TOOLKITS=<the list in narwhal_host_bundle/src/workflow.rs>"
+cmake --build OCCT_WIN          # ~40 min at 4 jobs; archives in OCCT_WIN/win64/gcc/lib
+```
+
+Not `-mcrtdll=ucrt`: the distribution's MinGW libstdc++ is built against msvcrt
+(`std::fpos<int>`), and OCCT's streams then fail to link. Then, with
+`NARWHAL_OCCT_LIB_DIR=OCCT_WIN/win64/gcc/lib` and `CC/CXX/AR` set to the MinGW tools,
+`cargo build --release --target x86_64-pc-windows-gnu` in `native/geometry_core` gives one
+`narwhal_geometry_core.dll` (OCCT and libstdc++ inside; imports only Windows system DLLs).
+`narwhal-host --features exact` links it, with `NARWHAL_OCCT_INCLUDE_DIR` = the flattened
+`occt-include` that the geometry_core build leaves in its OUT_DIR; host_scene merges its
+OCCT toolkits into one archive, because a library crate's link arguments never reach the
+final link. Ship the DLL beside `narwhal-host.exe`.
+
+Results, not yet acceptance:
+
+* geometry_core's own tests, built for Windows and run under Wine: **213 pass, 1 fails,
+  1 hangs**. The failure is a last-bits difference
+  (`brep_description_shares_topology_and_spells_exact_numbers`: `-7.347638122934264e-16`
+  on Windows against `-7.347880794884119e-16` on Linux, a coordinate that is zero up to
+  rounding). The hang is `recipe_bevels::unpatched_occt_refuses_the_patch_series_cases`:
+  on Linux unpatched OCCT refuses these fillets, while the Windows OCCT build does not
+  return in 25 minutes.
+* Open, draw `Sphere 0,0,0 5`, save on both platforms: every record is identical except
+  the sphere's, which first differs at one double (`-3.06e-16`, again zero up to rounding).
+* Cause: each platform's C maths library (msvcrt against glibc) rounds `sin`/`cos` near
+  multiples of pi differently, and OCCT/openNURBS call them directly. Bit-identical saves
+  across platforms need one maths library on both (for example a correctly rounded libm
+  linked into OCCT and openNURBS). That is not done, and the comparator does not hide it.

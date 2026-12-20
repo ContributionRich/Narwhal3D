@@ -26,6 +26,23 @@ fn masked(id: &[u8; 16], bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Where two differing records first part, with a little context, for the report.
+fn first_difference(a: &[u8], b: &[u8]) -> String {
+    let at = a
+        .iter()
+        .zip(b)
+        .position(|(x, y)| x != y)
+        .unwrap_or(a.len().min(b.len()));
+    let window = |r: &[u8]| r[at.saturating_sub(8).min(r.len())..(at + 24).min(r.len())].to_vec();
+    format!(
+        " (lengths {} vs {}; first at byte {at}: {:02x?} vs {:02x?})",
+        a.len(),
+        b.len(),
+        window(a),
+        window(b)
+    )
+}
+
 /// The differences between two record sets (empty: same document).
 fn differences(a: &Records, b: &Records) -> Vec<String> {
     let mut out = Vec::new();
@@ -36,7 +53,11 @@ fn differences(a: &Records, b: &Records) -> Vec<String> {
     for ((kind, id), bytes) in &a.tables {
         match b.tables.get(&(*kind, *id)) {
             Some(other) if other == bytes => {}
-            Some(_) => out.push(format!("table {kind}: record {:02x?} differs", id.0)),
+            Some(other) => out.push(format!(
+                "table {kind}: record {:02x?} differs{}",
+                id.0,
+                first_difference(bytes, other)
+            )),
             None => only.entry(*kind).or_default().0.push(masked(&id.0, bytes)),
         }
     }

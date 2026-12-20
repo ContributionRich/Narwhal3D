@@ -1040,6 +1040,10 @@ fn main() {
         );
     }
 
+    if env::var("TARGET").as_deref() == Ok(MINGW_TARGET) {
+        link_mingw_static(&library_dir, &include_dir, &out_dir);
+        return;
+    }
     let libraries = REQUIRED_LIBRARIES
         .iter()
         .map(|name| discover_shared_library(&library_dir, name, naming))
@@ -1116,6 +1120,84 @@ fn main() {
             println!("cargo:rustc-link-arg={}", library.display());
         }
         println!("cargo:rustc-link-arg=-Wl,-rpath,{origin}/occt");
+    }
+}
+
+const MINGW_TARGET: &str = "x86_64-pc-windows-gnu";
+
+/// The static OCCT archive for `stable_name` (MinGW names it lib<name>.a).
+fn mingw_static_library(directory: &Path, stable_name: &str) -> PathBuf {
+    let path = directory.join(format!("lib{stable_name}.a"));
+    assert!(
+        path.is_file(),
+        "missing static OCCT library {} (build OCCT with BUILD_LIBRARY_TYPE=Static)",
+        path.display()
+    );
+    path
+}
+
+/// Windows (MinGW-w64, UCRT): OCCT is linked statically, with libstdc++, into the one
+/// narwhal_geometry_core.dll, so the DLL ships no OCCT or MinGW runtime DLLs and every C++
+/// exception stays inside one module (native/narwhal_host_bundle/WINDOWS.md).
+fn link_mingw_static(library_dir: &Path, include_dir: &Path, out_dir: &Path) {
+    let compiler = env::var_os("CXX").unwrap_or_else(|| "x86_64-w64-mingw32-g++".into());
+    let archiver = env::var_os("AR").unwrap_or_else(|| "x86_64-w64-mingw32-ar".into());
+    let object = out_dir.join("occt_adapter.o");
+    let archive = out_dir.join("libnarwhal_occt_adapter.a");
+    run(
+        Command::new(compiler)
+            .args([
+                "-std=c++17",
+                "-O2",
+                "-Wa,-mbig-obj",
+                "-DOCCT_STATIC_BUILD",
+                "-D_USE_MATH_DEFINES",
+            ])
+            .arg("-I")
+            .arg(include_dir)
+            .arg("-c")
+            .arg("cpp/occt_adapter.cpp")
+            .arg("-o")
+            .arg(&object),
+        "MinGW OCCT adapter compile",
+    );
+    let _ = fs::remove_file(&archive);
+    run(
+        Command::new(archiver).arg("crs").arg(&archive).arg(&object),
+        "MinGW archiver",
+    );
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+    println!("cargo:rustc-link-lib=static=narwhal_occt_adapter");
+    // Every OCCT archive the build produced, in one group: static toolkits reference each
+    // other in both directions.
+    let mut archives: Vec<PathBuf> = REQUIRED_LIBRARIES
+        .iter()
+        .map(|name| mingw_static_library(library_dir, name))
+        .collect();
+    for entry in fs::read_dir(library_dir).expect("cannot read OCCT library directory") {
+        let path = entry.expect("OCCT library directory entry").path();
+        let name = path.file_name().and_then(OsStr::to_str).unwrap_or("");
+        if name.starts_with("libTK") && name.ends_with(".a") && !archives.contains(&path) {
+            archives.push(path);
+        }
+    }
+    println!("cargo:rustc-link-arg=-Wl,--start-group");
+    for path in &archives {
+        println!("cargo:rerun-if-changed={}", path.display());
+        println!("cargo:rustc-link-arg={}", path.display());
+    }
+    // rustc links with gcc, not g++: name libstdc++ itself, statically. The system import
+    // libraries go after the archives as link arguments too, so the group's references to
+    // the C runtime and Win32 resolve (rustc places `rustc-link-lib` before link args, and links with -nodefaultlibs).
+    println!("cargo:rustc-link-arg=-Wl,-Bstatic");
+    println!("cargo:rustc-link-arg=-lstdc++");
+    println!("cargo:rustc-link-arg=-Wl,-Bdynamic");
+    println!("cargo:rustc-link-arg=-Wl,--end-group");
+    for system in [
+        "ws2_32", "wsock32", "advapi32", "user32", "psapi", "mingw32", "mingwex", "msvcrt",
+        "mingwex", "kernel32",
+    ] {
+        println!("cargo:rustc-link-arg=-l{system}");
     }
 }
 
