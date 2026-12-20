@@ -30,10 +30,17 @@ pub const SURFACE_MAINTAIN_HEIGHT: u32 = 32;
 /// absolute tolerance before sweeping (the toggle reads that tolerance -- the
 /// command-layer convention documented in pure_core `sweep_options`).
 pub const SURFACE_REFIT_RAILS: u32 = 64;
+/// MoveFace ToBoundary: the move target is the boundary object (`boundary`), not two points.
+pub const SURFACE_TO_BOUNDARY: u32 = 128;
+/// MoveFace ToBoundary + DeleteBoundary=Yes: the host deletes the boundary object after
+/// the move (a second history record; see effects_move_parts).
+pub const SURFACE_DELETE_BOUNDARY: u32 = 256;
 
 /// MEASURED `OffsetSrfCmd.FLIP_PROMPT`.
 pub const FLIP_PROMPT: &str = "Select object to flip direction. Press Enter when done:";
 pub const THROUGH_PROMPT: &str = "Point to offset through:";
+/// MEASURED MoveFaceCmd.
+pub const MOVEFACE_BOUNDARY_PROMPT: &str = "Select boundary object or face:";
 /// MEASURED `ShellCmd.steps[1]`.
 pub const SHELL_FACES_PROMPT: &str = "Select faces to remove from closed polysurface. Leave at least one face unselected. Press Enter when done:";
 /// The host's face pick at the Shell face prompt: this prefix, the solid's name, a space and
@@ -88,6 +95,9 @@ pub struct SurfaceRequest {
     /// removes the face nearest it).
     pub faces: Vec<u32>,
     pub picks: Vec<[f64; 3]>,
+    /// MoveFace ToBoundary (OURS): the boundary object the face is moved onto; set only
+    /// with `SURFACE_TO_BOUNDARY`.
+    pub boundary: Option<String>,
     /// The active CPlane normal: the default direction's side (`extrude_plan::default_direction`).
     pub cplane_z: [f64; 3],
 }
@@ -465,6 +475,7 @@ pub fn payload(
             flags: 0,
             faces: Vec::new(),
             picks: corners,
+            boundary: None,
             cplane_z,
         })));
     }
@@ -487,6 +498,7 @@ pub fn payload(
         flags: 0,
         faces: Vec::new(),
         picks: Vec::new(),
+        boundary: None,
         cplane_z,
     };
     let bit = |n: &str, b: u32| if on(protocol, n) { b } else { 0 };
@@ -587,6 +599,21 @@ pub fn payload(
                 Some(Value::Text(t)) => t.clone(),
                 _ => "None".into(),
             };
+            // MoveFaceCmd constrains the resulting displacement in the host.
+            if c == CommandId::MoveFace && state.to_boundary {
+                let Some(boundary) = names_at(protocol, 2).into_iter().next() else {
+                    return Err(format!("{name}: no boundary surface selected"));
+                };
+                if r.picks.len() != usize::from(r.faces.is_empty()) {
+                    return Err(format!("{name}: nothing to move"));
+                }
+                r.boundary = Some(boundary);
+                r.flags |= SURFACE_TO_BOUNDARY;
+                if on(protocol, "DeleteBoundary") {
+                    r.flags |= SURFACE_DELETE_BOUNDARY;
+                }
+                return Ok(Payload::Surface(Box::new(r)));
+            }
             if r.picks.len() != 2 + usize::from(r.faces.is_empty()) {
                 return Err(format!("{name}: nothing to move"));
             }
@@ -685,6 +712,8 @@ pub struct SurfaceState {
     pub picks: Vec<[f64; 3]>,
     /// MoveFace / MoveEdge: the part picked in the viewport (1-based id).
     pub part: Option<u32>,
+    /// MoveFace ToBoundary chosen: the move target is the boundary object, not two points.
+    pub to_boundary: bool,
     /// Sweep1's frame style (Freeform / Roadlike), None until one is chosen.
     pub style: Option<String>,
 }
@@ -762,8 +791,27 @@ impl SurfaceState {
             return Ok(s);
         }
         if command == CommandId::MoveFace && protocol.peek_mode(line, ctx) == Some("ToBoundary") {
+            // OURS (spec MoveFace-ToBoundary-DeleteBoundary §2/§4): ToBoundary replaces the
+            // two move points -- the face moves onto the boundary object. It is offered once
+            // the face is selected; MEASURED in the VM it is "Unknown command" at the first
+            // prompt, so before a face is chosen the token is refused verbatim like that.
+            let face_chosen = self.part.is_some() || protocol.step_index >= 2;
+            if !face_chosen {
+                return Ok(Step::stay(Some("Unknown command: ToBoundary".into())));
+            }
+            if self.to_boundary {
+                return Ok(Step::stay(Some(format!(
+                    "{name}: ToBoundary mode is already active"
+                ))));
+            }
+            self.to_boundary = true;
+            // Replace "Point to move from:" / "To point:" with the boundary-object step.
+            let mut steps = protocol.active_steps().to_vec();
+            steps.truncate(2);
+            steps.push((MOVEFACE_BOUNDARY_PROMPT.to_string(), StepKind::Objects));
+            protocol.set_steps(steps);
             return Ok(Step::stay(Some(format!(
-                "{name}: ToBoundary is not implemented in the native host yet"
+                "{name}: ToBoundary mode -- select a planar boundary object or face"
             ))));
         }
         Ok(protocol.feed_text(line, ctx))
