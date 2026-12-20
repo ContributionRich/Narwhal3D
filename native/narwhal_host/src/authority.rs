@@ -786,7 +786,7 @@ impl Authority {
                 .map(Some)
                 .map_err(err)
         } else if has_ext(path, &["dxf"]) {
-            self.doc.export_dxf(ids, path, None).map(Some).map_err(err)
+            self.doc.export_dxf_exact(ids, path).map(Some).map_err(err)
         } else {
             Err(format!(
                 "refused: exporting {} is not implemented yet (.3dm, STEP, STL, OBJ and DXF are)",

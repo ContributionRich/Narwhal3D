@@ -11057,9 +11057,9 @@ mod exchange {
         assert!(part.exists(), "the selection is written as a new .3dm");
         let dxf = scratch("x.dxf");
         typed(&mut a, &format!("Export {}\n", dxf.display()));
-        // DXF writes the line exactly (#1139; export_commands._export_dxf's message).
+        // Native DXF defaults to exact R2018, not the legacy R12 approximation.
         assert!(
-            last(&a).starts_with("Exported 1 DXF entity to"),
+            last(&a).starts_with("Exported 1 exact DXF entities to"),
             "{}",
             last(&a)
         );
@@ -11069,6 +11069,25 @@ mod exchange {
         assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
         typed(&mut a, "Import\n");
         assert!(last(&a).contains("Import <path>"), "{}", last(&a));
+    }
+
+    #[test]
+    fn native_dxf_export_uses_exact_writer() {
+        let mut a = app();
+        typed(&mut a, "Curve\n0,0,0\n1,3,1\n4,-2,2\n6,1,3\n\n");
+        typed(&mut a, "SelAll\n");
+        let path = scratch("native-exact.dxf");
+        typed(&mut a, &format!("Export {}\n", path.display()));
+        assert!(last(&a).contains("exact DXF entities"), "{}", last(&a));
+        let bytes = std::fs::read_to_string(&path).unwrap();
+        assert!(bytes.contains("\nSPLINE\n"));
+        assert!(!bytes.contains("\nPOLYLINE\n"));
+        for extension in ["svg", "pdf", "ai", "cdr"] {
+            let unsupported = scratch(&format!("unsupported.{extension}"));
+            typed(&mut a, &format!("Export {}\n", unsupported.display()));
+            assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
+            assert!(!unsupported.exists());
+        }
     }
 
     /// An exact cylinder exports to STEP with its cylindrical face analytic and imports

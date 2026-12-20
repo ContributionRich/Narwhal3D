@@ -579,3 +579,148 @@ impl Document {
         Ok(plan.message)
     }
 }
+
+impl Document {
+    /// Exact native-host DXF route (R2018 Natural). No curve approximation or mesh
+    /// fallback is permitted; the older `export_dxf` remains the explicit app-parity API.
+    pub fn export_dxf_exact(&self, ids: &[Id], path: &std::path::Path) -> Result<String> {
+        use narwhal_pure_core::dxf_export as d;
+        let mut scheme = d::ExportScheme::R2018Natural.options();
+        scheme.unit = d::ExportUnit::parse(crate::io::unit_name(self.units().0))
+            .ok_or_else(|| Error::new("DXF exact export: unsupported document units"))?;
+        scheme.curves_only = true;
+        let mut layers = std::collections::BTreeMap::new();
+        let mut objects = Vec::new();
+        for &id in ids {
+            let object = self
+                .object(id)
+                .ok_or_else(|| Error::new("no such object"))?;
+            let parts = self.curve_dxf_parts(id)?.ok_or_else(|| {
+                Error::new(format!(
+                    "DXF exact export: object {} is not a curve",
+                    id.to_uuid_string()
+                ))
+            })?;
+            let mut segments = Vec::new();
+            for part in parts {
+                let curve = match part {
+                    CurvePart::Line(start, end) => d::DxfCurve::Line { start, end },
+                    CurvePart::Polyline { closed, mut points } => {
+                        if closed && points.len() > 2 {
+                            points.pop();
+                        }
+                        d::DxfCurve::Polyline { points, closed }
+                    }
+                    CurvePart::Arc {
+                        circle,
+                        origin,
+                        z,
+                        radius,
+                        start,
+                        end,
+                    } => {
+                        if circle {
+                            d::DxfCurve::Circle {
+                                center: origin,
+                                normal: z,
+                                radius,
+                            }
+                        } else {
+                            d::DxfCurve::Arc {
+                                center: origin,
+                                normal: z,
+                                radius,
+                                start_deg: (start[1] - origin[1])
+                                    .atan2(start[0] - origin[0])
+                                    .to_degrees(),
+                                end_deg: (end[1] - origin[1])
+                                    .atan2(end[0] - origin[0])
+                                    .to_degrees(),
+                            }
+                        }
+                    }
+                    CurvePart::Other { record, closed, .. } => {
+                        let crate::display::DisplayGeometry::Curve(c) =
+                            crate::display::decode(&record)?
+                        else {
+                            return Err(Error::new("DXF exact export: unsupported curve archive"));
+                        };
+                        let mut knots = c.knots.clone();
+                        let first = *knots
+                            .first()
+                            .ok_or_else(|| Error::new("DXF exact export: empty knot vector"))?;
+                        let last = *knots
+                            .last()
+                            .ok_or_else(|| Error::new("DXF exact export: empty knot vector"))?;
+                        knots.insert(0, first);
+                        knots.push(last);
+                        let mut control_points = Vec::new();
+                        let mut weights = Vec::new();
+                        for cv in c.cvs.chunks_exact(4) {
+                            let w = cv[3];
+                            if !w.is_finite() || w <= 0.0 {
+                                return Err(Error::new(
+                                    "DXF exact export: unsupported nonpositive NURBS weight",
+                                ));
+                            }
+                            control_points.push([cv[0] / w, cv[1] / w, cv[2] / w]);
+                            weights.push(w);
+                        }
+                        d::DxfCurve::Spline(d::DxfSpline {
+                            degree: c.order - 1,
+                            knots,
+                            control_points,
+                            weights,
+                            closed,
+                        })
+                    }
+                };
+                segments.push(curve);
+            }
+            let layer = self
+                .layer(object.attributes.layer)
+                .ok_or_else(|| Error::new("DXF exact export: missing layer"))?;
+            let color = d::LayerColor::Rgb([layer.color[0], layer.color[1], layer.color[2]]);
+            layers.insert(layer.name.clone(), color);
+            let rgb = self.object_color(id, None)?;
+            objects.push(d::DxfExportObject {
+                layer: layer.name.clone(),
+                color: Some(d::LayerColor::Rgb([rgb[0], rgb[1], rgb[2]])),
+                geometry: d::DxfGeometry::Curve(d::DxfCurve::PolyCurve { segments }),
+            });
+        }
+        if objects.is_empty() {
+            return Err(Error::new("DXF exact export: no curves selected"));
+        }
+        let report = d::export_dxf(&d::DxfExportInput {
+            layers: layers
+                .into_iter()
+                .map(|(name, color)| d::DxfLayer { name, color })
+                .collect(),
+            objects,
+            scheme,
+        })
+        .map_err(|e| Error::new(format!("DXF exact export: {}", e.message())))?;
+        if report.approximated_count != 0 {
+            return Err(Error::new(
+                "DXF exact export: unsupported curve would require approximation",
+            ));
+        }
+        let tmp = path.with_file_name(format!(
+            "{}.saving-{}.tmp",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("export.dxf"),
+            std::process::id()
+        ));
+        std::fs::write(&tmp, &report.dxf_bytes)
+            .and_then(|()| std::fs::rename(&tmp, path))
+            .map_err(|e| Error::new(format!("could not export {}: {e}", path.display())))?;
+        Ok(format!(
+            "Exported {} exact DXF entities to {} (R2018, {}).",
+            report.entity_count,
+            path.display(),
+            crate::io::unit_name(self.units().0)
+        ))
+    }
+}

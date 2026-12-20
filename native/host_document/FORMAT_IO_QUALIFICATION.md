@@ -1,0 +1,78 @@
+# Native format I/O — #1139 scoped checkpoint
+
+Base: `d3e2badddf34a6e7c362b2755f44489e831783c9`.
+
+## Qualified change
+
+Native host DXF export now calls `Document::export_dxf_exact`, using the existing
+pure-core R2018 Natural writer. General rational NURBS and tilted arcs become
+SPLINE entities, not sampled polylines. Analytic World-XY circles/arcs, lines,
+actual source polylines and polycurve segment order retain their existing forms.
+NURBS come from exact openNURBS archive control points/weights/knots, not sampled
+viewport geometry. Homogeneous poles are dehomogenized and the two superfluous
+DXF endpoint knots restored. The writer's approximation report must be empty
+before the destination is written. A selected non-curve refuses the entire
+export, preserving any existing destination. Export does not mutate the document.
+
+The existing `export_dxf` API remains the explicitly documented legacy app-parity
+R12 route, with its original byte-equality test unchanged. It is not the native
+host command's default anymore. No new codec, geometry recipe or Undo stack.
+
+## Fresh actual-file witnesses
+
+- Literal independent DXF circle `(3,4,0), r=2`, quarter arc `(5,4,0)` to
+  `(3,6,0)`, and rational 3-D cubic poles `(0,0,0), (1,3,1), (4,-2,2),
+  `(6,1,3)` with weights `1, 1/2, 2, 1`.
+- Real Import → exact Export → real Import, both inch and millimetre source/model
+  units, literal `$INSUNITS` assertion, independently expected mm coordinates.
+  Circle stays degree-2 rational/9 poles, arc degree-2 rational/3 poles; cubic
+  degree-3 rational/4 poles with exact knot vector and independent rational
+  Bernstein evaluations at 33 parameters. No POLYLINE/LWPOLYLINE substitution.
+- Source geometry archives unchanged; imported batch Undo removes all three,
+  Redo restores all three through the existing document history.
+- Existing tilted-arc/general-spline/polycurve fixture exports eight exact
+  entities, including two SPLINEs; reimport retains higher-degree curves.
+- Non-curve refusal leaves an existing destination byte-identical.
+- Public headless App command builds a Curve, selects and exports it, checks
+  SPLINE output, and verifies SVG/PDF/AI/CDR export is still refused without files.
+
+Production mutations observed assertion RED and restored GREEN: replace weights
+with 1; force millimetre output units; select R12 approximation; silently skip a
+selected non-curve; route the App back through legacy export. An outer timeout
+interrupted the first mutation batch after the final refusal assertion failed;
+that fault was explicitly restored and the complete focused suite rerun GREEN.
+No compilation failure or lock timeout counted as a killed mutation.
+
+## Audit and remaining assignment (not completed)
+
+| Format | Measured native-host status at this checkpoint |
+| --- | --- |
+| DXF | Exact curve export connected; existing import and malformed-input tests pass. Non-curve export refuses atomically. |
+| SVG | Existing importer passes app-parity/malformed-input tests. Its path-arc conversion reports an approximation; it is **not** qualified as exact general arc import. Export unsupported. |
+| PDF/AI | Existing PDF/PDF-compatible-AI importer passes app-parity/malformed-input tests; legacy PostScript AI refused. General exact rational-curve round-trip/export unqualified. |
+| CDR | `cdr_core` contains a bounded v15 subset codec, but no native host import/export adapter exists. Native command refuses; **CDR is not implemented in the host**. |
+
+Next work must connect established vector/CDR cores only for exactly representable
+curves, refuse unsupported rational/conic cases by name, and qualify actual files
+with independent expectations. The existing vector encoder takes cubic Beziers;
+passing sampled polylines or fitted cubics is not an exact-NURBS implementation.
+No claim that #1139's all-format acceptance is complete.
+
+## Validation boundaries
+
+All builds/tests/lints under shared flock, `nw-cap.slice`, nice 19, jobs 4,
+dev/test debug 0 and incremental 0. Fresh own target, pinned openNURBS PIC SDK;
+no geometry-core/OCCT rebuild required for these curve-only witnesses. Refreshed
+exact-env was inspected; its unavailable OCCT runtime path was not silently reused.
+
+Scoped document Clippy all-targets passes with command-line allowances only for
+exact-base dead_code (occt.rs:182/255 in this non-OCCT configuration) and
+clippy::type_complexity (history.rs:82, lib.rs:1876). Scoped host lib/tests Clippy
+passes with only exact-base redundant_closure, unnecessary_map_or and
+doc_lazy_continuation allowances (curve_cmds.rs:399/693, ui.rs:1428/1429).
+Exact-base controls reproduced those diagnostics; no source suppression or
+unrelated lint change. New test needless_range_loop diagnostic was fixed.
+
+No complete run_tests/desktop/release/cross-platform qualification: GUI/Blender
+execution was prohibited. No push, PR/comment, designserver, integration-tree or
+personal-tree edits. Whole tracked Python remains 16,612,234 bytes, net zero.
