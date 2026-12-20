@@ -144,7 +144,6 @@ pub const NATIVE_HOST_REFUSED: &[&str] = &[
     "gumballalignment",
     "setsnap",
     "setortho",
-    "cplane",
     "namedcplane",
     "help",
     "layer",
