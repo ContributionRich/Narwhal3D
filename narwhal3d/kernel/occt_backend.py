@@ -1329,9 +1329,6 @@ def _shape_facts(shape):
     """NATIVE (`narwhal_geometry_core_shape_facts_v1`): ``[valid, solids, airtight, faces,
     *per-type face counts]`` of `shape`. Host glue only: callers still hold OCP shapes, so
     Python serializes the shape and reads the counts back."""
-    import ctypes
-    from .. import native_geometry
-
     _need()
     # BRepCheck must see stale edge polygons on triangulation. Use the shared
     # exact encoder, not the triangle-free geometry identity transport.
@@ -1339,6 +1336,14 @@ def _shape_facts(shape):
         data = _encode_brep(shape, triangles=True, format_version=None)
     except Exception as exc:  # noqa: BLE001
         raise KernelError(f"shape facts: the shape could not be serialized: {exc}") from exc
+    return shape_facts_bytes(data)
+
+
+def shape_facts_bytes(data):
+    """Native shape facts for trusted replay bytes, without an OCP handle."""
+    import ctypes
+    from .. import native_geometry
+
     if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
         raise KernelError("shape facts input exceeds transport budget")
     out = (ctypes.c_uint64 * 15)()
@@ -2997,11 +3002,14 @@ def brep_description(shape):
     REVERSED orientation is carried as `m_bRev`. A trim along a REVERSED edge runs against
     the edge's 3-D curve (`rev3d`) and its parameter-space curve is reversed to match.
     """
+    return brep_description_bytes(shape_to_bytes(shape, triangles=False))
+
+
+def brep_description_bytes(data):
+    """Write the exact openNURBS bridge protocol from trusted BinTools bytes."""
     import ctypes
     from .. import native_geometry
 
-    _need()
-    data = bytes(shape_to_bytes(shape, triangles=False))
     if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
         raise KernelError("brep description input exceeds transport budget")
     with native_geometry._lock:
@@ -3118,10 +3126,22 @@ def shape_to_bytes(shape, triangles=True, *, format_version=None):
     return _encode_brep(shape, triangles=triangles, format_version=format_version)
 
 
+def _legacy_bintools():
+    _need()
+    from OCP.BinTools import BinTools, BinTools_FormatVersion
+    return BinTools, BinTools_FormatVersion
+
+
+def legacy_document_format():
+    """Version and format of the SDK that still encodes legacy live masters."""
+    _, version = _legacy_bintools()
+    return str(_ocp.__version__), int(version.BinTools_FormatVersion_CURRENT.value)
+
+
 def _encode_brep(shape, *, triangles, format_version):
     import io
 
-    from OCP.BinTools import BinTools, BinTools_FormatVersion
+    BinTools, BinTools_FormatVersion = _legacy_bintools()
 
     buf = io.BytesIO()
     if triangles and format_version is None:
@@ -3141,7 +3161,7 @@ def shape_from_bytes(data, as_type="TopoDS_Shape"):
     _need()
     import io
 
-    from OCP.BinTools import BinTools
+    BinTools, _ = _legacy_bintools()
     from OCP.TopoDS import TopoDS, TopoDS_Shape
 
     shape = TopoDS_Shape()

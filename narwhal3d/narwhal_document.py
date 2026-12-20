@@ -6,7 +6,6 @@ import contextlib
 from copy import deepcopy
 import base64
 import hashlib
-import importlib
 import json
 import math
 import os
@@ -57,11 +56,9 @@ def _object_uuid(file_object) -> str:
 
 
 def _format_contract() -> tuple[str, int]:
-    ocp = importlib.import_module("OCP")
-    bin_tools = importlib.import_module("OCP.BinTools")
-    current = bin_tools.BinTools_FormatVersion.BinTools_FormatVersion_CURRENT
+    version, current = occt_backend.legacy_document_format()
     from .document_compat import writer_bintools_format
-    return str(ocp.__version__), writer_bintools_format(int(current.value))
+    return version, writer_bintools_format(current)
 
 
 def _shape_summary_contract():

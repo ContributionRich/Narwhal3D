@@ -173,11 +173,20 @@ def brep_from_description(text):
 
 def exact_brep(shape, occt):
     """Return the exact ``r3.Brep`` for an OCCT shape, or ``None`` with a reason."""
+    return _exact_brep(lambda: occt.brep_description(shape))
+
+
+def exact_brep_bytes(data, occt):
+    """Build the same exact document B-rep from native replay bytes."""
+    return _exact_brep(lambda: occt.brep_description_bytes(data))
+
+
+def _exact_brep(description):
     if not ensure():
         return None
     _last_error[0] = None
     try:
-        return brep_from_description(occt.brep_description(shape))
+        return brep_from_description(description())
     except Exception as exc:  # noqa: BLE001
         _last_error[0] = str(exc)
         return None

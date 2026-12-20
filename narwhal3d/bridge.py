@@ -3704,6 +3704,27 @@ def extrude_curve(curve, distance, direction=None, both=False, solid=True, draft
               "dir": vec, "both": bool(both), "solid": bool(solid)}
     if draft_deg not in (None, 0, 0.0):
         recipe.update(draft=float(draft_deg), corners=str(corners), flip=bool(flip))
+    # The baseline axial circular solid is qualified for exact byte-backed
+    # publication. Other profile/option combinations retain the legacy path.
+    if (profile.get("ctype") == "circle" and solid and not both and not split_at_tangents
+            and "draft" not in recipe and not flip and d > 0
+            and tuple(direction) == (0.0, 0.0, 1.0)
+            and tuple(profile.get("normal", ())) == (0.0, 0.0, 1.0)
+            and _onbrep().ensure()):
+        try:
+            data = occt.replay_brep_bytes(recipe)
+        except Exception as e:  # noqa: BLE001
+            raise ValueError(str(e)) from e
+        if occt.shape_facts_bytes(data)[:4] == (1, 1, 1, 3):
+            proxy = _onbrep().exact_brep_bytes(data, occt)
+            if proxy is not None:
+                k = _kernel()
+                if not k.record_recipe(proxy, recipe):
+                    raise ProxyBuildError("could not persist the exact geometry recipe")
+                k.register_master_bytes(proxy, data, "TopoDS_Solid")
+                proxy.SetUserString(k.DOCUMENT_FORM_KEY, "exact")
+                _LAST_DOC_FORM[:] = ["exact", None]
+                return proxy
     try:
         shape = occt.from_recipe(recipe)
     except Exception as e:  # noqa: BLE001
