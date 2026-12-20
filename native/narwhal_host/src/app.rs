@@ -905,11 +905,9 @@ impl App {
             dialogs: false,
             clipboard: Box::new(MemoryClipboard::default()),
             thumbnail: None,
-            osnap: narwhal_host_snaps::Settings {
-                // OURS (#1246): locking a layer must not disable object snaps.
-                snap_to_locked: true,
-                ..Default::default()
-            },
+            // SnapToLocked is off by default, as in the narwhal3d app (osnap.py,
+            // SnapToLockedCmd); the user's toggle lets snaps reach locked objects.
+            osnap: narwhal_host_snaps::Settings::default(),
             alt: false,
             cursor: None,
             lock: None,
@@ -11969,10 +11967,19 @@ mod layers_acceptance {
         a.resize(800, 600);
         a.toggle_layer(1, false);
         assert_eq!(a.scene.doc.objects.len(), 1);
+        // SnapToLocked off (the app's default): a locked object is neither picked nor snapped.
+        assert!(!a.osnap.snap_to_locked);
         for view in &a.scene.views {
             let (x, y) = snap::project(&view.camera, p).unwrap();
             assert_eq!(a.pick_object(x, y), None);
-            let s = snap_at(&a, &view.camera, p).expect("locked layer point must still snap");
+            assert!(snap_at(&a, &view.camera, p).and_then(|s| s.kind).is_none());
+        }
+        // SnapToLocked on: still unpickable, but snaps reach it.
+        a.osnap.snap_to_locked = true;
+        for view in &a.scene.views {
+            let (x, y) = snap::project(&view.camera, p).unwrap();
+            assert_eq!(a.pick_object(x, y), None);
+            let s = snap_at(&a, &view.camera, p).expect("SnapToLocked=Yes: locked point must snap");
             assert!(s.kind.is_some());
             assert_eq!(s.point, p);
         }

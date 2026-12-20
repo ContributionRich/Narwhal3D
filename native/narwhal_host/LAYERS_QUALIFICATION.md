@@ -1,9 +1,9 @@
 # Native Layers panel (#1246)
 
 The existing native panel already creates/renames/deletes layers, sets colors and
-changes visibility/lock in document transactions. The base showed a flat table,
-kept a separate non-undoable current-layer override, and defaulted to excluding
-locked objects from snaps. This change closes those three gaps:
+changes visibility/lock in document transactions. The base showed a flat table
+and kept a separate non-undoable current-layer override. This change closes those
+gaps:
 
 - Stable preorder and indentation display parent/child layers, while row action
   IDs remain document indices, not visual positions. Imported cycles are bounded
@@ -11,9 +11,9 @@ locked objects from snaps. This change closes those three gaps:
 - `Authority::set_current_layer` uses the existing document table transaction.
   The document is now the only current-layer authority for new objects, Undo,
   Redo, save and reopen; the parallel override is removed.
-- OURS, explicitly required by #1246: native startup enables SnapToLocked.
-  Locking still prevents picking, not display or snapping. The explicit user
-  SnapToLocked toggle remains available. This differs from the base default.
+- SnapToLocked keeps the app's default (off), matching the narwhal3d app:
+  locking prevents picking and, by default, snapping; with the user's
+  SnapToLocked toggle on, snaps reach locked objects. The test covers both.
 
 Measured source baseline: `narwhal3d/rightpanel.py` defines Name, Current, Color,
 On, Lock and Menu controls; `Authority::new_layer` reproduces the existing
