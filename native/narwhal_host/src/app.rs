@@ -136,6 +136,7 @@ pub struct App {
     /// A running annotation command (Text, Leader, Dim*).
     annotating: Option<annot::Pending>,
     tooling: Option<measure::Pending>,
+    evaluate_options: curves1::EvaluateOptions,
     crv_tool: Option<curves1::Running>,
     crv3: Option<curves3::Running>,
     crv3_sticky: curves3::Sticky,
@@ -837,6 +838,7 @@ impl App {
             capture: None,
             annotating: None,
             tooling: None,
+            evaluate_options: Default::default(),
             crv_tool: None,
             crv3: None,
             crv3_sticky: Default::default(),

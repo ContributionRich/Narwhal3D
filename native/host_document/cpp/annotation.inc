@@ -84,6 +84,18 @@ uint8_t* nhd_build_text(const uint8_t* style16, double text_height, double arrow
     return r;
 }
 
+uint8_t* nhd_build_text_dot_v1(const double* point, const char* text, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        ON_TextDot dot;
+        dot.SetCenterPoint(ON_3dPoint(point[0], point[1], point[2]));
+        dot.SetPrimaryText(nhd_plain(text, n));
+        if (!dot.IsValid()) throw std::runtime_error("invalid text dot");
+        r = give(archive_of(dot), size);
+    });
+    return r;
+}
+
 uint8_t* nhd_build_leader(const uint8_t* style16, double text_height, double arrow_size, const double* plane9,
                           const double* points, uint32_t count, const char* text, size_t n, size_t* size, char** error) {
     uint8_t* r = nullptr;

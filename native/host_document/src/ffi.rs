@@ -25,6 +25,13 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_build_text_dot_v1(
+            point: *const f64,
+            text: *const c_char,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_build_leader(
             style: *const u8,
             text_height: f64,
@@ -469,6 +476,9 @@ mod imp {
             height
         ))
     }
+    pub fn build_text_dot(point: &[f64; 3], text: &str) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_text_dot_v1(point.as_ptr(), text.as_ptr().cast(), text.len()))
+    }
     pub fn build_leader(
         style: (&[u8; 16], f64, f64),
         plane: &[f64; 9],
@@ -763,6 +773,9 @@ mod imp {
         _: &str,
         _: f64,
     ) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn build_text_dot(_: &[f64; 3], _: &str) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn build_leader(
