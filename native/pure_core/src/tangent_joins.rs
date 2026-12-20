@@ -11,23 +11,12 @@
 use crate::detmath::DetMath;
 use crate::nearest::Nurbs;
 use crate::nurbs_trim::trimmed;
-use crate::{checked_slice, raw_span_is_valid};
-use std::mem::{size_of, MaybeUninit};
 
-const OK: i32 = 0;
-const ERR_SHORT: i32 = 1;
-const ERR_BAD_ANGLE: i32 = 2;
-const ERR_INVALID: i32 = -1;
-
-const TANGENT_JOINS_ABI_VERSION: u32 = 1;
 const MIN_TANGENT_NORM: f64 = 1e-12;
 
 /// Default G1 angle tolerance in radians (1 degree), matching `Revolve` and OCCT
 /// extrusion kink breaks.
 pub const DEFAULT_TANGENT_ANGLE_TOL_RAD: f64 = std::f64::consts::PI / 180.0;
-
-/// Hard upper bound on join count accepted across the C ABI.
-pub const MAX_TANGENT_JOINS: usize = 20_000;
 
 /// Classification of one polycurve segment join from its outgoing and incoming
 /// one-sided tangents.
@@ -54,24 +43,6 @@ fn valid_angle_tolerance(angle_tol_rad: f64) -> Result<(), TangentJoinError> {
         return Err(TangentJoinError::InvalidAngleTolerance);
     }
     Ok(())
-}
-
-fn ranges_overlap<T, U>(a: *const T, a_len: usize, b: *const U, b_len: usize) -> bool {
-    if a_len == 0 || b_len == 0 {
-        return false;
-    }
-    let Some(a_bytes) = a_len.checked_mul(size_of::<T>()) else {
-        return true;
-    };
-    let Some(b_bytes) = b_len.checked_mul(size_of::<U>()) else {
-        return true;
-    };
-    let a0 = a as usize;
-    let b0 = b as usize;
-    let (Some(a1), Some(b1)) = (a0.checked_add(a_bytes), b0.checked_add(b_bytes)) else {
-        return true;
-    };
-    a0 < b1 && b0 < a1
 }
 
 /// Classify whether two adjacent polycurve segment tangents meet tangentially
@@ -161,200 +132,6 @@ pub fn plan_tangent_splits(
         .filter_map(|(idx, merge)| (!merge).then_some(idx))
         .collect())
 }
-
-fn parse_tangent_pairs(tangents: *const f64, join_count: usize) -> Result<Vec<TangentPair>, i32> {
-    let Some(tangent_floats) = join_count.checked_mul(6) else {
-        return Err(ERR_INVALID);
-    };
-    let Some(raw_tangents) = (unsafe { checked_slice(tangents, tangent_floats) }) else {
-        return Err(ERR_INVALID);
-    };
-    let mut pairs = Vec::with_capacity(join_count);
-    for chunk in raw_tangents.chunks_exact(6) {
-        let [tx0, ty0, tz0, tx1, ty1, tz1] = chunk else {
-            return Err(ERR_INVALID);
-        };
-        pairs.push(([*tx0, *ty0, *tz0], [*tx1, *ty1, *tz1]));
-    }
-    Ok(pairs)
-}
-
-/// Return the ABI version for the shared tangent-join exports.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-pub extern "C" fn narwhal_pure_core_tangent_joins_abi() -> u32 {
-    TANGENT_JOINS_ABI_VERSION
-}
-
-/// Plan 0-based split join indices for `ExtrudeCrv` / `ExtrudeSrf` across the C ABI.
-///
-/// `tangents` holds `join_count * 6` `f64` values: for each join `j`,
-/// `[t_prev_x, t_prev_y, t_prev_z, t_next_x, t_next_y, t_next_z]`.
-///
-/// Returns:
-/// - `0`: success; `*out_len` is `splits.len()` and `out_splits[0..*out_len]`
-///   receives the ascending 0-based join indices that split.
-/// - `1`: `out_capacity < splits.len()`; `*out_len` receives `splits.len()` and
-///   `out_splits` is untouched.
-/// - `2`: invalid `angle_tol_rad` (non-finite or outside `[0, PI]`); neither
-///   `out_splits` nor `out_len` is written.
-/// - `-1`: malformed ABI input (null/misaligned/overlapping buffers, flag > 1,
-///   or count/capacity > `MAX_TANGENT_JOINS`); neither `out_splits` nor
-///   `out_len` is written.
-///
-/// # Safety
-/// For non-zero `join_count`, `tangents` must reference `join_count * 6`
-/// readable `f64` values. `out_len` must reference one writable `usize`,
-/// `out_splits` must reference `out_capacity` writable `u32` slots (or be null
-/// when `out_capacity == 0`), and `tangents`, `out_splits`, and `out_len` must
-/// not overlap.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-pub unsafe extern "C" fn narwhal_pure_core_plan_tangent_splits_v1(
-    tangents: *const f64,
-    join_count: usize,
-    angle_tol_rad: f64,
-    split_at_tangents: u8,
-    out_splits: *mut u32,
-    out_capacity: usize,
-    out_len: *mut usize,
-) -> i32 {
-    if split_at_tangents > 1 || join_count > MAX_TANGENT_JOINS || out_capacity > MAX_TANGENT_JOINS {
-        return ERR_INVALID;
-    }
-    if out_len.is_null() || !raw_span_is_valid(out_len.cast_const(), 1) {
-        return ERR_INVALID;
-    }
-    if !raw_span_is_valid(out_splits.cast_const(), out_capacity) {
-        return ERR_INVALID;
-    }
-    let Some(tangent_floats) = join_count.checked_mul(6) else {
-        return ERR_INVALID;
-    };
-    if ranges_overlap(
-        out_splits.cast_const(),
-        out_capacity,
-        out_len.cast_const(),
-        1,
-    ) || ranges_overlap(
-        tangents,
-        tangent_floats,
-        out_splits.cast_const(),
-        out_capacity,
-    ) || ranges_overlap(tangents, tangent_floats, out_len.cast_const(), 1)
-    {
-        return ERR_INVALID;
-    }
-    let pairs = match parse_tangent_pairs(tangents, join_count) {
-        Ok(pairs) => pairs,
-        Err(code) => return code,
-    };
-    let splits = match plan_tangent_splits(&pairs, angle_tol_rad, split_at_tangents != 0) {
-        Ok(indices) => indices,
-        Err(TangentJoinError::InvalidAngleTolerance) => return ERR_BAD_ANGLE,
-    };
-
-    let mut encoded = Vec::with_capacity(splits.len());
-    for idx in splits {
-        let Ok(v) = u32::try_from(idx) else {
-            return ERR_INVALID;
-        };
-        encoded.push(v);
-    }
-
-    unsafe {
-        out_len.write(encoded.len());
-    }
-    if out_capacity < encoded.len() {
-        return ERR_SHORT;
-    }
-    for (pos, idx) in encoded.iter().enumerate() {
-        unsafe {
-            out_splits.add(pos).write(*idx);
-        }
-    }
-    OK
-}
-
-/// Classify polycurve joins across the C ABI (`1` = tangent, `0` = corner).
-///
-/// Returns:
-/// - `0`: success; `*out_len` is `join_count` and `out_kinds[0..join_count]`
-///   receives `1` (`JoinKind::Tangent`) or `0` (`JoinKind::Corner`).
-/// - `1`: `out_capacity < join_count`; `*out_len` receives `join_count` and
-///   `out_kinds` is untouched.
-/// - `2`: invalid `angle_tol_rad`; neither `out_kinds` nor `out_len` is written.
-/// - `-1`: malformed ABI input; neither `out_kinds` nor `out_len` is written.
-///
-/// # Safety
-/// For non-zero `join_count`, `tangents` must reference `join_count * 6`
-/// readable `f64` values. `out_len` must reference one writable `usize`,
-/// `out_kinds` must reference `out_capacity` writable `u8` slots (or be null
-/// when `out_capacity == 0`), and `tangents`, `out_kinds`, and `out_len` must
-/// not overlap.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-pub unsafe extern "C" fn narwhal_pure_core_classify_tangent_joins_v1(
-    tangents: *const f64,
-    join_count: usize,
-    angle_tol_rad: f64,
-    out_kinds: *mut u8,
-    out_capacity: usize,
-    out_len: *mut usize,
-) -> i32 {
-    if join_count > MAX_TANGENT_JOINS || out_capacity > MAX_TANGENT_JOINS {
-        return ERR_INVALID;
-    }
-    if out_len.is_null() || !raw_span_is_valid(out_len.cast_const(), 1) {
-        return ERR_INVALID;
-    }
-    if !raw_span_is_valid(out_kinds.cast_const(), out_capacity) {
-        return ERR_INVALID;
-    }
-    let Some(tangent_floats) = join_count.checked_mul(6) else {
-        return ERR_INVALID;
-    };
-    if ranges_overlap(
-        out_kinds.cast_const(),
-        out_capacity,
-        out_len.cast_const(),
-        1,
-    ) || ranges_overlap(
-        tangents,
-        tangent_floats,
-        out_kinds.cast_const(),
-        out_capacity,
-    ) || ranges_overlap(tangents, tangent_floats, out_len.cast_const(), 1)
-    {
-        return ERR_INVALID;
-    }
-    let pairs = match parse_tangent_pairs(tangents, join_count) {
-        Ok(pairs) => pairs,
-        Err(code) => return code,
-    };
-    let kinds = match classify_joins(&pairs, angle_tol_rad) {
-        Ok(kinds) => kinds,
-        Err(TangentJoinError::InvalidAngleTolerance) => return ERR_BAD_ANGLE,
-    };
-
-    unsafe {
-        out_len.write(kinds.len());
-    }
-    if out_capacity < kinds.len() {
-        return ERR_SHORT;
-    }
-    for (idx, kind) in kinds.iter().enumerate() {
-        let code = match kind {
-            JoinKind::Tangent => 1_u8,
-            JoinKind::Corner => 0_u8,
-        };
-        unsafe {
-            out_kinds.add(idx).write(code);
-        }
-    }
-    OK
-}
-
-// Allow direct uninitialized-buffer verification via `MaybeUninit`.
-#[allow(dead_code)]
-fn _maybe_uninit_marker(_: MaybeUninit<u32>) {}
 
 /// Exact openNURBS-format NURBS curve data (`knots.len() == cv_count + order - 2`,
 /// `cvs` stored as homogeneous `[x*w, y*w, z*w, w]`).
