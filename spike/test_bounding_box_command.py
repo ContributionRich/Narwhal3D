@@ -607,6 +607,26 @@ class BoundingBoxCommandHostTests(unittest.TestCase):
         self.assertEqual(len(ctx.model.file.Objects), 1)
         self.assertEqual(len(ctx.model.file.Groups), 0)
 
+    def test_command_refuses_tight_bbox_failure_without_fallback(self):
+        ctx = self._make_ctx()
+        wave = r3.NurbsCurve.CreateControlPointCurve(
+            [r3.Point3d(0, 0, 0), r3.Point3d(2, 6, 0), r3.Point3d(5, -4, 0), r3.Point3d(8, 0, 0)], 3,
+        )
+        ctx.model.add_object(wave, "Wave", 0)
+        ctx._selected = ["Wave"]
+        analysis_mod = sys.modules["narwhal3d.analysis"]
+        with patch.object(analysis_mod, "bounding_box",
+                          side_effect=analysis_mod.TightBoundingBoxError("simulated tight_bbox failure")):
+            for key, feed_enter in (("boundingbox", False), ("move", True)):
+                cmd = copy.deepcopy(self.commands.COMMANDS[key])
+                msg, done = cmd.begin(ctx)
+                if feed_enter:
+                    msg, done = cmd.feed("", ctx)
+                self.assertTrue(done)
+                self.assertIn("Wave", msg)
+                self.assertIn("simulated tight_bbox failure", msg)
+        self.assertEqual(len(ctx.model.file.Objects), 1)
+
 
 class TightCurveAndMasterBoundingBoxTests(unittest.TestCase):
     """Python-to-DLL integration for native_pure.curve_bounding_box and analysis.bounding_box."""
@@ -746,6 +766,132 @@ class TightCurveAndMasterBoundingBoxTests(unittest.TestCase):
             self.assertAlmostEqual(hi.X, 8.0, places=12)
             self.assertGreater(lo.Y, -1.0)
             self.assertLess(hi.Y, 2.0)
+
+
+class BoundingBoxFailureRefusalTests(unittest.TestCase):
+    """Stubbed host-command refusal checks runnable with or without rhino3dm."""
+
+    def _load_commands(self):
+        saved_mods, saved_pkg = sys.modules.copy(), dict(sys.modules["narwhal3d"].__dict__)
+        self.addCleanup(lambda: (
+            sys.modules.clear(), sys.modules.update(saved_mods),
+            sys.modules["narwhal3d"].__dict__.clear(), sys.modules["narwhal3d"].__dict__.update(saved_pkg),
+        ))
+        no_fb = type("_NoFallback", (), {
+            "GetBoundingBox": lambda self: (_ for _ in ()).throw(
+                AssertionError("GetBoundingBox fallback must not be called")),
+        })
+        r3_stub = types.ModuleType("rhino3dm")
+        for n in ("Point3d Vector3d Transform Curve Brep Surface Point Mesh SubD "
+                  "GeometryBase File3dm Group Plane").split():
+            setattr(r3_stub, n, type(n, (no_fb,), {}))
+        r3_stub.ObjectMode = types.SimpleNamespace(Normal=0, Hidden=1, Locked=2)
+        r3_stub.ObjectType = types.SimpleNamespace(AnyObject=0)
+        sys.modules["rhino3dm"] = r3_stub
+
+        specials = {
+            "bridge": {"LOFT_STYLES": ("Normal",), "NonUniformTransformError": RuntimeError,
+                       "transform_geometry": lambda g, _x: g, "note_display_changed": lambda _n: None},
+            "kernel": {"DOCUMENT_FORM_KEY": "narwhal_document_form", "MESH_DERIVED": "mesh-derived"},
+            "native_document_adapter": {"configured": lambda: False},
+            "selection_state": {k: (lambda *_a, **_kw: []) for k in (
+                "begin_command", "selection_changed", "last_created", "record_created",
+                "remove_created", "snapshot_created", "restore_created", "last_batch", "previous_selection")},
+            "state": {"app_state": types.SimpleNamespace(log=lambda *_a, **_kw: None)},
+            "gumball": {"MODES": ()}, "model": {"NarwhalModel": object},
+            "undo": {"UndoStack": object}, "user_text": {"KEYS": ()},
+        }
+        for n in ("bridge kernel native_document_adapter selection_state curve_inputs coil conics catenary "
+                  "tween handlecurve gumball native_metadata native_revolve model undo divide project extend "
+                  "trim offset intersect fillet blend curve_bool planar_area user_text nearest named_cplanes "
+                  "layer_states alias_table document_clipboard state surface_commands solid_commands "
+                  "display_commands import_commands subd_commands mesh_commands drafting_commands "
+                  "render_commands annotation_commands").split():
+            m = types.ModuleType(f"narwhal3d.{n}")
+            for k, v in specials.get(n, {}).items():
+                setattr(m, k, v)
+            sys.modules[f"narwhal3d.{n}"] = m
+            setattr(sys.modules["narwhal3d"], n, m)
+        loaded = {}
+        for n in ("cplane coords options grid_settings osnap nurbs_data native_pure analysis bounding_boxes "
+                  "native_document_session native_command native_transform_normal commands").split():
+            spec = importlib.util.spec_from_file_location(f"narwhal3d.{n}", ROOT / f"narwhal3d/{n}.py")
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[f"narwhal3d.{n}"] = mod
+            setattr(sys.modules["narwhal3d"], n, mod)
+            spec.loader.exec_module(mod)
+            loaded[n] = mod
+        return loaded, r3_stub
+
+    @staticmethod
+    def _ctx(loaded, names, r3_stub):
+        objs = [types.SimpleNamespace(Attributes=types.SimpleNamespace(Name=nm, Id=i, GetGroupList2=lambda: []),
+                                    Geometry=r3_stub.Brep()) for i, nm in enumerate(names, 1)]
+        undo = []
+        return types.SimpleNamespace(
+            undo_changes=undo,
+            model=types.SimpleNamespace(file=types.SimpleNamespace(Objects=objs, Groups=[]),
+                                        object_registry_revision=lambda: {"revision": 1, "owner": 1},
+                                        snapshot=lambda: None),
+            selected_objects=lambda: [types.SimpleNamespace(name=o.Attributes.Name) for o in objs],
+            geom_by_name=lambda n: next((o.Geometry for o in objs if o.Attributes.Name.lower() == n.lower()), None),
+            note_change=lambda label=None: undo.append(label),
+            active_cplane=lambda: loaded["cplane"].CPlane(),
+        )
+
+    def test_commands_refuse_tight_bbox_failures_without_fallback(self):
+        loaded, r3_stub = self._load_commands()
+        analysis_mod, cmds, native_cmd = loaded["analysis"], loaded["commands"], loaded["native_command"]
+        boom = analysis_mod.TightBoundingBoxError("simulated tight_bbox failure")
+        failing_backend = types.SimpleNamespace(tight_bbox=lambda _s: (_ for _ in ()).throw(RuntimeError("occt boom")))
+
+        for cls in (cmds.MoveCmd, cmds.CopyCmd, cmds.ScaleCmd, cmds.Scale1DCmd, cmds.Scale2DCmd):
+            ctx = self._ctx(loaded, ["Obj"], r3_stub)
+            with patch.object(analysis_mod, "occt_shape_of", return_value=object()), \
+                    patch.object(analysis_mod, "_kernel_mods", return_value=(object(), failing_backend)):
+                cmd = cls()
+                cmd.begin(ctx)
+                msg, done = cmd.feed("", ctx)
+            self.assertTrue(done)
+            self.assertRegex(msg, rf"{cls.name}:.*Obj.*occt boom")
+            self.assertEqual(ctx.undo_changes, [])
+
+        for cls in (cmds.MoveCmd, cmds.CopyCmd, cmds.ScaleCmd):
+            closed = []
+            session_cls = lambda *_a, _p=getattr(cls, "_FROM_PROMPT", "Base point"), **_kw: types.SimpleNamespace(
+                first=types.SimpleNamespace(prompt=_p, transition=native_cmd.PROMPT, message=None),
+                feed=lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("native feed must not run")),
+                close=lambda: closed.append(True),
+            )
+            ctx = self._ctx(loaded, ["Obj"], r3_stub)
+            with patch.object(sys.modules["narwhal3d.native_document_adapter"], "configured", return_value=True), \
+                    patch.object(native_cmd, "Session", session_cls), \
+                    patch.object(analysis_mod, "bounding_box", side_effect=boom):
+                cmd = cls()
+                cmd.begin(ctx)
+                msg, done = cmd.feed("", ctx)
+            self.assertTrue(done)
+            self.assertEqual(closed, [True])
+            self.assertIsNone(cmd._native)
+            self.assertRegex(msg, rf"{cls.name}:.*Obj.*simulated tight_bbox failure")
+
+        with patch.object(analysis_mod, "bounding_box", side_effect=boom):
+            for mode in ("Solids", "Curves"):
+                ctx = self._ctx(loaded, ["BadBrep"], r3_stub)
+                cmd = cmds.BoundingBoxCmd()
+                cmd.opt["Output"] = mode
+                msg, done = cmd.begin(ctx)
+                self.assertTrue(done)
+                self.assertRegex(msg, r"BoundingBox: BadBrep: tight bounding box failed")
+                self.assertEqual(ctx.undo_changes, [])
+
+            ctx_d = self._ctx(loaded, ["B1", "B2", "B3"], r3_stub)
+            dcmd = cmds.DistributeCmd()
+            dcmd.begin(ctx_d)
+            msg_d, done_d = dcmd.feed("XAxis", ctx_d)
+            self.assertTrue(done_d)
+            self.assertRegex(msg_d, r"Distribute: B1: tight bounding box failed")
+            self.assertEqual(ctx_d.undo_changes, [])
 
 
 if __name__ == "__main__":
