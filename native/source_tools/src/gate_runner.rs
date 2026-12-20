@@ -295,6 +295,20 @@ fn blocked(deps: &[Vec<usize>], states: &[State], i: usize) -> bool {
     })
 }
 
+/// The states `pick` schedules from. A KEEP_GOING trial is never a verdict, so a failed
+/// group still orders its dependents but no longer blocks them: they run and surface
+/// their own failures in the same pass (a missing artifact shows up as its own failure).
+/// Without KEEP_GOING a failure still stops everything that waits on it.
+fn dependency_view(states: &[State], keep_going: bool) -> Vec<State> {
+    states
+        .iter()
+        .map(|s| match s {
+            State::Done(_) if keep_going => State::Done(0),
+            other => other.clone(),
+        })
+        .collect()
+}
+
 /// Pick the next group to start, or None.
 /// `--uses solo`: the group's suites hold wall-clock budgets, so it runs with no other
 /// group alongside it. It never drains running lanes; it starts when they are empty.
@@ -531,7 +545,13 @@ fn drive(args: &[String]) -> Result<i32, String> {
     };
     loop {
         while failure.is_none() || o.keep_going {
-            let Some(i) = pick(&groups, &deps, &prio, &states, o.lanes) else {
+            let Some(i) = pick(
+                &groups,
+                &deps,
+                &prio,
+                &dependency_view(&states, o.keep_going),
+                o.lanes,
+            ) else {
                 break;
             };
             let (log, tsv) = paths(i);
@@ -614,7 +634,7 @@ fn drive(args: &[String]) -> Result<i32, String> {
                     emitted += 1;
                 }
                 State::Pending
-                    if failure.is_some() && (!o.keep_going || blocked(&deps, &states, emitted)) =>
+                    if failure.is_some() && !o.keep_going && blocked(&deps, &states, emitted) =>
                 {
                     emitted += 1
                 }
@@ -851,6 +871,28 @@ mod tests {
         assert_eq!(
             parse_rows(&format!("{HEADER}\na 0\t0\t3\n")).unwrap(),
             [row(0, 0)]
+        );
+    }
+
+    #[test]
+    fn keep_going_runs_dependents_of_a_failed_group() {
+        let groups = vec![g("a", &[], &[], 1), g("b", &["a"], &[], 1)];
+        let deps = vec![vec![], vec![0]];
+        let prio = vec![1, 1];
+        let s = vec![State::Done(1), State::Pending];
+        assert_eq!(
+            pick(&groups, &deps, &prio, &dependency_view(&s, false), 4),
+            None
+        );
+        assert_eq!(
+            pick(&groups, &deps, &prio, &dependency_view(&s, true), 4),
+            Some(1)
+        );
+        // A running dependency still orders its dependents in both modes.
+        let s = vec![State::Running, State::Pending];
+        assert_eq!(
+            pick(&groups, &deps, &prio, &dependency_view(&s, true), 4),
+            None
         );
     }
 }
