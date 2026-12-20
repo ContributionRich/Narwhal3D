@@ -69,7 +69,9 @@ pub enum Outcome {
     Units { units: u32, tolerance: f64 },
     /// The Rebuild dialog's OK: the settings to rebuild with.
     Rebuild(narwhal_ui_core::rebuild_popup::Draft),
-    /// The Units or Rebuild dialog was cancelled.
+    /// The Print dialog's Print: the settings to print with.
+    Print(super::print_dialog::PrintSettings),
+    /// The Units, Rebuild or Print dialog was cancelled.
     Cancelled,
 }
 
@@ -126,6 +128,7 @@ pub enum Dialog {
     Question(Question),
     Units(Units),
     Rebuild(Box<super::rebuild_dialog::Rebuild>),
+    Print(Box<super::print_dialog::Print>),
 }
 
 const UNITS_W: f64 = 360.0; // OURS
@@ -176,6 +179,7 @@ impl Dialog {
             Dialog::Question(q) => &q.spec.heading,
             Dialog::Units(_) => "Units and tolerances",
             Dialog::Rebuild(_) => "Rebuild",
+            Dialog::Print(_) => "Print",
         }
     }
 
@@ -211,6 +215,7 @@ impl Dialog {
             }
             Dialog::Units(u) => u.paint(l, w, h, theme, scale, measure),
             Dialog::Rebuild(r) => r.paint(l, w, h, theme, scale),
+            Dialog::Print(p) => p.paint(l, w, h, theme, scale),
         }
     }
 
@@ -220,6 +225,7 @@ impl Dialog {
             Dialog::Question(q) => q.event(input, height),
             Dialog::Units(u) => u.event(input, height),
             Dialog::Rebuild(r) => r.event(input, height),
+            Dialog::Print(p) => p.event(input, height),
         }
     }
 }

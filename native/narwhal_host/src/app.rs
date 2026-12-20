@@ -194,6 +194,8 @@ pub struct App {
     divider: Option<(bool, f64)>,
     /// The floating dock panel being moved: the grab point's offset from its corner.
     float_drag: Option<(f64, f64)>,
+    /// The Print dialog's last printed settings (it reopens on them).
+    print_settings: Option<narwhal_host_chrome::panels::print_dialog::PrintSettings>,
     /// A clicked Gumball handle waiting for its typed value.
     gum_typed: Option<(
         narwhal_host_gumball::Mode,
@@ -570,8 +572,9 @@ pub const HOST_RUN_COMMANDS: [&str; 73] = [
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
-pub const HOST_CHROME_KEYS: [&str; 23] = [
+pub const HOST_CHROME_KEYS: [&str; 24] = [
     "units",
+    "print",
     "picture",
     "viewcapturetofile",
     "new",
@@ -898,6 +901,7 @@ impl App {
             cmd_ghost: false,
             divider: None,
             float_drag: None,
+            print_settings: None,
         };
         app.width = (app.scene.area[0] + app.scene.area[2]) as u32;
         app.sync();
@@ -1207,6 +1211,7 @@ impl App {
             },
             "viewcapturetofile" => self.request_capture(path),
             "units" => self.units_command(),
+            "print" => self.print_command(),
             "import" | "export" | "purge" => self.exchange(&word, path),
             _ => return None,
         })

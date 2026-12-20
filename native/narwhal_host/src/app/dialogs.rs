@@ -26,6 +26,8 @@ pub(super) enum Purpose {
     },
     /// The Rebuild dialog: the running Rebuild (`tooling`) waits on it.
     Rebuild,
+    /// The Print dialog.
+    Print,
 }
 
 fn redraw() -> Changed {
@@ -61,6 +63,43 @@ impl App {
                 .into());
         }
         self.open_dialog(Dialog::units(units, tolerance), Purpose::Units);
+        Ok(String::new())
+    }
+
+    /// Print: opens the Print dialog on the last printed settings (or the defaults
+    /// for the document's units), choosing the active viewport.
+    pub(super) fn print_command(&mut self) -> Result<String, String> {
+        use narwhal_host_chrome::panels::print_dialog::{Print, PrintSettings};
+        if self.hud.chrome.is_none() {
+            return Err("Print: the Print dialog needs the application window; \
+                        typed Print is not implemented yet"
+                .into());
+        }
+        let units = self
+            .history
+            .authority
+            .as_ref()
+            .map(|a| a.doc.units().0)
+            .unwrap_or(2);
+        let unit = unit_name(units).unwrap_or("Millimeters");
+        let views: Vec<String> = self.scene.views.iter().map(|v| v.name.clone()).collect();
+        let active = self
+            .scene
+            .views
+            .get(self.scene.active)
+            .map(|v| v.name.clone());
+        let mut settings = self
+            .print_settings
+            .clone()
+            .unwrap_or_else(|| PrintSettings::new(unit, &views));
+        // The View is contextual (Python restore_settings never restores it).
+        if let Some(v) = active {
+            settings.view = v;
+        }
+        self.open_dialog(
+            Dialog::Print(Box::new(Print::new(settings, unit, views))),
+            Purpose::Print,
+        );
         Ok(String::new())
     }
 
@@ -133,6 +172,18 @@ impl App {
             },
             (Some(Purpose::Rebuild), Outcome::Rebuild(d)) => self.rebuild_answer(Some(d)),
             (Some(Purpose::Rebuild), _) => self.rebuild_answer(None),
+            (Some(Purpose::Print), Outcome::Print(s)) => {
+                // The settings are the command's; writing the page is not built in
+                // the native host yet, and it says so (rule 4) rather than pretend.
+                let (name, ext) =
+                    narwhal_host_chrome::panels::print_dialog::DESTINATIONS[s.destination.min(3)];
+                self.hud.cmd.message(format!(
+                    "Print: {name} ({ext}) output is not implemented in the native host yet"
+                ));
+                self.print_settings = Some(s);
+                redraw()
+            }
+            (Some(Purpose::Print), _) => redraw(),
             (Some(Purpose::Units), _) => {
                 self.hud.cmd.message("Units: cancelled");
                 redraw()
@@ -208,6 +259,71 @@ mod tests {
         for c in s.chars() {
             a.key(Key::Other, 0, &c.to_string());
         }
+    }
+
+    /// Print (#1134): the dialog returns its typed settings to the command; Close and
+    /// Esc change nothing (document, Undo, remembered settings). Print keeps the
+    /// settings for the next Print and says that writing the file is not built.
+    #[test]
+    fn the_print_dialog_returns_its_settings_and_close_changes_nothing() {
+        use narwhal_host_chrome::Dialog;
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        let undos = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        let n = undos(&a);
+        let before = a.scene.doc.objects[0].geometry.clone();
+        let point = |a: &mut App, name: &str| {
+            a.hud.encode(a.width, a.height, &mut mono).unwrap();
+            let Some(Dialog::Print(p)) = a.hud.dialog.as_ref() else {
+                panic!("the Print dialog");
+            };
+            p.point_of(name).unwrap_or_else(|| panic!("{name} drawn"))
+        };
+        let click = |a: &mut App, name: &str| {
+            let (x, y) = point(a, name);
+            a.press_with(x, y, false, false);
+            a.release(x, y);
+        };
+        typed(&mut a, "Print\n");
+        assert!(a.dialog_open(), "{:?}", a.hud.cmd.transcript());
+        assert_eq!(a.hud.dialog.as_ref().unwrap().heading(), "Print");
+        // Choose SVG, then Close: nothing is kept or changed.
+        click(&mut a, "destination");
+        click(&mut a, "item:3");
+        click(&mut a, "Close");
+        assert!(!a.dialog_open());
+        assert!(a.print_settings.is_none(), "Close keeps nothing");
+        assert_eq!(undos(&a), n);
+        assert_eq!(a.scene.doc.objects[0].geometry, before);
+        // Esc closes too, with nothing kept.
+        typed(&mut a, "Print\n");
+        a.key(Key::Esc, 0, "");
+        assert!(!a.dialog_open());
+        assert!(a.print_settings.is_none());
+        // Print: the command receives the typed settings.
+        typed(&mut a, "Print\n");
+        click(&mut a, "destination");
+        click(&mut a, "item:3");
+        click(&mut a, "selected_only");
+        click(&mut a, "Print");
+        assert!(!a.dialog_open());
+        let s = a.print_settings.clone().expect("Print answers");
+        assert_eq!((s.destination, s.selected_only), (3, true));
+        assert_eq!(s.extension(), ".svg");
+        assert_eq!(undos(&a), n, "printing changes no document");
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .join("\n")
+            .contains("Print: SVG (.svg) output is not implemented"));
+        // The next Print opens on them.
+        typed(&mut a, "Print\n");
+        let Some(Dialog::Print(p)) = a.hud.dialog.as_ref() else {
+            panic!("the Print dialog");
+        };
+        assert_eq!(p.settings.destination, 3, "reopens on the printed settings");
+        assert_eq!(p.settings.view, a.scene.views[a.scene.active].name);
     }
 
     /// Units: a different unit system asks to scale; Yes scales the geometry, and the
