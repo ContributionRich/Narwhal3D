@@ -20,7 +20,6 @@
 //! - `FullCircle` sets the revolution angle to `360.0` degrees (using `0.0`
 //!   when no start angle has been supplied yet, or preserving an already
 //!   entered start angle).
-use crate::detmath::DetMath;
 
 pub use crate::tangent_joins::is_tangent_join;
 use crate::tangent_joins::{plan_tangent_merges, TangentJoinError};
@@ -482,6 +481,7 @@ fn _maybe_uninit_marker(_: MaybeUninit<f64>) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detmath::DetMath;
 
     #[test]
     fn validate_options_accepts_surface_defaults_and_refuses_unsupported() {

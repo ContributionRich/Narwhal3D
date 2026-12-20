@@ -3890,7 +3890,7 @@ impl Session {
                 }
                 self.stay_step(correlation, step.message)
             }
-            crate::protocol::Next::Finish => {
+            crate::protocol::Next::Finish | crate::protocol::Next::Done => {
                 self.cancel_step(correlation, step.message.unwrap_or_default())
             }
             crate::protocol::Next::Execute => self.preflight_and_build_packet(correlation),
