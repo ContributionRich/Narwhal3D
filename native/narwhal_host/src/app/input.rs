@@ -53,12 +53,18 @@ impl App {
     /// An application shortcut, or `None` when the key is not one (or is the command
     /// line's): the caller then routes it to [`App::key`].
     pub fn shortcut(&mut self, key: &str, mods: u32) -> Option<Changed> {
-        let command = shortcut_command(key, mods)?;
         // The focused widget first: while a text field edits, its keys are its own
-        // (Delete, Ctrl+C/V/X, Ctrl+S never reach the document behind it).
-        if self.text_field_focused() {
+        // (Delete, Ctrl+C/V/X, Ctrl+S, Ctrl+M never reach the document behind it), and
+        // while an input method composes, every key belongs to the composition.
+        if self.text_field_focused() || !self.hud.cmd.preedit().is_empty() {
             return None;
         }
+        // Ctrl+M: maximize or restore the active viewport (a view change; it may run
+        // during a command).
+        if key == "M" && mods == narwhal_ui_core::keymap_policy::MOD_CTRL {
+            return Some(self.toggle_maximize());
+        }
+        let command = shortcut_command(key, mods)?;
         let idle_line = self.hud.cmd.text().is_empty() && self.busy().is_none();
         if let Some(c) = self.clipboard_shortcut(command, idle_line) {
             return Some(c);
@@ -178,7 +184,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{app, last, typed};
+    use super::super::tests::{app, four_views, last, typed};
     use super::*;
     use narwhal_ui_core::keymap_policy::{MOD_ALT, MOD_CTRL};
 
@@ -291,6 +297,36 @@ mod tests {
         a.focus_lost();
         assert!(a.press.is_none() && !a.alt && !a.shift);
         assert!(!a.release(1.0, 1.0).redraw);
+    }
+
+    /// #1135: no shortcut fires while a text field edits or an IME composes -- Ctrl+M
+    /// included -- and Delete never removes the selection mid-composition.
+    #[test]
+    fn shortcuts_never_fire_while_text_is_being_edited_or_composed() {
+        use narwhal_host_chrome::DockTab;
+        let mut a = four_views();
+        assert!(!a.scene.maximized);
+        a.hud.chrome_state.dock_tab = DockTab::Library;
+        a.hud.chrome_state.library.search_focused = true;
+        assert!(a.shortcut("M", MOD_CTRL).is_none());
+        assert!(
+            !a.scene.maximized,
+            "Ctrl+M maximized behind a focused search field"
+        );
+        a.hud.chrome_state.library.search_focused = false;
+        assert!(a.shortcut("M", MOD_CTRL).is_some());
+        assert!(a.scene.maximized);
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        a.scene.selected = vec![0];
+        a.preedit("\u{3042}");
+        assert!(
+            a.shortcut("DEL", 0).is_none(),
+            "Delete during IME composition"
+        );
+        assert!(a.shortcut("M", MOD_CTRL).is_none());
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        a.commit_text("\u{3042}");
+        assert_eq!(a.hud.cmd.text(), "\u{3042}");
     }
 }
 
