@@ -2145,6 +2145,8 @@ mod settings_unit_tests {
             color: [0, 0, 0, 255],
             visible: true,
             locked: false,
+            plot_color: None,
+            plot_weight: 0.0,
         };
         Document {
             native: Arc::new(ffi::Model),
