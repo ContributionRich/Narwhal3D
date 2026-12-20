@@ -9439,6 +9439,80 @@ mod exact_solids {
         assert!(near(c, [10.0, 5.0, 2.0]), "{c:?}");
     }
 
+    /// Issue #1131 acceptance 4: edit the real instance reference, not a pre-moved
+    /// stand-in member. The same UUID must stop offering its old snap after refresh.
+    #[test]
+    fn issue_1131_instance_snaps_follow_move_undo_and_redo() {
+        use narwhal_host_document as hd;
+        let mut a = app();
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Recipe(
+                    r#"{"kind":"box","dx":2,"dy":3,"dz":4}"#.into(),
+                )),
+            )
+            .unwrap();
+        let member = hd::Id(a.scene.doc.objects[0].id);
+        let xf = [
+            0., -1., 0., 10., 1., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ];
+        let au = a.history.authority.as_mut().unwrap();
+        let layer = au.layer().unwrap();
+        let placed = au
+            .step("Block", |t| {
+                let (def, _) = t.create_block("SnapMove", [0.; 3], &[member])?;
+                let object = t.document().new_instance(def, &xf, layer)?;
+                t.add_object(object)
+            })
+            .unwrap();
+        a.refresh_display().unwrap();
+        a.scene
+            .camera_mut()
+            .zoom_extents([0., -1., 0.], [15., 7., 6.]);
+        let mode = narwhal_host_snaps::Mode::End;
+        let before = [7., 2., 4.]; // (2,3,4) through Rz(90), then T(10,0,0).
+        let after = [10., 4., 5.]; // World translation (3,2,1) AFTER the rotation.
+        assert!(near(
+            osnap_at(&a, mode, before).expect("placed End"),
+            before
+        ));
+        assert_eq!(snap_targets(&a, placed.0), 12);
+        let depth = a.history.authority.as_ref().unwrap().doc.undo_count();
+        let translation = [
+            1., 0., 0., 3., 0., 1., 0., 2., 0., 0., 1., 1., 0., 0., 0., 1.,
+        ];
+        a.history
+            .authority
+            .as_mut()
+            .unwrap()
+            .step("Move", |t| {
+                let moved = t.document().transformed_object(placed, &translation)?;
+                t.replace_object(moved)
+            })
+            .unwrap();
+        a.refresh_display().unwrap();
+        assert!(near(osnap_at(&a, mode, after).expect("moved End"), after));
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            depth + 1,
+            "one authoritative Move record"
+        );
+        assert!(
+            osnap_at(&a, mode, before).is_none(),
+            "stale old placement snap"
+        );
+        assert_eq!(snap_targets(&a, placed.0), 12, "no old member accumulation");
+        typed(&mut a, "Undo\n");
+        assert!(near(osnap_at(&a, mode, before).expect("Undo End"), before));
+        assert!(osnap_at(&a, mode, after).is_none());
+        assert_eq!(snap_targets(&a, placed.0), 12);
+        typed(&mut a, "Redo\n");
+        assert!(near(osnap_at(&a, mode, after).expect("Redo End"), after));
+        assert!(osnap_at(&a, mode, before).is_none());
+        assert_eq!(snap_targets(&a, placed.0), 12);
+    }
+
     /// ExtrudeCrv of a circle with Solid=Yes: an exact extrusion recipe of the circle's
     /// NURBS form, 3 faces (cylinder + 2 planar caps), never facets.
     #[test]
