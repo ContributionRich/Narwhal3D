@@ -1385,10 +1385,9 @@ def _master_tessellation(master):
     hit = _PREFETCH_TESS.pop(id(master), None) if _PREFETCH_TESS else None
     if hit is not None and hit[0] is master:
         # an Open's worker tessellated this very master (`prefetch_document`)
-        edges = _rows2(hit[3]) if len(hit) > 3 and hit[3] is not None else None
-        verts, tris = _rows3(hit[1]), _rows3(hit[2])
-        _remember_display_tessellation(master, verts, tris, edges)
-        return verts, tris, edges
+        _remember_display_tessellation(master, hit[1], hit[2], hit[3] if len(hit) > 3 else None)
+        stored = _DISPLAY_TESS[id(master)]
+        return stored[1], stored[2], stored[3]
     hit = _DISPLAY_TESS.get(id(master))
     if hit is not None and hit[0] is master:
         _DISPLAY_TESS.move_to_end(id(master))
@@ -1417,10 +1416,6 @@ def display_tessellation(master):
     """``(verts, tris, real_edges)`` -- THE display mesh of an analytic master, welded:
     what `_master_bmesh` draws and an Open's workers prefetch. Never the geometry."""
     return _weld_tessellation_edges(*_occt().tessellate_with_edges(master))
-
-
-def _rows2(flat):
-    return list(zip(flat[0::2], flat[1::2]))
 
 
 def _tessellation_bmesh(verts, tris, edges=None):
@@ -1514,8 +1509,7 @@ def geometry_to_bmesh(geom, *, prepared_display=None):
                 lst = _PREFETCH_DECLINED.get(curve_fingerprint(source))
                 hit = lst.pop() if lst else None
             if hit is not None:
-                bm = _tessellation_bmesh(_rows3(hit[0]), _rows3(hit[1]),
-                                          _rows2(hit[2]) if len(hit) > 2 else None)
+                bm = _tessellation_bmesh(hit[0], hit[1], hit[2] if len(hit) > 2 else None)
             else:
                 shape = _occt().shape_from_brep_data(
                     brep_data(geom), sew_tolerance=max(_DOC_TOLERANCE[0] or 0.0, 1e-6))
@@ -6323,6 +6317,18 @@ def _flat(rows, code="d"):
     from array import array
 
     out = array(code)
+    try:
+        mv = memoryview(rows)
+    except TypeError:
+        mv = None
+    if mv is not None and mv.c_contiguous:
+        if mv.nbytes:
+            if mv.format == code:
+                out.frombytes(mv.cast("B"))
+            else:
+                import numpy as np
+                out.frombytes(np.ascontiguousarray(rows, dtype=np.dtype(code)).tobytes())
+        return out
     for row in rows:
         out.extend(row)
     return out
@@ -7082,6 +7088,22 @@ def _faces_are_mesh_facets(brep):
 PROXY_WELD_TOL = 1e-7
 
 
+def _native_pure():
+    try:
+        from . import native_pure
+    except ImportError:
+        import native_pure
+    return native_pure
+
+
+def _weld_arrays(verts, tris, edges=None):
+    import numpy as np
+
+    bufs = _native_pure().weld_mesh_buffers(verts, tris, PROXY_WELD_TOL, edges=edges)
+    shapes = ((-1, 3), np.float64), ((-1, 3), np.uint32), ((-1, 2), np.uint32)
+    return tuple(np.frombuffer(b, dtype=dt).reshape(sh) for b, (sh, dt) in zip(bufs, shapes))
+
+
 def _weld_tessellation(verts, tris):
     """Merge coincident vertices in a raw tessellation. Returns ``(verts, tris)``.
 
@@ -7096,30 +7118,22 @@ def _weld_tessellation(verts, tris):
     the two faces actually share the vertex, which is the same reason `_weld_shading`
     exists for the mesh route.
 
-    Pure Rust (`native/pure_core/src/weld.rs` via `native_pure.weld_with_remap`) --
+    Pure Rust (`native/pure_core/src/weld.rs` via `native_pure.weld_mesh_buffers`) --
     `bmesh` would drag `bpy` into a path that probes and tests exercise without a
     Blender window.
     """
-    out_verts, out_tris, _remap = _weld_with_remap(verts, tris)
-    return out_verts, out_tris
+    return _weld_arrays(verts, tris)
 
 
 def _weld_tessellation_edges(verts, tris, edges):
     """`_weld_tessellation` that also carries the REAL-edge vertex pairs
-    (`occt_backend.tessellate_with_edges`) through the weld. Returns
+    (`occt_backend.tessellate_with_edges`) through the weld in Rust. Returns
     ``(verts, tris, edges)``."""
-    out_verts, out_tris, remap = _weld_with_remap(verts, tris)
-    out_edges = sorted({(min(remap[a], remap[b]), max(remap[a], remap[b]))
-                        for a, b in edges if remap[a] != remap[b]})
-    return out_verts, out_tris, out_edges
+    return _weld_arrays(verts, tris, edges)
 
 
 def _weld_with_remap(verts, tris):
-    try:
-        from . import native_pure
-    except ImportError:
-        import native_pure
-    return native_pure.weld_with_remap(verts, tris, PROXY_WELD_TOL)
+    return _native_pure().weld_with_remap(verts, tris, PROXY_WELD_TOL)
 
 
 #: what the last `_proxy_from_occt` put in the document -- "exact" (the real

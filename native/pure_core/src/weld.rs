@@ -58,6 +58,17 @@ pub struct WeldedMesh {
     pub remap: Vec<u32>,
 }
 
+/// Result of welding a triangle mesh along with remapped edge pairs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeldedMeshEdges {
+    /// Flat `x, y, z` coordinates of welded vertices (`3 * n_out_verts`).
+    pub verts: Vec<f64>,
+    /// Flat `a, b, c` vertex indices of surviving triangles (`3 * n_out_tris`).
+    pub tris: Vec<u32>,
+    /// Flat `a, b` vertex indices of canonicalized, deduplicated, sorted edges (`2 * n_out_edges`).
+    pub edges: Vec<u32>,
+}
+
 #[inline]
 fn quantize_coord(v: f64, quant: f64) -> Option<u64> {
     if !v.is_finite() {
@@ -139,6 +150,44 @@ pub fn weld_mesh(verts: &[f64], tris: &[u32], tol: f64) -> Option<WeldedMesh> {
     })
 }
 
+/// Weld coincident vertices and remap, canonicalize (`min <= max`), deduplicate,
+/// and lexicographically sort edge vertex pairs.
+///
+/// Returns `None` under the same conditions as [`weld_mesh`], or if `edges.len()` is odd
+/// or any edge endpoint index is out of range.
+pub fn weld_mesh_with_edges(
+    verts: &[f64],
+    tris: &[u32],
+    edges: &[u32],
+    tol: f64,
+) -> Option<WeldedMeshEdges> {
+    if !edges.len().is_multiple_of(2) {
+        return None;
+    }
+    let welded = weld_mesh(verts, tris, tol)?;
+    let mut pairs: Vec<[u32; 2]> = Vec::with_capacity(edges.len() / 2);
+    for edge in edges.chunks_exact(2) {
+        let ra = *welded.remap.get(edge[0] as usize)?;
+        let rb = *welded.remap.get(edge[1] as usize)?;
+        if ra == rb {
+            continue;
+        }
+        pairs.push(if ra <= rb { [ra, rb] } else { [rb, ra] });
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    let mut out_edges = Vec::with_capacity(pairs.len() * 2);
+    for [a, b] in pairs {
+        out_edges.push(a);
+        out_edges.push(b);
+    }
+    Some(WeldedMeshEdges {
+        verts: welded.verts,
+        tris: welded.tris,
+        edges: out_edges,
+    })
+}
+
 #[inline]
 fn byte_span<T>(ptr: *const T, len: usize) -> (usize, usize) {
     (ptr as usize, len.saturating_mul(size_of::<T>()))
@@ -152,6 +201,23 @@ fn spans_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
     let a_end = a.0.saturating_add(a.1);
     let b_end = b.0.saturating_add(b.1);
     a.0 < b_end && b.0 < a_end
+}
+
+#[inline]
+fn spans_disjoint(in_spans: &[(usize, usize)], out_spans: &[(usize, usize)]) -> bool {
+    for (i, &out_i) in out_spans.iter().enumerate() {
+        for &out_j in &out_spans[i + 1..] {
+            if spans_overlap(out_i, out_j) {
+                return false;
+            }
+        }
+        for &in_k in in_spans {
+            if spans_overlap(out_i, in_k) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Weld coincident mesh vertices on a quantized grid with round-half-to-even ties.
@@ -229,17 +295,8 @@ pub unsafe extern "C" fn narwhal_pure_core_weld_mesh_v1(
         byte_span(out_n_tris.cast_const(), 1),
     ];
 
-    for (i, &out_i) in out_spans.iter().enumerate() {
-        for &out_j in &out_spans[i + 1..] {
-            if spans_overlap(out_i, out_j) {
-                return -2;
-            }
-        }
-        for &in_k in &in_spans {
-            if spans_overlap(out_i, in_k) {
-                return -2;
-            }
-        }
+    if !spans_disjoint(&in_spans, &out_spans) {
+        return -2;
     }
 
     // SAFETY: All output spans have been validated for non-null, alignment, non-wrapping
@@ -258,6 +315,118 @@ pub unsafe extern "C" fn narwhal_pure_core_weld_mesh_v1(
         }
         out_n_verts.write(need_v / 3);
         out_n_tris.write(need_t / 3);
+    }
+
+    0
+}
+
+/// Weld coincident mesh vertices and remap, canonicalize, deduplicate, and sort edge pairs.
+///
+/// Returns `0` on success, `-1` on invalid input, and `-2` on output refusal
+/// (null/misaligned/overflowing output pointer, insufficient capacity, or overlapping spans).
+/// No output is written before all validation and computation succeed.
+///
+/// # Safety
+/// - When `n_verts > 0`, `in_verts` must reference `3 * n_verts` initialized `f64` values.
+/// - When `n_tris > 0`, `in_tris` must reference `3 * n_tris` initialized `u32` values.
+/// - When `n_edges > 0`, `in_edges` must reference `2 * n_edges` initialized `u32` values.
+/// - All output pointers must reference writable, non-overlapping caller-owned memory
+///   (uninitialized output buffers such as `MaybeUninit` are supported).
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_pure_core_weld_mesh_edges_v1(
+    in_verts: *const f64,
+    n_verts: usize,
+    in_tris: *const u32,
+    n_tris: usize,
+    in_edges: *const u32,
+    n_edges: usize,
+    tol: f64,
+    out_verts: *mut f64,
+    out_verts_cap: usize,
+    out_tris: *mut u32,
+    out_tris_cap: usize,
+    out_edges: *mut u32,
+    out_edges_cap: usize,
+    out_n_verts: *mut usize,
+    out_n_tris: *mut usize,
+    out_n_edges: *mut usize,
+) -> i32 {
+    if n_verts > u32::MAX as usize {
+        return -1;
+    }
+    let Some(in_verts_len) = n_verts.checked_mul(3) else {
+        return -1;
+    };
+    let Some(in_tris_len) = n_tris.checked_mul(3) else {
+        return -1;
+    };
+    let Some(in_edges_len) = n_edges.checked_mul(2) else {
+        return -1;
+    };
+    let Some(verts_slice) = (unsafe { crate::checked_slice(in_verts, in_verts_len) }) else {
+        return -1;
+    };
+    let Some(tris_slice) = (unsafe { crate::checked_slice(in_tris, in_tris_len) }) else {
+        return -1;
+    };
+    let Some(edges_slice) = (unsafe { crate::checked_slice(in_edges, in_edges_len) }) else {
+        return -1;
+    };
+    let Some(welded) = weld_mesh_with_edges(verts_slice, tris_slice, edges_slice, tol) else {
+        return -1;
+    };
+
+    let need_v = welded.verts.len();
+    let need_t = welded.tris.len();
+    let need_e = welded.edges.len();
+
+    if out_verts_cap < need_v
+        || out_tris_cap < need_t
+        || out_edges_cap < need_e
+        || !crate::raw_span_is_valid(out_verts.cast_const(), need_v)
+        || !crate::raw_span_is_valid(out_tris.cast_const(), need_t)
+        || !crate::raw_span_is_valid(out_edges.cast_const(), need_e)
+        || !crate::raw_span_is_valid(out_n_verts.cast_const(), 1)
+        || !crate::raw_span_is_valid(out_n_tris.cast_const(), 1)
+        || !crate::raw_span_is_valid(out_n_edges.cast_const(), 1)
+    {
+        return -2;
+    }
+
+    let in_spans = [
+        byte_span(in_verts, in_verts_len),
+        byte_span(in_tris, in_tris_len),
+        byte_span(in_edges, in_edges_len),
+    ];
+    let out_spans = [
+        byte_span(out_verts.cast_const(), need_v),
+        byte_span(out_tris.cast_const(), need_t),
+        byte_span(out_edges.cast_const(), need_e),
+        byte_span(out_n_verts.cast_const(), 1),
+        byte_span(out_n_tris.cast_const(), 1),
+        byte_span(out_n_edges.cast_const(), 1),
+    ];
+
+    if !spans_disjoint(&in_spans, &out_spans) {
+        return -2;
+    }
+
+    // SAFETY: All output spans have been validated for non-null, alignment, non-wrapping
+    // length, sufficient capacity, and pairwise disjointness from every other buffer.
+    unsafe {
+        if need_v > 0 {
+            ptr::copy_nonoverlapping(welded.verts.as_ptr(), out_verts, need_v);
+        }
+        if need_t > 0 {
+            ptr::copy_nonoverlapping(welded.tris.as_ptr(), out_tris, need_t);
+        }
+        if need_e > 0 {
+            ptr::copy_nonoverlapping(welded.edges.as_ptr(), out_edges, need_e);
+        }
+        out_n_verts.write(need_v / 3);
+        out_n_tris.write(need_t / 3);
+        out_n_edges.write(need_e / 2);
     }
 
     0
@@ -778,5 +947,455 @@ mod tests {
         );
         assert_eq!(out_nv, 0);
         assert_eq!(out_nt, 0);
+    }
+
+    #[test]
+    fn weld_mesh_with_edges_canonicalizes_dedups_sorts_and_drops_collapsed() {
+        let verts = vec![
+            0.0,
+            0.0,
+            0.0, // 0 -> 0
+            1.0,
+            0.0,
+            0.0, // 1 -> 1
+            1.0,
+            1.0,
+            0.0, // 2 -> 2
+            0.0,
+            1.0,
+            0.0, // 3 -> 3
+            1e-9,
+            0.0,
+            0.0, // 4 -> 0 (duplicate of 0)
+            1.0,
+            1.0 - 1e-9,
+            0.0, // 5 -> 2 (duplicate of 2)
+        ];
+        let tris = vec![0, 1, 2, 0, 2, 3];
+        let edges = vec![
+            3, 0, // canonical (0, 3)
+            4, 0, // collapses (0, 0) -> drop
+            5, 4, // canonical (0, 2)
+            2, 0, // duplicate (0, 2)
+            2, 1, // canonical (1, 2)
+            1, 4, // canonical (0, 1)
+        ];
+        let welded = weld_mesh_with_edges(&verts, &tris, &edges, PROXY_WELD_TOL).unwrap();
+        assert_eq!(welded.verts.len(), 4 * 3);
+        assert_eq!(welded.tris, vec![0, 1, 2, 0, 2, 3]);
+        assert_eq!(welded.edges, vec![0, 1, 0, 2, 0, 3, 1, 2]);
+        // Odd edge length or out-of-range edge index is rejected.
+        assert!(weld_mesh_with_edges(&verts, &tris, &[0], PROXY_WELD_TOL).is_none());
+        assert!(weld_mesh_with_edges(&verts, &tris, &[0, 99], PROXY_WELD_TOL).is_none());
+    }
+
+    #[test]
+    fn ffi_weld_mesh_edges_maybe_uninit_and_refusals() {
+        let mut in_verts = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1e-9, 0.0, 0.0];
+        let mut in_tris = [0u32, 1, 2];
+        let mut in_edges = [2u32, 3, 0, 3, 1, 0, 2, 0];
+        let mut out_v = [MaybeUninit::<f64>::uninit(); 12];
+        let mut out_t = [MaybeUninit::<u32>::uninit(); 3];
+        let mut out_e = [MaybeUninit::<u32>::uninit(); 8];
+        let mut out_nv = MaybeUninit::<usize>::uninit();
+        let mut out_nt = MaybeUninit::<usize>::uninit();
+        let mut out_ne = MaybeUninit::<usize>::uninit();
+
+        let rc = unsafe {
+            narwhal_pure_core_weld_mesh_edges_v1(
+                in_verts.as_ptr(),
+                4,
+                in_tris.as_ptr(),
+                1,
+                in_edges.as_ptr(),
+                4,
+                PROXY_WELD_TOL,
+                out_v.as_mut_ptr().cast::<f64>(),
+                out_v.len(),
+                out_t.as_mut_ptr().cast::<u32>(),
+                out_t.len(),
+                out_e.as_mut_ptr().cast::<u32>(),
+                out_e.len(),
+                out_nv.as_mut_ptr(),
+                out_nt.as_mut_ptr(),
+                out_ne.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, 0);
+        let nv = unsafe { out_nv.assume_init() };
+        let nt = unsafe { out_nt.assume_init() };
+        let ne = unsafe { out_ne.assume_init() };
+        assert_eq!((nv, nt, ne), (3, 1, 2));
+        let got_e: Vec<u32> = out_e[..ne * 2]
+            .iter()
+            .map(|x| unsafe { x.assume_init() })
+            .collect();
+        assert_eq!(got_e, vec![0, 1, 0, 2]);
+
+        // Overlap and undersized edge buffer rejections leave sentinels untouched.
+        let mut sv = [99.0; 12];
+        let mut st = [77u32; 3];
+        let mut se = [88u32; 8];
+        let mut snv = 11usize;
+        let mut snt = 22usize;
+        let mut sne = 33usize;
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_weld_mesh_edges_v1(
+                    in_verts.as_ptr(),
+                    4,
+                    in_tris.as_ptr(),
+                    1,
+                    in_edges.as_ptr(),
+                    4,
+                    PROXY_WELD_TOL,
+                    sv.as_mut_ptr(),
+                    12,
+                    st.as_mut_ptr(),
+                    3,
+                    in_edges.as_mut_ptr(),
+                    8,
+                    &mut snv,
+                    &mut snt,
+                    &mut sne,
+                )
+            },
+            -2
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_weld_mesh_edges_v1(
+                    in_verts.as_ptr(),
+                    4,
+                    in_tris.as_ptr(),
+                    1,
+                    in_edges.as_ptr(),
+                    4,
+                    PROXY_WELD_TOL,
+                    sv.as_mut_ptr(),
+                    12,
+                    st.as_mut_ptr(),
+                    3,
+                    se.as_mut_ptr(),
+                    3,
+                    &mut snv,
+                    &mut snt,
+                    &mut sne,
+                )
+            },
+            -2
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_weld_mesh_edges_v1(
+                    in_verts.as_ptr(),
+                    4,
+                    in_tris.as_ptr(),
+                    1,
+                    in_edges.as_ptr(),
+                    4,
+                    PROXY_WELD_TOL,
+                    sv.as_mut_ptr(),
+                    12,
+                    st.as_mut_ptr(),
+                    3,
+                    se.as_mut_ptr(),
+                    8,
+                    &mut snv,
+                    &mut snt,
+                    ptr::null_mut(),
+                )
+            },
+            -2
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_weld_mesh_edges_v1(
+                    in_verts.as_ptr(),
+                    4,
+                    in_tris.as_ptr(),
+                    1,
+                    [0u32, 9].as_ptr(),
+                    1,
+                    PROXY_WELD_TOL,
+                    sv.as_mut_ptr(),
+                    12,
+                    st.as_mut_ptr(),
+                    3,
+                    se.as_mut_ptr(),
+                    8,
+                    &mut snv,
+                    &mut snt,
+                    &mut sne,
+                )
+            },
+            -1
+        );
+        assert_eq!(sv, [99.0; 12]);
+        assert_eq!(st, [77u32; 3]);
+        assert_eq!(se, [88u32; 8]);
+        assert_eq!((snv, snt, sne), (11, 22, 33));
+
+        // Empty edges with null edge pointers succeeds.
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_weld_mesh_edges_v1(
+                    in_verts.as_mut_ptr(),
+                    4,
+                    in_tris.as_mut_ptr(),
+                    1,
+                    ptr::null(),
+                    0,
+                    PROXY_WELD_TOL,
+                    sv.as_mut_ptr(),
+                    12,
+                    st.as_mut_ptr(),
+                    3,
+                    ptr::null_mut(),
+                    0,
+                    &mut snv,
+                    &mut snt,
+                    &mut sne,
+                )
+            },
+            0
+        );
+        assert_eq!((snv, snt, sne), (3, 1, 0));
+
+        // Empty mesh with empty edges succeeds; NaN coord and bad triangle index refuse without writing.
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_weld_mesh_edges_v1(
+                    ptr::null(),
+                    0,
+                    ptr::null(),
+                    0,
+                    ptr::null(),
+                    0,
+                    PROXY_WELD_TOL,
+                    ptr::null_mut(),
+                    0,
+                    ptr::null_mut(),
+                    0,
+                    ptr::null_mut(),
+                    0,
+                    &mut snv,
+                    &mut snt,
+                    &mut sne,
+                )
+            },
+            0
+        );
+        assert_eq!((snv, snt, sne), (0, 0, 0));
+
+        sv = [99.0; 12];
+        st = [77u32; 3];
+        se = [88u32; 8];
+        snv = 11;
+        snt = 22;
+        sne = 33;
+        let nan_verts = [f64::NAN, 0.0, 0.0];
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_weld_mesh_edges_v1(
+                    nan_verts.as_ptr(),
+                    1,
+                    ptr::null(),
+                    0,
+                    ptr::null(),
+                    0,
+                    PROXY_WELD_TOL,
+                    sv.as_mut_ptr(),
+                    12,
+                    st.as_mut_ptr(),
+                    3,
+                    se.as_mut_ptr(),
+                    8,
+                    &mut snv,
+                    &mut snt,
+                    &mut sne,
+                )
+            },
+            -1
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_weld_mesh_edges_v1(
+                    in_verts.as_ptr(),
+                    4,
+                    [0u32, 0, 9].as_ptr(),
+                    1,
+                    ptr::null(),
+                    0,
+                    PROXY_WELD_TOL,
+                    sv.as_mut_ptr(),
+                    12,
+                    st.as_mut_ptr(),
+                    3,
+                    se.as_mut_ptr(),
+                    8,
+                    &mut snv,
+                    &mut snt,
+                    &mut sne,
+                )
+            },
+            -1
+        );
+        assert_eq!(sv, [99.0; 12]);
+        assert_eq!(st, [77u32; 3]);
+        assert_eq!(se, [88u32; 8]);
+        assert_eq!((snv, snt, sne), (11, 22, 33));
+    }
+
+    #[test]
+    fn golden_530_half_quantum_and_signed_zero_with_edges_ffi() {
+        let verts = [
+            0.0, 0.0, 0.0, 0.5e-7, -0.5e-7, 0.0, 2.0e-7, -2.0e-7, 0.0, 1.5e-7, -1.5e-7, 0.0,
+            2.5e-7, -2.5e-7, 0.0, 3.5e-7, -3.5e-7, 0.0, 4.0e-7, -4.0e-7, 0.0,
+        ];
+        let tris = [0u32, 1, 2, 0, 2, 5, 3, 4, 6];
+        let edges = [1u32, 2, 0, 1, 5, 2, 2, 5, 6, 4];
+
+        let mut out_v = vec![0.0_f64; verts.len()];
+        let mut out_t = vec![0u32; tris.len()];
+        let mut out_e = vec![0u32; edges.len()];
+        let (mut nv, mut nt, mut ne) = (0usize, 0usize, 0usize);
+        let rc = unsafe {
+            narwhal_pure_core_weld_mesh_edges_v1(
+                verts.as_ptr(),
+                7,
+                tris.as_ptr(),
+                3,
+                edges.as_ptr(),
+                5,
+                PROXY_WELD_TOL,
+                out_v.as_mut_ptr(),
+                out_v.len(),
+                out_t.as_mut_ptr(),
+                out_t.len(),
+                out_e.as_mut_ptr(),
+                out_e.len(),
+                &mut nv,
+                &mut nt,
+                &mut ne,
+            )
+        };
+        assert_eq!(rc, 0);
+        assert_eq!((nv, nt, ne), (3, 1, 2));
+        let expected_v = [
+            0.0_f64, 0.0, 0.0, 2.0e-7, -2.0e-7, 0.0, 3.5e-7, -3.5e-7, 0.0,
+        ];
+        for (got, want) in out_v[..nv * 3].iter().zip(expected_v.iter()) {
+            assert_eq!(got.to_bits(), want.to_bits());
+        }
+        assert_eq!(&out_t[..nt * 3], &[0, 1, 2]);
+        assert_eq!(&out_e[..ne * 2], &[0, 1, 1, 2]);
+
+        let sz_verts = [
+            -0.2e-7, 0.0, 0.0, 0.2e-7, -0.0, 0.0, 1.0e40, 0.0, 0.0, 2.0e40, 0.0, 0.0,
+        ];
+        let sz_tris = [0u32, 2, 3, 0, 1, 2];
+        let sz_welded = weld_mesh_with_edges(&sz_verts, &sz_tris, &[], PROXY_WELD_TOL).unwrap();
+        assert_eq!(sz_welded.verts.len(), 3 * 3);
+        assert_eq!(sz_welded.verts[0].to_bits(), (-0.2e-7_f64).to_bits());
+        assert_eq!(sz_welded.verts[3].to_bits(), (1.0e40_f64).to_bits());
+        assert_eq!(sz_welded.verts[6].to_bits(), (2.0e40_f64).to_bits());
+        assert_eq!(sz_welded.tris, vec![0, 1, 2]);
+        assert!(sz_welded.edges.is_empty());
+    }
+
+    #[test]
+    fn golden_80_face_scale_mesh_with_edges_and_ffi() {
+        let mut verts = Vec::with_capacity(80 * 289 * 3);
+        let mut tris = Vec::with_capacity(80 * 512 * 3);
+        let mut edges = Vec::with_capacity(80 * 32 * 2);
+        for fy in 0..8usize {
+            for fx in 0..10usize {
+                let base = (verts.len() / 3) as u32;
+                let jitter = (((fx * 7 + fy * 13) % 5) as isize - 2) as f64 * 1e-8;
+                for iy in 0..17usize {
+                    for ix in 0..17usize {
+                        let x =
+                            (fx * 16 + ix) as f64 + if ix == 0 || ix == 16 { jitter } else { 0.0 };
+                        let y =
+                            (fy * 16 + iy) as f64 + if iy == 0 || iy == 16 { jitter } else { 0.0 };
+                        let z = (x * 0.1).sin() * (y * 0.1).cos();
+                        verts.extend_from_slice(&[x, y, z]);
+                    }
+                }
+                for iy in 0..16u32 {
+                    for ix in 0..16u32 {
+                        let v0 = base + iy * 17 + ix;
+                        let v1 = v0 + 1;
+                        let v2 = v0 + 17;
+                        let v3 = v2 + 1;
+                        tris.extend_from_slice(&[v0, v1, v3, v0, v3, v2]);
+                    }
+                }
+                for k in 0..16u32 {
+                    edges.extend_from_slice(&[base + k, base + k + 1]);
+                    edges.extend_from_slice(&[base + k * 17, base + (k + 1) * 17]);
+                }
+            }
+        }
+        let n_in_verts = verts.len() / 3;
+        let n_in_tris = tris.len() / 3;
+        let n_in_edges = edges.len() / 2;
+        assert_eq!((n_in_verts, n_in_tris, n_in_edges), (23_120, 40_960, 2_560));
+
+        let ref_weld = weld_mesh(&verts, &tris, PROXY_WELD_TOL).unwrap();
+        let mut want_edges: Vec<[u32; 2]> = edges
+            .chunks_exact(2)
+            .filter_map(|e| {
+                let a = ref_weld.remap[e[0] as usize];
+                let b = ref_weld.remap[e[1] as usize];
+                (a != b).then_some(if a < b { [a, b] } else { [b, a] })
+            })
+            .collect();
+        want_edges.sort_unstable();
+        want_edges.dedup();
+        let want_flat: Vec<u32> = want_edges.iter().flat_map(|&[a, b]| [a, b]).collect();
+
+        let mut out_v = vec![0.0_f64; verts.len()];
+        let mut out_t = vec![0u32; tris.len()];
+        let mut out_e = vec![0u32; edges.len()];
+        let (mut nv, mut nt, mut ne) = (0usize, 0usize, 0usize);
+        let rc = unsafe {
+            narwhal_pure_core_weld_mesh_edges_v1(
+                verts.as_ptr(),
+                n_in_verts,
+                tris.as_ptr(),
+                n_in_tris,
+                edges.as_ptr(),
+                n_in_edges,
+                PROXY_WELD_TOL,
+                out_v.as_mut_ptr(),
+                out_v.len(),
+                out_t.as_mut_ptr(),
+                out_t.len(),
+                out_e.as_mut_ptr(),
+                out_e.len(),
+                &mut nv,
+                &mut nt,
+                &mut ne,
+            )
+        };
+        assert_eq!(rc, 0);
+        assert_eq!((nv, nt), (20_785, 40_960));
+        assert_eq!(ne, want_edges.len());
+        assert_eq!(out_v[..nv * 3].len(), ref_weld.verts.len());
+        for (got, want) in out_v[..nv * 3].iter().zip(ref_weld.verts.iter()) {
+            assert_eq!(got.to_bits(), want.to_bits());
+        }
+        assert_eq!(&out_t[..nt * 3], ref_weld.tris.as_slice());
+        assert_eq!(&out_e[..ne * 2], want_flat.as_slice());
+
+        for pair in out_e[..ne * 2].chunks_exact(2) {
+            assert!(pair[0] < pair[1]);
+            assert!((pair[1] as usize) < nv);
+        }
+        for win in want_edges.windows(2) {
+            assert!(win[0] < win[1]);
+        }
     }
 }

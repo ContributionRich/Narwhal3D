@@ -61,9 +61,7 @@ class PreparedDisplay:
     def bmesh(self, master):
         from . import bridge
         self._check_master(master)
-        v, t, e = self.vertices, self.triangles, self.edges
-        return bridge._tessellation_bmesh(zip(v[0::3], v[1::3], v[2::3]),
-            zip(t[0::3], t[1::3], t[2::3]), zip(e[0::2], e[1::2]))
+        return bridge._tessellation_bmesh(self.vertices, self.triangles, self.edges)
 
 
 def _worker_command(root):
@@ -170,7 +168,15 @@ def _worker(root):
     with open(root/'display.bin', 'wb') as output:
         output.write(HEADER.pack(MAGIC, len(verts), len(tris), len(edges)))
         for kind, rows in (('d', verts), ('I', tris), ('I', edges)):
-            array(kind, (value for row in rows for value in row)).tofile(output)
+            try:
+                mv = memoryview(rows)
+            except TypeError:
+                mv = None
+            if mv is not None and mv.c_contiguous and mv.format == kind:
+                if mv.nbytes:
+                    output.write(mv.cast('B'))
+            else:
+                array(kind, (value for row in rows for value in row)).tofile(output)
 
 
 if __name__ == '__main__':
