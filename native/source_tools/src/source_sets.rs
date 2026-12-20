@@ -414,6 +414,7 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "spike/test_windows_release.py",
     "native/document_mirror/include/narwhal_group_archive.h",
     "native/document_mirror/src/group_archive.rs",
+    "native/document_mirror/src/group_restore.rs",
     "native/document_mirror/tests/group_archive.rs",
     "native/document_mirror/group_archive.cpp",
 ];

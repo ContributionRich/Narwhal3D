@@ -3,20 +3,20 @@
 //!
 //! Owns C ABI admission, bounded generation-tagged token lifetime with close-and-drain/BUSY
 //! enforcement, canonical snapshot/replacement binary records, and C changed-object records.
-//! Group table slot/hole/membership planning delegates to `narwhal_history_json`
-//! (`op: "group_restore_plan"`), never duplicating `application_core::group_restore`.
+//! Group table slot/hole/membership planning calls `crate::group_restore::plan` directly
+//! (shared with `application_core::group_restore`, never duplicating it).
 
-use narwhal_application_core::{
-    narwhal_history_json, MAX_HISTORY_REQUEST_BYTES, MAX_OUTPUT_CAPACITY, MIN_OUTPUT_CAPACITY,
-};
-use serde_json::{json, Value};
+use crate::group_restore::{self, GroupSlotRow};
 use sha2::{Digest, Sha256};
+#[cfg(feature = "c-abi")]
+use std::panic::{catch_unwind, AssertUnwindSafe};
+#[cfg(feature = "c-abi")]
+use std::sync::OnceLock;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    panic::{catch_unwind, AssertUnwindSafe},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc, Mutex, OnceLock,
+        Arc, Mutex,
     },
 };
 
@@ -114,9 +114,13 @@ pub struct ReplaceRequestV1 {
     pub error_len: *mut u64,
 }
 
+#[cfg(feature = "c-abi")]
 const GROUP_INPUT_SIZE: u32 = std::mem::size_of::<GroupInputV1>() as u32;
+#[cfg(feature = "c-abi")]
 const OBJECT_INPUT_SIZE: u32 = std::mem::size_of::<ObjectInputV1>() as u32;
+#[cfg(feature = "c-abi")]
 const SNAPSHOT_REQUEST_SIZE: u32 = std::mem::size_of::<SnapshotRequestV1>() as u32;
+#[cfg(feature = "c-abi")]
 const REPLACE_REQUEST_SIZE: u32 = std::mem::size_of::<ReplaceRequestV1>() as u32;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -497,8 +501,10 @@ impl GroupArchiveStore {
     }
 }
 
+#[cfg(feature = "c-abi")]
 static GLOBAL_STORE: OnceLock<GroupArchiveStore> = OnceLock::new();
 
+#[cfg(feature = "c-abi")]
 fn global_store() -> &'static GroupArchiveStore {
     GLOBAL_STORE.get_or_init(GroupArchiveStore::new)
 }
@@ -522,6 +528,7 @@ fn status_message(status: i32) -> &'static str {
 
 // ---------------------------------------------------------------- validation & spans
 
+#[cfg(feature = "c-abi")]
 fn span_is_valid<T>(pointer: *const T, count: usize) -> bool {
     if count == 0 {
         return true;
@@ -535,6 +542,7 @@ fn span_is_valid<T>(pointer: *const T, count: usize) -> bool {
     bytes <= isize::MAX as usize && (pointer as usize).checked_add(bytes).is_some()
 }
 
+#[cfg(feature = "c-abi")]
 fn mut_span_is_valid<T>(pointer: *mut T, count: usize) -> bool {
     if count == 0 {
         return true;
@@ -548,6 +556,7 @@ fn mut_span_is_valid<T>(pointer: *mut T, count: usize) -> bool {
     bytes <= isize::MAX as usize && (pointer as usize).checked_add(bytes).is_some()
 }
 
+#[cfg(feature = "c-abi")]
 fn ranges_overlap(first: usize, first_len: usize, second: usize, second_len: usize) -> bool {
     first_len != 0
         && second_len != 0
@@ -555,6 +564,7 @@ fn ranges_overlap(first: usize, first_len: usize, second: usize, second_len: usi
         && second < first.saturating_add(first_len)
 }
 
+#[cfg(feature = "c-abi")]
 fn check_no_output_overlap(
     outputs: &[(usize, usize)],
     input_addr: usize,
@@ -660,7 +670,7 @@ fn validate_objects(objects: &[ObjectRecord]) -> Result<(), (i32, String)> {
     Ok(())
 }
 
-// ---------------------------------------------------------------- history JSON delegation
+// ---------------------------------------------------------------- group_restore planning
 
 struct PlannedSlot {
     is_hole: bool,
@@ -675,83 +685,15 @@ struct RestoredPlan {
     members: Vec<Vec<i32>>,
 }
 
-fn rows_to_json(groups: &[GroupRecord]) -> Value {
-    Value::Array(
-        groups
-            .iter()
-            .map(|g| {
-                json!({
-                    "Id": format_uuid(&g.uuid),
-                    "Name": g.name,
-                    "Index": g.index,
-                })
-            })
-            .collect(),
-    )
-}
-
-fn call_narwhal_history_json(request_bytes: &[u8]) -> Result<Value, (i32, String)> {
-    if request_bytes.len() > MAX_HISTORY_REQUEST_BYTES {
-        return Err((LIMIT, "group restore plan JSON exceeds 1 MiB limit".into()));
-    }
-    let mut output = vec![0u8; MIN_OUTPUT_CAPACITY];
-    // SAFETY: `request_bytes` and `output` are valid, disjoint owned slices.
-    let needed = unsafe {
-        narwhal_history_json(
-            request_bytes.as_ptr(),
-            request_bytes.len(),
-            output.as_mut_ptr(),
-            output.len(),
-        )
-    };
-    if needed < 0 {
-        return Err((
-            INTERNAL,
-            "narwhal_history_json rejected output buffer".into(),
-        ));
-    }
-    let needed_usize = usize::try_from(needed).map_err(|_| {
-        (
-            INTERNAL,
-            "narwhal_history_json returned invalid byte count".to_string(),
-        )
-    })?;
-    if needed_usize > output.len() {
-        if needed_usize > MAX_OUTPUT_CAPACITY {
-            return Err((
-                LIMIT,
-                "group restore plan reply exceeds output capacity".into(),
-            ));
-        }
-        output.resize(needed_usize, 0);
-        // SAFETY: `request_bytes` and resized `output` are valid, disjoint owned slices.
-        let second = unsafe {
-            narwhal_history_json(
-                request_bytes.as_ptr(),
-                request_bytes.len(),
-                output.as_mut_ptr(),
-                output.len(),
-            )
-        };
-        if second != needed {
-            return Err((
-                INTERNAL,
-                "narwhal_history_json returned inconsistent reply size".into(),
-            ));
-        }
-    }
-    let slice = output.get(..needed_usize).ok_or_else(|| {
-        (
-            INTERNAL,
-            "narwhal_history_json reply out of bounds".to_string(),
-        )
-    })?;
-    serde_json::from_slice::<Value>(slice).map_err(|e| {
-        (
-            INTERNAL,
-            format!("invalid JSON from narwhal_history_json: {e}"),
-        )
-    })
+fn to_slot_rows(groups: &[GroupRecord]) -> Vec<GroupSlotRow> {
+    groups
+        .iter()
+        .map(|g| GroupSlotRow {
+            id: format_uuid(&g.uuid),
+            name: g.name.clone(),
+            index: g.index as usize,
+        })
+        .collect()
 }
 
 fn find_dangling_object(
@@ -785,114 +727,53 @@ fn plan_group_restore(
         ));
     }
 
-    let members_json: Vec<Vec<i64>> = objects
+    let current_rows = to_slot_rows(current);
+    let target_rows = to_slot_rows(target);
+    let members_in: Vec<Vec<i64>> = objects
         .iter()
         .map(|o| o.groups.iter().map(|&idx| i64::from(idx)).collect())
         .collect();
-    let payload = json!({
-        "op": "group_restore_plan",
-        "current": rows_to_json(current),
-        "target": rows_to_json(target),
-        "members": members_json,
-    });
-    let request_bytes = serde_json::to_vec(&payload)
-        .map_err(|e| (INTERNAL, None, format!("JSON serialization failed: {e}")))?;
 
-    let reply = call_narwhal_history_json(&request_bytes).map_err(|(s, m)| (s, None, m))?;
-    let status = reply.get("status").and_then(Value::as_str).unwrap_or("");
-    if status != "ok" {
-        let code = reply
-            .get("code")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown");
-        let mapped = match code {
-            "dangling_group_membership" => DANGLING_GROUP,
-            "group_table_limit" | "scan_limit" => LIMIT,
-            "invalid_group_id" | "duplicate_group_id" | "invalid_group_index" => INVALID,
-            _ => INTERNAL,
-        };
-        return Err((mapped, None, format!("group_restore_plan refused: {code}")));
-    }
+    let planned =
+        group_restore::plan(&current_rows, &target_rows, &members_in).map_err(|code| {
+            let mapped = match code {
+                "dangling_group_membership" => DANGLING_GROUP,
+                "group_table_limit" | "scan_limit" => LIMIT,
+                "invalid_group_id" | "duplicate_group_id" | "invalid_group_index" => INVALID,
+                _ => INTERNAL,
+            };
+            (mapped, None, format!("group_restore_plan refused: {code}"))
+        })?;
 
-    let result = reply.get("result").ok_or_else(|| {
-        (
-            INTERNAL,
-            None,
-            "missing result in history reply".to_string(),
-        )
-    })?;
-    let holes_arr = result
-        .get("holes")
-        .and_then(Value::as_array)
-        .ok_or_else(|| (INTERNAL, None, "missing holes array in plan".to_string()))?;
-    let mut hole_ids = HashSet::with_capacity(holes_arr.len());
-    for h in holes_arr {
-        let id_str = h
-            .as_str()
-            .ok_or_else(|| (INTERNAL, None, "non-string hole id in plan".to_string()))?;
-        let parsed = parse_uuid_str(id_str).map_err(|s| (s, None, "invalid hole UUID".into()))?;
-        hole_ids.insert(parsed);
-    }
-
-    let slots_arr = result
-        .get("slots")
-        .and_then(Value::as_array)
-        .ok_or_else(|| (INTERNAL, None, "missing slots array in plan".to_string()))?;
-    let mut slots = Vec::with_capacity(slots_arr.len());
-    for (expected_idx, item) in slots_arr.iter().enumerate() {
-        let id_str = item
-            .get("Id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| (INTERNAL, None, "slot missing Id".to_string()))?;
-        let name_str = item
-            .get("Name")
-            .and_then(Value::as_str)
-            .ok_or_else(|| (INTERNAL, None, "slot missing Name".to_string()))?;
-        let index_u64 = item
-            .get("Index")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| (INTERNAL, None, "slot missing Index".to_string()))?;
-        if index_u64 != expected_idx as u64 {
+    let mut slots = Vec::with_capacity(planned.slots.len());
+    for (expected_idx, item) in planned.slots.iter().enumerate() {
+        if item.index != expected_idx {
             return Err((INTERNAL, None, "non-contiguous slot index in plan".into()));
         }
-        let index = u32::try_from(index_u64)
+        let index = u32::try_from(item.index)
             .map_err(|_| (LIMIT, None, "slot index overflow".to_string()))?;
-        let uuid = parse_uuid_str(id_str).map_err(|s| (s, None, "invalid slot UUID".into()))?;
-        let is_hole = hole_ids.contains(&uuid);
+        let uuid = parse_uuid_str(&item.id).map_err(|s| (s, None, "invalid slot UUID".into()))?;
         slots.push(PlannedSlot {
-            is_hole,
+            is_hole: item.is_hole,
             index,
             uuid,
-            name: name_str.to_string(),
+            name: item.name.clone(),
         });
     }
 
-    let members_arr = result
-        .get("members")
-        .and_then(Value::as_array)
-        .ok_or_else(|| (INTERNAL, None, "missing members array in plan".to_string()))?;
-    if members_arr.len() != objects.len() {
+    if planned.members.len() != objects.len() {
         return Err((
             INTERNAL,
             None,
             "plan members count does not match object count".into(),
         ));
     }
-    let mut members = Vec::with_capacity(members_arr.len());
-    for obj_members in members_arr {
-        let arr = obj_members.as_array().ok_or_else(|| {
-            (
-                INTERNAL,
-                None,
-                "invalid object member list in plan".to_string(),
-            )
-        })?;
-        let mut out = Vec::with_capacity(arr.len());
-        for m in arr {
-            let idx = m
-                .as_u64()
-                .and_then(|v| i32::try_from(v).ok())
-                .ok_or_else(|| (INTERNAL, None, "invalid remapped group index".to_string()))?;
+    let mut members = Vec::with_capacity(planned.members.len());
+    for obj_members in &planned.members {
+        let mut out = Vec::with_capacity(obj_members.len());
+        for &m in obj_members {
+            let idx = i32::try_from(m)
+                .map_err(|_| (INTERNAL, None, "invalid remapped group index".to_string()))?;
             out.push(idx);
         }
         members.push(out);
@@ -900,7 +781,7 @@ fn plan_group_restore(
 
     Ok(RestoredPlan {
         slots,
-        hole_count: holes_arr.len() as u64,
+        hole_count: planned.holes.len() as u64,
         members,
     })
 }
@@ -1180,6 +1061,7 @@ fn serialize_replacement(
 
 // ---------------------------------------------------------------- C ABI marshalling
 
+#[cfg(feature = "c-abi")]
 unsafe fn write_diag(
     error_buf: *mut u8,
     error_capacity: usize,
@@ -1199,6 +1081,7 @@ unsafe fn write_diag(
     }
 }
 
+#[cfg(feature = "c-abi")]
 fn validate_diag_outputs(
     token: *mut u64,
     refused_object_uuid: Option<*mut u8>,
@@ -1249,8 +1132,10 @@ fn validate_diag_outputs(
     Ok(outputs)
 }
 
+#[cfg(feature = "c-abi")]
 const MAX_TOTAL_MEMBERSHIPS: usize = 4_000_000;
 
+#[cfg(feature = "c-abi")]
 unsafe fn read_group_inputs(
     ptr: *const GroupInputV1,
     count: u64,
@@ -1356,6 +1241,7 @@ unsafe fn read_group_inputs(
     Ok((out, true))
 }
 
+#[cfg(feature = "c-abi")]
 unsafe fn read_object_inputs(
     ptr: *const ObjectInputV1,
     count: u64,
@@ -1432,6 +1318,7 @@ unsafe fn read_object_inputs(
     Ok((out, true))
 }
 
+#[cfg(feature = "c-abi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn narwhal_group_archive_abi() -> u32 {
     ABI_VERSION
@@ -1442,6 +1329,7 @@ pub extern "C" fn narwhal_group_archive_abi() -> u32 {
 /// # Safety
 /// `request` addresses one aligned `SnapshotRequestV1`; `token` addresses one aligned, writable u64
 /// not overlapping any input or diagnostic buffer. No caller pointer is retained after return.
+#[cfg(feature = "c-abi")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn narwhal_group_archive_snapshot_v1(
     request: *const SnapshotRequestV1,
@@ -1517,12 +1405,13 @@ pub unsafe extern "C" fn narwhal_group_archive_snapshot_v1(
 }
 
 /// Admit a target group archive snapshot and current document groups/objects, delegate
-/// slot/hole/membership mapping to `narwhal_history_json` (`group_restore_plan`), refuse
+/// slot/hole/membership mapping to `crate::group_restore::plan`, refuse
 /// dangling group references by object UUID, and emit replacement slots + C changed-object records.
 ///
 /// # Safety
 /// `request` addresses one aligned `ReplaceRequestV1`; `token` addresses one aligned, writable u64
 /// not overlapping any input or diagnostic buffer. No caller pointer is retained after return.
+#[cfg(feature = "c-abi")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn narwhal_group_archive_replace_v1(
     request: *const ReplaceRequestV1,
@@ -1664,6 +1553,7 @@ pub unsafe extern "C" fn narwhal_group_archive_replace_v1(
 ///
 /// # Safety
 /// `output` must address `capacity` writable bytes, or be NULL when `capacity == 0`.
+#[cfg(feature = "c-abi")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn narwhal_group_archive_read_v1(
     token: u64,
@@ -1680,6 +1570,7 @@ pub unsafe extern "C" fn narwhal_group_archive_read_v1(
 
 /// Close-and-drain `token`: marks closing, cancels pending work, returns `BUSY` (5) without
 /// freeing while active leases remain, and frees once leases reach 0.
+#[cfg(feature = "c-abi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn narwhal_group_archive_release_v1(token: u64) -> i32 {
     match catch_unwind(AssertUnwindSafe(|| global_store().release(token))) {

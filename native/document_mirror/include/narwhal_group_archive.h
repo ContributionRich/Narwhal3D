@@ -9,8 +9,8 @@
  *
  * Rust owns admission, validation, close-and-drain/BUSY token lifetime, canonical
  * snapshot/replacement serialization, and C changed-object records; group index/hole
- * planning delegates to `narwhal_history_json` (`group_restore_plan`), never a
- * duplicate planner. SDK ONX_Model / ON_Group / ON_3dmObjectAttributes operations
+ * planning uses `group_restore::plan` in `document_mirror` (shared with
+ * `application_core`), never a duplicate planner. SDK ONX_Model / ON_Group / ON_3dmObjectAttributes operations
  * live in `group_archive.cpp` without requiring CPython initialization.
  *
  * Every input struct and every serialized output record begins with:

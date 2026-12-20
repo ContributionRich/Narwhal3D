@@ -132,7 +132,6 @@ rust_mutant() {   # rust_mutant NAME HOSTCASE|- OLD NEW [OLD NEW]...
     local name="$1" case="$2"; shift 2
     local dir="$WORK/$name"; mkdir -p "$dir"
     cp -r "$HERE/Cargo.toml" "$HERE/Cargo.lock" "$HERE/rust-toolchain.toml" "$HERE/src" "$HERE/tests" "$HERE/include" "$dir/"
-    APP_CORE="$(cd "$HERE/../application_core" && pwd)" perl -0pi -e 's#\.\./application_core#$ENV{APP_CORE}#g' "$dir/Cargo.toml"
     local target="$dir/src/lib.rs"
     grep -qF -- "$1" "$target" || target="$dir/src/snapshot.rs"
     grep -qF -- "$1" "$target" || target="$dir/src/group_archive.rs"

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Independent literal acceptance, C ABI validation, close-and-drain/BUSY, and
-//! narwhal_history_json delegation tests for A1 group archive restore (#667).
+//! shared `group_restore` planning tests for A1 group archive restore (#667).
 
 use narwhal_document_mirror::group_archive::{
     apply_changed_objects, decode_replacement_archive, decode_snapshot_archive,

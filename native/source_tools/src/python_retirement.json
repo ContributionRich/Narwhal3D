@@ -9899,7 +9899,7 @@
         ]
       },
       "issue": 667,
-      "note": "Offline A1 foundation for exact group archive snapshot, membership-coherent replacement via narwhal_history_json, C changed-object records, and openNURBS C++ SDK glue (#667); 0 B Python retired pending live history archive hookup."
+      "note": "Offline A1 foundation for exact group archive snapshot, membership-coherent replacement via shared document_mirror::group_restore, C changed-object records, and openNURBS C++ SDK glue (#667); 0 B Python retired pending live history archive hookup."
     }
   ],
   "tooling_entries": [

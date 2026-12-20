@@ -1551,6 +1551,7 @@
       "native/document_mirror/src/snapshot.rs",
       "native/document_mirror/include/narwhal_group_archive.h",
       "native/document_mirror/src/group_archive.rs",
+      "native/document_mirror/src/group_restore.rs",
       "native/document_mirror/tests/group_archive.rs",
       "native/document_mirror/group_archive.cpp",
       "native/application_core/src/object_registry.rs",

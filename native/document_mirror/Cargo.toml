@@ -12,9 +12,11 @@ name = "narwhal_document_mirror"
 path = "src/lib.rs"
 crate-type = ["staticlib", "rlib"]
 
+[features]
+default = ["c-abi"]
+c-abi = []
+
 [dependencies]
-narwhal-application-core = { path = "../application_core" }
-serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
 sha2 = "=0.10.9"
 
 [profile.release]
