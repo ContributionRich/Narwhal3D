@@ -93,8 +93,6 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/other_commands_sweep_sessions.rs",
     "native/command_core/src/other_commands/explode_surfaces.rs",
     "native/command_core/tests/other_commands_explode_surfaces.rs",
-    "native/command_core/src/other_commands/srfpt.rs",
-    "native/command_core/tests/other_commands_srfpt.rs",
     "native/command_core/src/other_commands/planarsrf.rs",
     "native/command_core/tests/other_commands_planarsrf.rs",
     "native/command_core/src/other_commands/mode_swaps.rs",
