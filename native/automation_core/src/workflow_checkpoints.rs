@@ -239,7 +239,8 @@ fn resolve_action_references(action: &mut Action, map: &BTreeMap<String, String>
         | Action::Cone { .. }
         | Action::CreateLayer { .. }
         | Action::UpdateLayer { .. }
-        | Action::Ungroup { .. } => {}
+        | Action::Ungroup { .. }
+        | Action::DocumentSettings { .. } => {}
     }
 }
 

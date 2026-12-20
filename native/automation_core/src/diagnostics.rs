@@ -257,6 +257,21 @@ fn safe_code(code: &str) -> &'static str {
         "group_member_unavailable" => "group_member_unavailable",
         "group_name_collision" => "group_name_collision",
         "group_table_limit" => "group_table_limit",
+        "document_settings_must_be_separate_batch" => "document_settings_must_be_separate_batch",
+        "unknown_unit_system" => "unknown_unit_system",
+        "non_unit_placeholder" => "non_unit_placeholder",
+        "custom_units_unsupported" => "custom_units_unsupported",
+        "scale_geometry_required_on_unit_change" => "scale_geometry_required_on_unit_change",
+        "scale_geometry_requires_unit_system" => "scale_geometry_requires_unit_system",
+        "empty_document_settings_update" => "empty_document_settings_update",
+        "invalid_absolute_tolerance" => "invalid_absolute_tolerance",
+        "invalid_angle_tolerance" => "invalid_angle_tolerance",
+        "invalid_relative_tolerance" => "invalid_relative_tolerance",
+        "current_unit_scale_unavailable_for_scaling" => {
+            "current_unit_scale_unavailable_for_scaling"
+        }
+        "modeling_document_settings_unverified" => "modeling_document_settings_unverified",
+        "exact_master_scaling_failed" => "exact_master_scaling_failed",
         "viewport_sharing_declined" => "viewport_sharing_declined",
         "viewport_capture_unavailable" => "viewport_capture_unavailable",
         "viewport_image_budget" => "viewport_image_budget",

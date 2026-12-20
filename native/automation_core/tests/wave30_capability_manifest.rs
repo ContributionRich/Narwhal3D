@@ -150,7 +150,7 @@ fn modeling_manifest_generates_variants_from_live_schema() {
             assert!(actual_fields.contains(&required.as_str().unwrap()), "{op}");
         }
     }
-    // Independent expected discriminator set (27 current batch actions).
+    // Independent expected discriminator set (28 current batch actions).
     let expected: BTreeSet<&str> = [
         "undo",
         "point",
@@ -176,6 +176,7 @@ fn modeling_manifest_generates_variants_from_live_schema() {
         "attributes",
         "create_layer",
         "update_layer",
+        "document_settings",
         "create_group",
         "update_group",
         "ungroup",
@@ -252,7 +253,13 @@ fn separate_batch_restrictions_are_pinned_and_enforced() {
         let op = variant["op"].as_str().unwrap();
         let expected = matches!(
             op,
-            "undo" | "create_layer" | "update_layer" | "create_group" | "update_group" | "ungroup"
+            "undo"
+                | "create_layer"
+                | "update_layer"
+                | "create_group"
+                | "update_group"
+                | "ungroup"
+                | "document_settings"
         );
         assert_eq!(variant["separate_batch_only"], expected, "{op}");
     }

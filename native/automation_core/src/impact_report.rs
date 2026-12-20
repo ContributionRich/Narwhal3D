@@ -99,6 +99,7 @@ pub enum ImpactKind {
     NewObject,
     LayerCreation,
     LayerUpdate,
+    DocumentSettings,
     GroupCreation,
     GroupUpdate,
     Ungroup,
@@ -184,6 +185,8 @@ pub struct ImpactReport {
     pub targets: Vec<TargetImpact>,
     pub proposed_outputs: Vec<ProposedOutput>,
     pub unavailable_measurement_targets: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_settings: Option<crate::document_settings::DocumentSettingsSummary>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -291,10 +294,11 @@ fn action_op_name(action: &Action) -> &'static str {
         Action::CreateGroup { .. } => "create_group",
         Action::UpdateGroup { .. } => "update_group",
         Action::Ungroup { .. } => "ungroup",
+        Action::DocumentSettings { .. } => "document_settings",
     }
 }
 
-fn classify_step_impact(step: &Step) -> (ImpactKind, bool, bool, Vec<String>) {
+fn classify_step_impact(step: &Step, context: &Context) -> (ImpactKind, bool, bool, Vec<String>) {
     match &step.action {
         Action::Attributes {
             name,
@@ -324,6 +328,36 @@ fn classify_step_impact(step: &Step) -> (ImpactKind, bool, bool, Vec<String>) {
             (kind, false, true, fields)
         }
         Action::CreateLayer { .. } => (ImpactKind::LayerCreation, false, false, Vec::new()),
+        Action::DocumentSettings {
+            unit_system,
+            scale_geometry,
+            absolute_tolerance,
+            angle_tolerance_degrees,
+            relative_tolerance,
+        } => {
+            let mut fields = Vec::new();
+            if unit_system.is_some() {
+                fields.push("unit_system".to_string());
+            }
+            if scale_geometry.is_some() {
+                fields.push("scale_geometry".to_string());
+            }
+            if absolute_tolerance.is_some() {
+                fields.push("absolute_tolerance".to_string());
+            }
+            if angle_tolerance_degrees.is_some() {
+                fields.push("angle_tolerance_degrees".to_string());
+            }
+            if relative_tolerance.is_some() {
+                fields.push("relative_tolerance".to_string());
+            }
+            let will_scale = unit_system
+                .as_deref()
+                .and_then(|u| crate::document_settings::canonical_unit_system(u).ok())
+                .is_some_and(|target| target != context.units)
+                && *scale_geometry == Some(true);
+            (ImpactKind::DocumentSettings, will_scale, false, fields)
+        }
         Action::UpdateLayer {
             name,
             color,
@@ -391,6 +425,7 @@ pub fn classify_batch(batch: &Batch) -> BatchClassification {
                     | Action::CreateGroup { .. }
                     | Action::UpdateGroup { .. }
                     | Action::Ungroup { .. }
+                    | Action::DocumentSettings { .. }
             )
         {
             new_outputs.push(step.id.clone());
@@ -553,7 +588,7 @@ pub fn build_report(
         }
         if step.publish {
             let (impact_kind, geometry_changed, attributes_changed, changed_attribute_fields) =
-                classify_step_impact(step);
+                classify_step_impact(step, context);
             let creates_new_object = step.replace.is_none()
                 && !matches!(
                     step.action,
@@ -563,6 +598,7 @@ pub fn build_report(
                         | Action::CreateGroup { .. }
                         | Action::UpdateGroup { .. }
                         | Action::Ungroup { .. }
+                        | Action::DocumentSettings { .. }
                 );
             proposed_outputs.push(ProposedOutput {
                 step_id: step.id.clone(),
@@ -602,7 +638,8 @@ pub fn build_report(
             rep_step_id,
         ) = if is_replacement {
             if let Some(step) = replacing_step.get(&key) {
-                let (kind, geom_changed, attrs_changed, fields) = classify_step_impact(step);
+                let (kind, geom_changed, attrs_changed, fields) =
+                    classify_step_impact(step, context);
                 (
                     TargetRole::Replacement,
                     kind,
@@ -664,6 +701,11 @@ pub fn build_report(
     }
 
     let geometry_impact_present = proposed_outputs.iter().any(|out| out.geometry_changed);
+    let document_settings = if batch.steps.len() == 1 {
+        crate::document_settings::approval_summary(&batch.steps[0].action, context)?
+    } else {
+        None
+    };
     let report = ImpactReport {
         schema_version: IMPACT_REPORT_SCHEMA_VERSION,
         ticket: ticket.clone(),
@@ -696,6 +738,7 @@ pub fn build_report(
         targets,
         proposed_outputs,
         unavailable_measurement_targets,
+        document_settings,
     };
 
     if serde_json::to_vec(&report)

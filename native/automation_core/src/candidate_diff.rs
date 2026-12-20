@@ -745,9 +745,8 @@ fn classify_action_field(op: &str, key: &str) -> ChangeCategory {
         }
         ("attributes", "layer_id" | "color" | "visible")
         | ("create_layer", "parent_id" | "color")
-        | ("update_layer", "layer_id" | "color" | "visible" | "locked" | "make_current") => {
-            ChangeCategory::Attribute
-        }
+        | ("update_layer", "layer_id" | "color" | "visible" | "locked" | "make_current")
+        | ("document_settings", _) => ChangeCategory::Attribute,
         (
             _,
             "source" | "left" | "right" | "sections" | "sources" | "object_ids" | "group_id"

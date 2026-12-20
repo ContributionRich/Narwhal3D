@@ -190,6 +190,7 @@ fn published_geometry_step_ids(batch: &Batch) -> HashSet<&str> {
                         | Action::CreateGroup { .. }
                         | Action::UpdateGroup { .. }
                         | Action::Ungroup { .. }
+                        | Action::DocumentSettings { .. }
                 )
         })
         .map(|s| s.id.as_str())

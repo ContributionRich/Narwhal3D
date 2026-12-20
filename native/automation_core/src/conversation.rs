@@ -4404,6 +4404,10 @@ pub enum Input {
         current_members: Vec<crate::group_state::Member>,
         layers: Vec<crate::workspace::LayerRow>,
     },
+    PlanDocumentSettings {
+        action: crate::modeling::Action,
+        current: crate::document_settings::CurrentDocumentSettings,
+    },
     VerifyGroupMembers {
         expected: Vec<String>,
         actual: Vec<String>,

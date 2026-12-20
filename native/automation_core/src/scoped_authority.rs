@@ -48,6 +48,9 @@ pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "create_layer",
     // `update_layer` targets existing layer UUIDs rather than `ScopeGrantSpec.sources`/`replacements`,
     // so scoped grants fail closed until layer-target authority is modeled explicitly.
+    // Intentionally excludes `document_settings`: `ScopeGrantSpec` only scopes
+    // object UUIDs (`sources`/`replacements`), whereas `document_settings`
+    // mutates whole-document units/tolerances and can scale all objects.
     "create_group",
     // Intentionally excludes `update_group` and `ungroup`: `ScopeGrantSpec` only
     // scopes object UUIDs (`sources`/`replacements`), not group table UUIDs or

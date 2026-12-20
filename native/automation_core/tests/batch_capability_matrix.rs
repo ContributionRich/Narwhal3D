@@ -23,7 +23,7 @@ const UUID_A: &str = "00000000-0000-0000-0000-000000000001";
 const UUID_B: &str = "00000000-0000-0000-0000-000000000002";
 
 /// Independent list of every current `modeling::Action` discriminator.
-const EXPECTED_BATCH_ACTIONS: [&str; 27] = [
+const EXPECTED_BATCH_ACTIONS: [&str; 28] = [
     "undo",
     "point",
     "circle",
@@ -48,6 +48,7 @@ const EXPECTED_BATCH_ACTIONS: [&str; 27] = [
     "attributes",
     "create_layer",
     "update_layer",
+    "document_settings",
     "create_group",
     "update_group",
     "ungroup",
@@ -78,6 +79,7 @@ fn action_discriminator(action: &Action) -> &'static str {
         Action::Bevel { .. } => "bevel",
         Action::Thickness { .. } => "thickness",
         Action::Outline { .. } => "outline",
+        Action::DocumentSettings { .. } => "document_settings",
         Action::Attributes { .. } => "attributes",
         Action::CreateLayer { .. } => "create_layer",
         Action::UpdateLayer { .. } => "update_layer",
@@ -230,6 +232,13 @@ fn sample_actions() -> Vec<Action> {
         },
         Action::Ungroup {
             group_id: UUID_A.into(),
+        },
+        Action::DocumentSettings {
+            unit_system: Some("Inches".into()),
+            scale_geometry: Some(true),
+            absolute_tolerance: Some(0.001),
+            angle_tolerance_degrees: Some(0.5),
+            relative_tolerance: Some(0.005),
         },
     ]
 }
