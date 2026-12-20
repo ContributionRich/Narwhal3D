@@ -7,6 +7,7 @@
 //! `crate::curve_fillet` for exact corner geometry and verifies exact arc centre/radius
 //! before emitting samples.
 
+use crate::detmath::DetMath;
 use std::f64::consts::PI;
 use std::mem::size_of;
 use std::ptr;
@@ -208,13 +209,13 @@ pub fn arc_center_and_radius(t1: [f64; 3], mid: [f64; 3], t2: [f64; 3]) -> Resul
     let tau = 2.0 * PI;
     let d_mid = sub3(mid, center);
     let d_end = sub3(t2, center);
-    let mut a_mid = dot3(d_mid, v).atan2(dot3(d_mid, u)).rem_euclid(tau);
-    let mut a_end = dot3(d_end, v).atan2(dot3(d_end, u)).rem_euclid(tau);
+    let mut a_mid = dot3(d_mid, v).datan2(dot3(d_mid, u)).rem_euclid(tau);
+    let mut a_end = dot3(d_end, v).datan2(dot3(d_end, u)).rem_euclid(tau);
     if a_mid > a_end + 1e-9 {
         normal = [-normal[0], -normal[1], -normal[2]];
         v = [-v[0], -v[1], -v[2]];
-        a_mid = dot3(d_mid, v).atan2(dot3(d_mid, u)).rem_euclid(tau);
-        a_end = dot3(d_end, v).atan2(dot3(d_end, u)).rem_euclid(tau);
+        a_mid = dot3(d_mid, v).datan2(dot3(d_mid, u)).rem_euclid(tau);
+        a_end = dot3(d_end, v).datan2(dot3(d_end, u)).rem_euclid(tau);
     }
     if a_end <= 1e-12 || a_mid <= 0.0 || a_mid >= a_end + 1e-9 {
         return Err(ERR_INPUT);
@@ -252,7 +253,7 @@ pub fn sample_fillet_arc(
             continue;
         }
         let theta = frame.sweep * (i as f64 / n as f64);
-        let (c, s) = (theta.cos(), theta.sin());
+        let (c, s) = (theta.dcos(), theta.dsin());
         let p = [
             frame.center[0] + frame.radius * (c * frame.u[0] + s * frame.v[0]),
             frame.center[1] + frame.radius * (c * frame.u[1] + s * frame.v[1]),

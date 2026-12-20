@@ -3,6 +3,7 @@
 //! Independent literal controls, centre/radius verification, refusal, aliasing,
 //! and transactional C ABI tests for `fillet_dynamic_preview`.
 
+use narwhal_pure_core::detmath::DetMath;
 use std::mem::MaybeUninit;
 use std::ptr;
 
@@ -76,7 +77,7 @@ fn preview_matches_exact_fillet_lines_centre_and_radius_to_1e9() {
     let a1 = [10.0, 0.0, 0.0];
     let b0 = [0.0, 0.0, 0.0];
     let theta = std::f64::consts::FRAC_PI_3;
-    let b1 = [10.0 * theta.cos(), 10.0 * theta.sin(), 0.0];
+    let b1 = [10.0 * theta.dcos(), 10.0 * theta.dsin(), 0.0];
 
     let base = Some([1.0, 1.0, 0.0]);
     let cursor = Some([3.0, 1.0, 0.0]); // two-point radius = 2.0
