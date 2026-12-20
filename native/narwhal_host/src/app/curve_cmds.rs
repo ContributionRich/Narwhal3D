@@ -28,6 +28,21 @@ fn curve(ctrl: &[P3], knots: Vec<f64>, degree: usize) -> NurbsCurve {
     }
 }
 
+/// Python `conics.make_rational_quadratic(p0, p1, p2, weights)`: one exact rational
+/// quadratic NURBS -- order 3, clamped knots `[0, 0, 1, 1]`, homogeneous CVs `p * w`.
+fn rational_quadratic(p: &[[f64; 3]; 3], w: &[f64; 3]) -> NurbsCurve {
+    NurbsCurve {
+        order: 3,
+        knots: vec![0.0, 0.0, 1.0, 1.0],
+        cvs: p
+            .iter()
+            .zip(w)
+            .flat_map(|(pt, wi)| [pt[0] * wi, pt[1] * wi, pt[2] * wi, *wi])
+            .collect(),
+        rational: true,
+    }
+}
+
 /// rhino3dm `NurbsCurve.CreateControlPointCurve(points, max(1, min(degree, n - 1)))`:
 /// clamped, uniform integer knots `0..n - degree` (MEASURED with rhino3dm 8.17: five
 /// points at degree 3 give `[0, 0, 0, 1, 2, 2, 2]`).
@@ -91,6 +106,22 @@ fn conic_error(e: narwhal_pure_core::conic_modes::ConicNetError) -> &'static str
         }
         E::HyperbolaEndOnAxis => "end must lie off the center-focus axis",
         E::InvalidInput => "invalid conic, parabola, or hyperbola inputs",
+    }
+}
+
+/// MEASURED `native_conic_modes.solve_conic_mode` status messages: the Python
+/// `ValueError` texts the twin surfaces as `Conic: {exc}`.
+fn conic_mode_error(e: narwhal_pure_core::conic_modes::ConicModeError) -> &'static str {
+    use narwhal_pure_core::conic_modes::ConicModeError as E;
+    match e {
+        E::InvalidInput => {
+            "invalid conic mode inputs or rho must be greater than 0 and less than 1"
+        }
+        E::DegenerateTangent => "selected curve has a degenerate tangent at the picked point",
+        E::NoFiniteApex => "tangent rays are parallel, skew, or degenerate; no finite apex",
+        E::InvalidThroughPoint => {
+            "the through point must lie in the conic plane inside the control triangle"
+        }
     }
 }
 
@@ -474,6 +505,9 @@ impl App {
     /// MEASURED `ConicCmd.execute` (`conics.make_conic` / `rho_from_point`, pure_core).
     fn conic(&mut self, r: &CurveRequest) -> Result<(String, bool), String> {
         use narwhal_pure_core::conic_modes as cm;
+        if !r.conic_constraint.is_empty() {
+            return self.conic_constrained(r);
+        }
         let (s, e, a) = (r.points[0], r.points[1], r.points[2]);
         let net = if r.value.is_nan() {
             cm::conic_rho_from_point(s, e, a, r.points[3])
@@ -498,6 +532,111 @@ impl App {
             ),
             true,
         ))
+    }
+
+    /// MEASURED `ConicCmd.execute` constrained path (Python twin): the constrained pick
+    /// resolves the nearest document curve at the pick, `conic_modes.solve_conic_mode`
+    /// places the apex as the exact intersection of the constrained tangent line and the
+    /// opposite-end tangent guide line, and `conics.make_rational_quadratic` builds the
+    /// exact rational quadratic -- no polyline, no faceting anywhere.
+    ///
+    /// OURS: Python validates the curve constraint when the constrained point is PICKED
+    /// and re-prompts on failure; the native command session is pure (no document
+    /// access), so the same refusal surfaces at Execute instead.
+    fn conic_constrained(&mut self, r: &CurveRequest) -> Result<(String, bool), String> {
+        use narwhal_pure_core::conic_modes as cm;
+        let (curve_pick, other_end) = if r.conic_constraint_end == cm::END_START as u8 {
+            (r.points[0], r.points[1])
+        } else {
+            (r.points[1], r.points[0])
+        };
+        let (curve_point, curve_tangent) = self
+            .nearest_curve_at(curve_pick)
+            .ok_or_else(|| {
+                format!(
+                    "Conic: no visible curve within pick tolerance -- select a visible \
+                     curve for the {} constraint",
+                    r.conic_constraint
+                )
+            })?;
+        let (shape_mode, rho_in, through_point) = if r.value.is_nan() {
+            (cm::SHAPE_THROUGH_POINT, 0.0, Some(r.points[3]))
+        } else {
+            (cm::SHAPE_RHO, r.value, None)
+        };
+        let constraint = if r.conic_constraint == "Perpendicular" {
+            cm::CONSTRAINT_PERPENDICULAR
+        } else {
+            cm::CONSTRAINT_TANGENT
+        };
+        let sol = cm::solve_conic_mode(
+            constraint,
+            r.conic_constraint_end as u32,
+            curve_point,
+            curve_tangent,
+            r.plane_normal,
+            other_end,
+            r.points[2],
+            shape_mode,
+            rho_in,
+            through_point,
+        )
+        .map_err(|e| format!("Conic: {}", conic_mode_error(e)))?;
+        let c = rational_quadratic(&[sol.p0, sol.p1, sol.p2], &sol.weights);
+        let names = self.publish_curves("Conic", vec![Geometry::Curve(c)], vec![None], &[])?;
+        Ok((
+            format!(
+                "Created {} (rho {}, exact rational quadratic, {})",
+                names[0],
+                narwhal_pure_core::coords_message::py_format_g(sol.rho),
+                r.conic_constraint
+            ),
+            true,
+        ))
+    }
+
+    /// Python `ConicCmd._curve_near` + `_resolve_curve_constraint`: the nearest document
+    /// curve within pick distance of `pick`, as its closest point and curve tangent.
+    /// OURS: the pick tolerance is `max(0.05 * control-point bbox diagonal, doc tol)` --
+    /// Python `_pick_tolerance` measures the exact curve bbox, and the control-point bbox
+    /// only upper-bounds it; curves are searched open (`closed = false`) because the
+    /// native document has no closed flag; and every `Geometry::Curve` is a candidate
+    /// because the native document has no hidden-object state (Python skips invisible).
+    fn nearest_curve_at(&self, pick: P3) -> Option<([f64; 3], [f64; 3])> {
+        use narwhal_pure_core::nearest;
+        let mut best: Option<(f64, [f64; 3], [f64; 3])> = None;
+        for o in &self.scene.doc.objects {
+            let Geometry::Curve(c) = &o.geometry else {
+                continue;
+            };
+            let Some(n) = nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational) else {
+                continue;
+            };
+            let mut lo = [f64::INFINITY; 3];
+            let mut hi = [f64::NEG_INFINITY; 3];
+            for h in c.cvs.chunks_exact(4) {
+                let w = if h[3] == 0.0 { 1.0 } else { h[3] };
+                for i in 0..3 {
+                    let v = h[i] / w;
+                    lo[i] = lo[i].min(v);
+                    hi[i] = hi[i].max(v);
+                }
+            }
+            let diag = (0..3)
+                .map(|i| hi[i] - lo[i])
+                .fold(0.0, |a, b| a + b * b)
+                .sqrt();
+            let tol = (0.05 * diag).max(TOLERANCE);
+            let cl = nearest::search(&n, pick, false);
+            if cl.distance <= tol
+                && best
+                    .as_ref()
+                    .map_or(true, |(d, _, _)| cl.distance < *d)
+            {
+                best = Some((cl.distance, cl.point, n.point_and_tangent(cl.t)[1]));
+            }
+        }
+        best.map(|(_, point, tangent)| (point, tangent))
     }
 
     /// MEASURED `ExtractWireframeCmd.execute` + `bridge.extract_wireframe`.
@@ -830,6 +969,250 @@ mod tests {
         typed(&mut a, "Conic\n0,0,0\n0,0,0\n5,5,0\n\n");
         assert!(said(&a, "Conic: start and end must be different"));
         assert_eq!(a.scene.doc.objects.len(), 3);
+    }
+
+    /// Conic `Tangent` (Python ConicCmd constraint flow; the VM measured the option
+    /// surface at the point-based first prompt): the token relabels the steps, the
+    /// constrained pick resolves the nearest document curve, and the result is the
+    /// exact rational quadratic at the hand-computed apex.
+    ///
+    /// Hand arithmetic (z = 0 plane, CPlane normal (0,0,1)):
+    /// - Line (0,0,0)-(10,0,0): constrained pick (0,0,0) -> curve_point (0,0,0),
+    ///   tangent (1,0,0). Conic start (0,0,0), end (5,5,0), apex guide (7,2,0).
+    /// - The guide line (5,5,0) + u (2,-3,0) meets the constrained tangent line y = 0
+    ///   at u = 5/3 -> apex P1 = (5 + 2*5/3, 0, 0) = (25/3, 0, 0).
+    /// - rho 0.5 (Enter) -> w = rho / (1 - rho) = 1: the curve is the quadratic Bezier
+    ///   (0,0,0), (25/3,0,0), (5,5,0); its midpoint is
+    ///   0.25 P0 + 0.5 P1 + 0.25 P2 = (65/12, 5/4, 0).
+    #[test]
+    fn conic_tangent_like_python() {
+        let mut a = app();
+        typed(&mut a, "Conic\n");
+        // MEASURED in the VM (2026-12-18): the first prompt is the point prompt
+        // "Start of conic ( Tangent  Perpendicular ):" -- NOT the help page's
+        // tangent-curve STEPS, which describe the Tangent-option flow.
+        assert!(a.prompt().starts_with("Start of conic"), "{}", a.prompt());
+        typed(&mut a, "\u{1b}");
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        typed(&mut a, "Conic\nTangent\n");
+        assert!(
+            said(
+                &a,
+                "Conic: pick start on curve (Tangent), end, apex, then curvature point or rho"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert!(
+            a.prompt().starts_with("Start of conic (Tangent to curve)"),
+            "{}",
+            a.prompt()
+        );
+        typed(&mut a, "0,0,0\n5,5,0\n7,2,0\n\n");
+        assert!(
+            said(&a, "Created Conic1 (rho 0.5, exact rational quadratic, Tangent)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let c = last_curve(&a);
+        assert_eq!((c.order, c.knots.clone()), (3, vec![0., 0., 1., 1.]));
+        assert!(c.rational, "a conic IS a rational curve");
+        // rho 0.5 -> the middle weight w = rho / (1 - rho) = 1.
+        assert!((c.cvs[7] - 1.0).abs() < 1e-12, "{c:?}");
+        let n = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
+            .expect("valid");
+        let (t0, t1) = n.domain();
+        let near = |p: P3, q: P3| (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9);
+        // The end passes through the picked point.
+        assert!(near(n.point(t0), [0.0, 0.0, 0.0]), "{:?}", n.point(t0));
+        // The end tangent is the line's tangent: parallel, same direction (the apex
+        // sits at s = 25/3 > 0 along d0 = (1,0,0)).
+        let tan = n.point_and_tangent(t0)[1];
+        assert!(tan[1].abs() < 1e-9 && tan[2].abs() < 1e-9, "{tan:?}");
+        assert!(tan[0] > 0.0, "{tan:?}");
+        // The midpoint of the constrained arc is the hand-computed (65/12, 5/4, 0).
+        assert!(near(n.point(0.5 * (t0 + t1)), [65.0 / 12.0, 1.25, 0.0]), "{:?}", n.point(0.5 * (t0 + t1)));
+    }
+
+    /// Conic `Perpendicular` at the start: the end tangent is perpendicular to the
+    /// line's tangent (dot ~ 0). The OURS perpendicular direction is
+    /// `plane_normal x tangent` = (0,0,1) x (1,0,0) = (0,1,0).
+    ///
+    /// Hand arithmetic: constrained pick (0,0,0) on Line (0,0,0)-(10,0,0) -> tangent
+    /// (1,0,0), constrained direction (0,1,0). End (5,5,0), apex guide (0,5,0): the
+    /// guide line (5,5,0) + u (-5,0,0) is y = 5 and meets x = 0 (the constrained
+    /// tangent line) at u = 1 -> P1 = (0,5,0). rho 0.5 -> weights (1,1,1); the
+    /// midpoint is 0.25 P0 + 0.5 P1 + 0.25 P2 = (5/4, 15/4, 0).
+    #[test]
+    fn conic_perpendicular_like_python() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        typed(&mut a, "Conic\nPerpendicular\n0,0,0\n5,5,0\n0,5,0\n\n");
+        assert!(
+            said(
+                &a,
+                "Created Conic1 (rho 0.5, exact rational quadratic, Perpendicular)"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let c = last_curve(&a);
+        assert_eq!((c.order, c.knots.clone()), (3, vec![0., 0., 1., 1.]));
+        assert!(c.rational);
+        // The middle CV is the solved apex (0,5,0) with weight 1.
+        assert!(
+            (0..3).all(|i| (c.cvs[4 + i] - [0.0, 5.0, 0.0][i]).abs() < 1e-9),
+            "{c:?}"
+        );
+        let n = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
+            .expect("valid");
+        let (t0, t1) = n.domain();
+        let near = |p: P3, q: P3| (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9);
+        let tan = n.point_and_tangent(t0)[1];
+        // Perpendicular to the line tangent (1,0,0): the dot product is zero.
+        assert!(tan[0].abs() < 1e-9, "perpendicular: {tan:?}");
+        // Along the OURS direction (0,1,0) = plane_normal x tangent.
+        assert!(tan[1] > 0.0 && tan[2].abs() < 1e-9, "{tan:?}");
+        assert!(near(n.point(t0), [0.0, 0.0, 0.0]));
+        assert!(near(n.point(0.5 * (t0 + t1)), [1.25, 3.75, 0.0]));
+    }
+
+    /// Conic constraint at the END (acceptance 5): typed after the start point, the
+    /// token constrains the end; the constrained pick is the End point, and the conic
+    /// runs from the unconstrained start to it.
+    ///
+    /// Hand arithmetic: start (0,0,0), then Perpendicular (1 arg -> end constraint),
+    /// end pick (5,0,0) on Line (0,0,0)-(10,0,0) -> curve_point (5,0,0), tangent
+    /// (1,0,0), constrained direction (0,1,0). Apex guide (5,5,0): the guide line
+    /// (0,0,0) + u (5,5,0) is x = y and meets x = 5 (the constrained tangent line
+    /// (5,0,0) + s (0,1,0)) at u = 1 -> P1 = (5,5,0). END_END -> the curve runs
+    /// (other_end, P1, curve_point) = ((0,0,0), (5,5,0), (5,0,0)); the end tangent at
+    /// t1 is along P2 - P1 = (0,-5,0), perpendicular to the line. Midpoint
+    /// 0.25 P0 + 0.5 P1 + 0.25 P2 = (3.75, 2.5, 0).
+    #[test]
+    fn conic_constraint_at_end_like_python() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        typed(&mut a, "Conic\n0,0,0\nPerpendicular\n");
+        assert!(
+            said(
+                &a,
+                "Conic: pick end on curve (Perpendicular), apex, then curvature point or rho"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "5,0,0\n5,5,0\n\n");
+        assert!(
+            said(
+                &a,
+                "Created Conic1 (rho 0.5, exact rational quadratic, Perpendicular)"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let c = last_curve(&a);
+        let n = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
+            .expect("valid");
+        let (t0, t1) = n.domain();
+        let near = |p: P3, q: P3| (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9);
+        // The END passes through the picked point; the start is the free end.
+        assert!(near(n.point(t1), [5.0, 0.0, 0.0]), "{:?}", n.point(t1));
+        assert!(near(n.point(t0), [0.0, 0.0, 0.0]));
+        let tan = n.point_and_tangent(t1)[1];
+        assert!(tan[0].abs() < 1e-9 && tan[2].abs() < 1e-9, "perpendicular: {tan:?}");
+        assert!(tan[1] < 0.0, "along P2 - P1 = (0,-5,0): {tan:?}");
+        assert!(near(n.point(0.5 * (t0 + t1)), [3.75, 2.5, 0.0]));
+    }
+
+    /// Conic constraint refusals (Python ConicCmd.on_mode) and the two solver-edge
+    /// refusals the twin surfaces: too-late token, second constraint, Apex pairing in
+    /// both orders, a pick with no curve under it, and parallel tangent rays.
+    #[test]
+    fn conic_constraint_refusals_like_python() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        // Too late: two points are already placed.
+        typed(&mut a, "Conic\n0,0,0\n5,5,0\nTangent\n");
+        assert!(
+            said(&a, "Conic: Tangent must be chosen before the end point is placed"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "\u{1b}");
+        // A second constraint while one is active.
+        typed(&mut a, "Conic\nTangent\nPerpendicular\n");
+        assert!(said(&a, "Conic: Tangent is already active"));
+        typed(&mut a, "\u{1b}");
+        // Apex cannot pair with a constraint, in either order.
+        typed(&mut a, "Conic\nTangent\nApex\n");
+        assert!(said(&a, "Conic: Apex pick order cannot be combined with Tangent"));
+        typed(&mut a, "\u{1b}");
+        typed(&mut a, "Conic\nApex\nTangent\n");
+        assert!(said(&a, "Conic: Tangent cannot be combined with Apex mode"));
+        typed(&mut a, "\u{1b}");
+        let before = a.scene.doc.objects.len();
+        // No curve under the pick: the refusal surfaces at Execute (OURS timing).
+        typed(&mut a, "Conic\nTangent\n100,100,0\n5,5,0\n7,2,0\n\n");
+        assert!(
+            said(
+                &a,
+                "Conic: no visible curve within pick tolerance -- select a visible curve for the Tangent constraint"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.scene.doc.objects.len(), before, "nothing was created");
+        // Parallel tangent rays: the guide line (5,5,0) + u (3,0,0) is parallel to the
+        // constrained tangent (1,0,0), so no finite apex exists.
+        typed(&mut a, "Conic\nTangent\n0,0,0\n5,5,0\n8,5,0\n\n");
+        assert!(
+            said(
+                &a,
+                "Conic: tangent rays are parallel, skew, or degenerate; no finite apex"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.scene.doc.objects.len(), before);
+    }
+
+    /// Conic constraint with a curvature point instead of rho: `solve_conic_mode`'s
+    /// `SHAPE_THROUGH_POINT` branch, and the solved weight reaching the NURBS.
+    ///
+    /// Hand arithmetic: constrained start (0,0,0) on Line (0,0,0)-(10,0,0), end
+    /// (0,4,0), apex guide (3,0,0) -- already ON the constrained tangent line y = 0,
+    /// so P1 = (3,0,0) identically. The control triangle (0,0,0), (3,0,0), (0,4,0)
+    /// with barycentric weights (1/8, 3/4, 1/8) gives the through point (9/4, 1/2, 0):
+    /// w = l1 / (2 sqrt(l0 l2)) = (3/4) / (2 * 1/8) = 3 and rho = w / (1 + w) = 0.75.
+    /// The curve passes through the point at t = 0.5 (l0 = l2 forces t = 0.5, and the
+    /// homogeneous mix (0.25, 1.5, 0.25)/2 = (1/8, 3/4, 1/8) is exactly there).
+    #[test]
+    fn conic_constraint_through_point_like_python() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        typed(&mut a, "Conic\nTangent\n0,0,0\n0,4,0\n3,0,0\n2.25,0.5,0\n");
+        assert!(
+            said(&a, "Created Conic1 (rho 0.75, exact rational quadratic, Tangent)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let c = last_curve(&a);
+        assert_eq!((c.order, c.knots.clone()), (3, vec![0., 0., 1., 1.]));
+        assert!(c.rational);
+        // The solved weight is the middle CV's weight: exactly 3 (homogeneous 9, 0, 0).
+        assert!((c.cvs[7] - 3.0).abs() < 1e-12, "{c:?}");
+        assert!(
+            (0..3).all(|i| (c.cvs[4 + i] - [9.0, 0.0, 0.0][i]).abs() < 1e-9),
+            "{c:?}"
+        );
+        let n = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
+            .expect("valid");
+        let tan = n.point_and_tangent(n.domain().0)[1];
+        // The constrained end tangent is still the line's tangent.
+        assert!(tan[1].abs() < 1e-9 && tan[2].abs() < 1e-9 && tan[0] > 0.0, "{tan:?}");
+        let near = |p: P3, q: P3| (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9);
+        assert!(near(n.point(0.5), [2.25, 0.5, 0.0]), "{:?}", n.point(0.5));
     }
 
     /// CurveThroughSrfControlPt (Python twin): the control row through the CV nearest the

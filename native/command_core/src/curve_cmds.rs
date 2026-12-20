@@ -72,6 +72,12 @@ pub struct CurveRequest {
     pub polyline_count: u32,
     /// Catenary `MarkApex`.
     pub mark_apex: bool,
+    /// Conic `Tangent`/`Perpendicular` constraint name ("" when Conic runs unconstrained).
+    pub conic_constraint: String,
+    /// Conic constrained end: 0 = start (`conic_modes::END_START`), 1 = end (`END_END`).
+    pub conic_constraint_end: u8,
+    /// The active CPlane normal (its z axis) for the Conic constraint solve.
+    pub plane_normal: [f64; 3],
 }
 
 impl CurveRequest {
@@ -267,6 +273,9 @@ pub struct CurveState {
     pub closed: bool,
     /// Conic `Apex`: the apex is picked before the end.
     pub apex_first: bool,
+    /// Conic `Tangent`/`Perpendicular`: the active constraint and the end it constrains
+    /// (0 start, 1 end). Python `ConicCmd._constraint_mode` / `._constraint_end`.
+    pub constraint: Option<(String, u8)>,
 }
 
 impl Default for CurveState {
@@ -275,6 +284,7 @@ impl Default for CurveState {
             tolerance: DEFAULT_TOLERANCE,
             closed: false,
             apex_first: false,
+            constraint: None,
         }
     }
 }
@@ -317,6 +327,31 @@ fn conic_steps(apex_first: bool) -> Vec<(String, StepKind)> {
     .collect();
     v.truncate(4);
     v
+}
+
+/// MEASURED `ConicCmd.on_mode` (Tangent/Perpendicular): the relabeled steps while a
+/// curve constraint is active. OURS (the Python twin's flow, tagged OURS there): the
+/// constraint curve is the nearest document curve at the constrained pick -- there is
+/// no separate "Select curve:" step. Rhino 8's VM-measured prompt DOES show
+/// `Select curve:` after the Tangent/Perpendicular token; the narwhal3d twin this
+/// native port mirrors never had it, so the twin governs here.
+fn conic_constraint_steps(name: &str, start: bool) -> Vec<(String, StepKind)> {
+    let start_prompt = if start {
+        format!("Start of conic ({name} to curve):")
+    } else {
+        "Start of conic:".to_string()
+    };
+    let end_prompt = if start {
+        "End of conic:".to_string()
+    } else {
+        format!("End of conic ({name} to curve):")
+    };
+    vec![
+        (start_prompt, StepKind::Point),
+        (end_prompt, StepKind::Point),
+        ("Apex:".to_string(), StepKind::Point),
+        (RHO_PROMPT.to_string(), StepKind::Point),
+    ]
 }
 
 /// MEASURED `CatenaryCmd._MODE_FINAL_STEP`.
@@ -390,6 +425,10 @@ impl CurveState {
     /// MEASURED `ConicCmd.on_mode`.
     fn conic_mode(&mut self, protocol: &mut Protocol, name: &str) -> Step {
         let msg = match name {
+            "Apex" if self.constraint.is_some() => {
+                let (active, _) = self.constraint.as_ref().expect("checked above");
+                format!("Conic: Apex pick order cannot be combined with {active}")
+            }
             "Apex" if protocol.args.len() > 1 => {
                 "Conic: Apex must be chosen before the end point".to_string()
             }
@@ -411,9 +450,31 @@ impl CurveState {
             "Tangent" | "Perpendicular" if self.apex_first => {
                 format!("Conic: {name} cannot be combined with Apex mode")
             }
-            // Python resolves the nearest document curve at the pick; not ported yet.
+            "Tangent" | "Perpendicular" if self.constraint.is_some() => {
+                let (active, _) = self.constraint.as_ref().expect("checked above");
+                format!("Conic: {active} is already active")
+            }
+            "Tangent" | "Perpendicular" if protocol.args.len() >= 2 => {
+                format!("Conic: {name} must be chosen before the end point is placed")
+            }
             "Tangent" | "Perpendicular" => {
-                format!("Conic: {name} is not implemented in the native host yet")
+                // MATCH Python `ConicCmd.on_mode` (the OURS point-based flow): the
+                // constraint applies to the start (no point yet) or the end (exactly
+                // one point); the constraint curve is the nearest document curve at
+                // the constrained pick, resolved by the host at Execute. See
+                // `conic_constraint_steps` for the doc/VM disagreement this follows.
+                let start = protocol.args.is_empty();
+                self.constraint = Some((name.to_string(), u8::from(!start)));
+                protocol.set_steps(conic_constraint_steps(name, start));
+                if start {
+                    format!(
+                        "Conic: pick start on curve ({name}), end, apex, then curvature point or rho"
+                    )
+                } else {
+                    format!(
+                        "Conic: pick end on curve ({name}), apex, then curvature point or rho"
+                    )
+                }
             }
             other => format!("Conic: {other} is not implemented yet"),
         };
@@ -514,7 +575,14 @@ fn text_opt(protocol: &Protocol, name: &str, default: &str) -> String {
 }
 
 /// The effect for a completed session, or the refusal (MEASURED messages).
-pub fn payload(c: CommandId, state: &CurveState, protocol: &Protocol) -> Result<Payload, String> {
+/// `cplane_z` is the active CPlane normal (Python `_active_cplane(ctx).zaxis`); the
+/// Conic `Tangent`/`Perpendicular` solve needs it for the perpendicular direction.
+pub fn payload(
+    c: CommandId,
+    state: &CurveState,
+    protocol: &Protocol,
+    cplane_z: [f64; 3],
+) -> Result<Payload, String> {
     let name = descriptor(c).name.clone();
     let mut r = CurveRequest {
         command: c,
@@ -537,6 +605,16 @@ pub fn payload(c: CommandId, state: &CurveState, protocol: &Protocol) -> Result<
         value: f64::NAN,
         polyline_count: 0,
         mark_apex: matches!(protocol.option_value("MarkApex"), Some(Value::Bool(true))),
+        conic_constraint: state
+            .constraint
+            .as_ref()
+            .map(|(name, _)| name.clone())
+            .unwrap_or_default(),
+        conic_constraint_end: state
+            .constraint
+            .as_ref()
+            .map_or(0, |(_, end)| *end),
+        plane_normal: cplane_z,
     };
     if c == CommandId::CurveThroughSrfControlPt {
         // MEASURED `CurveThroughSrfControlPtCmd.execute`.
