@@ -9,10 +9,12 @@ use super::App;
 use crate::commands::Effect;
 use crate::document::{Geometry, NurbsCurve};
 use narwhal_command_core::curve_output::OutputCurve;
+use narwhal_command_core::evaluate_uv_pt::{EvaluateUvPtOptions, EvaluateUvPtRequest};
 use narwhal_command_core::{arc_blend, fillet, offset, split, trim};
 use narwhal_host_document as hd;
 use narwhal_pure_core::curve_join::{assemble, Member};
 use narwhal_pure_core::curve_offset::Nc;
+use narwhal_pure_core::nurbs_record::SurfaceRecord;
 use std::sync::Arc;
 
 /// Whether [`App::curve_effect`] applies `effect`.
@@ -29,6 +31,7 @@ pub(super) fn handles(effect: &Effect) -> bool {
             | Effect::ArcBlend(_)
             | Effect::Rigid { .. }
             | Effect::MarkCurvature { .. }
+            | Effect::EvaluateUVPt(_)
     )
 }
 
@@ -533,6 +536,7 @@ impl App {
             Effect::Divide(request) => self.divide(request),
             Effect::Extend(request) => self.extend(request),
             Effect::Rigid { names, m, copy } => self.rigid(&names, &m, copy),
+            Effect::EvaluateUVPt(request) => self.evaluate_uv_pt(request),
             Effect::Trim(request) => self.trim(request),
             Effect::MarkCurvature {
                 point,
@@ -549,6 +553,97 @@ impl App {
                 Ok((report, true))
             }
             _ => Err("not a curve effect".into()),
+        }
+    }
+
+    /// The exact NURBS record of a document surface: homogeneous CVs kept when it is
+    /// rational, weights dropped otherwise.
+    fn surface_record(s: &crate::document::NurbsSurface) -> SurfaceRecord {
+        SurfaceRecord {
+            rational: s.rational,
+            order: s.order,
+            count: s.count,
+            knots: [s.knots[0].clone(), s.knots[1].clone()],
+            cvs: if s.rational {
+                s.cvs.clone()
+            } else {
+                s.cvs
+                    .chunks_exact(4)
+                    .flat_map(|h| [h[0], h[1], h[2]])
+                    .collect()
+            },
+        }
+    }
+
+    /// Whether a surface closes in u and v (its first and last CV rows coincide).
+    fn surface_closed(s: &crate::document::NurbsSurface) -> (bool, bool) {
+        let [nu, nv] = s.count;
+        let at = |i: usize, j: usize| {
+            let h = &s.cvs[(i * nv + j) * 4..][..4];
+            [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+        };
+        let same = |p: [f64; 3], q: [f64; 3]| (0..3).all(|k| (p[k] - q[k]).abs() <= 1e-12);
+        (
+            (0..nv).all(|j| same(at(0, j), at(nu - 1, j))),
+            (0..nu).all(|i| same(at(i, 0), at(i, nv - 1))),
+        )
+    }
+
+    /// EvaluateUVPt: the exact `(u, v)` of the picked point on the nearest face of the
+    /// named surface or polysurface (its untrimmed underlying surface: trims do not
+    /// change the parameters), reported by `pure_core`. With CreatePoint=Yes a point at
+    /// the evaluated location is added as ONE Undo record.
+    fn evaluate_uv_pt(&mut self, req: EvaluateUvPtRequest) -> Result<(String, bool), String> {
+        let o = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == req.target_name)
+            .ok_or_else(|| format!("EvaluateUVPt: no object {}", req.target_name))?;
+        let Geometry::Brep { faces, .. } = &o.geometry else {
+            return Err(format!(
+                "EvaluateUVPt: {} is not a surface or polysurface (only their exact \
+                 NURBS faces are available in the native host yet)",
+                req.target_name
+            ));
+        };
+        let options = EvaluateUvPtOptions {
+            create_point: req.create_point,
+            normalized: req.normalized,
+        };
+        let tol = self
+            .history
+            .authority
+            .as_ref()
+            .map_or(crate::commands::DOCUMENT_TOLERANCE, |a| a.doc.units().1);
+        let mut best: Option<narwhal_command_core::evaluate_uv_pt::EvaluateUvPtReport> = None;
+        for f in faces {
+            let srf = Self::surface_record(&f.surface);
+            let (closed_u, closed_v) = Self::surface_closed(&f.surface);
+            if let Ok(report) = narwhal_command_core::evaluate_uv_pt::evaluate_nurbs_uv(
+                &srf, closed_u, closed_v, req.point, options, tol,
+            ) {
+                if best
+                    .as_ref()
+                    .is_none_or(|b| report.result.distance < b.result.distance)
+                {
+                    best = Some(report);
+                }
+            }
+        }
+        let report = best.ok_or_else(|| {
+            format!(
+                "EvaluateUVPt: {}: the point could not be evaluated on its surface",
+                req.target_name
+            )
+        })?;
+        if req.create_point {
+            self.history
+                .add(&mut self.scene.doc, Geometry::Point(report.result.point))?;
+            Ok((report.message, true))
+        } else {
+            Ok((report.message, false))
         }
     }
 
@@ -2454,5 +2549,101 @@ mod tests {
             points.iter().any(|p| near(*p, [5.0, 0.0, 5.0])),
             "{points:?}\n{t}"
         );
+    }
+
+    /// A one-face planar Brep: a 10 x 20 rectangle in the XY plane.
+    fn plane_brep() -> Geometry {
+        Geometry::Brep {
+            faces: vec![crate::document::Face {
+                surface: crate::document::NurbsSurface {
+                    order: [2, 2],
+                    count: [2, 2],
+                    knots: [vec![0.0, 10.0], vec![0.0, 20.0]],
+                    cvs: vec![
+                        0.0, 0.0, 0.0, 1.0, 0.0, 20.0, 0.0, 1.0, 10.0, 0.0, 0.0, 1.0, 10.0, 20.0,
+                        0.0, 1.0,
+                    ],
+                    rational: false,
+                },
+                planar: true,
+                outer_loop: Vec::new(),
+                inner_loops: Vec::new(),
+                uv_loops: Vec::new(),
+            }],
+            edges: Vec::new(),
+        }
+    }
+
+    fn add_plane(a: &mut super::App) -> String {
+        a.scene.doc.objects.push(crate::document::Object {
+            id: [7; 16],
+            color: crate::edit::DEFAULT_COLOR,
+            geometry: plane_brep(),
+        });
+        a.scene.selected = vec![0];
+        a.scene.doc.objects[0].id_string()
+    }
+
+    /// EvaluateUVPt reports the exact (u, v) of the pick on the nearest face, raw or
+    /// normalized, and CreatePoint=No creates nothing.
+    #[test]
+    fn evaluate_uv_pt_reports_the_exact_parameters() {
+        let mut a = app();
+        add_plane(&mut a);
+        typed(&mut a, "EvaluateUVPt\n5,5,0\n");
+        assert_eq!(
+            last(&a),
+            "Surface parameters: u = 5.000000, v = 5.000000    \
+             Point = (5.000000, 5.000000, 0.000000)"
+        );
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            1,
+            "CreatePoint=No changes nothing"
+        );
+        assert_eq!(a.prompt(), "Command:");
+        typed(&mut a, "EvaluateUVPt\nNormalized=Yes\n5,5,0\n");
+        assert_eq!(
+            last(&a),
+            "Surface normalized parameters: u = 0.500000, v = 0.250000    \
+             Point = (5.000000, 5.000000, 0.000000)"
+        );
+    }
+
+    /// EvaluateUVPt refuses a target that is not a surface by name, changing nothing.
+    #[test]
+    fn evaluate_uv_pt_refuses_a_curve_target() {
+        let mut a = app();
+        a.scene.doc.objects.push(crate::document::Object {
+            id: [9; 16],
+            color: crate::edit::DEFAULT_COLOR,
+            geometry: Geometry::Curve(crate::geom::polyline(&[[0.0; 3], [1.0, 0.0, 0.0]])),
+        });
+        a.scene.selected = vec![0];
+        typed(&mut a, "EvaluateUVPt\n0.5,0,0\n");
+        assert!(
+            last(&a).contains("is not a surface or polysurface"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        assert_eq!(a.prompt(), "Command:");
+    }
+
+    /// CreatePoint=Yes adds the evaluated point as ONE Undo step.
+    #[cfg(has_opennurbs)]
+    #[test]
+    fn evaluate_uv_pt_create_point_is_one_undo_step() {
+        let mut a = app();
+        add_plane(&mut a);
+        typed(&mut a, "EvaluateUVPt\nCreatePoint=Yes\n5,5,0\n");
+        assert_eq!(a.scene.doc.objects.len(), 2, "{}", last(&a));
+        assert!(
+            matches!(a.scene.doc.objects[1].geometry, Geometry::Point(p) if near(p, [5.0, 5.0, 0.0])),
+            "{:?}",
+            a.scene.doc.objects[1].geometry
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "one Undo removes the point");
     }
 }
