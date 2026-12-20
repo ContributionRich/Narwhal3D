@@ -407,7 +407,7 @@ class GroupDiscoveryTests(unittest.TestCase):
         self.assertGreater(size, 0)
         catalog = json.loads(out.raw[:size])
         self.assertEqual(len(catalog["tools"]), 50)
-        self.assertEqual(len(catalog["operations"]["read_tools"]), 12)
+        self.assertEqual(len(catalog["operations"]["read_tools"]), 13)
         self.assertTrue(any(t["name"] == "narwhal_groups" for t in catalog["tools"]))
 
 
