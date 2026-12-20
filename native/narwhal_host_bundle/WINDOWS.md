@@ -55,3 +55,33 @@ which fonts happen to be installed. `opennurbs-mingw.patch` (opennurbs_font.cpp)
 copy on Windows, so both platforms write what the document holds; a PANOSE read from a file
 is still preserved. Seen RED: with the copy restored the qualification reports
 `table 8: record ... differs` (the dimension style); restored, `same document: 7 records`.
+
+## Installer and uninstall (acceptance tests 1 and 3)
+
+`native/narwhal_windows_setup` builds `narwhal3d-setup.exe`, one self-contained Rust
+program with the bundle embedded (no installer toolkit, no runtime besides Windows):
+
+```sh
+NARWHAL_INSTALL_PAYLOAD=BUNDLE_DIR cargo build --offline --release \
+  --manifest-path native/narwhal_windows_setup/Cargo.toml --target x86_64-pc-windows-gnu
+```
+
+It installs per user (no administrator rights) into `%LOCALAPPDATA%\Programs\Narwhal3D`
+(`/D=FOLDER` to choose; `/S` silent), copies itself there as `uninstall.exe`, and adds the
+Apps & Features entry under `HKCU\...\Uninstall\Narwhal3D`. The uninstaller removes exactly
+the files it installed and the folders they leave empty, then the entry; a hidden `cmd.exe`
+deletes `uninstall.exe` and the folder after it exits (Windows cannot delete a running
+program). Files the user added stay, and keep their folder.
+
+```sh
+scripts/qualify_windows_installer.sh SETUP_EXE WORK
+```
+
+A fresh Wine prefix: silent install, the installed host opens, edits and saves a document,
+silent uninstall; then every file and registry line is compared with the snapshot taken
+before installing, and anything added fails. MEASURED: pass. Seen RED: without the
+registry delete (the Narwhal3D key is reported), without the deferred self-removal
+(`uninstall.exe` and its folder), and without removing an emptied `Programs` folder.
+The standard `...\CurrentVersion\Uninstall` key, which every Windows has and a fresh Wine
+prefix lacks, is created before the snapshot. Not done: Start-menu shortcut and `.3dm`
+association (both need registry/COM work that the uninstaller must then undo).
