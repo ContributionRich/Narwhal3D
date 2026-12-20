@@ -2135,7 +2135,8 @@ impl App {
             | Effect::Divide(_)
             | Effect::Extend(_)
             | Effect::ArcBlend(_)
-            | Effect::MarkCurvature { .. } => Err("a curve effect outside its handler".into()),
+            | Effect::MarkCurvature { .. }
+            | Effect::EvaluateUVPt(_) => Err("a curve effect outside its handler".into()),
             Effect::Point(p) => label(Geometry::Point(p), h, doc, "point"),
             Effect::Line(a, b) => label(Geometry::Curve(line_curve(a, b)), h, doc, "line"),
             Effect::Polyline(p) => label(Geometry::Curve(geom::polyline(&p)), h, doc, "polyline"),

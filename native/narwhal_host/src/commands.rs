@@ -10,10 +10,11 @@
 //! refused by name with [`NOT_YET`]; the exact list is [`NATIVE_HOST_REFUSED`], and the
 //! coverage tests pin it, so a new catalog command cannot do nothing.
 
-use narwhal_command_core::catalog::{Catalog, Executor, HostFacts};
+use narwhal_command_core::catalog::{Catalog, Executor, HostFacts, Provider};
 use narwhal_command_core::engine::{
     CommandId, Error, Input, Outcome, Payload, Reply, Session, StickyStore, Transition,
 };
+use narwhal_command_core::evaluate_uv_pt::EvaluateUvPtRequest;
 use narwhal_command_core::protocol::{CPlane, Context, StepKind};
 
 fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
@@ -29,7 +30,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 78] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 79] = [
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -108,6 +109,7 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 78] = [
     CommandId::MoveFace,
     CommandId::MoveEdge,
     CommandId::Sweep2,
+    CommandId::EvaluateUVPt,
 ];
 
 /// The named refusal for a catalog command the native host does not run yet.
@@ -174,18 +176,6 @@ pub const NATIVE_HOST_REFUSED: &[&str] = &[
 /// The named refusal for a catalog key, or `None` when the host runs it.
 pub fn refusal(key: &str) -> Option<&'static str> {
     NATIVE_HOST_REFUSED.contains(&key).then_some(NOT_YET)
-}
-
-/// Native command IDs the host has no effect handler for yet, with the named refusal.
-/// `EvaluateUVPt` runs in `command_core`; the host does not perform its effect.
-pub const NATIVE_HOST_UNWIRED: &[(CommandId, &str)] = &[(CommandId::EvaluateUVPt, NOT_YET)];
-
-/// The named refusal for a native command ID the host cannot run, if any.
-pub fn unwired_reason(id: CommandId) -> Option<&'static str> {
-    NATIVE_HOST_UNWIRED
-        .iter()
-        .find(|(i, _)| *i == id)
-        .map(|(_, r)| *r)
 }
 
 /// A regular polygon's closed vertex loop. MEASURED (bridge.make_polygon and the
@@ -256,6 +246,9 @@ pub enum Effect {
         circles: Vec<narwhal_pure_core::curvature::CurvatureCircle>,
         report: String,
     },
+    /// EvaluateUVPt: report the exact (u, v) at the picked point, optionally
+    /// creating a point there (`create_point`) as one Undo step.
+    EvaluateUVPt(EvaluateUvPtRequest),
     Corner {
         chamfer: bool,
         request: narwhal_command_core::fillet::CornerRequest,
@@ -375,13 +368,17 @@ fn error_text(e: Error, option: &str) -> String {
 
 impl Runner {
     pub fn new() -> Self {
+        let mut catalog = Catalog::build(&HostFacts {
+            document_adapter: true,
+            // This host performs CreatePolyline (`App::perform`).
+            native_polyline: true,
+            ..Default::default()
+        });
+        // EvaluateUVPt is registered ahead of the reference app's UI menu, so the
+        // measured registry dump has no row for it; the native catalog exposes it.
+        catalog.register(Provider::Commands, "EvaluateUVPt");
         Self {
-            catalog: Catalog::build(&HostFacts {
-                document_adapter: true,
-                // This host performs CreatePolyline (`App::perform`).
-                native_polyline: true,
-                ..Default::default()
-            }),
+            catalog,
             active: None,
             request: 0,
             revision: 1,
@@ -471,9 +468,9 @@ impl Runner {
         };
         let id = match &entry.executor {
             Executor::Native(id) if NATIVE_HOST_COMMANDS.contains(id) => *id,
-            Executor::Native(id) => {
-                let reason = unwired_reason(*id).unwrap_or(NOT_YET);
-                step.messages.push(format!("{}: {reason}", entry.name));
+            // Every native ID is in NATIVE_HOST_COMMANDS (tests); never start one silently.
+            Executor::Native(_) => {
+                step.messages.push(format!("{}: {NOT_YET}", entry.name));
                 return Some(step);
             }
             Executor::Unavailable(reason) => {
@@ -650,6 +647,7 @@ impl Runner {
                         circles,
                         report,
                     }),
+                    Payload::EvaluateUVPt(request) => Some(Effect::EvaluateUVPt(request)),
                     Payload::CreateFilletCurves(request) => Some(Effect::Corner {
                         chamfer: false,
                         request,
@@ -1142,10 +1140,10 @@ mod tests {
     }
 
     /// Acceptance test 1 at the ID level: every native `CommandId` the catalog can
-    /// expose has a host effect handler or a named refusal. `HOST_ONLY` commands are
-    /// started by name and have no catalog row.
+    /// expose is wired in the host. `HOST_ONLY` commands are started by name and have
+    /// no catalog row.
     #[test]
-    fn every_native_command_id_has_a_host_handler_or_a_named_refusal() {
+    fn every_native_command_id_has_a_host_handler() {
         let mut seen = 0;
         for raw in 1..=256u32 {
             let Some(id) = CommandId::from_raw(raw) else {
@@ -1156,8 +1154,8 @@ mod tests {
             }
             seen += 1;
             assert!(
-                NATIVE_HOST_COMMANDS.contains(&id) ^ unwired_reason(id).is_some(),
-                "{id:?}: exactly one of a host effect handler and a named refusal"
+                NATIVE_HOST_COMMANDS.contains(&id),
+                "{id:?}: no host effect handler"
             );
         }
         assert!(seen > 70, "the ID closure stays populated: {seen}");
@@ -1189,20 +1187,22 @@ mod tests {
         }
     }
 
-    /// A native ID with no host effect handler is refused by name, never started.
+    /// EvaluateUVPt runs its session and emits the evaluation request.
     #[test]
-    fn an_unwired_native_id_is_refused_by_name() {
+    fn evaluate_uv_pt_emits_its_effect() {
         let mut r = Runner::new();
-        r.catalog.register(
-            narwhal_command_core::catalog::Provider::Commands,
-            "EvaluateUVPt",
-        );
-        let step = r.start("EvaluateUVPt").expect("catalogued");
-        assert_eq!(
-            step.messages,
-            ["EvaluateUVPt: not available in the native host yet"]
-        );
-        assert_eq!(step.effect, None);
-        assert_eq!(r.active_name(), None);
+        r.selection = vec!["Srf1".into()];
+        let s = r.start("EvaluateUVPt").expect("catalogued");
+        assert!(s.messages.is_empty());
+        assert_eq!(r.active_name(), Some("EvaluateUVPt"));
+        let s = r.feed(Input::Point([5.0, 6.0, 0.0]));
+        match s.effect {
+            Some(Effect::EvaluateUVPt(req)) => {
+                assert_eq!(req.target_name, "Srf1");
+                assert_eq!(req.point, [5.0, 6.0, 0.0]);
+                assert!(!req.create_point && !req.normalized);
+            }
+            other => panic!("expected an EvaluateUVPt effect, got {other:?}"),
+        }
     }
 }
