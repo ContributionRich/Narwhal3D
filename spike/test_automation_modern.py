@@ -185,7 +185,7 @@ class ModernTests(unittest.TestCase):
             pass
 
     def complete_read(self, client, app, rid, *, seq=1, data=None,
-                      tool="narwhal.document_summary", arguments=None):
+                      tool="narwhal.document_summary", arguments=None, expect=None):
         request = base.bridge_request(app)
         self.assertEqual(request, {"session": base.SESSION, "seq": seq,
                                    "tool": tool, "arguments": arguments or {}})
@@ -194,8 +194,12 @@ class ModernTests(unittest.TestCase):
         result = self.assert_reply(client, rid)["result"]
         self.assertEqual(result["resultType"], "complete")
         self.assertFalse(result.get("isError", False))
-        self.assertEqual(result["structuredContent"], data)
-        self.assertEqual(json.loads(result["content"][0]["text"]), data)
+        if expect is not None:  # a tool whose host reply the core sanitizes
+            expect(result["structuredContent"])
+            self.assertEqual(json.loads(result["content"][0]["text"]), result["structuredContent"])
+        else:
+            self.assertEqual(result["structuredContent"], data)
+            self.assertEqual(json.loads(result["content"][0]["text"]), data)
         # Product acceptance of the modern serverInfo SHOULD, on tool results.
         self.assert_server_info(result)
         return request
@@ -238,7 +242,13 @@ class ModernTests(unittest.TestCase):
                              {"object_ids": [base.UUID], "budget_bytes": 4096} if tool == "narwhal.context_pack" else {})
                 time.sleep(.03)  # The private read channel intentionally rate limits.
                 client.call(f"read-{seq}", tool, arguments)
-                self.complete_read(client, app, f"read-{seq}", seq=seq,
+                expect = None
+                if tool == "narwhal.ui_state":
+                    # The core sanitizes ui_state: unknown host fields never reach the client.
+                    def expect(content):
+                        self.assertNotIn("fixture_tool", content)
+                        self.assertIn("command_prompt", content)
+                self.complete_read(client, app, f"read-{seq}", seq=seq, expect=expect,
                                    tool=tool, arguments=arguments, data={"fixture_tool": tool})
 
     def test_discovery_delay_does_not_timeout_first_read(self):

@@ -751,6 +751,13 @@ fn loft(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(), 
             curves.len()
         )));
     }
+    // OURS: two identical neighbouring sections span nothing; a loft through them is
+    // degenerate, so it is refused by name rather than built as a zero-area face.
+    if curves.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(refuse(
+            "the \"loft\" recipe: two neighbouring sections are identical; a loft needs distinct sections",
+        ));
+    }
     let closed = truthy(recipe.get("closed"), false);
     let cap = truthy(recipe.get("cap"), false);
     let apex = |key: &str| match recipe.get(key) {
@@ -1746,6 +1753,10 @@ mod tests {
                 "\"wavy\" is not implemented",
             ),
             (loft_json(&c[..1], ""), "at least two sections"),
+            (
+                loft_json(&[c[0].clone(), c[0].clone()], ""),
+                "two neighbouring sections are identical",
+            ),
             (loft_json(&[], ""), "at least one curve"),
             (
                 loft_json(&[c[0].clone(), line.clone()], ""),
