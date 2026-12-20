@@ -113,6 +113,8 @@ pub struct LayerRow {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SelectedObject {
     pub name: String,
+    pub type_name: String,
+    pub exact_summary: String,
     pub layer: String,
     /// The colour it draws with, and its source ("By Layer", "" for its own).
     pub color: [u8; 3],
@@ -151,6 +153,7 @@ pub struct ChromeState {
     pub layers: Vec<LayerRow>,
     pub current_layer: Option<u64>,
     pub selection: Vec<SelectedObject>,
+    pub document_info: String,
     pub display: DisplayPanel,
     pub report: ReportPanel,
     pub library: LibraryPanel,
@@ -167,6 +170,7 @@ impl Default for ChromeState {
             layers: Vec::new(),
             current_layer: None,
             selection: Vec::new(),
+            document_info: "Document".into(),
             display: DisplayPanel::default(),
             report: ReportPanel::default(),
             library: LibraryPanel::default(),
@@ -1039,7 +1043,7 @@ impl Chrome {
                 font,
                 0,
                 rgba(t, "TEXT_MUTED"),
-                b"No selected object",
+                state.document_info.as_bytes(),
             )?;
             l.clip_pop()?;
             return Ok(());
@@ -1060,6 +1064,37 @@ impl Chrome {
             let values: Vec<_> = state.selection.iter().map(f).collect();
             aggregate_values(&values)
         };
+        for (label, value) in [
+            ("Type", agg(&|o| json!(o.type_name))),
+            ("Exact geometry", agg(&|o| json!(o.exact_summary))),
+        ] {
+            let text = if value.state == AggregateState::Same {
+                value
+                    .value
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_default()
+            } else {
+                "(varies)".into()
+            };
+            let y0 = top - row_h;
+            l.text(
+                x,
+                y0 + 8.0 * s,
+                font,
+                0,
+                rgba(t, "TEXT_MUTED"),
+                label.as_bytes(),
+            )?;
+            l.text(
+                x + m::PROPS_LABEL_W * s,
+                y0 + 8.0 * s,
+                font,
+                0,
+                rgba(t, "TEXT"),
+                text.as_bytes(),
+            )?;
+            top -= row_h;
+        }
         let swatch = |c: [u8; 3], src: &str| json!([c[0], c[1], c[2], src]);
         let fields: [(&str, PropField, _); 7] = [
             ("Name", PropField::Name, agg(&|o| json!(o.name))),

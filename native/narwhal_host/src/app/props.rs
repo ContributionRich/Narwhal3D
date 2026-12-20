@@ -53,6 +53,11 @@ impl App {
             return;
         };
         let d = &a.doc;
+        self.hud.chrome_state.document_info = format!(
+            "Document: {} objects, units {}",
+            d.object_ids().len(),
+            d.units().0
+        );
         self.hud.chrome_state.selection = ids
             .iter()
             .filter_map(|id| {
@@ -74,8 +79,19 @@ impl App {
                     .map(|m| (m.id, m.name.clone()))
                     .collect();
                 let color = d.object_color(*id, None).map(rgb).unwrap_or_default();
+                let report = d.what(*id);
+                let exact_summary = match &report {
+                    Ok(w) if matches!(w.facts.kind, 2..=4) => d
+                        .exact_solid_summary(*id)
+                        .unwrap_or_else(|e| format!("Exact summary unavailable: {e}")),
+                    _ => String::new(),
+                };
                 Some(SelectedObject {
                     name: at.name.clone(),
+                    type_name: report
+                        .map(|w| w.type_name.to_string())
+                        .unwrap_or_else(|e| e.to_string()),
+                    exact_summary,
                     layer: d
                         .layer(at.layer)
                         .map(|l| l.name.clone())
@@ -371,3 +387,7 @@ mod tests {
         assert_eq!(a.mode, Mode::Wireframe);
     }
 }
+
+#[cfg(test)]
+#[path = "props_acceptance.rs"]
+mod acceptance;
