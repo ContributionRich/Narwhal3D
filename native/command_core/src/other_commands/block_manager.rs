@@ -3,8 +3,10 @@
 //! Offline V1 command-state and request planning for `BlockManager` (Issue `#987`).
 //!
 //! Public source authority:
-//! - `native/document_core/src/blocks.rs`: pure-Rust block definition/instance table,
-//!   natural sorting, DP wildcard filtering, multi-level nesting counts, and row actions.
+//! - `native/document_core/src/blocks.rs`: shared document block table (`BlockTable`,
+//!   `BlockDefinition`, `BlockInstance`, `BlockMember`, `BlockMemberKind`, `AffineTransform4x4`,
+//!   `ObjectId`, `BlockDefinitionId`), natural sorting (`natural_cmp`), DP wildcard filtering
+//!   (`wildcard_match_case_insensitive`), nesting queries, and definition management.
 //! - `native/command_core/src/protocol.rs`: `Descriptor`, `Descriptor::validate`, `StepKind`,
 //!   `strip`.
 //!
@@ -20,7 +22,13 @@
 /// Version 1 offline Rust contract for `BlockManager`.
 pub mod v1 {
     use crate::protocol::{strip, Descriptor, StepKind};
-    use std::cmp::Ordering;
+    pub use narwhal_document_core::blocks::{
+        fold_definition_name, natural_cmp, normalize_definition_name,
+        wildcard_match_case_insensitive, AffineTransform4x4, BlockDefinition, BlockDefinitionId,
+        BlockError, BlockInstance, BlockLinkMode, BlockMember, BlockMemberKind, BlockTable,
+        GroupId, LayerId, MemberGeometryKind, ObjectId, ObjectState, MAX_BLOCK_DESCRIPTION_BYTES,
+        MAX_BLOCK_NAME_BYTES, MAX_NESTING_DEPTH, NIL_ID,
+    };
     use std::collections::{BTreeMap, BTreeSet};
 
     /// Required V1 schema version for all inputs, events, service messages, steps, plans, and errors.
@@ -32,14 +40,11 @@ pub mod v1 {
     /// OURS V1 resource limit: maximum planned output instances.
     pub const MAX_OUTPUT_INSTANCES: usize = 65_536;
 
-    /// OURS V1 resource limit: maximum UTF-8 bytes in one text field.
+    /// OURS V1 resource limit: maximum UTF-8 bytes in one general text field.
     pub const MAX_TEXT_FIELD_BYTES: usize = 16_384;
 
     /// OURS V1 resource limit: maximum aggregate UTF-8/token payload bytes in one envelope.
     pub const MAX_AGGREGATE_PAYLOAD_BYTES: usize = 33_554_432;
-
-    /// OURS V1 nesting bound to guard cycle traversal deterministically.
-    pub const MAX_NESTING_DEPTH: usize = 256;
 
     /// Canonical command name.
     pub const COMMAND_NAME: &str = "BlockManager";
@@ -59,13 +64,11 @@ pub mod v1 {
     /// Three-dimensional coordinate or vector `[x, y, z]`.
     pub type Point3 = [f64; 3];
 
-    /// Non-nil 16-byte stable object or instance identifier.
-    pub type ObjectIdV1 = [u8; 16];
+    /// Non-nil 64-bit stable object or instance identifier from `narwhal_document_core::blocks`.
+    pub type ObjectIdV1 = ObjectId;
 
-    /// Non-nil 16-byte stable block definition identifier.
-    pub type DefinitionIdV1 = [u8; 16];
-
-    const NIL_ID: [u8; 16] = [0u8; 16];
+    /// Non-nil 64-bit stable block definition identifier from `narwhal_document_core::blocks`.
+    pub type DefinitionIdV1 = BlockDefinitionId;
 
     /// Session-local correlation header carried by inputs, events, steps, and plans.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,67 +148,18 @@ pub mod v1 {
         }
     }
 
-    /// Geometric member category inside a block definition.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-    pub enum MemberGeometryKindV1 {
-        Curve,
-        Surface,
-        Polysurface,
-        Solid,
-        Mesh,
-        Point,
-        Annotation,
-        Other,
-    }
-
-    impl MemberGeometryKindV1 {
-        pub const fn label(self) -> &'static str {
-            match self {
-                Self::Curve => "Curve",
-                Self::Surface => "Surface",
-                Self::Polysurface => "Polysurface",
-                Self::Solid => "Solid",
-                Self::Mesh => "Mesh",
-                Self::Point => "Point",
-                Self::Annotation => "Annotation",
-                Self::Other => "Other",
-            }
+    const fn member_geometry_kind_label(kind: MemberGeometryKind) -> &'static str {
+        match kind {
+            MemberGeometryKind::Point => "Point",
+            MemberGeometryKind::Curve => "Curve",
+            MemberGeometryKind::Surface => "Surface",
+            MemberGeometryKind::Polysurface => "Polysurface",
+            MemberGeometryKind::Solid => "Solid",
+            MemberGeometryKind::SubD => "SubD",
+            MemberGeometryKind::Mesh => "Mesh",
+            MemberGeometryKind::Annotation => "Annotation",
+            MemberGeometryKind::Other => "Other",
         }
-    }
-
-    /// Kind of member stored inside a block definition snapshot.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-    pub enum BlockMemberKindV1 {
-        Geometry(MemberGeometryKindV1),
-        NestedDefinition(DefinitionIdV1),
-    }
-
-    /// Immutable member fact inside a [`BlockDefinitionFactV1`].
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct BlockMemberFactV1 {
-        pub object_id: ObjectIdV1,
-        pub kind: BlockMemberKindV1,
-        pub layer: String,
-        pub name: String,
-    }
-
-    /// Immutable block definition snapshot fact.
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct BlockDefinitionFactV1 {
-        pub definition_id: DefinitionIdV1,
-        pub name: String,
-        pub description: String,
-        pub url: String,
-        pub members: Vec<BlockMemberFactV1>,
-    }
-
-    /// Immutable top-level block instance snapshot fact.
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct BlockInstanceFactV1 {
-        pub operand: OperandRefV1,
-        pub definition_id: DefinitionIdV1,
-        pub visible: bool,
-        pub locked: bool,
     }
 
     /// Filter and search query state for `BlockManager`.
@@ -265,12 +219,16 @@ pub mod v1 {
     }
 
     /// Detailed summary returned for the `Info` row action.
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq)]
     pub struct DefinitionInfoV1 {
         pub definition_id: DefinitionIdV1,
         pub name: String,
         pub description: String,
         pub url: String,
+        pub url_description: String,
+        pub base_point: [f64; 3],
+        pub link_mode: BlockLinkMode,
+        pub link_path: Option<String>,
         pub top_level_instances: usize,
         pub nested_instances: usize,
         pub total_instances: usize,
@@ -284,10 +242,9 @@ pub mod v1 {
     }
 
     /// Family-specific initial snapshot for [`Session::begin`].
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq)]
     pub struct FamilyInputV1 {
-        pub definitions: Vec<BlockDefinitionFactV1>,
-        pub top_level_instances: Vec<BlockInstanceFactV1>,
+        pub table: BlockTable,
         pub query: BlockQueryV1,
     }
 
@@ -302,7 +259,7 @@ pub mod v1 {
     }
 
     /// Per-definition and panel actions accepted at the `Panel` prompt.
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq)]
     pub enum BlockActionV1 {
         SelectInstances {
             definition_id: DefinitionIdV1,
@@ -320,6 +277,15 @@ pub mod v1 {
         Duplicate {
             definition_id: DefinitionIdV1,
             new_name: Option<String>,
+        },
+        UpdateMetadata {
+            definition_id: DefinitionIdV1,
+            description: String,
+            url: String,
+            url_description: String,
+            base_point: [f64; 3],
+            link_mode: BlockLinkMode,
+            link_path: Option<String>,
         },
         Info {
             definition_id: DefinitionIdV1,
@@ -361,6 +327,7 @@ pub mod v1 {
         Rename,
         Delete,
         Duplicate,
+        UpdateMetadata,
         PurgeUnused,
     }
 
@@ -394,19 +361,14 @@ pub mod v1 {
     }
 
     /// Family-specific service reply payload.
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq)]
     pub enum FamilyServiceResultV1 {
-        BlockStateVerified {
-            definitions: Vec<BlockDefinitionFactV1>,
-            top_level_instances: Vec<BlockInstanceFactV1>,
-        },
-        NamedRefusal {
-            error: ErrorV1,
-        },
+        BlockStateVerified { table: BlockTable },
+        NamedRefusal { error: ErrorV1 },
     }
 
     /// Versioned service reply fed back into [`Session::feed`].
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq)]
     pub struct ServiceReplyV1 {
         pub schema_version: u32,
         pub correlation: ServiceCorrelationV1,
@@ -439,7 +401,7 @@ pub mod v1 {
     }
 
     /// Family prompt snapshot returned while awaiting interactive input.
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq)]
     pub struct FamilyPromptV1 {
         pub stage: BlockPromptStageV1,
         pub prompt: String,
@@ -459,6 +421,7 @@ pub mod v1 {
         Rename,
         Delete,
         Duplicate,
+        UpdateMetadata,
         Info,
         PurgeUnused,
         SetSearch,
@@ -474,6 +437,7 @@ pub mod v1 {
         NoSelectableInstances,
         NothingToPurge,
         NameUnchanged,
+        MetadataUnchanged,
     }
 
     impl FamilyNoChangeV1 {
@@ -484,6 +448,7 @@ pub mod v1 {
                 }
                 Self::NothingToPurge => "BlockManager: no unused block definitions to purge",
                 Self::NameUnchanged => "BlockManager: block definition name is unchanged",
+                Self::MetadataUnchanged => "BlockManager: block definition metadata is unchanged",
             }
         }
     }
@@ -496,7 +461,7 @@ pub mod v1 {
     }
 
     /// Family-specific immutable execution intent payload.
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq)]
     pub enum FamilyPlanV1 {
         SelectInstances {
             definition_id: DefinitionIdV1,
@@ -524,13 +489,22 @@ pub mod v1 {
             source_name: String,
             new_name: String,
         },
+        UpdateMetadata {
+            definition_id: DefinitionIdV1,
+            description: String,
+            url: String,
+            url_description: String,
+            base_point: [f64; 3],
+            link_mode: BlockLinkMode,
+            link_path: Option<String>,
+        },
         PurgeUnused {
             purged_definitions: Vec<(DefinitionIdV1, String)>,
         },
     }
 
     /// Immutable versioned execution intent. Never claims host application.
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq)]
     pub struct PlanV1 {
         pub schema_version: u32,
         pub correlation: CorrelationV1,
@@ -538,6 +512,33 @@ pub mod v1 {
         pub consume_ids: Vec<ObjectIdV1>,
         pub history_intent: HistoryIntentV1,
         pub family: FamilyPlanV1,
+    }
+
+    /// Summary returned by [`PlanV1::apply_to_table`].
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum AppliedPlanV1 {
+        Selection {
+            instance_ids: Vec<ObjectIdV1>,
+        },
+        InsertIntent {
+            definition_id: DefinitionIdV1,
+        },
+        Renamed {
+            definition_id: DefinitionIdV1,
+            new_name: String,
+        },
+        Deleted {
+            definition_id: DefinitionIdV1,
+        },
+        Duplicated {
+            new_definition_id: DefinitionIdV1,
+        },
+        MetadataUpdated {
+            definition_id: DefinitionIdV1,
+        },
+        Purged {
+            purged_ids: Vec<DefinitionIdV1>,
+        },
     }
 
     /// Typed error codes for structural, correlation, service, and family rejections.
@@ -558,6 +559,7 @@ pub mod v1 {
         MissingNestedDefinition,
         CyclicNesting,
         EmptyDefinitionName,
+        InvalidDefinitionName,
         DuplicateDefinitionName,
         DefinitionIsNested,
         InvalidConfirmation,
@@ -574,6 +576,7 @@ pub mod v1 {
         Instances,
         Query,
         SuppliedName,
+        Metadata,
         Confirmation,
         Input,
         ServiceReply,
@@ -595,7 +598,7 @@ pub mod v1 {
     }
 
     /// Typed transition outcome returned inside [`StepV1`].
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq)]
     #[allow(clippy::large_enum_variant)] // the V1 contract fixes these records by value
     pub enum StepOutcomeV1 {
         AwaitInput {
@@ -620,7 +623,7 @@ pub mod v1 {
     }
 
     /// Versioned step returned by [`Session::begin`] and [`Session::feed`].
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq)]
     pub struct StepV1 {
         pub schema_version: u32,
         pub correlation: CorrelationV1,
@@ -644,7 +647,7 @@ pub mod v1 {
                 ));
             }
             if self.correlation.session_id == 0
-                || is_nil_id(self.correlation.document_id)
+                || is_nil_doc_id(self.correlation.document_id)
                 || self.correlation.request_id == 0
             {
                 return Err(make_error(
@@ -658,7 +661,7 @@ pub mod v1 {
 
             validate_operands(&self.expected_operands, corr)?;
             for &cid in &self.consume_ids {
-                if is_nil_id(cid) {
+                if cid == NIL_ID {
                     return Err(make_error(
                         ErrorCodeV1::InvalidIdentity,
                         corr,
@@ -679,7 +682,7 @@ pub mod v1 {
                     skipped_hidden: _,
                     skipped_locked: _,
                 } => {
-                    if is_nil_id(*definition_id) {
+                    if *definition_id == NIL_ID {
                         return Err(make_error(
                             ErrorCodeV1::InvalidIdentity,
                             corr,
@@ -723,7 +726,7 @@ pub mod v1 {
                     }
                     let mut seen = BTreeSet::new();
                     for &id in instance_ids {
-                        if is_nil_id(id) || !seen.insert(id) {
+                        if id == NIL_ID || !seen.insert(id) {
                             return Err(make_error(
                                 ErrorCodeV1::InvalidIdentity,
                                 corr,
@@ -750,7 +753,7 @@ pub mod v1 {
                     definition_id,
                     definition_name,
                 } => {
-                    if is_nil_id(*definition_id) {
+                    if *definition_id == NIL_ID {
                         return Err(make_error(
                             ErrorCodeV1::InvalidIdentity,
                             corr,
@@ -765,15 +768,7 @@ pub mod v1 {
                         corr,
                         FamilyFieldV1::Plan,
                     )?;
-                    if strip(definition_name).is_empty() {
-                        return Err(make_error(
-                            ErrorCodeV1::EmptyDefinitionName,
-                            corr,
-                            FamilyFieldV1::Plan,
-                            "Insert plan requires non-empty definition_name",
-                            false,
-                        ));
-                    }
+                    validate_def_name_value(definition_name, corr, FamilyFieldV1::Plan)?;
                     if !self.consume_ids.is_empty() {
                         return Err(make_error(
                             ErrorCodeV1::UnsupportedRoute,
@@ -799,7 +794,7 @@ pub mod v1 {
                     old_name,
                     new_name,
                 } => {
-                    if is_nil_id(*definition_id) {
+                    if *definition_id == NIL_ID {
                         return Err(make_error(
                             ErrorCodeV1::InvalidIdentity,
                             corr,
@@ -810,15 +805,7 @@ pub mod v1 {
                     }
                     validate_text_field(old_name, &mut payload_bytes, corr, FamilyFieldV1::Plan)?;
                     validate_text_field(new_name, &mut payload_bytes, corr, FamilyFieldV1::Plan)?;
-                    if strip(new_name).is_empty() {
-                        return Err(make_error(
-                            ErrorCodeV1::EmptyDefinitionName,
-                            corr,
-                            FamilyFieldV1::SuppliedName,
-                            "Rename plan requires non-empty new_name",
-                            false,
-                        ));
-                    }
+                    validate_def_name_value(new_name, corr, FamilyFieldV1::SuppliedName)?;
                     if !self.consume_ids.is_empty() {
                         return Err(make_error(
                             ErrorCodeV1::UnsupportedRoute,
@@ -844,7 +831,7 @@ pub mod v1 {
                     definition_name,
                     deleted_instance_ids,
                 } => {
-                    if is_nil_id(*definition_id) {
+                    if *definition_id == NIL_ID {
                         return Err(make_error(
                             ErrorCodeV1::InvalidIdentity,
                             corr,
@@ -879,7 +866,7 @@ pub mod v1 {
                     }
                     let mut seen = BTreeSet::new();
                     for &id in deleted_instance_ids {
-                        if is_nil_id(id) || !seen.insert(id) {
+                        if id == NIL_ID || !seen.insert(id) {
                             return Err(make_error(
                                 ErrorCodeV1::InvalidIdentity,
                                 corr,
@@ -916,7 +903,7 @@ pub mod v1 {
                     source_name,
                     new_name,
                 } => {
-                    if is_nil_id(*source_definition_id) {
+                    if *source_definition_id == NIL_ID {
                         return Err(make_error(
                             ErrorCodeV1::InvalidIdentity,
                             corr,
@@ -932,16 +919,8 @@ pub mod v1 {
                         FamilyFieldV1::Plan,
                     )?;
                     validate_text_field(new_name, &mut payload_bytes, corr, FamilyFieldV1::Plan)?;
-                    if strip(new_name).is_empty() {
-                        return Err(make_error(
-                            ErrorCodeV1::EmptyDefinitionName,
-                            corr,
-                            FamilyFieldV1::SuppliedName,
-                            "Duplicate plan requires non-empty new_name",
-                            false,
-                        ));
-                    }
-                    if source_name.trim().to_lowercase() == new_name.trim().to_lowercase() {
+                    validate_def_name_value(new_name, corr, FamilyFieldV1::SuppliedName)?;
+                    if fold_definition_name(source_name) == fold_definition_name(new_name) {
                         return Err(make_error(
                             ErrorCodeV1::DuplicateDefinitionName,
                             corr,
@@ -965,6 +944,53 @@ pub mod v1 {
                             corr,
                             FamilyFieldV1::HistoryIntent,
                             "Duplicate plan requires ExistingSingleRecordOnApply",
+                            false,
+                        ));
+                    }
+                    1
+                }
+                FamilyPlanV1::UpdateMetadata {
+                    definition_id,
+                    description,
+                    url,
+                    url_description,
+                    base_point,
+                    link_mode: _,
+                    link_path,
+                } => {
+                    if *definition_id == NIL_ID {
+                        return Err(make_error(
+                            ErrorCodeV1::InvalidIdentity,
+                            corr,
+                            FamilyFieldV1::Plan,
+                            "UpdateMetadata plan requires nonnil definition_id",
+                            false,
+                        ));
+                    }
+                    validate_metadata_fields(
+                        description,
+                        url,
+                        url_description,
+                        *base_point,
+                        link_path.as_deref(),
+                        &mut payload_bytes,
+                        corr,
+                    )?;
+                    if !self.consume_ids.is_empty() {
+                        return Err(make_error(
+                            ErrorCodeV1::UnsupportedRoute,
+                            corr,
+                            FamilyFieldV1::ConsumeIds,
+                            "UpdateMetadata plan must have empty consume_ids",
+                            false,
+                        ));
+                    }
+                    if self.history_intent != HistoryIntentV1::ExistingSingleRecordOnApply {
+                        return Err(make_error(
+                            ErrorCodeV1::UnsupportedRoute,
+                            corr,
+                            FamilyFieldV1::HistoryIntent,
+                            "UpdateMetadata plan requires ExistingSingleRecordOnApply",
                             false,
                         ));
                     }
@@ -1009,7 +1035,7 @@ pub mod v1 {
                     }
                     let mut seen = BTreeSet::new();
                     for (id, name) in purged_definitions {
-                        if is_nil_id(*id) || !seen.insert(*id) {
+                        if *id == NIL_ID || !seen.insert(*id) {
                             return Err(make_error(
                                 ErrorCodeV1::InvalidIdentity,
                                 corr,
@@ -1041,17 +1067,16 @@ pub mod v1 {
             Ok(())
         }
 
-        /// Verifies optimistic preconditions against the live document snapshot before host apply.
+        /// Verifies optimistic preconditions against the live shared [`BlockTable`] before apply.
         pub fn verify_preconditions(
             &self,
             live_document_id: [u8; 16],
             live_revision: u64,
-            live_definitions: &[BlockDefinitionFactV1],
-            live_instances: &[BlockInstanceFactV1],
+            live_table: &BlockTable,
         ) -> Result<(), ErrorV1> {
             self.validate()?;
             let corr = Some(self.correlation);
-            if is_nil_id(live_document_id) || live_document_id != self.correlation.document_id {
+            if is_nil_doc_id(live_document_id) || live_document_id != self.correlation.document_id {
                 return Err(make_error(
                     ErrorCodeV1::InvalidIdentity,
                     corr,
@@ -1072,27 +1097,15 @@ pub mod v1 {
                     false,
                 ));
             }
-            let computed = compute_snapshot(live_definitions, live_instances, corr)?;
-            let live_inst_by_id: BTreeMap<ObjectIdV1, &BlockInstanceFactV1> = live_instances
-                .iter()
-                .map(|inst| (inst.operand.object_id, inst))
-                .collect();
+            validate_table_bounds(live_table, corr)?;
+
             for expected in &self.expected_operands {
-                let Some(live_inst) = live_inst_by_id.get(&expected.object_id) else {
+                if live_table.instance(expected.object_id).is_none() {
                     return Err(make_error(
                         ErrorCodeV1::StaleRevision,
                         corr,
                         FamilyFieldV1::Operands,
                         "expected block instance vanished before acknowledgement",
-                        false,
-                    ));
-                };
-                if live_inst.operand.revision != expected.revision {
-                    return Err(make_error(
-                        ErrorCodeV1::StaleRevision,
-                        corr,
-                        FamilyFieldV1::Operands,
-                        "expected block instance revision changed before acknowledgement",
                         false,
                     ));
                 }
@@ -1104,7 +1117,7 @@ pub mod v1 {
                     instance_ids,
                     ..
                 } => {
-                    if !computed.definitions_by_id.contains_key(definition_id) {
+                    if live_table.definition(*definition_id).is_none() {
                         return Err(make_error(
                             ErrorCodeV1::DefinitionNotFound,
                             corr,
@@ -1114,7 +1127,7 @@ pub mod v1 {
                         ));
                     }
                     for inst_id in instance_ids {
-                        let Some(inst) = live_inst_by_id.get(inst_id) else {
+                        let Some(inst) = live_table.instance(*inst_id) else {
                             return Err(make_error(
                                 ErrorCodeV1::StaleRevision,
                                 corr,
@@ -1123,7 +1136,7 @@ pub mod v1 {
                                 false,
                             ));
                         };
-                        if inst.definition_id != *definition_id || !inst.visible || inst.locked {
+                        if inst.definition_id != *definition_id || !inst.state.is_selectable() {
                             return Err(make_error(
                                 ErrorCodeV1::StaleRevision,
                                 corr,
@@ -1135,7 +1148,7 @@ pub mod v1 {
                     }
                 }
                 FamilyPlanV1::Insert { definition_id, .. } => {
-                    if !computed.definitions_by_id.contains_key(definition_id) {
+                    if live_table.definition(*definition_id).is_none() {
                         return Err(make_error(
                             ErrorCodeV1::DefinitionNotFound,
                             corr,
@@ -1150,7 +1163,7 @@ pub mod v1 {
                     old_name,
                     new_name,
                 } => {
-                    let Some(def) = computed.definitions_by_id.get(definition_id) else {
+                    let Some(def) = live_table.definition(*definition_id) else {
                         return Err(make_error(
                             ErrorCodeV1::DefinitionNotFound,
                             corr,
@@ -1168,21 +1181,19 @@ pub mod v1 {
                             false,
                         ));
                     }
-                    let new_lower = new_name.trim().to_lowercase();
-                    if computed.definitions_by_id.values().any(|other| {
-                        other.definition_id != *definition_id
-                            && other.name.trim().to_lowercase() == new_lower
-                    }) {
-                        return Err(make_error(
-                            ErrorCodeV1::DuplicateDefinitionName,
-                            corr,
-                            FamilyFieldV1::SuppliedName,
-                            format!(
-                                "BlockManager: a block definition named '{}' already exists",
-                                bounded_preview(new_name)
-                            ),
-                            false,
-                        ));
+                    if let Some(other) = live_table.definition_by_name(new_name) {
+                        if other.id != *definition_id {
+                            return Err(make_error(
+                                ErrorCodeV1::DuplicateDefinitionName,
+                                corr,
+                                FamilyFieldV1::SuppliedName,
+                                format!(
+                                    "BlockManager: a block definition named '{}' already exists",
+                                    bounded_preview(new_name)
+                                ),
+                                false,
+                            ));
+                        }
                     }
                 }
                 FamilyPlanV1::DeleteDefinition {
@@ -1190,7 +1201,7 @@ pub mod v1 {
                     deleted_instance_ids,
                     ..
                 } => {
-                    let Some(stats) = computed.stats_by_id.get(definition_id) else {
+                    if live_table.definition(*definition_id).is_none() {
                         return Err(make_error(
                             ErrorCodeV1::DefinitionNotFound,
                             corr,
@@ -1198,13 +1209,10 @@ pub mod v1 {
                             "target block definition vanished before Delete acknowledgement",
                             false,
                         ));
-                    };
-                    if !stats.nested_in_parents.is_empty() {
-                        let parent_names: Vec<&str> = stats
-                            .nested_in_parents
-                            .iter()
-                            .map(|p| p.name.as_str())
-                            .collect();
+                    }
+                    let parent_ids = live_table.nested_parent_definitions(*definition_id);
+                    if !parent_ids.is_empty() {
+                        let parent_names = resolve_definition_names(live_table, &parent_ids);
                         return Err(make_error(
                             ErrorCodeV1::DefinitionIsNested,
                             corr,
@@ -1216,10 +1224,10 @@ pub mod v1 {
                             false,
                         ));
                     }
-                    let live_for_def: BTreeSet<ObjectIdV1> = live_instances
-                        .iter()
-                        .filter(|inst| inst.definition_id == *definition_id)
-                        .map(|inst| inst.operand.object_id)
+                    let live_for_def: BTreeSet<ObjectIdV1> = live_table
+                        .instances_for_definition(*definition_id)
+                        .into_iter()
+                        .map(|inst| inst.id)
                         .collect();
                     let planned_set: BTreeSet<ObjectIdV1> =
                         deleted_instance_ids.iter().copied().collect();
@@ -1238,10 +1246,7 @@ pub mod v1 {
                     new_name,
                     ..
                 } => {
-                    if !computed
-                        .definitions_by_id
-                        .contains_key(source_definition_id)
-                    {
+                    if live_table.definition(*source_definition_id).is_none() {
                         return Err(make_error(
                             ErrorCodeV1::DefinitionNotFound,
                             corr,
@@ -1250,12 +1255,7 @@ pub mod v1 {
                             false,
                         ));
                     }
-                    let new_lower = new_name.trim().to_lowercase();
-                    if computed
-                        .definitions_by_id
-                        .values()
-                        .any(|d| d.name.trim().to_lowercase() == new_lower)
-                    {
+                    if live_table.definition_by_name(new_name).is_some() {
                         return Err(make_error(
                             ErrorCodeV1::DuplicateDefinitionName,
                             corr,
@@ -1268,13 +1268,21 @@ pub mod v1 {
                         ));
                     }
                 }
+                FamilyPlanV1::UpdateMetadata { definition_id, .. } => {
+                    if live_table.definition(*definition_id).is_none() {
+                        return Err(make_error(
+                            ErrorCodeV1::DefinitionNotFound,
+                            corr,
+                            FamilyFieldV1::Definitions,
+                            "target block definition vanished before UpdateMetadata acknowledgement",
+                            false,
+                        ));
+                    }
+                }
                 FamilyPlanV1::PurgeUnused { purged_definitions } => {
                     let planned_ids: BTreeSet<DefinitionIdV1> =
                         purged_definitions.iter().map(|(id, _)| *id).collect();
-                    let live_purgeable = compute_purgeable_definitions(
-                        &computed.definitions_by_id,
-                        &computed.stats_by_id,
-                    );
+                    let live_purgeable = compute_purgeable_definitions(live_table);
                     let live_ids: BTreeSet<DefinitionIdV1> =
                         live_purgeable.iter().map(|(id, _)| *id).collect();
                     if planned_ids != live_ids {
@@ -1289,6 +1297,230 @@ pub mod v1 {
                 }
             }
             Ok(())
+        }
+
+        /// Atomically applies this validated plan against a shared [`BlockTable`].
+        pub fn apply_to_table(&self, table: &mut BlockTable) -> Result<AppliedPlanV1, ErrorV1> {
+            self.validate()?;
+            let corr = Some(self.correlation);
+            let mut working = table.clone();
+
+            let applied = match &self.family {
+                FamilyPlanV1::SelectInstances {
+                    definition_id,
+                    instance_ids,
+                    ..
+                } => {
+                    if working.definition(*definition_id).is_none() {
+                        return Err(make_error(
+                            ErrorCodeV1::DefinitionNotFound,
+                            corr,
+                            FamilyFieldV1::Definitions,
+                            "target block definition was not found",
+                            false,
+                        ));
+                    }
+                    for &inst_id in instance_ids {
+                        let Some(inst) = working.instance(inst_id) else {
+                            return Err(make_error(
+                                ErrorCodeV1::StaleRevision,
+                                corr,
+                                FamilyFieldV1::Instances,
+                                "selected block instance was not found",
+                                false,
+                            ));
+                        };
+                        if inst.definition_id != *definition_id || !inst.state.is_selectable() {
+                            return Err(make_error(
+                                ErrorCodeV1::StaleRevision,
+                                corr,
+                                FamilyFieldV1::Instances,
+                                "selected block instance is no longer selectable",
+                                false,
+                            ));
+                        }
+                    }
+                    AppliedPlanV1::Selection {
+                        instance_ids: instance_ids.clone(),
+                    }
+                }
+                FamilyPlanV1::Insert { definition_id, .. } => {
+                    if working.definition(*definition_id).is_none() {
+                        return Err(make_error(
+                            ErrorCodeV1::DefinitionNotFound,
+                            corr,
+                            FamilyFieldV1::Definitions,
+                            "target block definition was not found",
+                            false,
+                        ));
+                    }
+                    AppliedPlanV1::InsertIntent {
+                        definition_id: *definition_id,
+                    }
+                }
+                FamilyPlanV1::Rename {
+                    definition_id,
+                    old_name,
+                    new_name,
+                } => {
+                    let Some(existing) = working.definition(*definition_id) else {
+                        return Err(make_error(
+                            ErrorCodeV1::DefinitionNotFound,
+                            corr,
+                            FamilyFieldV1::Definitions,
+                            "target block definition was not found",
+                            false,
+                        ));
+                    };
+                    if existing.name != *old_name {
+                        return Err(make_error(
+                            ErrorCodeV1::StaleRevision,
+                            corr,
+                            FamilyFieldV1::Definitions,
+                            "block definition name changed before Rename apply",
+                            false,
+                        ));
+                    }
+                    let applied_name = working
+                        .rename_definition(*definition_id, new_name)
+                        .map_err(|err| map_block_error(err, corr, FamilyFieldV1::SuppliedName))?;
+                    AppliedPlanV1::Renamed {
+                        definition_id: *definition_id,
+                        new_name: applied_name,
+                    }
+                }
+                FamilyPlanV1::DeleteDefinition {
+                    definition_id,
+                    deleted_instance_ids,
+                    ..
+                } => {
+                    if working.definition(*definition_id).is_none() {
+                        return Err(make_error(
+                            ErrorCodeV1::DefinitionNotFound,
+                            corr,
+                            FamilyFieldV1::Definitions,
+                            "target block definition was not found",
+                            false,
+                        ));
+                    }
+                    if !working.nested_parent_definitions(*definition_id).is_empty() {
+                        return Err(make_error(
+                            ErrorCodeV1::DefinitionIsNested,
+                            corr,
+                            FamilyFieldV1::Definitions,
+                            "cannot delete definition while nested inside another definition",
+                            false,
+                        ));
+                    }
+                    for &inst_id in deleted_instance_ids {
+                        let inst = working
+                            .remove_instance(inst_id)
+                            .map_err(|err| map_block_error(err, corr, FamilyFieldV1::Instances))?;
+                        if inst.definition_id != *definition_id {
+                            return Err(make_error(
+                                ErrorCodeV1::StaleRevision,
+                                corr,
+                                FamilyFieldV1::Instances,
+                                "instance definition changed before Delete apply",
+                                false,
+                            ));
+                        }
+                    }
+                    working
+                        .remove_definition(*definition_id)
+                        .map_err(|err| map_block_error(err, corr, FamilyFieldV1::Definitions))?;
+                    AppliedPlanV1::Deleted {
+                        definition_id: *definition_id,
+                    }
+                }
+                FamilyPlanV1::Duplicate {
+                    source_definition_id,
+                    new_name,
+                    ..
+                } => {
+                    if working.definition_by_name(new_name).is_some() {
+                        return Err(make_error(
+                            ErrorCodeV1::DuplicateDefinitionName,
+                            corr,
+                            FamilyFieldV1::SuppliedName,
+                            format!(
+                                "BlockManager: a block definition named '{}' already exists",
+                                bounded_preview(new_name)
+                            ),
+                            false,
+                        ));
+                    }
+                    let new_definition_id = working
+                        .clone_definition_unique(*source_definition_id, Some(new_name))
+                        .map_err(|err| map_block_error(err, corr, FamilyFieldV1::SuppliedName))?;
+                    AppliedPlanV1::Duplicated { new_definition_id }
+                }
+                FamilyPlanV1::UpdateMetadata {
+                    definition_id,
+                    description,
+                    url,
+                    url_description,
+                    base_point,
+                    link_mode,
+                    link_path,
+                } => {
+                    working
+                        .update_definition_metadata(
+                            *definition_id,
+                            description.clone(),
+                            url.clone(),
+                            url_description.clone(),
+                            *base_point,
+                            *link_mode,
+                            link_path.clone(),
+                        )
+                        .map_err(|err| map_block_error(err, corr, FamilyFieldV1::Metadata))?;
+                    AppliedPlanV1::MetadataUpdated {
+                        definition_id: *definition_id,
+                    }
+                }
+                FamilyPlanV1::PurgeUnused { purged_definitions } => {
+                    let mut remaining: Vec<DefinitionIdV1> =
+                        purged_definitions.iter().map(|(id, _)| *id).collect();
+                    let mut purged_ids = Vec::with_capacity(remaining.len());
+                    while !remaining.is_empty() {
+                        let mut next_remaining = Vec::new();
+                        let mut removed_any = false;
+                        for def_id in remaining {
+                            match working.remove_definition(def_id) {
+                                Ok(_) => {
+                                    purged_ids.push(def_id);
+                                    removed_any = true;
+                                }
+                                Err(BlockError::DefinitionInUse) => {
+                                    next_remaining.push(def_id);
+                                }
+                                Err(err) => {
+                                    return Err(map_block_error(
+                                        err,
+                                        corr,
+                                        FamilyFieldV1::Definitions,
+                                    ));
+                                }
+                            }
+                        }
+                        if !removed_any {
+                            return Err(make_error(
+                                ErrorCodeV1::DefinitionIsNested,
+                                corr,
+                                FamilyFieldV1::Definitions,
+                                "PurgeUnused target definition is still in use",
+                                false,
+                            ));
+                        }
+                        remaining = next_remaining;
+                    }
+                    AppliedPlanV1::Purged { purged_ids }
+                }
+            };
+
+            *table = working;
+            Ok(applied)
         }
     }
 
@@ -1317,6 +1549,15 @@ pub mod v1 {
             source_definition_id: DefinitionIdV1,
             new_name: String,
         },
+        UpdateMetadata {
+            definition_id: DefinitionIdV1,
+            description: String,
+            url: String,
+            url_description: String,
+            base_point: [f64; 3],
+            link_mode: BlockLinkMode,
+            link_path: Option<String>,
+        },
         PurgeUnused,
     }
 
@@ -1337,11 +1578,11 @@ pub mod v1 {
             candidate_ids: Vec<DefinitionIdV1>,
             candidate_names: Vec<String>,
         },
-        AwaitService(PendingAction),
+        AwaitService(Box<PendingAction>),
         Closed,
     }
 
-    /// Independent offline V1 command session for `BlockManager`.
+    /// Independent offline V1 command session for `BlockManager` backed by [`BlockTable`].
     #[derive(Clone, Debug)]
     pub struct Session {
         session_id: u64,
@@ -1349,8 +1590,7 @@ pub mod v1 {
         document_revision: u64,
         last_request_id: u64,
         next_service_request_id: u64,
-        definitions: Vec<BlockDefinitionFactV1>,
-        top_level_instances: Vec<BlockInstanceFactV1>,
+        table: BlockTable,
         query: BlockQueryV1,
         selected_definition: Option<DefinitionIdV1>,
         last_info: Option<DefinitionInfoV1>,
@@ -1373,7 +1613,7 @@ pub mod v1 {
                     false,
                 ));
             }
-            if input.correlation.session_id == 0 || is_nil_id(input.correlation.document_id) {
+            if input.correlation.session_id == 0 || is_nil_doc_id(input.correlation.document_id) {
                 return Err(make_error(
                     ErrorCodeV1::InvalidIdentity,
                     corr,
@@ -1424,11 +1664,7 @@ pub mod v1 {
             )?;
 
             let operand_records = count_operand_records(&input.operands, corr)?;
-            let snapshot_records = count_snapshot_records(
-                &input.family.definitions,
-                &input.family.top_level_instances,
-                corr,
-            )?;
+            let snapshot_records = count_table_records(&input.family.table, corr)?;
             let total_records = checked_sum(
                 &[operand_records, snapshot_records],
                 corr,
@@ -1443,6 +1679,7 @@ pub mod v1 {
                     false,
                 ));
             }
+            validate_table_bounds(&input.family.table, corr)?;
 
             if descriptor().validate().is_err() {
                 return Err(make_error(
@@ -1454,12 +1691,7 @@ pub mod v1 {
                 ));
             }
 
-            let computed = compute_snapshot(
-                &input.family.definitions,
-                &input.family.top_level_instances,
-                corr,
-            )?;
-            let view = build_view(&computed, &input.family.query);
+            let view = build_view(&input.family.table, &input.family.query);
             let selected_definition = view.rows.first().map(|r| r.definition_id);
 
             let session = Self {
@@ -1468,14 +1700,13 @@ pub mod v1 {
                 document_revision: input.correlation.document_revision,
                 last_request_id: 1,
                 next_service_request_id: 1,
-                definitions: input.family.definitions,
-                top_level_instances: input.family.top_level_instances,
+                table: input.family.table,
                 query: input.family.query,
                 selected_definition,
                 last_info: None,
                 phase: Phase::Panel,
             };
-            let prompt = session.build_prompt(&computed);
+            let prompt = session.build_prompt();
             let actions = session.current_actions();
             Ok((
                 session,
@@ -1516,7 +1747,7 @@ pub mod v1 {
                 ));
             }
             validate_event_value(&event.value, corr)?;
-            if event.correlation.session_id == 0 || is_nil_id(event.correlation.document_id) {
+            if event.correlation.session_id == 0 || is_nil_doc_id(event.correlation.document_id) {
                 return Err(make_error(
                     ErrorCodeV1::InvalidIdentity,
                     corr,
@@ -1618,6 +1849,11 @@ pub mod v1 {
             }
         }
 
+        /// Shared block table snapshot held by the session.
+        pub const fn table(&self) -> &BlockTable {
+            &self.table
+        }
+
         /// Current query state.
         pub const fn query(&self) -> &BlockQueryV1 {
             &self.query
@@ -1714,11 +1950,6 @@ pub mod v1 {
             correlation: CorrelationV1,
             parsed: ParsedInputV1,
         ) -> Result<StepV1, ErrorV1> {
-            let computed = compute_snapshot(
-                &self.definitions,
-                &self.top_level_instances,
-                Some(correlation),
-            )?;
             match parsed {
                 ParsedInputV1::Enter => {
                     self.last_request_id = correlation.request_id;
@@ -1732,40 +1963,32 @@ pub mod v1 {
                 ParsedInputV1::SetSearch(search) => {
                     self.last_request_id = correlation.request_id;
                     self.query.search = search;
-                    Ok(self.panel_step(correlation, &computed, None))
+                    Ok(self.panel_step(correlation, None))
                 }
                 ParsedInputV1::SetShowUnused(show_unused) => {
                     self.last_request_id = correlation.request_id;
                     self.query.show_unused = show_unused;
-                    Ok(self.panel_step(correlation, &computed, None))
+                    Ok(self.panel_step(correlation, None))
                 }
                 ParsedInputV1::SetShowNestedMembers(show_nested_members) => {
                     self.last_request_id = correlation.request_id;
                     self.query.show_nested_members = show_nested_members;
-                    Ok(self.panel_step(correlation, &computed, None))
+                    Ok(self.panel_step(correlation, None))
                 }
                 ParsedInputV1::SelectRow(def_id) => {
                     self.last_request_id = correlation.request_id;
-                    if !computed.definitions_by_id.contains_key(&def_id) {
-                        return Ok(StepV1 {
-                            schema_version: SCHEMA_VERSION_V1,
+                    if self.table.definition(def_id).is_none() {
+                        return Ok(refused_non_terminal(
                             correlation,
-                            outcome: StepOutcomeV1::Refused {
-                                error: make_error(
-                                    ErrorCodeV1::DefinitionNotFound,
-                                    Some(correlation),
-                                    FamilyFieldV1::Definitions,
-                                    "BlockManager: block definition not found",
-                                    true,
-                                ),
-                                terminal: false,
-                            },
-                        });
+                            ErrorCodeV1::DefinitionNotFound,
+                            FamilyFieldV1::Definitions,
+                            "BlockManager: block definition not found",
+                        ));
                     }
                     self.selected_definition = Some(def_id);
-                    Ok(self.panel_step(correlation, &computed, None))
+                    Ok(self.panel_step(correlation, None))
                 }
-                ParsedInputV1::Action(action) => self.handle_action(correlation, &computed, action),
+                ParsedInputV1::Action(action) => self.handle_action(correlation, action),
                 ParsedInputV1::Text(_)
                 | ParsedInputV1::Point(_)
                 | ParsedInputV1::Scalar(_)
@@ -1780,7 +2003,7 @@ pub mod v1 {
                         "BlockManager: choose an action, filter, or Cancel",
                         true,
                     );
-                    Ok(self.panel_step(correlation, &computed, Some(err)))
+                    Ok(self.panel_step(correlation, Some(err)))
                 }
                 ParsedInputV1::Cancel => {
                     self.last_request_id = correlation.request_id;
@@ -1797,13 +2020,12 @@ pub mod v1 {
         fn handle_action(
             &mut self,
             correlation: CorrelationV1,
-            computed: &ComputedSnapshot,
             action: BlockActionV1,
         ) -> Result<StepV1, ErrorV1> {
             match action {
                 BlockActionV1::Info { definition_id } => {
                     self.last_request_id = correlation.request_id;
-                    let Some(info) = build_definition_info(computed, definition_id) else {
+                    let Some(info) = build_definition_info(&self.table, definition_id) else {
                         return Ok(refused_non_terminal(
                             correlation,
                             ErrorCodeV1::DefinitionNotFound,
@@ -1813,10 +2035,10 @@ pub mod v1 {
                     };
                     self.selected_definition = Some(definition_id);
                     self.last_info = Some(info);
-                    Ok(self.panel_step(correlation, computed, None))
+                    Ok(self.panel_step(correlation, None))
                 }
                 BlockActionV1::SelectInstances { definition_id } => {
-                    if !computed.definitions_by_id.contains_key(&definition_id) {
+                    if self.table.definition(definition_id).is_none() {
                         self.last_request_id = correlation.request_id;
                         return Ok(refused_non_terminal(
                             correlation,
@@ -1826,12 +2048,10 @@ pub mod v1 {
                         ));
                     }
                     let selectable: Vec<ObjectIdV1> = self
-                        .top_level_instances
-                        .iter()
-                        .filter(|inst| {
-                            inst.definition_id == definition_id && inst.visible && !inst.locked
-                        })
-                        .map(|inst| inst.operand.object_id)
+                        .table
+                        .selectable_instances_for_definition(definition_id)
+                        .into_iter()
+                        .map(|inst| inst.id)
                         .collect();
                     if selectable.is_empty() {
                         self.last_request_id = correlation.request_id;
@@ -1854,7 +2074,7 @@ pub mod v1 {
                     )
                 }
                 BlockActionV1::Insert { definition_id } => {
-                    if !computed.definitions_by_id.contains_key(&definition_id) {
+                    if self.table.definition(definition_id).is_none() {
                         self.last_request_id = correlation.request_id;
                         return Ok(refused_non_terminal(
                             correlation,
@@ -1876,7 +2096,7 @@ pub mod v1 {
                     definition_id,
                     new_name,
                 } => {
-                    if !computed.definitions_by_id.contains_key(&definition_id) {
+                    if self.table.definition(definition_id).is_none() {
                         self.last_request_id = correlation.request_id;
                         return Ok(refused_non_terminal(
                             correlation,
@@ -1894,20 +2114,20 @@ pub mod v1 {
                                 schema_version: SCHEMA_VERSION_V1,
                                 correlation,
                                 outcome: StepOutcomeV1::AwaitInput {
-                                    prompt: self.build_prompt(computed),
+                                    prompt: self.build_prompt(),
                                     diagnostic: None,
                                     actions: self.current_actions(),
                                 },
                             })
                         }
-                        Some(raw) => self.submit_rename(correlation, computed, definition_id, &raw),
+                        Some(raw) => self.submit_rename(correlation, definition_id, &raw),
                     }
                 }
                 BlockActionV1::Duplicate {
                     definition_id,
                     new_name,
                 } => {
-                    let Some(source) = computed.definitions_by_id.get(&definition_id) else {
+                    let Some(source) = self.table.definition(definition_id) else {
                         self.last_request_id = correlation.request_id;
                         return Ok(refused_non_terminal(
                             correlation,
@@ -1916,12 +2136,7 @@ pub mod v1 {
                             "BlockManager: block definition not found",
                         ));
                     };
-                    let existing_lower: BTreeSet<String> = computed
-                        .definitions_by_id
-                        .values()
-                        .map(|d| d.name.trim().to_lowercase())
-                        .collect();
-                    let suggested = unique_duplicate_name(&source.name, &existing_lower);
+                    let suggested = unique_duplicate_name(&source.name, &self.table);
                     match new_name {
                         None => {
                             self.last_request_id = correlation.request_id;
@@ -1934,19 +2149,17 @@ pub mod v1 {
                                 schema_version: SCHEMA_VERSION_V1,
                                 correlation,
                                 outcome: StepOutcomeV1::AwaitInput {
-                                    prompt: self.build_prompt(computed),
+                                    prompt: self.build_prompt(),
                                     diagnostic: None,
                                     actions: self.current_actions(),
                                 },
                             })
                         }
-                        Some(raw) => {
-                            self.submit_duplicate(correlation, computed, definition_id, &raw)
-                        }
+                        Some(raw) => self.submit_duplicate(correlation, definition_id, &raw),
                     }
                 }
                 BlockActionV1::Delete { definition_id } => {
-                    let Some(def) = computed.definitions_by_id.get(&definition_id) else {
+                    let Some(def) = self.table.definition(definition_id) else {
                         self.last_request_id = correlation.request_id;
                         return Ok(refused_non_terminal(
                             correlation,
@@ -1955,25 +2168,20 @@ pub mod v1 {
                             "BlockManager: block definition not found",
                         ));
                     };
-                    if let Some(stat) = computed.stats_by_id.get(&definition_id) {
-                        if !stat.nested_in_parents.is_empty() {
-                            self.last_request_id = correlation.request_id;
-                            let parents: Vec<&str> = stat
-                                .nested_in_parents
-                                .iter()
-                                .map(|p| p.name.as_str())
-                                .collect();
-                            return Ok(refused_non_terminal(
-                                correlation,
-                                ErrorCodeV1::DefinitionIsNested,
-                                FamilyFieldV1::Definitions,
-                                format!(
-                                    "BlockManager: cannot delete '{}' because it is nested inside: {}",
-                                    def.name,
-                                    parents.join(", ")
-                                ),
-                            ));
-                        }
+                    let parent_ids = self.table.nested_parent_definitions(definition_id);
+                    if !parent_ids.is_empty() {
+                        self.last_request_id = correlation.request_id;
+                        let parent_names = resolve_definition_names(&self.table, &parent_ids);
+                        return Ok(refused_non_terminal(
+                            correlation,
+                            ErrorCodeV1::DefinitionIsNested,
+                            FamilyFieldV1::Definitions,
+                            format!(
+                                "BlockManager: cannot delete '{}' because it is nested inside: {}",
+                                def.name,
+                                parent_names.join(", ")
+                            ),
+                        ));
                     }
                     self.last_request_id = correlation.request_id;
                     self.selected_definition = Some(definition_id);
@@ -1982,17 +2190,88 @@ pub mod v1 {
                         schema_version: SCHEMA_VERSION_V1,
                         correlation,
                         outcome: StepOutcomeV1::AwaitInput {
-                            prompt: self.build_prompt(computed),
+                            prompt: self.build_prompt(),
                             diagnostic: None,
                             actions: self.current_actions(),
                         },
                     })
                 }
+                BlockActionV1::UpdateMetadata {
+                    definition_id,
+                    description,
+                    url,
+                    url_description,
+                    base_point,
+                    link_mode,
+                    link_path,
+                } => {
+                    let Some(def) = self.table.definition(definition_id) else {
+                        self.last_request_id = correlation.request_id;
+                        return Ok(refused_non_terminal(
+                            correlation,
+                            ErrorCodeV1::DefinitionNotFound,
+                            FamilyFieldV1::Definitions,
+                            "BlockManager: block definition not found",
+                        ));
+                    };
+                    let mut payload_bytes = 0usize;
+                    if let Err(err) = validate_metadata_fields(
+                        &description,
+                        &url,
+                        &url_description,
+                        base_point,
+                        link_path.as_deref(),
+                        &mut payload_bytes,
+                        Some(correlation),
+                    ) {
+                        self.last_request_id = correlation.request_id;
+                        return Ok(StepV1 {
+                            schema_version: SCHEMA_VERSION_V1,
+                            correlation,
+                            outcome: StepOutcomeV1::Refused {
+                                error: err,
+                                terminal: false,
+                            },
+                        });
+                    }
+                    if metadata_matches(
+                        def,
+                        &description,
+                        &url,
+                        &url_description,
+                        base_point,
+                        link_mode,
+                        &link_path,
+                    ) {
+                        self.last_request_id = correlation.request_id;
+                        self.phase = Phase::Closed;
+                        return Ok(StepV1 {
+                            schema_version: SCHEMA_VERSION_V1,
+                            correlation,
+                            outcome: StepOutcomeV1::NoChange {
+                                reason: FamilyNoChangeV1::MetadataUnchanged,
+                            },
+                        });
+                    }
+                    self.start_service(
+                        correlation,
+                        ServiceActionKindV1::UpdateMetadata,
+                        Some(definition_id),
+                        Vec::new(),
+                        Vec::new(),
+                        PendingServiceAction::UpdateMetadata {
+                            definition_id,
+                            description,
+                            url,
+                            url_description,
+                            base_point,
+                            link_mode,
+                            link_path,
+                        },
+                    )
+                }
                 BlockActionV1::PurgeUnused => {
-                    let purgeable = compute_purgeable_definitions(
-                        &computed.definitions_by_id,
-                        &computed.stats_by_id,
-                    );
+                    let purgeable = compute_purgeable_definitions(&self.table);
                     if purgeable.is_empty() {
                         self.last_request_id = correlation.request_id;
                         self.phase = Phase::Closed;
@@ -2015,7 +2294,7 @@ pub mod v1 {
                         schema_version: SCHEMA_VERSION_V1,
                         correlation,
                         outcome: StepOutcomeV1::AwaitInput {
-                            prompt: self.build_prompt(computed),
+                            prompt: self.build_prompt(),
                             diagnostic: None,
                             actions: self.current_actions(),
                         },
@@ -2030,11 +2309,6 @@ pub mod v1 {
             definition_id: DefinitionIdV1,
             parsed: ParsedInputV1,
         ) -> Result<StepV1, ErrorV1> {
-            let computed = compute_snapshot(
-                &self.definitions,
-                &self.top_level_instances,
-                Some(correlation),
-            )?;
             match parsed {
                 ParsedInputV1::Enter => {
                     self.last_request_id = correlation.request_id;
@@ -2046,7 +2320,7 @@ pub mod v1 {
                     })
                 }
                 ParsedInputV1::SuppliedName(name) | ParsedInputV1::Text(name) => {
-                    self.submit_rename(correlation, &computed, definition_id, &name)
+                    self.submit_rename(correlation, definition_id, &name)
                 }
                 _ => {
                     self.last_request_id = correlation.request_id;
@@ -2061,7 +2335,7 @@ pub mod v1 {
                         schema_version: SCHEMA_VERSION_V1,
                         correlation,
                         outcome: StepOutcomeV1::AwaitInput {
-                            prompt: self.build_prompt(&computed),
+                            prompt: self.build_prompt(),
                             diagnostic: Some(err),
                             actions: self.current_actions(),
                         },
@@ -2077,14 +2351,9 @@ pub mod v1 {
             suggested_name: String,
             parsed: ParsedInputV1,
         ) -> Result<StepV1, ErrorV1> {
-            let computed = compute_snapshot(
-                &self.definitions,
-                &self.top_level_instances,
-                Some(correlation),
-            )?;
             match parsed {
                 ParsedInputV1::Enter => {
-                    self.submit_duplicate(correlation, &computed, definition_id, &suggested_name)
+                    self.submit_duplicate(correlation, definition_id, &suggested_name)
                 }
                 ParsedInputV1::SuppliedName(name) | ParsedInputV1::Text(name) => {
                     let chosen = if strip(&name).is_empty() {
@@ -2092,7 +2361,7 @@ pub mod v1 {
                     } else {
                         name
                     };
-                    self.submit_duplicate(correlation, &computed, definition_id, &chosen)
+                    self.submit_duplicate(correlation, definition_id, &chosen)
                 }
                 _ => {
                     self.last_request_id = correlation.request_id;
@@ -2107,7 +2376,7 @@ pub mod v1 {
                         schema_version: SCHEMA_VERSION_V1,
                         correlation,
                         outcome: StepOutcomeV1::AwaitInput {
-                            prompt: self.build_prompt(&computed),
+                            prompt: self.build_prompt(),
                             diagnostic: Some(err),
                             actions: self.current_actions(),
                         },
@@ -2122,18 +2391,13 @@ pub mod v1 {
             definition_id: DefinitionIdV1,
             parsed: ParsedInputV1,
         ) -> Result<StepV1, ErrorV1> {
-            let computed = compute_snapshot(
-                &self.definitions,
-                &self.top_level_instances,
-                Some(correlation),
-            )?;
             match parse_yes_no_default_no(&parsed) {
                 Some(true) => {
                     let instance_ids: Vec<ObjectIdV1> = self
-                        .top_level_instances
-                        .iter()
-                        .filter(|inst| inst.definition_id == definition_id)
-                        .map(|inst| inst.operand.object_id)
+                        .table
+                        .instances_for_definition(definition_id)
+                        .into_iter()
+                        .map(|inst| inst.id)
                         .collect();
                     self.start_service(
                         correlation,
@@ -2147,7 +2411,7 @@ pub mod v1 {
                 Some(false) => {
                     self.last_request_id = correlation.request_id;
                     self.phase = Phase::Panel;
-                    Ok(self.panel_step(correlation, &computed, None))
+                    Ok(self.panel_step(correlation, None))
                 }
                 None => {
                     self.last_request_id = correlation.request_id;
@@ -2162,7 +2426,7 @@ pub mod v1 {
                         schema_version: SCHEMA_VERSION_V1,
                         correlation,
                         outcome: StepOutcomeV1::AwaitInput {
-                            prompt: self.build_prompt(&computed),
+                            prompt: self.build_prompt(),
                             diagnostic: Some(err),
                             actions: self.current_actions(),
                         },
@@ -2178,11 +2442,6 @@ pub mod v1 {
             _candidate_names: Vec<String>,
             parsed: ParsedInputV1,
         ) -> Result<StepV1, ErrorV1> {
-            let computed = compute_snapshot(
-                &self.definitions,
-                &self.top_level_instances,
-                Some(correlation),
-            )?;
             match parse_yes_no_default_yes(&parsed) {
                 Some(true) => self.start_service(
                     correlation,
@@ -2195,7 +2454,7 @@ pub mod v1 {
                 Some(false) => {
                     self.last_request_id = correlation.request_id;
                     self.phase = Phase::Panel;
-                    Ok(self.panel_step(correlation, &computed, None))
+                    Ok(self.panel_step(correlation, None))
                 }
                 None => {
                     self.last_request_id = correlation.request_id;
@@ -2210,7 +2469,7 @@ pub mod v1 {
                         schema_version: SCHEMA_VERSION_V1,
                         correlation,
                         outcome: StepOutcomeV1::AwaitInput {
-                            prompt: self.build_prompt(&computed),
+                            prompt: self.build_prompt(),
                             diagnostic: Some(err),
                             actions: self.current_actions(),
                         },
@@ -2222,22 +2481,29 @@ pub mod v1 {
         fn submit_rename(
             &mut self,
             correlation: CorrelationV1,
-            computed: &ComputedSnapshot,
             definition_id: DefinitionIdV1,
             raw_name: &str,
         ) -> Result<StepV1, ErrorV1> {
-            let trimmed = strip(raw_name);
-            if trimmed.is_empty() {
-                self.last_request_id = correlation.request_id;
-                self.phase = Phase::Panel;
-                return Ok(refused_non_terminal(
-                    correlation,
-                    ErrorCodeV1::EmptyDefinitionName,
-                    FamilyFieldV1::SuppliedName,
-                    "BlockManager: block definition name cannot be empty",
-                ));
-            }
-            let Some(current_def) = computed.definitions_by_id.get(&definition_id) else {
+            let normalized = match validate_def_name_value(
+                raw_name,
+                Some(correlation),
+                FamilyFieldV1::SuppliedName,
+            ) {
+                Ok(name) => name,
+                Err(err) => {
+                    self.last_request_id = correlation.request_id;
+                    self.phase = Phase::Panel;
+                    return Ok(StepV1 {
+                        schema_version: SCHEMA_VERSION_V1,
+                        correlation,
+                        outcome: StepOutcomeV1::Refused {
+                            error: err,
+                            terminal: false,
+                        },
+                    });
+                }
+            };
+            let Some(current_def) = self.table.definition(definition_id) else {
                 self.last_request_id = correlation.request_id;
                 self.phase = Phase::Panel;
                 return Ok(refused_non_terminal(
@@ -2247,24 +2513,7 @@ pub mod v1 {
                     "BlockManager: block definition not found",
                 ));
             };
-            let target_lower = trimmed.to_lowercase();
-            if computed.definitions_by_id.values().any(|other| {
-                other.definition_id != definition_id
-                    && other.name.trim().to_lowercase() == target_lower
-            }) {
-                self.last_request_id = correlation.request_id;
-                self.phase = Phase::Panel;
-                return Ok(refused_non_terminal(
-                    correlation,
-                    ErrorCodeV1::DuplicateDefinitionName,
-                    FamilyFieldV1::SuppliedName,
-                    format!(
-                        "BlockManager: a block definition named '{}' already exists",
-                        bounded_preview(trimmed)
-                    ),
-                ));
-            }
-            if current_def.name == trimmed {
+            if current_def.name == normalized {
                 self.last_request_id = correlation.request_id;
                 self.phase = Phase::Closed;
                 return Ok(StepV1 {
@@ -2272,6 +2521,19 @@ pub mod v1 {
                     correlation,
                     outcome: StepOutcomeV1::NoChange {
                         reason: FamilyNoChangeV1::NameUnchanged,
+                    },
+                });
+            }
+            let mut probe = self.table.clone();
+            if let Err(err) = probe.rename_definition(definition_id, &normalized) {
+                self.last_request_id = correlation.request_id;
+                self.phase = Phase::Panel;
+                return Ok(StepV1 {
+                    schema_version: SCHEMA_VERSION_V1,
+                    correlation,
+                    outcome: StepOutcomeV1::Refused {
+                        error: map_block_error(err, Some(correlation), FamilyFieldV1::SuppliedName),
+                        terminal: false,
                     },
                 });
             }
@@ -2283,7 +2545,7 @@ pub mod v1 {
                 Vec::new(),
                 PendingServiceAction::Rename {
                     definition_id,
-                    new_name: trimmed.to_string(),
+                    new_name: normalized,
                 },
             )
         }
@@ -2291,22 +2553,29 @@ pub mod v1 {
         fn submit_duplicate(
             &mut self,
             correlation: CorrelationV1,
-            computed: &ComputedSnapshot,
             definition_id: DefinitionIdV1,
             raw_name: &str,
         ) -> Result<StepV1, ErrorV1> {
-            let trimmed = strip(raw_name);
-            if trimmed.is_empty() {
-                self.last_request_id = correlation.request_id;
-                self.phase = Phase::Panel;
-                return Ok(refused_non_terminal(
-                    correlation,
-                    ErrorCodeV1::EmptyDefinitionName,
-                    FamilyFieldV1::SuppliedName,
-                    "BlockManager: duplicate block definition name cannot be empty",
-                ));
-            }
-            if !computed.definitions_by_id.contains_key(&definition_id) {
+            let normalized = match validate_def_name_value(
+                raw_name,
+                Some(correlation),
+                FamilyFieldV1::SuppliedName,
+            ) {
+                Ok(name) => name,
+                Err(err) => {
+                    self.last_request_id = correlation.request_id;
+                    self.phase = Phase::Panel;
+                    return Ok(StepV1 {
+                        schema_version: SCHEMA_VERSION_V1,
+                        correlation,
+                        outcome: StepOutcomeV1::Refused {
+                            error: err,
+                            terminal: false,
+                        },
+                    });
+                }
+            };
+            if self.table.definition(definition_id).is_none() {
                 self.last_request_id = correlation.request_id;
                 self.phase = Phase::Panel;
                 return Ok(refused_non_terminal(
@@ -2316,12 +2585,7 @@ pub mod v1 {
                     "BlockManager: block definition not found",
                 ));
             }
-            let target_lower = trimmed.to_lowercase();
-            if computed
-                .definitions_by_id
-                .values()
-                .any(|other| other.name.trim().to_lowercase() == target_lower)
-            {
+            if self.table.definition_by_name(&normalized).is_some() {
                 self.last_request_id = correlation.request_id;
                 self.phase = Phase::Panel;
                 return Ok(refused_non_terminal(
@@ -2330,7 +2594,7 @@ pub mod v1 {
                     FamilyFieldV1::SuppliedName,
                     format!(
                         "BlockManager: a block definition named '{}' already exists",
-                        bounded_preview(trimmed)
+                        bounded_preview(&normalized)
                     ),
                 ));
             }
@@ -2342,7 +2606,7 @@ pub mod v1 {
                 Vec::new(),
                 PendingServiceAction::Duplicate {
                     source_definition_id: definition_id,
-                    new_name: trimmed.to_string(),
+                    new_name: normalized,
                 },
             )
         }
@@ -2383,10 +2647,10 @@ pub mod v1 {
                 },
             };
             self.last_request_id = correlation.request_id;
-            self.phase = Phase::AwaitService(PendingAction {
+            self.phase = Phase::AwaitService(Box::new(PendingAction {
                 request: request.clone(),
                 action: pending_action,
-            });
+            }));
             Ok(StepV1 {
                 schema_version: SCHEMA_VERSION_V1,
                 correlation,
@@ -2400,7 +2664,7 @@ pub mod v1 {
             reply: ServiceReplyV1,
         ) -> Result<StepV1, ErrorV1> {
             let pending = match &self.phase {
-                Phase::AwaitService(p) => p.clone(),
+                Phase::AwaitService(p) => p.as_ref().clone(),
                 _ => {
                     return Err(make_error(
                         ErrorCodeV1::UnexpectedService,
@@ -2492,14 +2756,10 @@ pub mod v1 {
                         },
                     })
                 }
-                FamilyServiceResultV1::BlockStateVerified {
-                    definitions,
-                    top_level_instances,
-                } => {
-                    let live =
-                        compute_snapshot(&definitions, &top_level_instances, Some(correlation))?;
+                FamilyServiceResultV1::BlockStateVerified { table } => {
+                    validate_table_bounds(&table, Some(correlation))?;
                     let plan_or_no_change =
-                        self.build_plan(correlation, &pending.action, &live, &top_level_instances)?;
+                        self.build_plan(correlation, &pending.action, &table)?;
                     match plan_or_no_change {
                         Ok(plan) => {
                             plan.validate()?;
@@ -2529,12 +2789,11 @@ pub mod v1 {
             &self,
             correlation: CorrelationV1,
             action: &PendingServiceAction,
-            live: &ComputedSnapshot,
-            live_instances: &[BlockInstanceFactV1],
+            live_table: &BlockTable,
         ) -> Result<Result<PlanV1, FamilyNoChangeV1>, ErrorV1> {
             let plan = match action {
                 PendingServiceAction::SelectInstances { definition_id } => {
-                    let Some(def) = live.definitions_by_id.get(definition_id) else {
+                    let Some(def) = live_table.definition(*definition_id) else {
                         return Err(make_error(
                             ErrorCodeV1::DefinitionNotFound,
                             Some(correlation),
@@ -2547,20 +2806,23 @@ pub mod v1 {
                     let mut instance_ids = Vec::new();
                     let mut skipped_hidden = 0usize;
                     let mut skipped_locked = 0usize;
-                    for inst in live_instances {
-                        if inst.definition_id != *definition_id {
-                            continue;
+                    for inst in live_table.instances_for_definition(*definition_id) {
+                        match inst.state {
+                            ObjectState::Normal => {
+                                operands.push(OperandRefV1 {
+                                    object_id: inst.id,
+                                    revision: 1,
+                                    component: None,
+                                });
+                                instance_ids.push(inst.id);
+                            }
+                            ObjectState::Hidden => {
+                                skipped_hidden = skipped_hidden.saturating_add(1);
+                            }
+                            ObjectState::Locked => {
+                                skipped_locked = skipped_locked.saturating_add(1);
+                            }
                         }
-                        if !inst.visible {
-                            skipped_hidden = skipped_hidden.saturating_add(1);
-                            continue;
-                        }
-                        if inst.locked {
-                            skipped_locked = skipped_locked.saturating_add(1);
-                            continue;
-                        }
-                        operands.push(inst.operand);
-                        instance_ids.push(inst.operand.object_id);
                     }
                     if instance_ids.is_empty() {
                         return Ok(Err(FamilyNoChangeV1::NoSelectableInstances));
@@ -2581,7 +2843,7 @@ pub mod v1 {
                     }
                 }
                 PendingServiceAction::Insert { definition_id } => {
-                    let Some(def) = live.definitions_by_id.get(definition_id) else {
+                    let Some(def) = live_table.definition(*definition_id) else {
                         return Err(make_error(
                             ErrorCodeV1::DefinitionNotFound,
                             Some(correlation),
@@ -2606,7 +2868,7 @@ pub mod v1 {
                     definition_id,
                     new_name,
                 } => {
-                    let Some(def) = live.definitions_by_id.get(definition_id) else {
+                    let Some(def) = live_table.definition(*definition_id) else {
                         return Err(make_error(
                             ErrorCodeV1::DefinitionNotFound,
                             Some(correlation),
@@ -2615,25 +2877,16 @@ pub mod v1 {
                             false,
                         ));
                     };
-                    let new_lower = new_name.trim().to_lowercase();
-                    if live.definitions_by_id.values().any(|other| {
-                        other.definition_id != *definition_id
-                            && other.name.trim().to_lowercase() == new_lower
-                    }) {
-                        return Err(make_error(
-                            ErrorCodeV1::DuplicateDefinitionName,
-                            Some(correlation),
-                            FamilyFieldV1::SuppliedName,
-                            format!(
-                                "BlockManager: a block definition named '{}' already exists",
-                                bounded_preview(new_name)
-                            ),
-                            false,
-                        ));
-                    }
-                    if def.name == *new_name {
+                    let old_name = def.name.clone();
+                    if old_name == *new_name {
                         return Ok(Err(FamilyNoChangeV1::NameUnchanged));
                     }
+                    let mut probe = live_table.clone();
+                    probe
+                        .rename_definition(*definition_id, new_name)
+                        .map_err(|err| {
+                            map_block_error(err, Some(correlation), FamilyFieldV1::SuppliedName)
+                        })?;
                     PlanV1 {
                         schema_version: SCHEMA_VERSION_V1,
                         correlation,
@@ -2642,13 +2895,13 @@ pub mod v1 {
                         history_intent: HistoryIntentV1::ExistingSingleRecordOnApply,
                         family: FamilyPlanV1::Rename {
                             definition_id: *definition_id,
-                            old_name: def.name.clone(),
+                            old_name,
                             new_name: new_name.clone(),
                         },
                     }
                 }
                 PendingServiceAction::Delete { definition_id } => {
-                    let Some(def) = live.definitions_by_id.get(definition_id) else {
+                    let Some(def) = live_table.definition(*definition_id) else {
                         return Err(make_error(
                             ErrorCodeV1::DefinitionNotFound,
                             Some(correlation),
@@ -2657,33 +2910,30 @@ pub mod v1 {
                             false,
                         ));
                     };
-                    if let Some(stat) = live.stats_by_id.get(definition_id) {
-                        if !stat.nested_in_parents.is_empty() {
-                            let parents: Vec<&str> = stat
-                                .nested_in_parents
-                                .iter()
-                                .map(|p| p.name.as_str())
-                                .collect();
-                            return Err(make_error(
-                                ErrorCodeV1::DefinitionIsNested,
-                                Some(correlation),
-                                FamilyFieldV1::Definitions,
-                                format!(
-                                    "BlockManager: cannot delete '{}' because it is nested inside: {}",
-                                    def.name,
-                                    parents.join(", ")
-                                ),
-                                false,
-                            ));
-                        }
+                    let parent_ids = live_table.nested_parent_definitions(*definition_id);
+                    if !parent_ids.is_empty() {
+                        let parent_names = resolve_definition_names(live_table, &parent_ids);
+                        return Err(make_error(
+                            ErrorCodeV1::DefinitionIsNested,
+                            Some(correlation),
+                            FamilyFieldV1::Definitions,
+                            format!(
+                                "BlockManager: cannot delete '{}' because it is nested inside: {}",
+                                def.name,
+                                parent_names.join(", ")
+                            ),
+                            false,
+                        ));
                     }
                     let mut operands = Vec::new();
                     let mut deleted_ids = Vec::new();
-                    for inst in live_instances {
-                        if inst.definition_id == *definition_id {
-                            operands.push(inst.operand);
-                            deleted_ids.push(inst.operand.object_id);
-                        }
+                    for inst in live_table.instances_for_definition(*definition_id) {
+                        operands.push(OperandRefV1 {
+                            object_id: inst.id,
+                            revision: 1,
+                            component: None,
+                        });
+                        deleted_ids.push(inst.id);
                     }
                     PlanV1 {
                         schema_version: SCHEMA_VERSION_V1,
@@ -2702,7 +2952,7 @@ pub mod v1 {
                     source_definition_id,
                     new_name,
                 } => {
-                    let Some(def) = live.definitions_by_id.get(source_definition_id) else {
+                    let Some(def) = live_table.definition(*source_definition_id) else {
                         return Err(make_error(
                             ErrorCodeV1::DefinitionNotFound,
                             Some(correlation),
@@ -2711,12 +2961,7 @@ pub mod v1 {
                             false,
                         ));
                     };
-                    let new_lower = new_name.trim().to_lowercase();
-                    if live
-                        .definitions_by_id
-                        .values()
-                        .any(|other| other.name.trim().to_lowercase() == new_lower)
-                    {
+                    if live_table.definition_by_name(new_name).is_some() {
                         return Err(make_error(
                             ErrorCodeV1::DuplicateDefinitionName,
                             Some(correlation),
@@ -2728,6 +2973,12 @@ pub mod v1 {
                             false,
                         ));
                     }
+                    let mut probe = live_table.clone();
+                    probe
+                        .clone_definition_unique(*source_definition_id, Some(new_name))
+                        .map_err(|err| {
+                            map_block_error(err, Some(correlation), FamilyFieldV1::SuppliedName)
+                        })?;
                     PlanV1 {
                         schema_version: SCHEMA_VERSION_V1,
                         correlation,
@@ -2741,9 +2992,68 @@ pub mod v1 {
                         },
                     }
                 }
+                PendingServiceAction::UpdateMetadata {
+                    definition_id,
+                    description,
+                    url,
+                    url_description,
+                    base_point,
+                    link_mode,
+                    link_path,
+                } => {
+                    let Some(def) = live_table.definition(*definition_id) else {
+                        return Err(make_error(
+                            ErrorCodeV1::DefinitionNotFound,
+                            Some(correlation),
+                            FamilyFieldV1::Definitions,
+                            "BlockManager: target block definition no longer exists",
+                            false,
+                        ));
+                    };
+                    if metadata_matches(
+                        def,
+                        description,
+                        url,
+                        url_description,
+                        *base_point,
+                        *link_mode,
+                        link_path,
+                    ) {
+                        return Ok(Err(FamilyNoChangeV1::MetadataUnchanged));
+                    }
+                    let mut probe = live_table.clone();
+                    probe
+                        .update_definition_metadata(
+                            *definition_id,
+                            description.clone(),
+                            url.clone(),
+                            url_description.clone(),
+                            *base_point,
+                            *link_mode,
+                            link_path.clone(),
+                        )
+                        .map_err(|err| {
+                            map_block_error(err, Some(correlation), FamilyFieldV1::Metadata)
+                        })?;
+                    PlanV1 {
+                        schema_version: SCHEMA_VERSION_V1,
+                        correlation,
+                        expected_operands: Vec::new(),
+                        consume_ids: Vec::new(),
+                        history_intent: HistoryIntentV1::ExistingSingleRecordOnApply,
+                        family: FamilyPlanV1::UpdateMetadata {
+                            definition_id: *definition_id,
+                            description: description.clone(),
+                            url: url.clone(),
+                            url_description: url_description.clone(),
+                            base_point: *base_point,
+                            link_mode: *link_mode,
+                            link_path: link_path.clone(),
+                        },
+                    }
+                }
                 PendingServiceAction::PurgeUnused => {
-                    let purgeable =
-                        compute_purgeable_definitions(&live.definitions_by_id, &live.stats_by_id);
+                    let purgeable = compute_purgeable_definitions(live_table);
                     if purgeable.is_empty() {
                         return Ok(Err(FamilyNoChangeV1::NothingToPurge));
                     }
@@ -2762,25 +3072,20 @@ pub mod v1 {
             Ok(Ok(plan))
         }
 
-        fn panel_step(
-            &self,
-            correlation: CorrelationV1,
-            computed: &ComputedSnapshot,
-            diagnostic: Option<ErrorV1>,
-        ) -> StepV1 {
+        fn panel_step(&self, correlation: CorrelationV1, diagnostic: Option<ErrorV1>) -> StepV1 {
             StepV1 {
                 schema_version: SCHEMA_VERSION_V1,
                 correlation,
                 outcome: StepOutcomeV1::AwaitInput {
-                    prompt: self.build_prompt(computed),
+                    prompt: self.build_prompt(),
                     diagnostic,
                     actions: self.current_actions(),
                 },
             }
         }
 
-        fn build_prompt(&self, computed: &ComputedSnapshot) -> FamilyPromptV1 {
-            let view = build_view(computed, &self.query);
+        fn build_prompt(&self) -> FamilyPromptV1 {
+            let view = build_view(&self.table, &self.query);
             match &self.phase {
                 Phase::Panel | Phase::AwaitService(_) | Phase::Closed => FamilyPromptV1 {
                     stage: BlockPromptStageV1::Panel,
@@ -2849,6 +3154,7 @@ pub mod v1 {
                     ActionV1::Rename,
                     ActionV1::Delete,
                     ActionV1::Duplicate,
+                    ActionV1::UpdateMetadata,
                     ActionV1::Info,
                     ActionV1::PurgeUnused,
                     ActionV1::SetSearch,
@@ -2865,347 +3171,92 @@ pub mod v1 {
         }
     }
 
-    struct DefinitionStats {
-        top_level_instances: usize,
-        nested_instances: usize,
-        total_instances: usize,
-        nested_members: Vec<NestedMemberUsageV1>,
-        nested_in_parents: Vec<NestedParentUsageV1>,
+    fn build_nested_members(table: &BlockTable, def: &BlockDefinition) -> Vec<NestedMemberUsageV1> {
+        let child_ids = table.nested_child_definitions(def.id);
+        let mut usages = Vec::with_capacity(child_ids.len());
+        for child_id in child_ids {
+            let count = def
+                .members
+                .iter()
+                .filter(|member| {
+                    matches!(
+                        member.kind,
+                        BlockMemberKind::NestedInstance { definition_id, .. }
+                            if definition_id == child_id
+                    )
+                })
+                .count();
+            let name = table
+                .definition(child_id)
+                .map(|d| d.name.clone())
+                .unwrap_or_default();
+            usages.push(NestedMemberUsageV1 {
+                definition_id: child_id,
+                name,
+                count,
+            });
+        }
+        usages.sort_by(|a, b| {
+            natural_cmp(&a.name, &b.name).then_with(|| a.definition_id.cmp(&b.definition_id))
+        });
+        usages
     }
 
-    struct ComputedSnapshot {
-        definitions_by_id: BTreeMap<DefinitionIdV1, BlockDefinitionFactV1>,
-        stats_by_id: BTreeMap<DefinitionIdV1, DefinitionStats>,
-    }
-
-    fn compute_snapshot(
-        definitions: &[BlockDefinitionFactV1],
-        instances: &[BlockInstanceFactV1],
-        corr: Option<CorrelationV1>,
-    ) -> Result<ComputedSnapshot, ErrorV1> {
-        let mut payload_bytes = 0usize;
-        let mut definitions_by_id: BTreeMap<DefinitionIdV1, BlockDefinitionFactV1> =
-            BTreeMap::new();
-        let mut seen_names: BTreeSet<String> = BTreeSet::new();
-
-        for def in definitions {
-            if is_nil_id(def.definition_id) {
-                return Err(make_error(
-                    ErrorCodeV1::InvalidIdentity,
-                    corr,
-                    FamilyFieldV1::Definitions,
-                    "block definition_id must not be nil",
-                    false,
-                ));
-            }
-            validate_text_field(
-                &def.name,
-                &mut payload_bytes,
-                corr,
-                FamilyFieldV1::Definitions,
-            )?;
-            validate_text_field(
-                &def.description,
-                &mut payload_bytes,
-                corr,
-                FamilyFieldV1::Definitions,
-            )?;
-            validate_text_field(
-                &def.url,
-                &mut payload_bytes,
-                corr,
-                FamilyFieldV1::Definitions,
-            )?;
-
-            let trimmed = strip(&def.name);
-            if trimmed.is_empty() {
-                return Err(make_error(
-                    ErrorCodeV1::EmptyDefinitionName,
-                    corr,
-                    FamilyFieldV1::Definitions,
-                    "block definition name must not be empty",
-                    false,
-                ));
-            }
-            let lower = trimmed.to_lowercase();
-            if !seen_names.insert(lower) {
-                return Err(make_error(
-                    ErrorCodeV1::DuplicateDefinitionName,
-                    corr,
-                    FamilyFieldV1::Definitions,
-                    format!(
-                        "duplicate block definition name '{}'",
-                        bounded_preview(trimmed)
-                    ),
-                    false,
-                ));
-            }
-            if definitions_by_id.contains_key(&def.definition_id) {
-                return Err(make_error(
-                    ErrorCodeV1::InvalidIdentity,
-                    corr,
-                    FamilyFieldV1::Definitions,
-                    "duplicate block definition_id in snapshot",
-                    false,
-                ));
-            }
-            for member in &def.members {
-                if is_nil_id(member.object_id) {
-                    return Err(make_error(
-                        ErrorCodeV1::InvalidIdentity,
-                        corr,
-                        FamilyFieldV1::Definitions,
-                        "block member object_id must not be nil",
-                        false,
-                    ));
-                }
-                validate_text_field(
-                    &member.layer,
-                    &mut payload_bytes,
-                    corr,
-                    FamilyFieldV1::Definitions,
-                )?;
-                validate_text_field(
-                    &member.name,
-                    &mut payload_bytes,
-                    corr,
-                    FamilyFieldV1::Definitions,
-                )?;
-            }
-            let mut stored = def.clone();
-            stored.name = trimmed.to_string();
-            definitions_by_id.insert(stored.definition_id, stored);
-        }
-
-        let mut seen_instance_ids: BTreeSet<ObjectIdV1> = BTreeSet::new();
-        let mut top_level_counts: BTreeMap<DefinitionIdV1, usize> = BTreeMap::new();
-        for inst in instances {
-            if is_nil_id(inst.operand.object_id) || is_nil_id(inst.definition_id) {
-                return Err(make_error(
-                    ErrorCodeV1::InvalidIdentity,
-                    corr,
-                    FamilyFieldV1::Instances,
-                    "block instance ID and definition_id must not be nil",
-                    false,
-                ));
-            }
-            if inst.operand.component.is_some() {
-                return Err(make_error(
-                    ErrorCodeV1::UnsupportedRoute,
-                    corr,
-                    FamilyFieldV1::Instances,
-                    "block instances cannot reference sub-object components",
-                    false,
-                ));
-            }
-            if !seen_instance_ids.insert(inst.operand.object_id) {
-                return Err(make_error(
-                    ErrorCodeV1::InvalidIdentity,
-                    corr,
-                    FamilyFieldV1::Instances,
-                    "duplicate block instance object_id in snapshot",
-                    false,
-                ));
-            }
-            if !definitions_by_id.contains_key(&inst.definition_id) {
-                return Err(make_error(
-                    ErrorCodeV1::DefinitionNotFound,
-                    corr,
-                    FamilyFieldV1::Instances,
-                    "block instance references unknown definition_id",
-                    false,
-                ));
-            }
-            let entry = top_level_counts.entry(inst.definition_id).or_insert(0);
-            *entry = entry.checked_add(1).ok_or_else(|| {
-                make_error(
-                    ErrorCodeV1::LimitExceeded,
-                    corr,
-                    FamilyFieldV1::Instances,
-                    "top-level instance count overflow",
-                    false,
-                )
-            })?;
-        }
-
-        let mut children_by_parent: BTreeMap<DefinitionIdV1, BTreeMap<DefinitionIdV1, usize>> =
-            BTreeMap::new();
-        let mut parents_by_child: BTreeMap<DefinitionIdV1, BTreeMap<DefinitionIdV1, usize>> =
-            BTreeMap::new();
-        for (&parent_id, def) in &definitions_by_id {
-            let mut children: BTreeMap<DefinitionIdV1, usize> = BTreeMap::new();
-            for member in &def.members {
-                if let BlockMemberKindV1::NestedDefinition(child_id) = member.kind {
-                    if !definitions_by_id.contains_key(&child_id) {
-                        return Err(make_error(
-                            ErrorCodeV1::MissingNestedDefinition,
-                            corr,
-                            FamilyFieldV1::Definitions,
-                            "nested block definition is missing from snapshot",
-                            false,
-                        ));
-                    }
-                    let c_entry = children.entry(child_id).or_insert(0);
-                    *c_entry = c_entry.checked_add(1).ok_or_else(|| {
-                        make_error(
-                            ErrorCodeV1::LimitExceeded,
-                            corr,
-                            FamilyFieldV1::Definitions,
-                            "nested child count overflow",
-                            false,
-                        )
-                    })?;
-                    let p_entry = parents_by_child
-                        .entry(child_id)
-                        .or_default()
-                        .entry(parent_id)
-                        .or_insert(0);
-                    *p_entry = p_entry.checked_add(1).ok_or_else(|| {
-                        make_error(
-                            ErrorCodeV1::LimitExceeded,
-                            corr,
-                            FamilyFieldV1::Definitions,
-                            "nested parent count overflow",
-                            false,
-                        )
-                    })?;
-                }
-            }
-            children_by_parent.insert(parent_id, children);
-        }
-
-        let topo_order =
-            topological_sort_definitions(&definitions_by_id, &children_by_parent, corr)?;
-
-        let mut nested_counts: BTreeMap<DefinitionIdV1, usize> = BTreeMap::new();
-        let mut total_counts: BTreeMap<DefinitionIdV1, usize> = BTreeMap::new();
-        for &def_id in definitions_by_id.keys() {
-            let top = top_level_counts.get(&def_id).copied().unwrap_or(0);
-            nested_counts.insert(def_id, 0);
-            total_counts.insert(def_id, top);
-        }
-
-        for parent_id in topo_order {
-            let parent_total = total_counts.get(&parent_id).copied().unwrap_or(0);
-            if let Some(children) = children_by_parent.get(&parent_id) {
-                for (&child_id, &mult) in children {
-                    let added = parent_total.checked_mul(mult).ok_or_else(|| {
-                        make_error(
-                            ErrorCodeV1::LimitExceeded,
-                            corr,
-                            FamilyFieldV1::Definitions,
-                            "expanded nested instance count overflow",
-                            false,
-                        )
-                    })?;
-                    let next_nested = nested_counts
-                        .get(&child_id)
-                        .copied()
-                        .unwrap_or(0)
-                        .checked_add(added)
-                        .ok_or_else(|| {
-                            make_error(
-                                ErrorCodeV1::LimitExceeded,
-                                corr,
-                                FamilyFieldV1::Definitions,
-                                "expanded nested instance count overflow",
-                                false,
-                            )
-                        })?;
-                    nested_counts.insert(child_id, next_nested);
-                    let next_total = total_counts
-                        .get(&child_id)
-                        .copied()
-                        .unwrap_or(0)
-                        .checked_add(added)
-                        .ok_or_else(|| {
-                            make_error(
-                                ErrorCodeV1::LimitExceeded,
-                                corr,
-                                FamilyFieldV1::Definitions,
-                                "total instance count overflow",
-                                false,
-                            )
-                        })?;
-                    total_counts.insert(child_id, next_total);
-                }
-            }
-        }
-
-        let mut stats_by_id = BTreeMap::new();
-        for &def_id in definitions_by_id.keys() {
-            let top_level_instances = top_level_counts.get(&def_id).copied().unwrap_or(0);
-            let nested_instances = nested_counts.get(&def_id).copied().unwrap_or(0);
-            let total_instances = total_counts.get(&def_id).copied().unwrap_or(0);
-
-            let mut nested_members = Vec::new();
-            if let Some(children) = children_by_parent.get(&def_id) {
-                for (&child_id, &count) in children {
-                    let name = definitions_by_id
-                        .get(&child_id)
-                        .map(|d| d.name.clone())
-                        .unwrap_or_default();
-                    nested_members.push(NestedMemberUsageV1 {
-                        definition_id: child_id,
-                        name,
-                        count,
-                    });
-                }
-                nested_members.sort_by(|a, b| {
-                    natural_cmp(&a.name, &b.name)
-                        .then_with(|| a.definition_id.cmp(&b.definition_id))
-                });
-            }
-
-            let mut nested_in_parents = Vec::new();
-            if let Some(parents) = parents_by_child.get(&def_id) {
-                for (&parent_id, &occurrences_in_parent) in parents {
-                    let name = definitions_by_id
-                        .get(&parent_id)
-                        .map(|d| d.name.clone())
-                        .unwrap_or_default();
-                    nested_in_parents.push(NestedParentUsageV1 {
-                        definition_id: parent_id,
-                        name,
-                        occurrences_in_parent,
-                    });
-                }
-                nested_in_parents.sort_by(|a, b| {
-                    natural_cmp(&a.name, &b.name)
-                        .then_with(|| a.definition_id.cmp(&b.definition_id))
-                });
-            }
-
-            stats_by_id.insert(
-                def_id,
-                DefinitionStats {
-                    top_level_instances,
-                    nested_instances,
-                    total_instances,
-                    nested_members,
-                    nested_in_parents,
-                },
-            );
-        }
-
-        Ok(ComputedSnapshot {
-            definitions_by_id,
-            stats_by_id,
-        })
-    }
-
-    fn build_view(computed: &ComputedSnapshot, query: &BlockQueryV1) -> BlockManagerViewV1 {
-        let mut rows = Vec::new();
-        for (&def_id, def) in &computed.definitions_by_id {
-            let Some(stat) = computed.stats_by_id.get(&def_id) else {
+    fn build_nested_parents(
+        table: &BlockTable,
+        def_id: DefinitionIdV1,
+    ) -> Vec<NestedParentUsageV1> {
+        let parent_ids = table.nested_parent_definitions(def_id);
+        let mut parents = Vec::with_capacity(parent_ids.len());
+        for parent_id in parent_ids {
+            let Some(parent) = table.definition(parent_id) else {
                 continue;
             };
-            let is_unused = stat.total_instances == 0;
+            let occurrences_in_parent = parent
+                .members
+                .iter()
+                .filter(|member| {
+                    matches!(
+                        member.kind,
+                        BlockMemberKind::NestedInstance { definition_id, .. }
+                            if definition_id == def_id
+                    )
+                })
+                .count();
+            parents.push(NestedParentUsageV1 {
+                definition_id: parent_id,
+                name: parent.name.clone(),
+                occurrences_in_parent,
+            });
+        }
+        parents.sort_by(|a, b| {
+            natural_cmp(&a.name, &b.name).then_with(|| a.definition_id.cmp(&b.definition_id))
+        });
+        parents
+    }
+
+    fn resolve_definition_names(table: &BlockTable, ids: &[DefinitionIdV1]) -> Vec<String> {
+        let mut names: Vec<String> = ids
+            .iter()
+            .filter_map(|id| table.definition(*id).map(|d| d.name.clone()))
+            .collect();
+        names.sort_by(|a, b| natural_cmp(a, b));
+        names
+    }
+
+    fn build_view(table: &BlockTable, query: &BlockQueryV1) -> BlockManagerViewV1 {
+        let mut rows = Vec::new();
+        for def in table.definitions() {
+            let top_level_instances = table.top_level_use_count(def.id);
+            let nested_instances = table.nested_use_count(def.id);
+            let total_instances = table.total_use_count(def.id);
+            let is_unused = total_instances == 0;
             if !query.show_unused && is_unused {
                 continue;
             }
-            let is_nested_only =
-                stat.top_level_instances == 0 && !stat.nested_in_parents.is_empty();
+            let parent_ids = table.nested_parent_definitions(def.id);
+            let is_nested_in_other = !parent_ids.is_empty();
+            let is_nested_only = top_level_instances == 0 && is_nested_in_other;
             if !query.show_nested_members && is_nested_only {
                 continue;
             }
@@ -3215,19 +3266,19 @@ pub mod v1 {
                 continue;
             }
             let nested_members = if query.show_nested_members {
-                stat.nested_members.clone()
+                build_nested_members(table, def)
             } else {
                 Vec::new()
             };
             rows.push(BlockRowV1 {
-                definition_id: def_id,
+                definition_id: def.id,
                 name: def.name.clone(),
-                top_level_instances: stat.top_level_instances,
-                nested_instances: stat.nested_instances,
-                total_instances: stat.total_instances,
+                top_level_instances,
+                nested_instances,
+                total_instances,
                 member_count: def.members.len(),
                 is_unused,
-                is_nested_in_other: !stat.nested_in_parents.is_empty(),
+                is_nested_in_other,
                 nested_members,
             });
         }
@@ -3237,30 +3288,37 @@ pub mod v1 {
         BlockManagerViewV1 {
             query: query.clone(),
             rows,
-            total_definitions: computed.definitions_by_id.len(),
+            total_definitions: table.definition_count(),
         }
     }
 
     fn build_definition_info(
-        computed: &ComputedSnapshot,
+        table: &BlockTable,
         definition_id: DefinitionIdV1,
     ) -> Option<DefinitionInfoV1> {
-        let def = computed.definitions_by_id.get(&definition_id)?;
-        let stat = computed.stats_by_id.get(&definition_id)?;
+        let def = table.definition(definition_id)?;
+        let top_level_instances = table.top_level_use_count(definition_id);
+        let nested_instances = table.nested_use_count(definition_id);
+        let total_instances = table.total_use_count(definition_id);
+        let nested_members = build_nested_members(table, def);
+        let nested_in_parents = build_nested_parents(table, definition_id);
+
         let mut geometry_member_count = 0usize;
         let mut nested_member_count = 0usize;
         let mut member_breakdown = BTreeMap::new();
         for member in &def.members {
             let label = match member.kind {
-                BlockMemberKindV1::Geometry(kind) => {
+                BlockMemberKind::Geometry { kind, .. } => {
                     geometry_member_count = geometry_member_count.saturating_add(1);
-                    kind.label().to_string()
+                    member_geometry_kind_label(kind).to_string()
                 }
-                BlockMemberKindV1::NestedDefinition(child_id) => {
+                BlockMemberKind::NestedInstance {
+                    definition_id: child_id,
+                    ..
+                } => {
                     nested_member_count = nested_member_count.saturating_add(1);
-                    let child_name = computed
-                        .definitions_by_id
-                        .get(&child_id)
+                    let child_name = table
+                        .definition(child_id)
                         .map(|d| d.name.as_str())
                         .unwrap_or("Unknown");
                     format!("NestedBlock ({child_name})")
@@ -3270,148 +3328,52 @@ pub mod v1 {
             *entry = entry.saturating_add(1);
         }
         Some(DefinitionInfoV1 {
-            definition_id: def.definition_id,
+            definition_id: def.id,
             name: def.name.clone(),
             description: def.description.clone(),
             url: def.url.clone(),
-            top_level_instances: stat.top_level_instances,
-            nested_instances: stat.nested_instances,
-            total_instances: stat.total_instances,
+            url_description: def.url_description.clone(),
+            base_point: def.base_point,
+            link_mode: def.link_mode,
+            link_path: def.link_path.clone(),
+            top_level_instances,
+            nested_instances,
+            total_instances,
             member_count: def.members.len(),
             geometry_member_count,
             nested_member_count,
             member_breakdown,
-            nested_members: stat.nested_members.clone(),
-            nested_in_parents: stat.nested_in_parents.clone(),
-            is_unused: stat.total_instances == 0,
+            nested_members,
+            nested_in_parents,
+            is_unused: total_instances == 0,
         })
     }
 
-    fn compute_purgeable_definitions(
-        definitions_by_id: &BTreeMap<DefinitionIdV1, BlockDefinitionFactV1>,
-        stats_by_id: &BTreeMap<DefinitionIdV1, DefinitionStats>,
-    ) -> Vec<(DefinitionIdV1, String)> {
-        let mut remaining_unused: BTreeSet<DefinitionIdV1> = stats_by_id
-            .iter()
-            .filter_map(|(id, stat)| (stat.total_instances == 0).then_some(*id))
-            .collect();
-        if remaining_unused.is_empty() {
-            return Vec::new();
-        }
-        let mut active_defs: BTreeSet<DefinitionIdV1> = definitions_by_id.keys().copied().collect();
+    fn compute_purgeable_definitions(table: &BlockTable) -> Vec<(DefinitionIdV1, String)> {
+        let mut scratch = table.clone();
         let mut to_purge = Vec::new();
         loop {
-            let mut nested_children = BTreeSet::new();
-            for def_id in &active_defs {
-                if let Some(def) = definitions_by_id.get(def_id) {
-                    for member in &def.members {
-                        if let BlockMemberKindV1::NestedDefinition(child_id) = member.kind {
-                            nested_children.insert(child_id);
-                        }
-                    }
-                }
-            }
-            let mut pass_removed = Vec::new();
-            for &def_id in &remaining_unused {
-                if !nested_children.contains(&def_id) {
-                    pass_removed.push(def_id);
-                }
-            }
-            if pass_removed.is_empty() {
+            let candidates: Vec<(DefinitionIdV1, String)> = scratch
+                .definitions()
+                .filter(|def| scratch.total_use_count(def.id) == 0)
+                .map(|def| (def.id, def.name.clone()))
+                .collect();
+            if candidates.is_empty() {
                 break;
             }
-            for def_id in pass_removed {
-                remaining_unused.remove(&def_id);
-                active_defs.remove(&def_id);
-                if let Some(def) = definitions_by_id.get(&def_id) {
-                    to_purge.push((def_id, def.name.clone()));
+            let mut removed_any = false;
+            for (def_id, name) in candidates {
+                if scratch.remove_definition(def_id).is_ok() {
+                    to_purge.push((def_id, name));
+                    removed_any = true;
                 }
+            }
+            if !removed_any {
+                break;
             }
         }
         to_purge.sort_by(|a, b| natural_cmp(&a.1, &b.1).then_with(|| a.0.cmp(&b.0)));
         to_purge
-    }
-
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum VisitState {
-        Visiting,
-        Visited,
-    }
-
-    fn topological_sort_definitions(
-        definitions: &BTreeMap<DefinitionIdV1, BlockDefinitionFactV1>,
-        children_by_parent: &BTreeMap<DefinitionIdV1, BTreeMap<DefinitionIdV1, usize>>,
-        corr: Option<CorrelationV1>,
-    ) -> Result<Vec<DefinitionIdV1>, ErrorV1> {
-        let mut state: BTreeMap<DefinitionIdV1, VisitState> = BTreeMap::new();
-        let mut post_order: Vec<DefinitionIdV1> = Vec::with_capacity(definitions.len());
-
-        for &start_id in definitions.keys() {
-            if state.contains_key(&start_id) {
-                continue;
-            }
-            let mut stack: Vec<(DefinitionIdV1, usize, Vec<DefinitionIdV1>)> = Vec::new();
-            let mut active_path: Vec<DefinitionIdV1> = Vec::new();
-            state.insert(start_id, VisitState::Visiting);
-            active_path.push(start_id);
-            let initial_children: Vec<DefinitionIdV1> = children_by_parent
-                .get(&start_id)
-                .map(|m| m.keys().copied().collect())
-                .unwrap_or_default();
-            stack.push((start_id, 0, initial_children));
-
-            while !stack.is_empty() {
-                if stack.len() > MAX_NESTING_DEPTH {
-                    return Err(make_error(
-                        ErrorCodeV1::CyclicNesting,
-                        corr,
-                        FamilyFieldV1::Definitions,
-                        "BlockManager: block nesting depth exceeds limit",
-                        false,
-                    ));
-                }
-                let next_child = {
-                    let Some(top) = stack.last_mut() else {
-                        break;
-                    };
-                    let child = top.2.get(top.1).copied();
-                    if child.is_some() {
-                        top.1 += 1;
-                    }
-                    child
-                };
-                if let Some(child_id) = next_child {
-                    match state.get(&child_id).copied() {
-                        Some(VisitState::Visiting) => {
-                            return Err(make_error(
-                                ErrorCodeV1::CyclicNesting,
-                                corr,
-                                FamilyFieldV1::Definitions,
-                                "BlockManager: cyclic block nesting detected",
-                                false,
-                            ));
-                        }
-                        Some(VisitState::Visited) => {}
-                        None => {
-                            state.insert(child_id, VisitState::Visiting);
-                            active_path.push(child_id);
-                            let next_children: Vec<DefinitionIdV1> = children_by_parent
-                                .get(&child_id)
-                                .map(|m| m.keys().copied().collect())
-                                .unwrap_or_default();
-                            stack.push((child_id, 0, next_children));
-                        }
-                    }
-                } else if let Some((finished_id, _, _)) = stack.pop() {
-                    active_path.pop();
-                    state.insert(finished_id, VisitState::Visited);
-                    post_order.push(finished_id);
-                }
-            }
-        }
-
-        post_order.reverse();
-        Ok(post_order)
     }
 
     fn truncate_utf8_prefix(text: &str, max_bytes: usize) -> &str {
@@ -3429,34 +3391,163 @@ pub mod v1 {
         text.get(..end).unwrap_or("")
     }
 
-    fn unique_duplicate_name(base_name: &str, existing_lower: &BTreeSet<String>) -> String {
+    fn unique_duplicate_name(base_name: &str, table: &BlockTable) -> String {
         let trimmed = strip(base_name);
         let copy_suffix = " Copy";
-        let max_base = MAX_TEXT_FIELD_BYTES.saturating_sub(copy_suffix.len());
+        let max_base = MAX_BLOCK_NAME_BYTES.saturating_sub(copy_suffix.len());
         let prefix = strip(truncate_utf8_prefix(trimmed, max_base));
         let candidate = if prefix.is_empty() {
             "Copy".to_string()
         } else {
             format!("{prefix}{copy_suffix}")
         };
-        if !existing_lower.contains(&candidate.to_lowercase()) {
+        if table.definition_by_name(&candidate).is_none() {
             return candidate;
         }
         let mut suffix = 2usize;
         loop {
             let numbered_suffix = format!(" Copy {suffix}");
-            let max_numbered_base = MAX_TEXT_FIELD_BYTES.saturating_sub(numbered_suffix.len());
+            let max_numbered_base = MAX_BLOCK_NAME_BYTES.saturating_sub(numbered_suffix.len());
             let numbered_prefix = strip(truncate_utf8_prefix(trimmed, max_numbered_base));
             let numbered = if numbered_prefix.is_empty() {
                 format!("Copy {suffix}")
             } else {
                 format!("{numbered_prefix}{numbered_suffix}")
             };
-            if !existing_lower.contains(&numbered.to_lowercase()) {
+            if table.definition_by_name(&numbered).is_none() {
                 return numbered;
             }
             suffix = suffix.saturating_add(1);
         }
+    }
+
+    fn metadata_matches(
+        def: &BlockDefinition,
+        description: &str,
+        url: &str,
+        url_description: &str,
+        base_point: [f64; 3],
+        link_mode: BlockLinkMode,
+        link_path: &Option<String>,
+    ) -> bool {
+        let [ax, ay, az] = def.base_point;
+        let [bx, by, bz] = base_point;
+        def.description == description
+            && def.url == url
+            && def.url_description == url_description
+            && ax.to_bits() == bx.to_bits()
+            && ay.to_bits() == by.to_bits()
+            && az.to_bits() == bz.to_bits()
+            && def.link_mode == link_mode
+            && def.link_path == *link_path
+    }
+
+    fn validate_def_name_value(
+        raw: &str,
+        corr: Option<CorrelationV1>,
+        field: FamilyFieldV1,
+    ) -> Result<String, ErrorV1> {
+        let trimmed = strip(raw);
+        if trimmed.is_empty() {
+            return Err(make_error(
+                ErrorCodeV1::EmptyDefinitionName,
+                corr,
+                field,
+                "BlockManager: block definition name cannot be empty",
+                false,
+            ));
+        }
+        if trimmed.len() > MAX_BLOCK_NAME_BYTES {
+            return Err(make_error(
+                ErrorCodeV1::LimitExceeded,
+                corr,
+                field,
+                format!(
+                    "BlockManager: block definition name length {} exceeds limit {MAX_BLOCK_NAME_BYTES}",
+                    trimmed.len()
+                ),
+                false,
+            ));
+        }
+        normalize_definition_name(trimmed).map_err(|err| map_block_error(err, corr, field))
+    }
+
+    fn validate_metadata_fields(
+        description: &str,
+        url: &str,
+        url_description: &str,
+        base_point: [f64; 3],
+        link_path: Option<&str>,
+        payload_bytes: &mut usize,
+        corr: Option<CorrelationV1>,
+    ) -> Result<(), ErrorV1> {
+        if !base_point.iter().all(|v| v.is_finite()) {
+            return Err(make_error(
+                ErrorCodeV1::NonFinite,
+                corr,
+                FamilyFieldV1::Metadata,
+                "BlockManager: metadata base_point contains non-finite coordinate",
+                false,
+            ));
+        }
+        for field_text in [
+            Some(description),
+            Some(url),
+            Some(url_description),
+            link_path,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            validate_text_field(field_text, payload_bytes, corr, FamilyFieldV1::Metadata)?;
+            if field_text.len() > MAX_BLOCK_DESCRIPTION_BYTES {
+                return Err(make_error(
+                    ErrorCodeV1::LimitExceeded,
+                    corr,
+                    FamilyFieldV1::Metadata,
+                    format!(
+                        "BlockManager: metadata text length {} exceeds limit {MAX_BLOCK_DESCRIPTION_BYTES}",
+                        field_text.len()
+                    ),
+                    false,
+                ));
+            }
+            if field_text.contains('\0') {
+                return Err(make_error(
+                    ErrorCodeV1::InvalidDefinitionName,
+                    corr,
+                    FamilyFieldV1::Metadata,
+                    "BlockManager: metadata text must not contain NUL bytes",
+                    false,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn map_block_error(
+        err: BlockError,
+        corr: Option<CorrelationV1>,
+        field: FamilyFieldV1,
+    ) -> ErrorV1 {
+        let code = match err {
+            BlockError::NilId | BlockError::DuplicateId => ErrorCodeV1::InvalidIdentity,
+            BlockError::InvalidName => ErrorCodeV1::InvalidDefinitionName,
+            BlockError::DuplicateName => ErrorCodeV1::DuplicateDefinitionName,
+            BlockError::DefinitionNotFound | BlockError::InstanceNotFound => {
+                ErrorCodeV1::DefinitionNotFound
+            }
+            BlockError::DefinitionInUse => ErrorCodeV1::DefinitionIsNested,
+            BlockError::CycleDetected | BlockError::NestingDepthExceeded => {
+                ErrorCodeV1::CyclicNesting
+            }
+            BlockError::CapacityExceeded => ErrorCodeV1::LimitExceeded,
+            BlockError::InvalidTransform
+            | BlockError::SingularTransform
+            | BlockError::NonOrthogonalTransform
+            | BlockError::InvalidMirrorNormal => ErrorCodeV1::NonFinite,
+        };
+        make_error(code, corr, field, format!("BlockManager: {err}"), false)
     }
 
     fn parse_yes_no_default_no(parsed: &ParsedInputV1) -> Option<bool> {
@@ -3501,8 +3592,8 @@ pub mod v1 {
         }
     }
 
-    fn is_nil_id(id: [u8; 16]) -> bool {
-        id == NIL_ID
+    fn is_nil_doc_id(id: [u8; 16]) -> bool {
+        id == [0u8; 16]
     }
 
     fn make_error(
@@ -3641,13 +3732,12 @@ pub mod v1 {
         Ok(total)
     }
 
-    fn count_snapshot_records(
-        definitions: &[BlockDefinitionFactV1],
-        instances: &[BlockInstanceFactV1],
+    fn count_table_records(
+        table: &BlockTable,
         corr: Option<CorrelationV1>,
     ) -> Result<usize, ErrorV1> {
-        let mut total = definitions.len();
-        for def in definitions {
+        let mut total = table.definition_count();
+        for def in table.definitions() {
             total = total.checked_add(def.members.len()).ok_or_else(|| {
                 make_error(
                     ErrorCodeV1::LimitExceeded,
@@ -3658,7 +3748,7 @@ pub mod v1 {
                 )
             })?;
         }
-        total = total.checked_add(instances.len()).ok_or_else(|| {
+        total = total.checked_add(table.instance_count()).ok_or_else(|| {
             make_error(
                 ErrorCodeV1::LimitExceeded,
                 corr,
@@ -3670,12 +3760,71 @@ pub mod v1 {
         Ok(total)
     }
 
+    fn validate_table_bounds(
+        table: &BlockTable,
+        corr: Option<CorrelationV1>,
+    ) -> Result<(), ErrorV1> {
+        let mut payload_bytes = 0usize;
+        for def in table.definitions() {
+            validate_text_field(
+                &def.name,
+                &mut payload_bytes,
+                corr,
+                FamilyFieldV1::Definitions,
+            )?;
+            validate_text_field(
+                &def.description,
+                &mut payload_bytes,
+                corr,
+                FamilyFieldV1::Definitions,
+            )?;
+            validate_text_field(
+                &def.url,
+                &mut payload_bytes,
+                corr,
+                FamilyFieldV1::Definitions,
+            )?;
+            validate_text_field(
+                &def.url_description,
+                &mut payload_bytes,
+                corr,
+                FamilyFieldV1::Definitions,
+            )?;
+            if let Some(ref link_path) = def.link_path {
+                validate_text_field(
+                    link_path,
+                    &mut payload_bytes,
+                    corr,
+                    FamilyFieldV1::Definitions,
+                )?;
+            }
+            for member in &def.members {
+                if let BlockMemberKind::NestedInstance {
+                    definition_id: child_id,
+                    ..
+                } = member.kind
+                {
+                    if table.definition(child_id).is_none() {
+                        return Err(make_error(
+                            ErrorCodeV1::MissingNestedDefinition,
+                            corr,
+                            FamilyFieldV1::Definitions,
+                            "nested block definition is missing from shared table",
+                            false,
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn validate_operands(
         operands: &[OperandRefV1],
         corr: Option<CorrelationV1>,
     ) -> Result<(), ErrorV1> {
         for op in operands {
-            if is_nil_id(op.object_id) {
+            if op.object_id == NIL_ID {
                 return Err(make_error(
                     ErrorCodeV1::InvalidIdentity,
                     corr,
@@ -3685,7 +3834,7 @@ pub mod v1 {
                 ));
             }
             if let Some(comp) = &op.component {
-                if is_nil_id(comp.owner_id) {
+                if comp.owner_id == NIL_ID {
                     return Err(make_error(
                         ErrorCodeV1::InvalidIdentity,
                         corr,
@@ -3761,6 +3910,24 @@ pub mod v1 {
                         FamilyFieldV1::SuppliedName,
                     )?;
                 }
+                ParsedInputV1::Action(BlockActionV1::UpdateMetadata {
+                    description,
+                    url,
+                    url_description,
+                    base_point,
+                    link_path,
+                    ..
+                }) => {
+                    validate_metadata_fields(
+                        description,
+                        url,
+                        url_description,
+                        *base_point,
+                        link_path.as_deref(),
+                        &mut payload_bytes,
+                        corr,
+                    )?;
+                }
                 ParsedInputV1::Enter
                 | ParsedInputV1::Cancel
                 | ParsedInputV1::SetShowUnused(_)
@@ -3770,12 +3937,8 @@ pub mod v1 {
                 | ParsedInputV1::Confirm(_) => {}
             },
             EventValueV1::ServiceReply(reply) => {
-                if let FamilyServiceResultV1::BlockStateVerified {
-                    definitions,
-                    top_level_instances,
-                } = &reply.result
-                {
-                    let records = count_snapshot_records(definitions, top_level_instances, corr)?;
+                if let FamilyServiceResultV1::BlockStateVerified { table } = &reply.result {
+                    let records = count_table_records(table, corr)?;
                     if records > MAX_TOTAL_RECORDS {
                         return Err(make_error(
                             ErrorCodeV1::LimitExceeded,
@@ -3785,112 +3948,10 @@ pub mod v1 {
                             false,
                         ));
                     }
+                    validate_table_bounds(table, corr)?;
                 }
             }
         }
         Ok(())
-    }
-
-    /// Natural sort comparison: ASCII digit runs are compared numerically (`1, 2, 3, 10`),
-    /// while non-digit chunks are compared case-insensitively; exact codepoint order breaks
-    /// ties only when two strings are equal case-insensitively.
-    pub fn natural_cmp(a: &str, b: &str) -> Ordering {
-        let a_bytes = a.as_bytes();
-        let b_bytes = b.as_bytes();
-        let (mut ia, mut ib) = (0usize, 0usize);
-
-        while let (Some(&ca), Some(&cb)) = (a_bytes.get(ia), b_bytes.get(ib)) {
-            if ca.is_ascii_digit() && cb.is_ascii_digit() {
-                let start_a = ia;
-                while a_bytes.get(ia).is_some_and(u8::is_ascii_digit) {
-                    ia += 1;
-                }
-                let start_b = ib;
-                while b_bytes.get(ib).is_some_and(u8::is_ascii_digit) {
-                    ib += 1;
-                }
-                let run_a = a_bytes.get(start_a..ia).unwrap_or(&[]);
-                let run_b = b_bytes.get(start_b..ib).unwrap_or(&[]);
-                let ord = compare_numeric_runs(run_a, run_b);
-                if ord != Ordering::Equal {
-                    return ord;
-                }
-            } else {
-                let mut sub_a = a.get(ia..).unwrap_or("").chars();
-                let mut sub_b = b.get(ib..).unwrap_or("").chars();
-                let (Some(cha), Some(chb)) = (sub_a.next(), sub_b.next()) else {
-                    break;
-                };
-                ia += cha.len_utf8();
-                ib += chb.len_utf8();
-
-                let ord = cha.to_lowercase().cmp(chb.to_lowercase());
-                if ord != Ordering::Equal {
-                    return ord;
-                }
-            }
-        }
-
-        let rem_a = a_bytes.len().saturating_sub(ia);
-        let rem_b = b_bytes.len().saturating_sub(ib);
-        rem_a.cmp(&rem_b).then_with(|| a.cmp(b))
-    }
-
-    fn compare_numeric_runs(a: &[u8], b: &[u8]) -> Ordering {
-        let sig_a = strip_leading_zeros(a);
-        let sig_b = strip_leading_zeros(b);
-        sig_a
-            .len()
-            .cmp(&sig_b.len())
-            .then_with(|| sig_a.cmp(sig_b))
-            .then_with(|| a.len().cmp(&b.len()))
-    }
-
-    fn strip_leading_zeros(mut digits: &[u8]) -> &[u8] {
-        while let Some((&b'0', rest)) = digits.split_first() {
-            digits = rest;
-        }
-        digits
-    }
-
-    /// Case-insensitive wildcard matcher (`*` matches 0+ chars, `?` matches 1 char).
-    ///
-    /// Runs in worst-case `O(N * M)` time and `O(N + M)` space with zero exponential backtracking.
-    pub fn wildcard_match_case_insensitive(pattern: &str, text: &str) -> bool {
-        let pat: Vec<char> = pattern.chars().flat_map(char::to_lowercase).collect();
-        let txt: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
-
-        let mut pi = 0usize;
-        let mut ti = 0usize;
-        let mut star_pi: Option<usize> = None;
-        let mut star_ti = 0usize;
-
-        while let Some(&tc) = txt.get(ti) {
-            if let Some(&pc) = pat.get(pi) {
-                if pc == '*' {
-                    star_pi = Some(pi);
-                    star_ti = ti;
-                    pi += 1;
-                    continue;
-                }
-                if pc == '?' || pc == tc {
-                    pi += 1;
-                    ti += 1;
-                    continue;
-                }
-            }
-            if let Some(sp) = star_pi {
-                pi = sp + 1;
-                star_ti += 1;
-                ti = star_ti;
-            } else {
-                return false;
-            }
-        }
-
-        while pat.get(pi) == Some(&'*') {
-            pi += 1;
-        }
-        pi == pat.len()
     }
 }

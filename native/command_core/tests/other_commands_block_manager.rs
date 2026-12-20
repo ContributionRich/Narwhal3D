@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Integration tests for `other_commands::block_manager::v1` (#987).
+//! Integration tests for `other_commands::block_manager::v1` (#987) backed by `narwhal_document_core::blocks`.
 
 use narwhal_command_core::other_commands::block_manager::v1::{
-    descriptor, natural_cmp, wildcard_match_case_insensitive, BlockActionV1, BlockDefinitionFactV1,
-    BlockInstanceFactV1, BlockMemberFactV1, BlockMemberKindV1, BlockPromptStageV1, BlockQueryV1,
-    CPlaneFrameV1, CorrelationV1, DefinitionIdV1, ErrorCodeV1, EventV1, EventValueV1,
-    FamilyInputV1, FamilyNoChangeV1, FamilyPlanV1, FamilyPromptV1, FamilyServiceKindV1,
-    FamilyServiceRequestV1, FamilyServiceResultV1, HistoryIntentV1, InputV1, MemberGeometryKindV1,
-    ObjectIdV1, OperandRefV1, ParsedInputV1, PlanV1, ServiceActionKindV1, ServiceCorrelationV1,
-    ServiceReplyV1, Session, StepOutcomeV1, COMMAND_NAME, MAX_TEXT_FIELD_BYTES, SCHEMA_VERSION_V1,
+    descriptor, natural_cmp, wildcard_match_case_insensitive, AffineTransform4x4, AppliedPlanV1,
+    BlockActionV1, BlockDefinition, BlockDefinitionId, BlockInstance, BlockLinkMode, BlockMember,
+    BlockMemberKind, BlockPromptStageV1, BlockQueryV1, BlockTable, CPlaneFrameV1, CorrelationV1,
+    ErrorCodeV1, EventV1, EventValueV1, FamilyInputV1, FamilyNoChangeV1, FamilyPlanV1,
+    FamilyPromptV1, FamilyServiceKindV1, FamilyServiceRequestV1, FamilyServiceResultV1,
+    HistoryIntentV1, InputV1, MemberGeometryKind, ObjectId, ObjectState, ParsedInputV1,
+    ServiceActionKindV1, ServiceCorrelationV1, ServiceReplyV1, Session, StepOutcomeV1,
+    COMMAND_NAME, MAX_BLOCK_NAME_BYTES, MAX_TEXT_FIELD_BYTES, SCHEMA_VERSION_V1,
 };
 
 const DOC_D: [u8; 16] = [0x42; 16];
@@ -17,20 +18,7 @@ const DOC_OTHER: [u8; 16] = [0x99; 16];
 const SESSION_1: u64 = 101;
 const SESSION_2: u64 = 102;
 const REV_1: u64 = 5;
-
-fn def_id(n: u8) -> DefinitionIdV1 {
-    let mut id = [0u8; 16];
-    id[0] = 0xB1;
-    id[15] = n;
-    id
-}
-
-fn obj_id(tag: u8, n: u8) -> ObjectIdV1 {
-    let mut id = [0u8; 16];
-    id[0] = tag;
-    id[15] = n;
-    id
-}
+const DEFAULT_LAYER: u64 = 1;
 
 fn corr(session_id: u64, request_id: u64, document_id: [u8; 16], revision: u64) -> CorrelationV1 {
     CorrelationV1 {
@@ -41,62 +29,71 @@ fn corr(session_id: u64, request_id: u64, document_id: [u8; 16], revision: u64) 
     }
 }
 
-fn op(id: ObjectIdV1, rev: u64) -> OperandRefV1 {
-    OperandRefV1 {
-        object_id: id,
-        revision: rev,
-        component: None,
-    }
-}
-
-fn geom_member(id: ObjectIdV1, kind: MemberGeometryKindV1, name: &str) -> BlockMemberFactV1 {
-    BlockMemberFactV1 {
-        object_id: id,
-        kind: BlockMemberKindV1::Geometry(kind),
-        layer: "Default".to_string(),
+fn def_record(
+    id: BlockDefinitionId,
+    name: &str,
+    description: &str,
+    url: &str,
+    members: Vec<BlockMember>,
+) -> BlockDefinition {
+    BlockDefinition {
+        id,
         name: name.to_string(),
+        description: description.to_string(),
+        url: url.to_string(),
+        url_description: String::new(),
+        base_point: [0.0, 0.0, 0.0],
+        link_mode: BlockLinkMode::Embedded,
+        link_path: None,
+        members,
     }
 }
 
-fn nested_member(id: ObjectIdV1, def: DefinitionIdV1, name: &str) -> BlockMemberFactV1 {
-    BlockMemberFactV1 {
-        object_id: id,
-        kind: BlockMemberKindV1::NestedDefinition(def),
-        layer: "Default".to_string(),
-        name: name.to_string(),
+fn geom_member(id: ObjectId, kind: MemberGeometryKind) -> BlockMember {
+    BlockMember {
+        id,
+        layer_id: DEFAULT_LAYER,
+        kind: BlockMemberKind::Geometry {
+            object_id: id,
+            kind,
+        },
     }
 }
 
-fn inst(
-    id: ObjectIdV1,
-    definition_id: DefinitionIdV1,
-    visible: bool,
-    locked: bool,
-) -> BlockInstanceFactV1 {
-    BlockInstanceFactV1 {
-        operand: op(id, 1),
+fn nested_member(id: ObjectId, definition_id: BlockDefinitionId) -> BlockMember {
+    BlockMember {
+        id,
+        layer_id: DEFAULT_LAYER,
+        kind: BlockMemberKind::NestedInstance {
+            instance_id: id,
+            definition_id,
+            transform: AffineTransform4x4::IDENTITY,
+        },
+    }
+}
+
+fn inst_record(
+    id: ObjectId,
+    definition_id: BlockDefinitionId,
+    state: ObjectState,
+) -> BlockInstance {
+    BlockInstance {
+        id,
         definition_id,
-        visible,
-        locked,
+        transform: AffineTransform4x4::IDENTITY,
+        layer_id: DEFAULT_LAYER,
+        state,
+        group_ids: Vec::new(),
     }
 }
 
-fn make_input(
-    session_id: u64,
-    definitions: Vec<BlockDefinitionFactV1>,
-    instances: Vec<BlockInstanceFactV1>,
-    query: BlockQueryV1,
-) -> InputV1 {
+fn make_input(session_id: u64, table: BlockTable, query: BlockQueryV1) -> InputV1 {
     InputV1 {
         schema_version: SCHEMA_VERSION_V1,
         correlation: corr(session_id, 1, DOC_D, REV_1),
         operands: Vec::new(),
         frame: Some(CPlaneFrameV1::WORLD_TOP),
-        family: FamilyInputV1 {
-            definitions,
-            top_level_instances: instances,
-            query,
-        },
+        family: FamilyInputV1 { table, query },
     }
 }
 
@@ -113,8 +110,7 @@ fn service_reply(
     request_id: u64,
     service_request_id: u64,
     kind: FamilyServiceKindV1,
-    definitions: Vec<BlockDefinitionFactV1>,
-    instances: Vec<BlockInstanceFactV1>,
+    table: BlockTable,
 ) -> EventV1 {
     EventV1 {
         schema_version: SCHEMA_VERSION_V1,
@@ -128,56 +124,60 @@ fn service_reply(
                 base_revision: REV_1,
                 kind,
             },
-            result: FamilyServiceResultV1::BlockStateVerified {
-                definitions,
-                top_level_instances: instances,
-            },
+            result: FamilyServiceResultV1::BlockStateVerified { table },
         }),
     }
 }
 
-fn two_level_fixture() -> (Vec<BlockDefinitionFactV1>, Vec<BlockInstanceFactV1>) {
-    let inner_id = def_id(1);
-    let outer_id = def_id(2);
-    let unused_id = def_id(3);
+fn two_level_table() -> BlockTable {
+    let mut table = BlockTable::new();
+    let inner_id: BlockDefinitionId = 1;
+    let outer_id: BlockDefinitionId = 2;
+    let unused_id: BlockDefinitionId = 3;
 
-    let defs = vec![
-        BlockDefinitionFactV1 {
-            definition_id: inner_id,
-            name: "Inner".to_string(),
-            description: "Fastener sub-assembly".to_string(),
-            url: "https://example.invalid/inner".to_string(),
-            members: vec![
-                geom_member(obj_id(1, 1), MemberGeometryKindV1::Solid, "Body"),
-                geom_member(obj_id(1, 2), MemberGeometryKindV1::Curve, "Axis"),
+    table
+        .add_definition(def_record(
+            inner_id,
+            "Inner",
+            "Fastener sub-assembly",
+            "https://example.invalid/inner",
+            vec![
+                geom_member(101, MemberGeometryKind::Solid),
+                geom_member(102, MemberGeometryKind::Curve),
             ],
-        },
-        BlockDefinitionFactV1 {
-            definition_id: outer_id,
-            name: "Outer".to_string(),
-            description: "Main frame".to_string(),
-            url: String::new(),
-            members: vec![
-                geom_member(obj_id(2, 1), MemberGeometryKindV1::Polysurface, "Plate"),
-                nested_member(obj_id(2, 2), inner_id, "Inner_A"),
-                nested_member(obj_id(2, 3), inner_id, "Inner_B"),
+        ))
+        .expect("add Inner");
+    table
+        .add_definition(def_record(
+            outer_id,
+            "Outer",
+            "Main frame",
+            "",
+            vec![
+                geom_member(201, MemberGeometryKind::Polysurface),
+                nested_member(202, inner_id),
+                nested_member(203, inner_id),
             ],
-        },
-        BlockDefinitionFactV1 {
-            definition_id: unused_id,
-            name: "UnusedBlock".to_string(),
-            description: String::new(),
-            url: String::new(),
-            members: Vec::new(),
-        },
-    ];
-    let instances = vec![
-        inst(obj_id(0x10, 1), outer_id, true, false),
-        inst(obj_id(0x10, 2), outer_id, true, false),
-        inst(obj_id(0x10, 3), outer_id, true, false),
-        inst(obj_id(0x11, 1), inner_id, true, false),
-    ];
-    (defs, instances)
+        ))
+        .expect("add Outer");
+    table
+        .add_definition(def_record(unused_id, "UnusedBlock", "", "", Vec::new()))
+        .expect("add UnusedBlock");
+
+    table
+        .add_instance(inst_record(1001, outer_id, ObjectState::Normal))
+        .expect("inst outer 1");
+    table
+        .add_instance(inst_record(1002, outer_id, ObjectState::Normal))
+        .expect("inst outer 2");
+    table
+        .add_instance(inst_record(1003, outer_id, ObjectState::Normal))
+        .expect("inst outer 3");
+    table
+        .add_instance(inst_record(1101, inner_id, ObjectState::Normal))
+        .expect("inst inner 1");
+
+    table
 }
 
 #[test]
@@ -189,15 +189,10 @@ fn descriptor_validates_and_matches_command_name() {
 }
 
 #[test]
-fn begin_computes_two_level_counts_natural_sort_wildcard_and_filters() {
-    let (defs, instances) = two_level_fixture();
-    let (_, step) = Session::begin(make_input(
-        SESSION_1,
-        defs,
-        instances,
-        BlockQueryV1::default(),
-    ))
-    .expect("begin succeeds");
+fn begin_computes_shared_table_counts_natural_sort_wildcard_and_filters() {
+    let table = two_level_table();
+    let (_, step) =
+        Session::begin(make_input(SESSION_1, table, BlockQueryV1::default())).expect("begin");
 
     let view = match step.outcome {
         StepOutcomeV1::AwaitInput {
@@ -218,27 +213,24 @@ fn begin_computes_two_level_counts_natural_sort_wildcard_and_filters() {
         .find(|r| r.name == "Inner")
         .expect("Inner row");
     assert_eq!(inner.top_level_instances, 1);
-    assert_eq!(inner.nested_instances, 6);
-    assert_eq!(inner.total_instances, 7);
+    assert_eq!(inner.nested_instances, 2);
+    assert_eq!(inner.total_instances, 3);
     assert_eq!(inner.member_count, 2);
     assert!(!inner.is_unused);
 
-    // Natural sort order: Block 1, Block 2, Block 3, Block 10.
-    let numbered_defs: Vec<BlockDefinitionFactV1> = ["Block 10", "Block 2", "Block 1", "Block 3"]
+    // Natural sort order via shared `natural_cmp`: Block 1, Block 2, Block 3, Block 10.
+    let mut numbered_table = BlockTable::new();
+    for (i, name) in ["Block 10", "Block 2", "Block 1", "Block 3"]
         .iter()
         .enumerate()
-        .map(|(i, name)| BlockDefinitionFactV1 {
-            definition_id: def_id((i + 1) as u8),
-            name: (*name).to_string(),
-            description: String::new(),
-            url: String::new(),
-            members: Vec::new(),
-        })
-        .collect();
+    {
+        numbered_table
+            .add_definition(def_record((i + 1) as u64, name, "", "", Vec::new()))
+            .expect("add numbered");
+    }
     let (_, num_step) = Session::begin(make_input(
         SESSION_1,
-        numbered_defs,
-        Vec::new(),
+        numbered_table,
         BlockQueryV1::default(),
     ))
     .expect("numbered begin");
@@ -249,31 +241,22 @@ fn begin_computes_two_level_counts_natural_sort_wildcard_and_filters() {
         panic!("expected AwaitInput");
     }
 
-    // Wildcard search Ch*r? matches Chair1 and ChalkrA, not Chair or Table.
+    // Wildcard search via shared `wildcard_match_case_insensitive`.
     assert!(wildcard_match_case_insensitive("Ch*r?", "Chair1"));
     assert!(wildcard_match_case_insensitive("Ch*r?", "ChalkrA"));
     assert!(!wildcard_match_case_insensitive("Ch*r?", "Chair"));
     assert!(!wildcard_match_case_insensitive("Ch*r?", "Table"));
     assert!(natural_cmp("Block 2", "Block 10").is_lt());
 
-    let search_defs: Vec<BlockDefinitionFactV1> = ["Chair1", "ChalkrA", "Chair", "Table"]
-        .iter()
-        .enumerate()
-        .map(|(i, name)| BlockDefinitionFactV1 {
-            definition_id: def_id((i + 1) as u8),
-            name: (*name).to_string(),
-            description: String::new(),
-            url: String::new(),
-            members: Vec::new(),
-        })
-        .collect();
-    let (mut sess, _) = Session::begin(make_input(
-        SESSION_1,
-        search_defs,
-        Vec::new(),
-        BlockQueryV1::default(),
-    ))
-    .expect("search begin");
+    let mut search_table = BlockTable::new();
+    for (i, name) in ["Chair1", "ChalkrA", "Chair", "Table"].iter().enumerate() {
+        search_table
+            .add_definition(def_record((i + 1) as u64, name, "", "", Vec::new()))
+            .expect("add search def");
+    }
+    let (mut sess, _) =
+        Session::begin(make_input(SESSION_1, search_table, BlockQueryV1::default()))
+            .expect("search begin");
     let filtered = sess
         .feed(parsed_event(
             SESSION_1,
@@ -291,41 +274,31 @@ fn begin_computes_two_level_counts_natural_sort_wildcard_and_filters() {
 
 #[test]
 fn filters_show_unused_and_show_nested_members_in_session() {
-    let nested_only = def_id(1);
-    let parent = def_id(2);
-    let unused = def_id(3);
-    let defs = vec![
-        BlockDefinitionFactV1 {
-            definition_id: nested_only,
-            name: "NestedOnly".to_string(),
-            description: String::new(),
-            url: String::new(),
-            members: Vec::new(),
-        },
-        BlockDefinitionFactV1 {
-            definition_id: parent,
-            name: "Parent".to_string(),
-            description: String::new(),
-            url: String::new(),
-            members: vec![nested_member(obj_id(2, 1), nested_only, "Child")],
-        },
-        BlockDefinitionFactV1 {
-            definition_id: unused,
-            name: "Unused".to_string(),
-            description: String::new(),
-            url: String::new(),
-            members: Vec::new(),
-        },
-    ];
-    let instances = vec![inst(obj_id(0x10, 1), parent, true, false)];
+    let mut table = BlockTable::new();
+    let nested_only = 1;
+    let parent = 2;
+    let unused = 3;
+    table
+        .add_definition(def_record(nested_only, "NestedOnly", "", "", Vec::new()))
+        .expect("nested_only");
+    table
+        .add_definition(def_record(
+            parent,
+            "Parent",
+            "",
+            "",
+            vec![nested_member(201, nested_only)],
+        ))
+        .expect("parent");
+    table
+        .add_definition(def_record(unused, "Unused", "", "", Vec::new()))
+        .expect("unused");
+    table
+        .add_instance(inst_record(1001, parent, ObjectState::Normal))
+        .expect("parent inst");
 
-    let (mut sess, _) = Session::begin(make_input(
-        SESSION_1,
-        defs,
-        instances,
-        BlockQueryV1::default(),
-    ))
-    .expect("begin");
+    let (mut sess, _) =
+        Session::begin(make_input(SESSION_1, table, BlockQueryV1::default())).expect("begin");
 
     let s2 = sess
         .feed(parsed_event(
@@ -358,16 +331,15 @@ fn filters_show_unused_and_show_nested_members_in_session() {
 }
 
 #[test]
-fn delete_nested_refuses_with_parent_name_and_unnested_delete_plan_verifies() {
-    let (defs, instances) = two_level_fixture();
-    let inner_id = def_id(1);
-    let outer_id = def_id(2);
+fn delete_nested_refuses_with_parent_name_and_unnested_delete_applies_to_shared_table() {
+    let mut table = two_level_table();
+    let inner_id = 1;
+    let outer_id = 2;
 
     // 1. Delete nested Inner refuses and names "Outer".
     let (mut sess, _) = Session::begin(make_input(
         SESSION_1,
-        defs.clone(),
-        instances.clone(),
+        table.clone(),
         BlockQueryV1::default(),
     ))
     .expect("begin");
@@ -391,7 +363,7 @@ fn delete_nested_refuses_with_parent_name_and_unnested_delete_plan_verifies() {
     }
     assert!(!sess.is_closed());
 
-    // 2. Delete unnested Outer prompts confirmation, then emits ExistingSingleRecordOnApply plan.
+    // 2. Delete unnested Outer prompts confirmation, emits plan, and removes from BlockTable.
     let confirm_step = sess
         .feed(parsed_event(
             SESSION_1,
@@ -422,7 +394,7 @@ fn delete_nested_refuses_with_parent_name_and_unnested_delete_plan_verifies() {
                 FamilyServiceRequestV1::ResolveBlockAction {
                     action: ServiceActionKindV1::Delete,
                     target_definition_id: Some(outer_id),
-                    target_instance_ids: vec![obj_id(0x10, 1), obj_id(0x10, 2), obj_id(0x10, 3),],
+                    target_instance_ids: vec![1001, 1002, 1003],
                     purged_definition_ids: Vec::new(),
                 }
             );
@@ -437,8 +409,7 @@ fn delete_nested_refuses_with_parent_name_and_unnested_delete_plan_verifies() {
             5,
             svc_req_id,
             FamilyServiceKindV1::ResolveBlockAction,
-            defs.clone(),
-            instances.clone(),
+            table.clone(),
         ))
         .expect("service reply");
     let plan = match ready.outcome {
@@ -450,10 +421,7 @@ fn delete_nested_refuses_with_parent_name_and_unnested_delete_plan_verifies() {
         plan.history_intent,
         HistoryIntentV1::ExistingSingleRecordOnApply
     );
-    assert_eq!(
-        plan.consume_ids,
-        vec![obj_id(0x10, 1), obj_id(0x10, 2), obj_id(0x10, 3)]
-    );
+    assert_eq!(plan.consume_ids, vec![1001, 1002, 1003]);
     assert!(matches!(
         plan.family,
         FamilyPlanV1::DeleteDefinition {
@@ -462,25 +430,36 @@ fn delete_nested_refuses_with_parent_name_and_unnested_delete_plan_verifies() {
             ..
         } if definition_id == outer_id && definition_name == "Outer"
     ));
-    assert!(plan
-        .verify_preconditions(DOC_D, REV_1, &defs, &instances)
-        .is_ok());
+    assert!(plan.verify_preconditions(DOC_D, REV_1, &table).is_ok());
+
+    let applied = plan.apply_to_table(&mut table).expect("apply delete");
+    assert_eq!(
+        applied,
+        AppliedPlanV1::Deleted {
+            definition_id: outer_id
+        }
+    );
+    assert!(table.definition(outer_id).is_none());
+    assert_eq!(table.instance_count(), 1);
+    assert_eq!(table.nested_use_count(inner_id), 0);
 }
 
 #[test]
-fn select_instances_insert_rename_duplicate_info_and_purge_unused_flows() {
-    let (mut defs, mut instances) = two_level_fixture();
-    let inner_id = def_id(1);
-    let outer_id = def_id(2);
-    // Add one hidden and one locked Inner instance to test SelectInstances filtering.
-    instances.push(inst(obj_id(0x11, 2), inner_id, false, false));
-    instances.push(inst(obj_id(0x11, 3), inner_id, true, true));
+fn select_instances_insert_rename_duplicate_metadata_info_and_purge_unused_flows() {
+    let mut table = two_level_table();
+    let inner_id = 1;
+    let outer_id = 2;
+    table
+        .add_instance(inst_record(1102, inner_id, ObjectState::Hidden))
+        .expect("hidden inner");
+    table
+        .add_instance(inst_record(1103, inner_id, ObjectState::Locked))
+        .expect("locked inner");
 
     // 1. SelectInstances selects only visible unlocked instance.
     let (mut s_sel, _) = Session::begin(make_input(
         SESSION_1,
-        defs.clone(),
-        instances.clone(),
+        table.clone(),
         BlockQueryV1::default(),
     ))
     .expect("begin sel");
@@ -503,8 +482,7 @@ fn select_instances_insert_rename_duplicate_info_and_purge_unused_flows() {
             3,
             req_id,
             FamilyServiceKindV1::ResolveBlockAction,
-            defs.clone(),
-            instances.clone(),
+            table.clone(),
         ))
         .expect("select ready");
     if let StepOutcomeV1::Ready { plan } = s_ready.outcome {
@@ -515,14 +493,12 @@ fn select_instances_insert_rename_duplicate_info_and_purge_unused_flows() {
             FamilyPlanV1::SelectInstances {
                 definition_id: inner_id,
                 definition_name: "Inner".to_string(),
-                instance_ids: vec![obj_id(0x11, 1)],
+                instance_ids: vec![1101],
                 skipped_hidden: 1,
                 skipped_locked: 1,
             }
         );
-        assert!(plan
-            .verify_preconditions(DOC_D, REV_1, &defs, &instances)
-            .is_ok());
+        assert!(plan.verify_preconditions(DOC_D, REV_1, &table).is_ok());
     } else {
         panic!("expected Ready");
     }
@@ -530,8 +506,7 @@ fn select_instances_insert_rename_duplicate_info_and_purge_unused_flows() {
     // 2. Info populates DefinitionInfoV1 and stays in Panel; Insert emits Insert intent.
     let (mut s_info, _) = Session::begin(make_input(
         SESSION_1,
-        defs.clone(),
-        instances.clone(),
+        table.clone(),
         BlockQueryV1::default(),
     ))
     .expect("begin info");
@@ -550,10 +525,11 @@ fn select_instances_insert_rename_duplicate_info_and_purge_unused_flows() {
         assert_eq!(info.description, "Fastener sub-assembly");
         assert_eq!(info.url, "https://example.invalid/inner");
         assert_eq!(info.top_level_instances, 3);
-        assert_eq!(info.nested_instances, 6);
-        assert_eq!(info.total_instances, 9);
+        assert_eq!(info.nested_instances, 2);
+        assert_eq!(info.total_instances, 5);
         assert_eq!(info.nested_in_parents.len(), 1);
         assert_eq!(info.nested_in_parents[0].name, "Outer");
+        assert_eq!(info.nested_in_parents[0].occurrences_in_parent, 2);
     } else {
         panic!("expected AwaitInput");
     }
@@ -577,8 +553,7 @@ fn select_instances_insert_rename_duplicate_info_and_purge_unused_flows() {
             4,
             ins_req_id,
             FamilyServiceKindV1::ResolveBlockAction,
-            defs.clone(),
-            instances.clone(),
+            table.clone(),
         ))
         .expect("insert ready");
     if let StepOutcomeV1::Ready { plan } = ins_ready.outcome {
@@ -594,11 +569,10 @@ fn select_instances_insert_rename_duplicate_info_and_purge_unused_flows() {
         panic!("expected Insert Ready");
     }
 
-    // 3. Rename refuses case-insensitive duplicate ("outer") and succeeds on unique name.
+    // 3. Rename refuses case-insensitive duplicate ("oUtEr") and renames in shared BlockTable.
     let (mut s_ren, _) = Session::begin(make_input(
         SESSION_1,
-        defs.clone(),
-        instances.clone(),
+        table.clone(),
         BlockQueryV1::default(),
     ))
     .expect("begin rename");
@@ -657,30 +631,45 @@ fn select_instances_insert_rename_duplicate_info_and_purge_unused_flows() {
             5,
             ren_req_id,
             FamilyServiceKindV1::ResolveBlockAction,
-            defs.clone(),
-            instances.clone(),
+            table.clone(),
         ))
         .expect("rename ready");
-    assert!(matches!(
-        ren_ready.outcome,
-        StepOutcomeV1::Ready {
-            plan: PlanV1 {
-                history_intent: HistoryIntentV1::ExistingSingleRecordOnApply,
-                family: FamilyPlanV1::Rename {
-                    ref old_name,
-                    ref new_name,
-                    ..
-                },
+    if let StepOutcomeV1::Ready { plan } = ren_ready.outcome {
+        assert_eq!(
+            plan.history_intent,
+            HistoryIntentV1::ExistingSingleRecordOnApply
+        );
+        assert!(matches!(
+            plan.family,
+            FamilyPlanV1::Rename {
+                ref old_name,
+                ref new_name,
                 ..
+            } if old_name == "Inner" && new_name == "InnerBolt"
+        ));
+        let mut renamed_table = table.clone();
+        let applied = plan
+            .apply_to_table(&mut renamed_table)
+            .expect("apply rename");
+        assert_eq!(
+            applied,
+            AppliedPlanV1::Renamed {
+                definition_id: inner_id,
+                new_name: "InnerBolt".to_string(),
             }
-        } if old_name == "Inner" && new_name == "InnerBolt"
-    ));
+        );
+        assert_eq!(
+            renamed_table.definition(inner_id).map(|d| d.name.as_str()),
+            Some("InnerBolt")
+        );
+    } else {
+        panic!("expected Rename Ready");
+    }
 
-    // 4. Duplicate with Enter accepts auto-unique suggested name "Inner Copy".
+    // 4. Duplicate with Enter accepts auto-unique suggested name "Inner Copy" and clones via shared table.
     let (mut s_dup, _) = Session::begin(make_input(
         SESSION_1,
-        defs.clone(),
-        instances.clone(),
+        table.clone(),
         BlockQueryV1::default(),
     ))
     .expect("begin dup");
@@ -718,33 +707,120 @@ fn select_instances_insert_rename_duplicate_info_and_purge_unused_flows() {
             4,
             dup_req_id,
             FamilyServiceKindV1::ResolveBlockAction,
-            defs.clone(),
-            instances.clone(),
+            table.clone(),
         ))
         .expect("dup ready");
-    assert!(matches!(
-        dup_ready.outcome,
-        StepOutcomeV1::Ready {
-            plan: PlanV1 {
-                family: FamilyPlanV1::Duplicate { ref new_name, .. },
-                ..
+    if let StepOutcomeV1::Ready { plan } = dup_ready.outcome {
+        assert!(matches!(
+            plan.family,
+            FamilyPlanV1::Duplicate { ref new_name, .. } if new_name == "Inner Copy"
+        ));
+        let mut dup_table = table.clone();
+        let applied = plan
+            .apply_to_table(&mut dup_table)
+            .expect("apply duplicate");
+        match applied {
+            AppliedPlanV1::Duplicated { new_definition_id } => {
+                assert_eq!(
+                    dup_table
+                        .definition(new_definition_id)
+                        .map(|d| d.name.as_str()),
+                    Some("Inner Copy")
+                );
             }
-        } if new_name == "Inner Copy"
-    ));
+            other => panic!("expected Duplicated, got {other:?}"),
+        }
+    } else {
+        panic!("expected Duplicate Ready");
+    }
 
-    // 5. PurgeUnused fixed-point removes UnusedBlock + UnusedNestedParent.
-    let unused_parent = def_id(4);
-    defs.push(BlockDefinitionFactV1 {
-        definition_id: unused_parent,
-        name: "UnusedParent".to_string(),
-        description: String::new(),
-        url: String::new(),
-        members: vec![nested_member(obj_id(4, 1), def_id(3), "UnusedRef")],
-    });
+    // 5. UpdateMetadata validates, emits ExistingSingleRecordOnApply plan, and updates BlockTable.
+    let (mut s_meta, _) = Session::begin(make_input(
+        SESSION_1,
+        table.clone(),
+        BlockQueryV1::default(),
+    ))
+    .expect("begin meta");
+    let meta_bad = s_meta
+        .feed(parsed_event(
+            SESSION_1,
+            2,
+            ParsedInputV1::Action(BlockActionV1::UpdateMetadata {
+                definition_id: inner_id,
+                description: "Updated".to_string(),
+                url: "https://example.invalid/v2".to_string(),
+                url_description: "Spec".to_string(),
+                base_point: [f64::NAN, 0.0, 0.0],
+                link_mode: BlockLinkMode::EmbeddedAndLinked,
+                link_path: Some("parts/inner.3dm".to_string()),
+            }),
+        ))
+        .expect_err("non-finite base_point rejected");
+    assert_eq!(meta_bad.code, ErrorCodeV1::NonFinite);
+    assert_eq!(s_meta.last_accepted_request_id(), 1);
+
+    let meta_svc = s_meta
+        .feed(parsed_event(
+            SESSION_1,
+            2,
+            ParsedInputV1::Action(BlockActionV1::UpdateMetadata {
+                definition_id: inner_id,
+                description: "Updated fastener".to_string(),
+                url: "https://example.invalid/v2".to_string(),
+                url_description: "Spec v2".to_string(),
+                base_point: [1.5, 2.5, 0.0],
+                link_mode: BlockLinkMode::EmbeddedAndLinked,
+                link_path: Some("parts/inner.3dm".to_string()),
+            }),
+        ))
+        .expect("meta service");
+    let meta_req_id = match meta_svc.outcome {
+        StepOutcomeV1::AwaitService { request } => request.correlation.service_request_id,
+        other => panic!("expected AwaitService, got {other:?}"),
+    };
+    let meta_ready = s_meta
+        .feed(service_reply(
+            SESSION_1,
+            3,
+            meta_req_id,
+            FamilyServiceKindV1::ResolveBlockAction,
+            table.clone(),
+        ))
+        .expect("meta ready");
+    if let StepOutcomeV1::Ready { plan } = meta_ready.outcome {
+        let mut meta_table = table.clone();
+        let applied = plan
+            .apply_to_table(&mut meta_table)
+            .expect("apply metadata");
+        assert_eq!(
+            applied,
+            AppliedPlanV1::MetadataUpdated {
+                definition_id: inner_id
+            }
+        );
+        let updated = meta_table.definition(inner_id).expect("updated def");
+        assert_eq!(updated.description, "Updated fastener");
+        assert_eq!(updated.base_point, [1.5, 2.5, 0.0]);
+        assert_eq!(updated.link_mode, BlockLinkMode::EmbeddedAndLinked);
+        assert_eq!(updated.link_path.as_deref(), Some("parts/inner.3dm"));
+    } else {
+        panic!("expected UpdateMetadata Ready");
+    }
+
+    // 6. PurgeUnused fixed-point removes UnusedBlock + UnusedParent in dependency order.
+    let unused_parent = 4;
+    table
+        .add_definition(def_record(
+            unused_parent,
+            "UnusedParent",
+            "",
+            "",
+            vec![nested_member(401, 3)],
+        ))
+        .expect("add UnusedParent");
     let (mut s_purge, _) = Session::begin(make_input(
         SESSION_1,
-        defs.clone(),
-        instances.clone(),
+        table.clone(),
         BlockQueryV1::default(),
     ))
     .expect("begin purge");
@@ -782,8 +858,7 @@ fn select_instances_insert_rename_duplicate_info_and_purge_unused_flows() {
             4,
             purge_req_id,
             FamilyServiceKindV1::ResolveBlockAction,
-            defs.clone(),
-            instances.clone(),
+            table.clone(),
         ))
         .expect("purge ready");
     if let StepOutcomeV1::Ready { plan } = purge_ready.outcome {
@@ -791,28 +866,27 @@ fn select_instances_insert_rename_duplicate_info_and_purge_unused_flows() {
             plan.history_intent,
             HistoryIntentV1::ExistingSingleRecordOnApply
         );
-        if let FamilyPlanV1::PurgeUnused { purged_definitions } = &plan.family {
+        if let FamilyPlanV1::PurgeUnused {
+            ref purged_definitions,
+        } = plan.family
+        {
             let names: Vec<&str> = purged_definitions.iter().map(|(_, n)| n.as_str()).collect();
             assert_eq!(names, vec!["UnusedBlock", "UnusedParent"]);
         } else {
             panic!("expected PurgeUnused plan");
         }
-        assert!(plan
-            .verify_preconditions(DOC_D, REV_1, &defs, &instances)
-            .is_ok());
+        assert!(plan.verify_preconditions(DOC_D, REV_1, &table).is_ok());
+        plan.apply_to_table(&mut table).expect("apply purge");
+        assert!(table.definition(3).is_none());
+        assert!(table.definition(unused_parent).is_none());
+        assert_eq!(table.definition_count(), 2);
     } else {
         panic!("expected Ready");
     }
 
     // When nothing is unused, PurgeUnused emits NoChange.
-    defs.retain(|d| d.definition_id != def_id(3) && d.definition_id != unused_parent);
-    let (mut s_none, _) = Session::begin(make_input(
-        SESSION_1,
-        defs,
-        instances,
-        BlockQueryV1::default(),
-    ))
-    .expect("begin no purge");
+    let (mut s_none, _) = Session::begin(make_input(SESSION_1, table, BlockQueryV1::default()))
+        .expect("begin no purge");
     let none_step = s_none
         .feed(parsed_event(
             SESSION_1,
@@ -830,14 +904,13 @@ fn select_instances_insert_rename_duplicate_info_and_purge_unused_flows() {
 
 #[test]
 fn cancel_at_every_prompt_emits_no_plan_and_v1_controls_reject_cleanly() {
-    let (defs, instances) = two_level_fixture();
-    let outer_id = def_id(2);
+    let table = two_level_table();
+    let outer_id = 2;
 
     // Cancel at Panel prompt.
     let (mut s1, _) = Session::begin(make_input(
         SESSION_1,
-        defs.clone(),
-        instances.clone(),
+        table.clone(),
         BlockQueryV1::default(),
     ))
     .expect("s1");
@@ -856,8 +929,7 @@ fn cancel_at_every_prompt_emits_no_plan_and_v1_controls_reject_cleanly() {
     // Cancel at Rename prompt.
     let (mut s2, _) = Session::begin(make_input(
         SESSION_1,
-        defs.clone(),
-        instances.clone(),
+        table.clone(),
         BlockQueryV1::default(),
     ))
     .expect("s2");
@@ -878,8 +950,7 @@ fn cancel_at_every_prompt_emits_no_plan_and_v1_controls_reject_cleanly() {
     // Cancel at Duplicate prompt.
     let (mut s3, _) = Session::begin(make_input(
         SESSION_1,
-        defs.clone(),
-        instances.clone(),
+        table.clone(),
         BlockQueryV1::default(),
     ))
     .expect("s3");
@@ -900,8 +971,7 @@ fn cancel_at_every_prompt_emits_no_plan_and_v1_controls_reject_cleanly() {
     // Cancel at Delete confirm prompt.
     let (mut s4, _) = Session::begin(make_input(
         SESSION_1,
-        defs.clone(),
-        instances.clone(),
+        table.clone(),
         BlockQueryV1::default(),
     ))
     .expect("s4");
@@ -921,8 +991,7 @@ fn cancel_at_every_prompt_emits_no_plan_and_v1_controls_reject_cleanly() {
     // Cancel at Purge confirm prompt.
     let (mut s5, _) = Session::begin(make_input(
         SESSION_1,
-        defs.clone(),
-        instances.clone(),
+        table.clone(),
         BlockQueryV1::default(),
     ))
     .expect("s5");
@@ -940,26 +1009,22 @@ fn cancel_at_every_prompt_emits_no_plan_and_v1_controls_reject_cleanly() {
     // Cancel at AwaitService + V1 correlation/bounds/non-finite controls.
     let (mut s6, _) = Session::begin(make_input(
         SESSION_1,
-        defs.clone(),
-        instances.clone(),
+        table.clone(),
         BlockQueryV1::default(),
     ))
     .expect("s6");
-    // Unsolicited service reply rejected without advancing watermark.
     let unsol = s6
         .feed(service_reply(
             SESSION_1,
             2,
             1,
             FamilyServiceKindV1::ResolveBlockAction,
-            defs.clone(),
-            instances.clone(),
+            table.clone(),
         ))
         .expect_err("unsolicited service");
     assert_eq!(unsol.code, ErrorCodeV1::UnexpectedService);
     assert_eq!(s6.last_accepted_request_id(), 1);
 
-    // Wrong document / session / stale revision / duplicate / out-of-order / non-finite / oversize text.
     let mut bad_doc = parsed_event(SESSION_1, 2, ParsedInputV1::Cancel);
     bad_doc.correlation.document_id = DOC_OTHER;
     assert_eq!(
@@ -1005,16 +1070,13 @@ fn cancel_at_every_prompt_emits_no_plan_and_v1_controls_reject_cleanly() {
         ErrorCodeV1::LimitExceeded
     );
 
-    // Concurrent session 2 stays completely independent.
     let (mut s_other, _) = Session::begin(make_input(
         SESSION_2,
-        defs.clone(),
-        instances.clone(),
+        table.clone(),
         BlockQueryV1::default(),
     ))
     .expect("s_other");
 
-    // Enter AwaitService on s6, test wrong kind, then Cancel.
     s6.feed(parsed_event(
         SESSION_1,
         2,
@@ -1029,8 +1091,7 @@ fn cancel_at_every_prompt_emits_no_plan_and_v1_controls_reject_cleanly() {
             3,
             1,
             FamilyServiceKindV1::UnexpectedKindControl,
-            defs,
-            instances,
+            table,
         ))
         .expect_err("wrong service kind")
         .code,
@@ -1056,25 +1117,21 @@ fn cancel_at_every_prompt_emits_no_plan_and_v1_controls_reject_cleanly() {
 
 #[test]
 fn plan_validate_failure_leaves_session_open_and_duplicate_bounds_near_max_name() {
-    // 1. Near-MAX_TEXT_FIELD_BYTES definition name (with multi-byte UTF-8) produces a bounded
-    //    auto-duplicate suggestion that validates cleanly in PlanV1.
-    let target_id = def_id(10);
-    let mut long_name = "ä".repeat((MAX_TEXT_FIELD_BYTES - 2) / 2);
+    // 1. Near-MAX_BLOCK_NAME_BYTES (256-byte) definition name with multi-byte UTF-8 produces a
+    //    bounded auto-duplicate suggestion that validates cleanly and clones in BlockTable.
+    let target_id = 10;
+    let mut long_name = "ä".repeat((MAX_BLOCK_NAME_BYTES - 2) / 2);
     long_name.push('Z');
-    assert!(long_name.len() <= MAX_TEXT_FIELD_BYTES);
-    assert!(long_name.len() + " Copy".len() > MAX_TEXT_FIELD_BYTES);
+    assert!(long_name.len() <= MAX_BLOCK_NAME_BYTES);
+    assert!(long_name.len() + " Copy".len() > MAX_BLOCK_NAME_BYTES);
 
-    let long_defs = vec![BlockDefinitionFactV1 {
-        definition_id: target_id,
-        name: long_name,
-        description: String::new(),
-        url: String::new(),
-        members: Vec::new(),
-    }];
+    let mut long_table = BlockTable::new();
+    long_table
+        .add_definition(def_record(target_id, &long_name, "", "", Vec::new()))
+        .expect("add long def");
     let (mut s_dup, _) = Session::begin(make_input(
         SESSION_1,
-        long_defs.clone(),
-        Vec::new(),
+        long_table.clone(),
         BlockQueryV1::default(),
     ))
     .expect("begin near-max duplicate");
@@ -1097,7 +1154,7 @@ fn plan_validate_failure_leaves_session_open_and_duplicate_bounds_near_max_name(
                 },
             ..
         } => {
-            assert!(name.len() <= MAX_TEXT_FIELD_BYTES);
+            assert!(name.len() <= MAX_BLOCK_NAME_BYTES);
             assert!(name.ends_with(" Copy"));
             name
         }
@@ -1116,34 +1173,31 @@ fn plan_validate_failure_leaves_session_open_and_duplicate_bounds_near_max_name(
             4,
             req_id,
             FamilyServiceKindV1::ResolveBlockAction,
-            long_defs,
-            Vec::new(),
+            long_table.clone(),
         ))
         .expect("bounded duplicate plan succeeds");
-    assert!(matches!(
-        ready.outcome,
-        StepOutcomeV1::Ready {
-            plan: PlanV1 {
-                family: FamilyPlanV1::Duplicate { ref new_name, .. },
-                ..
-            }
-        } if *new_name == suggested
-    ));
+    if let StepOutcomeV1::Ready { plan } = ready.outcome {
+        assert!(matches!(
+            plan.family,
+            FamilyPlanV1::Duplicate { ref new_name, .. } if *new_name == suggested
+        ));
+        plan.apply_to_table(&mut long_table)
+            .expect("bounded duplicate applies to BlockTable");
+        assert_eq!(long_table.definition_count(), 2);
+    } else {
+        panic!("expected Ready");
+    }
 
-    // 2. If PlanV1::validate() fails inside handle_service_reply (e.g., 21_846 instances
-    //    fits in BlockStateVerified < 65_536, while DeleteDefinition plan counts 3x + 1 > 65_536),
+    // 2. If PlanV1::validate() fails inside handle_service_reply (21_846 instances fits in
+    //    BlockStateVerified < 65_536, while DeleteDefinition plan counts 3x + 1 > 65_536),
     //    feed() must return Err(LimitExceeded) without mutating watermark or closing the session.
-    let small_defs = vec![BlockDefinitionFactV1 {
-        definition_id: target_id,
-        name: "HeavyBlock".to_string(),
-        description: String::new(),
-        url: String::new(),
-        members: Vec::new(),
-    }];
+    let mut small_table = BlockTable::new();
+    small_table
+        .add_definition(def_record(target_id, "HeavyBlock", "", "", Vec::new()))
+        .expect("add heavy def");
     let (mut s_heavy, _) = Session::begin(make_input(
         SESSION_2,
-        small_defs.clone(),
-        Vec::new(),
+        small_table.clone(),
         BlockQueryV1::default(),
     ))
     .expect("begin heavy delete");
@@ -1164,12 +1218,10 @@ fn plan_validate_failure_leaves_session_open_and_duplicate_bounds_near_max_name(
         other => panic!("expected AwaitService, got {other:?}"),
     };
 
-    let mut many_instances = Vec::with_capacity(21_846);
-    for i in 1u32..=21_846 {
-        let mut id = [0u8; 16];
-        id[0] = 0x77;
-        id[12..16].copy_from_slice(&i.to_be_bytes());
-        many_instances.push(inst(id, target_id, true, false));
+    for i in 1u64..=21_846 {
+        small_table
+            .add_instance(inst_record(i, target_id, ObjectState::Normal))
+            .expect("add heavy inst");
     }
     let err = s_heavy
         .feed(service_reply(
@@ -1177,15 +1229,13 @@ fn plan_validate_failure_leaves_session_open_and_duplicate_bounds_near_max_name(
             4,
             heavy_req_id,
             FamilyServiceKindV1::ResolveBlockAction,
-            small_defs,
-            many_instances,
+            small_table,
         ))
         .expect_err("oversized plan must fail validation");
     assert_eq!(err.code, ErrorCodeV1::LimitExceeded);
     assert!(!s_heavy.is_closed());
     assert_eq!(s_heavy.last_accepted_request_id(), 3);
 
-    // Session remains usable and can still Cancel cleanly at request_id 4.
     let cancel_step = s_heavy
         .feed(parsed_event(SESSION_2, 4, ParsedInputV1::Cancel))
         .expect("cancel after failed plan validation must succeed");
