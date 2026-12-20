@@ -7081,6 +7081,7 @@ mod command_breadth {
         );
     }
 
+    #[cfg(feature = "exact")]
     #[test]
     fn sphere_four_point_vm_flow() {
         let mut a = app();
@@ -7104,6 +7105,7 @@ mod command_breadth {
         assert_eq!(last(&a), "Created Sphere (r=1)");
     }
 
+    #[cfg(feature = "exact")]
     #[test]
     fn sphere_four_point_exact_face() {
         let mut a = app();

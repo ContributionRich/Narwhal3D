@@ -1091,6 +1091,7 @@ mod tests {
     /// and the message now names exactly that instead of claiming the whole
     /// option is unimplemented while the curve hits work. The planar faces
     /// are extruded lines (measured masters: ONE PLANE face each).
+    #[cfg(feature = "exact")]
     #[test]
     fn intersect_infinite_plane_without_curves() {
         let mut a = app();

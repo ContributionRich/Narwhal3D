@@ -2126,6 +2126,7 @@ mod tests {
     }
 
     /// Python `nearest_face_radius`: a solid's / surface's face radius through OCCT.
+    #[cfg(feature = "exact")]
     #[test]
     fn radius_on_solid_and_surface_faces_is_the_exact_face_radius() {
         let mut a = app();

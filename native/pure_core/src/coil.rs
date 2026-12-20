@@ -2627,7 +2627,7 @@ mod tests {
         // with a = 4 and half = 8 * asinh(0.5), half / a = 2 * asinh(0.5), and
         //   cosh(2 asinh(0.5)) = 1 + 2 * 0.5^2 = 1.5
         //   value = 4 * (1.5 - 1) = 4 * 0.5 = 2.
-        let half = 8.0 * f64::asinh(0.5);
+        let half = 8.0 * 0.5_f64.dasinh();
         assert!((catenary_value(4.0, half) - 2.0).abs() < 1e-12);
 
         // Case 2 (literal closed form): a = 2, half = 1 gives half / a = 0.5 and
@@ -2656,13 +2656,13 @@ mod tests {
         // Case 1: half = 2 * asinh(1), sag = 2.0 is satisfied exactly by a = 1,
         // because cosh(2 asinh(1)) = 1 + 2 sinh^2(asinh(1)) = 1 + 2 * 1 = 3, so
         //   value(1) = 1 * (3 - 1) = 2 = sag.
-        let a = solve_symmetric_catenary_parameter(2.0 * f64::asinh(1.0), 2.0)
+        let a = solve_symmetric_catenary_parameter(2.0 * 1.0_f64.dasinh(), 2.0)
             .expect("solve case 1");
         assert!((a - 1.0).abs() < 1e-9, "a = {a}");
 
         // Case 2: half = 8 * asinh(0.5), sag = 2.0 is satisfied exactly by a = 4
         // (cosh(2 asinh(0.5)) = 1.5, value(4) = 4 * 0.5 = 2; see the test above).
-        let a = solve_symmetric_catenary_parameter(8.0 * f64::asinh(0.5), 2.0)
+        let a = solve_symmetric_catenary_parameter(8.0 * 0.5_f64.dasinh(), 2.0)
             .expect("solve case 2");
         assert!((a - 4.0).abs() < 1e-9, "a = {a}");
 
