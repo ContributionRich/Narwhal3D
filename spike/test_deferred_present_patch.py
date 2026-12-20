@@ -105,7 +105,7 @@ marker_args = shlex.split(marker_invocation.replace("\\\n", ""))
 expected_marker_args = [
     "$INSTALL_DIR/.narwhal3d-native-runtime.json", "$BRANDED_BINARY",
     "$REQUIRED_COMMIT", "$SOURCE_DATE_EPOCH", "$VERSION_FIRST_LINE",
-    "$BRANDING_PATCH",,
+    "$BRANDING_PATCH",
     "$DEFERRED_PRESENT_PATCH", "$STATUSBAR_HEIGHT_PATCH", "$ICON_SOURCE",
     "$WINDOW_OVERLAY_PATCH", "$PRECLOSE_PATCH", "$ROOT_DIR",
     "$WINDOW_ICON_BUNDLE", "$HOST_CORE_PATCH", "$NATIVE_STARTUP_PATCH", "${HOST_CORE_INPUTS[@]}",
@@ -124,18 +124,18 @@ expected_host_inputs = ["$ROOT_DIR/native/host_core/" + name for name in (
     "host/test_support/WM_types.hh",
     "host/test_support/DNA_windowmanager_types.h", "host/test_support/witness.cc",
 )]
-# The shared eight inputs remain explicitly mapped; root argv[13] is not hashed.
-# Icon bundle is argv[14]; Linux-only host patcher and its source inputs start at 15.
+# The shared seven inputs remain explicitly mapped; root argv[12] is not hashed.
+# Icon bundle is argv[13]; Linux-only host patcher and its source inputs start at 14.
 expected_mapping = """logical_inputs = (
     ("blender_patches/apply_narwhal3d_branding.py", Path(sys.argv[6])),
-    ("blender_patches/apply_deferred_first_present.py", Path(sys.argv[8])),
-    ("blender_patches/apply_statusbar_height.rs", Path(sys.argv[9])),
-    ("blender_patches/narwhal3d_app_icon.svg", Path(sys.argv[10])),
-    ("blender_patches/narwhal3d_window_icons.json", Path(sys.argv[14])),
-    ("blender_patches/apply_window_overlay.rs", Path(sys.argv[11])),
-    ("blender_patches/apply_preclose.rs", Path(sys.argv[12])),
+    ("blender_patches/apply_deferred_first_present.py", Path(sys.argv[7])),
+    ("blender_patches/apply_statusbar_height.rs", Path(sys.argv[8])),
+    ("blender_patches/narwhal3d_app_icon.svg", Path(sys.argv[9])),
+    ("blender_patches/narwhal3d_window_icons.json", Path(sys.argv[13])),
+    ("blender_patches/apply_window_overlay.rs", Path(sys.argv[10])),
+    ("blender_patches/apply_preclose.rs", Path(sys.argv[11])),
 )
-logical_inputs += tuple((str(path.relative_to(Path(sys.argv[13]))), path) for path in map(Path, sys.argv[15:]))"""
+logical_inputs += tuple((str(path.relative_to(Path(sys.argv[12]))), path) for path in map(Path, sys.argv[14:]))"""
 
 check(marker_args == expected_marker_args
       and shlex.split(host_input_body) == expected_host_inputs
