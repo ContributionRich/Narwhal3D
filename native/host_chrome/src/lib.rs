@@ -155,6 +155,9 @@ pub struct ChromeState {
     /// The dock's panel is shown (false: only the tab rail; the viewports take the
     /// panel's width). OURS.
     pub dock_open: bool,
+    /// The dock panel is undocked: a floating panel at this rectangle, WINDOW
+    /// coordinates `[x, y_top, width, height]` (None: docked). OURS.
+    pub dock_float: Option<[f64; 4]>,
     pub layers: Vec<LayerRow>,
     pub current_layer: Option<u64>,
     pub selection: Vec<SelectedObject>,
@@ -165,6 +168,13 @@ pub struct ChromeState {
     pub ai: AiPanel,
 }
 
+impl ChromeState {
+    /// The panel is open AND docked (it takes width from the viewports).
+    pub fn docked_open(&self) -> bool {
+        self.dock_open && self.dock_float.is_none()
+    }
+}
+
 impl Default for ChromeState {
     fn default() -> Self {
         Self {
@@ -173,6 +183,7 @@ impl Default for ChromeState {
             active_tab: None,
             dock_tab: DockTab::Layers,
             dock_open: true,
+            dock_float: None,
             layers: Vec::new(),
             current_layer: None,
             selection: Vec::new(),
@@ -213,6 +224,11 @@ pub enum Target {
     DockTab(DockTab),
     /// The dock panel's close button (title row).
     DockClose,
+    /// The docked panel's undock button (title row).
+    DockUndock,
+    /// The floating panel's title bar (drag to move) and its dock-back button.
+    FloatTitle,
+    FloatRedock,
     /// A Layers cell: layer id and ui_core column (`layers_panel::COL_*`).
     LayerCell {
         id: u64,
@@ -285,6 +301,16 @@ pub enum Action {
     SetDockTab(DockTab),
     /// Close the dock panel, leaving the tab rail.
     CloseDock,
+    /// Undock the panel into a floating panel (the host places it).
+    UndockPanel,
+    /// Put the floating panel back in the dock.
+    RedockPanel,
+    /// The floating panel's title bar was pressed at this window point: the host
+    /// moves the panel with the pointer until release.
+    FloatGrab {
+        x: f64,
+        y: f64,
+    },
     SetCurrentLayer(u64),
     ToggleLayerVisible(u64),
     ToggleLayerLocked(u64),
@@ -539,13 +565,14 @@ impl Chrome {
     ) -> Result<&Frame, DrawListError> {
         let s = state.scale;
         let t = state.theme;
-        let regions = Self::regions_dock(width, height, s, state.dock_open);
+        let regions = Self::regions_dock(width, height, s, state.docked_open());
         let mut hits: Vec<(Rect, Target)> = Vec::new();
 
         self.draw_menubar(l, &regions, state, measure, &mut hits)?;
         self.draw_category(l, &regions, state, measure, &mut hits)?;
         self.draw_left(l, &regions, state, measure, &mut hits)?;
         self.draw_right(l, &regions, state, measure, &mut hits)?;
+        self.draw_float(l, width, height, state, measure, &mut hits)?;
         if self.open.is_some() {
             self.draw_dropdowns(l, width, &regions, t, s, measure, &mut hits)?;
         }
@@ -848,7 +875,7 @@ impl Chrome {
         };
         l.rect(at(dock.strip), rgba(t, "RAIL_BG"))?;
         let body = at(dock.body);
-        if state.dock_open {
+        if state.docked_open() {
             l.rect(body, rgba(t, "PANEL_BG"))?;
         }
         l.rect(
@@ -893,12 +920,32 @@ impl Chrome {
             )?;
             hits.push((b, Target::DockTab(*tab)));
         }
-        if !state.dock_open {
+        if !state.docked_open() {
             return Ok(());
         }
+        self.draw_panel(l, body, state, measure, hits, false)
+    }
+
+    /// The open panel inside `body` (list coordinates): its title row with the
+    /// undock (docked) or dock-back (floating) button and the close button, then
+    /// the panel's content.
+    fn draw_panel(
+        &self,
+        l: &mut DrawList,
+        body: Rect,
+        state: &ChromeState,
+        measure: &mut Measure,
+        hits: &mut Vec<(Rect, Target)>,
+        floating: bool,
+    ) -> Result<(), DrawListError> {
+        let (t, s) = (state.theme, state.scale);
         // Panel title row.
         let title_h = (m::PANEL_TITLE_H * s).min(body[3] - body[1]);
         let title = [body[0], body[3] - title_h, body[2], body[3]];
+        if floating {
+            l.rect(title, rgba(t, "RAIL_BG"))?;
+            hits.push((title, Target::FloatTitle));
+        }
         l.text(
             title[0] + m::HEADER_TEXT_X * s,
             title[1] + 11.0 * s,
@@ -932,6 +979,35 @@ impl Chrome {
             rgba(t, "TEXT_MUTED"),
         )?;
         hits.push((close, Target::DockClose));
+        // Undock / dock-back button, left of the close button (OURS): a small
+        // window outline (undock) or a window with its right band filled (dock).
+        let swap = [close[0] - cs, title[1], close[0], title[3]];
+        let target = if floating {
+            Target::FloatRedock
+        } else {
+            Target::DockUndock
+        };
+        if self.hover.as_ref() == Some(&target) {
+            l.rect(swap, rgba(t, "TOOL_HOVER"))?;
+        }
+        let (cx, cy) = (
+            ((swap[0] + swap[2]) / 2.0) as f32,
+            ((swap[1] + swap[3]) / 2.0) as f32,
+        );
+        let (x0, y0, x1, y1) = (cx - k, cy - k, cx + k, cy + k);
+        l.lines(
+            &[
+                x0, y0, x1, y0, x1, y0, x1, y1, x1, y1, x0, y1, x0, y1, x0, y0,
+            ],
+            rgba(t, "TEXT_MUTED"),
+        )?;
+        if floating {
+            let band = [(cx + k / 3.0) as f64, y0 as f64, x1 as f64, y1 as f64];
+            l.rect(band, rgba(t, "TEXT_MUTED"))?;
+        } else {
+            l.lines(&[x0, y1 - k / 2.0, x1, y1 - k / 2.0], rgba(t, "TEXT_MUTED"))?;
+        }
+        hits.push((swap, target));
         let content = [body[0], body[1], body[2], title[1]];
         match state.dock_tab {
             DockTab::Layers => self.draw_layers(l, content, state, hits)?,
@@ -942,6 +1018,42 @@ impl Chrome {
             DockTab::AiAssistant => self.draw_ai(l, content, state, measure, hits)?,
         }
         Ok(())
+    }
+
+    /// Where the floating panel draws for a `width` x `height` window: its stored
+    /// rectangle, moved so its title bar stays inside the window. List coordinates.
+    pub fn float_rect(width: u32, height: u32, state: &ChromeState) -> Option<Rect> {
+        if !state.dock_open {
+            return None;
+        }
+        let [x, y, w, h] = state.dock_float?;
+        let (ww, wh) = (width as f64, height as f64);
+        let title = m::PANEL_TITLE_H * state.scale;
+        let x = x.min(ww - title).max(title - w);
+        let y = y.min(wh - title).max(0.0);
+        Some([x, wh - y - h, x + w, wh - y])
+    }
+
+    fn draw_float(
+        &self,
+        l: &mut DrawList,
+        width: u32,
+        height: u32,
+        state: &ChromeState,
+        measure: &mut Measure,
+        hits: &mut Vec<(Rect, Target)>,
+    ) -> Result<(), DrawListError> {
+        let Some(r) = Self::float_rect(width, height, state) else {
+            return Ok(());
+        };
+        let t = state.theme;
+        l.rect(
+            [r[0] - 1.0, r[1] - 1.0, r[2] + 1.0, r[3] + 1.0],
+            rgba(t, "BORDER"),
+        )?;
+        l.rect(r, rgba(t, "PANEL_BG"))?;
+        hits.push((r, Target::Surface));
+        self.draw_panel(l, r, state, measure, hits, true)
     }
 
     fn draw_layers(
@@ -1463,6 +1575,9 @@ impl Chrome {
                 let Some(target) = target else {
                     return Vec::new();
                 };
+                if target == Target::FloatTitle && button == PointerButton::Left {
+                    return vec![Action::FloatGrab { x, y }];
+                }
                 self.click(target, button)
             }
         }
@@ -1550,6 +1665,12 @@ impl Chrome {
             }
             Target::DockClose if button == PointerButton::Left => {
                 vec![Action::CloseDock, Action::Redraw]
+            }
+            Target::DockUndock if button == PointerButton::Left => {
+                vec![Action::UndockPanel, Action::Redraw]
+            }
+            Target::FloatRedock if button == PointerButton::Left => {
+                vec![Action::RedockPanel, Action::Redraw]
             }
             Target::LayerCell { id, column } if button == PointerButton::Left => {
                 match layers_panel::click_action(

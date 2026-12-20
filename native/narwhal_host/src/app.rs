@@ -192,6 +192,8 @@ pub struct App {
     gum: Option<GumDrag>,
     /// A viewport divider being dragged: (vertical line?, its current fraction).
     divider: Option<(bool, f64)>,
+    /// The floating dock panel being moved: the grab point's offset from its corner.
+    float_drag: Option<(f64, f64)>,
     /// A clicked Gumball handle waiting for its typed value.
     gum_typed: Option<(
         narwhal_host_gumball::Mode,
@@ -895,6 +897,7 @@ impl App {
             gum_alt: None,
             cmd_ghost: false,
             divider: None,
+            float_drag: None,
         };
         app.width = (app.scene.area[0] + app.scene.area[2]) as u32;
         app.sync();
@@ -1003,6 +1006,20 @@ impl App {
                 }
                 ChromeAction::CloseDock => {
                     self.set_dock_open(false);
+                    Changed::default()
+                }
+                ChromeAction::UndockPanel => {
+                    self.undock_panel();
+                    Changed::default()
+                }
+                ChromeAction::RedockPanel => {
+                    self.set_dock_float(None);
+                    Changed::default()
+                }
+                ChromeAction::FloatGrab { x, y } => {
+                    if let Some([fx, fy, ..]) = self.hud.chrome_state.dock_float {
+                        self.float_drag = Some((x - fx, y - fy));
+                    }
                     Changed::default()
                 }
                 ChromeAction::SetCurrentLayer(row) => {
@@ -1774,7 +1791,11 @@ impl App {
         }) {
             self.hud.chrome_state.dock_tab = t;
         }
+        self.hud.chrome_state.dock_float = p.dock_float;
         self.set_dock_open(p.dock_open);
+        if self.width > 0 {
+            self.resize(self.width, self.height);
+        }
         self.prefs_seen = Some(p);
         self.load_ai_prefs(&path);
         self.prefs_path = Some(path);
@@ -1792,6 +1813,7 @@ impl App {
             osnap_project: self.osnap.project,
             dock_tab: Some(self.hud.chrome_state.dock_tab.name().to_string()),
             dock_open: self.hud.chrome_state.dock_open,
+            dock_float: self.hud.chrome_state.dock_float,
         }
     }
 
@@ -1799,6 +1821,27 @@ impl App {
     pub(crate) fn show_dock(&mut self, tab: narwhal_host_chrome::DockTab) {
         self.hud.chrome_state.dock_tab = tab;
         self.set_dock_open(true);
+    }
+
+    /// Undocks the open panel into a floating panel over the viewports (OURS: placed
+    /// at the viewports' top right, the docked panel's size, 80% of its height).
+    pub(crate) fn undock_panel(&mut self) {
+        let s = self.hud.chrome_state.scale;
+        let r = narwhal_host_chrome::Chrome::regions_dock(self.width, self.height, s, true);
+        let w = r.right[2] - r.right[0] - narwhal_host_chrome::metrics::RIGHT_RAIL_W * s;
+        let h = ((r.right[3] - r.right[1]) * 0.8).max(120.0 * s);
+        let top = self.height as f64 - r.viewport[3] + 24.0 * s;
+        let x = (r.viewport[2] - w - 24.0 * s).max(r.viewport[0]);
+        self.set_dock_float(Some([x, top, w, h]));
+    }
+
+    /// Docks (None) or floats the panel; the viewports take or give back its width.
+    pub(crate) fn set_dock_float(&mut self, float: Option<[f64; 4]>) {
+        self.hud.chrome_state.dock_float = float;
+        self.hud.chrome_state.dock_open = true;
+        if self.width > 0 {
+            self.resize(self.width, self.height);
+        }
     }
 
     /// Opens or closes the dock panel; the viewports take or give back its width.
@@ -3859,6 +3902,17 @@ impl App {
             self.cursor = Some((x, y));
             return c;
         }
+        if let Some((dx, dy)) = self.float_drag {
+            self.cursor = Some((x, y));
+            if let Some(f) = self.hud.chrome_state.dock_float.as_mut() {
+                f[0] = x - dx;
+                f[1] = y - dy;
+            }
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         let _ = self.chrome_input(ChromeInput::PointerMove { x, y });
         self.cursor = Some((x, y));
         if let Some((vertical, at)) = self.divider {
@@ -4069,6 +4123,24 @@ impl App {
         if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Up { x, y }) {
             return c;
         }
+        if self.float_drag.take().is_some() {
+            // Keep the panel where it was dropped (its title bar inside the window).
+            if let (Some(r), Some(f)) = (
+                narwhal_host_chrome::Chrome::float_rect(
+                    self.width,
+                    self.height,
+                    &self.hud.chrome_state,
+                ),
+                self.hud.chrome_state.dock_float.as_mut(),
+            ) {
+                f[0] = r[0];
+                f[1] = self.height as f64 - r[3];
+            }
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         if let Some(c) = self.library_release(x, y) {
             return c;
         }
@@ -4192,6 +4264,20 @@ impl App {
         // A press anywhere takes the keyboard from the report text (its own box gives
         // it back through the chrome).
         self.hud.chrome_state.report.focused = false;
+        // The floating panel is above the viewports (and their dividers).
+        if let Some(r) =
+            narwhal_host_chrome::Chrome::float_rect(self.width, self.height, &self.hud.chrome_state)
+        {
+            let ly = self.height as f64 - y;
+            if r[0] <= x && x < r[2] && r[1] <= ly && ly < r[3] {
+                let left = narwhal_host_chrome::PointerButton::Left;
+                let input = ChromeInput::PointerDown { x, y, button: left };
+                return self.chrome_input(input).unwrap_or(Changed {
+                    redraw: true,
+                    ..Default::default()
+                });
+            }
+        }
         if let Some(d) = self.divider_at(x, y) {
             self.divider = Some(d);
             return Changed {

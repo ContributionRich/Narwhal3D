@@ -28,6 +28,9 @@ pub struct Prefs {
     pub dock_tab: Option<String>,
     /// The dock panel is open (`right_dock_open`; OURS). Default open.
     pub dock_open: bool,
+    /// The panel is undocked, floating at `[x, y_top, width, height]` in window
+    /// pixels (`right_dock_float`; OURS). None or invalid: docked.
+    pub dock_float: Option<[f64; 4]>,
 }
 
 impl Default for Prefs {
@@ -43,6 +46,7 @@ impl Default for Prefs {
             osnap_project: false,
             dock_tab: None,
             dock_open: true,
+            dock_float: None,
         }
     }
 }
@@ -75,6 +79,14 @@ impl Prefs {
                 .and_then(Value::as_str)
                 .map(str::to_string),
             dock_open: flag("right_dock_open", d.dock_open),
+            dock_float: data
+                .get("right_dock_float")
+                .and_then(Value::as_array)
+                .and_then(|a| {
+                    let v: Vec<f64> = a.iter().filter_map(Value::as_f64).collect();
+                    let r: [f64; 4] = v.try_into().ok()?;
+                    (r.iter().all(|c| c.is_finite()) && r[2] > 0.0 && r[3] > 0.0).then_some(r)
+                }),
         }
     }
 
@@ -92,6 +104,11 @@ impl Prefs {
             data.insert("right_dock_tab".into(), t.as_str().into());
         }
         data.insert("right_dock_open".into(), self.dock_open.into());
+        let float = match self.dock_float {
+            Some(r) => Value::Array(r.iter().map(|&c| c.into()).collect()),
+            None => Value::Null,
+        };
+        data.insert("right_dock_float".into(), float);
     }
 }
 

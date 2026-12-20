@@ -384,7 +384,7 @@ impl HostUi {
                 width,
                 height,
                 self.chrome_state.scale,
-                self.chrome_state.dock_open,
+                self.chrome_state.docked_open(),
             );
             let v = r.viewport;
             return Bands {
