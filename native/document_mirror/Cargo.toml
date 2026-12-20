@@ -12,16 +12,14 @@ name = "narwhal_document_mirror"
 path = "src/lib.rs"
 crate-type = ["staticlib", "rlib", "cdylib"]
 
-[features]
-native-reader = []
-python-parity = ["native-reader"]
-
 [dev-dependencies]
 narwhal-startup = { path = "../startup", features = ["test-fixtures"] }
 
 [features]
 default = ["c-abi"]
 c-abi = []
+native-reader = []
+python-parity = ["native-reader"]
 
 [dependencies]
 sha2 = "=0.10.9"
