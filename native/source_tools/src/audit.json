@@ -344,7 +344,6 @@
       "native/command_core/src/close_curves_command_v1.rs",
       "native/command_core/tests/close_curves_command_v1.rs",
       "blender_patches/apply_preclose.rs",
-      "blender_patches/boundary_wire_patcher.rs",
       "blender_patches/apply_statusbar_height.rs",
       "blender_patches/apply_window_overlay.rs",
       "docs/UI_DESIGNER_BUNDLE.md",

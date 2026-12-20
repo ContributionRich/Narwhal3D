@@ -69,11 +69,18 @@ class LoaderTests(unittest.TestCase):
         self.refuse(self.evidence, 'binary/ABI pair')
 
     def test_mutant_cannot_be_admitted_as_a_control(self):
-        self.evidence['entries'] = [dict(label='mutant', status='GREEN', sha256=loader._sha(LIBRARY))]
+        self.evidence['entries'] = [dict(label='mutant', status='GREEN', sha256=loader._sha(LIBRARY),
+                                        native_abi_sha256=loader._sha(LIBRARY.with_name('libnarwhal_document_observer.so')))]
         self.refuse(self.evidence, 'qualified control')
 
     def test_wrong_candidate_hash_refuses(self):
-        self.evidence['entries'] = [dict(label='control', status='GREEN', sha256='0' * 64)]
+        self.evidence['entries'] = [dict(label='control', status='GREEN', sha256='0' * 64,
+                                        native_abi_sha256=loader._sha(LIBRARY.with_name('libnarwhal_document_observer.so')))]
+        self.refuse(self.evidence, 'qualified control')
+
+    def test_wrong_native_abi_hash_refuses(self):
+        for entry in self.evidence['entries']:
+            entry['native_abi_sha256'] = '0' * 64
         self.refuse(self.evidence, 'qualified control')
 
     def test_duplicate_receipt_field_refuses(self):
@@ -253,6 +260,7 @@ def run_mutations():
          'test_windows_discovery_offers_the_pyd_in_the_tag_directory'),
         ('abi-check', "or runtime['soabi'] != sysconfig.get_config_var('SOABI')", 'or False', 'test_wrong_abi_refuses'),
         ('candidate-hash', "and entry['sha256'] == expected", 'and True', 'test_wrong_candidate_hash_refuses'),
+        ('native-abi-hash', "entry.get('native_abi_sha256') == native_digest", 'True', 'test_wrong_native_abi_hash_refuses'),
         ('control-label', "entry['label'] in ('control', 'restored')", 'True', 'test_mutant_cannot_be_admitted_as_a_control'),
         ('proxy-type', 'if type(file) is not r3.File3dm:', 'if False:', 'test_proxy_and_malformed_output_refuse'),
         ('duplicate-field', 'if key in value:', 'if False:', 'test_duplicate_receipt_field_refuses'),
@@ -264,6 +272,7 @@ def run_mutations():
         if source.count(old) != expected:
             raise AssertionError(f'nonunique mutation: {label}')
         candidate = types.ModuleType('nw_observer_loader_mutant')
+        candidate.__file__ = str(spec.origin)
         exec(compile(source.replace(old, new), str(spec.origin), 'exec'), candidate.__dict__)
         # Reuse the already admitted native pair; only loader logic is mutated.
         candidate._loaded = original._loaded

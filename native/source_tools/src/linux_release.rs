@@ -271,10 +271,8 @@ const REQUIRED_PAYLOAD_PATHS: [&str; 42] = [
 ];
 /// Inputs hashed into the native runtime's provenance marker by
 /// `scripts/build_blender_linux.sh` (unchanged by this port).
-pub const PATCH_INPUTS: [&str; 49] = [
+pub const PATCH_INPUTS: [&str; 47] = [
     "blender_patches/apply_narwhal3d_branding.py",
-    "blender_patches/apply_app_drawn.py",
-    "blender_patches/boundary_wire_patcher.rs",
     "blender_patches/apply_deferred_first_present.py",
     "blender_patches/apply_statusbar_height.rs",
     "blender_patches/narwhal3d_app_icon.svg",

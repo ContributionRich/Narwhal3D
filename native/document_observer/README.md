@@ -184,3 +184,119 @@ canonicalization mutation: removing normalization must still fail. Requalify the
 observer/host/core pair and lifetime proof before staging, including after a
 change to the paired application-core binary. This optimization does not make
 full snapshots constant-time or eliminate all interactive release latency.
+
+## Plain observer ABI v1 (Linux SDK boundary)
+
+The new Cargo library exports `nwo_abi_version`, `nwo_observe_v1` and
+`nwo_free_v1` as a Python-free cdylib/staticlib. `observer_abi.h` declares the
+versioned request and Rust-owned output. Kind 1 consumes complete `.3dm` bytes;
+kind 2 borrows a **trusted, quiescent, ABI-matched** `ONX_Model` for the duration
+of the call. Kind 2 is never an untrusted wire-address format. Rust checks the
+request prefix/version, lengths, deadline and file signature before the SDK;
+SDK exceptions and Rust unwinds become errors. Errors leave output empty. The
+native file reader requires a complete end marker and clean archive CRCs,
+rather than accepting openNURBS recovery of truncated archives. This strict
+buffer API does not alter the application's historical file reader.
+
+The existing virtual archive/duplication code remains in `observer.cpp`, compiled
+in Python-free mode by the native entry; C++ remains necessary for openNURBS
+virtual SDK methods.
+Cancellation is now an optional callback instead of a dependency on CPython.
+The CPython compact entry only admits its existing capsule/conduit and marshals
+model, cancellation and result through the same Rust ABI. No geometry, recipe,
+file or history is modified. Hashes still certify equality only.
+
+Build inputs are explicit: `NARWHAL_OBSERVER_SDK` is the previously pinned
+rhino3dm source tree and `NARWHAL_OBSERVER_PIC` its qualified PIC archive directory.
+The build does not download or rebuild either dependency. Input provenance must
+still be qualified by packaging; environment paths alone are not provenance.
+Use Cargo `--manifest-path native/document_observer/Cargo.toml` with
+`build --offline --locked --lib`, then `run --offline --locked --bin observer-shim
+-- OUTPUT` with matching `NARWHAL_PYTHON_INCLUDE` to build the compatibility
+module and copy its ABI dependency into the same directory. The shim has an
+origin-relative library dependency, not a Python fallback.
+
+Native clients admit `narwhal_startup::admission::DOCUMENT_OBSERVER`, using
+`NARWHAL_DOCUMENT_OBSERVER_CORE` or its packaged/development slot. Admission
+refuses a missing export or ABI mismatch by name. This descriptor is not added
+to the three historically required startup cores: existing hosts that do not
+consume this new API retain their startup contract.
+
+Default Rust tests run the exact-cylinder fixture, 100,000 malformed inputs
+(half of sufficiently long inputs reach the SDK), every fixture truncation,
+request validation, wrong-version admission and compact shim symbol inventory.
+Feature `python-parity` additionally embeds the existing CPython 3.13 SDK using
+its C API, loads real rhino3dm and the compiled shim, and compares compact bytes
+against the Python-free `.3dm` buffer entry. No new Python test implementation.
+Set `NARWHAL_OBSERVER_PYTHON_LIB`, `PYTHONHOME`, matching site-packages in
+`PYTHONPATH`, and `NWO_SHIM_DIR`; run feature tests serially if sharing a process
+with other interpreter users. The no-feature test executable links no Python.
+
+Qualification checkpoint: six tests, strict all-target Clippy and Rust formatting
+passed locally. Production mutations changing one native transport byte,
+bypassing version admission, accepting invalid signatures and reintroducing
+compact work into the shim each made the corresponding acceptance witness RED;
+all restored GREEN. That initial checkpoint did not qualify legacy observer/
+lifetime packaging. The continuation below qualifies its new Linux binaries;
+prior binary-pair receipts still cannot qualify them.
+Windows compact-spool qualification remains unsupported, explicitly as before.
+
+### R3 legacy compatibility and qualification continuation
+
+The shared serializer is compiled from `observer.cpp` under
+`NARWHAL_OBSERVER_NATIVE`, restoring the existing mutation anchors without
+keeping a parallel serializer. The compact CPython entry still only marshals
+arguments and the synchronous result; legacy observation/lifetime APIs remain.
+
+`nwo_observe_v1` retains its request layout, ABI version and Python-free Rust
+hashing. The additive `nwo_observe_with_hash_v1` accepts a borrowed, versioned
+`NwoHashProvider` declared in `observer_abi.h`; the compatibility shim forwards
+its already-admitted capsule through this entry. The table and callback code
+must remain alive throughout the call. No provider, document, cancellation
+context or output pointer is retained. Size/version/null-callback errors refuse
+with status -2. The table is optional, never a Python fallback. Forwarding it is
+functionally necessary: actual provider-failure and callback-retirement tests
+failed when the shim ignored it and always selected Rust's provider.
+
+Named SDK refusals cross the boundary unchanged through `nwo_last_error_v1`, a
+borrowed thread-local message valid until the next SDK observation on that
+thread. Output remains empty on error. Existing CPython signal errors take
+precedence over that message. Tests cover exact cancellation and hash-failure
+messages, name-limit refusal, malformed provider tables and successful reuse.
+
+The ordinary qualifier, compact qualifier and lifetime mutation builder now
+build each variant's native ABI from the **same serializer source** as its
+shim, link the origin-relative dependency, and retain both binaries. Ordinary
+control/restored entries bind `native_abi_sha256` as well as the shim hash;
+`native_sources` binds all six additional compiled native inputs. Compact and
+lifetime proofs separately bind the ABI hash. Staging copies the ABI beside the
+shim and preserves these fields. A missing/replaced ABI, changed native source,
+or stale compact/lifetime proof refuses: refreshing ordinary admission does not
+inherit either stronger proof. PIC archive discovery is independent of receipt
+map ordering.
+
+Scoped Linux qualification used the pinned rhino3dm source/PIC SDK, actual
+CPython 3.13 host and exact analytic OCCT dependency. It includes the existing
+24-test legacy observer suite and all 23 serializer mutations; full compact
+producer parity and >128 MiB real-model/recovery tests; and the actual lifetime
+runner's retention, premature eviction, history-owner, native copy/unload and
+production-admission phases. Lifetime children explicitly use the legacy-row
+route; compact behavior is separately qualified, not inferred from those tests.
+Rust tests additionally cover native/provider refusal and stale binary/source/
+proof admission, with deliberate production faults restored after assertion RED.
+
+This is **not** full application, desktop or cross-platform qualification.
+Windows native ABI qualification is explicitly refused before compilation;
+legacy Windows compact-spool support remains unavailable. No MSVC/macOS SDK,
+release-LTO, GUI/Blender build, release assembly or publication is claimed.
+Existing receipts are not reused as proof for the replacement binaries.
+The small edits to existing Python are unavoidable host-loader admission and
+actual CPython callback/refusal witnesses; computation and new tooling/tests
+remain Rust. No Python engine or duplicate serializer was introduced.
+
+Whole-repository tracked Python at this checkpoint: **16,437,162 bytes**,
+**+2482** from the 16,434,680-byte base/checkpoint. This is a
+compatibility/admission checkpoint, not a Python-retirement claim. Actual
+relocation staging copied both qualified binaries and their sanitized receipt;
+loader admission/mutations and compact host parity also passed at the relocated
+path. No release package was assembled.

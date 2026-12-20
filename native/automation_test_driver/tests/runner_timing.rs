@@ -383,8 +383,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // #1051: + curve offset/split/trim modeling batch host suite (BLENDER_SUITES).
 // g39: + #1098 view-cube cell mutation cargo test (UI-core block) and the #1051
 // curve-ops host suite now present in BLENDER_SUITES; base unchanged.
+// #1253: - the obsolete CAD boundary-wire patcher compile/test.
 const REVIEWED_DISPATCH_SHA: &str =
-    "0c1fb28ccfd945734c8fae5f8ef3c96a853097916cb12a20bcdf4f93b6d25459";
+    "534edcb2382ce48521cf68cb31f61b4b0e27dfcec21865e803b63ac791216132";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -414,7 +415,7 @@ const REVIEWED_DISPATCH_SHA: &str =
 // g37-hooks: + native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
 // #381: + Rust UI-core gumball policy suite.
 // #1051: + curve offset/split/trim modeling batch host suite (BLENDER_SUITES).
-const REVIEWED_ADDITIONS: [&str; 162] = [
+const REVIEWED_ADDITIONS: [&str; 160] = [
     r#"    run "Rust welcome entry build" cargo +1.95.0 build --release \
         --manifest-path native/welcome/Cargo.toml --locked --offline
 "#,
@@ -465,11 +466,6 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_dir_display.py
 "#,
     r#"    run "Dir arrows, click flip and hover live" "$PYTHON" -B spike/test_dir_gui.py --launch
-"#,
-    r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
-    blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
-"#,
-    r#"run "Rust CAD boundary-wire patcher tests" "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
     // Keep this complete inserted entry separate from the existing adjacency witnesses.
     r#"    spike/test_changedegree_lower.py

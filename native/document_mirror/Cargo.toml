@@ -10,7 +10,14 @@ description = "Stage-1 native document mirror policy: semantic digests, compare 
 [lib]
 name = "narwhal_document_mirror"
 path = "src/lib.rs"
-crate-type = ["staticlib", "rlib"]
+crate-type = ["staticlib", "rlib", "cdylib"]
+
+[features]
+native-reader = []
+python-parity = ["native-reader"]
+
+[dev-dependencies]
+narwhal-startup = { path = "../startup", features = ["test-fixtures"] }
 
 [features]
 default = ["c-abi"]

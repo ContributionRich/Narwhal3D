@@ -25,6 +25,13 @@ pub struct Object {
     /// Topological vertices in `TopExp::MapShapes` order.
     pub vertices: Vec<Point>,
 }
+impl Object {
+    /// Unique exact B-rep boundaries only. Isocurves and face triangles are separate
+    /// display layers and must never be promoted to topological edge wires.
+    pub fn boundary_wires(&self) -> impl ExactSizeIterator<Item = &Polyline> {
+        self.edges.iter()
+    }
+}
 #[derive(Debug, Clone)]
 pub struct Master {
     pub id: String,

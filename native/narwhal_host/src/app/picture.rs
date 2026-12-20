@@ -34,6 +34,7 @@ type P3 = [f64; 3];
 pub(super) struct Pending {
     path: String,
     bytes: Vec<u8>,
+    image: std::sync::Arc<crate::document::Picture>,
     aspect: f64,
     first: Option<P3>,
     /// Points after the first (3Point and EdgeMidpoint take two more).
@@ -159,11 +160,17 @@ impl App {
     pub(super) fn begin_picture(&mut self, path: std::path::PathBuf) -> Result<String, String> {
         let bytes =
             std::fs::read(&path).map_err(|e| format!("Picture: {}: {e}", path.display()))?;
-        let (w, h, _) =
+        let (w, h, rgba) =
             crate::document::decode_image(&bytes).map_err(|e| format!("Picture: {e}"))?;
         let cam = &self.scene.views[self.scene.active].camera;
         self.picturing = Some(Pending {
             path: path.display().to_string(),
+            image: std::sync::Arc::new(crate::document::Picture {
+                corners: [[0.; 3]; 4],
+                width: w,
+                height: h,
+                rgba,
+            }),
             bytes,
             aspect: h as f64 / w as f64,
             first: None,
@@ -173,6 +180,29 @@ impl App {
         });
         self.hud.cmd.set_last("Picture");
         Ok(FIRST.into())
+    }
+
+    /// MEASURED ui.py picture ghost: the image at the next click's rectangle,
+    /// display only. Reuse exactly the same construction as the committed Picture.
+    pub(super) fn picture_ghost(&self, at: P3) -> Option<crate::preview::PicturePreview> {
+        let pending = self.picturing.as_ref()?;
+        let mut points = vec![pending.first?];
+        points.extend_from_slice(&pending.more);
+        points.push(at);
+        if points.len() != pending.mode.more() + 1 {
+            return None;
+        }
+        let (corner, x, y) = shaped(pending.mode, &points, pending.axes, pending.aspect)?;
+        let add = |a: P3, b: P3| [0, 1, 2].map(|i| a[i] + b[i]);
+        Some(crate::preview::PicturePreview {
+            image: pending.image.clone(),
+            corners: [
+                corner,
+                add(corner, x),
+                add(add(corner, x), y),
+                add(corner, y),
+            ],
+        })
     }
 
     /// A picked or typed point for the running Picture.
@@ -359,6 +389,12 @@ impl App {
         self.picturing = Some(Pending {
             path: format!("clipboard-{hash:016x}.png"),
             bytes: png,
+            image: std::sync::Arc::new(crate::document::Picture {
+                corners: [[0.; 3]; 4],
+                width: w,
+                height: h,
+                rgba,
+            }),
             aspect: h as f64 / w as f64,
             first: None,
             more: Vec::new(),

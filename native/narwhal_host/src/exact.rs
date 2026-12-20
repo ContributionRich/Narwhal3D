@@ -89,8 +89,8 @@ pub fn tessellate(id: &str, source: &Source, units_per_pixel: f64) -> Result<Dis
                 triangles: f.triangles.clone(),
             })
             .collect(),
-        edges: o.edges.iter().map(|e| e.points.clone()).collect(),
-        edge_ids: o.edges.iter().map(|e| e.topology_index).collect(),
+        edges: o.boundary_wires().map(|e| e.points.clone()).collect(),
+        edge_ids: o.boundary_wires().map(|e| e.topology_index).collect(),
         isos: o.isos.iter().map(|e| e.points.clone()).collect(),
         vertices: o.vertices.clone(),
     })

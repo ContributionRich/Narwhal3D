@@ -56,12 +56,29 @@ impl TempFixture {
         fs::create_dir_all(&directory).unwrap();
         let library = directory.join("_narwhal_document_observer.so");
         fs::write(&library, b"packaging fixture; NOT a native library").unwrap();
+        fs::write(
+            directory.join("libnarwhal_document_observer.so"),
+            b"native ABI fixture",
+        )
+        .unwrap();
         let core = native.join("libnarwhal_application_core.so");
         fs::write(&core, b"core packaging fixture").unwrap();
         let receipt = directory.join("build.json");
+        let native_sources: Map<String, Value> =
+            narwhal_source_tools::windows_assemble::OBSERVER_ABI_SOURCES
+                .iter()
+                .map(|rel| {
+                    let path = source.join(rel);
+                    fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    fs::write(&path, format!("ABI fixture: {rel}")).unwrap();
+                    (rel.to_string(), json!(staging::sha256_file(&path).unwrap()))
+                })
+                .collect();
         let record = json!({
+
             "upstream_sdist_sha256": SDIST_SHA256,
             "source_sha256": fields["source_sha256"],
+            "native_sources": native_sources,
             "host": {
                 "version": "8.35.0",
                 "sha256": HOST_LINUX_X86_64,
@@ -73,6 +90,7 @@ impl TempFixture {
                 "label": "control",
                 "status": "GREEN",
                 "sha256": staging::sha256_file(&library).unwrap(),
+                "native_abi_sha256": staging::sha256_file(&directory.join("libnarwhal_document_observer.so")).unwrap(),
                 "library": "/private/build/path"
             }],
             "integration": {
@@ -103,6 +121,12 @@ impl TempFixture {
     fn compact_proof(&self) -> Value {
         let paths = [
             "native/document_observer/observer.cpp",
+            "native/document_observer/Cargo.toml",
+            "native/document_observer/Cargo.lock",
+            "native/document_observer/build.rs",
+            "native/document_observer/native_sdk.cpp",
+            "native/document_observer/observer_abi.h",
+            "native/document_observer/src/lib.rs",
             "native/application_core/Cargo.toml",
             "native/application_core/Cargo.lock",
             "native/command_core/Cargo.toml",
@@ -133,6 +157,7 @@ impl TempFixture {
             "version": 1,
             "resource_contract": COMPACT_RESOURCE_CONTRACT,
             "observer_sha256": staging::sha256_file(&self.library).unwrap(),
+            "native_abi_sha256": self.record["entries"][0]["native_abi_sha256"],
             "core_sha256": staging::sha256_file(&self.native.join("libnarwhal_application_core.so")).unwrap(),
             "sources": Value::Object(sources)
         })
@@ -143,6 +168,7 @@ impl TempFixture {
             "abi": 1,
             "platform": "linux-x86_64",
             "library_sha256": staging::sha256_file(&self.library).unwrap(),
+            "native_abi_sha256": self.record["entries"][0]["native_abi_sha256"],
             "host_sha256": HOST_LINUX_X86_64,
             "source_sha256": self.record["source_sha256"],
             "loader_sha256": self.record["integration"]["loader_sha256"],
@@ -209,7 +235,22 @@ fn pair_is_copied_without_private_build_paths() {
         fs::read(dest.join("_narwhal_document_observer.so")).unwrap(),
         fs::read(&fx.library).unwrap()
     );
+    assert!(
+        dest.join("libnarwhal_document_observer.so").is_file(),
+        "native ABI must ship beside shim"
+    );
+    assert_eq!(
+        fs::read(dest.join("libnarwhal_document_observer.so")).unwrap(),
+        fs::read(fx.library.with_file_name("libnarwhal_document_observer.so")).unwrap()
+    );
     let receipt_text = fs::read_to_string(dest.join("build.json")).unwrap();
+
+    let staged: Value = serde_json::from_str(&receipt_text).unwrap();
+    assert_eq!(staged["native_sources"], fx.record["native_sources"]);
+    assert_eq!(
+        staged["entries"][0]["native_abi_sha256"],
+        fx.record["entries"][0]["native_abi_sha256"]
+    );
     assert!(!receipt_text.contains("/private/"));
     let err = staging::stage(
         &fx.source,
@@ -699,4 +740,67 @@ fn observer_stage_cli_validates_and_stages_end_to_end() {
     );
     assert!(staged.join("build.json").is_file());
     assert_eq!(run(&["selected-host".into()]), 2, "--platform is required");
+}
+
+#[test]
+fn native_abi_is_part_of_qualified_binary_pair() {
+    let mut fx = TempFixture::new();
+    // An old single-library receipt cannot admit the new dependency.
+    fx.record["entries"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("native_abi_sha256");
+    fx.save();
+    assert!(
+        staging::validate(&fx.source, &fx.native, "linux-x86_64", None, None, "stock").is_err()
+    );
+}
+
+#[test]
+fn native_abi_replacement_and_sources_cannot_inherit_old_proofs() {
+    let mut fx = TempFixture::new();
+    fx.record["compact"] = fx.compact_proof();
+    fx.record["master_lifetime"] = fx.lifetime_proof();
+    fx.save();
+    staging::validate(&fx.source, &fx.native, "linux-x86_64", None, None, "stock").unwrap();
+    let abi = fx.library.with_file_name("libnarwhal_document_observer.so");
+    fs::write(&abi, b"replacement ABI").unwrap();
+    assert!(
+        staging::validate(&fx.source, &fx.native, "linux-x86_64", None, None, "stock").is_err()
+    );
+    // Even fresh ordinary admission does not confer the old compact/lifetime proofs.
+    fx.record["entries"][0]["native_abi_sha256"] = json!(staging::sha256_file(&abi).unwrap());
+    let compact = fx
+        .record
+        .as_object_mut()
+        .unwrap()
+        .remove("compact")
+        .unwrap();
+    fx.save();
+    assert!(
+        staging::validate(&fx.source, &fx.native, "linux-x86_64", None, None, "stock").is_err(),
+        "stale lifetime proof must independently refuse"
+    );
+    fx.record["compact"] = compact;
+
+    fx.save();
+    assert!(
+        staging::validate(&fx.source, &fx.native, "linux-x86_64", None, None, "stock").is_err()
+    );
+    fx.record.as_object_mut().unwrap().remove("master_lifetime");
+    fx.save();
+    assert!(
+        staging::validate(&fx.source, &fx.native, "linux-x86_64", None, None, "stock").is_err()
+    );
+    fx.record.as_object_mut().unwrap().remove("compact");
+    fx.save();
+    staging::validate(&fx.source, &fx.native, "linux-x86_64", None, None, "stock").unwrap();
+    fs::write(
+        fx.source.join("native/document_observer/src/lib.rs"),
+        b"changed native code",
+    )
+    .unwrap();
+    assert!(
+        staging::validate(&fx.source, &fx.native, "linux-x86_64", None, None, "stock").is_err()
+    );
 }

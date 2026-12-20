@@ -1809,6 +1809,11 @@ impl App {
             ));
         }
 
+        let picture = self
+            .cursor
+            .and_then(|(x, y)| self.snapped(x, y))
+            .and_then(|s| self.picture_ghost(s.point));
+        self.scene.set_picture_preview(picture);
         if let Some(m) = crate::authority::undrawn_message(&crate::authority::take_undrawn()) {
             self.hud.cmd.message(m);
         }
@@ -2026,6 +2031,20 @@ impl App {
                             if let Some(seg) = clip(cam, a, b) {
                                 marks.preview.push(seg);
                             }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(picture) = &self.scene.picture_preview {
+            for cam in &cams {
+                for k in 0..4 {
+                    if let (Some(a), Some(b)) = (
+                        snap::project(cam, picture.corners[k]),
+                        snap::project(cam, picture.corners[(k + 1) % 4]),
+                    ) {
+                        if let Some(seg) = clip(cam, a, b) {
+                            marks.preview.push(seg);
                         }
                     }
                 }
@@ -12177,3 +12196,6 @@ mod layers_acceptance {
 #[cfg(test)]
 #[path = "app/status_acceptance.rs"]
 mod status_acceptance;
+
+#[cfg(test)]
+mod helper_acceptance;
