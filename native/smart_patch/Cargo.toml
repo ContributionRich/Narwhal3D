@@ -1,0 +1,42 @@
+[package]
+name = "patch_core"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+rust-version = "1.85"
+publish = false
+description = "Deterministic NURBS smart-patch solver: boundary/interior constrained energy minimisation, continuity analysis, projection and trimming"
+
+[dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+thiserror = "=2.0.21"
+
+[workspace]
+resolver = "2"
+members = [
+    "crates/patch_cli",
+    "crates/patch_ffi",
+    "crates/patch_ui",
+]
+default-members = [
+    ".",
+    "crates/patch_cli",
+    "crates/patch_ffi",
+    "crates/patch_ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+rust-version = "1.85"
+
+[workspace.dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+thiserror = "=2.0.21"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"

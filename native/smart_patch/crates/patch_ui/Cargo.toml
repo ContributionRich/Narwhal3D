@@ -1,0 +1,21 @@
+[package]
+name = "patch_ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Host-neutral Smart Patch popup controller, persistence and preview worker"
+
+[lib]
+name = "patch_ui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "patch_ui"
+path = "src/main.rs"
+
+[dependencies]
+patch_core = { path = "../.." }
+serde.workspace = true
+serde_json.workspace = true

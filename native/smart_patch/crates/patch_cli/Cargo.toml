@@ -1,0 +1,17 @@
+[package]
+name = "patch_cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Headless runner, batch and benchmark driver for Smart Patch"
+
+[dependencies]
+patch_core = { path = "../.." }
+serde.workspace = true
+serde_json.workspace = true
+
+[[bin]]
+name = "patch_cli"
+path = "src/main.rs"
