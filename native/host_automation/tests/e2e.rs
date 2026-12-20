@@ -1177,3 +1177,52 @@ fn attributes_batch_sets_and_removes_user_text_in_one_undo_step() {
     assert_ne!(unapproved["is_error"], false, "{unapproved}");
     assert_eq!(lookup(&r, &id, "part").as_deref(), Some("A-2"));
 }
+
+#[test]
+fn history_read_lists_labelled_steps_and_the_current_position() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    let empty = r.ok("narwhal.history", json!({}));
+    assert_eq!(empty["undo"], json!([]));
+    assert_eq!(empty["current_step_id"], Value::Null);
+    for (i, origin) in [[0.0; 3], [5.0, 0.0, 0.0], [10.0, 0.0, 0.0]]
+        .iter()
+        .enumerate()
+    {
+        new_box(&mut r, &format!("h{i}"), *origin);
+    }
+    let h = r.ok("narwhal.history", json!({}));
+    let undo = h["undo"].as_array().unwrap();
+    assert_eq!(undo.len(), 3);
+    assert_eq!(h["undo_total"], 3);
+    let ids: Vec<u64> = undo
+        .iter()
+        .map(|s| s["step_id"].as_u64().unwrap())
+        .collect();
+    assert!(ids.windows(2).all(|w| w[0] < w[1]), "oldest first: {ids:?}");
+    assert!(
+        undo.iter()
+            .all(|s| !s["label"].as_str().unwrap().is_empty())
+    );
+    assert_eq!(h["current_step_id"], json!(ids[2]));
+    assert_eq!(h["redo"], json!([]));
+    r.doc.undo().unwrap();
+    r.doc.undo().unwrap();
+    let h = r.ok("narwhal.history", json!({}));
+    assert_eq!(h["undo"].as_array().unwrap().len(), 1);
+    assert_eq!(h["current_step_id"], json!(ids[0]));
+    assert_eq!(h["redo_total"], 2);
+    assert_eq!(h["redo"][0]["step_id"], json!(ids[1]), "nearest Redo first");
+    assert_eq!(h["redo"][1]["step_id"], json!(ids[2]));
+    // a new edit after Undo drops the Redo record and its ID is never reused
+    new_box(&mut r, "h3", [15.0, 0.0, 0.0]);
+    let h = r.ok("narwhal.history", json!({}));
+    assert_eq!(h["redo"], json!([]));
+    let last = h["current_step_id"].as_u64().unwrap();
+    assert!(!ids.contains(&last));
+    for bad in [json!({"x":1}), json!({"limit":1})] {
+        assert_eq!(r.err("narwhal.history", bad), "invalid_arguments");
+    }
+}

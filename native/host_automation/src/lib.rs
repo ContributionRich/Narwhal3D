@@ -71,6 +71,8 @@ pub const SAVE_TOOLS: [&str; 2] = ["narwhal.save", "narwhal.save_result"];
 pub const UI_READ_TOOLS: [&str; 1] = ["narwhal.ui_state"];
 /// EXTENSION (#1259): attribute reads for a list of object UUIDs (name, layer, colour, user text).
 pub const ATTRIBUTE_READ_TOOLS: [&str; 1] = ["narwhal.object_attributes"];
+/// EXTENSION (#1258): read the Undo/Redo history.
+pub const HISTORY_READ_TOOLS: [&str; 1] = ["narwhal.history"];
 /// EXTENSION (#1046/#1049): view-only actions (no geometry, no Undo), modeling scope like
 /// `narwhal.frame`. Queued as [`HostAction`]s the host drains.
 pub const VIEW_TOOLS: [&str; 2] = ["narwhal.view", "narwhal.show_panel"];
@@ -249,6 +251,7 @@ impl HostAutomation {
             .iter()
             .chain(UI_READ_TOOLS.iter())
             .chain(ATTRIBUTE_READ_TOOLS.iter())
+            .chain(HISTORY_READ_TOOLS.iter())
             .map(|s| s.to_string())
             .collect();
         if self.modeling {
@@ -333,6 +336,12 @@ impl HostAutomation {
                 return Err("application_unavailable");
             }
             return reads::object_attributes(doc, args);
+        }
+        if HISTORY_READ_TOOLS.contains(&tool) {
+            if !facts.ui_ready {
+                return Err("application_unavailable");
+            }
+            return reads::history(doc, args);
         }
         if VIEW_TOOLS.contains(&tool) {
             if !self.modeling {
