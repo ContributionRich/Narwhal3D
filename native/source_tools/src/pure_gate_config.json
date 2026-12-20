@@ -113,6 +113,7 @@
       "preview_compute_truncatedcone",
       "preview_compute_pyramid",
       "preview_compute_curve",
+      "display_mode_mutations",
       "preview_compute_interpcrv",
       "fillet_dynamic_preview",
       "preview_compute_tube",
