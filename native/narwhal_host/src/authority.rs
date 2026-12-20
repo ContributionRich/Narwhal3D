@@ -1533,22 +1533,42 @@ thread_local! {
     pub static DECODED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Recipe-vs-master replays run on this thread (the check is cached).
     pub static REPLAYS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    /// Shown objects the host cannot draw yet, by openNURBS class (see [`take_undrawn`]).
-    static UNDRAWN: std::cell::RefCell<std::collections::BTreeMap<String, usize>> =
+    /// Shown objects the host cannot draw yet, by openNURBS class, each by name (see
+    /// [`take_undrawn`]).
+    static UNDRAWN: std::cell::RefCell<std::collections::BTreeMap<String, Vec<String>>> =
         const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
 }
 
 /// The objects decoded on this thread since the last call that could not be drawn
-/// (point clouds, unsupported classes), counted by class. Never silently dropped: the
-/// app reports them.
-pub fn take_undrawn() -> Vec<(String, usize)> {
+/// (point clouds, unsupported classes), by class, each by name (its id when unnamed).
+/// Never silently dropped: the app reports them.
+pub fn take_undrawn() -> Vec<(String, Vec<String>)> {
     UNDRAWN.with(|u| std::mem::take(&mut *u.borrow_mut()).into_iter().collect())
 }
 
-/// The report for [`take_undrawn`]'s counts (None: everything was drawn).
-pub fn undrawn_message(counts: &[(String, usize)]) -> Option<String> {
+/// How many undrawn objects of one class the report names (OURS: a readable line).
+pub const UNDRAWN_NAMED: usize = 5;
+
+/// The report for [`take_undrawn`]: count and class, then the objects by name (the
+/// first [`UNDRAWN_NAMED`] of each class). None: everything was drawn.
+pub fn undrawn_message(counts: &[(String, Vec<String>)]) -> Option<String> {
     (!counts.is_empty()).then(|| {
-        let list: Vec<String> = counts.iter().map(|(c, n)| format!("{n} {c}")).collect();
+        let list: Vec<String> = counts
+            .iter()
+            .map(|(c, names)| {
+                let mut shown: Vec<&str> = names
+                    .iter()
+                    .take(UNDRAWN_NAMED)
+                    .map(String::as_str)
+                    .collect();
+                let more = names.len().saturating_sub(UNDRAWN_NAMED);
+                let tail = format!("{more} more");
+                if more > 0 {
+                    shown.push(&tail);
+                }
+                format!("{} {c} ({})", names.len(), shown.join(", "))
+            })
+            .collect();
         format!(
             "Not drawn (not supported by the native host yet): {}",
             list.join(", ")
@@ -1574,7 +1594,17 @@ pub fn display_object(doc: &hd::Document, id: hd::Id) -> Result<Option<Object>, 
     }
     DECODED.with(|n| n.set(n.get() + 1));
     let Some(geometry) = display_of(doc, id)? else {
-        UNDRAWN.with(|u| *u.borrow_mut().entry(o.geometry.class.clone()).or_default() += 1);
+        let name = if o.attributes.name.is_empty() {
+            id.to_uuid_string()
+        } else {
+            format!("\"{}\"", o.attributes.name)
+        };
+        UNDRAWN.with(|u| {
+            u.borrow_mut()
+                .entry(o.geometry.class.clone())
+                .or_default()
+                .push(name)
+        });
         return Ok(None);
     };
     // By layer / object / material / parent (host_document `object_color`; "by
