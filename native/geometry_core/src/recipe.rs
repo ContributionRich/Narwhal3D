@@ -280,6 +280,7 @@ pub(crate) const RECIPE_SCHEMAS: &[(&str, &[KeySpec])] = &[
             opt("draft", Draft),
             opt("corners", Str),
             opt("flip", Flag),
+            opt("split_at_tangents", Flag),
         ],
     ),
     ("face", &[req("a", Dict), req("index", Number)]),
