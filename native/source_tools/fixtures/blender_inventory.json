@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "count": 4822,
+  "count": 4827,
   "sites": [
     {
       "file": "blender_patches/apply_deferred_first_present.py",
@@ -12983,6 +12983,16 @@
       "occurrence": 7
     },
     {
+      "file": "native/narwhal_host/src/app/library.rs",
+      "symbol": "gpu",
+      "occurrence": 8
+    },
+    {
+      "file": "native/narwhal_host/src/app/library.rs",
+      "symbol": "gpu",
+      "occurrence": 9
+    },
+    {
       "file": "native/narwhal_host/src/app/picture.rs",
       "symbol": "gpu",
       "occurrence": 1
@@ -14061,6 +14071,21 @@
       "file": "native/narwhal_host/tests/boundary_wires.rs",
       "symbol": "gpu",
       "occurrence": 2
+    },
+    {
+      "file": "native/narwhal_host/tests/display_modes.rs",
+      "symbol": "gpu",
+      "occurrence": 1
+    },
+    {
+      "file": "native/narwhal_host/tests/display_modes.rs",
+      "symbol": "gpu",
+      "occurrence": 2
+    },
+    {
+      "file": "native/narwhal_host/tests/display_modes.rs",
+      "symbol": "gpu",
+      "occurrence": 3
     },
     {
       "file": "native/narwhal_host/tests/fixture.rs",
