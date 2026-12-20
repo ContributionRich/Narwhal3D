@@ -69,7 +69,7 @@ def _headroom(mib):
 
 
 def build_bridge(target=TARGET):
-    """One-job, 1024 MiB, offline, locked library/test-only builds. Return exact artifact."""
+    """One-job, 1536 MiB (command_core's debug compile peaks just over 1 GiB), offline, locked library/test-only builds. Return exact artifact."""
     target = _target(target)
     with open(os.path.join(os.environ.get('NARWHAL_LOCK_DIR') or '/tmp', 'narwhal3d-heavy-build.lock'), 'a') as lock:
         deadline = time.monotonic() + 60
@@ -83,7 +83,7 @@ def build_bridge(target=TARGET):
                     raise TimeoutError('Heavy build lock busy; no compiler launched')
                 time.sleep(.1)
         source_hash = _source_hash()
-        with patch.dict(os.environ, NARWHAL_AI_BUILD_MIB='1024'):
+        with patch.dict(os.environ, NARWHAL_AI_BUILD_MIB='1536'):
             command = compile_command(CRATE, target, 'test',
                                       ('--lib', '--no-run', '--message-format=json'))
             result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True,

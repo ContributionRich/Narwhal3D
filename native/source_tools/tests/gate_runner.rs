@@ -539,7 +539,9 @@ run "second" bash -c 'printf "%s\n" "$TMPDIR" >> "$E"; [[ -d "$TMPDIR" ]]'
 }
 
 #[test]
-fn keep_going_runs_every_group_not_waiting_on_a_failure() {
+/// KEEP_GOING is a trial, never a verdict: a failed group still orders its dependents but no
+/// longer stops them, so one run surfaces every layer of failures. The exit stays the failure.
+fn keep_going_runs_every_group_even_after_a_failed_dependency() {
     let s = Scratch::new();
     let script = s.0.join("run_tests.sh");
     let scratch = s.0.join("scratch");
@@ -578,17 +580,27 @@ run "after independent" bash -c 'echo after-independent >> "$E"'
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(4));
-    assert_eq!(read(&effects), "independent\nafter-independent\n");
+    assert_eq!(
+        read(&effects),
+        "independent\nafter-broken\nafter-independent\n"
+    );
     assert_eq!(
         labels(&fs::read_to_string(&timings).unwrap()),
         [
             ("broken", "4"),
+            ("after broken", "0"),
             ("independent", "0"),
             ("after independent", "0")
         ]
         .map(|(a, b)| (a.to_owned(), b.to_owned()))
     );
-    assert!(String::from_utf8_lossy(&out.stderr).contains("after-broken"));
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(said.contains(" 0 not started"), "{said}");
+    assert!(!said.contains("not started after the failure"), "{said}");
 }
 
 /// The production profile block and `lean_skips` selector, verbatim, asked about

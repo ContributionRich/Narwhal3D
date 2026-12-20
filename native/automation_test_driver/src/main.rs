@@ -343,8 +343,10 @@ fn go() -> Result<(), String> {
     )?;
     let python =
         fs::canonicalize(opts.get("--python").ok_or("explicit --python required")?).map_err(err)?;
+    // command_core's debug compile now peaks just over 1 GiB, so every suite builds under
+    // the larger of the two qualified caps.
     let cap = if extended_suite(&suite) {
-        1024
+        1536
     } else {
         std::env::var("NARWHAL_AI_BUILD_MIB")
             .unwrap_or("1536".into())

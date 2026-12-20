@@ -235,7 +235,7 @@ fn linux_command_shape_uses_shared_flock_lock_dir_memory_bound_timeout_and_filte
     let cmd = build_linux_test_command(&root, MutationMode::Observation, &ops).unwrap();
     assert_eq!(&cmd[..4], &["flock", "-s", "-w", "120"]);
     assert!(cmd[4].ends_with("narwhal3d-heavy-build.lock"));
-    assert!(cmd.contains(&"MemoryMax=1024M".to_string()));
+    assert!(cmd.contains(&"MemoryMax=1536M".to_string()));
     assert!(cmd.contains(&"timeout".to_string()));
     assert!(cmd.contains(&"120s".to_string()));
     assert!(cmd.contains(&"observation::tests".to_string()));

@@ -581,7 +581,8 @@ pub fn build_linux_test_command(
     ops: &dyn MutationOps,
 ) -> Result<Vec<String>, String> {
     let lock = heavy_lock_path().to_string_lossy().into_owned();
-    let bound = ops.memory_bound_prefix(root, "1024M")?;
+    // command_core (linked by application_core) now compiles just over 1 GiB in debug.
+    let bound = ops.memory_bound_prefix(root, "1536M")?;
     let mut cmd = vec![
         "flock".to_string(),
         "-s".to_string(),

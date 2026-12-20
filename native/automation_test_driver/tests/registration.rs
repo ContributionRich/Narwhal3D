@@ -81,7 +81,7 @@ fn retirement_preserves_actual_sdk_clients() {
         ),
         (
             "spike/test_ai_accepted_review_native.py",
-            "f57f7210798c558ba28057e6493533c393cc2749298966f679f22d70e33cbc74",
+            "a1519232bf66c4ac8805238acc0a8ff9d3250b7d0c87ab99f6fe0cd5487bc38a",
         ),
     ] {
         assert_eq!(
