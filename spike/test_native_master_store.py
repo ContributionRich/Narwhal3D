@@ -172,9 +172,20 @@ class ImmutableMasterRegistrationTests(unittest.TestCase):
                 self.assertTrue(doc.save_model(model, target))
             self.assertEqual(kernel.cold_master_brep(item.Geometry), (data, wrapper))
             self.assertFalse(model.last_save_warnings)
-            reopened = doc.load_model(target)
-            self.assertEqual(doc.commit_masters(reopened), 1)
-            item = reopened.file.Objects.FindId(oid).Geometry
+            if kind == 'tube':
+                prepared = doc.prepare_load(target)
+                try:
+                    prepared.record_by_id[str(oid)]['shape_enum'] = 7
+                    with self.assertRaisesRegex(doc.NarwhalDocumentError, 'validated exact master .* changed'):
+                        doc.finish_load(prepared, cold_masters=True)
+                finally:
+                    prepared.cleanup()
+            with mock.patch.object(ob, 'shape_from_bytes', side_effect=AssertionError('parent OCP decode')):
+                reopened = doc.load_model(target, cold_masters=True)
+                self.assertEqual(doc.commit_masters(reopened), 1)
+                item = reopened.file.Objects.FindId(oid).Geometry
+                self.assertEqual(kernel.cold_master_brep(item), (data, wrapper))
+            self.assertIsNone(History(reopened).stack.undo(reopened.snapshot(), restore=reopened.restore))
             self.assertEqual(kernel.recipe_of(item), recipe)
             master = kernel.master_of(item)
             self.assertEqual(ob.face_types(master), types)

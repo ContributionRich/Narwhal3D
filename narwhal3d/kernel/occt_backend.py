@@ -3084,11 +3084,18 @@ def shape_from_brep_data(data, sew_tolerance=1e-6,
     sewn shell or compound, which holds no solid and so is never airtight. A caller needing
     that verdict reads it here instead of paying for the check twice.
     """
+    _need()
+    data = brep_data_bytes(data, sew_tolerance, analytic_tolerance, report)
+    return _downcast(shape_from_bytes(data))
+
+
+def brep_data_bytes(data, sew_tolerance=1e-6, analytic_tolerance=ANALYTIC_RECOGNITION_TOL,
+                    report=None):
+    """Native B-rep reconstruction from exact openNURBS topology, without a handle."""
     import ctypes
     import json
     from .. import native_geometry
 
-    _need()
     try:
         payload = json.dumps(data, allow_nan=False).encode("utf-8")
     except (TypeError, ValueError) as exc:
@@ -3110,7 +3117,7 @@ def shape_from_brep_data(data, sew_tolerance=1e-6,
                           or f"native brep conversion refused ({size})")
     if report is not None:
         report.update(airtight=status[0] == 1.0, collapsed_edges=int(status[1]))
-    return _downcast(shape_from_bytes(bytes(out)))
+    return bytes(out)
 
 
 def shape_to_bytes(shape, triangles=True, *, format_version=None):

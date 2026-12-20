@@ -564,8 +564,20 @@ def _is_occt_shape(value):
 OPAQUE_WRAPPER = 'Narwhal3D.Opaque'
 
 
+class _AdmittedMasterBytes(tuple):
+    """A private value prepared by native typed admission, not a live shape."""
+    __slots__ = ()
+
+
+def admit_master_bytes(data, wrapper_type=None):
+    """Prepare trusted replay or supervised archive bytes for exact publication."""
+    return _AdmittedMasterBytes((data, _occt().admitted_brep_wrapper(data, wrapper_type)))
+
+
 def _publish_master(key, shape):
     """Store `shape`'s exact bytes natively; cache the live object under its handle."""
+    if isinstance(shape, _AdmittedMasterBytes):
+        return master_store().put(key, *shape)[0]
     if _is_occt_shape(shape):
         data, wrapper = bytes(_occt().shape_to_bytes(shape)), type(shape).__name__
     else:
@@ -1089,8 +1101,7 @@ def register_master_bytes(proxy, data, wrapper_type=None):
     The store owns the original immutable bytes. Legacy access through `master_of`
     still lazily materializes the same typed, mutable OCP handle as before.
     """
-    wrapper = _occt().admitted_brep_wrapper(data, wrapper_type)
-    return _register_master(proxy, lambda key: master_store().put(key, data, wrapper))
+    return register_master(proxy, admit_master_bytes(data, wrapper_type))
 
 
 def cold_master_brep(geom):

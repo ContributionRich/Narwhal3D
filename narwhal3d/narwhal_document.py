@@ -799,10 +799,10 @@ def prepare_load(source):
 
 class LoadHydration:
     """Step main-thread host construction without leaking its bounds context."""
-    def __init__(self, prepared):
+    def __init__(self, prepared, *, cold_masters=False):
         import contextvars
         self.context = contextvars.copy_context()
-        self.iterator = _load_steps(prepared)
+        self.iterator = _load_steps(prepared, cold_masters=cold_masters)
         self.finished = False
 
     def step(self):
@@ -821,16 +821,16 @@ class LoadHydration:
         self.finished = True
 
 
-def begin_load(prepared):
+def begin_load(prepared, *, cold_masters=False):
     import threading
     if threading.current_thread() is not threading.main_thread():
         raise NarwhalDocumentError('native document hydration requires the main thread')
-    return LoadHydration(prepared)
+    return LoadHydration(prepared, cold_masters=cold_masters)
 
 
-def finish_load(prepared):
+def finish_load(prepared, *, cold_masters=False):
     """Synchronous host construction; UI callers step the same checks between frames."""
-    hydration = begin_load(prepared)
+    hydration = begin_load(prepared, cold_masters=cold_masters)
     try:
         while True:
             model = hydration.step()
@@ -840,7 +840,7 @@ def finish_load(prepared):
         hydration.close()
 
 
-def _load_steps(prepared):
+def _load_steps(prepared, *, cold_masters=False):
     """Construct an inert host candidate on main; caller still explicitly commits it."""
     import threading
     if threading.current_thread() is not threading.main_thread():
@@ -848,21 +848,21 @@ def _load_steps(prepared):
     prepared.check_source()
     with occt_backend.document_bounds_context() as bounds_scope:
         occt_backend.document_accept_bounds(bounds_scope, prepared.validated, prepared.report.get("bounds_facts"))
-        model = yield from _hydrate_load(prepared)
+        model = yield from _hydrate_load(prepared, cold_masters=cold_masters)
     prepared.check_source()
     return model
 
 
-def load_model(source: str | os.PathLike):
-    """Synchronous/headless entry point, with the same staged admission as the UI."""
+def load_model(source: str | os.PathLike, *, cold_masters=False):
+    """Staged admission as in the UI; cold hydration is an explicit opt-in."""
     prepared = prepare_load(source)
     try:
-        return finish_load(prepared)
+        return finish_load(prepared, cold_masters=cold_masters)
     finally:
         prepared.cleanup()
 
 
-def _hydrate_load(prepared):
+def _hydrate_load(prepared, *, cold_masters=False):
     source, validated, record_by_id = prepared.source, prepared.validated, prepared.record_by_id
     document_path = validated / "document.3dm"
     raw = r3.File3dm.Read(str(document_path))
@@ -898,18 +898,41 @@ def _hydrate_load(prepared):
     replay_ids = _recipe_identity_hint(validated)
     for object_id, record in record_by_id.items():
         path = validated / f"{object_id}.brep"
+        file_object = objects.get(object_id)
+        if file_object is None:
+            raise NarwhalDocumentError(f"exact master {object_id} has no document object")
+        proxy = file_object.Geometry
+        wrapper = record.get("wrapper_type")
+        cold = False
         try:
             data = path.read_bytes()
-            shape = occt_backend.shape_from_bytes(data, record.get("wrapper_type"))
+            if (cold_masters and record.get("airtight") is True
+                    and isinstance(proxy, r3.Brep)
+                    and proxy.GetUserString(kernel.DOCUMENT_FORM_KEY) == "exact"
+                    and not kernel.recipe_ref_sha(proxy)):
+                recipe = kernel.recipe_of(proxy)
+                cold = bool(recipe and recipe.get("kind") in ("tube", "extrusion"))
+            if cold:
+                if wrapper not in _SHAPE_TYPES:
+                    raise occt_backend.KernelError(f"cannot read a binary BRep back as a {wrapper}")
+                occt_backend.admitted_brep_wrapper(data, wrapper)
+                measured = occt_backend.document_master_summary(data)
+                shape_enum = measured["shape_enum"]
+                face_types, airtight, volume = (measured[name] for name in ("face_types", "airtight", "volume"))
+            else:
+                shape = occt_backend.shape_from_bytes(data, wrapper)
         except Exception as exc:  # noqa: BLE001
             raise NarwhalDocumentError(f"validated exact master {object_id} is unreadable: {exc}") from exc
-        if (not occt_backend.is_valid(shape)
-                or int(shape.ShapeType().value) != record.get("shape_enum")):
+        if not cold:
+            if not occt_backend.is_valid(shape):
+                raise NarwhalDocumentError(f"validated exact master {object_id} changed")
+            shape_enum = int(shape.ShapeType().value)
+            face_types = {str(key): int(value)
+                          for key, value in sorted(occt_backend.face_types(shape).items())}
+            airtight = bool(occt_backend.is_airtight(shape))
+            volume = float(schema1_volume(shape)) if airtight else None
+        if shape_enum != record.get("shape_enum"):
             raise NarwhalDocumentError(f"validated exact master {object_id} changed")
-        face_types = {str(key): int(value)
-                      for key, value in sorted(occt_backend.face_types(shape).items())}
-        airtight = bool(occt_backend.is_airtight(shape))
-        volume = float(schema1_volume(shape)) if airtight else None
         if (face_types != record.get("face_types")
                 or airtight != record.get("airtight")
                 or (volume is not None and not math.isfinite(volume))):
@@ -921,8 +944,11 @@ def _hydrate_load(prepared):
                     or abs(volume - float(expected_volume))
                     > 1.0e-10 * max(1.0, abs(float(expected_volume)))):
                 raise NarwhalDocumentError(f"validated exact master {object_id} volume changed")
-        lower, upper = occt_backend.tight_bbox(shape)
-        actual_bounds = [float(value) for point in (lower, upper) for value in point]
+        if cold:
+            actual_bounds = measured["bounds"]
+        else:
+            lower, upper = occt_backend.tight_bbox(shape)
+            actual_bounds = [float(value) for point in (lower, upper) for value in point]
         expected_bounds = record.get("bounds")
         if (not isinstance(expected_bounds, list) or len(expected_bounds) != 6
                 or any(not isinstance(value, (int, float))
@@ -931,13 +957,9 @@ def _hydrate_load(prepared):
                        > 1.0e-9 * max(1.0, abs(float(expected)))
                        for actual, expected in zip(actual_bounds, expected_bounds))):
             raise NarwhalDocumentError(f"validated exact master {object_id} bounds changed")
-        file_object = objects.get(object_id)
-        if file_object is None:
-            raise NarwhalDocumentError(f"exact master {object_id} has no document object")
         document_tolerance = float(model.file.Settings.ModelAbsoluteTolerance)
         if not math.isfinite(document_tolerance) or document_tolerance <= 0.0:
             raise NarwhalDocumentError("native metadata has invalid model tolerance")
-        proxy = file_object.Geometry
         if proxy.GetUserString(kernel.DOCUMENT_FORM_KEY) == "exact":
             from . import bridge
 
@@ -945,19 +967,27 @@ def _hydrate_load(prepared):
             # (which resolves back to the master/recipe being checked).
             try:
                 proxy_brep = proxy.ToBrep(False) if isinstance(proxy, r3.Extrusion) else proxy
-                if isinstance(proxy, r3.Curve):
-                    data = bridge.curve_recipe(proxy)
-                    if data is None:
-                        raise ValueError("exact curve cannot be serialized")
-                    proxy_shape = occt_backend.wire_from_curve(data)
-                else:
-                    proxy_shape = occt_backend.shape_from_brep_data(
+                if cold:
+                    proxy_data = occt_backend.brep_data_bytes(
                         bridge.brep_data(proxy_brep), sew_tolerance=document_tolerance)
-                if (not occt_backend.is_valid(proxy_shape)
-                        or bool(occt_backend.is_airtight(proxy_shape)) != airtight):
-                    raise ValueError("proxy validity/closure differs")
-                proxy_bounds = [float(value) for point in
-                                occt_backend.tight_bbox(proxy_shape) for value in point]
+                    proxy_summary = occt_backend.document_master_summary(proxy_data)
+                    if proxy_summary["airtight"] != airtight:
+                        raise ValueError("proxy validity/closure differs")
+                    proxy_bounds = proxy_summary["bounds"]
+                else:
+                    if isinstance(proxy, r3.Curve):
+                        data = bridge.curve_recipe(proxy)
+                        if data is None:
+                            raise ValueError("exact curve cannot be serialized")
+                        proxy_shape = occt_backend.wire_from_curve(data)
+                    else:
+                        proxy_shape = occt_backend.shape_from_brep_data(
+                            bridge.brep_data(proxy_brep), sew_tolerance=document_tolerance)
+                    if (not occt_backend.is_valid(proxy_shape)
+                            or bool(occt_backend.is_airtight(proxy_shape)) != airtight):
+                        raise ValueError("proxy validity/closure differs")
+                    proxy_bounds = [float(value) for point in
+                                    occt_backend.tight_bbox(proxy_shape) for value in point]
             except Exception as exc:  # noqa: BLE001
                 raise NarwhalDocumentError(
                     f"exact master {object_id} document proxy cannot be measured: {exc}") from exc
@@ -971,6 +1001,21 @@ def _hydrate_load(prepared):
                        for a, b in zip(proxy_bounds, actual_bounds))):
             raise NarwhalDocumentError(
                 f"exact master {object_id} does not match its document proxy bounds")
+        if cold:
+            try:
+                replay = occt_backend.replay_brep_bytes(recipe)
+                encoded = occt_backend.document_master_bytes(
+                    replay, occt_backend.document_current_binary_format())
+                if data == encoded:
+                    bindings.append((proxy, kernel.admit_master_bytes(replay, wrapper)))
+                    yield None
+                    continue
+                # Geometric correspondence alone does not authorize substituting
+                # recipe bytes for the worker's original validated master.
+                shape = occt_backend.shape_from_bytes(data, wrapper)
+            except Exception as exc:  # noqa: BLE001
+                raise NarwhalDocumentError(
+                    f"exact master {object_id} recipe identity cannot be checked: {exc}") from exc
         # Independently prove full native value identity; neither the worker's
         # receipt nor an archive digest authorizes replacing the decoded shape.
         # Retaining the constructor avoids another gp_Dir normalization on
