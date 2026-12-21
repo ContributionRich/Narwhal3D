@@ -232,6 +232,11 @@ pub enum Target {
     Category(String),
     /// Index into the active category's buttons.
     Tool(usize),
+    /// The bottom-right linked-toolbar corner of a tool (`sidebar_flyout_box`).
+    ToolFlyout(usize),
+    /// An icon of the open flyout toolbar, and the flyout's background.
+    FlyoutItem(usize),
+    FlyoutPanel,
     DockTab(DockTab),
     /// The dock panel's close button (title row).
     DockClose,
@@ -318,6 +323,14 @@ pub enum Input {
 pub enum Action {
     /// Run a registered command by its key (`"line"`, `"save"` ...).
     RunCommand(String),
+    /// A toolbar button whose macro or preset answers the command's prompts: start
+    /// `command`, then type each answer (`toolbars.activation_lines`). `has_rest`: the
+    /// macro continues past a Pause, which is not replayed (the host says so).
+    RunToolbar {
+        command: String,
+        answers: Vec<String>,
+        has_rest: bool,
+    },
     /// The user chose something that is not implemented: say so (rule 4).
     NotImplemented(String),
     MenuOpened(String),
@@ -462,6 +475,21 @@ pub struct Chrome {
     tool_max: f64,
     tool_step: f64,
     tool_category: Option<String>,
+    /// Linked flyout toolbars by name (`toolbar_data.FLYOUTS`).
+    flyouts: BTreeMap<String, Vec<Button>>,
+    /// The open flyout toolbar.
+    flyout: Option<Flyout>,
+    /// Where the pointer entered the hovered tool (tooltip anchor, list coordinates).
+    tip_anchor: Option<[f64; 2]>,
+}
+
+/// An open floating flyout toolbar (`ui._sidebar_flyout_state`).
+#[derive(Clone, Debug, PartialEq)]
+struct Flyout {
+    /// The linked toolbar's name and the tool (index) that opened it.
+    name: String,
+    source: usize,
+    buttons: Vec<Button>,
 }
 
 /// First image id the chrome uses (hosts keep lower ids for their own images).
@@ -526,16 +554,49 @@ impl Chrome {
             }
         }
 
-        let tabs = content::toolbar_tabs()?;
+        // MEASURED ui.py `_draw_view_preferences`: today's View menu carries Theme,
+        // Interface Scale and Show Unavailable before its first separator. The native
+        // host does not switch them yet, so they are shown and say so (rule 4).
+        if let Some((_, rows)) = menus.iter_mut().find(|(title, _)| title == "View") {
+            let todo = |label: &str, key: &str| MenuRow::Item {
+                label: label.into(),
+                command: Some(format!("__{key}")),
+                enabled: false,
+            };
+            let mut scale = vec![todo("Automatic", "interface_scale")];
+            for p in [75, 90, 100, 110, 125, 150, 175, 200] {
+                scale.push(todo(&format!("{p}%"), "interface_scale"));
+            }
+            let block = [
+                MenuRow::Separator,
+                MenuRow::Submenu {
+                    label: "Theme".into(),
+                    rows: vec![todo("Light", "theme"), todo("Dark", "theme")],
+                    enabled: false,
+                },
+                MenuRow::Submenu {
+                    label: "Interface Scale".into(),
+                    rows: scale,
+                    enabled: false,
+                },
+                todo("Show Unavailable", "show_unavailable"),
+            ];
+            let at = rows
+                .iter()
+                .position(|r| *r == MenuRow::Separator)
+                .unwrap_or(rows.len());
+            rows.splice(at..at, block);
+        }
+        let content::Toolbars { tabs, flyouts } = content::toolbars()?;
         let mut names: BTreeSet<String> = BTreeSet::new();
-        for (name, buttons) in &tabs {
+        for (name, _) in &tabs {
             if let Some(icon) = toolbar::category_icon(name) {
                 names.insert(icon.to_owned());
             }
-            for b in buttons {
-                if let Some(icon) = &b.icon {
-                    names.insert(icon.clone());
-                }
+        }
+        for b in tabs.iter().flat_map(|t| &t.1).chain(flyouts.values().flatten()) {
+            if let Some(icon) = &b.icon {
+                names.insert(icon.clone());
             }
         }
         for tab in DockTab::ALL {
@@ -566,6 +627,9 @@ impl Chrome {
             tool_max: 0.0,
             tool_step: 0.0,
             tool_category: None,
+            flyouts,
+            flyout: None,
+            tip_anchor: None,
         })
     }
 
@@ -621,6 +685,53 @@ impl Chrome {
     }
     pub fn toolbar_tabs(&self) -> &[(String, Vec<Button>)] {
         &self.tabs
+    }
+    /// Linked flyout toolbars by name.
+    pub fn flyouts(&self) -> &BTreeMap<String, Vec<Button>> {
+        &self.flyouts
+    }
+    /// The open flyout toolbar's name.
+    pub fn open_flyout(&self) -> Option<&str> {
+        self.flyout.as_ref().map(|f| f.name.as_str())
+    }
+    /// Whether a button's primary (or right-click) action can run here.
+    pub fn button_enabled(&self, b: &Button, right: bool) -> bool {
+        let c = if right { &b.right_command } else { &b.command };
+        c.as_ref().is_some_and(|c| self.registered.contains(c)) && (right || b.available)
+    }
+    /// `toolbars.sidebar_tooltip_lines`: the hover description of a button -- its
+    /// action, the right-click alternate, the linked toolbar -- with unavailable
+    /// actions marked.
+    pub fn tooltip_lines(&self, b: &Button) -> Vec<String> {
+        toolbar::sidebar_tooltip_lines(
+            &b.text,
+            &b.tooltip,
+            b.command.as_deref(),
+            b.right_command.as_deref(),
+            &b.right_tooltip,
+            None,
+            b.link.as_deref(),
+            self.button_enabled(b, false),
+            self.button_enabled(b, true),
+        )
+    }
+    /// What clicking a toolbar button does (`ui.sidebar_click`).
+    fn activate(&self, b: &Button, right: bool) -> Vec<Action> {
+        let (lines, has_rest) = content::activation(b, right);
+        let Some(command) = lines.first().cloned() else {
+            return vec![Action::Consumed];
+        };
+        if !self.button_enabled(b, right) {
+            return vec![Action::NotImplemented(command)];
+        }
+        if lines.len() == 1 && !has_rest {
+            return vec![Action::RunCommand(command)];
+        }
+        vec![Action::RunToolbar {
+            command,
+            answers: lines[1..].to_vec(),
+            has_rest,
+        }]
     }
     /// Every icon file the chrome may draw and the image id it draws it with.
     pub fn icon_ids(&self) -> &BTreeMap<String, u32> {
@@ -758,6 +869,8 @@ impl Chrome {
             let g = Self::DOCK_EDGE_GRAB * s;
             hits.push(([x - g, r[1], x + g, r[3]], Target::DockEdge));
         }
+        self.draw_flyout(l, width, height, &regions, t, s, &mut hits)?;
+        self.draw_tooltip(l, width, height, t, s, measure, &hits)?;
         if self.open.is_some() {
             self.draw_dropdowns(l, width, &regions, t, bar_scale(s), measure, &mut hits)?;
         }
@@ -1029,6 +1142,7 @@ impl Chrome {
         };
         let icon_px = m::SIDEBAR_ICON * s;
         let pad = ((cell - icon_px) / 2.0).max(m::SIDEBAR_PAD * s);
+        let mut corner_hits: Vec<(Rect, Target)> = Vec::new();
         l.clip_push(
             viewport[0] as i32,
             viewport[1] as i32,
@@ -1039,7 +1153,7 @@ impl Chrome {
             let i = c.index as usize;
             let b = &buttons[i];
             let [x0, y0, x1, y1] = c.rect;
-            if self.hover == Some(Target::Tool(i)) {
+            if matches!(self.hover, Some(Target::Tool(h)) | Some(Target::ToolFlyout(h)) if h == i) {
                 l.rect(c.rect, rgba(t, "TOOL_HOVER"))?;
             }
             let ix0 = (x0 + pad).round();
@@ -1065,6 +1179,25 @@ impl Chrome {
                 )?;
             }
             if b.link.is_some() {
+                // MEASURED ui.py `_draw_left_sidebar`: the linked-toolbar corner is its
+                // own selectable box (`sidebar_flyout_box`), lit on hover / while open.
+                let fb = narwhal_ui_core::sidebar_layout::sidebar_flyout_box(
+                    &c.rect,
+                    m::SIDEBAR_PAD * s,
+                    m::SIDEBAR_MARK * s,
+                    m::SIDEBAR_FLYOUT_HOT * s,
+                );
+                let lit = self.hover == Some(Target::ToolFlyout(i))
+                    || self.flyout.as_ref().is_some_and(|f| f.source == i);
+                if lit {
+                    l.rect(fb, rgba(t, "BORDER"))?;
+                    l.rect([fb[0] + 1.0, fb[1] + 1.0, fb[2] - 1.0, fb[3] - 1.0], rgba(t, "ACCENT_SOFT"))?;
+                }
+                let h = c.hit_rect;
+                let clipped = [fb[0].max(h[0]), fb[1].max(h[1]), fb[2].min(h[2]), fb[3].min(h[3])];
+                if clipped[0] < clipped[2] && clipped[1] < clipped[3] {
+                    corner_hits.push((clipped, Target::ToolFlyout(i)));
+                }
                 let mk = m::SIDEBAR_MARK * s;
                 l.tris(
                     &[
@@ -1081,6 +1214,7 @@ impl Chrome {
             let _ = y1;
             hits.push((c.hit_rect, Target::Tool(i)));
         }
+        hits.append(&mut corner_hits);
         l.clip_pop()?;
         // Stale offsets (window grown, scale changed) clamp to the current limit.
         self.tool_max = snap.max_offset;
@@ -1395,6 +1529,164 @@ impl Chrome {
         let x = x.min(ww - title).max(title - w);
         let y = y.min(wh - title).max(0.0);
         Some([x, wh - y - h, x + w, wh - y])
+    }
+
+    /// The open flyout's layout (`toolbars.flyout_popup_layout`): anchored at the
+    /// viewport's left edge level with the top of the tool that opened it.
+    fn flyout_layout(
+        &self,
+        width: u32,
+        height: u32,
+        r: &Regions,
+        s: f64,
+        hits: &[(Rect, Target)],
+    ) -> Option<narwhal_ui_core::sidebar_layout::FlyoutLayout> {
+        let f = self.flyout.as_ref()?;
+        let source = hits
+            .iter()
+            .find(|(_, t)| *t == Target::Tool(f.source))
+            .map(|(r, _)| *r)?;
+        Some(narwhal_ui_core::sidebar_layout::flyout_popup_layout(
+            [r.left[2], source[3]],
+            f.buttons.len() as i64,
+            [width as f64, height as f64],
+            narwhal_ui_core::sidebar_layout::FlyoutMetrics {
+                columns: m::FLYOUT_COLUMNS,
+                cell: m::FLYOUT_CELL * s,
+                gap: m::FLYOUT_GAP * s,
+                margin: m::FLYOUT_MARGIN * s,
+                title_h: m::FLYOUT_TITLE_H * s,
+                overlap: 0.0,
+            },
+        ))
+    }
+
+    /// MEASURED ui.py `draw_sidebar_flyout_overlay`: PANEL_BG body, PANEL_HEADER_BG
+    /// title band, BORDER_STRONG frame, hovered icon on TOOL_HOVER, linked marks.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_flyout(
+        &mut self,
+        l: &mut DrawList,
+        width: u32,
+        height: u32,
+        r: &Regions,
+        t: ThemeId,
+        s: f64,
+        hits: &mut Vec<(Rect, Target)>,
+    ) -> Result<(), DrawListError> {
+        let Some(lay) = self.flyout_layout(width, height, r, s, hits) else {
+            // The tool that opened it scrolled away or the category changed.
+            self.flyout = None;
+            return Ok(());
+        };
+        let buttons = self.flyout.as_ref().map(|f| f.buttons.clone()).unwrap_or_default();
+        let p = lay.panel;
+        l.rect(p, rgba(t, "BORDER_STRONG"))?;
+        l.rect([p[0] + 1.0, p[1] + 1.0, p[2] - 1.0, p[3] - 1.0], rgba(t, "PANEL_BG"))?;
+        let tb = lay.title;
+        l.rect([tb[0] + 1.0, tb[1], tb[2] - 1.0, tb[3] - 1.0], rgba(t, "PANEL_HEADER_BG"))?;
+        hits.push((p, Target::FlyoutPanel));
+        let icon_px = (m::FLYOUT_ICON * s).round();
+        for (c, b) in lay.cells.iter().zip(&buttons) {
+            let i = c.index as usize;
+            let [x0, y0, x1, y1] = c.rect;
+            if self.hover == Some(Target::FlyoutItem(i)) {
+                l.rect(c.rect, rgba(t, "TOOL_HOVER"))?;
+            }
+            let ix0 = ((x0 + x1 - icon_px) / 2.0).round();
+            let iy0 = ((y0 + y1 - icon_px) / 2.0).round();
+            let drew = match &b.icon {
+                Some(icon) => self.icon(l, icon, [ix0, iy0, ix0 + icon_px, iy0 + icon_px])?,
+                None => false,
+            };
+            if !drew {
+                let initial: String = b.label().chars().take(2).collect();
+                l.text(x0 + 4.0 * s, y0 + 12.0 * s, 10.0 * s, 0, rgba(t, "TEXT"), initial.as_bytes())?;
+            }
+            if b.link.is_some() {
+                l.tris(
+                    &[
+                        (x1 - 3.0 * s) as f32,
+                        (y0 + 3.0 * s) as f32,
+                        (x1 - 3.0 * s) as f32,
+                        (y0 + 8.0 * s) as f32,
+                        (x1 - 8.0 * s) as f32,
+                        (y0 + 3.0 * s) as f32,
+                    ],
+                    rgba(t, "TEXT_MUTED"),
+                )?;
+            }
+            hits.push((c.rect, Target::FlyoutItem(i)));
+        }
+        Ok(())
+    }
+
+    /// The hovered button's description card: beside the flyout for a flyout icon
+    /// (ui.py `_draw_flyout_tooltip`), else pointer-anchored (`tooltip_box_at`).
+    fn draw_tooltip(
+        &self,
+        l: &mut DrawList,
+        width: u32,
+        height: u32,
+        t: ThemeId,
+        s: f64,
+        measure: &mut Measure,
+        hits: &[(Rect, Target)],
+    ) -> Result<(), DrawListError> {
+        let rect_of = |target: &Target| hits.iter().find(|(_, t)| t == target).map(|(r, _)| *r);
+        let (b, flyout_cell) = match &self.hover {
+            Some(Target::Tool(i)) | Some(Target::ToolFlyout(i)) => (self.tool_buttons.get(*i), None),
+            Some(Target::FlyoutItem(i)) => (
+                self.flyout.as_ref().and_then(|f| f.buttons.get(*i)),
+                rect_of(&Target::FlyoutItem(*i)),
+            ),
+            _ => (None, None),
+        };
+        let Some(b) = b else { return Ok(()) };
+        let lines = self.tooltip_lines(b);
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let (box_, font, pad_x, top_pad, line_h) = if let Some(cell) = flyout_cell {
+            let panel = rect_of(&Target::FlyoutPanel).unwrap_or(cell);
+            let w = m::FLYOUT_TIP_W * s;
+            let pad = m::TIP_PAD * s;
+            let h = pad * 2.0 + lines.len().min(6) as f64 * m::TIP_LINE * s;
+            let mut x0 = panel[2] + m::FLYOUT_TIP_GAP * s;
+            if x0 + w > width as f64 {
+                x0 = (panel[0] - w - m::FLYOUT_TIP_GAP * s).max(0.0);
+            }
+            let top = cell[3].min(height as f64);
+            let y0 = (top - h).max(0.0);
+            ([x0, y0, x0 + w, y0 + h], m::TIP_FONT_SMALL * s, pad, pad, m::TIP_LINE * s)
+        } else {
+            let font = m::TIP_FONT * s;
+            let widths: Vec<f64> = lines.iter().map(|x| measure(x, font)).collect();
+            let Some(anchor) = self.tip_anchor else { return Ok(()) };
+            let Some(bx) = narwhal_ui_core::sidebar_layout::tooltip_box_at(
+                Some(anchor),
+                &widths,
+                lines.len() as i64,
+                [width as f64, height as f64],
+                s,
+            ) else {
+                return Ok(());
+            };
+            (bx, font, m::TIP_TEXT_X * s, m::TIP_TEXT_TOP * s, m::TIP_LINE_H * s)
+        };
+        l.rect(box_, rgba(t, "BORDER_STRONG"))?;
+        l.rect([box_[0] + 1.0, box_[1] + 1.0, box_[2] - 1.0, box_[3] - 1.0], rgba(t, "MENU_BG"))?;
+        for (k, line) in lines.iter().take(6).enumerate() {
+            l.text(
+                box_[0] + pad_x,
+                box_[3] - top_pad - font - k as f64 * line_h,
+                font,
+                0,
+                rgba(t, "TEXT"),
+                line.as_bytes(),
+            )?;
+        }
+        Ok(())
     }
 
     fn draw_float(
@@ -1922,6 +2214,10 @@ impl Chrome {
                 self.category_scroll = next;
                 vec![Action::Redraw]
             }
+            Input::Escape if self.open.is_none() && self.flyout.is_some() => {
+                self.flyout = None;
+                vec![Action::Redraw]
+            }
             Input::Escape => match self.open.as_mut() {
                 Some(path) if path.len() > 1 => {
                     path.pop();
@@ -1963,6 +2259,13 @@ impl Chrome {
                     }
                 }
                 if target != self.hover {
+                    let tool = |t: &Option<Target>| match t {
+                        Some(Target::Tool(i)) | Some(Target::ToolFlyout(i)) => Some(*i),
+                        _ => None,
+                    };
+                    if tool(&target) != tool(&self.hover) {
+                        self.tip_anchor = tool(&target).map(|_| [x, height - y]);
+                    }
                     let interesting = |t: &Option<Target>| {
                         !matches!(t, None | Some(Target::Surface) | Some(Target::MenuPanel))
                     };
@@ -1978,6 +2281,41 @@ impl Chrome {
                 let target = self.frame.hit(x, height - y).cloned();
                 if self.open.is_some() {
                     return self.click_with_menu_open(target, button);
+                }
+                // MEASURED ui.py (shell_input FLYOUT stage, PTR_CHROME_RIGHT_FLYOUT): an
+                // icon runs (left: its command, right: its alternate) and closes the
+                // flyout; a press on its background is taken; Esc / a right press
+                // elsewhere closes it; a left press elsewhere closes it and goes through.
+                if let Some(f) = self.flyout.clone() {
+                    match (&target, button) {
+                        (Some(Target::FlyoutItem(i)), PointerButton::Left | PointerButton::Right) => {
+                            self.flyout = None;
+                            let mut out = match f.buttons.get(*i) {
+                                Some(b) => self.activate(b, button == PointerButton::Right),
+                                None => vec![Action::Consumed],
+                            };
+                            out.push(Action::Redraw);
+                            return out;
+                        }
+                        (Some(Target::FlyoutItem(_)) | Some(Target::FlyoutPanel), _) => {
+                            return vec![Action::Consumed];
+                        }
+                        (_, PointerButton::Left) => {
+                            self.flyout = None;
+                        }
+                        _ => {
+                            self.flyout = None;
+                            return vec![Action::Redraw];
+                        }
+                    }
+                    let Some(target) = target else {
+                        return vec![Action::Redraw];
+                    };
+                    let mut out = self.click(target, button);
+                    if !out.contains(&Action::Redraw) {
+                        out.push(Action::Redraw);
+                    }
+                    return out;
                 }
                 let Some(target) = target else {
                     return Vec::new();
@@ -2056,21 +2394,37 @@ impl Chrome {
                 vec![Action::MenuOpened(self.menus[i].0.clone()), Action::Redraw]
             }
             Target::Category(name) if button == PointerButton::Left => {
+                self.flyout = None;
                 vec![Action::SetToolbarTab(name), Action::Redraw]
             }
-            Target::Tool(i) => {
+            // MEASURED ui.py PTR_SIDEBAR_ACTION / PTR_CHROME_RIGHT_SIDEBAR: a left press
+            // on the linked corner opens the flyout toolbar; elsewhere a left press runs
+            // the button (with its macro / preset answers), a right press its alternate.
+            Target::ToolFlyout(i) if button == PointerButton::Left => {
                 let Some(b) = self.tool_buttons.get(i) else {
                     return vec![Action::Consumed];
                 };
-                let command = match button {
-                    PointerButton::Left => b.command.clone(),
-                    PointerButton::Right => b.right_command.clone(),
-                    PointerButton::Middle => None,
+                let link = b.link.clone().unwrap_or_default();
+                match self.flyouts.get(&link).filter(|v| !v.is_empty()) {
+                    Some(buttons) => {
+                        self.flyout = Some(Flyout {
+                            name: link,
+                            source: i,
+                            buttons: buttons.clone(),
+                        });
+                        vec![Action::Redraw]
+                    }
+                    None => vec![Action::NotImplemented(format!("{link} toolbar"))],
+                }
+            }
+            Target::Tool(i) | Target::ToolFlyout(i) => {
+                let Some(b) = self.tool_buttons.get(i) else {
+                    return vec![Action::Consumed];
                 };
-                match command {
-                    Some(c) if self.registered.contains(&c) => vec![Action::RunCommand(c)],
-                    Some(c) => vec![Action::NotImplemented(c)],
-                    None => vec![Action::Consumed],
+                match button {
+                    PointerButton::Left => self.activate(b, false),
+                    PointerButton::Right => self.activate(b, true),
+                    PointerButton::Middle => vec![Action::Consumed],
                 }
             }
             Target::DockTab(tab) if button == PointerButton::Left => {

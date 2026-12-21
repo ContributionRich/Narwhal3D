@@ -280,18 +280,19 @@ fn clicks_become_actions() {
         ),
         [Action::SetToolbarTab("Set View".into()), Action::Redraw]
     );
-    // Standard: New (left), Open (right = import), and an unregistered command.
+    // Standard is today's favorites (SIDEBAR): Circle (left), Polyline's right-click
+    // alternate (Lines, unregistered) and an unregistered Cancel.
+    assert_eq!(
+        click(&mut c, r(Target::Tool(4)), PointerButton::Left),
+        [Action::RunCommand("circle".into())]
+    );
+    assert_eq!(
+        click(&mut c, r(Target::Tool(2)), PointerButton::Right),
+        [Action::NotImplemented("lines".into())]
+    );
     assert_eq!(
         click(&mut c, r(Target::Tool(0)), PointerButton::Left),
-        [Action::RunCommand("new".into())]
-    );
-    assert_eq!(
-        click(&mut c, r(Target::Tool(1)), PointerButton::Right),
-        [Action::RunCommand("import".into())]
-    );
-    assert_eq!(
-        click(&mut c, r(Target::Tool(3)), PointerButton::Left),
-        [Action::NotImplemented("print".into())]
+        [Action::NotImplemented("cancel".into())]
     );
     assert_eq!(
         click(
@@ -719,11 +720,11 @@ fn icons_are_drawn_only_once_registered() {
             .count()
     };
     assert_eq!(images(&lay(&mut c, &state())), 0);
-    assert!(c.icon_ids().contains_key("narwhal-new.png"));
+    assert!(c.icon_ids().contains_key("narwhal-cancel.png"));
     assert!(c.icon_ids().contains_key("generated-panel-layers.png"));
-    c.mark_icon_ready("narwhal-new.png");
+    c.mark_icon_ready("narwhal-cancel.png");
     let ops = lay(&mut c, &state());
-    let id = c.icon_ids()["narwhal-new.png"];
+    let id = c.icon_ids()["narwhal-cancel.png"];
     let drawn: Vec<_> = ops
         .iter()
         .filter_map(|o| match o {
@@ -731,7 +732,7 @@ fn icons_are_drawn_only_once_registered() {
             _ => None,
         })
         .collect();
-    // 24 px icon centred in the 35 px New cell ([4, 652, 39, 687]): pad 5.5 -> rounded.
+    // 24 px icon centred in the 35 px Cancel cell ([4, 652, 39, 687]): pad 5.5 -> rounded.
     assert_eq!(drawn, [(id, [10.0, 658.0, 34.0, 682.0])]);
 }
 

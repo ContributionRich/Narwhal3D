@@ -1,0 +1,373 @@
+//! Toolbars as today's app shows them: the Standard favorites (SIDEBAR, 37 tools in
+//! order with approved art), linked flyout toolbars opened from the tool corner, macro /
+//! preset answers, left vs right click, and hover descriptions. Every button and every
+//! flyout icon is driven through `Chrome::event`, the path the host uses.
+
+use narwhal_host_chrome::*;
+use narwhal_ui_core::draw_list::DrawList;
+use narwhal_ui_paint_wgpu::{decode_v4, PaintOp};
+use std::collections::BTreeSet;
+
+const W: u32 = 1600;
+const H: u32 = 900;
+
+fn measure(text: &str, px: f64) -> f64 {
+    text.chars().count() as f64 * px * 0.5
+}
+
+fn registry(keys: &[&str]) -> BTreeSet<String> {
+    keys.iter().map(|s| s.to_string()).collect()
+}
+
+fn lay(c: &mut Chrome, s: &ChromeState) -> Vec<PaintOp> {
+    let mut l = DrawList::new(W, H, 1).unwrap();
+    c.layout(W, H, s, &mut measure, &mut l).unwrap();
+    decode_v4(&l.finish().unwrap()).unwrap().ops
+}
+
+fn centre(r: Rect) -> (f64, f64) {
+    ((r[0] + r[2]) / 2.0, H as f64 - (r[1] + r[3]) / 2.0)
+}
+
+fn press(c: &mut Chrome, t: &Target, button: PointerButton) -> Vec<Action> {
+    let r = c.frame().rect_of(t).unwrap_or_else(|| panic!("{t:?} not drawn"));
+    let (x, y) = centre(r);
+    c.event(Input::PointerDown { x, y, button })
+}
+
+fn hover(c: &mut Chrome, t: &Target) {
+    let r = c.frame().rect_of(t).unwrap();
+    let (x, y) = centre(r);
+    c.event(Input::PointerMove { x, y });
+}
+
+fn texts(ops: &[PaintOp]) -> Vec<String> {
+    ops.iter()
+        .filter_map(|o| match o {
+            PaintOp::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// MEASURED today's app (`toolbars.sidebar_buttons()`, toolbar_data.SIDEBAR): the 37
+/// favorites in order -- (label, left, right, icon after approved art, link).
+const STANDARD: [(&str, &str, Option<&str>, &str, Option<&str>); 37] = [
+    ("Cancel", "cancel", Some("pointsoff"), "narwhal-cancel.png", None),
+    ("Point", "point", Some("points"), "narwhal-point.png", Some("Point")),
+    ("Polyline", "polyline", Some("lines"), "narwhal-polyline.png", Some("Lines")),
+    ("Control point curve", "curve", Some("curvethroughpt"), "narwhal-curve.png", Some("Curve")),
+    ("Circle: center, radius", "circle", None, "narwhal-circle.png", Some("Circle")),
+    ("Ellipse: From center", "ellipse", None, "narwhal-ellipse.png", Some("Ellipse")),
+    ("Arc: Center, Start, Angle", "arc", None, "narwhal-arc.png", Some("Arc")),
+    ("Rectangle: Corner to corner", "rectangle", None, "narwhal-rectangle_corner.png", Some("Rectangle")),
+    ("Polygon: Center, Radius", "polygon", None, "narwhal-polygon.png", Some("Polygon")),
+    ("Fillet curves", "fillet", None, "narwhal-fillet.png", Some("Curve Tools")),
+    ("Surface from 3 or 4 corner points", "srfpt", None, "narwhal-srfpt.png", Some("Surface Creation")),
+    ("Fillet surface", "filletsrf", None, "narwhal-filletsrf.png", Some("Surface Tools")),
+    ("Box: Corner to corner, height", "box", None, "narwhal-box.png", Some("Solid Creation")),
+    ("Boolean union", "booleanunion", None, "narwhal-booleanunion.png", Some("Solid Tools")),
+    ("Project to surface", "project", None, "narwhal-project.png", Some("Curve From Object")),
+    ("Mesh from surface/polysurface", "mesh", Some("tonurbs"), "narwhal-mesh.png", Some("Mesh Tools")),
+    ("Join", "join", Some("joincopy"), "narwhal-join.png", Some("Join")),
+    ("Explode", "explode", Some("extractsrf"), "narwhal-explode.png", None),
+    ("Trim", "trim", Some("untrim"), "narwhal-trim.png", None),
+    ("Split", "split", Some("split"), "narwhal-split.png", None),
+    ("Group", "group", None, "generated-group.png", Some("Grouping")),
+    ("Ungroup", "ungroup", Some("ungroupall"), "generated-ungroup.png", None),
+    ("Edit points on", "editpton", Some("pointsoff"), "narwhal-editpton.png", None),
+    ("Control points on", "pointson", Some("pointsoff"), "narwhal-pointson.png", Some("Point Edit")),
+    ("Text object", "textobject", None, "narwhal-textobject.png", None),
+    ("Move", "move", None, "narwhal-move.png", Some("Transform")),
+    ("Copy", "copy", Some("copy"), "generated-copy.png", None),
+    ("Rotate 2-D", "rotate", Some("rotate3d"), "narwhal-rotate.png", None),
+    ("Scale 3-D", "scale", Some("scale2d"), "narwhal-scale.png", Some("Scale")),
+    ("Analyze direction", "dir", Some("flip"), "narwhal-direction.png", Some("Analyze")),
+    ("Rectangular array", "array", None, "narwhal-array.png", Some("Array")),
+    ("Align top", "align", None, "narwhal-align.png", Some("Align and Distribute")),
+    ("Flow along surface", "flowalongsrf", None, "narwhal-flowalongsrf.png", Some("Deformation Tools")),
+    ("PushPull", "pushpull", None, "narwhal-pushpull.png", Some("PushPull")),
+    ("Check objects", "check", None, "narwhal-check.png", Some("Diagnostics")),
+    ("Block definition", "block", None, "narwhal-block.png", Some("Block")),
+    ("History settings", "history", None, "narwhal-history.png", Some("History")),
+];
+
+#[test]
+fn standard_is_todays_37_favorites_in_order_with_approved_art() {
+    let c = Chrome::new(&registry(&[])).unwrap();
+    let (name, buttons) = &c.toolbar_tabs()[0];
+    assert_eq!(name, "Standard");
+    let got: Vec<_> = buttons
+        .iter()
+        .map(|b| {
+            (
+                b.text.as_str(),
+                b.command.as_deref().unwrap_or(""),
+                b.right_command.as_deref(),
+                b.icon.as_deref().unwrap_or(""),
+                b.link.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(got, STANDARD.to_vec());
+    // Right-click descriptions come with the favorites.
+    assert_eq!(buttons[1].right_tooltip, "Multiple points");
+}
+
+#[test]
+fn approved_art_and_left_view_correction_apply_to_categories() {
+    let c = Chrome::new(&registry(&[])).unwrap();
+    let tab = |n: &str| &c.toolbar_tabs().iter().find(|(t, _)| t == n).unwrap().1;
+    let set_view = tab("Set View");
+    assert_eq!(set_view[12].text, "Right view");
+    assert_eq!(set_view[12].icon.as_deref(), Some("generated-right-view.png"));
+    assert_eq!(set_view[13].text, "Left view");
+    assert_eq!(set_view[13].icon.as_deref(), Some("generated-left-view.png"));
+    assert_eq!(tab("Visibility")[1].icon.as_deref(), Some("generated-show.png"));
+    // Every approved icon is a known, registered icon id.
+    for (_, b) in c.toolbar_tabs() {
+        for b in b {
+            if let Some(i) = &b.icon {
+                assert!(c.icon_ids().contains_key(i), "{i} has no image id");
+            }
+        }
+    }
+}
+
+#[test]
+fn all_28_flyouts_load_with_their_icons() {
+    let c = Chrome::new(&registry(&[])).unwrap();
+    assert_eq!(c.flyouts().len(), 28);
+    for (name, buttons) in c.flyouts() {
+        assert!(!buttons.is_empty(), "{name} empty");
+        assert!(buttons.iter().all(|b| !b.is_separator()));
+        for b in buttons.iter().filter_map(|b| b.icon.as_ref()) {
+            assert!(c.icon_ids().contains_key(b), "{name}: {b} has no image id");
+        }
+    }
+    // Every favorite with a linked toolbar has its flyout.
+    for (_, _, _, _, link) in STANDARD {
+        if let Some(l) = link {
+            assert!(c.flyouts().contains_key(l), "{l}");
+        }
+    }
+    let lines = &c.flyouts()["Lines"];
+    assert_eq!(lines[0].text, "Line");
+    assert_eq!(lines[0].icon.as_deref(), Some("narwhal-line.png"));
+}
+
+/// Every Standard favorite: left runs its command (or says it is not implemented),
+/// right runs its alternate; the linked corner opens exactly its flyout; every flyout
+/// icon runs on left and right press and closes the flyout.
+#[test]
+fn every_favorite_and_every_flyout_icon_acts_through_events() {
+    let all: Vec<&str> = STANDARD.iter().map(|s| s.1).collect();
+    for registered in [registry(&[]), registry(&all)] {
+        let mut c = Chrome::new(&registered).unwrap();
+        let s = ChromeState::default();
+        lay(&mut c, &s);
+        for (i, (label, left, right, _, link)) in STANDARD.iter().enumerate() {
+            let a = press(&mut c, &Target::Tool(i), PointerButton::Left);
+            let ok = registered.contains(*left);
+            match &a[..] {
+                [Action::RunCommand(k)] => assert!(ok && k == left, "{label}: {a:?}"),
+                [Action::RunToolbar { command, .. }] => assert!(ok && command == left, "{label}: {a:?}"),
+                [Action::NotImplemented(k)] => assert!(!ok && k == left, "{label}: {a:?}"),
+                _ => panic!("{label}: {a:?}"),
+            }
+            let a = press(&mut c, &Target::Tool(i), PointerButton::Right);
+            match (right, &a[..]) {
+                (None, [Action::Consumed]) => {}
+                (Some(r), [Action::NotImplemented(k)]) => assert_eq!(k, r),
+                (Some(r), [Action::RunCommand(k)]) | (Some(r), [Action::RunToolbar { command: k, .. }]) => {
+                    assert_eq!(k, r);
+                    assert!(registered.contains(*r));
+                }
+                _ => panic!("{label} right: {a:?}"),
+            }
+            match link {
+                None => assert!(c.frame().rect_of(&Target::ToolFlyout(i)).is_none()),
+                Some(link) => {
+                    assert_eq!(
+                        press(&mut c, &Target::ToolFlyout(i), PointerButton::Left),
+                        [Action::Redraw]
+                    );
+                    assert_eq!(c.open_flyout(), Some(*link));
+                    lay(&mut c, &s);
+                    let n = c.flyouts()[*link].len();
+                    for k in 0..n {
+                        for button in [PointerButton::Left, PointerButton::Right] {
+                            if c.open_flyout().is_none() {
+                                press(&mut c, &Target::ToolFlyout(i), PointerButton::Left);
+                                lay(&mut c, &s);
+                            }
+                            let b = c.flyouts()[*link][k].clone();
+                            let a = press(&mut c, &Target::FlyoutItem(k), button);
+                            assert_eq!(c.open_flyout(), None, "{link}[{k}] stays open");
+                            assert_eq!(a.last(), Some(&Action::Redraw));
+                            let right = button == PointerButton::Right;
+                            let cmd = if right { &b.right_command } else { &b.command };
+                            match (&a[0], cmd) {
+                                (Action::Consumed, None) => {}
+                                (Action::NotImplemented(x), Some(c2)) => {
+                                    assert_eq!(x, c2);
+                                    assert!(!c.button_enabled(&b, right));
+                                }
+                                (Action::RunCommand(x), Some(c2))
+                                | (Action::RunToolbar { command: x, .. }, Some(c2)) => {
+                                    assert_eq!(x, c2);
+                                    assert!(c.button_enabled(&b, right));
+                                }
+                                other => panic!("{link}[{k}] {button:?}: {other:?}"),
+                            }
+                            lay(&mut c, &s);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn flyout_dismissal_matches_todays_app() {
+    let mut c = Chrome::new(&registry(&["circle", "line"])).unwrap();
+    let s = ChromeState::default();
+    lay(&mut c, &s);
+    // Escape closes.
+    press(&mut c, &Target::ToolFlyout(2), PointerButton::Left);
+    lay(&mut c, &s);
+    assert!(c.frame().rect_of(&Target::FlyoutPanel).is_some());
+    assert_eq!(c.event(Input::Escape), [Action::Redraw]);
+    assert_eq!(c.open_flyout(), None);
+    lay(&mut c, &s);
+    assert!(c.frame().rect_of(&Target::FlyoutPanel).is_none());
+    // A press on the flyout background is taken and keeps it open.
+    press(&mut c, &Target::ToolFlyout(2), PointerButton::Left);
+    lay(&mut c, &s);
+    let p = c.frame().rect_of(&Target::FlyoutPanel).unwrap();
+    let a = c.event(Input::PointerDown {
+        x: p[0] + 1.5,
+        y: H as f64 - (p[3] - 2.0),
+        button: PointerButton::Left,
+    });
+    assert_eq!(a, [Action::Consumed]);
+    assert_eq!(c.open_flyout(), Some("Lines"));
+    // A right press elsewhere only closes it.
+    let a = press(&mut c, &Target::Tool(4), PointerButton::Right);
+    assert_eq!(a, [Action::Redraw]);
+    assert_eq!(c.open_flyout(), None);
+    // A left press elsewhere closes it and goes through to what is under it.
+    lay(&mut c, &s);
+    press(&mut c, &Target::ToolFlyout(2), PointerButton::Left);
+    lay(&mut c, &s);
+    let a = press(&mut c, &Target::Tool(4), PointerButton::Left);
+    assert_eq!(a, [Action::RunCommand("circle".into()), Action::Redraw]);
+    assert_eq!(c.open_flyout(), None);
+    // The Line icon of the Lines flyout runs Line.
+    lay(&mut c, &s);
+    press(&mut c, &Target::ToolFlyout(2), PointerButton::Left);
+    lay(&mut c, &s);
+    assert_eq!(
+        press(&mut c, &Target::FlyoutItem(0), PointerButton::Left),
+        [Action::RunCommand("line".into()), Action::Redraw]
+    );
+}
+
+#[test]
+fn macros_and_presets_answer_the_prompts() {
+    let mut c = Chrome::new(&registry(&["circle", "polygon", "split", "align"])).unwrap();
+    let s = ChromeState::default();
+    lay(&mut c, &s);
+    // Polygon's macro sets the mode (`! _Polygon _Mode=_Inscribed`).
+    assert_eq!(
+        press(&mut c, &Target::Tool(8), PointerButton::Left),
+        [Action::RunToolbar {
+            command: "polygon".into(),
+            answers: vec!["Mode=Inscribed".into()],
+            has_rest: false,
+        }]
+    );
+    // Split's right-click macro pauses for a pick (`_Split _Pause _Isocurve`).
+    assert_eq!(
+        press(&mut c, &Target::Tool(19), PointerButton::Right),
+        [Action::RunToolbar {
+            command: "split".into(),
+            answers: vec![],
+            has_rest: true,
+        }]
+    );
+    // The Circle flyout's named modes apply their preset; unrouted rows say so.
+    press(&mut c, &Target::ToolFlyout(4), PointerButton::Left);
+    lay(&mut c, &s);
+    let circle = c.flyouts()["Circle"].clone();
+    let k = circle.iter().position(|b| b.text == "Circle: 3 points").unwrap();
+    assert_eq!(
+        press(&mut c, &Target::FlyoutItem(k), PointerButton::Left),
+        [
+            Action::RunToolbar {
+                command: "circle".into(),
+                answers: vec!["3Point".into()],
+                has_rest: false,
+            },
+            Action::Redraw
+        ]
+    );
+    // The preset wins over the row's macro (`_Circle _Diameter`), as today.
+    lay(&mut c, &s);
+    press(&mut c, &Target::ToolFlyout(4), PointerButton::Left);
+    lay(&mut c, &s);
+    let k = circle.iter().position(|b| b.text == "Circle: diameter").unwrap();
+    assert_eq!(
+        press(&mut c, &Target::FlyoutItem(k), PointerButton::Left)[0],
+        Action::RunToolbar {
+            command: "circle".into(),
+            answers: vec!["Radius/Diameter=Diameter".into()],
+            has_rest: false,
+        }
+    );
+    let k = circle.iter().position(|b| !b.available).unwrap();
+    lay(&mut c, &s);
+    press(&mut c, &Target::ToolFlyout(4), PointerButton::Left);
+    lay(&mut c, &s);
+    assert!(matches!(
+        &press(&mut c, &Target::FlyoutItem(k), PointerButton::Left)[0],
+        Action::NotImplemented(_)
+    ));
+}
+
+#[test]
+fn hover_describes_both_clicks_and_the_linked_toolbar() {
+    let mut c = Chrome::new(&registry(&["point"])).unwrap();
+    let s = ChromeState::default();
+    lay(&mut c, &s);
+    assert!(!texts(&lay(&mut c, &s)).iter().any(|t| t == "Single point"));
+    hover(&mut c, &Target::Tool(1));
+    let t = texts(&lay(&mut c, &s));
+    assert!(t.iter().any(|x| x == "Single point"), "{t:?}");
+    assert!(t.iter().any(|x| x == "right-click: Multiple points - not implemented yet"));
+    assert!(t.iter().any(|x| x == "\u{25E2} opens the Point toolbar"));
+    // Flyout icons describe themselves beside the flyout.
+    press(&mut c, &Target::ToolFlyout(1), PointerButton::Left);
+    lay(&mut c, &s);
+    hover(&mut c, &Target::FlyoutItem(0));
+    let first = c.flyouts()["Point"][0].tooltip.clone();
+    let t = texts(&lay(&mut c, &s));
+    assert!(t.iter().any(|x| x.starts_with(&first)), "{first}: {t:?}");
+}
+
+/// MEASURED ui.py `_draw_view_preferences`: Theme, Interface Scale and Show Unavailable
+/// sit before the View menu's first separator; not switchable natively yet, so greyed
+/// and reported, never silently inert.
+#[test]
+fn view_menu_carries_todays_preferences_block() {
+    use narwhal_host_chrome::content::MenuRow;
+    let c = Chrome::new(&registry(&[])).unwrap();
+    let rows = &c.menus().iter().find(|(t, _)| t == "View").unwrap().1;
+    let first_sep = rows.iter().position(|r| *r == MenuRow::Separator).unwrap();
+    let labels: Vec<&str> = rows[first_sep..first_sep + 5].iter().map(|r| r.label()).collect();
+    assert_eq!(labels, ["", "Theme", "Interface Scale", "Show Unavailable", ""]);
+    let MenuRow::Submenu { rows: scale, .. } = &rows[first_sep + 2] else { panic!() };
+    assert_eq!(scale.len(), 9);
+    assert!(rows[first_sep + 1..first_sep + 4].iter().all(|r| !r.enabled()));
+}

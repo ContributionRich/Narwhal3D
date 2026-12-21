@@ -1142,6 +1142,39 @@ impl App {
         changed
     }
 
+    /// A toolbar button with macro / preset answers (`ui.sidebar_click`): a prompting
+    /// command starts and each answer is typed at its prompt while it runs; a one-line
+    /// host command (`SetView World Top`) takes the answers on its line.
+    fn run_toolbar(&mut self, command: &str, answers: &[String], has_rest: bool) -> Changed {
+        let mut changed = if self.runner.resolve(command).is_some() {
+            let mut c = self.run_chrome_command(command);
+            for answer in answers {
+                if self.runner.active_name().is_none() {
+                    break;
+                }
+                let t = self.type_text(&format!("{answer}\n"));
+                c.redraw |= t.redraw;
+                c.geometry |= t.geometry;
+                c.upload |= t.upload;
+            }
+            c
+        } else {
+            let mut line = command.to_owned();
+            for a in answers {
+                line.push(' ');
+                line.push_str(a);
+            }
+            self.run_chrome_command(&line)
+        };
+        if has_rest {
+            self.hud.cmd.message(format!(
+                "{command}: the part of this button after the first pick is not replayed yet -- set the remaining options at the prompt"
+            ));
+        }
+        changed.redraw = true;
+        changed
+    }
+
     /// Pointer or Escape input for the chrome. `None` when the chrome is off or the
     /// input is not its own (the viewport takes it).
     pub fn chrome_input(&mut self, input: ChromeInput) -> Option<Changed> {
@@ -1175,6 +1208,11 @@ impl App {
             }
             let c = match a {
                 ChromeAction::RunCommand(key) => self.run_chrome_command(&key),
+                ChromeAction::RunToolbar {
+                    command,
+                    answers,
+                    has_rest,
+                } => self.run_toolbar(&command, &answers, has_rest),
                 ChromeAction::NotImplemented(what) => {
                     self.hud
                         .cmd
@@ -7000,6 +7038,21 @@ mod tests {
         let four = find(&a, &|c| c == "4view").expect("a 4View button");
         press(&mut a, four);
         assert!(!a.scene.maximized);
+        // A toolbar macro answers the command (`'_SetView _World _Top`): the Set View
+        // tab's Top view button sets Top, it does not stop at SetView's prompt.
+        let tab = a
+            .hud
+            .chrome
+            .as_ref()
+            .unwrap()
+            .toolbar_tabs()
+            .iter()
+            .find(|(t, _)| t == "Set View")
+            .map(|(_, b)| b.iter().position(|b| b.text == "Top view").unwrap())
+            .unwrap();
+        a.scene.views[a.scene.active].name = "Perspective".into();
+        press(&mut a, ("Set View".into(), tab));
+        assert_eq!(a.scene.views[a.scene.active].name, "Top", "{:?}", a.hud.cmd.transcript());
     }
 
     /// Open and Save go through the authoritative document (narwhal_host_document):
