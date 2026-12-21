@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Layer commands (#1303): Layer, MatchLayer, CopyToLayer and DupLayer.
+//! Layer commands (#1303): Layer, MatchLayer, CopyToLayer and DupLayer; and the
+//! user-text queries sharing this prompted session: GetUserText and
+//! GetDocumentUserText (`GetUserTextCmd`, `GetDocumentUserTextCmd`: Enter at the key
+//! prompt lists every row, period-prefixed keys included; not an Undo step).
 //!
 //! Ported from `narwhal3d/layer_commands.py`: the same steps, options and report lines.
 //! MatchLayer, CopyToLayer and DupLayer are decided by command_core's `layer_commands`
@@ -28,12 +31,22 @@ pub(super) struct Running {
     picked: Option<String>,
 }
 
+const OP_GET_USER_TEXT: u32 = 100;
+const OP_GET_DOCUMENT_USER_TEXT: u32 = 101;
+
 const NEW_NAME: &str = "Name of the new layer (Enter for the next free name):";
 const PICK_TARGET: &str = "Select object on the target layer:";
 
 #[cfg(test)]
 pub(super) fn names() -> Vec<&'static str> {
-    vec!["Layer", "MatchLayer", "CopyToLayer", "DupLayer"]
+    vec![
+        "Layer",
+        "MatchLayer",
+        "CopyToLayer",
+        "DupLayer",
+        "GetUserText",
+        "GetDocumentUserText",
+    ]
 }
 
 fn quiet() -> Changed {
@@ -133,6 +146,31 @@ fn start(word: &str) -> Option<Running> {
                 "DupLayer",
                 &[("Layer to duplicate:", Text), (NEW_NAME, Text)],
                 vec![toggle("SetCurrent")],
+                0,
+            ),
+        )
+    } else if word.eq_ignore_ascii_case("GetUserText") {
+        (
+            "GetUserText",
+            OP_GET_USER_TEXT,
+            protocol(
+                "GetUserText",
+                &[
+                    ("Select an object:", Objects),
+                    ("Text key <All keys>:", Text),
+                ],
+                Vec::new(),
+                1,
+            ),
+        )
+    } else if word.eq_ignore_ascii_case("GetDocumentUserText") {
+        (
+            "GetDocumentUserText",
+            OP_GET_DOCUMENT_USER_TEXT,
+            protocol(
+                "GetDocumentUserText",
+                &[("Document text key <All document keys>:", Text)],
+                Vec::new(),
                 0,
             ),
         )
@@ -264,6 +302,8 @@ impl App {
             && !pending
             && kind == Some(StepKind::Text)
             && (r.name == "Layer"
+                || r.op == OP_GET_DOCUMENT_USER_TEXT
+                || (r.op == OP_GET_USER_TEXT && r.proto.args.len() == 1)
                 || (r.name == "DupLayer" && r.proto.args.len() == 1)
                 || (r.name == "CopyToLayer" && r.picked.is_some()));
         let step = if enter_default {
@@ -351,6 +391,20 @@ impl App {
             let typed = Self::arg_text(&r.proto, 0);
             let msg = self.layer_new(typed.trim());
             return self.layc_finish(msg);
+        }
+        if op == OP_GET_USER_TEXT || op == OP_GET_DOCUMENT_USER_TEXT {
+            let lines = if op == OP_GET_USER_TEXT {
+                let name = Self::arg_text(&r.proto, 0);
+                let key = Self::arg_text(&r.proto, 1);
+                self.get_user_text(&name, &key)
+            } else {
+                let key = Self::arg_text(&r.proto, 0);
+                self.get_document_user_text(&key)
+            };
+            for l in lines {
+                self.hud.cmd.message(l);
+            }
+            return self.layc_end(None);
         }
         let (chosen, picked, typed, options) = match op {
             lc::OP_MATCH_LAYER => (
@@ -525,6 +579,48 @@ impl App {
         })
         .map_err(|e| (format!("{name}: {e}"), false))?;
         Ok(message)
+    }
+
+    /// `GetUserTextCmd.execute`: one key's value, or every row.
+    fn get_user_text(&self, name: &str, key: &str) -> Vec<String> {
+        let obj = self
+            .layc_object(name)
+            .and_then(|id| self.history.authority.as_ref()?.doc.object(id).cloned());
+        let Some(o) = obj else {
+            return vec![format!("GetUserText: no object named {}", repr(name))];
+        };
+        let rows = &o.attributes.user_strings;
+        if !key.is_empty() {
+            let value = rows
+                .iter()
+                .find(|(k, _)| k == key)
+                .map_or("None", |(_, v)| v.as_str());
+            return vec![format!("GetUserText: {key} = {value}")];
+        }
+        if rows.is_empty() {
+            return vec![format!("GetUserText: {name} has no user text")];
+        }
+        rows.iter().map(|(k, v)| format!("{k} = {v}")).collect()
+    }
+
+    /// `GetDocumentUserTextCmd.execute`.
+    fn get_document_user_text(&self, key: &str) -> Vec<String> {
+        let rows = self
+            .history
+            .authority
+            .as_ref()
+            .map(|a| a.doc.document_user_text())
+            .unwrap_or_default();
+        if !key.is_empty() {
+            return vec![match rows.iter().find(|(k, _)| k == key) {
+                Some((_, v)) => format!("GetDocumentUserText: {key} = {v}"),
+                None => format!("GetDocumentUserText: {key} not found"),
+            }];
+        }
+        if rows.is_empty() {
+            return vec!["GetDocumentUserText: document has no user text".into()];
+        }
+        rows.iter().map(|(k, v)| format!("{k} = {v}")).collect()
     }
 
     /// `LayerCmd.on_option_set`: Rename / Current / Delete act at once and end Layer.
@@ -708,6 +804,43 @@ mod tests {
             assert!(crate::app::HOST_RUN_COMMANDS.contains(&n), "{n}");
             assert!(crate::commands::refusal(&n.to_lowercase()).is_none(), "{n}");
         }
+    }
+
+    #[test]
+    fn get_user_text_and_get_document_user_text() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        let id = hd::Id(a.scene.doc.objects[0].id);
+        let name = a.scene.doc.objects[0].id_string();
+        typed(&mut a, "GetDocumentUserText\n\n");
+        assert_eq!(last(&a), "GetDocumentUserText: document has no user text");
+        let au = a.history.authority.as_mut().unwrap();
+        au.step("t", |t| {
+            t.set_document_user_text("Maker", Some("Shop"))?;
+            t.set_document_user_text(".hidden", Some("x"))?;
+            t.set_object_user_text(id, "Part", Some("A1"))
+        })
+        .unwrap();
+        let n = steps(&a);
+        typed(&mut a, "GetDocumentUserText\n\n");
+        let t = a.hud.cmd.transcript();
+        assert_eq!(t[t.len() - 2..], ["Maker = Shop", ".hidden = x"]);
+        typed(&mut a, "GetDocumentUserText\nMaker\n");
+        assert_eq!(last(&a), "GetDocumentUserText: Maker = Shop");
+        typed(&mut a, "GetDocumentUserText\nNope\n");
+        assert_eq!(last(&a), "GetDocumentUserText: Nope not found");
+        a.scene.selected = vec![0];
+        typed(&mut a, "GetUserText\n");
+        assert_eq!(last(&a), "Text key <All keys>:");
+        typed(&mut a, "\n");
+        assert_eq!(last(&a), "Part = A1");
+        a.scene.selected.clear();
+        typed(&mut a, &format!("GetUserText\n{name}\nPart\n"));
+        assert_eq!(last(&a), "GetUserText: Part = A1");
+        a.scene.selected.clear();
+        typed(&mut a, &format!("GetUserText\n{name}\nOther\n"));
+        assert_eq!(last(&a), "GetUserText: Other = None");
+        assert_eq!(steps(&a), n, "queries are not Undo steps");
     }
 
     #[test]
