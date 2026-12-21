@@ -4,7 +4,7 @@ Test-only OCP inspection. These paths preserve the tensor-product basis, so comp
 all coefficients rather than mistaking constrained isocurves for the full surface.
 """
 from io import BytesIO
-import math
+import ctypes
 from OCP.BinTools import BinTools, BinTools_FormatVersion
 from OCP.TopAbs import TopAbs_Orientation
 from OCP.TopoDS import TopoDS, TopoDS_Shape
@@ -27,26 +27,25 @@ def support(shape, ob):
 
 
 def assert_interior_equal(actual, expected, ob, matrix=None):
-    a,e=support(actual,ob),support(expected,ob)
-    def signature(s):
-        return (s.UDegree(),s.VDegree(),s.NbUPoles(),s.NbVPoles(),s.IsUPeriodic(),s.IsVPeriodic(),
-                tuple(s.UMultiplicity(i) for i in range(1,s.NbUKnots()+1)),
-                tuple(s.VMultiplicity(i) for i in range(1,s.NbVKnots()+1)))
-    assert signature(a)==signature(e),'interior: NURBS basis changed'
-    knots_a=[a.UKnot(i) for i in range(1,a.NbUKnots()+1)]+[a.VKnot(i) for i in range(1,a.NbVKnots()+1)]
-    knots_e=[e.UKnot(i) for i in range(1,e.NbUKnots()+1)]+[e.VKnot(i) for i in range(1,e.NbVKnots()+1)]
-    assert max(abs(x-y) for x,y in zip(knots_a,knots_e))<1e-12,'interior: knots changed'
-    pole_error=weight_error=0.
-    for u in range(1,e.NbUPoles()+1):
-        for v in range(1,e.NbVPoles()+1):
-            p=e.Pole(u,v).Coord()
-            if matrix is not None:
-                p=[sum(matrix[4*k+j]*p[j] for j in range(3))+matrix[4*k+3] for k in range(3)]
-            pole_error=max(pole_error,math.dist(p,a.Pole(u,v).Coord()))
-            weight_error=max(weight_error,abs(a.Weight(u,v)/a.Weight(1,1)-e.Weight(u,v)/e.Weight(1,1)))
-    assert math.isfinite(pole_error) and pole_error<1e-9,f'interior: pole error {pole_error:.6g}'
-    assert math.isfinite(weight_error) and weight_error<1e-12,f'interior: weight error {weight_error:.6g}'
-    return dict(pole_error=pole_error,weight_error=weight_error,poles=e.NbUPoles()*e.NbVPoles())
+    from narwhal3d import native_geometry
+
+    a, b = (ob.shape_to_bytes(s, triangles=False) for s in (actual, expected))
+    pointer = ctypes.POINTER(ctypes.c_double)
+    errors = (ctypes.c_double * 3)()
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        compare = binding.library.narwhal_geometry_core_compare_surface_coefficients_v1
+        compare.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                            pointer, pointer]
+        compare.restype = ctypes.c_int32
+        status = compare(a, len(a), b, len(b),
+                         None if matrix is None else (ctypes.c_double * 12)(*matrix[:12]), errors)
+    assert status == 0, {1: 'interior: NURBS basis changed', 2: 'interior: knots changed'}.get(
+        status, f'interior: coefficient comparison refused ({status})')
+    pole_error, weight_error, poles = errors
+    assert pole_error < 1e-9, f'interior: pole error {pole_error:.6g}'
+    assert weight_error < 1e-12, f'interior: weight error {weight_error:.6g}'
+    return dict(pole_error=pole_error, weight_error=weight_error, poles=int(poles))
 
 
 def change_only_interior(shape, ob, stations=(0.,.45,1.)):

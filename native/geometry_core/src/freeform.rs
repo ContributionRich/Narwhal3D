@@ -213,6 +213,47 @@ pub unsafe extern "C" fn narwhal_geometry_core_sweep1_freeform_approx_v1(
     result
 }
 
+/// Compare the original tensor-product coefficients, independently of recipe replay.
+///
+/// # Safety
+/// Inputs are trusted exact BinTools byte spans. `matrix` is null or twelve doubles;
+/// `errors` holds three doubles. All input and output spans must be disjoint.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_compare_surface_coefficients_v1(
+    a: *const u8,
+    na: usize,
+    b: *const u8,
+    nb: usize,
+    matrix: *const f64,
+    errors: *mut f64,
+) -> i32 {
+    extern "C" {
+        fn narwhal_occt_adapter_compare_surface_coefficients(
+            a: *const u8,
+            na: usize,
+            b: *const u8,
+            nb: usize,
+            matrix: *const f64,
+            errors: *mut f64,
+        ) -> i32;
+    }
+    if na == 0
+        || nb == 0
+        || na > MAX_BUFFER_BYTES
+        || nb > MAX_BUFFER_BYTES
+        || !span_metadata_is_valid(a, na)
+        || !span_metadata_is_valid(b, nb)
+        || !span_metadata_is_valid(errors.cast_const(), 3)
+        || (!matrix.is_null() && !span_metadata_is_valid(matrix, 12))
+        || spans_overlap(a, na, errors.cast(), 24)
+        || spans_overlap(b, nb, errors.cast(), 24)
+        || (!matrix.is_null() && spans_overlap(matrix.cast(), 96, errors.cast(), 24))
+    {
+        return -1;
+    }
+    unsafe { narwhal_occt_adapter_compare_surface_coefficients(a, na, b, nb, matrix, errors) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

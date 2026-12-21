@@ -1120,6 +1120,53 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_pipe_thick(
   });
 }
 
+// Independent coefficient oracle for exact Freeform persistence witnesses.
+extern "C" int narwhal_occt_adapter_compare_surface_coefficients(
+    const std::uint8_t* a, std::size_t na, const std::uint8_t* b, std::size_t nb,
+    const double* matrix, double* errors) noexcept {
+  try {
+    const auto support = [](const std::uint8_t* bytes, std::size_t size) {
+      auto shape = deserialize_shape(bytes, size);
+      ShapeMap faces;
+      map_shapes(shape, TopAbs_FACE, faces);
+      if (faces.Extent() != 1) return Handle(Geom_BSplineSurface){};
+      return Handle(Geom_BSplineSurface)::DownCast(
+          BRep_Tool::Surface(TopoDS::Face(faces.FindKey(1))));
+    };
+    const auto actual = support(a, na), expected = support(b, nb);
+    if (actual.IsNull() || expected.IsNull()) return 1;
+    if (actual->UDegree() != expected->UDegree() || actual->VDegree() != expected->VDegree() ||
+        actual->NbUPoles() != expected->NbUPoles() || actual->NbVPoles() != expected->NbVPoles() ||
+        actual->IsUPeriodic() != expected->IsUPeriodic() || actual->IsVPeriodic() != expected->IsVPeriodic() ||
+        actual->NbUKnots() != expected->NbUKnots() || actual->NbVKnots() != expected->NbVKnots()) return 1;
+    for (int i = 1; i <= actual->NbUKnots(); ++i) {
+      if (actual->UMultiplicity(i) != expected->UMultiplicity(i)) return 1;
+      if (!(std::abs(actual->UKnot(i) - expected->UKnot(i)) < 1e-12)) return 2;
+    }
+    for (int i = 1; i <= actual->NbVKnots(); ++i) {
+      if (actual->VMultiplicity(i) != expected->VMultiplicity(i)) return 1;
+      if (!(std::abs(actual->VKnot(i) - expected->VKnot(i)) < 1e-12)) return 2;
+    }
+    errors[0] = errors[1] = 0.;
+    for (int u = 1; u <= actual->NbUPoles(); ++u) for (int v = 1; v <= actual->NbVPoles(); ++v) {
+      const auto p = expected->Pole(u, v);
+      gp_Pnt target = p;
+      if (matrix) for (int k = 0; k < 3; ++k) {
+        const auto* row = matrix + 4*k;
+        target.SetCoord(k+1, row[0]*p.X() + row[1]*p.Y() + row[2]*p.Z() + row[3]);
+      }
+      const double pole = target.Distance(actual->Pole(u, v));
+      const double weight = std::abs(actual->Weight(u, v)/actual->Weight(1, 1) -
+                                    expected->Weight(u, v)/expected->Weight(1, 1));
+      if (!std::isfinite(pole) || !std::isfinite(weight)) return 3;
+      errors[0] = std::max(errors[0], pole);
+      errors[1] = std::max(errors[1], weight);
+    }
+    errors[2] = static_cast<double>(actual->NbUPoles()) * actual->NbVPoles();
+    return 0;
+  } catch (...) { return 3; }
+}
+
 // Regression witness for the rejected multi-section PipeShell Sweep1 candidate.
 // Measure the surface independently of PipeShell's reported fit error.
 extern "C" std::int32_t narwhal_occt_adapter_pipeshell_section_witness(
