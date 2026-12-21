@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Curve commands the host runs itself: InterpCrv, Helix, Spiral, Parabola and HandleCurve.
+//! Curve commands the host runs itself: InterpCrv, Helix, Spiral, Parabola, HandleCurve,
+//! Parabola3Pt and Hyperbola (#1303: `Parabola3PtCmd`, `HyperbolaCmd`).
 //!
 //! Ported from `narwhal3d/commands.py` (InterpCrvCmd, HelixCmd, SpiralCmd, `_CoilCmd`,
 //! `_StickySizeMixin`, ParabolaCmd, HandleCurveCmd): the same prompts, options, defaults,
@@ -50,14 +51,18 @@ pub(super) enum Kind {
     Spiral,
     Parabola,
     HandleCurve,
+    Parabola3Pt,
+    Hyperbola,
 }
 
-const NAMES: [(&str, Kind); 5] = [
+const NAMES: [(&str, Kind); 7] = [
     ("InterpCrv", Kind::InterpCrv),
     ("Helix", Kind::Helix),
     ("Spiral", Kind::Spiral),
     ("Parabola", Kind::Parabola),
     ("HandleCurve", Kind::HandleCurve),
+    ("Parabola3Pt", Kind::Parabola3Pt),
+    ("Hyperbola", Kind::Hyperbola),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -126,6 +131,8 @@ pub(super) struct Running {
     hc_request: u64,
     coil: Coil,
     vertex: bool,
+    /// Hyperbola's construction (`HyperbolaCmd._mode`), a pure_core mode code.
+    hyperbola: u32,
 }
 
 fn quiet() -> Changed {
@@ -238,6 +245,111 @@ const VERTEX_STEPS: [(&str, StepKind); 3] = [
     ("End:", StepKind::Point),
 ];
 
+/// MEASURED `Parabola3PtCmd.steps` (ThroughPoint, Default order).
+const P3PT_STEPS: [(&str, StepKind); 4] = [
+    ("Parabola start:", StepKind::Point),
+    ("Point on parabola:", StepKind::Point),
+    ("Parabola end:", StepKind::Point),
+    ("Parabola direction:", StepKind::Point),
+];
+
+/// `HyperbolaCmd._MODE_STEPS`, keyed by mode name, with pure_core's mode code.
+const HYPERBOLA_MODES: [(&str, u32, [&str; 3]); 4] = [
+    (
+        "Default",
+        narwhal_pure_core::conic_modes::HYPERBOLA_MODE_CENTER,
+        ["Hyperbola center:", "Hyperbola focus:", "Hyperbola end:"],
+    ),
+    (
+        "FromCoefficient",
+        narwhal_pure_core::conic_modes::HYPERBOLA_MODE_FROM_COEFFICIENT,
+        [
+            "Hyperbola center:",
+            "Hyperbola direction:",
+            "Hyperbola end:",
+        ],
+    ),
+    (
+        "FromFoci",
+        narwhal_pure_core::conic_modes::HYPERBOLA_MODE_FROM_FOCI,
+        ["First focus:", "Second focus:", "Hyperbola end:"],
+    ),
+    (
+        "FromVertex",
+        narwhal_pure_core::conic_modes::HYPERBOLA_MODE_FROM_VERTEX,
+        ["Hyperbola vertex:", "Hyperbola focus:", "Hyperbola end:"],
+    ),
+];
+
+fn cm_center() -> u32 {
+    narwhal_pure_core::conic_modes::HYPERBOLA_MODE_CENTER
+}
+
+fn enumerated(name: &str, choices: &[&str], default: &str) -> OptionSpec {
+    OptionSpec {
+        name: name.into(),
+        kind: OptionKind::Enum(choices.iter().map(|c| (*c).into()).collect()),
+        default: Some(Value::Text(default.into())),
+    }
+}
+
+/// `Parabola3PtCmd._refresh_steps`.
+fn parabola3pt_steps(mode: &str, order: &str) -> Vec<(String, StepKind)> {
+    if mode == "Focus" {
+        return FOCUS_STEPS.iter().map(|(s, k)| ((*s).into(), *k)).collect();
+    }
+    let label = if mode == "Vertex" {
+        "Vertex point:"
+    } else {
+        "Point on parabola:"
+    };
+    let (start, end, special) = ("Parabola start:", "Parabola end:", label);
+    let mut steps: Vec<&str> = match order {
+        "EndsFirst" => vec![start, end, special],
+        "EndsLast" => vec![special, start, end],
+        _ => vec![start, special, end],
+    };
+    if mode == "ThroughPoint" {
+        steps.push("Parabola direction:");
+    }
+    steps
+        .into_iter()
+        .map(|s| (s.into(), StepKind::Point))
+        .collect()
+}
+
+fn text_option<'a>(p: &'a Protocol, name: &str, default: &'a str) -> &'a str {
+    match p.option_value(name) {
+        Some(Value::Text(t)) => t.as_str(),
+        _ => default,
+    }
+}
+
+fn conic_net_error(e: narwhal_pure_core::conic_modes::ConicNetError) -> &'static str {
+    use narwhal_pure_core::conic_modes::ConicNetError as E;
+    match e {
+        E::CoincidentEnds => "start and end must be different",
+        E::InvalidThroughPoint => {
+            "the through point must lie in the conic plane inside the control triangle"
+        }
+        E::HyperbolaEndOnAxis => "end must lie off the center-focus axis",
+        E::InvalidInput => "invalid conic, parabola, or hyperbola inputs",
+    }
+}
+
+/// `conics.make_rational_quadratic(p0, p1, p2, (1, w, 1))`: one exact rational Bezier.
+fn rational_quadratic(p: [P3; 3], w: f64) -> NurbsCurve {
+    let ws = [1.0, w, 1.0];
+    NurbsCurve {
+        order: 3,
+        knots: vec![0.0, 0.0, 1.0, 1.0],
+        cvs: (0..3)
+            .flat_map(|i| [p[i][0] * ws[i], p[i][1] * ws[i], p[i][2] * ws[i], ws[i]])
+            .collect(),
+        rational: true,
+    }
+}
+
 fn new_protocol(kind: Kind) -> Protocol {
     let desc = match kind {
         Kind::InterpCrv => descriptor(
@@ -257,6 +369,38 @@ fn new_protocol(kind: Kind) -> Protocol {
                 toggle("Half"),
                 mode("Focus"),
                 mode("Vertex"),
+            ],
+        ),
+        // MEASURED `Parabola3PtCmd.options`.
+        Kind::Parabola3Pt => descriptor(
+            "Parabola3Pt",
+            &P3PT_STEPS,
+            false,
+            vec![
+                enumerated("Mode", &["Focus", "ThroughPoint", "Vertex"], "ThroughPoint"),
+                enumerated(
+                    "PickOrder",
+                    &["Default", "EndsFirst", "EndsLast"],
+                    "Default",
+                ),
+                toggle("MarkFocus"),
+            ],
+        ),
+        // MEASURED `HyperbolaCmd.options`.
+        Kind::Hyperbola => descriptor(
+            "Hyperbola",
+            &HYPERBOLA_MODES[0].2.map(|s| (s, StepKind::Point)),
+            false,
+            vec![
+                mode("Default"),
+                mode("FromCoefficient"),
+                mode("FromFoci"),
+                mode("FromVertex"),
+                number("A", 1.0),
+                number("B", 1.0),
+                toggle("MarkFoci"),
+                toggle("BothBranches"),
+                toggle("ShowAsymptotes"),
             ],
         ),
         // The HandleCurve session owns its own protocol.
@@ -842,6 +986,7 @@ impl App {
                 ..Default::default()
             },
             vertex: false,
+            hyperbola: cm_center(),
         };
         if kind == Kind::HandleCurve {
             match hcs::HandleCurveSessionV1::new(0, false, false, TOLERANCE) {
@@ -1017,7 +1162,7 @@ impl App {
                     None => quiet(),
                 }
             }
-            Kind::Parabola => match r.proto.feed_point(q) {
+            Kind::Parabola | Kind::Parabola3Pt | Kind::Hyperbola => match r.proto.feed_point(q) {
                 Some(step) => self.curve3_step(step.next, step.message),
                 None => quiet(),
             },
@@ -1145,6 +1290,121 @@ impl App {
                     "Focus to vertex distance = {}, length = {}",
                     py_format_g(text::dist(focus, vertex)),
                     py_format_g(length)
+                );
+                self.curve3_end(Some(msg), true)
+            }
+            Kind::Parabola3Pt => {
+                use narwhal_pure_core::conic_modes as cm;
+                let pts = points(&r.proto);
+                let mode = text_option(&r.proto, "Mode", "ThroughPoint");
+                let mark = r.proto.option_value("MarkFocus") == Some(&Value::Bool(true));
+                let built = if mode == "Focus" {
+                    cm::parabola_from_focus_net(pts[0], pts[1], pts[2], false)
+                } else {
+                    let (start, special, end) = match text_option(&r.proto, "PickOrder", "Default")
+                    {
+                        "EndsFirst" => (pts[0], pts[2], pts[1]),
+                        "EndsLast" => (pts[1], pts[0], pts[2]),
+                        _ => (pts[0], pts[1], pts[2]),
+                    };
+                    if mode == "ThroughPoint" {
+                        cm::parabola_through_direction_net(start, special, end, pts[3])
+                    } else {
+                        cm::parabola_from_three_net(start, end, special)
+                    }
+                };
+                let s = match built {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let msg = format!("Parabola3Pt: {}", conic_net_error(e));
+                        return self.curve3_end(Some(msg), false);
+                    }
+                };
+                let c = NurbsCurve {
+                    order: 3,
+                    knots: s.knots.to_vec(),
+                    cvs: s.homogeneous.to_vec(),
+                    rational: s.is_rational,
+                };
+                let mut items = vec![("Parabola", Geometry::Curve(c))];
+                if mark {
+                    items.push(("Point", Geometry::Point([s.meta[3], s.meta[4], s.meta[5]])));
+                }
+                match self.curve3_add(items) {
+                    Ok(n) => {
+                        let msg = format!("Created {} (exact quadratic)", n[0]);
+                        self.curve3_end(Some(msg), true)
+                    }
+                    Err(e) => self.curve3_end(Some(format!("Parabola3Pt: {e}")), false),
+                }
+            }
+            Kind::Hyperbola => {
+                use narwhal_pure_core::conic_modes as cm;
+                let p = points(&r.proto);
+                let num = |n: &str| match r.proto.option_value(n) {
+                    Some(Value::Number(v)) => *v,
+                    _ => 1.0,
+                };
+                let on = |n: &str| r.proto.option_value(n) == Some(&Value::Bool(true));
+                let (both, mark) = (on("BothBranches"), on("MarkFoci"));
+                let sol = match cm::solve_hyperbola_mode(
+                    r.hyperbola,
+                    p[0],
+                    p[1],
+                    p[2],
+                    num("A"),
+                    num("B"),
+                ) {
+                    Ok(s) => s,
+                    // MEASURED (#71 item 6): Default's end on the axis returns silently.
+                    Err(cm::HyperbolaModeError::EndOnAxis) if r.hyperbola == cm_center() => {
+                        return self.curve3_end(None, false)
+                    }
+                    Err(e) => {
+                        let m = match e {
+                            cm::HyperbolaModeError::EndOnAxis => {
+                                "end must lie off the hyperbola axis"
+                            }
+                            cm::HyperbolaModeError::Degenerate => {
+                                "picks do not define a finite hyperbola (check coincident \
+                                     points or axis)"
+                            }
+                            cm::HyperbolaModeError::InvalidInput => {
+                                "invalid hyperbola inputs (A and B coefficients must be \
+                                     positive)"
+                            }
+                        };
+                        return self.curve3_end(Some(format!("Hyperbola: {m}")), false);
+                    }
+                };
+                let mut items = vec![(
+                    "Hyperbola",
+                    Geometry::Curve(rational_quadratic([sol.p0, sol.p1, sol.p2], sol.weight)),
+                )];
+                if both {
+                    let o = sol.center;
+                    let refl = |q: P3| [0, 1, 2].map(|i| 2.0 * o[i] - q[i]);
+                    items.push((
+                        "Hyperbola",
+                        Geometry::Curve(rational_quadratic(
+                            [refl(sol.p0), refl(sol.p1), refl(sol.p2)],
+                            sol.weight,
+                        )),
+                    ));
+                }
+                let branches = items.len();
+                if mark {
+                    items.push(("Point", Geometry::Point(sol.focus1)));
+                    items.push(("Point", Geometry::Point(sol.focus2)));
+                }
+                if let Err(e) = self.curve3_add(items) {
+                    return self.curve3_end(Some(format!("Hyperbola: {e}")), false);
+                }
+                let msg = format!(
+                    "Created {branches} hyperbola branch{} (A={}, B={}, exact rational)",
+                    if branches != 1 { "es" } else { "" },
+                    py_format_g(sol.a),
+                    py_format_g(sol.b)
                 );
                 self.curve3_end(Some(msg), true)
             }
@@ -1577,6 +1837,57 @@ impl App {
         let name = r.name();
         let yn = |b: bool| if b { "Yes" } else { "No" };
         let msg = match (r.kind, event) {
+            // `Parabola3PtCmd.on_option_set`.
+            (Kind::Parabola3Pt, OptionEvent::Set(o, Value::Text(v)))
+                if o == "Mode" || o == "PickOrder" =>
+            {
+                if !r.proto.args.is_empty() {
+                    format!("Parabola3Pt: {o} must be set before picking points")
+                } else if o == "PickOrder" && text_option(&r.proto, "Mode", "") == "Focus" {
+                    // OURS (#39): Focus has no order to choose.
+                    r.proto
+                        .set_option_value("PickOrder", Value::Text("Default".into()));
+                    "Parabola3Pt: PickOrder is not available with Mode=Focus".into()
+                } else {
+                    let mut note = "";
+                    if o == "Mode"
+                        && v == "Focus"
+                        && text_option(&r.proto, "PickOrder", "Default") != "Default"
+                    {
+                        r.proto
+                            .set_option_value("PickOrder", Value::Text("Default".into()));
+                        note = " (PickOrder reset to Default; it does not apply to Focus)";
+                    }
+                    let steps = parabola3pt_steps(
+                        text_option(&r.proto, "Mode", "ThroughPoint"),
+                        text_option(&r.proto, "PickOrder", "Default"),
+                    );
+                    r.proto.set_steps(steps);
+                    format!("Parabola3Pt: {o}={v}{note}")
+                }
+            }
+            // `HyperbolaCmd.on_mode`.
+            (Kind::Hyperbola, OptionEvent::Mode(m))
+                if HYPERBOLA_MODES.iter().any(|(n, _, _)| *n == m) =>
+            {
+                if !r.proto.args.is_empty() {
+                    format!("Hyperbola: {m} is chosen before the first point")
+                } else {
+                    let (n, code, steps) = *HYPERBOLA_MODES
+                        .iter()
+                        .find(|(n, _, _)| *n == m)
+                        .expect("listed");
+                    r.hyperbola = code;
+                    r.proto.set_steps(
+                        steps
+                            .iter()
+                            .map(|s| ((*s).into(), StepKind::Point))
+                            .collect(),
+                    );
+                    let label = if n == "Default" { "Center" } else { n };
+                    format!("Hyperbola: {label} construction")
+                }
+            }
             (Kind::Parabola, OptionEvent::Mode(m)) if m == "Focus" || m == "Vertex" => {
                 if !r.proto.args.is_empty() {
                     format!("Parabola: {m} must be chosen before picking points")
@@ -1761,6 +2072,8 @@ impl App {
                 let d: Vec<f64> = [pts[0], pts[1], cursor].iter().flatten().copied().collect();
                 narwhal_pure_core::preview_primitives::sample(9, &d, CURVE_SAMPLES, flags).ok()
             }
+            // OURS: a rubber line from the last pick (no measured preview for these yet).
+            Kind::Parabola3Pt | Kind::Hyperbola => Some(vec![vec![*pts.last()?, cursor]]),
             // MEASURED preview_handlecurve: the pick guide to the cursor and the live curve.
             Kind::HandleCurve => {
                 let s = r.hc.as_ref()?.snapshot();
@@ -2386,5 +2699,103 @@ mod tests {
         assert_eq!(a.scene.doc.objects.len(), 1);
         typed(&mut a, "\n");
         assert_eq!(a.scene.doc.objects.len(), 6);
+    }
+
+    /// #1303: Parabola3Pt (ThroughPoint) is ONE exact quadratic through start, the
+    /// picked point and end; MarkFocus adds the focus in the SAME Undo step.
+    #[test]
+    fn parabola3pt_is_one_exact_quadratic_through_its_picks() {
+        let mut a = four_views();
+        typed(
+            &mut a,
+            "Parabola3Pt\nMarkFocus=Yes\n-2,4,0\n1,1,0\n2,4,0\n2,10,0\n",
+        );
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l.ends_with("(exact quadratic)")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        let c = curve_at(&a, 0);
+        assert_eq!((c.order, c.cvs.len() / 4), (3, 3));
+        for p in [[-2.0, 4.0, 0.0], [1.0, 1.0, 0.0], [2.0, 4.0, 0.0]] {
+            assert!(on_curve(&c, p) < 1e-9, "{p:?}");
+        }
+        // y = x^2: the focus is (0, 1/4).
+        let Geometry::Point(f) = a.scene.doc.objects[1].geometry else {
+            panic!("the focus point")
+        };
+        assert!(text::dist(f, [0.0, 0.25, 0.0]) < 1e-9, "{f:?}");
+        typed(&mut a, "Undo\n");
+        assert!(a.scene.doc.objects.is_empty(), "one Undo removes both");
+    }
+
+    /// PickOrder EndsFirst reorders the picks; Mode is refused once a point is down.
+    #[test]
+    fn parabola3pt_pick_order_and_mode_guard() {
+        let mut a = four_views();
+        typed(
+            &mut a,
+            "Parabola3Pt\nPickOrder=EndsFirst\nMode=Vertex\n-2,4,0\n2,4,0\n0,0,0\n",
+        );
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l.ends_with("(exact quadratic)")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let c = curve_at(&a, 0);
+        assert!(
+            on_curve(&c, [1.0, 1.0, 0.0]) < 1e-9,
+            "the vertex parabola is y = x^2"
+        );
+        typed(&mut a, "Parabola3Pt\n0,0,0\nMode=Focus\n");
+        assert!(said(
+            &a,
+            "Parabola3Pt: Mode must be set before picking points"
+        ));
+    }
+
+    /// Hyperbola (center, focus, end) is one exact RATIONAL quadratic; BothBranches and
+    /// MarkFoci add the mirrored branch and both foci as ONE Undo step.
+    #[test]
+    fn hyperbola_is_exact_rational_and_one_undo_step() {
+        let mut a = four_views();
+        // x^2/9 - y^2/16 = 1 (c = 5): at x = 5, y = 16/3.
+        typed(
+            &mut a,
+            "Hyperbola\nBothBranches=Yes\nMarkFoci=Yes\n0,0,0\n5,0,0\n5,5.333333333333333,0\n",
+        );
+        assert!(
+            said(
+                &a,
+                "Created 2 hyperbola branches (A=3, B=4, exact rational)"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.scene.doc.objects.len(), 4);
+        let c = curve_at(&a, 0);
+        assert!(c.rational && c.order == 3 && c.cvs.len() == 12);
+        assert!(on_curve(&c, [3.0, 0.0, 0.0]) < 1e-6, "through the vertex");
+        let other = curve_at(&a, 1);
+        assert!(
+            on_curve(&other, [-3.0, 0.0, 0.0]) < 1e-6,
+            "the mirrored branch"
+        );
+        typed(&mut a, "Undo\n");
+        assert!(a.scene.doc.objects.is_empty());
+        // Default with the end on the axis returns silently and makes nothing.
+        typed(&mut a, "Hyperbola\n0,0,0\n5,0,0\n8,0,0\n");
+        assert!(a.scene.doc.objects.is_empty());
+        typed(&mut a, "Hyperbola\nFromFoci\n");
+        assert!(said(&a, "Hyperbola: FromFoci construction"));
     }
 }
