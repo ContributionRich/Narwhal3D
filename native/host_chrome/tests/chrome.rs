@@ -871,3 +871,87 @@ fn layer_tree_depth_indents_painted_name_without_changing_action_id() {
     let actions = click(&mut c, r, PointerButton::Left);
     assert!(actions.contains(&Action::SetCurrentLayer(7)));
 }
+
+/// P-C2 / P-E6: a long Layers list and a large Library catalog scroll with the
+/// wheel over the panel, so the last row / tile becomes reachable and clickable;
+/// the wheel over chrome is taken (no viewport zoom), over the viewport it is not.
+#[test]
+fn layers_and_library_scroll_with_the_wheel() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let mut s = state();
+    s.layers = (0..100)
+        .map(|i| LayerRow {
+            depth: 0,
+            id: 1000 + i,
+            name: format!("Layer {i:03}"),
+            color: [0, 0, 0],
+            visible: true,
+            locked: false,
+        })
+        .collect();
+    lay(&mut c, &s);
+    let last = Target::LayerCell { id: 1099, column: 0 };
+    assert!(c.frame().rect_of(&last).is_none(), "100 layers do not all fit");
+    let first = c
+        .frame()
+        .rect_of(&Target::LayerCell { id: 1000, column: 0 })
+        .unwrap();
+    let (x, y) = centre(first);
+    // Over the viewport the wheel is not the chrome's.
+    let v = c.frame().regions.viewport;
+    let (vx, vy) = centre(v);
+    assert!(!c.wheel(vx, vy, -1.0, &mut s));
+    assert_eq!(s.layers_scroll, 0);
+    for _ in 0..60 {
+        assert!(c.wheel(x, y, -1.0, &mut s), "the panel takes the wheel");
+        lay(&mut c, &s);
+    }
+    let r = c.frame().rect_of(&last).expect("the last layer is reachable");
+    assert!(c.frame().rect_of(&Target::LayerCell { id: 1000, column: 0 }).is_none());
+    let acts = click(&mut c, r, PointerButton::Left);
+    assert!(
+        format!("{acts:?}").contains("1099"),
+        "the scrolled row maps to its own layer id: {acts:?}"
+    );
+    // Clamped: further turns do not scroll past the end; up returns to the top.
+    let at_end = s.layers_scroll;
+    c.wheel(x, y, -5.0, &mut s);
+    assert_eq!(s.layers_scroll, at_end);
+    for _ in 0..60 {
+        c.wheel(x, y, 1.0, &mut s);
+        lay(&mut c, &s);
+    }
+    assert_eq!(s.layers_scroll, 0);
+    assert!(c.frame().rect_of(&Target::LayerCell { id: 1000, column: 0 }).is_some());
+
+    // Library: 40 assets, the last one only reachable by scrolling.
+    s.dock_tab = DockTab::Library;
+    s.library = LibraryPanel {
+        categories: vec![("c1".into(), "Fixtures".into())],
+        assets: (0..40)
+            .map(|i| LibraryAsset {
+                id: format!("a{i}"),
+                name: format!("Part {i}"),
+                category_id: "c1".into(),
+                source_file: String::new(),
+                thumbnail: String::new(),
+                image: None,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    lay(&mut c, &s);
+    let last = Target::LibraryAsset("a39".into());
+    assert!(c.frame().rect_of(&last).is_none());
+    let tile = c.frame().rect_of(&Target::LibraryAsset("a0".into())).unwrap();
+    let (x, y) = centre(tile);
+    for _ in 0..30 {
+        assert!(c.wheel(x, y, -1.0, &mut s));
+        lay(&mut c, &s);
+    }
+    let r = c.frame().rect_of(&last).expect("the last asset is reachable");
+    assert_eq!(
+        click(&mut c, r, PointerButton::Left),
+        vec![Action::LibraryInsert("a39".into()), Action::Redraw]
+    );
+}

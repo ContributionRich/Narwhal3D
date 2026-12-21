@@ -1009,6 +1009,19 @@ impl App {
         changed
     }
 
+    /// A wheel turn at window `(x, y)`. `Some` when the chrome took it (the
+    /// pointer is over a panel, bar or menu): the viewport must not zoom.
+    pub fn chrome_wheel(&mut self, x: f64, y: f64, notches: f64) -> Option<Changed> {
+        let hud = &mut self.hud;
+        let chrome = hud.chrome.as_ref()?;
+        chrome
+            .wheel(x, y, notches, &mut hud.chrome_state)
+            .then(|| Changed {
+                redraw: true,
+                ..Default::default()
+            })
+    }
+
     /// Pointer or Escape input for the chrome. `None` when the chrome is off or the
     /// input is not its own (the viewport takes it).
     pub fn chrome_input(&mut self, input: ChromeInput) -> Option<Changed> {
