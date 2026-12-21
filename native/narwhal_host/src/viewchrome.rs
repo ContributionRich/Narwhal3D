@@ -206,6 +206,115 @@ pub fn tab_order(labels: &[&str]) -> Vec<usize> {
     out
 }
 
+/// MEASURED on today's app (fresh captures at 1280 x 800, 1920 x 1048 and 2560 x 1348):
+/// panes stand [`PANE_GAP`] px apart and that far from the side panels, on APP_BG, in
+/// physical px at every interface scale (Blender's area gap does not follow the UI
+/// scale).
+pub const PANE_GAP: f64 = 5.0;
+/// MEASURED: below the tab strip the status bar is 2 px away.
+pub const PANE_GAP_BOTTOM: f64 = 2.0;
+/// MEASURED: a pane's corners are rounded 4 px at scale 1 (Blender's area corner).
+pub const PANE_RADIUS: f64 = 4.0;
+/// MEASURED: the pane outline is 1 px at scale 1, 2 px at 1.3 (ceil of the scale).
+pub fn pane_border_w(s: f64) -> f64 {
+    s.ceil().max(1.0)
+}
+
+/// The parts of `area` (`[x, y, w, h]`, window px) no pane covers, as rects
+/// `[x0, y0, x1, y1]`: the gaps between panes, filled with APP_BG.
+pub fn pane_gaps(area: [f64; 4], panes: &[[f64; 4]]) -> Vec<[f64; 4]> {
+    let (ax1, ay1) = (area[0] + area[2], area[1] + area[3]);
+    let mut xs = vec![area[0], ax1];
+    let mut ys = vec![area[1], ay1];
+    for p in panes {
+        xs.extend([p[0], p[0] + p[2]]);
+        ys.extend([p[1], p[1] + p[3]]);
+    }
+    let clean = |v: &mut Vec<f64>, lo: f64, hi: f64| {
+        v.retain(|x| *x >= lo && *x <= hi);
+        v.sort_by(f64::total_cmp);
+        v.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    };
+    clean(&mut xs, area[0], ax1);
+    clean(&mut ys, area[1], ay1);
+    let mut out = Vec::new();
+    for wy in ys.windows(2) {
+        for wx in xs.windows(2) {
+            let (cx, cy) = ((wx[0] + wx[1]) / 2.0, (wy[0] + wy[1]) / 2.0);
+            let covered = panes
+                .iter()
+                .any(|p| cx > p[0] && cx < p[0] + p[2] && cy > p[1] && cy < p[1] + p[3]);
+            if !covered {
+                out.push([wx[0], wy[0], wx[1], wy[1]]);
+            }
+        }
+    }
+    out
+}
+
+/// The quarter-circle points of corner `c` (0 top-left, 1 top-right, 2 bottom-right,
+/// 3 bottom-left) of pane `p` rounded `rad`, from one edge to the other.
+fn corner_arc(p: [f64; 4], rad: f64, c: usize) -> ([f64; 2], Vec<[f64; 2]>) {
+    let (x0, y0, x1, y1) = (p[0], p[1], p[0] + p[2], p[1] + p[3]);
+    let (corner, centre, a0) = match c {
+        0 => ([x0, y0], [x0 + rad, y0 + rad], 180.0f64),
+        1 => ([x1, y0], [x1 - rad, y0 + rad], 270.0),
+        2 => ([x1, y1], [x1 - rad, y1 - rad], 0.0),
+        _ => ([x0, y1], [x0 + rad, y1 - rad], 90.0),
+    };
+    let n = 8;
+    let pts = (0..=n)
+        .map(|k| {
+            let a = (a0 + 90.0 * k as f64 / n as f64).to_radians();
+            [centre[0] + rad * a.cos(), centre[1] + rad * a.sin()]
+        })
+        .collect();
+    (corner, pts)
+}
+
+/// Triangles (window px, y down) covering pane `p`'s four corners outside its
+/// rounded outline -- painted APP_BG so the pane shows rounded.
+pub fn pane_corner_masks(p: [f64; 4], rad: f64) -> Vec<[f64; 2]> {
+    let mut out = Vec::new();
+    for c in 0..4 {
+        let (corner, arc) = corner_arc(p, rad, c);
+        for w in arc.windows(2) {
+            out.extend([corner, w[0], w[1]]);
+        }
+    }
+    out
+}
+
+/// Pane `p`'s rounded outline, `bw` px wide, inside the pane: straight edges as rects
+/// `[x0, y0, x1, y1]` and the corners as line segments `[ax, ay, bx, by]`.
+pub fn pane_outline(p: [f64; 4], rad: f64, bw: f64) -> (Vec<[f64; 4]>, Vec<[f64; 4]>) {
+    let (x0, y0, x1, y1) = (p[0], p[1], p[0] + p[2], p[1] + p[3]);
+    let rects = vec![
+        [x0 + rad, y0, x1 - rad, y0 + bw],
+        [x0 + rad, y1 - bw, x1 - rad, y1],
+        [x0, y0 + rad, x0 + bw, y1 - rad],
+        [x1 - bw, y0 + rad, x1, y1 - rad],
+    ];
+    let mut segs = Vec::new();
+    let mut k = 0.0;
+    while k < bw {
+        let q = [
+            p[0] + k + 0.5,
+            p[1] + k + 0.5,
+            p[2] - 2.0 * k - 1.0,
+            p[3] - 2.0 * k - 1.0,
+        ];
+        for c in 0..4 {
+            let (_, arc) = corner_arc(q, (rad - k - 0.5).max(0.5), c);
+            for w in arc.windows(2) {
+                segs.push([w[0][0], w[0][1], w[1][0], w[1][1]]);
+            }
+        }
+        k += 1.0;
+    }
+    (rects, segs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,5 +379,54 @@ mod tests {
             assert_eq!(size(*q), size(*p).map(|v| 2.0 * v));
         }
         assert_eq!(t2[1][0], 2.0 * t1[1][0]);
+    }
+
+    #[test]
+    fn pane_gaps_cover_what_no_pane_does() {
+        // Two panes side by side, PANE_GAP apart, inset PANE_GAP in a 100 x 50 area.
+        let g = PANE_GAP;
+        let a = [0.0, 0.0, 100.0, 50.0];
+        let w = (100.0 - 3.0 * g) / 2.0;
+        let panes = [
+            [g, g, w, 50.0 - 2.0 * g],
+            [2.0 * g + w, g, w, 50.0 - 2.0 * g],
+        ];
+        let gaps = pane_gaps(a, &panes);
+        let area: f64 = gaps.iter().map(|r| (r[2] - r[0]) * (r[3] - r[1])).sum();
+        let panes_area: f64 = panes.iter().map(|p| p[2] * p[3]).sum();
+        assert!((area + panes_area - 5000.0).abs() < 1e-6);
+        assert!(
+            gaps.iter().any(|r| r[0] == g + w && r[2] == 2.0 * g + w),
+            "the middle gap"
+        );
+    }
+
+    #[test]
+    fn corner_masks_stay_in_the_corner_squares() {
+        let p = [10.0, 20.0, 100.0, 60.0];
+        let t = pane_corner_masks(p, 4.0);
+        assert_eq!(t.len(), 4 * 8 * 3);
+        for q in &t {
+            let near_x = q[0] <= 14.0 + 1e-9 || q[0] >= 106.0 - 1e-9;
+            let near_y = q[1] <= 24.0 + 1e-9 || q[1] >= 76.0 - 1e-9;
+            assert!(near_x && near_y, "{q:?}");
+            let inside = (10.0..=110.0).contains(&q[0]) && (20.0..=80.0).contains(&q[1]);
+            assert!(inside, "a mask covers the pane's own corner: {q:?}");
+        }
+        // The arc leaves the sharp corner uncovered by the pane: its farthest point
+        // from the corner is rad * (sqrt 2 - 1) in from it along the diagonal.
+        let d = |q: &[f64; 2]| ((q[0] - 10.0).powi(2) + (q[1] - 20.0).powi(2)).sqrt();
+        let nearest_arc = t[..24]
+            .iter()
+            .filter(|q| d(q) > 1e-9)
+            .map(d)
+            .fold(f64::MAX, f64::min);
+        assert!(
+            (nearest_arc - 4.0 * (2f64.sqrt() - 1.0)).abs() < 1e-9,
+            "{nearest_arc}"
+        );
+        assert_eq!(PANE_RADIUS, 4.0);
+        assert_eq!(pane_border_w(1.0), 1.0);
+        assert_eq!(pane_border_w(1.3), 2.0);
     }
 }

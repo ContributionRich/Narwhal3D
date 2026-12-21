@@ -674,14 +674,17 @@ impl HostUi {
                 self.chrome_state.docked_open(),
             );
             let v = r.viewport;
+            // Today's panes stand PANE_GAP from the side panels and PANE_GAP_BOTTOM
+            // above the status bar (MEASURED, see `viewchrome::PANE_GAP`).
+            use crate::viewchrome::{PANE_GAP as G, PANE_GAP_BOTTOM as GB};
             return Bands {
                 status_h: r.status[3] - r.status[1],
                 console: r.console,
                 viewport: [
-                    v[0],
+                    v[0] + G,
                     h - v[3],
-                    (v[2] - v[0]).max(1.0),
-                    (v[3] - v[1]).max(1.0),
+                    (v[2] - v[0] - 2.0 * G).max(1.0),
+                    (v[3] - v[1] - GB).max(1.0),
                 ],
             };
         }
@@ -1217,6 +1220,51 @@ impl HostUi {
         // Frame rect (y down) -> list rect (y up).
         let flip = |r: [f64; 4]| [r[0], h - r[3], r[2], h - r[1]];
 
+        // Today's pane frame (MEASURED fresh captures, see `viewchrome::PANE_GAP`): the
+        // panes stand apart on APP_BG with rounded corners and a 1-px-per-scale outline,
+        // the active pane's in ACCENT_TITLE.
+        if self.chrome.is_some() && !self.marks.views.is_empty() {
+            use crate::viewchrome as vc;
+            let v = self.bands(width, height).viewport;
+            let area = [
+                v[0] - vc::PANE_GAP,
+                v[1],
+                v[2] + 2.0 * vc::PANE_GAP,
+                v[3] + vc::PANE_GAP_BOTTOM,
+            ];
+            let panes: Vec<[f64; 4]> = self.marks.views.iter().map(|(r, _)| *r).collect();
+            let bg = token("APP_BG");
+            for g in vc::pane_gaps(area, &panes) {
+                l.rect(flip(g), bg)?;
+            }
+            let rad = vc::PANE_RADIUS * s;
+            let bw = vc::pane_border_w(s);
+            let to_list = |pts: &[[f64; 2]]| -> Vec<f32> {
+                pts.iter()
+                    .flat_map(|p| [p[0] as f32, (h - p[1]) as f32])
+                    .collect()
+            };
+            l.line_width(1.0)?;
+            for (i, r) in panes.iter().enumerate() {
+                l.tris(&to_list(&vc::pane_corner_masks(*r, rad)), bg)?;
+                let frame = token(if self.marks.active_view == Some(i) {
+                    "ACCENT_TITLE"
+                } else {
+                    "VIEWPORT_BORDER"
+                });
+                let (rects, segs) = vc::pane_outline(*r, rad, bw);
+                for q in rects {
+                    l.rect(flip(q), frame)?;
+                }
+                let xy: Vec<f32> = segs
+                    .iter()
+                    .flat_map(|g| [g[0], h - g[1], g[2], h - g[3]].map(|v| v as f32))
+                    .collect();
+                l.lines(&xy, frame)?;
+            }
+            l.line_width(s)?;
+        }
+
         // Viewport titles, MEASURED ui.py `draw_viewport_label`: a filled chip (the
         // active pane's in the accent) with a down arrow, a maximize/restore button in
         // the top-right corner, and every pane outlined (the active one in the accent).
@@ -1270,28 +1318,13 @@ impl HostUi {
             let Some(pc) = self.view_chrome(i) else {
                 continue;
             };
-            let (r, name) = &self.marks.views[i];
+            let (_, name) = &self.marks.views[i];
             let active = self.marks.active_view == Some(i);
             let (fill, text) = if active {
                 (token("ACCENT_TITLE"), token("ACTIVE_TITLE_TEXT"))
             } else {
                 (token("TITLE_CHIP_BG"), token("CHIP_TEXT"))
             };
-            let bw = crate::viewchrome::BORDER_W * s;
-            let frame = token(if active {
-                "ACCENT_TITLE"
-            } else {
-                "VIEWPORT_BORDER"
-            });
-            let (x0, y0, x1, y1) = (r[0], r[1], r[0] + r[2], r[1] + r[3]);
-            for b in [
-                [x0, y0, x1, y0 + bw],
-                [x0, y1 - bw, x1, y1],
-                [x0, y0, x0 + bw, y1],
-                [x1 - bw, y0, x1, y1],
-            ] {
-                l.rect(flip(b), frame)?;
-            }
             let rad = crate::viewchrome::CHIP_RADIUS * s;
             l.tris(
                 &tri_list(&crate::viewchrome::round_rect_tris(pc.menu, rad)),

@@ -586,7 +586,7 @@ mod viewports {
         // The new pane gets its own construction plane.
         a.scene.views[4].camera.cplane = crate::camera::CPLANE_FRONT;
         // Drag the middle divider right by 40 px.
-        let mid = a.scene.views[1].camera.x0 - crate::VIEW_GAP / 2.0;
+        let mid = a.scene.views[1].camera.x0 - crate::VIEW_GAP_AFTER;
         let y = a.scene.views[1].camera.y0 + 20.0;
         let w1 = a.scene.views[1].camera.width;
         a.press_with(mid, y, false, false);
@@ -630,7 +630,7 @@ mod viewports {
     #[test]
     fn a_popup_row_over_a_divider_wins_the_press() {
         let mut a = four_views();
-        let mid = a.scene.views[1].camera.x0 - crate::VIEW_GAP / 2.0;
+        let mid = a.scene.views[1].camera.x0 - crate::VIEW_GAP_AFTER;
         let y = a.scene.views[1].camera.y0 + 60.0;
         assert!(
             a.divider_at(mid, y).is_some(),
@@ -639,7 +639,7 @@ mod viewports {
         // The context menu opened just left of the divider spans it.
         a.cursor(mid - 30.0, y - 30.0);
         a.context_menu();
-        let (at, rows) = a.hud.choose_popup.clone().expect("the context menu");
+        let (_, rows) = a.hud.choose_popup.clone().expect("the context menu");
         let k = rows.iter().position(|r| r.contains("Add items")).unwrap();
         let r = a.hud.choose_layout().unwrap().1[k];
         let ry = r[1] + r[3] / 2.0;

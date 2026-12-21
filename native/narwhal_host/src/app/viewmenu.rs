@@ -302,7 +302,7 @@ mod tests {
     }
 
     fn pick(a: &mut App, row: Row) {
-        let (at, rows) = a.hud.choose_popup.clone().expect("the title menu");
+        let (_, rows) = a.hud.choose_popup.clone().expect("the title menu");
         let list = if rows.len() == SUB_ROWS.len() {
             SUB_ROWS.to_vec()
         } else {

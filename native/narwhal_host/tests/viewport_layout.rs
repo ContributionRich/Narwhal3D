@@ -6,7 +6,7 @@ use narwhal_host::{
     camera,
     document::Document,
     render::{Gpu, Mode},
-    Scene, VIEW_GAP,
+    Scene, VIEW_GAP, VIEW_GAP_AFTER,
 };
 
 fn app() -> App {
@@ -92,7 +92,7 @@ fn public_app_drag_save_reopen_and_maximize_restore() {
         command(&mut a, "SplitViewportHorizontal");
         command(&mut a, "SplitViewportVertical");
         let y = a.scene.views[1].camera.y0 + 30.0;
-        let x = a.scene.views[1].camera.x0 - VIEW_GAP / 2.0;
+        let x = a.scene.views[1].camera.x0 - VIEW_GAP_AFTER;
         let before = a.scene.rects.clone();
         a.press_with(x, y, false, false);
         a.cursor(x + 37.0, y);
@@ -194,7 +194,7 @@ fn public_app_offscreen_split_drag_close_and_camera_pixels() {
     for name in ["SplitViewportHorizontal", "SplitViewportVertical"] {
         command(&mut a, name);
         // Exercise the actual input dispatcher before comparing pixel dimensions.
-        let x = a.scene.views[1].camera.x0 - VIEW_GAP / 2.0;
+        let x = a.scene.views[1].camera.x0 - VIEW_GAP_AFTER;
         let y = a.scene.views[1].camera.y0 + 30.0;
         let rects = a.scene.rects.clone();
         a.press_with(x, y, false, false);
@@ -204,25 +204,22 @@ fn public_app_offscreen_split_drag_close_and_camera_pixels() {
         for (k, r) in a.scene.rects.iter().enumerate() {
             let (w, h, px) = a.scene.capture(&gpu, k).unwrap();
             let [_, _, aw, ah] = a.scene.area;
-            let inset = |v: f64| {
-                if v > 0.0 && v < 1.0 {
-                    VIEW_GAP / 2.0
-                } else {
-                    0.0
-                }
+            // At a divider the pane after it gives up VIEW_GAP_AFTER, the one before
+            // it the rest of VIEW_GAP.
+            let inset = |v: f64, after: bool| match (v > 0.0 && v < 1.0, after) {
+                (false, _) => 0.0,
+                (true, true) => VIEW_GAP_AFTER,
+                (true, false) => VIEW_GAP - VIEW_GAP_AFTER,
             };
-            assert_eq!(
-                w,
-                ((r[2] - r[0]) * aw - inset(r[0]) - inset(r[2])).round() as u32
-            );
-            assert_eq!(
-                h,
-                ((r[3] - r[1]) * ah - inset(r[1]) - inset(r[3])).round() as u32
-            );
+            let span = |a: f64, b: f64, n: f64| {
+                ((b * n - inset(b, false)) - (a * n + inset(a, true))).round() as u32
+            };
+            assert_eq!(w, span(r[0], r[2], aw));
+            assert_eq!(h, span(r[1], r[3], ah));
             assert_eq!(px.len(), (w * h * 4) as usize);
         }
     }
-    let x = a.scene.views[1].camera.x0 - VIEW_GAP / 2.0;
+    let x = a.scene.views[1].camera.x0 - VIEW_GAP_AFTER;
     let y = a.scene.views[1].camera.y0 + 30.0;
     a.press_with(x, y, false, false);
     a.cursor(x - 16.0, y);

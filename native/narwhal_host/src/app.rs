@@ -4612,7 +4612,12 @@ impl App {
         let popup_open = self.hud.choose_popup.is_some()
             || self.hud.prop_popup.is_some()
             || self.hud.osnap_popup.is_some()
-            || self.hud.layer_popup.is_some();
+            || self.hud.layer_popup.is_some()
+            || self
+                .hud
+                .chrome
+                .as_ref()
+                .is_some_and(|c| c.open_menu().is_some());
         if let Some(d) = self.divider_at(x, y).filter(|_| !popup_open) {
             self.divider = Some(d);
             return Changed {
@@ -6577,9 +6582,12 @@ mod tests {
         assert_eq!(r.status[3] - r.status[1], 37.0);
         assert_eq!(r.console[3] - r.console[1], 75.0);
         let v = r.viewport;
+        // Today's panes stand PANE_GAP inside the side panels, PANE_GAP_BOTTOM above
+        // the status bar.
+        // MEASURED: 5 px each side, 2 px above the status bar, at every scale.
         assert_eq!(
             a.scene.area,
-            [v[0], h as f64 - v[3], v[2] - v[0], v[3] - v[1]]
+            [v[0] + 5.0, h as f64 - v[3], v[2] - v[0] - 10.0, v[3] - v[1] - 2.0]
         );
         assert!(
             a.scene.area[0] > 0.0,
@@ -11525,8 +11533,8 @@ mod control_points {
         let mut runs = vec![];
         let (mut on, mut len) = (None, 0);
         for k in (x0 as i32 + 8)..(x as i32 - 8) {
-            let p = get(k as f64, y0);
-            let lit = p[3] > 0;
+            // A polygon on a half-pixel row rasterises on one of its two neighbours.
+            let lit = get(k as f64, y0.floor())[3] > 0 || get(k as f64, y0.ceil())[3] > 0;
             if Some(lit) == on {
                 len += 1;
             } else {
