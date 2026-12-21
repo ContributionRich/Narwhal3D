@@ -32,6 +32,8 @@ pub(super) enum Purpose {
     LayerColor(u64),
     /// The Options window (AutoSave).
     Options,
+    /// Library "Import library — replace": Yes replaces the catalogue from this file.
+    LibraryReplace(std::path::PathBuf),
 }
 
 fn redraw() -> Changed {
@@ -233,6 +235,10 @@ impl App {
                     redraw()
                 }
             },
+            (Some(Purpose::LibraryReplace(path)), Outcome::Answer(Answer::Yes)) => {
+                self.library_import_package(&path, true)
+            }
+            (Some(Purpose::LibraryReplace(_)), _) => redraw(),
             (Some(Purpose::Rebuild), Outcome::Rebuild(d)) => self.rebuild_answer(Some(d)),
             (Some(Purpose::Rebuild), _) => self.rebuild_answer(None),
             (Some(Purpose::Print), Outcome::Print(s)) => {

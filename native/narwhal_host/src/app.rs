@@ -740,6 +740,14 @@ const IMPORT_FILTERS: [(&str, &[&str]); 4] = [
     ("STL (*.stl)", &["stl"]),
     ("OBJ (*.obj)", &["obj"]),
 ];
+/// Library asset files (Python `library_geometry.SUPPORTED_FILTERS` subset the
+/// native document reads).
+const LIBRARY_ASSET_FILTERS: [(&str, &[&str]); 2] = [
+    ("the reference application 3D Models", &["3dm"]),
+    ("STEP (*.step, *.stp)", &["step", "stp"]),
+];
+/// Library packages (Python `_package`).
+const LIBRARY_PACKAGE_FILTERS: [(&str, &[&str]); 1] = [("Narwhal library", &["narwhallib"])];
 const INSERT_FILTERS: [(&str, &[&str]); 1] =
     [("the reference application 3D Models", &["3dm", "narwhal"])];
 const EXPORT_FILTERS: [(&str, &[&str]); 4] = [
@@ -1158,6 +1166,7 @@ impl App {
                 ChromeAction::PropertiesDetails => return Some(self.properties_details()),
                 ChromeAction::ToggleDropdown => {
                     let st = &mut self.hud.chrome_state;
+                    st.library.menu = None;
                     st.dropdown_open = !st.dropdown_open;
                     Changed::default()
                 }
@@ -1165,11 +1174,7 @@ impl App {
                     use narwhal_host_chrome::DockTab;
                     self.hud.chrome_state.dropdown_open = false;
                     match self.hud.chrome_state.dock_tab {
-                        DockTab::Library => {
-                            let lib = &mut self.hud.chrome_state.library;
-                            lib.category = k.checked_sub(1).filter(|c| *c < lib.categories.len());
-                            self.library_refresh();
-                        }
+                        DockTab::Library => return self.library_dropdown_pick(k),
                         DockTab::BugReport => {
                             let n = narwhal_host_chrome::panels::report::CATEGORIES.len();
                             if k < n {
@@ -1208,6 +1213,8 @@ impl App {
                 | ChromeAction::LibraryAddCurrent
                 | ChromeAction::LibraryInsert(_)
                 | ChromeAction::LibrarySearchFocus(_)
+                | ChromeAction::LibraryMenu(_)
+                | ChromeAction::LibraryForm(_)
                 | ChromeAction::ReportNextCategory
                 | ChromeAction::ReportFocus(_)
                 | ChromeAction::ReportToggle(_)
@@ -3977,7 +3984,7 @@ impl App {
         if let Some(c) = self.layers_key(key, mods, text) {
             return c;
         }
-        if let Some(c) = self.library_key(key, text) {
+        if let Some(c) = self.library_key(key, mods, text) {
             return c;
         }
         if self.picture_wait && key == Key::V && mods & crate::camera::MOD_CTRL != 0 {
@@ -4646,11 +4653,20 @@ impl App {
             let keep = self.hud.chrome.as_ref().is_some_and(|c| {
                 matches!(
                     c.frame().hit(x, ly),
-                    Some(T::LibraryCategory | T::ReportCategory | T::DropdownItem(_))
+                    Some(
+                        T::LibraryCategory
+                            | T::ReportCategory
+                            | T::DropdownItem(_)
+                            | T::LibraryAdd
+                            | T::LibraryManage
+                            | T::LibraryFormCategory
+                            | T::LibraryAsset(_)
+                    )
                 )
             });
             if !keep {
                 self.hud.chrome_state.dropdown_open = false;
+                self.hud.chrome_state.library.menu = None;
             }
         }
         // A press anywhere but a layer name accepts an in-place layer rename (a name

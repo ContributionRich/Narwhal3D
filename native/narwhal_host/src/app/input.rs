@@ -114,7 +114,9 @@ impl App {
         self.hud.dialog.is_some()
             || (st.dock_tab == DockTab::BugReport && st.report.focused)
             || (st.dock_tab == DockTab::AiAssistant && st.ai.focus.is_some())
-            || (st.dock_tab == DockTab::Library && st.library.search_focused)
+            || (st.dock_tab == DockTab::Library
+                && (st.library.search_focused
+                    || st.library.form.as_ref().is_some_and(|f| f.focused)))
             || (st.dock_tab == DockTab::Layers
                 && (st.layer_search_focused || st.layer_edit.is_some()))
     }

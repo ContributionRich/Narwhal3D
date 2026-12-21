@@ -790,8 +790,9 @@ fn library_panel_lists_and_acts() {
     let t = texts(&ops);
     for want in [
         "Category: All",
-        "Add current file",
-        "Search",
+        "+",
+        "\u{2026}",
+        "Search your library\u{2026}",
         "Bolt",
         "Plate",
     ] {
@@ -807,10 +808,28 @@ fn library_panel_lists_and_acts() {
         ),
         [Action::LibraryInsert("a1".into()), Action::Redraw]
     );
+    use narwhal_host_chrome::panels::library::LibMenu;
     assert_eq!(
         click(&mut c, r(Target::LibraryAdd), PointerButton::Left),
-        [Action::LibraryAddCurrent, Action::Redraw]
+        [Action::LibraryMenu(LibMenu::Add), Action::Redraw]
     );
+    assert_eq!(
+        click(&mut c, r(Target::LibraryManage), PointerButton::Left),
+        [Action::LibraryMenu(LibMenu::Manage), Action::Redraw]
+    );
+    assert_eq!(
+        click(&mut c, r(Target::LibraryAsset("a1".into())), PointerButton::Right),
+        [Action::LibraryMenu(LibMenu::Asset("a1".into())), Action::Redraw]
+    );
+    // The open menu draws as the dock dropdown with the Python app's rows.
+    s.library.menu = Some(LibMenu::Asset("a1".into()));
+    s.dropdown_open = true;
+    let t = texts(&lay(&mut c, &s));
+    for want in ["Insert into model", "Rename asset\u{2026}", "Move to category\u{2026}", "Refresh preview", "Remove from Library\u{2026}"] {
+        assert!(t.contains(&want.to_string()), "{want} in {t:?}");
+    }
+    s.library.menu = None;
+    s.dropdown_open = false;
     assert_eq!(
         click(&mut c, r(Target::LibraryCategory), PointerButton::Left),
         [Action::ToggleDropdown, Action::Redraw]
@@ -841,7 +860,7 @@ fn library_panel_lists_and_acts() {
     assert_eq!(s.library.search_key(&DialogKey::Char('b')), Some(true));
     assert_eq!(s.library.search_key(&DialogKey::Left), Some(false));
     let t = texts(&lay(&mut c, &s));
-    assert!(t.contains(&"Search: b|".to_string()), "{t:?}");
+    assert!(t.contains(&"b".to_string()), "{t:?}");
     assert_eq!(s.library.search_key(&DialogKey::Enter), Some(false));
     assert!(!s.library.search_focused);
 }

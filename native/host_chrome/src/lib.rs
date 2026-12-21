@@ -24,6 +24,7 @@ pub mod content;
 pub mod glyph;
 pub mod metrics;
 pub mod panels;
+pub mod text_box;
 
 use content::{Button, MenuRow};
 use glyph::Glyph;
@@ -349,6 +350,14 @@ pub enum Target {
     LibraryAdd,
     LibrarySearch,
     LibraryAsset(String),
+    /// Library header "..." (the Library menu: packages, categories).
+    LibraryManage,
+    /// Library form (P-E3/E4): name box, category box, "+" new category, Submit, Cancel.
+    LibraryFormName,
+    LibraryFormCategory,
+    LibraryFormNewCategory,
+    LibraryFormSubmit,
+    LibraryFormCancel,
     /// AI Assistant panel: Settings, Provider, a text field, the consent check, Save
     /// settings, Send, Approve (true) / Decline (false).
     AiSettings,
@@ -462,6 +471,10 @@ pub enum Action {
     LibraryInsert(String),
     /// Library: the search box takes (true) or gives back (false) the keyboard.
     LibrarySearchFocus(bool),
+    /// Library: open a menu (header "+" / "...", or an asset's right-click menu).
+    LibraryMenu(panels::library::LibMenu),
+    /// Library form controls (P-E3/E4).
+    LibraryForm(panels::library::FormControl),
     /// AI panel (applied by [`AiPanel::apply`]): focus a field (None: none), open or
     /// close the settings, the next provider, toggle the document consent.
     AiFocus(Option<AiField>),
@@ -530,6 +543,8 @@ pub struct Chrome {
     panel_body: std::cell::Cell<Option<Rect>>,
     /// The category box a dropdown opens under (Library / Bug Report), as drawn.
     dropdown_anchor: std::cell::Cell<Option<Rect>>,
+    /// The Library form's name box, as drawn (a press places the caret).
+    pub library_name_box: std::cell::Cell<Option<Rect>>,
     layers_max: std::cell::Cell<usize>,
     library_max: std::cell::Cell<usize>,
 }
@@ -607,6 +622,7 @@ impl Chrome {
             tool_buttons: Vec::new(),
             panel_body: std::cell::Cell::new(None),
             dropdown_anchor: std::cell::Cell::new(None),
+            library_name_box: std::cell::Cell::new(None),
             layers_max: std::cell::Cell::new(0),
             library_max: std::cell::Cell::new(0),
         })
@@ -1216,12 +1232,27 @@ impl Chrome {
     ) -> Result<(), DrawListError> {
         let (t, s) = (state.theme, state.scale);
         let (labels, chosen): (Vec<String>, usize) = match state.dock_tab {
-            DockTab::Library => (
-                std::iter::once("All".to_string())
-                    .chain(state.library.categories.iter().map(|(_, n)| n.clone()))
-                    .collect(),
-                state.library.category.map_or(0, |k| k + 1),
-            ),
+            DockTab::Library => match (&state.library.menu, &state.library.form) {
+                (Some(m), _) => (
+                    state.library.menu_rows(m).into_iter().map(|(l, _)| l).collect(),
+                    usize::MAX,
+                ),
+                (None, Some(f)) => (
+                    state.library.categories.iter().map(|(_, n)| n.clone()).collect(),
+                    state
+                        .library
+                        .categories
+                        .iter()
+                        .position(|(id, _)| *id == f.category)
+                        .unwrap_or(usize::MAX),
+                ),
+                _ => (
+                    std::iter::once("All".to_string())
+                        .chain(state.library.categories.iter().map(|(_, n)| n.clone()))
+                        .collect(),
+                    state.library.category.map_or(0, |k| k + 1),
+                ),
+            },
             DockTab::BugReport => (
                 panels::report::CATEGORIES
                     .iter()
@@ -2146,10 +2177,19 @@ impl Chrome {
             {
                 Self::report_click(t)
             }
+            Target::LibraryAsset(id) if button == PointerButton::Right => {
+                vec![Action::LibraryMenu(panels::library::LibMenu::Asset(id)), Action::Redraw]
+            }
             t @ (Target::LibraryCategory
             | Target::LibraryAdd
+            | Target::LibraryManage
             | Target::LibrarySearch
-            | Target::LibraryAsset(_))
+            | Target::LibraryAsset(_)
+            | Target::LibraryFormName
+            | Target::LibraryFormCategory
+            | Target::LibraryFormNewCategory
+            | Target::LibraryFormSubmit
+            | Target::LibraryFormCancel)
                 if button == PointerButton::Left =>
             {
                 Self::library_click(t)

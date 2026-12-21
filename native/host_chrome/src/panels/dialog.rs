@@ -144,6 +144,15 @@ const UNITS_GAP: f64 = 6.0; // OURS
 const UNITS_FONT: f64 = 12.0; // OURS
 
 impl Dialog {
+    /// A question with its own button labels (Cancel, No, Yes order).
+    pub fn question_labelled(heading: &str, body: &str, labels: [&str; 3]) -> Self {
+        let mut d = Self::question(heading, body);
+        if let Dialog::Question(q) = &mut d {
+            q.spec.labels = labels.map(str::to_owned);
+        }
+        d
+    }
+
     /// A question with Cancel / No / Yes (Yes is the primary, rightmost button).
     pub fn question(heading: &str, body: &str) -> Self {
         Dialog::Question(Question {

@@ -421,3 +421,37 @@ mod tests {
         assert_eq!(a.hud.chrome_state.report.text, "bcd");
     }
 }
+
+/// A window key as a text-box editing key (Ctrl+A/C/X/V, Shift-selection, caret
+/// keys); None for keys a text box ignores.
+pub(super) fn text_key(
+    key: narwhal_ui_core::routing::Key,
+    mods: u32,
+    text: &str,
+    clipboard: &mut dyn super::Clipboard,
+) -> Option<narwhal_host_chrome::text_box::TextKey> {
+    use narwhal_host_chrome::text_box::TextKey as T;
+    use narwhal_ui_core::routing::Key;
+    let shift = mods & crate::camera::MOD_SHIFT != 0;
+    if mods & crate::camera::MOD_CTRL != 0 {
+        return match key {
+            Key::A => Some(T::SelectAll),
+            Key::C => Some(T::Copy),
+            Key::X => Some(T::Cut),
+            Key::V => clipboard.get().map(T::Paste),
+            _ => None,
+        };
+    }
+    Some(match key {
+        Key::BackSpace => T::Backspace,
+        Key::Del => T::Delete,
+        Key::Left => T::Left { shift },
+        Key::Right => T::Right { shift },
+        Key::Home => T::Home { shift },
+        Key::End => T::End { shift },
+        _ => match text.chars().next() {
+            Some(c) if !c.is_control() => T::Char(c),
+            _ => return None,
+        },
+    })
+}
