@@ -85,5 +85,5 @@ interchange, platform image formats, or winit/OS delivery was exercised.** The
 existing arboard adapter and its in-process fallback are unchanged; their errors
 must not be inferred away from these results. No OS window/display server was
 created. Capture still uses the active viewport's dimensions; arbitrary typed
-width/height options are not implemented. No desktop, Windows/macOS, cross-GPU,
+width/height options are not implemented. No desktop, Windows, cross-GPU,
 release or complete application gate qualification is claimed.

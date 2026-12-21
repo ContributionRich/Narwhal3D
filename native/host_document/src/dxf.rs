@@ -630,12 +630,8 @@ impl Document {
                                 center: origin,
                                 normal: z,
                                 radius,
-                                start_deg: (start[1] - origin[1])
-                                    .atan2(start[0] - origin[0])
-                                    .to_degrees(),
-                                end_deg: (end[1] - origin[1])
-                                    .atan2(end[0] - origin[0])
-                                    .to_degrees(),
+                                start_deg: arc_angle_deg(origin, z, start),
+                                end_deg: arc_angle_deg(origin, z, end),
                             }
                         }
                     }
@@ -722,5 +718,41 @@ impl Document {
             path.display(),
             crate::io::unit_name(self.units().0)
         ))
+    }
+}
+
+/// The angle of `p` about `origin` in the frame `pure_core::dxf_export` reads arc
+/// angles in: World XY for a normal parallel to +/-Z, otherwise the arc plane's own
+/// axes (the same `up x z` construction as its `plane_axes`).
+fn arc_angle_deg(origin: [f64; 3], z: [f64; 3], p: [f64; 3]) -> f64 {
+    let d = [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
+    let n = (z[0] * z[0] + z[1] * z[1] + z[2] * z[2]).sqrt();
+    if n == 0.0 || (z[0] == 0.0 && z[1] == 0.0) {
+        return d[1].atan2(d[0]).to_degrees();
+    }
+    let z = [z[0] / n, z[1] / n, z[2] / n];
+    let up = if z[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    };
+    let x = cross(up, z);
+    let xl = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
+    let x = [x[0] / xl, x[1] / xl, x[2] / xl];
+    let y = cross(z, x);
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    dot(d, y).atan2(dot(d, x)).to_degrees()
+}
+
+#[cfg(test)]
+mod arc_angle_tests {
+    /// A tilted arc's angles are measured in its own plane, not World XY: a point on
+    /// the plane's x axis is 0 degrees and one on its y axis is 90 degrees.
+    #[test]
+    fn tilted_arc_angles_use_the_arc_plane_frame() {
+        let z = [1.0, 0.0, 0.0]; // plane YZ: up=(0,0,1), x = up x z = (0,1,0), y = z x x = (0,0,1)
+        assert!((super::arc_angle_deg([0.0; 3], z, [0.0, 2.0, 0.0]) - 0.0).abs() < 1e-12);
+        assert!((super::arc_angle_deg([0.0; 3], z, [0.0, 0.0, 2.0]) - 90.0).abs() < 1e-12);
+        // World XY for a horizontal normal, either sign.
+        assert!((super::arc_angle_deg([0.0; 3], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]) - 90.0).abs() < 1e-12);
     }
 }

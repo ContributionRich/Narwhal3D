@@ -8,7 +8,8 @@
 //! measured from this executable (OURS), not parity with another renderer. Regenerate
 //! one deliberately with `NARWHAL_BLESS_SCREEN=1` after reviewing the change; a
 //! mismatch writes the actual frame and a difference mask next to the test's temp dir
-//! and names them in the failure.
+//! and names them in the failure. The pixel comparison is machine-specific (GPU,
+//! driver), so it runs only with `NARWHAL_SCREEN_GOLDEN=1` in the local GPU lane.
 #![cfg(has_opennurbs)]
 
 use narwhal_host::document;
@@ -119,6 +120,13 @@ fn qualify(name: &str, run: &Run, input: &[&str]) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         write_png(&path, actual);
         eprintln!("blessed {}", path.display());
+        return;
+    }
+    // The frame comes from whatever GPU and driver the machine has, so the pixel
+    // comparison runs only in the pinned local GPU lane (`NARWHAL_SCREEN_GOLDEN=1`);
+    // elsewhere the real executable still renders and the frame is checked above.
+    if std::env::var_os("NARWHAL_SCREEN_GOLDEN").is_none() {
+        eprintln!("{name}: pixel comparison skipped (set NARWHAL_SCREEN_GOLDEN=1 in the local GPU lane)");
         return;
     }
     let reference = narwhal_document_core::png::decode(

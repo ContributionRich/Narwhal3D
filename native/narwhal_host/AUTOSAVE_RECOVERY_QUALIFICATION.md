@@ -35,7 +35,7 @@ to real libc fsync/rename, records actual recovery file/directory operations and
 injects EIO only on the recovery directory fsync. It proves origin sync, container
 data sync, final rename followed by directory sync, and error propagation. It is
 not a real power-cut/filesystem-controller certification. Other platforms still
-need their runtime durability qualification; no Windows/macOS result is claimed.
+need their runtime durability qualification; no Windows result is claimed.
 
 `host_document/tests/occt_masters.rs` preserves exact moved B-rep/master bytes,
 summary, recipe, UUID and attributes through recovery, while live Undo/Redo keeps

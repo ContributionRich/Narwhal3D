@@ -4435,6 +4435,8 @@ impl App {
         // A press anywhere takes the keyboard from the report text (its own box gives
         // it back through the chrome).
         self.hud.chrome_state.report.focused = false;
+        self.hud.chrome_state.ai.focus = None;
+        self.hud.chrome_state.library.search_focused = false;
         // The floating panel is above the viewports (and their dividers).
         if let Some(r) =
             narwhal_host_chrome::Chrome::float_rect(self.width, self.height, &self.hud.chrome_state)
