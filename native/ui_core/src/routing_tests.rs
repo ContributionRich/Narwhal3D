@@ -1240,6 +1240,44 @@ fn pointer_plan_required_overlaps() {
 }
 
 #[test]
+fn pointer_plan_view_cube_claims_before_selection_and_point_pick() {
+    use PointerPhase as Ph;
+    use PointerStage as S;
+    let lmb = Event::press(Key::LeftMouse);
+    let in_vp = PTR_IN_VIEW3D | PTR_HAS_REGION | PTR_HAS_SPACE;
+
+    // Inside a viewport with an active command waiting for a point: the cube is
+    // chrome and claims first, so the click never places a point or grabs the Gumball.
+    let cube = ptr_stages(
+        Ph::ModalPointer,
+        lmb,
+        in_vp | PTR_VIEW_CUBE | PTR_ACTIVE_COMMAND | PTR_WANTS_POINT | PTR_AT_SELECTION_STEP,
+    );
+    assert_eq!(cube.last(), Some(&S::ViewCube));
+    assert!(!cube.contains(&S::OfferPointPick));
+    assert!(!cube.contains(&S::OfferGumballBegin));
+
+    // The floating autocomplete list still wins over the cube.
+    let ac_over_cube = ptr_stages(
+        Ph::ModalPointer,
+        lmb,
+        in_vp | PTR_VIEW_CUBE | PTR_COMPLETION_ITEM,
+    );
+    assert_eq!(ac_over_cube.last(), Some(&S::CompletionItem));
+    assert!(!ac_over_cube.contains(&S::ViewCube));
+
+    // Idle shell chrome (the console modal) claims it before other pane chrome.
+    let chrome = ptr_stages(Ph::ShellChrome, lmb, PTR_VIEW_CUBE | PTR_VIEWPORT_TAB);
+    assert_eq!(chrome.last(), Some(&S::ViewCube));
+    assert!(!chrome.contains(&S::ChromeViewportTab));
+
+    // The C ABI encodes the same stage code (49) for the shell-chrome phase.
+    let (rc, stages) = ptr_ffi(1, "LEFTMOUSE", "PRESS", 0, PTR_VIEW_CUBE);
+    assert_eq!(rc, 0);
+    assert_eq!(stages.last().map(|s| s.kind), Some(49));
+}
+
+#[test]
 fn pointer_plan_view_gizmo_claims_before_selection_and_point_pick() {
     use PointerPhase as Ph;
     use PointerStage as S;
@@ -1271,10 +1309,16 @@ fn pointer_plan_view_gizmo_claims_before_selection_and_point_pick() {
     assert_eq!(chrome.last(), Some(&S::ViewGizmo));
     assert!(!chrome.contains(&S::ChromeViewportTab));
 
-    // The C ABI encodes the same stage code (49) for the shell-chrome phase.
+    // The C ABI encodes a distinct stage code (50) for the shell-chrome phase,
+    // leaving the view cube's stage code (49) unchanged.
     let (rc, stages) = ptr_ffi(1, "LEFTMOUSE", "PRESS", 0, PTR_VIEW_GIZMO);
     assert_eq!(rc, 0);
-    assert_eq!(stages.last().map(|s| s.kind), Some(49));
+    assert_eq!(stages.last().map(|s| s.kind), Some(50));
+
+    // If a caller reports both hit bits, the unchanged view-cube stage still
+    // claims first and ends the plan, so the cube's routing behaviour is intact.
+    let both = ptr_stages(Ph::ShellChrome, lmb, PTR_VIEW_CUBE | PTR_VIEW_GIZMO);
+    assert_eq!(both.last(), Some(&S::ViewCube));
 }
 
 #[test]

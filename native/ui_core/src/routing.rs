@@ -1217,8 +1217,9 @@ pub const PTR_COMPLETION_ITEM: u64 = 1 << 33;
 pub const PTR_COMPLETION_BOX: u64 = 1 << 34;
 pub const PTR_GUMBALL_NUMERIC: u64 = 1 << 35;
 pub const PTR_AT_SELECTION_STEP: u64 = 1 << 36;
-pub const PTR_VIEW_GIZMO: u64 = 1 << 37;
-pub const POINTER_HIT_MASK: u64 = (1u64 << 38) - 1;
+pub const PTR_VIEW_CUBE: u64 = 1 << 37;
+pub const PTR_VIEW_GIZMO: u64 = 1 << 38;
+pub const POINTER_HIT_MASK: u64 = (1u64 << 39) - 1;
 
 /// Ordered pointer-routing action returned by [`pointer_plan`].
 ///
@@ -1282,6 +1283,7 @@ pub enum PointerStage {
     SelectionIdle,
     SelectionCommand,
     // Chrome that also exists in ShellChrome.
+    ViewCube,
     ViewGizmo,
 }
 
@@ -1434,6 +1436,9 @@ pub fn pointer_plan(phase: PointerPhase, e: &Event, hits: u64) -> PointerPlan {
             stage!(PointerStage::UpdateConsoleFocus {
                 focused: has(PTR_CMDBAR_BODY),
             });
+            if has(PTR_VIEW_CUBE) {
+                stage!(PointerStage::ViewCube);
+            }
             if has(PTR_VIEW_GIZMO) {
                 stage!(PointerStage::ViewGizmo);
             }
@@ -1514,8 +1519,18 @@ pub fn pointer_plan(phase: PointerPhase, e: &Event, hits: u64) -> PointerPlan {
                 stage!(PointerStage::PassThrough);
             }
             stage!(PointerStage::ActivatePane);
-            // The axis orientation gizmo is chrome: it navigates before a command
-            // can place a point, but never over the floating autocomplete list.
+            // The view cube is chrome: it navigates before a command can place a
+            // point, but never over the floating autocomplete list.
+            if has(PTR_HAS_REGION)
+                && has(PTR_VIEW_CUBE)
+                && !has(PTR_COMPLETION_ITEM)
+                && !has(PTR_COMPLETION_BOX)
+            {
+                stage!(PointerStage::ViewCube);
+            }
+            // The axis orientation gizmo is a separate chrome claim with the same
+            // priority: it navigates before a command can place a point, but never
+            // over the floating autocomplete list.
             if has(PTR_HAS_REGION)
                 && has(PTR_VIEW_GIZMO)
                 && !has(PTR_COMPLETION_ITEM)

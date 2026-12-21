@@ -743,18 +743,55 @@ uint32_t narwhal_ui_toolbar_hit(uint64_t handle, uint64_t revision,
     NarwhalToolbarHit *output, size_t output_bytes);
 uint32_t narwhal_ui_toolbar_query(uint32_t op, const uint8_t *input,
     size_t input_len, uint8_t *output, size_t capacity, size_t *required);
-/* View Gizmo ABI 1 (#1307): axis orientation gizmo endpoint projection, depth-
- * resolved endpoint hit testing, target view quaternion and complete draw list.
- * Replaces the unshipped predecessor orientation-widget ABI 1 in place (no release shipped it).
- * `quat` is (w, x, y, z); `box` is (x0, y0, size) in region pixels. Endpoint
- * axis codes 0..5 are +X,-X,+Y,-Y,+Z,-Z, back to front by depth. Hit output
- * includes the hover-inside flag and target quaternion. The pure projection/hit
- * calls allocate nothing; `draw` returns NWDL bytes authored in Rust (see
+/* View Cube ABI 1 (#1097): projected navigation-cube face polygons, 3x3 cell
+ * hit testing, the target view quaternion and the panel's complete draw list.
+ * `quat` is (w, x, y, z); `box` is (x0, y0, size) in region pixels. The pure
+ * projection/hit calls allocate nothing; `draw` returns NWDL bytes authored in
+ * Rust (see narwhal_ui_draw_list_*). Face=88, Hit=112, Colors=128,
+ * DrawInput=224 bytes. Status: 0 OK, 1 invalid argument/pointer, 3 output too
+ * short (writes the required count/bytes, no output). A hit miss is status 0
+ * with hit->face = 0xFFFFFFFF. The View-options switch defaults to off: when
+ * off, draw still returns a valid but empty list. */
+typedef struct NarwhalViewCubeFace {
+    uint32_t face, visible, reserved[2];
+    double polygon[4][2], depth;
+} NarwhalViewCubeFace;
+typedef struct NarwhalViewCubeHit {
+    uint32_t face, cell_u, cell_v, axis;
+    double quat[4], polygon[4][2];
+} NarwhalViewCubeHit;
+typedef struct NarwhalViewCubeColors {
+    double face_fill[4], edge[4], text[4], hover[4];
+} NarwhalViewCubeColors;
+typedef struct NarwhalViewCubeDrawInput {
+    double quat[4], box_[3];
+    uint32_t region[2], hover[3], font_id;
+    double font_size;
+    NarwhalViewCubeColors colors;
+    uint32_t reserved[2];
+} NarwhalViewCubeDrawInput;
+uint32_t narwhal_ui_view_cube_abi(void);
+uint32_t narwhal_ui_view_cube_layout(const double quat[4], const double box[3],
+    NarwhalViewCubeFace *faces, size_t capacity, size_t *count);
+uint32_t narwhal_ui_view_cube_hit(const double quat[4], const double box[3],
+    double x, double y, NarwhalViewCubeHit *output, size_t output_bytes);
+uint32_t narwhal_ui_view_cube_draw(const NarwhalViewCubeDrawInput *input,
+    size_t input_bytes, uint8_t *out, size_t out_bytes, size_t *needed);
+uint32_t narwhal_ui_view_cube_enabled(void);
+uint32_t narwhal_ui_view_cube_set_enabled(uint32_t value);
+/* View Gizmo ABI 1 (#1307): additive alongside View Cube ABI 1. Axis orientation
+ * gizmo endpoint projection, depth-resolved endpoint hit testing, target view
+ * quaternion and complete draw list. `quat` is (w, x, y, z); `box` is
+ * (x0, y0, size) in region pixels. Endpoint axis codes 0..5 are
+ * +X,-X,+Y,-Y,+Z,-Z, back to front by depth. Hit output includes the
+ * hover-inside flag and target quaternion. The pure projection/hit calls
+ * allocate nothing; `draw` returns NWDL bytes authored in Rust (see
  * narwhal_ui_draw_list_*). Endpoint=40, Hit=80, Colors=192, DrawInput=280 bytes.
  * Status: 0 OK, 1 invalid argument/pointer, 3 output too short (writes the
  * required count/bytes, no output). A hit miss is status 0 with axis=0xFFFFFFFF.
- * The View-options switch defaults to off: while off layout writes count=0,
- * hit fails closed (axis=0xFFFFFFFF, inside=0) and draw returns a valid empty list. */
+ * The gizmo's independent View-options switch defaults to off: while off layout
+ * writes count=0, hit fails closed (axis=0xFFFFFFFF, inside=0) and draw returns
+ * a valid empty list. */
 typedef struct NarwhalViewGizmoEndpoint {
     uint32_t axis, reserved;
     double center[2], radius, depth;
