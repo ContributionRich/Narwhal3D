@@ -608,32 +608,40 @@ impl Scene {
     /// show if it were that size, so the field of view spans the larger side.
     pub fn capture_sized(
         &self,
-        gpu: &Gpu,
+        graphics: &Gpu,
         k: usize,
         width: u32,
         height: u32,
     ) -> Result<(u32, u32, Vec<u8>), String> {
         let v = self.views.get(k).ok_or("no such view")?;
-        capture_fits(width, height, gpu.device.limits().max_texture_dimension_2d)?;
+        capture_fits(
+            width,
+            height,
+            graphics.device.limits().max_texture_dimension_2d,
+        )?;
         let mut cam = v.camera;
         cam.x0 = 0.0;
         cam.y0 = 0.0;
         cam.width = width as f64;
         cam.height = height as f64;
         // Without scopes a failed allocation is an uncaptured error, which ends the app.
-        let memory = gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let invalid = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let mut renderer = Renderer::new(gpu, render::viewport_format(gpu));
+        let memory = graphics
+            .device
+            .push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let invalid = graphics
+            .device
+            .push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut renderer = Renderer::new(graphics, render::viewport_format(graphics));
         renderer.mode = v.mode;
-        self.upload(gpu, &mut renderer);
-        let t = render::Offscreen::new(gpu, width, height);
-        renderer.draw_view(gpu, &cam, v.mode, &t.color_view, &t.depth_view, true);
+        self.upload(graphics, &mut renderer);
+        let t = render::Offscreen::new(graphics, width, height);
+        renderer.draw_view(graphics, &cam, v.mode, &t.color_view, &t.depth_view, true);
         let invalid = pollster::block_on(invalid.pop());
         let memory = pollster::block_on(memory.pop());
         if let Some(e) = memory.or(invalid) {
             return Err(format!("the GPU cannot render {width} x {height}: {e}"));
         }
-        Ok((width, height, t.read(gpu)))
+        Ok((width, height, t.read(graphics)))
     }
 
     /// View `k` rendered offscreen as [`Scene::capture`] does, plus its depth: (width,

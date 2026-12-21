@@ -999,7 +999,8 @@ mod tests {
         use super::super::tests::typed;
         let dir = std::env::temp_dir().join(format!("nh-capture-size-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("a GPU");
+        let graphics =
+            crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("a GPU");
         let mut a = quad_app();
         let before = a.scene.views[0].camera;
         // Options, image size, then the quad's left, right, top and bottom pixel edges.
@@ -1022,7 +1023,7 @@ mod tests {
                 &mut a,
                 &format!("ViewCaptureToFile {} {options}\n", shot.display()),
             );
-            service_capture(&mut a, &gpu);
+            service_capture(&mut a, &graphics);
             let last = a.hud.cmd.transcript().last().unwrap().clone();
             assert!(last.starts_with("Captured the view"), "{options}: {last}");
             let (w, h, px) = crate::document::decode_png(&std::fs::read(&shot).unwrap()).unwrap();
@@ -1053,7 +1054,8 @@ mod tests {
         use super::super::tests::typed;
         let dir = std::env::temp_dir().join(format!("nh-capture-refuse-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("a GPU");
+        let graphics =
+            crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("a GPU");
         let mut a = quad_app();
         let shot = dir.join("no.png");
         for (options, said) in [
@@ -1075,7 +1077,7 @@ mod tests {
                 &mut a,
                 &format!("ViewCaptureToFile {} {options}\n", shot.display()),
             );
-            service_capture(&mut a, &gpu);
+            service_capture(&mut a, &graphics);
             let last = a.hud.cmd.transcript().last().unwrap().clone();
             assert!(last.contains(said), "{options}: {last}");
             assert!(!shot.exists(), "{options} wrote a file");
