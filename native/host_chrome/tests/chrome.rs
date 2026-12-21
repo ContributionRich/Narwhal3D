@@ -86,6 +86,62 @@ fn texts(ops: &[PaintOp]) -> Vec<String> {
 }
 
 #[test]
+fn the_osnap_panel_sits_under_the_tool_grid_and_toggles_rows() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let mut st = state();
+    st.osnap = vec![
+        ("End".into(), true, 1),
+        ("Near".into(), false, 5),
+        ("Disable".into(), false, 11),
+    ];
+    let ops = lay(&mut c, &st);
+    let t = texts(&ops);
+    assert!(["Osnap", "End", "Near", "Disable"]
+        .iter()
+        .all(|w| t.iter().any(|x| x == w)));
+    let left = Chrome::regions(W, H, 1.0).left;
+    // MEASURED today's app at scale 1: header 24, rows 20 from 5 under it, pad 11.
+    let top = left[1] + 24.0 + 3.0 * 20.0 + 11.0;
+    let row = c.frame().rect_of(&Target::OsnapRow(5)).unwrap();
+    assert_eq!(
+        row,
+        [
+            left[0],
+            top - 24.0 - 5.0 - 40.0,
+            left[2],
+            top - 24.0 - 5.0 - 20.0
+        ]
+    );
+    // The tool grid ends at the panel's top.
+    let tools: Vec<Rect> = (0..40)
+        .filter_map(|i| c.frame().rect_of(&Target::Tool(i)))
+        .collect();
+    assert!(!tools.is_empty());
+    assert!(tools.iter().all(|r| r[1] >= top - 1e-9), "{tools:?}");
+    assert_eq!(
+        click(&mut c, row, PointerButton::Left),
+        vec![Action::ToggleOsnap(5), Action::Redraw]
+    );
+    // A tall panel (capped at 60 % of the space) pushes the grid up: no tool under it.
+    st.osnap = (0..20).map(|k| (format!("R{k}"), false, k)).collect();
+    lay(&mut c, &st);
+    let header = left[3] - 30.0;
+    let cap = left[1] + (header - left[1]) * 0.6;
+    let tools: Vec<Rect> = (0..60)
+        .filter_map(|i| c.frame().rect_of(&Target::Tool(i)))
+        .collect();
+    assert!(tools.iter().all(|r| r[1] >= cap - 1e-9), "{cap} {tools:?}");
+    assert!(
+        c.frame().rect_of(&Target::OsnapRow(19)).is_none(),
+        "clipped rows"
+    );
+    // No rows: no panel.
+    st.osnap.clear();
+    lay(&mut c, &st);
+    assert!(c.frame().rect_of(&Target::OsnapRow(5)).is_none());
+}
+
+#[test]
 fn regions_match_the_app_metrics() {
     let r = Chrome::regions(W, H, 1.0);
     assert_eq!(r.menubar, [0.0, 874.0, 1600.0, 900.0]);
@@ -635,7 +691,10 @@ fn the_brand_mark_leads_the_menu_bar_once_loaded() {
         .expect("the brand mark is drawn");
     let s = st.scale;
     // MEASURED today's app: 16 px at x 6, centred in the bar; the menus move 20 px.
-    assert_eq!((r[0] as f64, (r[2] - r[0]) as f64), ((6.0 * s).round(), (16.0 * s).round()));
+    assert_eq!(
+        (r[0] as f64, (r[2] - r[0]) as f64),
+        ((6.0 * s).round(), (16.0 * s).round())
+    );
     let file1 = c.frame().rect_of(&Target::MenuTitle(0)).unwrap();
     assert_eq!(file1[0] - file0[0], 20.0 * s);
 }

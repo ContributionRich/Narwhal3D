@@ -1252,6 +1252,11 @@ impl App {
                     Changed::default()
                 }
                 ChromeAction::EditProperty(field) => self.edit_property(field, pointer),
+                ChromeAction::ToggleOsnap(k) => {
+                    self.toggle_osnap(k);
+                    self.save_prefs_quietly();
+                    Changed::default()
+                }
                 ChromeAction::SetDisplayScope(all) => {
                     self.hud.chrome_state.display.all = all;
                     Changed::default()
@@ -1737,6 +1742,16 @@ impl App {
     /// Flips one Osnap popup row (a mode, Disable, Project or SnapToLocked) and keeps
     /// the popup open on the new state (the reference application's Osnap control stays up).
     fn toggle_osnap_row(&mut self, k: usize) {
+        self.toggle_osnap(k);
+        let v = self.hud.bands(self.width, self.height).viewport;
+        self.hud.osnap_popup = Some((
+            [v[0] + 20.0, v[1] + 40.0],
+            crate::ui::osnap_rows(&self.osnap),
+        ));
+    }
+
+    /// Toggles osnap row `k` ([`crate::ui::osnap_rows`] order) and refreshes the panel.
+    fn toggle_osnap(&mut self, k: usize) {
         use narwhal_host_snaps::Mode;
         let s = &mut self.osnap;
         match k {
@@ -1749,11 +1764,7 @@ impl App {
             k if k == Mode::ALL.len() + 1 => s.project = !s.project,
             _ => s.snap_to_locked = !s.snap_to_locked,
         }
-        let v = self.hud.bands(self.width, self.height).viewport;
-        self.hud.osnap_popup = Some((
-            [v[0] + 20.0, v[1] + 40.0],
-            crate::ui::osnap_rows(&self.osnap),
-        ));
+        self.hud.chrome_state.osnap = crate::ui::osnap_panel_rows(&self.osnap);
     }
 
     /// A layer colour swatch: sets the layer's colour as ONE Undo step.
@@ -2126,6 +2137,7 @@ impl App {
 
     pub fn sync(&mut self) {
         self.sync_history_cplanes();
+        self.hud.chrome_state.osnap = crate::ui::osnap_panel_rows(&self.osnap);
         if let Some(notice) = self
             .history
             .authority
@@ -6569,6 +6581,36 @@ mod tests {
     /// opens and Escape closes it, a toolbar button for a native command runs it,
     /// one for anything else says it is not implemented, and clicks on the chrome never
     /// reach the viewport.
+    #[test]
+    fn the_osnap_panel_row_toggles_the_mode() {
+        let (w, h) = (1920u32, 1048u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.sync();
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let near = narwhal_host_snaps::Mode::Near;
+        let k = crate::ui::osnap_rows(&a.osnap)
+            .iter()
+            .position(|r| r.0 == "Near")
+            .unwrap();
+        let r = a
+            .hud
+            .chrome
+            .as_ref()
+            .unwrap()
+            .frame()
+            .rect_of(&narwhal_host_chrome::Target::OsnapRow(k))
+            .expect("the Near row is drawn");
+        let before = a.osnap.enabled.contains(near);
+        a.click((r[0] + r[2]) / 2.0, h as f64 - (r[1] + r[3]) / 2.0);
+        assert_eq!(a.osnap.enabled.contains(near), !before);
+        assert!(a.hud.osnap_popup.is_none(), "the panel does not open the popup");
+        let row = a.hud.chrome_state.osnap.iter().find(|r| r.2 == k).unwrap();
+        assert_eq!(row.1, !before, "the panel shows the new state");
+    }
+
     #[test]
     fn chrome_regions_menus_and_toolbar_buttons_drive_the_host() {
         use narwhal_host_chrome::Target;

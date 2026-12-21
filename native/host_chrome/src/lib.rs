@@ -166,6 +166,9 @@ pub struct ChromeState {
     pub report: ReportPanel,
     pub library: LibraryPanel,
     pub ai: AiPanel,
+    /// The Osnap panel under the tool grid: `(label, checked, host row index)` per
+    /// row (empty: no panel). MEASURED today's `ui.py` osnap panel rows.
+    pub osnap: Vec<(String, bool, usize)>,
 }
 
 /// The floating panel's resize grip side, at scale 1 (OURS).
@@ -195,6 +198,7 @@ impl Default for ChromeState {
             report: ReportPanel::default(),
             library: LibraryPanel::default(),
             ai: AiPanel::default(),
+            osnap: Vec::new(),
         }
     }
 }
@@ -247,6 +251,8 @@ pub enum Target {
     DisplayMode(String),
     /// Display panel: a viewport row, by pane index.
     DisplayViewport(usize),
+    /// An Osnap panel row (the host's row index).
+    OsnapRow(usize),
     /// Bug Report panel: the category box, the text box, a check (ui_core order), Submit.
     ReportCategory,
     ReportText,
@@ -340,6 +346,9 @@ pub enum Action {
     EditProperty(PropField),
     /// Display panel: apply modes to every viewport (true) or the active one.
     SetDisplayScope(bool),
+    /// Osnap panel: toggle the host's osnap row (its index in `ChromeState::osnap`'s
+    /// third field).
+    ToggleOsnap(usize),
     /// Display panel: set this display mode on the viewports "Apply to" names.
     SetDisplayMode(String),
     /// Display panel: make this pane (index) the active viewport.
@@ -711,7 +720,12 @@ impl Chrome {
         // a label with the brand icon, then the menus), when the image loaded.
         let size = m::BRAND_ICON_PX * s;
         let top = bar[3] - (bar[3] - bar[1] - size) / 2.0;
-        let brand = [m::BRAND_ICON_X * s, top - size, m::BRAND_ICON_X * s + size, top];
+        let brand = [
+            m::BRAND_ICON_X * s,
+            top - size,
+            m::BRAND_ICON_X * s + size,
+            top,
+        ];
         if self.icon(l, BRAND_ICON, brand)? {
             x += m::BRAND_ADVANCE * s;
         }
@@ -907,7 +921,8 @@ impl Chrome {
             .find(|(n, _)| *n == name)
             .map(|(_, b)| b.clone())
             .unwrap_or_default();
-        let viewport = [panel[0], panel[1], panel[2], header[1]];
+        let osnap_top = self.draw_osnap_panel(l, panel, header[1], state, hits)?;
+        let viewport = [panel[0], osnap_top, panel[2], header[1]];
         let cell = m::TOOL_CELL * s;
         self.tool_view = viewport;
         self.tool_step = m::TOOL_WHEEL_STEP * s;
@@ -1001,6 +1016,98 @@ impl Chrome {
         }
         self.tool_buttons = buttons;
         Ok(())
+    }
+
+    /// Today's Osnap panel along the bottom of the left panel (MEASURED fresh captures of
+    /// ui.py's left sidebar): a PANEL_HEADER_BG "Osnap" header under a BORDER line, then
+    /// one checkbox row per mode. Returns the panel's top (list y), where the tool grid
+    /// ends; the panel takes at most OSNAP_MAX_FRAC of the space under the header.
+    fn draw_osnap_panel(
+        &self,
+        l: &mut DrawList,
+        panel: Rect,
+        grid_top: f64,
+        state: &ChromeState,
+        hits: &mut Vec<(Rect, Target)>,
+    ) -> Result<f64, DrawListError> {
+        let rows = &state.osnap;
+        if rows.is_empty() {
+            return Ok(panel[1]);
+        }
+        let (t, s) = (state.theme, state.scale);
+        let want =
+            (m::OSNAP_HEADER_H + rows.len() as f64 * m::OSNAP_ROW_H + m::OSNAP_PAD_BOTTOM) * s;
+        let h = want.min((grid_top - panel[1]) * m::OSNAP_MAX_FRAC).max(0.0);
+        let top = panel[1] + h;
+        let box_ = [panel[0], panel[1], panel[2], top];
+        hits.push((box_, Target::Surface));
+        let head_h = m::OSNAP_HEADER_H * s;
+        l.rect(
+            [panel[0], top - head_h, panel[2], top],
+            rgba(t, "PANEL_HEADER_BG"),
+        )?;
+        l.rect([panel[0], top - 1.0, panel[2], top], rgba(t, "BORDER"))?;
+        let font = m::OSNAP_FONT * s;
+        l.text(
+            panel[0] + m::OSNAP_TEXT_X * s,
+            top - head_h + (head_h - font * 0.72) / 2.0,
+            font,
+            0,
+            rgba(t, "TEXT_STRONG"),
+            b"Osnap",
+        )?;
+        l.clip_push(
+            panel[0] as i32,
+            panel[1] as i32,
+            (panel[2] - panel[0]) as i32,
+            (top - head_h - panel[1]).max(0.0) as i32,
+        )?;
+        let cb = (m::OSNAP_CHECK * s).round();
+        for (k, (label, on, row)) in rows.iter().enumerate() {
+            let row_top = top - head_h - m::OSNAP_FIRST_Y * s - k as f64 * m::OSNAP_ROW_H * s;
+            let row_bot = row_top - m::OSNAP_ROW_H * s;
+            if row_bot < panel[1] {
+                break;
+            }
+            let cy = (row_top + row_bot) / 2.0;
+            let bx = (panel[0] + m::OSNAP_CHECK_X * s).round();
+            let by = (cy - cb / 2.0).round();
+            let b = [bx, by, bx + cb, by + cb];
+            if *on {
+                round_rect(l, b, 2.0 * s, rgba(t, "ACCENT"), None)?;
+                // The check mark: two strokes, white.
+                let p = |u: f64, v: f64| [(bx + u * cb) as f32, (by + v * cb) as f32];
+                let (a, c, d) = (p(0.22, 0.52), p(0.42, 0.30), p(0.78, 0.72));
+                l.line_width((1.6 * s).max(1.0))?;
+                l.lines(
+                    &[a[0], a[1], c[0], c[1], c[0], c[1], d[0], d[1]],
+                    [1.0, 1.0, 1.0, 1.0],
+                )?;
+                l.line_width(s)?;
+            } else {
+                round_rect(
+                    l,
+                    b,
+                    2.0 * s,
+                    rgba(t, "LIST_BG"),
+                    Some(rgba(t, "BORDER_STRONG")),
+                )?;
+            }
+            l.text(
+                panel[0] + m::OSNAP_LABEL_X * s,
+                cy - font * 0.36,
+                font,
+                0,
+                rgba(t, "TEXT"),
+                label.as_bytes(),
+            )?;
+            hits.push((
+                [panel[0], row_bot, panel[2], row_top],
+                Target::OsnapRow(*row),
+            ));
+        }
+        l.clip_pop()?;
+        Ok(top)
     }
 
     fn draw_right(
@@ -1703,8 +1810,13 @@ impl Chrome {
                         return Vec::new();
                     };
                     let cur = self.tool_scroll.get(&name).copied().unwrap_or(0.0);
-                    let next = (cur + if down { self.tool_step } else { -self.tool_step })
-                        .clamp(0.0, self.tool_max.max(0.0));
+                    let next = (cur
+                        + if down {
+                            self.tool_step
+                        } else {
+                            -self.tool_step
+                        })
+                    .clamp(0.0, self.tool_max.max(0.0));
                     self.tool_scroll.insert(name, next);
                     return vec![Action::Redraw];
                 }
@@ -1897,6 +2009,9 @@ impl Chrome {
             }
             Target::Property(field) if button == PointerButton::Left => {
                 vec![Action::EditProperty(field)]
+            }
+            Target::OsnapRow(k) if button == PointerButton::Left => {
+                vec![Action::ToggleOsnap(k), Action::Redraw]
             }
             t @ (Target::DisplayScope(_) | Target::DisplayMode(_) | Target::DisplayViewport(_))
                 if button == PointerButton::Left =>

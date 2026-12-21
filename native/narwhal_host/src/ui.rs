@@ -252,6 +252,25 @@ pub fn osnap_rows(s: &narwhal_host_snaps::Settings) -> Vec<(String, bool)> {
     rows
 }
 
+/// Today's left Osnap panel rows (MEASURED ui.py: End Near Point Mid Cen Int Perp Tan
+/// Quad Knot "Vertex *" Project Disable), each with its [`osnap_rows`] index.
+pub fn osnap_panel_rows(s: &narwhal_host_snaps::Settings) -> Vec<(String, bool, usize)> {
+    use narwhal_host_snaps::Mode;
+    const ORDER: [&str; 13] = [
+        "End", "Near", "Point", "Mid", "Cen", "Int", "Perp", "Tan", "Quad", "Knot", "Vertex",
+        "Project", "Disable",
+    ];
+    let rows = osnap_rows(s);
+    ORDER
+        .iter()
+        .filter_map(|want| {
+            let k = rows.iter().position(|(l, _)| l == want)?;
+            let label = if *want == "Vertex" { "Vertex *" } else { want };
+            Some((label.to_string(), rows[k].1, k))
+        })
+        .collect()
+}
+
 /// An open Layers-panel popup: the colour picker or the context menu of `row`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LayerPopup {
@@ -2063,12 +2082,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_osnap_panel_lists_today_s_rows() {
+        let mut st = narwhal_host_snaps::Settings::default();
+        st.set(narwhal_host_snaps::Mode::Near, true);
+        let rows = osnap_panel_rows(&st);
+        let labels: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "End", "Near", "Point", "Mid", "Cen", "Int", "Perp", "Tan", "Quad", "Knot",
+                "Vertex *", "Project", "Disable"
+            ]
+        );
+        let all = osnap_rows(&st);
+        for (label, on, k) in &rows {
+            assert_eq!(all[*k].1, *on, "{label}");
+        }
+        assert!(rows[1].1, "Near is on");
+    }
+
+    #[test]
     fn the_status_bar_starts_like_today() {
         let ui = HostUi::new();
         let cells = ui.cells();
         let text = |id: &str| {
             let c = cells.iter().find(|c| c["id"] == id).unwrap();
-            (c["text"].as_str().unwrap().to_string(), c["active"].as_bool().unwrap())
+            (
+                c["text"].as_str().unwrap().to_string(),
+                c["active"].as_bool().unwrap(),
+            )
         };
         assert_eq!(text("auto_cplane"), ("Auto CPlane (CPlane)".into(), false));
         assert_eq!(text("info").0, "Info");

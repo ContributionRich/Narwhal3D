@@ -106,3 +106,17 @@ pub const TITLE_CHIP_PAD_Y: f64 = 6.0; // MEASURED design.TITLE_CHIP_PAD_Y
 pub const TITLE_FONT: f64 = 13.0; // MEASURED ui.py pane title `_fpx(13)` (see VIEW_TITLE_FONT)
 pub const VIEWPORT_BORDER_W: f64 = 2.0; // MEASURED design.VIEWPORT_BORDER_W
 pub const CAP_HEIGHT: f64 = 0.727; // DERIVED Inter cap height / em (blf.dimensions height of a title)
+
+// Today's Osnap panel under the left tool grid (MEASURED fresh captures at scale 1:
+// header 24 px with a 1 px top line, rows 20 px from 34 px below the panel top,
+// 13 px boxes at x 9, labels at x 27).
+pub const OSNAP_HEADER_H: f64 = 24.0;
+pub const OSNAP_ROW_H: f64 = 20.0;
+pub const OSNAP_FIRST_Y: f64 = 5.0; // row band starts 5 px under the header
+pub const OSNAP_PAD_BOTTOM: f64 = 11.0;
+pub const OSNAP_CHECK: f64 = 13.0;
+pub const OSNAP_CHECK_X: f64 = 8.0;
+pub const OSNAP_LABEL_X: f64 = 27.0;
+pub const OSNAP_TEXT_X: f64 = 10.0;
+pub const OSNAP_FONT: f64 = 12.0;
+pub const OSNAP_MAX_FRAC: f64 = 0.6; // OURS: the tool grid keeps 40 %
