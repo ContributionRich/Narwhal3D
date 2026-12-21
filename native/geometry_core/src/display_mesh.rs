@@ -1039,6 +1039,64 @@ pub fn kink_parameters(brep: &[u8]) -> Result<Vec<f64>, i64> {
     }
 }
 
+/// Exact pcurve regression fixtures for crease clipping.
+///
+/// # Safety
+/// Trusted BinTools input; spans must be live and disjoint. `facts` holds five doubles.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_crease_trim_fixture_v1(
+    data: *const u8,
+    length: usize,
+    mode: u32,
+    output: *mut u8,
+    capacity: usize,
+    facts: *mut f64,
+) -> i64 {
+    extern "C" {
+        fn narwhal_occt_adapter_crease_trim_fixture(
+            data: *const u8,
+            length: usize,
+            mode: u32,
+            output: *mut u8,
+            capacity: usize,
+            required: *mut usize,
+            facts: *mut f64,
+        ) -> i32;
+    }
+    if mode > 3
+        || length == 0
+        || length > MAX_BUFFER_BYTES
+        || capacity > MAX_BUFFER_BYTES
+        || !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(facts.cast_const(), 5)
+        || !output_metadata_is_valid(output, capacity)
+        || spans_overlap(data, length, output, capacity)
+        || spans_overlap(data, length, facts.cast(), 40)
+        || spans_overlap(output, capacity, facts.cast(), 40)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let mut required = 0;
+    let status = unsafe {
+        narwhal_occt_adapter_crease_trim_fixture(
+            data,
+            length,
+            mode,
+            output,
+            capacity,
+            &mut required,
+            facts,
+        )
+    };
+    if status != ADAPTER_OK && status != ADAPTER_BUFFER_TOO_SMALL {
+        return adapter_error(status);
+    }
+    if required > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    required as i64
+}
+
 /// Independent exact distance to the trimmed faces of a crease fixture.
 ///
 /// # Safety

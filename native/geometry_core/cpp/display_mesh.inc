@@ -896,6 +896,95 @@ extern "C" std::int32_t narwhal_occt_adapter_validation_threads(const std::int32
   }
 }
 
+// Exact extrusion fixtures with real pcurve trims. The literal UV geometry
+// and the independent TopExp/classifier checks do not use the crease hatcher.
+extern "C" int narwhal_occt_adapter_crease_trim_fixture(
+    const std::uint8_t* data, std::size_t length, std::uint32_t mode,
+    std::uint8_t* output, std::size_t capacity, std::size_t* required,
+    double* facts) noexcept {
+  try {
+    const auto shape = deserialize_shape(data, length);
+    Handle(Geom_SurfaceOfLinearExtrusion) surface;
+    for (TopExp_Explorer face(shape, TopAbs_FACE); face.More(); face.Next()) {
+      surface = Handle(Geom_SurfaceOfLinearExtrusion)::DownCast(
+          BRep_Tool::Surface(TopoDS::Face(face.Current())));
+      if (!surface.IsNull()) break;
+    }
+    if (surface.IsNull()) return kInvalidArgument;
+    if (mode == 3) return copy_serialized(serialize_shape(
+        BRepBuilderAPI_MakeEdge(surface->BasisCurve()).Edge()),output,capacity,required);
+    const auto line = [](const gp_Pnt2d& a, const gp_Pnt2d& b) -> Handle(Geom2d_Line) {
+      return new Geom2d_Line(a,gp_Dir2d(gp_Vec2d(a,b)));
+    };
+    const auto loop = [&](const std::array<gp_Pnt2d,4>& points) {
+      BRepBuilderAPI_MakeWire wire;
+      for (std::size_t i = 0; i < points.size(); ++i) {
+        const auto& a = points[i]; const auto& b = points[(i+1)%points.size()];
+        wire.Add(BRepBuilderAPI_MakeEdge(line(a,b),surface,0.,a.Distance(b)).Edge());
+      }
+      return wire.Wire();
+    };
+    TopoDS_Face face;
+    if (mode < 2) {
+      auto outer = loop({gp_Pnt2d(0,0),gp_Pnt2d(2,0),gp_Pnt2d(2,2),gp_Pnt2d(0,3)});
+      auto hole = loop({gp_Pnt2d(.75,.8),gp_Pnt2d(.75,1.4),gp_Pnt2d(1.25,1.4),gp_Pnt2d(1.25,.8)});
+      BRepBuilderAPI_MakeFace maker(surface,outer,true);
+      maker.Add(hole);
+      face = maker.Face();
+      BRepLib::BuildCurves3d(face);
+      if (!BRepCheck_Analyzer(face).IsValid()) return kKernelFailure;
+      ShapeMap wires;
+      map_shapes(face,TopAbs_WIRE,wires);
+      if (wires.Extent() != 2 ||
+          BRepClass_FaceClassifier(face,gp_Pnt2d(1.,1.1),1e-9).State() != TopAbs_OUT ||
+          BRepClass_FaceClassifier(face,gp_Pnt2d(1.,.4),1e-9).State() != TopAbs_IN ||
+          BRepClass_FaceClassifier(face,gp_Pnt2d(1.,2.),1e-9).State() != TopAbs_IN) return kPolicyRefused;
+      gp_Vec offset(0.,0.,0.);
+      if (mode == 1) {
+        offset = gp_Vec(17.,-11.,4.);
+        gp_Trsf transform;
+        transform.SetTranslation(offset);
+        face = TopoDS::Face(face.Moved(TopLoc_Location(transform)));
+      }
+      const auto base = surface->Value(1.,0.).Translated(offset);
+      const auto gap = surface->Value(1.,1.1).Translated(offset);
+      facts[0] = base.Z(); facts[1] = surface->Direction().Z();
+      facts[2] = gap.X(); facts[3] = gap.Y(); facts[4] = gap.Z();
+    } else {
+      const std::array<gp_Pnt2d,4> corners{gp_Pnt2d(1,0),gp_Pnt2d(2,0),
+          gp_Pnt2d(2+4e-6,2),gp_Pnt2d(1-6e-7,2)};
+      std::array<TopoDS_Vertex,4> vertices;
+      BRep_Builder builder;
+      TopoDS_Wire wire;
+      builder.MakeWire(wire);
+      for (int i = 0; i < 4; ++i) {
+        vertices[i] = BRepBuilderAPI_MakeVertex(surface->Value(corners[i].X(),corners[i].Y())).Vertex();
+        builder.UpdateVertex(vertices[i],1e-5);
+      }
+      const std::array<gp_Pnt2d,4> exact{gp_Pnt2d(1,0),gp_Pnt2d(2,0),gp_Pnt2d(2,2),gp_Pnt2d(1,2)};
+      for (int i = 0; i < 4; ++i) {
+        const int j = (i+1)%4;
+        if (i == 2) {
+          TColgp_Array1OfPnt2d poles(1,3);
+          poles.SetValue(1,corners[2]); poles.SetValue(2,gp_Pnt2d(1.5,2.1)); poles.SetValue(3,corners[3]);
+          TColStd_Array1OfReal knots(1,2); knots.SetValue(1,0.); knots.SetValue(2,1.);
+          TColStd_Array1OfInteger mult(1,2); mult.Init(3);
+          Handle(Geom2d_BSplineCurve) top = new Geom2d_BSplineCurve(poles,knots,mult,2);
+          builder.Add(wire,BRepBuilderAPI_MakeEdge(top,surface,vertices[i],vertices[j],0.,1.).Edge());
+        } else {
+          builder.Add(wire,BRepBuilderAPI_MakeEdge(line(exact[i],exact[j]),surface,
+              vertices[i],vertices[j],0.,exact[i].Distance(exact[j])).Edge());
+        }
+      }
+      face = BRepBuilderAPI_MakeFace(surface,wire,true).Face();
+      BRepLib::BuildCurves3d(face);
+      double v0,v1;
+      BRepTools::UVBounds(face,facts[0],facts[1],v0,v1);
+    }
+    return copy_serialized(serialize_shape(face),output,capacity,required);
+  } catch (...) { return kKernelFailure; }
+}
+
 // Regression witness independent of the crease generator. A face compound
 // measures the trimmed boundary, not zero distance to a solid's interior.
 extern "C" int narwhal_occt_adapter_crease_membership(
