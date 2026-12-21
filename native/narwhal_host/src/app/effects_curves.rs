@@ -1378,20 +1378,16 @@ impl App {
         Ok((shown.unwrap_or_default(), true))
     }
 
-    /// ConvertToSingleSpans (#1287): every named curve replaced in place by the exact
-    /// single-span NURBS command_core fitted, in ONE Undo record. APPLIED: the count.
+    /// ConvertToSingleSpans (#1287): every named curve split into its exact single-span
+    /// Bezier pieces by knot insertion, added in ONE Undo record (each input kept unless
+    /// `DeleteInput` is set). APPLIED: the number of source curves converted.
     fn convert_to_single_spans(
         &mut self,
         r: narwhal_command_core::convert_to_single_spans::ConvertToSingleSpansRequest,
     ) -> Result<(String, bool), String> {
-        if r.curves.len() != r.names.len() {
-            return Err("ConvertToSingleSpans: one replacement per curve is required".into());
+        if r.spans.len() != r.names.len() || r.spans.iter().sum::<usize>() != r.curves.len() {
+            return Err("ConvertToSingleSpans: one span count per curve is required".into());
         }
-        let ids = r
-            .names
-            .iter()
-            .map(|n| self.id_named(n))
-            .collect::<Result<Vec<_>, _>>()?;
         let mut made = Vec::with_capacity(r.curves.len());
         for out in &r.curves {
             let Geometry::Curve(c) = curve_of(out)? else {
@@ -1399,40 +1395,21 @@ impl App {
             };
             made.push(nurbs(&c)?);
         }
-        let a = self
-            .history
-            .authority
-            .as_mut()
-            .ok_or("no document: edits need the native document")?;
-        let mut swaps = Vec::with_capacity(ids.len());
-        for (id, made) in ids.into_iter().zip(made) {
-            let old = a
-                .doc
-                .object(id)
-                .ok_or("ConvertToSingleSpans: the curve vanished")?
-                .clone();
-            let mut o = a
-                .doc
-                .new_object(made.archive, old.attributes.layer)
-                .map_err(|e| e.message().to_string())?;
-            o.id = old.id;
-            o.attributes = old.attributes;
-            swaps.push(o);
-        }
-        let mut tx = a.doc.begin("ConvertToSingleSpans");
-        let done = (|| {
-            for o in swaps {
-                tx.replace_object(o)?;
-            }
-            Ok::<_, hd::Error>(())
-        })();
-        if let Err(e) = done {
-            tx.cancel();
-            return Err(e.message().to_string());
-        }
-        tx.commit();
-        self.history.refresh(&mut self.scene.doc)?;
-        self.scene.rebuild();
+        let remove = if r.delete_input {
+            r.names.clone()
+        } else {
+            Vec::new()
+        };
+        // The pieces go where their first source curve lives.
+        let layer = match (self.history.authority.as_ref(), r.names.first()) {
+            (Some(a), Some(name)) => self
+                .id_named(name)
+                .ok()
+                .and_then(|id| a.doc.object(id))
+                .map(|o| o.attributes.layer),
+            _ => None,
+        };
+        self.commit_exact("ConvertToSingleSpans", &remove, made, layer, Vec::new())?;
         Ok((r.names.len().to_string(), true))
     }
 
@@ -2477,14 +2454,14 @@ mod tests {
         assert!(super::rounded_rectangle(quad, 3.5).is_err());
     }
 
-    /// ConvertToSingleSpans (#1287): a multi-span interpolated cubic becomes one
-    /// Bezier span in place, the deviation is printed, and ONE Undo restores the
-    /// original curve exactly.
+    /// ConvertToSingleSpans (#1287): a multi-span interpolated cubic is split exactly
+    /// into its spans (the input kept by default), and ONE Undo restores the document.
     #[test]
-    fn convert_to_single_spans_rebuilds_in_place_and_one_undo_restores() {
-        if !narwhal_host_document::opennurbs_available() {
-            return; // the document authority needs the openNURBS glue
-        }
+    fn convert_to_single_spans_splits_exactly_and_one_undo_restores() {
+        assert!(
+            narwhal_host_document::opennurbs_available(),
+            "the document authority needs the openNURBS glue; this test must not skip"
+        );
         let mut a = app();
         typed(&mut a, "New\n");
         typed(&mut a, "Curve\n0,0,0\n1,2,0\n2,-1,0\n3,2,0\n4,0,0\n\n");
@@ -2494,24 +2471,38 @@ mod tests {
             panic!("not a curve")
         };
         assert!(before.knots.len() > 6, "a multi-span interpolated cubic");
-        typed(
-            &mut a,
-            &format!("ConvertToSingleSpans\nTolerance=100\n{name}\n\n"),
-        );
+        let count = before.cvs.len() / 4;
+        let order = before.order;
+        let spans = (0..=count - order)
+            .filter(|&s| before.knots[s + order - 1] > before.knots[s + order - 2])
+            .count();
+        assert!(spans > 1, "{spans}");
+        typed(&mut a, &format!("ConvertToSingleSpans\n{name}\n\n"));
         let t = a.hud.cmd.transcript().join("\n");
-        assert!(last(&a).contains("max deviation"), "{t}");
-        let Geometry::Curve(after) = &a.scene.doc.objects[0].geometry else {
-            panic!("not a curve")
-        };
-        assert_eq!(after.cvs.len() / 4, 4, "degree + 1 control points");
-        assert_eq!(after.knots.len(), 6, "one cubic span: {t}");
-        assert_eq!(names(&a), vec![name.clone()], "replaced in place");
+        assert!(last(&a).contains("single-span curve(s)"), "{t}");
+        // The input is kept by default; each span is its own clamped Bezier.
+        assert_eq!(a.scene.doc.objects.len(), 1 + spans, "{t}");
+        assert_eq!(names(&a)[0], name, "the input is kept");
+        for k in 1..=spans {
+            assert_eq!(curve(&a, k).0.len(), order, "span {k} is one Bezier");
+        }
         typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "one Undo record");
         let Geometry::Curve(undone) = &a.scene.doc.objects[0].geometry else {
             panic!("not a curve")
         };
         assert_eq!(undone.cvs, before.cvs, "one Undo restores the curve");
         assert_eq!(undone.knots, before.knots);
+        assert_eq!(names(&a), vec![name.clone()]);
+        // DeleteInput=Yes removes the source in the same Undo record.
+        typed(
+            &mut a,
+            &format!("ConvertToSingleSpans\nDeleteInput\n{name}\n\n"),
+        );
+        assert_eq!(a.scene.doc.objects.len(), spans, "{}", last(&a));
+        assert!(!names(&a).contains(&name), "the input is deleted");
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "one Undo record");
         assert_eq!(names(&a), vec![name]);
     }
 

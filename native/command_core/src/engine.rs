@@ -118,7 +118,7 @@ pub enum CommandId {
     Orient3Pt = 72,
     /// `ArcBlend`: a two-arc blend between two curve ends (NEW: no compatibility twin).
     ArcBlend = 73,
-    /// #1287: rebuild multi-span NURBS curves as one Bezier span of the same degree.
+    /// #1287: split multi-span NURBS curves into exact single-span Beziers.
     ConvertToSingleSpans = 92,
     Join = 42,
     /// `Fillet` (curves): a tangent arc of a radius between two curves, trimming them.
@@ -1457,7 +1457,7 @@ pub enum EffectKind {
     /// 2/3 (the new arcs). APPLIED text = the display name the message shows.
     CreateArcBlend = 68,
     /// One ConvertToSingleSpans run (#1287): names via `nc_session_effect_names`, exact
-    /// replacement curves via `nc_session_effect_curve`; `rows()` carries the deviations.
+    /// single-span pieces via `nc_session_effect_curve`; `rows()` carries the piece counts.
     ConvertToSingleSpans = 88,
     /// Surface commands (`surface_cmds`): names = inputs (Sweep1: rail then sections);
     /// points = `SurfaceRequest::rows`. APPLIED text = the created display names.
@@ -1693,7 +1693,7 @@ pub enum Payload {
     CreateChamferCurves(fillet::CornerRequest),
     /// One arc blend's document change.
     CreateArcBlend(arc_blend::ArcBlendRequest),
-    /// One ConvertToSingleSpans run: the exact replacement curves and their deviations.
+    /// One ConvertToSingleSpans run: the exact single-span pieces, grouped per source.
     ConvertToSingleSpans(convert_to_single_spans::ConvertToSingleSpansRequest),
     /// One surface command's exact build (`surface_cmds`).
     Surface(Box<surface_cmds::SurfaceRequest>),
@@ -2039,7 +2039,7 @@ pub struct Session {
     crv_deviation: crv_deviation::CrvDeviationState,
     /// `ArcBlend` curve selection, SubCrv state and the planned blend.
     arc_blend: arc_blend::ArcBlendState,
-    /// `ConvertToSingleSpans` fed curves and their planned single-span rebuilds.
+    /// `ConvertToSingleSpans` fed curves and their planned single-span pieces.
     convert_to_single_spans: convert_to_single_spans::ConvertToSingleSpansState,
 }
 
@@ -2143,7 +2143,15 @@ impl Session {
         extrude_distance: f64,
         mark_curvature: bool,
     ) -> (Self, Reply) {
-        let step = protocol.begin(ctx);
+        let mut step = protocol.begin(ctx);
+        if command == Some(CommandId::ConvertToSingleSpans) && step.next == Next::Execute {
+            // The selection step is the only step: the session still has to receive each
+            // selected curve's exact NURBS form (`nc_session_feed_curve`) before it runs.
+            step = Step {
+                clear_selection: step.clear_selection,
+                ..Step::stay(None)
+            };
+        }
         let bevel = matches!(
             command,
             Some(CommandId::FilletEdge | CommandId::ChamferEdge)

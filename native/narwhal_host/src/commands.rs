@@ -252,7 +252,7 @@ pub enum Effect {
     },
     /// ArcBlend: two tangent arcs blending two curves (command_core's exact request).
     ArcBlend(narwhal_command_core::arc_blend::ArcBlendRequest),
-    /// ConvertToSingleSpans: exact one-span replacements for multi-span curves.
+    /// ConvertToSingleSpans: exact single-span pieces for multi-span curves.
     ConvertToSingleSpans(
         narwhal_command_core::convert_to_single_spans::ConvertToSingleSpansRequest,
     ),

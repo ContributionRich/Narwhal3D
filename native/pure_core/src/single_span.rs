@@ -1,74 +1,44 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //!
-//! Multi-span NURBS curve rebuilt as one single-span Bezier-form curve of the same
-//! degree, within a stated tolerance (`ConvertToSingleSpans`, #1287).
+//! Multi-span NURBS curves split into their exact single-span Bezier pieces
+//! (`ConvertToSingleSpans`, #1287).
 //!
 //! A NURBS curve with interior knots is a chain of Bezier spans joined with some
-//! continuity. Representing that whole chain as ONE Bezier of the same degree is in
-//! general an approximation, so this module fits the single span and measures what
-//! the fit costs:
+//! continuity. This module inserts each interior knot until its multiplicity equals the
+//! degree (Boehm knot insertion on the homogeneous control points) -- the same curve,
+//! exactly -- and then reports each positive span as its own clamped Bezier curve:
 //!
-//! * The source curve is evaluated exactly (de Boor on its homogeneous control
-//!   points), never from display samples.
-//! * A clamped Bezier of the SAME degree is least-squares fitted to samples spread
-//!   over every span, with both end control points pinned to the source's exact
-//!   ends. A non-rational source stays non-rational (weights exactly 1); a rational
-//!   source is fitted in homogeneous space and keeps weights, refused if any
-//!   solved weight is not finite and positive.
-//! * The reported deviation is the maximum Euclidean distance
-//!   `||C_source(u(t)) - C_fit(t)||` at the same normalized parameter, over a dense
-//!   verification pass (at least [`MIN_VERIFY_SAMPLES`] samples) with a
-//!   golden-section refinement around the worst sample.
-//! * If the deviation exceeds the caller's tolerance the conversion is refused by
-//!   [`SingleSpanError::ToleranceNotMet`], carrying the best deviation; nothing is
-//!   approximated silently.
+//! * Nothing is fitted or approximated: every output piece is the source restricted to
+//!   one span, with the same degree and the same weights. Rational curves stay rational
+//!   (each insertion is a convex combination of homogeneous control points).
 //! * A curve that already has one span is returned unchanged and flagged
-//!   ([`SingleSpanCurve::unchanged`]); no fitting runs.
+//!   ([`SingleSpanCurve::unchanged`]).
+//! * The output knots of a piece are openNURBS form: `degree` copies of the span start
+//!   then `degree` copies of the span end.
 //!
-//! OURS: the fitting method (weighted least squares on the Bernstein basis with
-//! pinned ends), the sample counts, and the deviation definition (same parameter,
-//! not closest point). The output is always exact NURBS data in openNURBS form:
-//! `degree` copies of the start knot then `degree` copies of the end knot.
+//! OURS: the piece layout (one curve per positive span, in domain order) and the
+//! unchanged flag.
 
 /// Highest accepted degree (openNURBS order 32), matching `curve_input::MAX_DEGREE`.
 pub const MAX_DEGREE: usize = 31;
 
-/// Fewest parameters the verification pass samples (the acceptance requirement).
-pub const MIN_VERIFY_SAMPLES: usize = 100;
-
-/// Most parameters the verification pass samples.
-pub const MAX_VERIFY_SAMPLES: usize = 8192;
-
-/// Most samples the least-squares fit uses.
-pub const MAX_FIT_SAMPLES: usize = 4096;
-
-/// Golden-section iterations around the worst verification sample.
-const GOLDEN_STEPS: usize = 24;
-
-/// Golden ratio conjugate `(sqrt(5) - 1) / 2`.
-const PHI_INV: f64 = 0.618_033_988_749_894_9;
-
-/// One converted curve: exact NURBS data plus what the conversion measured.
+/// One converted curve: the exact NURBS data of one Bezier span.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SingleSpanCurve {
     /// The source degree, unchanged.
     pub degree: usize,
     /// True when any output weight differs from 1.
     pub rational: bool,
-    /// openNURBS knots: `degree` copies of the start then `degree` of the end.
+    /// openNURBS knots: `degree` copies of the span start then `degree` of the span end.
     pub knots: Vec<f64>,
     /// Homogeneous `x*w, y*w, z*w, w`, four doubles per control point.
     pub cvs: Vec<f64>,
-    /// Number of positive-length spans in the source.
-    pub span_count: usize,
-    /// Maximum Euclidean deviation at the same parameter (0 when unchanged).
-    pub max_deviation: f64,
     /// The source already had one span: `knots`/`cvs` are the source's own.
     pub unchanged: bool,
 }
 
 impl SingleSpanCurve {
-    /// Control point count (degree + 1 for a converted Bezier).
+    /// Control point count (degree + 1 for a split Bezier).
     pub fn control_point_count(&self) -> usize {
         self.cvs.len() / 4
     }
@@ -86,12 +56,8 @@ impl SingleSpanCurve {
 /// Why a conversion was refused.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SingleSpanError {
-    /// Degree, knots, control points, weights or tolerance are not valid.
+    /// Degree, knots or control points are not valid NURBS data.
     InvalidInput,
-    /// The least-squares system is singular or produced an invalid weight.
-    SolveFailed,
-    /// The best single-span fit deviates more than the requested tolerance.
-    ToleranceNotMet { best_deviation: f64 },
 }
 
 /// A validated curve view over the caller's openNURBS arrays.
@@ -149,345 +115,121 @@ impl<'a> Curve<'a> {
         self.cvs.chunks_exact(4).all(|cv| cv[3] == 1.0)
     }
 
-    /// Span index of `u` (`ON_NurbsSpanIndex` without a side or hint).
-    fn span_index(&self, u: f64) -> usize {
-        let last = self.count - self.order;
-        if u >= self.knots[self.count - 1] {
-            return last;
-        }
-        // Largest span whose start knot is <= u.
-        let mut lo = 0;
-        let mut hi = last;
-        while lo < hi {
-            let mid = (lo + hi).div_ceil(2);
-            if self.knots[mid + self.order - 2] <= u {
-                lo = mid;
-            } else {
-                hi = mid - 1;
-            }
-        }
-        lo
-    }
-
-    /// De Boor evaluation in homogeneous space: `x*w, y*w, z*w, w`.
-    fn homogeneous(&self, u: f64) -> [f64; 4] {
-        let p = self.degree;
-        let s = self.span_index(u);
-        // The full openNURBS knot vector omits its first and last knot; `kn` reads it
-        // with the textbook indices.
-        let kn = |i: usize| -> f64 {
-            if i == 0 {
-                self.knots[0]
-            } else {
-                self.knots
-                    .get(i - 1)
-                    .copied()
-                    .unwrap_or(self.knots[self.knots.len() - 1])
-            }
-        };
-        let mut d = [[0.0f64; 4]; MAX_DEGREE + 1];
-        for (j, dj) in d.iter_mut().enumerate().take(p + 1) {
-            let cv = &self.cvs[(s + j) * 4..(s + j) * 4 + 4];
-            *dj = [cv[0], cv[1], cv[2], cv[3]];
-        }
-        for r in 1..=p {
-            for j in (r..=p).rev() {
-                let i = s + j;
-                let den = kn(i + p + 1 - r) - kn(i);
-                let alpha = if den == 0.0 { 0.0 } else { (u - kn(i)) / den };
-                let prev = d[j - 1];
-                for (v, pv) in d[j].iter_mut().zip(prev) {
-                    *v = (1.0 - alpha) * pv + alpha * *v;
-                }
-            }
-        }
-        d[p]
-    }
-
-    /// Euclidean point at `u` (the same dehomogenization as `nearest::Nurbs::point`).
-    fn point(&self, u: f64) -> [f64; 3] {
-        let h = self.homogeneous(u);
-        [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+    /// The textbook knot vector: openNURBS omits the first and last knot.
+    fn full_knots(&self) -> Vec<f64> {
+        let mut full = Vec::with_capacity(self.count + self.order);
+        full.push(self.knots[0]);
+        full.extend_from_slice(self.knots);
+        full.push(self.knots[self.knots.len() - 1]);
+        full
     }
 }
 
-/// Euclidean distance between two 3D points.
-fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+/// How many times `u` appears in the textbook knot vector.
+fn multiplicity(full: &[f64], u: f64) -> usize {
+    full.iter().filter(|&&k| k == u).count()
 }
 
-/// All degree-`p` Bernstein basis values at `t`, by the degree recurrence.
-fn bernstein(p: usize, t: f64, b: &mut [f64]) {
-    b[..=p].fill(0.0);
-    b[0] = 1.0;
-    for n in 1..=p {
-        b[n] = t * b[n - 1];
-        for j in (1..n).rev() {
-            b[j] = (1.0 - t) * b[j] + t * b[j - 1];
-        }
-        b[0] *= 1.0 - t;
+/// Inserts `u` once (Boehm): `full` is the textbook knot vector and `cvs` the homogeneous
+/// control points; both grow by one and the curve is unchanged.
+fn insert_knot_once(p: usize, full: &mut Vec<f64>, cvs: &mut Vec<[f64; 4]>, u: f64) {
+    let m = cvs.len() - 1;
+    // Largest k with full[k] <= u: the insertion point after any equal knot.
+    let mut k = p;
+    while k < m && full[k + 1] <= u {
+        k += 1;
     }
-}
-
-/// In-place Cholesky factorisation of a symmetric positive-definite matrix
-/// (`a` becomes the lower factor). `None` when it is not numerically positive.
-fn cholesky(a: &mut [Vec<f64>]) -> Option<()> {
-    let n = a.len();
-    let scale = (0..n)
-        .map(|i| a[i][i].abs())
-        .fold(0.0f64, f64::max)
-        .max(1.0);
-    for i in 0..n {
-        for j in 0..=i {
-            let s = a[i][j]
-                - a[i][..j]
-                    .iter()
-                    .zip(&a[j][..j])
-                    .map(|(x, y)| x * y)
-                    .sum::<f64>();
-            if i == j {
-                if !s.is_finite() || s <= 1e-14 * scale {
-                    return None;
-                }
-                a[i][i] = s.sqrt();
-            } else {
-                a[i][j] = s / a[j][j];
-            }
+    let mut q = Vec::with_capacity(cvs.len() + 1);
+    q.extend_from_slice(&cvs[..=k - p]);
+    for i in k - p + 1..=k {
+        let den = full[i + p] - full[i];
+        let alpha = if den == 0.0 { 0.0 } else { (u - full[i]) / den };
+        let (a, b) = (cvs[i], cvs[i - 1]);
+        let mut h = [0.0; 4];
+        for (c, hc) in h.iter_mut().enumerate() {
+            *hc = alpha * a[c] + (1.0 - alpha) * b[c];
         }
+        q.push(h);
     }
-    Some(())
+    q.extend_from_slice(&cvs[k..]);
+    full.insert(k + 1, u);
+    *cvs = q;
 }
 
-/// Solves `L L^T X = B` given the lower factor `l`; each row of `b` is one
-/// right-hand side, using the first `dim` columns, in place.
-fn cholesky_solve_multi(l: &[Vec<f64>], b: &mut [[f64; 4]], dim: usize) {
-    let n = l.len();
-    for i in 0..n {
-        for k in 0..i {
-            let f = l[i][k];
-            let (solved, rest) = b.split_at_mut(i);
-            for (v, sv) in rest[0][..dim].iter_mut().zip(&solved[k][..dim]) {
-                *v -= f * sv;
-            }
-        }
-        let d = l[i][i];
-        for v in &mut b[i][..dim] {
-            *v /= d;
-        }
-    }
-    for i in (0..n).rev() {
-        for (k, row_k) in l.iter().enumerate().skip(i + 1) {
-            let f = row_k[i];
-            let (row, later) = b.split_at_mut(k);
-            for (v, nv) in row[i][..dim].iter_mut().zip(&later[0][..dim]) {
-                *v -= f * nv;
-            }
-        }
-        let d = l[i][i];
-        for v in &mut b[i][..dim] {
-            *v /= d;
-        }
-    }
-}
-
-/// Parameters sampled for the least-squares fit: uniform over `[0, 1]`, at least
-/// enough for every span, capped at [`MAX_FIT_SAMPLES`].
-fn fit_sample_count(degree: usize, span_count: usize) -> usize {
-    let per_span = (2 * (degree + 1)).clamp(4, 32);
-    (span_count * per_span)
-        .saturating_add(1)
-        .clamp(degree + 2, MAX_FIT_SAMPLES)
-}
-
-/// Approximates one single-span Bezier from the source curve.
+/// Splits a NURBS curve into its exact single-span Bezier pieces by knot insertion.
 ///
-/// This is an approximation, not an exact conversion: a multi-span NURBS chain
-/// generally has no same-degree single-Bezier representation of the same shape.
-/// The interior control points are least-squares fitted, with both end points
-/// pinned to the source's exact ends.
+/// `cvs` holds homogeneous `x*w, y*w, z*w, w` per control point (openNURBS form). Every
+/// interior knot is inserted to multiplicity `degree`, then each positive span is
+/// returned as one clamped Bezier curve of the same degree, in domain order.
 ///
-/// There is no analytic error bound. The deviation is bounded by measurement in
-/// [`deviation`]: the maximum same-parameter Euclidean distance over a dense
-/// pass (at least [`MIN_VERIFY_SAMPLES`] samples) refined by golden section
-/// around the worst sample. That measured maximum is returned in
-/// [`SingleSpanCurve::max_deviation`], and the caller refuses the result when it
-/// exceeds the requested tolerance ([`SingleSpanError::ToleranceNotMet`]).
-fn approx_fit(
-    curve: &Curve<'_>,
-    verify_samples: usize,
-) -> Result<SingleSpanCurve, SingleSpanError> {
-    let p = curve.degree;
-    let (t0, t1) = curve.domain();
-    let span_count = curve.span_count();
-    let polynomial = curve.is_polynomial();
-    let dim = if polynomial { 3 } else { 4 };
-
-    // Source values at a normalized parameter t in [0, 1].
-    let source = |t: f64| curve.homogeneous(t0 + t * (t1 - t0));
-    let end0 = source(0.0);
-    let end1 = source(1.0);
-
-    let samples = fit_sample_count(p, span_count);
-    let mut basis = vec![0.0; p + 1];
-    let mut a = vec![vec![0.0; p - 1]; p - 1];
-    let mut rhs = vec![[0.0f64; 4]; p - 1];
-    for i in 0..=samples {
-        let t = i as f64 / samples as f64;
-        let pt = source(t);
-        bernstein(p, t, &mut basis);
-        let mut rest = [0.0f64; 4];
-        for (c, r) in rest.iter_mut().enumerate().take(dim) {
-            *r = pt[c] - basis[0] * end0[c] - basis[p] * end1[c];
-        }
-        for k in 0..p.saturating_sub(1) {
-            let bk = basis[k + 1];
-            for (l, row) in a[k].iter_mut().enumerate().take(k + 1) {
-                *row += bk * basis[l + 1];
-            }
-            for (c, r) in rhs[k].iter_mut().enumerate().take(dim) {
-                *r += bk * rest[c];
-            }
-        }
-    }
-    let mut interior = rhs;
-    if p >= 2 {
-        cholesky(&mut a).ok_or(SingleSpanError::SolveFailed)?;
-        cholesky_solve_multi(&a, &mut interior, dim);
-    }
-
-    let mut out_cvs = Vec::with_capacity((p + 1) * 4);
-    let mut push = |h: [f64; 4]| {
-        if polynomial {
-            out_cvs.extend([h[0], h[1], h[2], 1.0]);
-        } else {
-            out_cvs.extend(h);
-        }
-    };
-    push(end0);
-    for q in &interior {
-        let mut h = *q;
-        if polynomial {
-            h[3] = 1.0;
-        }
-        if !h.iter().all(|v| v.is_finite()) || h[3] <= 0.0 {
-            return Err(SingleSpanError::SolveFailed);
-        }
-        push(h);
-    }
-    push(end1);
-
-    let rational = out_cvs.chunks_exact(4).any(|cv| cv[3] != 1.0);
-    let knots: Vec<f64> = std::iter::repeat_n(t0, p)
-        .chain(std::iter::repeat_n(t1, p))
-        .collect();
-    let out = Curve::new(p, &knots, &out_cvs).ok_or(SingleSpanError::SolveFailed)?;
-    let max_deviation = deviation(curve, &out, t0, t1, verify_samples);
-    if !max_deviation.is_finite() {
-        return Err(SingleSpanError::SolveFailed);
-    }
-    Ok(SingleSpanCurve {
-        degree: p,
-        rational,
-        knots,
-        cvs: out_cvs,
-        span_count,
-        max_deviation,
-        unchanged: false,
-    })
-}
-
-/// Maximum same-parameter Euclidean deviation over a dense pass, refined around
-/// the worst sample.
-fn deviation(source: &Curve<'_>, out: &Curve<'_>, t0: f64, t1: f64, verify_samples: usize) -> f64 {
-    let n = verify_samples.clamp(MIN_VERIFY_SAMPLES, MAX_VERIFY_SAMPLES);
-    let at = |t: f64| {
-        let u = t0 + t * (t1 - t0);
-        dist3(source.point(u), out.point(u))
-    };
-    let mut best = 0.0f64;
-    let mut best_t = 0.0f64;
-    for i in 0..=n {
-        let t = i as f64 / n as f64;
-        let d = at(t);
-        if d > best {
-            best = d;
-            best_t = t;
-        }
-    }
-    // Golden-section refinement inside the bracket around the worst sample.
-    let mut lo = ((best_t * n as f64).floor() - 1.0).max(0.0) / n as f64;
-    let mut hi = ((best_t * n as f64).ceil() + 1.0).min(n as f64) / n as f64;
-    let mut x1 = hi - PHI_INV * (hi - lo);
-    let mut x2 = lo + PHI_INV * (hi - lo);
-    let mut f1 = at(x1);
-    let mut f2 = at(x2);
-    for _ in 0..GOLDEN_STEPS {
-        if f1 > f2 {
-            hi = x2;
-            x2 = x1;
-            f2 = f1;
-            x1 = hi - PHI_INV * (hi - lo);
-            f1 = at(x1);
-        } else {
-            lo = x1;
-            x1 = x2;
-            f1 = f2;
-            x2 = lo + PHI_INV * (hi - lo);
-            f2 = at(x2);
-        }
-    }
-    best.max(f1).max(f2)
-}
-
-/// Rebuilds a multi-span NURBS curve as one single-span Bezier-form curve of the
-/// same degree.
-///
-/// `cvs` holds homogeneous `x*w, y*w, z*w, w` per control point (openNURBS form).
-/// `tolerance` is a positive model-unit distance the measured deviation must not
-/// exceed; `verify_samples` is clamped to
-/// [`MIN_VERIFY_SAMPLES`..=`MAX_VERIFY_SAMPLES`] (0 means the minimum).
-///
-/// A curve with one span is returned unchanged with [`SingleSpanCurve::unchanged`]
-/// set. Otherwise the single span is fitted, the deviation measured, and the
-/// result refused with [`SingleSpanError::ToleranceNotMet`] when it exceeds
-/// `tolerance`.
-pub fn convert_to_single_span(
+/// A curve with one span is returned unchanged with [`SingleSpanCurve::unchanged`] set.
+pub fn convert_to_single_spans(
     degree: usize,
     knots: &[f64],
     cvs: &[f64],
-    tolerance: f64,
-    verify_samples: usize,
-) -> Result<SingleSpanCurve, SingleSpanError> {
-    if !tolerance.is_finite() || tolerance <= 0.0 {
-        return Err(SingleSpanError::InvalidInput);
-    }
+) -> Result<Vec<SingleSpanCurve>, SingleSpanError> {
     let curve = Curve::new(degree, knots, cvs).ok_or(SingleSpanError::InvalidInput)?;
-    let span_count = curve.span_count();
-    if span_count == 1 {
-        return Ok(SingleSpanCurve {
-            degree,
+    let p = curve.degree;
+    if curve.span_count() == 1 {
+        return Ok(vec![SingleSpanCurve {
+            degree: p,
             rational: !curve.is_polynomial(),
             knots: knots.to_vec(),
             cvs: cvs.to_vec(),
-            span_count,
-            max_deviation: 0.0,
             unchanged: true,
+        }]);
+    }
+    let mut full = curve.full_knots();
+    let mut points: Vec<[f64; 4]> = curve
+        .cvs
+        .chunks_exact(4)
+        .map(|h| [h[0], h[1], h[2], h[3]])
+        .collect();
+    let (t0, t1) = curve.domain();
+    // Each distinct interior knot of the domain, up to multiplicity `degree`.
+    let mut interior: Vec<f64> = full[p..=curve.count]
+        .iter()
+        .copied()
+        .filter(|&u| t0 < u && u < t1)
+        .collect();
+    interior.dedup();
+    for u in interior {
+        while multiplicity(&full, u) < p {
+            insert_knot_once(p, &mut full, &mut points, u);
+        }
+    }
+    // With every interior knot at multiplicity `degree`, span `s` is the clamped Bezier
+    // with control points `points[s..=s + p]`.
+    let mut out = Vec::with_capacity(curve.span_count());
+    for s in 0..=points.len() - p - 1 {
+        let (a, b) = (full[s + p], full[s + p + 1]);
+        if b <= a {
+            continue;
+        }
+        let piece: Vec<f64> = points[s..=s + p].iter().flat_map(|h| *h).collect();
+        let piece_knots: Vec<f64> = std::iter::repeat_n(a, p)
+            .chain(std::iter::repeat_n(b, p))
+            .collect();
+        let validated = Curve::new(p, &piece_knots, &piece).ok_or(SingleSpanError::InvalidInput)?;
+        debug_assert_eq!(validated.span_count(), 1);
+        out.push(SingleSpanCurve {
+            degree: p,
+            rational: !validated.is_polynomial(),
+            knots: piece_knots,
+            cvs: piece,
+            unchanged: false,
         });
     }
-    let fitted = approx_fit(&curve, verify_samples)?;
-    if fitted.max_deviation > tolerance {
-        return Err(SingleSpanError::ToleranceNotMet {
-            best_deviation: fitted.max_deviation,
-        });
+    if out.len() != curve.span_count() {
+        return Err(SingleSpanError::InvalidInput);
     }
-    Ok(fitted)
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::detmath::DetMath;
+    use crate::nearest::Nurbs;
 
     fn w(p: [f64; 3]) -> [f64; 4] {
         [p[0], p[1], p[2], 1.0]
@@ -497,8 +239,8 @@ mod tests {
         points.iter().flat_map(|p| *p).collect()
     }
 
-    /// Boehm knot insertion once at `u` (openNURBS arrays in, out). The textbook
-    /// algorithm runs on the full knot vector; openNURBS omits its first and last knot.
+    /// Boehm knot insertion once at `u` (openNURBS arrays in, out), independent of the
+    /// module's own insertion: the textbook algorithm on the full knot vector.
     fn insert_knot(degree: usize, knots: &[f64], cvs: &[f64], u: f64) -> (Vec<f64>, Vec<f64>) {
         let p = degree;
         let count = cvs.len() / 4;
@@ -548,8 +290,34 @@ mod tests {
         (knots, cvs)
     }
 
+    /// Splits a Bezier at `t`: the left and right control points.
+    fn split_bezier(q: &[[f64; 3]], t: f64) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
+        let n = q.len();
+        let mut work = q.to_vec();
+        let mut left = vec![work[0]];
+        let mut right = vec![work[n - 1]];
+        for r in 1..n {
+            for j in 0..n - r {
+                let (a, b) = (work[j], work[j + 1]);
+                for c in 0..3 {
+                    work[j][c] = (1.0 - t) * a[c] + t * b[c];
+                }
+            }
+            left.push(work[0]);
+            right.push(work[n - r - 1]);
+        }
+        right.reverse();
+        (left, right)
+    }
+
+    /// The `[t0, t1]` segment of a Bezier, as its own control points.
+    fn bezier_segment(q: &[[f64; 3]], t0: f64, t1: f64) -> Vec<[f64; 3]> {
+        let right = split_bezier(q, t0).1;
+        split_bezier(&right, (t1 - t0) / (1.0 - t0)).0
+    }
+
     #[test]
-    fn four_span_cubic_becomes_one_span_with_degree_plus_one_cvs() {
+    fn four_span_cubic_splits_into_four_exact_bezier_segments() {
         let bezier = [
             [0.0, 0.0, 0.0],
             [1.0, 3.0, 0.0],
@@ -558,78 +326,102 @@ mod tests {
         ];
         let (knots, cvs) = split_cubic(bezier);
         assert_eq!(cvs.len() / 4, 7, "four spans of a cubic");
-        // The inserted curve is the same cubic: check against de Casteljau.
-        let src = Curve::new(3, &knots, &cvs).unwrap();
-        for i in 0..=10 {
-            let t = i as f64 / 10.0;
-            let mut q = bezier;
-            for r in 1..4 {
-                for j in 0..4 - r {
-                    let (a, b) = (q[j], q[j + 1]);
-                    for (v, (av, bv)) in q[j].iter_mut().zip(a.into_iter().zip(b)) {
-                        *v = (1.0 - t) * av + t * bv;
-                    }
-                }
+        let pieces = convert_to_single_spans(3, &knots, &cvs).unwrap();
+        assert_eq!(pieces.len(), 4, "one piece per span");
+        assert!(pieces.iter().all(|p| !p.unchanged));
+        assert!(pieces.iter().all(SingleSpanCurve::is_single_span));
+        // Each piece is the exact Bezier segment of the original, segment by segment.
+        let source = Nurbs::new(4, &knots, &cvs, false).unwrap();
+        for (i, piece) in pieces.iter().enumerate() {
+            let (a, b) = (0.25 * i as f64, 0.25 * (i + 1) as f64);
+            let want = bezier_segment(&bezier, a, b);
+            let got: Vec<[f64; 3]> = piece
+                .cvs
+                .chunks_exact(4)
+                .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+                .collect();
+            assert_eq!(got.len(), 4, "cubic piece {i}");
+            for (g, w) in got.iter().zip(&want) {
+                let d = (0..3).map(|c| (g[c] - w[c]).powi(2)).sum::<f64>().sqrt();
+                assert!(d < 1e-12, "piece {i}: {g:?} != {w:?}");
             }
-            assert!(
-                dist3(src.point(t), q[0]) < 1e-12,
-                "insertion changed the curve at {t}: {:?} != {:?}",
-                src.point(t),
-                q[0]
-            );
-        }
-        let out = convert_to_single_span(3, &knots, &cvs, 1e-9, 100).unwrap();
-        assert_eq!(out.span_count, 4);
-        assert!(!out.unchanged);
-        assert_eq!(out.degree, 3);
-        assert_eq!(out.control_point_count(), 4, "degree + 1 control points");
-        assert_eq!(out.knots, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
-        assert!(out.is_single_span());
-        assert!(out.max_deviation < 1e-12, "{}", out.max_deviation);
-        // The original Bezier control points come back.
-        let got: Vec<[f64; 3]> = out
-            .cvs
-            .chunks_exact(4)
-            .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
-            .collect();
-        for (g, want) in got.iter().zip([
-            [0.0, 0.0, 0.0],
-            [1.0, 3.0, 0.0],
-            [3.0, 3.0, 0.0],
-            [4.0, 0.0, 0.0],
-        ]) {
-            assert!(dist3(*g, want) < 1e-12, "{g:?} != {want:?}");
+            assert_eq!(piece.knots, vec![a, a, a, b, b, b]);
+            // The piece evaluated locally equals the source at the same global parameter.
+            let fit = Nurbs::new(4, &piece.knots, &piece.cvs, false).unwrap();
+            for k in 0..=4 {
+                let t = k as f64 / 4.0;
+                let u = a + t * (b - a);
+                let (ps, pf) = (source.point(u), fit.point(u));
+                let d = (0..3).map(|c| (ps[c] - pf[c]).powi(2)).sum::<f64>().sqrt();
+                assert!(d < 1e-12, "piece {i} at {t}: {pf:?} != {ps:?}");
+            }
         }
     }
 
     #[test]
-    fn hundred_independent_samples_stay_within_the_reported_deviation() {
-        // A genuinely wavy cubic chain: not one polynomial, so the fit has a cost.
-        let knots = vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0];
+    fn repeated_interior_knots_still_split_exactly() {
+        // A cubic with a double interior knot at 1.5 (one more insertion than the plain chain).
+        let knots = [0.0, 0.0, 0.0, 1.5, 1.5, 3.0, 3.0, 3.0];
         let cvs = flat(&[
             w([0.0, 0.0, 0.0]),
-            w([1.0, 4.0, 0.0]),
-            w([2.0, -2.0, 0.0]),
-            w([3.0, 5.0, 0.0]),
-            w([4.0, -1.0, 0.0]),
-            w([5.0, 3.0, 0.0]),
-            w([6.0, 0.0, 0.0]),
+            w([1.0, 2.0, 0.0]),
+            w([2.0, -1.0, 0.0]),
+            w([3.0, 2.0, 0.0]),
+            w([4.0, -2.0, 0.0]),
+            w([5.0, 1.0, 0.0]),
         ]);
-        let out = convert_to_single_span(3, &knots, &cvs, 10.0, 100).unwrap();
-        assert!(out.max_deviation > 0.0);
-        let source = Curve::new(3, &knots, &cvs).unwrap();
-        let fit = Curve::new(3, &out.knots, &out.cvs).unwrap();
-        let (t0, t1) = source.domain();
-        // An independent grid (midpoints), not the one the module samples.
-        for i in 0..100 {
-            let t = (i as f64 + 0.5) / 100.0;
-            let u = t0 + t * (t1 - t0);
-            let d = dist3(source.point(u), fit.point(u));
-            assert!(
-                d <= out.max_deviation + 1e-12,
-                "sample {i}: {d} > reported {}",
-                out.max_deviation
-            );
+        let pieces = convert_to_single_spans(3, &knots, &cvs).unwrap();
+        assert_eq!(pieces.len(), 2);
+        let source = Nurbs::new(4, &knots, &cvs, false).unwrap();
+        for piece in &pieces {
+            let (a, b) = (piece.knots[0], piece.knots[3]);
+            let fit = Nurbs::new(4, &piece.knots, &piece.cvs, false).unwrap();
+            for k in 0..=5 {
+                let u = a + (b - a) * k as f64 / 5.0;
+                let (ps, pf) = (source.point(u), fit.point(u));
+                let d = (0..3).map(|c| (ps[c] - pf[c]).powi(2)).sum::<f64>().sqrt();
+                assert!(d < 1e-12, "{pf:?} != {ps:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn rational_circle_splits_into_exact_quarter_arcs() {
+        // Full circle: four quarter-arc spans, each interior knot twice; the seam is
+        // clamped with a repeated end control point (openNURBS omits the end knots).
+        let wq = std::f64::consts::FRAC_1_SQRT_2;
+        let knots = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0];
+        let mut cvs = Vec::new();
+        for k in 0..9 {
+            let angle = std::f64::consts::FRAC_PI_4 * k as f64;
+            let weight = if k % 2 == 0 { 1.0 } else { wq };
+            // Even points lie on the circle; odd ones are the tangent intersection.
+            let radius = if k % 2 == 0 { 1.0 } else { 1.0 / wq };
+            cvs.extend([
+                radius * angle.cos() * weight,
+                radius * angle.sin() * weight,
+                0.0,
+                weight,
+            ]);
+        }
+        let pieces = convert_to_single_spans(2, &knots, &cvs).unwrap();
+        assert_eq!(pieces.len(), 4);
+        let source = Nurbs::new(3, &knots, &cvs, true).unwrap();
+        for (i, piece) in pieces.iter().enumerate() {
+            assert!(piece.rational);
+            assert_eq!(piece.control_point_count(), 3);
+            assert!(piece.is_single_span());
+            let (a, b) = (piece.knots[0], piece.knots[2]);
+            assert_eq!((a, b), (i as f64, i as f64 + 1.0));
+            let fit = Nurbs::new(3, &piece.knots, &piece.cvs, true).unwrap();
+            for k in 0..=8 {
+                let u = a + (b - a) * k as f64 / 8.0;
+                let (ps, pf) = (source.point(u), fit.point(u));
+                let d = (0..3).map(|c| (ps[c] - pf[c]).powi(2)).sum::<f64>().sqrt();
+                assert!(d < 1e-12, "piece {i} at {u}: {pf:?} != {ps:?}");
+                let radius = (pf[0] * pf[0] + pf[1] * pf[1]).sqrt();
+                assert!((radius - 1.0).abs() < 1e-12, "{pf:?} is not on the circle");
+            }
         }
     }
 
@@ -642,73 +434,25 @@ mod tests {
             w([2.0, 2.0, 0.0]),
             w([3.0, 0.0, 0.0]),
         ]);
-        let out = convert_to_single_span(3, &knots, &cvs, 1e-6, 100).unwrap();
-        assert!(out.unchanged);
-        assert_eq!(out.span_count, 1);
-        assert_eq!(out.knots, knots);
-        assert_eq!(out.cvs, cvs);
-        assert_eq!(out.max_deviation, 0.0);
+        let out = convert_to_single_spans(3, &knots, &cvs).unwrap();
+        assert_eq!(out.len(), 1);
+        assert!(out[0].unchanged);
+        assert_eq!(out[0].knots, knots);
+        assert_eq!(out[0].cvs, cvs);
     }
 
     #[test]
-    fn tolerance_not_met_reports_the_best_deviation_and_converts_nothing() {
-        let knots = vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0];
-        let cvs = flat(&[
-            w([0.0, 0.0, 0.0]),
-            w([1.0, 4.0, 0.0]),
-            w([2.0, -2.0, 0.0]),
-            w([3.0, 5.0, 0.0]),
-            w([4.0, -1.0, 0.0]),
-            w([5.0, 3.0, 0.0]),
-            w([6.0, 0.0, 0.0]),
-        ]);
-        match convert_to_single_span(3, &knots, &cvs, 1e-12, 100) {
-            Err(SingleSpanError::ToleranceNotMet { best_deviation }) => {
-                assert!(best_deviation > 1e-12);
-            }
-            other => panic!("expected a tolerance refusal, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn rational_circle_spans_fit_one_rational_quadratic_with_exact_ends() {
-        // Full circle: four quarter-arc spans, weight cos(pi/4) at the quadrant points,
-        // the seam clamped (openNURBS omits the repeated end knots).
-        let wq = std::f64::consts::FRAC_1_SQRT_2;
-        let knots = vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0];
-        let mut cvs = Vec::new();
-        for k in 0..8 {
-            let angle = std::f64::consts::FRAC_PI_4 * k as f64;
-            let weight = if k % 2 == 0 { 1.0 } else { wq };
-            cvs.extend([angle.dcos() * weight, angle.dsin() * weight, 0.0, weight]);
-        }
-        let out = convert_to_single_span(2, &knots, &cvs, 1.0, 100).unwrap();
-        assert!(out.rational);
-        assert_eq!(out.control_point_count(), 3);
-        assert!(out.is_single_span());
-        // The ends are the source's exact ends.
-        let src = Curve::new(2, &knots, &cvs).unwrap();
-        let fit = Curve::new(2, &out.knots, &out.cvs).unwrap();
-        let (t0, t1) = src.domain();
-        assert!(dist3(src.point(t0), fit.point(t0)) < 1e-12);
-        assert!(dist3(src.point(t1), fit.point(t1)) < 1e-12);
-        // A circle is not exactly one quadratic Bezier: there is a measured cost.
-        assert!(out.max_deviation > 0.0);
-    }
-
-    #[test]
-    fn cholesky_solves_a_known_system() {
-        // L = [[2, 0], [1, 3]] from A = [[4, 2], [2, 10]]; L L^T x = [4, 5]
-        // forward: y = [2, 1]; back: x = [5/6, 1/3].
-        let mut a = vec![vec![4.0, 2.0], vec![2.0, 10.0]];
-        cholesky(&mut a).unwrap();
-        assert!((a[0][0] - 2.0).abs() < 1e-15);
-        assert!((a[1][0] - 1.0).abs() < 1e-15);
-        assert!((a[1][1] - 3.0).abs() < 1e-15);
-        let mut b = [[4.0, 0.0, 0.0, 0.0], [5.0, 0.0, 0.0, 0.0]];
-        cholesky_solve_multi(&a, &mut b, 1);
-        assert!((b[0][0] - 5.0 / 6.0).abs() < 1e-15, "{b:?}");
-        assert!((b[1][0] - 1.0 / 3.0).abs() < 1e-15, "{b:?}");
+    fn polyline_splits_into_its_segments() {
+        let knots = [0.0, 1.0, 2.0];
+        let cvs = flat(&[w([0.0, 0.0, 0.0]), w([1.0, 0.0, 0.0]), w([1.0, 2.0, 0.0])]);
+        let pieces = convert_to_single_spans(1, &knots, &cvs).unwrap();
+        assert_eq!(pieces.len(), 2);
+        assert_eq!(pieces[0].knots, [0.0, 1.0]);
+        assert_eq!(pieces[1].knots, [1.0, 2.0]);
+        assert_eq!(&pieces[0].cvs[..4], &cvs[..4]);
+        assert_eq!(&pieces[0].cvs[4..], &cvs[4..8], "shared end point");
+        assert_eq!(&pieces[1].cvs[..4], &cvs[4..8]);
+        assert_eq!(&pieces[1].cvs[4..], &cvs[8..]);
     }
 
     #[test]
@@ -722,31 +466,26 @@ mod tests {
         ]);
         // Degree 0.
         assert_eq!(
-            convert_to_single_span(0, &good_knots, &good_cvs, 1e-6, 100),
-            Err(SingleSpanError::InvalidInput)
-        );
-        // A non-positive tolerance.
-        assert_eq!(
-            convert_to_single_span(3, &good_knots, &good_cvs, 0.0, 100),
+            convert_to_single_spans(0, &good_knots, &good_cvs),
             Err(SingleSpanError::InvalidInput)
         );
         // Decreasing knots.
         let mut bad = good_knots;
         bad[3] = -1.0;
         assert_eq!(
-            convert_to_single_span(3, &bad, &good_cvs, 1e-6, 100),
+            convert_to_single_spans(3, &bad, &good_cvs),
             Err(SingleSpanError::InvalidInput)
         );
         // A zero weight.
         let mut bad_cvs = good_cvs.clone();
         bad_cvs[3] = 0.0;
         assert_eq!(
-            convert_to_single_span(3, &good_knots, &bad_cvs, 1e-6, 100),
+            convert_to_single_spans(3, &good_knots, &bad_cvs),
             Err(SingleSpanError::InvalidInput)
         );
         // Short knot vector.
         assert_eq!(
-            convert_to_single_span(3, &good_knots[..5], &good_cvs, 1e-6, 100),
+            convert_to_single_spans(3, &good_knots[..5], &good_cvs),
             Err(SingleSpanError::InvalidInput)
         );
     }
