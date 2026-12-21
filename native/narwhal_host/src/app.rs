@@ -231,6 +231,8 @@ pub struct App {
     view_menu: Option<usize>,
     /// The title menu shows its "Pan, Zoom, and Rotate" submenu.
     view_menu_sub: bool,
+    /// The open choose popup is the "+" tab's Add Viewport menu.
+    tab_add_menu: bool,
     /// The last left press on a viewport title: when, and which pane (double-click).
     last_title: Option<(std::time::Instant, usize)>,
     /// The unbuilt navigation action already reported in this drag (`viewnav`).
@@ -937,6 +939,7 @@ impl App {
             choosing: None,
             view_menu: None,
             view_menu_sub: false,
+            tab_add_menu: false,
             last_title: None,
             nav_refused: None,
             popup_actions: None,
@@ -4488,6 +4491,15 @@ impl App {
             if let Some(actions) = self.popup_actions.take() {
                 return match hit {
                     Click::Choose(row) => self.popup_pick(actions, row),
+                    _ => Changed {
+                        redraw: true,
+                        ..Default::default()
+                    },
+                };
+            }
+            if std::mem::take(&mut self.tab_add_menu) {
+                return match hit {
+                    Click::Choose(row) => self.tab_add_pick(row),
                     _ => Changed {
                         redraw: true,
                         ..Default::default()
