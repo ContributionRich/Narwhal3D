@@ -61,7 +61,7 @@ impl App {
                 if !crate::clip::is_objects(&text) {
                     return Err("the clipboard holds no objects".into());
                 }
-                let made = crate::clip::paste(&mut a.doc, &text)?;
+                let (made, lost) = crate::clip::paste(&mut a.doc, &text)?;
                 self.history.refresh_all(&mut self.scene.doc)?;
                 self.scene.rebuild();
                 // The pasted objects become the selection (after the rebuild, which
@@ -71,7 +71,12 @@ impl App {
                     .collect();
                 self.scene.selected = pasted;
                 self.sel_parts.clear();
-                format!("Pasted {} object(s)", made.len())
+                let mut m = format!("Pasted {} object(s)", made.len());
+                for line in lost {
+                    m.push_str("; ");
+                    m.push_str(&line);
+                }
+                m
             }
             _ => {
                 let text = crate::clip::copy(&a.doc, &ids)?;
@@ -362,6 +367,218 @@ mod tests {
             b.scene.doc.objects[0].geometry,
             Geometry::Solid(crate::exact::Source::Recipe(_))
         ));
+    }
+
+    use narwhal_application_core::clipboard_envelope as envelope;
+
+    /// A payload as today's app writes it: the fragment without this host's `.narwhal`.
+    fn as_today(text: &str) -> String {
+        let mut d = envelope::decode_envelope(text).expect("today's fragment format");
+        let o = d.as_object_mut().unwrap();
+        assert!(
+            o.remove(crate::clip::NATIVE_KEY).is_some(),
+            "lossless payload carried"
+        );
+        let t = |k: &str| o[k].clone();
+        envelope::encode_envelope(t("objects"), t("layers"), t("materials"), t("groups")).unwrap()
+    }
+
+    /// MEASURED fixture: `narwhal3d/document_clipboard.encode_fragment` (today's code, run
+    /// with rhino3dm 8.35 + application_core ABI1 outside the project) over a File3dm with a
+    /// recipe cylinder "bolt" on Parts::Bolts (object colour, object material Brass, user
+    /// text part=M4) and a circle "ring" on Parts, both in group "Pair". Its records are
+    /// rhino3dm archives at archive3dm 60, openNURBS version written as a negative C int.
+    const TODAY: &str = include_str!("../../tests/golden/today_clipboard_fragment.txt");
+
+    /// A fragment copied in today's app pastes here with its layers (parents), object
+    /// properties, material and group, as ONE Undo step.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn pastes_a_fragment_from_todays_app() {
+        let raw = envelope::decode_envelope(TODAY).unwrap();
+        assert_eq!(
+            raw["objects"][0]["geometry"]["archive3dm"], 60,
+            "rhino3dm's version"
+        );
+        let mut b = app();
+        b.clipboard = Box::new(MemoryClipboard(Some(TODAY.to_string())));
+        typed(&mut b, "Paste\n");
+        assert_eq!(last(&b), "Pasted 2 object(s)");
+        let d = doc(&b);
+        let by_name = |n: &str| {
+            d.objects()
+                .find(|o| o.attributes.name == n)
+                .unwrap()
+                .clone()
+        };
+        let bolt = by_name("bolt");
+        let ring = by_name("ring");
+        assert_eq!(
+            d.layer_full_path(bolt.attributes.layer).as_deref(),
+            Some("Parts::Bolts")
+        );
+        assert_eq!(
+            d.layer_full_path(ring.attributes.layer).as_deref(),
+            Some("Parts")
+        );
+        let parts = d.layer(ring.attributes.layer).unwrap();
+        assert_eq!(parts.color, [10, 20, 30, 255]);
+        assert_eq!(bolt.attributes.color, [1, 2, 3, 255]);
+        assert_eq!(bolt.attributes.color_source, hd::SOURCE_OBJECT);
+        assert_eq!(
+            bolt.attributes.user_strings,
+            [("part".to_string(), "M4".to_string())]
+        );
+        let m = d
+            .object_material(bolt.id, None)
+            .unwrap()
+            .expect("the object's material");
+        assert_eq!((m.name.as_str(), m.diffuse), ("Brass", [200, 150, 40, 255]));
+        assert_eq!(bolt.attributes.groups.len(), 1);
+        assert_eq!(
+            bolt.attributes.groups, ring.attributes.groups,
+            "one new group of both"
+        );
+        assert_eq!(
+            bolt.geometry.recipe(),
+            Some(r#"{"kind":"cylinder","radius":2,"height":4}"#)
+        );
+        assert_eq!(ring.geometry.class, "ON_NurbsCurve", "a real NURBS circle");
+        assert_eq!(bolt.geometry.class, "ON_Brep");
+        typed(&mut b, "Undo\n");
+        assert!(all(doc(&b)).is_empty(), "ONE Undo removes the paste");
+    }
+
+    /// Without the exact kernel the recipe solid's master cannot be rebuilt: the paste is
+    /// refused by name, never brought in as a solid without its geometry.
+    #[cfg(not(feature = "exact"))]
+    #[test]
+    fn todays_solid_without_the_kernel_is_refused_by_name() {
+        let mut b = app();
+        b.clipboard = Box::new(MemoryClipboard(Some(TODAY.to_string())));
+        typed(&mut b, "Paste\n");
+        assert!(
+            last(&b).contains("bolt claims an exact master"),
+            "{}",
+            last(&b)
+        );
+        assert!(all(doc(&b)).is_empty());
+    }
+
+    /// The pasted recipe solid is exact: its master is rebuilt from the recipe (never
+    /// faceted): two planes and one cylindrical face.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn todays_recipe_solid_pastes_exact() {
+        let mut b = app();
+        b.clipboard = Box::new(MemoryClipboard(Some(TODAY.to_string())));
+        typed(&mut b, "Paste\n");
+        assert_eq!(last(&b), "Pasted 2 object(s)");
+        let d = doc(&b);
+        let bolt = d.objects().find(|o| o.attributes.name == "bolt").unwrap();
+        let m = bolt.master.as_ref().expect("the master was rebuilt");
+        let shown = crate::exact::tessellate(
+            "pasted",
+            &crate::exact::Source::Master(m.bintools.to_vec()),
+            0.01,
+        )
+        .unwrap();
+        let mut t: Vec<_> = shown.faces.iter().map(|f| f.surface_type).collect();
+        t.sort();
+        assert_eq!(t, [0, 0, 1]);
+    }
+
+    /// Native Copy writes today's fragment format; what today's app would read of it (the
+    /// format's tables alone) pastes back with every kept property, layer and geometry.
+    #[test]
+    fn copies_in_todays_format_and_reads_it_back() {
+        let mut a = structures();
+        // the fragment has no block-definition table: plain objects only
+        a.scene.selected = (0..a.scene.doc.objects.len() as u32)
+            .filter(|&k| {
+                let o = doc(&a)
+                    .object(hd::Id(a.scene.doc.objects[k as usize].id))
+                    .unwrap();
+                o.geometry.instance.is_none()
+            })
+            .collect();
+        assert!(a.scene.selected.len() > 3);
+        let mut before: Vec<String> = a
+            .scene
+            .selected
+            .iter()
+            .map(|&k| {
+                kept(
+                    doc(&a),
+                    doc(&a)
+                        .object(hd::Id(a.scene.doc.objects[k as usize].id))
+                        .unwrap(),
+                )
+            })
+            .collect();
+        before.sort();
+        typed(&mut a, "CopyToClipboard\n");
+        let text = a.clipboard.get().unwrap();
+        assert!(text.starts_with(envelope::PREFIX), "today's format");
+        let today = as_today(&text);
+        let mut b = app();
+        b.clipboard = Box::new(MemoryClipboard(Some(today)));
+        typed(&mut b, "Paste\n");
+        assert!(last(&b).starts_with("Pasted"), "{}", last(&b));
+        assert_eq!(all(doc(&b)), before);
+
+        // A block instance cannot be carried by the fragment: the lossless payload alone.
+        let k = (0..a.scene.doc.objects.len() as u32)
+            .find(|&k| {
+                doc(&a)
+                    .object(hd::Id(a.scene.doc.objects[k as usize].id))
+                    .unwrap()
+                    .geometry
+                    .instance
+                    .is_some()
+            })
+            .expect("the fixture places a block");
+        a.scene.selected = vec![k];
+        typed(&mut a, "CopyToClipboard\n");
+        assert!(a.clipboard.get().unwrap().starts_with(crate::clip::HEADER));
+    }
+
+    /// An exact recipe solid copied here reaches today's format with its recipe and back
+    /// exact: the same master bytes, three analytic faces (never facets).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn exact_solids_travel_through_todays_format() {
+        use crate::document::Geometry;
+        let mut a = app();
+        let recipe = r#"{"kind":"cylinder","radius":2,"height":4}"#;
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Recipe(recipe.into())),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        a.sync();
+        a.scene.selected = vec![0];
+        typed(&mut a, "CopyToClipboard\n");
+        let src = doc(&a)
+            .object(hd::Id(a.scene.doc.objects[0].id))
+            .unwrap()
+            .clone();
+        let today = as_today(&a.clipboard.get().unwrap());
+        let mut b = app();
+        b.clipboard = Box::new(MemoryClipboard(Some(today)));
+        typed(&mut b, "Paste\n");
+        assert_eq!(last(&b), "Pasted 1 object(s)");
+        let o = doc(&b).object(hd::Id(b.scene.doc.objects[0].id)).unwrap();
+        assert_eq!(o.geometry.recipe(), Some(recipe));
+        let (m, n) = (src.master.unwrap(), o.master.clone().expect("exact master"));
+        assert_eq!(m.sha256, n.sha256);
+        let tag = |g: &hd::Geometry| {
+            g.user_string("Narwhal3D:Representation")
+                .map(str::to_string)
+        };
+        assert_eq!(tag(&o.geometry).as_deref(), Some("analytic-master"));
     }
 
     /// The keys: with an idle empty line Ctrl+C/Ctrl+V act on objects; with text on the

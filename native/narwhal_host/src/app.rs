@@ -72,6 +72,7 @@ mod history_cplanes;
 mod load_open_tests;
 mod props;
 mod report;
+mod save_bg;
 mod units_typed;
 mod unsaved;
 mod viewmenu;
@@ -214,6 +215,11 @@ pub struct App {
     library_ui: library::LibUi,
     /// Library thumbnails registered with the painter: thumbnail path -> image id.
     library_thumbs: std::collections::BTreeMap<String, u32>,
+    /// D13: `.narwhal` Save runs on a worker thread (the real app; tests and headless
+    /// runs save synchronously, as today's app without `save_queue.install`).
+    pub background_saves: bool,
+    /// The running background Save.
+    save_job: Option<save_bg::SaveJob>,
     /// The running autosave: the document generation and path it follows.
     autosave: Option<(
         u64,
@@ -1293,6 +1299,8 @@ impl App {
             library_drag: None,
             library_ui: Default::default(),
             library_thumbs: Default::default(),
+            background_saves: false,
+            save_job: None,
             autosave: None,
             press: None,
             choosing: None,
@@ -1891,6 +1899,7 @@ impl App {
     }
 
     fn open_file(&mut self, path: Option<std::path::PathBuf>) -> Result<String, String> {
+        self.drain_save();
         let path = path.ok_or(
             "Open: type \"Open <path>\" (the file dialog is not implemented in the native host yet)",
         )?;
@@ -1998,6 +2007,12 @@ impl App {
         // The panes (cameras, construction planes, layout) are saved with the document.
         a.doc.set_viewport_layout(&self.scene.layout_json());
         a.doc.set_viewport_views(self.scene.document_views());
+        if self.background_saves && crate::authority::is_narwhal(&path) {
+            return self.start_background_save(path, note);
+        }
+        // Never written alongside a background save (today's save_queue.drain).
+        self.drain_save();
+        let a = self.history.authority.as_mut().expect("set above");
         let copy = a
             .save_or_copy(&path)
             .map_err(|e| format!("Save: {}", crate::authority::save_hint(&e, &path)))?;
@@ -10648,7 +10663,8 @@ mod exact_solids {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("moved.3dm");
         typed(&mut a, &format!("Save {}\n", file.display()));
-        assert!(last(&a).starts_with("Saved "), "{}", last(&a));
+        // RT-07: a .3dm is always an interchange copy.
+        assert!(last(&a).starts_with("Exported "), "{}", last(&a));
         let mut r = app();
         typed(&mut r, &format!("Open {}\n", file.display()));
         assert_eq!(r.scene.doc.objects.len(), 1, "{:?}", r.hud.cmd.transcript());
@@ -14107,7 +14123,9 @@ mod exchange {
             for ext in ["3dm", "narwhal"] {
                 let path = scratch(&format!("exact-tree.{ext}"));
                 typed(&mut a, &format!("SaveAs {}\n", path.display()));
-                assert!(last(&a).starts_with("Saved"), "{}", last(&a));
+                // RT-07: a .3dm is an interchange copy, a .narwhal the document's own file.
+                let said = if ext == "3dm" { "Exported" } else { "Saved" };
+                assert!(last(&a).starts_with(said), "{}", last(&a));
                 let disk = if ext == "3dm" {
                     let raw_disk = narwhal_host_document::Document::open_3dm(&path).unwrap();
                     assert!(
@@ -14343,7 +14361,8 @@ mod exchange {
         a.history.add(&mut a.scene.doc, solid).unwrap();
         let file = scratch("fillet.3dm");
         typed(&mut a, &format!("Save {}\n", file.display()));
-        assert!(last(&a).starts_with("Saved"), "{}", last(&a));
+        // RT-07: a .3dm is always an interchange copy (written exactly as a save).
+        assert!(last(&a).starts_with("Exported"), "{}", last(&a));
 
         let mut b = app();
         typed(&mut b, &format!("Open {}\n", file.display()));
@@ -14636,8 +14655,9 @@ mod host_gaps {
             assert!(held > 0, "{}: {:?}", src.display(), a.hud.cmd.transcript());
             let out = dir.join(format!("out{k}.3dm"));
             typed(&mut a, &format!("SaveAs {}\n", out.display()));
+            // RT-07: a .3dm is always an interchange copy.
             assert!(
-                last(&a).starts_with("Saved "),
+                last(&a).starts_with("Exported "),
                 "{}: {}",
                 src.display(),
                 last(&a)
@@ -14682,13 +14702,14 @@ mod host_gaps {
         a.sync();
         let base = dir.join("base.3dm");
         typed(&mut a, &format!("SaveAs {}\n", base.display()));
-        assert!(last(&a).starts_with("Saved "), "{}", last(&a));
+        // RT-07: a .3dm is always an interchange copy.
+        assert!(last(&a).starts_with("Exported "), "{}", last(&a));
         let mut a = app();
         typed(&mut a, &format!("Open {}\n", base.display()));
         typed(&mut a, &format!("Move\n{bx}\n\n0,0,0\n5,0,0\n"));
         let out = dir.join("moved.3dm");
         typed(&mut a, &format!("SaveAs {}\n", out.display()));
-        assert!(last(&a).starts_with("Saved "), "{}", last(&a));
+        assert!(last(&a).starts_with("Exported "), "{}", last(&a));
         let (before, after) = (
             hd::testing::records(&base).unwrap().tables,
             hd::testing::records(&out).unwrap().tables,

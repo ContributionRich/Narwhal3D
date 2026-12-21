@@ -213,7 +213,8 @@ fn recipe_masters_match_the_direct_reader() {
     a.history.add(&mut a.scene.doc, solid).unwrap();
     let file = scratch("fillet.3dm");
     typed(&mut a, &format!("Save {}\n", file.display()));
-    assert!(last(&a).starts_with("Saved"), "{}", last(&a));
+    // RT-07: a .3dm is always an interchange copy.
+    assert!(last(&a).starts_with("Exported"), "{}", last(&a));
     let (direct, _, _) = crate::authority::Authority::open_reported(&file).unwrap();
     assert!(
         fingerprint(&direct.doc)[0].3.is_some(),

@@ -30,6 +30,8 @@ pub mod display;
 pub mod dxf;
 pub mod dxf_import;
 mod ffi;
+mod fragment;
+pub use fragment::FragmentTables;
 mod history;
 mod history_memory;
 mod viewport_cplanes;
