@@ -50,6 +50,7 @@ mod picture;
 mod previews;
 mod print_out;
 mod project;
+mod selcmds;
 pub use ai_panel::service_ai_capture;
 pub use picture::service_capture;
 mod history_cplanes;
@@ -151,6 +152,9 @@ pub struct App {
     /// PlaneThroughPt / ProjectToCPlane / TweenCurves / BlendCrv (`objcmds`).
     objc: Option<narwhal_command_core::object_cmds::Session>,
     objc_sticky: narwhal_command_core::object_cmds::Sticky,
+    /// The prompted/measured selection commands (`selcmds`) and their remembered limits.
+    selc: Option<selcmds::Running>,
+    selc_sticky: Vec<(u32, narwhal_command_core::selection::Threshold)>,
     /// The AutoSave settings (None: this run never autosaves, e.g. tests).
     pub autosave_settings: Option<narwhal_host_document::autosave::AutosaveSettings>,
     /// The preferences file a real session keeps its settings in (None: tests,
@@ -528,7 +532,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 82] = [
+pub const HOST_RUN_COMMANDS: [&str; 94] = [
     "Text",
     "Leader",
     "Dim",
@@ -608,6 +612,18 @@ pub const HOST_RUN_COMMANDS: [&str; 82] = [
     "ProjectToCPlane",
     "TweenCurves",
     "BlendCrv",
+    "SelName",
+    "SelID",
+    "SelGroup",
+    "SelKey",
+    "SelValue",
+    "SelKeyValue",
+    "SelLayer",
+    "SelDup",
+    "SelBadObjects",
+    "SelNonManifold",
+    "SelShortCrv",
+    "SelSmall",
     "CopyToClipboard",
     "Cut",
     "Paste",
@@ -945,6 +961,8 @@ impl App {
             cplaning: None,
             objc: None,
             objc_sticky: Default::default(),
+            selc: None,
+            selc_sticky: Vec::new(),
             autosave_settings: None,
             prefs_path: None,
             prefs_seen: None,
@@ -2056,7 +2074,8 @@ impl App {
             || self.crv_tool.is_some()
             || self.crv3.is_some()
             || self.cplaning.is_some()
-            || self.objc.is_some();
+            || self.objc.is_some()
+            || self.selc.is_some();
         self.hud.prompt = self.runner.prompt().map(str::to_string);
         if !active {
             self.lock = None;
@@ -3114,6 +3133,9 @@ impl App {
         if let Some(c) = self.objc_command(word) {
             return c;
         }
+        if let Some(c) = self.selc_command(word) {
+            return c;
+        }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {
             let v = self.hud.bands(self.width, self.height).viewport;
             self.hud.osnap_popup = Some((
@@ -3883,6 +3905,12 @@ impl App {
                 self.hud.cmd.clear();
                 self.cplane_input(&line)
             }
+            Action::Run(line) if self.selc.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.selc_input(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.objc.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.objc_input(&line);
@@ -3994,6 +4022,7 @@ impl App {
             Action::Cancel if self.crv3.is_some() => self.curve3_cancel(),
             Action::Cancel if self.cplaning.is_some() => self.cplane_cancel(),
             Action::Cancel if self.objc.is_some() => self.objc_cancel(),
+            Action::Cancel if self.selc.is_some() => self.selc_cancel(),
             Action::Cancel if self.gum_menu.strength_prompt => {
                 self.gum_menu.strength_prompt = false;
                 self.hud.cmd.message("Gumball: drag strength unchanged");

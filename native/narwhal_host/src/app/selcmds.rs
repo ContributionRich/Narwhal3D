@@ -1,0 +1,564 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The prompted and measured selection commands (#1303): SelName, SelID, SelGroup,
+//! SelKey, SelValue, SelKeyValue, SelLayer, SelDup, SelBadObjects, SelNonManifold,
+//! SelShortCrv and SelSmall.
+//!
+//! The rules, prompts, refusals and report lines are command_core's `selection` (the
+//! same policy today's `_NativeSelectCmd` family calls); this module only asks the
+//! prompts (command_core `Protocol` TEXT steps, or `threshold_step`), reports one fact
+//! row per displayed object -- its document name, layer, groups, user text and the
+//! command's measured fact -- and applies the rows. Selection is not an Undo step.
+//!
+//! Host facts (OURS where noted):
+//! * SelShortCrv: the exact arc length (pure_core `nurbs_curve_length`).
+//! * SelSmall: the exact tight bounding-box diagonal of curves (pure_core extremum
+//!   solver), points (0) and meshes (their vertices). Surfaces and solids are not
+//!   measured in the native host yet: they are never selected, and the command says so.
+//! * SelDup: a fingerprint of the shape and position -- the curve's order, knots and
+//!   control points, the point, the mesh, the solid's exact recipe or the brep's faces.
+//! * SelBadObjects: openNURBS-style validity of the stored data (finite coordinates;
+//!   curve order, knot count and order, positive weights; mesh indices in range).
+//! * SelNonManifold: a mesh edge used by more than two triangles. Brep topology is not
+//!   decoded in the native host: breps and solids are reported unreadable by the policy.
+use super::{App, Changed};
+use crate::document::Geometry;
+use narwhal_command_core::protocol::{Context, Descriptor, Next, Protocol, StepKind};
+use narwhal_command_core::selection::{self as sel, ObjectFacts, Threshold, ThresholdStep};
+use narwhal_host_document as hd;
+use std::sync::Arc;
+
+pub(super) struct Running {
+    name: &'static str,
+    command: u32,
+    proto: Option<Protocol>,
+    threshold: Threshold,
+}
+
+const COMMANDS: [(&str, u32, &[&str]); 12] = [
+    ("SelName", sel::SELECT_NAME, &["Object name:"]),
+    ("SelID", sel::SELECT_ID, &["Object ID:"]),
+    ("SelGroup", sel::SELECT_GROUP, &["Group name:"]),
+    ("SelKey", sel::SELECT_KEY, &["Enter text key:"]),
+    ("SelValue", sel::SELECT_VALUE, &["Enter text value:"]),
+    (
+        "SelKeyValue",
+        sel::SELECT_KEY_VALUE,
+        &["Enter text key:", "Enter text value:"],
+    ),
+    ("SelLayer", sel::SELECT_LAYER, &["Layer name:"]),
+    ("SelDup", sel::SELECT_DUPLICATES, &[]),
+    ("SelBadObjects", sel::SELECT_BAD_OBJECTS, &[]),
+    ("SelNonManifold", sel::SELECT_NON_MANIFOLD, &[]),
+    ("SelShortCrv", sel::SELECT_SHORT_CURVES, &[]),
+    ("SelSmall", sel::SELECT_SMALL, &[]),
+];
+
+#[cfg(test)]
+pub(super) fn names() -> Vec<&'static str> {
+    COMMANDS.iter().map(|c| c.0).collect()
+}
+
+fn quiet() -> Changed {
+    Changed {
+        redraw: true,
+        upload: true,
+        ..Default::default()
+    }
+}
+
+fn finite(p: &[f64]) -> bool {
+    p.iter().all(|v| v.is_finite())
+}
+
+fn curve_valid(c: &crate::document::NurbsCurve) -> bool {
+    let n = c.cvs.len() / 4;
+    c.order >= 2
+        && c.cvs.len() % 4 == 0
+        && n >= c.order
+        && c.knots.len() == n + c.order - 2
+        && finite(&c.cvs)
+        && finite(&c.knots)
+        && c.knots.windows(2).all(|w| w[0] <= w[1])
+        && c.knots[c.order - 2] < c.knots[n - 1]
+        && c.cvs.chunks_exact(4).all(|h| h[3] > 0.0)
+}
+
+fn valid(g: &Geometry) -> bool {
+    match g {
+        Geometry::Point(p) => finite(p),
+        Geometry::Curve(c) => curve_valid(c),
+        Geometry::Mesh {
+            vertices,
+            triangles,
+        } => {
+            vertices.iter().all(|v| finite(v))
+                && triangles
+                    .iter()
+                    .all(|t| t.iter().all(|&i| (i as usize) < vertices.len()))
+        }
+        _ => true,
+    }
+}
+
+/// A mesh edge shared by more than two triangles.
+fn mesh_non_manifold(triangles: &[[u32; 3]]) -> bool {
+    let mut uses: std::collections::HashMap<(u32, u32), u32> = Default::default();
+    for t in triangles {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            *uses.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    uses.values().any(|&n| n > 2)
+}
+
+fn diagonal(lo: [f64; 3], hi: [f64; 3]) -> f64 {
+    narwhal_command_core::text::dist(lo, hi)
+}
+
+/// SelShortCrv / SelSmall's measure (`None`: not measured).
+fn measure(command: u32, g: &Geometry) -> Option<f64> {
+    match (command, g) {
+        (sel::SELECT_SHORT_CURVES, Geometry::Curve(c)) => {
+            narwhal_pure_core::arclength::nurbs_curve_length(c.order, &c.knots, &c.cvs, c.rational)
+                .ok()
+        }
+        (sel::SELECT_SMALL, Geometry::Curve(c)) => {
+            let n = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)?;
+            let b = narwhal_pure_core::bounding_box::nurbs_curve_bounding_box(&n)?;
+            Some(diagonal([b[0], b[1], b[2]], [b[3], b[4], b[5]]))
+        }
+        (sel::SELECT_SMALL, Geometry::Point(_)) => Some(0.0),
+        (sel::SELECT_SMALL, Geometry::Mesh { vertices, .. }) if !vertices.is_empty() => {
+            let mut lo = [f64::INFINITY; 3];
+            let mut hi = [f64::NEG_INFINITY; 3];
+            for v in vertices {
+                for i in 0..3 {
+                    lo[i] = lo[i].min(v[i]);
+                    hi[i] = hi[i].max(v[i]);
+                }
+            }
+            Some(diagonal(lo, hi))
+        }
+        _ => None,
+    }
+}
+
+fn fingerprint(g: &Geometry) -> Option<String> {
+    Some(match g {
+        Geometry::Point(p) => format!("Point {p:?}"),
+        Geometry::Curve(c) => format!("Curve {} {:?} {:?}", c.order, c.knots, c.cvs),
+        Geometry::Mesh {
+            vertices,
+            triangles,
+        } => format!("Mesh {vertices:?} {triangles:?}"),
+        Geometry::Solid(s) => format!("Solid {s:?}"),
+        Geometry::Brep { faces, .. } => format!("Brep {faces:?}"),
+        _ => return None,
+    })
+}
+
+impl App {
+    /// The fact rows (aligned with `scene.doc.objects`), each named by its document name.
+    fn selc_facts(&self, command: u32) -> (Vec<ObjectFacts>, Vec<String>, Vec<String>) {
+        let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
+        let mut facts = crate::select::facts(&self.scene.doc, &locked);
+        let doc = self.history.authority.as_ref().map(|a| &a.doc);
+        let layers: Vec<hd::Id> =
+            doc.map_or(Vec::new(), |d| d.layers().iter().map(|l| l.id).collect());
+        let groups: Vec<hd::Id> =
+            doc.map_or(Vec::new(), |d| d.groups().iter().map(|g| g.id).collect());
+        for (f, o) in facts.iter_mut().zip(&self.scene.doc.objects) {
+            let attrs = doc
+                .and_then(|d| d.object(hd::Id(o.id)))
+                .map(|x| &x.attributes);
+            if let Some(a) = attrs {
+                f.name = a.name.clone();
+                f.layer = layers.iter().position(|l| *l == a.layer).unwrap_or(0) as u32;
+                f.groups = a
+                    .groups
+                    .iter()
+                    .filter_map(|g| groups.iter().position(|x| x == g).map(|i| i as u32))
+                    .collect();
+                f.user_text = a.user_strings.clone();
+            }
+            f.fingerprint = match command {
+                sel::SELECT_ID => Some(o.id_string()),
+                sel::SELECT_DUPLICATES => fingerprint(&o.geometry),
+                sel::SELECT_SHORT_CURVES | sel::SELECT_SMALL => {
+                    measure(command, &o.geometry).map(|v| format!("{v:?}"))
+                }
+                _ => None,
+            };
+            if command == sel::SELECT_BAD_OBJECTS && !valid(&o.geometry) {
+                f.flags |= sel::OBJECT_INVALID;
+            }
+            if command == sel::SELECT_NON_MANIFOLD {
+                match &o.geometry {
+                    Geometry::Mesh { triangles, .. } => {
+                        f.flags &= !sel::OBJECT_SHAPE_UNKNOWN;
+                        if mesh_non_manifold(triangles) {
+                            f.flags |= sel::OBJECT_NON_MANIFOLD;
+                        }
+                    }
+                    _ => f.flags |= sel::OBJECT_SHAPE_UNKNOWN,
+                }
+            }
+        }
+        let table: Vec<String> = match command {
+            sel::SELECT_GROUP => doc.map_or(Vec::new(), |d| {
+                d.groups().iter().map(|g| g.name.clone()).collect()
+            }),
+            sel::SELECT_LAYER => doc.map_or(Vec::new(), |d| {
+                d.layers().iter().map(|l| l.name.clone()).collect()
+            }),
+            _ => Vec::new(),
+        };
+        let before: Vec<String> = self
+            .scene
+            .selected
+            .iter()
+            .filter_map(|&k| facts.get(k as usize).map(|f| f.name.clone()))
+            .collect();
+        (facts, table, before)
+    }
+
+    /// Starts one of this module's commands by name.
+    pub(super) fn selc_command(&mut self, word: &str) -> Option<Changed> {
+        let word = word.trim_start_matches(['_', '-']);
+        let (name, command, prompts) = COMMANDS
+            .into_iter()
+            .find(|(n, _, _)| n.eq_ignore_ascii_case(word))?;
+        self.hud.cmd.set_last(name);
+        if let Err(e) = self.ensure_authority() {
+            self.hud.cmd.message(format!("{name}: {e}"));
+            return Some(quiet());
+        }
+        let threshold = self
+            .selc_sticky
+            .iter()
+            .find(|(c, _)| *c == command)
+            .map_or(Threshold::DEFAULT, |(_, t)| *t);
+        let proto = (!prompts.is_empty()).then(|| {
+            Protocol::new(Arc::new(Descriptor {
+                name: name.into(),
+                steps: prompts
+                    .iter()
+                    .map(|p| (p.to_string(), StepKind::Text))
+                    .collect(),
+                variable_points: false,
+                options: Vec::new(),
+                preselect_names: 0,
+                cancel_on_empty_set: false,
+                silent_empty_cancel: false,
+                mode_switches: Vec::new(),
+                step_options: Vec::new(),
+            }))
+        });
+        let run = Running {
+            name,
+            command,
+            proto,
+            threshold,
+        };
+        if run.proto.is_none() && !sel::is_threshold(command) {
+            return Some(self.selc_apply(command, &[]));
+        }
+        self.selc = Some(run);
+        self.selc_ask();
+        Some(quiet())
+    }
+
+    fn selc_ask(&mut self) {
+        let Some(r) = &self.selc else { return };
+        let text = match &r.proto {
+            Some(p) => p.prompt(),
+            None => sel::threshold_prompt(r.command, r.threshold).unwrap_or_default(),
+        };
+        self.sync();
+        self.hud.cmd.message(text);
+    }
+
+    pub(super) fn selc_cancel(&mut self) -> Changed {
+        let name = self.selc.take().map(|r| r.name).unwrap_or_default();
+        self.hud.cmd.message(format!("{name} cancelled"));
+        self.sync();
+        quiet()
+    }
+
+    pub(super) fn selc_input(&mut self, line: &str) -> Changed {
+        let Some(r) = self.selc.as_mut() else {
+            return Changed::default();
+        };
+        let command = r.command;
+        if let Some(p) = r.proto.as_mut() {
+            let step = p.feed_text(line, &Context::default());
+            return match step.next {
+                Next::Continue => {
+                    if let Some(m) = step.message {
+                        self.hud.cmd.message(m);
+                    }
+                    self.selc_ask();
+                    quiet()
+                }
+                Next::Execute => {
+                    let args: Vec<String> = p
+                        .args
+                        .iter()
+                        .map(|a| match a {
+                            narwhal_command_core::protocol::Arg::Text(t) => t.clone(),
+                            _ => String::new(),
+                        })
+                        .collect();
+                    self.selc = None;
+                    self.selc_apply(command, &args)
+                }
+                _ => {
+                    self.selc = None;
+                    if let Some(m) = step.message {
+                        self.hud.cmd.message(m);
+                    }
+                    self.sync();
+                    quiet()
+                }
+            };
+        }
+        match sel::threshold_step(command, r.threshold, line) {
+            Some(ThresholdStep::Prompt { state, message }) => {
+                r.threshold = state;
+                if let Some(m) = message {
+                    self.hud.cmd.message(m);
+                }
+                self.selc_ask();
+                quiet()
+            }
+            Some(ThresholdStep::Done(state)) => {
+                self.selc = None;
+                self.selc_sticky.retain(|(c, _)| *c != command);
+                self.selc_sticky.push((command, state));
+                let args = [
+                    format!("{:?}", state.limit),
+                    if state.omit_points { "Yes" } else { "No" }.to_string(),
+                ];
+                self.selc_apply(command, &args)
+            }
+            None => self.selc_cancel(),
+        }
+    }
+
+    /// Runs the policy over the fact rows and applies its rows.
+    fn selc_apply(&mut self, command: u32, args: &[String]) -> Changed {
+        let (facts, table, before) = self.selc_facts(command);
+        let before_ref: Vec<&str> = before.iter().map(String::as_str).collect();
+        let table_ref: Vec<&str> = table.iter().map(String::as_str).collect();
+        let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (rows, apply, line) = match sel::select(command, &facts, &before_ref) {
+            Some((rows, apply)) => (rows, apply, None),
+            None => match sel::select_property(command, &facts, &before_ref, &table_ref, &args_ref)
+            {
+                Some(Ok(rows)) => (rows, sel::APPLY_ADD, None),
+                Some(Err(line)) => (Vec::new(), sel::APPLY_NONE, Some(line)),
+                None => sel::select_more(command, &facts, &before_ref, &table_ref, &args_ref)
+                    .unwrap_or((Vec::new(), sel::APPLY_NONE, None)),
+            },
+        };
+        let n = facts.len();
+        let old: Vec<u32> = self.scene.selected.clone();
+        if apply != sel::APPLY_NONE {
+            let mut picked: Vec<u32> = rows
+                .iter()
+                .filter_map(|&r| {
+                    if r < n {
+                        Some(r as u32)
+                    } else {
+                        old.get(r - n).copied()
+                    }
+                })
+                .collect();
+            picked.sort_unstable();
+            picked.dedup();
+            self.scene.selected = picked;
+        }
+        let message = match line {
+            Some(l) => Some(l),
+            None if apply != sel::APPLY_NONE => {
+                let found: Vec<String> = self
+                    .scene
+                    .selected
+                    .iter()
+                    .filter_map(|&k| facts.get(k as usize).map(|f| f.name.clone()))
+                    .collect();
+                let found_ref: Vec<&str> = found.iter().map(String::as_str).collect();
+                sel::report(command, &facts, &before_ref, &rows, &found_ref)
+            }
+            None => None,
+        };
+        if let Some(m) = message {
+            self.hud.cmd.message(m);
+        }
+        if command == sel::SELECT_SMALL {
+            let unmeasured = self
+                .scene
+                .doc
+                .objects
+                .iter()
+                .filter(|o| matches!(o.geometry, Geometry::Brep { .. } | Geometry::Solid(_)))
+                .count();
+            if unmeasured > 0 {
+                self.hud.cmd.message(format!(
+                    "SelSmall: {unmeasured} surface or solid object(s) not measured -- not \
+                     implemented in the native host yet"
+                ));
+            }
+        }
+        self.sync();
+        quiet()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{app, typed};
+    use super::*;
+    use crate::document::NurbsCurve;
+
+    fn last(a: &App) -> String {
+        a.hud.cmd.transcript().last().cloned().unwrap_or_default()
+    }
+
+    fn add(a: &mut App, g: Geometry) -> usize {
+        a.ensure_authority().unwrap();
+        if matches!(g, Geometry::Mesh { .. }) {
+            // The native document cannot store meshes yet: display-only rows.
+            a.scene.doc.objects.push(crate::document::Object {
+                id: [a.scene.doc.objects.len() as u8 + 1; 16],
+                color: crate::edit::DEFAULT_COLOR,
+                geometry: g,
+            });
+            return a.scene.doc.objects.len() - 1;
+        }
+        let attrs = a.history.named("Curve", [None]);
+        a.history.set_new_attrs(attrs, Vec::new());
+        a.history.add(&mut a.scene.doc, g).unwrap();
+        a.scene.rebuild();
+        a.scene.doc.objects.len() - 1
+    }
+
+    fn line(x: f64, len: f64) -> Geometry {
+        Geometry::Curve(NurbsCurve {
+            order: 2,
+            knots: vec![0.0, 1.0],
+            cvs: vec![x, 0.0, 0.0, 1.0, x, len, 0.0, 1.0],
+            rational: false,
+        })
+    }
+
+    #[test]
+    fn every_command_is_host_run_and_not_refused() {
+        for n in names() {
+            assert!(crate::app::HOST_RUN_COMMANDS.contains(&n), "{n}");
+            assert!(crate::commands::refusal(&n.to_lowercase()).is_none(), "{n}");
+        }
+    }
+
+    #[test]
+    fn short_curves_small_objects_and_duplicates() {
+        let mut a = app();
+        let short = add(&mut a, line(0.0, 0.5));
+        let long = add(&mut a, line(1.0, 5.0));
+        let dup = add(&mut a, line(1.0, 5.0));
+        let pt = add(&mut a, Geometry::Point([9.0, 9.0, 9.0]));
+        typed(&mut a, "SelShortCrv\n1\n");
+        assert_eq!(a.scene.selected, vec![short as u32], "{}", last(&a));
+        // The limit is remembered once the command completes.
+        a.scene.selected.clear();
+        typed(&mut a, "SelShortCrv\n");
+        assert_eq!(
+            a.hud.cmd.transcript().last().unwrap(),
+            "Maximum length of curve to select <1>:"
+        );
+        typed(&mut a, "\n");
+        assert_eq!(a.scene.selected, vec![short as u32]);
+        // SelSmall: exactly AT the limit is selected; OmitPoints=Yes skips the point.
+        a.scene.selected.clear();
+        typed(&mut a, "SelSmall\n5\n");
+        assert_eq!(
+            a.scene.selected,
+            vec![short as u32, long as u32, dup as u32]
+        );
+        a.scene.selected.clear();
+        typed(&mut a, "SelSmall\nOmitPoints\n5\n");
+        assert!(a.scene.selected.contains(&(pt as u32)));
+        a.scene.selected.clear();
+        typed(&mut a, "SelDup\n");
+        assert_eq!(a.scene.selected, vec![dup as u32]);
+        assert_eq!(last(&a), "Found 1 duplicate. 1 object added to selection.");
+    }
+
+    #[test]
+    fn bad_and_non_manifold_objects() {
+        let mut a = app();
+        let fan = add(
+            &mut a,
+            Geometry::Mesh {
+                vertices: vec![
+                    [0.0; 3],
+                    [1.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                    [0.0, -1.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                ],
+                triangles: vec![[0, 1, 2], [0, 1, 3], [0, 1, 4]],
+            },
+        );
+        add(
+            &mut a,
+            Geometry::Mesh {
+                vertices: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                triangles: vec![[0, 1, 2]],
+            },
+        );
+        typed(&mut a, "SelNonManifold\n");
+        assert_eq!(a.scene.selected, vec![fan as u32], "{}", last(&a));
+        a.scene.selected.clear();
+        typed(&mut a, "SelBadObjects\n");
+        assert!(a.scene.selected.is_empty(), "{}", last(&a));
+    }
+
+    #[test]
+    fn name_layer_and_id_prompts() {
+        let mut a = app();
+        let k = add(&mut a, line(0.0, 1.0));
+        add(&mut a, line(2.0, 1.0));
+        let name = {
+            let id = a.scene.doc.objects[k].id;
+            a.history
+                .authority
+                .as_ref()
+                .unwrap()
+                .doc
+                .object(hd::Id(id))
+                .unwrap()
+                .attributes
+                .name
+                .clone()
+        };
+        typed(&mut a, "SelName\n");
+        assert_eq!(last(&a), "Object name:");
+        typed(&mut a, &format!("{name}\n"));
+        assert_eq!(a.scene.selected, vec![k as u32], "{}", last(&a));
+        a.scene.selected.clear();
+        let id = a.scene.doc.objects[k].id_string();
+        typed(&mut a, &format!("SelID\n{id}\n"));
+        assert_eq!(a.scene.selected, vec![k as u32], "{}", last(&a));
+        typed(&mut a, "SelLayer\nNoSuchLayer\n");
+        assert!(
+            last(&a).starts_with("SelLayer: no layer matching 'NoSuchLayer'"),
+            "{}",
+            last(&a)
+        );
+        a.scene.selected.clear();
+        typed(&mut a, "SelLayer\n*\n");
+        assert_eq!(a.scene.selected.len(), 2, "{}", last(&a));
+    }
+}
