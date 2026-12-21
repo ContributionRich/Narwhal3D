@@ -2098,6 +2098,7 @@
       "native/pure_core/tests/dxf_export_plan.h",
       "native/pure_core/tests/dxf_export_plan.rs",
       "native/pure_core/src/offset_corners.rs",
+      "native/pure_core/tests/offset_smooth_corner.rs",
       "native/pure_core/src/solid_constraints.rs",
       "native/pure_core/src/edgepick.rs",
       "native/pure_core/src/bevel_options.rs",

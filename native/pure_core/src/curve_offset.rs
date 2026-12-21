@@ -18,7 +18,8 @@
 //! * a line -> a line; a circle or arc -> the concentric circle or arc (every control point
 //!   scaled about the centre, weights kept: exact);
 //! * a polyline -> `offset_corners::offset_polyline` (Sharp/Chamfer/Round/Smooth, Trim);
-//! * a joined line/arc curve with Corner=Round and Trim -> `offset_corners::offset_polycurve`;
+//! * a joined line/arc curve with Corner=Round or Smooth and Trim ->
+//!   `offset_corners::offset_polycurve`;
 //! * `Loose` -> each piece by itself (polylines break at corners; a free-form piece moves its
 //!   control points along the normals at their Greville parameters, degree and knots kept);
 //! * anything else free-form -> the fitted offset of `offset::route`, or where no smooth fit
@@ -749,7 +750,7 @@ pub fn curve_offset(c: &Nc, distance: f64, n: P3, o: &Options) -> Result<Offsett
                         corner_name(o.corner)
                     )
                 };
-                if o.corner == CORNER_ROUND && o.trim {
+                if (o.corner == CORNER_ROUND || o.corner == CORNER_SMOOTH) && o.trim {
                     if !line_arc {
                         return Err(refused());
                     }

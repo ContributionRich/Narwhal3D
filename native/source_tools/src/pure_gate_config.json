@@ -213,7 +213,8 @@
       "dim_rotated",
       "dim_diameter",
       "text_annotation_exact",
-      "export_with_origin_exact"
+      "export_with_origin_exact",
+      "offset_smooth_corner"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -591,7 +592,8 @@
       "native/pure_core/tests/dim_area_exact.rs",
       "native/pure_core/tests/conics_net.rs",
       "native/pure_core/tests/text_annotation_exact.rs",
-      "native/pure_core/tests/export_with_origin_exact.rs"
+      "native/pure_core/tests/export_with_origin_exact.rs",
+      "native/pure_core/tests/offset_smooth_corner.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
