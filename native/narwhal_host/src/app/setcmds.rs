@@ -15,6 +15,11 @@
 //! * `SnapSize` -- `Snap size <current> ( ApplyTo=ActiveViewport ):`; Enter keeps the
 //!   shown value. As today, it is not an Undo step.
 //!
+//! * `GumballAlignment` -- `Gumball alignment <current> ( CPlane  Object  World  View
+//!   Cycle ):` (`GumballAlignmentCmd`); Enter keeps the alignment. Object (a per-object
+//!   frame) is refused by name: the native Gumball has no per-object frame yet, and the
+//!   alignment is unchanged. Not an Undo step.
+//!
 //! OURS: the report names panes by their title (`viewports: Top, Front`) where today's
 //! app printed its internal pane keys; the Grid prompt's base text "Grid settings".
 use super::{App, Changed};
@@ -26,6 +31,7 @@ use narwhal_ui_core::grid_settings::{ApplyTo, GridSettings};
 use std::sync::Arc;
 
 pub(super) enum Running {
+    Align,
     Grid {
         proto: Protocol,
         valid: GridSettings,
@@ -38,7 +44,17 @@ pub(super) enum Running {
 
 #[cfg(test)]
 pub(super) fn names() -> Vec<&'static str> {
-    vec!["Grid", "SnapSize"]
+    vec!["Grid", "SnapSize", "GumballAlignment"]
+}
+
+use super::gumball_menu::Align;
+
+fn align_name(a: Align) -> &'static str {
+    match a {
+        Align::CPlane => "CPlane",
+        Align::World => "World",
+        Align::View => "View",
+    }
 }
 
 fn quiet() -> Changed {
@@ -174,6 +190,11 @@ impl App {
             self.hud.cmd.message(format!("{name}: {e}"));
             return Some(quiet());
         }
+        if name == "GumballAlignment" {
+            self.setc = Some(Running::Align);
+            self.setc_ask();
+            return Some(quiet());
+        }
         self.sync_history_grids();
         let current = self.scene.views[self.scene.active].grid;
         self.setc = Some(if name == "Grid" {
@@ -201,6 +222,10 @@ impl App {
 
     fn setc_ask(&mut self) {
         let text = match &self.setc {
+            Some(Running::Align) => format!(
+                "Gumball alignment <{}> ( CPlane  Object  World  View  Cycle ):",
+                align_name(self.gum_menu.align)
+            ),
             Some(Running::Grid { proto, .. }) => {
                 proto.prompt_with_base(Some(&format!("{GRID_BASE}:")))
             }
@@ -219,6 +244,7 @@ impl App {
 
     pub(super) fn setc_cancel(&mut self) -> Changed {
         let name = match self.setc.take() {
+            Some(Running::Align) => "GumballAlignment",
             Some(Running::Grid { .. }) => "Grid",
             Some(Running::SnapSize { .. }) => "SnapSize",
             None => "",
@@ -230,6 +256,52 @@ impl App {
 
     pub(super) fn setc_input(&mut self, line: &str) -> Changed {
         match self.setc.as_mut() {
+            Some(Running::Align) => {
+                let text = line.trim().to_ascii_lowercase();
+                if text.is_empty() {
+                    self.setc = None;
+                    self.sync();
+                    return quiet();
+                }
+                let hits: Vec<&str> = ["CPlane", "Object", "World", "View", "Cycle"]
+                    .into_iter()
+                    .filter(|o| o.to_ascii_lowercase().starts_with(&text))
+                    .collect();
+                let [mut pick] = hits.as_slice() else {
+                    self.hud.cmd.message(format!(
+                        "GumballAlignment: unknown option {}",
+                        narwhal_command_core::text::repr(line.trim())
+                    ));
+                    self.setc_ask();
+                    return quiet();
+                };
+                if pick == "Cycle" {
+                    pick = match self.gum_menu.align {
+                        Align::CPlane => "Object",
+                        Align::World => "CPlane",
+                        Align::View => "CPlane",
+                    };
+                }
+                let msg = match pick {
+                    "CPlane" | "World" | "View" => {
+                        self.gum_menu.align = match pick {
+                            "CPlane" => Align::CPlane,
+                            "World" => Align::World,
+                            _ => Align::View,
+                        };
+                        self.gum_menu.turn = None;
+                        format!("Gumball aligned to {pick}")
+                    }
+                    _ => narwhal_ui_core::gumball_policy::alignment_not_implemented_message(
+                        Some("Object"),
+                        None,
+                    ),
+                };
+                self.setc = None;
+                self.hud.cmd.message(msg);
+                self.sync();
+                quiet()
+            }
             Some(Running::Grid { proto, valid }) => {
                 let text = line.trim();
                 if text.is_empty() && !proto.has_pending_option() {
@@ -397,8 +469,8 @@ impl App {
     }
 }
 
-fn names_all() -> [&'static str; 2] {
-    ["Grid", "SnapSize"]
+fn names_all() -> [&'static str; 3] {
+    ["Grid", "SnapSize", "GumballAlignment"]
 }
 
 #[cfg(test)]
@@ -472,6 +544,30 @@ mod tests {
         assert_eq!(a.scene.views[active].grid, GridSettings::default());
         a.key(Key::Y, CTRL, "y");
         assert_eq!(a.scene.views[active].grid.minor_spacing, 2.5);
+    }
+
+    #[test]
+    fn gumball_alignment_sets_the_frame_and_refuses_object() {
+        let mut a = app();
+        typed(&mut a, "GumballAlignment\n");
+        assert_eq!(
+            last(&a),
+            "Gumball alignment <CPlane> ( CPlane  Object  World  View  Cycle ):"
+        );
+        typed(&mut a, "w\n");
+        assert_eq!(last(&a), "Gumball aligned to World");
+        assert!(a.gum_menu.align == Align::World);
+        typed(&mut a, "GumballAlignment\nCycle\n");
+        assert_eq!(last(&a), "Gumball aligned to CPlane");
+        typed(&mut a, "GumballAlignment\nObject\n");
+        assert!(
+            last(&a).contains("Align to Object is not implemented"),
+            "{}",
+            last(&a)
+        );
+        assert!(a.gum_menu.align == Align::CPlane, "unchanged");
+        typed(&mut a, "GumballAlignment\nView\n");
+        assert!(a.gum_menu.align == Align::View);
     }
 
     #[test]

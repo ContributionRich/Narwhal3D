@@ -124,7 +124,6 @@ pub const NATIVE_HOST_REFUSED: &[&str] = &[
     "showselected",
     "unlockselected",
     "rename",
-    "gumballalignment",
     "setsnap",
     "setortho",
     "namedcplane",
