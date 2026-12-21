@@ -94,12 +94,8 @@ def run():
     shape = bridge._occt_operand(geom) if geom is not None else None
     n_faces = None
     if shape is not None:
-        from OCP.TopAbs import TopAbs_FACE
-        from OCP.TopExp import TopExp_Explorer
-        ex, n_faces = TopExp_Explorer(shape, TopAbs_FACE), 0
-        while ex.More():
-            n_faces += 1
-            ex.Next()
+        from narwhal3d.kernel import occt_backend
+        n_faces = occt_backend.face_count(shape)
     check(kernel.recipe_of(geom) if geom is not None else False,
           "the exported solid keeps its RECIPE through the .3dm", f"{geom}")
     check(shape is not None and n_faces == 3,

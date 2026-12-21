@@ -15,13 +15,16 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from narwhal3d import document_admission, narwhal_document as doc
 from narwhal3d.kernel import occt_backend as backend
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeSphere
+
+
+def sphere(radius):
+    return backend.from_recipe({'kind': 'sphere', 'radius': radius})
 
 
 class SummaryTests(unittest.TestCase):
     def setUp(self):
         doc._shape_summaries.clear()
-        self.shape = BRepPrimAPI_MakeSphere(3.0).Shape()
+        self.shape = sphere(3.0)
         self.obj = SimpleNamespace(Attributes=SimpleNamespace(Id=uuid.uuid4()))
         self.calls = []
         real = backend.tight_bbox
@@ -54,19 +57,15 @@ class SummaryTests(unittest.TestCase):
 
     def test_changed_serialized_master(self):
         first = self.record()
-        changed = BRepPrimAPI_MakeSphere(8.0).Shape()
+        changed = sphere(8.0)
         second = self.record(changed)
         self.assertEqual(len(self.calls), 2)
         self.assertNotEqual(first['sha256'], second['sha256'])
         self.assertNotEqual(first['bounds'], second['bounds'])
 
     def test_same_wrapper_mutated_location(self):
-        from OCP.gp import gp_Trsf, gp_Vec
-        from OCP.TopLoc import TopLoc_Location
         first = self.record()
-        transform = gp_Trsf()
-        transform.SetTranslation(gp_Vec(20, 0, 0))
-        self.shape.Move(TopLoc_Location(transform))
+        self.shape.Move(backend.NativePlacement((1, 0, 0, 20, 0, 1, 0, 0, 0, 0, 1, 0)))
         second = self.record()
         self.assertEqual(len(self.calls), 2)
         self.assertNotEqual(first['sha256'], second['sha256'])
@@ -74,7 +73,7 @@ class SummaryTests(unittest.TestCase):
 
     def test_default_never_reuses_archive_digest(self):
         first = self.record()
-        changed = BRepPrimAPI_MakeSphere(8.0).Shape()
+        changed = sphere(8.0)
         second = doc._shape_record(self.obj, changed, 'untrusted', first['sha256'])
         self.assertEqual(len(self.calls), 2)
         self.assertNotEqual(first['bounds'], second['bounds'])
@@ -108,13 +107,13 @@ class SummaryTests(unittest.TestCase):
     def test_bounded_lru(self):
         with patch.object(doc, 'MAX_SHAPE_SUMMARIES', 2):
             self.record()
-            self.record(BRepPrimAPI_MakeSphere(4.0).Shape())
+            self.record(sphere(4.0))
             self.record()  # refresh sphere 3, evict sphere 4 next
-            self.record(BRepPrimAPI_MakeSphere(5.0).Shape())
+            self.record(sphere(5.0))
             self.assertEqual(len(doc._shape_summaries), 2)
             self.record()
             self.assertEqual(len(self.calls), 3)
-            self.record(BRepPrimAPI_MakeSphere(4.0).Shape())
+            self.record(sphere(4.0))
             self.assertEqual(len(self.calls), 4)
 
     def test_invalid_not_cached(self):
@@ -182,7 +181,7 @@ def mutations():
 
 
 def timing():
-    shape = BRepPrimAPI_MakeSphere(7.0).Shape()
+    shape = sphere(7.0)
     obj = SimpleNamespace(Attributes=SimpleNamespace(Id=uuid.uuid4()))
     _, version = doc._format_contract()
     doc._shape_summaries.clear()

@@ -21,12 +21,12 @@ Two layers are covered:
 Rust owns the schema, validation, dependencies, receipt policy (cap must be a solid,
 join may be open) and authority -- see `native/automation_core/tests/join_cap_policy.rs`.
 
-Python is used only for rhino3dm/OCP handle glue and SDK dispatch -- no geometry math.
+Python is used only for rhino3dm handle glue and SDK dispatch -- no geometry math;
+exact fixtures come from the native test fixture entry point (spike/native_test_fixtures.py).
 
 Run under the Blender runtime (the publish harness needs bpy):
 
     env LD_LIBRARY_PATH=<cadquery_ocp_novtk.libs> \
-        PYTHONPATH=<vendor/occt> \
         NARWHAL_GEOMETRY_CORE=<native geometry core .so> \
         NARWHAL3D_BREP_WRITER=<brep_writer-*> \
         <blender> -b --factory-startup --python-exit-code 1 \
@@ -48,6 +48,7 @@ import bpy
 import rhino3dm as r3
 from narwhal3d import model, commands, ai_modeling, ai_workspace, kernel, bridge, cplane
 from narwhal3d.kernel import occt_backend as ob
+import native_test_fixtures as nf
 
 DOC = 'joincap-owned-document'
 LIBRARY = ROOT / 'native/automation_core/target/debug/libnarwhal_automation.so'
@@ -72,17 +73,11 @@ def loft_patches(loft, count=4):
     independently lofting quarter curves can differ numerically and Join would refuse
     them under its unchanged-trim contract.
     """
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepTools import BRepTools
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
     master = ob.from_recipe(kernel.recipe_of(loft))
     face = ob.unique_faces(master)[0]
-    surface = BRep_Tool.Surface_s(face)
-    u0, u1, v0, v1 = BRepTools.UVBounds_s(face)
     pieces = []
     for i in range(count):
-        pf = BRepBuilderAPI_MakeFace(surface, u0 + (u1 - u0) * i / count,
-                                     u0 + (u1 - u0) * (i + 1) / count, v0, v1, 1e-7).Face()
+        pf = nf.surface_patch(face, i, count)
         pieces.append((str(i), bridge.occt_backed(pf, ob.native_master_recipe(pf))))
     return pieces
 
@@ -130,10 +125,8 @@ class JoinCapSDKDispatch(unittest.TestCase):
 
     # ── refusal: a join must yield exactly ONE group consuming ALL sources ──
     def test_disconnected_join_refused_and_sources_unchanged(self):
-        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-        from OCP.gp import gp_Pln, gp_Ax3
-        f1 = BRepBuilderAPI_MakeFace(gp_Pln(gp_Ax3()), 0., 1., 0., 1.).Face()
-        f2 = BRepBuilderAPI_MakeFace(gp_Pln(gp_Ax3()), 100., 101., 0., 1.).Face()
+        f1 = nf.rectangles((0., 1., 0., 1.))
+        f2 = nf.rectangles((100., 101., 0., 1.))
         items = [(str(i), bridge.occt_backed(f, ob.native_master_recipe(f)))
                  for i, f in enumerate((f1, f2))]
         mapping = dict(items)

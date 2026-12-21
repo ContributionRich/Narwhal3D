@@ -1,4 +1,4 @@
-"""Native-wire value identity regression; Python exercises the OCP/document boundary.
+"""Native-wire value identity regression; Python exercises the native/document boundary.
 
 Run in Blender with --python-exit-code 1. --private opts into the reported read-only
 fixture; no private data is copied into this test or published.
@@ -21,6 +21,7 @@ import rhino3dm as r3
 from narwhal3d import bridge, kernel, narwhal_document as doc, native_document, document_worker as worker
 from narwhal3d.kernel import occt_backend as ob
 from narwhal3d.model import NarwhalModel
+import native_test_fixtures as nf  # noqa: E402
 from test_document_correspondence import stage, validate, cavity_pair, surface_pair
 
 
@@ -218,12 +219,10 @@ class IdentityTests(unittest.TestCase):
 
     def test_viewport_meshed_master_still_proves_identity(self):
         """The live app meshes masters for display; that cache state is not geometry."""
-        from OCP.BRepMesh import BRepMesh_IncrementalMesh
         shape = ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4})
         current = ob.document_current_binary_format()
         before = encoded(shape)
-        BRepMesh_IncrementalMesh(shape, 0.01, False, 0.5, True)
-        after = encoded(shape)
+        after = encoded(nf.meshed(shape))
         self.assertNotEqual(before, after, 'fixture must expose mesher cache-state bytes')
         recipe = ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4})
         self.assertTrue(worker._recipe_encoding_matches(after, recipe, current, 'TopoDS_Solid'))
