@@ -291,7 +291,9 @@ fn changed_revision_prevents_commit() {
     // Changed at take: take refuses and disposes.
     let b = submit(exec, &fixture, &dir);
     assert_eq!(settle(exec, GUARD).action, ACTION_READY);
-    let (status, reply, out, _) = take(exec, b.job_token, edited, 64);
+    // Room for any stage path: a gate scratch temp dir is longer than 64 bytes, and a
+    // short buffer would refuse with CAPACITY before the revision is checked.
+    let (status, reply, out, _) = take(exec, b.job_token, edited, 4096);
     assert_eq!(status, STALE);
     assert_eq!(reply.lease_token, 0);
     assert!(out.iter().all(|b| *b == 0xA5), "no output on refusal");
