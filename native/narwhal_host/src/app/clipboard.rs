@@ -119,7 +119,8 @@ mod tests {
         &a.history.authority.as_ref().unwrap().doc
     }
 
-    /// What a copy must keep: properties, layer (by full path), exact geometry.
+    /// What a copy must keep: properties, layer (by full path), exact geometry (not the
+    /// name: Paste makes names unique, and names a nameless object by its type).
     fn kept(d: &hd::Document, o: &hd::Object) -> String {
         let at = &o.attributes;
         let g = &o.geometry;
@@ -135,8 +136,7 @@ mod tests {
             )
         };
         format!(
-            "{} {:?} {:?} {:?} {:?} {}",
-            at.name,
+            "{:?} {:?} {:?} {:?} {}",
             at.color,
             at.user_strings,
             d.layer_full_path(at.layer),
@@ -315,6 +315,58 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    /// A name this document already has is made unique the way today's Paste does:
+    /// "<name> Copy", then "<name> Copy 2"; a nameless object takes its type's name;
+    /// group names are kept and made unique likewise.
+    #[test]
+    fn paste_makes_names_unique_as_today() {
+        let (a, mut b) = paste_over(name_objects, |_| {});
+        let names = |x: &App| -> Vec<String> {
+            doc(x)
+                .objects()
+                .filter(|o| o.attributes.mode != hd::MODE_BLOCK_MEMBER)
+                .map(|o| o.attributes.name.clone())
+                .collect()
+        };
+        let first = names(&a);
+        assert!(first.iter().all(|n| n.starts_with("Obj")), "{first:?}");
+        typed(&mut b, "Paste\n");
+        typed(&mut b, "Paste\n");
+        let got = names(&b);
+        for n in &first {
+            assert!(got.contains(n), "{n}");
+            assert!(got.contains(&format!("{n} Copy")), "{n} Copy in {got:?}");
+            assert!(got.contains(&format!("{n} Copy 2")), "{n} Copy 2");
+        }
+        let mut seen = std::collections::HashSet::new();
+        assert!(got.iter().all(|n| seen.insert(n.to_lowercase())), "{got:?}");
+        let g: Vec<String> = doc(&b).groups().iter().map(|g| g.name.clone()).collect();
+        let base = doc(&a).groups()[0].name.clone();
+        assert!(
+            g.contains(&base) && g.contains(&format!("{base} Copy")),
+            "{g:?}"
+        );
+        assert!(g.contains(&format!("{base} Copy 2")), "{g:?}");
+    }
+
+    /// A nameless object is named by its geometry type, uniquely ("Point", "Point Copy").
+    #[test]
+    fn paste_names_nameless_objects_by_type() {
+        let (_, b) = paste_over(|_| {}, |_| {});
+        let names: Vec<String> = doc(&b)
+            .objects()
+            .filter(|o| o.attributes.mode != hd::MODE_BLOCK_MEMBER)
+            .map(|o| o.attributes.name.clone())
+            .collect();
+        assert!(
+            names.contains(&"InstanceReference".to_string()),
+            "{names:?}"
+        );
+        assert!(names.contains(&"Point".to_string()), "{names:?}");
+        assert!(names.contains(&"Point Copy".to_string()), "{names:?}");
+        assert!(names.iter().all(|n| !n.is_empty()));
     }
 
     /// Cut removes the objects as one Undo step and the paste brings them back.

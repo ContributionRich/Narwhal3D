@@ -199,6 +199,13 @@ fn paste_file(doc: &mut hd::Document, file: &Path) -> Result<Vec<hd::Id>, String
             .unwrap_or_default();
         names.push(unique_name(own, &mut taken, "Group"));
     }
+    // Object names stay unique among the document's named objects the same way, a
+    // nameless one taking its geometry type's name ("Brep", "NurbsCurve", ...).
+    let mut taken_objects: std::collections::HashSet<String> = doc
+        .objects()
+        .filter(|o| !o.attributes.name.is_empty())
+        .map(|o| o.attributes.name.to_lowercase())
+        .collect();
     // The copied objects' own render materials (insert_file keeps only materials this
     // document has): pasted as NEW materials, as today's app's Paste adds them
     // (commands._paste_document_fragment material_index).
@@ -249,6 +256,25 @@ fn paste_file(doc: &mut hd::Document, file: &Path) -> Result<Vec<hd::Id>, String
             o.attributes.material = new;
             o.attributes.material_source = hd::SOURCE_OBJECT;
             t.replace_object(o).map_err(err)?;
+        }
+        for id in &made {
+            let mut o = t.document().object(*id).cloned().ok_or("no such object")?;
+            // rhino3dm's class names (`type(geometry).__name__`) are openNURBS's without
+            // the prefix, except the block instance's.
+            let kind = match o
+                .geometry
+                .class
+                .strip_prefix("ON_")
+                .unwrap_or(&o.geometry.class)
+            {
+                "InstanceRef" => "InstanceReference",
+                other => other,
+            };
+            let name = unique_name(&o.attributes.name, &mut taken_objects, kind);
+            if name != o.attributes.name {
+                o.attributes.name = name;
+                t.replace_object(o).map_err(err)?;
+            }
         }
         let mut fresh = Vec::new();
         for name in &names {
