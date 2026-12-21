@@ -266,6 +266,20 @@ pub struct Print {
     pub message: String,
     /// Window size and UI scale of the last paint (input lays out the same way).
     region: (f64, f64, f64),
+    /// The page the settings print, drawn in the preview (the host rebuilds it when
+    /// the settings change; None: nothing to print, the message says why).
+    pub preview: Option<PreviewPage>,
+    /// The settings `preview` (and the message) were built for.
+    pub preview_settings: Option<PrintSettings>,
+}
+
+/// The laid-out page the Print writes, for the preview: page size in millimetres and
+/// each stroke's cubic Beziers (page mm, y up), colour 0..1 and width in mm.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PreviewPage {
+    pub width_mm: f64,
+    pub height_mm: f64,
+    pub strokes: Vec<(Vec<[[f64; 2]; 4]>, [f64; 3], f64)>,
 }
 
 impl Print {
@@ -282,6 +296,8 @@ impl Print {
             replace: false,
             message: String::new(),
             region: (0.0, 0.0, 1.0),
+            preview: None,
+            preview_settings: None,
         }
     }
 
@@ -738,28 +754,68 @@ impl Print {
                 )?;
             }
         }
-        // Preview: the page outline at its proportions (the drawing preview is not
-        // built in the native host yet, and says so).
+        // Preview: the sheet at the page's proportions with WHAT WILL PRINT on it
+        // (printdialog.preview_lines of the very page the file gets).
         let pv = lay.preview;
         l.rect(b(&pv), rgba(t, "LIST_BG"))?;
-        let (pw, ph) = self.page_mm();
+        let (pw, ph) = match &self.preview {
+            Some(p) => (p.width_mm, p.height_mm),
+            None => self.page_mm(),
+        };
         let page = pd::page_rect(&pv, pw, ph, 16.0 * s);
-        l.rect(b(&page), rgba(t, "BORDER_STRONG"))?;
         l.rect(
             [
-                page[0] + 1.0,
-                page[1] + 1.0,
-                page[0] + page[2] - 1.0,
-                page[1] + page[3] - 1.0,
+                page[0] + 4.0,
+                page[1] - 4.0,
+                page[0] + page[2] + 4.0,
+                page[1] + page[3] - 4.0,
             ],
-            [1.0, 1.0, 1.0, 1.0],
+            [0.3, 0.3, 0.3, 1.0],
         )?;
+        l.rect(b(&page), [1.0, 1.0, 1.0, 1.0])?;
+        if let Some(p) = &self.preview {
+            let strokes: Vec<pd::Stroke> = p
+                .strokes
+                .iter()
+                .map(|(beziers, _, w)| pd::Stroke {
+                    beziers: beziers.clone(),
+                    width_mm: *w,
+                })
+                .collect();
+            let lines = pd::preview_lines(&strokes, p.width_mm, &page, 16);
+            // One batch per colour (MEASURED in the Python app: per-stroke batches lagged).
+            let mut by_color: Vec<([f64; 3], Vec<f32>)> = Vec::new();
+            for ((pts, _), (_, rgb, _)) in lines.iter().zip(&p.strokes) {
+                let at = match by_color.iter().position(|(c, _)| c == rgb) {
+                    Some(i) => i,
+                    None => {
+                        by_color.push((*rgb, Vec::new()));
+                        by_color.len() - 1
+                    }
+                };
+                for w in pts.windows(2) {
+                    by_color[at].1.extend([
+                        w[0][0] as f32,
+                        w[0][1] as f32,
+                        w[1][0] as f32,
+                        w[1][1] as f32,
+                    ]);
+                }
+            }
+            l.clip_push(
+                page[0] as i32,
+                page[1] as i32,
+                page[2] as i32 + 1,
+                page[3] as i32 + 1,
+            )?;
+            for (rgb, xy) in by_color.iter().filter(|(_, xy)| !xy.is_empty()) {
+                l.lines(xy, [rgb[0], rgb[1], rgb[2], 1.0])?;
+            }
+            l.clip_pop()?;
+        }
         let note = pd::notes_rect(&lay);
         let status = if self.message.is_empty() {
-            format!(
-                "Page {}. Drawing preview: not implemented in the native host yet.",
-                self.size_text(pw, ph)
-            )
+            format!("Page {}", self.size_text(pw, ph))
         } else {
             self.message.clone()
         };
@@ -802,6 +858,11 @@ impl Print {
         Ok(())
     }
 
+    /// printdialog.page_text: the page size in the paper unit, for the status line.
+    pub fn page_text(&self, width_mm: f64, height_mm: f64) -> String {
+        self.size_text(width_mm, height_mm)
+    }
+
     /// The page in millimetres as oriented (print2d.page_size).
     fn page_mm(&self) -> (f64, f64) {
         let s = &self.settings;
@@ -833,6 +894,33 @@ mod tests {
         let mut l = DrawList::new(1280, 800, 1).unwrap();
         p.paint(&mut l, 1280.0, 800.0, ThemeId::Light, 1.0).unwrap();
         p
+    }
+
+    /// The preview draws the page it is given: one line batch per colour, clipped to
+    /// the sheet (printdialog.preview_lines), on top of the sheet the page alone draws.
+    #[test]
+    fn preview_draws_the_page_strokes_per_colour() {
+        let records = |p: &mut Print| {
+            let mut l = DrawList::new(1280, 800, 1).unwrap();
+            p.paint(&mut l, 1280.0, 800.0, ThemeId::Light, 1.0).unwrap();
+            narwhal_ui_core::draw_list::validate(&l.finish().unwrap())
+                .unwrap()
+                .records
+        };
+        let mut p = painted();
+        let bare = records(&mut p);
+        let line = vec![[[10.0, 10.0], [20.0, 10.0], [30.0, 10.0], [40.0, 10.0]]];
+        p.preview = Some(PreviewPage {
+            width_mm: 279.4,
+            height_mm: 215.9,
+            strokes: vec![
+                (line.clone(), [1.0, 0.0, 0.0], 0.13),
+                (line.clone(), [1.0, 0.0, 0.0], 0.13),
+                (line, [0.0, 0.0, 1.0], 0.13),
+            ],
+        });
+        // clip push, a red batch, a blue batch, clip pop.
+        assert_eq!(records(&mut p), bare + 4);
     }
 
     fn click(p: &mut Print, name: &str) -> Outcome {

@@ -104,7 +104,55 @@ impl App {
             Dialog::Print(Box::new(Print::new(settings, unit, views))),
             Purpose::Print,
         );
+        self.print_preview_refresh();
         Ok(String::new())
+    }
+
+    /// ui._print_dialog_refresh: rebuilds the page the open Print dialog's settings
+    /// print -- the preview IS this page -- and its status line, when the settings
+    /// changed since the last build.
+    pub(super) fn print_preview_refresh(&mut self) {
+        use narwhal_host_chrome::panels::print_dialog::PreviewPage;
+        let Some(Dialog::Print(p)) = self.hud.dialog.as_ref() else {
+            return;
+        };
+        if p.preview_settings.as_ref() == Some(&p.settings) {
+            return;
+        }
+        let s = p.settings.clone();
+        let built = self.print_page(&s);
+        let Some(Dialog::Print(p)) = self.hud.dialog.as_mut() else {
+            return;
+        };
+        p.preview_settings = Some(s);
+        match built {
+            Ok(page) => {
+                let note = page.notes.join("; ");
+                p.message = format!(
+                    "{} curve(s), {}{}",
+                    page.strokes.len(),
+                    p.page_text(page.width_mm, page.height_mm),
+                    if note.is_empty() {
+                        String::new()
+                    } else {
+                        format!(".  NOTE: {note}")
+                    }
+                );
+                p.preview = Some(PreviewPage {
+                    width_mm: page.width_mm,
+                    height_mm: page.height_mm,
+                    strokes: page
+                        .strokes
+                        .into_iter()
+                        .map(|k| (k.beziers, k.rgb, k.width_mm))
+                        .collect(),
+                });
+            }
+            Err(e) => {
+                p.message = e;
+                p.preview = None;
+            }
+        }
     }
 
     /// Pointer and key input while a dialog is open (None: no dialog).
@@ -135,6 +183,7 @@ impl App {
 
     fn dialog_outcome(&mut self, outcome: Outcome) -> Changed {
         if outcome == Outcome::Pending {
+            self.print_preview_refresh();
             return redraw();
         }
         // The Print dialog's settings as they stand: closing remembers them too
@@ -685,6 +734,35 @@ mod tests {
             .collect();
         assert!((ext(&cyl, 0) - 20.0).abs() < 1e-6, "{}", ext(&cyl, 0));
         assert!((ext(&cyl, 1) - 20.0).abs() < 1e-6, "{}", ext(&cyl, 1));
+    }
+
+    /// The dialog previews the page Print writes (ui._print_dialog_refresh): built on
+    /// open with its status "N curve(s), W x H unit", rebuilt when a setting changes
+    /// (Portrait swaps the page), the very strokes print_page lays out.
+    #[test]
+    fn the_print_dialog_previews_the_page() {
+        use narwhal_host_chrome::Dialog;
+        let mut a = app();
+        activate_top(&mut a);
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        typed(&mut a, "Circle\n0,20,0\n5\n");
+        typed(&mut a, "Print\n");
+        let shown = |a: &App| match a.hud.dialog.as_ref() {
+            Some(Dialog::Print(p)) => (p.preview.clone(), p.message.clone(), p.settings.clone()),
+            _ => panic!("the Print dialog"),
+        };
+        let (pv, msg, s) = shown(&a);
+        let pv = pv.expect("a preview on open");
+        assert_eq!(msg, "2 curve(s), 279.4 x 215.9 mm");
+        let page = a.print_page(&s).unwrap();
+        let want: Vec<_> = page.strokes.iter().map(|k| k.beziers.clone()).collect();
+        let got: Vec<_> = pv.strokes.iter().map(|k| k.0.clone()).collect();
+        assert_eq!(got, want, "the preview is the printed page");
+        print_click(&mut a, "orientation");
+        print_click(&mut a, "item:1");
+        let (pv, msg, _) = shown(&a);
+        assert_eq!(msg, "2 curve(s), 215.9 x 279.4 mm");
+        assert_eq!(pv.unwrap().width_mm, 215.9);
     }
 
     /// `Print <file name>` (print_commands.PrintCmd.execute): no dialog, the
