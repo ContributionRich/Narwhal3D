@@ -576,11 +576,14 @@ impl HostUi {
             .get(name)
             .copied()
             .unwrap_or(name.chars().count() as f64 * 0.6 * FONT_PX);
-        let pc = crate::viewchrome::pane_chrome(*r, w, FONT_PX, self.marks.maximized);
+        // HiDPI: widths are measured at FONT_PX (logical); everything scales by `k`.
+        let k = self.chrome_state.scale;
+        let pc =
+            crate::viewchrome::pane_chrome(*r, w * k, FONT_PX * k, self.marks.maximized, k);
         // OURS: a pane too small for its title beside its corner button, or not half
         // as tall again as the title, has no chrome (it would cover what little shows).
         use crate::viewchrome::{CORNER_INSET, CORNER_SIZE};
-        let fits = r[2] >= pc.arrow[2] - r[0] + CORNER_SIZE + 2.0 * CORNER_INSET
+        let fits = r[2] >= pc.arrow[2] - r[0] + (CORNER_SIZE + 2.0 * CORNER_INSET) * k
             && r[3] >= 1.5 * (pc.chip[3] - r[1]);
         fits.then_some(pc)
     }
@@ -594,7 +597,8 @@ impl HostUi {
     /// The viewport tabs' window rects `[x0, y0, x1, y1]`, in `marks.tabs` order.
     pub fn view_tab_boxes(&self) -> Vec<[f64; 4]> {
         // OURS: no strip on a viewport area too short to show it and a view.
-        if self.marks.tab_area[3] < 4.0 * crate::viewchrome::TAB_H {
+        let k = self.chrome_state.scale;
+        if self.marks.tab_area[3] < 4.0 * crate::viewchrome::TAB_H * k {
             return Vec::new();
         }
         let widths: Vec<f64> = self
@@ -606,10 +610,11 @@ impl HostUi {
                     .get(l)
                     .copied()
                     .unwrap_or(l.chars().count() as f64 * 0.6 * FONT_PX)
+                    * k
             })
             .collect();
         let add: Vec<bool> = self.marks.tabs.iter().map(|t| t.1.is_none()).collect();
-        crate::viewchrome::tab_boxes(self.marks.tab_area, &widths, &add)
+        crate::viewchrome::tab_boxes(self.marks.tab_area, &widths, &add, k)
     }
 
     /// The viewport tab (index into `marks.tabs`) at window pixel `x, y` (half-open
@@ -802,7 +807,7 @@ impl HostUi {
             ] {
                 l.rect(flip(b), frame)?;
             }
-            let rad = crate::viewchrome::CHIP_RADIUS;
+            let rad = crate::viewchrome::CHIP_RADIUS * s;
             l.tris(
                 &tri_list(&crate::viewchrome::round_rect_tris(pc.menu, rad)),
                 fill,
@@ -820,7 +825,7 @@ impl HostUi {
             l.text(
                 pc.text_at[0],
                 h - pc.text_at[1],
-                FONT_PX,
+                FONT_PX * s,
                 0,
                 text,
                 name.as_bytes(),
@@ -830,7 +835,7 @@ impl HostUi {
 
         // The viewport tab strip (MEASURED ui.py `draw_viewport_tabs`): a band along
         // the bottom of the viewport area, the active tab filled and outlined.
-        if !self.marks.tabs.is_empty() && self.marks.tab_area[3] >= 4.0 * crate::viewchrome::TAB_H {
+        if !self.marks.tabs.is_empty() && !self.view_tab_boxes().is_empty() {
             for (label, _, _) in &self.marks.tabs {
                 if !self.title_widths.contains_key(label) {
                     let w = measure(label, FONT_PX);
@@ -838,7 +843,7 @@ impl HostUi {
                 }
             }
             let a = self.marks.tab_area;
-            let th = crate::viewchrome::TAB_H;
+            let th = crate::viewchrome::TAB_H * s;
             let bottom = a[1] + a[3];
             l.rect(
                 flip([a[0], bottom - th, a[0] + a[2], bottom]),
@@ -848,15 +853,15 @@ impl HostUi {
                 if *active {
                     let b = token("BORDER");
                     l.rect(flip(*r), token("ACCENT_SOFT"))?;
-                    l.rect(flip([r[0], r[1], r[2], r[1] + 1.0]), b)?;
-                    l.rect(flip([r[0], r[1], r[0] + 1.0, r[3]]), b)?;
-                    l.rect(flip([r[2] - 1.0, r[1], r[2], r[3]]), b)?;
+                    l.rect(flip([r[0], r[1], r[2], r[1] + s]), b)?;
+                    l.rect(flip([r[0], r[1], r[0] + s, r[3]]), b)?;
+                    l.rect(flip([r[2] - s, r[1], r[2], r[3]]), b)?;
                 }
                 let c = token(if *active { "TEXT_STRONG" } else { "TEXT" });
                 l.text(
-                    r[0] + crate::viewchrome::TAB_PAD_X,
-                    h - r[3] + 5.0,
-                    FONT_PX,
+                    r[0] + crate::viewchrome::TAB_PAD_X * s,
+                    h - r[3] + 5.0 * s,
+                    FONT_PX * s,
                     0,
                     c,
                     label.as_bytes(),

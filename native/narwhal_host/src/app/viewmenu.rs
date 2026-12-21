@@ -561,4 +561,27 @@ mod tests {
         pick(&mut a, Row::Command("Set CPlane", "CPlane"));
         assert!(a.cplaning.is_some(), "CPlane is running");
     }
+
+    /// HiDPI: at interface scale 2 the corner button is 40 px and a real press near
+    /// its far edge (outside the 20 px scale-1 button) still maximizes; the title tab
+    /// strip is 36 px tall.
+    #[test]
+    fn chrome_hits_follow_the_interface_scale() {
+        let mut a = four_views();
+        let one = a.hud.view_chrome(2).unwrap();
+        a.hud.chrome_state.scale = 2.0;
+        a.sync();
+        let two = a.hud.view_chrome(2).unwrap();
+        assert_eq!(two.corner[2] - two.corner[0], 40.0);
+        assert_eq!(two.chip[3] - two.chip[1], 2.0 * (one.chip[3] - one.chip[1]));
+        let tabs = a.hud.view_tab_boxes();
+        assert_eq!(tabs[0][3] - tabs[0][1], 36.0);
+        // Inside the scaled button, left of where the scale-1 button begins.
+        let (x, y) = (one.corner[0] - 4.0, two.corner[1] + 30.0);
+        assert!(x > two.corner[0] && y < two.corner[3]);
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+        assert!(a.scene.maximized);
+        assert_eq!(a.scene.active, 2);
+    }
 }
