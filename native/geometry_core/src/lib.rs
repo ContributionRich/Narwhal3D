@@ -14,6 +14,7 @@ pub mod cap;
 pub mod delete_faces;
 pub mod display_mesh;
 pub mod document_master;
+pub mod document_test_fixtures;
 pub mod exact_conversion;
 pub mod face_points;
 pub mod freeform;
