@@ -12166,6 +12166,277 @@ mod exchange {
         assert_eq!(b.scene.doc.objects.len(), 0);
     }
 
+    #[cfg(feature = "exact")]
+    #[test]
+    fn recipe_open_preserves_exact_tree_drilled_box() {
+        recipe_open_exact_tree_case(0);
+    }
+
+    #[cfg(feature = "exact")]
+    #[test]
+    fn recipe_open_preserves_exact_tree_filleted_box() {
+        recipe_open_exact_tree_case(1);
+    }
+
+    #[cfg(feature = "exact")]
+    fn recipe_open_exact_tree_case(case: usize) {
+        use serde_json::json;
+        let recipes = [
+            (
+                json!({"kind":"boolean","op":"DIFFERENCE",
+                "a":{"kind":"box","dx":10,"dy":8,"dz":6},
+                "b":{"kind":"cylinder","radius":1,"height":8,
+                    "xform":[1,0,0,5,0,1,0,4,0,0,1,-1,0,0,0,1]}}),
+                json!({"PLANE":6,"CYLINDER":1}),
+                Some(480.0 - 6.0 * std::f64::consts::PI),
+            ),
+            (
+                json!({"kind":"fillet","size":1.0,
+                "a":{"kind":"box","dx":10,"dy":8,"dz":6}}),
+                json!({"PLANE":6,"CYLINDER":12,"SPHERE":8}),
+                Some(400.0 + (58.0 / 3.0) * std::f64::consts::PI),
+            ),
+        ];
+        for (tree, faces, volume) in recipes.into_iter().skip(case).take(1) {
+            let raw = tree.to_string();
+            let mut a = app();
+            a.history
+                .add(
+                    &mut a.scene.doc,
+                    Geometry::Solid(crate::exact::Source::Recipe(raw)),
+                )
+                .unwrap();
+            let original = doc(&a).object(doc(&a).object_ids()[0]).unwrap().clone();
+            let before = original.master.as_ref().unwrap();
+            assert_eq!(before.summary["face_types"], faces);
+            if let Some(want) = volume {
+                assert!((before.summary["volume"].as_f64().unwrap() - want).abs() < 1e-8);
+            }
+            for ext in ["3dm", "narwhal"] {
+                let path = scratch(&format!("exact-tree.{ext}"));
+                typed(&mut a, &format!("SaveAs {}\n", path.display()));
+                assert!(last(&a).starts_with("Saved"), "{}", last(&a));
+                let disk = if ext == "3dm" {
+                    let raw_disk = narwhal_host_document::Document::open_3dm(&path).unwrap();
+                    assert!(
+                        raw_disk.object(original.id).unwrap().master.is_none(),
+                        "must qualify actual recipe rebuild, not a carried master"
+                    );
+                    raw_disk
+                } else {
+                    narwhal_host_document::Document::open_narwhal(&path).unwrap()
+                };
+                let mut b = app();
+                typed(&mut b, &format!("Open {}\n", path.display()));
+                let loaded = doc(&b).object(original.id).expect("UUID survives Open");
+                assert_eq!(loaded.id, original.id);
+                assert_eq!(
+                    loaded.geometry,
+                    disk.object(original.id).unwrap().geometry,
+                    "load preserves the on-disk archive"
+                );
+                let mut expected_attrs = original.attributes.clone();
+                expected_attrs.base = loaded.attributes.base.clone();
+                assert_eq!(loaded.attributes, expected_attrs);
+                assert_eq!(
+                    loaded.geometry.recipe(),
+                    original.geometry.recipe(),
+                    "recipe survives exactly"
+                );
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(loaded.geometry.recipe().unwrap())
+                        .unwrap(),
+                    tree
+                );
+                let master = loaded
+                    .master
+                    .as_ref()
+                    .expect("Open restores an exact master");
+                assert_eq!(master.summary["face_types"], faces);
+                assert_eq!(master.summary["airtight"], true);
+                assert!(
+                    (master.summary["volume"].as_f64().unwrap()
+                        - before.summary["volume"].as_f64().unwrap())
+                    .abs()
+                        < 1e-8
+                );
+                assert_eq!(master.bintools, before.bintools);
+                assert_eq!(master.sha256, before.sha256);
+                assert!(!doc(&b).is_modified());
+                assert_eq!(doc(&b).undo_count(), 0);
+                assert_eq!(doc(&b).redo_count(), 0);
+                typed(&mut b, "Line\n20,0,0\n21,0,0\n");
+                assert_eq!(doc(&b).undo_count(), 1);
+                typed(&mut b, "Undo\n");
+                assert_eq!(doc(&b).object_ids(), &[original.id]);
+                assert_eq!(
+                    doc(&b)
+                        .object(original.id)
+                        .unwrap()
+                        .master
+                        .as_ref()
+                        .unwrap()
+                        .bintools,
+                    before.bintools
+                );
+                assert!(!doc(&b).can_undo(), "no parallel load/history step");
+                typed(&mut b, "Redo\n");
+                assert_eq!(doc(&b).object_ids().len(), 2);
+            }
+        }
+    }
+
+    #[cfg(feature = "exact")]
+    #[test]
+    fn recipe_open_names_missing_and_invalid_masters() {
+        use narwhal_host_document as hd;
+        let mut a = app();
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Recipe(
+                    r#"{"kind":"fillet","size":1.0,"a":{"kind":"box","dx":10,"dy":8,"dz":6}}"#
+                        .into(),
+                )),
+            )
+            .unwrap();
+        let file = scratch("refusal-source.3dm");
+        typed(&mut a, &format!("Save {}\n", file.display()));
+        for (label, recipe, reason) in [
+            ("missing-recipe", None, "it has no recipe"),
+            (
+                "invalid-recipe",
+                Some(r#"{"kind":"nonsense"}"#),
+                "recipe does not replay",
+            ),
+        ] {
+            let mut d = hd::Document::open_3dm(&file).unwrap();
+            let id = d.object_ids()[0];
+            let mut changed = d
+                .with_geometry_user_string(id, hd::RECIPE_KEY, recipe)
+                .unwrap();
+            changed.attributes.name = label.into();
+            let mut t = d.begin("fixture");
+            t.replace_object(changed).unwrap();
+            t.commit();
+            let path = scratch(&format!("{label}.3dm"));
+            d.save_3dm(&path).unwrap();
+            let archived = hd::Document::open_3dm(&path)
+                .unwrap()
+                .object(id)
+                .unwrap()
+                .clone();
+            let mut b = app();
+            typed(&mut b, &format!("Open {}\n", path.display()));
+            let o = doc(&b).object(id).expect("legacy archive retained");
+            assert_eq!(o.geometry, archived.geometry);
+            assert_eq!(o.attributes, archived.attributes);
+            assert!(o.master.is_none(), "no fabricated/faceted exact master");
+            let said = b
+                .hud
+                .cmd
+                .transcript()
+                .iter()
+                .find(|line| line.contains("without an exact master"))
+                .expect("named refusal line");
+            assert!(
+                said.contains(label)
+                    && said.contains(reason)
+                    && said.contains("without an exact master"),
+                "{said}"
+            );
+            assert!(!doc(&b).is_modified() && !doc(&b).can_undo());
+        }
+    }
+
+    #[cfg(feature = "exact")]
+    #[test]
+    fn recipe_open_unresolved_reference_is_named_and_cannot_be_saved() {
+        use narwhal_host_document as hd;
+        let mut a = app();
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Recipe(
+                    r#"{"kind":"box","dx":3,"dy":4,"dz":5}"#.into(),
+                )),
+            )
+            .unwrap();
+        let path = scratch("unresolved-source.3dm");
+        typed(&mut a, &format!("Save {}\n", path.display()));
+        let mut d = hd::Document::open_3dm(&path).unwrap();
+        let id = d.object_ids()[0];
+        let mut o = d.with_geometry_user_string(id, hd::RECIPE_KEY, Some(
+            r#"{"kind":"native_master_ref","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#
+        )).unwrap();
+        o.attributes.name = "unresolved-reference".into();
+        let mut tx = d.begin("historical unresolved reference");
+        tx.replace_object(o).unwrap();
+        tx.commit();
+        let before = d.object(id).unwrap().clone();
+        let count = d.undo_count();
+        let reports = d.restore_masters(|_| panic!("unresolved ref must not reach recipe replay"));
+        assert_eq!(d.object(id).unwrap(), &before);
+        assert_eq!(d.undo_count(), count);
+        assert_eq!(reports.len(), 1);
+        assert!(
+            reports[0].contains("unresolved-reference")
+                && reports[0].contains("0123456789abcdef is not in this file"),
+            "{reports:?}"
+        );
+        let rejected = scratch("unresolved-output.3dm");
+        let err = d.save_3dm(&rejected).unwrap_err();
+        assert!(err.message().contains("cannot be resolved"), "{err}");
+        assert!(!rejected.exists());
+    }
+
+    #[cfg(feature = "exact")]
+    #[test]
+    fn recipe_open_preserves_untagged_historical_document_geometry() {
+        use narwhal_host_document as hd;
+        let path = scratch("historical.3dm");
+        hd::testing::write_fixture(&path).unwrap();
+        let disk = hd::Document::open_3dm(&path).unwrap();
+        let mut a = app();
+        typed(&mut a, &format!("Open {}\n", path.display()));
+        assert_eq!(doc(&a).object_ids(), disk.object_ids());
+        for id in disk.object_ids() {
+            assert_eq!(doc(&a).object(*id).unwrap(), disk.object(*id).unwrap());
+        }
+        assert!(!doc(&a).is_modified() && !doc(&a).can_undo());
+        let expected_missing = disk
+            .object_ids()
+            .iter()
+            .filter(|id| {
+                disk.object(**id)
+                    .unwrap()
+                    .geometry
+                    .user_string(hd::MASTER_KEY)
+                    .is_some()
+            })
+            .count();
+        assert_eq!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .filter(|line| line.contains("without an exact master"))
+                .count(),
+            expected_missing
+        );
+        let saved = scratch("historical-again.3dm");
+        typed(&mut a, &format!("SaveAs {}\n", saved.display()));
+        let mut b = app();
+        typed(&mut b, &format!("Open {}\n", saved.display()));
+        assert_eq!(doc(&b).object_ids(), disk.object_ids());
+        for id in disk.object_ids() {
+            let loaded = doc(&b).object(*id).unwrap();
+            let source = disk.object(*id).unwrap();
+            assert_eq!(loaded.geometry, source.geometry);
+            assert_eq!(loaded.attributes.name, source.attributes.name);
+        }
+    }
+
     /// #1138: a .3dm keeps only the recipe, so Open replays it (the app's
     /// rehydrate_document): a filleted box reopens with an exact master, exports STEP with
     /// its analytic fillet faces, and exports STL/OBJ from the master. Opening records no
