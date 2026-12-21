@@ -41,7 +41,15 @@ impl App {
             return Some((*at, rows.len()));
         }
         let p = self.hud.layer_popup.as_ref()?;
-        Some((p.at, if p.menu { layer_popup::MENU.len() } else { 0 }))
+        // The colour picker's swatches are its rows (in palette order).
+        Some((
+            p.at,
+            if p.menu {
+                layer_popup::MENU.len()
+            } else {
+                layer_popup::PALETTE.len()
+            },
+        ))
     }
 
     /// The keyboard-highlighted row of the open popup (none once it closed or another
@@ -94,7 +102,10 @@ impl App {
                     return Some(Changed::default());
                 };
                 // Exactly the click on that row (the same pick routes, nothing else).
-                let r = layer_popup::menu_row(at, k);
+                let r = match &self.hud.layer_popup {
+                    Some(p) if !p.menu => layer_popup::swatch_rect(at, k),
+                    _ => layer_popup::menu_row(at, k),
+                };
                 let cursor = self.cursor;
                 let active = self.scene.active;
                 let c = self.press_with(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0, false, false);
@@ -265,5 +276,71 @@ mod tests {
         assert!(a.hud.choose_popup.is_none());
         assert_eq!(a.scene.selected, vec![0]);
         next_line_runs(&mut a);
+    }
+
+    /// The Osnap popup draws its keyboard row highlighted (the frame bytes change
+    /// with the row), and Enter toggles that row like a click.
+    #[test]
+    fn osnap_popup_draws_its_keyboard_row() {
+        let mut a = app();
+        typed(&mut a, "Osnap\n");
+        assert!(a.hud.osnap_popup.is_some());
+        let plain = a.hud.encode(W, H, &mut mono).unwrap();
+        a.key(Key::Down, 0, "");
+        assert_eq!(a.hud.marks.popup_row, Some(0));
+        let lit = a.hud.encode(W, H, &mut mono).unwrap();
+        assert_ne!(plain, lit, "the keyboard row is drawn");
+        a.key(Key::Down, 0, "");
+        assert_eq!(a.hud.marks.popup_row, Some(1));
+        assert_ne!(lit, a.hud.encode(W, H, &mut mono).unwrap(), "it follows the row");
+        a.key(Key::Esc, 0, "");
+        assert_eq!(a.hud.marks.popup_row, None);
+        next_line_runs(&mut a);
+    }
+
+    /// The layer colour picker's swatches are keyboard rows: Down moves through the
+    /// palette (drawn with an accent frame), Enter sets that colour as ONE Undo step.
+    #[test]
+    fn layer_colour_picker_keyboard_rows() {
+        use crate::Mode;
+        use crate::document::Document;
+        use crate::Scene;
+        use narwhal_host_chrome::Target;
+        use narwhal_host_document as hd;
+        use narwhal_ui_core::layer_popup::PALETTE;
+        use narwhal_ui_core::layers_panel::COL_COLOR;
+        let dir = std::env::temp_dir().join(format!("nw-host-colourkeys-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("layers.3dm");
+        hd::testing::write_fixture(&src).unwrap();
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        typed(&mut a, &format!("Open {}\n", src.display()));
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let t = Target::LayerCell {
+            id: 1,
+            column: COL_COLOR,
+        };
+        let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(&t).unwrap();
+        a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+        assert!(!a.hud.layer_popup.expect("picker open").menu);
+        let undos = a.history.authority.as_ref().unwrap().doc.undo_count();
+        let plain = a.hud.encode(w, h, &mut mono).unwrap();
+        for _ in 0..3 {
+            a.key(Key::Down, 0, "");
+        }
+        assert_eq!(a.popup_key_row(), Some(2));
+        assert_eq!(a.hud.marks.popup_row, Some(2));
+        assert_ne!(plain, a.hud.encode(w, h, &mut mono).unwrap(), "swatch framed");
+        a.key(Key::Ret, 0, "");
+        assert!(a.hud.layer_popup.is_none());
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let c = doc.layers()[0].color;
+        assert_eq!([c[0], c[1], c[2]], PALETTE[2]);
+        assert_eq!(doc.undo_count(), undos + 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

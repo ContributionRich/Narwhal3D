@@ -48,6 +48,7 @@ mod measure;
 mod parts;
 mod picture;
 mod popup_keys;
+mod session_prompt;
 mod previews;
 mod print_out;
 mod project;
@@ -2041,7 +2042,11 @@ impl App {
             || self.crv_tool.is_some()
             || self.crv3.is_some()
             || self.cplaning.is_some();
-        self.hud.prompt = self.runner.prompt().map(str::to_string);
+        self.hud.prompt = self
+            .runner
+            .prompt()
+            .map(str::to_string)
+            .or_else(|| self.session_prompt());
         if !active {
             self.lock = None;
         }
@@ -2282,6 +2287,8 @@ impl App {
         self.part_marks(&mut marks, &cams);
         self.gumball_marks(&mut marks);
         self.hover_marks(&mut marks);
+        // The open property / Osnap / layer popup's keyboard row (drawn highlighted).
+        marks.popup_row = self.popup_key_row();
         self.hud.marks = marks;
         // The shaded ghost (display triangles only; the exact edit happens on the pick).
         if let Some(m) = &ghost {
@@ -4851,7 +4858,11 @@ impl App {
 
     /// Idle prompt text, for tests.
     pub fn prompt(&self) -> String {
-        self.runner.prompt().unwrap_or(PROMPT).to_string()
+        self.runner
+            .prompt()
+            .map(str::to_string)
+            .or_else(|| self.session_prompt())
+            .unwrap_or_else(|| PROMPT.to_string())
     }
 }
 
