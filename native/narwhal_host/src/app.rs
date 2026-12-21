@@ -22,6 +22,7 @@ use std::collections::BTreeSet;
 
 mod ai_panel;
 mod annot;
+mod cagecmds;
 mod clipboard;
 mod cplane;
 mod ctxmenu;
@@ -189,6 +190,7 @@ pub struct App {
     setc: Option<setcmds::Running>,
     zoomdyn: Option<viewcmds::ZoomDyn>,
     layc: Option<layercmds::Running>,
+    cagec: Option<cagecmds::Running>,
     selc_sticky: Vec<(u32, narwhal_command_core::selection::Threshold)>,
     /// Setting, attribute and layer commands (`nzcmds`).
     nzc: Option<nzcmds::Running>,
@@ -618,7 +620,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 125] = [
+pub const HOST_RUN_COMMANDS: [&str; 126] = [
     "Options",
     "Help",
     "Text",
@@ -717,6 +719,7 @@ pub const HOST_RUN_COMMANDS: [&str; 125] = [
     "Grid",
     "SnapSize",
     "GumballAlignment",
+    "CageEdit",
     "NamedCPlane",
     "Layer",
     "MatchLayer",
@@ -1299,6 +1302,7 @@ impl App {
             selecting: false,
             tracing: None,
             trace_sticky: Vec::new(),
+            cagec: None,
             selc_sticky: Vec::new(),
             autosave_settings: None,
             prefs_path: None,
@@ -2846,7 +2850,8 @@ impl App {
             || self.zoomdyn.is_some()
             || self.nzc.is_some()
             || self.tracing.is_some()
-            || self.selecting;
+            || self.selecting
+            || self.cagec.is_some();
         self.hud.prompt = self
             .runner
             .prompt()
@@ -3968,6 +3973,9 @@ impl App {
         if let Some(c) = self.trace_command(word) {
             return c;
         }
+        if let Some(c) = self.cagec_command(word) {
+            return c;
+        }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {
             let v = self.hud.bands(self.width, self.height).viewport;
             self.hud.osnap_popup = Some((
@@ -4835,6 +4843,12 @@ impl App {
                 self.hud.cmd.clear();
                 self.cplane_input(&line)
             }
+            Action::Run(line) if self.cagec.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.cagec_input(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.layc.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.layc_input(&line);
@@ -5021,6 +5035,7 @@ impl App {
             Action::Cancel if self.setc.is_some() => self.setc_cancel(),
             Action::Cancel if self.zoomdyn.is_some() => self.zoom_dynamic_cancel(),
             Action::Cancel if self.layc.is_some() => self.layc_cancel(),
+            Action::Cancel if self.cagec.is_some() => self.cagec_cancel(),
             Action::Cancel if self.selc.is_some() => self.selc_cancel(),
             Action::Cancel if self.nzc.is_some() => self.nzc_cancel(),
             Action::Cancel if self.tracing.is_some() => self.trace_cancel(),
@@ -5882,6 +5897,11 @@ impl App {
                 c
             }
             Click::Viewport if self.cplaning.is_some() => self.cplane_click(x, y),
+            Click::Viewport if self.cagec.is_some() => {
+                let c = self.cagec_click(x, y);
+                self.sync();
+                c
+            }
             Click::Viewport if self.layc.is_some() => {
                 let c = self.layc_click(x, y);
                 self.sync();
@@ -6323,17 +6343,27 @@ impl App {
         if !trimmed.is_empty() {
             return self.move_trimmed_points(&picked, &trimmed, m);
         }
+        // CageEdit: captives of an edited cage follow it exactly in the same Undo step.
+        let follow = self.cage_follow(&picked, m)?;
         let names: Vec<String> = self
             .scene
             .doc
             .objects
             .iter()
-            .filter(|o| picked.iter().any(|(id, _)| id == &o.id))
+            .filter(|o| {
+                picked.iter().any(|(id, _)| id == &o.id) || follow.iter().any(|(id, _)| id == &o.id)
+            })
             .map(|o| o.id_string())
             .collect();
+        if let Some(a) = self.history.authority.as_mut() {
+            a.pending_xforms = follow.clone();
+        }
         let n = self
             .history
             .modify_each(&mut self.scene.doc, &names, |id, g| {
+                if let Some((_, f)) = follow.iter().find(|(k, _)| k == id) {
+                    return geom::transform(g, f);
+                }
                 let cvs = match g {
                     Geometry::Curve(c) => &mut c.cvs,
                     Geometry::Brep { faces, edges }
@@ -6357,7 +6387,11 @@ impl App {
                     h[2] = p[2] * w;
                 }
                 Ok(())
-            })?;
+            });
+        if let Some(a) = self.history.authority.as_mut() {
+            a.pending_xforms.clear();
+        }
+        let n = n?;
         self.scene.rebuild();
         Ok(n)
     }
@@ -6893,7 +6927,8 @@ impl App {
                 .or(self.objc_step_kind())
                 .or(self.layc_step_kind())
                 .or(self.nzc_step_kind())
-                .or(self.trace_step_kind()),
+                .or(self.trace_step_kind())
+                .or(self.cagec_step_kind()),
             Some(StepKind::Objects | StepKind::ObjectsMulti | StepKind::Name)
         ) {
             let Some((x, y)) = self.cursor else { return };
@@ -7076,8 +7111,11 @@ mod tests {
     #[test]
     fn refused_catalog_command_names_itself_and_changes_nothing() {
         let mut a = app();
-        typed(&mut a, "CageEdit\n");
-        assert_eq!(last(&a), "CageEdit: not available in the native host yet");
+        typed(&mut a, "TracePicture\n");
+        assert_eq!(
+            last(&a),
+            "TracePicture: not available in the native host yet"
+        );
         assert!(a.scene.doc.objects.is_empty());
         assert!(a.scene.selected.is_empty());
         assert!(a.runner.active_name().is_none());
@@ -7290,8 +7328,11 @@ mod tests {
         // Unknown names say so; others are refused honestly.
         typed(&mut a, "\u{1b}Qqqzzz\n");
         assert_eq!(last(&a), "Unknown command: Qqqzzz");
-        typed(&mut a, "CageEdit\n");
-        assert_eq!(last(&a), "CageEdit: not available in the native host yet");
+        typed(&mut a, "TracePicture\n");
+        assert_eq!(
+            last(&a),
+            "TracePicture: not available in the native host yet"
+        );
     }
 
     fn cvs(a: &App, k: usize) -> (usize, usize, bool) {
