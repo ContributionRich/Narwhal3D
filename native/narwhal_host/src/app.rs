@@ -1184,6 +1184,7 @@ impl App {
                 | ChromeAction::AiSaveSettings
                 | ChromeAction::AiCancelSettings
                 | ChromeAction::AiSend
+                | ChromeAction::AiNewChat
                 | ChromeAction::AiDecide(_)
                 | ChromeAction::MenuOpened(_)
                 | ChromeAction::MenuClosed

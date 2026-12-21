@@ -351,6 +351,8 @@ pub enum Target {
     AiSave,
     /// AI settings: Cancel (discard the edits).
     AiCancel,
+    /// The AI panel's New Chat button.
+    AiNewChat,
     AiSend,
     AiDecide(bool),
     /// Any other chrome surface (panel backgrounds, headers): consumes clicks.
@@ -460,7 +462,11 @@ pub enum Action {
     /// AI panel (the host's): close the settings, discarding the edits (Cancel, or
     /// the Settings toggle while they are open).
     AiCancelSettings,
+    /// Send the message, or (while a turn is in flight: the button reads Cancel)
+    /// cancel the turn -- the host knows which.
     AiSend,
+    /// Start a new conversation.
+    AiNewChat,
     AiDecide(bool),
     /// Chrome-only state changed (hover, open submenu): repaint.
     Redraw,
@@ -2083,6 +2089,7 @@ impl Chrome {
             | Target::AiSave
             | Target::AiCancel
             | Target::AiSend
+            | Target::AiNewChat
             | Target::AiDecide(_))
                 if button == PointerButton::Left =>
             {

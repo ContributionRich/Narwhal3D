@@ -169,22 +169,8 @@ impl Chrome {
                 v.to_string()
             }
         };
-        // Top: the settings toggle.
+        // Top: the settings, when open (the Settings button is in the bottom row).
         let mut y = body[3] - pad;
-        let label = if p.settings_open {
-            "Settings (close)"
-        } else {
-            "Settings"
-        };
-        boxed(
-            l,
-            [x0, y - row, x1, y],
-            label,
-            Target::AiSettings,
-            "BORDER",
-            false,
-        )?;
-        y -= row + gap;
         if p.settings_open {
             let prov = p.providers.get(p.provider).map_or("?", |(_, n)| n.as_str());
             boxed(
@@ -266,26 +252,32 @@ impl Chrome {
             )?;
             y -= LINE * s + gap;
         }
-        // Bottom up: the message box and Send, then the approval card.
+        // Bottom up: the Python app's button row -- Send (Cancel while a turn is in
+        // flight), New Chat, Settings, three equal buttons -- then the message box.
         let mut b = body[1] + pad;
-        let send_w = (70.0 * s).min((x1 - x0) / 3.0);
-        boxed(
-            l,
-            [x1 - send_w, b, x1, b + row],
-            if p.busy { "Sending..." } else { "Send" },
-            Target::AiSend,
-            "ACCENT",
-            p.busy,
-        )?;
+        let bw = ((x1 - x0 - 2.0 * gap) / 3.0).max(0.0);
+        let settings = if p.settings_open { "Close settings" } else { "Settings" };
+        for (k, (label, target, edge, muted)) in [
+            (if p.busy { "Cancel" } else { "Send" }, Target::AiSend, "ACCENT", false),
+            ("New Chat", Target::AiNewChat, "BORDER", false),
+            (settings, Target::AiSettings, "BORDER", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let bx = x0 + k as f64 * (bw + gap);
+            boxed(l, [bx, b, bx + bw, b + row], label, target, edge, muted)?;
+        }
+        b += row + gap;
         let msg = if p.message.is_empty() && p.focus != Some(AiField::Message) {
-            "Ask the assistant...".to_string()
+            "Type a message...".to_string()
         } else {
             caret(AiField::Message, &p.message)
         };
-        let shown = tail_fit(&msg, x1 - send_w - gap - x0 - 12.0 * s, font, measure);
+        let shown = tail_fit(&msg, x1 - x0 - 12.0 * s, font, measure);
         boxed(
             l,
-            [x0, b, x1 - send_w - gap, b + row],
+            [x0, b, x1, b + row],
             &shown,
             Target::AiField(AiField::Message),
             edge(AiField::Message),
@@ -368,6 +360,7 @@ impl Chrome {
 
     pub(crate) fn ai_click(target: Target) -> Vec<Action> {
         let a = match target {
+            Target::AiNewChat => Action::AiNewChat,
             Target::AiSettings => Action::AiToggleSettings,
             Target::AiCancel => Action::AiCancelSettings,
             Target::AiProvider => Action::AiNextProvider,

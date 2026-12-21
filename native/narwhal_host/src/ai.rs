@@ -901,6 +901,20 @@ impl Assistant {
         }
     }
 
+    /// Cancels the turn in flight (the Python panel's Cancel: `invalidate("cancelled")`
+    /// -> the workflow's `cancel` op). The worker's late reply is dropped unread.
+    pub fn cancel(&mut self) -> Result<(), String> {
+        if self.worker.is_none() {
+            return Err("nothing to cancel".into());
+        }
+        self.worker = None;
+        self.ready = None;
+        let r = rpc(self.handle, &json!({"op":"cancel"}));
+        self.status = "idle";
+        self.say("status", "Cancelled");
+        r.map(|_| ())
+    }
+
     /// Whether a turn is in flight (for the host's frame pacing).
     pub fn busy(&self) -> bool {
         self.worker.is_some()

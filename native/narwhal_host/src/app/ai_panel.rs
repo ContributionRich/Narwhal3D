@@ -119,7 +119,28 @@ impl App {
                 self.hud.chrome_state.ai.focus = None;
                 Some(redraw())
             }
+            // While a turn is in flight the Send button reads Cancel (Python
+            // `send_is_cancel`).
+            ChromeAction::AiSend if self.ai_busy() => {
+                let r = self.assistant.as_mut().map(|a| a.cancel());
+                if let Some(Err(e)) = r {
+                    self.hud.chrome_state.ai.status = e;
+                }
+                self.sync_ai_panel();
+                Some(redraw())
+            }
             ChromeAction::AiSend => Some(self.ai_send()),
+            // New Chat: the conversation (and its workflow session, consent scope and
+            // pending review) is dropped; the next Send starts a fresh one.
+            ChromeAction::AiNewChat => {
+                self.assistant = None;
+                let p = &mut self.hud.chrome_state.ai;
+                p.lines.clear();
+                p.message.clear();
+                p.status = "New chat".into();
+                self.sync_ai_panel();
+                Some(redraw())
+            }
             ChromeAction::AiDecide(allow) => Some(self.ai_decide(*allow)),
             _ => None,
         }
@@ -912,5 +933,72 @@ mod tests {
             fake.1.lock().unwrap().len()
         );
         assert!(body.contains("tool_call_id"), "the result was sent: {body}");
+    }
+
+    /// P-G2: the panel's bottom row is Send / New Chat / Settings (the Python app's
+    /// buttons); while a turn is in flight Send reads Cancel and a real click on it
+    /// cancels the turn (its late reply is dropped); New Chat drops the conversation
+    /// and the next Send starts a fresh one.
+    #[test]
+    fn send_cancels_in_flight_and_new_chat_starts_over() {
+        use narwhal_host_chrome::Target;
+        struct Slow(Mutex<u32>);
+        impl Transport for Slow {
+            fn send(&self, _: u64, _: &Value, _: Option<String>) -> Value {
+                let n = {
+                    let mut n = self.0.lock().unwrap();
+                    *n += 1;
+                    *n
+                };
+                if n == 1 {
+                    std::thread::sleep(std::time::Duration::from_millis(800));
+                }
+                json!({ "raw": wire("Done.", &[]) })
+            }
+        }
+        let (w, h) = (1280u32, 800u32);
+        let mut a = app();
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.show_dock(DockTab::AiAssistant);
+        a.ai_config.model = "fixture".into();
+        a.ai_transport = Some(Arc::new(Slow(Mutex::new(0))));
+        let click = |a: &mut App, t: Target| {
+            a.hud.encode(w, h, &mut super::super::tests::mono).unwrap();
+            let r = a.hud.chrome.as_ref().unwrap().frame().rect_of(&t);
+            let r = r.unwrap_or_else(|| panic!("{t:?} not drawn"));
+            a.click((r[0] + r[2]) / 2.0, h as f64 - (r[1] + r[3]) / 2.0);
+        };
+        a.hud.chrome_state.ai.message = "first".into();
+        click(&mut a, Target::AiSend);
+        assert!(a.ai_busy(), "the turn is in flight");
+        assert!(a.hud.chrome_state.ai.busy);
+        click(&mut a, Target::AiSend); // reads Cancel now
+        assert!(!a.ai_busy(), "cancelled");
+        let lines = a.hud.chrome_state.ai.lines.clone();
+        assert!(lines.contains(&("status".into(), "Cancelled".into())), "{lines:?}");
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        settle(&mut a);
+        assert!(
+            !a.hud.chrome_state.ai.lines.iter().any(|l| l.1 == "Done."),
+            "the cancelled turn's late reply is dropped"
+        );
+        // The conversation goes on after a cancel.
+        a.hud.chrome_state.ai.message = "second".into();
+        click(&mut a, Target::AiSend);
+        settle(&mut a);
+        assert!(
+            a.hud.chrome_state.ai.lines.contains(&("assistant".into(), "Done.".into())),
+            "{:?}",
+            a.hud.chrome_state.ai.lines
+        );
+        // New Chat: an empty conversation, a fresh session on the next Send.
+        click(&mut a, Target::AiNewChat);
+        assert!(a.assistant.is_none());
+        assert!(a.hud.chrome_state.ai.lines.is_empty());
+        assert!(!a.hud.chrome_state.ai.settings_open);
+        click(&mut a, Target::AiSettings);
+        assert!(a.hud.chrome_state.ai.settings_open, "Settings sits in the same row");
     }
 }
