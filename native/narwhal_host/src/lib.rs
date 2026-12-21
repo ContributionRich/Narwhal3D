@@ -20,6 +20,7 @@ pub mod file_entry;
 pub mod geom;
 pub mod gumball;
 pub mod layout;
+pub mod load_open;
 pub mod mouse;
 pub mod pick;
 pub mod prefs;

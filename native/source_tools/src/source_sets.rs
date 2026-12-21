@@ -1101,6 +1101,14 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "the public allowlist includes the native load payload executor (#685) and its tests",
+        &[
+            "native/application_core/src/load_payload_executor.rs",
+            "native/application_core/include/narwhal_load_payload_executor.h",
+            "native/application_core/tests/load_payload_executor.rs",
+        ],
+    ),
+    (
         "the public allowlist includes the stage-S2 native document save shadow suite",
         &[
             "native/application_core/src/shadow_job_queue.rs",
