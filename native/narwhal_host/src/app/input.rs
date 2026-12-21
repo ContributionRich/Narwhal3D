@@ -130,7 +130,9 @@ impl App {
         if let Some(c) = self.chrome_input(input) {
             return Some(c);
         }
-        self.activate_at(x, y);
+        if self.hud.view_tab_at(x, y).is_none() {
+            self.activate_at(x, y);
+        }
         self.nav_refused = None;
         None
     }
@@ -639,7 +641,7 @@ mod viewports {
         a.context_menu();
         let (at, rows) = a.hud.choose_popup.clone().expect("the context menu");
         let k = rows.iter().position(|r| r.contains("Add items")).unwrap();
-        let r = crate::ui::choose_rows(at, &rows)[k];
+        let r = a.hud.choose_layout().unwrap().1[k];
         let ry = r[1] + r[3] / 2.0;
         assert!(r[0] < mid && mid < r[0] + r[2]);
         assert!(

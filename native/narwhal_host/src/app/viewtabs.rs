@@ -84,10 +84,16 @@ impl App {
                         }
                     })
                     .collect();
-                let tall = crate::ui::choose_rows([0.0, 0.0], &rows)
+                let tall = crate::ui::choose_rows([0.0, 0.0], &rows, self.hud.chrome_state.scale)
                     .last()
                     .map_or(0.0, |r| r[1] + r[3]);
-                let at = crate::ui::choose_fit([x, y - tall], &rows, self.width, self.height);
+                let at = crate::ui::choose_fit(
+                    [x, y - tall],
+                    &rows,
+                    self.width,
+                    self.height,
+                    self.hud.chrome_state.scale,
+                );
                 self.hud.choose_popup = Some((at, rows));
                 self.tab_add_menu = true;
                 self.sync();
@@ -219,7 +225,7 @@ mod tests {
         let n = a.scene.views.len();
         let row = |a: &App, k: usize| {
             let (at, rows) = a.hud.choose_popup.clone().unwrap();
-            let r = crate::ui::choose_rows(at, &rows)[k];
+            let r = a.hud.choose_layout().unwrap().1[k];
             (r[0] + 5.0, r[1] + r[3] / 2.0)
         };
         let (x, y) = tab(&a, "+");
@@ -234,6 +240,23 @@ mod tests {
         a.press_with(rx, ry, false, false);
         assert_eq!(a.scene.views.len(), n + 1);
         assert!(super::super::tests::last(&a).contains("New Layout is not implemented"));
+    }
+
+    #[test]
+    fn the_plus_tab_consumes_its_press() {
+        // The strip lies over the bottom panes: a press on "+" must not activate the
+        // pane under it before opening the menu.
+        let mut a = four_views();
+        let (x, y) = tab(&a, "+");
+        let under = a.scene.view_at(x, y).expect("a pane under the strip");
+        let other = (0..a.scene.views.len()).find(|&k| k != under).unwrap();
+        a.scene.active = other;
+        a.press_with(x, y, false, false);
+        assert!(a.hud.choose_popup.is_some());
+        assert_eq!(
+            a.scene.active, other,
+            "the + tab did not activate the pane under it"
+        );
     }
 
     use super::super::tests::typed;

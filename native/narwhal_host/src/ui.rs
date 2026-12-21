@@ -133,12 +133,19 @@ pub const POPUP_GREYED: char = '~';
 /// MEASURED ui_core popup.rs `layout`: a separator row is 9 px tall (items 22).
 pub const POPUP_SEPARATOR_H: f64 = 9.0;
 
-/// The window rects `[x, y, w, h]` of a choose popup's rows anchored at `at`: rows
-/// are `layer_popup::menu_row` tall and wide, separators [`POPUP_SEPARATOR_H`]; the
-/// popup widens to fit its longest label (estimated 0.6 em per char, + 2 x 16 px).
-pub fn choose_rows(at: [f64; 2], rows: &[String]) -> Vec<[f64; 4]> {
+/// MEASURED ui_core popup.rs `layout`: a popup is at least 200 logical px wide.
+pub const POPUP_MIN_W: f64 = 200.0;
+/// MEASURED ui_core popup.rs `layout`: a popup taller than 80 % of the window
+/// scrolls inside that height.
+pub const POPUP_MAX_H_FRAC: f64 = 0.8;
+
+/// The window rects `[x, y, w, h]` of a choose popup's rows anchored at `at`, at
+/// interface scale `s`: rows are `layer_popup::MENU_ROW_H` tall, separators
+/// [`POPUP_SEPARATOR_H`]; the popup is at least [`POPUP_MIN_W`] wide and widens to fit
+/// its longest label (estimated 0.6 em per char, + 2 x 16 px). Unscrolled.
+pub fn choose_rows(at: [f64; 2], rows: &[String], s: f64) -> Vec<[f64; 4]> {
     let longest = rows.iter().map(|r| r.chars().count()).max().unwrap_or(0) as f64;
-    let w = layer_popup::MENU_W.max(longest * 0.6 * FONT_PX + 32.0);
+    let w = (POPUP_MIN_W.max(longest * 0.6 * FONT_PX + 32.0) * s).round();
     let mut y = at[1];
     rows.iter()
         .map(|r| {
@@ -146,21 +153,28 @@ pub fn choose_rows(at: [f64; 2], rows: &[String]) -> Vec<[f64; 4]> {
                 POPUP_SEPARATOR_H
             } else {
                 layer_popup::MENU_ROW_H
-            };
+            } * s;
             y += h;
             [at[0], y - h, w, h]
         })
         .collect()
 }
 
+/// The visible height of a choose popup of `rows` in a window `height` px tall.
+pub fn choose_view_h(rows: &[String], height: f64, s: f64) -> f64 {
+    let full = choose_rows([0.0, 0.0], rows, s)
+        .last()
+        .map_or(0.0, |q| q[1] + q[3]);
+    full.min((POPUP_MAX_H_FRAC * height).floor())
+}
+
 /// `at` moved so a choose popup of `rows` fits a `width` x `height` window with a
-/// 4 px margin (MEASURED ui_core popup.rs `layout` clamps the same way).
-pub fn choose_fit(at: [f64; 2], rows: &[String], width: u32, height: u32) -> [f64; 2] {
-    let r = choose_rows([0.0, 0.0], rows);
-    let (w, h) = (
-        r.first().map_or(0.0, |q| q[2]),
-        r.last().map_or(0.0, |q| q[1] + q[3]),
-    );
+/// 4 px margin (MEASURED ui_core popup.rs `layout` clamps the same way; a popup taller
+/// than [`POPUP_MAX_H_FRAC`] of the window fits at that height and scrolls).
+pub fn choose_fit(at: [f64; 2], rows: &[String], width: u32, height: u32, s: f64) -> [f64; 2] {
+    let r = choose_rows([0.0, 0.0], rows, s);
+    let w = r.first().map_or(0.0, |q| q[2]);
+    let h = choose_view_h(rows, height as f64, s);
     let m = 4.0;
     [
         at[0].min(width as f64 - m - w).max(m),
@@ -362,6 +376,11 @@ pub struct HostUi {
     pub osnap_popup: Option<OsnapPopup>,
     /// The open "Choose object" menu: its top-left and row labels.
     pub choose_popup: Option<([f64; 2], Vec<String>)>,
+    /// The choose popup's scroll: the popup anchor it belongs to and its offset in px
+    /// (an offset for another anchor is stale: a new popup starts at the top).
+    pub choose_scroll: ([f64; 2], f64),
+    /// The window height the popup must fit (set on every resize).
+    pub win_h: f64,
     /// The open Properties picker: its top-left and rows (label, optional swatch).
     pub prop_popup: Option<PropPopup>,
     /// The open modal dialog, over everything (see `app::dialogs`).
@@ -560,6 +579,8 @@ impl HostUi {
             layer_popup: None,
             osnap_popup: None,
             choose_popup: None,
+            choose_scroll: ([f64::NAN; 2], 0.0),
+            win_h: 0.0,
             prop_popup: None,
             title_widths: Default::default(),
             dialog: None,
@@ -571,6 +592,7 @@ impl HostUi {
 
     /// Applies [`interface_scale`] for a `width` x `height` window when the policy is on.
     pub fn apply_interface_scale(&mut self, width: u32, height: u32) {
+        self.win_h = height as f64;
         if self.follow_interface_scale {
             let env = std::env::var(UI_SCALE_ENV).ok();
             self.chrome_state.scale =
@@ -578,10 +600,56 @@ impl HostUi {
         }
     }
 
+    /// The open choose popup's visible frame `[x, y, w, h]`, its row rects scrolled
+    /// into place, and the scroll offset.
+    pub fn choose_layout(&self) -> Option<([f64; 4], Vec<[f64; 4]>, f64)> {
+        let (at, rows) = self.choose_popup.as_ref()?;
+        let s = self.chrome_state.scale;
+        let full = choose_rows(*at, rows, s);
+        let view_h = if self.win_h > 0.0 {
+            choose_view_h(rows, self.win_h, s)
+        } else {
+            full.last().map_or(0.0, |q| q[1] + q[3] - at[1])
+        };
+        let total = full.last().map_or(0.0, |q| q[1] + q[3] - at[1]);
+        let off = if self.choose_scroll.0 == *at {
+            self.choose_scroll.1.clamp(0.0, (total - view_h).max(0.0))
+        } else {
+            0.0
+        };
+        let w = full.first().map_or(0.0, |q| q[2]);
+        let boxes = full
+            .iter()
+            .map(|q| [q[0], q[1] - off, q[2], q[3]])
+            .collect();
+        Some(([at[0], at[1], w, view_h], boxes, off))
+    }
+
+    /// Scrolls the open choose popup by `notches` wheel notches (positive: up) when
+    /// window pixel `x, y` is over it and it scrolls; true if it consumed the wheel.
+    pub fn choose_wheel(&mut self, x: f64, y: f64, notches: f64) -> bool {
+        let Some((f, boxes, off)) = self.choose_layout() else {
+            return false;
+        };
+        if !(x >= f[0] && x < f[0] + f[2] && y >= f[1] && y < f[1] + f[3]) {
+            return false;
+        }
+        let at = [f[0], f[1]];
+        let step = layer_popup::MENU_ROW_H * self.chrome_state.scale;
+        let total = boxes.last().map_or(0.0, |q| q[1] + q[3] + off - at[1]);
+        let max = (total - f[3]).max(0.0);
+        self.choose_scroll = (at, (off - notches * step).clamp(0.0, max));
+        true
+    }
+
     /// The row of the open "Choose object" menu under window pixel (x, y).
     pub fn choose_row_at(&self, x: f64, y: f64) -> Option<usize> {
-        let (at, rows) = self.choose_popup.as_ref()?;
-        choose_rows(*at, rows)
+        let (_, rows) = self.choose_popup.as_ref()?;
+        let (f, boxes, _) = self.choose_layout()?;
+        if !(y >= f[1] && y < f[1] + f[3]) {
+            return None;
+        }
+        boxes
             .iter()
             .position(|r| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3])
             .filter(|&k| rows[k] != POPUP_SEPARATOR && !rows[k].starts_with(POPUP_GREYED))
@@ -869,9 +937,11 @@ impl HostUi {
             }
             return Click::Band;
         }
-        if let Some((at, rows)) = self.choose_popup.take() {
-            for (k, r) in choose_rows(at, &rows).into_iter().enumerate() {
-                if x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3] {
+        if let Some((f, boxes, _)) = self.choose_layout() {
+            self.choose_popup = None;
+            let inside = y >= f[1] && y < f[1] + f[3];
+            for (k, r) in boxes.into_iter().enumerate() {
+                if inside && x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3] {
                     return Click::Choose(k);
                 }
             }
@@ -1710,18 +1780,27 @@ impl HostUi {
             }
         }
         // The "Choose object" menu, over the chrome.
-        if let Some((at, rows)) = &self.choose_popup {
+        if let (Some((_, rows)), Some((frame, boxes, off))) =
+            (&self.choose_popup, self.choose_layout())
+        {
             let r = |q: [f64; 4]| flip([q[0], q[1], q[0] + q[2], q[1] + q[3]]);
-            let boxes = choose_rows(*at, rows);
-            let last = boxes.last().copied().unwrap_or([at[0], at[1], 0.0, 0.0]);
-            let frame = [at[0], at[1], last[2], last[1] + last[3] - at[1]];
             l.rect(r(frame), token("CONSOLE_BG"))?;
+            let ps = self.chrome_state.scale;
+            l.clip_push(
+                frame[0] as i32,
+                (h - frame[1] - frame[3]) as i32,
+                frame[2].ceil() as i32,
+                frame[3].ceil() as i32,
+            )?;
             for (k, label) in rows.iter().enumerate() {
                 let q = boxes[k];
+                if q[1] + q[3] <= frame[1] || q[1] >= frame[1] + frame[3] {
+                    continue;
+                }
                 if label == POPUP_SEPARATOR {
                     let m = q[1] + q[3] / 2.0;
                     l.rect(
-                        r([q[0] + 6.0, m, q[2] - 12.0, 1.0]),
+                        r([q[0] + 6.0 * ps, m, q[2] - 12.0 * ps, ps.round().max(1.0)]),
                         token("CONSOLE_BORDER"),
                     )?;
                     continue;
@@ -1742,12 +1821,24 @@ impl HostUi {
                     token("CONSOLE_TEXT")
                 };
                 l.text(
-                    q[0] + 10.0,
-                    h - (q[1] + 16.0),
-                    FONT_PX,
+                    q[0] + 10.0 * ps,
+                    h - (q[1] + 16.0 * ps),
+                    FONT_PX * ps,
                     0,
                     ink,
                     label.as_bytes(),
+                )?;
+            }
+            l.clip_pop()?;
+            // A scrolling popup shows its position (OURS: a thin bar at the right edge).
+            let total = boxes.last().map_or(0.0, |q| q[1] + q[3] + off - frame[1]);
+            if total > frame[3] + 0.5 {
+                let bar_h = (frame[3] * frame[3] / total).max(8.0 * ps);
+                let y0 = frame[1] + off / (total - frame[3]) * (frame[3] - bar_h);
+                let bw = 3.0 * ps;
+                l.rect(
+                    r([frame[0] + frame[2] - bw - ps, y0, bw, bar_h]),
+                    token("CONSOLE_BORDER"),
                 )?;
             }
         }
@@ -1930,6 +2021,41 @@ impl Overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn choose_popups_are_200_wide_scale_and_scroll_past_80_percent() {
+        let rows: Vec<String> = (0..40).map(|k| format!("Row {k}")).collect();
+        // MEASURED ui_core popup.rs: at least 200 logical px, scaled.
+        assert_eq!(choose_rows([0.0, 0.0], &rows, 1.0)[0][2], 200.0);
+        let r2 = choose_rows([0.0, 0.0], &rows, 2.0);
+        assert_eq!((r2[0][2], r2[0][3]), (400.0, 2.0 * layer_popup::MENU_ROW_H));
+        // 40 rows x 22 = 880 px, taller than 80 % of 800: fits at 640 and scrolls.
+        let mut ui = HostUi::default();
+        ui.win_h = 800.0;
+        let at = choose_fit([10.0, 500.0], &rows, 1280, 800, 1.0);
+        assert_eq!(at[1], 800.0 - 4.0 - 640.0);
+        ui.choose_popup = Some((at, rows.clone()));
+        let (f, boxes, off) = ui.choose_layout().unwrap();
+        assert_eq!((f[3], off), (640.0, 0.0));
+        assert_eq!(boxes[0][1], at[1]);
+        // Rows below the frame are not hit; the wheel scrolls them in.
+        let below = boxes[35];
+        assert_eq!(ui.choose_row_at(below[0] + 5.0, below[1] + 5.0), None);
+        let (cx, cy) = (f[0] + 5.0, f[1] + 5.0);
+        assert!(ui.choose_wheel(cx, cy, -100.0));
+        let (_, boxes, off) = ui.choose_layout().unwrap();
+        assert_eq!(off, 880.0 - 640.0, "clamped at the end");
+        let last = boxes[39];
+        assert_eq!(last[1] + last[3], f[1] + f[3]);
+        assert_eq!(ui.choose_row_at(last[0] + 5.0, last[1] + 5.0), Some(39));
+        assert!(
+            !ui.choose_wheel(f[0] + f[2] + 5.0, cy, 1.0),
+            "off the popup"
+        );
+        // A new popup starts at the top.
+        ui.choose_popup = Some(([20.0, 20.0], rows));
+        assert_eq!(ui.choose_layout().unwrap().2, 0.0);
+    }
 
     /// 7 px per character: enough for layout tests.
     fn mono(t: &str, _: f64) -> f64 {

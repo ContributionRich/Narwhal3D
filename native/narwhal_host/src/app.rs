@@ -4620,7 +4620,11 @@ impl App {
                 ..Default::default()
             };
         }
-        self.activate_at(x, y);
+        // The viewport tab strip consumes its press: a tab (or "+") never activates
+        // the pane under the strip first.
+        if popup_open || self.hud.view_tab_at(x, y).is_none() {
+            self.activate_at(x, y);
+        }
         if self.hud.choose_popup.is_none()
             && self.hud.prop_popup.is_none()
             && self.hud.osnap_popup.is_none()

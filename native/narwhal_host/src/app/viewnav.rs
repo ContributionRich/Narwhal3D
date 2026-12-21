@@ -52,12 +52,23 @@ impl App {
     /// The wheel at window pixel `(x, y)`: activates the view under it, then zooms
     /// about the cursor (or dollies with Alt). `notches > 0` is toward the screen.
     pub fn wheel(&mut self, x: f64, y: f64, notches: f64, mods: u32) -> Changed {
+        // A popup taller than the window allows scrolls under the wheel (MEASURED ui_core
+        // popup.rs), and a wheel over any open popup never reaches the camera.
+        if self.hud.choose_wheel(x, y, notches) {
+            let mut c = self.cursor(x, y);
+            c.redraw = true;
+            return c;
+        }
         if let Some(c) = self.tab_wheel(x, y, notches) {
             return c;
         }
         // UI-06: a wheel over the category strip scrolls it, not the camera.
         if notches != 0.0 {
-            let wheel = narwhal_host_chrome::Input::Wheel { x, y, down: notches < 0.0 };
+            let wheel = narwhal_host_chrome::Input::Wheel {
+                x,
+                y,
+                down: notches < 0.0,
+            };
             if let Some(c) = self.chrome_input(wheel) {
                 return c;
             }
