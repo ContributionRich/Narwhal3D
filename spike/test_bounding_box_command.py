@@ -802,7 +802,7 @@ class BoundingBoxFailureRefusalTests(unittest.TestCase):
             "undo": {"UndoStack": object}, "user_text": {"KEYS": ()},
         }
         for n in ("bridge kernel native_document_adapter selection_state curve_inputs coil conics catenary "
-                  "tween handlecurve gumball native_metadata native_revolve model undo divide project extend "
+                  "handlecurve gumball native_metadata native_revolve model undo divide project extend "
                   "trim offset intersect fillet blend curve_bool planar_area user_text nearest named_cplanes "
                   "layer_states alias_table document_clipboard state surface_commands solid_commands "
                   "display_commands import_commands subd_commands mesh_commands drafting_commands "

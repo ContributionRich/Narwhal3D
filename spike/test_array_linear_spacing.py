@@ -171,7 +171,7 @@ def _load_commands_module(test_case):
     _set_mod("narwhal3d.kernel", kernel_stub)
 
     for dummy_name in (
-        "curve_inputs", "coil", "conics", "catenary", "tween", "handlecurve",
+        "curve_inputs", "coil", "conics", "catenary", "handlecurve",
         "nurbs_data", "gumball", "native_extrude_plan", "native_metadata",
         "native_primitive_modes", "native_project", "native_revolve",
         "native_transform_normal", "model", "divide", "project",

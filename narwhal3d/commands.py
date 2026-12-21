@@ -20,7 +20,6 @@ from . import curve_inputs
 from . import coil
 from . import conics
 from . import catenary
-from . import tween
 from . import handlecurve
 # a NURBS curve's order, knots and control points in one rhino3dm call (the Offset
 # preview's memo key reads them every frame).
@@ -8706,15 +8705,17 @@ class TweenCurvesCmd(Command):
         number = int(number_value)
         if number != number_value or number < 1:
             return "TweenCurves: Number must be a whole number >= 1", True
+        from . import native_tween
+        settings = {}
         try:
             if method == "SamplePoints":
                 sample_value=float(self.opt.get("SampleNumber",100));sample_number=int(sample_value)
                 if sample_number!=sample_value:raise ValueError("SampleNumber must be a whole number")
-                curves=tween.sample_point_tweens(first,second,number,sample_number,flip=self._flip)
+                settings = {"sample_number": sample_number}
             elif method == "Refit":
-                curves = tween.refit_tweens(first, second, number, tolerance=_document_tolerance(ctx), flip=self._flip)
-            else:
-                curves = tween.compatible_tweens(first, second, number, flip=self._flip)
+                settings = {"sample_number": 200, "tolerance": _document_tolerance(ctx)}
+            curves = native_tween.tween_curves(first, second, number, method=method,
+                                               flip=self._flip, **settings)
         except ValueError as exc:
             return f"TweenCurves: {exc}", True
         output_layer = self.opt.get("OutputLayer", "CurrentLayer")

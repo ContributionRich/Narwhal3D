@@ -4,7 +4,7 @@ import rhino3dm as r3
 ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); pkg=types.ModuleType("narwhal3d"); pkg.__path__=[os.path.join(ROOT,"narwhal3d")]; sys.modules["narwhal3d"]=pkg
 def load(name):
     spec=importlib.util.spec_from_file_location("narwhal3d."+name,os.path.join(ROOT,"narwhal3d",name+".py")); mod=importlib.util.module_from_spec(spec); sys.modules["narwhal3d."+name]=mod; setattr(pkg,name,mod); spec.loader.exec_module(mod); return mod
-load("cplane"); bridge=load("bridge"); model=load("model"); load("options"); tween=load("tween"); commands=load("commands")
+load("cplane"); bridge=load("bridge"); model=load("model"); load("options"); tween=load("native_tween").tween_curves; commands=load("commands")
 checks=[]
 def check(v,label): checks.append((bool(v),label))
 def curve(y,count=4): return r3.NurbsCurve.CreateControlPointCurve([r3.Point3d(i,y,(i%2)*0.5) for i in range(count)],3)
@@ -40,7 +40,7 @@ report_a=r3.NurbsCurve.CreateControlPointCurve([
 report_b=r3.NurbsCurve.CreateControlPointCurve([
     r3.Point3d(7.5017,9.3772,0),r3.Point3d(6.6919,5.4132,0),
     r3.Point3d(7.5017,-10.4854,0)],2)
-fixed=tween.sample_point_tweens(report_a,report_b,1,64)
+fixed=tween(report_a,report_b,1,method="SamplePoints",sample_number=64)
 check(len(fixed)==1 and fixed[0].Degree==3 and not fixed[0].IsPolyline(),
       "degree/count-incompatible report curves tween successfully with SamplePoints")
 check("tweencurves" in commands.COMMANDS,"TweenCurves is registered")
@@ -133,7 +133,7 @@ lmsg,ldone=lcmd.execute(lctx)
 check(ldone and not lctx.made and "could not converge" in lmsg,
       f"Refit refuses 199-lobe between-samples excursion instead of accepting straight line ({lmsg!r})")
 lobe_a19,lobe_b19=make_lobe_curve(19,0.0,0.8),make_lobe_curve(19,10.0,0.8)
-ref_lobe=tween.refit_tweens(lobe_a19,lobe_b19,1,tolerance=tol,sample_number=20)[0]
+ref_lobe=tween(lobe_a19,lobe_b19,1,method="Refit",tolerance=tol,sample_number=20)[0]
 prep_rl=nearest.PreparedCurve(ref_lobe)
 peak_err=max(prep_rl.closest(r3.Point3d(0.5*(lobe_a19.PointAt(k+0.5).X+lobe_b19.PointAt(k+0.5).X),
                                         0.5*(lobe_a19.PointAt(k+0.5).Y+lobe_b19.PointAt(k+0.5).Y),
