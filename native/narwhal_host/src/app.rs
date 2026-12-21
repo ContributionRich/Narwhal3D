@@ -51,6 +51,7 @@ mod previews;
 mod print_out;
 mod project;
 mod selcmds;
+mod viewcmds;
 pub use ai_panel::service_ai_capture;
 pub use picture::service_capture;
 mod history_cplanes;
@@ -532,7 +533,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 94] = [
+pub const HOST_RUN_COMMANDS: [&str; 96] = [
     "Text",
     "Leader",
     "Dim",
@@ -624,6 +625,8 @@ pub const HOST_RUN_COMMANDS: [&str; 94] = [
     "SelNonManifold",
     "SelShortCrv",
     "SelSmall",
+    "Zoom",
+    "Plan",
     "CopyToClipboard",
     "Cut",
     "Paste",
@@ -3146,6 +3149,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.selc_command(word) {
+            return c;
+        }
+        if let Some(c) = self.zoom_plan_command(line) {
             return c;
         }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {

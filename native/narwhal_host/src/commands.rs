@@ -121,8 +121,6 @@ pub const NOT_YET: &str = "not available in the native host yet";
 /// removed. Wiring these command families is the rest of #1303.
 pub const NATIVE_HOST_REFUSED: &[&str] = &[
     "select",
-    "zoom",
-    "plan",
     "showselected",
     "unlockselected",
     "rename",
