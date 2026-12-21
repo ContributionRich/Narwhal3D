@@ -590,7 +590,8 @@ pub const HOST_RUN_COMMANDS: [&str; 76] = [
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
-pub const HOST_CHROME_KEYS: [&str; 24] = [
+pub const HOST_CHROME_KEYS: [&str; 25] = [
+    "viewcube",
     "units",
     "print",
     "picture",
@@ -1158,6 +1159,10 @@ impl App {
         let mut words = line.split_whitespace();
         let name = words.next()?.trim_start_matches(['_', '-', '!']);
         let s = &mut self.scene;
+        if name.eq_ignore_ascii_case("ViewCube") {
+            self.hud.view_cube_enabled = !self.hud.view_cube_enabled;
+            return Some(Ok(()));
+        }
         if name.eq_ignore_ascii_case("MaxViewport") {
             s.maximize(!s.maximized);
             return Some(Ok(()));
@@ -2040,7 +2045,27 @@ impl App {
         }
         self.sync_cplane();
         let occluder = self.mode.opaque().then_some(&self.scene.shaded);
+        self.hud.view_cubes = self
+            .scene
+            .visible_views()
+            .into_iter()
+            .filter_map(|k| {
+                let mut cube = crate::view_cube::Cube::new(
+                    &self.scene.views[k].camera,
+                    [self.width, self.height],
+                    self.hud.chrome_state.scale,
+                    self.hud.view_cube_enabled,
+                )?;
+                if let Some((x, y)) = self.cursor {
+                    if let Some(hit) = cube.hit(x, y) {
+                        cube.hover = [hit.face, hit.cell_u, hit.cell_v];
+                    }
+                }
+                Some((k, cube))
+            })
+            .collect();
         let mut marks = Marks::default();
+
         let cams: Vec<&crate::camera::Camera> = self
             .scene
             .visible_views()
@@ -4540,7 +4565,32 @@ impl App {
                 ..Default::default()
             };
         }
-        let mut changed = match self.hud.click(x, y, self.width, self.height) {
+        let click = self.hud.click(x, y, self.width, self.height);
+        if matches!(click, Click::Viewport) {
+            if let Some((pane, hit)) = self
+                .hud
+                .view_cubes
+                .iter()
+                .find_map(|(pane, cube)| cube.hit(x, y).map(|hit| (*pane, hit)))
+            {
+                self.scene.active = pane;
+                let cam = self.scene.camera_mut();
+                if hit.axis != 0 {
+                    cam.axis_view(hit.quat);
+                    self.scene.views[pane].name =
+                        narwhal_ui_core::view_cube::FACE_NAMES[hit.face as usize].to_string();
+                } else {
+                    cam.rotation = hit.quat;
+                }
+                self.sync();
+                return Changed {
+                    redraw: true,
+                    upload: true,
+                    ..Default::default()
+                };
+            }
+        }
+        let mut changed = match click {
             Click::Band => Changed {
                 redraw: true,
                 ..Default::default()

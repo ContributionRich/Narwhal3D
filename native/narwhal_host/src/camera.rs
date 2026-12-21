@@ -183,6 +183,19 @@ fn axis_angle(axis: P3, angle: f64) -> [f64; 4] {
 }
 
 impl Camera {
+    /// OURS (#1099 feature contract): native axis-view operator: keep framing, align the construction grid with
+    /// the snapped camera axes. Edge/corner navigation deliberately bypasses this.
+    pub fn axis_view(&mut self, rotation: [f64; 4]) {
+        self.rotation = rotation;
+        self.parallel = true;
+        self.cplane = [
+            [0.0; 3],
+            rotate(rotation, [1.0, 0.0, 0.0]),
+            rotate(rotation, [0.0, 1.0, 0.0]),
+            rotate(rotation, [0.0, 0.0, 1.0]),
+        ];
+    }
+
     /// OURS: the default perspective direction (looking down from the front-right).
     pub fn new(width: f64, height: f64) -> Self {
         let q = qmul(
