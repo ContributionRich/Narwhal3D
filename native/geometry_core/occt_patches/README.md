@@ -187,9 +187,10 @@ signatures bit-identical; only the keys' orientations differed. The move code bu
 candidates from those keys. Keeping the REVERSED keys in the copy instead makes the session
 refuse bug #103/#104 moves and changes goldens #1/#2/#24/#26, so the validated form is
 FORWARD. `prepare_move_source` now keys every sub-shape FORWARD (`map_forward_shapes`), and
-`isolated_move_source` keeps each key's orientation. The test hook
-`move_sources_key_sub_shapes_forward_in_every_path` goes RED on the official kernel without
-either part.
+`isolated_move_source` keeps each key's orientation (defensive: with FORWARD keys the copy
+already matches). `move_sources_key_sub_shapes_forward_in_every_path` goes RED on the
+official kernel without the FORWARD keying, and `edit_session_matches_stateless` goes RED
+on the 584 kernel without it.
 
 With the fix: `geometry_core` passes on the official kernel (217 + 2 ignored), on the 578
 series and on all 584 patches (218 + 2 ignored each). `test_native_recipe_replay` (all
