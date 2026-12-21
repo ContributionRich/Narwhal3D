@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "count": 4827,
+  "count": 4818,
   "sites": [
     {
       "file": "blender_patches/apply_deferred_first_present.py",
@@ -5404,16 +5404,6 @@
     },
     {
       "file": "narwhal3d/pick_candidates.py",
-      "symbol": "bmesh",
-      "occurrence": 1
-    },
-    {
-      "file": "narwhal3d/pick_candidates.py",
-      "symbol": "bmesh.new",
-      "occurrence": 1
-    },
-    {
-      "file": "narwhal3d/pick_candidates.py",
       "symbol": "bpy",
       "occurrence": 1
     },
@@ -5461,31 +5451,6 @@
       "file": "narwhal3d/pick_candidates.py",
       "symbol": "bpy.data.objects.get",
       "occurrence": 6
-    },
-    {
-      "file": "narwhal3d/pick_candidates.py",
-      "symbol": "mathutils",
-      "occurrence": 1
-    },
-    {
-      "file": "narwhal3d/pick_candidates.py",
-      "symbol": "mathutils",
-      "occurrence": 2
-    },
-    {
-      "file": "narwhal3d/pick_candidates.py",
-      "symbol": "mathutils",
-      "occurrence": 3
-    },
-    {
-      "file": "narwhal3d/pick_candidates.py",
-      "symbol": "mathutils.bvhtree",
-      "occurrence": 1
-    },
-    {
-      "file": "narwhal3d/pick_candidates.py",
-      "symbol": "mathutils.bvhtree",
-      "occurrence": 2
     },
     {
       "file": "narwhal3d/picture.py",
@@ -20251,16 +20216,6 @@
       "file": "spike/test_pick_candidates.py",
       "symbol": "mathutils",
       "occurrence": 2
-    },
-    {
-      "file": "spike/test_pick_candidates.py",
-      "symbol": "mathutils",
-      "occurrence": 3
-    },
-    {
-      "file": "spike/test_pick_candidates.py",
-      "symbol": "mathutils.bvhtree",
-      "occurrence": 1
     },
     {
       "file": "spike/test_pick_click_local.py",

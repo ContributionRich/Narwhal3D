@@ -4,7 +4,7 @@
       --python spike/test_pick_candidates.py -- --mutations
 
 Requires the existing packaged Rust selection core (or NARWHAL_SELECTION_CORE).
-Actual r3 geometry, Blender objects, view3d_utils and mathutils BVHs; the small
+Actual r3 geometry, Blender objects, view3d_utils and the Rust triangle BVH; the small
 adapter supplies display samples/parts, not ui.py or the application lifecycle.
 Box triangles are viewport data only, never substituted for document geometry.
 Known edge-only shaded occlusion regression is a hard assertion, not an xfail.
@@ -20,7 +20,6 @@ from unittest.mock import patch
 import bpy
 import bpy_extras.view3d_utils as v3u
 from mathutils import Matrix, Vector
-from mathutils.bvhtree import BVHTree
 import rhino3dm as r3
 
 sys.dont_write_bytecode = True
@@ -258,10 +257,10 @@ class PickCandidateTests(unittest.TestCase):
         box = self.ui.box('interior')
         candidates, _, _ = picker.collect(self.ui, 'part')
         top = next(c for c in candidates if c.key == (box.name, 'Face', 1))
-        self.assertIsInstance(top.tree, BVHTree)
+        self.assertIsInstance(top.tree, native.TriangleBvh)
         origin = v3u.region_2d_to_origin_3d(self.region, self.rv, (452, 300))
         ray = v3u.region_2d_to_vector_3d(self.region, self.rv, (452, 300))
-        self.assertIsNotNone(top.tree.ray_cast(origin, ray)[0])
+        self.assertIsNotNone(top.tree.ray_cast(origin, ray, 1e6))
         self.assertIn(top.key, self.keys('part', (452, 300)))
         self.assertEqual(self.keys('object', (452, 300)), [(box.name, 'Object', 0)])
         self.assertEqual(self.keys('part', (750, 550)), [])
@@ -721,8 +720,8 @@ def mutations():
          'test_hidden_locked_and_missing_display_objects_filtered_after_cache'),
         ('pick_candidates', 'and ui.bridge.display_visible(ob)', 'and True',
          'test_hidden_locked_and_missing_display_objects_filtered_after_cache'),
-        ('pick_candidates', '    if triangles:\n        tree = BVHTree.FromPolygons',
-                 '    if False:\n        tree = BVHTree.FromPolygons',
+        ('pick_candidates', '    if triangles:\n        tree = TriangleBvh(vertices)',
+                 '    if False:\n        tree = TriangleBvh(vertices)',
          'test_face_interior_uses_actual_bvh_not_boundary_distance'),
         ('pick_candidates', "spans.extend(t + (t[0],) for t in candidate.triangles)", 'pass',
          'test_edge_and_both_adjacent_faces_inside_aperture'),
@@ -756,15 +755,19 @@ def mutations():
         ('pick_candidates', "                            else ui._brep_parts_all(set(reached)))",
          "                            else ui._brep_parts_all())",
          'test_first_pick_extracts_only_solids_reaching_the_cursor_with_identical_hits'),
-        ('pick_candidates', 'return depth_tree.ray_cast(Vector(start), direction, length)[0], slack',
-         'return depth_tree.ray_cast(origin, direction, limit)[0], 0.0',
-         'test_shaded_edge_on_its_own_face_survives_a_far_ortho_near_plane'),
+        # The Rust BVH is binary64, so an unclipped far-plane ray no longer misplaces
+        # an edge's own face (the binary32 Blender BVH did); the occluder cast itself
+        # is what must hold.
+        ('pick_candidates', 'return depth_tree.ray_cast(start, direction, length), slack',
+         'return None, slack',
+         'test_shaded_hidden_edge_stays_hidden_with_a_far_ortho_near_plane'),
         ('pick_candidates', 'if depth > front_depth + max(1e-5 * max(1.0, abs(front_depth)), slack):',
          'if depth > front_depth + max(1e-5 * max(1.0, abs(front_depth)), 1.0):',
          'test_shaded_hidden_edge_stays_hidden_with_a_far_ortho_near_plane'),
-        ('pick_candidates', 'record(index, point, 0.0, front)', 'record(index, point, 0.0)',
-         'test_shaded_face_centre_clicks_select_the_front_cube_in_perspective'),
-        ('pick_candidates', 'tree.ray_cast(origin, direction, limit)[0] is None',
+        # test_shaded_face_centre_clicks_select_the_front_cube_in_perspective has no probe:
+        # the binary32 re-projection error it caught cannot occur in the binary64 Rust
+        # BVH, and no single-line source break of the current path turns it RED.
+        ('pick_candidates', 'tree.ray_cast(origin, direction, limit) is None',
          'True', 'test_crossing_uses_drawn_faces_not_the_bounding_box'),
     ]
     controls = unittest.TestSuite(PickCandidateTests(test) for test in dict.fromkeys(

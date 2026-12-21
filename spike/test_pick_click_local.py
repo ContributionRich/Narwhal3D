@@ -239,12 +239,12 @@ def mutations():
     original = base.picker
     source = base.SOURCES['pick_candidates']
     probes = (
-        # Two independent protections keep this edge: the ortho anchoring and the Rust
-        # occlusion-ray clip + binary32 slack. Each alone suffices, so remove both.
-        ((('origin += target - (origin + direction * (target - origin).dot(direction))', 'pass'),
-          ('return depth_tree.ray_cast(Vector(start), direction, length)[0], slack',
-           'return depth_tree.ray_cast(origin, direction, limit)[0], 0.0')),
-         None, 'test_translated_orthographic_edge_does_not_occlude_itself'),
+        # The ortho anchoring and the occlusion-ray clip guarded binary32 Blender BVH
+        # error, which the binary64 Rust BVH does not have (removing both stays GREEN).
+        # What keeps the edge now is that equal depths compare equal.
+        ('if depth > front_depth + max(1e-5 * max(1.0, abs(front_depth)), slack):',
+         'if depth > front_depth - 1e-9:',
+         'test_translated_orthographic_edge_does_not_occlude_itself'),
         ("depth_tree = _cache['depth_tree'] if space.shading.type != 'WIREFRAME' else None",
          'depth_tree = None', 'test_rear_visible_far_left_is_not_visible_at_center'),
         ('xy = projected[:2]', 'xy = (x, y)',
@@ -255,12 +255,12 @@ def mutations():
          'test_perspective_hit_has_correct_world_depth'),
         ("and _cache.get('signature') == signature", 'and True',
          'test_display_revision_invalidates_visibility_without_doc_change'),
-        ('origin, end = a.xyz / a.w, b.xyz / b.w',
-         'origin, end = 2 * a.xyz / a.w - b.xyz / b.w, b.xyz / b.w',
+        ('origin, end = a[:3] / a[3], b[:3] / b[3]',
+         'origin, end = 2 * a[:3] / a[3] - b[:3] / b[3], b[:3] / b[3]',
          'test_clipped_front_does_not_occlude_visible_hit'),
         ('if local is None:', 'if True:',
          'test_large_scene_only_local_rows_reach_native_distance'),
-        ('point = candidates[index].tree.ray_cast(origin, direction, limit)[0]',
+        ('point = candidates[index].tree.ray_cast(origin, direction, limit)',
          'point = (0, 0, 0)', 'test_sparse_mesh_bounds_do_not_fill_empty_center'),
         ('for index, hit in zip(indices, measured):',
          'for index, hit in dict(reversed(tuple(zip(indices, measured)))).items():',
@@ -513,7 +513,7 @@ def _gui_perspective(h):
     ray_direction = v3u.region_2d_to_vector_3d(h.REGION, rv, xy)
     h.RESULT['perspective_farleft'] = dict(selection=h.ui.selection_names(),
         candidates=[c.key for c in pick_candidates.at(h.ui, h.AREA, h.SPACE, h.REGION, *xy)],
-        rear_ray=[tuple(c.tree.ray_cast(ray_origin, ray_direction)[0] or ())
+        rear_ray=[tuple(c.tree.ray_cast(ray_origin, ray_direction, 1e6) or ())
                   for c in candidates if c.key[0] == rear and c.tree is not None])
     print('PERSPECTIVE_FARLEFT', h.RESULT['perspective_farleft'], flush=True)
     h.check(h.selection_menu.current() is None and h.ui.selection_names() == [rear],
