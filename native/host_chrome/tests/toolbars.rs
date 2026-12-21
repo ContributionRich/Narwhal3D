@@ -800,3 +800,130 @@ fn recent_files_survive_show_unavailable_toggle() {
     c.set_view_prefs(ThemeId::Light, 0, 100, true);
     assert_eq!(listed(&c).map(|v| v.len()), Some(2));
 }
+
+/// Today's app has no flyout data for the linked toolbars outside the 28 (`toolbar_data.FLYOUTS`
+/// holds 28; `sidebar_flyout_rows` gives `[]` and the app logs "<name> toolbar is
+/// unavailable"). The native chrome shows exactly that: nothing opens, it says so.
+#[test]
+fn linked_toolbars_without_flyout_data_are_unavailable_like_todays_app() {
+    let tabs = content::toolbar_tabs().unwrap();
+    let c = Chrome::new(&registry(&[])).unwrap();
+    let mut linked = BTreeSet::new();
+    for (_, buttons) in &tabs {
+        linked.extend(buttons.iter().filter_map(|b| b.link.clone()));
+    }
+    // The Standard tab holds today's favorites; the other tabs link further.
+    let missing: Vec<&String> = linked
+        .iter()
+        .filter(|l| !c.flyouts().contains_key(*l))
+        .collect();
+    assert!(missing.len() == 35, "{missing:?}");
+    let mut driven = 0;
+    for (name, buttons) in &tabs {
+        let mut c = Chrome::new(&registry(&[])).unwrap();
+        let s = ChromeState {
+            active_tab: Some(name.clone()),
+            ..ChromeState::default()
+        };
+        lay(&mut c, &s);
+        for (i, b) in buttons.iter().enumerate() {
+            let Some(link) = &b.link else { continue };
+            if c.flyouts().contains_key(link) || c.frame().rect_of(&Target::ToolFlyout(i)).is_none()
+            {
+                continue;
+            }
+            let a = press(&mut c, &Target::ToolFlyout(i), PointerButton::Left);
+            assert_eq!(
+                a,
+                [
+                    Action::NotImplemented(format!("{link} toolbar")),
+                    Action::Redraw
+                ]
+            );
+            assert_eq!(c.open_flyout(), None, "{link}");
+            driven += 1;
+        }
+    }
+    assert!(driven >= 10, "{driven}");
+}
+
+/// MEASURED ui.py `_draw_left_sidebar`: the linked corner plate is the light accent on
+/// hover and the BORDER colour while pressed (`SIDEBAR_FLYOUT_PRESSED_COLOR`); it is not
+/// lit just because its flyout is open; the press ends when the pointer moves on.
+#[test]
+fn linked_corner_press_state_matches_todays_plate() {
+    let tabs = content::toolbar_tabs().unwrap();
+    let (name, idx, link) = tabs
+        .iter()
+        .find_map(|(n, bs)| {
+            let ci = Chrome::new(&registry(&[])).ok()?;
+            bs.iter().enumerate().find_map(|(i, b)| {
+                let l = b.link.clone()?;
+                (!ci.flyouts().contains_key(&l) && i < 6).then(|| (n.clone(), i, l))
+            })
+        })
+        .expect("an unavailable linked tool near the top");
+    let _ = link;
+    let mut c = Chrome::new(&registry(&[])).unwrap();
+    let s = ChromeState {
+        active_tab: Some(name),
+        ..ChromeState::default()
+    };
+    let plate = |c: &mut Chrome| -> Vec<[f32; 4]> {
+        let ops = lay(c, &s);
+        let r = c.frame().rect_of(&Target::ToolFlyout(idx)).unwrap();
+        ops.iter()
+            .filter_map(|o| match o {
+                PaintOp::Rect { rect, color }
+                    if (rect[0] as f64 - r[0]).abs() < 1.5
+                        && (rect[1] as f64 - r[1]).abs() < 1.5 =>
+                {
+                    Some(*color)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    lay(&mut c, &s);
+    let idle = plate(&mut c);
+    hover(&mut c, &Target::ToolFlyout(idx));
+    let hovered = plate(&mut c);
+    press(&mut c, &Target::ToolFlyout(idx), PointerButton::Left);
+    let pressed = plate(&mut c);
+    assert_eq!(hovered.len(), idle.len() + 2);
+    assert_eq!(pressed.len(), hovered.len());
+    // Frame (BORDER) first, then the fill: ACCENT_SOFT on hover, BORDER when pressed.
+    let (hf, pf) = (hovered[hovered.len() - 1], pressed[pressed.len() - 1]);
+    assert_eq!(
+        hovered[hovered.len() - 2],
+        pressed[pressed.len() - 2],
+        "frame is BORDER"
+    );
+    assert_eq!(pressed[pressed.len() - 2], pf, "pressed fill is BORDER");
+    assert_ne!(hf, pf);
+    // Moving the pointer off ends the press.
+    c.event(Input::PointerMove { x: 1.0, y: 1.0 });
+    assert_eq!(plate(&mut c).len(), idle.len());
+}
+
+/// An open flyout does not light its tool's corner (today lights it on hover / press only).
+#[test]
+fn open_flyout_does_not_light_its_corner() {
+    let mut c = Chrome::new(&registry(&[])).unwrap();
+    let s = ChromeState::default();
+    let rects = |c: &mut Chrome| {
+        let ops = lay(c, &s);
+        let r = c.frame().rect_of(&Target::ToolFlyout(2)).unwrap();
+        ops.iter()
+            .filter(|o| {
+                matches!(o, PaintOp::Rect { rect, .. }
+                if (rect[0] as f64 - r[0]).abs() < 1.5 && (rect[1] as f64 - r[1]).abs() < 1.5)
+            })
+            .count()
+    };
+    let idle = rects(&mut c);
+    press(&mut c, &Target::ToolFlyout(2), PointerButton::Left);
+    c.event(Input::PointerMove { x: 1.0, y: 1.0 });
+    assert_eq!(c.open_flyout(), Some("Lines"));
+    assert_eq!(rects(&mut c), idle);
+}
