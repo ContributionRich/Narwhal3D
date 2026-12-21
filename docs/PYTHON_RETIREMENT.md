@@ -145,3 +145,11 @@ not a cross-machine performance guarantee). Scoped tests, Rust formatting and
 all-target Clippy passed. An additional existing Python-retirement suite attempt
 hit its 350-second process limit; it is not reported as a full-suite pass. No
 Blender runtime or full application gate qualification is claimed.
+
+Retirement 2026-12-20 (picking BVH): `narwhal3d/pick_candidates.py` no longer imports
+Blender's Python BVH tree, `bmesh` or `mathutils`. Face-interior and occlusion rays use
+`native/selection_core/src/ray_bvh.rs` (binary64 BVH, Blender's two-sided
+`FLT_EPSILON` barycentric rule) through `native_selection.TriangleBvh`; boundary/wire
+display edges are counted from loop edge indices; view rays and bounds use numpy.
+Inventory 4827 -> 4818. Two mutation probes that targeted binary32 BVH error no longer
+go RED under binary64 and were replaced or dropped with a note in the test.

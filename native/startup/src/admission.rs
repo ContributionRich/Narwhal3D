@@ -134,6 +134,9 @@ pub const SELECTION_EXPORTS: &[&str] = &[
     "narwhal_subobject_nearest_polyline_v1",
     "narwhal_subobject_toggle_v1",
     "narwhal_occlusion_ray_f64",
+    "narwhal_triangle_bvh_build_f64",
+    "narwhal_triangle_bvh_ray_cast_f64",
+    "narwhal_triangle_bvh_free",
 ];
 
 /// `narwhal3d/native_cdr.py` `_REQUIRED_EXPORTS`, in the same order.

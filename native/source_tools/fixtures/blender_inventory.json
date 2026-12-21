@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "count": 4844,
+  "count": 4818,
   "sites": [
     {
       "file": "blender_patches/apply_deferred_first_present.py",
@@ -5404,16 +5404,6 @@
     },
     {
       "file": "narwhal3d/pick_candidates.py",
-      "symbol": "bmesh",
-      "occurrence": 1
-    },
-    {
-      "file": "narwhal3d/pick_candidates.py",
-      "symbol": "bmesh.new",
-      "occurrence": 1
-    },
-    {
-      "file": "narwhal3d/pick_candidates.py",
       "symbol": "bpy",
       "occurrence": 1
     },
@@ -5461,31 +5451,6 @@
       "file": "narwhal3d/pick_candidates.py",
       "symbol": "bpy.data.objects.get",
       "occurrence": 6
-    },
-    {
-      "file": "narwhal3d/pick_candidates.py",
-      "symbol": "mathutils",
-      "occurrence": 1
-    },
-    {
-      "file": "narwhal3d/pick_candidates.py",
-      "symbol": "mathutils",
-      "occurrence": 2
-    },
-    {
-      "file": "narwhal3d/pick_candidates.py",
-      "symbol": "mathutils",
-      "occurrence": 3
-    },
-    {
-      "file": "narwhal3d/pick_candidates.py",
-      "symbol": "mathutils.bvhtree",
-      "occurrence": 1
-    },
-    {
-      "file": "narwhal3d/pick_candidates.py",
-      "symbol": "mathutils.bvhtree",
-      "occurrence": 2
     },
     {
       "file": "narwhal3d/picture.py",
@@ -13013,11 +12978,6 @@
       "occurrence": 4
     },
     {
-      "file": "native/narwhal_host/src/app/picture.rs",
-      "symbol": "gpu",
-      "occurrence": 5
-    },
-    {
       "file": "native/narwhal_host/src/lib.rs",
       "symbol": "gpu",
       "occurrence": 1
@@ -14181,86 +14141,6 @@
       "file": "native/narwhal_host/tests/ui_band.rs",
       "symbol": "gpu.painter",
       "occurrence": 1
-    },
-    {
-      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
-      "symbol": "gpu",
-      "occurrence": 1
-    },
-    {
-      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
-      "symbol": "gpu",
-      "occurrence": 2
-    },
-    {
-      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
-      "symbol": "gpu",
-      "occurrence": 3
-    },
-    {
-      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
-      "symbol": "gpu",
-      "occurrence": 4
-    },
-    {
-      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
-      "symbol": "gpu",
-      "occurrence": 5
-    },
-    {
-      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
-      "symbol": "gpu",
-      "occurrence": 6
-    },
-    {
-      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
-      "symbol": "gpu",
-      "occurrence": 7
-    },
-    {
-      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
-      "symbol": "gpu",
-      "occurrence": 8
-    },
-    {
-      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
-      "symbol": "gpu",
-      "occurrence": 9
-    },
-    {
-      "file": "native/narwhal_host/tests/viewport_layout.rs",
-      "symbol": "gpu",
-      "occurrence": 1
-    },
-    {
-      "file": "native/narwhal_host/tests/viewport_layout.rs",
-      "symbol": "gpu",
-      "occurrence": 2
-    },
-    {
-      "file": "native/narwhal_host/tests/viewport_layout.rs",
-      "symbol": "gpu",
-      "occurrence": 3
-    },
-    {
-      "file": "native/narwhal_host/tests/viewport_layout.rs",
-      "symbol": "gpu",
-      "occurrence": 4
-    },
-    {
-      "file": "native/narwhal_host/tests/viewport_layout.rs",
-      "symbol": "gpu",
-      "occurrence": 5
-    },
-    {
-      "file": "native/narwhal_host/tests/viewport_layout.rs",
-      "symbol": "gpu",
-      "occurrence": 6
-    },
-    {
-      "file": "native/narwhal_host/tests/viewport_layout.rs",
-      "symbol": "gpu",
-      "occurrence": 7
     },
     {
       "file": "native/selection_core/src/lib.rs",
@@ -20336,16 +20216,6 @@
       "file": "spike/test_pick_candidates.py",
       "symbol": "mathutils",
       "occurrence": 2
-    },
-    {
-      "file": "spike/test_pick_candidates.py",
-      "symbol": "mathutils",
-      "occurrence": 3
-    },
-    {
-      "file": "spike/test_pick_candidates.py",
-      "symbol": "mathutils.bvhtree",
-      "occurrence": 1
     },
     {
       "file": "spike/test_pick_click_local.py",
