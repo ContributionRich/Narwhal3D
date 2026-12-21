@@ -555,7 +555,7 @@ impl Chrome {
                 font,
                 0,
                 rgba(t, "TEXT"),
-                format!("{} \u{25be}", cat_name(&f.category)).as_bytes(),
+                cat_name(&f.category).as_bytes(),
             )?;
             if p.menu.is_none() {
                 self.dropdown_anchor.set(Some(b));

@@ -242,9 +242,13 @@ impl Chrome {
         } else {
             "Review mode \u{00b7} approve each modeling batch before it runs"
         };
-        let mode = tail_fit(mode, x1 - x0 - sw - gap, 10.0 * s, measure);
-        l.text(x0 + sw + gap, mid([x0, y - row, x1, y]), 10.0 * s, 0, rgba(t, "TEXT_MUTED"), mode.as_bytes())?;
-        y -= row + gap;
+        y -= row + gap / 2.0;
+        // The mode line under the switch, wrapped to the panel.
+        for line in wrap_words(mode, x1 - x0, 10.0 * s, measure).iter().take(2) {
+            y -= 13.0 * s;
+            l.text(x0, y, 10.0 * s, 0, rgba(t, "TEXT_MUTED"), line.as_bytes())?;
+        }
+        y -= gap;
         if p.settings_open {
             let prov = p.providers.get(p.provider).map_or("?", |(_, n)| n.as_str());
             boxed(
@@ -264,23 +268,25 @@ impl Chrome {
             field(l, &mut y, AiField::Endpoint, "Endpoint", &p.endpoint, &mut boxed)?;
             // Model card: Refresh models + the discovery line, the discovered list, the
             // manual ID (Python ai_settings_popup ORDER).
-            let rw = ((x1 - x0) * 0.45).min(138.0 * s);
+            // Narrow panel (Python NARROW_INNER): the discovery line goes under the
+            // Refresh button.
             boxed(
                 l,
-                [x0, y - row, x0 + rw, y],
+                [x0, y - row, x1, y],
                 if p.discovering { "Refreshing\u{2026}" } else { "Refresh models" },
                 Target::AiRefresh,
                 "BORDER",
                 false,
             )?;
-            let line = if p.discovery.is_empty() { "Refresh to discover models." } else { p.discovery.as_str() };
-            let fitted = tail_fit(line, x1 - x0 - rw - gap, 10.0 * s, measure);
-            l.text(x0 + rw + gap, mid([x0, y - row, x1, y]), 10.0 * s, 0, rgba(t, "TEXT_MUTED"), fitted.as_bytes())?;
             y -= row + gap;
+            let line = if p.discovery.is_empty() { "Refresh to discover models." } else { p.discovery.as_str() };
+            let fitted = head_fit(line, x1 - x0, 10.0 * s, measure);
+            l.text(x0, y - 11.0 * s, 10.0 * s, 0, rgba(t, "TEXT_MUTED"), fitted.as_bytes())?;
+            y -= 14.0 * s + gap;
             let avail = if p.models.is_empty() {
                 "No models discovered \u{2014} enter an ID below"
             } else {
-                "Choose a discovered model \u{25be}"
+                "Choose a discovered model"
             };
             let ab = [x0, y - row, x1, y];
             boxed(l, ab, avail, Target::AiModels, "BORDER", p.models.is_empty())?;
@@ -523,11 +529,33 @@ fn wrap(text: &str, width: f64, px: f64, measure: &mut Measure) -> Vec<String> {
     out
 }
 
-/// The END of `text` that fits `width` (the caret end of a field stays visible).
-fn tail_fit(text: &str, width: f64, px: f64, measure: &mut Measure) -> String {
-    let mut chars: Vec<char> = text.chars().collect();
-    while chars.len() > 1 && measure(&chars.iter().collect::<String>(), px) > width {
-        chars.remove(0);
+/// `text` broken at spaces into lines no wider than `width`.
+fn wrap_words(text: &str, width: f64, px: f64, measure: &mut Measure) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for w in text.split(' ') {
+        let next = if cur.is_empty() { w.to_string() } else { format!("{cur} {w}") };
+        if !cur.is_empty() && measure(&next, px) > width {
+            out.push(std::mem::replace(&mut cur, w.to_string()));
+        } else {
+            cur = next;
+        }
     }
-    chars.into_iter().collect()
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
 }
+
+/// The START of `text` that fits `width`, with an ellipsis when cut.
+fn head_fit(text: &str, width: f64, px: f64, measure: &mut Measure) -> String {
+    if measure(text, px) <= width {
+        return text.to_string();
+    }
+    let mut s: String = text.to_string();
+    while !s.is_empty() && measure(&format!("{s}\u{2026}"), px) > width {
+        s.pop();
+    }
+    format!("{s}\u{2026}")
+}
+
