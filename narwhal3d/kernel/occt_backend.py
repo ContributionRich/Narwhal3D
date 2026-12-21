@@ -39,7 +39,25 @@ _import_error = None
 _ocp = None
 
 
+NATIVE_SHAPES_ENV = "NARWHAL_NATIVE_SHAPE_VALUES"
+
+
+def native_shape_mode():
+    return os.environ.get(NATIVE_SHAPES_ENV) == "1"
+
+
 def available():
+    """Whether the selected exact shape runtime is available, without fallback."""
+    if not native_shape_mode():
+        return _legacy_available()
+    try:
+        _native_shape_runtime()
+    except KernelError:
+        return False
+    return True
+
+
+def _legacy_available():
     """True when OCP can be imported. Puts `vendor/occt` on the path if needed.
 
     Never raises: a missing kernel must degrade to the mesh backend with a message, not
@@ -63,6 +81,12 @@ def available():
 
 def unavailable_reason():
     """Why :func:`available` returned False, or None."""
+    if native_shape_mode():
+        try:
+            _native_shape_runtime()
+        except KernelError as exc:
+            return str(exc)
+        return None
     if _ocp is not None:
         return None
     if not os.path.isdir(OCCT_PATH):
@@ -633,8 +657,7 @@ def from_recipe(recipe, _depth=0):
     NATIVE (`narwhal_geometry_core_recipe_replay_v1`): Rust validates the tree and C++ runs
     the exact OCCT operations. An unknown kind is refused BY NAME rather than approximated.
 
-    Python is only transport glue here: it serializes the dict and reads the exact BinTools
-    result back as an OCP handle for its callers. Trees that need exact Cap closure decode
+    Python marshals the recipe and binds the exact BinTools result to the selected shape API. Trees that need exact Cap closure decode
     untrusted data, so they replay inside the supervised Cap worker.
     """
     _need()
@@ -698,6 +721,11 @@ def _sibling(name):
 
 def _downcast(shape):
     """The OCP handle as its exact topological class (a FACE is a TopoDS_Face)."""
+    if isinstance(shape, _NativeShape):
+        wrapper = _NATIVE_WRAPPERS[_BREP_TYPES[shape.ShapeType()]]
+        return shape if type(shape) is wrapper else wrapper(shape._value)
+    if native_shape_mode():
+        raise KernelError("native shape mode requires exact BinTools bytes, not an OCP handle")
     from OCP.TopoDS import TopoDS
 
     cast = {"TopAbs_COMPOUND": TopoDS.Compound, "TopAbs_COMPSOLID": TopoDS.CompSolid,
@@ -963,6 +991,8 @@ def _native_properties(kind, shape, eps, *flags):
 def document_kernel_binding():
     """Actual loaded kernel version and native extension path, not a search candidate."""
     _need()
+    if native_shape_mode():
+        return native_kernel_binding()
     import OCP
     from OCP import OCP as binding
     return (str(OCP.__version__), binding.__file__)
@@ -3076,18 +3106,27 @@ def brep_data_bytes(data, sew_tolerance=1e-6, analytic_tolerance=ANALYTIC_RECOGN
     return bytes(out)
 
 
+def _native_shape_runtime():
+    from .. import native_geometry
+
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None:
+            raise KernelError("native exact shape runtime unavailable: rebuild/install geometry-core")
+        for name in ("kernel_version", "shape_value", "binary_format", "recipe_replay"):
+            if not hasattr(binding.library, f"narwhal_geometry_core_{name}_v1"):
+                raise KernelError(f"native exact shape runtime unavailable: missing {name}")
+        return binding
+
+
 def native_kernel_binding():
     """Version and path of the exact adapter actually selected by recipe replay."""
     import ctypes
     from .. import native_geometry
 
     with native_geometry._lock:
-        binding = native_geometry._load_locked()
-        if binding is None:
-            raise KernelError("native geometry core unavailable")
-        fn = getattr(binding.library, "narwhal_geometry_core_kernel_version_v1", None)
-        if fn is None:
-            raise KernelError("native geometry core has no kernel version export")
+        binding = _native_shape_runtime()
+        fn = binding.library.narwhal_geometry_core_kernel_version_v1
         fn.argtypes = []
         fn.restype = ctypes.c_char_p
         return fn().decode("ascii"), binding.path
@@ -3120,7 +3159,9 @@ _ShapeEnum = IntEnum("ShapeEnum", "TopAbs_COMPOUND TopAbs_COMPSOLID TopAbs_SOLID
                      "TopAbs_FACE TopAbs_WIRE TopAbs_EDGE TopAbs_VERTEX", start=0)
 
 
-class _Placement(tuple):
+class NativePlacement(tuple):
+    """Twelve row-major rigid-transform coefficients for native Move/Location."""
+
     def Transformation(self):
         return self
 
@@ -3146,7 +3187,7 @@ class _NativeShape:
 
     def Location(self, location=None):
         if location is None:
-            return _Placement(self._value[1][2:])
+            return NativePlacement(self._value[1][2:])
         self._edit(3, location)
 
     def __hash__(self):
@@ -3170,7 +3211,7 @@ class _NativeShape:
     def _edit(self, operation, location=None):
         matrix = ()
         if operation >= 2:
-            if not isinstance(location, _Placement):
+            if not isinstance(location, NativePlacement) or len(location) != 12:
                 raise KernelError("native shape requires a native rigid placement")
             matrix = location
         self._value = _shape_value(self._value[0], operation, matrix=matrix)
@@ -3185,7 +3226,7 @@ _NATIVE_WRAPPERS = {name: type(name, (_NativeShape,), {}) for name in (
 def native_shape_from_bytes(data, as_type="TopoDS_Shape"):
     value = _shape_value(bytes(data), operation=4)
     wrapper = _NATIVE_WRAPPERS.get(as_type)
-    actual = tuple(_NATIVE_WRAPPERS)[int(value[1][0]) + 1]
+    actual = _BREP_TYPES[int(value[1][0])]
     if wrapper is None or as_type not in ("TopoDS_Shape", actual):
         raise KernelError(f"cannot read a binary BRep back as a {as_type}")
     return wrapper(value)
@@ -3208,7 +3249,10 @@ def shape_to_bytes(shape, triangles=True, *, format_version=None):
 
 
 def _legacy_bintools():
-    _need()
+    if native_shape_mode():
+        raise KernelError("native shape mode requires exact BinTools bytes, not an OCP handle")
+    if not _legacy_available():
+        raise KernelError(unavailable_reason())
     from OCP.BinTools import BinTools, BinTools_FormatVersion
     return BinTools, BinTools_FormatVersion
 
@@ -3239,7 +3283,9 @@ def document_master_summary(data):
 
 
 def legacy_document_format():
-    """Version and format of the SDK that still encodes legacy live masters."""
+    """Version and current BinTools format of the selected exact shape runtime."""
+    if native_shape_mode():
+        return native_kernel_binding()[0], _native("binary_format")
     _, version = _legacy_bintools()
     return str(_ocp.__version__), int(version.BinTools_FormatVersion_CURRENT.value)
 
@@ -3270,6 +3316,12 @@ def shape_from_bytes(data, as_type="TopoDS_Shape"):
     solid, a `TopoDS_Shell` for an open shell), so a reader gets the very same kind of
     object. Raises KernelError on empty or unreadable data -- never an empty shape."""
     _need()
+    if native_shape_mode():
+        return native_shape_from_bytes(data, as_type or "TopoDS_Shape")
+    return _legacy_shape_from_bytes(data, as_type)
+
+
+def _legacy_shape_from_bytes(data, as_type):
     import io
 
     BinTools, _ = _legacy_bintools()

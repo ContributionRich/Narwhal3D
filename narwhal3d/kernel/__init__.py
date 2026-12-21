@@ -38,7 +38,6 @@ DESIGN CONSTRAINTS
   a raw backend exception.
 """
 from __future__ import annotations
-import os
 
 #: Geometry whose faces are real surfaces -- planes, cylinders, spheres, NURBS. This is
 #: what the reference CAD application produces and what a STEP export can carry as surfaces. Exportable for
@@ -611,10 +610,7 @@ def _resolve_handle(key, generation):
     wrapper = store.read(key, 1, generation).decode('ascii')
     if wrapper == OPAQUE_WRAPPER:
         return None  # a non-exact value has no bytes to decode: it is not a master
-    backend = _occt()
-    decode = (backend.native_shape_from_bytes if os.environ.get("NARWHAL_NATIVE_SHAPE_VALUES") == "1"
-              else backend.shape_from_bytes)
-    shape = decode(store.read(key, 0, generation), as_type=wrapper)
+    shape = _occt().shape_from_bytes(store.read(key, 0, generation), as_type=wrapper)
     _DECODED[(key, generation)] = shape
     return shape
 
