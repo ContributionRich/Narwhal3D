@@ -462,6 +462,21 @@ fn primitive_recipe(
     }
 }
 
+/// A command the host starts by name because it has no catalog row
+/// (`catalog::HOST_ONLY`): its id and display name.
+fn by_name_command(word: &str) -> Option<(narwhal_command_core::engine::CommandId, &'static str)> {
+    let bare = word.trim().trim_start_matches(['_', '-']);
+    [
+        (
+            narwhal_command_core::engine::CommandId::ArcBlend,
+            "ArcBlend",
+        ),
+        (narwhal_command_core::engine::CommandId::Extrude, "Extrude"),
+    ]
+    .into_iter()
+    .find(|(_, n)| bare.eq_ignore_ascii_case(n))
+}
+
 fn exact_solid(what: &str, recipe: serde_json::Value) -> Result<Geometry, String> {
     if !cfg!(feature = "exact") {
         return Err(format!(
@@ -521,7 +536,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 76] = [
+pub const HOST_RUN_COMMANDS: [&str; 78] = [
     "Text",
     "Leader",
     "Dim",
@@ -594,6 +609,8 @@ pub const HOST_RUN_COMMANDS: [&str; 76] = [
     "Helix",
     "Spiral",
     "Parabola",
+    "Parabola3Pt",
+    "Hyperbola",
     "HandleCurve",
     "CopyToClipboard",
     "Cut",
@@ -2419,6 +2436,7 @@ impl App {
         }
         let effect = match effect {
             Effect::Surface(r) => return self.surface_effect(*r),
+            Effect::Extrude(r) => return self.extrude_effect(r),
             Effect::Curves(r) => return self.curves_effect(*r),
             e => e,
         };
@@ -2570,7 +2588,9 @@ impl App {
                 Ok((n.to_string(), n > 0))
             }
             Effect::Rigid { .. } => Err("a curve effect outside its handler".into()),
-            Effect::Surface(_) => Err("a surface effect outside its handler".into()),
+            Effect::Surface(_) | Effect::Extrude(_) => {
+                Err("a surface effect outside its handler".into())
+            }
             Effect::Curves(_) => Err("a curve effect outside its handler".into()),
             Effect::SetMode(names, mode) => {
                 let a = h.authority.as_mut().ok_or("no document")?;
@@ -2883,7 +2903,7 @@ impl App {
         use narwhal_pure_core::extrude_plan::curve_plane_normal;
         let mut first = None;
         for name in names {
-            let Some(Geometry::Curve(c)) = self
+            let Some(g) = self
                 .scene
                 .doc
                 .objects
@@ -2891,6 +2911,13 @@ impl App {
                 .find(|o| o.id_string() == *name)
                 .map(|o| &o.geometry)
             else {
+                continue;
+            };
+            // The unified Extrude also takes planar surfaces: their plane normal.
+            if let Some(frame) = effects_surfaces::surface_frame(&self.scene.doc, name) {
+                return frame;
+            }
+            let Geometry::Curve(c) = g else {
                 continue;
             };
             let pts = crate::tess::sample_curve(c, 0.0);
@@ -3027,6 +3054,21 @@ impl App {
         if word.eq_ignore_ascii_case("undo") || word.eq_ignore_ascii_case("redo") {
             return self.undo(word.eq_ignore_ascii_case("redo"));
         }
+        // ArcBlend and the unified Extrude (#1219) are dispatched by name: neither is a
+        // catalog entry (the catalog's rows are measured from the reference app's own
+        // command sources), so the catalog cannot resolve them -- and it must not get
+        // the chance first, or its prefix match would start `ExtrudeCrv` for `Extrude`.
+        if let Some((id, n)) = by_name_command(word) {
+            self.runner.selection = self.selection_names();
+            let step = self
+                .runner
+                .start_native(id, n)
+                .expect("start_native always starts");
+            self.hud.cmd.set_last(n);
+            let c = self.log(step);
+            changed.geometry |= c.geometry;
+            return changed;
+        }
         if let Some(c) = self.select_command(line) {
             return c;
         }
@@ -3079,26 +3121,6 @@ impl App {
         }
         if let Some(c) = self.curve3_command(word) {
             return c;
-        }
-        // ArcBlend is dispatched by name: it is not a catalog entry (the catalog's rows
-        // are measured from the reference app's own command sources; ArcBlend's shape is
-        // not one of them), so the catalog cannot resolve it.
-        if word
-            .trim_start_matches(['_', '-'])
-            .eq_ignore_ascii_case("ArcBlend")
-        {
-            self.runner.selection = self.selection_names();
-            let step = self
-                .runner
-                .start_native(
-                    narwhal_command_core::engine::CommandId::ArcBlend,
-                    "ArcBlend",
-                )
-                .expect("start_native always starts");
-            self.hud.cmd.set_last("ArcBlend");
-            let c = self.log(step);
-            changed.geometry |= c.geometry;
-            return changed;
         }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {
             let v = self.hud.bands(self.width, self.height).viewport;
@@ -3958,6 +3980,7 @@ impl App {
                         // line is already an exact name or carries arguments.
                         !line.contains(' ')
                             && self.runner.catalog().get(&line.to_lowercase()).is_none()
+                            && by_name_command(&line).is_none()
                             && !HOST_CHROME_KEYS.contains(&line.to_lowercase().as_str())
                             && !n.is_empty()
                     })
@@ -4037,10 +4060,9 @@ impl App {
             if text.trim().is_empty() {
                 return Changed::default();
             }
-            let name = self
-                .hud
-                .selected_completion()
-                .map(str::to_string)
+            let name = by_name_command(&text)
+                .map(|(_, n)| n.to_string())
+                .or_else(|| self.hud.selected_completion().map(str::to_string))
                 .or_else(|| self.runner.resolve(&text));
             let Some(name) = name else {
                 return Changed::default();
